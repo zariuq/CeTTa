@@ -1,3 +1,4 @@
+!(import! &self "lean_accumulator.metta")
 !(import! &self "proof/Naturals.metta")
 !(import! &self "proof/LiteralLaws.metta")
 
@@ -21,6 +22,12 @@
      (case $head
        (((NatValue $_n) (let (Typed $t $p) (lean:infer $head) (Reduced $head $t $p)))
         ((Global ("Nat" "zero") () $_t $_r) (lean:fold-number 0))
+        ((Global ("Nat" "rec") $_ls $_t (Recursor 3 0 $_role))
+         (if (and (> (size-atom $args) 4) (== (lean:support $a) 0))
+             (case (collapse (acc:entry $f $args))
+               ((($answer) $answer)
+                (() (lean:evaluate-next $a))))
+             (lean:evaluate-next $a)))
         ((Global ("Nat" "succ") () $_t $_r)
          (let* (($x (car-atom $args)) ($inner (lean:ask (Evaluate $x)))
                 ((Reduced (NatValue $n) $_type $_proof) $inner))
@@ -51,7 +58,11 @@
           ((Operands $numbers $equations) (lean:operands $args))
           ((Some (Licensed $family $_names)) (lean:try (Family $kind)))
           ($step (lean:save ("NatOp" $op $numbers) ($family)))
-          ((Computed $value $type) (lean:value $op $numbers))
+          ((Computed $value $type) (lean:at-operation $step $op $numbers))
+          ($_result (case $value
+                     (((NatValue $n) (if (< $n 4294967296) true
+                                      (let $_ (collapse (lean:put &lean:numerals $step $n)) true)))
+                      ($_ true))))
           ($c (lean:constant ("Nat" $name) ())) ($typed (lean:infer $c))
           ((Applied-to $term $literal $t $p) (lean:operands-changed $c $c $typed $args $equations)))
      (if (lean:identical $term $literal) (Reduced $value $type $step)
@@ -64,6 +75,16 @@
               ((Reduced (NatValue $n) $_t $_p) $equation)
               ((Operands $numbers $equations) (lean:operands $others)))
          (Operands (cons-atom $n $numbers) (cons-atom $equation $equations)))))
+
+; Distinct argument expressions can name exactly the same licensed
+; operation after evaluation. Its step already indexes the large numeral
+; it produced. Reuse that result without evaluating the operation again.
+(= (lean:at-operation $step $op $numbers)
+   (if (or (== $op "pow") (== $op "shiftLeft"))
+       (case (collapse (lean:get &lean:numerals $step))
+         ((($n) (Computed (NatValue $n) (lean:constant ("Nat") ())))
+          (() (lean:value $op $numbers))))
+       (lean:value $op $numbers)))
 
 ; A power or a shift to the left pays for the size of its result, in words.
 (= (lean:value $op $numbers)
@@ -85,11 +106,21 @@
 ; ---- Statements written with names. A statement is opened one layer at a
 ; time, like an expression of the file, with the values of the names that it
 ; mentions. A name that no binder introduced is a constant.
+; Reuse the ordinary names of constants and literals. A second
+; suspension around one leaf makes an independent search key.
 (= (lean:statement $env $e)
    (case (collapse (lean:meaning $env $e))
      ((($value) $value)
-      (() (let (Mentions $names $values) (lean:mentions $env (lean:free-names $e))
-            (lean:suspend (Statement $names $e) $values))))))
+      (() (case $e
+            (((at $c $levels) (lean:constant (lean:name-of $c)
+                               (lean:each (|-> ($l) (lean:level-number $env $l)) $levels)))
+             ((lit $n) (NatValue $n))
+             (Prop (Sort (lean:zero)))
+             ((Sort $n) (Sort (lean:level-number $env $n)))
+             ($_ (if (== (get-metatype $e) Symbol)
+                     (lean:constant (lean:name-of $e) ())
+                     (let (Mentions $names $values) (lean:mentions $env (lean:free-names $e))
+                       (lean:suspend (Statement $names $e) $values))))))))))
 
 (= (lean:open-statement $names $e $values)
    (let $env (lean:meanings $names $values)

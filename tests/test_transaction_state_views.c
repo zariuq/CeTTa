@@ -78,10 +78,10 @@ static void checked_authority_paths(TermUniverse *u, Arena *arena) {
     Space *owner = &modules[COUNT-1];
     SpaceView before_sealing = space_view(owner);
     assert(brand && space_theory_head_attach_write_seal(
-        owner, symbol->sym_id, brand, NULL));
+        owner, atom_symbol_register_id(symbol), brand, NULL));
     assert(!space_view_current(&before_sealing));
     SpaceTheoryReads reads = {0};
-    space_theory_reads_note(&reads, symbol->sym_id);
+    space_theory_reads_note(&reads, atom_symbol_register_id(symbol));
     space_theory_reads_capture(&reads, space_view(owner));
     Atom *declaration = atom_expr3(
         arena, atom_symbol_id(arena, g_builtin_syms.colon), symbol,
@@ -91,7 +91,7 @@ static void checked_authority_paths(TermUniverse *u, Arena *arena) {
     assert(space_theory_atom_check_head_seal(owner, declaration, brand, NULL));
     space_add(owner, declaration);
     assert(!space_theory_reads_current(&reads, owner));
-    assert(space_theory_head_is_authority_sealed(owner, symbol->sym_id));
+    assert(space_theory_head_is_authority_sealed(owner, atom_symbol_register_id(symbol)));
     Atom **types = NULL;
     assert(space_declared_types(owner, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, symbol, &types) == 1u);
     assert(atom_eq(types[0], declaration->expr.elems[2]));
@@ -133,16 +133,18 @@ static void checked_renamed_authority(TermUniverse *u, Arena *arena) {
     Atom *own = atom_symbol(arena, "module-local-seal");
     Atom *alias = atom_symbol(arena, "prefix:module-local-seal");
     Atom *hidden = atom_symbol(arena, "unexposed-seal");
+    SymbolId own_id = atom_symbol_register_id(own);
+    SymbolId alias_id = atom_symbol_register_id(alias);
     CettaImportAsView entry = {.space = &view, .names_len = 1,
-        .given_from = &alias->sym_id, .given_to = &own->sym_id,
-        .names_from = &own->sym_id, .names_to = &alias->sym_id};
+        .given_from = &alias_id, .given_to = &own_id,
+        .names_from = &own_id, .names_to = &alias_id};
     CettaLoadedModule module = {.space = &instance, .import_as_views = &entry, .import_as_view_len = 1};
     view.renamed_view = &module;
     space_theory_set_renamed_view_instance(cetta_library_import_as_view_instance);
     CettaSealStatus status;
     CettaSealObject *a = cetta_seal_brand_new("visible", &status), *b = cetta_seal_brand_new("hidden", &status);
-    assert(a && b && space_theory_head_attach_write_seal(&instance, own->sym_id, a, NULL));
-    assert(space_theory_head_attach_write_seal(&instance, hidden->sym_id, b, NULL));
+    assert(a && b && space_theory_head_attach_write_seal(&instance, atom_symbol_register_id(own), a, NULL));
+    assert(space_theory_head_attach_write_seal(&instance, atom_symbol_register_id(hidden), b, NULL));
     Space *copy = space_heap_clone_shallow(&view);
     assert(copy);
     Space *images[] = {&view, copy};
@@ -180,11 +182,11 @@ static void checked_swap_authority(TermUniverse *u, Arena *arena) {
         space_init_with_universe(src[i], u);
         space_add(dst[i], one);
         space_add(src[i], two);
-        assert(space_theory_head_attach_write_seal(dst[i], old->sym_id, old_brand, NULL));
+        assert(space_theory_head_attach_write_seal(dst[i], atom_symbol_register_id(old), old_brand, NULL));
         version[i] = space_read_token(dst[i]);
     }
-    assert(space_theory_head_attach_write_seal(src[0], added->sym_id, added_brand, NULL));
-    assert(space_theory_head_attach_write_seal(src[1], old->sym_id, added_brand, NULL));
+    assert(space_theory_head_attach_write_seal(src[0], atom_symbol_register_id(added), added_brand, NULL));
+    assert(space_theory_head_attach_write_seal(src[1], atom_symbol_register_id(old), added_brand, NULL));
     SpaceReadToken private_version = space_read_token(src[0]);
     assert(!space_publish_native_replacements(dst, src, version, 2));
     assert(space_read_token_matches_live_space(private_version, src[0]));

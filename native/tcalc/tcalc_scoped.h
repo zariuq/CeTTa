@@ -11,45 +11,31 @@ typedef enum {
     TC_SCOPED_EXHAUSTED
 } TcScopedVerdict;
 
-typedef enum { TC_SCOPED_SOLVE, TC_SCOPED_EQUAL, TC_SCOPED_DIFFERENT, TC_SCOPED_NORMALIZE } TcScopedRequest;
+typedef enum { TC_SCOPED_SOLVE, TC_SCOPED_EQUAL, TC_SCOPED_DIFFERENT, TC_SCOPED_NORMALIZE, TC_SCOPED_MAKE } TcScopedRequest;
 
 /* Rigid matches and direct projections use native scoped substitution.
  * The general solver handles the remaining cases. Inputs contain
  * state unknowns, with rule locals already opened in the caller's frame.
  * An admitted solve gives each old unknown its instance, with new unknowns
- * numbered from `unknowns`. A normalization returns one term in `values`. */
+ * numbered from `unknowns`. A normalization returns one term in `values`, and is
+ * refused where an index of that term has no binder. To make a term is to
+ * normalize it, refused only where such an index is left at every value of the
+ * unknowns. */
 TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                   TcTerm left, TcTerm right, uint32_t unknowns,
                                   TcTerm *values, uint32_t *total, uint64_t *fuel);
 
-/* A template for the premised-rule reader. Its operator symbols retain the
- * names from the source theory. */
-struct tr_ctx;
-/* Retain a projection only within one term table and solver context.
- * The caller zero-initializes the table and releases it after the last read. */
-typedef struct {
-    const TcTerms *terms;
-    const struct tr_ctx *context;
-    uint32_t *items;
-    size_t capacity;
-    uint64_t collections;
-} TcScopedProjection;
-uint32_t tc_scoped_project(TcTerms *terms, struct tr_ctx *context, TcTerm term,
-                           TcScopedProjection *projection);
-uint32_t tc_scoped_template(TcTerms *terms, struct tr_ctx *context, TcTerm term);
-/* An exact proof endpoint retains the shape addressed by its witness. */
-uint32_t tc_scoped_operand(TcTerms *terms, struct tr_ctx *context, TcTerm term);
-TcTerm tc_scoped_value(TcTerms *terms, struct tr_ctx *context, uint32_t term);
-/* Read syntax including local parameters in one context. The caller
- * supplies a zeroed cache, indexed by term number, for this traversal. */
-TcTerm tc_scoped_syntax(TcTerms *terms, struct tr_ctx *context, uint32_t term, TcTerm *cache, size_t count);
-
-/* Read a closed term from a fresh context containing only its subterms,
- * entered in child-before-parent order. No stack space depends on depth. */
-TcTerm tc_scoped_table_value(TcTerms *terms, struct tr_ctx *context, uint32_t root);
-
-/* Propose a function by abstracting a closed argument, which may be
- * a compound term. Fresh lexical names use tc_binder_capture. */
-TcTerm tc_scoped_abstract(TcTerms *terms, TcTerm name, TcTerm body);
+/* The term with the value of each unknown that has one, 0 when memory ran out.
+ * A value stands for a term outside every binder above the unknown. Behind a
+ * text marker it is copied as it stands. */
+TcTerm tc_scoped_instance(TcTerms *terms, TcTerm term, const TcTerm *values, uint32_t unknowns);
+/* The term with the text of each value copied where it is written. An unknown of the value is text
+ * itself then, but for one below `closed`, which stands for a closed term. 0 where no term says
+ * that, as below a binder of the value, and when memory ran out. */
+TcTerm tc_scoped_text(TcTerms *terms, TcTerm term, uint32_t closed);
+/* Whether the value, or an instance of it, may be x. f x with no x in f, below more
+ * binders perhaps. Then f is another value that agrees with it wherever it is
+ * applied. An unknown of the value may drop x, or become it. */
+bool tc_scoped_shorter_form(TcTerms *terms, TcTerm value);
 
 #endif

@@ -254,9 +254,11 @@ typedef struct {
     /* An OEM_HOST_EXISTS step's spelling: OEM_EXISTS_* bits. */
     uint8_t existence;
     /* The step's pattern is met at the first occurrence, on every path, of
-     * each of its slots: a cell such a slot holds was made at activation
-     * and nothing has read it, so no term holds it and the step binds it
-     * without the occurs check (oem_unify_fresh_template). */
+     * each of its slots, and none occurs in it twice: a cell such a slot
+     * holds was made at activation and nothing has read it, so no term holds
+     * it and the step binds it without the occurs check
+     * (oem_unify_fresh_template).  In ($x (f $x)) or ((f $x) $x) the first
+     * place can put the cell into a term. */
     uint8_t fresh_pattern;
     /* A native step (OEM_HOST_NATIVE) as compiled: OEM_NATIVE_* bits. */
     uint8_t native_site;
@@ -5784,40 +5786,29 @@ enum {
     OEM_SLOT_FALLBACK = 4u,
 };
 
-static void oem_template_reads(const CettaOpenEquationProgram *program,
+/* Whether each slot was unseen at its place: not read, stored or given a
+ * fallback cell on any path reaching here, nor earlier in the template. */
+static bool oem_template_reads(const CettaOpenEquationProgram *program,
                                uint32_t template_index, uint8_t *flow,
                                uint8_t *celled) {
     const OemTemplate *item = &program->templates[template_index];
     if (item->kind == OEM_T_SLOT) {
+        bool unseen = flow[item->slot] == 0u;
         if (celled && !(flow[item->slot] & OEM_SLOT_MUST_SEEN))
             celled[item->slot] = 1u;
         flow[item->slot] = OEM_SLOT_MUST_SEEN | OEM_SLOT_MAY_SEEN;
-        return;
+        return unseen;
     }
-    if (item->kind != OEM_T_BUILD && !oem_template_is_list(item))
-        return;
-    for (uint32_t index = 0u; index < item->count; index++)
-        oem_template_reads(program,
-                           program->template_children[item->first + index],
-                           flow, celled);
-}
-
-/* Whether no slot of a template has been read, stored or given a fallback
- * cell on any path reaching here. */
-static bool oem_template_unseen(const CettaOpenEquationProgram *program,
-                                uint32_t template_index, const uint8_t *flow) {
-    const OemTemplate *item = &program->templates[template_index];
-    if (item->kind == OEM_T_SLOT)
-        return flow[item->slot] == 0u;
     if (item->kind != OEM_T_BUILD && !oem_template_is_list(item))
         return true;
+    bool unseen = true;
     for (uint32_t index = 0u; index < item->count; index++) {
-        if (!oem_template_unseen(program,
-                                 program->template_children[item->first + index],
-                                 flow))
-            return false;
+        if (!oem_template_reads(program,
+                                program->template_children[item->first + index],
+                                flow, celled))
+            unseen = false;
     }
-    return true;
+    return unseen;
 }
 
 static void oem_template_fallback_reads(
@@ -5978,9 +5969,8 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
             step->kind != OEM_S_CASE &&
             result == UINT32_MAX) {
             program->steps[pc].fresh_pattern =
-                program->templates[step->pattern].kind == OEM_T_BUILD &&
-                oem_template_unseen(program, step->pattern, flow);
-            oem_template_reads(program, step->pattern, flow, celled);
+                oem_template_reads(program, step->pattern, flow, celled) &&
+                program->templates[step->pattern].kind == OEM_T_BUILD;
         }
         uint8_t result_flow = result != UINT32_MAX ? flow[result] : 0u;
         if (step->kind == OEM_S_BIND && result != UINT32_MAX &&
@@ -6955,10 +6945,18 @@ static bool oem_record_index_literals(const CettaOpenEquationProgram *program,
                 oem_literal_code(op->literal, &code)) {
                 complete = *used < UINT32_MAX &&
                     oem_reserve((void **)out, capacity, *used + 1u, sizeof(**out));
-                if (complete)
+                if (complete) {
+                    OemHeadPlace place = places[op->reg];
+                    /* A bare tag and the first child of a fixed expression
+                     * share a key. The matcher still checks shape and arity.
+                     * A cons reads the first sequence element separately. */
+                    if (place.step_count == 1u && place.steps[0] == 0u &&
+                        place.steps[1] != OEM_INDEX_SEQUENCE_FIRST)
+                        place.step_count = 0u;
                     (*out)[(*used)++] = (OemIndexedLiteral){
-                        .place = places[op->reg], .literal = op->literal,
+                        .place = place, .literal = op->literal,
                         .equation = e, .op = at};
+                }
             } else {
                 oem_index_place_children(places, regs, op, true);
             }
@@ -13705,12 +13703,11 @@ static OemGroundMatch oem_match_ground_template(
 }
 
 /* A step's pattern meeting TERM where the step is the first occurrence of
- * each of the pattern's slots (OemStep.fresh_pattern).  An unbound cell such
- * a slot holds is the one made for it at activation, which no term holds
- * yet, so it takes a value that is no cell without the occurs check, and a
- * built pattern meets an ordinary expression of its length part by part.
- * Anything else meets as oem_unify_template meets it: a slot whose cell an
- * earlier part of the pattern bound, as in ($x $x), unifies. */
+ * each of the pattern's slots, which occur in it once (OemStep.fresh_pattern).
+ * An unbound cell such a slot holds is the one made for it at activation,
+ * which no term holds yet, so it takes a value that is no cell without the
+ * occurs check, and a built pattern meets an ordinary expression of its
+ * length part by part.  Anything else meets as oem_unify_template meets it. */
 static OemUnify oem_unify_fresh_template(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     Atom **locals, uint32_t template_index, Atom *term, uint32_t depth) {
@@ -19618,6 +19615,13 @@ static OemIndexPostings oem_wide_index_candidates(CettaOpenEquationCursor *curso
     OemIndexRead read = oem_index_path_term(cursor, program, path, args, true, &literal);
     if (read == OEM_INDEX_REFUTED)
         return (OemIndexPostings){0};
+    /* At the root, use the same tag for K and (K ...). Unresolved
+     * cells and open lists have already declined structural indexing.
+     * A non-literal child falls back to the full ordered search. */
+    if (!path->step_count && read == OEM_INDEX_LITERAL &&
+        literal->kind == ATOM_EXPR && literal->expr.len &&
+        !atom_structural_has_rational(literal))
+        literal = oem_deref(cursor, literal->expr.elems[0]);
     uint64_t code;
     /* Other values, including noninteger numbers under HE, may compare
      * equal to a key. The authoritative head runs in that case. */

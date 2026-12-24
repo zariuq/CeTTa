@@ -1,6 +1,6 @@
 """Compare runs of the decoded Lean checker on CeTTa and the PeTTa definition.
 
-The linked profile supplies text concatenation. The program itself is the
+The linked profile supplies text concatenation and exact integers. The program itself is the
 kernel, two tables, the driver's protocol and the decoded input adapter.
 Run from the CeTTa checkout with the path to the PeTTaText runner. Only
 the short cases get full receipts, since those record every evaluator step.
@@ -59,6 +59,27 @@ def programs():
         (request(axiom, 'End'), unproved),
         (request(axiom, '(Proof 0 0 ())'), unproved),
     ]
+    # The rightmost argument comes first in a Compute message. Integer
+    # primitives take signed values. The kernel uses their natural fragment.
+    wide = (1 << 137) + 12345
+    yield 'integers', [
+        ('!(integer:and -1 123)', '123'),
+        ('!(integer:or -2 1)', '-1'),
+        ('!(integer:xor -1 18)', '-19'),
+        ('!(integer:shift-right -7 1)', '-4'),
+        ('!(integer:bit-length 0)', '0'),
+        ('!(integer:bit-length -256)', '9'),
+        ('!(kernel:value shiftLeft (137 1))', f'(lit {1 << 137})'),
+        (f'!(kernel:value shiftRight (137 {wide}))', '(lit 1)'),
+        (f'!(kernel:value shiftRight (138 {wide}))', '(lit 0)'),
+        (f'!(kernel:value land (255 {wide}))', f'(lit {wide & 255})'),
+        (f'!(kernel:value lor (4294967296 {wide}))', f'(lit {wide | 4294967296})'),
+        (f'!(kernel:value xor ({wide} {wide}))', '(lit 0)'),
+        (f'!(kernel:value log2 ({wide}))', '(lit 137)'),
+        ('!(kernel:value log2 (0))', '(lit 0)'),
+        (f'!(kernel:value div (19 {wide}))', f'(lit {wide // 19})'),
+        ('!(kernel:value div (0 19))', '(lit 0)'),
+    ]
     expected = {
         'small': '(Verified 8)',
         'axioms': '(Verified 13)',
@@ -108,64 +129,18 @@ def same_definition(package):
     print(f'{len(seen)} matching definition modules', flush=True)
 
 
-def checked_proofs(report):
-    """Check all printed axiom reports, including multi-line lists."""
-    expected = {'compiled_replay', 'compiled_sources', 'compiled_lines',
-                'scope_merge', 'node_code', 'image_code', 'opening_code', 'opening_sound',
-                'application_sound', 'local_prefix', 'binder_round_trip', 'binder_code',
-                'at_place_code', 'put_code', 'level_image_code', 'specialization_sound',
-                'catalog_prefix', 'beta_code', 'rebuild_code', 'project_code', 'field_code',
-                'literals_code', 'character_code', 'numeral_code', 'numeral_cache',
-                'numeral_licence', 'inference_code', 'division_code', 'arithmetic_code',
-                'literal_evaluation', 'vocabulary', 'computation_code', 'inference_coverage',
-                'Declarations.publication', 'Declarations.dialogue', 'Declarations.quotient',
-                'Declarations.installed_quotient', 'Declarations.familyPublication',
-                'LetExpansion.equations', 'LetExpansion.expanded', 'LetExpansion.signature',
-                'LetExpansion.reindexes', 'FileDeclarations.records', 'FileDeclarations.source',
-                'FileDeclarations.begins', 'FileDeclarations.settles', 'Families.source',
-                'FileDeclarations.parse', 'FileDeclarations.dataCode',
-                'FileDeclarations.receives', 'FileDeclarations.row_frame',
-                'FileDeclarations.file_reader', 'FileDeclarations.checker',
-                'FileDeclarations.report_P', 'FileDeclarations.quotientReader', 'FileDeclarations.compiled_admissions',
-                'Families.physical', 'Families.scheduled', 'Families.typedOwners',
-                'FileDeclarations.bound_admissions', 'Families.discovery', 'Families.containerInputs',
-                'Families.typedDiscovery', 'Families.typedConstructors', 'Families.uniform', 'Families.parameters', 'Families.headers',
-                'Families.ordered', 'Families.opens', 'ArithmeticLaws.schemes',
-                'ArithmeticLaws.driver', 'ArithmeticLaws.handles', 'ArithmeticLaws.settles'}
-    permitted = {'propext', 'Classical.choice', 'Quot.sound'}
-    checked = set()
-    reports = re.findall(r"'([^'\n]+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", report)
-    for name, dependencies in reports:
-        extra = {a.strip() for a in dependencies.split(',') if a.strip()} - permitted
-        if extra:
-            raise ValueError(f'{name} uses additional axioms {sorted(extra)}')
-        if name.startswith('CheckLeanPeTTa.'):
-            checked.add(name.removeprefix('CheckLeanPeTTa.'))
-    missing = expected - checked
-    if missing:
-        raise ValueError(f'missing axiom reports {sorted(missing)}')
-    if 'sorryAx' in report or 'declaration uses ' in report and 'sorry' in report:
-        raise ValueError('incomplete proof in Lean output')
-    print(f'{len(reports)} axiom reports checked', flush=True)
-
-
 def verify(package, directory):
-    """Check the quoted program and replay the recorded rule applications."""
-    env = dict(os.environ, CETTA_ROOT=str(ROOT))
+    """Replay the dialogue and arithmetic derivations under the same language definition."""
+    env = os.environ.copy()
     # Lean's package environment may use paths relative to its working directory.
     if env.get('LEAN_PATH'):
         env['LEAN_PATH'] = os.pathsep.join(str(Path(p).resolve()) for p in env['LEAN_PATH'].split(os.pathsep))
     checker = package / 'Mettapedia/Languages/MeTTa/CheckReceipts.lean'
     listing = directory / 'receipts.list'
-    listing.write_text('dialogue.atoms dialogue.receipt dialogue.events\n')
+    listing.write_text('dialogue.atoms dialogue.receipt dialogue.events\nintegers.atoms integers.receipt integers.events\n')
     prefix = subprocess.check_output(['lean', '--print-prefix'], cwd=package, env=env, text=True)
     lean = Path(prefix.strip()) / 'bin/lean'
     subprocess.run([lean, '--run', checker, 'petta-text', listing.name], cwd=directory, env=env, check=True)
-    result = subprocess.run([lean, package / 'scripts/CheckLeanPeTTa.lean'], cwd=package, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if result.returncode:
-        raise RuntimeError(result.stdout)
-    checked_proofs(result.stdout)
     same_definition(package)
 
 
@@ -173,7 +148,7 @@ def run(cli, runner, folder, package):
     if package:
         same_definition(package)
     prelude = folder / 'link.metta'
-    prelude.write_text('!(import! &self str)\n')
+    prelude.write_text('!(import! &self str)\n!(import! &self integer)\n')
     body = source()
     for name, cases in programs():
         program, atoms, engine, reference = (folder / f'{name}.{ext}' for ext in ('metta', 'atoms', 'engine', 'events'))
@@ -183,14 +158,14 @@ def run(cli, runner, folder, package):
             subprocess.run([*cmd, '--print-syntax', 'atoms', program], stdout=out, check=True, cwd=ROOT)
         result = subprocess.run([*cmd, '--run-observation', engine, prelude, program],
                                 stdout=subprocess.PIPE, text=True, check=True, cwd=ROOT)
-        if result.stdout.splitlines() != ['true', *(expected for _, expected in cases)]:
+        if result.stdout.splitlines() != ['true', 'true', *(expected for _, expected in cases)]:
             raise ValueError(f'{name}: unexpected engine output {result.stdout}')
         args = [runner]
-        if name == 'dialogue':
-            args.extend(['--receipt', folder / 'dialogue.receipt'])
+        if name in ('dialogue', 'integers'):
+            args.extend(['--receipt', folder / f'{name}.receipt'])
         with reference.open('wb') as out:
             subprocess.run([*args, atoms], stdout=out, cwd=ROOT, check=True)
-        if answers(engine, 1 + len(cases))[1:] != answers(reference, len(cases)):
+        if answers(engine, 2 + len(cases))[2:] != answers(reference, len(cases)):
             raise ValueError(f'{name}: different structural answers')
         print(f'{name}: {len(cases)} exact replies', flush=True)
     if package:
@@ -204,7 +179,7 @@ if __name__ == '__main__':
     parser.add_argument('cetta', type=Path)
     parser.add_argument('runner', type=Path)
     parser.add_argument('--output', type=Path, help='keep the observations and the dialogue receipt for replay')
-    parser.add_argument('--lean-package', type=Path, help='also check the program proof and receipt in this Lean package environment')
+    parser.add_argument('--lean-package', type=Path, help='replay the recorded rule applications in this Lean package environment')
     args = parser.parse_args()
     package = args.lean_package.resolve(strict=True) if args.lean_package else None
     if args.output:

@@ -51,6 +51,25 @@
   33: a parameter span ignores its inner binders
   34: a parameter span does not lower outer indices */
 
+/* A failure after refused memory says nothing about the terms. */
+static bool abt_memory_refused(void) {
+    return cetta_native_memory_failed && cetta_native_memory_failed();
+}
+
+/* Room for twice as many items, which first leave their inline storage.
+ * NULL without memory, and then the items are where they were. */
+static void *abt_grow(void *items, const void *inline_items, size_t len,
+                      size_t *cap, size_t item_size) {
+    if (*cap > SIZE_MAX / 2u / item_size) return NULL;
+    size_t bytes = *cap * 2u * item_size;
+    void *next = items == inline_items
+        ? cetta_malloc(bytes) : cetta_realloc(items, bytes);
+    if (!next) return NULL;
+    if (items == inline_items) memcpy(next, inline_items, len * item_size);
+    *cap *= 2u;
+    return next;
+}
+
 void abt_signature_init(AbtSignature *signature) {
     signature->entries = NULL;
     signature->len = 0;
@@ -110,6 +129,21 @@ const AbtSignatureEntry *abt_signature_lookup(const AbtSignature *signature,
 static bool abt_entries_overlap(const AbtSignatureEntry *left,
                                 const AbtSignatureEntry *right);
 
+/* Room for one more entry. */
+static bool abt_signature_reserve(AbtSignature *signature) {
+    if (signature->len < signature->cap) return true;
+    uint32_t next_cap = signature->cap ? signature->cap * 2u : 16u;
+    if (next_cap < signature->cap ||
+        (size_t)next_cap > SIZE_MAX / sizeof(*signature->entries))
+        return false;
+    AbtSignatureEntry *next = cetta_realloc(
+        signature->entries, sizeof(*next) * (size_t)next_cap);
+    if (!next) return false;
+    signature->entries = next;
+    signature->cap = next_cap;
+    return true;
+}
+
 bool abt_signature_add_fixed(AbtSignature *signature, SymbolId head,
                              uint32_t arity, const uint32_t *depths) {
     if (!signature || head == SYMBOL_ID_NONE || (arity > 0u && !depths) ||
@@ -125,16 +159,7 @@ bool abt_signature_add_fixed(AbtSignature *signature, SymbolId head,
         if (signature->entries[i].kind != ABT_ENTRY_FIXED &&
             abt_entries_overlap(&signature->entries[i], &probe))
             return false;
-    if (signature->len == signature->cap) {
-        uint32_t next_cap = signature->cap ? signature->cap * 2u : 16u;
-        if (next_cap < signature->cap ||
-            (size_t)next_cap > SIZE_MAX / sizeof(*signature->entries))
-            return false;
-        signature->entries = cetta_realloc(
-            signature->entries,
-            sizeof(*signature->entries) * (size_t)next_cap);
-        signature->cap = next_cap;
-    }
+    if (!abt_signature_reserve(signature)) return false;
     AbtSignatureEntry *entry = &signature->entries[signature->len];
     memset(entry, 0, sizeof(*entry));
     entry->kind = ABT_ENTRY_FIXED;
@@ -143,6 +168,7 @@ bool abt_signature_add_fixed(AbtSignature *signature, SymbolId head,
     entry->arity = arity;
     entry->depths = arity
         ? cetta_malloc(sizeof(*entry->depths) * (size_t)arity) : NULL;
+    if (arity && !entry->depths) return false;
     if (arity)
         memcpy(entry->depths, depths, sizeof(*entry->depths) * (size_t)arity);
     signature->len++;
@@ -257,6 +283,7 @@ static bool abt_parse_head_prefix(Atom *head, Atom ***prefix_out,
     *len_out = 0u;
     if (head && head->kind == ATOM_SYMBOL) {
         Atom **prefix = cetta_malloc(sizeof(*prefix));
+        if (!prefix) return false;
         prefix[0] = head;
         *prefix_out = prefix;
         *len_out = 1u;
@@ -270,6 +297,7 @@ static bool abt_parse_head_prefix(Atom *head, Atom ***prefix_out,
     for (uint32_t i = 0; i < len; i++)
         if (!abt_closed_atom(head->expr.elems[i + 1u])) return false;
     Atom **prefix = cetta_malloc(sizeof(*prefix) * (size_t)len);
+    if (!prefix) return false;
     for (uint32_t i = 0; i < len; i++) prefix[i] = head->expr.elems[i + 1u];
     *prefix_out = prefix;
     *len_out = len;
@@ -324,6 +352,7 @@ static bool abt_parse_scopes(Atom *scope_expr, Atom *const *fields,
         return false;
     uint32_t count = (uint32_t)(scope_expr->expr.len - 1u);
     AbtEachScope *each = cetta_malloc(sizeof(*each) * (size_t)count);
+    if (!each) return false;
     uint32_t each_len = 0u;
     for (uint32_t i = 0; i < count; i++) {
         Atom *item = scope_expr->expr.elems[i + 1u];
@@ -368,16 +397,7 @@ static bool abt_signature_push_entry(AbtSignature *signature,
                                      AbtSignatureEntry *entry) {
     for (uint32_t i = 0; i < signature->len; i++)
         if (abt_entries_overlap(&signature->entries[i], entry)) return false;
-    if (signature->len == signature->cap) {
-        uint32_t next_cap = signature->cap ? signature->cap * 2u : 16u;
-        if (next_cap < signature->cap ||
-            (size_t)next_cap > SIZE_MAX / sizeof(*signature->entries))
-            return false;
-        signature->entries = cetta_realloc(
-            signature->entries,
-            sizeof(*signature->entries) * (size_t)next_cap);
-        signature->cap = next_cap;
-    }
+    if (!abt_signature_reserve(signature)) return false;
     signature->entries[signature->len++] = *entry;
     signature->in_term_binders++;
     return true;
@@ -405,6 +425,7 @@ static bool abt_signature_add_named_decl(AbtSignature *signature,
     entry.arity = arity;
     entry.scoped = arity ? cetta_malloc(sizeof(*entry.scoped) * (size_t)arity)
                          : NULL;
+    if (arity && !entry.scoped) goto fail;
     for (uint32_t i = 0; i < arity; i++) entry.scoped[i] = false;
 
     bool telescope = abt_expr_head(decl, "BindTelescope", 3u);
@@ -498,6 +519,7 @@ static bool abt_signature_add_names(AbtSignature *signature, Atom *names) {
         return false;
     uint32_t count = (uint32_t)(names->expr.len - 1u);
     AbtNameClass *classes = cetta_malloc(sizeof(*classes) * (size_t)count);
+    if (!classes) return false;
     for (uint32_t i = 0; i < count; i++) {
         if (!abt_parse_name_class(names->expr.elems[i + 1u], &classes[i])) {
             for (uint32_t j = 0; j <= i; j++) free(classes[j].prefix);
@@ -532,8 +554,8 @@ bool abt_signature_add_decl(AbtSignature *signature, Atom *declaration) {
         ? cetta_malloc(sizeof(*depths) * (size_t)arity) : NULL;
     bool *seen = arity
         ? cetta_malloc(sizeof(*seen) * (size_t)arity) : NULL;
-    bool ok = true;
-    for (uint32_t i = 0; i < arity; i++) {
+    bool ok = !arity || (fields && depths && seen);
+    for (uint32_t i = 0; ok && i < arity; i++) {
         Atom *field = field_expr->expr.elems[i + 1u];
         fields[i] = field;
         depths[i] = 0u;
@@ -635,17 +657,20 @@ bool abt_signature_add_set(AbtSignature *signature, Atom *set) {
     return true;
 }
 
+/* The expressions a traversal has entered. Meeting an active one again is a
+ * cycle. One that was left is done for the depth it was entered at, so a
+ * shared subterm need not be walked once for each path to it. */
 typedef struct {
     Atom *term;
-    uint8_t state; /* 0 empty, 1 active, 2 tombstone */
+    uint64_t depth;
+    bool active;
 } AbtActiveSlot;
 
 typedef struct {
     AbtActiveSlot inline_slots[32];
     AbtActiveSlot *slots;
     size_t cap;
-    size_t active;
-    size_t tombstones;
+    size_t used;
 } AbtActiveSet;
 
 static size_t abt_pointer_hash(Atom *term) {
@@ -659,8 +684,7 @@ static size_t abt_pointer_hash(Atom *term) {
 static void abt_active_init(AbtActiveSet *set) {
     set->slots = set->inline_slots;
     set->cap = sizeof(set->inline_slots) / sizeof(set->inline_slots[0]);
-    set->active = 0;
-    set->tombstones = 0;
+    set->used = 0;
     memset(set->slots, 0, sizeof(set->inline_slots));
 }
 
@@ -668,84 +692,58 @@ static void abt_active_free(AbtActiveSet *set) {
     if (set->slots != set->inline_slots) free(set->slots);
 }
 
-static bool abt_active_rehash(AbtActiveSet *set, size_t new_cap) {
-    if (new_cap < 32u || new_cap > SIZE_MAX / sizeof(*set->slots)) return false;
+/* The slot of term, or the empty one where it belongs. */
+static AbtActiveSlot *abt_active_slot(const AbtActiveSet *set, Atom *term) {
+    size_t mask = set->cap - 1u;
+    size_t pos = abt_pointer_hash(term) & mask;
+    while (set->slots[pos].term && set->slots[pos].term != term)
+        pos = (pos + 1u) & mask;
+    return &set->slots[pos];
+}
+
+static bool abt_active_grow(AbtActiveSet *set) {
+    if (set->cap > SIZE_MAX / 2u / sizeof(*set->slots)) return false;
     AbtActiveSlot *old_slots = set->slots;
     size_t old_cap = set->cap;
-    size_t old_active = set->active;
-    AbtActiveSlot *slots = cetta_malloc(sizeof(*slots) * new_cap);
-    memset(slots, 0, sizeof(*slots) * new_cap);
-    set->slots = slots;
-    set->cap = new_cap;
-    set->active = 0;
-    set->tombstones = 0;
-    for (size_t i = 0; i < old_cap; i++) {
-        if (old_slots[i].state != 1u) continue;
-        size_t pos = abt_pointer_hash(old_slots[i].term) & (new_cap - 1u);
-        while (slots[pos].state != 0u) pos = (pos + 1u) & (new_cap - 1u);
-        slots[pos] = old_slots[i];
-        set->active++;
-    }
-    assert(set->active == old_active);
+    AbtActiveSlot *next = cetta_malloc(sizeof(*next) * old_cap * 2u);
+    if (!next) return false;
+    memset(next, 0, sizeof(*next) * old_cap * 2u);
+    set->slots = next;
+    set->cap = old_cap * 2u;
+    for (size_t i = 0; i < old_cap; i++)
+        if (old_slots[i].term)
+            *abt_active_slot(set, old_slots[i].term) = old_slots[i];
     if (old_slots != set->inline_slots) free(old_slots);
     return true;
 }
 
-static bool abt_active_enter(AbtActiveSet *set, Atom *term) {
-    size_t occupied = set->active + set->tombstones;
-    if ((occupied + 1u) * 4u >= set->cap * 3u) {
-        size_t new_cap = set->cap;
-        if ((set->active + 1u) * 4u >= set->cap * 3u) {
-            if (set->cap > SIZE_MAX / 2u) return false;
-            new_cap *= 2u;
-        }
-        if (!abt_active_rehash(set, new_cap)) return false;
-    }
-    size_t mask = set->cap - 1u;
-    size_t pos = abt_pointer_hash(term) & mask;
-    AbtActiveSlot *first_tombstone = NULL;
-    for (;;) {
-        AbtActiveSlot *slot = &set->slots[pos];
-        if (slot->state == 0u) {
-            slot = first_tombstone ? first_tombstone : slot;
-            if (slot->state == 2u) set->tombstones--;
-            slot->term = term;
-            slot->state = 1u;
-            set->active++;
-            return true;
-        }
-        if (slot->term == term) {
-            if (slot->state == 1u) return false;
-            set->tombstones--;
-            slot->state = 1u;
-            set->active++;
-            return true;
-        }
-        if (slot->state == 2u && !first_tombstone) first_tombstone = slot;
-        pos = (pos + 1u) & mask;
-    }
+static bool abt_active_enter(AbtActiveSet *set, Atom *term, uint64_t depth) {
+    if ((set->used + 1u) * 4u >= set->cap * 3u && !abt_active_grow(set))
+        return false;
+    AbtActiveSlot *slot = abt_active_slot(set, term);
+    if (slot->active) return false;
+    if (!slot->term) set->used++;
+    *slot = (AbtActiveSlot){term, depth, true};
+    return true;
 }
 
 static void abt_active_leave(AbtActiveSet *set, Atom *term) {
-    size_t mask = set->cap - 1u;
-    size_t pos = abt_pointer_hash(term) & mask;
-    for (;;) {
-        AbtActiveSlot *slot = &set->slots[pos];
-        assert(slot->state != 0u);
-        if (slot->state == 1u && slot->term == term) {
-            slot->state = 2u;
-            set->active--;
-            set->tombstones++;
-            return;
-        }
-        pos = (pos + 1u) & mask;
-    }
+    AbtActiveSlot *slot = abt_active_slot(set, term);
+    assert(slot->active);
+    slot->active = false;
+}
+
+/* Whether term was left at this depth or a smaller one. */
+static bool abt_active_done(const AbtActiveSet *set, Atom *term,
+                            uint64_t depth) {
+    const AbtActiveSlot *slot = abt_active_slot(set, term);
+    return slot->term && !slot->active && slot->depth <= depth;
 }
 
 typedef struct {
     Atom *term;
     uint64_t depth;
-    Atom *result;
+    void *result;
 } AbtTransformMemoSlot;
 
 typedef struct {
@@ -777,7 +775,7 @@ static void abt_transform_memo_free(AbtTransformMemo *memo) {
     if (memo->slots != memo->inline_slots) free(memo->slots);
 }
 
-static Atom *abt_transform_memo_lookup(const AbtTransformMemo *memo,
+static void *abt_transform_memo_lookup(const AbtTransformMemo *memo,
                                        Atom *term, uint64_t depth) {
     if (CETTA_ABT_MUTATION == 18) depth = 0u;
     size_t mask = memo->cap - 1u;
@@ -798,6 +796,7 @@ static bool abt_transform_memo_grow(AbtTransformMemo *memo) {
     size_t next_cap = old_cap * 2u;
     AbtTransformMemoSlot *old_slots = memo->slots;
     AbtTransformMemoSlot *next = cetta_malloc(sizeof(*next) * next_cap);
+    if (!next) return false;
     memset(next, 0, sizeof(*next) * next_cap);
     memo->slots = next;
     memo->cap = next_cap;
@@ -816,7 +815,7 @@ static bool abt_transform_memo_grow(AbtTransformMemo *memo) {
 }
 
 static bool abt_transform_memo_store(AbtTransformMemo *memo, Atom *term,
-                                     uint64_t depth, Atom *result) {
+                                     uint64_t depth, void *result) {
     if (!term || !result) return false;
     if (CETTA_ABT_MUTATION == 18) depth = 0u;
     if ((memo->used + 1u) * 4u >= memo->cap * 3u &&
@@ -898,20 +897,10 @@ static void abt_tasks_free(AbtTaskStack *stack) {
 
 static bool abt_task_push(AbtTaskStack *stack, AbtTask task) {
     if (stack->len == stack->cap) {
-        if (stack->cap > SIZE_MAX / 2u ||
-            stack->cap * 2u > SIZE_MAX / sizeof(*stack->tasks))
-            return false;
-        size_t next_cap = stack->cap * 2u;
-        if (stack->tasks == stack->inline_tasks) {
-            AbtTask *next = cetta_malloc(sizeof(*next) * next_cap);
-            memcpy(next, stack->inline_tasks,
-                   sizeof(*next) * stack->len);
-            stack->tasks = next;
-        } else {
-            stack->tasks = cetta_realloc(
-                stack->tasks, sizeof(*stack->tasks) * next_cap);
-        }
-        stack->cap = next_cap;
+        AbtTask *next = abt_grow(stack->tasks, stack->inline_tasks, stack->len,
+                                 &stack->cap, sizeof(*next));
+        if (!next) return false;
+        stack->tasks = next;
     }
     stack->tasks[stack->len++] = task;
     return true;
@@ -970,8 +959,9 @@ static bool abt_closed_stable_graph(Atom *root) {
         if (!current || current->kind == ATOM_VAR ||
             (current->flags & ATOM_FLAG_HASH_STABLE) == 0u)
             goto fail;
-        if (current->kind != ATOM_EXPR) continue;
-        if (!abt_active_enter(&active, current) ||
+        if (current->kind != ATOM_EXPR ||
+            abt_active_done(&active, current, 0u)) continue;
+        if (!abt_active_enter(&active, current, 0u) ||
             !abt_task_push(&stack, (AbtTask){
                 ABT_TASK_BUILD, current, 0u, NULL, NULL}))
             goto fail;
@@ -1014,10 +1004,16 @@ static int abt_idx_index(Atom *term, uint64_t *index) {
     return abt_idx_form(term, index);
 }
 
-static Atom *abt_make_idx(Arena *arena, uint64_t index) {
+/* (head index) */
+static Atom *abt_make_indexed(Arena *arena, const char *head, uint64_t index) {
     if (index > INT64_MAX) return NULL;
-    return atom_expr2(
-        arena, atom_symbol(arena, "idx"), atom_int(arena, (int64_t)index));
+    Atom *name = atom_symbol(arena, head);
+    Atom *number = atom_int(arena, (int64_t)index);
+    return name && number ? atom_expr2(arena, name, number) : NULL;
+}
+
+static Atom *abt_make_idx(Arena *arena, uint64_t index) {
+    return abt_make_indexed(arena, "idx", index);
 }
 
 static bool abt_depth_add(uint64_t depth, uint32_t increment,
@@ -1113,6 +1109,14 @@ static Atom *abt_transform_var(const AbtSignature *signature, Arena *arena,
     return NULL;
 }
 
+static uint32_t abt_entry_max_depth(const AbtSignatureEntry *entry) {
+    uint32_t maximum = 0u;
+    if (!entry) return maximum;
+    for (uint32_t i = 0; i < entry->arity; i++)
+        if (entry->depths[i] > maximum) maximum = entry->depths[i];
+    return maximum;
+}
+
 static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
                                 const AbtTransform *transform, Atom *term) {
     if (!signature || !arena || !transform || !term ||
@@ -1130,6 +1134,12 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         !abt_key_admitted(signature, transform->replacement))
         return NULL;
 
+    /* Closing and binding look for a name. Every other kind changes nothing
+     * but indices. */
+    Atom *name = transform->kind == ABT_TRANSFORM_CLOSE ||
+                 (transform->kind == ABT_TRANSFORM_BIND &&
+                  CETTA_ABT_MUTATION != 23)
+        ? transform->replacement : NULL;
     Atom *result = NULL;
     AbtTaskStack stack;
     AbtActiveSet active;
@@ -1162,17 +1172,17 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         }
 
         Atom *current = task.term;
+        if (!name && !atom_may_mention_binder(current)) {
+            *task.destination = current;
+            continue;
+        }
         Atom *memoized = abt_transform_memo_lookup(
             &memo, current, task.depth);
         if (memoized) {
             *task.destination = memoized;
             continue;
         }
-        if ((transform->kind == ABT_TRANSFORM_CLOSE ||
-             transform->kind == ABT_TRANSFORM_BIND) &&
-            !(CETTA_ABT_MUTATION == 23 &&
-              transform->kind == ABT_TRANSFORM_BIND) &&
-            atom_eq(current, transform->replacement)) {
+        if (name && atom_eq(current, name)) {
             *task.destination = abt_make_idx(arena, task.depth);
             if (!*task.destination || !abt_transform_memo_store(
                     &memo, current, task.depth, *task.destination))
@@ -1188,8 +1198,8 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             Atom **outer = arena_alloc(arena, sizeof(*outer) * 2u);
             Atom **inner = arena_alloc(arena, sizeof(*inner) * 2u);
             if (!outer || !inner ||
-                !abt_active_enter(&active, current) ||
-                !abt_active_enter(&active, quoted))
+                !abt_active_enter(&active, current, task.depth) ||
+                !abt_active_enter(&active, quoted, task.depth))
                 goto fail;
             outer[0] = current->expr.elems[0];
             inner[0] = quoted->expr.elems[0];
@@ -1236,13 +1246,14 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             *task.destination = current;
             continue;
         }
-        if (!abt_active_enter(&active, current) ||
+        if (!abt_active_enter(&active, current, task.depth) ||
             !cetta_expr_len_mul_fits_size(current->expr.len, sizeof(Atom *)))
             goto fail;
         Atom **elems = current->expr.len
             ? arena_alloc(arena, sizeof(*elems) * (size_t)current->expr.len)
             : NULL;
-        if (!abt_task_push(&stack, (AbtTask){
+        if ((current->expr.len && !elems) ||
+            !abt_task_push(&stack, (AbtTask){
                 ABT_TASK_BUILD, current, task.depth, task.destination, elems}))
             goto fail;
 
@@ -1255,7 +1266,12 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             arity = (uint32_t)(current->expr.len - 1u);
             entry = abt_signature_lookup(
                 signature, atom_symbol_current_id(current->expr.elems[0]), arity);
-            elems[0] = current->expr.elems[0];
+            /* The name is a use in operator position too, unless the
+             * signature declares it as a binder of this arity. */
+            elems[0] = name && atom_eq(current->expr.elems[0], name) &&
+                       abt_entry_max_depth(entry) == 0u
+                ? abt_make_idx(arena, task.depth) : current->expr.elems[0];
+            if (!elems[0]) goto fail;
         }
         /* In each traversal the loop includes child zero exactly when
          * it is a term. A symbolic head has already been handled here. */
@@ -1390,14 +1406,6 @@ Atom *abt_subst_sealed(const AbtSignature *signature, Arena *arena,
     return abt_transform_term(signature, arena, &transform, term);
 }
 
-static uint32_t abt_entry_max_depth(const AbtSignatureEntry *entry) {
-    uint32_t maximum = 0u;
-    if (!entry) return maximum;
-    for (uint32_t i = 0; i < entry->arity; i++)
-        if (entry->depths[i] > maximum) maximum = entry->depths[i];
-    return maximum;
-}
-
 /* 0 is not a generated name, 1 is a canonical a<decimal> name, and -1 is
    syntactically generated but outside the representable counter range. */
 static int abt_generated_name_index(SymbolId symbol, uint64_t *index) {
@@ -1510,19 +1518,10 @@ static void abt_print_stack_free(AbtPrintStack *stack) {
 
 static bool abt_print_stack_push(AbtPrintStack *stack, AbtPrintTask task) {
     if (stack->len == stack->cap) {
-        if (stack->cap > SIZE_MAX / 2u ||
-            stack->cap * 2u > SIZE_MAX / sizeof(*stack->tasks))
-            return false;
-        size_t next_cap = stack->cap * 2u;
-        if (stack->tasks == stack->inline_tasks) {
-            AbtPrintTask *next = cetta_malloc(sizeof(*next) * next_cap);
-            memcpy(next, stack->inline_tasks, sizeof(*next) * stack->len);
-            stack->tasks = next;
-        } else {
-            stack->tasks = cetta_realloc(
-                stack->tasks, sizeof(*stack->tasks) * next_cap);
-        }
-        stack->cap = next_cap;
+        AbtPrintTask *next = abt_grow(stack->tasks, stack->inline_tasks, stack->len,
+                                      &stack->cap, sizeof(*next));
+        if (!next) return false;
+        stack->tasks = next;
     }
     stack->tasks[stack->len++] = task;
     return true;
@@ -1603,7 +1602,7 @@ Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term) {
         if (current->expr.len > 0u &&
             atom_is_symbol(current->expr.elems[0], "ABTBind"))
             goto fail;
-        if (!abt_active_enter(&active, current)) goto fail;
+        if (!abt_active_enter(&active, current, task.depth)) goto fail;
 
         bool symbolic_head = current->expr.len > 0u &&
             current->expr.elems[0]->kind == ATOM_SYMBOL;
@@ -1627,6 +1626,7 @@ Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term) {
         Atom **elems = result_len
             ? arena_alloc(arena, sizeof(*elems) * (size_t)result_len)
             : NULL;
+        if (result_len && !elems) goto fail;
         if (wrapped) {
             if ((uint64_t)binder_count + 1u > UINT64_MAX ||
                 !cetta_expr_len_mul_fits_size(
@@ -1634,6 +1634,7 @@ Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term) {
                 goto fail;
             Atom **names = arena_alloc(
                 arena, sizeof(*names) * ((size_t)binder_count + 1u));
+            if (!names) goto fail;
             names[0] = atom_symbol(arena, "Binders");
             for (uint32_t i = 0u; i < binder_count; i++) {
                 if (task.depth > UINT64_MAX - (uint64_t)i ||
@@ -1647,6 +1648,7 @@ Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term) {
             elems[1] = current->expr.elems[0];
             elems[2] = atom_expr(
                 arena, names, (CettaExprLen)binder_count + 1u);
+            if (!names[0] || !elems[0] || !elems[2]) goto fail;
         } else if (symbolic_head) {
             elems[0] = current->expr.elems[0];
         }
@@ -1687,6 +1689,7 @@ struct AbtNameBinding {
     Atom *name;
     uint64_t level;
     AbtNameBinding *previous_same;
+    AbtNameBinding *outer;
 };
 
 typedef struct {
@@ -1700,6 +1703,11 @@ typedef struct {
     size_t cap;
     size_t used;
     uint64_t depth;
+    AbtNameBinding *innermost;
+    /* The binding of a name directly inside another binding is made once.
+     * So one innermost binding stands for one scope, however often a path
+     * to a shared term enters it. */
+    AbtTransformMemo bindings;
 } AbtNameEnv;
 
 static size_t abt_name_hash(Atom *name) {
@@ -1711,10 +1719,13 @@ static void abt_name_env_init(AbtNameEnv *env) {
     env->cap = sizeof(env->inline_slots) / sizeof(env->inline_slots[0]);
     env->used = 0u;
     env->depth = 0u;
+    env->innermost = NULL;
+    abt_transform_memo_init(&env->bindings);
     memset(env->slots, 0, sizeof(env->inline_slots));
 }
 
 static void abt_name_env_free(AbtNameEnv *env) {
+    abt_transform_memo_free(&env->bindings);
     if (env->slots != env->inline_slots) free(env->slots);
 }
 
@@ -1726,6 +1737,7 @@ static bool abt_name_env_grow(AbtNameEnv *env) {
     size_t next_cap = old_cap * 2u;
     AbtNameSlot *old_slots = env->slots;
     AbtNameSlot *next = cetta_malloc(sizeof(*next) * next_cap);
+    if (!next) return false;
     memset(next, 0, sizeof(*next) * next_cap);
     env->slots = next;
     env->cap = next_cap;
@@ -1769,12 +1781,18 @@ static bool abt_name_env_enter(AbtNameEnv *env, Arena *arena,
         Atom *name = names->expr.elems[i + 1u];
         AbtNameSlot *slot = abt_name_env_slot(env, name, true);
         if (!slot) return false;
-        AbtNameBinding *binding = arena_alloc(arena, sizeof(*binding));
-        if (!binding) return false;
-        binding->name = name;
-        binding->level = env->depth;
-        binding->previous_same = slot->top;
-        slot->top = binding;
+        uint64_t outer = (uint64_t)(uintptr_t)env->innermost;
+        AbtNameBinding *binding =
+            abt_transform_memo_lookup(&env->bindings, slot->name, outer);
+        if (!binding) {
+            binding = arena_alloc(arena, sizeof(*binding));
+            if (!binding || !abt_transform_memo_store(
+                    &env->bindings, slot->name, outer, binding))
+                return false;
+            *binding = (AbtNameBinding){
+                name, env->depth, slot->top, env->innermost};
+        }
+        slot->top = env->innermost = binding;
         env->depth++;
     }
     return true;
@@ -1790,6 +1808,7 @@ static bool abt_name_env_leave(AbtNameEnv *env, Atom *names,
         if (!slot || !slot->top || !atom_eq(slot->top->name, name) ||
             slot->top->level != env->depth)
             return false;
+        env->innermost = slot->top->outer;
         slot->top = slot->top->previous_same;
     }
     return true;
@@ -1837,19 +1856,10 @@ static void abt_parse_stack_free(AbtParseStack *stack) {
 
 static bool abt_parse_stack_push(AbtParseStack *stack, AbtParseTask task) {
     if (stack->len == stack->cap) {
-        if (stack->cap > SIZE_MAX / 2u ||
-            stack->cap * 2u > SIZE_MAX / sizeof(*stack->tasks))
-            return false;
-        size_t next_cap = stack->cap * 2u;
-        if (stack->tasks == stack->inline_tasks) {
-            AbtParseTask *next = cetta_malloc(sizeof(*next) * next_cap);
-            memcpy(next, stack->inline_tasks, sizeof(*next) * stack->len);
-            stack->tasks = next;
-        } else {
-            stack->tasks = cetta_realloc(
-                stack->tasks, sizeof(*stack->tasks) * next_cap);
-        }
-        stack->cap = next_cap;
+        AbtParseTask *next = abt_grow(stack->tasks, stack->inline_tasks, stack->len,
+                                      &stack->cap, sizeof(*next));
+        if (!next) return false;
+        stack->tasks = next;
     }
     stack->tasks[stack->len++] = task;
     return true;
@@ -1882,9 +1892,11 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
     Atom *result = NULL;
     AbtParseStack stack;
     AbtActiveSet active;
+    AbtTransformMemo memo;
     AbtNameEnv env;
     abt_parse_stack_init(&stack);
     abt_active_init(&active);
+    abt_transform_memo_init(&memo);
     abt_name_env_init(&env);
     if (!abt_parse_stack_push(&stack, (AbtParseTask){
             ABT_PARSE_VISIT, syntax, &result, NULL, NULL, 0u, 0u}))
@@ -1917,7 +1929,9 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
             } else {
                 built = atom_expr(arena, task.elems, task.result_len);
             }
-            if (!built) goto fail;
+            if (!built || !abt_transform_memo_store(&memo, task.term,
+                    (uint64_t)(uintptr_t)env.innermost, built))
+                goto fail;
             *task.destination = built;
             abt_active_leave(&active, task.term);
             continue;
@@ -1945,6 +1959,12 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
         }
         uint64_t forbidden_index = 0u;
         if (abt_idx_index(current, &forbidden_index) != 0) goto fail;
+        Atom *memoized = abt_transform_memo_lookup(
+            &memo, current, (uint64_t)(uintptr_t)env.innermost);
+        if (memoized) {
+            *task.destination = memoized;
+            continue;
+        }
 
         if (expand) {
             current = expand(arena, current, context);
@@ -1964,7 +1984,7 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
             Atom *names = current->expr.elems[2];
             if (!entry || binder_count == 0u ||
                 !abt_parse_binders(names, binder_count) ||
-                !abt_active_enter(&active, task.term) ||
+                !abt_active_enter(&active, task.term, 0u) ||
                 !cetta_expr_len_mul_fits_size(
                     (CettaExprLen)arity + 1u, sizeof(Atom *)))
                 goto fail;
@@ -2007,7 +2027,7 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
                 (uint32_t)(current->expr.len - 1u));
             if (abt_entry_max_depth(entry) > 0u) goto fail;
         }
-        if (!abt_active_enter(&active, current) ||
+        if (!abt_active_enter(&active, current, 0u) ||
             !cetta_expr_len_mul_fits_size(current->expr.len, sizeof(Atom *)))
             goto fail;
         Atom **elems = current->expr.len
@@ -2028,15 +2048,17 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
     }
 
     if (env.depth != 0u || !result ||
-        !abt_scope_check(signature, 0u, result))
+        !abt_scope_check(signature, 0u, result) || abt_memory_refused())
         goto fail;
     abt_name_env_free(&env);
+    abt_transform_memo_free(&memo);
     abt_active_free(&active);
     abt_parse_stack_free(&stack);
     return result;
 
 fail:
     abt_name_env_free(&env);
+    abt_transform_memo_free(&memo);
     abt_active_free(&active);
     abt_parse_stack_free(&stack);
     return NULL;
@@ -2045,12 +2067,11 @@ fail:
 static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth,
                           Atom *term, bool *has_notation) {
     if (!signature || !term || signature->in_term_binders > 0u) return false;
+    if (!atom_may_mention_binder(term)) return true;
     AbtTaskStack stack;
     AbtActiveSet active;
-    AbtTransformMemo checked;
     abt_tasks_init(&stack);
     abt_active_init(&active);
-    abt_transform_memo_init(&checked);
     if (!abt_task_push(&stack, (AbtTask){
             ABT_TASK_VISIT, term, initial_depth, NULL, NULL}))
         goto fail;
@@ -2058,21 +2079,16 @@ static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth
         AbtTask task = stack.tasks[--stack.len];
         if (task.kind == ABT_TASK_BUILD) {
             abt_active_leave(&active, task.term);
-            /* Only completed subtrees may be reused. An active recurrence
-               remains an invalid cycle, including beneath a binder. */
-            if (!abt_transform_memo_store(
-                    &checked, task.term, task.depth, task.term))
-                goto fail;
             continue;
         }
-        if (abt_transform_memo_lookup(&checked, task.term, task.depth))
-            continue;
         uint64_t variable = 0;
         int var_status = abt_idx_index(task.term, &variable);
         if (var_status < 0 || (var_status > 0 && variable >= task.depth))
             goto fail;
-        if (var_status > 0 || task.term->kind != ATOM_EXPR) continue;
-        if (!abt_active_enter(&active, task.term) ||
+        /* A term in scope here is in scope under more binders as well. */
+        if (var_status > 0 || task.term->kind != ATOM_EXPR ||
+            abt_active_done(&active, task.term, task.depth)) continue;
+        if (!abt_active_enter(&active, task.term, task.depth) ||
             !abt_task_push(&stack, (AbtTask){
                 ABT_TASK_BUILD, task.term, task.depth, NULL, NULL}))
             goto fail;
@@ -2090,6 +2106,8 @@ static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth
         CettaExprIndex first = symbolic_head ? 1u : 0u;
         for (CettaExprIndex i = task.term->expr.len; i > first; i--) {
             CettaExprIndex child = i - 1u;
+            if (!atom_may_mention_binder(task.term->expr.elems[child]))
+                continue;
             uint32_t field_depth = entry
                 ? entry->depths[(uint32_t)(child - 1u)] : 0u;
             uint64_t child_depth = 0;
@@ -2100,13 +2118,11 @@ static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth
                 goto fail;
         }
     }
-    abt_transform_memo_free(&checked);
     abt_active_free(&active);
     abt_tasks_free(&stack);
     return true;
 
 fail:
-    abt_transform_memo_free(&checked);
     abt_active_free(&active);
     abt_tasks_free(&stack);
     return false;
@@ -2118,14 +2134,15 @@ bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
 }
 
 Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term) {
-    /* With no external notation a successful parse is the identity.
-     * Recognize that case in the scope traversal without allocating
-     * a second array of operands for each internal node. */
+    /* With no external notation a successful parse is the identity, and an
+     * index that is out of scope has no parse either. Recognize both in the
+     * scope traversal without allocating a second array of operands for
+     * each internal node. */
     bool notation = false;
     bool closed = abt_scope_scan(signature, 0, term, &notation);
-    if (closed && !notation) return term;
+    if (!notation) return closed ? term : NULL;
     Atom *read = abt_parse(signature, arena, term);
-    return read ? read : closed ? term : NULL;
+    return read ? read : closed && !abt_memory_refused() ? term : NULL;
 }
 
 typedef enum {
@@ -2145,22 +2162,19 @@ bool abt_alpha_eq(Atom *left, Atom *right) {
     AbtPairTask *tasks = inline_tasks;
     size_t len = 1u;
     size_t cap = sizeof(inline_tasks) / sizeof(inline_tasks[0]);
-    AbtActiveSet left_active;
-    AbtActiveSet right_active;
-    abt_active_init(&left_active);
-    abt_active_init(&right_active);
-    /* Equality has a pair key, not a binder-depth key.  Reuse the local
-       pointer/word table with the right pointer as its second coordinate. */
-    AbtTransformMemo completed;
-    abt_transform_memo_init(&completed);
+    /* A left side without a cycle is a finite tree, and no cyclic right
+     * side equals one. So only the left needs its active expressions. */
+    AbtActiveSet active;
+    AbtTransformMemo equal;
+    abt_active_init(&active);
+    abt_transform_memo_init(&equal);
     tasks[0] = (AbtPairTask){ABT_PAIR_VISIT, left, right};
     while (len > 0) {
         AbtPairTask task = tasks[--len];
         if (task.kind == ABT_PAIR_LEAVE) {
-            abt_active_leave(&left_active, task.left);
-            abt_active_leave(&right_active, task.right);
-            if (!abt_transform_memo_store(&completed, task.left,
-                    (uint64_t)(uintptr_t)task.right, task.left))
+            abt_active_leave(&active, task.left);
+            if (!abt_transform_memo_store(&equal, task.left,
+                    (uint64_t)(uintptr_t)task.right, task.right))
                 goto unequal;
             continue;
         }
@@ -2184,16 +2198,14 @@ bool abt_alpha_eq(Atom *left, Atom *right) {
             abt_idx_index(task.right, &right_index) < 0)
             goto unequal;
         if (task.left->expr.len != task.right->expr.len) goto unequal;
-        if (abt_transform_memo_lookup(&completed, task.left,
+        if (abt_transform_memo_lookup(&equal, task.left,
                 (uint64_t)(uintptr_t)task.right))
             continue;
 
-        /* Canonical ABTs are acyclic.  Reject recurrence on either active
-           structural path so equality itself cannot become a cycle-driven
-           memory blow-up, even when the two cyclic pointers are identical. */
-        if (!abt_active_enter(&left_active, task.left) ||
-            !abt_active_enter(&right_active, task.right))
-            goto unequal;
+        /* Canonical ABTs are acyclic.  Reject recurrence so equality itself
+           cannot become a cycle-driven memory blow-up, even when the two
+           cyclic pointers are identical. */
+        if (!abt_active_enter(&active, task.left, 0u)) goto unequal;
 
         size_t child_count = (size_t)task.left->expr.len;
         if (child_count > SIZE_MAX - 1u ||
@@ -2201,19 +2213,9 @@ bool abt_alpha_eq(Atom *left, Atom *right) {
             goto unequal;
         size_t required = child_count + 1u;
         while (len + required > cap) {
-            if (cap > SIZE_MAX / 2u ||
-                cap * 2u > SIZE_MAX / sizeof(*tasks))
-                goto unequal;
-            size_t next_cap = cap * 2u;
-            if (tasks == inline_tasks) {
-                AbtPairTask *next = cetta_malloc(sizeof(*next) * next_cap);
-                memcpy(next, inline_tasks, sizeof(*next) * len);
-                tasks = next;
-            } else {
-                tasks = cetta_realloc(
-                    tasks, sizeof(*tasks) * next_cap);
-            }
-            cap = next_cap;
+            AbtPairTask *next = abt_grow(tasks, inline_tasks, len, &cap, sizeof(*next));
+            if (!next) goto unequal;
+            tasks = next;
         }
         tasks[len++] = (AbtPairTask){
             ABT_PAIR_LEAVE, task.left, task.right};
@@ -2225,16 +2227,14 @@ bool abt_alpha_eq(Atom *left, Atom *right) {
                 task.right->expr.elems[child]};
         }
     }
-    abt_active_free(&left_active);
-    abt_active_free(&right_active);
-    abt_transform_memo_free(&completed);
+    abt_transform_memo_free(&equal);
+    abt_active_free(&active);
     if (tasks != inline_tasks) free(tasks);
     return true;
 
 unequal:
-    abt_active_free(&left_active);
-    abt_active_free(&right_active);
-    abt_transform_memo_free(&completed);
+    abt_transform_memo_free(&equal);
+    abt_active_free(&active);
     if (tasks != inline_tasks) free(tasks);
     return false;
 }
@@ -2358,9 +2358,10 @@ static Atom *abt_name_with_text(Arena *arena, Atom *name, const char *text) {
     if (name->kind == ATOM_GROUNDED) return atom_string(arena, text);
     CettaExprLen len = name->expr.len;
     Atom **elems = arena_alloc(arena, sizeof(*elems) * (size_t)len);
+    if (!elems) return NULL;
     for (CettaExprLen i = 0; i + 1u < len; i++) elems[i] = name->expr.elems[i];
     elems[len - 1u] = atom_string(arena, text);
-    return atom_expr(arena, elems, len);
+    return elems[len - 1u] ? atom_expr(arena, elems, len) : NULL;
 }
 
 /* A set of atoms under structural equality. */
@@ -2381,16 +2382,20 @@ static void abt_name_set_free(AbtNameSet *set) {
     abt_name_set_init(set);
 }
 
-static bool abt_name_set_has(const AbtNameSet *set, Atom *atom) {
-    if (set->cap == 0u) return false;
+/* The member of the set that equals atom, or NULL. */
+static Atom *abt_name_set_find(const AbtNameSet *set, Atom *atom) {
+    if (set->cap == 0u) return NULL;
     size_t mask = set->cap - 1u;
     size_t pos = (size_t)atom_hash(atom) & mask;
     for (;;) {
         Atom *slot = set->slots[pos];
-        if (!slot) return false;
-        if (atom_eq(slot, atom)) return true;
+        if (!slot || atom_eq(slot, atom)) return slot;
         pos = (pos + 1u) & mask;
     }
+}
+
+static bool abt_name_set_has(const AbtNameSet *set, Atom *atom) {
+    return abt_name_set_find(set, atom) != NULL;
 }
 
 static bool abt_name_set_add(AbtNameSet *set, Atom *atom) {
@@ -2399,6 +2404,7 @@ static bool abt_name_set_add(AbtNameSet *set, Atom *atom) {
         if (next_cap < set->cap || next_cap > SIZE_MAX / sizeof(Atom *))
             return false;
         Atom **next = cetta_malloc(sizeof(*next) * next_cap);
+        if (!next) return false;
         memset(next, 0, sizeof(*next) * next_cap);
         for (size_t i = 0; i < set->cap; i++) {
             Atom *old = set->slots[i];
@@ -2448,6 +2454,7 @@ static AbtFrame *abt_frame_new(AbtFrameBlock **pool, const AbtFrame *parent,
     if (!*pool || (*pool)->used == sizeof((*pool)->frames) /
                                        sizeof((*pool)->frames[0])) {
         AbtFrameBlock *block = cetta_malloc(sizeof(*block));
+        if (!block) return NULL;
         block->next = *pool;
         block->used = 0u;
         *pool = block;
@@ -2508,9 +2515,14 @@ typedef struct {
     size_t free_cap;
     AbtFrameBlock *frames;
     CettaFrameIdentityScope identities;
+    size_t fresh;          /* fresh names made so far, private ones too */
     Atom **receipts;
     size_t receipts_len;
     size_t receipts_cap;
+    /* The frame of a name directly inside another frame, so that one frame
+     * stands for one scope however often a shared term enters it. */
+    AbtNameSet framed;
+    AbtTransformMemo inner_frames;
 } AbtNamed;
 
 static void abt_named_init(AbtNamed *ctx, const AbtSignature *signature,
@@ -2523,6 +2535,8 @@ static void abt_named_init(AbtNamed *ctx, const AbtSignature *signature,
     abt_name_set_init(&ctx->avoid);
     abt_name_set_init(&ctx->declared);
     abt_name_set_init(&ctx->free_seen);
+    abt_name_set_init(&ctx->framed);
+    abt_transform_memo_init(&ctx->inner_frames);
 }
 
 static void abt_named_free(AbtNamed *ctx) {
@@ -2533,6 +2547,8 @@ static void abt_named_free(AbtNamed *ctx) {
     abt_name_set_free(&ctx->avoid);
     abt_name_set_free(&ctx->declared);
     abt_name_set_free(&ctx->free_seen);
+    abt_name_set_free(&ctx->framed);
+    abt_transform_memo_free(&ctx->inner_frames);
     free(ctx->free_list);
     free(ctx->receipts);
     cetta_frame_identity_scope_clear(&ctx->identities);
@@ -2545,7 +2561,9 @@ static bool abt_named_record_free(AbtNamed *ctx, Atom *name) {
     if (ctx->free_len == ctx->free_cap) {
         size_t next = ctx->free_cap ? ctx->free_cap * 2u : 16u;
         if (next > SIZE_MAX / sizeof(Atom *)) return false;
-        ctx->free_list = cetta_realloc(ctx->free_list, sizeof(Atom *) * next);
+        Atom **list = cetta_realloc(ctx->free_list, sizeof(*list) * next);
+        if (!list) return false;
+        ctx->free_list = list;
         ctx->free_cap = next;
     }
     ctx->free_list[ctx->free_len++] = name;
@@ -2555,8 +2573,11 @@ static bool abt_named_record_free(AbtNamed *ctx, Atom *name) {
 /* Logical names receive private identities. A nominal name keeps its text
    without trailing digits, followed by the smallest unused positive number. */
 static Atom *abt_named_fresh(AbtNamed *ctx, Atom *name) {
-    if (name->kind == ATOM_VAR)
-        return atom_fresh_private_var(ctx->arena, &ctx->identities, name);
+    if (name->kind == ATOM_VAR) {
+        Atom *variable = atom_fresh_private_var(ctx->arena, &ctx->identities, name);
+        if (variable) ctx->fresh++;
+        return variable;
+    }
     const char *text = NULL;
     uint32_t len = 0u;
     if (!abt_name_text(name, &text, &len)) return NULL;
@@ -2566,6 +2587,7 @@ static Atom *abt_named_fresh(AbtNamed *ctx, Atom *name) {
     if (base == 0u) base = len;
     if (len > UINT32_MAX - 24u) return NULL;
     char *buffer = cetta_malloc((size_t)base + 24u);
+    if (!buffer) return NULL;
     memcpy(buffer, text, base);
     for (uint64_t k = 1u; k != 0u; k++) {
         snprintf(buffer + base, 24u, "%llu", (unsigned long long)k);
@@ -2573,7 +2595,9 @@ static Atom *abt_named_fresh(AbtNamed *ctx, Atom *name) {
         if (!candidate) break;
         if (abt_name_set_has(&ctx->used, candidate)) continue;
         free(buffer);
-        return abt_name_set_add(&ctx->used, candidate) ? candidate : NULL;
+        if (!abt_name_set_add(&ctx->used, candidate)) return NULL;
+        ctx->fresh++;
+        return candidate;
     }
     free(buffer);
     return NULL;
@@ -2621,12 +2645,15 @@ static Atom *abt_named_decide(AbtNamed *ctx, const AbtFrame *env,
             size_t cap = ctx->receipts_cap ? ctx->receipts_cap * 2u : 16u;
             if (cap < ctx->receipts_cap || cap > SIZE_MAX / sizeof(Atom *))
                 return NULL;
-            ctx->receipts = cetta_realloc(ctx->receipts, cap * sizeof(Atom *));
+            Atom **next = cetta_realloc(ctx->receipts, cap * sizeof(Atom *));
+            if (!next) return NULL;
+            ctx->receipts = next;
             ctx->receipts_cap = cap;
         }
         Atom *items[] = {atom_symbol(ctx->arena, "AbtBinding"),
                         atom_int(ctx->arena, (int64_t)ctx->receipts_len),
                         name, result};
+        if (!items[0] || !items[1]) return NULL;
         Atom *receipt = atom_expr(ctx->arena, items, 4u);
         if (!receipt) return NULL;
         ctx->receipts[ctx->receipts_len++] = receipt;
@@ -2639,13 +2666,19 @@ static Atom *abt_named_decide(AbtNamed *ctx, const AbtFrame *env,
 /* A binder frame: canonical mode names each binder by its level. */
 static AbtFrame *abt_named_frame(AbtNamed *ctx, const AbtFrame *parent,
                                  Atom *name, Atom *value) {
-    AbtFrame *frame = abt_frame_new(&ctx->frames, parent, name, value);
+    uint64_t outer = (uint64_t)(uintptr_t)parent;
+    if (!abt_name_set_add(&ctx->framed, name)) return NULL;
+    name = abt_name_set_find(&ctx->framed, name);
+    AbtFrame *frame = abt_transform_memo_lookup(&ctx->inner_frames, name, outer);
+    if (frame && (ctx->mode == ABT_NAMED_CANON || atom_eq(frame->value, value)))
+        return frame;
+    frame = abt_frame_new(&ctx->frames, parent, name, value);
+    if (!abt_transform_memo_store(&ctx->inner_frames, name, outer, frame))
+        return NULL;
     if (ctx->mode == ABT_NAMED_CANON && CETTA_ABT_MUTATION != 29) {
-        if (frame->level > INT64_MAX) return NULL;
         if (ctx->levels < frame->level) ctx->levels = frame->level;
-        frame->value = atom_expr2(
-            ctx->arena, atom_symbol(ctx->arena, "ABTLevel"),
-            atom_int(ctx->arena, (int64_t)frame->level));
+        frame->value = abt_make_indexed(ctx->arena, "ABTLevel", frame->level);
+        if (!frame->value) return NULL;
     }
     return frame;
 }
@@ -2673,6 +2706,7 @@ typedef struct {
     const AbtFrame *each_env;
     /* BUILD of a visited expression, which holds its cycle-guard slot. */
     bool owns_active;
+    size_t names;  /* and the names that had been chosen at the visit */
 } AbtNamedTask;
 
 typedef struct {
@@ -2694,19 +2728,10 @@ static void abt_named_stack_free(AbtNamedStack *stack) {
 
 static bool abt_named_push(AbtNamedStack *stack, AbtNamedTask task) {
     if (stack->len == stack->cap) {
-        if (stack->cap > SIZE_MAX / 2u ||
-            stack->cap * 2u > SIZE_MAX / sizeof(*stack->tasks))
-            return false;
-        size_t next_cap = stack->cap * 2u;
-        if (stack->tasks == stack->inline_tasks) {
-            AbtNamedTask *next = cetta_malloc(sizeof(*next) * next_cap);
-            memcpy(next, stack->inline_tasks, sizeof(*next) * stack->len);
-            stack->tasks = next;
-        } else {
-            stack->tasks = cetta_realloc(
-                stack->tasks, sizeof(*stack->tasks) * next_cap);
-        }
-        stack->cap = next_cap;
+        AbtNamedTask *next = abt_grow(stack->tasks, stack->inline_tasks, stack->len,
+                                      &stack->cap, sizeof(*next));
+        if (!next) return false;
+        stack->tasks = next;
     }
     stack->tasks[stack->len++] = task;
     return true;
@@ -2716,14 +2741,15 @@ static bool abt_named_visit(AbtNamedStack *stack, Atom *term,
                             const AbtFrame *env, Atom **destination) {
     return abt_named_push(stack, (AbtNamedTask){
         ABT_NAMED_TASK_VISIT, term, env, destination, NULL,
-        ABT_EACH_NONE, NULL, 0u, NULL, false});
+        ABT_EACH_NONE, NULL, 0u, NULL, false, 0u});
 }
 
+/* Rebuild a part that the visit of its parent has read. */
 static bool abt_named_build(AbtNamedStack *stack, Atom *term, Atom **elems,
-                            Atom **destination, bool owns_active) {
+                            Atom **destination) {
     return abt_named_push(stack, (AbtNamedTask){
         ABT_NAMED_TASK_BUILD, term, NULL, destination, elems,
-        ABT_EACH_NONE, NULL, 0u, NULL, owns_active});
+        ABT_EACH_NONE, NULL, 0u, NULL, false, 0u});
 }
 
 /* The scope of element position `position` of an element task. */
@@ -2759,7 +2785,7 @@ static bool abt_named_visit_field(AbtNamedStack *stack,
     if (abt_named_is_each_field(entry, field))
         return abt_named_push(stack, (AbtNamedTask){
             ABT_NAMED_TASK_VISIT, value, outer_env, destination, NULL,
-            ABT_EACH_LIST, entry, field, scope_env, false});
+            ABT_EACH_LIST, entry, field, scope_env, false, 0u});
     return abt_named_visit(stack, value, outer_env, destination);
 }
 
@@ -2804,7 +2830,8 @@ static bool abt_named_expand_telescope(AbtNamed *ctx, AbtNamedStack *stack,
     Atom **annotations = count ? cetta_malloc(sizeof(*annotations) * count)
                                : NULL;
     const AbtFrame **chain = cetta_malloc(sizeof(*chain) * (count + 1u));
-    bool ok = true;
+    bool ok = chain && (!count || (names && annotations));
+    if (!ok) goto done;
     chain[0] = binder_env;
     for (size_t k = 0; k < count && ok; k++) {
         if (!abt_named_declaration(entry, list->expr.elems[base + k], &names[k],
@@ -2831,6 +2858,10 @@ static bool abt_named_expand_telescope(AbtNamed *ctx, AbtNamedStack *stack,
             Atom **decl_slots = count + base
                 ? arena_alloc(ctx->arena, sizeof(*decl_slots) * (count + base))
                 : NULL;
+            if (count + base && !decl_slots) {
+                ok = false;
+                break;
+            }
             if (base)
                 decl_slots[0] = list->expr.elems[0];
             Atom **decl_elems = decl_slots ? decl_slots + base : NULL;
@@ -2839,13 +2870,16 @@ static bool abt_named_expand_telescope(AbtNamed *ctx, AbtNamedStack *stack,
                 /* Rebuild the carrier around the rebuilt declarations. */
                 Atom **carrier_elems = arena_alloc(
                     ctx->arena, sizeof(*carrier_elems) * (size_t)carrier->expr.len);
+                if (!carrier_elems) {
+                    ok = false;
+                    break;
+                }
                 for (CettaExprIndex i = 0; i < carrier->expr.len; i++)
                     carrier_elems[i] = carrier->expr.elems[i];
-                ok = abt_named_build(stack, carrier, carrier_elems, &elems[position],
-                                     false);
+                ok = abt_named_build(stack, carrier, carrier_elems, &elems[position]);
                 list_slot = &carrier_elems[entry->binder_within];
             }
-            ok = ok && abt_named_build(stack, list, decl_slots, list_slot, false);
+            ok = ok && abt_named_build(stack, list, decl_slots, list_slot);
             for (size_t k = count; k > 0u && ok; k--) {
                 Atom *decl = list->expr.elems[base + k - 1u];
                 Atom *out = chain[k]->value;
@@ -2855,13 +2889,16 @@ static bool abt_named_expand_telescope(AbtNamed *ctx, AbtNamedStack *stack,
                 }
                 Atom **inner = arena_alloc(
                     ctx->arena, sizeof(*inner) * (size_t)decl->expr.len);
+                if (!inner) {
+                    ok = false;
+                    break;
+                }
                 for (CettaExprIndex i = 0; i < decl->expr.len; i++)
                     inner[i] = decl->expr.elems[i];
                 inner[entry->annotation_name] = out;
                 const AbtFrame *annotation_env =
                     CETTA_ABT_MUTATION == 25 ? chain[0] : chain[k - 1u];
-                ok = abt_named_build(stack, decl, inner, &decl_elems[k - 1u],
-                                     false) &&
+                ok = abt_named_build(stack, decl, inner, &decl_elems[k - 1u]) &&
                      abt_named_visit(stack, annotations[k - 1u], annotation_env,
                                      &inner[entry->annotation_body]);
             }
@@ -2892,6 +2929,7 @@ done:
 }
 
 /* Collect names once in occurrence order, rejecting cyclic expression paths.
+ * A part that occurs more than once is read once.
  * For freshness, avoid every explicit spelling as well as declared names.
  * An ordinary compound spelling can contain other names. Only a declared
  * compound name is indivisible. */
@@ -2933,19 +2971,24 @@ static bool abt_named_collect(AbtNameSet *seen, const AbtSignature *signature,
             }
             if (!ordered) continue;
             if (count == cap) {
-                size_t next = cap ? cap * 2u : 8u;
-                if (next < cap || next > SIZE_MAX / sizeof(*names)) {
+                if (cap > SIZE_MAX / 2u / sizeof(*names)) {
                     ok = false;
                     break;
                 }
-                cap = next;
-                names = cetta_realloc(names, sizeof(*names) * cap);
+                cap = cap ? cap * 2u : 8u;
+                Atom **next = cetta_realloc(names, sizeof(*next) * cap);
+                if (!next) {
+                    ok = false;
+                    break;
+                }
+                names = next;
             }
             names[count++] = atom;
             continue;
         }
-        if (atom->kind != ATOM_EXPR) continue;
-        ok = abt_active_enter(&active, atom) &&
+        if (atom->kind != ATOM_EXPR || abt_active_done(&active, atom, 0u))
+            continue;
+        ok = abt_active_enter(&active, atom, 0u) &&
              abt_task_push(&stack, (AbtTask){
                  ABT_TASK_BUILD, atom, 0u, NULL, NULL});
         for (CettaExprIndex i = atom->expr.len; i > 0u && ok; i--)
@@ -2986,7 +3029,7 @@ static bool abt_named_expand_pattern(AbtNamed *ctx, AbtNamedStack *stack,
                                  &names, &count))
         return false;
     Atom **outs = count ? cetta_malloc(sizeof(*outs) * count) : NULL;
-    bool ok = true;
+    bool ok = !count || outs;
     /* Capture is decided against the scope of the pattern's scoped fields,
        which is the node's own scope. */
     for (size_t k = 0; k < count && ok; k++) {
@@ -3025,14 +3068,24 @@ static const AbtNamedBinding *abt_named_binding(const AbtNamed *ctx,
     return NULL;
 }
 
-/* One traversal for every mode.  NULL means malformed or cyclic input. */
+/* Fresh names and names declared apart so far. */
+static size_t abt_named_chosen(const AbtNamed *ctx) {
+    return ctx->fresh + ctx->declared.used;
+}
+
+/* One traversal for every mode.  NULL means malformed or cyclic input.
+   A term whose visit chose no name has the same result wherever it occurs
+   in that scope. One whose visit chose a name is visited again there, and
+   takes other names. */
 static Atom *abt_named_run_from(AbtNamed *ctx, Atom *term,
                                 const AbtFrame *environment) {
     Atom *result = NULL;
     AbtNamedStack stack;
     AbtActiveSet active;
+    AbtTransformMemo memo;
     abt_named_stack_init(&stack);
     abt_active_init(&active);
+    abt_transform_memo_init(&memo);
     if (!abt_named_visit(&stack, term, environment, &result)) goto fail;
     while (stack.len > 0u) {
         AbtNamedTask task = stack.tasks[--stack.len];
@@ -3048,7 +3101,14 @@ static Atom *abt_named_run_from(AbtNamed *ctx, Atom *term,
                 : atom_expr(ctx->arena, task.elems, task.term->expr.len);
             if (!built) goto fail;
             *task.destination = built;
-            if (task.owns_active) abt_active_leave(&active, task.term);
+            if (task.owns_active) {
+                abt_active_leave(&active, task.term);
+                if (task.each_role == ABT_EACH_NONE &&
+                    task.names == abt_named_chosen(ctx) &&
+                    !abt_transform_memo_store(&memo, task.term,
+                        (uint64_t)(uintptr_t)task.env, built))
+                    goto fail;
+            }
             continue;
         }
 
@@ -3064,11 +3124,8 @@ static Atom *abt_named_run_from(AbtNamed *ctx, Atom *term,
             const AbtFrame *frame = abt_frame_lookup(task.env, current, hash);
             if (frame) {
                 if (ctx->contextual_indices) {
-                    uint64_t index = task.env->level - frame->level;
-                    if (index > INT64_MAX) goto fail;
-                    *task.destination = atom_expr2(ctx->arena,
-                        atom_symbol(ctx->arena, "idx"),
-                        atom_int(ctx->arena, (int64_t)index));
+                    *task.destination = abt_make_idx(
+                        ctx->arena, task.env->level - frame->level);
                     if (!*task.destination) goto fail;
                 } else {
                     *task.destination = frame->value;
@@ -3103,12 +3160,21 @@ static Atom *abt_named_run_from(AbtNamed *ctx, Atom *term,
         if (ctx->mode == ABT_NAMED_CANON &&
             atom_is_symbol(current->expr.elems[0], "ABTLevel"))
             goto fail;
-        if (!abt_active_enter(&active, current) ||
+        Atom *memoized = task.each_role == ABT_EACH_NONE
+            ? abt_transform_memo_lookup(
+                &memo, current, (uint64_t)(uintptr_t)task.env) : NULL;
+        if (memoized) {
+            *task.destination = memoized;
+            continue;
+        }
+        if (!abt_active_enter(&active, current, 0u) ||
             !cetta_expr_len_mul_fits_size(current->expr.len, sizeof(Atom *)))
             goto fail;
         CettaExprLen len = current->expr.len;
         Atom **elems = arena_alloc(ctx->arena, sizeof(*elems) * (size_t)len);
-        if (!abt_named_build(&stack, current, elems, task.destination, true))
+        if (!elems || !abt_named_push(&stack, (AbtNamedTask){
+                ABT_NAMED_TASK_BUILD, current, task.env, task.destination, elems,
+                task.each_role, NULL, 0u, NULL, true, abt_named_chosen(ctx)}))
             goto fail;
         const AbtSignatureEntry *entry = task.each_role == ABT_EACH_LIST
             ? NULL : abt_named_entry(ctx->signature, current);
@@ -3129,7 +3195,7 @@ static Atom *abt_named_run_from(AbtNamed *ctx, Atom *term,
                 Atom *value = current->expr.elems[child];
                 AbtNamedTask next = {
                     ABT_NAMED_TASK_VISIT, value, task.env, &elems[child], NULL,
-                    ABT_EACH_NONE, NULL, 0u, NULL, false};
+                    ABT_EACH_NONE, NULL, 0u, NULL, false, 0u};
                 if (task.each_role == ABT_EACH_LIST) {
                     next.each_role = ABT_EACH_ELEMENT;
                     next.each_entry = task.each_entry;
@@ -3151,11 +3217,13 @@ static Atom *abt_named_run_from(AbtNamed *ctx, Atom *term,
                                        elems);
         if (!expanded) goto fail;
     }
+    abt_transform_memo_free(&memo);
     abt_active_free(&active);
     abt_named_stack_free(&stack);
     return result;
 
 fail:
+    abt_transform_memo_free(&memo);
     abt_active_free(&active);
     abt_named_stack_free(&stack);
     return NULL;
@@ -3257,6 +3325,7 @@ Atom *abt_substitute(const AbtSignature *signature, Arena *arena,
     Atom *result = NULL;
     size_t count = (size_t)pair_count;
     ctx.bindings = count ? cetta_malloc(sizeof(*ctx.bindings) * count) : NULL;
+    if (count && !ctx.bindings) goto done;
     for (size_t i = 0; i < count; i++) {
         Atom *pair = pairs[i];
         if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
@@ -3330,12 +3399,13 @@ Atom *abt_instantiate(const AbtSignature *signature, Arena *arena,
         arena, (ctx.receipts_len + 1u) * sizeof(Atom *));
     if (!receipts) goto done;
     receipts[0] = atom_symbol(arena, "AbtBindings");
+    if (!receipts[0]) goto done;
     for (size_t i = 0u; i < ctx.receipts_len; i++)
         receipts[i + 1u] = ctx.receipts[i];
     Atom *evidence = atom_expr(arena, receipts, (CettaExprLen)ctx.receipts_len + 1u);
-    result = evidence
-        ? atom_expr3(arena, atom_symbol(arena, "AbtInstance"), instance, evidence)
-        : NULL;
+    Atom *head = atom_symbol(arena, "AbtInstance");
+    result = evidence && head
+        ? atom_expr3(arena, head, instance, evidence) : NULL;
 done:
     abt_named_free(&ctx);
     return result;
@@ -3374,7 +3444,7 @@ bool abt_named_open_pair(const AbtSignature *named, const AbtSignature *fixed,
     Atom *b = a ? abt_named_canonical(named, arena, *right, &levels) : NULL;
     if (!b || levels > UINT64_MAX - *depth) return false;
     for (uint64_t i = 1; i <= levels; ++i) {
-        Atom *name = atom_expr2(arena, atom_symbol(arena, "ABTLevel"), atom_int(arena, (int64_t)i));
+        Atom *name = abt_make_indexed(arena, "ABTLevel", i);
         if (!name) return false;
         a = abt_bind(fixed, arena, name, a);
         b = abt_bind(fixed, arena, name, b);
@@ -3390,6 +3460,7 @@ static Atom *abt_call_expr(Arena *arena, Atom *head, Atom **args,
                            uint32_t nargs) {
     Atom **elems = arena_alloc(
         arena, sizeof(*elems) * ((size_t)nargs + 1u));
+    if (!elems) return NULL;
     elems[0] = head;
     for (uint32_t i = 0; i < nargs; i++) elems[i + 1u] = args[i];
     return atom_expr(arena, elems, (CettaExprLen)nargs + 1u);
@@ -3397,8 +3468,14 @@ static Atom *abt_call_expr(Arena *arena, Atom *head, Atom **args,
 
 static Atom *abt_grounded_error(Arena *arena, Atom *head, Atom **args,
                                 uint32_t nargs, const char *reason) {
-    return atom_error(arena, abt_call_expr(arena, head, args, nargs),
-                      atom_symbol(arena, reason));
+    Atom *error = atom_error(arena, abt_call_expr(arena, head, args, nargs),
+                             atom_symbol(arena, reason));
+    return abt_memory_refused() ? NULL : error;
+}
+
+static Atom *abt_grounded_bool(Arena *arena, bool value) {
+    return value ? atom_true(arena)
+                 : abt_memory_refused() ? NULL : atom_false(arena);
 }
 
 static bool abt_grounded_int(Atom *atom, int64_t *value) {
@@ -3561,8 +3638,7 @@ Atom *abt_grounded_dispatch(Arena *arena, Atom *head,
         if (nargs != 2u)
             return abt_grounded_error(
                 arena, head, args, nargs, "ABTIncorrectArity");
-        return abt_alpha_eq(args[0], args[1])
-            ? atom_true(arena) : atom_false(arena);
+        return abt_grounded_bool(arena, abt_alpha_eq(args[0], args[1]));
     }
     if (kind == ABT_OP_FREE_NAMES || kind == ABT_OP_SUBSTITUTE ||
         kind == ABT_OP_RENAME_BOUND || kind == ABT_OP_NAMED_ALPHA_EQ ||
@@ -3602,7 +3678,7 @@ Atom *abt_grounded_dispatch(Arena *arena, Atom *head,
         } else {
             bool equal = false;
             if (abt_named_alpha_equal(&named, arena, args[1], args[2], &equal))
-                named_result = equal ? atom_true(arena) : atom_false(arena);
+                named_result = abt_grounded_bool(arena, equal);
         }
         abt_signature_free(&named);
         return named_result ? named_result : abt_grounded_error(
@@ -3623,7 +3699,7 @@ Atom *abt_grounded_dispatch(Arena *arena, Atom *head,
                 arena, head, args, nargs, "ABTIncorrectArity");
         }
         if (signature_ok) abt_signature_free(&signature);
-        return signature_ok ? atom_true(arena) : atom_false(arena);
+        return abt_grounded_bool(arena, signature_ok);
     }
     if (!signature_ok)
         return abt_grounded_error(
@@ -3694,7 +3770,7 @@ Atom *abt_grounded_dispatch(Arena *arena, Atom *head,
         bool valid = abt_scope_check(
             &signature, (uint64_t)depth, args[2]);
         abt_signature_free(&signature);
-        return valid ? atom_true(arena) : atom_false(arena);
+        return abt_grounded_bool(arena, valid);
     }
     abt_signature_free(&signature);
     return result ? result : abt_grounded_error(

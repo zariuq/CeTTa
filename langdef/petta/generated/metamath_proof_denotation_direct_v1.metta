@@ -790,7 +790,7 @@
 (= (gslt:source-operator $__gslt_input_v1_0_0)
    (let (cons source-operator (cons $owner (cons (cons q-sym (cons $name ())) (cons $quoted-arity ())))) $__gslt_input_v1_0_0
    (let (cons proof-artifact-v1 (cons (cons proof-calculus-constructor-v1 (cons $owner (cons $name (cons $arity ())))) ())) (gslt:proof-artifact-v1 (proof-artifact-v1 (proof-calculus-constructor-v1 $owner $name $arity)))
-   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (once (gslt:fn:proof-semantic-nat-v1:10 $arity))
+   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (gslt:fn:proof-semantic-nat-v1:10 $arity)
    (quote (source-operator $owner (q-sym $name) $quoted-arity))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=CertificateGSLTFirstOrderDenotationV1 source-rule=proof-semantic-calculus-constructor-required-v1 target=relation
@@ -803,14 +803,14 @@
 (= (gslt:proof-semantic-denoted-v1 $__gslt_input_v1_0_0)
    (let (cons proof-semantic-denoted-v1 (cons (cons proof-semantic-key-v1 (cons proof-semantic-constructor-v1 (cons $owner (cons $name ())))) ())) $__gslt_input_v1_0_0
    (let (cons proof-artifact-v1 (cons (cons proof-calculus-constructor-v1 (cons $owner (cons $name (cons $arity ())))) ())) (gslt:proof-artifact-v1 (proof-artifact-v1 (proof-calculus-constructor-v1 $owner $name $arity)))
-   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (once (gslt:fn:proof-semantic-nat-v1:10 $arity))
+   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (gslt:fn:proof-semantic-nat-v1:10 $arity)
    (quote (proof-semantic-denoted-v1 (proof-semantic-key-v1 proof-semantic-constructor-v1 $owner $name)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=CertificateGSLTFirstOrderDenotationV1 source-rule=proof-semantic-judgment-v1 target=relation
 (= (gslt:source-operator $__gslt_input_v1_0_0)
    (let (cons source-operator (cons $owner (cons (cons q-sym (cons $name ())) (cons $quoted-arity ())))) $__gslt_input_v1_0_0
    (let (cons proof-artifact-v1 (cons (cons proof-judgment-v1 (cons $owner (cons $name (cons $arity ())))) ())) (gslt:proof-artifact-v1 (proof-artifact-v1 (proof-judgment-v1 $owner $name $arity)))
-   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (once (gslt:fn:proof-semantic-nat-v1:10 $arity))
+   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (gslt:fn:proof-semantic-nat-v1:10 $arity)
    (quote (source-operator $owner (q-sym $name) $quoted-arity))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=CertificateGSLTFirstOrderDenotationV1 source-rule=proof-semantic-judgment-required-v1 target=relation
@@ -823,7 +823,7 @@
 (= (gslt:proof-semantic-denoted-v1 $__gslt_input_v1_0_0)
    (let (cons proof-semantic-denoted-v1 (cons (cons proof-semantic-key-v1 (cons proof-semantic-judgment-v1 (cons $owner (cons $name ())))) ())) $__gslt_input_v1_0_0
    (let (cons proof-artifact-v1 (cons (cons proof-judgment-v1 (cons $owner (cons $name (cons $arity ())))) ())) (gslt:proof-artifact-v1 (proof-artifact-v1 (proof-judgment-v1 $owner $name $arity)))
-   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (once (gslt:fn:proof-semantic-nat-v1:10 $arity))
+   (let (cons gslt:result:proof-semantic-nat-v1:10 (cons $quoted-arity ())) (gslt:fn:proof-semantic-nat-v1:10 $arity)
    (quote (proof-semantic-denoted-v1 (proof-semantic-key-v1 proof-semantic-judgment-v1 $owner $name)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=72 source-presentation=CertificateGSLTFirstOrderDenotationV1 source-rule=proof-semantic-rule-v1 target=relation

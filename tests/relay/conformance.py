@@ -5,6 +5,8 @@ from itertools import product
 from pathlib import Path
 import argparse
 import random
+import re
+import resource
 import subprocess
 import sys
 
@@ -99,6 +101,10 @@ def functions(r):
             "(Pair y 4)", "(Pi (Sort 0) (Pi (idx 0) (Id (idx 1) (idx 0) (idx 0))))")
     r.check("!(== (fn x (fn x x)) (fn y (fn z z))) "
             "!(== (fn x (fn y x)) (fn y (fn z z)))", "True", "False")
+    # Notation built at run time is read before it is compared.
+    built = "(cons-atom ABTBind (quote (Lam (Binders {}) {})))".format
+    r.check(f"!(== {built('x', 'x')} {built('y', 'y')}) !(== {built('x', 'y')} {built('y', 'y')})",
+            "True", "False")
     r.check("!(idx 0)", "(Error (idx 0) IllScopedTerm)")
     r.check("!((fn x (Pair x x)) (quote (amb a b)))", "(Pair (amb a b) (amb a b))")
     for decl in ("", "(: op (-> Atom Atom)) "):
@@ -1728,6 +1734,99 @@ def lexical_values(r):
         """, "(Pair (ready yes) yes)", "(Missing (gone yes))",
             "(Pair (tag warm) (tag (tag warm)))", "(Pair red blue)",
             "(Pair blue red)", "(Pair red red)")
+
+
+def open_values(r):
+    """A value may hold variables. A name receives its part of the value,
+    and a match that has to decide a variable decides it in the whole value."""
+    r.check("""
+        !(let ($h Nat $b) (quote (Lam Nat (f a))) (got $h $b))
+        !(let ($h Nat $b) (quote (Lam Nat (f (idx 0) $z))) (no answer))
+        !(let (p $x (Lam Nat $x)) (quote (p $z (Lam Nat (f a)))) (got $x))
+        !(let (p $x (Lam Nat $x)) (quote (p $z (Lam Nat (f (idx 0))))) (no answer))
+        !(let $u (quote (p $z $z)) (let (p a $y) $u (got $u $y)))
+        !(let $u (quote (p (f $z) (f a))) (let (p $x $x) $u (got $u)))
+        !(let (Lam Nat $b) (quote (Lam Nat (ctx (Contextual 1 (lam a)) (idx 0)))) (got $b))
+        !(let (p (Lam Nat $b) (Contextual 1 (lam a))) (quote (p (Lam Nat (ctx $m (idx 0))) $m)) (got $b))
+    """, "(got Lam (f a))", "(got (f a))", "(got (p a a) a)",
+            "(got (p (f a) (f a)))", "(got a)", "(got a)")
+
+    # The reference is first-order unification.
+    rng = random.Random(60226)
+
+    def term(depth, names):
+        if not depth or rng.randrange(4) == 0:
+            return rng.choice(names + ["a", "b"])
+        return rng.choice((("f", term(depth - 1, names)),
+                           ("p", term(depth - 1, names), term(depth - 1, names))))
+
+    def is_name(t):
+        return isinstance(t, str) and t.startswith("$")
+
+    def solve(t, known):
+        while is_name(t) and t in known:
+            t = known[t]
+        return tuple(solve(x, known) for x in t) if isinstance(t, tuple) else t
+
+    def unify(left, right):
+        known, pairs = {}, [(left, right)]
+        while pairs:
+            a, b = (solve(t, known) for t in pairs.pop())
+            if a == b:
+                continue
+            if is_name(b):
+                a, b = b, a
+            if is_name(a):
+                if a in re.findall(r"[^\s()]+", sexp(b)):
+                    return None
+                known[a] = b
+            elif isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b):
+                pairs += zip(a, b)
+            else:
+                return None
+        return known
+
+    def renamed(text):
+        order = {}
+        return re.sub(r"\$[^\s()]+", lambda m: order.setdefault(m[0], f"${len(order)}"), text)
+
+    source, want = [], []
+    for i in range(400):
+        data, pattern = term(3, ["$v", "$w"]), term(3, ["$x", "$y"])
+        names = sorted(set(re.findall(r"\$\w", sexp(pattern))))
+        answer, known = ("got", "$u", *names), unify(pattern, data)
+        source.append((f"(= (take{i} {sexp(pattern)} $u) {sexp(answer)}) !(let $u (quote {sexp(data)}) (take{i} $u $u))",
+                       f"!(let $u (quote {sexp(data)}) (let {sexp(pattern)} $u {sexp(answer)}))",
+                       f"!(let $u (quote {sexp(data)}) (case $u (({sexp(pattern)} {sexp(answer)}))))")[i % 3])
+        if known is not None:
+            want.append(renamed(sexp(solve(("got", data, *names), known))))
+        elif i % 3 == 0:    # a call that no equation matches stays as it is
+            want.append(renamed(sexp((f"take{i}", data, data))))
+    result = r.execute("\n".join(source))
+    got = [renamed(answer) for line in result.stdout.splitlines() if line for answer in bag(line)]
+    if result.returncode or got != want:
+        raise AssertionError((next(((a, b) for a, b in zip(got, want) if a != b), (len(got), len(want))), result.stderr))
+    r.count += len(source)
+
+    # A step looks at one atom. Eight times the atoms, each with its own
+    # variable, may cost at most three times as much per atom.
+    def spent(look, n):
+        atoms = " ".join(f"(p $x{i} 1)" for i in range(n))
+        text = (f"(= (second (p $a $b)) $b) !(let $l (quote ({atoms})) "
+                f"(foldl-atom $l 0 $s $i (+ $s {look})))")
+        costs = []
+        for _ in range(3):
+            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+            result = r.execute(text)
+            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+            assert result.stdout == f"[{n}]\n", (look, n, result)
+            costs.append(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime)
+        return min(costs)
+
+    for look in ("(second $i)", "(let (p $a $b) $i $b)", "(case $i (((p $a $b) $b)))"):
+        few, many = spent(look, 500), spent(look, 4000)
+        assert many <= 24 * few, (look, few, many)
+        r.count += 1
 
 
 def stages(r):
@@ -4525,6 +4624,7 @@ def main():
     retrieval(r)
     proof_services(r)
     lexical_values(r)
+    open_values(r)
     stages(r)
     vector_bridge(r)
     scoped_identity(r)

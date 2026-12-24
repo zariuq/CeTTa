@@ -4,6 +4,8 @@
 #   sh tools/rulec/regen_mmb_reader_module.sh READERS-DIR [CETTA-BINARY [MODULE-TOOLS-DIR]]
 #   sh tools/rulec/regen_mmb_reader_module.sh --wire WIRE-FILE
 #
+# READERS-DIR is Mettapedia's metta/gslt/module/readers with mm0/MMBStream.module in it;
+# docs/mm0_native.txt says where the text of that module is.
 # Uses the existing bytes/ library modules without modifying MMBHeader.module or bytes/*.module.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)

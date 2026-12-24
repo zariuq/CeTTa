@@ -23,6 +23,28 @@
 (= (BB) (Const ("Bool") ()))
 (= (call $op $m $n) (App (App (Const ("Nat" $op) ()) (Nat $m)) (Nat $n)))
 
+; A reference contributes the right endpoint as data. It grants no licence.
+!(holds "a result and an inline argument keep their positions"
+  (collapse (let* (($id (compute add (4 5)))
+                   ($answer (step (ComputeFrom (licence sub) ((Result $id) (Literal 29))))))
+              (proves $answer (call "sub" 29 9) (Nat 20) (NN)))))
+!(holds "reusing a result repeats its occurrence"
+  (collapse (let* (($id (compute add (4 5)))
+                   ($answer (step (ComputeFrom (licence add) ((Result $id) (Result $id))))))
+              (proves $answer (call "add" 9 9) (Nat 18) (NN)))))
+!(holds "the successor rule sees the exact predecessor"
+  (collapse (let* (($id (compute add (4 5))) ($answer (step (SuccessorFrom (Predecessor $id)))))
+              (proves $answer (Nat 8) (App (Const ("Nat" "succ") ()) (Nat 7)) (NN)))))
+!(refused "a licence has no right numeral" (collapse (step (SuccessorFrom (Result (licence sub))))))
+!(refused "a Boolean result is not a numeral"
+  (collapse (let $id (compute ble (4 5)) (step (SuccessorFrom (Result $id))))))
+!(refused "reject a reference before its line"
+  (collapse (step (ComputeFrom (licence add) ((Literal 2) (Result 999999999))))))
+!(refused "a computation still needs its licence"
+  (collapse (step (ComputeFrom 999999999 ((Literal 0) (Literal 0))))))
+!(refused "a negative inline value cannot reach the successor rule"
+  (collapse (step (SuccessorFrom (Literal -1)))))
+
 ; ---- Numerals.
 !(holds "zero" (collapse (proves (step (Successor 0)) (Nat 0) (Const ("Nat" "zero") ()) (NN))))
 !(holds "a successor"

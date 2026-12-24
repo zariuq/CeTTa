@@ -130,6 +130,26 @@ substitution. A pattern such as `(x. (y. (@apply $f y x)))` captures an
 abstraction over the two arguments in that order. A bare unknown under a
 binder cannot capture a dependency on that binder. Inside a pattern,
 `(@text $body)` explicitly captures raw syntax for use within a binder.
+A rule that copies such a text fires only once the text is known.
+
+Terms are compared after their applications are performed. `f` and
+`(x. (@apply f x))` stay two different terms, although they agree wherever
+they are applied. An unknown applied to distinct bound names gets the function
+that takes those names as its parameters. The rule's checks and premises are
+decided for that value, and its products are made from it. A second pattern in
+which the unknown stands alone can ask for the shorter form:
+
+| pattern | atom | value of `$f` |
+|---|---|---|
+| `(Uses (x. (@apply $f x)))` | `(Uses (x. (@apply double x)))` | `(x. (@apply double x))` |
+| `(Uses (x. (@apply $f x)) $f)` | `(Uses (x. (@apply double x)) double)` | `double` |
+| `(Twice (x. (@apply $f x x)))` | `(Twice (x. (g x x)))` | open: several functions fit |
+
+Where several values fit and none of them stands for the others, the match is
+undecided. It does not fire, and it is not counted as a mismatch either: the
+run ends with `(finished false)`. Patterns are met in the order written, so
+in a rule with `(Uses (x. (@apply $f x)))` and `(Name $f)` as two patterns,
+`(Name $f)` belongs first: it fixes the function that the other one checks.
 
 All the take and read patterns of a firing use one well-scoped substitution.
 If two patterns share a function unknown, the same abstraction must match
@@ -1003,6 +1023,15 @@ Premised rules can be interpreted directly.
 (query under (z. (Pair z A)))
 ```
 
+In a judgment `($body $x)` applies the function `$body` to `$x`. It is short
+for `(@apply $body $x)`, and `(f $x)` applies the symbol `f`. A tuple has its
+first part in parentheses where that part would otherwise be applied, so
+`(($x) $y)` is a pair of unknowns and `((f) $y)` a pair that begins with `f`.
+A number, a string or an expression can stand first as it is. The spelling
+`(@tuple $x $y)` says the same. It is needed for a pair that begins with a
+literal symbol, `(@tuple true $y)`, since `(true)` is a tuple itself. A comma
+is a symbol like any other, so `(, $x $y)` differs from the pair.
+
 `cetta --lang tcalc FILE` prints answers and their ordered parent evidence.
 `with` extends a premise's assumption context, and `reset` removes the
 specified families for that call. A declared computed judgment can also
@@ -1146,7 +1175,7 @@ The same table can carry a whole rewrite proof or just its witness.
 `(prove SORT LEFT ~> RIGHT (shared (terms ...) ROOT))` pins the endpoints
 independently and uses the witness at `ROOT`. Both forms also work with
 `read-proof`. A named application `(app "Pair" 1 2)` uses the symbol
-`Pair` and two earlier entries. In `(app "," 1 2)` both entries form
+`Pair` and two earlier entries. In `(app "@tuple" 1 2)` both entries form
 the tuple, including its head. For example, `(app "at")` is the symbol
 `at` and a singleton tuple containing that symbol gives the path `(at)`.
 The closed root must use every entry. Bound indices are checked at their
@@ -1374,7 +1403,7 @@ See the [source inventory](../native/tcalc/SOURCES) for the remaining
 solver, Lean and guest dependencies. Run `make check-tcalc-vendor` to
 check the pinned inputs and `make audit-transform-link` to list imports.
 
-The reference solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
+The solver defaults to C. On x86-64, `TCALC_REF_BACKEND=checked`
 compares eligible decisions with C, and `TCALC_REF_BACKEND=vericore` asks
 for a strict x86 decision that can decline. Neither setting certifies the
 host. `make test-tcalc-vericore` checks the linked bytes of four images
@@ -1424,10 +1453,10 @@ $ cetta --lang tcalc --profile 'step=one' tests/tcalc/token_race.tcalc
 * `(ambiguous (matches N) ATOM ...)`: under `unique`, a state with more than one
   match, so no step. It ends a run as an outcome does, and is listed apart.
 * `(explored ...)`: the states reached; the units of work spent;
-  `(finished false)` when the budget ran out, so the outcomes listed are only
-  part of them; `(cycle true)` when the steps found among the states reached
-  contain a cycle, so some run never ends; and `(memory exhausted)` when memory
-  ran out.
+  `(finished false)` when the budget ran out or a match stayed undecided, so
+  the outcomes listed are only part of them; `(cycle true)` when the steps
+  found among the states reached contain a cycle, so some run never ends; and
+  `(memory exhausted)` when memory ran out.
 
 The exit status is 0 for a run, 2 for a refused program or profile (with the
 line and column of the form refused), and 1 when memory ran out.
@@ -2059,7 +2088,8 @@ semantics, so it is the reference the compiled code must agree with:
 compiled modules against the reading: the lambda client on its 21 cases, and the Megalodon kernel on
 the calls `tests/rulec/mgmodule/handles.metta` makes (captured from mgmodule as it runs, with
 `RCM_CAPTURE`) and on 13 recorded proof checks. The reading of the Megalodon kernel is checked in
-(`megalodon_kernel.tcalc`; `make tcalc-modules-regenerate MEGALODON_MODULE=...`). A judgment the
+(`megalodon_kernel.tcalc`). `make tcalc-modules-regenerate MEGALODON_MODULE=...` makes it again from
+the module, and `docs/megalodon.txt` says where the module's text is. A judgment the
 module means as a function but whose rules are not shown exclusive needs a declared choice; none is
 the reading's default.
 
@@ -2317,8 +2347,7 @@ proves that the typed rules give declaration steps under the stated
 host premises and explains how arithmetic survives an extension that
 preserves prior lookups and equations.
 
-The HOL Light proof suite checks primitive requests and decoded HOLR
-streams. A separate OpenTheory suite checks linked articles.
+The OpenTheory suite checks linked articles.
 
 Run `python3 tests/tcalc/check_opentheory_gslt.py ./cetta MODULE WORK`
 with `MODULE` pointing to `metta/gslt/module/OpenTheory.module`. The
@@ -2338,27 +2367,23 @@ stock reader and export refusals separately from refused primitive calls.
 The typed substitution rule checks the type of every replacement, even
 when the variable does not occur in the input theorem.
 
-`check_dedukti_gslt.py` compares the LF and CoC readings with
-`dk check --type-lhs`. With a module path ending in
-`metta/gslt/module/DeduktiKernel.module`, add `--theory FILE` for another
-standalone LF theory. Repeat the flag for more files. The reader sends
-the commands in order, and stock Dedukti reads the returned module.
-For example, the Cedille and CIC theory files exercise pattern variables
-under lambdas. In `x => y => f y x`, the first argument of `f` comes from
-`y`. The binding rules recover that order, including for dependent types.
-`--budget N` controls the work per derivation and per replay.
+The modules `HOLLogic`, `MegalodonLogic`, `MM0Logic`, `DeduktiLogic` and
+`LeanLogic` in `metta/gslt/module` say what holds in each logic. The
+corpus derives a few statements from each of them, replays every receipt
+and requires that the receipt does not prove a changed statement. The
+statements are in `tests/tcalc/direct_cases.py`. To check one module, run
 
-`check_mm0_gslt.py` reads proof commands and returns a rebuilt MM0B.
-The strict run checks the proof machine controls and the matched
-`tests/mm0/fixtures/hol.mm0` and `hol.mmb` pair. Supply another pair with
-`--additional SPEC MMB`. For example, the Peano files are in the same
-fixture directory. The status file for a library changes to `checked`
-only after stock MM0 checks the returned proof against that specification.
+```sh
+python3 tests/tcalc/check_transform_corpus.py ./cetta "$METTAPEDIA/metta/gslt" WORK --only 'module/HOLLogic'
+```
 
-`check_megalodon_gslt.py` counts proofs separately from conjectures.
-For the eight example documents, `--reader FILE` adds a comparison against
-`mg-sexprinfo`, including all emitted proof terms and dependency events.
-This comparison runs automatically when the local reader is built.
+Such a module gives no strategy for a proof. A question can suggest a
+term that only the premises mention, for example the middle term of an
+equation by transitivity. A true statement that the search does not
+find stays open. The modules `HOLProofs`, `MegalodonProofs`, `MM0Proofs`
+and `LeanProofs` say what checking a proof involves. The engines of
+`docs/proof_engines.txt` read whole documents. No document reader runs
+`DeduktiProofs`. The corpus asks it for its answer to each form of term.
 
 Direct compilation, theory maps and transitions between stages all use
 `gslt:read-presentation`. It reads the sort parameters of the selected

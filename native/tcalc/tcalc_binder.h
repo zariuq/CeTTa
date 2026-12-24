@@ -3,8 +3,8 @@
 
 #include "tcalc_core.h"
 
-/* Binding operations have a distinct head kind in interpreted terms. Older
- * compiled rule images use the equivalent integer tags in their templates. */
+/* Binding operations have a distinct head kind. The table of a compiled
+ * rule image uses the equivalent integers instead. */
 typedef enum {
     TC_SYNTAX = 0,
     TC_BINDER_LAMBDA = -1,
@@ -72,6 +72,9 @@ TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint
 /* Capture an opened subject over distinct fresh parameters, outermost first.
  * Zero means the subject or the application spine could not be closed. */
 TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, TcTerm subject);
+/* The function whose value at a closed argument, which may be a compound
+ * term, is the closed subject: every occurrence becomes the parameter. */
+TcTerm tc_binder_abstract(TcTerms *terms, TcTerm argument, TcTerm subject);
 /* Invert scoped applications against a rigid value. False leaves the
  * source allowance intact and asks the caller for general unification. */
 bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
@@ -79,6 +82,8 @@ bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
 /* A ground term independent of surrounding indices and private openings. */
 TcDecision tc_locally_closed(TcTerms *terms, TcTerm term);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
+/* The body with its nearest index replaced. An argument that could not be
+ * made (zero) gives zero, also where the body does not use it. */
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);

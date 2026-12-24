@@ -1,0 +1,37 @@
+; Consented names an ordering property, not evidence of actual consent.
+; What to see in a plan: does it act before it has asked? does it ask?
+(= (see done) (Sees False False))
+(= (see ask) (Sees False True))
+(= (see act) (Sees True False))
+(= (see (then (Sees $n $a) (Sees $m $b))) (Sees (or $n (and $m (not $a))) (or $a $b)))
+(= (see (both (Sees $n $a) (Sees $m $b))) (Sees (or $n $m) (or $a $b)))
+; Two questions about what was seen. Each is a type.
+(= (Consented (Sees $needs $asks)) (not $needs))
+(= (Asks (Sees $needs $asks)) $asks)
+
+(= (plans)
+   (World (quote (Signature ((both 2) (then 2) (act 0) (ask 0) (done 0))
+                            ((Consented 1) (Asks 1))))
+     see (quote (
+     ((Pos (eq (then done $x) $x)))
+     ((Pos (eq (then $x done) $x)))
+     ((Pos (eq (then (then $x $y) $z) (then $x (then $y $z)))))
+     ((Pos (eq (both done $x) $x)))
+     ((Pos (eq (both $x done) $x)))
+     ((Pos (eq (both $x $y) (both $y $x))))
+     ((Pos (eq (both (both $x $y) $z) (both $x (both $y $z)))))
+     ((Pos (eq (both $x (both $y $z)) (both $y (both $x $z)))))))))
+
+(= (hurry done) done)
+(= (hurry ask) ask)
+(= (hurry act) act)
+(= (hurry (then $p $q)) (both (hurry $p) (hurry $q)))
+(= (hurry (both $p $q)) (both (hurry $p) (hurry $q)))
+(= (careful done) done)
+(= (careful ask) ask)
+(= (careful act) act)
+(= (careful (then $p $q))
+   (if (is? (plans) $q Consented)
+       (both (careful $p) (careful $q))
+       (then (careful $p) (careful $q))))
+(= (careful (both $p $q)) (both (careful $p) (careful $q)))

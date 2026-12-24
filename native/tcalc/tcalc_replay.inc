@@ -1,11 +1,17 @@
 /* Part of the scoped inference service. See tcalc_inference.c and reference/LICENSE. */
+/* Evidence may list the assumptions of a context in any order. */
 static bool same_assumptions(const run *r, const request *request_, const tc_call_evidence *node) {
   if (!node->ncontext) return !request_->nctx;
-  if (!node->context) return false;
+  if (!node->context || !request_->nctx) return false;
+  if (same_context(request_->ctx, request_->nctx, node->context, node->ncontext)) return true;
+  tc_assumption *expected = resize(NULL, request_->nctx, sizeof *expected);
   tc_assumption *actual = resize(NULL, node->ncontext, sizeof *actual);
+  memcpy(expected, request_->ctx, request_->nctx * sizeof *expected);
   memcpy(actual, node->context, node->ncontext * sizeof *actual);
-  size_t count = canon_context(actual, node->ncontext);
-  bool same = context_agrees(request_->ctx, request_->nctx, actual, count, &r->views);
+  const tr_ctx *ctx = tr_state_ctx(r->snapshot);
+  bool same = context_agrees(expected, canon_context(ctx, expected, request_->nctx),
+                             actual, canon_context(ctx, actual, node->ncontext), &r->views);
+  free(expected);
   free(actual);
   return same;
 }
@@ -193,12 +199,8 @@ static bool replay_root_scope(const run *r, const tc_call_evidence *root,
   if (!tr_term_closed_scope(ctx, root->input, &names)) return false;
   if (!count) return !root->ncontext && names <= base;
   if (!context_names(ctx, context, count, &limit) || names > limit) return false;
-  tc_assumption *canonical = resize(NULL, count, sizeof *canonical);
-  memcpy(canonical, context, count * sizeof *canonical);
-  request given = {.ctx = canonical, .nctx = canon_context(canonical, count), .names = limit};
-  bool valid = same_assumptions(r, &given, root) && root_visible(r, given, root->input);
-  free(canonical);
-  return valid;
+  request given = {.ctx = context, .nctx = count, .names = limit};
+  return same_assumptions(r, &given, root) && root_visible(r, given, root->input);
 }
 
 tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
@@ -223,6 +225,7 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
   tr_verdict verdict = TR_ADMITTED;
   for (size_t at = 0; at < count && verdict == TR_ADMITTED; ++at) {
     if (!pay(&r)) { verdict = TR_BUDGET_EXHAUSTED; break; }
+    r.chosen = false;
     const tc_call_evidence *node = &nodes[at];
     uint32_t output_names;
     if ((node->nparents && !node->parents) || (node->nreads && !node->reads) ||
@@ -287,7 +290,7 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
     }
     free(goal.visible);
     if (r.cut) verdict = TR_BUDGET_EXHAUSTED;
-    else if (r.undecided) verdict = TR_NO_VERDICT;
+    else if (r.undecided || (r.chosen && verdict == TR_REFUSED)) verdict = TR_NO_VERDICT;
   }
   *work = r.work;
   return verdict;

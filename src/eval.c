@@ -29499,12 +29499,24 @@ static Atom *instantiate_template_variable_once_core(Arena *a, Atom *atom, VarId
     if (atom->kind != ATOM_EXPR)
         return atom;
 
-    Atom **elems = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
+    /* A part that does not mention the variable stays as it is, however
+     * many other variables it holds. */
+    Atom **elems = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
-        elems[i] = instantiate_template_variable_once_core(a, atom->expr.elems[i],
-                                               var_id, value);
+        Atom *elem = instantiate_template_variable_once_core(
+            a, atom->expr.elems[i], var_id, value);
+        if (!elem)
+            return NULL;
+        if (!elems && elem != atom->expr.elems[i]) {
+            elems = arena_alloc(a, sizeof(Atom *) * atom->expr.len);
+            if (!elems)
+                return NULL;
+            memcpy(elems, atom->expr.elems, sizeof(Atom *) * i);
+        }
+        if (elems)
+            elems[i] = elem;
     }
-    return atom_expr(a, elems, atom->expr.len);
+    return elems ? atom_expr(a, elems, atom->expr.len) : atom;
 }
 
 typedef struct { VarId variable; Atom *value; } TemplateOnceImage;
@@ -29635,6 +29647,10 @@ static bool batch_append_let_visit(Arena *a, Atom *atom,
         merged_active = effective == &merged;
         instantiated =
             bindings_apply_if_vars(effective, ctx->a, ctx->effect.template_atom);
+    }
+    if (!instantiated) {
+        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        goto cleanup_fail;
     }
     EvalSpaceMutationEffect effect = eval_apply_space_addition(
         ctx->generic_target, ctx->a, ctx->call_atom, instantiated,

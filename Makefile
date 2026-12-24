@@ -1036,7 +1036,7 @@ SUITE_CORRECTNESS_GATES += test-build-object-tag-isolation
 # standalone build that compiles the symbol table compiles both.
 # Standalone tests link the listed runtime units directly. In particular
 # they do not depend on the language archives of the full binary.
-STANDALONE_LDFLAGS = $(filter-out $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT) $(filter %.a %.o,$(BRIDGE_LDFLAGS)),$(LDFLAGS))
+STANDALONE_LDFLAGS = $(filter-out $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES) $(filter %.a %.o,$(BRIDGE_LDFLAGS)),$(LDFLAGS))
 SYMBOL_STANDALONE_SRC = src/symbol.c src/scalar_trie.c src/decimal_integer.c
 
 HE_COMPILED_READER_RUNTIME_SRC = \
@@ -2558,6 +2558,7 @@ ATOM_SUFFIX_TEST_BIN = runtime/test_atom_suffix-$(BUILD_OBJ_TAG)
 ATOM_GENERATIONS_TEST_BIN = runtime/test_atom_generations-$(BUILD_OBJ_TAG)
 ATOM_INTERN_VARS_TEST_BIN = runtime/test_atom_intern_vars-$(BUILD_OBJ_TAG)
 ABT_TEST_BIN = runtime/test_abt-$(BUILD_OBJ_TAG)
+ABT_TEST_LINK_FLAGS = -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free
 ABT_MM2_BOUNDARY_TEST_BIN = runtime/test_abt_mm2_boundary-$(BUILD_OBJ_TAG)
 ABT_BENCH_BIN = runtime/bench_abt-$(BUILD_OBJ_TAG)
 NAME_KEY_TEST_BIN = runtime/test_name_key-$(BUILD_OBJ_TAG)
@@ -2599,7 +2600,7 @@ SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
 # guest archive and Lean kernel are separate build products, and can be
 # absent when a standalone test runs before the interpreter is built.
 TERM_TEST_LDFLAGS = $(filter-out $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHIVE) \
-    $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT),$(STANDALONE_LDFLAGS))
+    $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES),$(STANDALONE_LDFLAGS))
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c $(CHECKED_SRC)
 SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c $(RELATIONAL_STANDALONE_SRC)
@@ -3566,7 +3567,9 @@ RELATIONAL_STATE_TRANSITION_CORE_FLAGS_V1 = BUILD=core \
 	CETTA_LTO=0 CETTA_PGO= CESTA_READ_WARNINGS=0 CETTA_PROC_FORK_SPAWN=0 \
 	CETTA_INTERACTION_COMMIT_CHECKED=0 TERM_UNIVERSE_COLLECTION_CHECKS=0 \
 	CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-	ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 ENABLE_PRIME_CAUSAL_RECEIPTS=0 \
+	ENABLE_PREPARED_RULEC=0 ENABLE_PREPARED_TERM_LOANS=0 ENABLE_PREPARED_SCALAR_SLOTS=0 \
+	CETTA_CHECKED_EXECUTION_OFF=0 LEAN_COMPILED=1 ENABLE_CHROMA=0 CETTA_DEV_TAG= \
+	ENABLE_LANG_PRIME=0 ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 ENABLE_PRIME_CAUSAL_RECEIPTS=0 \
 	ENABLE_PRIME_NEED_HEAP_INDEX=1 ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 ENABLE_PRIME_EVAL_STACK=1 \
 	ENABLE_LANGDEF_DIAGNOSTIC_BACKENDS=0
 RELATIONAL_STATE_TRANSITION_CHART_CORE_V1 = runtime/finite_horn_chart_v1-$(RELATIONAL_STATE_TRANSITION_CORE_TAG_V1)
@@ -8201,11 +8204,11 @@ test-abt-mm2-boundary: $(ABT_MM2_BOUNDARY_TEST_BIN)
 
 $(ABT_TEST_BIN): tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(STANDALONE_LDFLAGS) $(ABT_TEST_LINK_FLAGS)
 
 runtime/test_abt_mutation-$(BUILD_OBJ_TAG)-%: tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_ABT_MUTATION=$* -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_ABT_MUTATION=$* -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(STANDALONE_LDFLAGS) $(ABT_TEST_LINK_FLAGS)
 
 test-abt-mutations: $(ABT_MUTATION_TEST_BINS)
 	@set -e; caught=0; \
@@ -8256,7 +8259,7 @@ SUITE_COMPREHENSIVE_GATES += test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 259 259 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 330 330 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -12094,6 +12097,7 @@ $(METAMATH_COMPILED_CURSOR_V1): \
 		-o "$$tmp_out" $(LANGDEF_COMPILED_CURSOR_EXPORT_V1) \
 		$(METAMATH_CURSOR_FOLD_GENERATED_C_V1); \
 	$(CC) $(CPPFLAGS) -MM -MP -MT "$@" \
+		$(call LANGDEF_COMPILED_CURSOR_SOURCE_V1,$(METAMATH_CURSOR_FOLD_GENERATED_C_V1)) \
 		-DCETTA_LANGDEF_COMPILED_PREFIX=$(METAMATH_CURSOR_FOLD_PREFIX_V1) \
 		-DCETTA_LANGDEF_COMPILED_HAS_OCCURRENCE_SPAN_MASK=1 \
 		-DCETTA_LANGDEF_COMPILED_HAS_STATE_PROGRAM=1 \
@@ -12149,6 +12153,7 @@ $(METAMATH_DIRECT_COMPILED_CURSOR_V1): \
 		-o "$$tmp_out" $(LANGDEF_COMPILED_CURSOR_EXPORT_V1) \
 		$(METAMATH_DIRECT_CURSOR_FOLD_GENERATED_C_V1); \
 	$(CC) $(CPPFLAGS) -MM -MP -MT "$@" \
+		$(call LANGDEF_COMPILED_CURSOR_SOURCE_V1,$(METAMATH_DIRECT_CURSOR_FOLD_GENERATED_C_V1)) \
 		-DCETTA_LANGDEF_COMPILED_PREFIX=$(METAMATH_DIRECT_CURSOR_FOLD_PREFIX_V1) \
 		-DCETTA_LANGDEF_COMPILED_HAS_OCCURRENCE_SPAN_MASK=1 \
 		-DCETTA_LANGDEF_COMPILED_HAS_STATE_PROGRAM=1 \
@@ -28343,7 +28348,7 @@ test-rulec-scoped-source: $(RULEC_BIN) $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TE
 		--emit-reference "$$work/reference.c"; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I"$$work" -I"$(TCALC_REF_DIR)" -o "$$work/check" \
 		tests/rulec/returns/check_scoped_space.c "$$work/scoped_space.c" "$$work/reference.c" \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
+		$(TCALC_REF_DIR)/tcalc_engine.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
 	"$$work/check"
 SUITE_CORRECTNESS_GATES += test-rulec-scoped-source
 
@@ -33983,7 +33988,10 @@ SUITE_CORRECTNESS_GATES += test-admission-fixture-law
 SUITE_COMPREHENSIVE_GATES += test-admission-fixture-law-corpus
 .PHONY: test-he-large-values-linear
 # A value larger than any walk budget costs linear work in HE: a list built
-# by one call and summed by another through let, typed and untyped.
+# by one call and summed by another through let, typed and untyped, and a
+# value with variables carried through calls.  So does a recursion asked with
+# a free variable, whose steps bind variables of their own.  Walking a list
+# whose elements hold variables may cost quadratic work.
 test-he-large-values-linear: $(BIN) tests/support/check_large_values_linear.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_large_values_linear.py ./$(BIN)
 SUITE_ASYMPTOTIC_GATES += test-he-large-values-linear
@@ -45339,6 +45347,22 @@ TRACKED_GENERATED_V1 = \
 	$(METAMATH_PROOF_MACHINE_PROVIDER_CATALOG_V1_GENERATED_C) \
 	$(METAMATH_LANGDEF_LOCK_V1) \
 	$(METAMATH_DIRECT_RUNTIME_LOCK_V1) \
+	$(PETTA_FINITE_HORN_RUNTIME_CANARY_PROGRAM_V1) \
+	$(PETTA_FINITE_HORN_RUNTIME_CANARY_RECEIPT_V1) \
+	$(GSLT_DIRECT_PETTA_PROGRAM_V1) \
+	$(METAMATH_PROOF_COMPILER_DIRECT_PROGRAM_V1) \
+	$(METAMATH_PROOF_DENOTATION_DIRECT_PROGRAM_V1) \
+	$(METAMATH_PROOF_TRACE_DIRECT_PROGRAM_V1) \
+	$(METAMATH_PROOF_TRACE_PETTA_PROGRAM_V1) \
+	$(METAMATH_PROOF_TRACE_PETTA_RECEIPT_V1) \
+	$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) \
+	$(METAMATH_SOURCE_RESOLUTION_CONTROL_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_COMPILER_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_PROOF_BRIDGE_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_PETTA_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_PETTA_RECEIPT_V1) \
+	$(METAMATH_STATE_TRANSITION_LOWERING_DIRECT_PROGRAM_V1) \
 	$(GSLT_COMPILED_CANARY_V1_GENERATED_C) \
 	$(GSLT_PIPELINE_CANARY_V1_GENERATED_C) \
 	$(GSLT_PROVIDER_CANARY_V1_GENERATED_C) \
@@ -45358,19 +45382,9 @@ TRACKED_GENERATED_V1 = \
 	$(STDLIB_BLOBS) $(STDLIB_BLOBS_IDENTITY) \
 	$(TPTP_OFFICIAL_READER_ARTIFACT_V1) $(TPTP_OFFICIAL_READER_IDENTITY_V1)
 
-# A lock that seals a compiled native artifact holds that artifact's digest
-# in the ordinary build, which the default compiler makes; a sanitized build or
-# another compiler compiles it differently, so their checks leave those locks
-# to the ordinary one.
-TRACKED_GENERATED_FLAVOR_SEALED_V1 = $(METAMATH_DIRECT_RUNTIME_LOCK_V1)
-TRACKED_GENERATED_ORDINARY_FLAVOR_V1 = $(and $(filter-out 1,$(ENABLE_SANITIZERS)),$(filter gcc,$(CC)))
-TRACKED_GENERATED_CHECKED_V1 = $(if $(TRACKED_GENERATED_ORDINARY_FLAVOR_V1),$(TRACKED_GENERATED_V1),$(filter-out $(TRACKED_GENERATED_FLAVOR_SEALED_V1),$(TRACKED_GENERATED_V1)))
-
 # Regenerate every tracked output from its sources and require the bytes git
 # holds for it in the index, so what is committed or about to be, headers
-# included; a generated header git does not track fails too.  The cursor lock
-# additionally checks its build-specific binary checksum against the actual
-# local cursor.  The check
+# included; a generated header git does not track fails too.  The check
 # changes nothing: the working files are put back afterwards with their
 # modification times, and its copies live in a scratch directory it removes.
 # Regenerating a working file is the build's job.
@@ -45415,13 +45429,6 @@ check-generated:
 		index=$$((index + 1)); \
 		if ! git cat-file -e ":$$file" 2>/dev/null; then \
 			stale="$$stale $$file(not-tracked)"; \
-		elif [ "$$file" = "$(METAMATH_DIRECT_RUNTIME_LOCK_V1)" ]; then \
-			git show ":$$file" > "$$work/expected-lock.metta"; \
-			if ! python3 scripts/check_generated_lock.py \
-				--expected "$$work/expected-lock.metta" --actual "$$file" \
-				--compiled-cursor "$(METAMATH_DIRECT_COMPILED_CURSOR_V1)"; then \
-				stale="$$stale $$file"; \
-			fi; \
 		elif ! git show ":$$file" | cmp -s - "$$file"; then \
 			stale="$$stale $$file"; \
 		fi; \
@@ -55839,9 +55846,47 @@ RELAY_AGDA ?= agda
 test-relay-cubical: all
 	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
 
+# Deterministic, offline observation checks. Randomized campaigns and
+# independent external authorities are separate.
+RELAY_OBS = tests/relay/observations
+RELAY_OBS_RUN = CETTA="$(abspath $(BIN))" python3 -B
+.PHONY: test-relay-observations test-relay-observation-campaigns
+.PHONY: test-relay-observation-kernel test-relay-observation-orders test-relay-observation-live
+test-relay-observations: all
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_isolated.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_examples.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_memory.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_coverage.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_readers.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_support.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_transform.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_predicates.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_guards.py
+
+test-relay-observation-campaigns: $(BIN)
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_library.py 100 7
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_laws.py 80 9
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_evidence.py 150 8
+
+test-relay-observation-kernel: all
+	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
+	@PYTHONPATH=python RELAY_LEAN_ROOT="$(RELAY_LEAN_ROOT)" $(RELAY_OBS_RUN) $(RELAY_OBS)/kernel_check.py
+	@RELAY_LEAN_ROOT="$(RELAY_LEAN_ROOT)" $(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff_kernel.py
+
+test-relay-observation-orders: $(BIN)
+	@test -n "$(METTAPEDIA)" || { echo "Set METTAPEDIA to the MeTTapedia repository."; exit 2; }
+	@METTAPEDIA="$(METTAPEDIA)" $(RELAY_OBS_RUN) $(RELAY_OBS)/plan_model.py
+	@METTAPEDIA="$(METTAPEDIA)" $(RELAY_OBS_RUN) $(RELAY_OBS)/normal_check.py 3
+
+test-relay-observation-live: all
+	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
+
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
 	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_model_reading.py --binary ./$(BIN)
 
 test-relay-mixed-kernel: $(BIN)
 	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
@@ -55979,7 +56024,7 @@ $(EMBED_OBJ): src/embedding.c include/cetta_embed.h src/runtime_names.h $(BUILD_
 
 # Resolve the native language modules against the core before the
 # embedding archive makes all non-ABI symbols local.
-EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT)
+EMBED_PRIVATE_LINK = $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 
 $(EMBED_LIB): $(EMBED_STATIC_LIB) $(BRIDGE_DEPS) include/cetta_embed.map
 	@set -eu; \

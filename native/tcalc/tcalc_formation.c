@@ -749,7 +749,12 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     TcDecision status = TC_DECIDED_ADMITTED;
     TcBinder *substitute = NULL;
     TcTerm result = 0;
-    TcTerm constants = 0;
+    /* A proof may use the same free name at thousands of endpoints.
+     * Only the original immutable question owns the name table. A
+     * derived view with different hypotheses must enumerate its own. */
+    TcTerm *shared = program->formed && program->formed->question == program ?
+        program->formed->atoms : NULL;
+    TcTerm constants = shared ? *shared : 0;
     TcTerm *formed = !scope.count && !infer && !absent.local && !absent.atom && !absent.tails && program->formed ?
         program->formed->sort : NULL;
     while (depth) {
@@ -896,6 +901,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                             if (!constants) {
                                 status = tc_question_atoms(terms, program, 0, &constants, remaining);
                                 if (status != TC_DECIDED_ADMITTED) break;
+                                if (shared) *shared = constants;
                             }
                             uint32_t n = constants ? tc_length(terms, constants) : 0;
                             while (n && tc_item(terms, constants, n - 1) != frame->value) --n;

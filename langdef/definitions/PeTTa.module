@@ -50,6 +50,12 @@ Module PeTTa {
       "quote". |- "quote" : Name;               "match". |- "match" : Name;
       "readln!". |- "readln!" : Name;           "println!". |- "println!" : Name;
       "eval". |- "eval" : Name;                 "end_of_file". |- "end_of_file" : Name;
+      "integer:and". |- "integer:and" : Name;
+      "integer:or". |- "integer:or" : Name;
+      "integer:xor". |- "integer:xor" : Name;
+      "integer:shift-left". |- "integer:shift-left" : Name;
+      "integer:shift-right". |- "integer:shift-right" : Name;
+      "integer:bit-length". |- "integer:bit-length" : Name;
       "+". |- "+" : Name;                       "-". |- "-" : Name;
       "*". |- "*" : Name;                       "%". |- "%" : Name;
       "<". |- "<" : Name;                       "<=". |- "<=" : Name;
@@ -287,6 +293,7 @@ Module PeTTa {
       "apply". o:Operation, s:Store, values:Atoms |- "apply" o s values : Result;
       "applyTwo". h:Name, x:Atom, y:Atom, s:Store |- "applyTwo" h x y s : Result;
       "applyOne". h:Name, x:Atom, s:Store |- "applyOne" h x s : Result;
+      "numericError". h:Name |- "numericError" h : Reason;
       "compute". h:Name, x:Integer, y:Integer |- "compute" h x y : Found;
       "decide". h:Name, x:Bool, y:Bool |- "decide" h x y : Bool;
       "opposite". x:Bool |- "opposite" x : Bool;
@@ -597,7 +604,10 @@ Module PeTTa {
         "distinct"(h, "size-atom"()), "distinct"(h, "reverse"()), "distinct"(h, "get-type"()),
         "distinct"(h, "get-metatype"()), "distinct"(h, "sort-atom"()), "distinct"(h, "msort"()),
         "distinct"(h, "unique-atom"()), "distinct"(h, "superpose"()), "distinct"(h, "get-atoms"()),
-        "distinct"(h, "get-state"()), "distinct"(h, "new-space"()), "distinct"(h, "match"()), "distinct"(h, "str:concat"())
+        "distinct"(h, "get-state"()), "distinct"(h, "new-space"()), "distinct"(h, "match"()), "distinct"(h, "str:concat"()),
+        "distinct"(h, "integer:and"()), "distinct"(h, "integer:or"()), "distinct"(h, "integer:xor"()),
+        "distinct"(h, "integer:shift-left"()), "distinct"(h, "integer:shift-right"()),
+        "distinct"(h, "integer:bit-length"()), "distinct"(h, "/"())
         |- "kindOf"(h) ~> "ordinary"();
       "hasEquation.none". h:Name |- "hasEquation"("no-equation"(), h) ~> "ff"();
       "hasEquation.here". h:Name, ps:Atoms, body:Atom, es:Definitions
@@ -892,9 +902,12 @@ Module PeTTa {
       "apply.numeric". h:Name, s:Store, x:Atom, y:Atom, i:Integer, j:Integer, a:Atom |
         "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "integer"(j), "compute"(h, i, j) ~> "just"(a)
         |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "ok"(s, "::"(a, "[]"()));
-      "apply.numeric.by-zero". h:Name, s:Store, x:Atom, y:Atom, i:Integer, j:Integer |
-        "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "integer"(j), "compute"(h, i, j) ~> "nothing"()
-        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("zeroDivisor"());
+      "numericError.remainder". |- "numericError"("%"()) ~> "zeroDivisor"();
+      "numericError.arguments". h:Name | "distinct"(h, "%"()) |- "numericError"(h) ~> "invalidArguments"(h);
+      "apply.numeric.failure". h:Name, s:Store, x:Atom, y:Atom, i:Integer, j:Integer, why:Reason |
+        "integerOf"(x) ~> "integer"(i), "integerOf"(y) ~> "integer"(j), "compute"(h, i, j) ~> "nothing"(),
+        "numericError"(h) ~> why
+        |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"(why);
       "apply.numeric.first". h:Name, s:Store, x:Atom, y:Atom |
         "integerOf"(x) ~> "no-integer"() |- "apply"("numeric"(h), s, "::"(x, "::"(y, "[]"()))) ~> "error"("invalidArguments"(h));
       "apply.numeric.second". h:Name, s:Store, x:Atom, y:Atom, i:Integer |
@@ -2249,10 +2262,19 @@ Module PeTTa {
   Theory Core() {
     Evaluation(names.Unstated())
   }
-  -- Without a linked string library this operation stays open.
+  -- Division outside the integer profile remains open. Unlinked library names
+  -- keep the ordinary equation and data behavior.
   Theory Definition() {
     Core()
     Rewrites {
+      "isUnstated./". |- "isUnstated"("/"()) ~> "tt"();
+      "kindOf.integer:and". |- "kindOf"("integer:and"()) ~> "ordinary"();
+      "kindOf.integer:or". |- "kindOf"("integer:or"()) ~> "ordinary"();
+      "kindOf.integer:xor". |- "kindOf"("integer:xor"()) ~> "ordinary"();
+      "kindOf.integer:shift-left". |- "kindOf"("integer:shift-left"()) ~> "ordinary"();
+      "kindOf.integer:shift-right". |- "kindOf"("integer:shift-right"()) ~> "ordinary"();
+      "kindOf.integer:bit-length". |- "kindOf"("integer:bit-length"()) ~> "ordinary"();
+      "kindOf./". |- "kindOf"("/"()) ~> "ordinary"();
       "isUnstated.str:concat". |- "isUnstated"("str:concat"()) ~> "tt"();
       "kindOf.str:concat". |- "kindOf"("str:concat"()) ~> "ordinary"();
     }

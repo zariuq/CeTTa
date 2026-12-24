@@ -1003,6 +1003,539 @@ static void test_requested_theorem(void) {
 }
 
 
+/* Compares fast native replay (obs == NULL) against slow/observer replay
+ * (obs != NULL) on the exact same stream bytes and options: terminal verdict,
+ * status/reason, stream position, record/check/fail counts, committed
+ * environment digest, emitted theorem digests & axiom dependencies, labels,
+ * and sampled surviving/dropped theorem ids. */
+static void compare_fast_vs_slow(const uint8_t *bytes, size_t len, const HolConfig *cfg,
+                                 HolAxiomPolicy pol, const HolReplayLimits *lim,
+                                 size_t chunk, uint64_t budget, bool gc_mid,
+                                 const uint64_t *probe_thms, size_t nprobe_thms,
+                                 HolReplayState expect_state, HolReason expect_reason) {
+    HolKernel *kf = hol_kernel_new(cfg);
+    HolKernel *ks = hol_kernel_new(cfg);
+    CHECK(kf && ks);
+    HolReplay *rf = hol_replay_new(kf, lim, pol);
+    HolReplay *rs = hol_replay_new(ks, lim, pol);
+    CHECK(rf && rs);
+    Log slow_log = {0};
+    hol_replay_set_observer(rs, log_obs, &slow_log);
+
+    HolReplayState stf = HOL_REPLAY_NEED_INPUT, sts = HOL_REPLAY_NEED_INPUT;
+    size_t step_chunk = chunk ? chunk : len;
+    if (!step_chunk) step_chunk = 1;
+    size_t fed = 0;
+    uint64_t rounds = 0;
+    while (stf == HOL_REPLAY_NEED_INPUT || stf == HOL_REPLAY_RUNNING ||
+           sts == HOL_REPLAY_NEED_INPUT || sts == HOL_REPLAY_RUNNING) {
+        if (fed < len && (stf == HOL_REPLAY_NEED_INPUT || sts == HOL_REPLAY_NEED_INPUT)) {
+            size_t n = len - fed < step_chunk ? len - fed : step_chunk;
+            bool fin = fed + n == len;
+            if (stf == HOL_REPLAY_NEED_INPUT) stf = hol_replay_feed(rf, bytes + fed, n, fin);
+            if (sts == HOL_REPLAY_NEED_INPUT) sts = hol_replay_feed(rs, bytes + fed, n, fin);
+            fed += n;
+        } else if (fed == len && (stf == HOL_REPLAY_NEED_INPUT || sts == HOL_REPLAY_NEED_INPUT)) {
+            if (stf == HOL_REPLAY_NEED_INPUT) stf = hol_replay_feed(rf, bytes, 0, true);
+            if (sts == HOL_REPLAY_NEED_INPUT) sts = hol_replay_feed(rs, bytes, 0, true);
+        }
+        if (stf == HOL_REPLAY_RUNNING || stf == HOL_REPLAY_NEED_INPUT)
+            stf = hol_replay_resume(rf, budget);
+        if (sts == HOL_REPLAY_RUNNING || sts == HOL_REPLAY_NEED_INPUT)
+            sts = hol_replay_resume(rs, budget);
+        if (gc_mid && (++rounds % 7u == 0)) {
+            hol_gc(kf);
+            hol_gc(ks);
+        }
+        if (stf != HOL_REPLAY_NEED_INPUT && stf != HOL_REPLAY_RUNNING &&
+            sts != HOL_REPLAY_NEED_INPUT && sts != HOL_REPLAY_RUNNING)
+            break;
+    }
+
+    CHECK(stf == sts && stf == expect_state);
+    CHECK(hol_replay_status(rf) == hol_replay_status(rs));
+    CHECK(hol_replay_reason(rf) == hol_replay_reason(rs));
+    if (expect_reason != HOL_R_NONE) CHECK(hol_replay_reason(rf) == expect_reason);
+
+    HolReplayInfo inf_f, inf_s;
+    hol_replay_info(rf, &inf_f);
+    hol_replay_info(rs, &inf_s);
+    CHECK(inf_f.records == inf_s.records);
+    CHECK(inf_f.offset == inf_s.offset);
+    CHECK(inf_f.names == inf_s.names && inf_f.types == inf_s.types &&
+          inf_f.terms == inf_s.terms && inf_f.thms == inf_s.thms);
+    CHECK(inf_f.emitted == inf_s.emitted && inf_f.failed == inf_s.failed &&
+          inf_f.expectations_checked == inf_s.expectations_checked);
+
+    HolRef ef = 0, es = 0;
+    uint64_t df = 0, ds = 0;
+    CHECK(hol_replay_env(rf, &ef) == HOL_OK && hol_replay_env(rs, &es) == HOL_OK);
+    CHECK(hol_env_digest(kf, ef, &df) == HOL_OK && hol_env_digest(ks, es, &ds) == HOL_OK &&
+          df == ds);
+
+    for (uint64_t i = 0; i < inf_f.emitted; i++) {
+        HolRef tf = 0, ts = 0;
+        uint64_t of = 0, os = 0, hdgf = 0, hdgs = 0;
+        CHECK(hol_replay_next(rf, &tf, &of) == HOL_OK &&
+              hol_replay_next(rs, &ts, &os) == HOL_OK && of == os);
+        CHECK(hol_digest(kf, tf, &hdgf) == HOL_OK &&
+              hol_digest(ks, ts, &hdgs) == HOL_OK && hdgf == hdgs);
+        size_t nhf = 0, nhs = 0, naf = 0, nas = 0;
+        bool stdf = false, stds = false;
+        CHECK(hol_thm_nhyps(kf, tf, &nhf) == HOL_OK &&
+              hol_thm_nhyps(ks, ts, &nhs) == HOL_OK && nhf == nhs);
+        CHECK(hol_thm_standard(kf, tf, &stdf) == HOL_OK &&
+              hol_thm_standard(ks, ts, &stds) == HOL_OK && stdf == stds);
+        HolRef axf[16], axs[16];
+        CHECK(hol_thm_axioms(kf, tf, axf, 16, &naf) == HOL_OK &&
+              hol_thm_axioms(ks, ts, axs, 16, &nas) == HOL_OK && naf == nas && naf <= 16);
+        for (size_t j = 0; j < naf; j++) {
+            uint64_t adf = 0, ads = 0;
+            CHECK(hol_digest(kf, axf[j], &adf) == HOL_OK &&
+                  hol_digest(ks, axs[j], &ads) == HOL_OK && adf == ads);
+        }
+    }
+
+    CHECK(hol_replay_nlabels(rf) == hol_replay_nlabels(rs));
+    for (size_t i = 0; i < hol_replay_nlabels(rf); i++) {
+        uint64_t thf = 0, ths = 0, ldf = 0, lds = 0;
+        const char *nf = NULL, *ns = NULL;
+        size_t lf = 0, ls = 0;
+        HolRef ltf = 0, lts = 0;
+        CHECK(hol_replay_label(rf, i, &thf, &nf, &lf) &&
+              hol_replay_label(rs, i, &ths, &ns, &ls) &&
+              thf == ths && lf == ls && memcmp(nf, ns, lf) == 0);
+        CHECK(hol_replay_label_thm(rf, i, &ltf) == HOL_OK &&
+              hol_replay_label_thm(rs, i, &lts) == HOL_OK);
+        CHECK(hol_digest(kf, ltf, &ldf) == HOL_OK &&
+              hol_digest(ks, lts, &lds) == HOL_OK && ldf == lds);
+    }
+
+    for (size_t i = 0; i < nprobe_thms; i++) {
+        HolRef tf = 0, ts = 0;
+        HolStatus sf = hol_replay_thm(rf, probe_thms[i], &tf);
+        HolStatus ss = hol_replay_thm(rs, probe_thms[i], &ts);
+        CHECK(sf == ss);
+        if (sf == HOL_OK) {
+            uint64_t tdf = 0, tds = 0;
+            CHECK(hol_digest(kf, tf, &tdf) == HOL_OK &&
+                  hol_digest(ks, ts, &tds) == HOL_OK && tdf == tds);
+        }
+    }
+
+    hol_replay_free(rf);
+    hol_replay_free(rs);
+    hol_kernel_free(kf);
+    hol_kernel_free(ks);
+    free(slow_log.v);
+}
+
+/* Builds a stream crossing page boundaries 1023/1024/1025 in types, terms and
+ * theorems, dropping 0..1022 while page 0 is still partial, creating 1023..1025,
+ * dropping 1023 to trigger full-page reclamation (HOL_PAGE_ALL_DROPPED), then
+ * advancing into page 2 (>= 2048) to reuse the recycled page.
+ * bad_mode: 0 valid, 1 ref dropped id 0, 2 ref dropped id 1023, 3 ref future id 2100. */
+static uint8_t *build_paged_boundary_stream(size_t *out_len, int bad_mode,
+                                            uint64_t *id_1023_out, uint64_t *id_1024_out,
+                                            uint64_t *id_1025_out, uint64_t *id_last_out) {
+    Asm a;
+    asm_init(&a, 0, HOL_AXIOMS_OPEN);
+    uint64_t nbool = NAME(&a, "bool");
+    uint64_t nfun = NAME(&a, "fun");
+    uint64_t nlab = NAME(&a, "PAGED_AX");
+    uint64_t nvars[2100];
+    char nm[32];
+    for (unsigned i = 0; i < 2100; i++) {
+        snprintf(nm, sizeof nm, "v%u", i);
+        nvars[i] = NAME(&a, nm);
+    }
+    uint64_t yb = TYAPP(&a, nbool, 0, NULL); /* ty id 0 */
+    /* Fill page 0 of ty/tm/th up to id 1022 (ids 0..1022). */
+    uint64_t t0 = T2(&a, HOLR_VAR, nvars[0], yb); /* tm id 0 */
+    uint64_t h0 = H1(&a, HOLR_REFL, t0);          /* th id 0 */
+    for (unsigned i = 1; i <= 1022; i++) {
+        uint64_t y = TYVAR(&a, nvars[i]);
+        uint64_t t = T2(&a, HOLR_VAR, nvars[i], y);
+        uint64_t h = H1(&a, HOLR_REFL, t);
+        (void)y; (void)t; (void)h;
+    }
+    /* Drop 0..1022 BEFORE 1023 exists: page 0 is partial and must NOT reclaim yet. */
+    for (unsigned i = 1; i <= 1022; i++) {
+        REC1(&a, HOLR_DROP_THM, i);
+        REC1(&a, HOLR_DROP_TERM, i);
+        REC1(&a, HOLR_DROP_TYPE, i);
+    }
+    /* Create exact boundary ids 1023, 1024, 1025. */
+    uint64_t y1023 = FUN(&a, nfun, yb, yb);              /* ty 1023 */
+    uint64_t t1023 = T2(&a, HOLR_VAR, nvars[1023], y1023); /* tm 1023 */
+    uint64_t h1023 = H1(&a, HOLR_REFL, t1023);           /* th 1023 */
+
+    uint64_t y1024 = TYVAR(&a, nvars[1024]);             /* ty 1024 (first of page 1) */
+    uint64_t t1024 = T2(&a, HOLR_VAR, nvars[1024], yb);  /* tm 1024 (bool var) */
+    uint64_t h1024 = H1(&a, HOLR_NEW_AXIOM, t1024);      /* th 1024 (axiom |- v1024) */
+
+    uint64_t y1025 = TYVAR(&a, nvars[1025]);             /* ty 1025 */
+    uint64_t t1025 = T2(&a, HOLR_VAR, nvars[1025], yb);  /* tm 1025 (bool var) */
+    uint64_t h1025 = H2(&a, HOLR_DEDUCT, h1024, H1(&a, HOLR_REFL, t1025)); /* th 1026 uses ax */
+    (void)y1024; (void)y1025;
+
+    /* Drop remaining page-0 ids (0 and 1023) AFTER page 1 started -> reclaims page 0! */
+    REC1(&a, HOLR_DROP_THM, h0);
+    REC1(&a, HOLR_DROP_THM, h1023);
+    REC1(&a, HOLR_DROP_TERM, t0);
+    REC1(&a, HOLR_DROP_TERM, t1023);
+    REC1(&a, HOLR_DROP_TYPE, yb);
+    REC1(&a, HOLR_DROP_TYPE, y1023);
+
+    /* Advance past 2048 so page 2 pops and reuses the recycled page-0 memory. */
+    uint64_t last_h = h1025;
+    for (unsigned i = 1026; i < 2080; i++) {
+        uint64_t y = TYVAR(&a, nvars[i]);
+        uint64_t t = T2(&a, HOLR_VAR, nvars[i], y);
+        uint64_t r = H1(&a, HOLR_REFL, t);
+        if (i < 2070) {
+            REC1(&a, HOLR_DROP_THM, r);
+            REC1(&a, HOLR_DROP_TERM, t);
+            REC1(&a, HOLR_DROP_TYPE, y);
+        } else {
+            last_h = r;
+        }
+    }
+    if (bad_mode == 1) {
+        H1(&a, HOLR_REFL, t0); /* dropped id 0 on reclaimed page */
+    } else if (bad_mode == 2) {
+        H2(&a, HOLR_TRANS, h1023, last_h); /* dropped id 1023 on reclaimed page */
+    } else if (bad_mode == 3) {
+        H1(&a, HOLR_REFL, 9999); /* future id */
+    } else {
+        op(&a, HOLR_LABEL);
+        uv(&a, h1025);
+        uv(&a, nlab);
+        REC1(&a, HOLR_EMIT, h1025);
+        REC1(&a, HOLR_EMIT, last_h);
+    }
+    if (id_1023_out) *id_1023_out = h1023;
+    if (id_1024_out) *id_1024_out = h1024;
+    if (id_1025_out) *id_1025_out = h1025;
+    if (id_last_out) *id_last_out = last_h;
+    return asm_finish(&a, out_len);
+}
+
+static void test_fast_slow_differential(void) {
+    SECTION("fast-vs-slow differential (pages 1023/1024/1025, clone, retry, expect, fuel/interrupt)");
+    /* 1. Sample stream under normal & hash_mask=0 collision mode, full & chunked */
+    compare_fast_vs_slow(SAMPLE, SAMPLE_LEN, NULL, HOL_AXIOMS_OPEN, NULL, 0, 0, false,
+                         NULL, 0, HOL_REPLAY_ACCEPTED, HOL_R_NONE);
+    {
+        HolConfig col = {0};
+        col.use_hash_mask = true;
+        col.hash_mask = 0;
+        compare_fast_vs_slow(SAMPLE, SAMPLE_LEN, &col, HOL_AXIOMS_OPEN, NULL, 17, 3, true,
+                             NULL, 0, HOL_REPLAY_ACCEPTED, HOL_R_NONE);
+    }
+
+    /* 2. Page 1023/1024/1025 boundary + full page recycle + page reuse + negative controls */
+    uint64_t h1023 = 0, h1024 = 0, h1025 = 0, hlast = 0;
+    size_t plen = 0;
+    uint8_t *pbytes = build_paged_boundary_stream(&plen, 0, &h1023, &h1024, &h1025, &hlast);
+    uint64_t probes[4] = {0, h1023, h1024, hlast};
+    compare_fast_vs_slow(pbytes, plen, NULL, HOL_AXIOMS_OPEN, NULL, 0, 0, false,
+                         probes, 4, HOL_REPLAY_ACCEPTED, HOL_R_NONE);
+    compare_fast_vs_slow(pbytes, plen, NULL, HOL_AXIOMS_OPEN, NULL, 257, 113, true,
+                         probes, 4, HOL_REPLAY_ACCEPTED, HOL_R_NONE);
+
+    /* Negative controls on reclaimed HOL_PAGE_ALL_DROPPED page 0 and future id */
+    for (int mode = 1; mode <= 3; mode++) {
+        size_t blen = 0;
+        uint8_t *bb = build_paged_boundary_stream(&blen, mode, NULL, NULL, NULL, NULL);
+        HolReason want = mode == 3 ? HOL_R_STREAM_FUTURE_REF : HOL_R_STREAM_DROPPED_REF;
+        compare_fast_vs_slow(bb, blen, NULL, HOL_AXIOMS_OPEN, NULL, 0, 0, false,
+                             NULL, 0, HOL_REPLAY_MALFORMED, want);
+        free(bb);
+    }
+
+    /* 3. Checkpoint GC + hol_replay_clone after page-0 reclamation (fast vs slow) */
+    {
+        HolKernel *kf = hol_kernel_new(NULL), *ks = hol_kernel_new(NULL);
+        HolReplay *rf = hol_replay_new(kf, NULL, HOL_AXIOMS_OPEN);
+        HolReplay *rs = hol_replay_new(ks, NULL, HOL_AXIOMS_OPEN);
+        Log slog = {0};
+        hol_replay_set_observer(rs, log_obs, &slog);
+        hol_replay_feed(rf, pbytes, plen, true);
+        hol_replay_feed(rs, pbytes, plen, true);
+        /* Stop after page 0 is reclaimed and page 1/2 are in progress (~9000 records). */
+        CHECK(hol_replay_resume(rf, 9000) == HOL_REPLAY_RUNNING);
+        CHECK(hol_replay_resume(rs, 9000) == HOL_REPLAY_RUNNING);
+        hol_gc(kf);
+        hol_gc(ks);
+        HolReplay *cf = hol_replay_clone(rf);
+        HolReplay *cs = hol_replay_clone(rs);
+        CHECK(cf && cs);
+        hol_replay_set_observer(cs, NULL, NULL); /* clone runs independently */
+        hol_gc(kf);
+        hol_gc(ks);
+        CHECK(hol_replay_resume(cf, 0) == HOL_REPLAY_ACCEPTED);
+        CHECK(hol_replay_resume(cs, 0) == HOL_REPLAY_ACCEPTED);
+        CHECK(hol_replay_resume(rf, 0) == HOL_REPLAY_ACCEPTED);
+        CHECK(hol_replay_resume(rs, 0) == HOL_REPLAY_ACCEPTED);
+        HolReplayInfo icf, ics, irf;
+        hol_replay_info(cf, &icf);
+        hol_replay_info(cs, &ics);
+        hol_replay_info(rf, &irf);
+        CHECK(icf.records == ics.records && icf.offset == ics.offset &&
+              icf.records == irf.records && icf.emitted == 2 && ics.emitted == 2);
+        HolRef gone = 0, alive_f = 0, alive_s = 0;
+        CHECK(hol_replay_thm(cf, h1023, &gone) == HOL_STALE);
+        CHECK(hol_replay_thm(cf, h1025, &alive_f) == HOL_OK &&
+              hol_replay_thm(cs, h1025, &alive_s) == HOL_OK);
+        uint64_t df = 0, ds = 0;
+        CHECK(hol_digest(kf, alive_f, &df) == HOL_OK &&
+              hol_digest(ks, alive_s, &ds) == HOL_OK && df == ds);
+        hol_replay_free(cf);
+        hol_replay_free(cs);
+        hol_replay_free(rf);
+        hol_replay_free(rs);
+        hol_kernel_free(kf);
+        hol_kernel_free(ks);
+        free(slog.v);
+    }
+
+    /* 4. Replay resource retry across page boundary 1023/1024/1025 (fast vs slow) */
+    {
+        HolKernel *kf = hol_kernel_new(NULL), *ks = hol_kernel_new(NULL);
+        HolReplay *rf = hol_replay_new(kf, NULL, HOL_AXIOMS_OPEN);
+        HolReplay *rs = hol_replay_new(ks, NULL, HOL_AXIOMS_OPEN);
+        Log slog = {0};
+        hol_replay_set_observer(rs, log_obs, &slog);
+        hol_replay_feed(rf, pbytes, plen, true);
+        hol_replay_feed(rs, pbytes, plen, true);
+        /* Trigger faults right around the page 0 -> page 1 boundary (~3070 allocs). */
+        uint64_t fault_sites[4] = {1020, 3070, 3075, 4500};
+        for (size_t fi = 0; fi < 4; fi++) {
+            hol_test_fail_allocation(kf, fault_sites[fi], false);
+            hol_test_fail_allocation(ks, fault_sites[fi], false);
+            HolReplayState sf = hol_replay_resume(rf, 0);
+            HolReplayState ss = hol_replay_resume(rs, 0);
+            CHECK(sf == HOL_REPLAY_RESOURCE && ss == HOL_REPLAY_RESOURCE);
+            hol_test_fail_allocation(kf, 0, false);
+            hol_test_fail_allocation(ks, 0, false);
+        }
+        CHECK(hol_replay_resume(rf, 0) == HOL_REPLAY_ACCEPTED);
+        CHECK(hol_replay_resume(rs, 0) == HOL_REPLAY_ACCEPTED);
+        HolReplayInfo ifa, isa;
+        hol_replay_info(rf, &ifa);
+        hol_replay_info(rs, &isa);
+        CHECK(ifa.records == isa.records && ifa.offset == isa.offset && ifa.emitted == 2);
+        for (int i = 0; i < 2; i++) {
+            HolRef tf = 0, ts = 0;
+            uint64_t of = 0, os = 0, df = 0, ds = 0;
+            CHECK(hol_replay_next(rf, &tf, &of) == HOL_OK &&
+                  hol_replay_next(rs, &ts, &os) == HOL_OK && of == os);
+            CHECK(hol_digest(kf, tf, &df) == HOL_OK &&
+                  hol_digest(ks, ts, &ds) == HOL_OK && df == ds);
+        }
+        hol_replay_free(rf);
+        hol_replay_free(rs);
+        hol_kernel_free(kf);
+        hol_kernel_free(ks);
+        free(slog.v);
+    }
+    free(pbytes);
+
+    /* 5. Probe mode ST_FAILED ids at 1022/1023/1024 + drop ST_FAILED to recycle page 0 */
+    for (int bad_after_drop = 0; bad_after_drop < 2; bad_after_drop++) {
+        Asm a;
+        asm_init(&a, HOLR_FLAG_PROBE, HOL_AXIOMS_OPEN);
+        uint64_t nA = NAME(&a, "A"), nb = NAME(&a, "bool");
+        uint64_t yA = TYVAR(&a, nA), yb = TYAPP(&a, nb, 0, NULL);
+        uint64_t xA = T2(&a, HOLR_VAR, NAME(&a, "xA"), yA); /* non-bool */
+        uint64_t pb = T2(&a, HOLR_VAR, NAME(&a, "pb"), yb); /* bool */
+        for (unsigned i = 0; i < 1022; i++) {
+            uint64_t h = H1(&a, HOLR_REFL, pb); /* th 0..1021 */
+            (void)h;
+        }
+        uint64_t f1022 = H1(&a, HOLR_ASSUME, xA);   /* th 1022: ST_FAILED */
+        uint64_t f1023 = H1(&a, HOLR_BETA, pb);     /* th 1023: ST_FAILED */
+        uint64_t f1024 = H2(&a, HOLR_TRANS, f1022, f1023); /* th 1024: DEPFAIL (page 1) */
+        uint64_t ok1025 = H1(&a, HOLR_REFL, xA);    /* th 1025: ST_OK */
+        /* Drop 0..1022; 1023 is still ST_FAILED so page 0 must remain live. */
+        for (unsigned i = 0; i <= 1022; i++) REC1(&a, HOLR_DROP_THM, i);
+        uint64_t dep_still = H2(&a, HOLR_TRANS, f1023, ok1025); /* DEPFAIL, not DROPPED_REF */
+        (void)f1024; (void)dep_still;
+        /* Now drop ST_FAILED id 1023 -> non_dropped hits 0 -> page 0 reclaims! */
+        REC1(&a, HOLR_DROP_THM, f1023);
+        for (unsigned i = 0; i < 1060; i++) {
+            uint64_t r = H1(&a, HOLR_REFL, pb); /* advances past 2048 -> reuses page 0 */
+            REC1(&a, HOLR_DROP_THM, r);
+        }
+        if (bad_after_drop) {
+            REC1(&a, HOLR_DROP_THM, f1023); /* double-drop on reclaimed page -> DROPPED_REF */
+        } else {
+            REC1(&a, HOLR_EMIT, ok1025);
+        }
+        size_t blen = 0;
+        uint8_t *bb = asm_finish(&a, &blen);
+        uint64_t pr[2] = {f1023, ok1025};
+        compare_fast_vs_slow(bb, blen, NULL, HOL_AXIOMS_OPEN, NULL, 64, 37, true, pr, 2,
+                             bad_after_drop ? HOL_REPLAY_MALFORMED : HOL_REPLAY_ACCEPTED,
+                             bad_after_drop ? HOL_R_STREAM_DROPPED_REF : HOL_R_NONE);
+        free(bb);
+    }
+
+    /* 6. Exact HOLR_EXPECT vs HOLR_EXPECT_ALPHA: exact, alpha-renamed, reordered,
+     * duplicate hypotheses, nh > 8 fallback, and negative mismatches. */
+    for (int v = 0; v < 9; v++) {
+        Asm a;
+        asm_init(&a, 0, HOL_AXIOMS_OPEN);
+        uint64_t nb = NAME(&a, "bool"), nf = NAME(&a, "fun"), neq = NAME(&a, "=");
+        uint64_t yb = TYAPP(&a, nb, 0, NULL);
+        uint64_t ybb = FUN(&a, nf, yb, yb);
+        uint64_t yeq = FUN(&a, nf, ybb, FUN(&a, nf, ybb, yb));
+        uint64_t yeqb = FUN(&a, nf, yb, FUN(&a, nf, yb, yb));
+        uint64_t eqfn = T2(&a, HOLR_CONST, neq, yeq);
+        uint64_t eqb = T2(&a, HOLR_CONST, neq, yeqb);
+        uint64_t x = T2(&a, HOLR_VAR, NAME(&a, "x"), yb);
+        uint64_t y = T2(&a, HOLR_VAR, NAME(&a, "y"), yb);
+        uint64_t f = T2(&a, HOLR_VAR, NAME(&a, "f"), ybb);
+        uint64_t lam_x = T2(&a, HOLR_ABS, x, T2(&a, HOLR_COMB, f, x));
+        uint64_t lam_y = T2(&a, HOLR_ABS, y, T2(&a, HOLR_COMB, f, y));
+        uint64_t p_x = T2(&a, HOLR_COMB, T2(&a, HOLR_COMB, eqfn, lam_x), lam_x);
+        uint64_t p_y = T2(&a, HOLR_COMB, T2(&a, HOLR_COMB, eqfn, lam_y), lam_y);
+        uint64_t q = T2(&a, HOLR_VAR, NAME(&a, "q"), yb);
+        uint64_t z = T2(&a, HOLR_VAR, NAME(&a, "z"), yb);
+        uint64_t hp = H1(&a, HOLR_ASSUME, p_x);
+        uint64_t hq = H1(&a, HOLR_ASSUME, q);
+        uint64_t hax = H1(&a, HOLR_NEW_AXIOM, z);
+        /* {q, p_x} |- p_x with hyps in alphaorder: q (Var) < p_x (Comb)! */
+        uint64_t h_pq = H2(&a, HOLR_EQ_MP, H2(&a, HOLR_DEDUCT, hq, hp), hq);
+        /* Build {q} |- p_x = p_x via TRANS(REFL p_x, DEDUCT(h_pq, h_pq)). */
+        uint64_t h_both = H2(&a, HOLR_TRANS, H1(&a, HOLR_REFL, p_x),
+                             H2(&a, HOLR_DEDUCT, h_pq, h_pq));
+        /* Combine with hax so emissions also verify axiom dependency preservation. */
+        uint64_t h_with_ax = H2(&a, HOLR_EQ_MP,
+                                H2(&a, HOLR_DEDUCT, H1(&a, HOLR_ASSUME, z), h_pq), hax);
+        /* Build a 10-hypothesis theorem to exercise nh > 8 fallback. */
+        uint64_t h10_terms[10];
+        uint64_t h10 = H1(&a, HOLR_REFL, q);
+        for (unsigned i = 0; i < 10; i++) {
+            char vn[16];
+            snprintf(vn, sizeof vn, "h%u", i);
+            h10_terms[i] = T2(&a, HOLR_VAR, NAME(&a, vn), yb);
+            uint64_t ha = H1(&a, HOLR_ASSUME, h10_terms[i]);
+            h10 = H2(&a, HOLR_EQ_MP, H2(&a, HOLR_DEDUCT, ha, h10), ha);
+        }
+        uint64_t ord_hyps[2] = {q, p_x};     /* exact kernel order: Var q < Comb p_x */
+        uint64_t rev_hyps[2] = {p_x, q};     /* reversed order */
+        uint64_t dup_hyps[3] = {p_x, q, p_y}; /* duplicate + alpha-renamed hyp */
+        uint64_t alpha_hyps[2] = {q, p_y};
+        bool expect_ok = true;
+        switch (v) {
+        case 0: EXPECT(&a, HOLR_EXPECT, h_pq, 2, ord_hyps, p_x); break;
+        case 1: EXPECT(&a, HOLR_EXPECT, h_pq, 2, rev_hyps, p_x); expect_ok = false; break;
+        case 2: EXPECT(&a, HOLR_EXPECT, h_pq, 2, ord_hyps, p_y); expect_ok = false; break;
+        case 3: EXPECT(&a, HOLR_EXPECT_ALPHA, h_pq, 2, ord_hyps, p_x); break;
+        case 4: EXPECT(&a, HOLR_EXPECT_ALPHA, h_pq, 2, rev_hyps, p_x); break;
+        case 5: EXPECT(&a, HOLR_EXPECT_ALPHA, h_pq, 3, dup_hyps, p_y); break;
+        case 6: EXPECT(&a, HOLR_EXPECT_ALPHA, h_pq, 2, alpha_hyps, p_y); break;
+        case 7: EXPECT(&a, HOLR_EXPECT_ALPHA, h10, 10, h10_terms, T2(&a, HOLR_COMB, T2(&a, HOLR_COMB, eqb, q), q)); break;
+        case 8: EXPECT(&a, HOLR_EXPECT_ALPHA, h_pq, 2, ord_hyps, q); expect_ok = false; break;
+        }
+        REC1(&a, HOLR_EMIT, h_with_ax);
+        REC1(&a, HOLR_EMIT, h_both);
+        size_t elen = 0;
+        uint8_t *eb = asm_finish(&a, &elen);
+        compare_fast_vs_slow(eb, elen, NULL, HOL_AXIOMS_OPEN, NULL, 0, 0, false, NULL, 0,
+                             expect_ok ? HOL_REPLAY_ACCEPTED : HOL_REPLAY_REFUSED,
+                             expect_ok ? HOL_R_NONE : HOL_R_STREAM_EXPECT);
+        free(eb);
+    }
+
+    /* 7. Bounded fuel_per_call and interrupt flag equivalence (fast vs slow) */
+    {
+        Asm a;
+        asm_init(&a, 0, HOL_AXIOMS_OPEN);
+        uint64_t nA = NAME(&a, "A"), nf = NAME(&a, "fun");
+        uint64_t yA = TYVAR(&a, nA), yAA = FUN(&a, nf, yA, yA);
+        uint64_t x = T2(&a, HOLR_VAR, NAME(&a, "x"), yA);
+        uint64_t y = T2(&a, HOLR_VAR, NAME(&a, "y"), yA);
+        uint64_t f = T2(&a, HOLR_VAR, NAME(&a, "f"), yAA);
+        uint64_t chain = x;
+        for (int i = 0; i < 1200; i++) chain = T2(&a, HOLR_COMB, f, chain);
+        uint64_t r = H1(&a, HOLR_REFL, chain);
+        uint64_t pr[2] = {y, x};
+        uint64_t inst = INSTR(&a, HOLR_INST, 1, pr, r);
+        REC1(&a, HOLR_EMIT, inst);
+        size_t flen = 0;
+        uint8_t *fb = asm_finish(&a, &flen);
+
+        /* (a) Fuel exhaustion mid-stream, then resume to acceptance */
+        HolKernel *kf = hol_kernel_new(NULL), *ks = hol_kernel_new(NULL);
+        hol_set_fuel(kf, 512);
+        hol_set_fuel(ks, 512);
+        HolReplay *rf = hol_replay_new(kf, NULL, HOL_AXIOMS_OPEN);
+        HolReplay *rs = hol_replay_new(ks, NULL, HOL_AXIOMS_OPEN);
+        Log slog = {0};
+        hol_replay_set_observer(rs, log_obs, &slog);
+        hol_replay_feed(rf, fb, flen, true);
+        hol_replay_feed(rs, fb, flen, true);
+        CHECK(hol_replay_resume(rf, 0) == HOL_REPLAY_RESOURCE &&
+              hol_replay_resume(rs, 0) == HOL_REPLAY_RESOURCE);
+        CHECK(hol_replay_status(rf) == HOL_INTERRUPTED &&
+              hol_replay_status(rs) == HOL_INTERRUPTED);
+        CHECK(hol_replay_reason(rf) == HOL_R_FUEL &&
+              hol_replay_reason(rs) == HOL_R_FUEL);
+        HolReplayInfo if1, is1;
+        hol_replay_info(rf, &if1);
+        hol_replay_info(rs, &is1);
+        CHECK(if1.records == is1.records && if1.offset == is1.offset);
+        hol_set_fuel(kf, 0);
+        hol_set_fuel(ks, 0);
+        CHECK(hol_replay_resume(rf, 0) == HOL_REPLAY_ACCEPTED &&
+              hol_replay_resume(rs, 0) == HOL_REPLAY_ACCEPTED);
+        HolRef tf = 0, ts = 0;
+        uint64_t of = 0, os = 0, df = 0, ds = 0;
+        CHECK(hol_replay_next(rf, &tf, &of) == HOL_OK &&
+              hol_replay_next(rs, &ts, &os) == HOL_OK);
+        CHECK(hol_digest(kf, tf, &df) == HOL_OK &&
+              hol_digest(ks, ts, &ds) == HOL_OK && df == ds);
+        hol_replay_free(rf); hol_replay_free(rs);
+        hol_kernel_free(kf); hol_kernel_free(ks);
+        free(slog.v);
+
+        /* (b) Armed interrupt flag stops both at exact same record/offset, then resumes */
+        volatile int stop_flag = 1;
+        kf = hol_kernel_new(NULL); ks = hol_kernel_new(NULL);
+        hol_set_interrupt(kf, &stop_flag);
+        hol_set_interrupt(ks, &stop_flag);
+        rf = hol_replay_new(kf, NULL, HOL_AXIOMS_OPEN);
+        rs = hol_replay_new(ks, NULL, HOL_AXIOMS_OPEN);
+        memset(&slog, 0, sizeof slog);
+        hol_replay_set_observer(rs, log_obs, &slog);
+        hol_replay_feed(rf, fb, flen, true);
+        hol_replay_feed(rs, fb, flen, true);
+        CHECK(hol_replay_resume(rf, 0) == HOL_REPLAY_RESOURCE &&
+              hol_replay_resume(rs, 0) == HOL_REPLAY_RESOURCE);
+        CHECK(hol_replay_status(rf) == HOL_INTERRUPTED &&
+              hol_replay_status(rs) == HOL_INTERRUPTED);
+        CHECK(hol_replay_reason(rf) == HOL_R_INTERRUPT &&
+              hol_replay_reason(rs) == HOL_R_INTERRUPT);
+        hol_replay_info(rf, &if1);
+        hol_replay_info(rs, &is1);
+        CHECK(if1.records == is1.records && if1.offset == is1.offset);
+        stop_flag = 0;
+        CHECK(hol_replay_resume(rf, 0) == HOL_REPLAY_ACCEPTED &&
+              hol_replay_resume(rs, 0) == HOL_REPLAY_ACCEPTED);
+        CHECK(hol_replay_next(rf, &tf, &of) == HOL_OK &&
+              hol_replay_next(rs, &ts, &os) == HOL_OK);
+        CHECK(hol_digest(kf, tf, &df) == HOL_OK &&
+              hol_digest(ks, ts, &ds) == HOL_OK && df == ds);
+        hol_replay_free(rf); hol_replay_free(rs);
+        hol_kernel_free(kf); hol_kernel_free(ks);
+        free(slog.v);
+        free(fb);
+    }
+}
+
 int main(void) {
     SAMPLE = sample_stream(&SAMPLE_LEN);
     printf("  sample stream: %zu bytes, %llu records\n", SAMPLE_LEN, (unsigned long long)S_RECORDS);
@@ -1024,6 +1557,7 @@ int main(void) {
     test_policy();
     test_expect_axioms_exactness();
     test_streaming_memory();
+    test_fast_slow_differential();
     free(SAMPLE);
     free(REF.v);
     return test_summary("test-stream");

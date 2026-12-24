@@ -6,6 +6,7 @@
 #include "tcalc_formation.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
+#include "tcalc_solver.h"
 #include "tcalc_term_memo.h"
 
 #include <stdlib.h>
@@ -448,13 +449,19 @@ static TcStoreStatus offer_judgment(TcTerms *terms, PartCursor *read, TcTerm goa
     if (!statement) return TC_STORE_NO_MEMORY;
     /* A closed argument can have two spellings in an ordinary judgment,
      * e.g. A and (A). Use the caller's spelling only when the two fields
-     * have the same table representation. Keep the actual child proof. */
+     * have the same table representation. The judgment was asked about the
+     * value of the argument. Keep the actual child proof. */
     const TcJudgmentPremises *calls = read->store->program->judgments;
     for (uint32_t i = 3; calls && calls->context && i < tc_length(terms, goal); ++i) {
         TcTerm asked = tc_item(terms, goal, i), given = tc_item(terms, statement, i);
         if (asked == given || !tc_ground(terms, asked)) continue;
-        uint32_t a = tc_scoped_template(terms, calls->context, asked);
-        uint32_t b = tc_scoped_template(terms, calls->context, given);
+        uint32_t a = tr_term_of(calls->context, asked);
+        uint32_t b = tr_term_of(calls->context, given);
+        if (a && b && a != b) {
+            status = call_argument(terms, read->store, &asked, true, remaining);
+            if (status != TC_STORE_READY) return status;
+            a = tr_term_of(calls->context, asked);
+        }
         if (!a || !b) return TC_STORE_NO_MEMORY;
         if (a == b) {
             ContextFrame place = {.parent = statement, .item = i};
@@ -1937,7 +1944,24 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
         if (terms->spelling) {
             store.image.port_names = tc_spell_cons(terms, 0, 0, search.view_names);
         }
-        decision = tc_find_firings_in_view(terms, program, rule, how, &ops, store.reads != 0,
+        /* Replay tests this rule only. A binder elsewhere in the signature
+         * need not make every rigid match open a fresh solver. Unification
+         * still inspects both operands, including each imported premise,
+         * and switches back on the first abstraction. */
+        ProgramView firing = *program;
+        if (program->object_signature && focus->read && !focus->scope.count &&
+            !how->conditions && !program->judgments &&
+            !schema.tells && !schema.check_count && !scoped && !tc_has_binding(terms,part) &&
+            !tc_has_binding(terms,rule_sort) && !tc_has_binding(terms,schema.target_sort)) {
+            firing.binding_free = true;
+            size_t n = (size_t)schema.takes + schema.reads + schema.makes;
+            for (size_t k = 0; k < n; ++k)
+                if (tc_has_binding(terms,program->term[schema.terms+k])) {
+                    firing.binding_free = false;
+                    break;
+                }
+        }
+        decision = tc_find_firings_in_view(terms, &firing, rule, how, &ops, store.reads != 0,
                                             &count, remaining, scoped || terms->spelling ? &store.image : NULL);
         if (decision == TC_DECIDED_DECLINED || decision == TC_DECIDED_STORE_REFUSED) continue;
         if (decision != TC_DECIDED_ADMITTED && decision != TC_DECIDED_INTERRUPTED) break;

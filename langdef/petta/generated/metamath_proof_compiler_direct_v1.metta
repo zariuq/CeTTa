@@ -791,7 +791,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=4 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-less-zero target=mode relation=proof-nat-less input=01 functional=relational
 (= (gslt:mode:proof-nat-less:01 (cons proof-succ-v1 (cons $right ())))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $right))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $right)
    (quote (gslt:result:proof-nat-less:01 proof-zero-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-less-succ target=mode relation=proof-nat-less input=01 functional=relational
@@ -905,26 +905,26 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-base target=mode relation=proof-constructor input=000 functional=relational
 (= (gslt:mode:proof-constructor:000)
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let $_ (gslt:source-proof-base-constructor (source-proof-base-constructor $base $name $arity))
    (quote (gslt:result:proof-constructor:000 $owner $name $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-calculus target=mode relation=proof-constructor input=000 functional=relational
 (= (gslt:mode:proof-constructor:000)
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let (cons gslt:result:source-proof-calculus-constructor:100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:source-proof-calculus-constructor:100 $owner)))
    (quote (gslt:result:proof-constructor:000 $owner $name $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-base target=mode relation=proof-constructor input=110 functional=relational
 (= (gslt:mode:proof-constructor:110 $owner $name)
-   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (once (gslt:fn:source-proof-extension:10 $owner))
+   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (gslt:fn:source-proof-extension:10 $owner)
    (let $_ (gslt:source-proof-base-constructor (source-proof-base-constructor $base $name $arity))
    (quote (gslt:result:proof-constructor:110 $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-calculus target=mode relation=proof-constructor input=110 functional=relational
 (= (gslt:mode:proof-constructor:110 $owner $name)
-   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (once (gslt:fn:source-proof-extension:10 $owner))
-   (let (cons gslt:result:source-proof-calculus-constructor:110 (cons $arity ())) (once (gslt:fn:source-proof-calculus-constructor:110 $owner $name))
+   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (gslt:fn:source-proof-extension:10 $owner)
+   (let (cons gslt:result:source-proof-calculus-constructor:110 (cons $arity ())) (gslt:fn:source-proof-calculus-constructor:110 $owner $name)
    (quote (gslt:result:proof-constructor:110 $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=17 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-collection-vector target=mode relation=proof-collection-kind input=0 functional=relational
@@ -996,7 +996,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=26 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-bvar target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-bvar-v1 (cons $index ())))
-   (let gslt:result:proof-nat-less:11 (once (gslt:fn:proof-nat-less:11 $index $depth))
+   (let gslt:result:proof-nat-less:11 (gslt:fn:proof-nat-less:11 $index $depth)
    (quote gslt:result:proof-data-pattern:1111)))
 
 ; gslt-lowered-equation-v1 source-rewrite=27 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-fvar target=mode relation=proof-data-pattern input=1111 functional=relational
@@ -1007,35 +1007,35 @@
 ; gslt-lowered-equation-v1 source-rewrite=28 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-apply target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-apply-v1 (cons $name (cons $arguments ()))))
    (let (cons gslt:result:proof-constructor:110 (cons $arity ())) (superpose (collapse (gslt:mode:proof-constructor:110 $owner $name)))
-   (let gslt:result:proof-list-length:11 (once (gslt:fn:proof-list-length:11 $arguments $arity))
+   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $arguments $arity)
    (let gslt:result:proof-data-pattern-list:1111 (superpose (collapse (gslt:mode:proof-data-pattern-list:1111 $owner $formals $depth $arguments)))
    (quote gslt:result:proof-data-pattern:1111)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-lambda-v1 (cons $body ())))
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let gslt:result:proof-data-pattern:1111 (superpose (collapse (gslt:mode:proof-data-pattern:1111 $owner $formals (quote (proof-succ-v1 $depth)) $body)))
    (quote gslt:result:proof-data-pattern:1111))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-multi-lambda-v1 (cons $arity (cons $body ()))))
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $arity))
-   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (once (gslt:fn:proof-nat-add:110 $depth $arity))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $arity)
+   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (gslt:fn:proof-nat-add:110 $depth $arity)
    (let gslt:result:proof-data-pattern:1111 (superpose (collapse (gslt:mode:proof-data-pattern:1111 $owner $formals $inner-depth $body)))
    (quote gslt:result:proof-data-pattern:1111))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-subst-v1 (cons $body (cons $replacement ()))))
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1)
    (let gslt:result:proof-data-pattern:1111 (superpose (collapse (gslt:mode:proof-data-pattern:1111 $owner $formals (quote (proof-succ-v1 $depth)) $body)))
    (let gslt:result:proof-data-pattern:1111 (superpose (collapse (gslt:mode:proof-data-pattern:1111 $owner $formals $depth $replacement)))
    (quote gslt:result:proof-data-pattern:1111)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=mode relation=proof-data-pattern input=1111 functional=relational
 (= (gslt:mode:proof-data-pattern:1111 $owner $formals $depth (cons proof-collection-v1 (cons $kind (cons $elements ()))))
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1))
-   (let gslt:result:proof-collection-kind:1 (once (gslt:fn:proof-collection-kind:1 $kind))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1)
+   (let gslt:result:proof-collection-kind:1 (gslt:fn:proof-collection-kind:1 $kind)
    (let gslt:result:proof-data-pattern-list:1111 (superpose (collapse (gslt:mode:proof-data-pattern-list:1111 $owner $formals $depth $elements)))
    (quote gslt:result:proof-data-pattern:1111)))))
 
@@ -1058,28 +1058,28 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=mode relation=proof-data-pattern input=1110 functional=relational
 (= (gslt:mode:proof-data-pattern:1110 $owner $formals $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons gslt:result:proof-data-pattern:1110 (cons $body ())) (superpose (collapse (gslt:mode:proof-data-pattern:1110 $owner $formals (quote (proof-succ-v1 $depth)))))
    (quote (gslt:result:proof-data-pattern:1110 (proof-lambda-v1 $body))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=mode relation=proof-data-pattern input=1110 functional=relational
 (= (gslt:mode:proof-data-pattern:1110 $owner $formals $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
-   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (once (gslt:fn:proof-nat-add:110 $depth $arity))
+   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (gslt:fn:proof-nat-add:110 $depth $arity)
    (let (cons gslt:result:proof-data-pattern:1110 (cons $body ())) (superpose (collapse (gslt:mode:proof-data-pattern:1110 $owner $formals $inner-depth)))
    (quote (gslt:result:proof-data-pattern:1110 (proof-multi-lambda-v1 $arity $body))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=mode relation=proof-data-pattern input=1110 functional=relational
 (= (gslt:mode:proof-data-pattern:1110 $owner $formals $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1)
    (let (cons gslt:result:proof-data-pattern:1110 (cons $body ())) (superpose (collapse (gslt:mode:proof-data-pattern:1110 $owner $formals (quote (proof-succ-v1 $depth)))))
    (let (cons gslt:result:proof-data-pattern:1110 (cons $replacement ())) (superpose (collapse (gslt:mode:proof-data-pattern:1110 $owner $formals $depth)))
    (quote (gslt:result:proof-data-pattern:1110 (proof-subst-v1 $body $replacement)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=mode relation=proof-data-pattern input=1110 functional=relational
 (= (gslt:mode:proof-data-pattern:1110 $owner $formals $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1)
    (let (cons proof-collection-kind (cons $kind ())) (gslt:proof-collection-kind (proof-collection-kind $kind))
    (let (cons gslt:result:proof-data-pattern-list:1110 (cons $elements ())) (superpose (collapse (gslt:mode:proof-data-pattern-list:1110 $owner $formals $depth)))
    (quote (gslt:result:proof-data-pattern:1110 (proof-collection-v1 $kind $elements)))))))
@@ -1113,8 +1113,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=35 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-judgment-pattern-apply target=mode relation=proof-judgment-pattern input=111 functional=relational
 (= (gslt:mode:proof-judgment-pattern:111 $owner $formals (cons proof-apply-v1 (cons $head (cons $arguments ()))))
-   (let (cons gslt:result:source-proof-judgment:110 (cons $arity ())) (once (gslt:fn:source-proof-judgment:110 $owner $head))
-   (let gslt:result:proof-list-length:11 (once (gslt:fn:proof-list-length:11 $arguments $arity))
+   (let (cons gslt:result:source-proof-judgment:110 (cons $arity ())) (gslt:fn:source-proof-judgment:110 $owner $head)
+   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $arguments $arity)
    (let gslt:result:proof-data-pattern-list:1111 (superpose (collapse (gslt:mode:proof-data-pattern-list:1111 $owner $formals proof-zero-v1 $arguments)))
    (quote gslt:result:proof-judgment-pattern:111)))))
 
@@ -1144,7 +1144,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=41 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-pattern-contains-multi-lambda target=mode relation=proof-pattern-contains input=1111 functional=relational
 (= (gslt:mode:proof-pattern-contains:1111 $name $target-depth $ambient (cons proof-multi-lambda-v1 (cons $arity (cons $body ()))))
-   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (once (gslt:fn:proof-nat-add:110 $ambient $arity))
+   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (gslt:fn:proof-nat-add:110 $ambient $arity)
    (let (cons proof-pattern-contains (cons $name (cons $target-depth (cons $inner-depth (cons $body ()))))) (gslt:proof-pattern-contains (proof-pattern-contains $name $target-depth $inner-depth $body))
    (quote gslt:result:proof-pattern-contains:1111))))
 
@@ -1209,7 +1209,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-side-conditions-compile-substitution target=mode relation=proof-side-conditions-compile input=1110 functional=relational
 (= (gslt:mode:proof-side-conditions-compile:1110 $owner $formals (cons proof-list-cons-v1 (cons (cons proof-explicit-substitution-v1 (cons $ambient (cons $body-name (cons $replacement-name (cons $result-name ()))))) (cons $source-rest ()))))
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-substitution-condition-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-substitution-condition-v1)
    (let (cons proof-formal-index (cons $formals (cons $body-name (cons (cons proof-succ-v1 (cons $ambient ())) (cons $body-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $body-name (proof-succ-v1 $ambient) $body-index))
    (let (cons proof-formal-index (cons $formals (cons $replacement-name (cons $ambient (cons $replacement-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $replacement-name $ambient $replacement-index))
    (let (cons proof-formal-index (cons $formals (cons $result-name (cons $ambient (cons $result-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $result-name $ambient $result-index))
@@ -1218,7 +1218,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-side-conditions-compile-unused-binder target=mode relation=proof-side-conditions-compile input=1110 functional=relational
 (= (gslt:mode:proof-side-conditions-compile:1110 $owner $formals (cons proof-list-cons-v1 (cons (cons proof-unused-binder-v1 (cons $ambient (cons $body-name (cons $result-name ())))) (cons $source-rest ()))))
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-unused-binder-condition-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-unused-binder-condition-v1)
    (let (cons proof-formal-index (cons $formals (cons $body-name (cons (cons proof-succ-v1 (cons $ambient ())) (cons $body-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $body-name (proof-succ-v1 $ambient) $body-index))
    (let (cons proof-formal-index (cons $formals (cons $result-name (cons $ambient (cons $result-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $result-name $ambient $result-index))
    (let (cons gslt:result:proof-side-conditions-compile:1110 (cons $compiled-rest ())) (superpose (collapse (gslt:mode:proof-side-conditions-compile:1110 $owner $formals $source-rest)))
@@ -1226,9 +1226,9 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=54 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-rule-admission target=mode relation=proof-rule-admitted input=000000 functional=relational
 (= (gslt:mode:proof-rule-admitted:000000)
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let (cons gslt:result:source-proof-rule:100000 (cons $id (cons $formals (cons $premises (cons $conclusion (cons $conditions ())))))) (superpose (collapse (gslt:mode:source-proof-rule:100000 $owner)))
-   (let gslt:result:proof-formals-valid:1 (once (gslt:fn:proof-formals-valid:1 $formals))
+   (let gslt:result:proof-formals-valid:1 (gslt:fn:proof-formals-valid:1 $formals)
    (let gslt:result:proof-judgment-pattern-list:111 (superpose (collapse (gslt:mode:proof-judgment-pattern-list:111 $owner $formals $premises)))
    (let gslt:result:proof-judgment-pattern:111 (superpose (collapse (gslt:mode:proof-judgment-pattern:111 $owner $formals $conclusion)))
    (let (cons proof-rule-formals-used (cons $formals (cons $premises (cons $conclusion ())))) (gslt:proof-rule-formals-used (proof-rule-formals-used $formals $premises $conclusion))
@@ -1310,18 +1310,18 @@
    (let (cons gslt:result:source-proof-rule:000000 (cons $owner (cons $rule-id (cons $formals (cons $premises (cons $conclusion (cons $conditions ()))))))) (superpose (collapse (gslt:mode:source-proof-rule:000000)))
    (let (cons gslt:result:proof-arguments-valid:110 (cons $arguments ())) (superpose (collapse (gslt:mode:proof-arguments-valid:110 $owner $formals)))
    (let (cons proof-reference-list-valid (cons $references ())) (gslt:proof-reference-list-valid (proof-reference-list-valid $references))
-   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (once (gslt:fn:proof-list-length:10 $premises))
-   (let gslt:result:proof-list-length:11 (once (gslt:fn:proof-list-length:11 $references $premise-length))
+   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (gslt:fn:proof-list-length:10 $premises)
+   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $references $premise-length)
    (quote (gslt:result:proof-node-valid:00 $owner (proof-node-v1 $id $rule-id $arguments $references))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-node-valid target=mode relation=proof-node-valid input=11 functional=relational
 (= (gslt:mode:proof-node-valid:11 $owner (cons proof-node-v1 (cons $id (cons $rule-id (cons $arguments (cons $references ()))))))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $id))
-   (let (cons gslt:result:source-proof-rule:110000 (cons $formals (cons $premises (cons $conclusion (cons $conditions ()))))) (once (gslt:fn:source-proof-rule:110000 $owner $rule-id))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $id)
+   (let (cons gslt:result:source-proof-rule:110000 (cons $formals (cons $premises (cons $conclusion (cons $conditions ()))))) (gslt:fn:source-proof-rule:110000 $owner $rule-id)
    (let gslt:result:proof-arguments-valid:111 (superpose (collapse (gslt:mode:proof-arguments-valid:111 $owner $formals $arguments)))
-   (let gslt:result:proof-reference-list-valid:1 (once (gslt:fn:proof-reference-list-valid:1 $references))
-   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (once (gslt:fn:proof-list-length:10 $premises))
-   (let gslt:result:proof-list-length:11 (once (gslt:fn:proof-list-length:11 $references $premise-length))
+   (let gslt:result:proof-reference-list-valid:1 (gslt:fn:proof-reference-list-valid:1 $references)
+   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (gslt:fn:proof-list-length:10 $premises)
+   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $references $premise-length)
    (quote gslt:result:proof-node-valid:11))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-node-valid target=mode relation=proof-node-valid input=10 functional=relational
@@ -1330,8 +1330,8 @@
    (let (cons gslt:result:source-proof-rule:100000 (cons $rule-id (cons $formals (cons $premises (cons $conclusion (cons $conditions ())))))) (superpose (collapse (gslt:mode:source-proof-rule:100000 $owner)))
    (let (cons gslt:result:proof-arguments-valid:110 (cons $arguments ())) (superpose (collapse (gslt:mode:proof-arguments-valid:110 $owner $formals)))
    (let (cons proof-reference-list-valid (cons $references ())) (gslt:proof-reference-list-valid (proof-reference-list-valid $references))
-   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (once (gslt:fn:proof-list-length:10 $premises))
-   (let gslt:result:proof-list-length:11 (once (gslt:fn:proof-list-length:11 $references $premise-length))
+   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (gslt:fn:proof-list-length:10 $premises)
+   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $references $premise-length)
    (quote (gslt:result:proof-node-valid:10 (proof-node-v1 $id $rule-id $arguments $references))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=62 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-node-list-valid-nil target=mode relation=proof-node-list-valid input=11 functional=relational
@@ -1364,13 +1364,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=66 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-article-admission target=mode relation=proof-article-admitted input=0000000 functional=relational
 (= (gslt:mode:proof-article-admitted:0000000)
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
-   (let (cons gslt:result:source-proof-article:1000000 (cons $article-id (cons $context (cons $nodes (cons $root (cons $target (cons $root-policy ()))))))) (once (gslt:fn:source-proof-article:1000000 $owner))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
+   (let (cons gslt:result:source-proof-article:1000000 (cons $article-id (cons $context (cons $nodes (cons $root (cons $target (cons $root-policy ()))))))) (gslt:fn:source-proof-article:1000000 $owner)
    (let gslt:result:proof-judgment-pattern-list:111 (superpose (collapse (gslt:mode:proof-judgment-pattern-list:111 $owner proof-list-nil-v1 $context)))
    (let gslt:result:proof-node-list-valid:11 (superpose (collapse (gslt:mode:proof-node-list-valid:11 $owner $nodes)))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $root))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $root)
    (let gslt:result:proof-judgment-pattern:111 (superpose (collapse (gslt:mode:proof-judgment-pattern:111 $owner proof-list-nil-v1 $target)))
-   (let gslt:result:proof-root-policy:1 (once (gslt:fn:proof-root-policy:1 $root-policy))
+   (let gslt:result:proof-root-policy:1 (gslt:fn:proof-root-policy:1 $root-policy)
    (quote (gslt:result:proof-article-admitted:0000000 $owner $article-id $context $nodes $root $target $root-policy))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=76 source-presentation=CertificateGSLTArticleDocumentV1 source-rule=proof-article-document-index-start-v1 target=mode relation=proof-article-document-index-v1 input=0000 functional=relational
@@ -1576,92 +1576,92 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=123 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-append target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofSequenceAppendV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=124 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofEnvironmentLookupV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=125 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofSequenceInstantiateV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=126 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup-compared target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofEnvironmentLookupComparedV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=127 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate-class target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofSequenceInstantiateClassV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=128 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-class target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenClassV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=129 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-compare target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenCompareV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=130 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-literal target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenLiteralV1 (proof-succ-v1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=131 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-variable target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenVariableV1 (proof-succ-v1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=132 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-different target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenDifferentV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=133 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-apart target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenApartV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=134 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-pair-allowed target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenPairAllowedV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=135 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-against-sequence target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofTokenAgainstSequenceV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=136 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-support-apart target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofSequenceSupportApartV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=205 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-declared target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofAssertionDeclaredV1 (proof-succ-v1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-build-environment target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofAssertionBuildEnvironmentV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=207 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-essentials target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofAssertionCheckEssentialsV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=208 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-disjoints target=mode relation=source-proof-judgment input=000 functional=relational
 (= (gslt:mode:source-proof-judgment:000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (gslt:result:source-proof-judgment:000 $owner ProofAssertionCheckDisjointsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=240 source-presentation=MetamathProofFunctionalCalculusV1 source-rule=mm-proof-functional-calculus-provable-judgment target=mode relation=source-proof-judgment input=000 functional=relational
@@ -1764,92 +1764,92 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=123 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-append target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofSequenceAppendV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=124 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofEnvironmentLookupV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=125 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofSequenceInstantiateV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=126 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup-compared target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofEnvironmentLookupComparedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=127 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate-class target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofSequenceInstantiateClassV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=128 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-class target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenClassV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=129 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-compare target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenCompareV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=130 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-literal target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons proof-zero-v1 ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenLiteralV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=131 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-variable target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons proof-zero-v1 ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenVariableV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=132 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-different target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenDifferentV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=133 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-apart target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenApartV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=134 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-pair-allowed target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenPairAllowedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=135 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-against-sequence target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofTokenAgainstSequenceV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=136 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-support-apart target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofSequenceSupportApartV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=205 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-declared target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons proof-zero-v1 ())))
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofAssertionDeclaredV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-build-environment target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofAssertionBuildEnvironmentV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=207 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-essentials target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofAssertionCheckEssentialsV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=208 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-disjoints target=mode relation=source-proof-judgment input=101 functional=relational
 (= (gslt:mode:source-proof-judgment:101 $owner (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:101 ProofAssertionCheckDisjointsV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=240 source-presentation=MetamathProofFunctionalCalculusV1 source-rule=mm-proof-functional-calculus-provable-judgment target=mode relation=source-proof-judgment input=101 functional=relational
@@ -1952,12 +1952,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=137 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-append-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-append-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=138 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-append-cons target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-append-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1))) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=139 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-head target=mode relation=source-proof-rule input=000000 functional=relational
@@ -1972,22 +1972,22 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=141 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-cons-functional target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-environment-lookup-cons-v1 (proof-list-cons-v1 (proof-formal-v1 HeadKey proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Comparison proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Value proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenCompareV1 (proof-list-cons-v1 (proof-fvar-v1 HeadKey) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Comparison) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-fvar-v1 Comparison) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentConsV1 (proof-list-cons-v1 (proof-fvar-v1 HeadKey) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=142 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-compared-equal-functional target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-environment-lookup-compared-equal-v1 (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) proof-list-nil-v1))) proof-list-nil-v1 (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenEqualV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=143 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-compared-unequal-functional target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-environment-lookup-compared-unequal-v1 (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Value proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenUnequalV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=144 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-instantiate-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=145 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-literal target=mode relation=source-proof-rule input=000000 functional=relational
@@ -2002,107 +2002,107 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=147 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-cons-functional target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-instantiate-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Class proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Out proof-zero-v1) proof-list-nil-v1))))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenClassV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Class) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-fvar-v1 Class) (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=148 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-class-literal-functional target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-instantiate-class-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralClassV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1))) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=149 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-class-variable-functional target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-instantiate-class-variable-v1 (proof-list-cons-v1 (proof-formal-v1 Hole proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Image proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Out proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Hole) (proof-list-cons-v1 (proof-fvar-v1 Image) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 OutTail) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableClassV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Hole) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-left-literal target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-token-pair-left-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralV1 (proof-list-cons-v1 (proof-fvar-v1 Left) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-right-literal target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-token-pair-right-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralV1 (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=152 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-apart target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-token-pair-apart-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Left) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenApartV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=153 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-token-against-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-token-against-sequence-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Token proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=154 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-token-against-cons target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-token-against-sequence-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Token proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-fvar-v1 Head) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) proof-list-nil-v1)) (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=155 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-support-apart-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-support-apart-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=156 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-support-apart-cons target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-sequence-support-apart-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)) (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=209 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-use-premise target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-use-premise-v1 (proof-list-cons-v1 (proof-formal-v1 Formula proof-zero-v1) proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Formula) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Formula) proof-list-nil-v1)) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=210 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-build-environment-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-nil ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-nil-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-nil ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-nil-v1)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-build-environment-nil-v1 proof-list-nil-v1 proof-list-nil-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 $environment-nil proof-list-nil-v1) proof-list-nil-v1)))) proof-list-nil-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=211 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-build-environment-cons target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $variable-judgment ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner variable-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $variable-judgment ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner variable-v1)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-build-environment-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Variable proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Typecode proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Image proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 VariablesRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ImagesRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 EnvironmentRest proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 $variable-judgment (proof-list-cons-v1 (proof-fvar-v1 Variable) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-apply-v1 $sequence-cons (proof-list-cons-v1 (proof-fvar-v1 Typecode) (proof-list-cons-v1 (proof-fvar-v1 Image) proof-list-nil-v1))) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-fvar-v1 VariablesRest) (proof-list-cons-v1 (proof-fvar-v1 ImagesRest) (proof-list-cons-v1 (proof-fvar-v1 EnvironmentRest) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Variable) (proof-list-cons-v1 (proof-fvar-v1 Typecode) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 VariablesRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 ImagesRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $environment-cons (proof-list-cons-v1 (proof-fvar-v1 Variable) (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 EnvironmentRest) proof-list-nil-v1)))) proof-list-nil-v1)))) proof-list-nil-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-essentials-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-check-essentials-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=213 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-essentials-cons target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-check-essentials-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Template proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Actual proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 EssentialsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ActualsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1))))) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Actual) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 $instantiate (proof-list-cons-v1 (proof-fvar-v1 Template) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Actual) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-fvar-v1 EssentialsRest) (proof-list-cons-v1 (proof-fvar-v1 ActualsRest) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionEssentialV1 (proof-list-cons-v1 (proof-fvar-v1 Template) proof-list-nil-v1)) (proof-list-cons-v1 (proof-fvar-v1 EssentialsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-fvar-v1 Actual) (proof-list-cons-v1 (proof-fvar-v1 ActualsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=214 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-disjoints-nil target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-check-disjoints-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=215 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-disjoints-cons target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $different ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner different-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $lookup ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner lookup-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $support-apart ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner support-apart-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $different ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner different-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $lookup ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner lookup-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $support-apart ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner support-apart-v1)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-check-disjoints-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 DisjointsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 LeftImage proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 RightImage proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 $different (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $lookup (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 LeftImage) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 $lookup (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 RightImage) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 $support-apart (proof-list-cons-v1 (proof-fvar-v1 LeftImage) (proof-list-cons-v1 (proof-fvar-v1 RightImage) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-fvar-v1 DisjointsRest) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1))))) (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionDisjointV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 DisjointsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-apply target=mode relation=source-proof-rule input=000000 functional=relational
 (= (gslt:mode:source-proof-rule:000000)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1)
    (quote (gslt:result:source-proof-rule:000000 $owner proof-assertion-apply-v1 (proof-list-cons-v1 (proof-formal-v1 Variables proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Essentials proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ConclusionType proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ConclusionTemplate proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Disjoints proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Images proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Actuals proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Result proof-zero-v1) proof-list-nil-v1))))))))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionDeclaredV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionV1 (proof-list-cons-v1 (proof-fvar-v1 Variables) (proof-list-cons-v1 (proof-fvar-v1 Essentials) (proof-list-cons-v1 (proof-fvar-v1 ConclusionType) (proof-list-cons-v1 (proof-fvar-v1 ConclusionTemplate) (proof-list-cons-v1 (proof-fvar-v1 Disjoints) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-fvar-v1 Variables) (proof-list-cons-v1 (proof-fvar-v1 Images) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-fvar-v1 Essentials) (proof-list-cons-v1 (proof-fvar-v1 Actuals) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-fvar-v1 Disjoints) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $instantiate (proof-list-cons-v1 (proof-fvar-v1 ConclusionTemplate) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Result) proof-list-nil-v1)))) proof-list-nil-v1))))) (proof-apply-v1 $provable (proof-list-cons-v1 (proof-apply-v1 $sequence-cons (proof-list-cons-v1 (proof-fvar-v1 ConclusionType) (proof-list-cons-v1 (proof-fvar-v1 Result) proof-list-nil-v1))) proof-list-nil-v1)) proof-list-nil-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=157 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-sequence-nil target=mode relation=source-proof-sequence-constructor-role input=1110 functional=semidet
@@ -2257,82 +2257,82 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=115 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-sequence-nil target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofSequenceNilV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=116 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-sequence-cons target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofSequenceConsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=117 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-environment-nil target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofEnvironmentNilV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=118 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-environment-cons target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofEnvironmentConsV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=119 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-literal-class target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofTokenLiteralClassV1 proof-zero-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=120 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-variable-class target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofTokenVariableClassV1 proof-zero-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=121 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-equal target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofTokenEqualV1 proof-zero-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=122 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-unequal target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofTokenUnequalV1 proof-zero-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=199 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-assertion target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofAssertionV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=200 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-variable target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofAssertionVariableV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=201 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-essential target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofAssertionEssentialV1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=202 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-disjoint target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofAssertionDisjointV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=203 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-list-nil target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofAssertionListNilV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=204 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-list-cons target=mode relation=source-proof-calculus-constructor input=100 functional=relational
 (= (gslt:mode:source-proof-calculus-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (gslt:result:source-proof-calculus-constructor:100 ProofAssertionListConsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=33 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-list-nil target=mode relation=proof-data-pattern-list input=1000 functional=relational
@@ -2364,13 +2364,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=mode relation=proof-data-pattern input=1000 functional=relational
 (= (gslt:mode:proof-data-pattern:1000 $owner)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons gslt:result:proof-data-pattern:1000 (cons $formals (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ())))) (superpose (collapse (gslt:mode:proof-data-pattern:1000 $owner)))
    (quote (gslt:result:proof-data-pattern:1000 $formals $depth (proof-lambda-v1 $body))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=mode relation=proof-data-pattern input=1000 functional=relational
 (= (gslt:mode:proof-data-pattern:1000 $owner)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
    (let (cons proof-nat-add (cons $depth (cons $arity (cons $inner-depth ())))) (gslt:proof-nat-add (proof-nat-add $depth $arity $inner-depth))
    (let (cons gslt:result:proof-data-pattern:1010 (cons $formals (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1010 $owner $inner-depth)))
@@ -2378,14 +2378,14 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=mode relation=proof-data-pattern input=1000 functional=relational
 (= (gslt:mode:proof-data-pattern:1000 $owner)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1)
    (let (cons gslt:result:proof-data-pattern:1000 (cons $formals (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ())))) (superpose (collapse (gslt:mode:proof-data-pattern:1000 $owner)))
    (let (cons gslt:result:proof-data-pattern:1000 (cons $formals (cons $depth (cons $replacement ())))) (superpose (collapse (gslt:mode:proof-data-pattern:1000 $owner)))
    (quote (gslt:result:proof-data-pattern:1000 $formals $depth (proof-subst-v1 $body $replacement)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=mode relation=proof-data-pattern input=1000 functional=relational
 (= (gslt:mode:proof-data-pattern:1000 $owner)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1)
    (let (cons proof-collection-kind (cons $kind ())) (gslt:proof-collection-kind (proof-collection-kind $kind))
    (let (cons gslt:result:proof-data-pattern-list:1000 (cons $formals (cons $depth (cons $elements ())))) (superpose (collapse (gslt:mode:proof-data-pattern-list:1000 $owner)))
    (quote (gslt:result:proof-data-pattern:1000 $formals $depth (proof-collection-v1 $kind $elements)))))))
@@ -2419,41 +2419,41 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=mode relation=proof-data-pattern input=1010 functional=relational
 (= (gslt:mode:proof-data-pattern:1010 $owner $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons gslt:result:proof-data-pattern:1010 (cons $formals (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1010 $owner (quote (proof-succ-v1 $depth)))))
    (quote (gslt:result:proof-data-pattern:1010 $formals (proof-lambda-v1 $body))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=mode relation=proof-data-pattern input=1010 functional=relational
 (= (gslt:mode:proof-data-pattern:1010 $owner $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
-   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (once (gslt:fn:proof-nat-add:110 $depth $arity))
+   (let (cons gslt:result:proof-nat-add:110 (cons $inner-depth ())) (gslt:fn:proof-nat-add:110 $depth $arity)
    (let (cons gslt:result:proof-data-pattern:1010 (cons $formals (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1010 $owner $inner-depth)))
    (quote (gslt:result:proof-data-pattern:1010 $formals (proof-multi-lambda-v1 $arity $body))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=mode relation=proof-data-pattern input=1010 functional=relational
 (= (gslt:mode:proof-data-pattern:1010 $owner $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1)
    (let (cons gslt:result:proof-data-pattern:1010 (cons $formals (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1010 $owner (quote (proof-succ-v1 $depth)))))
    (let (cons gslt:result:proof-data-pattern:1010 (cons $formals (cons $replacement ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1010 $owner $depth)))
    (quote (gslt:result:proof-data-pattern:1010 $formals (proof-subst-v1 $body $replacement)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=mode relation=proof-data-pattern input=1010 functional=relational
 (= (gslt:mode:proof-data-pattern:1010 $owner $depth)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1)
    (let (cons proof-collection-kind (cons $kind ())) (gslt:proof-collection-kind (proof-collection-kind $kind))
    (let (cons gslt:result:proof-data-pattern-list:1010 (cons $formals (cons $elements ()))) (superpose (collapse (gslt:mode:proof-data-pattern-list:1010 $owner $depth)))
    (quote (gslt:result:proof-data-pattern:1010 $formals (proof-collection-v1 $kind $elements)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-base target=mode relation=proof-constructor input=100 functional=relational
 (= (gslt:mode:proof-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (once (gslt:fn:source-proof-extension:10 $owner))
+   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (gslt:fn:source-proof-extension:10 $owner)
    (let $_ (gslt:source-proof-base-constructor (source-proof-base-constructor $base $name $arity))
    (quote (gslt:result:proof-constructor:100 $name $arity)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-calculus target=mode relation=proof-constructor input=100 functional=relational
 (= (gslt:mode:proof-constructor:100 $owner)
-   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (once (gslt:fn:source-proof-extension:10 $owner))
+   (let (cons gslt:result:source-proof-extension:10 (cons $base ())) (gslt:fn:source-proof-extension:10 $owner)
    (let (cons gslt:result:source-proof-calculus-constructor:100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:source-proof-calculus-constructor:100 $owner)))
    (quote (gslt:result:proof-constructor:100 $name $arity)))))
 
@@ -2469,92 +2469,92 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=123 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-append target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofSequenceAppendV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=124 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofEnvironmentLookupV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=125 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofSequenceInstantiateV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=126 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup-compared target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofEnvironmentLookupComparedV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=127 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate-class target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofSequenceInstantiateClassV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=128 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-class target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenClassV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=129 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-compare target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenCompareV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=130 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-literal target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenLiteralV1 (proof-succ-v1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=131 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-variable target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenVariableV1 (proof-succ-v1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=132 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-different target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenDifferentV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=133 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-apart target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenApartV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=134 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-pair-allowed target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenPairAllowedV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=135 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-against-sequence target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofTokenAgainstSequenceV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=136 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-support-apart target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofSequenceSupportApartV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=205 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-declared target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofAssertionDeclaredV1 (proof-succ-v1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-build-environment target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofAssertionBuildEnvironmentV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=207 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-essentials target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofAssertionCheckEssentialsV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=208 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-disjoints target=mode relation=source-proof-judgment input=100 functional=relational
 (= (gslt:mode:source-proof-judgment:100 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-judgment:100 ProofAssertionCheckDisjointsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=240 source-presentation=MetamathProofFunctionalCalculusV1 source-rule=mm-proof-functional-calculus-provable-judgment target=mode relation=source-proof-judgment input=100 functional=relational
@@ -2598,7 +2598,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=2 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-add-zero target=mode relation=proof-nat-add input=100 functional=relational
 (= (gslt:mode:proof-nat-add:100 $left)
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $left))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $left)
    (quote (gslt:result:proof-nat-add:100 proof-zero-v1 $left))))
 
 ; gslt-lowered-equation-v1 source-rewrite=3 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-nat-add-succ target=mode relation=proof-nat-add input=100 functional=relational
@@ -2622,7 +2622,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-side-conditions-compile-substitution target=mode relation=proof-side-conditions-compile input=1000 functional=relational
 (= (gslt:mode:proof-side-conditions-compile:1000 $owner)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-substitution-condition-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-substitution-condition-v1)
    (let (cons proof-formal-index (cons $formals (cons $body-name (cons (cons proof-succ-v1 (cons $ambient ())) (cons $body-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $body-name (proof-succ-v1 $ambient) $body-index))
    (let (cons proof-formal-index (cons $formals (cons $replacement-name (cons $ambient (cons $replacement-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $replacement-name $ambient $replacement-index))
    (let (cons proof-formal-index (cons $formals (cons $result-name (cons $ambient (cons $result-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $result-name $ambient $result-index))
@@ -2631,7 +2631,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-side-conditions-compile-unused-binder target=mode relation=proof-side-conditions-compile input=1000 functional=relational
 (= (gslt:mode:proof-side-conditions-compile:1000 $owner)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-unused-binder-condition-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-unused-binder-condition-v1)
    (let (cons proof-formal-index (cons $formals (cons $body-name (cons (cons proof-succ-v1 (cons $ambient ())) (cons $body-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $body-name (proof-succ-v1 $ambient) $body-index))
    (let (cons proof-formal-index (cons $formals (cons $result-name (cons $ambient (cons $result-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $result-name $ambient $result-index))
    (let (cons gslt:result:proof-side-conditions-compile:1000 (cons $formals (cons $source-rest (cons $compiled-rest ())))) (superpose (collapse (gslt:mode:proof-side-conditions-compile:1000 $owner)))
@@ -2639,12 +2639,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=137 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-append-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-append-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=138 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-append-cons target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-append-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1))) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=139 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-head target=mode relation=source-proof-rule input=100000 functional=relational
@@ -2659,22 +2659,22 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=141 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-cons-functional target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-environment-lookup-cons-v1 (proof-list-cons-v1 (proof-formal-v1 HeadKey proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Comparison proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Value proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenCompareV1 (proof-list-cons-v1 (proof-fvar-v1 HeadKey) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Comparison) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-fvar-v1 Comparison) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentConsV1 (proof-list-cons-v1 (proof-fvar-v1 HeadKey) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=142 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-compared-equal-functional target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-environment-lookup-compared-equal-v1 (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) proof-list-nil-v1))) proof-list-nil-v1 (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenEqualV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=143 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-compared-unequal-functional target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-environment-lookup-compared-unequal-v1 (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Value proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenUnequalV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=144 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-instantiate-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=145 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-literal target=mode relation=source-proof-rule input=100000 functional=relational
@@ -2689,107 +2689,107 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=147 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-cons-functional target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-instantiate-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Class proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Out proof-zero-v1) proof-list-nil-v1))))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenClassV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Class) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-fvar-v1 Class) (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=148 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-class-literal-functional target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-instantiate-class-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralClassV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1))) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=149 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-class-variable-functional target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-functional-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-functional-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-instantiate-class-variable-v1 (proof-list-cons-v1 (proof-formal-v1 Hole proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Image proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Out proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Hole) (proof-list-cons-v1 (proof-fvar-v1 Image) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 OutTail) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableClassV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Hole) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-left-literal target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-token-pair-left-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralV1 (proof-list-cons-v1 (proof-fvar-v1 Left) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-right-literal target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-token-pair-right-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralV1 (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=152 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-apart target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-token-pair-apart-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Left) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenApartV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=153 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-token-against-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-token-against-sequence-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Token proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=154 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-token-against-cons target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-token-against-sequence-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Token proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-fvar-v1 Head) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) proof-list-nil-v1)) (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=155 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-support-apart-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-support-apart-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=156 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-support-apart-cons target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (once (gslt:fn:source-proof-sequence-layer:10 $owner))
+   (let (cons gslt:result:source-proof-sequence-layer:10 (cons $base ())) (gslt:fn:source-proof-sequence-layer:10 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-sequence-support-apart-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)) (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=209 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-use-premise target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-use-premise-v1 (proof-list-cons-v1 (proof-formal-v1 Formula proof-zero-v1) proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Formula) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Formula) proof-list-nil-v1)) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=210 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-build-environment-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-nil ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-nil-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-nil ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-nil-v1)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-build-environment-nil-v1 proof-list-nil-v1 proof-list-nil-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 $environment-nil proof-list-nil-v1) proof-list-nil-v1)))) proof-list-nil-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=211 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-build-environment-cons target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $variable-judgment ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner variable-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $variable-judgment ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner variable-v1)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-build-environment-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Variable proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Typecode proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Image proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 VariablesRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ImagesRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 EnvironmentRest proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 $variable-judgment (proof-list-cons-v1 (proof-fvar-v1 Variable) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-apply-v1 $sequence-cons (proof-list-cons-v1 (proof-fvar-v1 Typecode) (proof-list-cons-v1 (proof-fvar-v1 Image) proof-list-nil-v1))) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-fvar-v1 VariablesRest) (proof-list-cons-v1 (proof-fvar-v1 ImagesRest) (proof-list-cons-v1 (proof-fvar-v1 EnvironmentRest) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Variable) (proof-list-cons-v1 (proof-fvar-v1 Typecode) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 VariablesRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 ImagesRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $environment-cons (proof-list-cons-v1 (proof-fvar-v1 Variable) (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 EnvironmentRest) proof-list-nil-v1)))) proof-list-nil-v1)))) proof-list-nil-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-essentials-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-check-essentials-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=213 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-essentials-cons target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-check-essentials-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Template proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Actual proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 EssentialsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ActualsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1))))) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Actual) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 $instantiate (proof-list-cons-v1 (proof-fvar-v1 Template) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Actual) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-fvar-v1 EssentialsRest) (proof-list-cons-v1 (proof-fvar-v1 ActualsRest) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionEssentialV1 (proof-list-cons-v1 (proof-fvar-v1 Template) proof-list-nil-v1)) (proof-list-cons-v1 (proof-fvar-v1 EssentialsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-fvar-v1 Actual) (proof-list-cons-v1 (proof-fvar-v1 ActualsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=214 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-disjoints-nil target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-check-disjoints-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=215 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-disjoints-cons target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $different ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner different-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $lookup ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner lookup-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $support-apart ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner support-apart-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $different ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner different-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $lookup ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner lookup-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $support-apart ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner support-apart-v1)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-check-disjoints-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 DisjointsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 LeftImage proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 RightImage proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 $different (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $lookup (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 LeftImage) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 $lookup (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 RightImage) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 $support-apart (proof-list-cons-v1 (proof-fvar-v1 LeftImage) (proof-list-cons-v1 (proof-fvar-v1 RightImage) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-fvar-v1 DisjointsRest) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1))))) (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionDisjointV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 DisjointsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-apply target=mode relation=source-proof-rule input=100000 functional=relational
 (= (gslt:mode:source-proof-rule:100000 $owner)
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (once (gslt:fn:source-proof-sequence-assertion-layer:100 $owner))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:100 (cons $base (cons $provable ()))) (gslt:fn:source-proof-sequence-assertion-layer:100 $owner)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1)
    (quote (gslt:result:source-proof-rule:100000 proof-assertion-apply-v1 (proof-list-cons-v1 (proof-formal-v1 Variables proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Essentials proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ConclusionType proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ConclusionTemplate proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Disjoints proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Images proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Actuals proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Result proof-zero-v1) proof-list-nil-v1))))))))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionDeclaredV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionV1 (proof-list-cons-v1 (proof-fvar-v1 Variables) (proof-list-cons-v1 (proof-fvar-v1 Essentials) (proof-list-cons-v1 (proof-fvar-v1 ConclusionType) (proof-list-cons-v1 (proof-fvar-v1 ConclusionTemplate) (proof-list-cons-v1 (proof-fvar-v1 Disjoints) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-fvar-v1 Variables) (proof-list-cons-v1 (proof-fvar-v1 Images) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-fvar-v1 Essentials) (proof-list-cons-v1 (proof-fvar-v1 Actuals) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-fvar-v1 Disjoints) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $instantiate (proof-list-cons-v1 (proof-fvar-v1 ConclusionTemplate) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Result) proof-list-nil-v1)))) proof-list-nil-v1))))) (proof-apply-v1 $provable (proof-list-cons-v1 (proof-apply-v1 $sequence-cons (proof-list-cons-v1 (proof-fvar-v1 ConclusionType) (proof-list-cons-v1 (proof-fvar-v1 Result) proof-list-nil-v1))) proof-list-nil-v1)) proof-list-nil-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=26 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-bvar target=mode relation=proof-data-pattern input=0100 functional=relational
@@ -2811,13 +2811,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=mode relation=proof-data-pattern input=0100 functional=relational
 (= (gslt:mode:proof-data-pattern:0100 $formals)
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1)
    (let (cons gslt:result:proof-data-pattern:1100 (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1100 $owner $formals)))
    (quote (gslt:result:proof-data-pattern:0100 $owner $depth (proof-lambda-v1 $body))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=mode relation=proof-data-pattern input=0100 functional=relational
 (= (gslt:mode:proof-data-pattern:0100 $formals)
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1)
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
    (let (cons proof-nat-add (cons $depth (cons $arity (cons $inner-depth ())))) (gslt:proof-nat-add (proof-nat-add $depth $arity $inner-depth))
    (let (cons gslt:result:proof-data-pattern:1110 (cons $body ())) (superpose (collapse (gslt:mode:proof-data-pattern:1110 $owner $formals $inner-depth)))
@@ -2825,14 +2825,14 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=mode relation=proof-data-pattern input=0100 functional=relational
 (= (gslt:mode:proof-data-pattern:0100 $formals)
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-explicit-substitution-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-explicit-substitution-v1)
    (let (cons gslt:result:proof-data-pattern:1100 (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1100 $owner $formals)))
    (let (cons gslt:result:proof-data-pattern:1100 (cons $depth (cons $replacement ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1100 $owner $formals)))
    (quote (gslt:result:proof-data-pattern:0100 $owner $depth (proof-subst-v1 $body $replacement)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=mode relation=proof-data-pattern input=0100 functional=relational
 (= (gslt:mode:proof-data-pattern:0100 $formals)
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-collections-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-collections-v1)
    (let (cons proof-collection-kind (cons $kind ())) (gslt:proof-collection-kind (proof-collection-kind $kind))
    (let (cons gslt:result:proof-data-pattern-list:1100 (cons $depth (cons $elements ()))) (superpose (collapse (gslt:mode:proof-data-pattern-list:1100 $owner $formals)))
    (quote (gslt:result:proof-data-pattern:0100 $owner $depth (proof-collection-v1 $kind $elements)))))))
@@ -3131,13 +3131,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=mode relation=proof-data-pattern input=1100 functional=relational
 (= (gslt:mode:proof-data-pattern:1100 $owner $formals)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons gslt:result:proof-data-pattern:1100 (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1100 $owner $formals)))
    (quote (gslt:result:proof-data-pattern:1100 $depth (proof-lambda-v1 $body))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=mode relation=proof-data-pattern input=1100 functional=relational
 (= (gslt:mode:proof-data-pattern:1100 $owner $formals)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-binders-v1)
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
    (let (cons proof-nat-add (cons $depth (cons $arity (cons $inner-depth ())))) (gslt:proof-nat-add (proof-nat-add $depth $arity $inner-depth))
    (let (cons gslt:result:proof-data-pattern:1110 (cons $body ())) (superpose (collapse (gslt:mode:proof-data-pattern:1110 $owner $formals $inner-depth)))
@@ -3145,14 +3145,14 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=mode relation=proof-data-pattern input=1100 functional=relational
 (= (gslt:mode:proof-data-pattern:1100 $owner $formals)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-explicit-substitution-v1)
    (let (cons gslt:result:proof-data-pattern:1100 (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1100 $owner $formals)))
    (let (cons gslt:result:proof-data-pattern:1100 (cons $depth (cons $replacement ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1100 $owner $formals)))
    (quote (gslt:result:proof-data-pattern:1100 $depth (proof-subst-v1 $body $replacement)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=mode relation=proof-data-pattern input=1100 functional=relational
 (= (gslt:mode:proof-data-pattern:1100 $owner $formals)
-   (let gslt:result:proof-capability-declared:11 (once (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1))
+   (let gslt:result:proof-capability-declared:11 (gslt:fn:proof-capability-declared:11 $owner proof-cap-collections-v1)
    (let (cons proof-collection-kind (cons $kind ())) (gslt:proof-collection-kind (proof-collection-kind $kind))
    (let (cons gslt:result:proof-data-pattern-list:1100 (cons $depth (cons $elements ()))) (superpose (collapse (gslt:mode:proof-data-pattern-list:1100 $owner $formals)))
    (quote (gslt:result:proof-data-pattern:1100 $depth (proof-collection-v1 $kind $elements)))))))
@@ -3336,7 +3336,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=14 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-capability-is-declared target=relation
 (= (gslt:proof-capability-declared $__gslt_input_v1_0_0)
    (let (cons proof-capability-declared (cons $owner (cons $capability ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let $_ (gslt:source-proof-capability (source-proof-capability $owner $capability))
    (let (cons proof-capability-kind (cons $capability ())) (gslt:proof-capability-kind (proof-capability-kind $capability))
    (quote (proof-capability-declared $owner $capability)))))))
@@ -3344,14 +3344,14 @@
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-base target=relation
 (= (gslt:proof-constructor $__gslt_input_v1_0_0)
    (let (cons proof-constructor (cons $owner (cons $name (cons $arity ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let $_ (gslt:source-proof-base-constructor (source-proof-base-constructor $base $name $arity))
    (quote (proof-constructor $owner $name $arity))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-constructor-from-calculus target=relation
 (= (gslt:proof-constructor $__gslt_input_v1_0_0)
    (let (cons proof-constructor (cons $owner (cons $name (cons $arity ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let (cons gslt:result:source-proof-calculus-constructor:100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:source-proof-calculus-constructor:100 $owner)))
    (quote (proof-constructor $owner $name $arity))))))
 
@@ -3427,14 +3427,14 @@
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-lambda target=relation
 (= (gslt:proof-data-pattern $__gslt_input_v1_0_0)
    (let (cons proof-data-pattern (cons $owner (cons $formals (cons $depth (cons (cons proof-lambda-v1 (cons $body ())) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1)
    (let (cons gslt:result:proof-data-pattern:1000 (cons $formals (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ())))) (superpose (collapse (gslt:mode:proof-data-pattern:1000 $owner)))
    (quote (proof-data-pattern $owner $formals $depth (proof-lambda-v1 $body)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-multi-lambda target=relation
 (= (gslt:proof-data-pattern $__gslt_input_v1_0_0)
    (let (cons proof-data-pattern (cons $owner (cons $formals (cons $depth (cons (cons proof-multi-lambda-v1 (cons $arity (cons $body ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-binders-v1)
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
    (let (cons proof-nat-add (cons $depth (cons $arity (cons $inner-depth ())))) (gslt:proof-nat-add (proof-nat-add $depth $arity $inner-depth))
    (let (cons gslt:result:proof-data-pattern:1010 (cons $formals (cons $body ()))) (superpose (collapse (gslt:mode:proof-data-pattern:1010 $owner $inner-depth)))
@@ -3443,7 +3443,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-substitution target=relation
 (= (gslt:proof-data-pattern $__gslt_input_v1_0_0)
    (let (cons proof-data-pattern (cons $owner (cons $formals (cons $depth (cons (cons proof-subst-v1 (cons $body (cons $replacement ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-explicit-substitution-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-explicit-substitution-v1)
    (let (cons gslt:result:proof-data-pattern:1000 (cons $formals (cons (cons proof-succ-v1 (cons $depth ())) (cons $body ())))) (superpose (collapse (gslt:mode:proof-data-pattern:1000 $owner)))
    (let (cons gslt:result:proof-data-pattern:1000 (cons $formals (cons $depth (cons $replacement ())))) (superpose (collapse (gslt:mode:proof-data-pattern:1000 $owner)))
    (quote (proof-data-pattern $owner $formals $depth (proof-subst-v1 $body $replacement))))))))
@@ -3451,7 +3451,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-data-pattern-collection target=relation
 (= (gslt:proof-data-pattern $__gslt_input_v1_0_0)
    (let (cons proof-data-pattern (cons $owner (cons $formals (cons $depth (cons (cons proof-collection-v1 (cons $kind (cons $elements ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-collections-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-collections-v1)
    (let (cons proof-collection-kind (cons $kind ())) (gslt:proof-collection-kind (proof-collection-kind $kind))
    (let (cons gslt:result:proof-data-pattern-list:1000 (cons $formals (cons $depth (cons $elements ())))) (superpose (collapse (gslt:mode:proof-data-pattern-list:1000 $owner)))
    (quote (proof-data-pattern $owner $formals $depth (proof-collection-v1 $kind $elements))))))))
@@ -3574,7 +3574,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-side-conditions-compile-substitution target=relation
 (= (gslt:proof-side-conditions-compile $__gslt_input_v1_0_0)
    (let (cons proof-side-conditions-compile (cons $owner (cons $formals (cons (cons proof-list-cons-v1 (cons (cons proof-explicit-substitution-v1 (cons $ambient (cons $body-name (cons $replacement-name (cons $result-name ()))))) (cons $source-rest ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-explicit-substitution-indexed-v1 (cons $ambient (cons $body-index (cons $replacement-index (cons $result-index ()))))) (cons $compiled-rest ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-substitution-condition-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-substitution-condition-v1)
    (let (cons proof-formal-index (cons $formals (cons $body-name (cons (cons proof-succ-v1 (cons $ambient ())) (cons $body-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $body-name (proof-succ-v1 $ambient) $body-index))
    (let (cons proof-formal-index (cons $formals (cons $replacement-name (cons $ambient (cons $replacement-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $replacement-name $ambient $replacement-index))
    (let (cons proof-formal-index (cons $formals (cons $result-name (cons $ambient (cons $result-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $result-name $ambient $result-index))
@@ -3584,7 +3584,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-side-conditions-compile-unused-binder target=relation
 (= (gslt:proof-side-conditions-compile $__gslt_input_v1_0_0)
    (let (cons proof-side-conditions-compile (cons $owner (cons $formals (cons (cons proof-list-cons-v1 (cons (cons proof-unused-binder-v1 (cons $ambient (cons $body-name (cons $result-name ())))) (cons $source-rest ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-unused-binder-indexed-v1 (cons $ambient (cons $body-index (cons $result-index ())))) (cons $compiled-rest ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-unused-binder-condition-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-unused-binder-condition-v1)
    (let (cons proof-formal-index (cons $formals (cons $body-name (cons (cons proof-succ-v1 (cons $ambient ())) (cons $body-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $body-name (proof-succ-v1 $ambient) $body-index))
    (let (cons proof-formal-index (cons $formals (cons $result-name (cons $ambient (cons $result-index ()))))) (gslt:proof-formal-index (proof-formal-index $formals $result-name $ambient $result-index))
    (let (cons gslt:result:proof-side-conditions-compile:1000 (cons $formals (cons $source-rest (cons $compiled-rest ())))) (superpose (collapse (gslt:mode:proof-side-conditions-compile:1000 $owner)))
@@ -3593,9 +3593,9 @@
 ; gslt-lowered-equation-v1 source-rewrite=54 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-rule-admission target=relation
 (= (gslt:proof-rule-admitted $__gslt_input_v1_0_0)
    (let (cons proof-rule-admitted (cons $owner (cons $id (cons $formals (cons $premises (cons $conclusion (cons $compiled-conditions ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let (cons gslt:result:source-proof-rule:100000 (cons $id (cons $formals (cons $premises (cons $conclusion (cons $conditions ())))))) (superpose (collapse (gslt:mode:source-proof-rule:100000 $owner)))
-   (let gslt:result:proof-formals-valid:1 (once (gslt:fn:proof-formals-valid:1 $formals))
+   (let gslt:result:proof-formals-valid:1 (gslt:fn:proof-formals-valid:1 $formals)
    (let gslt:result:proof-judgment-pattern-list:111 (superpose (collapse (gslt:mode:proof-judgment-pattern-list:111 $owner $formals $premises)))
    (let gslt:result:proof-judgment-pattern:111 (superpose (collapse (gslt:mode:proof-judgment-pattern:111 $owner $formals $conclusion)))
    (let (cons proof-rule-formals-used (cons $formals (cons $premises (cons $conclusion ())))) (gslt:proof-rule-formals-used (proof-rule-formals-used $formals $premises $conclusion))
@@ -3645,8 +3645,8 @@
    (let (cons gslt:result:source-proof-rule:000000 (cons $owner (cons $rule-id (cons $formals (cons $premises (cons $conclusion (cons $conditions ()))))))) (superpose (collapse (gslt:mode:source-proof-rule:000000)))
    (let (cons gslt:result:proof-arguments-valid:110 (cons $arguments ())) (superpose (collapse (gslt:mode:proof-arguments-valid:110 $owner $formals)))
    (let (cons proof-reference-list-valid (cons $references ())) (gslt:proof-reference-list-valid (proof-reference-list-valid $references))
-   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (once (gslt:fn:proof-list-length:10 $premises))
-   (let gslt:result:proof-list-length:11 (once (gslt:fn:proof-list-length:11 $references $premise-length))
+   (let (cons gslt:result:proof-list-length:10 (cons $premise-length ())) (gslt:fn:proof-list-length:10 $premises)
+   (let gslt:result:proof-list-length:11 (gslt:fn:proof-list-length:11 $references $premise-length)
    (quote (proof-node-valid $owner (proof-node-v1 $id $rule-id $arguments $references)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=62 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-node-list-valid-nil target=relation
@@ -3674,13 +3674,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=66 source-presentation=CertificateGSLTArticleCoreV1 source-rule=proof-article-admission target=relation
 (= (gslt:proof-article-admitted $__gslt_input_v1_0_0)
    (let (cons proof-article-admitted (cons $owner (cons $article-id (cons $context (cons $nodes (cons $root (cons $target (cons $root-policy ())))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
-   (let (cons gslt:result:source-proof-article:1000000 (cons $article-id (cons $context (cons $nodes (cons $root (cons $target (cons $root-policy ()))))))) (once (gslt:fn:source-proof-article:1000000 $owner))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
+   (let (cons gslt:result:source-proof-article:1000000 (cons $article-id (cons $context (cons $nodes (cons $root (cons $target (cons $root-policy ()))))))) (gslt:fn:source-proof-article:1000000 $owner)
    (let gslt:result:proof-judgment-pattern-list:111 (superpose (collapse (gslt:mode:proof-judgment-pattern-list:111 $owner proof-list-nil-v1 $context)))
    (let gslt:result:proof-node-list-valid:11 (superpose (collapse (gslt:mode:proof-node-list-valid:11 $owner $nodes)))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $root))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $root)
    (let gslt:result:proof-judgment-pattern:111 (superpose (collapse (gslt:mode:proof-judgment-pattern:111 $owner proof-list-nil-v1 $target)))
-   (let gslt:result:proof-root-policy:1 (once (gslt:fn:proof-root-policy:1 $root-policy))
+   (let gslt:result:proof-root-policy:1 (gslt:fn:proof-root-policy:1 $root-policy)
    (quote (proof-article-admitted $owner $article-id $context $nodes $root $target $root-policy)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=CertificateGSLTArticleInterfaceV1 source-rule=proof-article-interface-article-v1 target=relation
@@ -3906,13 +3906,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=CertificateGSLTArticleCompilerV1 source-rule=compile-proof-extension-v1 target=relation
 (= (gslt:proof-artifact-v1 $__gslt_input_v1_0_0)
    (let (cons proof-artifact-v1 (cons (cons proof-extension-v1 (cons $owner (cons $base ()))) ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (quote (proof-artifact-v1 (proof-extension-v1 $owner $base))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=104 source-presentation=CertificateGSLTArticleCompilerV1 source-rule=compile-proof-base-constructor-v1 target=relation
 (= (gslt:proof-artifact-v1 $__gslt_input_v1_0_0)
    (let (cons proof-artifact-v1 (cons (cons proof-base-constructor-v1 (cons $owner (cons $base (cons $name (cons $arity ()))))) ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let $_ (gslt:source-proof-base-constructor (source-proof-base-constructor $base $name $arity))
    (let (cons proof-nat (cons $arity ())) (gslt:proof-nat (proof-nat $arity))
    (quote (proof-artifact-v1 (proof-base-constructor-v1 $owner $base $name $arity))))))))
@@ -3920,30 +3920,30 @@
 ; gslt-lowered-equation-v1 source-rewrite=105 source-presentation=CertificateGSLTArticleCompilerV1 source-rule=compile-proof-calculus-constructor-v1 target=relation
 (= (gslt:proof-artifact-v1 $__gslt_input_v1_0_0)
    (let (cons proof-artifact-v1 (cons (cons proof-calculus-constructor-v1 (cons $owner (cons $name (cons $arity ())))) ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let (cons gslt:result:source-proof-calculus-constructor:100 (cons $name (cons $arity ()))) (superpose (collapse (gslt:mode:source-proof-calculus-constructor:100 $owner)))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $arity))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $arity)
    (quote (proof-artifact-v1 (proof-calculus-constructor-v1 $owner $name $arity))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=106 source-presentation=CertificateGSLTArticleCompilerV1 source-rule=compile-proof-judgment-v1 target=relation
 (= (gslt:proof-artifact-v1 $__gslt_input_v1_0_0)
    (let (cons proof-artifact-v1 (cons (cons proof-judgment-v1 (cons $owner (cons $head (cons $arity ())))) ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-extension:00))
+   (let (cons gslt:result:source-proof-extension:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-extension:00)
    (let (cons gslt:result:source-proof-judgment:100 (cons $head (cons $arity ()))) (superpose (collapse (gslt:mode:source-proof-judgment:100 $owner)))
-   (let gslt:result:proof-nat:1 (once (gslt:fn:proof-nat:1 $arity))
+   (let gslt:result:proof-nat:1 (gslt:fn:proof-nat:1 $arity)
    (quote (proof-artifact-v1 (proof-judgment-v1 $owner $head $arity))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=107 source-presentation=CertificateGSLTArticleCompilerV1 source-rule=compile-proof-capability-v1 target=relation
 (= (gslt:proof-artifact-v1 $__gslt_input_v1_0_0)
    (let (cons proof-artifact-v1 (cons (cons proof-capability-v1 (cons $owner (cons $capability ()))) ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:proof-capability-declared:00 (cons $owner (cons $capability ()))) (once (gslt:fn:proof-capability-declared:00))
+   (let (cons gslt:result:proof-capability-declared:00 (cons $owner (cons $capability ()))) (gslt:fn:proof-capability-declared:00)
    (quote (proof-artifact-v1 (proof-capability-v1 $owner $capability))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=108 source-presentation=CertificateGSLTArticleCompilerV1 source-rule=compile-proof-conversion-v1 target=relation
 (= (gslt:proof-artifact-v1 $__gslt_input_v1_0_0)
    (let (cons proof-artifact-v1 (cons (cons proof-conversion-v1 (cons $owner (cons $judgment (cons $version ())))) ())) $__gslt_input_v1_0_0
    (let $_ (gslt:source-proof-conversion (source-proof-conversion $owner $judgment $version))
-   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (once (gslt:fn:proof-capability-declared:01 proof-cap-conversion-declaration-v1))
+   (let (cons gslt:result:proof-capability-declared:01 (cons $owner ())) (gslt:fn:proof-capability-declared:01 proof-cap-conversion-declaration-v1)
    (let (cons gslt:result:source-proof-judgment:101 (cons $judgment ())) (superpose (collapse (gslt:mode:source-proof-judgment:101 $owner (quote (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))
    (quote (proof-artifact-v1 (proof-conversion-v1 $owner $judgment $version))))))))
 
@@ -3986,149 +3986,149 @@
 ; gslt-lowered-equation-v1 source-rewrite=115 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-sequence-nil target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofSequenceNilV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofSequenceNilV1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=116 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-sequence-cons target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofSequenceConsV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofSequenceConsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=117 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-environment-nil target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofEnvironmentNilV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofEnvironmentNilV1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=118 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-environment-cons target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofEnvironmentConsV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofEnvironmentConsV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=119 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-literal-class target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofTokenLiteralClassV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-calculus-constructor $owner ProofTokenLiteralClassV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=120 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-variable-class target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofTokenVariableClassV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-calculus-constructor $owner ProofTokenVariableClassV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=121 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-equal target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofTokenEqualV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-calculus-constructor $owner ProofTokenEqualV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=122 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-calculus-token-unequal target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofTokenUnequalV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-calculus-constructor $owner ProofTokenUnequalV1 proof-zero-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=123 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-append target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofSequenceAppendV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofSequenceAppendV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=124 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofEnvironmentLookupV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofEnvironmentLookupV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=125 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofSequenceInstantiateV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofSequenceInstantiateV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=126 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-lookup-compared target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofEnvironmentLookupComparedV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-judgment $owner ProofEnvironmentLookupComparedV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=127 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-instantiate-class target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofSequenceInstantiateClassV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-judgment $owner ProofSequenceInstantiateClassV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=128 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-class target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenClassV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-judgment $owner ProofTokenClassV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=129 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-compare target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenCompareV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-judgment $owner ProofTokenCompareV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=130 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-literal target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenLiteralV1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofTokenLiteralV1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=131 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-variable target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenVariableV1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofTokenVariableV1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=132 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-different target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenDifferentV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofTokenDifferentV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=133 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-apart target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenApartV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofTokenApartV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=134 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-pair-allowed target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenPairAllowedV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofTokenPairAllowedV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=135 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-token-against-sequence target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofTokenAgainstSequenceV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofTokenAgainstSequenceV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=136 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-judgment-support-apart target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofSequenceSupportApartV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-judgment $owner ProofSequenceSupportApartV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=137 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-append-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-append-nil-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofSequenceAppendV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-sequence-append-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=138 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-append-cons target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-append-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Head (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons OutTail (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceAppendV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons OutTail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-apply-v1 (cons ProofSequenceAppendV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons OutTail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-sequence-append-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1))) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=139 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-head target=relation
@@ -4146,25 +4146,25 @@
 ; gslt-lowered-equation-v1 source-rewrite=141 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-cons-functional target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-environment-lookup-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons HeadKey (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons HeadValue (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Key (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Comparison (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Value (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenCompareV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadKey ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Key ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Comparison ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofEnvironmentLookupComparedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Comparison ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadValue ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Key ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Value ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-apply-v1 (cons ProofEnvironmentLookupV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofEnvironmentConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadKey ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadValue ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Key ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Value ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-rule $owner proof-environment-lookup-cons-v1 (proof-list-cons-v1 (proof-formal-v1 HeadKey proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Comparison proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Value proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenCompareV1 (proof-list-cons-v1 (proof-fvar-v1 HeadKey) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Comparison) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-fvar-v1 Comparison) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentConsV1 (proof-list-cons-v1 (proof-fvar-v1 HeadKey) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=142 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-compared-equal-functional target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-environment-lookup-compared-equal-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons HeadValue (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Key (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofEnvironmentLookupComparedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenEqualV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadValue ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Key ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadValue ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-rule $owner proof-environment-lookup-compared-equal-v1 (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) proof-list-nil-v1))) proof-list-nil-v1 (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenEqualV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) proof-list-nil-v1)))))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=143 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-lookup-compared-unequal-functional target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-environment-lookup-compared-unequal-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons HeadValue (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Key (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Value (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofEnvironmentLookupV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Key ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Value ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-apply-v1 (cons ProofEnvironmentLookupComparedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenUnequalV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons HeadValue ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Key ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Value ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-rule $owner proof-environment-lookup-compared-unequal-v1 (proof-list-cons-v1 (proof-formal-v1 HeadValue proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Key proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Value proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofEnvironmentLookupComparedV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenUnequalV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 HeadValue) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Key) (proof-list-cons-v1 (proof-fvar-v1 Value) proof-list-nil-v1)))))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=144 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-instantiate-nil-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceNilV1 (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-sequence-instantiate-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=145 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-literal target=relation
@@ -4182,205 +4182,205 @@
 ; gslt-lowered-equation-v1 source-rewrite=147 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-cons-functional target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-instantiate-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Head (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Class (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Out (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenClassV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Class ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateClassV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Class ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Out ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Out ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-rule $owner proof-sequence-instantiate-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Class proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Out proof-zero-v1) proof-list-nil-v1))))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenClassV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Class) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-fvar-v1 Class) (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=148 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-class-literal-functional target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-instantiate-class-literal-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Head (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons OutTail (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons OutTail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateClassV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenLiteralClassV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons OutTail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-rule $owner proof-sequence-instantiate-class-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) proof-list-nil-v1) (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralClassV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1))) proof-list-nil-v1)))))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=149 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-instantiate-class-variable-functional target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-instantiate-class-variable-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Hole (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Image (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons OutTail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Out (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofEnvironmentLookupV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Hole ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Image ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons OutTail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceAppendV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Image ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons OutTail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Out ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-apply-v1 (cons ProofSequenceInstantiateClassV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenVariableClassV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Hole ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Out ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-rule $owner proof-sequence-instantiate-class-variable-v1 (proof-list-cons-v1 (proof-formal-v1 Hole proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Image proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 OutTail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Out proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 ProofEnvironmentLookupV1 (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Hole) (proof-list-cons-v1 (proof-fvar-v1 Image) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceInstantiateV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 OutTail) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceAppendV1 (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 OutTail) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofSequenceInstantiateClassV1 (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableClassV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Hole) (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Out) proof-list-nil-v1)))))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-left-literal target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-token-pair-left-literal-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Left (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenLiteralV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons proof-list-nil-v1 ()))) ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-apply-v1 (cons ProofTokenPairAllowedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-token-pair-left-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralV1 (proof-list-cons-v1 (proof-fvar-v1 Left) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-right-literal target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-token-pair-right-literal-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Left (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenLiteralV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-apply-v1 (cons ProofTokenPairAllowedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-token-pair-right-literal-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenLiteralV1 (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=152 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-pair-apart target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-token-pair-apart-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Left (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenVariableV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenVariableV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenApartV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-apply-v1 (cons ProofTokenPairAllowedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-token-pair-apart-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Left) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofTokenApartV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1))) (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=153 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-token-against-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-token-against-sequence-nil-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Token (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofTokenAgainstSequenceV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Token ())) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceNilV1 (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-token-against-sequence-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Token proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=154 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-token-against-cons target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-token-against-sequence-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Token (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Head (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenPairAllowedV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Token ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenAgainstSequenceV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Token ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-apply-v1 (cons ProofTokenAgainstSequenceV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Token ())) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-token-against-sequence-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Token proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenPairAllowedV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-fvar-v1 Head) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) proof-list-nil-v1)) (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Token) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=155 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-support-apart-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-support-apart-nil-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofSequenceSupportApartV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-sequence-support-apart-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=156 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-rule-support-apart-cons target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-sequence-support-apart-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Head (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Tail (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofTokenAgainstSequenceV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceSupportApartV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-apply-v1 (cons ProofSequenceSupportApartV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofSequenceConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Head ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Tail ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-rule $owner proof-sequence-support-apart-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Head proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Tail proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofTokenAgainstSequenceV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-fvar-v1 Tail) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)) (proof-apply-v1 ProofSequenceSupportApartV1 (proof-list-cons-v1 (proof-apply-v1 ProofSequenceConsV1 (proof-list-cons-v1 (proof-fvar-v1 Head) (proof-list-cons-v1 (proof-fvar-v1 Tail) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=157 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-sequence-nil target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons sequence-nil-v1 (cons ProofSequenceNilV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base sequence-nil-v1 ProofSequenceNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=158 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-sequence-cons target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons sequence-cons-v1 (cons ProofSequenceConsV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base sequence-cons-v1 ProofSequenceConsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=159 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-environment-nil target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons environment-nil-v1 (cons ProofEnvironmentNilV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base environment-nil-v1 ProofEnvironmentNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=160 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-environment-cons target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons environment-cons-v1 (cons ProofEnvironmentConsV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base environment-cons-v1 ProofEnvironmentConsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=161 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-token-literal-class target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons token-literal-class-v1 (cons ProofTokenLiteralClassV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base token-literal-class-v1 ProofTokenLiteralClassV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=162 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-token-variable-class target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons token-variable-class-v1 (cons ProofTokenVariableClassV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base token-variable-class-v1 ProofTokenVariableClassV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-token-equal target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons token-equal-v1 (cons ProofTokenEqualV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base token-equal-v1 ProofTokenEqualV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=164 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-constructor-token-unequal target=relation
 (= (gslt:source-proof-sequence-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-constructor-role (cons $owner (cons $base (cons token-unequal-v1 (cons ProofTokenUnequalV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-constructor-role $owner $base token-unequal-v1 ProofTokenUnequalV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=165 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-append target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons append-v1 (cons ProofSequenceAppendV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner append-v1 ProofSequenceAppendV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=166 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-lookup target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons lookup-v1 (cons ProofEnvironmentLookupV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner lookup-v1 ProofEnvironmentLookupV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=167 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-instantiate target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons instantiate-v1 (cons ProofSequenceInstantiateV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner instantiate-v1 ProofSequenceInstantiateV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=168 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-lookup-compared target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons lookup-compared-v1 (cons ProofEnvironmentLookupComparedV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-judgment-role $owner lookup-compared-v1 ProofEnvironmentLookupComparedV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=169 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-instantiate-class target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons instantiate-class-v1 (cons ProofSequenceInstantiateClassV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-judgment-role $owner instantiate-class-v1 ProofSequenceInstantiateClassV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=170 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-token-class target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons token-class-v1 (cons ProofTokenClassV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-judgment-role $owner token-class-v1 ProofTokenClassV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=171 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-token-compare target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons token-compare-v1 (cons ProofTokenCompareV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-judgment-role $owner token-compare-v1 ProofTokenCompareV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=172 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-literal target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons literal-v1 (cons ProofTokenLiteralV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner literal-v1 ProofTokenLiteralV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=173 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-variable target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons variable-v1 (cons ProofTokenVariableV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner variable-v1 ProofTokenVariableV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=174 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-different target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons different-v1 (cons ProofTokenDifferentV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner different-v1 ProofTokenDifferentV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=175 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-apart target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons apart-v1 (cons ProofTokenApartV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner apart-v1 ProofTokenApartV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=176 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-pair-allowed target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons pair-allowed-v1 (cons ProofTokenPairAllowedV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner pair-allowed-v1 ProofTokenPairAllowedV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=177 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-token-against-sequence target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons token-against-sequence-v1 (cons ProofTokenAgainstSequenceV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner token-against-sequence-v1 ProofTokenAgainstSequenceV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=178 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-judgment-support-apart target=relation
 (= (gslt:source-proof-sequence-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-judgment-role (cons $owner (cons support-apart-v1 (cons ProofSequenceSupportApartV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-judgment-role $owner support-apart-v1 ProofSequenceSupportApartV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=179 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-append-nil target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons append-nil-v1 (cons proof-sequence-append-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner append-nil-v1 proof-sequence-append-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-append-cons target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons append-cons-v1 (cons proof-sequence-append-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner append-cons-v1 proof-sequence-append-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-lookup-head target=relation
@@ -4398,25 +4398,25 @@
 ; gslt-lowered-equation-v1 source-rewrite=183 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-lookup-cons target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons lookup-cons-v1 (cons proof-environment-lookup-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-rule-role $owner lookup-cons-v1 proof-environment-lookup-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=184 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-lookup-compared-equal target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons lookup-compared-equal-v1 (cons proof-environment-lookup-compared-equal-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-rule-role $owner lookup-compared-equal-v1 proof-environment-lookup-compared-equal-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-lookup-compared-unequal target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons lookup-compared-unequal-v1 (cons proof-environment-lookup-compared-unequal-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-rule-role $owner lookup-compared-unequal-v1 proof-environment-lookup-compared-unequal-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=186 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-instantiate-nil target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons instantiate-nil-v1 (cons proof-sequence-instantiate-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner instantiate-nil-v1 proof-sequence-instantiate-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=187 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-instantiate-literal target=relation
@@ -4434,305 +4434,305 @@
 ; gslt-lowered-equation-v1 source-rewrite=189 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-instantiate-cons target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons instantiate-cons-v1 (cons proof-sequence-instantiate-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-rule-role $owner instantiate-cons-v1 proof-sequence-instantiate-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=190 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-instantiate-class-literal target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons instantiate-class-literal-v1 (cons proof-sequence-instantiate-class-literal-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-rule-role $owner instantiate-class-literal-v1 proof-sequence-instantiate-class-literal-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=191 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-instantiate-class-variable target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons instantiate-class-variable-v1 (cons proof-sequence-instantiate-class-variable-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-functional-layer:00))
+   (let (cons gslt:result:source-proof-sequence-functional-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-functional-layer:00)
    (quote (source-proof-sequence-rule-role $owner instantiate-class-variable-v1 proof-sequence-instantiate-class-variable-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=192 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-pair-left-literal target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons pair-left-literal-v1 (cons proof-token-pair-left-literal-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner pair-left-literal-v1 proof-token-pair-left-literal-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=193 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-pair-right-literal target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons pair-right-literal-v1 (cons proof-token-pair-right-literal-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner pair-right-literal-v1 proof-token-pair-right-literal-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=194 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-pair-apart target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons pair-apart-v1 (cons proof-token-pair-apart-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner pair-apart-v1 proof-token-pair-apart-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=195 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-token-against-nil target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons token-against-nil-v1 (cons proof-token-against-sequence-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner token-against-nil-v1 proof-token-against-sequence-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=196 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-token-against-cons target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons token-against-cons-v1 (cons proof-token-against-sequence-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner token-against-cons-v1 proof-token-against-sequence-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-support-apart-nil target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons support-apart-nil-v1 (cons proof-sequence-support-apart-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner support-apart-nil-v1 proof-sequence-support-apart-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=198 source-presentation=CertificateGSLTSequenceRelationsV1 source-rule=proof-sequence-role-rule-support-apart-cons target=relation
 (= (gslt:source-proof-sequence-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-rule-role (cons $owner (cons support-apart-cons-v1 (cons proof-sequence-support-apart-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (once (gslt:fn:source-proof-sequence-layer:00))
+   (let (cons gslt:result:source-proof-sequence-layer:00 (cons $owner (cons $base ()))) (gslt:fn:source-proof-sequence-layer:00)
    (quote (source-proof-sequence-rule-role $owner support-apart-cons-v1 proof-sequence-support-apart-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=199 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-assertion target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofAssertionV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofAssertionV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=200 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-variable target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofAssertionVariableV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofAssertionVariableV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=201 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-essential target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofAssertionEssentialV1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofAssertionEssentialV1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=202 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-disjoint target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofAssertionDisjointV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofAssertionDisjointV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=203 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-list-nil target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofAssertionListNilV1 (cons proof-zero-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofAssertionListNilV1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=204 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-constructor-list-cons target=relation
 (= (gslt:source-proof-calculus-constructor $__gslt_input_v1_0_0)
    (let (cons source-proof-calculus-constructor (cons $owner (cons ProofAssertionListConsV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-extension:11 (once (gslt:fn:source-proof-extension:11 $owner $base))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-extension:11 (gslt:fn:source-proof-extension:11 $owner $base)
    (quote (source-proof-calculus-constructor $owner ProofAssertionListConsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=205 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-declared target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofAssertionDeclaredV1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-judgment $owner ProofAssertionDeclaredV1 (proof-succ-v1 proof-zero-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=206 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-build-environment target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofAssertionBuildEnvironmentV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-judgment $owner ProofAssertionBuildEnvironmentV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=207 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-essentials target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofAssertionCheckEssentialsV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-judgment $owner ProofAssertionCheckEssentialsV1 (proof-succ-v1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=208 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-judgment-check-disjoints target=relation
 (= (gslt:source-proof-judgment $__gslt_input_v1_0_0)
    (let (cons source-proof-judgment (cons $owner (cons ProofAssertionCheckDisjointsV1 (cons (cons proof-succ-v1 (cons (cons proof-succ-v1 (cons proof-zero-v1 ())) ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-judgment $owner ProofAssertionCheckDisjointsV1 (proof-succ-v1 (proof-succ-v1 proof-zero-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=209 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-use-premise target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-use-premise-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Formula (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $provable (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Formula ())) (cons proof-list-nil-v1 ()))) ()))) (cons proof-list-nil-v1 ()))) (cons (cons proof-apply-v1 (cons $provable (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Formula ())) (cons proof-list-nil-v1 ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
    (quote (source-proof-rule $owner proof-assertion-use-premise-v1 (proof-list-cons-v1 (proof-formal-v1 Formula proof-zero-v1) proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Formula) proof-list-nil-v1)) proof-list-nil-v1) (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Formula) proof-list-nil-v1)) proof-list-nil-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=210 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-build-environment-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-build-environment-nil-v1 (cons proof-list-nil-v1 (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofAssertionBuildEnvironmentV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $environment-nil (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-nil ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-nil-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-nil ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-nil-v1)
    (quote (source-proof-rule $owner proof-assertion-build-environment-nil-v1 proof-list-nil-v1 proof-list-nil-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 $environment-nil proof-list-nil-v1) proof-list-nil-v1)))) proof-list-nil-v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=211 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-build-environment-cons target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-build-environment-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Variable (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Typecode (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Image (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons VariablesRest (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons ImagesRest (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons EnvironmentRest (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $variable-judgment (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Variable ())) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $provable (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $sequence-cons (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Typecode ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Image ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionBuildEnvironmentV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons VariablesRest ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ImagesRest ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons EnvironmentRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-apply-v1 (cons ProofAssertionBuildEnvironmentV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionVariableV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Variable ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Typecode ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons VariablesRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Image ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ImagesRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $environment-cons (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Variable ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Image ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons EnvironmentRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $variable-judgment ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner variable-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $environment-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base environment-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $variable-judgment ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner variable-v1)
    (quote (source-proof-rule $owner proof-assertion-build-environment-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Variable proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Typecode proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Image proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 VariablesRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ImagesRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 EnvironmentRest proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 $variable-judgment (proof-list-cons-v1 (proof-fvar-v1 Variable) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-apply-v1 $sequence-cons (proof-list-cons-v1 (proof-fvar-v1 Typecode) (proof-list-cons-v1 (proof-fvar-v1 Image) proof-list-nil-v1))) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-fvar-v1 VariablesRest) (proof-list-cons-v1 (proof-fvar-v1 ImagesRest) (proof-list-cons-v1 (proof-fvar-v1 EnvironmentRest) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionVariableV1 (proof-list-cons-v1 (proof-fvar-v1 Variable) (proof-list-cons-v1 (proof-fvar-v1 Typecode) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 VariablesRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 ImagesRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $environment-cons (proof-list-cons-v1 (proof-fvar-v1 Variable) (proof-list-cons-v1 (proof-fvar-v1 Image) (proof-list-cons-v1 (proof-fvar-v1 EnvironmentRest) proof-list-nil-v1)))) proof-list-nil-v1)))) proof-list-nil-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-essentials-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-check-essentials-nil-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofAssertionCheckEssentialsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-rule $owner proof-assertion-check-essentials-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=213 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-essentials-cons target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-check-essentials-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Template (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Actual (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons EssentialsRest (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons ActualsRest (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $provable (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Actual ())) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $instantiate (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Template ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Actual ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionCheckEssentialsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons EssentialsRest ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ActualsRest ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-apply-v1 (cons ProofAssertionCheckEssentialsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionEssentialV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Template ())) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons EssentialsRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Actual ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ActualsRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1)
    (quote (source-proof-rule $owner proof-assertion-check-essentials-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Template proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Actual proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 EssentialsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ActualsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1))))) (proof-list-cons-v1 (proof-apply-v1 $provable (proof-list-cons-v1 (proof-fvar-v1 Actual) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 $instantiate (proof-list-cons-v1 (proof-fvar-v1 Template) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Actual) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-fvar-v1 EssentialsRest) (proof-list-cons-v1 (proof-fvar-v1 ActualsRest) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1))) (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionEssentialV1 (proof-list-cons-v1 (proof-fvar-v1 Template) proof-list-nil-v1)) (proof-list-cons-v1 (proof-fvar-v1 EssentialsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-fvar-v1 Actual) (proof-list-cons-v1 (proof-fvar-v1 ActualsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) proof-list-nil-v1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=214 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-disjoints-nil target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-check-disjoints-nil-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) (cons proof-list-nil-v1 (cons (cons proof-apply-v1 (cons ProofAssertionCheckDisjointsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListNilV1 (cons proof-list-nil-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-rule $owner proof-assertion-check-disjoints-nil-v1 (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) proof-list-nil-v1) proof-list-nil-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListNilV1 proof-list-nil-v1) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=215 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-check-disjoints-cons target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-check-disjoints-cons-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Left (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Right (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons DisjointsRest (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons LeftImage (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons RightImage (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $different (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $lookup (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons LeftImage ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $lookup (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons RightImage ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $support-apart (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons LeftImage ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons RightImage ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionCheckDisjointsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons DisjointsRest ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) (cons (cons proof-apply-v1 (cons ProofAssertionCheckDisjointsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionListConsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionDisjointV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Left ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Right ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons DisjointsRest ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $different ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner different-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $lookup ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner lookup-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $support-apart ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner support-apart-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $different ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner different-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $lookup ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner lookup-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $support-apart ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner support-apart-v1)
    (quote (source-proof-rule $owner proof-assertion-check-disjoints-cons-v1 (proof-list-cons-v1 (proof-formal-v1 Left proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Right proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 DisjointsRest proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 LeftImage proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 RightImage proof-zero-v1) proof-list-nil-v1)))))) (proof-list-cons-v1 (proof-apply-v1 $different (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $lookup (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 LeftImage) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 $lookup (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Right) (proof-list-cons-v1 (proof-fvar-v1 RightImage) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 $support-apart (proof-list-cons-v1 (proof-fvar-v1 LeftImage) (proof-list-cons-v1 (proof-fvar-v1 RightImage) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-fvar-v1 DisjointsRest) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1))))) (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionListConsV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionDisjointV1 (proof-list-cons-v1 (proof-fvar-v1 Left) (proof-list-cons-v1 (proof-fvar-v1 Right) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 DisjointsRest) proof-list-nil-v1))) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) proof-list-nil-v1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-rule-apply target=relation
 (= (gslt:source-proof-rule $__gslt_input_v1_0_0)
    (let (cons source-proof-rule (cons $owner (cons proof-assertion-apply-v1 (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Variables (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Essentials (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons ConclusionType (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons ConclusionTemplate (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Disjoints (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Images (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Actuals (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Environment (cons proof-zero-v1 ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-formal-v1 (cons Result (cons proof-zero-v1 ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionDeclaredV1 (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Variables ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Essentials ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ConclusionType ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ConclusionTemplate ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Disjoints ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionBuildEnvironmentV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Variables ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Images ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionCheckEssentialsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Essentials ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Actuals ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons ProofAssertionCheckDisjointsV1 (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Disjoints ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $instantiate (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ConclusionTemplate ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Environment ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Result ())) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) ()))) ()))) ()))) (cons (cons proof-apply-v1 (cons $provable (cons (cons proof-list-cons-v1 (cons (cons proof-apply-v1 (cons $sequence-cons (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons ConclusionType ())) (cons (cons proof-list-cons-v1 (cons (cons proof-fvar-v1 (cons Result ())) (cons proof-list-nil-v1 ()))) ()))) ()))) (cons proof-list-nil-v1 ()))) ()))) (cons proof-list-nil-v1 ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-sequence-layer:11 (once (gslt:fn:source-proof-sequence-layer:11 $owner $base))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
-   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (once (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1))
-   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (once (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-sequence-layer:11 (gslt:fn:source-proof-sequence-layer:11 $owner $base)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
+   (let (cons gslt:result:source-proof-sequence-constructor-role:1110 (cons $sequence-cons ())) (gslt:fn:source-proof-sequence-constructor-role:1110 $owner $base sequence-cons-v1)
+   (let (cons gslt:result:source-proof-sequence-judgment-role:110 (cons $instantiate ())) (gslt:fn:source-proof-sequence-judgment-role:110 $owner instantiate-v1)
    (quote (source-proof-rule $owner proof-assertion-apply-v1 (proof-list-cons-v1 (proof-formal-v1 Variables proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Essentials proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ConclusionType proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 ConclusionTemplate proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Disjoints proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Images proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Actuals proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Environment proof-zero-v1) (proof-list-cons-v1 (proof-formal-v1 Result proof-zero-v1) proof-list-nil-v1))))))))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionDeclaredV1 (proof-list-cons-v1 (proof-apply-v1 ProofAssertionV1 (proof-list-cons-v1 (proof-fvar-v1 Variables) (proof-list-cons-v1 (proof-fvar-v1 Essentials) (proof-list-cons-v1 (proof-fvar-v1 ConclusionType) (proof-list-cons-v1 (proof-fvar-v1 ConclusionTemplate) (proof-list-cons-v1 (proof-fvar-v1 Disjoints) proof-list-nil-v1)))))) proof-list-nil-v1)) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionBuildEnvironmentV1 (proof-list-cons-v1 (proof-fvar-v1 Variables) (proof-list-cons-v1 (proof-fvar-v1 Images) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckEssentialsV1 (proof-list-cons-v1 (proof-fvar-v1 Essentials) (proof-list-cons-v1 (proof-fvar-v1 Actuals) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1)))) (proof-list-cons-v1 (proof-apply-v1 ProofAssertionCheckDisjointsV1 (proof-list-cons-v1 (proof-fvar-v1 Disjoints) (proof-list-cons-v1 (proof-fvar-v1 Environment) proof-list-nil-v1))) (proof-list-cons-v1 (proof-apply-v1 $instantiate (proof-list-cons-v1 (proof-fvar-v1 ConclusionTemplate) (proof-list-cons-v1 (proof-fvar-v1 Environment) (proof-list-cons-v1 (proof-fvar-v1 Result) proof-list-nil-v1)))) proof-list-nil-v1))))) (proof-apply-v1 $provable (proof-list-cons-v1 (proof-apply-v1 $sequence-cons (proof-list-cons-v1 (proof-fvar-v1 ConclusionType) (proof-list-cons-v1 (proof-fvar-v1 Result) proof-list-nil-v1))) proof-list-nil-v1)) proof-list-nil-v1)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=217 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-constructor-assertion target=relation
 (= (gslt:source-proof-sequence-assertion-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-constructor-role (cons $owner (cons $base (cons assertion-v1 (cons ProofAssertionV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-constructor-role $owner $base assertion-v1 ProofAssertionV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=218 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-constructor-variable target=relation
 (= (gslt:source-proof-sequence-assertion-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-constructor-role (cons $owner (cons $base (cons variable-v1 (cons ProofAssertionVariableV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-constructor-role $owner $base variable-v1 ProofAssertionVariableV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=219 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-constructor-essential target=relation
 (= (gslt:source-proof-sequence-assertion-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-constructor-role (cons $owner (cons $base (cons essential-v1 (cons ProofAssertionEssentialV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-constructor-role $owner $base essential-v1 ProofAssertionEssentialV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=220 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-constructor-disjoint target=relation
 (= (gslt:source-proof-sequence-assertion-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-constructor-role (cons $owner (cons $base (cons disjoint-v1 (cons ProofAssertionDisjointV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-constructor-role $owner $base disjoint-v1 ProofAssertionDisjointV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=221 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-constructor-list-nil target=relation
 (= (gslt:source-proof-sequence-assertion-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-constructor-role (cons $owner (cons $base (cons list-nil-v1 (cons ProofAssertionListNilV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-constructor-role $owner $base list-nil-v1 ProofAssertionListNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=222 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-constructor-list-cons target=relation
 (= (gslt:source-proof-sequence-assertion-constructor-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-constructor-role (cons $owner (cons $base (cons list-cons-v1 (cons ProofAssertionListConsV1 ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-constructor-role $owner $base list-cons-v1 ProofAssertionListConsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=223 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-judgment-declared target=relation
 (= (gslt:source-proof-sequence-assertion-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-judgment-role (cons $owner (cons declared-v1 (cons ProofAssertionDeclaredV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-judgment-role $owner declared-v1 ProofAssertionDeclaredV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=224 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-judgment-build-environment target=relation
 (= (gslt:source-proof-sequence-assertion-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-judgment-role (cons $owner (cons build-environment-v1 (cons ProofAssertionBuildEnvironmentV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-judgment-role $owner build-environment-v1 ProofAssertionBuildEnvironmentV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=225 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-judgment-check-essentials target=relation
 (= (gslt:source-proof-sequence-assertion-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-judgment-role (cons $owner (cons check-essentials-v1 (cons ProofAssertionCheckEssentialsV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-judgment-role $owner check-essentials-v1 ProofAssertionCheckEssentialsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=226 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-judgment-check-disjoints target=relation
 (= (gslt:source-proof-sequence-assertion-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-judgment-role (cons $owner (cons check-disjoints-v1 (cons ProofAssertionCheckDisjointsV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-judgment-role $owner check-disjoints-v1 ProofAssertionCheckDisjointsV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=227 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-judgment-provable target=relation
 (= (gslt:source-proof-sequence-assertion-judgment-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-judgment-role (cons $owner (cons provable-v1 (cons $provable ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
-   (let gslt:result:source-proof-judgment:111 (once (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1))))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
+   (let gslt:result:source-proof-judgment:111 (gslt:fn:source-proof-judgment:111 $owner $provable (quote (proof-succ-v1 proof-zero-v1)))
    (quote (source-proof-sequence-assertion-judgment-role $owner provable-v1 $provable))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=228 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-build-environment-nil target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons build-environment-nil-v1 (cons proof-assertion-build-environment-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner build-environment-nil-v1 proof-assertion-build-environment-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=229 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-build-environment-cons target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons build-environment-cons-v1 (cons proof-assertion-build-environment-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner build-environment-cons-v1 proof-assertion-build-environment-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=230 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-check-essentials-nil target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons check-essentials-nil-v1 (cons proof-assertion-check-essentials-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner check-essentials-nil-v1 proof-assertion-check-essentials-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=231 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-check-essentials-cons target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons check-essentials-cons-v1 (cons proof-assertion-check-essentials-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner check-essentials-cons-v1 proof-assertion-check-essentials-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=232 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-check-disjoints-nil target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons check-disjoints-nil-v1 (cons proof-assertion-check-disjoints-nil-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner check-disjoints-nil-v1 proof-assertion-check-disjoints-nil-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=233 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-check-disjoints-cons target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons check-disjoints-cons-v1 (cons proof-assertion-check-disjoints-cons-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner check-disjoints-cons-v1 proof-assertion-check-disjoints-cons-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=234 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-apply target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons apply-v1 (cons proof-assertion-apply-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner apply-v1 proof-assertion-apply-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=235 source-presentation=CertificateGSLTSequenceAssertionV1 source-rule=proof-sequence-assertion-role-rule-use-premise target=relation
 (= (gslt:source-proof-sequence-assertion-rule-role $__gslt_input_v1_0_0)
    (let (cons source-proof-sequence-assertion-rule-role (cons $owner (cons use-premise-v1 (cons proof-assertion-use-premise-v1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (once (gslt:fn:source-proof-sequence-assertion-layer:000))
+   (let (cons gslt:result:source-proof-sequence-assertion-layer:000 (cons $owner (cons $base (cons $provable ())))) (gslt:fn:source-proof-sequence-assertion-layer:000)
    (quote (source-proof-sequence-assertion-rule-role $owner use-premise-v1 proof-assertion-use-premise-v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=236 source-presentation=MetamathProofFunctionalCalculusV1 source-rule=mm-proof-functional-calculus-extension target=relation

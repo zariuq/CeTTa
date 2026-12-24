@@ -3,6 +3,10 @@
 (= (proof:scope $name $body) (Bind $name ($body $name)))
 (= (under $body) (proof:scope Bound $body))
 
+; A question about a formal part stays as it is written. The kernel asks it
+; when the part is known.
+(= (proof:ask $question $part) (cons-atom $question ($part)))
+
 ; Combine a nonempty sequence without assuming an identity element.
 (= (proof:foldr1 $combine $items)
    (let $tail (cdr-atom $items)

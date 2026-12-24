@@ -2024,6 +2024,55 @@ static inline bool bindings_frame_index_handle_complete_schema_escape(
     return true;
 }
 
+static int var_id_compare(const void *left, const void *right) {
+    VarId a = *(const VarId *)left;
+    VarId b = *(const VarId *)right;
+    return var_id_cmp(a, b);
+}
+
+/* Give each of these variables a slot in its frame. A frame is changed once
+ * for all of them: one at a time, every variable would copy its inventory.
+ * The variables are distinct, and are reordered. */
+static bool bindings_frame_index_ensure_ids(
+        Bindings *bindings, BindingsBuilder *builder, VarId *ids, size_t len) {
+    if (len > 1u)
+        qsort(ids, len, sizeof(*ids), var_id_compare);
+    for (size_t start = 0u, end; start < len; start = end) {
+        CettaFrameIdentity epoch = var_epoch_suffix(ids[start]);
+        for (end = start + 1u; end < len &&
+             cetta_frame_identity_eq(var_epoch_suffix(ids[end]), epoch); end++) {}
+        if (!binding_id_has_frame(ids[start]))
+            continue;
+        VarId last = ids[end - 1u];
+        const BindingsFrameIndexEntry *known =
+            bindings_frame_index_find_frame_const(bindings->frame_index, epoch);
+        uint32_t issued = 0u;
+        bool numbered = known && known->schema->source_ids_contiguous &&
+            var_id_eq(known->schema->source_first_id, var_id_from_base(1u));
+        bool ok;
+        if (end - start == 1u || numbered ||
+            (builder && cetta_frame_identity_slot_count(epoch, &issued) &&
+             last.base <= issued)) {
+            /* A frame that numbers its slots has all of them up to the last. */
+            ok = builder ? bindings_builder_frame_index_ensure_id(builder, last)
+                         : bindings_frame_index_ensure_id(bindings, last);
+        } else {
+            for (size_t i = start; i < end; i++)
+                ids[i] = var_source_id(ids[i]);
+            ok = end - start <= UINT32_MAX && (builder
+                ? bindings_builder_register_frame(
+                      builder, ids + start, (uint32_t)(end - start), epoch)
+                : bindings_frame_index_register(
+                      bindings, ids + start, (uint32_t)(end - start), epoch));
+            for (size_t i = start; i < end; i++)
+                ids[i] = var_epoch_id(ids[i], epoch);
+        }
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 static bool bindings_frame_index_note_value_context_with_escapes(
         Bindings *bindings, BindingsBuilder *builder,
         BindingValue value, bool note_store,
@@ -2074,6 +2123,26 @@ static bool bindings_frame_index_note_value_context_with_escapes(
     }
     CettaFrameIdentity last_ep = CETTA_FRAME_IDENTITY_NONE;
     for (size_t index = 0u; index < id_len; index++) {
+        const BindingsFrameIndexEntry *known_frame = NULL;
+        uint32_t known_slot = 0u;
+        if (!bindings_frame_index_find_coordinate(
+                bindings, ids[index], &known_frame, &known_slot)) {
+            /* This variable and the later ones that have no slot yet. */
+            size_t end = index + 1u;
+            for (size_t later = end; later < id_len; later++) {
+                if (!bindings_frame_index_owns_id(bindings, ids[later])) {
+                    VarId id = ids[later];
+                    ids[later] = ids[end];
+                    ids[end++] = id;
+                }
+            }
+            if (!bindings_frame_index_ensure_ids(
+                    bindings, builder && &builder->current == bindings ? builder : NULL,
+                    ids + index, end - index) ||
+                !bindings_frame_index_find_coordinate(
+                    bindings, ids[index], &known_frame, &known_slot))
+                goto fail;
+        }
         CettaFrameIdentity ep = var_epoch_suffix(ids[index]);
         bool same_ep = !cetta_frame_identity_is_none(last_ep) &&
             cetta_frame_identity_eq(ep, last_ep);
@@ -2081,23 +2150,6 @@ static bool bindings_frame_index_note_value_context_with_escapes(
             !cetta_frame_identity_is_none(target_epoch) &&
             cetta_frame_identity_eq(ep, target_epoch)) {
             scan_out->avoids_target = false;
-        }
-        const BindingsFrameIndexEntry *known_frame = NULL;
-        uint32_t known_slot = 0u;
-        bool owned = bindings_frame_index_find_coordinate(
-            bindings, ids[index], &known_frame, &known_slot);
-        if (!owned) {
-            if (builder && &builder->current == bindings) {
-                if (!bindings_builder_frame_index_ensure_id(builder, ids[index]))
-                    goto fail;
-            } else if (!bindings_frame_index_ensure_id(
-                           bindings, ids[index])) {
-                goto fail;
-            }
-            if ((scan_out || mark_escaped_inplace) && !same_ep) {
-                known_frame = bindings_frame_index_find_frame_const(
-                    bindings->frame_index, ep);
-            }
         }
         if (mark_escaped_inplace) {
             if (!same_ep && known_frame && !known_frame->rhs_escaped) {
@@ -10878,8 +10930,6 @@ done:
     return ok;
 }
 
-static int var_id_compare(const void *left, const void *right);
-
 static bool binding_value_import_context(
         BindingValue *value, Arena *arena, CettaVarMap *inventory, CettaFrameIdentity epoch) {
     if (binding_value_is_contextual(*value) || !atom_has_vars(value->skeleton))
@@ -10974,12 +11024,6 @@ fail:
     return false;
 }
 
-static int var_id_compare(const void *left, const void *right) {
-    VarId a = *(const VarId *)left;
-    VarId b = *(const VarId *)right;
-    return var_id_cmp(a, b);
-}
-
 /* Reserve frame coordinates without binding them. One cycle-aware support
  * traversal visits shared subgraphs once across all exported roots. */
 static bool bindings_prepare_var_batch(Bindings *bindings,
@@ -11002,32 +11046,7 @@ static bool bindings_prepare_var_batch(Bindings *bindings,
         var_id_set_free(&ids);
         return false;
     }
-    if (ids.len > 1u)
-        qsort(ids.items, ids.len, sizeof(*ids.items), var_id_compare);
-    for (uint32_t start = 0u; start < ids.len && ok;) {
-        CettaFrameIdentity epoch = var_epoch_suffix(ids.items[start]);
-        uint32_t end = start + 1u;
-        while (end < ids.len && cetta_frame_identity_eq(var_epoch_suffix(ids.items[end]), epoch))
-            end++;
-        if (!cetta_frame_identity_is_none(epoch) && !variant_private_var_id(ids.items[start])) {
-            const BindingsFrameIndexEntry *known =
-                bindings_frame_index_find_frame_const(bindings->frame_index, epoch);
-            if (known && known->schema->source_ids_contiguous &&
-                var_id_eq(known->schema->source_first_id, var_id_from_base(1u))) {
-                /* Growing a runtime slot array must retain its existing
-                 * coordinates. Reserve its largest mentioned slot first. */
-                ok = bindings_frame_index_ensure_id(bindings, ids.items[end - 1u]);
-                for (uint32_t i = start; i < end && ok; i++)
-                    ok = bindings_frame_index_ensure_id(bindings, ids.items[i]);
-            } else {
-                for (uint32_t i = start; i < end; i++)
-                    ids.items[i] = var_source_id(ids.items[i]);
-                ok = bindings_frame_index_register(
-                    bindings, ids.items + start, end - start, epoch);
-            }
-        }
-        start = end;
-    }
+    ok = bindings_frame_index_ensure_ids(bindings, NULL, ids.items, ids.len);
     var_id_set_free(&ids);
     return ok;
 }

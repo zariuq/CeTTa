@@ -38,7 +38,7 @@ HolReplay *cetta_hol_read_stream(HolKernel *kernel, int fd,
             state = hol_replay_feed(replay, bytes, (size_t)n, eof);
         }
         if (state == HOL_REPLAY_RUNNING || state == HOL_REPLAY_NEED_INPUT)
-            state = hol_replay_resume(replay, 256);
+            state = hol_replay_resume(replay, 65536);
     }
     return replay;
 }

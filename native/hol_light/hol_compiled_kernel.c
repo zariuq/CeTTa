@@ -699,7 +699,7 @@ static HolThm *dec_sequent(HolCkState *ck, HolKernel *k, HolDecl *env,
     uint32_t nhyps = 0u;
     for (T *p = asl; RC_TAG_intern(p) == C_hl_tmcons; p = RC_KID_intern(p, 1))
         ++nhyps;
-    HolTerm *small[16];
+    HolTerm *small[16] = {0};
     HolTerm **hyps = small;
     if (nhyps > 16u) {
         hyps = (HolTerm **)hk_alloc(k, (size_t)nhyps * sizeof(HolTerm *));

@@ -32,7 +32,7 @@ typedef struct {
 
 static _Thread_local SymbolReadCoverage read_coverage;
 
-static void symbol_read_coverage_check(const SymbolTable *st, SymbolId id) {
+void symbol_read_coverage_check(const SymbolTable *st, SymbolId id) {
     SymbolReadCoverage *gate = &read_coverage;
     if (!gate->armed || gate->table != st || gate->watched != id ||
         gate->instance_id != st->instance_id)
@@ -998,19 +998,6 @@ bool symbol_canonical_visit(const SymbolTable *st, uint64_t instance,
         if (visited<count) chunk=chunk->next;
     }
     return symbol_table_instance_id(st)==instance && symbol_canonical_count(st)==count;
-}
-
-bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text) {
-    if (!text || !st || id == SYMBOL_ID_NONE) return false;
-#if CETTA_SYMBOL_READ_COVERAGE
-    symbol_read_coverage_check(st, id);
-#endif
-    uint32_t entry_len = atomic_load_explicit(&st->entry_len, memory_order_acquire);
-    if (id >= entry_len) return false;
-    uint32_t len = (uint32_t)strlen(text);
-    const SymbolEntry *entry = symbol_table_entry_ref(st, id);
-    return entry && entry->bytes && entry->len == len &&
-           memcmp(entry->bytes, text, len) == 0;
 }
 
 bool symbol_table_try_init_builtins(SymbolTable *st, BuiltinSyms *builtins) {

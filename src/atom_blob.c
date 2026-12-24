@@ -127,12 +127,15 @@ static bool atom_blob_stack_push(AtomBlobStack *stack, AtomBlobFrame frame) {
         if (stack->frames == stack->inline_frames) {
             AtomBlobFrame *next = cetta_malloc(
                 sizeof(*next) * next_cap);
+            if (!next) return false;
             memcpy(next, stack->inline_frames,
                    sizeof(*next) * stack->len);
             stack->frames = next;
         } else {
-            stack->frames = cetta_realloc(
-                stack->frames, sizeof(*stack->frames) * next_cap);
+            AtomBlobFrame *next = cetta_realloc(
+                stack->frames, sizeof(*next) * next_cap);
+            if (!next) return false;
+            stack->frames = next;
         }
         stack->cap = next_cap;
     }
@@ -180,11 +183,9 @@ static Atom *atom_blob_decode_ground_atom(AtomBlobReader *reader,
                 ? arena_alloc(arena, sizeof(*children) * (size_t)count)
                 : NULL;
             if (count > 0u) {
-                if (!atom_blob_stack_push(
-                        &stack, (AtomBlobFrame){children, count, 0u})) {
-                    reader->status = ATOM_BLOB_CAPACITY_OVERFLOW;
-                    goto fail;
-                }
+                if (!children || !atom_blob_stack_push(
+                        &stack, (AtomBlobFrame){children, count, 0u}))
+                    goto no_room;
                 continue;
             }
             node = atom_expr(arena, NULL, 0u);
@@ -192,6 +193,7 @@ static Atom *atom_blob_decode_ground_atom(AtomBlobReader *reader,
             reader->status = ATOM_BLOB_UNSUPPORTED_GROUND_TAG;
             goto fail;
         }
+        if (!node) goto no_room;
 
         while (stack.len > 0u) {
             AtomBlobFrame *frame = &stack.frames[stack.len - 1u];
@@ -201,6 +203,7 @@ static Atom *atom_blob_decode_ground_atom(AtomBlobReader *reader,
                 break;
             }
             node = atom_expr(arena, frame->children, frame->count);
+            if (!node) goto no_room;
             stack.len--;
         }
         if (!node) continue;
@@ -210,6 +213,8 @@ static Atom *atom_blob_decode_ground_atom(AtomBlobReader *reader,
     atom_blob_stack_free(&stack);
     return node;
 
+no_room:
+    reader->status = ATOM_BLOB_CAPACITY_OVERFLOW;
 fail:
     atom_blob_stack_free(&stack);
     return NULL;

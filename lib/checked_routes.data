@@ -29,7 +29,7 @@
     (Key code) (Unique id) (Unique spelling)
     (Rows
       (Row 0 RESOURCE "resource" "a route ran out of memory, or of a fuel or budget the other route does not count alike, or was interrupted: its outcome says nothing of the other's")
-      (Row 1 HOLES "holes" "a hole-aware load, which only the reference route admits")
+      (Row 1 HOLES "holes" "a load into a theory that permits holes, which only the fast route does")
       (Row 2 FAULT_INJECTION "fault-injection" "an armed allocation-fault injection, which perturbs one route on purpose")))
   (Table Schemas
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text)

@@ -188,7 +188,9 @@ def surfaces(r):
     r.check(SETUP + """
 !(bind! &raw (image:read (skill:image &trained)))
 !(bind! &other (image:named &raw))
-!(source:write metta &raw)
+!(watch:roundtrip &raw metta)
+(= (part) (quote (g $x)))
+!(let ($a $b) ((part) (part)) (source:write metta (Source (Record (= (f $a) $b)))))
 !(== (image:scoped (module:install &raw)) (image:scoped (module:install &other)))
 !(== (image:pack &raw) (image:pack &other))
 !(bind! &named (image:named (source:read metta "!(hold (fn x (pair x $a)) $b $a)")))
@@ -196,7 +198,7 @@ def surfaces(r):
 !(image:named garbled)
 !(map-atom (metta pystyle spoken atoms) $s
     (module:query (module:install (source:read $s (source:write $s &other))) (quote (sequence 6))))
-""", '(Unreadable "loss of source identity")', "True", "False",
+""", "True", '(Unreadable "loss of source identity")', "True", "False",
             "(True True True True)", '(Unreadable "expected source document")',
             "((Answers (13)) (Answers (13)) (Answers (13)) (Answers (13)))", args=QUIET)
 

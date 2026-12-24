@@ -1089,8 +1089,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=88 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-value-role-at-v1 target=mode relation=RowExprValueV1 input=11110 functional=relational
 (= (gslt:mode:RowExprValueV1:11110 (cons StateRoleAtV1 (cons $role (cons $index ()))) $occurrence $input $source)
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:ValuesLookupV1:110 (cons $value ())) (once (gslt:fn:ValuesLookupV1:110 $values $index))
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:ValuesLookupV1:110 (cons $value ())) (gslt:fn:ValuesLookupV1:110 $values $index)
    (quote (gslt:result:RowExprValueV1:11110 $value)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=89 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-value-role-list-v1 target=mode relation=RowExprValueV1 input=11110 functional=relational
@@ -1100,17 +1100,17 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=90 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-value-source-column-v1 target=mode relation=RowExprValueV1 input=11110 functional=relational
 (= (gslt:mode:RowExprValueV1:11110 (cons StateSourceColumnV1 (cons $index ())) $occurrence $input (cons SourceContextV1 (cons $row (cons $rowIndex (cons $matchIndex ())))))
-   (let (cons gslt:result:RowLookupV1:110 (cons $value ())) (once (gslt:fn:RowLookupV1:110 $row $index))
+   (let (cons gslt:result:RowLookupV1:110 (cons $value ())) (gslt:fn:RowLookupV1:110 $row $index)
    (quote (gslt:result:RowExprValueV1:11110 $value))))
 
 ; gslt-lowered-equation-v1 source-rewrite=91 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-value-source-row-index-v1 target=mode relation=RowExprValueV1 input=11110 functional=relational
 (= (gslt:mode:RowExprValueV1:11110 StateSourceRowIndexV1 $occurrence $input (cons SourceContextV1 (cons $row (cons $rowIndex (cons $matchIndex ())))))
-   (let (cons gslt:result:OccurrenceIndexValueV1:110 (cons $value ())) (once (gslt:fn:OccurrenceIndexValueV1:110 $occurrence $rowIndex))
+   (let (cons gslt:result:OccurrenceIndexValueV1:110 (cons $value ())) (gslt:fn:OccurrenceIndexValueV1:110 $occurrence $rowIndex)
    (quote (gslt:result:RowExprValueV1:11110 $value))))
 
 ; gslt-lowered-equation-v1 source-rewrite=92 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-value-source-match-index-v1 target=mode relation=RowExprValueV1 input=11110 functional=relational
 (= (gslt:mode:RowExprValueV1:11110 StateSourceMatchIndexV1 $occurrence $input (cons SourceContextV1 (cons $row (cons $rowIndex (cons $matchIndex ())))))
-   (let (cons gslt:result:OccurrenceIndexValueV1:110 (cons $value ())) (once (gslt:fn:OccurrenceIndexValueV1:110 $occurrence $matchIndex))
+   (let (cons gslt:result:OccurrenceIndexValueV1:110 (cons $value ())) (gslt:fn:OccurrenceIndexValueV1:110 $occurrence $matchIndex)
    (quote (gslt:result:RowExprValueV1:11110 $value))))
 
 ; gslt-lowered-equation-v1 source-rewrite=87 source-presentation=RelationalStateTransitionCoreV1 source-rule=occurrence-literal-value-from-stream-v1 target=mode relation=OccurrenceLiteralValueV1 input=110 functional=relational
@@ -1335,197 +1335,197 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=97 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-depth-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package (cons StateV1 (cons $package (cons $depth (cons $seq (cons $tables ()))))) $occurrence (cons StateRequireDepthV1 (cons $expected ())))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
-   (let (cons gslt:result:NatCompareV1:110 (cons $comparison ())) (once (gslt:fn:NatCompareV1:110 $depth $expected))
-   (let (cons gslt:result:StateRequireDepthComparedV1:1111000 (cons $outcome (cons $after (cons $history ())))) (once (gslt:fn:StateRequireDepthComparedV1:1111000 $comparison (quote (StateV1 $package $depth $seq $tables)) (quote (StateRequireDepthV1 $expected)) $position))
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
+   (let (cons gslt:result:NatCompareV1:110 (cons $comparison ())) (gslt:fn:NatCompareV1:110 $depth $expected)
+   (let (cons gslt:result:StateRequireDepthComparedV1:1111000 (cons $outcome (cons $after (cons $history ())))) (gslt:fn:StateRequireDepthComparedV1:1111000 $comparison (quote (StateV1 $package $depth $seq $tables)) (quote (StateRequireDepthV1 $expected)) $position)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=101 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-push-scope-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package (cons StateV1 (cons $package (cons $depth (cons $seq (cons $tables ()))))) $occurrence StatePushScopeV1)
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (quote (gslt:result:StateStepV1:1111000 AcceptedV1 (StateV1 $package (NatSuccV1 $depth) $seq $tables) (HistoryConsV1 (EnteredActionV1 StatePushScopeV1 $position) (HistoryConsV1 (PushedScopeV1 (NatSuccV1 $depth)) HistoryNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=102 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-pop-scope-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package (cons StateV1 (cons $package (cons (cons NatSuccV1 (cons $depth ())) (cons $seq (cons $tables ()))))) $occurrence StatePopScopeV1)
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
-   (let (cons gslt:result:PopTablesV1:1110 (cons $out ())) (once (gslt:fn:PopTablesV1:1110 $package $tables (quote (NatSuccV1 $depth))))
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
+   (let (cons gslt:result:PopTablesV1:1110 (cons $out ())) (gslt:fn:PopTablesV1:1110 $package $tables (quote (NatSuccV1 $depth)))
    (quote (gslt:result:StateStepV1:1111000 AcceptedV1 (StateV1 $package $depth $seq $out) (HistoryConsV1 (EnteredActionV1 StatePopScopeV1 $position) (HistoryConsV1 (PoppedScopeV1 (NatSuccV1 $depth) $depth) HistoryNilV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-pop-scope-underflow-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package (cons StateV1 (cons $package (cons NatZeroV1 (cons $seq (cons $tables ()))))) $occurrence StatePopScopeV1)
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (quote (gslt:result:StateStepV1:1111000 (RefusedScopeUnderflowV1 NatZeroV1) (StateV1 $package NatZeroV1 $seq $tables) (HistoryConsV1 (EnteredActionV1 StatePopScopeV1 $position) HistoryNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=104 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-noop-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $state $occurrence StateNoopV1)
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $state $package))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $state $package)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (quote (gslt:result:StateStepV1:1111000 AcceptedV1 $state (HistoryConsV1 (EnteredActionV1 StateNoopV1 $position) (HistoryConsV1 (CompletedActionV1 StateNoopV1) HistoryNilV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=105 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-each-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateRequireEachV1 (cons $role (cons $table (cons $rowExpr ())))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:RequireEachV1:1111100 (cons $outcome (cons $steps ()))) (superpose (collapse (gslt:mode:RequireEachV1:1111100 $before $occurrence $table $rowExpr $values)))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireEachV1 $role $table $rowExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireEachV1 $role $table $rowExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $before $history)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-each-key-absent-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateRequireEachKeyAbsentV1 (cons $role (cons $table (cons $keyArity (cons $rowExpr ()))))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:RequireEachKeyAbsentV1:11111100 (cons $outcome (cons $steps ()))) (superpose (collapse (gslt:mode:RequireEachKeyAbsentV1:11111100 $before $occurrence $table $keyArity $rowExpr $values)))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireEachKeyAbsentV1 $role $table $keyArity $rowExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireEachKeyAbsentV1 $role $table $keyArity $rowExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $before $history)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=152 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-insert-each-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateInsertEachV1 (cons $role (cons $table (cons $keyArity (cons $policy (cons $rowExpr ())))))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:InsertEachV1:1111111000 (cons $outcome (cons $tentative (cons $steps ())))) (superpose (collapse (gslt:mode:InsertEachV1:1111111000 $before $occurrence $table $keyArity $policy $rowExpr $values)))
-   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (once (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertEachV1 $role $table $keyArity $policy $rowExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertEachV1 $role $table $keyArity $policy $rowExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=153 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-row-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateRequireRowV1 (cons $table (cons $rowExpr ()))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence NoInputV1 NoSourceContextV1)))
-   (let (cons gslt:result:RequireRowV1:11100 (cons $outcome (cons $steps ()))) (once (gslt:fn:RequireRowV1:11100 $before $table $row))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireRowV1 $table $rowExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:RequireRowV1:11100 (cons $outcome (cons $steps ()))) (gslt:fn:RequireRowV1:11100 $before $table $row)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireRowV1 $table $rowExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $before $history))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=154 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-row-key-absent-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateRequireRowKeyAbsentV1 (cons $table (cons $keyArity (cons $rowExpr ())))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence NoInputV1 NoSourceContextV1)))
-   (let (cons gslt:result:RequireRowKeyAbsentV1:111100 (cons $outcome (cons $steps ()))) (once (gslt:fn:RequireRowKeyAbsentV1:111100 $before $table $keyArity $row))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireRowKeyAbsentV1 $table $keyArity $rowExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:RequireRowKeyAbsentV1:111100 (cons $outcome (cons $steps ()))) (gslt:fn:RequireRowKeyAbsentV1:111100 $before $table $keyArity $row)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateRequireRowKeyAbsentV1 $table $keyArity $rowExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $before $history))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=155 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-insert-row-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateInsertRowV1 (cons $table (cons $keyArity (cons $policy (cons $rowExpr ()))))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence NoInputV1 NoSourceContextV1)))
-   (let (cons gslt:result:InsertRowV1:11111000 (cons $outcome (cons $tentative (cons $steps ())))) (once (gslt:fn:InsertRowV1:11111000 $before $table $keyArity $policy $row))
-   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (once (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertRowV1 $table $keyArity $policy $rowExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:InsertRowV1:11111000 (cons $outcome (cons $tentative (cons $steps ())))) (gslt:fn:InsertRowV1:11111000 $before $table $keyArity $policy $row)
+   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertRowV1 $table $keyArity $policy $rowExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=156 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-insert-each-matching-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateInsertEachMatchingV1 (cons $role (cons $conditionTable (cons $conditionExpr (cons $targetTable (cons $keyArity (cons $policy (cons $targetExpr ())))))))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:InsertEachMatchingV1:111111111000 (cons $outcome (cons $tentative (cons $steps ())))) (superpose (collapse (gslt:mode:InsertEachMatchingV1:111111111000 $before $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $values)))
-   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (once (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertEachMatchingV1 $role $conditionTable $conditionExpr $targetTable $keyArity $policy $targetExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertEachMatchingV1 $role $conditionTable $conditionExpr $targetTable $keyArity $policy $targetExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=157 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-copy-each-row-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateCopyEachRowV1 (cons $sourceTable (cons $targetTable (cons $keyArity (cons $policy (cons $targetExpr ())))))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (once (gslt:fn:StateTablesOfV1:10 $before))
-   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $sourceEntries ())) ())) (once (gslt:fn:TableOfV1:110 $tables $sourceTable))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (gslt:fn:StateTablesOfV1:10 $before)
+   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $sourceEntries ())) ())) (gslt:fn:TableOfV1:110 $tables $sourceTable)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:CopyEachRowV1:11111111000 (cons $outcome (cons $tentative (cons $steps ())))) (superpose (collapse (gslt:mode:CopyEachRowV1:11111111000 $before $occurrence $targetTable $keyArity $policy $targetExpr $sourceEntries NatZeroV1)))
-   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (once (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateCopyEachRowV1 $sourceTable $targetTable $keyArity $policy $targetExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateCopyEachRowV1 $sourceTable $targetTable $keyArity $policy $targetExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=158 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-copy-each-row-matching-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateCopyEachRowMatchingV1 (cons $sourceTable (cons $conditionTable (cons $conditionExpr (cons $targetTable (cons $keyArity (cons $policy (cons $targetExpr ())))))))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (once (gslt:fn:StateTablesOfV1:10 $before))
-   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $sourceEntries ())) ())) (once (gslt:fn:TableOfV1:110 $tables $sourceTable))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (gslt:fn:StateTablesOfV1:10 $before)
+   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $sourceEntries ())) ())) (gslt:fn:TableOfV1:110 $tables $sourceTable)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
    (let (cons gslt:result:CopyEachRowMatchingV1:11111111111000 (cons $outcome (cons $tentative (cons $steps ())))) (superpose (collapse (gslt:mode:CopyEachRowMatchingV1:11111111111000 $before $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $sourceEntries NatZeroV1 NatZeroV1)))
-   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (once (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateCopyEachRowMatchingV1 $sourceTable $conditionTable $conditionExpr $targetTable $keyArity $policy $targetExpr) $position) HistoryNilV1)) $steps))
+   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateCopyEachRowMatchingV1 $sourceTable $conditionTable $conditionExpr $targetTable $keyArity $policy $targetExpr) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=159 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-pairwise-distinct-ok-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateRequirePairwiseDistinctV1 (cons $role ())))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
-   (let gslt:result:OccurrenceInterningFaithfulV1:11 (once (gslt:fn:OccurrenceInterningFaithfulV1:11 $occurrence $role))
-   (let gslt:result:DistinctScanV1:1111 (once (gslt:fn:DistinctScanV1:1111 $values NatZeroV1 SeenNilV1 DistinctOkV1))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
+   (let gslt:result:OccurrenceInterningFaithfulV1:11 (gslt:fn:OccurrenceInterningFaithfulV1:11 $occurrence $role)
+   (let gslt:result:DistinctScanV1:1111 (gslt:fn:DistinctScanV1:1111 $values NatZeroV1 SeenNilV1 DistinctOkV1)
    (quote (gslt:result:StateStepV1:1111000 AcceptedV1 $before (HistoryConsV1 (EnteredActionV1 (StateRequirePairwiseDistinctV1 $role) $position) (HistoryConsV1 (CheckedPairwiseDistinctV1 $values) HistoryNilV1)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=160 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-require-pairwise-distinct-duplicate-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateRequirePairwiseDistinctV1 (cons $role ())))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
-   (let gslt:result:OccurrenceInterningFaithfulV1:11 (once (gslt:fn:OccurrenceInterningFaithfulV1:11 $occurrence $role))
-   (let (cons gslt:result:DistinctScanV1:1110 (cons (cons DuplicateAtV1 (cons $value (cons $first (cons $second ())))) ())) (once (gslt:fn:DistinctScanV1:1110 $values NatZeroV1 SeenNilV1))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
+   (let gslt:result:OccurrenceInterningFaithfulV1:11 (gslt:fn:OccurrenceInterningFaithfulV1:11 $occurrence $role)
+   (let (cons gslt:result:DistinctScanV1:1110 (cons (cons DuplicateAtV1 (cons $value (cons $first (cons $second ())))) ())) (gslt:fn:DistinctScanV1:1110 $values NatZeroV1 SeenNilV1)
    (quote (gslt:result:StateStepV1:1111000 (RefusedDuplicateValueV1 $value $first $second) $before (HistoryConsV1 (EnteredActionV1 (StateRequirePairwiseDistinctV1 $role) $position) HistoryNilV1))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=161 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-step-insert-all-pairs-v1 target=mode relation=StateStepV1 input=1111000 functional=relational
 (= (gslt:mode:StateStepV1:1111000 $package $before $occurrence (cons StateInsertAllPairsV1 (cons $role (cons $table (cons $policy ())))))
-   (let gslt:result:StatePackageOfV1:11 (once (gslt:fn:StatePackageOfV1:11 $before $package))
-   (let gslt:result:OccurrenceRoleNonemptyV1:11 (once (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role))
-   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (once (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role))
-   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (once (gslt:fn:OccurrencePositionV1:10 $occurrence))
-   (let (cons gslt:result:AllPairsV1:10 (cons $pairs ())) (once (gslt:fn:AllPairsV1:10 $values))
-   (let (cons gslt:result:InsertAllPairsV1:1111000 (cons $outcome (cons $tentative (cons $steps ())))) (once (gslt:fn:InsertAllPairsV1:1111000 $before $table $policy $pairs))
-   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (once (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative))
-   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (once (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertAllPairsV1 $role $table $policy) $position) HistoryNilV1)) $steps))
+   (let gslt:result:StatePackageOfV1:11 (gslt:fn:StatePackageOfV1:11 $before $package)
+   (let gslt:result:OccurrenceRoleNonemptyV1:11 (gslt:fn:OccurrenceRoleNonemptyV1:11 $occurrence $role)
+   (let (cons gslt:result:OccurrenceRoleValuesV1:110 (cons $values ())) (gslt:fn:OccurrenceRoleValuesV1:110 $occurrence $role)
+   (let (cons gslt:result:OccurrencePositionV1:10 (cons $position ())) (gslt:fn:OccurrencePositionV1:10 $occurrence)
+   (let (cons gslt:result:AllPairsV1:10 (cons $pairs ())) (gslt:fn:AllPairsV1:10 $values)
+   (let (cons gslt:result:InsertAllPairsV1:1111000 (cons $outcome (cons $tentative (cons $steps ())))) (gslt:fn:InsertAllPairsV1:1111000 $before $table $policy $pairs)
+   (let (cons gslt:result:CommitActionStateV1:1110 (cons $after ())) (gslt:fn:CommitActionStateV1:1110 $before $outcome $tentative)
+   (let (cons gslt:result:HistoryAppendV1:110 (cons $history ())) (gslt:fn:HistoryAppendV1:110 (quote (HistoryConsV1 (EnteredActionV1 (StateInsertAllPairsV1 $role $table $policy) $position) HistoryNilV1)) $steps)
    (quote (gslt:result:StateStepV1:1111000 $outcome $after $history)))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=106 source-presentation=RelationalStateTransitionCoreV1 source-rule=require-each-nil-v1 target=mode relation=RequireEachV1 input=1111100 functional=relational
 (= (gslt:mode:RequireEachV1:1111100 $state $occurrence $table $rowExpr $values)
-   (let gslt:result:ValuesViewV1:11 (once (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1))
+   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1)
    (quote (gslt:result:RequireEachV1:1111100 AcceptedV1 HistoryNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=107 source-presentation=RelationalStateTransitionCoreV1 source-rule=require-each-cons-v1 target=mode relation=RequireEachV1 input=1111100 functional=relational
 (= (gslt:mode:RequireEachV1:1111100 $state $occurrence $table $rowExpr $values)
-   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (once (gslt:fn:ValuesViewV1:10 $values))
+   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence $value NoSourceContextV1)))
-   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (once (gslt:fn:StateTablesOfV1:10 $state))
-   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $entries ())) ())) (once (gslt:fn:TableOfV1:110 $tables $table))
-   (let (cons gslt:result:EntriesRowMemberV1:110 (cons $membership ())) (once (gslt:fn:EntriesRowMemberV1:110 $entries $row))
+   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (gslt:fn:StateTablesOfV1:10 $state)
+   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $entries ())) ())) (gslt:fn:TableOfV1:110 $tables $table)
+   (let (cons gslt:result:EntriesRowMemberV1:110 (cons $membership ())) (gslt:fn:EntriesRowMemberV1:110 $entries $row)
    (let (cons gslt:result:RequireEachByMembershipV1:111111100 (cons $outcome (cons $history ()))) (superpose (collapse (gslt:mode:RequireEachByMembershipV1:111111100 $membership $state $occurrence $table $rowExpr $row $rest)))
    (quote (gslt:result:RequireEachV1:1111100 $outcome $history)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=127 source-presentation=RelationalStateTransitionCoreV1 source-rule=require-each-key-absent-nil-v1 target=mode relation=RequireEachKeyAbsentV1 input=11111100 functional=relational
 (= (gslt:mode:RequireEachKeyAbsentV1:11111100 $state $occurrence $table $keyArity $rowExpr $values)
-   (let gslt:result:ValuesViewV1:11 (once (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1))
+   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1)
    (quote (gslt:result:RequireEachKeyAbsentV1:11111100 AcceptedV1 HistoryNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=128 source-presentation=RelationalStateTransitionCoreV1 source-rule=require-each-key-absent-cons-v1 target=mode relation=RequireEachKeyAbsentV1 input=11111100 functional=relational
 (= (gslt:mode:RequireEachKeyAbsentV1:11111100 $state $occurrence $table $keyArity $rowExpr $values)
-   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (once (gslt:fn:ValuesViewV1:10 $values))
+   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence $value NoSourceContextV1)))
-   (let (cons gslt:result:RequireRowKeyAbsentV1:111100 (cons $stepOutcome (cons (cons HistoryConsV1 (cons $entry (cons HistoryNilV1 ()))) ()))) (once (gslt:fn:RequireRowKeyAbsentV1:111100 $state $table $keyArity $row))
-   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (once (gslt:fn:OutcomeClassV1:10 $stepOutcome))
+   (let (cons gslt:result:RequireRowKeyAbsentV1:111100 (cons $stepOutcome (cons (cons HistoryConsV1 (cons $entry (cons HistoryNilV1 ()))) ()))) (gslt:fn:RequireRowKeyAbsentV1:111100 $state $table $keyArity $row)
+   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (gslt:fn:OutcomeClassV1:10 $stepOutcome)
    (let (cons gslt:result:RequireEachKeyAbsentAfterStepV1:11111111100 (cons $outcome (cons $history ()))) (superpose (collapse (gslt:mode:RequireEachKeyAbsentAfterStepV1:11111111100 $class $state $occurrence $table $keyArity $rowExpr $rest $stepOutcome $entry)))
    (quote (gslt:result:RequireEachKeyAbsentV1:11111100 $outcome $history))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=131 source-presentation=RelationalStateTransitionCoreV1 source-rule=insert-each-nil-v1 target=mode relation=InsertEachV1 input=1111111000 functional=relational
 (= (gslt:mode:InsertEachV1:1111111000 $state $occurrence $table $keyArity $policy $rowExpr $values)
-   (let gslt:result:ValuesViewV1:11 (once (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1))
+   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1)
    (quote (gslt:result:InsertEachV1:1111111000 AcceptedV1 $state (HistoryConsV1 (CompletedActionV1 $table) HistoryNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=132 source-presentation=RelationalStateTransitionCoreV1 source-rule=insert-each-cons-v1 target=mode relation=InsertEachV1 input=1111111000 functional=relational
 (= (gslt:mode:InsertEachV1:1111111000 $state $occurrence $table $keyArity $policy $rowExpr $values)
-   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (once (gslt:fn:ValuesViewV1:10 $values))
+   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence $value NoSourceContextV1)))
-   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $entry (cons HistoryNilV1 ()))) ())))) (once (gslt:fn:InsertRowV1:11111000 $state $table $keyArity $policy $row))
-   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (once (gslt:fn:OutcomeClassV1:10 $stepOutcome))
+   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $entry (cons HistoryNilV1 ()))) ())))) (gslt:fn:InsertRowV1:11111000 $state $table $keyArity $policy $row)
+   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (gslt:fn:OutcomeClassV1:10 $stepOutcome)
    (let (cons gslt:result:InsertEachAfterStepV1:11111111111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:InsertEachAfterStepV1:11111111111000 $class $state $occurrence $table $keyArity $policy $rowExpr $rest $stepOutcome $next $entry)))
    (quote (gslt:result:InsertEachV1:1111111000 $outcome $after $history))))))))
 
@@ -1554,12 +1554,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=135 source-presentation=RelationalStateTransitionCoreV1 source-rule=insert-each-matching-nil-v1 target=mode relation=InsertEachMatchingV1 input=111111111000 functional=relational
 (= (gslt:mode:InsertEachMatchingV1:111111111000 $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $values)
-   (let gslt:result:ValuesViewV1:11 (once (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1))
+   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 $values ValuesEmptyViewV1)
    (quote (gslt:result:InsertEachMatchingV1:111111111000 AcceptedV1 $state (HistoryConsV1 (CompletedActionV1 $targetTable) HistoryNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=136 source-presentation=RelationalStateTransitionCoreV1 source-rule=insert-each-matching-cons-v1 target=mode relation=InsertEachMatchingV1 input=111111111000 functional=relational
 (= (gslt:mode:InsertEachMatchingV1:111111111000 $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $values)
-   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $input (cons $rest ()))) ())) (once (gslt:fn:ValuesViewV1:10 $values))
+   (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $input (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let (cons gslt:result:ConditionRowV1:11111100 (cons $condition (cons $conditionEntry ()))) (superpose (collapse (gslt:mode:ConditionRowV1:11111100 $state $occurrence $input NoSourceContextV1 $conditionTable $conditionExpr)))
    (let (cons gslt:result:InsertEachMatchingByConditionV1:111111111111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:InsertEachMatchingByConditionV1:111111111111000 $condition $conditionEntry $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $input $rest)))
    (quote (gslt:result:InsertEachMatchingV1:111111111000 $outcome $after $history))))))
@@ -1571,8 +1571,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=142 source-presentation=RelationalStateTransitionCoreV1 source-rule=copy-each-row-cons-v1 target=mode relation=CopyEachRowV1 input=11111111000 functional=relational
 (= (gslt:mode:CopyEachRowV1:11111111000 $state $occurrence $targetTable $keyArity $policy $targetExpr (cons EntriesConsV1 (cons (cons EntryV1 (cons $seq (cons $sourceRow (cons $depth ())))) (cons $rest ()))) $rowIndex)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $targetRow ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $targetExpr $occurrence NoInputV1 (quote (SourceContextV1 $sourceRow $rowIndex NoMatchIndexV1)))))
-   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $insertEntry (cons HistoryNilV1 ()))) ())))) (once (gslt:fn:InsertRowV1:11111000 $state $targetTable $keyArity $policy $targetRow))
-   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (once (gslt:fn:OutcomeClassV1:10 $stepOutcome))
+   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $insertEntry (cons HistoryNilV1 ()))) ())))) (gslt:fn:InsertRowV1:11111000 $state $targetTable $keyArity $policy $targetRow)
+   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (gslt:fn:OutcomeClassV1:10 $stepOutcome)
    (let (cons gslt:result:CopyEachRowAfterInsertV1:111111111111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:CopyEachRowAfterInsertV1:111111111111000 $class $state $occurrence $targetTable $keyArity $policy $targetExpr $rest (quote (NatSuccV1 $rowIndex)) $stepOutcome $next $insertEntry)))
    (quote (gslt:result:CopyEachRowV1:11111111000 $outcome $after $history)))))))
 
@@ -1625,10 +1625,10 @@
 ; gslt-lowered-equation-v1 source-rewrite=114 source-presentation=RelationalStateTransitionCoreV1 source-rule=condition-row-v1 target=mode relation=ConditionRowV1 input=11111100 functional=relational
 (= (gslt:mode:ConditionRowV1:11111100 $state $occurrence $input $source $table $rowExpr)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $row ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $rowExpr $occurrence $input $source)))
-   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (once (gslt:fn:StateTablesOfV1:10 $state))
-   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $entries ())) ())) (once (gslt:fn:TableOfV1:110 $tables $table))
-   (let (cons gslt:result:EntriesRowMemberV1:110 (cons $membership ())) (once (gslt:fn:EntriesRowMemberV1:110 $entries $row))
-   (let (cons gslt:result:ConditionRowByMembershipV1:11100 (cons $result (cons $history ()))) (once (gslt:fn:ConditionRowByMembershipV1:11100 $membership $table $row))
+   (let (cons gslt:result:StateTablesOfV1:10 (cons $tables ())) (gslt:fn:StateTablesOfV1:10 $state)
+   (let (cons gslt:result:TableOfV1:110 (cons (cons FoundTableV1 (cons $entries ())) ())) (gslt:fn:TableOfV1:110 $tables $table)
+   (let (cons gslt:result:EntriesRowMemberV1:110 (cons $membership ())) (gslt:fn:EntriesRowMemberV1:110 $entries $row)
+   (let (cons gslt:result:ConditionRowByMembershipV1:11100 (cons $result (cons $history ()))) (gslt:fn:ConditionRowByMembershipV1:11100 $membership $table $row)
    (quote (gslt:result:ConditionRowV1:11111100 $result $history))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=98 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-require-depth-compared-equal-v1 target=mode relation=StateRequireDepthComparedV1 input=1111000 functional=semidet
@@ -1703,8 +1703,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=138 source-presentation=RelationalStateTransitionCoreV1 source-rule=insert-each-matching-by-condition-matched-v1 target=mode relation=InsertEachMatchingByConditionV1 input=111111111111000 functional=relational
 (= (gslt:mode:InsertEachMatchingByConditionV1:111111111111000 (cons ConditionMatchedV1 (cons $conditionRow ())) $conditionEntry $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $input $rest)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $targetRow ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $targetExpr $occurrence $input NoSourceContextV1)))
-   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $insertEntry (cons HistoryNilV1 ()))) ())))) (once (gslt:fn:InsertRowV1:11111000 $state $targetTable $keyArity $policy $targetRow))
-   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (once (gslt:fn:OutcomeClassV1:10 $stepOutcome))
+   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $insertEntry (cons HistoryNilV1 ()))) ())))) (gslt:fn:InsertRowV1:11111000 $state $targetTable $keyArity $policy $targetRow)
+   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (gslt:fn:OutcomeClassV1:10 $stepOutcome)
    (let (cons gslt:result:InsertEachMatchingAfterInsertV1:11111111111111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:InsertEachMatchingAfterInsertV1:11111111111111000 $class $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $rest $stepOutcome $next $conditionEntry $insertEntry)))
    (quote (gslt:result:InsertEachMatchingByConditionV1:111111111111000 $outcome $after $history)))))))
 
@@ -1716,8 +1716,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=148 source-presentation=RelationalStateTransitionCoreV1 source-rule=copy-each-row-matching-by-condition-matched-v1 target=mode relation=CopyEachRowMatchingByConditionV1 input=11111111111111000 functional=relational
 (= (gslt:mode:CopyEachRowMatchingByConditionV1:11111111111111000 (cons ConditionMatchedV1 (cons $conditionRow ())) $conditionEntry $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $sourceRow $rest $rowIndex $matchIndex)
    (let (cons gslt:result:RowExprEvalV1:11110 (cons (cons EvaluatedRowV1 (cons $targetRow ())) ())) (superpose (collapse (gslt:mode:RowExprEvalV1:11110 $targetExpr $occurrence NoInputV1 (quote (SourceContextV1 $sourceRow $rowIndex $matchIndex)))))
-   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $insertEntry (cons HistoryNilV1 ()))) ())))) (once (gslt:fn:InsertRowV1:11111000 $state $targetTable $keyArity $policy $targetRow))
-   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (once (gslt:fn:OutcomeClassV1:10 $stepOutcome))
+   (let (cons gslt:result:InsertRowV1:11111000 (cons $stepOutcome (cons $next (cons (cons HistoryConsV1 (cons $insertEntry (cons HistoryNilV1 ()))) ())))) (gslt:fn:InsertRowV1:11111000 $state $targetTable $keyArity $policy $targetRow)
+   (let (cons gslt:result:OutcomeClassV1:10 (cons $class ())) (gslt:fn:OutcomeClassV1:10 $stepOutcome)
    (let (cons gslt:result:CopyEachRowMatchingAfterInsertV1:1111111111111111000 (cons $outcome (cons $after (cons $history ())))) (superpose (collapse (gslt:mode:CopyEachRowMatchingAfterInsertV1:1111111111111111000 $class $state $occurrence $conditionTable $targetTable $keyArity $policy $conditionExpr $targetExpr $rest (quote (NatSuccV1 $rowIndex)) (quote (NatSuccV1 $matchIndex)) $stepOutcome $next $conditionEntry $insertEntry)))
    (quote (gslt:result:CopyEachRowMatchingByConditionV1:11111111111111000 $outcome $after $history)))))))
 

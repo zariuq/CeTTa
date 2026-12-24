@@ -99,27 +99,68 @@ The adapter reserves the result capsule before admitting a theorem or axiom.
 On failure the reservation is inert, its owner reference is released, and no
 declaration is published. Commit has no remaining allocation step.
 
+Proofs with holes
+-----------------
+
+A theory refuses a proof that uses Sorry (MMB command 0x20), and so does every
+command and library of CeTTa. A C program that works with unfinished proofs
+permits holes in an empty theory (mm0_theory_permit_holes in mm0.h). What a
+proof leaves out is then a hole of its theorem:
+
+  - a claim without a proof, by Sorry in an MMB file or by mm0_row_hole in a
+    proof given as data. The hole states the claim under the variables, dummies
+    and hypotheses that the proof had at that point;
+  - a conversion without its steps, by Sorry for an equality obligation. The
+    hole states the two sides.
+
+Everything else in the proof is checked as always. A load that succeeds may
+now contain incomplete theorems, so the program asks for the verdict of each:
+mm0_theorem_verdict answers with axiom, verified, admitted (its own proof has
+an open hole) or dependent (something that it uses has one), and
+mm0_theorem_basis lists the axioms and the open holes that it rests on.
+
+mm0_decl_fill_hole and mm0_decl_fill_conversion fill a hole with a checked
+proof of exactly what it states. The proof may cite any theorem that does not
+rest on the hole, and it has no holes of its own. No other proof is checked
+again: the verdicts of all theorems follow from what fills the hole.
+
+A hole is named <theorem>.hole.<number>. Names, owners and fillings are in the
+ledger that Megalodon's admit and aby use as well
+(native/rule_module/rc_hole_ledger.h).
+
+The three engines keep the same holes. Their definitions say what a complete
+proof is; whether a theory keeps an incomplete one is not their question, so
+Sorry is answered before an engine is asked.
+
 MMB engines and the compiled reference
 --------------------------------------
 
 CeTTa's MMB frontend, mm0:load-mmb and mm0:check-mmb select the native
-verifier by default. The MeTTa and derived engines run the proof and
-unification actions in lib/proof/MM0.metta and lib/proof/MM0.module.
-They share the readers and the occurrence-preserving stack and heap.
+verifier by default. The metta engine runs the clauses for the commands of
+proofs and patterns in lib/proof/MM0.metta. The derived engine runs
+lib/proof/MM0.tcalc, compiled from MM0Proofs.module in MeTTapedia, where the
+streams that this definition accepts are proved to be those that a verified
+model of the machine accepts. The engines share the readers and the
+occurrence-preserving stack and heap.
 A paired load compares the declarations before publishing a theory.
 See docs/proof_engines.txt.
 
 The standalone reference is the rulec-compiled MM0Kernel.module paired with
 MMBStream.module (binary MMB reader) and MM0Spec.module (.mm0 specification
-reader) on the shared RcKernelHost and RcHoleLedger runtime. In this mode the MMB
+reader) on the shared RcKernelHost runtime. In this mode the MMB
 verification lane (mm0_load_mmb, including .mm0 specification parsing,
 notation/coercion elaboration, and lockstep unify-stream matching) and the
 semantic admission and proof-DAG route behind mm0:declare and mm0:prove
 (mm0_add_sort, mm0_decl_*, mm0_conv_*, mm0_row_*) execute through compiled GSLT
 modules over the same Thy table structure, keeping hash-consed semantic Expr
-strictly distinct from allocation-sensitive MbExpr. The verifier is the entry
-kernel.mm0 of checked execution (src/checked.h), set by CETTA_CHECK or
---check (CeTTa and mm0_check alike):
+strictly distinct from allocation-sensitive MbExpr. The build compiles the
+modules from the rules checked in as MM0Kernel.wire, MMBStream.wire and
+MM0Spec.wire under native/*/generated. The texts of the modules are in
+MeTTapedia's history. Commit adf800a16 has metta/gslt/module/MM0Kernel.module,
+and MMBStream.module and MM0Spec.module in metta/gslt/module/readers/mm0.
+
+The verifier is the entry kernel.mm0 of checked execution (src/checked.h),
+set by CETTA_CHECK or --check (CeTTa and mm0_check alike):
 
   kernel.mm0=reference  the compiled reference verifier
                         (MM0Kernel.module + MMBStream.module + MM0Spec.module)
@@ -130,8 +171,8 @@ kernel.mm0 of checked execution (src/checked.h), set by CETTA_CHECK or
   kernel.mm0=fast       the hand-written C verifier alone
 
 A step either verifier could not finish (memory, the step budget, an
-interruption) is counted as not covered, never as agreement; a hole-aware
-load, which only the compiled verifier admits, likewise.
+interruption) is counted as not covered, never as agreement; a load into a
+theory that permits holes, which only the hand-written verifier does, likewise.
 
 MMBStream.module decodes the MMB header, table entries, and proof/unify command
 streams. Matching mm0-c and the native MMB reader, the header reserved,
@@ -150,13 +191,6 @@ provable sorts), binder/type checking, and lockstep MMB unify-stream matching
 with injective dummy identity. Direct self-tail loops in rulec keep C stack
 depth O(1) across deep specifications (including 200,000 nested parentheses)
 even under unoptimized and sanitized builds.
-
-Strict MMB loading rejects MMB_PROOF_SORRY (0x20). Hole-aware compiled sessions
-(mm0_compiled_session_*) track axiom and hole dependency sets per theorem
-(Deps = (axs:IdSet, hs:IdSet)), report theorem verdicts (proved, uses-axioms,
-uses-holes, hole, absent), permit admitting and later filling holes with
-checked proofs, refuse cyclic fill chains, and propagate discharged verdicts
-to dependent theorems.
 
 On the semantic route, MM0Kernel.module performs all pure kernel judgments
 (context and dummy checking, typing and support, binder-sensitive free
@@ -177,9 +211,9 @@ Qualification and boundaries
 
 Controls cover non-injective dummy matching, declaration dependencies,
 conversion ownership, out-of-range parent rows, budget accounting, atomic
-admission, failed publication, retained owners, concurrent callers, strict
-mm0.md specification syntax/UTF-8/whitespace/coercion/directive controls, 137
-source mutants, planted compiled-rule faults across MM0Kernel.module and
+admission, failed publication, retained owners, concurrent callers, proofs with
+holes, strict mm0.md specification syntax/UTF-8/whitespace/coercion/directive
+controls, source mutants, planted compiled-rule faults across MM0Kernel.module and
 MM0Spec.module, -DRC_CHECK_NATIVE rule-vs-component verification, and rejection
 of fabricated authority. The TPTP integration example in
 tests/megalodon/integration checks one equality interpretation independently in

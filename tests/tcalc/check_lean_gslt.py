@@ -150,7 +150,7 @@ def readback(checked, index):
             assert len(t) == 3 and terms[int(t[2])] == '"Level"'
             continue
         else:
-            assert t[:2] == ("app", '","')
+            assert t[:2] == ("app", '"@tuple"')
             head = terms[int(t[2])]
             operands = [int(x) for x in t[3:]]
             if head == '"lean:zero"':
@@ -173,7 +173,7 @@ def readback(checked, index):
                 expr = f"{op} `x{i} .default e{domain} e{int(value)}"
             elif head == '"lean:const"':
                 name, levels = operands
-                assert terms[levels][:2] == ("app", '","')
+                assert terms[levels][:2] == ("app", '"@tuple"')
                 assert terms[int(terms[levels][2])][:2] == ("app", '"Vec"')
                 instances = ", ".join(f"e{int(slot)}" for slot in terms[levels][3:])
                 expr = f"mkConst e{name} [{instances}]"
@@ -182,7 +182,7 @@ def readback(checked, index):
                 expr = "Name.anonymous"
             elif head == '"lean:str"':
                 base, part = operands
-                assert terms[part][:2] == ("app", '","') and len(terms[part]) == 3
+                assert terms[part][:2] == ("app", '"@tuple"') and len(terms[part]) == 3
                 word = terms[int(terms[part][2])]
                 assert word in ('"Nat"', '"zero"', '"id"')
                 expr = f"Name.str e{base} {word}"

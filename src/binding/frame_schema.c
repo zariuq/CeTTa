@@ -124,6 +124,10 @@ uint32_t bindings_frame_schema_len(const BindingsFrameSchema *schema) {
     return schema ? schema->len : 0u;
 }
 
+SymbolId bindings_frame_schema_spelling(const BindingsFrameSchema *schema, uint32_t slot) {
+    return schema && slot < schema->len ? schema->spellings[slot] : SYMBOL_ID_NONE;
+}
+
 bool bindings_frame_schema_find_slot(
         const BindingsFrameSchema *schema, VarId source_id,
         uint32_t *slot_out) {

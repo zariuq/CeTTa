@@ -3,6 +3,7 @@
 
 /* Borrowed fields of a JSON GSLT value, valid until the next record. */
 #include "atom.h"
+#include "lean_kernel.h"
 #include <string.h>
 
 static inline const char *string(const Atom *a) {
@@ -13,6 +14,15 @@ static inline const char *string(const Atom *a) {
 static inline bool is(const Atom *a, const char *s) {
     const char *v = string(a);
     return v && !strcmp(v, s);
+}
+
+/* Each decoded JSON string contains two lowercase hex digits per byte. */
+static inline bool lean_json_byte(const char *s, uint8_t *value) {
+    static const char digits[] = "0123456789abcdef";
+    const char *high = memchr(digits, s[0], 16), *low = memchr(digits, s[1], 16);
+    if (!high || !low) return false;
+    *value = (uint8_t)((high-digits) << 4 | (low-digits));
+    return true;
 }
 
 static inline bool natural(const Atom *a, uint64_t *v) {
@@ -62,6 +72,33 @@ static inline int lean_json_fields(Atom *a, const char *names) {
             if (is(obj->expr.elems[j]->expr.elems[1], s)) return -1;
     }
     return 1;
+}
+
+/* Leave auxiliary metadata opaque. Two compiler labels may not select
+ * different interpretations of the same stream. A missing label uses
+ * the original rules of its format. */
+static inline const LeanVersion *header_version(Atom *meta) {
+    const char *format = string(field(field(meta, "format"), "version"));
+    const LeanVersion *selected = NULL;
+    Atom *fields = body(meta, "JsonObject");
+    if (!format || !fields) return NULL;
+    for (size_t j = 0; j < fields->expr.len; ++j) {
+        Atom **entry = fields->expr.elems[j]->expr.elems;
+        if (!is(entry[1], "lean")) continue;
+        Atom *build = body(entry[2], "JsonObject");
+        if (!build) continue;
+        for (size_t i = 0; i < build->expr.len; ++i) {
+            Atom **kv = build->expr.elems[i]->expr.elems;
+            if (!is(kv[1], "version")) continue;
+            const char *release = string(kv[2]);
+            if (!release && kv[2]->kind == ATOM_GROUNDED && kv[2]->ground.gkind == GV_STRING)
+                return NULL;
+            const LeanVersion *current = lean_export_version(format, release);
+            if (!current || (selected && current != selected)) return NULL;
+            selected = current;
+        }
+    }
+    return selected ? selected : lean_version(format);
 }
 
 #endif

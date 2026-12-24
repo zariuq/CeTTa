@@ -222,14 +222,14 @@ static LeanTerm iota(LeanKernel *k, const LeanDecl *rec, LeanTerm levels,
 /* The other side of a checked conversion that starts at a in this context. */
 LeanTerm lean_converted(const LeanKernel *k, LeanProof proof, LeanTerm ctx, LeanTerm a) {
     const LeanStep *p = lean_step(k, proof);
-    return p && p->context == ctx && p->why >= LE_REFL && p->a == a ? p->b : 0;
+    return p && lean_step_in_ctx(k, p, ctx) && p->why >= LE_REFL && p->a == a ? p->b : 0;
 }
 
 LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTerm a,
                      LeanProof p, LeanProof q) {
     if (why == LE_STRUCT) {
         const LeanStep *type = lean_step(k, p);
-        if (q || !type || type->why > LT_LITERAL || type->context != ctx || type->a != a) return 0;
+        if (q || !type || type->why > LT_LITERAL || !lean_step_in_ctx(k, type, ctx) || type->a != a) return 0;
         return structure_eta(k, a, type->b);
     }
     if (why == LE_LITERAL)
@@ -307,7 +307,7 @@ LeanTerm lean_reduct(LeanKernel *k, LeanJustification why, LeanTerm ctx, LeanTer
  * is a frame on the same pending spine. Ordinary definitions, beta,
  * local lets and licensed record projections have transitions here.
  * Recursors, arithmetic and theorem exposure keep their own rules. */
-enum { LM_SCOPE = 48, LM_STACK = 48, LM_TURNS = 128 };
+enum { LM_SCOPE = 64, LM_STACK = 64, LM_TURNS = 128 };
 _Static_assert(LM_SCOPE <= 64 && LM_STACK <= 64, "pending slots fit in one word");
 static bool selectable(LeanKernel *k, LeanTerm projection, const LeanDecl *ctor,
                        LeanTerm head, uint32_t n, unsigned *index) {
@@ -342,6 +342,26 @@ static LeanProof elementary(LeanKernel *k, LeanTerm g, LeanTerm a, unsigned dept
         if (tag(k, f) == L_LAM) {
             b = lean_open(k, f, x);
             return b ? lean_issue(k, (LeanStep){LE_BETA,0,g,a,b,{0}}) : 0;
+        }
+        uint32_t arity;
+        LeanTerm rh = lean_spine(k, a, &arity);
+        if (tag(k, rh) == L_CONST) {
+            const LeanDecl *rd = lean_find(k, first(k, rh));
+            if (rd && rd->kind == LD_REC &&
+                arity == rd->num_params + rd->motives + rd->minors + rd->indices + 1u &&
+                lean_recursor_computes(k, rd)) {
+                LeanProof mp = lean_refl(k, g, x);
+                b = mp ? lean_reduct(k, LE_IOTA, g, a, mp, 0) : 0;
+                if (b && b != a) return lean_issue(k, (LeanStep){LE_IOTA,0,g,a,b,{mp}});
+                return 0;
+            }
+            if (rd && rd->kind == LD_QUOT &&
+                ((rd->ordinal == 2 && arity == 6) || (rd->ordinal == 3 && arity == 5))) {
+                LeanProof mp = lean_refl(k, g, x);
+                b = mp ? lean_reduct(k, LE_QUOT, g, a, mp, 0) : 0;
+                if (b && b != a) return lean_issue(k, (LeanStep){LE_QUOT,0,g,a,b,{mp}});
+                return 0;
+            }
         }
         p = elementary(k, g, f, depth-1);
         if (!p) return 0;
@@ -390,7 +410,7 @@ bool lean_ordinary_path(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     return ok;
 }
 
-LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start) {
+LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start, bool full) {
     TcDelayedBinding env[LM_SCOPE];
     TcDelayedTerm stack[LM_STACK+1];
     unsigned cells = 0, pending = 0, scope = 0, steps = 0;
@@ -444,7 +464,121 @@ LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start) {
                 scope = selected.scope;
                 break;
             }
-            if (steps && !fields && d->height != LEAN_ABBREVIATION) goto finish;
+            if (d->kind == LD_REC && lean_recursor_computes(k, d)) {
+                unsigned base = fields ? (64u - (unsigned)__builtin_clzll(fields)) : 0u;
+                uint32_t fixed = d->num_params + d->motives + d->minors;
+                uint32_t arity = fixed + d->indices + 1u;
+                if (pending >= base + arity) {
+                    /* Resolve major premise through env variables ONLY (strictly matches 1-step LE_IOTA!). */
+                    TcDelayedTerm maj = stack[pending - arity];
+                    TcDelayedTerm cargs[LM_STACK];
+                    unsigned cn = 0;
+                    LeanTerm mc = maj.code;
+                    unsigned ms = maj.scope;
+                    for (;;) {
+                        LeanTag mt = tag(k, mc);
+                        if (mt == L_APP) {
+                            if (cn == LM_STACK) { mc = 0; break; }
+                            cargs[cn++] = (TcDelayedTerm){second(k, mc), ms};
+                            mc = first(k, mc);
+                        } else if (mt == L_VAR) {
+                            unsigned vi = ms, vx = index_of(k, first(k, mc));
+                            while (vi && vx) { vi = env[vi - 1].outer; --vx; }
+                            if (!vi) break;
+                            mc = env[vi - 1].argument.code;
+                            ms = env[vi - 1].argument.scope;
+                        } else break;
+                    }
+                    if (mc && tag(k, mc) == L_NAT && cn == 0) {
+                        LeanTerm cf = lean_natural_reduce(k, mc, true);
+                        if (cf) {
+                            mc = cf;
+                            while (tag(k, mc) == L_APP) {
+                                if (cn == LM_STACK) { mc = 0; break; }
+                                cargs[cn++] = (TcDelayedTerm){second(k, mc), 0};
+                                mc = first(k, mc);
+                            }
+                        }
+                    }
+                    if (mc && tag(k, mc) == L_CONST &&
+                        width(k, second(k, code)) == width(k, d->params)) {
+                        const LeanEquation *eq = lean_method(d, first(k, mc));
+                        if (eq && cn >= eq->fields) {
+                            unsigned new_pending = pending - arity + fixed + eq->fields;
+                            if (new_pending <= LM_STACK) {
+                                LeanTerm rhs = lean_instantiate(k, eq->value, d->params, second(k, code));
+                                if (!rhs) return 0;
+                                uint32_t take = 0, limit = fixed + eq->fields;
+                                LeanTerm body = rhs;
+                                while (take < limit && tag(k, body) == L_LAM) {
+                                    body = body_of(k, body);
+                                    ++take;
+                                }
+                                if (cells + take <= LM_SCOPE) {
+                                    unsigned dst = pending - arity;
+                                    unsigned fixed_src = pending - fixed;
+                                    unsigned fixed_dst = dst + eq->fields;
+                                    if (fixed_dst > fixed_src) {
+                                        for (unsigned jj = fixed; jj--; )
+                                            stack[fixed_dst + jj] = stack[fixed_src + jj];
+                                    } else if (fixed_dst < fixed_src) {
+                                        for (unsigned jj = 0; jj < fixed; ++jj)
+                                            stack[fixed_dst + jj] = stack[fixed_src + jj];
+                                    }
+                                    for (unsigned jj = 0; jj < eq->fields; ++jj)
+                                        stack[dst + jj] = cargs[jj];
+                                    pending = new_pending;
+                                    scope = 0;
+                                    for (uint32_t jj = 0; jj < take; ++jj) {
+                                        env[cells++] = (TcDelayedBinding){stack[--pending], scope};
+                                        scope = cells;
+                                    }
+                                    code = body;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                goto finish;
+            }
+            if (d->kind == LD_QUOT && (d->ordinal == 2 || d->ordinal == 3)) {
+                unsigned base = fields ? (64u - (unsigned)__builtin_clzll(fields)) : 0u;
+                unsigned arity = d->ordinal == 2 ? 6u : 5u;
+                if (pending >= base + arity) {
+                    TcDelayedTerm maj = stack[pending - arity];
+                    TcDelayedTerm cargs[4];
+                    unsigned cn = 0;
+                    LeanTerm mc = maj.code;
+                    unsigned ms = maj.scope;
+                    for (;;) {
+                        LeanTag mt = tag(k, mc);
+                        if (mt == L_APP) {
+                            if (cn == 4) { mc = 0; break; }
+                            cargs[cn++] = (TcDelayedTerm){second(k, mc), ms};
+                            mc = first(k, mc);
+                        } else if (mt == L_VAR) {
+                            unsigned vi = ms, vx = index_of(k, first(k, mc));
+                            while (vi && vx) { vi = env[vi - 1].outer; --vx; }
+                            if (!vi) break;
+                            mc = env[vi - 1].argument.code;
+                            ms = env[vi - 1].argument.scope;
+                        } else break;
+                    }
+                    if (mc && cn == 3 && tag(k, mc) == L_CONST && first(k, mc) == k->quot[1]) {
+                        /* Quot.lift/ind(a0, a1, a2, f, ..., Quot.mk _ _ val) -> f val.
+                         * f is at index 3 from top = stack[pending - 4]; val is cargs[0]. */
+                        TcDelayedTerm fn = stack[pending - 4];
+                        pending = pending - arity;
+                        stack[pending++] = cargs[0];
+                        code = fn.code;
+                        scope = fn.scope;
+                        break;
+                    }
+                }
+                goto finish;
+            }
+            if (!full && steps && !fields && d->height != LEAN_ABBREVIATION) goto finish;
             if (d->kind != LD_DEF || !d->value || d->arithmetic || d->lookup.arity)
                 goto finish;
             code = lean_instantiate(k, d->value, d->params, second(k, code));
@@ -459,10 +593,21 @@ LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start) {
     }
 finish:
     if (steps < 2 || k->status) return 0;
-    stack[pending] = (TcDelayedTerm){code, scope};
+    LeanTerm term;
     LeanTerm values[LM_STACK+1];
+    if (!cells) {
+        term = code;
+        while (term && pending) {
+            LeanTerm item = stack[--pending].code;
+            if ((fields >> pending) & 1)
+                term = LEAN_NODE(k, L_PROJ, first(k, item), second(k, item), term);
+            else term = app(k, term, item);
+        }
+        return term != start ? term : 0;
+    }
+    stack[pending] = (TcDelayedTerm){code, scope};
     if (!tc_binder_delayed(k->binder, env, cells, stack, values, pending+1)) return 0;
-    LeanTerm term = values[pending];
+    term = values[pending];
     while (term && pending) {
         LeanTerm item = values[--pending];
         if ((fields >> pending) & 1)

@@ -37,7 +37,9 @@ from check_lean_kernel import Atom, parse
 # The forms that the model evaluates by itself (Mettapedia.Languages.MeTTa.PeTTa.Eval).
 FORMS = {'let', 'let*', 'case', 'if', 'collapse', 'superpose', 'empty', 'quote', 'unique', 'match'}
 # The operations that it knows (Mettapedia.Languages.MeTTa.PeTTa.StdLib.known).
-MODEL = {'+', '-', '*', '%', '<', '<=', '>', '>=', '==', 'and', 'or', 'not', 'cons', 'size-atom', 'index-atom', 'new-space', 'add-atom',
+EXACT_ARITY = {'/': 2, 'integer:shift-left': 2, 'integer:shift-right': 2, 'integer:bit-length': 1,
+               'integer:and': 2, 'integer:or': 2, 'integer:xor': 2}
+MODEL = set(EXACT_ARITY) | {'+', '-', '*', '%', '<', '<=', '>', '>=', '==', 'and', 'or', 'not', 'cons', 'size-atom', 'index-atom', 'new-space', 'add-atom',
          'remove-atom', 'get-atoms', 'match', 'get-state', 'change-state!', 'reverse', 'is-member', 'get-metatype', 'get-type',
          'str:byte-length', 'str:byte-slice', 'str:concat', 'str:join', 'str:from-codepoints', 'parse', 'cons-atom', 'union-atom',
          'sort-atom', 'msort', 'unique-atom', 'superpose'}
@@ -59,7 +61,7 @@ KNOWN = FORMS | MODEL | set(OUTSIDE)
 # A word of the tables that the kernel writes too: (lit N) is a literal in a statement. It is data, as every word is that has a
 # large first letter. No file defines such a word, and the model does not know it.
 DATA = {'lit'}
-PROTOCOL = ['check:verdict', 'check:version', 'check:first', 'check:lines', 'check:end', 'check:proof', 'check:after', 'check:kind',
+PROTOCOL = ['check:verdict', 'check:header', 'check:version', 'check:first', 'check:lines', 'check:end', 'check:proof', 'check:after', 'check:kind',
             'check:name', 'check:spelled', 'check:spelled-all']
 # The queries whose whole answer is wanted, in any number.
 COMPLETE = {('kernel:answer', '&kernel:assumptions')}
@@ -267,13 +269,16 @@ class Walk:
         elif isinstance(h, str) and h in KNOWN:
             self.c.count('calls')
             self.calls.add(str(h))
+            if h in EXACT_ARITY and len(e) - 1 != EXACT_ARITY[h]:
+                self.fault(e, f'{h} has {len(e) - 1} arguments here')
             if h in EFFECTS:
                 self.effects.add(str(h))
             if h in SEVERAL:
                 self.fault(e, f'{h} may have several answers')
             if h in OUTSIDE and self.name not in OUTSIDE[h]:
                 self.fault(e, f'{h} belongs to the world outside, and only {", ".join(sorted(OUTSIDE[h]))} may use it')
-        elif isinstance(h, str) and (':' in h or h[0].islower()) and h not in DATA and not h.startswith(('"', '&')):
+        elif (isinstance(h, str) and h not in DATA and not h.startswith(('"', '&'))
+              and not h.removeprefix('-').isdecimal() and (':' in h or not h[:1].isupper())):
             self.fault(e, f'{h} is not defined, and the model does not know it')
         for x in e[1:] if isinstance(h, str) else e:
             around = ('read', None) if h in ('kernel:only', '==', 'check:say') else None
@@ -347,9 +352,15 @@ RIGHT = """
 (= (kind (Bar $x)) (cons $x ()))
 (= (look $k) (let (cons $x ()) (collapse (match &space (Entry $k $x) $x)) $x))
 (= (next-of $n) (+ $n 1))
+(= (width $n) (integer:bit-length $n))
+(= (half-even $n) (/ (- $n (% $n 2)) 2))
 (= (find $k) (case (collapse (match &space (Entry $k $x) $x)) (((cons $x ()) $x) (() None))))
 """
 FAULTS = [
+    ('unknown punctuation', '(/ (- $n (% $n 2)) 2)', '(// (- $n (% $n 2)) 2)'),
+    ('unknown arithmetic operator', '(+ $n 1)', '(++ $n 1)'),
+    ('division without a divisor', '(/ (- $n (% $n 2)) 2)', '(/ $n)'),
+    ('wrong bit length arity', '(integer:bit-length $n)', '(integer:bit-length $n 1)'),
     ('a fallback as an equation', '(= (first ()) None)', '(= (first $_) None)'),
     ('a list that is an expression too', '(= (kind (Bar $x)) (cons $x ()))', '(= (kind (cons $x $more)) (cons $x ()))'),
     ('an equation twice', '(= (first ()) None)', '(= (first ()) None)\n(= (first ()) Nothing)'),

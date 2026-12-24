@@ -7,7 +7,7 @@
 #ifndef TCALC_X86_ABI_H
 #define TCALC_X86_ABI_H
 
-#include "../tcalc_ref_internal.h"
+#include "../../tcalc_solver_internal.h"
 #include <stddef.h>
 
 /* Sentinel in tr_x86_guard.head_open requesting live post-unification bucket lookup in x86-64. */

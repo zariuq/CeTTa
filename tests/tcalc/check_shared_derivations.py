@@ -117,19 +117,19 @@ def doubled_proof(depth, *, indexed=False, unused=False, drop=False, change_inpu
 """
     terms, add, app = proof_table()
     sort, j, pair = add('"T"'), add('"J"'), add('"Pair"')
-    inputs = [app(",", sort)] if indexed else []
-    leaf = tree = app(",", add('"a"'))
-    here = app(",", app("at"))
+    inputs = [app("@tuple", sort)] if indexed else []
+    leaf = tree = app("@tuple", add('"a"'))
+    here = app("@tuple", app("at"))
     proof = app("witness", app("rewrite", add('"Here"'), here, leaf))
     both = add('"Both"')
     for i in range(depth):
-        child = app("step", sort, app(",", j, leaf, tree), leaf, proof)
+        child = app("step", sort, app("@tuple", j, leaf, tree), leaf, proof)
         copies = 1 if drop and i + 1 == depth else 2
         cited = app("premises", *([child] * copies))
         proof = app("witness", app("rewrite", both, here, leaf, cited))
-        tree = app(",", pair, *inputs, tree, tree)
-    tag = app(",", add('"b"')) if change_input else leaf
-    root = app("prove", sort, app(",", j, tag, tree), app("~>"), leaf, proof)
+        tree = app("@tuple", pair, *inputs, tree, tree)
+    tag = app("@tuple", add('"b"')) if change_input else leaf
+    root = app("prove", sort, app("@tuple", j, tag, tree), app("~>"), leaf, proof)
     return declarations + f"(check-proof (shared (terms {' '.join(terms)}) {root}))"
 
 
@@ -164,22 +164,22 @@ def shared_comparison(*, dependent=False, unused=False, bound=False, changed=Fal
     terms, add, app = proof_table()
 
     sort = add('"T"')
-    type_arg = app(",", sort)
-    leaf = app(",", add('"Leaf"'))
+    type_arg = app("@tuple", sort)
+    leaf = app("@tuple", add('"Leaf"'))
     pair = add('"Pair"')
     tree = leaf
     for _ in range(17):
-        tree = app(",", pair, tree, tree)
+        tree = app("@tuple", pair, tree, tree)
     if bound:
-        body = app(",", pair, tree, add("(bound 0)"))
-        tree = app(",", add('"Bind"'), add(f"(lam {body})"))
+        body = app("@tuple", pair, tree, add("(bound 0)"))
+        tree = app("@tuple", add('"Bind"'), add(f"(lam {body})"))
     other = leaf if changed else tree
-    here = app(",", app("at"))
-    test = app(",", add('"Test"'), type_arg, tree, other)
+    here = app("@tuple", app("at"))
+    test = app("@tuple", add('"Test"'), type_arg, tree, other)
     child = app("witness", app("rewrite", add('"Same"'), here, leaf))
     cited = app("premises", app("step", sort, test, leaf, child))
     proof = app("witness", app("rewrite", add('"Use"'), here, leaf, cited))
-    goal = app(",", add('"Goal"'), tree, other)
+    goal = app("@tuple", add('"Goal"'), tree, other)
     root = app("prove", sort, goal, app("~>"), leaf, proof)
     return declarations + f"(check-proof (shared (terms {' '.join(terms)}) {root}))"
 
@@ -229,6 +229,10 @@ def main():
         read(label + "-wrong-root", PAIR, receipt, "invalid", claim.replace(y, "0"))
         for case, ids in (("order", "2 1 1"), ("omitted", "1 2"), ("different", "1 2 2")):
             read(label + "-" + case, PAIR, receipt.replace("(parents 1 2 1)", f"(parents {ids})"), "invalid")
+    # A proof is written the same way whatever was asked before it.
+    for label, earlier in (("operand", f'unit ({y} "a")'), ("swapped", f"pair {y} {x}")):
+        trace = run("after-" + label, f"{PAIR}(derive {earlier})(derive {goal} (shared))")
+        assert shared in trace.splitlines(), label
     # A guest can freely use the same head as the observation at a term position.
     derive("guest-head", PAIR, "unit (shared)", False)
     assert shared.count(y) == 1
@@ -346,8 +350,8 @@ def main():
         run(f"scope-{i}", BETA + pinned.replace("(bound 0)", bad), malformed=True)
 
     claim = (
-        '(shared (terms "T" "App" "ULam" "Beta" (app "at") (bound 0) (lam 6) (app "," 3 7) '
-        '(app "," 2 8 8) (app "," 5) (app "rewrite" 4 10 8) (app "witness" 11) '
+        '(shared (terms "T" "App" "ULam" "Beta" (app "at") (bound 0) (lam 6) (app "@tuple" 3 7) '
+        '(app "@tuple" 2 8 8) (app "@tuple" 5) (app "rewrite" 4 10 8) (app "witness" 11) '
         '(app "~>") (app "prove" 1 9 13 8 12)) 14)'
     )
     same = '("ULam" (z. z))'

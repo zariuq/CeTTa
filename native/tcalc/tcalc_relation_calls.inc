@@ -95,7 +95,7 @@ static TcDecision closed_fact(const JudgmentSource *source, uint32_t index, tr_t
         uint32_t p = judgment_port_position(terms, mode, i);
         tr_term field = p < mode->inputs ? tr_term_arg(context, input, p)
                                         : tr_term_arg(context, output, p - mode->inputs);
-        tuple[i + 1] = tc_scoped_value(terms, context, field);
+        tuple[i + 1] = tr_value_written(context, field);
         if (!tuple[i + 1]) { status = TC_DECIDED_NO_MEMORY; break; }
         /* A receipt can retain the grouping used by its own inference.
          * Supply the caller with the assembled field, including when
@@ -211,8 +211,8 @@ static TcDecision relation_replies(void *state, TcTerm request, TcOpenScope scop
         status = change_opening(terms, scope.name[k].sort, scope.name, open, k, &open[k].sort);
         if (status != TC_DECIDED_ADMITTED) goto done;
         tr_term name = tc_producer_name(reading->turn, i);
-        open[k].name = name ? tc_scoped_value(terms, ctx, name) : 0;
-        sorts[i] = tc_scoped_template(terms, ctx, open[k].sort);
+        open[k].name = name ? tr_value_written(ctx, name) : 0;
+        sorts[i] = tr_term_of(ctx, open[k].sort);
         if (!open[k].name || !sorts[i]) { status = TC_DECIDED_NO_MEMORY; goto done; }
     }
     for (uint32_t p = 0; p < mode->inputs; ++p) {
@@ -221,7 +221,7 @@ static TcDecision relation_replies(void *state, TcTerm request, TcOpenScope scop
         TcTerm value = 0;
         status = change_opening(terms, arg, scope.name, open, scope.count, &value);
         if (status != TC_DECIDED_ADMITTED) goto done;
-        args[p] = tc_scoped_template(terms, ctx, value);
+        args[p] = tr_term_of(ctx, value);
         if (!args[p]) { status = TC_DECIDED_INTERRUPTED; goto done; }
     }
     tr_term input = tr_app(ctx, tr_symbol(ctx, "arguments", mode->inputs), args);
@@ -332,7 +332,6 @@ static TcDecision child_fact(const JudgmentSource *source, TcOpenScope caller,
     if (!n) return closed_fact(source, child->judgment, child->input, child->output,
                                caller, fact, remaining);
     if (n > UINT32_MAX || caller.count > UINT32_MAX - n) return TC_DECIDED_DECLINED;
-    TcTerms *terms = source->proof.terms;
     tr_ctx *context = source->declarations->context;
     TcSortEntry *fields = calloc(caller.count + n, sizeof *fields);
     if (!fields) return TC_DECIDED_NO_MEMORY;
@@ -353,8 +352,8 @@ static TcDecision child_fact(const JudgmentSource *source, TcOpenScope caller,
         if (name < first) continue;
         TcSortEntry *field = &fields[caller.count + name - first];
         if (field->name) goto done;
-        field->name = tc_scoped_value(terms, context, b->input);
-        field->sort = tc_scoped_value(terms, context, b->output);
+        field->name = tr_value_written(context, b->input);
+        field->sort = tr_value_written(context, b->output);
         if (!field->name || !field->sort) { status = TC_DECIDED_NO_MEMORY; goto done; }
     }
     for (size_t i = 0; i < n; ++i) if (!fields[caller.count + i].name) goto done;

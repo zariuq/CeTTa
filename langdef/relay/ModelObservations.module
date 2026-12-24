@@ -1,0 +1,92 @@
+Module ModelObservations {
+  Theory Transport() {
+    Types { World; Term; Proof; }
+    Terms {
+      Here . |- "here" : Proof;
+      Push . w:World, p:Proof |- "push" w p : Proof;
+      Pull . w:World, p:Proof |- "pull" w p : Proof;
+      Cong . ^x.C:[Term -> Term], l:Term, r:Term, p:Proof |- "cong" C l r p : Proof;
+    }
+    Judgments {
+      factors(World,World);
+      same(World,Term,Term);
+      apart(World,Term,Term);
+      equality(Proof,World,Term,Term);
+      distinction(Proof,World,Term,Term);
+      send(Proof,World,World,World,Term,Term,Term,Term);
+      reflect(Proof,World,World,World,Term,Term);
+      uniform(World,World,World,Term -> Term,Term -> Term -> Proof);
+    }
+    Inferences {
+      Source . w:World, l:Term, r:Term |
+        same(w,l,r) |- equality("Here"(),w,l,r);
+      Target . w:World, l:Term, r:Term |
+        apart(w,l,r) |- distinction("Here"(),w,l,r);
+      Forward . u:World, v:World, p:Proof, l:Term, r:Term |
+        factors(u,v), equality(p,u,l,r) |- equality("Push"(u,p),v,l,r);
+      Reflect . u:World, v:World, p:Proof, l:Term, r:Term |
+        factors(u,v), distinction(p,v,l,r) |- distinction("Pull"(v,p),u,l,r);
+      InContext . w:World, C:Term -> Term, l:Term, r:Term, p:Proof |
+        equality(p,w,l,r) |- equality("Cong"(^x.?C[x],l,r,p),w,?C[l],?C[r]);
+      Along . p:Proof, u:World, v:World, w:World, l:Term, r:Term, a:Term, b:Term |
+        with factors(u,v) in { with factors(v,w) in {
+          with same(u,l,r) in { equality(p,w,a,b) } } }
+        |- send(p,u,v,w,l,r,a,b);
+      Back . p:Proof, u:World, v:World, w:World, l:Term, r:Term |
+        with factors(u,v) in { with factors(v,w) in {
+          with apart(w,l,r) in { distinction(p,u,l,r) } } }
+        |- reflect(p,u,v,w,l,r);
+      Under . u:World, v:World, w:World, C:Term -> Term, p:Term -> Term -> Proof |
+        fresh x:Term in { fresh y:Term in { send(?p[x,y],u,v,w,x,y,?C[x],?C[y]) } }
+        |- uniform(u,v,w,^z.?C[z],^x.^y.?p[x,y]);
+    }
+  }
+
+  Theory Magma(base:Transport) {
+    base
+    Terms {
+      Original . |- "original" : World;
+      Image . |- "image" : World;
+      Smaller . |- "smaller" : World;
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      M . x:Term, y:Term |- "m" x y : Term;
+    }
+  }
+
+  Theory Example() { Magma(Transport()) }
+
+  -- Transport sends arbitrary equalities through a context. Moving a
+  -- single occurrence has a stronger premise: exactly one route to it.
+  Theory Addresses(base:Example) {
+    base
+    Terms {
+      Scope . ^x.P:[Term -> Term] |- "scope" P : Term;
+    }
+    Judgments {
+      path(Term -> Term);
+      focus(Term,Term,Term -> Term,Term,Term);
+      move(Term,Term,Term -> Term,Term,Term);
+      redex(Term,Term);
+    }
+    Inferences {
+      Hole . |- path(^x.x);
+      Left . C:Term -> Term, r:Term |
+        path(^x.?C[x]) |- path(^z."M"(?C[z],r));
+      Right . C:Term -> Term, l:Term |
+        path(^x.?C[x]) |- path(^z."M"(l,?C[z]));
+      Body . C:Term -> Term -> Term |
+        fresh x:Term in { path(^y.?C[x,y]) }
+          |- path(^z."Scope"(^x.?C[x,z]));
+      Position . l:Term, r:Term, C:Term -> Term |
+        redex(l,r), path(^x.?C[x])
+          |- move(l,r,^z.?C[z],?C[l],?C[r]);
+      UnderStep . l:Term, r:Term, C:Term -> Term, a:Term, b:Term |
+        with redex(l,r) in { move(l,r,^x.?C[x],a,b) }
+          |- focus(l,r,^z.?C[z],a,b);
+    }
+  }
+
+  Theory Scoped() { Addresses(Example()) }
+  theory Example()
+}

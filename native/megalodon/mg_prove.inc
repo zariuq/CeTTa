@@ -1,5 +1,6 @@
-/* Operations on proof judgments. The recursive requests share the same
- * memo indexed by proof and context. Only an elimination asks for a head. */
+/* Operations on theorems. The questions about the parts of a proof share
+ * one memo indexed by proof and context. A theorem is a proposition proved
+ * in the context where the proof stands. */
 typedef struct {
     LazyRun *run;
     MgPf *proof;
@@ -8,41 +9,72 @@ typedef struct {
 } ProofQuestion;
 
 static MgTm *lazy_infer(LazyRun *, MgCtx *, MgPf *, uint64_t *);
-static MgTm *proof_answer(ProofQuestion *, MgCtx *, uint32_t);
+static MgTm *theorem_answer(ProofQuestion *, MgCtx *, uint32_t);
 
-static MgTp *proof_type(ProofQuestion *goal, MgCtx *ctx, uint32_t expr) {
-    MgCheck *c = goal->run->c;
-    const CettaProofProgram *p = c->procedure;
+/* The outermost connective of a theorem, which an elimination needs. */
+static MgTm *theorem_with(ProofQuestion *goal, MgCtx *ctx, uint32_t expr, unsigned tag) {
+    MgTm *t = theorem_answer(goal, ctx, expr);
+    if (!t || t->tag == tag) return t;
+    return lazy_refuse(goal->run->c,
+        tag == MG_TM_ALL ? "term application needs a quantified premise" :
+        tag == MG_TM_IMP ? "proof application needs an implication premise" :
+                           "type application needs a type-quantified premise");
+}
+
+static MgTm *term_operand(ProofQuestion *goal, MgCtx *ctx, uint32_t expr) {
+    const CettaProofProgram *p = goal->run->c->procedure;
     switch (proof_op(p, expr)) {
-    case MI_PROP: return ST(c)->tp_prop;
-    case MI_A: return goal->proof->tp;
-    case MI_TYPE_OF: {
-        MgTm *t = proof_answer(goal, ctx, proof_arg(p, expr, 0));
-        return t ? mg_infer(c, ctx->depth, ctx->terms, t) : NULL;
+    case MI_X: return goal->proof->t;
+    case MI_ANTECEDENT: {
+        MgTm *t = theorem_with(goal, ctx, proof_arg(p, expr, 0), MG_TM_IMP);
+        return t ? t->f : NULL;
     }
-    case MI_PLAIN: {
-        MgTp *a = proof_type(goal, ctx, proof_arg(p, expr, 0));
-        if (a && mg_tp_plain_wf(a, ctx->depth)) return a;
-        lazy_refuse(c, goal->proof->tag == MG_PF_TPAP ?
-                    "ill-formed type argument" : "ill-formed quantifier type");
-        return NULL;
-    }
-    case MI_DOMAIN_OF: {
-        MgTm *family = proof_answer(goal, ctx, proof_arg(p, expr, 0));
-        return family && family->tag == MG_TM_ALL ? family->tp : NULL;
-    }
-    default: return NULL;
+    default: return lazy_refuse(goal->run->c, "term operand");
     }
 }
 
-static MgTm *proof_answer(ProofQuestion *goal, MgCtx *ctx, uint32_t expr) {
+static MgTp *type_operand(ProofQuestion *goal, MgCtx *ctx, uint32_t expr) {
+    MgCheck *c = goal->run->c;
+    const CettaProofProgram *p = c->procedure;
+    uint32_t first = proof_arg(p, expr, 0);
+    switch (proof_op(p, expr)) {
+    case MI_PROP: return ST(c)->tp_prop;
+    case MI_A: return goal->proof->tp;
+    case MI_INFER: {
+        MgTm *t = term_operand(goal, ctx, first);
+        return t ? mg_infer(c, ctx->depth, ctx->terms, t) : NULL;
+    }
+    case MI_PLAIN: {
+        MgTp *a = type_operand(goal, ctx, first);
+        if (a && !mg_tp_plain_wf(a, ctx->depth)) {
+            lazy_refuse(c, goal->proof->tag == MG_PF_TPAP ?
+                        "ill-formed type argument" : "ill-formed quantifier type");
+            return NULL;
+        }
+        return a;
+    }
+    case MI_DOMAIN_OF: {
+        MgTm *t = theorem_with(goal, ctx, first, MG_TM_ALL);
+        return t ? t->tp : NULL;
+    }
+    default: lazy_refuse(c, "type operand"); return NULL;
+    }
+}
+
+/* A context with one more entry, and the body of an operation there. */
+static MgTm *theorem_below(ProofQuestion *goal, MgCtx *inner, const CettaProofProgram *p,
+                           uint32_t scope) {
+    return inner ? theorem_answer(goal, inner, proof_arg(p, scope, 0)) : NULL;
+}
+
+static MgTm *theorem_answer(ProofQuestion *goal, MgCtx *ctx, uint32_t expr) {
     MgCheck *c = goal->run->c;
     MgStore *s = ST(c);
     MgPf *pf = goal->proof;
     const CettaProofProgram *p = c->procedure;
     unsigned op = proof_op(p, expr);
+    uint32_t first = proof_arg(p, expr, 0), second = proof_arg(p, expr, 1);
     switch (op) {
-    case MI_X: return pf->t;
     case MI_MISSING: return lazy_refuse(c, "automation placeholder is not a proof");
     case MI_HYP: {
         MgTm *t = tmlist_nth(ctx->hyps, pf->n);
@@ -52,93 +84,73 @@ static MgTm *proof_answer(ProofQuestion *goal, MgCtx *ctx, uint32_t expr) {
         const MgDecl *d = mg_env_lookup(c, pf->n, MG_NS_KNOWN);
         return d ? d->prop : lazy_refuse(c, "unknown proposition");
     }
-    }
-
-    uint32_t first = proof_arg(p, expr, 0);
-    if (op == MI_JUDGMENT) {
-        MgPf *child = NULL;
-        switch (proof_op(p, first)) {
-        case MI_P: child = pf->p; break;
-        case MI_Q: child = pf->q; break;
-        case MI_R:
-            if (proof_op(p, proof_arg(p, first, 0)) == PROOF_VARIABLE) child = pf->p;
-            break;
-        }
+    case MI_PROVE: {
+        MgPf *part = proof_op(p, first) == MI_Q ? pf->q : pf->p;
         uint64_t address = 0;
-        return child ? lazy_infer(goal->run, ctx, child, &address) : NULL;
+        return lazy_infer(goal->run, ctx, part, &address);
     }
-    if (op == MI_HEAD) {
+    case MI_HEAD: {
         if (goal->exposed == expr) return goal->head;
-        MgTm *q = proof_answer(goal, ctx, first);
-        if (!q) return NULL;
+        MgTm *t = theorem_answer(goal, ctx, first);
+        if (!t) return NULL;
         goal->exposed = expr;
-        goal->head = authored_whnf(c, ctx, q);
-        return goal->head;
+        return goal->head = authored_whnf(c, ctx, t);
     }
-    if (op == MI_CLOSED) {
-        if (ctx->terms || ctx->hyps)
-            return lazy_refuse(c, "type generalization needs empty term and hypothesis contexts");
-        return proof_answer(goal, ctx, first);
+    case MI_CONSEQUENT: {
+        MgTm *t = theorem_with(goal, ctx, first, MG_TM_IMP);
+        return t ? t->x : NULL;
     }
-    if (op == MI_GENERALIZE_TYPE) {
-        if (ctx->depth == UINT32_MAX) { mg_fail(c, MG_CAPACITY, "type depth"); return NULL; }
-        MgCtx *inner = mg_ctx(s, ctx->depth+1, NULL, NULL);
-        MgTm *body = inner ? proof_answer(goal, inner, proof_arg(p, first, 0)) : NULL;
-        return body ? mg_tm_tall(s, body) : NULL;
+    case MI_OPEN_TERM: {
+        MgTm *t = theorem_with(goal, ctx, first, MG_TM_ALL);
+        MgTm *x = t ? term_operand(goal, ctx, second) : NULL;
+        return x ? mg_tm_instantiate(c, t->f, 0, x) : NULL;
     }
-    if (op == MI_GENERALIZE || op == MI_OPEN_TYPE || op == MI_CHECK_TYPE) {
-        MgTp *a = proof_type(goal, ctx, first);
-        if (!a) return NULL;
-        uint32_t second = proof_arg(p, expr, 1);
-        if (op == MI_CHECK_TYPE) {
-            MgTp *b = proof_type(goal, ctx, second);
-            if (!b) return NULL;
-            if (a != b) return lazy_refuse(c, pf->tag == MG_PF_PLAM ?
-                "discharged hypothesis is not a proposition" : "term argument has the wrong type");
-            return proof_answer(goal, ctx, proof_arg(p, expr, 2));
-        }
-        if (op == MI_OPEN_TYPE) {
-            MgTm *body = proof_answer(goal, ctx, second);
-            return body ? mg_tm_tinstantiate(c, body, 0, a) : NULL;
-        }
-        MgTpList *terms = mg_tplist_cons(s, a, ctx->terms);
-        MgTmList *hyps = ctx->hyps ? mg_tmlist_shift1(c, ctx->hyps) : NULL;
-        MgCtx *inner = terms && (!ctx->hyps || hyps) ? mg_ctx(s, ctx->depth, terms, hyps) : NULL;
-        MgTm *body = inner ? proof_answer(goal, inner, proof_arg(p, second, 0)) : NULL;
-        return body ? mg_tm_all(s, a, body) : NULL;
+    case MI_OPEN_TYPE: {
+        MgTp *a = type_operand(goal, ctx, first);
+        MgTm *t = a ? theorem_with(goal, ctx, second, MG_TM_TALL) : NULL;
+        return t ? mg_tm_tinstantiate(c, t->f, 0, a) : NULL;
     }
-    if (op == MI_CHECK_CONVERSION) {
+    case MI_CHECK_TYPE: {
+        MgTp *a = type_operand(goal, ctx, first);
+        MgTp *b = a ? type_operand(goal, ctx, second) : NULL;
+        if (!b) return NULL;
+        if (a != b) return lazy_refuse(c, pf->tag == MG_PF_PLAM ?
+            "discharged hypothesis is not a proposition" : "term argument has the wrong type");
+        return theorem_answer(goal, ctx, proof_arg(p, expr, 2));
+    }
+    case MI_CHECK_CONVERSION: {
         /* Inspect the major premise before demanding the argument. */
-        MgTm *domain = proof_answer(goal, ctx, proof_arg(p, expr, 1));
-        MgTm *arg = domain ? proof_answer(goal, ctx, first) : NULL;
+        MgTm *domain = term_operand(goal, ctx, second);
+        MgTm *arg = domain ? theorem_answer(goal, ctx, first) : NULL;
         bool same = false;
         if (!arg || mg_conv_scoped(c, ctx, arg, domain, &same) != MG_OK) return NULL;
         if (!same) return lazy_refuse(c, "premise judgment does not match the rule");
-        return proof_answer(goal, ctx, proof_arg(p, expr, 2));
+        return theorem_answer(goal, ctx, proof_arg(p, expr, 2));
     }
-
-    MgTm *a = proof_answer(goal, ctx, first);
-    if (!a) return NULL;
-    switch (op) {
-    case MI_FORALL:
-        return a->tag == MG_TM_ALL ? a : lazy_refuse(c, "term application needs a quantified premise");
-    case MI_IMPLICATION:
-        return a->tag == MG_TM_IMP ? a : lazy_refuse(c, "proof application needs an implication premise");
-    case MI_UNIVERSAL:
-        return a->tag == MG_TM_TALL ? a : lazy_refuse(c, "type application needs a type-quantified premise");
-    case MI_BODY_OF: case MI_ANTECEDENT: return a->f;
-    case MI_CONSEQUENT: return a->x;
-    case MI_OPEN_TERM: {
-        MgTm *v = proof_answer(goal, ctx, proof_arg(p, expr, 1));
-        return v ? mg_tm_instantiate(c, a, 0, v) : NULL;
-    }
+    case MI_CLOSED:
+        if (ctx->terms || ctx->hyps)
+            return lazy_refuse(c, "type generalization needs empty term and hypothesis contexts");
+        return theorem_answer(goal, ctx, first);
     case MI_DISCHARGE: {
-        MgTmList *hyps = mg_tmlist_cons(s, a, ctx->hyps);
-        MgCtx *inner = hyps ? mg_ctx(s, ctx->depth, ctx->terms, hyps) : NULL;
-        uint32_t scope = proof_arg(p, expr, 1);
-        MgTm *body = inner ? proof_answer(goal, inner, proof_arg(p, scope, 0)) : NULL;
-        return body ? mg_tm_imp(s, a, body) : NULL;
+        MgTm *t = term_operand(goal, ctx, first);
+        MgTmList *hyps = t ? mg_tmlist_cons(s, t, ctx->hyps) : NULL;
+        MgTm *body = hyps ? theorem_below(goal, mg_ctx(s, ctx->depth, ctx->terms, hyps), p, second) : NULL;
+        return body ? mg_tm_imp(s, t, body) : NULL;
     }
-    default: return NULL;
+    case MI_GENERALIZE: {
+        MgTp *a = type_operand(goal, ctx, first);
+        MgTpList *terms = a ? mg_tplist_cons(s, a, ctx->terms) : NULL;
+        MgTmList *hyps = terms && ctx->hyps ? mg_tmlist_shift1(c, ctx->hyps) : NULL;
+        if (!terms || (ctx->hyps && !hyps)) return NULL;
+        MgTm *body = theorem_below(goal, mg_ctx(s, ctx->depth, terms, hyps), p, second);
+        return body ? mg_tm_all(s, a, body) : NULL;
+    }
+    case MI_GENERALIZE_TYPE: {
+        if (ctx->depth == UINT32_MAX) { mg_fail(c, MG_CAPACITY, "type depth"); return NULL; }
+        if (ctx->terms || ctx->hyps) return lazy_refuse(c, "type generalization over an open context");
+        MgTm *body = theorem_below(goal, mg_ctx(s, ctx->depth+1, NULL, NULL), p, first);
+        return body ? mg_tm_tall(s, body) : NULL;
+    }
+    default: return lazy_refuse(c, "theorem operation");
     }
 }

@@ -199,17 +199,24 @@ Kernel
 ------
 
 CeTTa's default for document checking and MeTTa theories is native. The
-other document engines interpret the operations of `lib/proof/Megalodon.metta`
-or its counterpart in `lib/proof/Megalodon.module`. They share the term store,
-conversion primitives and theory ledger. A theory returned by a document
-keeps its procedures for subsequent checks. See `docs/proof_engines.txt`.
+metta engine runs the clauses of `lib/proof/Megalodon.metta`. The derived
+engine runs `lib/proof/Megalodon.tcalc`, compiled from MegalodonProofs.module
+in MeTTapedia, where a verified checker is proved to satisfy these clauses.
+That checker keeps propositions in normal form. The engines here compute a
+head or compare two propositions where a clause asks for it. They share the
+term store, conversion primitives and theory ledger. A theory returned by a
+document keeps its procedures for subsequent checks. See
+`docs/proof_engines.txt`.
 
 The standalone reference is `MegalodonKernel.module`, compiled to C by rulec
 (`native/megalodon_module/` and `native/megalodon/mg_kernel_instance.c`) over
 interned sorts and unary immediates (`native/megalodon_module/mgk.bindings`).
 `mg-check` and `mg-sexprinfo -kernel` check
 declarations, conversions, proof terms and theorems through this compiled
-kernel by default.
+kernel by default. The build compiles it from the rules checked in as
+`native/megalodon_module/generated/MegalodonKernel.wire`. The text of the
+module is in MeTTapedia's history, last present in commit `adf800a16` as
+`metta/gslt/module/MegalodonKernel.module`.
 
 The module carries both:
 

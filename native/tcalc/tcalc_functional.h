@@ -24,9 +24,12 @@ typedef struct {
     bool searched;
 } TcCheckedCall;
 
-/* Prepare once per program. The caller retains the term arena and program.
- * Calls may supply different relation tables, with a fresh memo per call. */
+/* Prepare once per immutable program. The caller retains its arena.
+ * By default every call starts with an empty proposal table. */
 TcFunctional *tc_functional_prepare(TcTerms *terms, const TcProgram *program);
+/* Reuse proposals across sequential calls within one relation snapshot.
+ * All complete claims, including repeated ones, still undergo replay. */
+void tc_functional_share(TcFunctional *plan);
 void tc_functional_free(TcFunctional *plan);
 TcCheckedCall tc_functional_call(const TcFunctional *plan, const TcInterpretation *how,
                                  const TcTerm *relations, size_t count,

@@ -2873,13 +2873,25 @@ static uint32_t atom_flags_for_grounded_kind(GroundedKind gkind);
 static uint32_t atom_flags_for_internal_tag(int64_t tag);
 static uint32_t atom_structural_facts_for_internal_tag(int64_t tag);
 static uint32_t atom_structural_facts_for_grounded_kind(GroundedKind gkind);
-static uint32_t atom_flags_for_symbol_id(SymbolId sym_id);
+static uint32_t atom_flags_for_symbol(SymbolId sym_id, SymbolSpelling name);
 
-static uint32_t atom_structural_facts_for_symbol(SymbolId id) {
+/* The facts a symbol has by its spelling alone. */
+static uint32_t atom_structural_facts_for_spelling(SymbolSpelling name) {
+    bool binder = name.len == 0u ||
+                  (name.len == 3u && memcmp(name.bytes, "idx", 3u) == 0) ||
+                  (name.len == 7u && memcmp(name.bytes, "ABTBind", 7u) == 0);
+    bool contextual = name.len == 0u ||
+                      (name.len == 3u && memcmp(name.bytes, "ctx", 3u) == 0);
+    return (binder ? ATOM_STRUCTURAL_MAY_MENTION_BINDER : 0u) |
+           (contextual ? ATOM_STRUCTURAL_MAY_BE_CONTEXTUAL : 0u);
+}
+
+static uint32_t atom_structural_facts_for_symbol(SymbolId id, SymbolSpelling name) {
     bool check = !g_builtin_syms.empty || !g_builtin_syms.not_reducible ||
                  atom_symbol_is_he_return_marker(id);
     return ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_OF_EVERY_CHILD |
-           (check ? ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER : 0u);
+           (check ? ATOM_STRUCTURAL_MAY_HE_RETURN_MARKER : 0u) |
+           atom_structural_facts_for_spelling(name);
 }
 static inline __attribute__((always_inline)) uint32_t
 atom_flags_from_children(uint32_t arena_id, uint32_t older_id, Atom **elems,
@@ -2900,10 +2912,12 @@ static bool atom_hashcons_graph_admitted(const Atom *atom) {
     uint32_t expected = 0u;
     uint32_t expected_structural_facts = ATOM_STRUCTURAL_FACTS_VALID;
     switch (atom->kind) {
-    case ATOM_SYMBOL:
-        expected = atom_flags_for_symbol_id(atom->symbol_number);
-        expected_structural_facts = atom_structural_facts_for_symbol(atom->symbol_number);
+    case ATOM_SYMBOL: {
+        SymbolSpelling name = symbol_spelling(g_symbols, atom->symbol_number);
+        expected = atom_flags_for_symbol(atom->symbol_number, name);
+        expected_structural_facts = atom_structural_facts_for_symbol(atom->symbol_number, name);
         break;
+    }
     case ATOM_VAR:
         if (var_id_is_none(atom->var_id) ||
             (atom->name_key &&
@@ -4740,10 +4754,9 @@ bool atom_grounded_is_term_stable(const Atom *atom) {
     return atom_grounded_kind_is_term_stable(atom->ground.gkind);
 }
 
-static uint32_t atom_flags_for_symbol_id(SymbolId sym_id) {
+static uint32_t atom_flags_for_symbol(SymbolId sym_id, SymbolSpelling name) {
     uint32_t flags = atom_hash_flags_for_eligible_leaf();
-    const char *bytes = symbol_bytes(g_symbols, sym_id);
-    if (bytes && bytes[0] == '&')
+    if (name.bytes[0] == '&')
         flags |= ATOM_FLAG_HAS_REGISTRY_REFS;
     if (cetta_gslt_thread_local_resource_symbol(sym_id, &g_builtin_syms))
         flags |= ATOM_FLAG_HAS_THREAD_LOCAL_RESOURCE;
@@ -5126,12 +5139,13 @@ static Arena *arena_scalar_owner(Arena *a) {
 }
 
 void atom_init_symbol(Atom *target, SymbolId sym_id) {
+    SymbolSpelling name = symbol_spelling(g_symbols, sym_id);
     *target = (Atom){
         .kind = ATOM_SYMBOL,
-        .flags = atom_flags_for_symbol_id(sym_id),
+        .flags = atom_flags_for_symbol(sym_id, name),
         .var_id = VAR_ID_NONE,
         .symbol_number = sym_id,
-        .structural_facts = atom_structural_facts_for_symbol(sym_id),
+        .structural_facts = atom_structural_facts_for_symbol(sym_id, name),
     };
 }
 
@@ -5268,7 +5282,9 @@ static Atom *atom_symbol_spelled_new(
                   .flags = ATOM_FLAG_HASH_STABLE | ATOM_FLAG_ARENA_CLOSED,
                   .structural_facts = ATOM_STRUCTURAL_FACTS_VALID |
                                       ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL |
-                                      ATOM_STRUCTURAL_OWNER_CLOSED};
+                                      ATOM_STRUCTURAL_OWNER_CLOSED |
+                                      atom_structural_facts_for_spelling(
+                                          (SymbolSpelling){bytes, len})};
     CettaSymbolSpelling *text = (CettaSymbolSpelling *)(atom + 1);
     text->hash = hash;
     text->len = len;
@@ -8507,10 +8523,6 @@ Atom *atom_error(Arena *a, Atom *source, Atom *message) {
 }
 
 /* ── Predicates ─────────────────────────────────────────────────────────── */
-
-bool atom_is_symbol(Atom *a, const char *name) {
-    return atom_is_symbol_named(a, name);
-}
 
 bool atom_is_symbol_named(Atom *a, const char *name) {
     if (!a || a->kind != ATOM_SYMBOL || !name || !g_symbols) return false;

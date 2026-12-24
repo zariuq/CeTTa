@@ -3,14 +3,21 @@
  * precise context in which this use of it occurs. Conversion evidence is
  * consumed at typed endpoints, including conversion of a type to a Pi. */
 #include "lean_kernel.h"
+#include "native/tcalc/tcalc_records.h"
+#include <string.h>
 
-static bool typing(const LeanStep *p, LeanTerm ctx, LeanTerm x) {
-    return p && p->why <= LT_LITERAL && p->context == ctx && p->a == x;
+#define step_in_ctx(k, p, ctx) lean_step_in_ctx((k), (p), (ctx))
+
+static inline bool typing_k(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, LeanTerm x) {
+    return p && p->why <= LT_LITERAL && p->a == x && step_in_ctx(k, p, ctx);
 }
 
-static bool conversion(const LeanStep *p, LeanTerm ctx, LeanTerm x, LeanTerm y) {
-    return p && p->why >= LE_REFL && p->context == ctx && p->a == x && p->b == y;
+static inline bool conversion_k(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, LeanTerm x, LeanTerm y) {
+    return p && p->why >= LE_REFL && p->a == x && p->b == y && step_in_ctx(k, p, ctx);
 }
+
+#define typing(p, ctx, x) typing_k(k, (p), (ctx), (x))
+#define conversion(p, ctx, x, y) conversion_k(k, (p), (ctx), (x), (y))
 
 static bool formation(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, LeanTerm x) {
     return typing(p, ctx, x) && tag(k, p->b) == L_SORT;
@@ -22,6 +29,8 @@ static bool formation(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, Lean
  * flag follows premises even when a binder removes the last index. */
 #define READ_LIST (UINT64_C(1) << 63)
 #define READ_OBSERVATION (UINT64_C(1) << 62)
+#define READ_KNOWN (UINT64_C(1) << 61)
+#define READ_FLAGS (READ_LIST | READ_OBSERVATION | READ_KNOWN)
 
 typedef struct {
     uint64_t mask;
@@ -29,7 +38,7 @@ typedef struct {
 } ReadCursor;
 
 static ReadCursor cursor(const LeanReads *r, uint64_t mask) {
-    if (!(mask & READ_LIST)) return (ReadCursor){.mask=mask & ~READ_OBSERVATION};
+    if (!(mask & READ_LIST)) return (ReadCursor){.mask=mask & ~READ_FLAGS};
     uint32_t i = (uint32_t)mask;
     return (ReadCursor){.at=i+1, .end=i+1+r->indices[i]};
 }
@@ -96,7 +105,7 @@ static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
         for (unsigned j = 0; j < n; ++j)
             if (next[j] != UINT32_MAX && next[j] - shift[j] == index)
                 next[j] = next_read(r, &input[j]);
-        if (index < 62) mask |= UINT64_C(1) << index;
+        if (index < 61) mask |= UINT64_C(1) << index;
         else mask = READ_LIST | start;
         if (!lean_reserve(k, (void **)&r->indices, &r->room, r->used+2, sizeof(*r->indices)))
             return UINT64_MAX;
@@ -106,45 +115,77 @@ static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
         r->indices[start] = (uint32_t)(r->used - start);
         ++r->used;
     } else r->used = start;
-    return mask | observation;
+    return mask | observation | READ_KNOWN;
 }
 
 static uint64_t reads(LeanKernel *k, LeanProof proof) {
     LeanReads *r = &k->graph.reads;
-    if (!proof || proof > k->graph.size ||
-        !lean_reserve(k, (void **)&r->masks, &r->capacity, proof, sizeof(*r->masks))) return UINT64_MAX;
-    while (r->count < proof) {
-        const LeanStep *s = lean_step(k, (LeanProof)r->count+1);
-        uint64_t mask = s->why == LE_OBSERVE ? READ_OBSERVATION : 0;
+    if (!proof || proof > k->graph.size) return UINT64_MAX;
+    if (proof > r->count) {
+        if (!lean_reserve(k, (void **)&r->masks, &r->capacity, proof, sizeof(*r->masks)))
+            return UINT64_MAX;
+        memset(r->masks + r->count, 0, (proof - r->count) * sizeof(*r->masks));
+        r->count = proof;
+    }
+    if (r->masks[proof - 1]) return r->masks[proof - 1];
+    LeanProof local[64], *stack = local;
+    size_t sp = 0, cap = 64;
+    stack[sp++] = proof;
+    uint64_t out = UINT64_MAX;
+    while (sp) {
+        LeanProof cur = stack[sp - 1];
+        if (r->masks[cur - 1]) { --sp; continue; }
+        const LeanStep *s = lean_step(k, cur);
+        unsigned limit;
+        const LeanProof *ids = lean_inputs(k, s, &limit);
+        if (!ids) goto fail;
+        bool pushed = false;
+        for (unsigned j = 0; j < limit && ids[j]; ++j) {
+            LeanProof ch = ids[j];
+            if (!r->masks[ch - 1]) {
+                if (sp == cap) {
+                    size_t ncap = cap * 2;
+                    LeanProof *ns = stack == local ? malloc(ncap * sizeof(*ns))
+                                                   : realloc(stack, ncap * sizeof(*ns));
+                    if (!ns) { lean_fail(k, LEAN_RESOURCE, "reads stack"); goto fail; }
+                    if (stack == local) memcpy(ns, local, sp * sizeof(*ns));
+                    stack = ns;
+                    cap = ncap;
+                }
+                stack[sp++] = ch;
+                pushed = true;
+            }
+        }
+        if (pushed) continue;
+        --sp;
+        uint64_t mask = (s->why == LE_OBSERVE ? READ_OBSERVATION : 0) | READ_KNOWN;
         if (s->why == LT_VAR || s->why == LE_LOOKUP) {
             uint32_t i = index_of(k, first(k, s->a));
-            if (i < 62) mask = UINT64_C(1) << i;
+            if (i < 61) mask |= UINT64_C(1) << i;
             else {
-                if (!lean_reserve(k, (void **)&r->indices, &r->room, r->used+2, sizeof(*r->indices)))
-                    return UINT64_MAX;
-                mask = READ_LIST | r->used;
+                if (!lean_reserve(k, (void **)&r->indices, &r->room, r->used + 2, sizeof(*r->indices)))
+                    goto fail;
+                mask = READ_LIST | READ_KNOWN | r->used;
                 r->indices[r->used++] = 1;
                 r->indices[r->used++] = i;
             }
         }
-        unsigned limit;
-        const LeanProof *ids = lean_inputs(k, s, &limit);
-        if (!ids) return UINT64_MAX;
         for (unsigned j = 0; j < limit && ids[j]; ++j) {
-            uint64_t child = r->masks[ids[j]-1];
+            uint64_t child = r->masks[ids[j] - 1];
             if (child & READ_LIST) {
-                /* Transport through an unchanged context slice or
-                 * a symmetry can share the entire premise list. */
-                mask = !j && !ids[1] ? child : deep_reads(k, s, ids, limit);
-                if (mask == UINT64_MAX) return mask;
+                mask = !j && (limit == 1 || !ids[1]) ? child : deep_reads(k, s, ids, limit);
+                if (mask == UINT64_MAX) goto fail;
                 break;
             }
             mask |= (child & READ_OBSERVATION) |
-                    ((child & ~READ_OBSERVATION) >> under_binders(s, j));
+                    ((child & ~READ_FLAGS) >> under_binders(s, j));
         }
-        r->masks[r->count++] = mask;
+        r->masks[cur - 1] = mask;
     }
-    return r->masks[proof-1];
+    out = r->masks[proof - 1];
+fail:
+    if (stack != local) free(stack);
+    return out;
 }
 
 /* Typing transport keeps the local definitions fixed. A conversion
@@ -378,7 +419,7 @@ bool lean_validate(LeanKernel *k, const LeanStep *s) {
 static LeanProof record(LeanKernel *k, LeanStep step) {
     LeanGraph *g = &k->graph;
     uint8_t way = directions(k, &step);
-    if (g->size >= UINT32_MAX-1) {
+    if (g->size >= (UINT32_C(1) << 31) - 1) {
         lean_fail(k, LEAN_RESOURCE, "proof index");
         return 0;
     }
@@ -392,12 +433,30 @@ static LeanProof record(LeanKernel *k, LeanStep step) {
 /* This constructor accepts no proposed result. It checks each
  * contraction in a delayed environment and returns the endpoint it
  * proved. An external step must replay ordinary contractions. */
-LeanProof lean_suspended_contraction(LeanKernel *k, LeanTerm g, LeanTerm a) {
+LeanProof lean_suspended_contraction_mode(LeanKernel *k, LeanTerm g, LeanTerm a, bool full) {
     if (!g || !a || a >= k->terms->nodes || g >= k->terms->nodes ||
         (g != k->nil && tag(k, g) != L_SCOPE) || !lean_tick(k)) return 0;
-    LeanTerm b = lean_suspended_head(k, a);
+    LeanTerm b = lean_suspended_head(k, a, full);
     if (!b || b == a || b >= k->terms->nodes || k->status) return 0;
-    return record(k, (LeanStep){LE_SUSPENDED,0,g,a,b,{0}});
+    LeanStep step = {LE_SUSPENDED,0,g,a,b,{0}};
+#ifdef LEAN_AUDIT_LCF
+    {
+        uint64_t saved_rem = k->remaining, saved_work = k->work;
+        k->remaining = UINT64_MAX;
+        bool ok = lean_validate(k, &step);
+        k->remaining = saved_rem;
+        k->work = saved_work;
+        if (!ok) {
+            lean_fail(k, LEAN_FAULT, "LE_SUSPENDED replay mismatch");
+            return 0;
+        }
+    }
+#endif
+    return record(k, step);
+}
+
+LeanProof lean_suspended_contraction(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    return lean_suspended_contraction_mode(k, g, a, true);
 }
 
 LeanProof lean_issue(LeanKernel *k, LeanStep step) {
@@ -438,7 +497,7 @@ LeanProof lean_application(LeanKernel *k, LeanTerm ctx, LeanTerm call, LeanTerm 
  * in order, and cannot collide with a typing because a term id is nonzero.
  * The table suggests a premise. The proof checker validates its scope. */
 static LeanProof in_context(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
-    LeanProof id = tc_memo_get(&k->graph.reusable, b ? lean_key(a, b) : a);
+    LeanProof id = lean_memo_get(k, &k->graph.reusable, b ? lean_key(a, b) : a);
     const LeanStep *old = lean_step(k, id);
     if (!old || old->context == g) return 0;
     LeanStep step = {b ? LE_CONTEXT : LT_CONTEXT,0,g,a,b ? b : old->b,{id}};
@@ -460,9 +519,9 @@ LeanProof lean_reuse_conversion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm 
 
 bool lean_remember_typing(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof p) {
     const LeanStep *step = lean_step(k, p);
-    if (!step || !lean_put(k, &k->graph.inferred, lean_key(g, a), p)) return false;
+    if (!step || !lean_memo_put(k, &k->graph.inferred, lean_key(g, a), p)) return false;
     return g == k->nil || step->why == LT_WEAKEN || step->why == LT_CONTEXT ||
-           tag(k, a) == L_VAR || lean_put(k, &k->graph.reusable, a, p);
+           tag(k, a) == L_VAR || lean_memo_put(k, &k->graph.reusable, a, p);
 }
 
 /* A requested observation has no supplied answer to trust. Only a
@@ -519,7 +578,10 @@ bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm so
         }
         ++k->graph.size;
     }
-    ok = ok && k->graph.replay_count == e->input_count && lean_justify(k, e->root, ctx, source, type);
+    const LeanStep *root_step = lean_step(k, e->root);
+    ok = ok && k->graph.replay_count == e->input_count &&
+         root_step && root_step->context == ctx &&
+         lean_justify(k, e->root, ctx, source, type);
     k->graph.replay_inputs = NULL;
     k->graph.replay_count = 0;
     k->graph.replay = NULL;
@@ -529,31 +591,316 @@ bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm so
     return ok && !k->status;
 }
 
+static inline bool valid_ctx(const LeanKernel *k, LeanTerm g) {
+    return g && g < k->terms->nodes && (g == k->nil || tag(k, g) == L_SCOPE);
+}
+
+static inline bool valid_term(const LeanKernel *k, LeanTerm t) {
+    return t && t < k->terms->nodes;
+}
+
+static inline LeanProof record_lcf(LeanKernel *k, LeanStep step) {
+    if (!lean_tick(k)) return 0;
+#ifdef LEAN_AUDIT_LCF
+    {
+        uint64_t saved_rem = k->remaining, saved_work = k->work;
+        k->remaining = UINT64_MAX;
+        bool ok = lean_validate(k, &step);
+        k->remaining = saved_rem;
+        k->work = saved_work;
+        if (!ok) {
+            lean_fail(k, LEAN_FAULT, "LCF audit mismatch");
+            return 0;
+        }
+    }
+#endif
+    return record(k, step);
+}
+
+LeanProof lean_mk_var(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_VAR) return 0;
+    LeanTerm type = lean_lookup(k, g, index_of(k, first(k, a)), false);
+    return valid_term(k, type) ? record_lcf(k, (LeanStep){LT_VAR,0,g,a,type,{0}}) : 0;
+}
+
+LeanProof lean_mk_sort(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_SORT) return 0;
+    LeanTerm b = sort(k, succ(k, first(k, a)));
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LT_SORT,0,g,a,b,{0}}) : 0;
+}
+
+LeanProof lean_mk_const(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_CONST) return 0;
+    const LeanDecl *d = lean_reference(k, first(k, a));
+    LeanTerm type = d ? lean_instantiate(k, d->type, d->params, second(k, a)) : 0;
+    return valid_term(k, type) ? record_lcf(k, (LeanStep){LT_CONST,0,g,a,type,{0}}) : 0;
+}
+
+LeanProof lean_mk_literal(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a)) return 0;
+    LeanTag op = tag(k, a);
+    if (op != L_NAT && op != L_STRING && op != L_BYTES) return 0;
+    LeanTerm type = lean_literal_type(k, a);
+    return valid_term(k, type) ? record_lcf(k, (LeanStep){LT_LITERAL,0,g,a,type,{0}}) : 0;
+}
+
+LeanProof lean_mk_pi(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof dom, LeanProof body) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_PI) return 0;
+    const LeanStep *p = lean_step(k, dom), *q = lean_step(k, body);
+    if (!formation(k, p, g, domain(k, a)) ||
+        !formation(k, q, extend(k, g, domain(k, a)), body_of(k, a))) return 0;
+    LeanTerm level = lean_product_level(k, first(k, p->b), first(k, q->b));
+    LeanTerm b = level ? sort(k, level) : 0;
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LT_PI,0,g,a,b,{dom,body}}) : 0;
+}
+
+LeanProof lean_mk_lam(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof dom, LeanProof body) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_LAM) return 0;
+    const LeanStep *p = lean_step(k, dom), *q = lean_step(k, body);
+    if (!formation(k, p, g, domain(k, a)) ||
+        !typing(q, extend(k, g, domain(k, a)), body_of(k, a))) return 0;
+    LeanTerm b = pi(k, domain(k, a), q->b);
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LT_LAM,0,g,a,b,{dom,body}}) : 0;
+}
+
+LeanProof lean_mk_let(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof dom, LeanProof val, LeanProof body) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_LET) return 0;
+    const LeanStep *p = lean_step(k, dom), *q = lean_step(k, val), *r = lean_step(k, body);
+    if (!formation(k, p, g, first(k, a)) || !typing(q, g, second(k, a)) || q->b != first(k, a) ||
+        !typing(r, define_local(k, g, q->b, q->a), body_of(k, a))) return 0;
+    LeanTerm b = lean_term(k, tc_binder_substitute(k->binder, r->b, q->a));
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LT_LET,0,g,a,b,{dom,val,body}}) : 0;
+}
+
+LeanProof lean_mk_conv(LeanKernel *k, LeanProof pid, LeanProof eqid, LeanProof fid) {
+    const LeanStep *p = lean_step(k, pid), *q = lean_step(k, eqid);
+    if (!p || !q || p->why > LT_LITERAL || q->why < LE_REFL || p->b != q->a) return 0;
+    LeanTerm ctx = p->context != k->nil ? p->context : q->context;
+    if (!step_in_ctx(k, p, ctx) || !step_in_ctx(k, q, ctx)) return 0;
+    if (fid) {
+        const LeanStep *r = lean_step(k, fid);
+        if (!formation(k, r, ctx, q->b)) return 0;
+    } else if (!(q->directions & LE_FORWARD)) {
+        return 0;
+    }
+    return record_lcf(k, (LeanStep){LT_CONV,0,ctx,p->a,q->b,{pid,eqid,fid}});
+}
+
+LeanProof lean_mk_weaken(LeanKernel *k, LeanTerm g, LeanProof root, bool is_conv) {
+    if (!valid_ctx(k, g) || g == k->nil) return 0;
+    const LeanStep *p = lean_step(k, root);
+    if (!p || p->context != k->nil || (p->why <= LT_LITERAL) == is_conv) return 0;
+    if (!lean_is_closed(k, p->a) || !lean_is_closed(k, p->b)) return 0;
+    return record_lcf(k, (LeanStep){is_conv ? LE_WEAKEN : LT_WEAKEN,0,g,p->a,p->b,{root}});
+}
+
+LeanProof lean_mk_sort_eq(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b) ||
+        tag(k, a) != L_SORT || tag(k, b) != L_SORT ||
+        !lean_level_eq(k, first(k, a), first(k, b))) return 0;
+    return record_lcf(k, (LeanStep){LE_SORT,0,g,a,b,{0}});
+}
+
+LeanProof lean_mk_const_eq(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b) ||
+        tag(k, a) != L_CONST || tag(k, b) != L_CONST ||
+        first(k, a) != first(k, b) || !lean_levels_eq(k, second(k, a), second(k, b))) return 0;
+    return record_lcf(k, (LeanStep){LE_CONST,0,g,a,b,{0}});
+}
+
+LeanProof lean_mk_app_eq(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, LeanProof pid, LeanProof qid) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b) ||
+        tag(k, a) != L_APP || tag(k, b) != L_APP) return 0;
+    const LeanStep *p = lean_step(k, pid), *q = lean_step(k, qid);
+    if (!conversion(p, g, first(k, a), first(k, b)) ||
+        !conversion(q, g, second(k, a), second(k, b))) return 0;
+    return record_lcf(k, (LeanStep){LE_APP,0,g,a,b,{pid,qid}});
+}
+
+LeanProof lean_mk_binder_eq(LeanKernel *k, LeanJustification why, LeanTerm g, LeanTerm a, LeanTerm b,
+                            LeanProof pid, LeanProof qid) {
+    LeanTag op = why == LE_PI ? L_PI : L_LAM;
+    if ((why != LE_PI && why != LE_LAM) || !valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b) ||
+        tag(k, a) != op || tag(k, b) != op) return 0;
+    const LeanStep *p = lean_step(k, pid), *q = lean_step(k, qid);
+    if (!conversion(p, g, domain(k, a), domain(k, b)) ||
+        !conversion(q, extend(k, g, domain(k, a)), body_of(k, a), body_of(k, b))) return 0;
+    return record_lcf(k, (LeanStep){why,0,g,a,b,{pid,qid}});
+}
+
+LeanProof lean_mk_proj_eq(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, LeanProof obj) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b) ||
+        tag(k, a) != L_PROJ || tag(k, b) != L_PROJ ||
+        first(k, a) != first(k, b) || second(k, a) != second(k, b)) return 0;
+    const LeanStep *p = lean_step(k, obj);
+    if (!conversion(p, g, third(k, a), third(k, b))) return 0;
+    return record_lcf(k, (LeanStep){LE_PROJ,0,g,a,b,{obj}});
+}
+
+LeanProof lean_mk_beta(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_APP) return 0;
+    LeanTerm b = lean_beta(k, a);
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LE_BETA,0,g,a,b,{0}}) : 0;
+}
+
+LeanProof lean_mk_zeta(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_LET) return 0;
+    LeanTerm b = lean_open(k, a, second(k, a));
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LE_ZETA,0,g,a,b,{0}}) : 0;
+}
+
+LeanProof lean_mk_delta(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a)) return 0;
+    LeanTerm b = lean_unfold(k, a);
+    return valid_term(k, b) && b != a ? record_lcf(k, (LeanStep){LE_DELTA,0,g,a,b,{0}}) : 0;
+}
+
+LeanProof lean_mk_lookup(LeanKernel *k, LeanTerm g, LeanTerm a) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_VAR) return 0;
+    LeanTerm b = lean_lookup(k, g, index_of(k, first(k, a)), true);
+    return valid_term(k, b) ? record_lcf(k, (LeanStep){LE_LOOKUP,0,g,a,b,{0}}) : 0;
+}
+
+LeanProof lean_mk_irrel(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b,
+                        LeanProof pid, LeanProof qid, LeanProof eqid, LeanProof propid) {
+    if (!valid_ctx(k, g) || !valid_term(k, a) || !valid_term(k, b)) return 0;
+    const LeanStep *p = lean_step(k, pid), *q = lean_step(k, qid),
+                   *r = lean_step(k, eqid), *t = lean_step(k, propid);
+    if (!typing(p, g, a) || !typing(q, g, b) || !conversion(r, g, p->b, q->b) ||
+        !typing(t, g, p->b) || t->b != k->prop) return 0;
+    return record_lcf(k, (LeanStep){LE_IRREL,0,g,a,b,{pid,qid,eqid,propid}});
+}
+
+LeanProof lean_mk_computation(LeanKernel *k, LeanJustification step, LeanTerm g, LeanTerm a,
+                              LeanProof pid, LeanProof qid) {
+    if (!valid_ctx(k, g) || !valid_term(k, a)) return 0;
+    if (step == LE_FIELD || step == LE_IOTA || step == LE_QUOT || step == LE_COMPUTE || step == LE_OFFSET) {
+        const LeanStep *p = lean_step(k, pid), *q = lean_step(k, qid);
+        if (!p || !(p->directions & LE_FORWARD)) return 0;
+        if (qid && (!q || (step != LE_FIELD && !(q->directions & LE_FORWARD)))) return 0;
+    } else if (step != LE_STRUCT && step != LE_LITERAL) {
+        return 0;
+    }
+    LeanTerm b = lean_reduct(k, step, g, a, pid, qid);
+    return valid_term(k, b) && b != a ? record_lcf(k, (LeanStep){step,0,g,a,b,{pid,qid}}) : 0;
+}
+
+static inline LeanTerm fast_instantiate(LeanKernel *k, LeanTerm body,
+                                        const LeanTerm *args, unsigned count) {
+    if (!count) return body;
+    const TcNode *node = k->terms->node + body;
+    unsigned fl = node->binder_flags;
+    if ((fl & (8u | 4u)) == 8u && !node->loose) return body; /* INFO_KNOWN && !RANGE_HIGH && closed */
+    if ((fl & 224u) == 64u && node->length == 2u) { /* EDIT_INDEX */
+        uint64_t ix = (uint64_t)k->terms->node[k->terms->item[node->start + 1]].value;
+        if (ix < count) return args[count - 1u - (uint32_t)ix];
+    }
+    return lean_term(k, tc_binder_instantiate(k->binder, body, args, count));
+}
+
+LeanProof lean_build_application(LeanKernel *k, LeanTerm g, const LeanTerm *spine, unsigned *n_io,
+                                 LeanProof f,
+                                 LeanProof (*check_arg)(LeanKernel *, LeanTerm, LeanTerm, LeanTerm),
+                                 void (*on_fail)(LeanKernel *, LeanTerm, LeanTerm, unsigned)) {
+    unsigned n = *n_io;
+    if (!valid_ctx(k, g) || !n) return 0;
+    const LeanStep *pf = lean_step(k, f);
+    if (!pf || pf->why > LT_LITERAL || !step_in_ctx(k, pf, g) || tag(k, pf->b) != L_PI) return 0;
+    LeanTerm type = pf->b, args[LEAN_SPINE], call = pf->a;
+    LeanProof inputs[LEAN_SPINE + 1];
+    inputs[0] = f;
+    unsigned count = 0;
+    do {
+        LeanTerm term = spine[--n];
+        if (!valid_term(k, term) || tag(k, term) != L_APP || first(k, term) != call) return 0;
+        LeanTerm arg = second(k, term);
+        LeanTerm expected = fast_instantiate(k, domain(k, type), args, count);
+        if (!expected) return 0;
+        LeanProof q = 0;
+        const LeanStep *pq = NULL;
+        if (__builtin_expect(!k->program.terms && check_arg == lean_check, 1)) {
+            LeanTerm arg_g = (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, arg)) ? k->nil : g;
+            q = lean_memo_get(k, &k->graph.inferred, lean_key(arg_g, arg));
+            pq = q ? lean_step(k, q) : NULL;
+            if (!pq || pq->b != expected || !typing(pq, g, arg) || !lean_tick(k)) {
+                q = 0;
+                pq = NULL;
+            }
+        }
+        if (!q) {
+            q = check_arg(k, g, arg, expected);
+            pq = q ? lean_step(k, q) : NULL;
+            if (!pq || !typing(pq, g, arg) || pq->b != expected) {
+                if (on_fail) on_fail(k, g, term, count);
+                return 0;
+            }
+        }
+        args[count++] = arg;
+        call = term;
+        inputs[count] = q;
+        type = body_of(k, type);
+    } while (n && tag(k, type) == L_PI);
+    *n_io = n;
+    LeanTerm out = fast_instantiate(k, type, args, count);
+    if (!valid_term(k, out)) return 0;
+    unsigned total = count + 1;
+    LeanStep step = {LT_APP,0,g,call,out,{0}};
+    if (total <= LEAN_PREMISES) {
+        for (unsigned j = 0; j < total; ++j) step.premise[j] = inputs[j];
+        return record_lcf(k, step);
+    }
+    LeanGraph *gr = &k->graph;
+    size_t start = gr->input_count;
+    if (start > UINT32_MAX - total) {
+        lean_fail(k, LEAN_RESOURCE, "application inputs");
+        return 0;
+    }
+    if (!lean_reserve(k, (void **)&gr->inputs, &gr->input_room, start + total, sizeof(*inputs)))
+        return 0;
+    for (unsigned j = 0; j < total; ++j) gr->inputs[start + j] = inputs[j];
+    gr->input_count += total;
+    step.why = LT_SPINE;
+    step.premise[0] = (uint32_t)start;
+    step.premise[1] = total;
+    LeanProof id = record_lcf(k, step);
+    if (!id) gr->input_count = start;
+    return id;
+}
+
 LeanProof lean_refl(LeanKernel *k, LeanTerm g, LeanTerm a) {
     uint64_t key = lean_key(g, a);
     LeanProof known = tc_memo_get(&k->graph.head, key);
     if (known) return known;
-    LeanProof p = lean_issue(k, (LeanStep){LE_REFL,0,g,a,a,{0}});
+    if (!valid_ctx(k, g) || !valid_term(k, a)) return 0;
+    LeanProof p = record_lcf(k, (LeanStep){LE_REFL,0,g,a,a,{0}});
     if (p) lean_put(k, &k->graph.head, key, p);
     return p;
 }
 
 LeanProof lean_symm(LeanKernel *k, LeanProof p) {
     if (!p) return 0;
-    LeanStep eq = *lean_step(k, p);
+    const LeanStep *sp = lean_step(k, p);
+    if (!sp || sp->why < LE_REFL) return 0;
+    LeanStep eq = *sp;
     if (eq.a == eq.b) return p;
     if (eq.why == LE_SYMM) return eq.premise[0];
-    return lean_issue(k, (LeanStep){LE_SYMM,0,eq.context,eq.b,eq.a,{p}});
+    return record_lcf(k, (LeanStep){LE_SYMM,0,eq.context,eq.b,eq.a,{p}});
 }
 
 LeanProof lean_trans(LeanKernel *k, LeanProof p, LeanProof q) {
     if (!p || !q) return 0;
-    LeanStep x = *lean_step(k, p), y = *lean_step(k, q);
-    if (x.why < LE_REFL || y.why < LE_REFL || x.context != y.context || x.b != y.a) return 0;
-    if (x.a == x.b) return q;
-    if (y.a == y.b) return p;
+    const LeanStep *sp = lean_step(k, p), *sq = lean_step(k, q);
+    if (!sp || !sq) return 0;
+    LeanStep x = *sp, y = *sq;
+    if (x.why < LE_REFL || y.why < LE_REFL || x.b != y.a) return 0;
+    LeanTerm ctx = x.context != k->nil ? x.context : y.context;
+    if (!step_in_ctx(k, sp, ctx) || !step_in_ctx(k, sq, ctx)) return 0;
+    if (x.a == x.b && y.context == ctx) return q;
+    if (y.a == y.b && x.context == ctx) return p;
     if ((x.directions & LE_FORWARD) || (y.directions & LE_BACKWARD))
-        return lean_issue(k, (LeanStep){LE_TRANS,0,x.context,x.a,y.b,{p,q}});
-    LeanProof middle = lean_infer(k, x.context, x.b);
-    return middle ? lean_issue(k, (LeanStep){LE_TRANS,0,x.context,x.a,y.b,{p,q,middle}}) : 0;
+        return record_lcf(k, (LeanStep){LE_TRANS,0,ctx,x.a,y.b,{p,q}});
+    LeanProof middle = lean_infer(k, ctx, x.b);
+    const LeanStep *sm = middle ? lean_step(k, middle) : NULL;
+    if (!typing(sm, ctx, x.b)) return 0;
+    return record_lcf(k, (LeanStep){LE_TRANS,0,ctx,x.a,y.b,{p,q,middle}});
 }

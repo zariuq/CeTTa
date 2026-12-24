@@ -390,9 +390,9 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     goto done;
                 }
                 bool is_apply = slen == 6 && memcmp(sbuf, "@apply", 6) == 0;
-                bool is_comma = slen == 1 && sbuf[0] == ',';
+                bool is_tuple = slen == 6 && memcmp(sbuf, "@tuple", 6) == 0;
                 bool is_text = slen == 5 && memcmp(sbuf, "@text", 5) == 0;
-                bool named = !is_apply && !is_comma;
+                bool named = !is_apply && !is_tuple;
                 size_t width = named ? 1 : 0;
                 TcTerm *items = local_items;
                 for (;;) {
@@ -1854,7 +1854,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                               form_head(&r, form, "parameter") || form_head(&r, form, "form-term"))) {
             d->judgments = calloc(1, sizeof(*d->judgments));
             if (!d->judgments) ok = no_memory(&r);
-            else d->judgments->context = tr_ctx_new();
+            else d->judgments->context = tr_ctx_on_heads(t);
         }
         if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
         if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
@@ -2101,6 +2101,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             d->region = g;
             d->region[d->regions++] = found;
         }
+    }
+    if (t->failed) {   /* whatever seems wrong in the text, a term could not be made */
+        error->message[0] = 0;
+        ok = no_memory(&r);
     }
     scope_free(&atoms);
     free(top); free(r.form); free(r.item); free(r.bytes);

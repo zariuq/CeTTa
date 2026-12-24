@@ -93,10 +93,10 @@ class Evidence:
             if key not in seen:
                 if isinstance(value, Free):
                     name = self.app("Free", self.add(json.dumps(value.sort)))
-                    slot = self.app(",", name, self.add(json.dumps(value.label)))
+                    slot = self.app("@tuple", name, self.add(json.dumps(value.label)))
                 else:
                     op, *args = value
-                    slot = self.app(",", self.add(json.dumps(op)), *map(visit, args))
+                    slot = self.app("@tuple", self.add(json.dumps(op)), *map(visit, args))
                     if slot not in self.owned_slots and isinstance(op, str) and op.startswith(
                         ("ev.", "e.", "lds.")
                     ):
@@ -215,7 +215,7 @@ class Evidence:
         if source[witness - 1][:2] != ("app", '"witness"'):
             raise ValueError("expected a derivation")
         call = source[subject - 1]
-        if len(call) != 9 or call[:2] != ("app", '","') or source[int(call[2]) - 1] != '"compare"':
+        if len(call) != 9 or call[:2] != ("app", '"@tuple"') or source[int(call[2]) - 1] != '"compare"':
             raise ValueError("expected a typed comparison")
         operands = tuple(unquote(fold_table(source, i, lexical)) for i in call[3:-1])
         if operands[0] != setting:
@@ -249,7 +249,7 @@ class Evidence:
         )
 
     def conclusion(self, rule, sort, value, term, *premises):
-        here = self.app(",", self.app("at"))
+        here = self.app("@tuple", self.app("at"))
         children = (self.app("premises", *map(self.premise, premises)),) if premises else ()
         edge = self.app("rewrite", self.add(json.dumps(rule)), here, self.obj(value), *children)
         return Claim(sort, term, value, self.app("witness", edge))

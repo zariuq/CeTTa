@@ -441,6 +441,7 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         r.group = NULL;
         r.bits = NULL;
     }
+    for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);
     ok = true;
 done:
     finish_walk(&r.walk);

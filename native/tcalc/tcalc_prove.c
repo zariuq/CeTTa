@@ -1484,7 +1484,8 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
         program.question_input = goal->source;
         program.question_output = goal->target;
     }
-    TcFormationTable facts = {.count = terms->nodes};
+    TcTerm atoms = 0;
+    TcFormationTable facts = {.count = terms->nodes, .question = &program, .atoms = &atoms};
     facts.sort = calloc(facts.count, sizeof(*facts.sort));
     if (!facts.sort) return TC_DECIDED_NO_MEMORY;
     program.formed = &facts;
@@ -1504,12 +1505,17 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
     return status;
 }
 
+/* A decision, unless a term it needed could not be made. */
+static TcDecision with_memory(const TcTerms *terms, TcDecision status) {
+    return terms->failed ? TC_DECIDED_NO_MEMORY : status;
+}
+
 TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
                                 TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared) {
     TcSortEntry *opened;
     size_t count;
     TcDecision status = tc_fresh_proof_scope(terms, claim, &opened, &count);
-    if (status != TC_DECIDED_ADMITTED) return status;
+    if (status != TC_DECIDED_ADMITTED) return with_memory(terms, status);
     TcOpenScope scope = {opened, count};
     TcTerm written;
     status = tc_open_premise_proof(terms, claim, scope, &written);
@@ -1541,11 +1547,11 @@ TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation,
         }
     }
     free(opened);
-    return status;
+    return with_memory(terms, status);
 }
 
-TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
-                            TcGoal goal, uint64_t *remaining, FILE *out) {
+static TcDecision answer_goal(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
+                              TcGoal goal, uint64_t *remaining, FILE *out) {
     TcOpenScope scope = {0};
     if (tc_goal_listing(goal) && !goal.readback && !goal.witness)
         return write_endpoints(terms, presentation, how, goal, remaining, out);
@@ -1584,6 +1590,11 @@ TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, con
         if (ferror(out)) status = TC_DECIDED_HOST_ERROR;
     }
     return status;
+}
+
+TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
+                            TcGoal goal, uint64_t *remaining, FILE *out) {
+    return with_memory(terms, answer_goal(terms, presentation, how, goal, remaining, out));
 }
 
 /* The public observations and the explorer share the same frontier.

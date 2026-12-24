@@ -1,0 +1,83 @@
+!(import! &self relay_memory)
+!(import! &self relay_model_reading)
+
+; A search interval is part of the mathematical request. A work budget
+; only limits what is produced. No finite interval licenses an unbounded
+; negative here, even if the enumerator says it finished.
+(= (detect:ask $revision $sig $laws $lit $lo $hi)
+   (if (and (check:valid-input $sig $laws) (and (cl:arity $lo) (cl:arity $hi)))
+     (if (and (> $lo 0) (<= $lo $hi))
+       (if (and (sp:closed ($revision $lit)) (cl:literal $sig $lit))
+         (ExistsTable $revision $sig (cl:pack $laws) $lit $lo $hi)
+         (Outside query))
+       (Outside interval))
+     (Outside problem)))
+(= (detect:roots $base $lit)
+   (cl:append (reading:unpack $base) (quote (($lit)))))
+(= (detect:begin (ExistsTable $r $sig $base $lit $lo $hi))
+   (Tables $sig (cl:pack (detect:roots $base $lit)) $hi $lo 0 ()))
+(= (detect:search $q $budget)
+   (case $q
+     (((ExistsTable $r $sig $base $lit $lo $hi)
+        (Evidence $q (fm:advance $budget (detect:begin $q))))
+      ($bad (Outside question)))))
+
+; A resumed frontier is a search suggestion. Its history cannot certify
+; exclusion unless every address + assignment replays against this input.
+(= (detect:resume $q $previous $budget)
+   (case $previous
+     (((Evidence $asked (Tables $s $cs $end $i $j $rev))
+        (if (== $q $asked)
+          (let (Tables $sig $base $hi $lo $zero $empty) (detect:begin $q)
+            (if (and (== ($sig $base $hi) ($s $cs $end))
+                     (and (cl:arity $i) (and (cl:arity $j) (cl:sequence $rev))))
+              (if (and (<= $lo $i) (and (<= $i $hi) (< $j (fm:capacity $sig $i))))
+                (Evidence $q (fm:advance $budget (Tables $s $cs $end $i $j $rev)))
+                (Rejected cursor))
+              (Rejected basis)))
+          (Rejected stale)))
+      ($bad (Rejected cursor)))))
+(= (detect:verify $sig $laws $lo $hi $result)
+   (case $result
+     (((Candidate (Model $size $f $p))
+        (case (fm:check $sig $laws (Model $size $f $p))
+          (((Satisfies $n)
+             (if (and (<= $lo $size) (<= $size $hi)) (Found $size $n) (Rejected size)))
+           ($bad (Rejected candidate)))))
+      ((Cover $rows)
+        (if (cl:sequence $rows)
+          (case (fm:replay $sig (cl:pack $laws) $hi $lo 0 0 $rows)
+            (((NoModel $seen) (Absent (Sizes $lo $hi) $seen))
+             ($bad (Rejected coverage))))
+          (Rejected format)))
+      ($bad (Rejected evidence)))))
+(= (detect:replay $q $packet)
+   (case ($q $packet)
+     ((((ExistsTable $r $sig $base $lit $lo $hi) (Evidence $asked $result))
+        (if (and (== $q $asked) (sp:closed $packet))
+          (if (== $q (detect:ask $r $sig (reading:unpack $base) $lit $lo $hi))
+            (case $result
+              (((Tables $s $cs $end $i $j $rev)
+                 (case (detect:resume $q $packet 0)
+                   (((Evidence $request $cursor) (Pending budget))
+                    ($bad $bad))))
+               ($done (detect:verify $sig (detect:roots $base $lit) $lo $hi $result))))
+            (Rejected question))
+          (Rejected stale)))
+      ($bad (Rejected packet)))))
+
+; Closure on the observable states is another adequate detector. Lift a
+; witness back to an actual source term; inspect *all* states on failure.
+(= (detect:observe $q $packet $p $truth)
+   (case (mem:replay $q $packet)
+     (((Verified $size $checks)
+        (let* (((Image (Observe $rev $sig $see $ls $ts) $names $raw $map $small $pairs) $packet)
+               ((Model $n $fn $pred) $small))
+          (if (and (obs:has $ts $p) (fm:entry $n truth $truth))
+            (let $hits (filter-atom (range-atom 0 $size) $i
+                         (== (fm:lookup $n $pred $p ($i)) $truth))
+              (if (== $hits ()) (Absent (Reachable $rev $p $truth) $size)
+                (let ($v $x) (index-atom $names (mem:back $map (car-atom $hits)))
+                  (Example $x))))
+            (Outside predicate))))
+      ($bad $bad))))

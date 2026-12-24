@@ -10,7 +10,8 @@
 ;   (Saying I N AFTER)     before what it has to say in the lines from I to N, and then AFTER
 ; BUDGET is its work for one question.
 (= (witness:next (Search $line $budget) $goal)
-   (let* (((Declared-by $kind $info $next) (search:read $line))
+   (let* (($_edition (if (== $line 1) (change-state! &lean:release (kernel:revision)) true))
+          ((Declared-by $kind $info $next) (search:read $line))
           ($_begin (lean:begin $budget)) ($after (Search $next $budget)))
      (case $goal
        (((Families $types $_records $_recs $_claims)
@@ -34,16 +35,74 @@
             (search:say $fields (Within $line $budget) $budget))))))
 
 (= (witness:next (Saying $i $n $after) $_goal)
-   (let* (($witness (lean:get &lean:lines $i)) ($next (+ $i 1)))
+   (let* (($witness (search:take $i $n)) ($next (+ $i 1)))
      (if (== $i $n) (Next $witness $after) (Next $witness (Saying $next $n $after)))))
+
+; The direct checker consumes a declaration's records in their issue
+; order. Keep the records in pages, so the state only retains pages
+; that still contain an unread record. Each step stores its rule
+; directly. The few other messages retain their tag and payload.
+(= (search:open-pages $i)
+   (change-state! &search:queue (Writing (integer:shift-right $i 14) (new-space) ())))
+
+(= (search:put $i $record)
+   (let* (((Writing $n $page $past) (get-state &search:queue))
+          ($number (integer:shift-right $i 14))
+          ($current (if (== $number $n) $page
+                        (let* (($next (new-space)) ($before (cons-atom $page $past))
+                               ($_move (change-state! &search:queue (Writing $number $next $before))))
+                          $next))))
+     (case $record
+       (((Step $step) (add-atom $current (Entry $i $step)))
+        ($_ (add-atom $current (Entry $i (Message $record))))))))
+
+(= (search:print $record)
+   (let* (($n (get-state &lean:line)) ($_store (search:put $n $record))
+          ($_next (change-state! &lean:line (+ $n 1))))
+     $n))
+
+(= (search:finish-pages)
+   (let (Writing $_index $last $past) (get-state &search:queue)
+     (change-state! &search:queue (reverse (cons-atom $last $past)))))
+
+(= (search:take $i $last)
+   (let* (($pages (get-state &search:queue)) ($page (car-atom $pages))
+          ($record (match $page (Entry $i $v) $v))
+          ($_drop (if (or (== $i $last) (== (% $i 16384) 16383))
+                      (change-state! &search:queue (cdr-atom $pages)) true)))
+     (case $record
+       (((Message $answer) $answer)
+        ($_ (Step $record))))))
 
 ; Say the steps of the proofs in an answer, and then the answer with the numbers of their
 ; lines. Each step is said once, as long as the tables last.
 (= (search:say $answer $after $budget)
-   (let* (($_lines (lean:renew (&lean:lines))) ($i (get-state &lean:line))
-          ($_left (lean:allow $budget "no-evidence")) ($last (search:in-lines $answer))
-          ($n (get-state &lean:line)) ($_last (lean:add &lean:lines $n $last)))
+   (let* (($i (get-state &lean:line)) ($_lines (search:open-pages $i))
+          ($_left (lean:allow $budget "no-evidence")) ($_prepare (search:prepare $after))
+          ($last (search:in-lines $answer))
+          ($n (get-state &lean:line)) ($_last (search:put $n $last))
+          ($_ready (search:finish-pages)) ($_release (search:retire $after)))
      (witness:next (Saying $i $n $after) ())))
+
+; A completed declaration has no more addresses to translate. Its
+; numeric lines stand on their own. Retire the same tables that
+; lean:begin would retire at the next declaration, before the checker
+; reads those lines. Keep them through an unfinished inductive block.
+(= (search:retiring $after)
+   (case $after
+     (((Search $_line $_budget) (> (get-state &lean:next) 600000))
+      ($_ false))))
+
+; Issuing the lines uses addresses to look up steps. Once the proof
+; has been found, the reverse index for compound steps can go first.
+; A leaf still has its original address, as do all the step records.
+(= (search:prepare $after)
+   (if (search:retiring $after)
+       (lean:renew (&lean:addresses &lean:operators &lean:replaced &lean:uses &lean:readbacks))
+       true))
+
+(= (search:retire $after)
+   (if (search:retiring $after) (lean:new-proof) true))
 
 (= (search:in-lines $x)
    (case $x
@@ -60,7 +119,28 @@
         ((JsonObject ($a $b))
          (let* ((true (lean:node $a $b)) ($_name (search:name $a $b))) (search:read $next)))))))
 
-(= (search:record $i) (let $text (match &search:lines (Line $i $text) $text) (json:parse $text)))
+; Reading advances through the export. Keep the current page until
+; the next one is requested. The declaration of an inductive block
+; is still available when its final generated goal is handled.
+(= (search:load $i $lines $left $page $past)
+   (case $lines
+     ((() (change-state! &search:input (InputPage 0 (reverse (cons-atom $page $past)))))
+      ((cons $line $rest)
+       (if (== $left 0)
+           (search:load $i $lines 16384 (new-space) (cons-atom $page $past))
+           (let $_stored (add-atom $page (Line $i $line))
+             (search:load (+ $i 1) $rest (- $left 1) $page $past)))))))
+
+(= (search:record $i)
+   (let* (((InputPage $n $pages) (get-state &search:input))
+          ($number (integer:shift-right $i 14))
+          ($remaining (if (== $n $number) $pages
+                          (let* ((true (== (+ $n 1) $number)) ($after (cdr-atom $pages))
+                                 ($_advance (change-state! &search:input (InputPage $number $after))))
+                            $after)))
+          ($page (car-atom $remaining)) ($text (match $page (Line $i $value) $value)))
+     (json:parse $text)))
+
 
 ; The kernel calls a name by a number of its own, and hears of it by its number in the file.
 (= (search:name (JsonPair $k $u) (JsonPair $m $v))
@@ -83,11 +163,45 @@
      (case $rule
        ((("NatLit" $n) (search:there-and-back ("NatExpand" $n)))
         (("StrLit" $s) (search:there-and-back ("StrExpand" $s)))
+        (("NatOp" $_op $ns) (search:integer-step $address $ns $premises))
         (("Family" $kind $_keys)
-         (let $is (lean:lines () (reverse $premises)) (lean:print (Laws $kind $is))))
+         (let $is (lean:lines () (reverse $premises)) (search:print (Laws $kind $is))))
         ($_ (let* (($is (lean:lines () $premises))
                    ($step (search:step $rule $premises $is)))
-              (lean:print (Step $step))))))))
+              (search:print (Step $step))))))))
+
+; A result is available as a hint only once its own line has been
+; issued. Each use still asks the reader to check an ordinary equation.
+(= (search:integer-step $address $ns $premises)
+   (let* (($is (lean:lines () $premises))
+          ($i (car-atom $is)) ($ms (reverse $ns))
+          ($operands (lean:each search:operand $ms))
+          ($step (if (search:inline-all $operands) (Compute $i $ms)
+                     (ComputeFrom $i $operands)))
+          ($line (search:print (Step $step)))
+          ($_register (case (collapse (lean:get &lean:numerals $address))
+                        ((($n) (let $_ (collapse (lean:put &search:numbers $n $line)) true))
+                         (() true)))))
+     $line))
+
+(= (search:inline-all $operands)
+   (if (== $operands ()) true
+       (if (search:inline (car-atom $operands)) (search:inline-all (cdr-atom $operands)) false)))
+
+(= (search:inline $operand)
+   (case $operand (((Literal $_n) true) ($_ false))))
+
+(= (search:operand $n)
+   (if (< $n 4294967296) (Literal $n)
+       (case (collapse (lean:get &search:numbers $n))
+         ((($i) (Result $i))
+          (() (case (collapse (lean:get &search:numbers (+ $n 1)))
+                ((($j) (Predecessor $j))
+                 (() (Literal $n)))))))))
+
+(= (search:successor $n)
+   (let $item (search:operand $n)
+     (if (search:inline $item) (Successor $n) (SuccessorFrom $item))))
 
 ; A literal is typed by its equation, there and back.
 (= (search:there-and-back $expansion)
@@ -124,17 +238,31 @@
               ((Split $_ij $rest) (lean:split 2 $is))
               ((Split $ks $end) (lean:split (- (size-atom $rest) 1) $rest)) ($k (car-atom $end)))
          (Field $f $i $j $ks $k)))
+      (("Octets" $xs) (Octets $xs (car-atom $is)))
+      (("ByteData") (cons-atom ByteData $is))
+      (("TextData") (cons-atom TextData $is))
       (("ProjBeta")
        (let* (($i (index-atom $is 0)) ($j (index-atom $is 1))
               ((Split $_ij $ks) (lean:split 2 $is)))
          (Project $i $j $ks)))
-      (("NatExpand" $n) (Successor $n))
-      (("NatOp" $_op $ns) (let* (($i (car-atom $is)) ($ms (reverse $ns))) (Compute $i $ms)))
+      (("NatExpand" $n) (search:successor $n))
       (("StrExpand" $s)
-       (let* (((Reduced $v $t $_p) (lean:expand-string $s)) ((Typed $_t $q) (lean:check $v $t))
+       (let* (((Reduced $v $t $_p) (lean:expand-string $s)) ((Typed $_t $q) (lean:fit (search:literal-type $v) $t))
               ($i (writer:line () $q))
               ($codes (foldl-atom (str:codepoint-values $s) () $xs $x (append $xs ($x)))))
          (Characters $codes $i))))))
+
+; The expansion of a string justifies its literal. A cached typing of
+; a list cell can come from specializing a function at that very
+; literal. Derive the applications from their leaves so that issuing
+; the expansion never asks for the literal it is meant to justify.
+(= (search:literal-type $e)
+   (case $e
+     (((App $f $x)
+       (let* (((Typed (Pi $a $b) $i) (lean:head (search:literal-type $f)))
+              ((Typed $_a $j) (lean:fit (search:literal-type $x) $a)))
+         (Typed ($b $x) (lean:save ("App") ($i $j)))))
+      ($_ (lean:infer $e)))))
 
 (= (search:bind $head ($_p (Under ($x) $_q)) ($i $j))
    (let $v (search:variable $x) (Bind $head $v $i $j)))
@@ -150,7 +278,7 @@
 
 ; ---- What this reader wants proved: that every declared type has a sort, and what it says
 ; itself that the lets claim.
-(= (writer:tables) (&lean:said &lean:node-variables))
+(= (writer:tables) (&lean:said &lean:node-variables &search:numbers))
 (= (writer:formation $t $budget)
    (let $_ (lean:allow $budget "formation") (lean:as-type $t)))
 (= (writer:lets $_us $_refs $claims $budget) (lean:prove-claims $claims $budget))
@@ -176,11 +304,23 @@
 (= (search:source $lines)
    (let* (($_tables (lean:source)) ($_names (lean:renew (&lean:kernel-names &lean:name-ids)))
           ($_line (change-state! &lean:line 0))
-          ($_none (remove-atom &search:lines (Line $_i $_text))))
-     (check:write &search:lines 0 $lines)))
+          ($_none (change-state! &search:input ())))
+     (search:load 0 $lines 16384 (new-space) ())))
 
 ; What the search says, written down if it is ALOUD. If it fails it has nothing to say.
 (= (witness:next (Found $aloud $state) $goal)
    (let* (((cons (Next $witness $rest) ()) (collapse (catch (witness:next $state $goal))))
           ($_said (if $aloud (println! $witness) true)))
-     (Next $witness (Found $aloud $rest))))
+     (Next $witness
+       (case $rest
+         (((Saying $i $last $after) (Published $aloud $i $last $after))
+          ($_ (Found $aloud $rest)))))))
+
+; A detached declaration has no more questions for the finder. Read
+; exactly one message until the next search state is reached. Keep
+; the same exception and cardinality check on the page lookup.
+(= (witness:next (Published $aloud $i $last $after) $_goal)
+   (let* (((cons $witness ()) (collapse (catch (search:take $i $last))))
+          ($_said (if $aloud (println! $witness) true)))
+     (Next $witness (if (== $i $last) (Found $aloud $after)
+                        (Published $aloud (+ $i 1) $last $after)))))
