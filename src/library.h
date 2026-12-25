@@ -81,6 +81,9 @@ typedef struct {
 typedef struct {
     Space *space;
     bool loading;
+    /* The transaction that has loaded it, by its number, until that is decided;
+     * 0: it is the program's (cetta_library_settle_files). */
+    uint64_t loader;
     /* How many source folders are open while the file is read. */
     uint32_t depth;
     char path[PATH_MAX];
@@ -487,6 +490,11 @@ Space *cetta_library_import_execution_space(const CettaLibraryContext *ctx,
 Space *cetta_library_logical_module_space(CettaLibraryContext *ctx, Space *space);
 /* The space that a file is loaded into while SPACE holds what it is to be, or NULL. */
 Space *cetta_library_loaded_into(const CettaLibraryContext *ctx, const Space *space);
+/* TRANSACTION is over, and the caller holds the world.  The files it has loaded are now
+ * what INTO has loaded, the transaction around it, or the program for 0, which every
+ * step is told that has asked for one; where it does not STAND they are not loaded. */
+void cetta_library_settle_files(CettaLibraryContext *ctx, uint64_t transaction,
+                                uint64_t into, bool stands);
 
 bool cetta_library_register_module(CettaLibraryContext *ctx, const char *path,
                                    Arena *eval_arena, Arena *persistent_arena,

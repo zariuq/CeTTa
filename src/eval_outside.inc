@@ -404,6 +404,21 @@ uint64_t eval_transaction_number(uint64_t *outermost) {
     return transaction ? transaction->number : 0u;
 }
 
+uint64_t eval_transaction_loads(void) {
+    PettaEvalTransaction *transaction = petta_eval_open_transaction();
+    if (!transaction)
+        return 0u;
+    transaction->loads = true;
+    return transaction->number;
+}
+
+bool eval_transaction_around(uint64_t number) {
+    const PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    while (transaction && transaction->number != number)
+        transaction = transaction->parent;
+    return transaction != NULL;
+}
+
 bool eval_once_over(CettaOutsideLetGo *let_go, void *context, uint64_t subject) {
     PettaEvalTransaction *transaction =
         petta_eval_outermost_transaction(petta_eval_open_transaction());

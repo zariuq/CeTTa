@@ -41,6 +41,7 @@ FRAME = """!(import! &self (library fs))
 !(collapse (hyperpose ((step) (other))))
 """
 FIXTURE = f"{Path(__file__).parent.parent}/petta/fixtures/outside_answers.pl"
+PARTS = Path(__file__).parent.parent / "waiting/parts"
 TOKENS = "!(add-atom &s (tok 1))\n!(add-atom &s (tok 2))\n!(add-atom &s (one 1))\n!(add-atom &s (cap 5))"
 ACTING = TOKENS + """
 (= (acting $left)
@@ -283,6 +284,26 @@ BOTH = WORKERS + """
 !(let $began (current-time)
    (let $all (collapse (hyperpose (BRANCHES)))
      (println! (ended $all in (if (< (- (current-time) $began) 5) time (- (current-time) $began))))))"""
+LOADS = """!(import! &self (library fs))
+!(import! &self (library io))
+(= (until $sign $left)
+   (if (== $left 0) never
+       (if (fs:exists $sign) seen (progn (io:sleep 5) (until $sign (- $left 1))))))
+(= (loads) (transaction (progn (import! &self parts/FILE) SIGN (until CHANGED 4000) THEN)))
+(= (other) (let $_ WAIT (progn OTHER (fs:append-text CHANGED "x") other)))
+!(collapse (hyperpose ((loads) (other))))
+!(msort (collapse (match &self (row $x) $x)))
+!(length (collapse (match &shelf (another) once)))"""
+
+
+def loads(file, other, then="ended", quiet=False):
+    """A transaction loads FILE, and does what THEN says once another branch has done OTHER.
+    QUIET: it does nothing outside."""
+    text = LOADS.replace("SIGN", "()" if quiet else '(fs:append-text READ "x")')
+    text = text.replace("WAIT", "(io:sleep 200)" if quiet else "(until READ 4000)")
+    return text.replace("FILE", file).replace("OTHER", other).replace("THEN", then).replace("parts", str(PARTS))
+
+
 TRIES = WORKERS + """
 (= (tries $n) (let $_ (fs:append-text NOTES (atom_concat $n "\\n")) (if (== $n 2) ok no)))
 """
@@ -387,6 +408,28 @@ PROGRAMS = {
 (= (comes) (let* (($_ (until READ 4000)) ($_ (io:sleep 100)) ($_ (add-atom &jobs (job 2)))) came))
 !(collapse (hyperpose ((finds) (comes))))
 !(collapse (get-atoms &jobs))""", r"^\(\(did 2\) came\)\n\(\(job 1\)\)$", ["1", "2"]),
+    # A file that another branch has loaded meanwhile is loaded: the step begins again, and
+    # has loaded nothing.
+    "a file that it has loaded is loaded by another": (
+        loads("rows", "(import! &self parts/rows)"), r"^\(ended other\)\n\(1 2 3 40\)\n1$", []),
+    "a file that it has loaded is loaded by another transaction": (
+        loads("rows", "(transaction (import! &self parts/rows))"), r"^\(ended other\)\n\(1 2 3 40\)\n1$", []),
+    "a file that it has loaded is loaded by a file": (
+        loads("rows", "(transaction (import! &self parts/both))"), r"^\(ended other\)\n\(1 2 3 5 40\)\n1$", []),
+    # Such a file leaves nothing in the space that would tell it so.
+    "a file that says something, which it has loaded, is loaded by another": (
+        loads("says", "(import! &self parts/says)", quiet=True), r"\A\(loaded now\)\n(true\n)*\(ended other\)\n\(\)\n0$", []),
+    "a file that says something, which it has loaded, is loaded by another transaction": (
+        loads("says", "(transaction (import! &self parts/says))", quiet=True),
+        r"\A\(loaded now\)\n(true\n)*\(ended other\)\n\(\)\n0$", []),
+    # What the file has read there is read by the step.
+    "what a file has read, which it has loaded, is changed by another": (
+        loads("notes", "(add-atom &self (row 9))", "(collapse (match &self (noted $rows) $rows))"),
+        r"^\(\(\(9\)\) other\)\n\(9\)\n0$", []),
+    # What it has loaded nobody else finds before it stands.
+    "a file that it has loaded is loaded by another, and it fails": (
+        loads("rows", "(transaction (import! &self parts/rows))", "(empty)"),
+        r"^\(other\)\n\(1 2 3 40\)\n1$", []),
     # Whoever takes the same waits as long as it takes: each is taken once.
     "work of more than a second": ("""!(import! &self (library fs))
 !(import! &self (library io))

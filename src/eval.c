@@ -79762,6 +79762,8 @@ typedef struct PettaEvalTransaction {
     EvalAsking *asking_around;
     size_t parted;          /* 1 + the entry of OUTSIDE that it went past, or 0 */
     bool stopped;           /* it has been told, and so did not act */
+    bool loads;             /* a file is loaded in it (eval_transaction_loads) */
+    uint64_t next_space;    /* the first space made since it began */
     CettaClaim *claim;      /* what others leave as it is meanwhile, or NULL */
     bool (*landed)(void *context);  /* CettaTransformSteps.commit */
     void *landed_context;
@@ -80995,6 +80997,19 @@ static Space *petta_eval_transaction_clone_local_space(
     return working;
 }
 
+/* SPACE, or the space that stands in its place while a file is loaded into it. */
+static Space *petta_eval_loading_space(Space *space) {
+    return cetta_library_import_execution_space(g_library_context, space);
+}
+
+/* Whether a file is loaded into its space by way of SPACE since TRANSACTION began, which
+ * then has made SPACE and needs no copy of it. */
+static bool petta_eval_transaction_loads_into(const PettaEvalTransaction *transaction,
+                                              const Space *space) {
+    return space_instance_id(space) >= transaction->next_space &&
+        cetta_library_loaded_into(g_library_context, space) != NULL;
+}
+
 /* Public values identify the same resource at every nesting depth. A child
  * snapshots its parent's current view and commits to that immediate parent,
  * rather than publishing a canonical identity's changes past an outer undo. */
@@ -81005,12 +81020,13 @@ static Space *petta_eval_transaction_clone_space(
     /* What can only be read nobody changes: it is its own copy. */
     if (space_is_read_only(space))
         return space;
+    space = petta_eval_loading_space(space);
     PettaEvalTransactionSpace *current =
         petta_eval_transaction_space_by_working(transaction, space);
     if (!current)
         current = petta_eval_transaction_space_by_original(transaction, space);
     if (current)
-        return current->working;
+        return petta_eval_loading_space(current->working);
     Space *identity = space;
     for (PettaEvalTransaction *at = transaction; at; at = at->parent) {
         PettaEvalTransactionSpace *entry =
@@ -81031,7 +81047,9 @@ static Space *petta_eval_transaction_clone_space(
         PettaEvalTransactionSpace *entry =
             petta_eval_transaction_space_by_original(at, identity);
         view = entry ? entry->working
+            : petta_eval_transaction_loads_into(at, view) ? view
             : petta_eval_transaction_clone_local_space(at, view, identity);
+        view = petta_eval_loading_space(view);
     }
     petta_eval_transaction_stack_free(&parents);
     return view;
@@ -81541,6 +81559,21 @@ static void petta_eval_step_give_names(PettaEvalTransaction *step) {
 static void petta_eval_transaction_settle_clauses(PettaEvalTransaction *transaction,
                                                   bool stands);
 
+/* TRANSACTION is over, and what it has loaded is loaded for whoever comes after it, or for
+ * nobody unless it STANDS. */
+static void petta_eval_transaction_settle_files(PettaEvalTransaction *transaction,
+                                                bool stands) {
+    if (!transaction->loads)
+        return;
+    CETTA_SCOPED_SHARED_TRANSITION(settling);
+    PettaEvalTransaction *around = transaction->parent;
+    if (stands && around)
+        around->loads = true;
+    cetta_library_settle_files(g_library_context, transaction->number,
+                               stands && around ? around->number : 0u, stands);
+    transaction->loads = false;
+}
+
 static void petta_eval_transaction_destroy(
     PettaEvalTransaction *transaction) {
     if (!transaction)
@@ -81549,6 +81582,7 @@ static void petta_eval_transaction_destroy(
     space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
     petta_eval_transaction_do(transaction, transaction->number);
+    petta_eval_transaction_settle_files(transaction, false);
     free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
@@ -81896,6 +81930,7 @@ static bool petta_eval_transaction_begin(
     memset(transaction, 0, sizeof(*transaction));
     static _Atomic uint64_t last;
     transaction->number = atomic_fetch_add_explicit(&last, 1u, memory_order_relaxed) + 1u;
+    transaction->next_space = space_next_instance_id();
     transaction->program = eval_context->library_context
         ? eval_context->library_context->petta_program
         : (g_library_context ? g_library_context->petta_program : NULL);
@@ -82504,7 +82539,7 @@ static bool petta_eval_machine_transaction_commit(
          * nothing has its moment where it sees that it was told nothing. */
         bool holds = petta_eval_step_writes(transaction, &outside) ||
             transaction->state_len || petta_eval_step_states(transaction) ||
-            transaction->landed;
+            transaction->loads || transaction->landed;
         if (!holds)
             petta_eval_transaction_tell_changes(transaction);
         else if (!petta_eval_step_hold_in_turn(&shared_publication, transaction))
@@ -82809,6 +82844,7 @@ static bool petta_eval_machine_transaction_commit(
     for (PettaEvalCommitEpochRequest *request = transaction->commit_epochs;
          request; request = request->next)
         cetta_work_commit_epoch_publish(request->receipt, space_read_token(request->source));
+    petta_eval_transaction_settle_files(transaction, true);
     if (transaction->landed && !transaction->landed(transaction->landed_context))
         eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
     eval_context->transaction = transaction->context_previous;

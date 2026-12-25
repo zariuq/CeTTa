@@ -701,6 +701,11 @@ bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space 
 /* The transaction that the caller is in, and the outermost one around it, by number: what
  * begins later has a greater one, and what begins again keeps its own.  0: there is none. */
 uint64_t eval_transaction_number(uint64_t *outermost) __attribute__((weak));
+/* The number of the transaction that the caller is in, or 0, which has a file loaded in it
+ * from now on: it tells how it has ended (cetta_library_settle_files). */
+uint64_t eval_transaction_loads(void) __attribute__((weak));
+/* Whether the caller is in the transaction with this NUMBER, or in one inside it. */
+bool eval_transaction_around(uint64_t number) __attribute__((weak));
 /* LET_GO is called after all of those, once the outermost transaction is over, however it
  * has ended and however often it had to start again. */
 bool eval_once_over(CettaOutsideLetGo *let_go, void *context,
