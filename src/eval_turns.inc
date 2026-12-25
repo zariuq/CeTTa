@@ -68,9 +68,10 @@ static EvalTurnGiven eval_give_turn(TermUniverse *universe, Space *space,
     WaitingTurn turn;
     if (!waiting_turn_begin(&turn, universe))
         return EVAL_TURN_NONE;
-    /* What it reads is let go with it. */
-    TermUniverseDecodeHolder reads = TERM_UNIVERSE_DECODE_HOLDER_INIT;
-    term_universe_decode_holder_push(&reads);
+    /* What it reads is let go with it: whoever keeps something of the turn
+     * has a copy. */
+    TERM_UNIVERSE_DECODE_RUN_SCOPE(reads);
+    TermUniverseDecodeMark nothing_read = term_universe_decode_mark_now();
     term_universe_decode_top_level_begin(universe);
     Arena arena;
     arena_init_detached(&arena);
@@ -81,7 +82,7 @@ static EvalTurnGiven eval_give_turn(TermUniverse *universe, Space *space,
     EvalTurnsThen then = eval_turn_told(&outcome, keep, observe, context);
     eval_outcome_free(&outcome);
     arena_free(&arena);
-    term_universe_decode_holder_pop(&reads);
+    term_universe_decode_restore(nothing_read);
     eval_release_temporary_spaces();
     return then == EVAL_TURNS_GO_ON ? EVAL_TURN_GIVEN : EVAL_TURN_STOPS;
 }
@@ -154,8 +155,8 @@ static void eval_turns_give(EvalTask *task) {
     atomic_store_explicit(&turns->given, true, memory_order_relaxed);
     Registry *names = eval_team_names(), *states = g_petta_worker_named_state;
     g_petta_worker_named_state = turns->states;
-    TermUniverseDecodeHolder reads = TERM_UNIVERSE_DECODE_HOLDER_INIT;
-    term_universe_decode_holder_push(&reads);
+    TERM_UNIVERSE_DECODE_RUN_SCOPE(reads);
+    TermUniverseDecodeMark nothing_read = term_universe_decode_mark_now();
     EvalOutcome outcome;
     eval_outcome_init(&outcome);
     HyperposeStorageOwner *storage = names ? hyperpose_storage_owner_new() : NULL;
@@ -180,9 +181,9 @@ static void eval_turns_give(EvalTask *task) {
     if (eval_turn_failed(&outcome))
         eval_turns_tell(turns, &outcome);
     eval_outcome_free(&outcome);
-    term_universe_decode_holder_pop(&reads);
     if (storage)
         hyperpose_storage_owner_release(storage);
+    term_universe_decode_restore(nothing_read);
     g_petta_worker_named_state = states;
 }
 
