@@ -31700,8 +31700,13 @@ test-petta-body-policy-arity: $(BIN) tests/petta/body_policy_arity_local.metta t
 # passes a value when some answer of its test is true and stops at the first
 # value that fails.  foldall folds its generator's answers as the values they
 # are, runs a match, a let or a let* inside the fold, and evaluates the
-# arguments of any other generator before it.  The expected answers are
-# SWI-PeTTa's.
+# arguments of any other generator before it.  A call with too many or too few
+# operands, a space, a predicate and the template of a query read a value as
+# one; so does a query that a collapse answers as a whole, where a value that
+# reads as a write would otherwise write; and the body of a function does with
+# what is given to it and what it found around it.  A call written in the
+# pattern of a let or a case is evaluated under a match and over a list too.
+# The expected answers are SWI-PeTTa's.
 test-petta-semantics: test-petta-value-stays-a-value
 test-petta-value-stays-a-value: $(BIN) tests/petta/value_stays_a_value.metta tests/petta/value_stays_a_value.expected
 	@set -e; \

@@ -340,6 +340,53 @@ static bool petta_is_directive(const Atom *atom) {
 }
 /* An explicit host invocation enters with values, independently of source plans. */
 static __thread const Atom *g_petta_value_invocation_atom = NULL;
+/* A call that the search machine has handed over, and what it says of its operands
+ * (PettaMachineOptionalServices.handing_over).  The values of variables are in their places by
+ * then and look like calls. */
+typedef struct {
+    const Atom *call;
+    const Atom *written; /* NULL: nothing is known */
+    bool computed;
+    bool given_back;
+} PettaHandedCall;
+static __thread PettaHandedCall g_petta_handed_call;
+
+static bool petta_plan_node_is_call(const PettaPlanNode *node) {
+    return node->contains_call || node->role == PETTA_PLAN_STATIC_CALL ||
+        node->role == PETTA_PLAN_DYNAMIC_CALL;
+}
+
+static bool petta_call_is_handed_over(const Atom *call) {
+    return call && call == g_petta_handed_call.call && g_petta_handed_call.written;
+}
+
+/* Whether element INDEX of the call handed over is a value.  A value is never evaluated again. */
+static bool petta_handed_value_at(CettaExprIndex index) {
+    if (g_petta_handed_call.computed ||
+        g_petta_handed_call.written->expr.elems[index]->kind == ATOM_VAR)
+        return true;
+    const PettaPlanNode *operand = g_petta_source_plan_atom == g_petta_handed_call.call
+        ? petta_plan_child(g_petta_source_plan, index) : NULL;
+    return operand && !petta_plan_node_is_call(operand);
+}
+
+static bool petta_handed_operands_are_values(const Atom *call) {
+    for (CettaExprIndex i = 1u; i < call->expr.len; ++i)
+        if (!petta_handed_value_at(i))
+            return false;
+    return true;
+}
+
+/* Whether OPERAND, an operand of the call handed over, is a value. */
+static bool petta_is_handed_value(const Atom *operand) {
+    const Atom *call = g_petta_handed_call.call;
+    if (!petta_call_is_handed_over(call))
+        return false;
+    for (CettaExprIndex i = 1u; i < call->expr.len; ++i)
+        if (call->expr.elems[i] == operand)
+            return petta_handed_value_at(i);
+    return false;
+}
 
 static bool eval_root_invocation_has_values(const Atom *call) {
     return call && call == g_petta_value_invocation_atom &&
@@ -469,7 +516,7 @@ static void petta_source_plan_scope_enter(
 
 static const PettaPlanNode *petta_eval_translation_plan_current(
     CettaLibraryContext *library_context,
-    Space *space, Atom *expression,
+    Space *space, Atom *expression, const Atom *opened,
     const Arena *const *source_arenas, size_t source_arena_count);
 static bool active_builtin_allowed(const char *syntax_name);
 static bool active_builtin_symbol_allowed(SymbolId head);
@@ -23041,7 +23088,8 @@ static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
            transported from its enclosing source occurrence. */
         const Arena *sources[] = {&branch->storage->persistent_arena};
         execution_plan = petta_eval_translation_plan_current(
-            run->lent.library_context, branch->space, branch->branch, sources, 1u);
+            run->lent.library_context, branch->space, branch->branch, NULL,
+            sources, 1u);
         if (!execution_plan) {
             branch->completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
             branch->execution_finished = true;
@@ -29488,9 +29536,10 @@ static Space *resolve_space_operand(Space *s, Arena *a, Atom *space_expr,
                 EVAL_CONTEXT_ROLE_SELF,sp);
         return sp;
     }
-    /* A PeTTa symbol is its own value. */
-    if (direct->kind == ATOM_SYMBOL &&
-        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+    /* A PeTTa symbol is its own value, and so is what the machine hands over as one. */
+    if ((direct->kind == ATOM_SYMBOL &&
+         eval_current_language_id() == CETTA_LANGUAGE_PETTA) ||
+        petta_is_handed_value(space_expr))
         return NULL;
 
     ResultSet rs;
@@ -47258,6 +47307,17 @@ static void eval_for_caller(Space *s, Arena *a, Atom *type, Atom *atom, int fuel
     outcome_set_free(&inner);
 }
 
+/* The answers of an operand that an operation computes by itself: what it evaluates to, or the
+ * operand where the machine has handed it over as a value.  WRITTEN is the operand in the call,
+ * OPERAND the same read through ENV. */
+static void eval_operand(Space *s, Arena *a, const Atom *written, Atom *operand, int fuel,
+                         const Bindings *env, OutcomeSet *os) {
+    if (petta_is_handed_value(written))
+        outcome_set_add(os, operand, env);
+    else
+        eval_for_caller(s, a, NULL, operand, fuel, env, true, os);
+}
+
 /* An effective prefix synthesized by the caller remains live while the
  * nested evaluator runs and is read again when its outcomes are published.
  * Register that owned carrier explicitly; otherwise a moving collection in
@@ -59330,8 +59390,19 @@ query_done:
             outcome_set_free(&tuples);
             return true;
         }
+        /* No operation has taken the call as it is written.  Its operands are computed by the
+         * machine, which tells a value from a call; a call over values is what it is. */
+        bool handed_over = petta_call_is_handed_over(atom) &&
+            atom->expr.elems[0]->kind == ATOM_SYMBOL;
+        if (handed_over && !petta_handed_operands_are_values(atom)) {
+            g_petta_handed_call.given_back = true;
+            outcome_set_free(&tuples);
+            return true;
+        }
         Atom *dispatch_continuation_atoms[2] = {atom, etype};
-        if (head_ready && eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
+        if (handed_over) {
+            rb_set_add(&tuples, atom, &empty_ctx);
+        } else if (head_ready && eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
             __attribute__((cleanup(eval_gc_external_owner_guard_leave)))
             EvalGcExternalOwnerGuard borrowed_heads = {0};
             eval_gc_external_owner_guard_enter(&borrowed_heads);
@@ -79751,6 +79822,8 @@ typedef struct {
     /* The key of the distinct snapshot collection under way, taken by the
      * native query it asks for (CettaNativeQuery.distinct_key). */
     Atom *distinct_key;
+    /* The call handed over next (g_petta_handed_call), and whether the last one came back. */
+    PettaHandedCall handed;
 } PettaEvalMachineContext;
 
 static PettaTransactionCatalog *petta_eval_private_catalog(void *raw, const Space *space) {
@@ -83016,8 +83089,8 @@ static bool petta_eval_machine_tabled_relation_guarded(
 
 /* Whether the guard admits CALL, an application whose head is an
  * expression, by what applying the head runs.  A lambda runs its body with
- * its parameters bound to the arguments' values, and the machine reaches
- * the body's occurrences with no plan, so no guard reads them: the call is
+ * its parameters bound to the arguments' values, and no relation of the
+ * program stands for that body, so no guard was asked about it: the call is
  * admitted when the table-safety scan proves the body free of effects
  * (petta_program_unplanned_term_effect_free).  Given fewer arguments than
  * its parameters, it runs nothing: the application is a partial value.
@@ -84819,7 +84892,7 @@ static bool petta_eval_machine_candidate_snapshot_lease(
 
 static const PettaPlanNode *petta_eval_translation_plan_current(
         CettaLibraryContext *library_context,
-        Space *space, Atom *expression,
+        Space *space, Atom *expression, const Atom *opened,
     const Arena *const *source_arenas, size_t source_arena_count) {
     if (!library_context || !library_context->petta_program ||
         !space || !expression) {
@@ -84839,6 +84912,7 @@ static const PettaPlanNode *petta_eval_translation_plan_current(
     PettaTranslationEnvironment environment = {
         .source_arenas = source_arenas,
         .source_arena_count = source_arena_count,
+        .opened = opened,
         .host_identity = library_context,
         .foreign_instance = foreign.instance_id,
         .foreign_revision = foreign.revision,
@@ -84852,8 +84926,8 @@ static const PettaPlanNode *petta_eval_translation_plan_current(
         library_context->petta_program, space, expression, &environment);
 }
 
-static const PettaPlanNode *petta_eval_machine_translate_source(
-        void *context, Space *space, Atom *expression,
+static const PettaPlanNode *petta_eval_machine_translate_opened(
+        void *context, Space *space, Atom *expression, const Atom *closed,
     const Arena *const *source_arenas, size_t source_arena_count) {
     PettaEvalMachineContext *eval_context = context;
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
@@ -84861,7 +84935,15 @@ static const PettaPlanNode *petta_eval_machine_translate_source(
         return NULL;
     }
     return petta_eval_translation_plan_current(
-        eval_context->library_context, space, expression, source_arenas, source_arena_count);
+        eval_context->library_context, space, expression, closed,
+        source_arenas, source_arena_count);
+}
+
+static const PettaPlanNode *petta_eval_machine_translate_source(
+        void *context, Space *space, Atom *expression,
+    const Arena *const *source_arenas, size_t source_arena_count) {
+    return petta_eval_machine_translate_opened(
+        context, space, expression, NULL, source_arenas, source_arena_count);
 }
 
 static PettaSpecializeResult petta_eval_machine_prepare_call(
@@ -86829,12 +86911,20 @@ static bool petta_eval_machine_evaluate_host(
                                  delay ? delay->service : NULL);
     CettaCount published = outcomes ? outcomes->len : 0u;
     PettaEvalMachineContext *machine_context = context;
+    const PettaHandedCall handed_before = g_petta_handed_call;
+    g_petta_handed_call = machine_context
+        ? machine_context->handed : (PettaHandedCall){0};
+    g_petta_handed_call.call = expression;
     PettaEvalHostScope scope = {0};
     petta_eval_host_scope_enter(
         &scope, machine_context ? machine_context->transaction : NULL, space);
     bool evaluated = petta_eval_machine_evaluate_host_body(
         context, space, arena, expression, environment, outcomes, end);
     petta_eval_host_scope_leave(&scope);
+    if (machine_context)
+        machine_context->handed = (PettaHandedCall){
+            .given_back = evaluated && g_petta_handed_call.given_back};
+    g_petta_handed_call = handed_before;
     if (!petta_eval_export_outcomes(arena, outcomes, published))
         evaluated = false;
     if (evaluated && outcomes)
@@ -86875,6 +86965,7 @@ static bool petta_eval_machine_evaluate_host_body(
             host_expression != expression)
             petta_source_plan_scope_enter(
                 &rebind_plan_scope, g_petta_source_plan, host_expression);
+        g_petta_handed_call.call = host_expression;
     }
 
     SymbolId host_head =
@@ -87817,6 +87908,39 @@ static Atom *petta_native_query_inline(Space *root, Arena *arena,
     return petta_native_query_inline_as(root, arena, call, false);
 }
 
+static bool petta_native_region_head_calls(Space *root, SymbolId head) {
+    return petta_program_head_may_call(root, head, eval_admitted_rule_forms());
+}
+
+/* Whether PATTERN, a let's, is data.  PeTTa runs the calls written in it
+ * before it meets the value; a pattern matched in a space, or against a
+ * list's atoms, is read as it stands.  An application headed by a variable
+ * is data while nothing has bound the variable: the query's own have no
+ * value yet, but for those that the patterns of QUERY, the chain of matches
+ * around the let, bind (NULL where there is none). */
+static bool petta_native_region_pattern_is_data(Space *root, Atom *pattern,
+                                                Atom *query, uint32_t depth) {
+    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
+        return true;
+    if (depth > 64u)
+        return false;
+    Atom *head = pattern->expr.elems[0];
+    if (head->kind == ATOM_SYMBOL &&
+        petta_native_region_head_calls(root, atom_symbol_current_id(head)))
+        return false;
+    for (Atom *at = query; head->kind == ATOM_VAR && at &&
+             petta_native_query_is_match(at); at = at->expr.elems[3]) {
+        if (atom_mentions_var(at->expr.elems[2], head->var_id))
+            return false;
+    }
+    for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
+        if (!petta_native_region_pattern_is_data(root, pattern->expr.elems[i],
+                                                 query, depth + 1u))
+            return false;
+    }
+    return true;
+}
+
 /* Whether ATOM, evaluated, answers itself: a variable, which holds a
  * value and is not evaluated again; an atom answered as it is; or an
  * expression whose head nothing defines (no equation, intrinsic, declared
@@ -87834,14 +87958,8 @@ static bool petta_native_region_answers_itself(Space *root, Atom *atom,
         space_has_dependencies(root))
         return false;
     SymbolId head = atom_symbol_current_id(atom->expr.elems[0]);
-    if (petta_program_head_is_intrinsic(head) ||
-        petta_native_query_defined(root, head) ||
-        space_head_declares_type(root, head) ||
-        ((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
-         space_directional_rules_may_match_known_head(root, head)) ||
-        (__builtin_expect(space_may_have_equational_aliases(root), 0) &&
-         (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-         space_alias_head_affected_slow(root, head)))
+    if (petta_native_region_head_calls(root, head) ||
+        space_head_declares_type(root, head))
         return false;
     for (CettaExprIndex i = 1u; i < atom->expr.len; i++) {
         if (!petta_native_region_answers_itself(root, atom->expr.elems[i],
@@ -87885,16 +88003,10 @@ static bool petta_native_query_head_inert(void *context,
     if (hdr->tag != ATOM_SYMBOL)
         return false;
     SymbolId head = hdr->sym_or_head;
-    return !petta_program_head_is_intrinsic(head) &&
-        petta_semantics_form(head) == PETTA_FORM_NONE &&
+    return petta_semantics_form(head) == PETTA_FORM_NONE &&
         !is_grounded_op(head) &&
-        !petta_native_query_defined(root, head) &&
-        !space_head_declares_type(root, head) &&
-        !((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
-          space_directional_rules_may_match_known_head(root, head)) &&
-        !(__builtin_expect(space_may_have_equational_aliases(root), 0) &&
-          (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-          space_alias_head_affected_slow(root, head));
+        !petta_native_region_head_calls(root, head) &&
+        !space_head_declares_type(root, head);
 }
 
 /* ATOM with VALUE for the variable VAR, every other variable kept. */
@@ -88431,8 +88543,8 @@ static Atom *petta_native_region_destructured(Arena *arena, Atom *match,
 /* G9: `(match S Q[$x] ... (let P $x B))`, the innermost template of a chain
  * of nested matches destructuring $x, which occurs once in the patterns and
  * nowhere else in the query: P in the pattern, B the template.  PeTTa's let
- * unifies P with $x's value, the atom's part at $x, as matching P in that
- * place does.  NULL when no such let is there. */
+ * unifies P, which is data, with $x's value, the atom's part at $x, as
+ * matching P in that place does.  NULL when no such let is there. */
 static Atom *petta_native_region_destructure(Space *root, Arena *arena,
                                              Atom *query) {
     Atom *inner = query;
@@ -88458,7 +88570,9 @@ static Atom *petta_native_region_destructure(Space *root, Arena *arena,
     }
     if (in_patterns != 1u ||
         petta_native_region_occurrences(let->expr.elems[1], var) ||
-        petta_native_region_occurrences(let->expr.elems[3], var))
+        petta_native_region_occurrences(let->expr.elems[3], var) ||
+        !petta_native_region_pattern_is_data(root, let->expr.elems[1], query,
+                                             0u))
         return NULL;
     return petta_native_region_destructured(arena, query, var,
                                             let->expr.elems[1],
@@ -90681,6 +90795,10 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
         if (transformed != CETTA_NATIVE_QUERY_DECLINED)
             return transformed;
     }
+    /* From here on the query is read, and rewritten, as it is spelled. */
+    if (petta_plan_holds_call_as_value(root, eval_admitted_rule_forms(),
+                                       query, plan))
+        return CETTA_NATIVE_QUERY_DECLINED;
     /* A frontier of a relaxation runs as one loop
      * (petta_relaxation_region_run). */
     if (context) {
@@ -90742,6 +90860,9 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
             PETTA_MACHINE_HOST_READY_OVERRIDE)
         return CETTA_NATIVE_QUERY_DECLINED;
     bool listed = petta_native_query_listed(query);
+    if (listed && !petta_native_region_pattern_is_data(
+                      root, query->expr.elems[1], NULL, 0u))
+        return CETTA_NATIVE_QUERY_DECLINED;
     /* A list spread over a match, `(let PAT (superpose (R...)) (match S P
      * T))`: its atoms, each `(listed-atom R)` in a bag of their own, joined
      * with the match as nested legs (petta_listed_match_run). */
@@ -91848,6 +91969,25 @@ static Atom *petta_eval_machine_take_raised(void *context) {
     return petta_eval_take_raise();
 }
 
+static void petta_eval_machine_handing_over(
+    void *context, const Atom *written, bool computed) {
+    PettaEvalMachineContext *owner = context;
+    if (owner)
+        owner->handed = (PettaHandedCall){
+            .written = written && written->kind == ATOM_EXPR &&
+                    eval_current_language_id() == CETTA_LANGUAGE_PETTA ? written : NULL,
+            .computed = computed,
+        };
+}
+
+static bool petta_eval_machine_given_back(void *context) {
+    PettaEvalMachineContext *owner = context;
+    bool given_back = owner && owner->handed.given_back;
+    if (owner)
+        owner->handed = (PettaHandedCall){0};
+    return given_back;
+}
+
 static const PettaMachineOptionalServices petta_eval_optional_services = {
     .translator_rule_set = petta_eval_machine_translator_rule_set,
     .tabled_relation_set = petta_eval_machine_tabled_relation_set,
@@ -91855,6 +91995,9 @@ static const PettaMachineOptionalServices petta_eval_optional_services = {
     .tabled_relation_join_set = petta_eval_machine_tabled_relation_join_set,
     .transform_open = petta_eval_machine_transform_open,
     .take_raised = petta_eval_machine_take_raised,
+    .handing_over = petta_eval_machine_handing_over,
+    .given_back = petta_eval_machine_given_back,
+    .translate_opened = petta_eval_machine_translate_opened,
 };
 
 static bool petta_eval_machine_evaluate_planned_host(
@@ -108724,7 +108867,7 @@ static void petta_transform_template_prepare(PettaEvalMachineContext *owner,
     if (space->overlay_base || space_has_dependencies(space))
         return;
     const PettaPlanNode *node = petta_eval_translation_plan_current(
-        owner->library_context, space, body, NULL, 0u);
+        owner->library_context, space, body, NULL, NULL, 0u);
     if (!node)
         return;
     if (!petta_plan_match_template_is_single_data_answer(node) ||
@@ -112695,7 +112838,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_case_dispatch(
                 EvalGcOutcomeSuspension source_suspension = {0};
                 eval_gc_outcome_suspension_begin(
                     &source_suspension, caller_root, os, &scrut);
-                eval_for_caller(s, a, NULL, scrutinee, fuel, CURRENT_ENV, true, &scrut);
+                eval_operand(s, a, expr_arg((*call), 0), scrutinee, fuel, CURRENT_ENV, &scrut);
             }
             /* switch takes its scrutinee as an evaluated argument: an error
              * there is the switch's answer, as an argument error is any call's. */
@@ -113960,8 +114103,8 @@ static __attribute__((noinline)) MettaDispatchResult metta_state_dispatch(
             EvalGcOutcomeSuspension suspension = {0};
             eval_gc_outcome_suspension_begin(&suspension, caller_root, os,
                                              &inner);
-            eval_for_caller(s, a, NULL, expr_arg((*call), 0), fuel, CURRENT_ENV,
-                            true, &inner);
+            eval_operand(s, a, expr_arg((*call), 0), expr_arg((*call), 0), fuel,
+                         CURRENT_ENV, &inner);
         }
         for (CettaCount i = 0u; i < inner.len; i++) {
             Atom *value = outcome_atom_materialize(a, &inner.items[i]);
@@ -120564,7 +120707,10 @@ petta_lowered_to_shared_form:
             return;
         ResultSet inner;
         result_set_init(&inner);
-        metta_eval(s, a, NULL,expr_arg(atom, 0), fuel, &inner);
+        if (petta_is_handed_value(expr_arg(atom, 0)))
+            result_set_add(&inner, expr_arg(atom, 0));
+        else
+            metta_eval(s, a, NULL,expr_arg(atom, 0), fuel, &inner);
         if (language_id == CETTA_LANGUAGE_PETTA) {
             bool witnessed_true = false;
             Atom *failed_goal = expr_arg(atom, 0);
