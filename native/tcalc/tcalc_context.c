@@ -436,6 +436,12 @@ static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal
     return *fact ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 
+/* A term as the table of the judgments has it. An opened name is no term there, so the scope is closed again. */
+static uint32_t judged_term(TcTerms *terms, const TcJudgmentPremises *calls, TcTerm value, TcOpenScope scope) {
+    value = tc_close_premise_scope(terms, value, scope);
+    return value ? tr_term_of(calls->context, value) : 0;
+}
+
 static TcStoreStatus offer_judgment(TcTerms *terms, PartCursor *read, TcTerm goal,
                                     TcTerm supplied, TcTerm proof, TcSpelling labels,
                                     PremiseScope scope, uint64_t *remaining) {
@@ -453,12 +459,12 @@ static TcStoreStatus offer_judgment(TcTerms *terms, PartCursor *read, TcTerm goa
     for (uint32_t i = 3; calls && calls->context && i < tc_length(terms, goal); ++i) {
         TcTerm asked = tc_item(terms, goal, i), given = tc_item(terms, statement, i);
         if (asked == given || !tc_ground(terms, asked)) continue;
-        uint32_t a = tr_term_of(calls->context, asked);
-        uint32_t b = tr_term_of(calls->context, given);
+        uint32_t a = judged_term(terms, calls, asked, scope.open);
+        uint32_t b = judged_term(terms, calls, given, scope.open);
         if (a && b && a != b) {
             status = call_argument(terms, read->store, &asked, true, remaining);
             if (status != TC_STORE_READY) return status;
-            a = tr_term_of(calls->context, asked);
+            a = judged_term(terms, calls, asked, scope.open);
         }
         if (!a || !b) return TC_STORE_NO_MEMORY;
         if (a == b) {
@@ -1919,11 +1925,14 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
         if (!sort) sort = tc_formation_sort(terms, program, part, focus->scope.name, focus->scope.count, remaining);
         if (sort && rule_sort != sort) return TC_DECIDED_DECLINED;
     }
+    TcTerm place = schema.open_sort ? sort : 0;
+    if (schema.open_sort && !place)
+        place = tc_formation_sort(terms, program, part, focus->scope.name, focus->scope.count, remaining);
     TcCollectionSearch search = {.selection = (*moves)->choices, .source_sort = sort,
         .source_names = cut ? cut->part_names : focus->spelling};
     PartStore store = {.reads = schema.reads, .program = program, .table = focus->table,
                        .scope = focus->scope, .replay = focus->premises, .how = how, .locals = schema.locals,
-                       .image = {.sorts = {schema.sort, schema.target_sort}, .instantiate = scoped},
+                       .image = {.sorts = {schema.sort, schema.target_sort}, .instantiate = scoped, .place = place},
                        .witness = (*moves)->witness, .read = focus->read};
     if (store.reads) {
         store.selected = calloc(store.reads, sizeof(*store.selected));

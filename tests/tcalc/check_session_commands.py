@@ -3,8 +3,9 @@
 
 Each program of these tests that has questions or commands is taken apart. A session on its declarations gets the
 commands one after the other, and answers what the program answers. Wrong texts between them change no answer, and a
-question has the same answer again, and after any other questions. Derivations with a few characters changed are
-such texts as well. The last part has terms that are nested deeply, and terms with very many equal parts.
+question has the same answer again, and after any other questions. It has the same answers where nobody asks for the
+steps on which they rest. Derivations with a few characters changed are wrong texts as well. The last part has terms
+that are nested deeply, and terms with very many equal parts.
 
 usage: check_session_commands.py TCALC RUNNER
 where TCALC is tests/tcalc/tcalc_main.c and RUNNER tests/tcalc/tcalc_session_main.c, compiled."""
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 
+from ask_in_session import Answers, Question, nameless
 from check_sessions import LOGIC, commands_of, derivations
 
 HERE = Path(__file__).resolve().parent
@@ -58,9 +60,33 @@ def without_errors(text):
     return "".join(line for line in text.splitlines(True) if not line.startswith("error: "))
 
 
+def without_steps(ask, page, forms):
+    """These questions have the answers and verdicts with which the program answers them when the steps are not asked for."""
+    if not forms:
+        return 0
+    questions, answers = [Question(form) for form in forms], Answers()
+
+    def replies(lines):
+        """The answers and the verdict of each question. In which order the answers stand says nothing."""
+        found, reply = [], []
+        for line in lines:
+            if line.startswith("(answer "):
+                reply.append(nameless(line[:line.rindex(" (evidence ")] + ")"))
+            elif line.startswith("(queried "):
+                found.append((sorted(reply), line))
+                reply = []
+        return found
+
+    asked = ask(page, [question.command for question in questions])[0].splitlines()[-len(questions):]
+    alone = replies(line for question, said in zip(questions, asked) for line in answers.write(question, said))
+    whole = replies(ask(page, forms)[0].splitlines())
+    assert alone == whole and len(whole) == len(forms), next((q.command, a, b) for q, a, b in zip(questions, alone, whole) if a != b)
+    return len(forms)
+
+
 def programs(tcalc, ask):
     """The laws on every program of these tests."""
-    count = {"programs": 0, "commands": 0, "wrong texts": 0}
+    count = {"programs": 0, "commands": 0, "questions without steps": 0, "wrong texts": 0}
     for path in sorted(HERE.rglob("*.tcalc")):
         text = path.read_text()
         found = forms(text)
@@ -76,6 +102,7 @@ def programs(tcalc, ask):
             assert status == 2, (path, said)
             continue
         assert (said, status) == (done.stdout, done.returncode), (path, status, done.returncode, said[:400], done.stdout[:400])
+        count["questions without steps"] += without_steps(ask, page, [form for head, form in found if head == "query"])
         few = commands[:40]
         said = ask(page, few)[0]
         mixed = [text for i, one in enumerate(few) for text in (WRONG[i % len(WRONG)], one + " " + one, one)]
@@ -166,11 +193,32 @@ def large_terms(ask):
     return {"large terms": 2}
 
 
+def unread_atoms(ask):
+    """An atom with an unknown is not read, and what stands behind it is not either. However often a question comes, it is
+    not answered then, and nothing is taken to be absent."""
+    program = """(budget 10000) (step one)
+(mode marked (in $x) (out)) (infer marked (read (mark $x)) --- (marked $x))
+(mode lacks (in $x) (out)) (infer lacks (absent (marked $x)) --- (lacks $x))
+(admit put (read (put $x)) --- (mark $x))
+(mark ("a")) %s (mark ("b"))
+"""
+    proof = '(proof (lacks ("b")) (derivation (inference (sequent 1 (arguments ("b")) (arguments) (context)) 1)))'
+    commands = ['(ask t (marked ("a")))', '(ask t (marked ("b")))', '(ask t (lacks ("b")))', proof, '(query lacks ("b"))',
+                '(ask-command t (put ("c")))'] * 2
+    for atom in ("(mark $x)", '(mark ("s" $x))', "$x"):
+        said = ask(program % atom, commands)[0].splitlines()
+        expected = "error: could not read the entry store as closed terms"
+        assert said == ["(proof undecided)" if command == proof else expected for command in commands], (atom, said)
+    said = ask(program % "", commands[:4])[0].splitlines()
+    assert [line.rstrip(")").split(" (terms")[0] for line in said] == ["(asked answered", "(asked answered", "(asked refused", "(proof invalid"], said
+    return {"stores with an atom that is not read": 3}
+
+
 def main():
     tcalc, runner = sys.argv[1:3]
     with tempfile.TemporaryDirectory() as folder:
         ask = Runner(runner, folder)
-        count = {**programs(tcalc, ask), **changed_texts(ask, 6), **large_terms(ask)}
+        count = {**programs(tcalc, ask), **changed_texts(ask, 6), **large_terms(ask), **unread_atoms(ask)}
     print("PASS: the commands of a session: " + ", ".join(f"{n} {what}" for what, n in count.items()))
 
 

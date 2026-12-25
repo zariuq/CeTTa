@@ -1,9 +1,17 @@
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* fopencookie */
+#endif
+#elif !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L   /* open_memstream */
+#endif
 #include "tcalc_memory.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The memory of a process is one, so its reserve is one for all searches. Untouched, it only takes addresses. */
 static _Atomic(void *) reserve;
@@ -65,12 +73,97 @@ void *tc_memory_more(void *array, size_t *capacity, size_t size) {
     return NULL;
 }
 
+void *tc_memory_beside(TcOldPlaces *old, void *array, size_t used, size_t *capacity, size_t size) {
+    size_t held = *capacity, twice = held ? 2 * held : 16;
+    if (old->count == sizeof old->place / sizeof *old->place || held > SIZE_MAX / 2) return NULL;
+    void *made = tc_memory(NULL, twice, size);
+    if (!made) return NULL;
+    if (used) memcpy(made, array, used * size);
+    old->place[old->count++] = array;
+    *capacity = twice;
+    return made;
+}
+
+void tc_memory_forget(TcOldPlaces *old) {
+    while (old->count) free(old->place[--old->count]);
+}
+
+#ifdef __linux__
+/* open_memstream of the GNU C library drops what finds no room, and neither ferror() nor fclose() tells. This stream
+ * keeps no text from there on, and says so. */
+typedef struct {
+    char **text;
+    size_t *length, capacity;
+} Text;
+/* The answers of most operations fit in here, so that these need no memory after the operation. */
+enum { FIRST_TEXT = 1 << 13 };
+
+static ssize_t text_write(void *cookie, const char *part, size_t length) {
+    Text *t = cookie;
+    size_t used = *t->length;
+    while (*t->text && length >= t->capacity - used) {
+        char *grown = tc_memory_more(*t->text, &t->capacity, 1);
+        if (!grown) {
+            free(*t->text);
+            *t->length = 0;
+        }
+        *t->text = grown;
+    }
+    if (!*t->text) return 0;
+    memcpy(*t->text + used, part, length);
+    (*t->text)[*t->length = used + length] = 0;
+    return (ssize_t)length;
+}
+
+static int text_end(void *cookie) {
+    Text *t = cookie;
+    bool whole = *t->text != NULL;
+    char *fitted = whole ? realloc(*t->text, *t->length + 1) : NULL;
+    if (fitted) *t->text = fitted;
+    free(t);
+    return whole ? 0 : EOF;
+}
+
+FILE *tc_text_open(char **text, size_t *length) {
+    Text *t = tc_memory(NULL, 1, sizeof *t);
+    *text = t ? tc_memory_bytes(NULL, FIRST_TEXT) : NULL;
+    *length = 0;
+    FILE *file = *text ? fopencookie(t, "w", (cookie_io_functions_t){.write = text_write, .close = text_end}) : NULL;
+    if (file) {
+        *t = (Text){text, length, FIRST_TEXT};
+        **text = 0;
+        return file;
+    }
+    free(*text);
+    free(t);
+    *text = NULL;
+    return NULL;
+}
+#else
+FILE *tc_text_open(char **text, size_t *length) { return open_memstream(text, length); }
+#endif
+
+bool tc_text_close(FILE *text) {
+    bool whole = !ferror(text);
+    return !fclose(text) && whole;
+}
+
 void tc_out_of_memory_status(int status) { atomic_store(&status_of_the_end, status); }
 
-_Noreturn void tc_out_of_memory(void) {
+static _Noreturn void end_process(void) {
     int status = atomic_load(&status_of_the_end);
-    fflush(stdout);
-    fputs("error: out of memory\n", stderr);
     if (status < 0) abort();
     exit(status);
+}
+
+_Noreturn void tc_out_of_memory(void) {
+    fflush(stdout);
+    fputs("error: out of memory\n", stderr);
+    end_process();
+}
+
+_Noreturn void tc_internal_fault(const char *what) {
+    fflush(stdout);
+    fprintf(stderr, "error: fault in the search: %s\n", what);
+    end_process();
 }

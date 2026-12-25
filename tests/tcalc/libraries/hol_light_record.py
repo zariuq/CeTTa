@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Loads HOL Light's library with a kernel that writes down each inference that it performs.
 
-    hol_light_record.py HOL_LIGHT RECORD [SCRIPT]
+    hol_light_record.py HOL_LIGHT INFERENCES [SCRIPT]
 
-HOL_LIGHT is the directory of a built HOL Light, of which a copy is changed, and it has to run in this environment. RECORD
-is the file to be written. With a SCRIPT only the kernel is loaded, and then the script, which names its theorems with
-record_name. The small record of this directory is that of hol_light/small.ml.
+HOL_LIGHT is the directory of a built HOL Light, of which a copy is changed, and it has to run in this environment.
+INFERENCES is the file to be written. hol_light_proofs.py makes of it the proofs of the theorems with names, and
+tools/check_hol_light.metta checks these. With a SCRIPT only the kernel is loaded, and then the script, which names its
+theorems with record_name. The small record in tests/hol_light/computed_kernel is that of the script small.ml there.
 
 The kernel is HOL Light's own fusion.ml. A theorem gets a number, the place of its inference in the
-record; no test of the kernel is touched. The replacements below are exact, so another version of
+file; no test of the kernel is touched. The replacements below are exact, so another version of
 fusion.ml is refused rather than changed in a wrong place.
 
-The record is a text, one item in a line. Types, terms and inferences are numbered from 0.
+INFERENCES is a text, one item in a line. Types, terms and inferences are numbered from 0.
 
   a NAME            a type variable              b ID.. | NAME    the type NAME of these types
   v TYPE NAME       a variable                   c TYPE NAME      a constant

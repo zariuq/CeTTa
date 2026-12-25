@@ -9,6 +9,7 @@ answers:
     an export's numbering and names of bound variables;
   - a handle is opaque: its printed form has no authority, and handles of two
     theories are not compared;
+  - a declaration is found by its name as it is written, whatever characters it has;
   - a check that ran out of work leaves the theory as it was;
   - how deep a proof may nest does not depend on who asks for the check.
 The executable needs none of Lean's libraries.
@@ -21,7 +22,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from check_kernel import sound_statements
+from check_kernel import PRINTED, printed, reasons, sound_statements
 import inductive_blocks as blocks
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -293,6 +294,19 @@ def check_policies(td):
     print("PASS the open, standard and sealed policies of the library")
 
 
+def check_names(td):
+    """Each theorem of a theory by its written name, among them the anonymous one and names that do not show."""
+    theory = td / "names.ndjson"
+    theory.write_bytes(reasons(PRINTED))
+    written = [json.dumps(printed(name), ensure_ascii=False) for name in PRINTED]
+    program = "!(import! &self lib_lean)\n!(let $env (lean:environment \"%s\" open)\n   (Names %s))\n" % (
+        theory, "\n     ".join(f"(lean:name (lean:theorem $env {name})) (lean:axioms $env {name})" for name in written))
+    for dialect in "petta", "he":
+        out = run_program(dialect, td / "names.metta", program)
+        assert "(Names %s)" % " ".join(f'{name} ("base")' for name in written) in out, (dialect, out)
+    print("PASS theorems of the library by their written names")
+
+
 def check_library(td, closed, axioms, bad, fragment, invalid, reference):
     """Theories and declarations as sealed handles, in both languages."""
     queries = td / "handles.metta"
@@ -376,6 +390,7 @@ def main():
         invalid = document("invalid", INVALID_NDJSON)
         reference = check_command(td, closed, axioms, bad)
         check_policies(td)
+        check_names(td)
         check_refused_family(td)
         check_library(td, closed, axioms, bad, fragment, invalid, reference)
         check_interrupted(td, closed, axioms, invalid, explain("accepted", closed)["work"])

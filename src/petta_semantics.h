@@ -424,6 +424,21 @@ static inline bool petta_semantics_structural_test(SymbolId head) {
  * when its cells end in one: `list` itself when it is flat, NULL when its
  * cells end in a non-list or an unbound tail. */
 Atom *petta_semantics_closed_list(Arena *arena, Atom *list);
+/* The elements of the list `value` spells, in order, whatever its form: a
+ * list value, an expression, cons cells, or a list pattern with a rest, each
+ * ending in the next.  `end` is where the walk stopped when the list is not
+ * proper: a variable (a partial list, a variable alone among them), another
+ * atom (an improper one), or VALUE itself, which is no list. */
+typedef enum {
+    PETTA_LIST_WALK_PROPER = 0,
+    PETTA_LIST_WALK_PARTIAL,
+    PETTA_LIST_WALK_IMPROPER,
+    PETTA_LIST_WALK_NONE,
+    PETTA_LIST_WALK_CAPACITY,
+} PeTTaListWalk;
+PeTTaListWalk petta_semantics_list_walk(Arena *arena, Atom *value,
+                                        Atom ***items, size_t *count,
+                                        Atom **end);
 /* PeTTa's `sort-atom` (`total`) and `msort` of a value: a list sorts in
  * SWI's standard order; `sort-atom` gives () for a non-list, as its first
  * clause does.  Anything else, an improper list included, is SWI's
@@ -459,11 +474,16 @@ Atom *petta_semantics_sort_keyed(Arena *arena, Atom *key, Atom *order,
  * -- in the context of the reference's predicate: context(length/2, _) for
  * length and size-atom (which counts with length), context(system:msort/2,
  * _) for msort and sort-atom (which sorts with msort), and unbound for
- * list_to_set.  NULL for another operation.
+ * list_to_set and unique-atom.  NULL for another operation.
+ * `list_fold_error`: what max_list and min_list (FOLD) raise where a list
+ * has no proper end: none of their rules reads END.  ACCUMULATOR is the
+ * greatest or least of the elements before it, NULL where there is none.
  * `syntax_error`: syntax_error('Parse error in form: Text') in context
  * none, as sread and parse raise for text they cannot read. */
 Atom *petta_semantics_list_error(Arena *arena, SymbolId operation,
                                  Atom *culprit);
+Atom *petta_semantics_list_fold_error(Arena *arena, const char *fold,
+                                      Atom *end, Atom *accumulator);
 Atom *petta_semantics_syntax_error(Arena *arena, const char *text);
 /* PeTTa 1.1 raises this on car-atom of the empty expression. */
 Atom *petta_semantics_empty_head_error(Arena *arena);
@@ -666,17 +686,32 @@ bool petta_semantics_construct_value_allocation_bound(
     CettaExprLen length, size_t *bytes_out);
 Atom *petta_semantics_materialize_value(
     Arena *arena, Atom *value);
+/* The same image, sharing the parts of VALUE that hold no cell: VALUE's
+ * storage outlives the image. */
+Atom *petta_semantics_materialize_shared(Arena *arena, Atom *value);
+/* Observe native operand values without mutating the borrowed vector.
+ * Ordinary operands reuse that vector; observable private list carriers
+ * require one arena-owned vector and the same quote/closure-preserving value
+ * materialization as the ordinary evaluator. A successful empty view is
+ * non-NULL even when the input vector is NULL. */
+Atom *const *petta_semantics_materialize_arguments(
+    Arena *arena, Atom *const *arguments, CettaExprLen arity);
 /* Whether the materialized values of `left` and `right` are atom_value_eq,
- * decided without building either.  UNDECIDED where materializing is the
- * only exact answer: an improper or open cons chain, a chain spelling a quote
- * or closure, a rational term, a resource with identity, or a value whose
+ * decided without building either, reading of two lists what they have in
+ * common.  UNDECIDED where materializing is the only exact answer: a list
+ * pattern, a rational term, a resource with identity, or a value whose
  * structural facts are unknown. */
 typedef enum {
     PETTA_OBSERVED_EQUAL,
     PETTA_OBSERVED_DIFFERENT,
     PETTA_OBSERVED_UNDECIDED,
 } PeTTaObservedEquality;
-PeTTaObservedEquality petta_semantics_observed_equal(Atom *left, Atom *right);
+PeTTaObservedEquality petta_semantics_observed_equal(const Atom *left,
+                                                     const Atom *right);
+/* PeTTa's `==` of two values, of two lists as the lists they are, whichever
+ * cells hold them.  False only when memory runs out. */
+bool petta_semantics_values_equal(Arena *arena, Atom *left, Atom *right,
+                                  bool *equal);
 /* True exactly when materialize_value has an observable open-cons carrier
  * to erase.  Opaque closures and quoted syntax are not observation
  * boundaries, so carriers below them deliberately do not count.  Allocation

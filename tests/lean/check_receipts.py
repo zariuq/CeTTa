@@ -138,35 +138,63 @@ def erased_annotation(valid):
     return b.encode()
 
 
+def typed_by_name(name, valid):
+    """A proposition whose type is a definition with this name."""
+    b = NDJSONBuilder()
+    at = 0
+    for part in name:
+        b._emit({'in': b.next_n, **({'str': {'pre': at, 'str': part}} if isinstance(part, str) else {'num': {'i': part, 'pre': at}})})
+        at, b.next_n = b.next_n, b.next_n + 1
+    b.names['type'] = at
+    one = b.lsucc(0)
+    prop, kind = b.sort(0), b.sort(one)
+    if valid:
+        b.add_def('type', kind, prop)
+    else:
+        b.add_def('type', b.sort(b.lsucc(one)), kind)
+    b.add_def('user', b.const('type'), b.pi('p', prop, b.bvar(0)))
+    return b.encode()
+
+
+def name_term(name):
+    """How a claim says a name: the digits of a number to base 2, or a one and then the bytes of a string, the first bit innermost."""
+    term = 'anon'
+    for part in name:
+        text = isinstance(part, str)
+        bits = 'endBits'
+        for bit in '1' + ''.join(f'{byte:08b}' for byte in part.encode()) if text else f'{part:b}' if part else '':
+            bits = f'({"bitOne" if bit == "1" else "bitZero"} {bits})'
+        term = f'({"strName" if text else "numName"} {term} {bits})'
+    return term
+
+
 def named_definitions(meta):
-    """Exercise the pinned Lean encoder's examples through the actual export reader."""
+    """Exercise the pinned Lean encoder's examples through the actual export reader.
+
+    They have no zero character and no large number."""
     rows = [{'il': 1, 'succ': 0}, {'ie': 0, 'sort': 1}, {'ie': 1, 'sort': 0}]
-    labels = []
-    prefixes = {}
     with Path(__file__).with_name('receipt_labels.tsv').open(encoding='utf-8') as f:
-        for r in csv.DictReader(f, delimiter='\t'):
-            parts = json.loads(r['components_json'])
-            if not parts:
-                if r['mm0_label'] != '_a':
-                    raise ValueError('anonymous name encoding')
-                continue
-            parent = 0
-            for kind, value in parts:
-                key = parent, kind, value
-                if key not in prefixes:
-                    n = len(prefixes) + 1
-                    if kind == 's':
-                        rows.append({'in': n, 'str': {'pre': parent, 'str': value}})
-                    elif kind == 'n':
-                        rows.append({'in': n, 'num': {'pre': parent, 'i': value}})
-                    else:
-                        raise ValueError(kind)
-                    prefixes[key] = n
-                parent = prefixes[key]
-            rows.append({'def': {'name': parent, 'levelParams': [], 'hints': 'opaque',
-                                 'safety': 'safe', 'all': [parent], 'type': 0, 'value': 1}})
-            labels.append(r['mm0_label'])
-    if not labels or len(set(labels)) != len(labels) or any('__' in name for name in labels):
+        names = [(json.loads(r['components_json']), r['mm0_label']) for r in csv.DictReader(f, delimiter='\t')]
+    names += [([['s', 'a\0b']], '_da_x00b'), ([['n', 2**63]], f'_n{2**63}'), ([['n', 2**64 + 1]], f'_n{2**64 + 1}')]
+    prefixes = {}
+    for parts, _ in names:
+        parent = 0
+        for kind, value in parts:
+            key = parent, kind, value
+            if key not in prefixes:
+                n = len(prefixes) + 1
+                if kind == 's':
+                    rows.append({'in': n, 'str': {'pre': parent, 'str': value}})
+                elif kind == 'n':
+                    rows.append({'in': n, 'num': {'pre': parent, 'i': value}})
+                else:
+                    raise ValueError(kind)
+                prefixes[key] = n
+            parent = prefixes[key]
+        rows.append({'def': {'name': parent, 'levelParams': [], 'hints': 'opaque',
+                             'safety': 'safe', 'all': [parent], 'type': 0, 'value': 1}})
+    labels = [label for _, label in names]
+    if '_a' not in labels or len(set(labels)) != len(labels) or any('__' in name for name in labels):
         raise ValueError('missing or ambiguous receipt labels')
     return meta + encode(rows), labels
 
@@ -270,8 +298,10 @@ def main():
         if actual != expected:
             raise AssertionError(('receipt labels', actual, expected))
         external(labels, doc)
-        anonymous = repeated(lines[0]).replace(b'"name": 1', b'"name": 0', 1)
-        run('anonymous', [*lean, '--emit-mmb', root / 'anonymous.mmb', '-'], anonymous, (2,))
+        for i, name in enumerate([(), ('a',), ('',), ('a\0b',), ('é', 0), (5,), (2**63 - 1,), (2**63,), (2**64 + 5, 'x'), (10**100,)]):
+            roundtrip(root, f'name{i}', typed_by_name(name, True), typed_by_name(name, False))
+            if f'(constant {name_term(name)} nil)' not in ' '.join((root / f'name{i}.mm0').read_text().split()):
+                raise AssertionError(('name in a claim', name))
         roundtrip(root, 'forward', returning_a_function(True), returning_a_function(False))
         roundtrip(root, 'lambda prefix', returning_a_function(True, inline=True),
                   returning_a_function(False, inline=True))

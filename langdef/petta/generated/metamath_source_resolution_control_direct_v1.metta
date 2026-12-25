@@ -120,17 +120,17 @@
 ; gslt-lowered-equation-v1 source-rewrite=4 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-fresh-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11011 $request (cons SourceProbeFreshV1 (cons $sourceId ())) $activePolicy (cons SourceExpandFreshV1 (cons $sourceId ())))
    (let (cons SourceCompletedPolicyV1 (cons $completedPolicy ())) (gslt:residual:SourceCompletedPolicyV1 (SourceCompletedPolicyV1 $completedPolicy))
-   (let gslt:result:SourceActivePolicyV1:1 (once (gslt:fn:SourceActivePolicyV1:1 $activePolicy))
+   (let gslt:result:SourceActivePolicyV1:1 (gslt:fn:SourceActivePolicyV1:1 $activePolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11011 $completedPolicy)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-completed-skip-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11011 $request (cons SourceProbeCompletedV1 (cons $sourceId ())) $activePolicy (cons SourceSkipCompletedV1 (cons $sourceId ())))
-   (let gslt:result:SourceActivePolicyV1:1 (once (gslt:fn:SourceActivePolicyV1:1 $activePolicy))
+   (let gslt:result:SourceActivePolicyV1:1 (gslt:fn:SourceActivePolicyV1:1 $activePolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11011 SourceCompletedSkipV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=6 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-completed-reject-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11011 $request (cons SourceProbeCompletedV1 (cons $sourceId ())) $activePolicy (cons SourceRefuseV1 (cons (cons SourceRefusedCompletedV1 (cons $sourceId ())) ())))
-   (let gslt:result:SourceActivePolicyV1:1 (once (gslt:fn:SourceActivePolicyV1:1 $activePolicy))
+   (let gslt:result:SourceActivePolicyV1:1 (gslt:fn:SourceActivePolicyV1:1 $activePolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11011 SourceCompletedRejectV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-active-skip-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
@@ -146,24 +146,24 @@
 ; gslt-lowered-equation-v1 source-rewrite=9 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-missing-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11011 $request SourceProbeMissingV1 $activePolicy (cons SourceRefuseV1 (cons (cons SourceRefusedMissingV1 (cons $request ())) ())))
    (let (cons SourceCompletedPolicyV1 (cons $completedPolicy ())) (gslt:residual:SourceCompletedPolicyV1 (SourceCompletedPolicyV1 $completedPolicy))
-   (let gslt:result:SourceActivePolicyV1:1 (once (gslt:fn:SourceActivePolicyV1:1 $activePolicy))
+   (let gslt:result:SourceActivePolicyV1:1 (gslt:fn:SourceActivePolicyV1:1 $activePolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11011 $completedPolicy)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=10 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-resource-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11011 $request SourceProbeResourceV1 $activePolicy SourceResourceDecisionV1)
    (let (cons SourceCompletedPolicyV1 (cons $completedPolicy ())) (gslt:residual:SourceCompletedPolicyV1 (SourceCompletedPolicyV1 $completedPolicy))
-   (let gslt:result:SourceActivePolicyV1:1 (once (gslt:fn:SourceActivePolicyV1:1 $activePolicy))
+   (let gslt:result:SourceActivePolicyV1:1 (gslt:fn:SourceActivePolicyV1:1 $activePolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11011 $completedPolicy)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-invalid-v1 target=mode relation=SourceResolveDecisionV1 input=11011 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11011 $request SourceProbeInvalidV1 $activePolicy SourceInvalidDecisionV1)
    (let (cons SourceCompletedPolicyV1 (cons $completedPolicy ())) (gslt:residual:SourceCompletedPolicyV1 (SourceCompletedPolicyV1 $completedPolicy))
-   (let gslt:result:SourceActivePolicyV1:1 (once (gslt:fn:SourceActivePolicyV1:1 $activePolicy))
+   (let gslt:result:SourceActivePolicyV1:1 (gslt:fn:SourceActivePolicyV1:1 $activePolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11011 $completedPolicy)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=4 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-fresh-v1 target=mode relation=SourceResolveDecisionV1 input=11101 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11101 $request (cons SourceProbeFreshV1 (cons $sourceId ())) $completedPolicy (cons SourceExpandFreshV1 (cons $sourceId ())))
-   (let gslt:result:SourceCompletedPolicyV1:1 (once (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy))
+   (let gslt:result:SourceCompletedPolicyV1:1 (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy)
    (let (cons SourceActivePolicyV1 (cons $activePolicy ())) (gslt:residual:SourceActivePolicyV1 (SourceActivePolicyV1 $activePolicy))
    (quote (gslt:result:SourceResolveDecisionV1:11101 $activePolicy)))))
 
@@ -179,29 +179,29 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-active-skip-v1 target=mode relation=SourceResolveDecisionV1 input=11101 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11101 $request (cons SourceProbeActiveV1 (cons $sourceId ())) $completedPolicy (cons SourceSkipActiveV1 (cons $sourceId ())))
-   (let gslt:result:SourceCompletedPolicyV1:1 (once (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy))
+   (let gslt:result:SourceCompletedPolicyV1:1 (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11101 SourceActiveSkipV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=8 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-active-reject-v1 target=mode relation=SourceResolveDecisionV1 input=11101 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11101 $request (cons SourceProbeActiveV1 (cons $sourceId ())) $completedPolicy (cons SourceRefuseV1 (cons (cons SourceRefusedActiveV1 (cons $sourceId ())) ())))
-   (let gslt:result:SourceCompletedPolicyV1:1 (once (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy))
+   (let gslt:result:SourceCompletedPolicyV1:1 (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy)
    (quote (gslt:result:SourceResolveDecisionV1:11101 SourceActiveRejectV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=9 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-missing-v1 target=mode relation=SourceResolveDecisionV1 input=11101 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11101 $request SourceProbeMissingV1 $completedPolicy (cons SourceRefuseV1 (cons (cons SourceRefusedMissingV1 (cons $request ())) ())))
-   (let gslt:result:SourceCompletedPolicyV1:1 (once (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy))
+   (let gslt:result:SourceCompletedPolicyV1:1 (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy)
    (let (cons SourceActivePolicyV1 (cons $activePolicy ())) (gslt:residual:SourceActivePolicyV1 (SourceActivePolicyV1 $activePolicy))
    (quote (gslt:result:SourceResolveDecisionV1:11101 $activePolicy)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=10 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-resource-v1 target=mode relation=SourceResolveDecisionV1 input=11101 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11101 $request SourceProbeResourceV1 $completedPolicy SourceResourceDecisionV1)
-   (let gslt:result:SourceCompletedPolicyV1:1 (once (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy))
+   (let gslt:result:SourceCompletedPolicyV1:1 (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy)
    (let (cons SourceActivePolicyV1 (cons $activePolicy ())) (gslt:residual:SourceActivePolicyV1 (SourceActivePolicyV1 $activePolicy))
    (quote (gslt:result:SourceResolveDecisionV1:11101 $activePolicy)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-invalid-v1 target=mode relation=SourceResolveDecisionV1 input=11101 functional=relational
 (= (gslt:mode:SourceResolveDecisionV1:11101 $request SourceProbeInvalidV1 $completedPolicy SourceInvalidDecisionV1)
-   (let gslt:result:SourceCompletedPolicyV1:1 (once (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy))
+   (let gslt:result:SourceCompletedPolicyV1:1 (gslt:fn:SourceCompletedPolicyV1:1 $completedPolicy)
    (let (cons SourceActivePolicyV1 (cons $activePolicy ())) (gslt:residual:SourceActivePolicyV1 (SourceActivePolicyV1 $activePolicy))
    (quote (gslt:result:SourceResolveDecisionV1:11101 $activePolicy)))))
 
@@ -283,57 +283,57 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-fresh-accepted-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildAcceptedV1 (quote (SourceAcceptedFreshV1 SourceControlIdV1))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildAcceptedV1 (quote (SourceAcceptedFreshV1 SourceControlIdV1)))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionExpandFreshV1 SourceChildAcceptedV1 SourceOutcomeAcceptedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-fresh-refused-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildRefusedV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedChildV1 SourceControlIdV1 SourceChildRefusedV1)))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildRefusedV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedChildV1 SourceControlIdV1 SourceChildRefusedV1))))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionExpandFreshV1 SourceChildRefusedV1 SourceOutcomeRefusedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-fresh-resource-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildResourceV1 SourceResourceOutcomeV1))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildResourceV1 SourceResourceOutcomeV1)
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionExpandFreshV1 SourceChildResourceV1 SourceOutcomeResourceV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-fresh-invalid-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildInvalidV1 SourceInvalidOutcomeV1))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceExpandFreshV1 SourceControlIdV1)) SourceChildInvalidV1 SourceInvalidOutcomeV1)
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionExpandFreshV1 SourceChildInvalidV1 SourceOutcomeInvalidV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=33 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-completed-skip-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceSkipCompletedV1 SourceControlIdV1)) SourceNoChildV1 (quote (SourceAcceptedCompletedSkipV1 SourceControlIdV1))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceSkipCompletedV1 SourceControlIdV1)) SourceNoChildV1 (quote (SourceAcceptedCompletedSkipV1 SourceControlIdV1)))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionSkipCompletedV1 SourceNoChildV1 SourceOutcomeAcceptedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=34 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-active-skip-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceSkipActiveV1 SourceControlIdV1)) SourceNoChildV1 (quote (SourceAcceptedActiveSkipV1 SourceControlIdV1))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceSkipActiveV1 SourceControlIdV1)) SourceNoChildV1 (quote (SourceAcceptedActiveSkipV1 SourceControlIdV1)))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionSkipActiveV1 SourceNoChildV1 SourceOutcomeAcceptedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=35 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-completed-refused-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceRefuseV1 (SourceRefusedCompletedV1 SourceControlIdV1))) SourceNoChildV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedCompletedV1 SourceControlIdV1)))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceRefuseV1 (SourceRefusedCompletedV1 SourceControlIdV1))) SourceNoChildV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedCompletedV1 SourceControlIdV1))))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionRefuseCompletedV1 SourceNoChildV1 SourceOutcomeRefusedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=36 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-active-refused-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceRefuseV1 (SourceRefusedActiveV1 SourceControlIdV1))) SourceNoChildV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedActiveV1 SourceControlIdV1)))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceRefuseV1 (SourceRefusedActiveV1 SourceControlIdV1))) SourceNoChildV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedActiveV1 SourceControlIdV1))))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionRefuseActiveV1 SourceNoChildV1 SourceOutcomeRefusedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=37 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-missing-refused-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceRefuseV1 (SourceRefusedMissingV1 SourceControlRequestV1))) SourceNoChildV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedMissingV1 SourceControlRequestV1)))))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 (quote (SourceRefuseV1 (SourceRefusedMissingV1 SourceControlRequestV1))) SourceNoChildV1 (quote (SourceRefusedOutcomeV1 (SourceRefusedMissingV1 SourceControlRequestV1))))
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionRefuseMissingV1 SourceNoChildV1 SourceOutcomeRefusedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=38 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-resource-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 SourceResourceDecisionV1 SourceNoChildV1 SourceResourceOutcomeV1))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 SourceResourceDecisionV1 SourceNoChildV1 SourceResourceOutcomeV1)
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionResourceV1 SourceNoChildV1 SourceOutcomeResourceV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=39 source-presentation=SourceResolutionControlCompilerV1 source-rule=source-control-record-finish-invalid-v1 target=mode relation=SourceResolutionControlRecordV1 input=0000 functional=relational
 (= (gslt:mode:SourceResolutionControlRecordV1:0000)
-   (let gslt:result:SourceResolutionOutcomeV1:111 (once (gslt:fn:SourceResolutionOutcomeV1:111 SourceInvalidDecisionV1 SourceNoChildV1 SourceInvalidOutcomeV1))
+   (let gslt:result:SourceResolutionOutcomeV1:111 (gslt:fn:SourceResolutionOutcomeV1:111 SourceInvalidDecisionV1 SourceNoChildV1 SourceInvalidOutcomeV1)
    (quote (gslt:result:SourceResolutionControlRecordV1:0000 SourceControlFinishRecordV1 SourceDecisionInvalidV1 SourceNoChildV1 SourceOutcomeInvalidV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=4 source-presentation=SourceResolutionControlCoreV1 source-rule=source-resolve-fresh-v1 target=mode relation=SourceResolveDecisionV1 input=11001 functional=relational

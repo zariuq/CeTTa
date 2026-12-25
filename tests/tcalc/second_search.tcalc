@@ -1,0 +1,59 @@
+; A question that is still open when the search for first answers has ended is searched once more, for every answer.
+; So it is answered or refused as it would be without (first), unless the second search is too long.
+(budget 100000 (again 5000))
+(native-binder lam)
+(result-sort "C" "Sort")
+(telescope "red" (result "C"))
+(telescope "blue" (result "C"))
+(telescope "green" (result "C"))
+(telescope "s" (Pi "C" (x. (result "C"))))
+(mode colour (in) (out 0) (sorts "C") (first))
+(infer red --- (colour ("red")))
+(infer blue --- (colour ("blue")))
+(mode likes (in 0) (out) (sorts "C"))
+(infer likes (($c "C")) (colour $c) --- (likes $c))
+(mode dislikes (in 0) (out) (sorts "C"))
+(infer dislikes (($c "C")) (absent (likes $c)) --- (dislikes $c))
+
+; the first answer is enough for the question itself, in both searches
+(query colour)
+(query likes ("red"))
+; what the first answer hides
+(query likes ("blue"))
+(query likes ("green"))
+(query dislikes ("blue"))
+(query dislikes ("green"))
+(query colour (out ("blue")))
+(query colour (out ("green")))
+
+; its first answer needs another answer than the first one
+(mode second (in) (out 0) (sorts "C") (first))
+(infer second-blue (likes ("blue")) --- (second ("blue")))
+(infer second-green (likes ("blue")) --- (second ("green")))
+(query second)
+
+; assumptions stand in both searches
+(mode chosen (in 0) (out 1) (sorts "C" "C") (first))
+(family chosen chosen)
+(infer chosen-red (($x "C")) --- (chosen $x ("red")))
+(mode agrees (in 0 1) (out) (sorts "C" "C"))
+(infer agrees (($x "C") ($y "C")) (chosen $x $y) --- (agrees $x $y))
+(derive-sequent (context (binding @0 ("C")) (given (chosen @0 ("blue"))) (given (chosen @0 ("green")))) (agrees @0 ("blue")))
+(derive-sequent (context (binding @0 ("C")) (given (chosen @0 ("blue"))) (given (chosen @0 ("green")))) (agrees @0 ("green")))
+(derive-sequent (context (binding @0 ("C")) (given (chosen @0 ("blue"))) (given (chosen @0 ("green")))) (agrees @0 ("s" ("red"))))
+
+; the second search has no end, so the question stays open
+(mode climbs (in 0) (out) (sorts "C") (first))
+(infer climbs (($x "C")) (climbs ("s" $x)) --- (climbs $x))
+(mode asks (in 0) (out) (sorts "C"))
+(infer asks (($x "C")) (likes $x) (climbs $x) --- (asks $x))
+(query asks ("blue"))
+
+; Only the second search shows that something is absent. So the proofs of a list are read back with a second search,
+; too, before they are told.
+(derive dislikes ("green"))
+(derive (dislikes ("green")) (proofs 1))
+; where the second search has no end, nobody knows what is absent
+(mode rests (in 0) (out) (sorts "C"))
+(infer rests (($x "C")) (absent (asks $x)) --- (rests $x))
+(query rests ("blue"))

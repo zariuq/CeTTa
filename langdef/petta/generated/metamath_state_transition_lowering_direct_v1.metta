@@ -660,12 +660,12 @@
 ; mode-specialized relation projections
 ; gslt-lowered-equation-v1 source-rewrite=0 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-table-v1 target=mode relation=StateTableLoweringV1 input=000000 functional=relational
 (= (gslt:mode:StateTableLoweringV1:000000)
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (let (cons gslt:result:state-table-v1:0000 (cons $table (cons $rawArity (cons $rawKeyArity (cons $rawLifetime ()))))) (superpose (collapse (gslt:mode:state-table-v1:0000)))
-   (let (cons gslt:result:StateDenseIdentityV1:1110 (cons $tableId ())) (once (gslt:fn:StateDenseIdentityV1:1110 $package StateTableKindV1 $table))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawArity))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity))
-   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (once (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime))
+   (let (cons gslt:result:StateDenseIdentityV1:1110 (cons $tableId ())) (gslt:fn:StateDenseIdentityV1:1110 $package StateTableKindV1 $table)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (gslt:fn:StateNatBindingV1:110 $package $rawArity)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity)
+   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime)
    (quote (gslt:result:StateTableLoweringV1:000000 $package $table $tableId $arity $keyArity $lifetime)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=1 source-presentation=RelationalStateTransitionCompilerV1 source-rule=project-lowered-state-table-v1 target=mode relation=StateLoweredTableV1 input=00000 functional=relational
@@ -688,13 +688,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=6 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-tables-last-v1 target=mode relation=AssembleStateTablesV1 input=110 functional=relational
 (= (gslt:mode:AssembleStateTablesV1:110 $package $tableId)
    (let (cons gslt:result:StateLoweredTableV1:11000 (cons $arity (cons $keyArity (cons $lifetime ())))) (superpose (collapse (gslt:mode:StateLoweredTableV1:11000 $package $tableId)))
-   (let gslt:result:StateTableLastV1:11 (once (gslt:fn:StateTableLastV1:11 $package $tableId))
+   (let gslt:result:StateTableLastV1:11 (gslt:fn:StateTableLastV1:11 $package $tableId)
    (quote (gslt:result:AssembleStateTablesV1:110 (TablesConsV1 (TableV1 $tableId EntriesNilV1) TablesNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-tables-next-v1 target=mode relation=AssembleStateTablesV1 input=110 functional=relational
 (= (gslt:mode:AssembleStateTablesV1:110 $package $tableId)
    (let (cons gslt:result:StateLoweredTableV1:11000 (cons $arity (cons $keyArity (cons $lifetime ())))) (superpose (collapse (gslt:mode:StateLoweredTableV1:11000 $package $tableId)))
-   (let (cons gslt:result:StateTableNextV1:110 (cons $nextTableId ())) (once (gslt:fn:StateTableNextV1:110 $package $tableId))
+   (let (cons gslt:result:StateTableNextV1:110 (cons $nextTableId ())) (gslt:fn:StateTableNextV1:110 $package $tableId)
    (let (cons gslt:result:AssembleStateTablesV1:110 (cons $rest ())) (superpose (collapse (gslt:mode:AssembleStateTablesV1:110 $package $nextTableId)))
    (quote (gslt:result:AssembleStateTablesV1:110 (TablesConsV1 (TableV1 $tableId EntriesNilV1) $rest)))))))
 
@@ -711,12 +711,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-input-v1 target=mode relation=LowerStateRowValueV1 input=000 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:000)
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (gslt:result:LowerStateRowValueV1:000 $package state-input-v1 StateInputV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=12 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-literal-v1 target=mode relation=LowerStateRowValueV1 input=000 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:000)
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (gslt:result:LowerStateRowValueV1:000 $package (state-literal-v1 $literal) (StateLiteralSymbolV1 $literal)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=13 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-role-at-v1 target=mode relation=LowerStateRowValueV1 input=000 functional=relational
@@ -736,12 +736,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-source-index-v1 target=mode relation=LowerStateRowValueV1 input=000 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:000)
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (gslt:result:LowerStateRowValueV1:000 $package state-source-row-index-v1 StateSourceRowIndexV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=17 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-match-index-v1 target=mode relation=LowerStateRowValueV1 input=000 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:000)
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (gslt:result:LowerStateRowValueV1:000 $package state-source-match-index-v1 StateSourceMatchIndexV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-input-v1 target=mode relation=LowerStateRowValueV1 input=110 functional=semidet
@@ -797,9 +797,9 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=20 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-action-record-v1 target=mode relation=StateLoweredActionV1 input=0000 functional=relational
 (= (gslt:mode:StateLoweredActionV1:0000)
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (let (cons gslt:result:state-action-v1:000 (cons $operation (cons $index (cons $action ())))) (superpose (collapse (gslt:mode:state-action-v1:000)))
-   (let (cons gslt:result:LowerStateActionV1:110 (cons $actions ())) (once (gslt:fn:LowerStateActionV1:110 $package $action))
+   (let (cons gslt:result:LowerStateActionV1:110 (cons $actions ())) (gslt:fn:LowerStateActionV1:110 $package $action)
    (quote (gslt:result:StateLoweredActionV1:0000 $package $operation $index $actions))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=20 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-action-record-v1 target=mode relation=StateLoweredActionV1 input=1110 functional=semidet
@@ -827,30 +827,30 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=24 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-actions-last-v1 target=mode relation=AssembleStateActionsV1 input=1110 functional=relational
 (= (gslt:mode:AssembleStateActionsV1:1110 $package $operation $index)
-   (let (cons gslt:result:StateLoweredActionV1:1110 (cons $actions ())) (once (gslt:fn:StateLoweredActionV1:1110 $package $operation $index))
-   (let gslt:result:StateActionLastV1:111 (once (gslt:fn:StateActionLastV1:111 $package $operation $index))
+   (let (cons gslt:result:StateLoweredActionV1:1110 (cons $actions ())) (gslt:fn:StateLoweredActionV1:1110 $package $operation $index)
+   (let gslt:result:StateActionLastV1:111 (gslt:fn:StateActionLastV1:111 $package $operation $index)
    (quote (gslt:result:AssembleStateActionsV1:1110 $actions)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=25 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-actions-next-v1 target=mode relation=AssembleStateActionsV1 input=1110 functional=relational
 (= (gslt:mode:AssembleStateActionsV1:1110 $package $operation $index)
-   (let (cons gslt:result:StateLoweredActionV1:1110 (cons $current ())) (once (gslt:fn:StateLoweredActionV1:1110 $package $operation $index))
-   (let (cons gslt:result:StateActionNextV1:1110 (cons $nextIndex ())) (once (gslt:fn:StateActionNextV1:1110 $package $operation $index))
+   (let (cons gslt:result:StateLoweredActionV1:1110 (cons $current ())) (gslt:fn:StateLoweredActionV1:1110 $package $operation $index)
+   (let (cons gslt:result:StateActionNextV1:1110 (cons $nextIndex ())) (gslt:fn:StateActionNextV1:1110 $package $operation $index)
    (let (cons gslt:result:AssembleStateActionsV1:1110 (cons $remaining ())) (superpose (collapse (gslt:mode:AssembleStateActionsV1:1110 $package $operation $nextIndex)))
-   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (once (gslt:fn:ActionsAppendV1:110 $current $remaining))
+   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (gslt:fn:ActionsAppendV1:110 $current $remaining)
    (quote (gslt:result:AssembleStateActionsV1:1110 $actions)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=27 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-final-actions-last-v1 target=mode relation=AssembleStateFinalActionsV1 input=000 functional=relational
 (= (gslt:mode:AssembleStateFinalActionsV1:000)
-   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $actions ())))) (once (gslt:fn:StateLoweredFinalActionV1:000))
+   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $actions ())))) (gslt:fn:StateLoweredFinalActionV1:000)
    (let $_ (gslt:StateFinalActionLastV1 (StateFinalActionLastV1 $package $index))
    (quote (gslt:result:AssembleStateFinalActionsV1:000 $package $index $actions)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=28 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-final-actions-next-v1 target=mode relation=AssembleStateFinalActionsV1 input=000 functional=relational
 (= (gslt:mode:AssembleStateFinalActionsV1:000)
-   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $current ())))) (once (gslt:fn:StateLoweredFinalActionV1:000))
+   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $current ())))) (gslt:fn:StateLoweredFinalActionV1:000)
    (let $_ (gslt:StateFinalActionNextV1 (StateFinalActionNextV1 $package $index $nextIndex))
    (let (cons gslt:result:AssembleStateFinalActionsV1:100 (cons $nextIndex (cons $remaining ()))) (superpose (collapse (gslt:mode:AssembleStateFinalActionsV1:100 $package)))
-   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (once (gslt:fn:ActionsAppendV1:110 $current $remaining))
+   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (gslt:fn:ActionsAppendV1:110 $current $remaining)
    (quote (gslt:result:AssembleStateFinalActionsV1:000 $package $index $actions)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=30 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-require-depth-v1 target=mode relation=LowerStateActionV1 input=110 functional=semidet
@@ -2320,7 +2320,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=9 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-nil-v1 target=mode relation=LowerStateRowV1 input=100 functional=relational
 (= (gslt:mode:LowerStateRowV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateRowV1:100 state-row-nil-v1 StateRowNilV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=10 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-cons-v1 target=mode relation=LowerStateRowV1 input=100 functional=relational
@@ -2336,17 +2336,17 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-push-scope-v1 target=mode relation=LowerStateActionV1 input=100 functional=relational
 (= (gslt:mode:LowerStateActionV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateActionV1:100 state-push-scope-v1 (ActionsConsV1 StatePushScopeV1 ActionsNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-pop-scope-v1 target=mode relation=LowerStateActionV1 input=100 functional=relational
 (= (gslt:mode:LowerStateActionV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateActionV1:100 state-pop-scope-v1 (ActionsConsV1 StatePopScopeV1 ActionsNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=33 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-noop-v1 target=mode relation=LowerStateActionV1 input=100 functional=relational
 (= (gslt:mode:LowerStateActionV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateActionV1:100 state-noop-v1 (ActionsConsV1 StateNoopV1 ActionsNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=34 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-require-each-v1 target=mode relation=LowerStateActionV1 input=100 functional=relational
@@ -2422,26 +2422,26 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=44 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-check-proof-normal-v1 target=mode relation=LowerStateActionV1 input=100 functional=relational
 (= (gslt:mode:LowerStateActionV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateActionV1:100 (state-check-proof-normal-v1 $machine $labelRole $formulaRole $stepRole) (ActionsConsV1 (StateCheckProofNormalV1 $machine $labelRole $formulaRole $stepRole) ActionsNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=45 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-check-proof-compressed-v1 target=mode relation=LowerStateActionV1 input=100 functional=relational
 (= (gslt:mode:LowerStateActionV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateActionV1:100 (state-check-proof-compressed-v1 $machine $labelRole $formulaRole $stepRole $codeRole) (ActionsConsV1 (StateCheckProofCompressedV1 $machine $labelRole $formulaRole $stepRole $codeRole) ActionsNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=27 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-final-actions-last-v1 target=mode relation=AssembleStateFinalActionsV1 input=100 functional=relational
 (= (gslt:mode:AssembleStateFinalActionsV1:100 $package)
-   (let (cons gslt:result:StateLoweredFinalActionV1:100 (cons $index (cons $actions ()))) (once (gslt:fn:StateLoweredFinalActionV1:100 $package))
+   (let (cons gslt:result:StateLoweredFinalActionV1:100 (cons $index (cons $actions ()))) (gslt:fn:StateLoweredFinalActionV1:100 $package)
    (let $_ (gslt:StateFinalActionLastV1 (StateFinalActionLastV1 $package $index))
    (quote (gslt:result:AssembleStateFinalActionsV1:100 $index $actions)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=28 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-final-actions-next-v1 target=mode relation=AssembleStateFinalActionsV1 input=100 functional=relational
 (= (gslt:mode:AssembleStateFinalActionsV1:100 $package)
-   (let (cons gslt:result:StateLoweredFinalActionV1:100 (cons $index (cons $current ()))) (once (gslt:fn:StateLoweredFinalActionV1:100 $package))
+   (let (cons gslt:result:StateLoweredFinalActionV1:100 (cons $index (cons $current ()))) (gslt:fn:StateLoweredFinalActionV1:100 $package)
    (let $_ (gslt:StateFinalActionNextV1 (StateFinalActionNextV1 $package $index $nextIndex))
    (let (cons gslt:result:AssembleStateFinalActionsV1:100 (cons $nextIndex (cons $remaining ()))) (superpose (collapse (gslt:mode:AssembleStateFinalActionsV1:100 $package)))
-   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (once (gslt:fn:ActionsAppendV1:110 $current $remaining))
+   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (gslt:fn:ActionsAppendV1:110 $current $remaining)
    (quote (gslt:result:AssembleStateFinalActionsV1:100 $index $actions)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=21 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-final-action-record-v1 target=mode relation=StateLoweredFinalActionV1 input=100 functional=semidet
@@ -2453,22 +2453,22 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=0 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-table-v1 target=mode relation=StateTableLoweringV1 input=100000 functional=relational
 (= (gslt:mode:StateTableLoweringV1:100000 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (let (cons gslt:result:state-table-v1:0000 (cons $table (cons $rawArity (cons $rawKeyArity (cons $rawLifetime ()))))) (superpose (collapse (gslt:mode:state-table-v1:0000)))
-   (let (cons gslt:result:StateDenseIdentityV1:1110 (cons $tableId ())) (once (gslt:fn:StateDenseIdentityV1:1110 $package StateTableKindV1 $table))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawArity))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity))
-   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (once (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime))
+   (let (cons gslt:result:StateDenseIdentityV1:1110 (cons $tableId ())) (gslt:fn:StateDenseIdentityV1:1110 $package StateTableKindV1 $table)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (gslt:fn:StateNatBindingV1:110 $package $rawArity)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity)
+   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime)
    (quote (gslt:result:StateTableLoweringV1:100000 $table $tableId $arity $keyArity $lifetime)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=0 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-table-v1 target=mode relation=StateTableLoweringV1 input=101000 functional=relational
 (= (gslt:mode:StateTableLoweringV1:101000 $package $tableId)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (let (cons gslt:result:state-table-v1:0000 (cons $table (cons $rawArity (cons $rawKeyArity (cons $rawLifetime ()))))) (superpose (collapse (gslt:mode:state-table-v1:0000)))
-   (let gslt:result:StateDenseIdentityV1:1111 (once (gslt:fn:StateDenseIdentityV1:1111 $package StateTableKindV1 $table $tableId))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawArity))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity))
-   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (once (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime))
+   (let gslt:result:StateDenseIdentityV1:1111 (gslt:fn:StateDenseIdentityV1:1111 $package StateTableKindV1 $table $tableId)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (gslt:fn:StateNatBindingV1:110 $package $rawArity)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity)
+   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime)
    (quote (gslt:result:StateTableLoweringV1:101000 $table $arity $keyArity $lifetime)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=0 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-table-v1 target=mode relation=StateTableLoweringV1 input=110000 functional=semidet
@@ -2483,12 +2483,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-input-v1 target=mode relation=LowerStateRowValueV1 input=100 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateRowValueV1:100 state-input-v1 StateInputV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=12 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-literal-v1 target=mode relation=LowerStateRowValueV1 input=100 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateRowValueV1:100 (state-literal-v1 $literal) (StateLiteralSymbolV1 $literal)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=13 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-role-at-v1 target=mode relation=LowerStateRowValueV1 input=100 functional=relational
@@ -2508,12 +2508,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-source-index-v1 target=mode relation=LowerStateRowValueV1 input=100 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateRowValueV1:100 state-source-row-index-v1 StateSourceRowIndexV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=17 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-match-index-v1 target=mode relation=LowerStateRowValueV1 input=100 functional=relational
 (= (gslt:mode:LowerStateRowValueV1:100 $package)
-   (let gslt:result:StateTransitionPackageV1:1 (once (gslt:fn:StateTransitionPackageV1:1 $package))
+   (let gslt:result:StateTransitionPackageV1:1 (gslt:fn:StateTransitionPackageV1:1 $package)
    (quote (gslt:result:LowerStateRowValueV1:100 state-source-match-index-v1 StateSourceMatchIndexV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=282 source-presentation=GeneratedAnswerFactsV1_502005ba17be21672f83f808b006524b067c7f4a593b2b6f036eabec106d0935 source-rule=answer-fact-43e3795399a04cf19a7a473648aae110b39fb50aa80cc7de525b72a053e56831 target=mode relation=StateNatBindingV1 input=100 functional=relational
@@ -2540,12 +2540,12 @@
 ; gslt-lowered-equation-v1 source-rewrite=0 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-table-v1 target=relation
 (= (gslt:StateTableLoweringV1 $__gslt_input_v1_0_0)
    (let (cons StateTableLoweringV1 (cons $package (cons $table (cons $tableId (cons $arity (cons $keyArity (cons $lifetime ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (let (cons gslt:result:state-table-v1:0000 (cons $table (cons $rawArity (cons $rawKeyArity (cons $rawLifetime ()))))) (superpose (collapse (gslt:mode:state-table-v1:0000)))
-   (let (cons gslt:result:StateDenseIdentityV1:1110 (cons $tableId ())) (once (gslt:fn:StateDenseIdentityV1:1110 $package StateTableKindV1 $table))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawArity))
-   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (once (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity))
-   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (once (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime))
+   (let (cons gslt:result:StateDenseIdentityV1:1110 (cons $tableId ())) (gslt:fn:StateDenseIdentityV1:1110 $package StateTableKindV1 $table)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $arity ())) (gslt:fn:StateNatBindingV1:110 $package $rawArity)
+   (let (cons gslt:result:StateNatBindingV1:110 (cons $keyArity ())) (gslt:fn:StateNatBindingV1:110 $package $rawKeyArity)
+   (let (cons gslt:result:LowerStateLifetimeV1:10 (cons $lifetime ())) (gslt:fn:LowerStateLifetimeV1:10 $rawLifetime)
    (quote (StateTableLoweringV1 $package $table $tableId $arity $keyArity $lifetime))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=1 source-presentation=RelationalStateTransitionCompilerV1 source-rule=project-lowered-state-table-v1 target=relation
@@ -2579,28 +2579,28 @@
 (= (gslt:AssembleStateTablesV1 $__gslt_input_v1_0_0)
    (let (cons AssembleStateTablesV1 (cons $package (cons $tableId (cons (cons TablesConsV1 (cons (cons TableV1 (cons $tableId (cons EntriesNilV1 ()))) (cons TablesNilV1 ()))) ())))) $__gslt_input_v1_0_0
    (let (cons gslt:result:StateLoweredTableV1:00000 (cons $package (cons $tableId (cons $arity (cons $keyArity (cons $lifetime ())))))) (superpose (collapse (gslt:mode:StateLoweredTableV1:00000)))
-   (let gslt:result:StateTableLastV1:11 (once (gslt:fn:StateTableLastV1:11 $package $tableId))
+   (let gslt:result:StateTableLastV1:11 (gslt:fn:StateTableLastV1:11 $package $tableId)
    (quote (AssembleStateTablesV1 $package $tableId (TablesConsV1 (TableV1 $tableId EntriesNilV1) TablesNilV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-tables-next-v1 target=relation
 (= (gslt:AssembleStateTablesV1 $__gslt_input_v1_0_0)
    (let (cons AssembleStateTablesV1 (cons $package (cons $tableId (cons (cons TablesConsV1 (cons (cons TableV1 (cons $tableId (cons EntriesNilV1 ()))) (cons $rest ()))) ())))) $__gslt_input_v1_0_0
    (let (cons gslt:result:StateLoweredTableV1:00000 (cons $package (cons $tableId (cons $arity (cons $keyArity (cons $lifetime ())))))) (superpose (collapse (gslt:mode:StateLoweredTableV1:00000)))
-   (let (cons gslt:result:StateTableNextV1:110 (cons $nextTableId ())) (once (gslt:fn:StateTableNextV1:110 $package $tableId))
+   (let (cons gslt:result:StateTableNextV1:110 (cons $nextTableId ())) (gslt:fn:StateTableNextV1:110 $package $tableId)
    (let (cons gslt:result:AssembleStateTablesV1:110 (cons $rest ())) (superpose (collapse (gslt:mode:AssembleStateTablesV1:110 $package $nextTableId)))
    (quote (AssembleStateTablesV1 $package $tableId (TablesConsV1 (TableV1 $tableId EntriesNilV1) $rest))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=8 source-presentation=RelationalStateTransitionCompilerV1 source-rule=project-state-initial-state-v1 target=relation
 (= (gslt:StateInitialStateV1 $__gslt_input_v1_0_0)
    (let (cons StateInitialStateV1 (cons $package (cons (cons StateV1 (cons $package (cons NatZeroV1 (cons NatZeroV1 (cons $tables ()))))) ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTableFirstV1:00 (cons $package (cons $firstTableId ()))) (once (gslt:fn:StateTableFirstV1:00))
+   (let (cons gslt:result:StateTableFirstV1:00 (cons $package (cons $firstTableId ()))) (gslt:fn:StateTableFirstV1:00)
    (let (cons gslt:result:AssembleStateTablesV1:110 (cons $tables ())) (superpose (collapse (gslt:mode:AssembleStateTablesV1:110 $package $firstTableId)))
    (quote (StateInitialStateV1 $package (StateV1 $package NatZeroV1 NatZeroV1 $tables)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=9 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-nil-v1 target=relation
 (= (gslt:LowerStateRowV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateRowV1 (cons $package (cons state-row-nil-v1 (cons StateRowNilV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateRowV1 $package state-row-nil-v1 StateRowNilV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=10 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-cons-v1 target=relation
@@ -2613,13 +2613,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=11 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-input-v1 target=relation
 (= (gslt:LowerStateRowValueV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateRowValueV1 (cons $package (cons state-input-v1 (cons StateInputV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateRowValueV1 $package state-input-v1 StateInputV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=12 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-literal-v1 target=relation
 (= (gslt:LowerStateRowValueV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateRowValueV1 (cons $package (cons (cons state-literal-v1 (cons $literal ())) (cons (cons StateLiteralSymbolV1 (cons $literal ())) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateRowValueV1 $package (state-literal-v1 $literal) (StateLiteralSymbolV1 $literal))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=13 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-role-at-v1 target=relation
@@ -2643,13 +2643,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=16 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-source-index-v1 target=relation
 (= (gslt:LowerStateRowValueV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateRowValueV1 (cons $package (cons state-source-row-index-v1 (cons StateSourceRowIndexV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateRowValueV1 $package state-source-row-index-v1 StateSourceRowIndexV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=17 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-row-match-index-v1 target=relation
 (= (gslt:LowerStateRowValueV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateRowValueV1 (cons $package (cons state-source-match-index-v1 (cons StateSourceMatchIndexV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateRowValueV1 $package state-source-match-index-v1 StateSourceMatchIndexV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=18 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-write-require-absent-v1 target=relation
@@ -2665,15 +2665,15 @@
 ; gslt-lowered-equation-v1 source-rewrite=20 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-action-record-v1 target=relation
 (= (gslt:StateLoweredActionV1 $__gslt_input_v1_0_0)
    (let (cons StateLoweredActionV1 (cons $package (cons $operation (cons $index (cons $actions ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (let (cons gslt:result:state-action-v1:000 (cons $operation (cons $index (cons $action ())))) (superpose (collapse (gslt:mode:state-action-v1:000)))
-   (let (cons gslt:result:LowerStateActionV1:110 (cons $actions ())) (once (gslt:fn:LowerStateActionV1:110 $package $action))
+   (let (cons gslt:result:LowerStateActionV1:110 (cons $actions ())) (gslt:fn:LowerStateActionV1:110 $package $action)
    (quote (StateLoweredActionV1 $package $operation $index $actions)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=21 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-final-action-record-v1 target=relation
 (= (gslt:StateLoweredFinalActionV1 $__gslt_input_v1_0_0)
    (let (cons StateLoweredFinalActionV1 (cons $package (cons $index (cons $actions ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (let $_ (gslt:state-final-action-v1 (state-final-action-v1 $index $action))
    (let (cons gslt:result:LowerStateActionV1:100 (cons $action (cons $actions ()))) (superpose (collapse (gslt:mode:LowerStateActionV1:100 $package)))
    (quote (StateLoweredFinalActionV1 $package $index $actions)))))))
@@ -2693,16 +2693,16 @@
 (= (gslt:AssembleStateActionsV1 $__gslt_input_v1_0_0)
    (let (cons AssembleStateActionsV1 (cons $package (cons $operation (cons $index (cons $actions ()))))) $__gslt_input_v1_0_0
    (let (cons gslt:result:StateLoweredActionV1:0000 (cons $package (cons $operation (cons $index (cons $actions ()))))) (superpose (collapse (gslt:mode:StateLoweredActionV1:0000)))
-   (let gslt:result:StateActionLastV1:111 (once (gslt:fn:StateActionLastV1:111 $package $operation $index))
+   (let gslt:result:StateActionLastV1:111 (gslt:fn:StateActionLastV1:111 $package $operation $index)
    (quote (AssembleStateActionsV1 $package $operation $index $actions))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=25 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-actions-next-v1 target=relation
 (= (gslt:AssembleStateActionsV1 $__gslt_input_v1_0_0)
    (let (cons AssembleStateActionsV1 (cons $package (cons $operation (cons $index (cons $actions ()))))) $__gslt_input_v1_0_0
    (let (cons gslt:result:StateLoweredActionV1:0000 (cons $package (cons $operation (cons $index (cons $current ()))))) (superpose (collapse (gslt:mode:StateLoweredActionV1:0000)))
-   (let (cons gslt:result:StateActionNextV1:1110 (cons $nextIndex ())) (once (gslt:fn:StateActionNextV1:1110 $package $operation $index))
+   (let (cons gslt:result:StateActionNextV1:1110 (cons $nextIndex ())) (gslt:fn:StateActionNextV1:1110 $package $operation $index)
    (let (cons gslt:result:AssembleStateActionsV1:1110 (cons $remaining ())) (superpose (collapse (gslt:mode:AssembleStateActionsV1:1110 $package $operation $nextIndex)))
-   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (once (gslt:fn:ActionsAppendV1:110 $current $remaining))
+   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (gslt:fn:ActionsAppendV1:110 $current $remaining)
    (quote (AssembleStateActionsV1 $package $operation $index $actions))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=26 source-presentation=RelationalStateTransitionCompilerV1 source-rule=project-state-operation-program-v1 target=relation
@@ -2715,17 +2715,17 @@
 ; gslt-lowered-equation-v1 source-rewrite=27 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-final-actions-last-v1 target=relation
 (= (gslt:AssembleStateFinalActionsV1 $__gslt_input_v1_0_0)
    (let (cons AssembleStateFinalActionsV1 (cons $package (cons $index (cons $actions ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $actions ())))) (once (gslt:fn:StateLoweredFinalActionV1:000))
+   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $actions ())))) (gslt:fn:StateLoweredFinalActionV1:000)
    (let $_ (gslt:StateFinalActionLastV1 (StateFinalActionLastV1 $package $index))
    (quote (AssembleStateFinalActionsV1 $package $index $actions))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=28 source-presentation=RelationalStateTransitionCompilerV1 source-rule=assemble-state-final-actions-next-v1 target=relation
 (= (gslt:AssembleStateFinalActionsV1 $__gslt_input_v1_0_0)
    (let (cons AssembleStateFinalActionsV1 (cons $package (cons $index (cons $actions ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $current ())))) (once (gslt:fn:StateLoweredFinalActionV1:000))
+   (let (cons gslt:result:StateLoweredFinalActionV1:000 (cons $package (cons $index (cons $current ())))) (gslt:fn:StateLoweredFinalActionV1:000)
    (let $_ (gslt:StateFinalActionNextV1 (StateFinalActionNextV1 $package $index $nextIndex))
    (let (cons gslt:result:AssembleStateFinalActionsV1:100 (cons $nextIndex (cons $remaining ()))) (superpose (collapse (gslt:mode:AssembleStateFinalActionsV1:100 $package)))
-   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (once (gslt:fn:ActionsAppendV1:110 $current $remaining))
+   (let (cons gslt:result:ActionsAppendV1:110 (cons $actions ())) (gslt:fn:ActionsAppendV1:110 $current $remaining)
    (quote (AssembleStateFinalActionsV1 $package $index $actions))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=29 source-presentation=RelationalStateTransitionCompilerV1 source-rule=project-state-final-program-v1 target=relation
@@ -2744,19 +2744,19 @@
 ; gslt-lowered-equation-v1 source-rewrite=31 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-push-scope-v1 target=relation
 (= (gslt:LowerStateActionV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateActionV1 (cons $package (cons state-push-scope-v1 (cons (cons ActionsConsV1 (cons StatePushScopeV1 (cons ActionsNilV1 ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateActionV1 $package state-push-scope-v1 (ActionsConsV1 StatePushScopeV1 ActionsNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=32 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-pop-scope-v1 target=relation
 (= (gslt:LowerStateActionV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateActionV1 (cons $package (cons state-pop-scope-v1 (cons (cons ActionsConsV1 (cons StatePopScopeV1 (cons ActionsNilV1 ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateActionV1 $package state-pop-scope-v1 (ActionsConsV1 StatePopScopeV1 ActionsNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=33 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-noop-v1 target=relation
 (= (gslt:LowerStateActionV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateActionV1 (cons $package (cons state-noop-v1 (cons (cons ActionsConsV1 (cons StateNoopV1 (cons ActionsNilV1 ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateActionV1 $package state-noop-v1 (ActionsConsV1 StateNoopV1 ActionsNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=34 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-require-each-v1 target=relation
@@ -2843,13 +2843,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=44 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-check-proof-normal-v1 target=relation
 (= (gslt:LowerStateActionV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateActionV1 (cons $package (cons (cons state-check-proof-normal-v1 (cons $machine (cons $labelRole (cons $formulaRole (cons $stepRole ()))))) (cons (cons ActionsConsV1 (cons (cons StateCheckProofNormalV1 (cons $machine (cons $labelRole (cons $formulaRole (cons $stepRole ()))))) (cons ActionsNilV1 ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateActionV1 $package (state-check-proof-normal-v1 $machine $labelRole $formulaRole $stepRole) (ActionsConsV1 (StateCheckProofNormalV1 $machine $labelRole $formulaRole $stepRole) ActionsNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=45 source-presentation=RelationalStateTransitionCompilerV1 source-rule=lower-state-check-proof-compressed-v1 target=relation
 (= (gslt:LowerStateActionV1 $__gslt_input_v1_0_0)
    (let (cons LowerStateActionV1 (cons $package (cons (cons state-check-proof-compressed-v1 (cons $machine (cons $labelRole (cons $formulaRole (cons $stepRole (cons $codeRole ())))))) (cons (cons ActionsConsV1 (cons (cons StateCheckProofCompressedV1 (cons $machine (cons $labelRole (cons $formulaRole (cons $stepRole (cons $codeRole ())))))) (cons ActionsNilV1 ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (once (gslt:fn:StateTransitionPackageV1:0))
+   (let (cons gslt:result:StateTransitionPackageV1:0 (cons $package ())) (gslt:fn:StateTransitionPackageV1:0)
    (quote (LowerStateActionV1 $package (state-check-proof-compressed-v1 $machine $labelRole $formulaRole $stepRole $codeRole) (ActionsConsV1 (StateCheckProofCompressedV1 $machine $labelRole $formulaRole $stepRole $codeRole) ActionsNilV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=46 source-presentation=RelationalStateTransitionInputInterfaceV1 source-rule=state-transition-input-action-v1 target=relation

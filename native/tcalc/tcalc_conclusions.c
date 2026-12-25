@@ -1,298 +1,385 @@
 #include "tcalc_conclusions.h"
+#include "tcalc_binder.h"
 #include "tcalc_memory.h"
-#include "tcalc_solver_internal.h"
+#include "tcalc_records.h"
 #include "tcalc_term_memo.h"
 
 #include <stdlib.h>
-#include <string.h>
 
-/* A place is the argument with this number of the place around it. Places are
- * numbered from one, and zero is around the inputs of all judgments, whose
- * numbers are its arguments. */
+/* A tree for each judgment. A node has the inferences that can answer the questions that come to it. It looks at one
+ * place of a question, and the term there, or its operation, leads to the next node. An inference with an unknown at
+ * this place stands behind the node in all directions. */
+
 typedef struct {
+  uint32_t *items;
+  uint32_t count, capacity;
+} number_list;
+
+/* A place of a question that has come to a node: an argument of a term that a node before has looked at. */
+typedef struct {
+  uint32_t step;     /* which of these terms, counted from one. Zero: the place is the input itself */
   uint32_t argument;
-  uint32_t inside; /* the first place in it, and from there the next one beside, or zero */
-  uint32_t beside;
-} conclusion_place;
+  bool whole;        /* the term leads on, not its operation */
+} place;
 
 typedef struct {
-  size_t *numbers; /* increasing */
-  size_t count, capacity;
-} conclusion_group;
+  number_list numbers;            /* those of its inferences, increasing */
+  number_list own;                /* the ones that say themselves what leads here */
+  uint32_t own_taken, open_taken; /* so many of these, and of the open ones of the node before, are in `numbers` */
+  uint32_t before;                /* or zero for the root of a judgment */
+  uint32_t arguments;             /* of the operation that leads here, or zero */
+  uint32_t compared, looked;      /* see leads_on */
+  bool leads;                     /* a place is looked at here. The rest is about it */
+  place at;
+  uint32_t handed;                /* so many of `numbers` stand in the lists behind this node */
+  number_list open;               /* those that have an unknown at the place */
+  uint32_t others;                /* the node for terms that none of them has there */
+} node;
 
+/* So many places are looked at for one question, and so many inferences and places to find one that tells them apart.
+ * With smaller numbers a question gets more inferences, which are compared with it anyway. */
+enum { LONGEST_WAY = 32, COMPARED = 32, PLACES = 64 };
+
+/* The places that the nodes before a node look at, and how many arguments the operations found there have. */
 typedef struct {
-  uint32_t place;
-  tr_term term;
-} place_visit;
-
-typedef struct {
-  uint32_t group;
-  size_t at; /* in its numbers */
-} group_place;
-
-/* What is known under a number: a place by the one around it and its argument,
- * and four kinds of groups. The inferences filed under a part at a place, those
- * filed under an operation there, all that are filed at this place, and with
- * them those at the places inside. One without a part for this is filed under
- * TR_NONE at the outermost place of its judgment. */
-enum { PLACE, PART, OPERATION, HERE, WITHIN };
+  place places[LONGEST_WAY];
+  uint32_t arguments[LONGEST_WAY];
+  uint32_t count;
+} way;
 
 struct TcConclusions {
-  const tr_ctx *context;
+  const TcTerms *terms;
   TcKeepsPlaces keeps;
-  TcTripleMemo known;
-  conclusion_place *places;
-  uint32_t nplaces, place_capacity;
-  conclusion_group *groups;
-  uint32_t ngroups, group_capacity;
-  place_visit *visits; /* room for all places */
-  /* The last question with the groups that can have an answer to it, and the
-   * number behind which each goes on: a question goes through its inferences
-   * one after the other. */
-  group_place *found;  /* room for two at each place and one more */
-  uint32_t nfound, judgment;
-  tr_term input;
+  TcTerm *inputs;      /* by number */
+  size_t input_capacity;
+  uint32_t *roots;     /* by judgment */
+  size_t judgments;
+  node *nodes;         /* their numbers count from one */
+  uint32_t nnodes, node_capacity;
+  TcTripleMemo behind; /* by a node and what leads on from it */
+  /* The last question: it goes through its inferences one after the other. */
+  const uint32_t *found;
+  uint32_t nfound, at, judgment;
+  TcTerm input;
   size_t after;
   bool asked;
 };
 
-TcConclusions *tc_conclusions_new(const tr_ctx *context, TcKeepsPlaces keeps) {
+TcConclusions *tc_conclusions_new(const TcTerms *terms, TcKeepsPlaces keeps) {
   TcConclusions *s = calloc(1, sizeof *s);
-  if (s) *s = (TcConclusions){.context = context, .keeps = keeps};
+  if (s) *s = (TcConclusions){.terms = terms, .keeps = keeps};
   return s;
 }
 
 void tc_conclusions_free(TcConclusions *s) {
   if (!s) return;
-  for (uint32_t i = 0; i < s->ngroups; ++i) free(s->groups[i].numbers);
-  free(s->known.slots);
-  free(s->places);
-  free(s->groups);
-  free(s->visits);
-  free(s->found);
+  for (uint32_t i = 0; i < s->nnodes; ++i) {
+    free(s->nodes[i].numbers.items);
+    free(s->nodes[i].own.items);
+    free(s->nodes[i].open.items);
+  }
+  free(s->inputs);
+  free(s->roots);
+  free(s->nodes);
+  free(s->behind.slots);
   free(s);
 }
 
-/* A term without unknowns in which nothing is left to be computed. Two such terms are equal only if they are one
- * term, so they are told apart by their numbers. */
-static bool is_value(const tr_ctx *ctx, tr_term t) {
-  uint32_t names;
-  return tr_term_is_rigid(ctx, t) && tr_term_closed_scope(ctx, t, &names);
-}
-
-/* The place, made if there is none. Zero without memory for it. */
-static uint32_t make_place(TcConclusions *s, uint32_t around, uint32_t argument) {
-  uint32_t known = tc_triple_get(&s->known, PLACE, around, argument);
-  if (known) return known;
-  if (s->nplaces == s->place_capacity) {
-    if (s->place_capacity > UINT32_MAX / 2 - 8) return 0;
-    uint32_t capacity = 2 * s->place_capacity + 8;
-    conclusion_place *places = tc_memory(s->places, capacity, sizeof *places);
-    if (places) s->places = places;
-    place_visit *visits = tc_memory(s->visits, capacity, sizeof *visits);
-    if (visits) s->visits = visits;
-    group_place *found = tc_memory(s->found, 2 * (size_t)capacity + 1, sizeof *found);
-    if (found) s->found = found;
-    if (!places || !visits || !found) return 0;
-    s->place_capacity = capacity;
+static bool push_number(number_list *list, uint32_t number) {
+  if (list->count == list->capacity) {
+    if (list->capacity > UINT32_MAX / 2) return false;
+    uint32_t capacity = list->capacity ? 2 * list->capacity : 4;
+    uint32_t *items = tc_memory(list->items, capacity, sizeof *items);
+    if (!items) return false;
+    list->items = items;
+    list->capacity = capacity;
   }
-  if (!tc_triple_put(&s->known, PLACE, around, argument, s->nplaces + 1)) return 0;
-  conclusion_place *place = &s->places[s->nplaces++];
-  *place = (conclusion_place){.argument = argument};
-  if (around) {
-    place->beside = s->places[around - 1].inside;
-    s->places[around - 1].inside = s->nplaces;
-  }
-  return s->nplaces;
-}
-
-static bool put_number(TcConclusions *s, uint32_t kind, uint32_t place, uint32_t part, size_t number) {
-  uint32_t known = tc_triple_get(&s->known, kind, place, part);
-  if (!known) {
-    if (s->ngroups == s->group_capacity) {
-      if (s->group_capacity > UINT32_MAX / 2 - 8) return false;
-      uint32_t capacity = 2 * s->group_capacity + 8;
-      conclusion_group *groups = tc_memory(s->groups, capacity, sizeof *groups);
-      if (!groups) return false;
-      s->groups = groups;
-      s->group_capacity = capacity;
-    }
-    if (!tc_triple_put(&s->known, kind, place, part, s->ngroups + 1)) return false;
-    s->groups[s->ngroups++] = (conclusion_group){0};
-    known = s->ngroups;
-  }
-  conclusion_group *group = &s->groups[known - 1];
-  if (group->count == group->capacity) {
-    if (group->capacity > SIZE_MAX / 2 / sizeof *group->numbers) return false;
-    size_t capacity = group->capacity ? 2 * group->capacity : 1;
-    size_t *numbers = tc_memory(group->numbers, capacity, sizeof *numbers);
-    if (!numbers) return false;
-    group->numbers = numbers;
-    group->capacity = capacity;
-  }
-  group->numbers[group->count++] = number;
+  list->items[list->count++] = number;
   return true;
 }
 
-/* A term with unknowns around the parts that can be taken. */
-typedef struct {
-  tr_term term;
-  uint32_t place;    /* zero if nothing is filed there */
-  uint32_t argument; /* of the term around it */
-  size_t around;     /* its place in the walk */
-  size_t inside;     /* the next one on the way to the part that is taken */
-} open_term;
-
-typedef struct {
-  open_term *terms;
-  size_t count, capacity;
-  TcTermMemo seen;
-} open_walk;
-
-static bool walk_into(open_walk *w, open_term term) {
-  if (w->count == w->capacity) {
-    size_t capacity = w->capacity ? 2 * w->capacity : 16;
-    if (capacity > SIZE_MAX / sizeof *w->terms) return false;
-    open_term *terms = tc_memory(w->terms, capacity, sizeof *terms);
-    if (!terms) return false;
-    w->terms = terms;
-    w->capacity = capacity;
+/* A new node. Zero without memory for it. */
+static uint32_t make_node(TcConclusions *s, uint32_t before, uint32_t arguments) {
+  if (s->nnodes == s->node_capacity) {
+    if (s->node_capacity > UINT32_MAX / 2 - 8) return 0;
+    uint32_t capacity = 2 * s->node_capacity + 8;
+    node *nodes = tc_memory(s->nodes, capacity, sizeof *nodes);
+    if (!nodes) return 0;
+    s->nodes = nodes;
+    s->node_capacity = capacity;
   }
-  w->terms[w->count++] = term;
-  return tc_memo_put(&w->seen, term.term, 1);
+  s->nodes[s->nnodes++] = (node){.before = before, .arguments = arguments};
+  return s->nnodes;
 }
 
+/* A term without unknowns and indices in which no application is left to be computed. */
+static bool is_closed(const TcNode *n) {
+  return n->ground && !n->loose && (n->binder_flags & (TC_INFO_KNOWN | TC_INFO_RANGE_HIGH | TC_INFO_HAS_APPLICATION |
+                                                       TC_INFO_HAS_BUILDER)) == TC_INFO_KNOWN;
+}
+
+/* One that has no name either. Two such terms are equal only if they are one term, so they are told apart by their
+ * numbers. The same holds of terms with names. But the flag is that of a text marker as well, and what it copies is
+ * not known here. */
+static bool is_value(const TcNode *n) { return is_closed(n) && !(n->binder_flags & TC_INFO_HAS_LOCAL_NAME); }
+
+/* What leads on from a place: a term, or an operation with so many arguments. */
 typedef struct {
-  size_t at;       /* the term whose argument, or whose operation, is taken */
-  bool operation;
-  uint32_t argument, part;
-  size_t shared;   /* by so many inferences. SIZE_MAX: nothing is taken */
-} taken_part;
+  bool given;
+  uint32_t what, arguments;
+  size_t items; /* the place of these arguments in the table */
+} direction;
+#define WHOLE_TERM UINT32_MAX /* in place of the arguments */
 
-static void consider(const TcConclusions *s, taken_part *best, taken_part part, uint32_t place) {
-  uint32_t group = place ? tc_triple_get(&s->known, part.operation ? OPERATION : PART, place, part.part) : 0;
-  part.shared = group ? s->groups[group - 1].count : 0;
-  if (part.shared < best->shared) *best = part;
+static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
+  return symbol->length == 1 && terms->byte[symbol->start] == ',';
 }
 
-/* Look for the part from the outside to the inside, each term once. The first
- * one that no other inference has is as good as any. */
-static bool find_part(TcConclusions *s, open_walk *w, taken_part *best) {
-  const tr_ctx *ctx = s->context;
-  for (size_t at = 0; at < w->count && best->shared; ++at) {
-    open_term around = w->terms[at];
-    if (at && !s->keeps(ctx, around.term)) continue;
-    uint32_t symbol = tr_term_symbol(ctx, around.term);
-    if (at && strcmp(tr_symbol_name(ctx, symbol), ","))
-      consider(s, best, (taken_part){.at = at, .operation = true, .part = symbol}, around.place);
-    for (uint32_t i = 0; i < tr_term_arity(ctx, around.term) && best->shared; ++i) {
-      tr_term argument = tr_term_arg(ctx, around.term, i);
-      uint32_t place = around.place ? tc_triple_get(&s->known, PLACE, around.place, i) : 0;
-      if (is_value(ctx, argument))
-        consider(s, best, (taken_part){.at = at, .argument = i, .part = argument}, place);
-      else if (tr_term_kind(ctx, argument) == TR_APP && !tc_memo_get(&w->seen, argument) &&
-               !walk_into(w, (open_term){.term = argument, .place = place, .argument = i, .around = at})) return false;
+/* The operation of a term, zero for a tuple. The name of a tuple stands before its fields where the first of them is a
+ * symbol. */
+static direction operation_at(const TcConclusions *s, TcTerm term) {
+  const TcTerms *terms = s->terms;
+  const TcNode *n = &terms->node[term];
+  if (n->kind == TC_SYMBOL) return (direction){s->keeps(terms, term), term, 0, 0};
+  if (n->kind != TC_EXPRESSION) return (direction){0};
+  if (!n->length) return (direction){true, 0, 0, 0};
+  TcTerm head = terms->item[n->start];
+  const TcNode *first = &terms->node[head];
+  if (first->kind == TC_BINDING) return (direction){0};
+  if (first->kind != TC_SYMBOL) return (direction){true, 0, n->length, n->start};
+  return (direction){s->keeps(terms, head), names_tuples(terms, first) ? 0 : head, n->length - 1, (size_t)n->start + 1};
+}
+
+static direction direction_at(const TcConclusions *s, TcTerm term, bool whole) {
+  if (!term) return (direction){0};
+  const TcNode *n = &s->terms->node[term];
+  if (n->kind == TC_STRING || n->kind == TC_INTEGER || n->kind == TC_BIG_INTEGER ||
+      (n->kind == TC_EXPRESSION && tc_binder_tag(s->terms, term) == TC_BINDER_NAME))
+    return (direction){true, term, WHOLE_TERM, 0};
+  return whole ? (direction){is_value(n), term, WHOLE_TERM, 0} : operation_at(s, term);
+}
+
+static way way_to(const TcConclusions *s, uint32_t at) {
+  way w = {0};
+  for (uint32_t i = at; s->nodes[i - 1].before; i = s->nodes[i - 1].before) ++w.count;
+  for (uint32_t i = at, k = w.count; k--; i = s->nodes[i - 1].before) {
+    w.places[k] = s->nodes[s->nodes[i - 1].before - 1].at;
+    w.arguments[k] = s->nodes[i - 1].arguments;
+  }
+  return w;
+}
+
+/* What a conclusion has at a place, or zero where an unknown is around it. `terms` are those that it has at the
+ * places of the way, counted from one. */
+static TcTerm stated_at(const TcConclusions *s, TcTerm input, const TcTerm *terms, place at) {
+  if (!at.step) return input;
+  direction around = terms[at.step] ? operation_at(s, terms[at.step]) : (direction){0};
+  return around.given && at.argument < around.arguments ? tc_read_item(s->terms, around.items + at.argument) : 0;
+}
+
+static void stated_on(const TcConclusions *s, const way *w, TcTerm input, TcTerm *terms) {
+  for (uint32_t i = 0; i < w->count; ++i) terms[i + 1] = stated_at(s, input, terms, w->places[i]);
+}
+
+/* A place that can tell inferences apart, with what these have there. */
+typedef struct {
+  place from; /* a question comes to it by way of this one */
+  bool inside; /* and it is in there */
+  TcTerm terms[COMPARED];
+} open_place;
+
+/* The most of these inferences that can be left when a question is looked at in this place, and what all of them that
+ * say something about it have in common. */
+static uint32_t most_left(const TcConclusions *s, const open_place *p, uint32_t count, bool whole, direction *common) {
+  direction groups[COMPARED];
+  uint32_t sizes[COMPARED], ngroups = 0, open = 0, most = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    direction d = direction_at(s, p->terms[i], whole);
+    if (!d.given) { ++open; continue; }
+    uint32_t g = 0;
+    while (g < ngroups && (groups[g].what != d.what || groups[g].arguments != d.arguments)) ++g;
+    if (g == ngroups) {
+      groups[ngroups++] = d;
+      sizes[g] = 0;
     }
+    if (++sizes[g] > most) most = sizes[g];
+  }
+  *common = ngroups == 1 ? groups[0] : (direction){0};
+  return open + most;
+}
+
+static bool looked_at(const way *w, place p) {
+  for (uint32_t i = 0; i < w->count; ++i)
+    if (w->places[i].step == p.step && w->places[i].argument == p.argument && w->places[i].whole == p.whole) return true;
+  return false;
+}
+
+/* The places next to those that have been looked at on the way: the input itself, and the arguments of the operations
+ * that were found. Zero without memory for them. */
+static uint32_t next_places(const TcConclusions *s, const node *n, const way *w, uint32_t count, open_place *places) {
+  uint32_t found = 0;
+  if (!looked_at(w, (place){0})) places[found++].from = (place){0};
+  for (uint32_t i = 0; i < w->count; ++i)
+    for (uint32_t k = 0; k < w->arguments[i] && found < PLACES; ++k) {
+      place p = {.step = i + 1, .argument = k};
+      if (!looked_at(w, p)) places[found++].from = p;
+    }
+  for (uint32_t i = 0; i < count; ++i) {
+    /* when there are many, some from everywhere */
+    TcTerm terms[LONGEST_WAY + 1], input = s->inputs[n->numbers.items[(size_t)i * n->numbers.count / count]];
+    stated_on(s, w, input, terms);
+    for (uint32_t k = 0; k < found; ++k) places[k].terms[i] = stated_at(s, input, terms, places[k].from);
+  }
+  return found;
+}
+
+/* Find a place at which questions of this node are looked at: the one that leaves the fewest inferences for any
+ * question. It can be inside of terms with one and the same operation. Then this operation is looked at first. */
+static void choose_place(TcConclusions *s, uint32_t at) {
+  node *n = &s->nodes[at - 1];
+  n->looked = n->numbers.count;
+  way w = way_to(s, at);
+  if (w.count == LONGEST_WAY) return;
+  uint32_t count = n->numbers.count < COMPARED ? n->numbers.count : COMPARED, fewest = count;
+  open_place *places = tc_memory(NULL, PLACES, sizeof *places);
+  if (!places) return;
+  for (uint32_t i = 0; i < PLACES; ++i) places[i].inside = false;
+  uint32_t nplaces = next_places(s, n, &w, count, places);
+  place best = {0};
+  for (uint32_t i = 0; i < nplaces; ++i) {
+    direction operation, term;
+    place from = places[i].from;
+    uint32_t left = most_left(s, &places[i], count, false, &operation);
+    if (left < fewest) {
+      fewest = left;
+      best = from;
+    }
+    from.whole = true;
+    if ((places[i].inside || !looked_at(&w, from)) && (left = most_left(s, &places[i], count, true, &term)) < fewest) {
+      fewest = left;
+      best = places[i].inside ? places[i].from : from;
+    }
+    if (!operation.given || operation.arguments == WHOLE_TERM) continue;
+    for (uint32_t k = 0; k < operation.arguments && nplaces < PLACES; ++k, ++nplaces) {
+      places[nplaces].from = places[i].from;
+      places[nplaces].inside = true;
+      for (uint32_t j = 0; j < count; ++j)
+        places[nplaces].terms[j] = stated_at(s, 0, (TcTerm[]){0, places[i].terms[j]}, (place){.step = 1, .argument = k});
+    }
+  }
+  free(places);
+  if (fewest == count) return;
+  uint32_t others = make_node(s, at, 0);
+  n = &s->nodes[at - 1];
+  n->others = others;
+  n->at = best;
+  n->leads = others != 0;
+}
+
+/* Whether a place is looked at here. One is looked for when there are many inferences, or when enough of them have been
+ * compared with questions to pay for it, and again where the list has doubled in between. */
+static bool leads_on(TcConclusions *s, uint32_t at) {
+  enum { MANY = 4, ENOUGH = 16 };
+  node *n = &s->nodes[at - 1];
+  if (n->leads) return true;
+  if (n->numbers.count < 2 || n->numbers.count / 2 < n->looked) return false;
+  if (n->numbers.count < MANY && n->compared < ENOUGH) {
+    n->compared += n->numbers.count;
+    return false;
+  }
+  choose_place(s, at);
+  return s->nodes[at - 1].leads;
+}
+
+/* Put the inferences that have come to a node into the lists behind it. False without memory for them. */
+static bool hand_on(TcConclusions *s, uint32_t at) {
+  way w = way_to(s, at);
+  place p = s->nodes[at - 1].at;
+  for (;;) {
+    node *n = &s->nodes[at - 1];
+    if (n->handed == n->numbers.count) return true;
+    uint32_t number = n->numbers.items[n->handed];
+    TcTerm terms[LONGEST_WAY + 1];
+    stated_on(s, &w, s->inputs[number], terms);
+    direction d = direction_at(s, stated_at(s, s->inputs[number], terms, p), p.whole);
+    number_list *list = &n->open;
+    if (d.given) {
+      uint32_t next = tc_triple_get(&s->behind, at, d.what, d.arguments);
+      if (!next) {
+        next = make_node(s, at, d.arguments == WHOLE_TERM ? 0 : d.arguments);
+        if (!next || !tc_triple_put(&s->behind, at, d.what, d.arguments, next)) return false;
+      }
+      list = &s->nodes[next - 1].own;
+    }
+    if (!push_number(list, number)) return false;
+    ++s->nodes[at - 1].handed;
+  }
+}
+
+/* Take what stands in these lists since the last time, in the order of the numbers. */
+static bool take_numbers(node *n, const number_list *open) {
+  while (n->own_taken < n->own.count || n->open_taken < open->count) {
+    bool own = n->own_taken < n->own.count &&
+               (n->open_taken == open->count || n->own.items[n->own_taken] < open->items[n->open_taken]);
+    if (!push_number(&n->numbers, own ? n->own.items[n->own_taken] : open->items[n->open_taken])) return false;
+    ++*(own ? &n->own_taken : &n->open_taken);
   }
   return true;
 }
 
-/* File the inference at this place and note it at all places around it. */
-static bool file_under(TcConclusions *s, const open_walk *w, taken_part part, uint32_t root, size_t number) {
-  for (size_t at = part.at; at; at = w->terms[at].around) w->terms[w->terms[at].around].inside = at;
-  uint32_t place = root;
-  bool ok = put_number(s, WITHIN, root, 0, number);
-  for (size_t at = 0; ok && at != part.at;) {
-    at = w->terms[at].inside;
-    place = make_place(s, place, w->terms[at].argument);
-    ok = place && put_number(s, WITHIN, place, 0, number);
-  }
-  if (ok && !part.operation) {
-    place = make_place(s, place, part.argument);
-    ok = place && put_number(s, WITHIN, place, 0, number);
-  }
-  return ok && put_number(s, HERE, place, 0, number) &&
-         put_number(s, part.operation ? OPERATION : PART, place, part.part, number);
-}
-
-bool tc_conclusions_add(TcConclusions *s, uint32_t judgment, tr_term input, size_t number) {
+bool tc_conclusions_add(TcConclusions *s, uint32_t judgment, TcTerm input, size_t number) {
   s->asked = false;
-  uint32_t root = make_place(s, 0, judgment);
-  if (!root) return false;
-  open_walk w = {0};
-  taken_part best = {.shared = SIZE_MAX};
-  bool closed = is_value(s->context, input);
-  bool ok = closed || tr_term_kind(s->context, input) != TR_APP ||
-            (walk_into(&w, (open_term){.term = input, .place = root}) && find_part(s, &w, &best));
-  if (ok && best.shared == SIZE_MAX)
-    ok = put_number(s, WITHIN, root, 0, number) && put_number(s, HERE, root, 0, number) &&
-         put_number(s, PART, root, closed ? input : TR_NONE, number);
-  else if (ok) ok = file_under(s, &w, best, root, number);
-  free(w.terms);
-  free(w.seen.slots);
-  return ok;
-}
-
-static void find_group(TcConclusions *s, uint32_t kind, uint32_t place, uint32_t part) {
-  uint32_t known = tc_triple_get(&s->known, kind, place, part);
-  if (!known) return;
-  const conclusion_group *group = &s->groups[known - 1];
-  size_t low = 0, high = group->count;
-  while (low < high) {
-    size_t middle = low + (high - low) / 2;
-    if (group->numbers[middle] > s->after) high = middle;
-    else low = middle + 1;
+  if (number > UINT32_MAX) return false;
+  while (number >= s->input_capacity) {
+    TcTerm *inputs = tc_memory_more(s->inputs, &s->input_capacity, sizeof *inputs);
+    if (!inputs) return false;
+    s->inputs = inputs;
   }
-  if (low < group->count) s->found[s->nfound++] = (group_place){known - 1, low};
-}
-
-/* At each place the question has a value, an application of an operation whose
- * arguments stay, or a term that can become anything. */
-static void find_groups(TcConclusions *s, uint32_t root, tr_term input) {
-  const tr_ctx *ctx = s->context;
-  if (input == TR_NONE) { find_group(s, WITHIN, root, 0); return; }
-  size_t count = 0;
-  find_group(s, PART, root, TR_NONE);
-  s->visits[count++] = (place_visit){root, input};
-  while (count) {
-    place_visit at = s->visits[--count];
-    bool closed = is_value(ctx, at.term), application = tr_term_kind(ctx, at.term) == TR_APP;
-    if (closed) {
-      find_group(s, PART, at.place, at.term);
-      if (application) find_group(s, OPERATION, at.place, tr_term_symbol(ctx, at.term));
-    } else if (application && (at.place == root || s->keeps(ctx, at.term))) find_group(s, HERE, at.place, 0);
-    else {
-      find_group(s, WITHIN, at.place, 0);
-      continue;
-    }
-    if (!application) continue;
-    uint32_t arity = tr_term_arity(ctx, at.term);
-    for (uint32_t inside = s->places[at.place - 1].inside; inside; inside = s->places[inside - 1].beside) {
-      uint32_t argument = s->places[inside - 1].argument;
-      if (argument < arity) s->visits[count++] = (place_visit){inside, tr_term_arg(ctx, at.term, argument)};
-    }
+  while (judgment >= s->judgments) {
+    size_t before = s->judgments;
+    uint32_t *roots = tc_memory_more(s->roots, &s->judgments, sizeof *roots);
+    if (!roots) return false;
+    s->roots = roots;
+    for (size_t i = before; i < s->judgments; ++i) roots[i] = 0;
   }
+  if (!s->roots[judgment] && !(s->roots[judgment] = make_node(s, 0, 0))) return false;
+  s->inputs[number] = input;
+  return push_number(&s->nodes[s->roots[judgment] - 1].numbers, (uint32_t)number);
 }
 
-size_t tc_conclusions_next(TcConclusions *s, uint32_t judgment, tr_term input, size_t after) {
-  bool again = s->asked && s->judgment == judgment && s->input == input && s->after <= after;
-  s->after = after;
-  if (!again) {
-    uint32_t root = tc_triple_get(&s->known, PLACE, 0, judgment);
-    s->nfound = 0;
-    if (root) find_groups(s, root, input);
+const uint32_t *tc_conclusions_for(TcConclusions *s, uint32_t judgment, TcTerm input, uint32_t *count) {
+  uint32_t at = judgment < s->judgments ? s->roots[judgment] : 0;
+  *count = 0;
+  if (!at) return NULL;
+  bool closed = input && is_closed(&s->terms->node[input]);
+  size_t items[LONGEST_WAY + 1];
+  for (uint32_t step = 1; input && leads_on(s, at); ++step) {
+    if (s->nodes[at - 1].handed < s->nodes[at - 1].numbers.count && !hand_on(s, at)) break;
+    const node *n = &s->nodes[at - 1];
+    TcTerm term = n->at.step ? tc_read_item(s->terms, items[n->at.step] + n->at.argument) : input;
+    direction d = direction_at(s, term, n->at.whole);
+    if (!d.given && !closed) break; /* any term can come to stand there */
+    uint32_t next = d.given ? tc_triple_get(&s->behind, at, d.what, d.arguments) : 0;
+    if (!next) next = n->others;
+    if (!take_numbers(&s->nodes[next - 1], &n->open)) break;
+    items[step] = d.items;
+    at = next;
+  }
+  *count = s->nodes[at - 1].numbers.count;
+  return s->nodes[at - 1].numbers.items;
+}
+
+size_t tc_conclusions_next(TcConclusions *s, uint32_t judgment, TcTerm input, size_t after) {
+  if (!s->asked || s->judgment != judgment || s->input != input || s->after > after) {
+    s->found = tc_conclusions_for(s, judgment, input, &s->nfound);
     s->judgment = judgment;
     s->input = input;
+    s->at = 0;
     s->asked = true;
   }
-  size_t next = 0;
-  for (uint32_t i = 0; i < s->nfound; ++i) {
-    const conclusion_group *group = &s->groups[s->found[i].group];
-    size_t *at = &s->found[i].at;
-    while (*at < group->count && group->numbers[*at] <= after) ++*at;
-    if (*at < group->count && (!next || group->numbers[*at] < next)) next = group->numbers[*at];
-  }
-  return next;
+  s->after = after;
+  while (s->at < s->nfound && s->found[s->at] <= after) ++s->at;
+  return s->at < s->nfound ? s->found[s->at] : 0;
 }
 
 void tc_conclusions_forget(TcConclusions *s) { s->asked = false; }

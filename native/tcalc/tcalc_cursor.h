@@ -33,7 +33,7 @@ static inline TcTerm tc_item_at(const TcTerms *pool, TcTerm term, uint32_t i) {
     if (term >= pool->nodes) return 0;
     const TcNode *node = pool->node + term;
     if (node->kind != TC_EXPRESSION || i >= node->length) return 0;
-    return pool->item[node->start + i];
+    return tc_read_item(pool, (size_t)node->start + i);
 }
 
 static inline int64_t tc_scalar_at(const TcTerms *pool, TcTerm term) {
@@ -43,7 +43,7 @@ static inline int64_t tc_scalar_at(const TcTerms *pool, TcTerm term) {
 }
 
 static inline TcTerm tc_child(TcChildren children, uint32_t index) {
-    return index < children.count ? children.pool->item[children.start + index] : 0;
+    return index < children.count ? tc_read_item(children.pool, (size_t)children.start + index) : 0;
 }
 
 #endif

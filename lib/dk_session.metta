@@ -8,60 +8,51 @@
 ; gives the entries of FILE, and they are put to a session of the calculus with this program one after
 ; the other. What the file declares is told to the session once the question about it is answered: a
 ; constant when its type has a sort, a definition when its value has the type, and the rewrite rules
-; of one entry when each of them keeps types. A module that the file requires, or a name of which it
-; uses, is read first, from the folder of the file or from one of &dk-session:folders.
+; of one entry when each of them keeps types. What a file says of symbols that are associative and
+; commutative is told by dk_sums, which is loaded with the first of them. A module that the file
+; requires, or a name of which it uses, is read first, from the folder of the file or from one of
+; &dk-session:folders.
 ;
 ; The answer is (Checked VERDICT (asked N)) with the number of the questions. The verdict is
 ;   (Accepted N)            all N entries of the file are right
-;   (Refused MODULE I WHY)  the entry I of this module, counted from zero, is not. WHY is
-;                           (NotAdmitted WHAT END), where the question about WHAT ended with refused
-;                           or undecided: (TypeOf NAME), (ValueOf NAME) or what a text says. Or it
-;                           says what the reader has found
+;   (Refused MODULE I WHY)  the entry I of this module, counted from zero, is wrong. WHY is
+;                           (NotAdmitted WHAT), where the question about WHAT is refused: (TypeOf NAME),
+;                           (ValueOf NAME), (UnitOf NAME) or what a text says. Or it says what the reader
+;                           has found
+;   (Undecided MODULE I (NoProof WHAT END))   the search for WHAT ended without a proof, and it does not
+;                           show that there is none
 ;   (Limit MODULE I NAME)   a question met a limit: budget, with which a larger budget may help, or
-;                           what the machine says. This is no verdict on the file
-;   (NotRead MODULE I WHAT) the file uses something that is not read here
+;                           memory, depth or size
+;   (NotRead MODULE I WHAT) the file uses something that is not read here, or that is not there
 ;   (NoProgram WHY)         PROGRAM is no program
-!(import! &self tcalc)
-!(import! &self system)
-!(import! &self str)
-!(import! &self fs)
+;   (NoFile FILE WHY)       FILE cannot be read, or it has not the name of a module
+; Only the first two of them say something about the file.
+!(import! &self "checker_session.metta")
 !(import! &self "dk_source.metta")
-!(bind! &dk-session:session (new-state none))
 !(bind! &dk-session:parser (new-state none))
-; The work that one question may take.
-!(bind! &dk-session:budget (new-state 1000000000))
 !(bind! &dk-session:folders (new-state ()))
-!(bind! &dk-session:asked (new-state 0))
 !(bind! &dk-session:rules (new-state 0))
+!(bind! &dk-session:sums (new-state ()))    ; the symbols that are associative and commutative, see dk_sums
 ; (Constant MODULE NAME public) or (Constant MODULE NAME private), and the modules, (Module NAME read) or
 ; (Module NAME begun).
 !(bind! &dk-session:constants (new-space))
 !(bind! &dk-session:modules (new-space))
-; The entries of the session's table t, (Entry N FORM), to read an answer.
-!(bind! &dk-session:entries (new-space))
-; Why a term, a pattern or a rule cannot be written, the first reason that was found.
-!(bind! &dk-session:wrong (new-state none))
 
 (= (dk-session:check $program $file)
-   (case (fs:read-text $program)
-     (((Error $_call $why) (Checked (NoProgram $why) (asked 0)))
-      ($definition (dk-session:check-by $definition (File $file))))))
+   (let $definition (checker:definition $program) (dk-session:check-by $definition (File $file))))
 (= (dk-session:check-by $definition $source)
-   (let* (($_asked (change-state! &dk-session:asked 0)) ($_rules (change-state! &dk-session:rules 0))
-          ($_constants (dk-session:empty &dk-session:constants (Constant $_m $_c $_k)))
-          ($_modules (dk-session:empty &dk-session:modules (Module $_n $_state)))
-          ($_entries (dk-session:empty &dk-session:entries (Entry $_i $_form)))
-          ($n (get-state &dk-session:budget)) ($budget (repr (budget $n))) ($assumed (dk-session:assumed))
-          ($program (str:join "\n" ($definition $assumed $budget))) ($session (tcalc:open $program ""))
-          ($verdict (case $session
-                      (((Error $_call $why) (NoProgram $why))
-                       ($_ (let $_open (change-state! &dk-session:session $session) (dk-session:source $source))))))
-          ($asked (get-state &dk-session:asked)))
-     (Checked $verdict (asked $asked))))
+   (let* (($_begun (checker:begin)) ($_rules (change-state! &dk-session:rules 0))
+          ($_sums (change-state! &dk-session:sums ()))
+          ($_constants (checker:empty &dk-session:constants (Constant $_m $_c $_k)))
+          ($_modules (checker:empty &dk-session:modules (Module $_n $_state)))
+          ($open (checker:open $definition (dk-session:assumed)))
+          ($verdict (if (== $open true) (dk-session:source $source) $open)))
+     (checker:checked $verdict ())))
 ; A told rewrite rule can assume these judgments, and no inference of the definition does.
-(= (dk-session:assumed) (str:join "\n" ("(family head head)" "(family inside inside)" "(family same same)"
-                                        "(family without without)" "(family outside outside)")))
-(= (dk-session:empty $space $pattern) (let $_removed (collapse (remove-atom $space $pattern)) true))
+(= (dk-session:assumed)
+   ("(family head head)" "(family inside inside)" "(family same same)" "(family without without)"
+    "(family outside outside)" "(family flat flat)" "(family onto onto)" "(family among among)"
+    "(family taken taken)" "(family minus minus)" "(family equal equal)" "(family some some)" "(family fits fits)"))
 (= (dk-session:source-parser)
    (case (get-state &dk-session:parser)
      ((none (let* (($parser (dk:source-parser)) ($_kept (change-state! &dk-session:parser $parser))) $parser))
@@ -77,60 +68,38 @@
          (let* (($module (str:byte-slice $base 0 (- $n 3))) ($before (- (str:byte-length $file) $n))
                 ($folder (str:byte-slice $file 0 $before)))
            (case (fs:read-text $file)
-             (((Error $_call $_why) (Refused $module 0 (NoFile $file)))
-              ($text (dk-session:read-text $module $folder $text)))))
-         (Refused $base 0 "the name of a file ends with .dk"))))
+             (((Error $_call $why) (NoFile $file $why)) ($text (dk-session:read-text $module $folder $text)))))
+         (NoFile $file "the name of a file ends with .dk"))))
 (= (dk-session:read-text $module $folder $text)
    (let* (($_begun (add-atom &dk-session:modules (Module $module begun))) ($parser (dk-session:source-parser))
           ($verdict (case (dk:text-lines $parser $text)
                       (((DkFileLines $lines) (dk-session:lines $module $folder $lines 0))
-                       ($why (Refused $module 0 $why)))))
+                       ($why (checker:verdict ($module 0) (dk-session:no-entries $text $why))))))
           ($_not-begun (remove-atom &dk-session:modules (Module $module begun)))
           ($_read (add-atom &dk-session:modules (Module $module read))))
      $verdict))
+; Why a text has no entries: it is none of Dedukti's, or the parser has not decided it.
+(= (dk-session:no-entries $text $why)
+   (case $why
+     (((dk:parse-failed (At $byte $what)) (let ($n $column) (checker:place $text 1 $byte) (NoParse $n $column $what)))
+      ((dk:parse-failed $answer) (checker:parsed $answer $text 1))
+      ($_ (NotRead $why)))))
 ; An entry that uses a name of a module that is not read is begun again when the module is read. Nothing
 ; has been told before.
 (= (dk-session:lines $module $folder $lines $i)
    (case $lines
      ((() (Accepted $i))
       ((cons $line $more)
-       (let* (($_right (change-state! &dk-session:wrong none)) ($said (dk-session:line $module $folder $line))
-              ($wrong (get-state &dk-session:wrong)))
+       (let* (($_right (checker:begin-entry)) ($said (dk-session:line $module $folder $line)) ($wrong (checker:wrong)))
          (case ($wrong $said)
            (((none true) (dk-session:lines $module $folder $more (+ $i 1)))
             ((none (Ended $verdict)) $verdict)
-            ((none (Limited $name)) (Limit $module $i $name))
-            ((none $why) (Refused $module $i $why))
-            (((NotRead $what) $_said) (NotRead $module $i $what))
+            ((none $why) (checker:verdict ($module $i) $why))
             (((Unread $other) $_said)
              (case (dk-session:need $module $folder $other)
                ((true (dk-session:lines $module $folder $lines $i)) ((Ended $verdict) $verdict)
-                ($why (Refused $module $i $why)))))
-            ($_ (Refused $module $i $wrong)))))))))
-(= (dk-session:is-wrong $why)
-   (let $_first (if (== (get-state &dk-session:wrong) none) (change-state! &dk-session:wrong $why) true) wrong))
-
-; ---- Questions. (Yes PARTS) has the values that were found, as entries of the table t.
-(= (dk-session:ask $question)
-   (let* (($_n (change-state! &dk-session:asked (+ 1 (get-state &dk-session:asked))))
-          ($s (get-state &dk-session:session)))
-     (case (tcalc:ask $s t $question)
-       (((cons asked (cons answered (cons (cons terms (cons t (cons $first $entries))) $answers)))
-         (let $_kept (dk-session:keep $entries $first)
-           (case $answers ((() (Yes ())) ((cons $parts $_others) (Yes $parts))))))
-        ((cons asked (cons incomplete $_more)) (Limited budget))
-        ((cons asked (cons $end $_more)) (No $end))
-        ((Error $_call $why) (Limited $why))))))
-(= (dk-session:keep $entries $n)
-   (case $entries
-     ((() true)
-      ((cons $e $more) (let $_kept (add-atom &dk-session:entries (Entry $n $e)) (dk-session:keep $more (+ $n 1)))))))
-; The question about WHAT, if everything in it could be written. $then takes the parts of the answer.
-(= (dk-session:settle $what $answer)
-   (case $answer (((No $end) (NotAdmitted $what $end)) ($_ $answer))))
-(= (dk-session:ask-about $what $question)
-   (if (== (get-state &dk-session:wrong) none) (dk-session:settle $what (dk-session:ask $question)) wrong))
-(= (dk-session:tell $answer) (case $answer (((Error $_call $why) (Limited $why)) ($_ true))))
+                ($why (checker:verdict ($module $i) $why)))))
+            ($_ (checker:verdict ($module $i) $wrong)))))))))
 
 ; ---- The entries of a file.
 (= (dk-session:line $m $folder $line)
@@ -140,6 +109,10 @@
       ((DkLineDeclInj $id $ps $a) (dk-session:constant $m $id $ps $a public (injective definable)))
       ((DkLineDeclPrvInj $id $ps $a) (dk-session:constant $m $id $ps $a private (injective definable)))
       ((DkLineDeclDef $id $ps $a) (dk-session:constant $m $id $ps $a public (definable)))
+      ((DkLineDefAc $id $a) (dk-session:sum $m $id $a nothing public))
+      ((DkLinePrvDefAc $id $a) (dk-session:sum $m $id $a nothing private))
+      ((DkLineDefAcu $id $a $u) (dk-session:sum $m $id $a $u public))
+      ((DkLinePrvDefAcu $id $a $u) (dk-session:sum $m $id $a $u private))
       ((DkLineDef $id $ps $a $t) (dk-session:definition $m $id $ps $a $t def))
       ((DkLineThm $id $ps $a $t) (dk-session:definition $m $id $ps $a $t thm))
       ((DkLineRules $rules) (dk-session:rules $m $rules ()))
@@ -149,26 +122,25 @@
       ((DkLineEvalCfg $c $t) (dk-session:configured $c (dk-session:typed $m $t)))
       ((DkLineCheck $word $t $a)
        (let* (($u (dk-session:term $m $t () 0)) ($b (dk-session:term $m $a () 0)))
-         (case (dk-session:ask-about "a type" (sorted $b))
+         (case (checker:ask-about "a type" (sorted $b))
            (((Yes ($c $_s)) (dk-session:command $word (checks $u (of t $c)))) ($stop $stop)))))
       ((DkLineConvert $word $l $r)
        (let* (($u (dk-session:term $m $l () 0)) ($v (dk-session:term $m $r () 0)))
-         (case (dk-session:ask-about "the left side" (type $u))
+         (case (checker:ask-about "the left side" (type $u))
            (((Yes ($a $_t))
-             (case (dk-session:ask-about "the right side" (type $v))
+             (case (checker:ask-about "the right side" (type $v))
                (((Yes ($b $_u)) (dk-session:command $word (same (of t $a) (of t $b)))) ($stop $stop))))
             ($stop $stop)))))
       ((DkLineRequire $_word $id) (dk-session:need $m $folder (dk-session:unquoted (dk:id $id))))
-      ((DkLineName $_n) true) ((DkLinePrint $_t) true) ((DkLineGdt $_n) true)
-      ($_ (dk-session:is-wrong (NotRead "a symbol that is associative and commutative"))))))
+      ((DkLineName $_n) true) ((DkLinePrint $_t) true) ((DkLineGdt $_n) true))))
 (= (dk-session:typed $m $t)
-   (let* (($u (dk-session:term $m $t () 0)) ($answer (dk-session:ask-about "a term" (type $u))))
+   (let* (($u (dk-session:term $m $t () 0)) ($answer (checker:ask-about "a term" (type $u))))
      (case $answer (((Yes $_parts) true) ($stop $stop)))))
 ; The options of a command say how far a term is computed, which decides nothing. Each kind can stand
 ; there once: a form, a strategy, a number of steps.
 (= (dk-session:configured (DkConfigIds $ids) $answer)
    (let $kinds (dk-session:kinds $ids)
-     (if (dk-session:distinct-kinds $kinds) $answer (dk-session:is-wrong "the options of a command"))))
+     (if (dk-session:distinct-kinds $kinds) $answer (checker:is-wrong "the options of a command"))))
 (= (dk-session:kinds $ids)
    (case $ids
      ((() ())
@@ -182,14 +154,16 @@
    (case $kinds
      ((() true)
       ((cons $k $more) (and (not (or (== $k none) (is-member $k $more))) (dk-session:distinct-kinds $more))))))
-; An assertion has to hold, or not to hold. A check only says whether it does.
+; An assertion has to hold, or not to hold, and it does not hold only if the question is refused. A check
+; claims nothing.
 (= (dk-session:command $word $question)
-   (let $answer (dk-session:ask-about "an assertion" $question)
+   (let $answer (checker:ask-about "an assertion" $question)
      (case ($word $answer)
-       ((((DkAssertNot) (Yes $_parts)) (NotAdmitted "the negation of an assertion" answered))
-        (((DkAssertNot) (NotAdmitted $_what $_end)) true)
+       ((((DkAssertNot) (Yes $_parts)) (NotAdmitted "the negation of an assertion"))
+        (((DkAssertNot) (NotAdmitted $_what)) true)
         (($_ (Yes $_parts)) true)
-        (((DkCheck) (NotAdmitted $_what $_end)) true) (((DkCheckNot) (NotAdmitted $_what $_end)) true)
+        (((DkCheck) (NotAdmitted $_what)) true) (((DkCheck) (NoProof $_what $_end)) true)
+        (((DkCheckNot) (NotAdmitted $_what)) true) (((DkCheckNot) (NoProof $_what $_end)) true)
         ($_ $answer)))))
 ; A module is read once. One that is begun waits for the module HERE, so HERE cannot wait for it.
 (= (dk-session:need $here $folder $module)
@@ -198,9 +172,9 @@
       (begun (if (== $here $module) true (Circle $module)))
       ($_ (let* (($folders (get-state &dk-session:folders))
                  ($file (dk-session:find (str:concat $module ".dk") (cons $folder $folders))))
-            (if (== $file none) (NoFile $module)
+            (if (== $file none) (NotRead (NoFile $module))
                 (case (dk-session:read-file $file)
-                  (((Accepted $_n) (if (== (dk-session:state $module) read) true (NoFile $module)))
+                  (((Accepted $_n) (if (== (dk-session:state $module) read) true (NotRead (NoFile $module))))
                    ($verdict (Ended $verdict))))))))))
 (= (dk-session:state $module)
    (case (collapse (match &dk-session:modules (Module $module $state) $state))
@@ -213,41 +187,43 @@
 
 (= (dk-session:constant $m $id $ps $a $kind $says)
    (let* (($name (dk:id $id)) ($_new (dk-session:unless-new $m $name)) ($b (dk-session:params $m "Pi" $ps $a () 0)))
-     (case (dk-session:ask-about (TypeOf $name) (sorted $b))
+     (case (checker:ask-about (TypeOf $name) (sorted $b))
        (((Yes ($c $_s)) (dk-session:declare $m $name $kind $c $says ()))
         ($stop $stop)))))
+(= (dk-session:sum $m $id $t $unit $kind)
+   (let $_loaded (import! &self (library dk_sums)) (dk-sums:declare $m $id $t $unit $kind)))
 (= (dk-session:definition $m $id $ps $type $t $word)
    (let* (($name (dk:id $id)) ($_new (dk-session:unless-new $m $name)) ($v (dk-session:params $m "Lam" $ps $t () 0)))
      (case $type
        (((DkType $a)
          (let $b (dk-session:params $m "Pi" $ps $a () 0)
-           (case (dk-session:ask-about (TypeOf $name) (sorted $b))
+           (case (checker:ask-about (TypeOf $name) (sorted $b))
              (((Yes ($c $_s))
-               (case (dk-session:ask-about (ValueOf $name) (checks $v (of t $c)))
+               (case (checker:ask-about (ValueOf $name) (checks $v (of t $c)))
                  (((Yes ($u)) (dk-session:defined $m $name $word $c $u)) ($stop $stop))))
               ($stop $stop)))))
         ((DkNoType)
-         (case (dk-session:ask-about (ValueOf $name) (type $v))
+         (case (checker:ask-about (ValueOf $name) (type $v))
            (((Yes ($u $b))
-             (case (dk-session:ask-about (TypeOf $name) (sorted (of t $b)))
+             (case (checker:ask-about (TypeOf $name) (sorted (of t $b)))
                (((Yes ($c $_s)) (dk-session:defined $m $name $word $c $u)) ($stop $stop))))
             ($stop $stop))))))))
 ; A theorem is a constant for later entries, its proof is not looked at again.
 (= (dk-session:defined $m $name $word $type $value)
    (if (== $word thm) (dk-session:declare $m $name public $type (injective) ())
-       (dk-session:declare $m $name public $type (definable) (value $value))))
+       (dk-session:declare $m $name public $type (definable) (fires $value))))
 (= (dk-session:declare $m $name $kind $type $says $value)
-   (let* (($c (dk-session:full $m $name)) ($s (get-state &dk-session:session)) ($claims (dk-session:claims $c $says))
-          ($last (case $value (((value $u) (cons (fires ($c) (of t $u)) $claims)) ($_ $claims))))
+   (let* (($c (dk-session:full $m $name)) ($claims (dk-session:claims $c $says))
+          ($last (case $value ((($j $u) (cons ($j ($c) (of t $u)) $claims)) ($_ $claims))))
           ($all (cons (declared ($c) (of t $type)) $last))
           ($_noted (add-atom &dk-session:constants (Constant $m $name $kind))))
-     (dk-session:tell (tcalc:extend $s (result-sort $c "Expr") $all))))
+     (checker:extend (result-sort $c "Expr") $all)))
 (= (dk-session:claims $c $says)
    (case $says ((() ()) ((cons $j $more) (let $rest (dk-session:claims $c $more) (cons ($j ($c)) $rest))))))
 (= (dk-session:full $m $name) (str:join "." ($m $name)))
 (= (dk-session:unless-new $m $name)
    (if (== () (collapse (match &dk-session:constants (Constant $m $name $k) $k))) true
-       (dk-session:is-wrong (DeclaredTwice $name))))
+       (checker:is-wrong (DeclaredTwice $name))))
 
 ; ---- Terms, with a name for each binder that says how many stand outside it. SCOPE has the pairs of
 ; the names in the file and here, the nearest binder first. (NotHere WHY) stands for a name that means
@@ -270,7 +246,7 @@
       ((DkLet $x $a $v $b)
        (let* (($f (dk-session:bound $m "Lam" (dk:id $x) $a $b $scope $d)) ($w (dk-session:term $m $v $scope $d)))
          ("App" $f $w)))
-      ($_ (dk-session:is-wrong (NotRead "a term"))))))
+      ($_ (checker:is-wrong (NotRead "a term"))))))
 (= (dk-session:applied $m $f $args $scope $d)
    (case $args
      ((() $f)
@@ -297,20 +273,20 @@
    (case $pairs ((() none) ((cons ($y $v) $more) (if (== $x $y) $v (dk-session:look $x $more))))))
 (= (dk-session:named $m $x $scope)
    (case (dk-session:look $x $scope)
-     ((none (dk-session:known $m $m $x)) ((NotHere $why) (dk-session:is-wrong $why)) ($here $here))))
+     ((none (dk-session:known $m $m $x)) ((NotHere $why) (checker:is-wrong $why)) ($here $here))))
 (= (dk-session:known $here $m $x)
    (case (collapse (match &dk-session:constants (Constant $m $x $k) $k))
      (((public) (let $c (dk-session:full $m $x) ($c)))
-      ((private) (if (== $here $m) (let $c (dk-session:full $m $x) ($c)) (dk-session:is-wrong (Private $x))))
-      ($_ (dk-session:is-wrong (Unknown $x))))))
+      ((private) (if (== $here $m) (let $c (dk-session:full $m $x) ($c)) (checker:is-wrong (Private $x))))
+      ($_ (checker:is-wrong (Unknown $x))))))
 (= (dk-session:qualified $here $q)
    (let* (($text (case $q (((DkQualPlain $t) $t) ((DkQualSid $t) $t) ((DkQualSidQ $t) $t) ((DkQualSidQSid $t) $t))))
           ($separator (if (str:starts-with $text "{|") "|}." ".")) ($at (str:find $text $separator))
           ($end (if (str:starts-with $text "{|") (+ $at 2) $at)) ($n (str:byte-length $text))
           ($module (dk-session:unquoted (str:byte-slice $text 0 $end))) ($name (str:byte-slice $text (+ $end 1) $n)))
      (case (if (== $here $module) read (dk-session:state $module))
-       ((read (dk-session:known $here $module $name)) (begun (dk-session:is-wrong (Circle $module)))
-        ($_ (dk-session:is-wrong (Unread $module)))))))
+       ((read (dk-session:known $here $module $name)) (begun (checker:is-wrong (Circle $module)))
+        ($_ (checker:is-wrong (Unread $module)))))))
 (= (dk-session:unquoted $name)
    (if (str:starts-with $name "{|") (str:byte-slice $name 2 (- (str:byte-length $name) 2)) $name))
 
@@ -344,11 +320,11 @@
       ((cons $rule $more)
        (let* (((Rule $context $pattern $right) (dk-session:rule-parts $rule))
               ($question (dk-session:rule $m $context (dk-session:shape $pattern) $right)))
-         (case (dk-session:ask-about "a rewrite rule" (keeps $question ("Nothing") ("Nothing")))
+         (case (checker:ask-about "a rewrite rule" (keeps $question ("Nothing") ("Nothing")))
            (((Yes ($q))
-             (let* (($checked (dk-session:shown $q () 0)) ($line (dk-session:told $checked))
-                    ($all (append $lines ($line))))
-               (if (== (get-state &dk-session:wrong) none) (dk-session:rules $m $more $all) wrong)))
+             (let* (($checked (dk-session:shown $q () 0)) ($told (dk-session:told $checked))
+                    ($all (append $lines $told)))
+               (if (== (checker:wrong) none) (dk-session:rules $m $more $all) wrong)))
             ($stop $stop))))))))
 (= (dk-session:rule-parts $rule)
    (case $rule (((DkRuleAnon $c $p $r) (Rule $c $p $r)) ((DkRuleNamed $_n $c $p $r) (Rule $c $p $r)))))
@@ -357,7 +333,7 @@
      ((() true)
       ((cons $line $more)
        (let* (($n (get-state &dk-session:rules)) ($_next (change-state! &dk-session:rules (+ $n 1)))
-              ($s (get-state &dk-session:session)) ($told (dk-session:tell (tcalc:given $s (rule $n) $line))))
+              ($told (checker:given (rule $n) $line)))
          (if (== $told true) (dk-session:tell-lines $more) $told))))))
 
 ; The rule as the question asks it: its variables in the order in which the pattern has them, then
@@ -370,7 +346,7 @@
           ($used (get-state &dk-session:used)) ($scope (dk-session:numbered "v" $used 0 ()))
           ($k (get-state &dk-session:unnamed)) ($places (get-state &dk-session:places))
           ($_all (if (or (== $places ()) (== (size-atom $used) (size-atom $names))) true
-                     (dk-session:is-wrong "a variable of the rule does not stand on its left side")))
+                     (checker:is-wrong "a variable of the rule does not stand on its left side")))
           ($all (dk-session:also-unnamed 0 $k $scope)) ($r (dk-session:term $m $right $all 0))
           ($inner (dk-session:guarded $m $places 0 $all ("Arrow" $left $r)))
           ($middle (dk-session:open-places $k $inner)))
@@ -392,9 +368,9 @@
      (((global $_q) true)
       ((named $x)
        (if (or (== $x "_") (is-member $x $names))
-           (dk-session:is-wrong "a rule for something else than a constant") true))
+           (checker:is-wrong "a rule for something else than a constant") true))
       ($_ (dk-session:no-name)))))
-(= (dk-session:no-name) (dk-session:is-wrong "a pattern begins with something else than a name"))
+(= (dk-session:no-name) (checker:is-wrong "a pattern begins with something else than a name"))
 (= (dk-session:numbered $letter $names $i $scope)
    (case $names
      ((() $scope)
@@ -425,7 +401,7 @@
        (let* (($i (get-state &dk-session:unnamed)) ($_next (change-state! &dk-session:unnamed (+ $i 1)))
               ($x (dk-session:unnamed-name $i))
               ($_other (if (and (== (dk-session:look $x $scope) none) (not (is-member $x $names))) true
-                           (dk-session:is-wrong (NotRead "a variable with the name of a place without one")))))
+                           (checker:is-wrong (NotRead "a variable with the name of a place without one")))))
          (dk-session:local "j" $i)))
       ((named $x)
        (let $here (dk-session:look $x $scope)
@@ -455,7 +431,7 @@
 ; Nobody finds the types that a place leaves out.
 (= (dk-session:has-types $t)
    (case $t
-     ((("Fun" $_f) (dk-session:is-wrong (NotRead "a function without a type in a place {t}")))
+     ((("Fun" $_f) (checker:is-wrong (NotRead "a function without a type in a place {t}")))
       ((cons $first $more) (let $_first (dk-session:has-types $first) (dk-session:has-types $more)))
       ($_ true))))
 (= (dk-session:open-places $k $rule)
@@ -479,7 +455,7 @@
 
 ; An entry of the table t as a term, with a name for each binder as above.
 (= (dk-session:shown $n $scope $d)
-   (let $e (match &dk-session:entries (Entry $n $e) $e)
+   (let $e (checker:entry $n)
      (case $e
        (((cons app (cons "," $parts)) (dk-session:shown-parts $parts $scope $d))
         ((lam $b)
@@ -508,12 +484,18 @@
 !(bind! &dk-session:given-places (new-state ()))  ; (NAME T)
 !(bind! &dk-session:found (new-state ()))         ; (NAME (UNKNOWN ARGUMENTS ENV))
 (= (dk-session:told $rule)
+   (let* (($_1 (change-state! &dk-session:variables ())) ($_2 (change-state! &dk-session:given-places ()))
+          ((Arrow $left $right) (dk-session:opened $rule 0)))
+     (if (== (get-state &dk-session:sums) ())
+         (let* (($_new (dk-session:new-line)) ($l (dk-session:form $left ())) ($line (dk-session:line-for $l $right)))
+           ($line))
+         (dk-sums:told $left $right))))
+(= (dk-session:new-line)
    (let* (($_1 (change-state! &dk-session:unknowns ())) ($_2 (change-state! &dk-session:premises ()))
-          ($_3 (change-state! &dk-session:conditions ())) ($_4 (change-state! &dk-session:variables ()))
-          ($_5 (change-state! &dk-session:given-places ())) ($_6 (change-state! &dk-session:found ()))
-          ((Arrow $left $right) (dk-session:opened $rule 0)) (($f $args) (dk-session:spine $left ()))
-          ($holes (dk-session:holes $args ())) ($l (dk-session:apply-to $f $holes)) ($r (dk-session:value $right ()))
-          ($asked (dk-session:conditions (get-state &dk-session:conditions)))
+          ($_3 (change-state! &dk-session:conditions ())))
+     (change-state! &dk-session:found ())))
+(= (dk-session:line-for $l $right)
+   (let* (($r (dk-session:value $right ())) ($asked (dk-session:conditions (get-state &dk-session:conditions)))
           ($bindings (get-state &dk-session:unknowns)) ($premises (append (get-state &dk-session:premises) $asked))
           ($hypotheses (dk-session:hypotheses $premises)) ($context (cons context (append $bindings $hypotheses))))
      (sequent $context (fires $l $r))))
@@ -570,7 +552,7 @@
                                  ($a (dk-session:function $names $env $pairs () $e))
                                  ($b (dk-session:function $names $env $pairs () $o)))
                             (dk-session:append! &dk-session:conditions (same $a $b)))
-                          (dk-session:is-wrong "a variable of a pattern with different numbers of arguments")))))))
+                          (checker:is-wrong "a variable of a pattern with different numbers of arguments")))))))
      (if (== (size-atom $names) $n) $e
          (let* (($m (size-atom $names)) ($whole (dk-session:unknown $m)) ($left (dk-session:not-among $names $args))
                 ($_gone (dk-session:leave-out $whole $names $left $u $args)))
@@ -608,7 +590,7 @@
      ((() true)
       ((cons $a $more)
        (if (and (is-member $a $names) (not (is-member $a $more))) (dk-session:distinct $more $names)
-           (dk-session:is-wrong "a variable of a pattern applied to something else than different bound variables"))))))
+           (checker:is-wrong "a variable of a pattern applied to something else than different bound variables"))))))
 ; The pattern as the argument has to be, once it is computed.
 (= (dk-session:form $p $env)
    (case $p
@@ -617,6 +599,7 @@
               ($u (dk-session:unknown $n)) ($type (dk-session:at $u $names))
               ($x (dk-session:bound-name $binder)) ($body (dk-session:hole $q (append $env (($x $u))))))
          ("Lam" $type ($binder $body))))
+      ((Sum $c $parts $more) (dk-sums:form $c $parts $more $env))
       ($_ (let* ((($f $args) (dk-session:spine $p ())) ($holes (dk-session:holes $args $env)))
             (dk-session:apply-to $f $holes))))))
 (= (dk-session:bound-name $binder)
@@ -649,7 +632,7 @@
        (if (== $x $y) (dk-session:at $u $before)
            (let $v (dk-session:look $y $pairs)
              (if (== $v none)
-                 (dk-session:is-wrong (NotRead "a function of a bound variable whose type mentions another one"))
+                 (checker:is-wrong (NotRead "a function of a bound variable whose type mentions another one"))
                  (let $all (append $before ($v)) (dk-session:type-of $x $more $pairs $all)))))))))
 ; A term of the rule, with what the pattern has found for its variables. BOUND has the names that the
 ; term binds around this place: in a place {t} they can be the names of later places.
@@ -659,7 +642,7 @@
          (if (is-member $f (get-state &dk-session:variables)) (dk-session:used $f $values)
              (if (== (dk-session:look $f (get-state &dk-session:given-places)) none)
                  (let $g (dk-session:inside-value $f $bound) (dk-session:apply-to $g $values))
-                 (dk-session:is-wrong "a variable of the rule does not stand on its left side"))))))
+                 (checker:is-wrong "a variable of the rule does not stand on its left side"))))))
 (= (dk-session:inside-value $t $bound)
    (case $t
      ((("Lam" $a ($b $body)) (dk-session:value-below "Lam" $a $b $body $bound))
@@ -678,7 +661,7 @@
 !(bind! &dk-session:others (new-state 0))
 (= (dk-session:used $f $args)
    (case (dk-session:look $f (get-state &dk-session:found))
-     ((none (dk-session:is-wrong "a variable of the rule does not stand on its left side"))
+     ((none (checker:is-wrong "a variable of the rule does not stand on its left side"))
       (($u $names $env)
        (let* (($n (size-atom $names)) (($these $more) (dk-session:split $args $n ()))
               ($others (dk-session:new-names (- $n (size-atom $these)))) ($all (append $these $others))

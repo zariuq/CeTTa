@@ -1200,6 +1200,7 @@ TcDecision tc_program_check_value_laws(const TcProgram *p) {
     for (size_t i = 1; i < p->terms->nodes; ++i) {
         TcNode node = p->terms->node[i];
         if (node.kind != TC_EXPRESSION || !node.length) continue;
+        if (node.ground & TC_NODE_NUMBER) { inspects[i] = tc_digits_name(p->terms, erased); continue; }
         TcKind head = term_node(p->terms, term_item(p->terms, node.start)).kind;
         inspects[i] = head == TC_LOCAL || head == TC_UNKNOWN;
         for (uint32_t j = 0; j < node.length; ++j)
@@ -1345,6 +1346,21 @@ uint32_t tc_program_rule_alpha_class(const TcProgram *p, size_t index) {
     return first_equal_rule(p, &rule, index);
 }
 
+/* Whether a match of the left side can leave a variable of the sort open: one that the left side does not have, or
+ * one that may stand only in an argument of an applied variable. */
+static bool leaves_sort_open(const TcTerms *t, const TcRule *r) {
+    if (!r->contextual || !r->sort || term_node(t, r->sort).ground) return false;
+    for (uint32_t i = 0; i < r->takes; ++i)
+        if (term_node(t, r->take[i]).binder_flags & TC_INFO_HAS_APPLICATION) return true;
+    bool *given = calloc(r->locals ? r->locals : 1, sizeof *given);
+    if (!given) return true;
+    uint32_t missing = 0;
+    for (uint32_t i = 0; i < r->takes; ++i) (void)locals_bound(t, r->take[i], given, r->locals, true, &missing);
+    bool open = !locals_bound(t, r->sort, given, r->locals, false, &missing);
+    free(given);
+    return open;
+}
+
 static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     TcTerms *t = p->terms;
     TcTerm target_sort = r->target_sort ? r->target_sort : r->sort;
@@ -1376,6 +1392,7 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
         .checks = (uint32_t)(p->checks_len / 4), .takes = r->takes, .reads = r->reads,
         .tells = r->tells, .check_count = r->checks, .makes = r->makes,
         .contextual = r->contextual, .direction = r->direction, .sort = r->sort, .target_sort = target_sort,
+        .open_sort = leaves_sort_open(t, r),
     };
     /* the locals renumbered by first appearance, in the order take, read, tell,
      * check, make */
@@ -1646,9 +1663,10 @@ static int term_order(const TcTerms *t, TcTerm a, TcTerm b) {
         int c = n ? memcmp(t->byte + x->start, t->byte + y->start, n) : 0;
         if (c) return c < 0 ? -1 : 1;
     } else if (x->kind == TC_EXPRESSION) {
+        if (x->ground & y->ground & TC_NODE_NUMBER) return tc_digits_order(t, a, b);
         uint32_t n = x->length < y->length ? x->length : y->length;
         for (uint32_t i = 0; i < n; i++) {
-            int c = term_order(t, t->item[x->start + i], t->item[y->start + i]);
+            int c = term_order(t, tc_read_item(t, (size_t)x->start + i), tc_read_item(t, (size_t)y->start + i));
             if (c) return c;
         }
     } else if (x->value != y->value) {   /* integer, local, unknown */

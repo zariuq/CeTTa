@@ -3395,12 +3395,21 @@ bool space_head_index_open(Space *space, const Atom *pattern,
     SPACE_MAINTAIN(maintenance, space);
     space_dense_settle_for_pattern(space, pattern);
     memset(cursor, 0, sizeof(*cursor));
-    if(!space_head_index_admits(pattern))return false;
+    return space_head_index_admits(pattern) && space_head_index_open_key(
+        space, pattern->expr.elems[0]->sym_id, pattern->expr.len, cursor);
+}
+
+bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
+                               CettaSpaceHeadCursor *cursor) {
+    memset(cursor, 0, sizeof(*cursor));
+    if (head == SYMBOL_ID_NONE || length == 0u || length > UINT32_MAX)
+        return false;
+    SPACE_MAINTAIN(maintenance, space);
+    space_dense_settle_for_head(space, head, length);
     CettaSpaceHeadIndex *index = space_head_index_prepare(space);
     if (!index)
         return false;
-    space_head_index_open_captured(index, pattern->expr.elems[0]->sym_id,
-                                    pattern->expr.len, 0u, cursor);
+    space_head_index_open_captured(index, head, length, 0u, cursor);
     cursor->keyed_next = cursor->keyed != HEAD_NONE
         ? index->postings[cursor->keyed].front : 0u;
     cursor->open_next = cursor->open != HEAD_NONE

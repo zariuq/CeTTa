@@ -384,6 +384,40 @@ def main():
             )
             observed = run(language, "with-open-read-petta-lambda", source)
             assert (b'(LamRead (fs:record "a' + nl + b'" 0) (fs:record "' + nl + b'" 2))') in observed, observed
+        # Reading line by line keeps no memory of the lines it has read,
+        # wherever the loop stands.
+        if language != "prime":
+            loops = (
+                '(= (lines:count $owner $n) (case (fs:read-line $owner 1000) '
+                '(((fs:record $bytes $at) (lines:count $owner (+ $n 1))) '
+                '((fs:end $at) $n) ($other $other))))\n'
+                '(= (lines:all $owner) (lines:count $owner 0))\n'
+                '!(let $o (fs:open-read "{path}") (let $n (lines:count $o 0) (Opened $n)))\n'
+                '!(let $n (fs:with-open-read "{path}" lines:all) (Held $n))\n'
+                '!(let $o (fs:open-read "{path}") '
+                '(Compared (== {lines} (case (fs:read-line $o 1000) '
+                '(((fs:record $bytes $at) (lines:count $o 1)))))))\n')
+            peaks = []
+            for lines in (2000, 32000):
+                path = output / f"lines-{lines}"
+                path.write_text("".join(f"line {i}\n" for i in range(lines)), encoding="utf-8")
+                script = output / f"{language}-lines-{lines}.metta"
+                script.write_text(prefix + loops.replace("{path}", str(path)).replace("{lines}", str(lines)),
+                                  encoding="utf-8")
+                answers = output / f"{language}-lines-{lines}.stdout"
+                with open(answers, "wb") as out:
+                    child = subprocess.Popen([str(binary), "--lang", language, str(script)], cwd=ROOT,
+                                             stdout=out, stderr=subprocess.STDOUT)
+                    _, status, usage = os.wait4(child.pid, 0)
+                    child.returncode = os.waitstatus_to_exitcode(status)
+                observed = answers.read_bytes()
+                true = b"true" if language == "petta" else b"True"
+                for answer in (b"(Opened %d)" % lines, b"(Held %d)" % lines, b"(Compared %s)" % true):
+                    assert child.returncode == 0 and answer in observed, (child.returncode, observed)
+                peaks.append(usage.ru_maxrss)
+                path.unlink()
+                count += 1
+            assert peaks[1] < peaks[0] + 16 * 1024, ("memory grows with the lines read (KiB)", peaks)
     if (output / "stream-10mb").exists():
         (output / "stream-10mb").unlink()
     print(f"(FilesystemV1Summary {count} 0)")

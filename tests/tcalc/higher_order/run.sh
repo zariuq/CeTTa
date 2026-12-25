@@ -230,9 +230,9 @@ bag='(queried there answered)
 (fired take-e published)
 (queried there refused)
 (queried there answered)
-(evidence 1 listed-f (parents))
-(evidence 2 listed-f (parents))
-(evidence 3 listed-f (parents))
+(proofs listed complete (rank 1) (count 2))
+(queried listed answered)
+(proofs listed complete (rank 1) (count 1))
 (queried listed answered)'
 set='(queried there answered)
 (fired take-e published)
@@ -257,11 +257,12 @@ set='(queried there answered)
 (fired take-e published)
 (queried there refused)
 (queried there answered)
-(evidence 1 listed-f (parents))
-(evidence 2 listed-f (parents))
+(proofs listed complete (rank 1) (count 1))
+(queried listed answered)
+(proofs listed complete (rank 1) (count 1))
 (queried listed answered)'
 copies() {
-    sed -n '/^(queried /p; /^(fired /p; /^(evidence [0-9]* listed-f /p'
+    sed -n '/^(queried /p; /^(fired /p; /^(proofs /p'
 }
 test "$("$cetta" --lang tcalc --profile store=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
 test "$("$cetta" --lang tcalc --profile store=set "$fixtures/copies.tcalc" | copies)" = "$set"
@@ -378,20 +379,96 @@ expected='(queried alone answered)
 (queried by-beside answered)
 (queried here answered)
 (queried direct refused)
-(queried by-named undecided)'
+(queried by-named undecided)
+(queried after-alone undecided)
+(queried after-plain answered)'
 commands_say lemmas_and_absences.tcalc "$expected" "$@"
+# A law whose sort is open goes at the sort of the place, and its premises are asked at this sort.
+expected='(queried equal answered)
+(queried equal answered)
+(queried equal answered)
+(queried equal answered)
+(queried equal incomplete)
+(queried equal incomplete)
+(queried equal incomplete)
+(queried equal answered)
+(queried equal answered)
+(queried equal answered)
+(queried equal answered)
+(queried equal incomplete)
+(queried equal incomplete)'
+commands_say sorts_of_equations.tcalc "$expected" "$@"
+expected='(queried equal answered)
+(queried equal answered)
+(queried equal answered)
+(queried equal answered)
+(queried equal incomplete)
+(queried equal incomplete)'
+commands_say sorts_below_binders.tcalc "$expected" "$@"
+expected='(queried steps answered)
+(queried steps refused)
+(queried steps refused)
+(queried steps answered)
+(queried steps refused)
+(queried steps answered)
+(queried steps refused)
+(queried steps refused)'
+commands_say sorts_of_steps.tcalc "$expected" "$@"
+expected='(queried goes answered)
+(queried goes answered)
+(queried goes refused)
+(queried goes answered)
+(queried goes answered)
+(queried goes answered)
+(queried goes refused)
+(queried goes answered)
+(queried goes answered)
+(queried goes refused)
+(queried goes answered)
+(queried goes refused)
+(queried goes answered)
+(queried goes refused)'
+commands_say sorts_of_premises.tcalc "$expected" "$@"
+expected='(queried equal answered)
+(queried equal answered)
+(queried equal incomplete)
+(queried equal incomplete)
+(queried equal incomplete)'
+commands_say answers_below_binders.tcalc "$expected" "$@"
+outcomes() {
+    sed -n '/^(outcome /p; s/^(explored .*\((finished [a-z]*)\).*/\1/p'
+}
+atoms='(outcome ("pair" ("T") ("U") ("a") ("c")) ("same" ("T")))
+(finished true)'
+test "$("$cetta" --lang tcalc "$fixtures/sorts_of_atoms.tcalc" | outcomes)" = "$atoms"
+places='(outcome ("box" ("pair" ("T") ("U") ("tag" ("T")) ("tag" ("U")))) ("box" ("x")))
+(finished true)'
+test "$("$cetta" --lang tcalc "$fixtures/sorts_of_places.tcalc" | outcomes)" = "$places"
+test "$("$cetta" --lang tcalc "$fixtures/sorts_unknown.tcalc" | outcomes)" = '(finished false)'
+if [ "$#" -eq 2 ]; then
+    test "$("$2" "$fixtures/sorts_of_atoms.tcalc" | outcomes)" = "$atoms"
+    test "$("$2" "$fixtures/sorts_of_places.tcalc" | outcomes)" = "$places"
+    test "$("$2" "$fixtures/sorts_unknown.tcalc" | outcomes)" = '(finished false)'
+fi
 result=$("$cetta" --lang tcalc --space-engine native "$fixtures/borrowed_read.tcalc")
+expected='(answer seeds (arguments A) (evidence 1))
+(answer seeds (arguments B) (evidence 2))
+(evidence 1 read-seed (parents))
+(evidence 2 read-seed (parents))
+(queried seeds answered)'
+test "$(printf '%s\n' "$result" | sed -n 1,5p)" = "$expected"
 expected='(queried seeds answered)
+(proofs seeds complete (rank 1) (count 2))
+(queried seeds answered)
 (queried missing refused)
 (queried missing answered)
+(proofs stored-members complete (rank 1) (count 2))
 (queried stored-members answered)
 (queried picked answered)
 (queried picked answered)
 (queried escape refused)
 (queried escape refused)'
-test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
-test "$(printf '%s\n' "$result" | grep -c '^(answer seeds ')" -eq 2
-test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* read-seed ')" -eq 3
+test "$(printf '%s\n' "$result" | sed -n '/^(queried /p; /^(proofs /p')" = "$expected"
 printf '%s\n' "$result" | grep -Fxq '(evidence 2 read-pool (parents) (member-read 1 1 (Many A A) A))'
 answers='(answer picked (arguments (x. (y. x))) (evidence 2))
 (answer picked (arguments (x. (y. y))) (evidence 2))'

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 /* Memory for the proof search.
  *
@@ -29,6 +30,18 @@ void *tc_memory_zero(size_t count, size_t size);
  * room for these. The old array stays as it is if the result is NULL. */
 void *tc_memory_more(void *array, size_t *capacity, size_t size);
 
+/* The places that arrays have left while somebody could still read there. An array that has to grow because of a reader
+ * who holds addresses in it gets a new place with twice the room and leaves the old one as it is, until all of these are
+ * forgotten. NULL without memory. */
+typedef struct { void *place[64]; unsigned count; } TcOldPlaces;
+void *tc_memory_beside(TcOldPlaces *, void *array, size_t used, size_t *capacity, size_t size);
+void tc_memory_forget(TcOldPlaces *);
+
+/* A text that is written into memory: a stream, and at its end the text with a zero byte behind it, which the caller
+ * frees. NULL without memory. The end is false if a part of the text found no room; the text is not whole then. */
+FILE *tc_text_open(char **text, size_t *length);
+bool tc_text_close(FILE *);
+
 /* Whether an open table that is half full has to grow now. Where it could not, it is filled further, and asks again
  * at each sixteenth of its size. `room` tells what to do without a larger table: go on, or give up. */
 static inline bool tc_table_grows(size_t used, size_t capacity) {
@@ -42,5 +55,8 @@ static inline bool tc_table_room(size_t used, size_t capacity) {
  * has set for this case. Without one it is abort(), so that nobody takes the end for an answer. */
 _Noreturn void tc_out_of_memory(void);
 void tc_out_of_memory_status(int status);
+
+/* The same end, where this program finds a fault of its own. It says which. */
+_Noreturn void tc_internal_fault(const char *what);
 
 #endif

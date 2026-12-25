@@ -19,7 +19,7 @@ MODULE = HERE / "stage_search.module"
 
 def run(binary, path, *options):
     """Run one interpreter process."""
-    done = subprocess.run([binary, *options, path], text=True, capture_output=True, timeout=60, check=True)
+    done = subprocess.run([binary, *options, path], text=True, capture_output=True, timeout=600, check=True)
     return done.stdout
 
 

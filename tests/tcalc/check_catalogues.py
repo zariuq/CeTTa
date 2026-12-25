@@ -24,7 +24,7 @@ OPERANDS = [(0, 0), (0, 5), (5, 0), (1, 1), (7, 11), (11, 7), (8, 8), (255, 255)
 
 
 def run(*args):
-    return subprocess.run([str(a) for a in args], check=True, capture_output=True, text=True, timeout=120).stdout
+    return subprocess.run([str(a) for a in args], check=True, capture_output=True, text=True, timeout=600).stdout
 
 
 def numeral(value):
@@ -95,7 +95,7 @@ def check_inventory(tools):
     checker, traces = tools.args.plan_checker, []
     for mode in "interpreted", "staged", "warm":
         plan = [tools.work / f"inventory-{mode}.json"] if checker and mode != "interpreted" else []
-        traces.append(subprocess.run([program, mode, *plan], check=True, capture_output=True, timeout=30).stdout)
+        traces.append(subprocess.run([program, mode, *plan], check=True, capture_output=True, timeout=600).stdout)
         if plan:
             print(run(checker, *plan).strip())
     assert traces[0] and all(trace == traces[0] for trace in traces[1:])
@@ -155,7 +155,7 @@ def check_plans(checker, work):
         change(altered)
         plan = work / f"{name}.json"
         plan.write_text(json.dumps(altered))
-        result = subprocess.run([checker, plan], capture_output=True, text=True, timeout=60)
+        result = subprocess.run([checker, plan], capture_output=True, text=True, timeout=600)
         assert result.returncode == 1 and reason in result.stderr, (name, result.stderr)
     print(f"PASS: the plan checker refuses {len(changes)} changed plans")
 

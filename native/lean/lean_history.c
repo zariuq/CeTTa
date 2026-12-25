@@ -4,6 +4,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lean_kernel.h"
 #include "string_ops.h"
+#include "unicode_category15.h"
+#include "utf8.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -13,33 +15,64 @@ static const char *lean_decl_kind(LeanDeclKind kind) {
     return (unsigned)kind < sizeof(names)/sizeof(*names) ? names[kind] : "const";
 }
 
-/* Preserve the distinction between string and numeric components, and
- * between a dotted name and a single component containing a dot. */
-static bool component(const LeanKernel *k, LeanTerm x, CettaByteBuffer *out) {
-    LeanTerm value = second(k, x);
-    if (tag(k, x) == L_NUMBER) {
-        char digits[24];
-        int n = snprintf(digits, sizeof digits, "%" PRIu64, (uint64_t)tc_value(k->terms, value));
-        return cetta_byte_buffer_append(out, digits, (size_t)n);
+const char *lean_digits(const LeanKernel *k, LeanTerm number, char small[24], size_t *length) {
+    if (tc_kind(k->terms, number) != TC_INTEGER) return tc_bytes(k->terms, number, length);
+    *length = (size_t)snprintf(small, 24, "%" PRId64, tc_value(k->terms, number));
+    return small;
+}
+
+/* A character that shows as itself: no control or format character, no
+ * unassigned one and no space but U+0020. */
+static bool printable(uint32_t scalar) {
+    size_t low = 0, high = CETTA_UNICODE_CATEGORY15_RUNS;
+    if (scalar < 0x7f) return scalar >= ' ';
+    while (high - low > 1) {
+        size_t middle = low + (high - low) / 2;
+        if (cetta_unicode_category15_starts[middle] <= scalar) low = middle;
+        else high = middle;
     }
+    const char *category = cetta_unicode_category15_names[cetta_unicode_category15_values[low]];
+    return category[0] != 'C' && category[0] != 'Z';
+}
+
+static const char ANONYMOUS[] = "[anonymous]";
+
+/* Two names are never written alike, and what is written can be read again.
+ * A component stands between « and » if it is empty or could be taken for a
+ * number, for several components or for the anonymous name, or if one of its
+ * characters does not show. There a » is written twice, and so is a
+ * backslash, which otherwise begins the code of a character. */
+static bool component(const LeanKernel *k, LeanTerm x, CettaByteBuffer *out) {
+    char digits[24];
     size_t n;
-    const char *s = tc_bytes(k->terms, value, &n);
-    bool numeric = true, quote = !n;
-    for (size_t i = 0; i < n; ++i) {
-        numeric &= s[i] >= '0' && s[i] <= '9';
-        if (s[i] == '.' || (i+1 < n && (!memcmp(s+i, "«", 2) || !memcmp(s+i, "»", 2)))) quote = true;
+    if (tag(k, x) == L_NUMBER) {
+        const char *s = lean_digits(k, second(k, x), digits, &n);
+        return cetta_byte_buffer_append(out, s, n);
+    }
+    const char *s = tc_bytes(k->terms, second(k, x), &n);
+    uint32_t scalar = 0, bytes = 1;
+    bool numeric = true, quote = n == sizeof ANONYMOUS - 1 && !memcmp(s, ANONYMOUS, n);
+    for (size_t i = 0; i < n; i += bytes) {
+        if (!cetta_utf8_decode_one((const uint8_t *)s, n, i, &scalar, &bytes)) return false;
+        numeric = numeric && scalar >= '0' && scalar <= '9';
+        quote = quote || scalar == '.' || scalar == 0xAB || scalar == 0xBB || !printable(scalar);
     }
     if (!quote && !numeric) return cetta_byte_buffer_append(out, s, n);
-    if (!cetta_byte_buffer_append(out, "«", 2)) return false;
-    for (size_t i = 0; i < n; ++i) {
-        if (i+1 < n && !memcmp(s+i, "»", 2) && !cetta_byte_buffer_append(out, "»", 2)) return false;
-        if (!cetta_byte_buffer_append_byte(out, (uint8_t)s[i])) return false;
+    bool ok = cetta_byte_buffer_append(out, "«", 2);
+    for (size_t i = 0; ok && i < n; i += bytes) {
+        ok = cetta_utf8_decode_one((const uint8_t *)s, n, i, &scalar, &bytes);
+        if (ok && !printable(scalar)) {
+            int length = snprintf(digits, sizeof digits, "\\u{%" PRIx32 "}", scalar);
+            ok = cetta_byte_buffer_append(out, digits, (size_t)length);
+        } else ok = ok && ((scalar != 0xBB && scalar != '\\') || cetta_byte_buffer_append(out, s+i, bytes)) &&
+                    cetta_byte_buffer_append(out, s+i, bytes);
     }
-    return cetta_byte_buffer_append(out, "»", 2);
+    return ok && cetta_byte_buffer_append(out, "»", 2);
 }
 
 static char *lean_display_name(const LeanKernel *k, LeanTerm x) {
-    if (!x || x == k->anonymous) return NULL;
+    if (!x) return NULL;
+    if (x == k->anonymous) return strdup(ANONYMOUS);
     size_t n = 0;
     for (LeanTerm it = x; it != k->anonymous; it = first(k, it)) {
         if (tag(k, it) != L_NUMBER && tag(k, it) != L_NAME) return NULL;
@@ -59,24 +92,45 @@ static char *lean_display_name(const LeanKernel *k, LeanTerm x) {
     return result.bytes;
 }
 
+/* What follows a backslash: another one, or the code of a character. */
+static bool escaped(const char **at, CettaByteBuffer *out) {
+    const char *s = *at;
+    uint8_t bytes[4];
+    uint32_t scalar = 0;
+    if (*s == '\\') {
+        *at = s+1;
+        return cetta_byte_buffer_append_byte(out, '\\');
+    }
+    if (strncmp(s, "u{", 2) || s[2] == '}') return false;
+    for (s += 2; *s != '}'; ++s) {
+        int digit = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : -1;
+        if (digit < 0 || scalar > 0x10ffff) return false;
+        scalar = 16*scalar + (uint32_t)digit;
+    }
+    *at = s+1;
+    return cetta_utf8_scalar_valid(scalar) &&
+        cetta_byte_buffer_append(out, (const char *)bytes, cetta_utf8_encode(scalar, bytes));
+}
+
 static LeanTerm dotted(LeanKernel *k, const char *s) {
     LeanTerm name = k->anonymous;
+    if (!strcmp(s, ANONYMOUS)) return name;
     while (*s) {
         const char *begin = s;
         bool quote = !strncmp(s, "«", 2);
         if (quote) {
             CettaByteBuffer part = {0};
-            bool closed = false;
+            bool ok = true, closed = false;
             s += 2;
-            while (*s) {
+            while (ok && *s) {
                 if (!strncmp(s, "»", 2)) {
                     s += 2;
                     if (strncmp(s, "»", 2)) { closed = true; break; }
                 }
-                if (!cetta_byte_buffer_append_byte(&part, (uint8_t)*s++)) {
-                    cetta_byte_buffer_free(&part);
-                    return 0;
-                }
+                if (*s == '\\') {
+                    ++s;
+                    ok = escaped(&s, &part);
+                } else ok = cetta_byte_buffer_append_byte(&part, (uint8_t)*s++);
             }
             if (!closed) { cetta_byte_buffer_free(&part); return 0; }
             name = LEAN_NODE(k, L_NAME, name, tc_string(k->terms, part.bytes ? part.bytes : "", part.len));
@@ -86,14 +140,8 @@ static LeanTerm dotted(LeanKernel *k, const char *s) {
             if (begin == s) return 0;
             size_t n = (size_t)(s-begin);
             if (strspn(begin, "0123456789") == n) {
-                uint64_t x = 0;
                 if (n > 1 && *begin == '0') return 0;
-                for (const char *p = begin; p < s; ++p) {
-                    unsigned j = (unsigned)(*p-'0');
-                    if (x > ((uint64_t)INT64_MAX-j)/10u) return 0;
-                    x = 10*x+j;
-                }
-                name = LEAN_NODE(k, L_NUMBER, name, tc_integer(k->terms, (int64_t)x));
+                name = LEAN_NODE(k, L_NUMBER, name, tc_number(k->terms, begin, n));
             } else name = LEAN_NODE(k, L_NAME, name, tc_string(k->terms, begin, n));
         }
         if (*s && (*s++ != '.' || !*s)) return 0;
@@ -264,7 +312,7 @@ bool lean_collect(const LeanKernel *k, LeanReferences *r, LeanTerm x, bool trans
         if (tc_memo_get(&r->seen, e)) continue;
         tc_memo_put(&r->seen, e, 1);
         if (!tc_memo_get(&r->seen, e)) return false;
-        switch (tag(k, e)) {
+        switch (e == k->anonymous ? L_NAME : tag(k, e)) {
         case L_NAME: case L_NUMBER:
             if (transitive) ok = dependencies(k, r, lean_find(k, e));
             break;

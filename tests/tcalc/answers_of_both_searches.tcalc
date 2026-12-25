@@ -1,0 +1,48 @@
+; What the first search has found stays an answer when the second one ends before it finds that. A limit that only the
+; second search meets is one of the question.
+(budget 100000 (again 60))
+(binary-digits ("Zero") "Even" "Odd" ("Off") ("On"))
+(mode colour (in) (out $c) (first))
+(infer red --- (colour ("red")))
+(infer blue --- (colour ("blue")))
+
+; Both searches find the white shade. The first one finds the grey shade in many steps, and what it leaves out leads to
+; the blue one in few. A judgment that can ask itself keeps nothing else from its turn.
+(mode cold (in $c))
+(infer cold --- (cold ("blue")))
+(mode down (in $n))
+(infer circle (down $n) --- (down $n))
+(infer end --- (down ("z")))
+(infer down (down $n) --- (down ("s" $n)))
+(mode shade (in) (out $c))
+(infer light --- (shade ("white")))
+(infer dyed (colour $c) (cold $c) --- (shade $c))
+(infer plain (down ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z")))))))))))))))))
+  --- (shade ("grey")))
+(query shade)
+(query shade (out ("grey")))
+(query shade (out ("blue")))
+(query shade (out ("red")))
+; nothing is left out here, so there is no second search
+(mode plain-shade (in) (out $c))
+(infer plain-shade (shade-of ("stone") $c) --- (plain-shade $c))
+(mode shade-of (in $x) (out $c))
+(infer stone (down ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z")))))))))))))))))
+  --- (shade-of ("stone") ("grey")))
+(query plain-shade)
+
+; only the second search asks for a number of 2^70 digits, which nobody can have
+(mode power (in $a $b) (out $c))
+(infer power --- (power $a ("Zero") ("Odd" ("Zero"))))
+(compute (power $a $b) (power $a $b))
+(mode size (in $c) (out $n))
+(infer size (power ("Even" ("Odd" ("Zero")))
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Odd" ("Zero")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) $n) --- (size ("blue") $n))
+(mode large (in) (out $n))
+(infer large (colour $c) (size $c $n) --- (large $n))
+(query large)

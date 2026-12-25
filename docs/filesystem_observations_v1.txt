@@ -58,8 +58,8 @@ requested chunk still determines its temporary allocation size. Benign EINTR
 is retried unless host interruption is pending. If read-until previously
 buffered unread bytes on the same owner, read-chunk drains those bytes first.
 
-read-until reads up to and including delimiter-byte (integer 0..255) through a
-lazily allocated 64 KiB internal sliding buffer, bounded by max-bytes (>= 1).
+read-until reads up to and including delimiter-byte (integer 0..255), at most
+max-bytes (>= 1), through a buffer of 64 KiB that grows for a longer record.
 It returns one of:
   (fs:record bytes offset)
   (fs:end offset)
@@ -73,9 +73,9 @@ unread bytes. If a record strictly exceeds max-bytes before hitting the
 delimiter or EOF, read-until returns (fs:failed fs:limit-exceeded ...) and sets
 a sticky fault so callers cannot accidentally resume mid-record. An empty line
 containing only the delimiter returns a 1-byte fs:record and is distinct from
-fs:end. Records longer than the 64 KiB buffer (up to max-bytes) are accumulated
-and returned whole. read-line is read-until with delimiter 10 and returns the
-same shapes.
+fs:end. A read that is interrupted or finds no memory for the rest of a record
+loses none of it: the next call starts at the same byte. read-line is
+read-until with delimiter 10 and returns the same shapes.
 
 with-open-read opens path via open-read; if open fails it returns that
 (fs:failed ...) value without calling callable. Otherwise it invokes

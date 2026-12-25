@@ -204,7 +204,7 @@ done:
 
 static TcTerm category(Attempt *a, TcTerm term, const TcTerm *local) {
     TcTerm value = instance(a, term, local);
-    return value ? tc_sort_value(a->t, value) : 0;
+    return value ? tc_sort_form(a->t, value) : 0;
 }
 
 /* Alternatives may have identical heads but disjoint premise outputs.
@@ -425,6 +425,8 @@ TcCheckedCall tc_functional_call(const TcFunctional *plan, const TcInterpretatio
                                   tc_item(t, relations[i], 2)) != relations[i]) return out;
         }
     }
+    sort = tc_sort_form(t, sort);
+    if (!sort) return out;
     TcGoal goal = {.sort = sort, .target_sort = sort, .source = input, .step = true};
     if (plan->indexed && how->internal == TC_INTERNAL_PRESENTATION) {
         /* Reserve at least half the allowance for the ordinary cursor if

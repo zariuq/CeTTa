@@ -1,0 +1,10 @@
+; The elements of "all" have no order, so terms that are written differently are equal. The steps of all inferences are
+; checked.
+(native-binder lam)
+(telescope "a" (result "Item"))
+(result-sort "all" "Items")
+(collection "all" bag (rest (HashBag "Item")) (sort "Items"))
+(object-signature)
+(mode item (in 0) (sorts "Item"))
+(infer Item (($x "Item")) --- (item $x))
+(derive (item ("a")))

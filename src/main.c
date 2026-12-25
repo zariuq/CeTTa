@@ -1626,6 +1626,8 @@ static bool main_rhometta_print_eval_results(const ResultSet *results,
                                              FILE *out) {
     if (!results || !out) return false;
     for (uint32_t index = 0u; index < results->len; index++) {
+        /* HE's symbol for no result is not an answer. */
+        if (atom_is_empty(results->items[index])) continue;
         rhocalc_print_atom_syntax(results->items[index], syntax, out);
         fputc('\n', out);
     }
@@ -1928,12 +1930,13 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang <pipeline> --stage NAME <file> # stop after the named stage\n", out);
     fputs("       --emit-mmb FILE.mmb writes a Lean receipt and its companion FILE.mm0\n", out);
     fputs("       --check-mmb FILE.mmb checks a receipt against the Lean export\n", out);
+    fputs("       --emit-leanb FILE.leanb writes a Lean export in its compact form, which is read like the export itself\n", out);
     fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
     fputs("       cetta --lang prolog [--profile <iso|iso-strict|swi>] [--query 'goal.'] [program.pl [--] args...]\n", out);
     fputs("       cetta --lang prolog --repl [program.pl]\n", out);
-    fputs("       cetta --lang lean [--profile <standard|open|sealed>] [--explain] [--root <name>] [--steps N] <export.ndjson>\n", out);
-    fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0\n", out);
+    fputs("       cetta --lang lean [--profile <standard|open|sealed>] [--explain] [--root <name>] [--steps N] <export.ndjson|export.leanb>\n", out);
+    fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0 and v3.2.0, or its compact form\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
     fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
@@ -3159,7 +3162,7 @@ static int cetta_main(int argc, char **argv) {
     const char *name_supply_mode = NULL;
     const char *name_supply_seed = NULL;
     const char *lean_root_name = NULL;
-    const char *lean_emit_mmb = NULL, *lean_check_mmb = NULL;
+    const char *lean_emit_mmb = NULL, *lean_check_mmb = NULL, *lean_emit_leanb = NULL;
     bool lean_explain = false;
     bool mm2_steps_requested = false;
 
@@ -3586,6 +3589,14 @@ static int cetta_main(int argc, char **argv) {
             }
             if (!strcmp(argv[i], "--emit-mmb")) lean_emit_mmb = argv[++i];
             else lean_check_mmb = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--emit-leanb") == 0) {
+            if (i + 1 == argc || lean_emit_leanb) {
+                fputs("error: select --emit-leanb FILE.leanb once\n", stderr);
+                return 2;
+            }
+            lean_emit_leanb = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--explain") == 0) {
@@ -4042,9 +4053,14 @@ static int cetta_main(int argc, char **argv) {
         return translate_rc;
     }
 
-    if (lean_emit_mmb || lean_check_mmb) {
+    if (lean_emit_mmb || lean_check_mmb || lean_emit_leanb) {
         if (lang->id != CETTA_LANGUAGE_LEAN) {
-            fputs("error: Lean receipts require --lang lean\n", stderr);
+            fputs("error: Lean receipts and compact exports require --lang lean\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        if (lean_emit_leanb && (lean_emit_mmb || lean_check_mmb || lean_explain || lean_root_name)) {
+            fputs("error: --emit-leanb only writes the compact form; check the export or its compact form in a run of its own\n", stderr);
             free(inline_buf);
             return 2;
         }
@@ -4140,12 +4156,12 @@ static int cetta_main(int argc, char **argv) {
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
             gslt_realization_requested || langdef_proof_execution_requested) {
-            fputs("error: lean reads a lean4export NDJSON proof stream; evaluator-specific options do not apply\n", stderr);
+            fputs("error: lean reads a lean4export proof stream; evaluator-specific options do not apply\n", stderr);
             free(inline_buf);
             return 2;
         }
         if (filename_arg_index < 0 || argc != filename_arg_index + 1) {
-            fputs("error: lean checks one lean4export NDJSON file\n", stderr);
+            fputs("error: lean checks one lean4export file, as NDJSON or in its compact form\n", stderr);
             free(inline_buf);
             return 2;
         }
@@ -4158,6 +4174,7 @@ static int cetta_main(int argc, char **argv) {
             .root_name = lean_root_name,
             .emit_mmb = lean_emit_mmb,
             .check_mmb = lean_check_mmb,
+            .emit_leanb = lean_emit_leanb,
             .explain = lean_explain,
             .count_only = count_only,
             .no_results = g_no_results,

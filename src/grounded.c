@@ -1872,6 +1872,11 @@ static bool grounded_petta_prefers_rationals(void) {
            petta_arithmetic_flags().prefer_rationals;
 }
 
+bool grounded_inexact_quotient_is_float(void) {
+    return !grounded_uses_rust_numbers() && !eval_current_prefer_rationals() &&
+           !grounded_petta_prefers_rationals();
+}
+
 static Atom *grounded_division_by_zero(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     if (head && head->kind == ATOM_SYMBOL) {
         Atom *petta = grounded_petta_operation(
@@ -3950,6 +3955,54 @@ static bool grounded_petta_fold_operand(Arena *a,
            get_numeric_arg(outcome.term, out);
 }
 
+/* Whether PeTTa's LIST, a value, has no proper end: a chain of cells that
+ * does not close, or a variable alone. */
+static bool grounded_petta_list_is_unfinished(Atom *list) {
+    return list->kind == ATOM_VAR ||
+           (petta_semantics_is_open_cons_value(list) &&
+            !petta_semantics_is_closed_list(list));
+}
+
+/* PeTTa's intersection-atom and subtraction-atom: each element of LEFT in
+ * turn takes the first element of RIGHT that equals it and is not taken yet
+ * (select/3); intersection keeps the elements that take one, subtraction the
+ * others.  A value that can never become a list (non_list/1) has no elements
+ * for them: the intersection with it, or with a chain that ends in it, stops
+ * there, while subtraction has no answer where LEFT is one or ends in one.
+ * An element with variables would bind them, which is no value to return:
+ * NULL. */
+static Atom *grounded_petta_multiset(Arena *a, bool intersection,
+                                     Atom *left, Atom *right) {
+    Atom **elements, **others;
+    size_t length, other_length;
+    Atom *end;
+    if (atom_has_vars(left) || atom_has_vars(right))
+        return NULL;
+    PeTTaListWalk shape = petta_semantics_list_walk(
+        a, left, &elements, &length, &end);
+    if (shape == PETTA_LIST_WALK_CAPACITY ||
+        petta_semantics_list_walk(a, right, &others, &other_length, &end) ==
+            PETTA_LIST_WALK_CAPACITY)
+        return NULL;
+    Atom **kept = arena_alloc(a, sizeof(*kept) * (length + 1u));
+    bool *taken = arena_alloc(a, sizeof(*taken) * (other_length + 1u));
+    memset(taken, 0, sizeof(*taken) * (other_length + 1u));
+    CettaExprLen kept_length = 0u;
+    for (size_t index = 0u; index < length; index++) {
+        CettaExprIndex at = 0u;
+        bool found = find_unused_alpha_equal_atom(
+            others, taken, (CettaExprLen)other_length, elements[index], &at);
+        if (found)
+            taken[at] = true;
+        if (found == intersection)
+            kept[kept_length++] = elements[index];
+    }
+    if (shape != PETTA_LIST_WALK_PROPER && !intersection)
+        return atom_petta_no_result(a);
+    return atom_sequence_like(a, petta_semantics_closed_list(a, left), kept,
+                              kept_length);
+}
+
 /* SWI-PeTTa's min-atom and max-atom of a nonempty expression (metta.pl):
  * arith_num/1 reads the first element, then num_min/3 (num_max/3) folds
  * the rest, Min1 is min(H, Min0): arith_arg/1 reads H, then is/2
@@ -4011,6 +4064,31 @@ static Atom *grounded_petta_min_max_atom(Arena *a, bool want_max,
         }
     }
     return best_atom;
+}
+
+/* max-atom and min-atom of a list without a proper end fold the elements
+ * before it and raise there, as SWI's max_list and min_list do. */
+static Atom *grounded_petta_min_max_unfinished(Arena *a, bool want_max,
+                                               Atom *list) {
+    Atom **elements;
+    size_t length;
+    Atom *end;
+    if (petta_semantics_list_walk(a, list, &elements, &length, &end) ==
+        PETTA_LIST_WALK_CAPACITY)
+        return NULL;
+    /* The first element is compared with the next one only, so alone it is
+     * not read as a number. */
+    Atom *best = length > 0u ? elements[0] : NULL;
+    if (length > 1u) {
+        best = grounded_petta_min_max_atom(
+            a, want_max, atom_expr(a, elements, (CettaExprLen)length));
+        /* An element that is no number has raised already. */
+        if (!best || best->kind == ATOM_EXPR)
+            return best;
+    }
+    g_grounded_raised = true;
+    return petta_semantics_list_fold_error(
+        a, want_max ? "max_list" : "min_list", end, best);
 }
 
 /* The -math functions; NULL for any other head.  Dispatch is its only
@@ -4402,6 +4480,16 @@ bool grounded_op_sequence_data_arg(SymbolId id, uint32_t argument_index) {
     return false;
 }
 
+bool grounded_op_reads_list_cells(SymbolId id, uint32_t arity) {
+    return (arity == 1u && (id == g_builtin_syms.size || id == g_builtin_syms.size_atom ||
+                            id == g_builtin_syms.car_atom ||
+                            id == g_builtin_syms.cdr_atom)) ||
+           (arity == 2u && (id == g_builtin_syms.index_atom ||
+                            id == g_builtin_syms.op_eq ||
+                            id == g_builtin_syms.op_neq ||
+                            grounded_op_is_term_order(id)));
+}
+
 static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
     Atom **args, uint32_t nargs, bool checked);
 
@@ -4517,6 +4605,12 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     }
     SymbolId head_id = head->sym_id;
 
+    if (grounded_current_language_is_petta() && nargs == 2u &&
+        (head_id == g_builtin_syms.intersection_atom ||
+         head_id == g_builtin_syms.subtraction_atom))
+        return grounded_petta_multiset(
+            a, head_id == g_builtin_syms.intersection_atom, args[0], args[1]);
+
     /* A Prolog compound is no list (the reference's non_list/1): index-atom
      * has no answer for it, and the total observers min-atom, max-atom,
      * unique-atom, sort-atom and size-atom give (), as their non_list
@@ -4597,12 +4691,16 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     /* ── Equality of values (any atom type) ──────────────────────────────
      * Past the scalar cases no operation below reads == or its negation, so
      * they are answered here rather than after every other operation. */
-    if (head_id == g_builtin_syms.op_eq && nargs == 2) {
-        return atom_value_eq(args[0], args[1]) ? atom_true(a) : atom_false(a);
-    }
-    if (head_id == g_builtin_syms.op_neq && nargs == 2 &&
-        is_grounded_op(head_id)) {
-        return atom_value_eq(args[0], args[1]) ? atom_false(a) : atom_true(a);
+    if (nargs == 2u &&
+        (head_id == g_builtin_syms.op_eq ||
+         (head_id == g_builtin_syms.op_neq && is_grounded_op(head_id)))) {
+        bool equal = false;
+        if (!grounded_current_language_is_petta())
+            equal = atom_value_eq(args[0], args[1]);
+        else if (!petta_semantics_values_equal(a, args[0], args[1], &equal))
+            return NULL;
+        return equal == (head_id == g_builtin_syms.op_eq) ? atom_true(a)
+                                                          : atom_false(a);
     }
 
     if (head_id == g_builtin_syms.println_bang) {
@@ -4938,6 +5036,9 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
         bool rust_compat = eval_current_uses_rust_he_compat_semantics();
         if (nargs != 1)
             return grounded_incorrect_arity(a, head, args, nargs);
+        if (grounded_current_language_is_petta() &&
+            grounded_petta_list_is_unfinished(args[0]))
+            return grounded_petta_min_max_unfinished(a, want_max, args[0]);
         if (args[0]->kind != ATOM_EXPR) {
             if (grounded_current_language_is_petta())
                 return atom_unit(a);
@@ -5088,6 +5189,10 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     }
 
     if (head_id == g_builtin_syms.index_atom && nargs == 2) {
+        /* Every index answers an unknown one, each with its binding. */
+        if (grounded_current_language_is_petta() &&
+            args[1]->kind == ATOM_VAR)
+            return NULL;
         if (grounded_current_language_is_petta() &&
             petta_semantics_is_open_cons_value(args[0])) {
             if (args[1]->kind != ATOM_GROUNDED ||
@@ -5099,14 +5204,20 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
                 Atom *item = NULL;
                 PeTTaLogicalListStep step =
                     petta_semantics_logical_list_cursor_next(&cursor, &item);
+                /* The walk ends where the list does. Past a variable the
+                 * element would bind it, which is no value to return. */
                 if (step == PETTA_LOGICAL_LIST_INVALID)
-                    return NULL;
+                    return cursor.rest && cursor.rest->kind == ATOM_VAR
+                        ? NULL : atom_petta_no_result(a);
                 if (step == PETTA_LOGICAL_LIST_END)
                     return atom_petta_no_result(a);
                 if (index == args[1]->ground.ival)
                     return item;
             }
         }
+        if (grounded_current_language_is_petta() &&
+            args[0]->kind != ATOM_EXPR && args[0]->kind != ATOM_VAR)
+            return atom_petta_no_result(a);
         if (args[0]->kind != ATOM_EXPR) {
             if (args[0]->kind == ATOM_GROUNDED)
                 return grounded_bad_arg_type(a, head, args, nargs, 1,
@@ -5189,6 +5300,11 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     }
 
     if (head_id == g_builtin_syms.unique_atom && nargs == 1) {
+        if (grounded_current_language_is_petta() &&
+            grounded_petta_list_is_unfinished(args[0])) {
+            g_grounded_raised = true;
+            return petta_semantics_list_error(a, head_id, args[0]);
+        }
         if (args[0]->kind != ATOM_EXPR) {
             if (grounded_current_language_is_petta())
                 return atom_unit(a);
@@ -5265,8 +5381,6 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
 
     if (head_id == g_builtin_syms.intersection_atom && nargs == 2) {
         if (args[0]->kind != ATOM_EXPR || args[1]->kind != ATOM_EXPR) {
-            if (grounded_current_language_is_petta())
-                return atom_unit(a);
             if (args[0]->kind == ATOM_GROUNDED)
                 return grounded_bad_arg_type(a, head, args, nargs, 1,
                                              atom_expression_type(a), args[0]);
@@ -5292,12 +5406,6 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
         return atom_expr(a, out, out_len);
     }
 
-    if (head_id == g_builtin_syms.subtraction_atom && nargs == 2 &&
-        grounded_current_language_is_petta() &&
-        (args[0]->kind != ATOM_EXPR || args[1]->kind != ATOM_EXPR)) {
-        return args[0]->kind == ATOM_EXPR
-            ? args[0] : atom_petta_no_result(a);
-    }
     if (head_id == g_builtin_syms.subtraction_atom && nargs == 2) {
         if (args[0]->kind != ATOM_EXPR || args[1]->kind != ATOM_EXPR) {
             if (args[0]->kind == ATOM_GROUNDED)

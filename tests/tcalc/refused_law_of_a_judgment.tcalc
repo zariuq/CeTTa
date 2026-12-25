@@ -1,0 +1,7 @@
+; (le "a" "b") has a proof and (le "b" "a") has none. If the arguments of a judgment were a bag, both would be one.
+(budget 20000)
+(result-sort "P" "Sort") (result-sort "a" "P") (result-sort "b" "P")
+(collection arguments bag)
+(mode le (in 0 1) (out) (sorts "P" "P"))
+(infer le-ab --- (le ("a") ("b")))
+(read-judgment (derivation (inference (sequent 0 (arguments ("a") ("b")) (context)) 0)) (conclusion (le ("b") ("a"))))

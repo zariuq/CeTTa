@@ -13,6 +13,8 @@
 #ifndef CETTA_QDAG_BANK_H
 #define CETTA_QDAG_BANK_H
 
+#include "cetta_qdag_frame.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -48,6 +50,8 @@ static inline void *cetta_qdag_valid_token(void) {
 #define CETTA_QDAG_FAILED (cetta_qdag_failed_sentinel())
 #define CETTA_QDAG_VALID_TOK (cetta_qdag_valid_token())
 #define CETTA_QDAG_MRU_SIZE 32u
+/* Neither a stack nor a bank holds more, so doubling its size cannot overflow. */
+#define CETTA_QDAG_MAX_LIVE (UINT32_C(1) << 31)
 
 typedef struct {
     /* Linear stack S_s */
@@ -84,6 +88,13 @@ static inline void cetta_qdag_sort_init(CettaQdagSort *s, uint32_t max_stk,
     for (uint32_t i = 0; i < CETTA_QDAG_MRU_SIZE; i++) s->mru[i] = UINT32_MAX;
 }
 
+/* The sorts of a stream, with the ceilings and the cache that its header names. */
+static inline void cetta_qdag_sorts_init(CettaQdagSort *sorts, const CettaQdagHeader *h) {
+    for (uint32_t i = 0; i < h->nsorts; i++)
+        cetta_qdag_sort_init(&sorts[i], h->max_stack[i], h->max_slots[i],
+                             (h->flags & CETTA_QDAG_FLAG_MRU32) != 0u);
+}
+
 static inline void cetta_qdag_sort_free(CettaQdagSort *s) {
     if (!s) return;
     free(s->stk);
@@ -95,7 +106,7 @@ static inline void cetta_qdag_sort_free(CettaQdagSort *s) {
 }
 
 static inline bool cetta_qdag_sort_reserve_stk(CettaQdagSort *s, uint32_t need) {
-    if (s->max_stk && need > s->max_stk) return false;
+    if ((s->max_stk && need > s->max_stk) || need > CETTA_QDAG_MAX_LIVE) return false;
     if (need <= s->cap_stk) return true;
     uint32_t nc = s->cap_stk ? s->cap_stk * 2u : 64u;
     while (nc < need) nc *= 2u;
@@ -108,7 +119,7 @@ static inline bool cetta_qdag_sort_reserve_stk(CettaQdagSort *s, uint32_t need) 
 }
 
 static inline bool cetta_qdag_sort_reserve_bank(CettaQdagSort *s, uint32_t need) {
-    if (s->max_slots && need > s->max_slots) return false;
+    if ((s->max_slots && need > s->max_slots) || need > CETTA_QDAG_MAX_LIVE) return false;
     if (need <= s->cap_slots) return true;
     uint32_t nc = s->cap_slots ? s->cap_slots * 2u : 256u;
     while (nc < need) nc *= 2u;
@@ -318,6 +329,32 @@ static inline bool cetta_qdag_bank_read(CettaQdagSort *s, uint32_t slot, bool ta
     return true;
 }
 
+/* The values that a sort holds, first those on its stack, then those in the
+ * slots in use. Start with AT = 0. */
+static inline bool cetta_qdag_sort_next(const CettaQdagSort *s, uint64_t *at, void **out) {
+    while (*at < s->sp) {
+        void *v = s->stk[(*at)++];
+        if (v) { *out = v; return true; }
+    }
+    uint64_t slot = *at - s->sp;
+    while (slot < s->next_fresh) {
+        uint64_t rest = ~s->l0[slot >> 6] >> (slot & 63u);
+        if (!rest) {
+            slot = (slot | 63u) + 1u;
+            continue;
+        }
+        slot += cetta_qdag_ctz64(rest);
+        if (slot >= s->next_fresh) break;
+        void *v = s->slots[slot++];
+        if (v) {
+            *at = s->sp + slot;
+            *out = v;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Bijective canonical Ref encoding / decoding                               */
 /* ------------------------------------------------------------------------ */
@@ -332,9 +369,10 @@ static inline size_t cetta_qdag_put_uleb(uint8_t *out, uint64_t v) {
     return n;
 }
 
-/* Minimal ULEB128 decoder (values < 2^62). Returns 0=ok, 1=need_input, 2=malformed. */
-static inline int cetta_qdag_get_uleb(const uint8_t **pp, const uint8_t *end,
-                                      bool final, uint64_t *out) {
+/* Minimal ULEB128 decoder for up to nine bytes, that is, values < 2^63.
+ * Returns 0=ok, 1=need_input, 2=malformed, 3=more than nine bytes. */
+static inline int cetta_qdag_get_uleb63(const uint8_t **pp, const uint8_t *end,
+                                        bool final, uint64_t *out) {
     const uint8_t *p = *pp;
     uint64_t v = 0;
     for (unsigned i = 0; i < 9u; i++) {
@@ -342,13 +380,24 @@ static inline int cetta_qdag_get_uleb(const uint8_t **pp, const uint8_t *end,
         uint8_t b = *p++;
         v |= (uint64_t)(b & 0x7fu) << (7u * i);
         if ((b & 0x80u) == 0u) {
-            if ((i > 0u && b == 0u) || v >= ((uint64_t)1u << 62)) return 2;
+            if (i > 0u && b == 0u) return 2;
             *pp = p;
             *out = v;
             return 0;
         }
     }
-    return 2;
+    return 3;
+}
+
+/* The same for lengths, counts and references, which are < 2^62. */
+static inline int cetta_qdag_get_uleb(const uint8_t **pp, const uint8_t *end,
+                                      bool final, uint64_t *out) {
+    const uint8_t *p = *pp;
+    int rc = cetta_qdag_get_uleb63(&p, end, final, out);
+    if (rc != 0) return rc == 1 ? 1 : 2;
+    if (*out >= ((uint64_t)1u << 62)) return 2;
+    *pp = p;
+    return 0;
 }
 
 /* Encodes a bank reference (slot, take) using the unified canonical bijection:
@@ -371,36 +420,28 @@ static inline size_t cetta_qdag_encode_ref(const CettaQdagSort *s, uint32_t slot
     return cetta_qdag_put_uleb(out, 64u + ((uint64_t)slot << 1) + t);
 }
 
-/* Decodes a bank reference (slot, take) in O(1) (zero linear scan on decode).
+/* What the code of a reference means, in O(1) (zero linear scan on decode).
  * Canonical encoder always emits the MRU code when present; decoder accepts
  * either the MRU code (0..63) or direct code (64 + 2*slot + take) as denoting
- * the same (slot, take) access.  Returns 0=ok, 1=need_input, 2=malformed. */
+ * the same (slot, take) access.  False if the code names no slot. */
+static inline bool cetta_qdag_ref_of(const CettaQdagSort *s, uint64_t code,
+                                     uint32_t *out_slot, bool *out_take) {
+    uint64_t slot = code >> 1;
+    if (s->use_mru) slot = code < 64u ? s->mru[slot] : (code - 64u) >> 1;
+    if (CETTA_QDAG_UNLIKELY(slot >= UINT32_MAX)) return false;
+    *out_slot = (uint32_t)slot;
+    *out_take = (code & 1u) != 0u;
+    return true;
+}
+
+/* Decodes a bank reference.  Returns 0=ok, 1=need_input, 2=malformed. */
 static inline int cetta_qdag_decode_ref(const CettaQdagSort *s,
                                         const uint8_t **pp, const uint8_t *end,
                                         bool final, uint32_t *out_slot, bool *out_take) {
-    uint64_t v = 0;
-    int rc = cetta_qdag_get_uleb(pp, end, final, &v);
+    uint64_t code = 0;
+    int rc = cetta_qdag_get_uleb(pp, end, final, &code);
     if (rc != 0) return rc;
-    if (!s->use_mru) {
-        uint64_t sl = v >> 1;
-        if (sl >= UINT32_MAX) return 2;
-        *out_slot = (uint32_t)sl;
-        *out_take = (v & 1u) != 0u;
-        return 0;
-    }
-    if (v < 64u) {
-        uint32_t idx = (uint32_t)(v >> 1);
-        uint32_t sl = s->mru[idx];
-        if (CETTA_QDAG_UNLIKELY(sl == UINT32_MAX)) return 2;
-        *out_slot = sl;
-        *out_take = (v & 1u) != 0u;
-        return 0;
-    }
-    uint64_t sl = (v - 64u) >> 1;
-    if (sl >= UINT32_MAX) return 2;
-    *out_slot = (uint32_t)sl;
-    *out_take = (v & 1u) != 0u;
-    return 0;
+    return cetta_qdag_ref_of(s, code, out_slot, out_take) ? 0 : 2;
 }
 
 #endif /* CETTA_QDAG_BANK_H */

@@ -5,6 +5,10 @@
 
 size_t tc_terms_live(const TcTerms *);
 size_t tc_terms_extent(const TcTerms *);
+/* So many bytes the terms take, also those that nobody has any more. */
+size_t tc_terms_size(const TcTerms *);
+/* How often terms were dropped. */
+uint64_t tc_terms_collections(const TcTerms *);
 /* Collect between firings. Retain every term reachable from ROOTS or from
  * an allocated id below PINNED. The remaining ids may be assigned again. */
 bool tc_terms_collect(TcTerms *, size_t pinned, const TcTerm *roots, size_t count);

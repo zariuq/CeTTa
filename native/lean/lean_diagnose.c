@@ -189,8 +189,8 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     }
     if (tag(k, f) == L_PROJ && tag(k, h) == L_PROJ && third(k, f) != third(k, h))
         return conflict(k, rest, "conversion: projections have different neutral receivers");
-    if ((l == L_PI && (r == L_SORT || variable(k, g, b))) ||
-        (r == L_PI && (l == L_SORT || variable(k, g, a))))
+    if ((l == L_PI && (r == L_SORT || variable(k, g, b) || (e && e->kind == LD_FAMILY))) ||
+        (r == L_PI && (l == L_SORT || variable(k, g, a) || (d && d->kind == LD_FAMILY))))
         return conflict(k, rest, "conversion: function type required on both sides");
     if ((variable(k, g, a) && e && e->kind == LD_REC) ||
         (variable(k, g, b) && d && d->kind == LD_REC))

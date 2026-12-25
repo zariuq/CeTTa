@@ -438,3 +438,45 @@
 (= (diff29-h $x) 7)
 !(add-atom &diff29-more (= (diff29-h $x) 8))
 !(sort-atom (collapse (diff29-h 1)))
+; 30. A head whose last equation is removed is data, as a head that never had
+;     one is: how many arguments a function takes is a fact of its equations.
+;     SWI-PeTTa keeps that number in a table that a removal leaves as it is,
+;     so a call with too few arguments stays a partial value of a function
+;     without clauses, while one with enough of them is data, as here.
+;     Decided 2026-12-25 by the definition entries (P-DEF-1, P-DEF-4: a
+;     definition is an equation of the program, &self).
+; SWI-PeTTa: (partial diff30-f (2)), true, (partial diff30-f (2)), (diff30-f 2 3 4)
+(= (diff30-f $x $y $z) 1)
+!(diff30-f 2)
+!(remove-atom &self (= (diff30-f $x $y $z) 1))
+!(diff30-f 2)
+!(diff30-f 2 3 4)
+; 31. A quote in the pattern of an equation or of a case arm keeps what it
+;     quotes, as it does everywhere else: a call inside it is met by the same
+;     call, and its variables take that call's arguments.  SWI-PeTTa runs the
+;     call when it reaches the pattern: the pattern below is (quote 2) there,
+;     and a call with a variable raises an error.
+;     Decided 2026-12-25 by the rule of quote: what is quoted is data.
+; SWI-PeTTa: (), (kept), and an instantiation_error
+(= (diff31-f (quote (max 1 2))) kept)
+!(collapse (diff31-f (quote (quote (max 1 2)))))
+!(collapse (diff31-f (quote (quote 2))))
+!(case (quote (quote (max 1 2))) (((quote (max $x $y)) ($x $y)) ($_ other)))
+; 32. foldl and maplist with a name that is no function build data, as
+;     foldl-atom and map-atom do in both engines.  SWI-PeTTa hands the name
+;     to Prolog's foldl/4 and maplist/3, which raise (existence_error
+;     procedure ..) for it.
+;     Decided 2026-12-25 by the rule of data: a call whose head no equation
+;     defines is the expression it is.
+; SWI-PeTTa: an existence_error for both
+!(foldl diff32-pair (1 2) 0)
+!(maplist diff32-pair (1 2))
+; 33. index-atom with an unknown index and a list whose end is unknown is not
+;     evaluated.  SWI-PeTTa's nth0/3 answers without end, each index of the
+;     elements known and then each index of every longer list.  With the
+;     index or the end known, both answer alike.
+;     Decided 2026-12-25: a question that is left as it stands is no answer.
+; SWI-PeTTa: (0 a), (0 a), ((0 a) (1 b))
+!(once (let $e (index-atom (cons a $o) $i) (found $i $e)))
+!(let $e (index-atom (cons a $o) 0) (0 $e))
+!(collapse (let $e (index-atom (a b) $i) ($i $e)))

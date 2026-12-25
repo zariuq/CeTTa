@@ -56,15 +56,14 @@ bool lean_receipt_label(LeanKernel *k, LeanTerm x, CettaByteBuffer *buf) {
     if (!x || !lean_tick(k)) return false;
     LeanTerm parent = first(k, x);
     if (parent != k->anonymous && !lean_receipt_label(k, parent, buf)) return false;
-    LeanTerm value = second(k, x);
+    size_t n;
     if (tag(k, x) == L_NUMBER) {
-        char digits[24];
-        int n = snprintf(digits, sizeof digits, "_n%" PRIu64, (uint64_t)tc_value(k->terms, value));
-        return cetta_byte_buffer_append(buf, digits, (size_t)n);
+        char small[24];
+        const char *digits = lean_digits(k, second(k, x), small, &n);
+        return cetta_byte_buffer_append(buf, "_n", 2) && cetta_byte_buffer_append(buf, digits, n);
     }
     if (tag(k, x) != L_NAME || !cetta_byte_buffer_append(buf, "_d", 2)) return false;
-    size_t n;
-    const unsigned char *s = (const unsigned char *)tc_bytes(k->terms, value, &n);
+    const unsigned char *s = (const unsigned char *)tc_bytes(k->terms, second(k, x), &n);
     static const char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < n; ++i) {
         unsigned b = s[i];
@@ -341,7 +340,6 @@ static bool lets(LeanReceipts *r, LeanKernel *k, char *label, size_t at, size_t 
 
 static bool declaration(LeanReceipts *r, LeanKernel *k, const LeanDecl *d) {
     CettaByteBuffer buf = {0};
-    if (d->name == k->anonymous) return lean_fail(k, LEAN_REFUSE, "anonymous declaration");
     if (!lean_receipt_label(k, d->name, &buf) || buf.len > SIZE_MAX - 32) {
         cetta_byte_buffer_free(&buf);
         return lean_fail(k, LEAN_RESOURCE, "MMB declaration name");

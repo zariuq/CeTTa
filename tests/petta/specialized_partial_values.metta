@@ -22,3 +22,15 @@
 !(fold-l (step (a b)) () (1 2))
 !(let $l (cons a $t) (let $t (b) (fold-l (step $l) () (1 2))))
 !(let $l (cons a $t) (let $t (b) (fold-l (step (a b)) () (fold-l (step $l) () (1 2)))))
+; A function called again with the same held value answers as it did the first
+; time, although versions of other functions have been made in between.
+(= (use $s $f) ($f $s))
+(= (head-of $do $s) (heads $s))
+(= (walk $source $do)
+   (case $source (((File $s) (use $s (head-of $do))) ($lines ($do $lines)))))
+(= (with $do $lines) ($do 1 $lines))
+(= (odd-ones $x $lines) (filter-atom (1 2 3) $n (is-member $n (1 3))))
+!(walk (File n) (with odd-ones))
+!(walk (Lines (1 2)) (with odd-ones))
+!(walk (File n) (with odd-ones))
+!(walk (File m) (with odd-ones))

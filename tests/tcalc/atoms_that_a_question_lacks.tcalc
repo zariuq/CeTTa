@@ -1,0 +1,23 @@
+; An unknown with a declared sort takes no free atom that the question does not have. This is asked of the value that
+; it gets, so it does not matter that the text of the inference shows the right sorts.
+(budget 100000)
+(native-binder lam)
+(telescope "a" (result "S"))
+(telescope "f" (Pi "S" (x. (result "S"))))
+(object-signature)
+(mode free (in 0) (out 1) (sorts "S" "S"))
+(infer free --- (free ("f" $x) ((Free "S") "u")))
+(mode uses (in 0) (sorts "S"))
+(infer uses (($x "S") ($y "S")) (free $x $y) --- (uses $x))
+(mode shows (in 0 1) (sorts "S" "S"))
+(infer shows (($x "S") ($y "S")) (free $x $y) --- (shows $x $y))
+; The inference is used twice before the first atom is met, and that happens below its third use.
+(query (uses ("a")))
+(query (uses ("a")))
+(query (uses ("f" ("a"))))
+(query (uses ("f" ((Free "S") "u"))))
+(query (uses ("f" ((Free "S") "v"))))
+; This one is used twice after it.
+(query (shows ("f" ("a")) ((Free "S") "u")))
+(query (shows ("f" ("a")) ((Free "S") "v")))
+(query (shows ("f" ("a")) ((Free "S") "u")))

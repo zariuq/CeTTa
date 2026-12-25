@@ -301,6 +301,7 @@ static void *execute(void *resource) {
     sigemptyset(&broken); sigaddset(&broken, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &broken, NULL);
     bool child_exited = false;
+    int exit_wait = 1;
     uint64_t started = monotonic_ms();
     while (!child_exited || output[0][0] >= 0 || output[1][0] >= 0) {
         if (cancelled(job)) { job->cancelled = true; break; }
@@ -318,7 +319,12 @@ static void *execute(void *resource) {
         struct pollfd fds[4] = {{job->wake[0], POLLIN, 0},
             {input_ready ? input[1] : -1, POLLOUT, 0},
             {readable[0], POLLIN, 0}, {readable[1], POLLIN, 0}};
-        int ready = poll(fds, 4, 20);
+        /* A child closes its outputs a moment before it can be waited for, and
+         * nothing wakes this thread at its exit. So look again soon, and then
+         * less and less often, since it can also live on without them. */
+        bool closed = output[0][0] < 0 && output[1][0] < 0;
+        int ready = poll(fds, 4, closed ? exit_wait : 20);
+        if (closed && exit_wait < 20) exit_wait = exit_wait < 10 ? 2 * exit_wait : 20;
         if (ready < 0 && errno != EINTR) { job->host_error = errno; break; }
         if (fds[0].revents & POLLIN) {
             unsigned char notifications[64];

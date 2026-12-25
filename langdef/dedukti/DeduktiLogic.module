@@ -91,6 +91,33 @@ Module DeduktiLogic {
     }
   }
 
+  -- A symbol that is associative and commutative is a constant with two equations, and a unit adds a third.
+  -- Here max is the greater one of two levels and zero is the least level. The equations have no direction, so two
+  -- sums are the same type argument whenever they have the same parts.
+  Theory Levels(lf: LambdaPi) {
+    lf
+    Terms {
+      Level . |- "Level" : Expr;
+      zero . |- "zero" : Expr;
+      max . |- "max" : Expr;
+    }
+    Equations {
+      max_associative . a:Expr, b:Expr, c:Expr |-
+        (App (App (max) (App (App (max) a) b)) c) = (App (App (max) a) (App (App (max) b) c));
+      max_commutative . a:Expr, b:Expr |-
+        (App (App (max) a) b) = (App (App (max) b) a);
+      max_zero . a:Expr |- (App (App (max) a) (zero)) = a;
+    }
+    Inferences {
+      typed ::= _ ∈ _;
+
+      Level_type . |- (Level) ∈ (Sort (Type));
+      zero_type . |- (zero) ∈ (Level);
+      max_type . |- (max) ∈ (Pi (Level) ^a.(Pi (Level) ^b.(Level)));
+    }
+  }
+
   Theory SimpleTypeTheory() { SimpleTypes(LambdaPi()) }
+  Theory LevelTheory() { Levels(LambdaPi()) }
   theory LambdaPi()
 }

@@ -40,6 +40,7 @@ typedef struct { TcTerm source, target; } TcEndpointSorts;
 typedef struct {
     TcEndpointSorts sorts;
     bool instantiate;
+    TcTerm place;        /* the sort of the place, where the left side can leave the sort of the law open */
     uint32_t input_names, output_names;
     uint32_t port_names; /* ordered premise uses in this firing */
 } TcFiringImage;

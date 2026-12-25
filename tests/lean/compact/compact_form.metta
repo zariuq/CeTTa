@@ -1,0 +1,480 @@
+; The compact form of an export of Lean, written and read as native/lean/lean_qdag.h describes it, and the lines of an
+; export in the same shape. Nothing here comes from the reader or the writer in C.
+;
+;   (compact:framed PAYLOAD RECORDS OPTIONS)   the file with this payload. RECORDS is the number of records that its
+;                           trailer says. An option (NAME VALUE) says what is not as usual: size, of the frames,
+;                           profile, version, flags, policy, limits, or trailer, which is false if there is to be none
+;   (compact:unframed FILE)           (PAYLOAD RECORDS LIMITS), or no answer if the file is damaged or its header has
+;                           another profile, version, flag or policy
+;   (compact:document PAYLOAD RECORDS)   the records of the payload, or 1 if it is malformed or has another number of
+;                           them, or 2 if it has something of a later version or that the checker does not take
+;   (compact:read FILE)     the same for a file, and 1 if it cannot be unframed
+;   (compact:theorems)      the places in the payload read last that say whether a constant names a theorem
+;   (compact:of-lines PATH)           the records of the export in lines that is at this place
+;   (compact:with-uses RECORDS)       the same records, where each theorem says whether a constant names it
+;
+; A record is a list of parts (KEY VALUE) with the keys of the lines, sorted, and so is each object in it. An entry has
+; a number that says which one of its sort it is, and what refers to the entry has this number. The part "named" of a
+; theorem is not in the lines. The first record is (("meta" (FORMAT RELEASE))).
+!(import! &self fs)
+!(import! &self integer)
+!(import! &self json)
+!(import! &self str)
+
+; What is malformed has no answer, and neither has what is declined, but then it is noted here.
+!(bind! &compact:declined (new-state false))
+(= (compact:decline) (let $_noted (change-state! &compact:declined true) (empty)))
+(= (compact:need $condition) (if $condition true (empty)))
+
+; ---- XXH64, as its authors specify it.
+(= (compact:p1) 11400714785074694791)
+(= (compact:p2) 14029467366897019727)
+(= (compact:p3) 1609587929392839161)
+(= (compact:p4) 9650029242287828579)
+(= (compact:p5) 2870177450012600261)
+(= (compact:low $x) (% $x 18446744073709551616))
+; X times a power of two, where what goes out at the top comes in again below, times one number, plus another.
+(= (compact:turned $x $power $times $plus)
+   (let* (($y (* $x $power)) ($low (compact:low $y)))
+     (compact:low (+ (* (+ $low (/ (- $y $low) 18446744073709551616)) $times) $plus))))
+(= (compact:mixed $lane $word)
+   (compact:turned (compact:low (+ $lane (* $word (compact:p2)))) 2147483648 (compact:p1) 0))
+; Numbers of one byte, four and eight in a list of bytes from place I on, the lowest byte first.
+(= (compact:number-in $bytes $i 1) (index-atom $bytes $i))
+(= (compact:number-in $bytes $i 4)
+   (+ (index-atom $bytes $i) (* 256 (+ (index-atom $bytes (+ $i 1))
+     (* 256 (+ (index-atom $bytes (+ $i 2)) (* 256 (index-atom $bytes (+ $i 3)))))))))
+(= (compact:number-in $bytes $i 8)
+   (+ (compact:number-in $bytes $i 4) (* 4294967296 (compact:number-in $bytes (+ $i 4) 4))))
+; The same in a text. A long list of its bytes would be copied at each step.
+(= (compact:number-at $text $at $size)
+   (let $bytes (str:byte-values (str:byte-slice $text $at (+ $at $size))) (compact:number-in $bytes 0 $size)))
+
+(= (compact:hash $text $seed)
+   (let* (($n (str:byte-length $text)) ($rounds (- $n (% $n 32))) ($words (- $n (% $n 8)))
+          ($h (if (< $n 32) (+ $seed (compact:p5))
+                  (compact:lanes $text 0 $rounds (compact:low (+ $seed (+ (compact:p1) (compact:p2))))
+                    (compact:low (+ $seed (compact:p2))) $seed (compact:low (- $seed (compact:p1))))))
+          ($h1 (compact:words $text $rounds $words (compact:low (+ $h $n)))) ($h2 (compact:rest $text $words $n $h1))
+          ($h3 (compact:low (* (integer:xor $h2 (integer:shift-right $h2 33)) (compact:p2))))
+          ($h4 (compact:low (* (integer:xor $h3 (integer:shift-right $h3 29)) (compact:p3)))))
+     (integer:xor $h4 (integer:shift-right $h4 32))))
+(= (compact:lanes $text $at $end $a $b $c $d)
+   (if (< $at $end)
+       (let $bytes (str:byte-values (str:byte-slice $text $at (+ $at 32)))
+         (compact:lanes $text (+ $at 32) $end
+           (compact:mixed $a (compact:number-in $bytes 0 8)) (compact:mixed $b (compact:number-in $bytes 8 8))
+           (compact:mixed $c (compact:number-in $bytes 16 8)) (compact:mixed $d (compact:number-in $bytes 24 8))))
+       (let* (($ab (+ (compact:turned $a 2 1 0) (compact:turned $b 128 1 0)))
+              ($cd (+ (compact:turned $c 4096 1 0) (compact:turned $d 262144 1 0))) ($sum (compact:low (+ $ab $cd))))
+         (compact:merged (compact:merged (compact:merged (compact:merged $sum $a) $b) $c) $d))))
+(= (compact:merged $h $lane)
+   (compact:low (+ (* (integer:xor $h (compact:mixed 0 $lane)) (compact:p1)) (compact:p4))))
+(= (compact:words $text $at $end $h)
+   (if (< $at $end)
+       (let $x (integer:xor $h (compact:mixed 0 (compact:number-at $text $at 8)))
+         (compact:words $text (+ $at 8) $end (compact:turned $x 134217728 (compact:p1) (compact:p4)))) $h))
+(= (compact:rest $text $at $end $h)
+   (if (< (+ $at 3) $end)
+       (let $x (integer:xor $h (compact:low (* (compact:number-at $text $at 4) (compact:p1))))
+         (compact:rest $text (+ $at 4) $end (compact:turned $x 8388608 (compact:p2) (compact:p3))))
+       (if (< $at $end)
+           (let $x (integer:xor $h (compact:low (* (compact:number-at $text $at 1) (compact:p5))))
+             (compact:rest $text (+ $at 1) $end (compact:turned $x 2048 (compact:p1) 0))) $h)))
+
+; ---- Frames. The hash of each one goes on from the hash before it.
+; A number in SIZE bytes, the lowest one first.
+(= (compact:packed $n $size) (str:from-bytes (compact:bytes $n $size)))
+(= (compact:bytes $n $size)
+   (if (== $size 0) ()
+       (let* (($low (% $n 256)) ($more (compact:bytes (/ (- $n $low) 256) (- $size 1)))) (cons $low $more))))
+(= (compact:packed-all ()) "")
+(= (compact:packed-all (cons $n $more)) (str:concat (compact:packed $n 4) (compact:packed-all $more)))
+; The header before the limits: the name of the profile in 32 bytes, and as NUMBERS the version, the flags, the policy
+; and how many sorts there are.
+(= (compact:header $profile $numbers)
+   (let $name (str:byte-slice (str:concat $profile (compact:packed 0 32)) 0 32)
+     (str:join "" ("QDAG0001" $name (compact:packed-all $numbers)))))
+(= (compact:next $hash $n) (integer:xor $hash (compact:low (* $n (compact:p1)))))
+(= (compact:root $hash $records)
+   (compact:hash (str:concat (compact:packed $hash 8) (compact:packed $records 8)) (compact:p3)))
+
+(= (compact:option $options $name $usual)
+   (case (collapse (let ($name $value) (superpose $options) $value)) ((($value) $value) ($_ $usual))))
+(= (compact:framed $payload $records $options)
+   (let* (($limits (compact:option $options limits (0 0 0 0 0 0))) ($version (compact:option $options version 2))
+          ($flags (compact:option $options flags 0)) ($policy (compact:option $options policy 0))
+          ($numbers ($version $flags $policy (/ (size-atom $limits) 2)))
+          ($start (compact:header (compact:option $options profile "LEANB001") $numbers))
+          ($header (str:concat $start (compact:packed-all $limits))) ($hash (compact:hash $header 0))
+          (($last $frames) (compact:frames $payload 0 (compact:option $options size 262144) $hash ()))
+          ($trailer ((compact:packed 0 4) (compact:packed $records 8) (compact:packed (compact:root $last $records) 8)))
+          ($end (append (reverse $frames) (if (compact:option $options trailer true) $trailer ())))
+          ($parts (append ($header (compact:packed $hash 8)) $end)))
+     (str:join "" $parts)))
+(= (compact:frames $payload $at $size $hash $frames)
+   (let $n (min $size (- (str:byte-length $payload) $at))
+     (if (> $n 0)
+         (let* (($part (str:byte-slice $payload $at (+ $at $n))) ($next (compact:hash $part (compact:next $hash $n)))
+                ($length (compact:packed $n 4)) ($frame (str:join "" ($length $length $part (compact:packed $next 8)))))
+           (compact:frames $payload (+ $at $n) $size $next (cons $frame $frames)))
+         ($hash $frames))))
+
+(= (compact:unframed $file)
+   (let* (($size (str:byte-length $file)) ($_whole (compact:need (>= $size 88)))
+          ($_form (compact:need (== (str:byte-slice $file 0 56) (compact:header "LEANB001" (2 0 0 3)))))
+          ($hash (compact:hash (str:byte-slice $file 0 80) 0))
+          ($_right (compact:need (== $hash (compact:number-at $file 80 8))))
+          ($limits (map-atom (56 60 64 68 72 76) $at (compact:number-at $file $at 4)))
+          (($payload $records) (compact:parts $file $size 88 $hash ())))
+     ($payload $records $limits)))
+(= (compact:parts $file $size $at $hash $parts)
+   (let* (($_whole (compact:need (<= (+ $at 20) $size))) ($n (compact:number-at $file $at 4)))
+     (if (== $n 0)
+         (let* (($records (compact:number-at $file (+ $at 4) 8)) ($root (compact:number-at $file (+ $at 12) 8))
+                ($_right (compact:need (and (== $root (compact:root $hash $records)) (== $size (+ $at 20))))))
+           ((str:join "" (reverse $parts)) $records))
+         (let* (($from (+ $at 8)) ($to (+ $from $n)) ($_more (compact:need (<= (+ $to 8) $size)))
+                ($_same (compact:need (== $n (compact:number-at $file (+ $at 4) 4))))
+                ($part (str:byte-slice $file $from $to)) ($next (compact:hash $part (compact:next $hash $n)))
+                ($_right (compact:need (== $next (compact:number-at $file $to 8)))))
+           (compact:parts $file $size (+ $to 8) $next (cons $part $parts))))))
+
+; ---- The records of a payload.
+; What is read, and how far.
+!(bind! &compact:payload (new-state ""))
+!(bind! &compact:at (new-state 0))
+; (Slot SORT SLOT N): the entry number N of a sort, names 0, levels 1 and expressions 2, is in this slot of its bank.
+; (Waiting K N): the expression number N is the one at height K of the stack, from 1 on. A list in a state would be
+; copied at each step.
+; (Theorem AT): the byte at this place says whether a constant names the theorem there.
+!(bind! &compact:bank (new-space))
+; Of each sort (USED COUNT): the bits of a number that say which slots are taken, and how many entries there have been.
+!(bind! &compact:names (new-state none))
+!(bind! &compact:levels (new-state none))
+!(bind! &compact:exprs (new-state none))
+(= (compact:sort 0) &compact:names)
+(= (compact:sort 1) &compact:levels)
+(= (compact:sort 2) &compact:exprs)
+; How high the stack is.
+!(bind! &compact:height (new-state 0))
+(= (compact:theorems) (collapse (match &compact:bank (Theorem $at) $at)))
+
+; The anonymous name and level zero are in slot 0 from the start.
+(= (compact:begin $payload)
+   (let* (($_payload (change-state! &compact:payload $payload)) ($_at (change-state! &compact:at 0))
+          ($_old (collapse (remove-atom &compact:bank (Slot $_s $_k $_n))))
+          ($_stack (collapse (remove-atom &compact:bank (Waiting $_h $_w))))
+          ($_theorems (collapse (remove-atom &compact:bank (Theorem $_t))))
+          ($_name (add-atom &compact:bank (Slot 0 0 0))) ($_level (add-atom &compact:bank (Slot 1 0 0)))
+          ($_names (change-state! &compact:names (1 1))) ($_levels (change-state! &compact:levels (1 1)))
+          ($_exprs (change-state! &compact:exprs (0 0))))
+     (change-state! &compact:height 0)))
+
+(= (compact:byte $most)
+   (let* (($text (get-state &compact:payload)) ($at (get-state &compact:at)) ($next (+ $at 1))
+          ($b (if (> $next (str:byte-length $text)) 256
+                  (index-atom (str:byte-values (str:byte-slice $text $at $next)) 0))))
+     (if (<= $b $most) (let $_on (change-state! &compact:at $next) $b) (empty))))
+(= (compact:bit $flags $bit) (>= (% $flags (* 2 $bit)) $bit))
+; A number below this limit in groups of seven bits, the lowest one first, and as few as it needs. No limit is above
+; 2^63, so there are at most nine.
+(= (compact:number $limit) (compact:groups 1 0 $limit))
+(= (compact:wide-number) (compact:number 9223372036854775808))
+(= (compact:groups $weight $n $limit)
+   (let $b (compact:byte 255)
+     (if (< $b 128)
+         (let $m (+ $n (* $weight $b)) (if (and (< $m $limit) (or (> $b 0) (== $weight 1))) $m (empty)))
+         (compact:groups (* 128 $weight) (+ $n (* $weight (- $b 128))) $limit))))
+(= (compact:text)
+   (let* (($n (compact:wide-number)) ($text (get-state &compact:payload)) ($at (get-state &compact:at))
+          ($end (+ $at $n)) ($_whole (compact:need (<= $end (str:byte-length $text))))
+          ($_on (change-state! &compact:at $end)))
+     (str:byte-slice $text $at $end)))
+(= (compact:unicode)
+   (let* (($text (compact:text)) ($decoder (str:utf8-new strict))
+          ((Utf8DecodedV1 $_same $_end) (str:utf8-feed $decoder $text true)))
+     $text))
+; The bytes need not be a text in UTF-8 here.
+(= (compact:has-nul $bytes)
+   (case (str:find $bytes (str:from-bytes (0))) (((TextNotFound $_bytes) false) ($_place true))))
+
+; An entry that is mentioned for the last time leaves its slot, except for slot 0 of the names and of the levels.
+(= (compact:reference $sort)
+   (let* (($code (compact:wide-number)) ($last (% $code 2)) ($slot (/ (- $code $last) 2))
+          ($n (match &compact:bank (Slot $sort $slot $found) $found)))
+     (if (== $last 1) (let $_left (compact:leaves $sort $slot $n) $n) $n)))
+(= (compact:leaves $sort $slot $n)
+   (let* (($_can (compact:need (or (> $slot 0) (== $sort 2)))) ($state (compact:sort $sort))
+          ($_left (remove-atom &compact:bank (Slot $sort $slot $n))) (($used $count) (get-state $state)))
+     (change-state! $state ((- $used (integer:shift-left 1 $slot)) $count))))
+; The number of a new entry, which goes into the lowest free slot or onto the stack. BITS are those of USED up to the
+; lowest one that is not set.
+(= (compact:added $sort $into-bank)
+   (let* (($state (compact:sort $sort)) (($used $n) (get-state $state))
+          ($bits (integer:xor $used (+ $used 1))) ($slot (- (integer:bit-length $bits) 1))
+          ($_new (if $into-bank (add-atom &compact:bank (Slot $sort $slot $n)) (compact:pushed $n)))
+          ($_count (change-state! $state ((if $into-bank (+ $used (/ (+ $bits 1) 2)) $used) (+ $n 1)))))
+     $n))
+; An operand is an expression. If the flags have its bit, it is in the bank, and otherwise on the stack. Those on the
+; stack are taken first, the last operand before the others, and then the references of the others come in order.
+(= (compact:popped $flags $bit) (if (compact:bit $flags $bit) none (compact:pop)))
+(= (compact:pushed $n)
+   (let* (($height (+ (get-state &compact:height) 1)) ($_higher (change-state! &compact:height $height)))
+     (add-atom &compact:bank (Waiting $height $n))))
+(= (compact:pop)
+   (let* (($height (get-state &compact:height)) ($n (match &compact:bank (Waiting $height $top) $top))
+          ($_gone (remove-atom &compact:bank (Waiting $height $n))) ($_ (change-state! &compact:height (- $height 1))))
+     $n))
+(= (compact:operand $popped) (if (== $popped none) (compact:reference 2) $popped))
+; A function and its argument, or a type and a body.
+(= (compact:two $flags)
+   (let* (($q (compact:popped $flags 1)) ($p (compact:popped $flags 2))
+          ($first (compact:operand $p)) ($second (compact:operand $q)))
+     ($first $second)))
+
+; What an operation is followed by, in the letters of lean_qdag.h: N, L and E are references, and I is a number.
+(= (compact:value N) (compact:reference 0))
+(= (compact:value L) (compact:reference 1))
+(= (compact:value E) (compact:reference 2))
+(= (compact:value I) (compact:number 4294967295))
+(= (compact:value Unicode) (compact:unicode))
+; A number in a name. From 2^63 on it is written in digits, so it has only one form.
+(= (compact:value Small) (compact:wide-number))
+(= (compact:value Large)
+   (let* (($digits (compact:value Digits)) ($n (str:string->number $digits))
+          ($_large (compact:need (> $n 9223372036854775807)))
+          ($_form (compact:need (== (str:number->string $n) $digits))))
+     $n))
+(= (compact:value Digits)
+   (let* (($text (compact:text)) ($_some (compact:need (> (str:byte-length $text) 0)))
+          ($_digits (compact:need (== (str:trim-chars "0123456789" "both" $text) ""))))
+     $text))
+(= (compact:value Bytes)
+   (let* (($text (compact:text)) ($hex (map-atom (str:byte-values $text) $b (compact:hex $b)))) (str:join "" $hex)))
+(= (compact:value (OneOf $words)) (index-atom $words (compact:byte (- (size-atom $words) 1))))
+(= (compact:value (Pair $of)) (let* (($a (compact:value $of)) ($b (compact:value $of))) ($a $b)))
+(= (compact:value (Many $of)) (compact:many (compact:number 4294967296) $of))
+(= (compact:value (Object $fields)) (let $parts (compact:parts-of $fields) (msort $parts)))
+(= (compact:value Let)
+   (let* (($flags (compact:byte 15)) ($name (compact:reference 0)) ($r (compact:popped $flags 8))
+          ($q (compact:popped $flags 4)) ($p (compact:popped $flags 2)) ($type (compact:operand $p))
+          ($value (compact:operand $q)) ($body (compact:operand $r)))
+     (("body" $body) ("name" $name) ("nondep" (compact:bit $flags 1)) ("type" $type) ("value" $value))))
+(= (compact:hex $b)
+   (let $digits "0123456789abcdef"
+     (str:concat (compact:nth $digits (/ (- $b (% $b 16)) 16)) (compact:nth $digits (% $b 16)))))
+(= (compact:nth $digits $i) (str:byte-slice $digits $i (+ $i 1)))
+(= (compact:many $n $of)
+   (if (== $n 0) () (let* (($x (compact:value $of)) ($more (compact:many (- $n 1) $of))) (cons $x $more))))
+
+; The fields of an object, one after the other: (KEY SHAPE), or a word for several parts at once.
+(= (compact:parts-of ()) ())
+(= (compact:parts-of (cons $field $more))
+   (let* (($parts (compact:field $field)) ($others (compact:parts-of $more))) (append $parts $others)))
+(= (compact:field ($key $shape)) (let $value (compact:value $shape) (($key $value))))
+(= (compact:field Head) (compact:parts-of (("name" N) ("levelParams" (Many N)) ("type" E))))
+(= (compact:field Safety) (compact:safety (compact:byte 15)))
+(= (compact:field Family) (compact:family-flags (compact:byte 15)))
+(= (compact:field (Flags $keys $most)) (compact:flags $keys (compact:byte $most) 1))
+(= (compact:flags () $_flags $_bit) ())
+(= (compact:flags (cons $key $more) $flags $bit)
+   (let $others (compact:flags $more $flags (* 2 $bit)) (cons ($key (compact:bit $flags $bit)) $others)))
+(= (compact:safety $flags)
+   (let* (($_known (if (== (% $flags 4) 3) (compact:decline) true)) ($_one (compact:need (< $flags 12)))
+          ($hints (if (compact:bit $flags 8) (let $n (compact:number 4294967296) (("regular" $n)))
+                      (if (compact:bit $flags 4) "abbrev" "opaque"))))
+     (("safety" (index-atom ("safe" "unsafe" "partial") (% $flags 4))) ("hints" $hints))))
+(= (compact:family-flags $flags)
+   (let $features (if (compact:bit $flags 4)
+                      (let* (($_one (compact:need (< $flags 8))) ($which (compact:byte 31)))
+                        (compact:flags ("isImpredicative" "isK" "hasProjections" "hasEta" "hasLargeElim") $which 1))
+                      (("isReflexive" (compact:bit $flags 8))))
+     (append (compact:flags ("isUnsafe" "isRec") $flags 1) $features)))
+
+; The operations of lean_qdag.h, which writes them with sixteen digits: 0D, 20, 40 and 80 are 13, 32, 64 and 128 here.
+; One for an entry has a sort, a key and a shape. The bit 128 says that the entry goes into its bank.
+(= (compact:entry 1) (0 "str" (Object (("pre" N) ("str" Unicode)))))
+(= (compact:entry 2) (0 "num" (Object (("pre" N) ("i" Small)))))
+(= (compact:entry 3) (1 "param" N))
+(= (compact:entry 4) (1 "succ" L))
+(= (compact:entry 5) (1 "max" (Pair L)))
+(= (compact:entry 6) (1 "imax" (Pair L)))
+(= (compact:entry 7) (2 "bvar" I))
+(= (compact:entry 8) (2 "sort" L))
+(= (compact:entry 9) (2 "const" (Object (("name" N) ("us" (Many L))))))
+(= (compact:entry 10) (2 "letE" Let))
+(= (compact:entry 11) (2 "natVal" Digits))
+(= (compact:entry 12) (2 "strVal" Unicode))
+(= (compact:entry 13) (2 "byteArrayVal" Bytes))
+(= (compact:entry 14) (0 "num" (Object (("pre" N) ("i" Large)))))
+; From 32 on they say in their own bits where the operands are and where the entry goes: 32 to 39, 40 to 47, 48 to 55,
+; and 56 to 63.
+(= (compact:short 4 $op)
+   (let ($fn $arg) (compact:two $op) (compact:new 2 "app" (("arg" $arg) ("fn" $fn)) (compact:bit $op 4))))
+(= (compact:short 5 $op) (compact:new 2 "lam" (compact:binder $op) (compact:bit $op 4)))
+(= (compact:short 6 $op) (compact:new 2 "forallE" (compact:binder $op) (compact:bit $op 4)))
+(= (compact:short 7 $op)
+   (if (compact:bit $op 4) (compact:new 2 "bvar" (% $op 2) (compact:bit $op 2))
+       (let* (($name (compact:reference 0)) ($index (compact:value I)) ($popped (compact:popped $op 1))
+              ($struct (compact:operand $popped)))
+         (compact:new 2 "proj" (("idx" $index) ("struct" $struct) ("typeName" $name)) (compact:bit $op 2)))))
+(= (compact:binder $op)
+   (let* (($info (compact:value (OneOf ("default" "implicit" "strictImplicit" "instImplicit"))))
+          ($name (compact:reference 0)) (($type $body) (compact:two $op)))
+     (("binderInfo" $info) ("body" $body) ("name" $name) ("type" $type))))
+(= (compact:new $sort $key $value $into-bank)
+   (let $n (compact:added $sort $into-bank) (msort (($key $value) ((index-atom ("in" "il" "ie") $sort) $n)))))
+; One for a declaration has a key and fields.
+(= (compact:declaration 65) ("def" (Safety Head ("value" E) ("all" (Many N)))))
+(= (compact:declaration 66) ("thm" ((Flags ("named") 1) Head ("value" E) ("all" (Many N)))))
+(= (compact:declaration 67) ("opaque" ((Flags ("isUnsafe") 1) Head ("value" E) ("all" (Many N)))))
+(= (compact:declaration 68) ("axiom" ((Flags ("isUnsafe") 1) Head)))
+(= (compact:declaration 69) ("quot" (("kind" (OneOf ("type" "ctor" "lift" "ind"))) Head)))
+(= (compact:family)
+   (Object (Family ("numParams" I) ("numIndices" I) ("numNested" I) Head ("all" (Many N)) ("ctors" (Many N)))))
+(= (compact:constructor)
+   (Object ((Flags ("isUnsafe") 1) ("numParams" I) ("cidx" I) ("numFields" I) Head ("induct" N))))
+(= (compact:recursor)
+   (Object ((Flags ("isUnsafe" "k") 3) ("numParams" I) ("numIndices" I) ("numMotives" I) ("numMinors" I) Head
+            ("all" (Many N)) ("rules" (Many (Object (("ctor" N) ("nfields" I) ("rhs" E))))))))
+
+(= (compact:records $payload) (let $_begun (compact:begin $payload) (compact:rows true)))
+; The operation 64 is the FIRST one, and only that. A record waits for those behind it, because a list that goes along
+; and grows with each record is copied again and again.
+(= (compact:rows $first)
+   (let $op (compact:byte 255)
+     (if (== $op 0)
+         (let* (($size (str:byte-length (get-state &compact:payload)))
+                ($_end (compact:need (and (== (get-state &compact:at) $size) (== (get-state &compact:height) 0)))))
+           ())
+         (let* (($_order (compact:need (== (== $op 64) $first)))
+                ($row (compact:record (compact:class $op (% $op 128)) $op)) ($more (compact:rows false)))
+           (cons $row $more)))))
+; The operations 15 to 31, with the bit 128 or without it, and 71 to 79 belong to later versions.
+(= (compact:class $op $entry)
+   (if (and (> $entry 0) (< $entry 15)) Entry (if (and (> $entry 14) (< $entry 32)) Later
+   (if (or (< $op 32) (> $op 79)) None (if (< $op 64) Short (if (== $op 64) Header
+   (if (< $op 70) Declaration (if (== $op 70) Inductive Later))))))))
+(= (compact:record None $_op) (empty))
+(= (compact:record Later $_op) (compact:decline))
+(= (compact:record Short $op) (compact:short (/ (- $op (% $op 8)) 8) $op))
+(= (compact:record Entry $op)
+   (let* ((($sort $key $shape) (compact:entry (% $op 128))) ($into-bank (> $op 127))
+          ($_bank (compact:need (or $into-bank (== $sort 2)))))
+     (compact:new $sort $key (compact:value $shape) $into-bank)))
+(= (compact:record Header $_op)
+   (let* (($format (compact:text)) ($release (compact:text)))
+     (if (or (compact:has-nul $release) (not (or (== $format "3.1.0") (== $format "3.2.0")))) (compact:decline)
+         (("meta" ($format $release))))))
+(= (compact:record Declaration $op)
+   (let* (($at (get-state &compact:at)) ($_place (if (== $op 66) (add-atom &compact:bank (Theorem $at)) true))
+          (($key $fields) (compact:declaration $op)) ($value (compact:value (Object $fields))))
+     (($key $value))))
+(= (compact:record Inductive $_op)
+   (let* (($t (compact:number 4294967295)) ($c (compact:number 4294967295)) ($r (compact:number 4294967295))
+          ($_some (compact:need (and (> $t 0) (and (> $r 0) (< (+ $t (+ $c $r)) 4294967296)))))
+          ($types (compact:many $t (compact:family))) ($ctors (compact:many $c (compact:constructor)))
+          ($recs (compact:many $r (compact:recursor))))
+     (("inductive" (("ctors" $ctors) ("recs" $recs) ("types" $types))))))
+
+(= (compact:document $payload $n)
+   (let $_begun (change-state! &compact:declined false)
+     (case (collapse (let* (($rows (compact:records $payload)) ($_all (compact:need (== (size-atom $rows) $n)))) $rows))
+       ((($rows) $rows) ($_none (if (get-state &compact:declined) 2 1))))))
+(= (compact:read $file)
+   (case (collapse (compact:unframed $file)) (((($payload $n $_limits)) (compact:document $payload $n)) ($_none 1))))
+
+; ---- The records of the lines.
+; (Place SORT N PLACE): the entry with the number N in the lines is the one at this place, from 0 on.
+!(bind! &compact:places (new-space))
+!(bind! &compact:in (new-state 0))
+!(bind! &compact:il (new-state 0))
+!(bind! &compact:ie (new-state 0))
+(= (compact:count-of $sort) (case $sort (("in" &compact:in) ("il" &compact:il) ("ie" &compact:ie))))
+(= (compact:of-lines $path)
+   (let* (($_old (collapse (remove-atom &compact:places (Place $_s $_n $_place))))
+          ($_none (map-atom ("in" "il" "ie") $sort (change-state! (compact:count-of $sort) 0)))
+          ($_zero (map-atom ("in" "il") $sort (compact:placed ($sort 0))))
+          ($open (fs:open-read $path)) ($rows (compact:rows-of $open)) ($_closed (fs:close $open)))
+     (compact:with-uses $rows)))
+(= (compact:rows-of $open)
+   (case (fs:read-line $open 4294967296)
+     (((fs:record $line $_offset)
+       (let* (($row (compact:row-of (json:parse $line))) ($more (compact:rows-of $open))) (cons $row $more)))
+      ((fs:end $_offset) ()))))
+(= (compact:row-of $object)
+   (case $object
+     (((JsonObject ((JsonPair "meta" $meta)))
+       (let* (($format (compact:under ("format" "version") $meta)) ($release (compact:under ("lean" "version") $meta)))
+         (("meta" ($format $release)))))
+      ($_ (compact:all-placed (compact:renumbered none $object))))))
+; What stands in an object under these keys, or "".
+(= (compact:under $keys $value)
+   (case $keys
+     ((() $value)
+      ((cons $key $more)
+       (case (json:get-first $value $key) (((JsonFoundV1 $_i $found) (compact:under $more $found)) ($_ "")))))))
+; The objects as sorted parts, where a number that stands for an entry is its place. A line can leave out that an opaque
+; constant is not unsafe, and it does not say whether a constant names a theorem.
+(= (compact:renumbered $key $value)
+   (case $value
+     (((JsonObject $pairs) (let $parts (compact:completed $key (compact:pairs $pairs)) (msort $parts)))
+      ((JsonArray $items) (compact:items $key $items))
+      ($_ (let $sort (compact:refers $key)
+            (if (== $sort none) $value (match &compact:places (Place $sort $value $place) $place)))))))
+(= (compact:completed $key $parts)
+   (case $key
+     (("thm" (cons ("named" false) $parts))
+      ("opaque" (let $given (collapse (let ("isUnsafe" $unsafe) (superpose $parts) $unsafe))
+                  (if (== $given ()) (cons ("isUnsafe" false) $parts) $parts)))
+      ($_ $parts))))
+(= (compact:pairs ()) ())
+(= (compact:pairs (cons (JsonPair $key $value) $more))
+   (let* (($own (compact:renumbered $key $value)) ($others (compact:pairs $more))) (cons ($key $own) $others)))
+(= (compact:items $_key ()) ())
+(= (compact:items $key (cons $item $more))
+   (let* (($own (compact:renumbered $key $item)) ($others (compact:items $key $more))) (cons $own $others)))
+; The sort of the entry whose number stands under this key, the frequent ones first.
+(= (compact:refers $key)
+   (case $key
+     (("fn" "ie") ("arg" "ie") ("name" "in") ("type" "ie") ("body" "ie") ("us" "il") ("value" "ie") ("all" "in")
+      ("levelParams" "in") ("pre" "in") ("typeName" "in") ("struct" "ie") ("param" "in") ("sort" "il") ("succ" "il")
+      ("max" "il") ("imax" "il") ("ctors" "in") ("induct" "in") ("ctor" "in") ("rhs" "ie") ($_ none))))
+; An entry that has its number under IN, IL or IE gets its place.
+(= (compact:all-placed ()) ())
+(= (compact:all-placed (cons $part $more))
+   (let* (($own (compact:placed $part)) ($others (compact:all-placed $more))) (cons $own $others)))
+(= (compact:placed ($key $value))
+   (if (or (== $key "in") (or (== $key "il") (== $key "ie")))
+       (let* (($count (compact:count-of $key)) ($place (get-state $count))
+              ($_next (change-state! $count (+ $place 1)))
+              ($_known (add-atom &compact:places (Place $key $value $place))))
+         ($key $place))
+       ($key $value)))
+
+; ---- Whether a constant names a theorem. Two entries can be the same name, so names are compared as they are written:
+; (Name N COMPONENTS) for the entry number N, and (Named COMPONENTS) for that of a constant.
+!(bind! &compact:written (new-space))
+(= (compact:with-uses $rows)
+   (let* (($_names (collapse (remove-atom &compact:written (Name $_n $_c))))
+          ($_uses (collapse (remove-atom &compact:written (Named $_u))))
+          ($_anonymous (add-atom &compact:written (Name 0 ()))) ($_all (compact:names-in $rows)))
+     (map-atom $rows $row (compact:with-use $row))))
+(= (compact:names-in ()) true)
+(= (compact:names-in (cons $row $more)) (let $_row (compact:name-in $row) (compact:names-in $more)))
+(= (compact:name-in $row)
+   (case $row
+     (((("in" $n) ("str" (("pre" $pre) ("str" $s)))) (compact:write $n $pre $s))
+      ((("in" $n) ("num" (("i" $i) ("pre" $pre)))) (compact:write $n $pre $i))
+      ((("const" (("name" $n) $_us)) $_ie) (let $name (compact:written $n) (add-atom &compact:written (Named $name))))
+      ($_ true))))
+(= (compact:write $n $pre $component)
+   (let $prefix (compact:written $pre) (add-atom &compact:written (Name $n (cons $component $prefix)))))
+(= (compact:written $n) (match &compact:written (Name $n $name) $name))
+(= (compact:with-use $row)
+   (case $row
+     (((("thm" ($all $params ("name" $n) ($_named $_said) $type $value)))
+       (let* (($name (compact:written $n)) ($uses (collapse (once (match &compact:written (Named $name) $name)))))
+         (("thm" ($all $params ("name" $n) ("named" (not (== $uses ()))) $type $value)))))
+      ($_ $row))))

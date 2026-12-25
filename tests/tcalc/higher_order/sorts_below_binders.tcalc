@@ -1,0 +1,21 @@
+; The sort of a place can name a variable that is bound around it.
+(budget 10000) (step one) (native-binder lam) (object-signature)
+(result-sort "N" "Sort") (result-sort "0" "N") (result-sort "1" "N")
+(telescope "Vec" (Pi "N" (n. (result "Sort"))))
+(telescope "v" (Pi "N" (n. (result ("Vec" n))))) (telescope "w" (Pi "N" (n. (result ("Vec" n)))))
+(telescope "s" (Pi "N" (n. (result ("Vec" n))))) (telescope "t" (Pi "N" (n. (result ("Vec" n)))))
+(result-sort "All" "Sort") (telescope "all" (Pi (Pi "N" (n. ("Vec" n))) (f. (result "All"))))
+(mode holds (in 0 1) (out 2) (telescope (Pi "N" (n. (Pi ("Vec" n) (x. (Pi ("Vec" n) (y. (result "holds")))))))))
+(infer AtEach (($n "N")) --- (holds $n ("v" $n) ("w" $n)))
+(infer AtZero --- (holds ("0") ("s" ("0")) ("t" ("0"))))
+(equation "Means" (at ("Vec" $n) $x = $y (when (relation "holds" (sorts "N" ("Vec" $n) ("Vec" $n)) $n $x $y))))
+(mode equal (in 0 1 2) (out) (telescope (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result "equal")))))))))
+(infer Equal (($A "Sort") ($a $A) ($b $A)) (prove $A $a = $b) --- (equal $A $a $b))
+
+(query equal ("Vec" ("1")) ("v" ("1")) ("w" ("1")))
+(query equal ("All") ("all" (n. ("v" n))) ("all" (n. ("w" n))))
+(query equal ("All") ("all" (n. ("w" n))) ("all" (n. ("v" n))))
+; This one holds at zero only.
+(query equal ("Vec" ("0")) ("s" ("0")) ("t" ("0")))
+(query equal ("Vec" ("1")) ("s" ("1")) ("t" ("1")))
+(query equal ("All") ("all" (n. ("s" n))) ("all" (n. ("t" n))))

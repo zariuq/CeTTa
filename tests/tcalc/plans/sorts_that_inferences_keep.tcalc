@@ -1,0 +1,30 @@
+; Typed terms and their values. The text of the first five inferences shows that they keep the types, so the steps by
+; them are not checked one by one. The last three do not: each gives, asks or assumes something of another type.
+(native-binder lam)
+(telescope "o" (result "Type"))
+(telescope "to" (Pi "Type" (a. (Pi "Type" (b. (result "Type"))))))
+(telescope "fun" (Pi "Type" (a. (Pi "Type" (b. (Pi (Arrow ("Term" a) ("Term" b)) (f. (result ("Term" ("to" a b))))))))))
+(telescope "app" (Pi "Type" (a. (Pi "Type" (b. (Pi ("Term" ("to" a b)) (t. (Pi ("Term" a) (s. (result ("Term" b)))))))))))
+(telescope "the" (Pi "Text" (x. (result ("Term" ("o"))))))
+(telescope "all" (Pi (Vec "Text") (x. (result ("Term" ("o"))))))
+(object-signature (String "Text"))
+(mode value (in 0 1) (out 2) (telescope (Pi "Type" (a. (Pi ("Term" a) (t. (Pi ("Term" a) (v. (result "value")))))))))
+(infer Function (($a "Type") ($b "Type") ($f (Arrow ("Term" $a) ("Term" $b)))) ---
+  (value ("to" $a $b) ("fun" $a $b $f) ("fun" $a $b $f)))
+(infer Application (($a "Type") ($b "Type") ($f (Arrow ("Term" $a) ("Term" $b))) ($t ("Term" ("to" $a $b)))
+    ($s ("Term" $a)) ($v ("Term" $b)))
+  (value ("to" $a $b) $t ("fun" $a $b $f)) (value $b (@apply $f $s) $v) --- (value $b ("app" $a $b $t $s) $v))
+(infer Text (($x "Text")) --- (value ("o") ("the" $x) ("the" $x)))
+(infer Texts (($x "Text") ($y "Text")) --- (value ("o") ("all" ((Vec "Text") $x $y)) ("the" $y)))
+(mode known (in 0) (out 1) (sorts "Text" "Text"))
+(family Known known)
+(mode below (in 0) (out 1) (sorts (Arrow "Text" "Text") "Text"))
+(infer Below (($f (Arrow "Text" "Text")) ($y "Text")) (fresh ($x "Text") (with (Known $x "x") (known (@apply $f $x) $y))) ---
+  (below $f $y))
+(infer Argument (($a "Type") ($b "Type") ($t ("Term" ("to" $a $b))) ($s ("Term" $a))) ---
+  (value $b ("app" $a $b $t $s) $s))
+(infer Asked (($a "Type") ($b "Type") ($t ("Term" ("to" $a $b))) ($s ("Term" $a)) ($v ("Term" $b))) (value $b $s $v) ---
+  (value $b ("app" $a $b $t $s) $v))
+(infer Assumed (($a "Type") ($x "Text") ($y "Text")) (with (Known $a "a") (known $x $y)) --- (known $x $y))
+(derive value ("o") ("the" "a"))
+(derive-sequent (context (binding @0 "Text")) (value ("o") ("the" @0) ("the" @0)))

@@ -226,9 +226,11 @@ typedef struct {
      * unifying (a PRIM, a BIND, or a HOST step the region may decide).
      * IF_EMPTY retains a cell acquired on an earlier fallback path. */
     uint8_t store;
-    /* A CALL, or a HOST step's application entering a relation, that PeTTa
-     * dispatches at run time: its body runs under the implicit handler, so
-     * an error it raises fails that path alone (DispatchErrorScope). */
+    /* An occurrence that PeTTa dispatches at run time: a relation's call,
+     * an operation, a condition's comparison, a host goal or an application.
+     * The dispatch runs under the implicit handler, so an error raised in the
+     * body it enters, or by the step itself (oem_raised), fails that path
+     * alone (DispatchErrorScope). */
     uint8_t recovers;
     uint8_t checked_body;
     /* A literal `superpose` in a tail position: its alternatives return to
@@ -2712,7 +2714,8 @@ static bool oem_build_host_goal(OemCompile *compile, Atom *expr,
                      program->host_plan_len + 1u,
                      sizeof(*program->host_plans)))
         return oem_reject(compile, "out of memory");
-    OemNode node = {.kind = OEM_N_HOST, .relation = program->host_plan_len};
+    OemNode node = {.kind = OEM_N_HOST, .relation = program->host_plan_len,
+                    .recovers = plan->dispatch_handler};
     node.host_fast = counted
         ? (uint8_t)OEM_HOST_COUNTED
         : (uint8_t)oem_host_fast_path(compile, expr, plan, &node.op);
@@ -3738,7 +3741,7 @@ static bool oem_build_declared_builtin(OemCompile *compile, Atom *expr,
     }
     OemNode body = {
         .kind = OEM_N_PRIM, .op = expr->expr.elems[0]->sym_id,
-        .count = arity,
+        .count = arity, .recovers = plan->dispatch_handler,
     };
     uint32_t body_node = 0u;
     ok = ok && oem_node_children(compile, operands, arity, &body.first) &&
@@ -4166,6 +4169,7 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
     if (symbol_head && oem_prim_call(expr, plan)) {
         node.kind = OEM_N_PRIM;
         node.op = expr->expr.elems[0]->sym_id;
+        node.recovers = plan->dispatch_handler;
         return oem_build_elements(compile, expr, plan, depth, 1u,
                                   &node.first, &node.count) &&
             oem_hole(compile, &node.exposed) &&
@@ -4448,6 +4452,7 @@ static bool oem_build_tail_native(OemCompile *compile, Atom *expr,
         bool ok = true;
         if (comparison) {
             node.op = test->expr.elems[0]->sym_id;
+            node.recovers = test_plan->dispatch_handler;
             ok = oem_build_elements(compile, test, test_plan, depth, 1u,
                                     &node.first, &node.count);
         } else {
@@ -5156,7 +5161,8 @@ static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
     }
     case OEM_N_HOST:
         return oem_emit(compile, (OemStep){
-                            .kind = OEM_S_HOST, .op = node.op,
+                            .kind = OEM_S_HOST, .recovers = node.recovers,
+                            .op = node.op,
                             .relation = node.relation, .value = node.value,
                             .pattern = node.exposed, .target = node.host_fast,
                             .type_dead = node.type_dead,
@@ -5392,7 +5398,8 @@ static bool oem_emit_tail(OemCompile *compile, uint32_t index) {
         if (!oem_emit_element_goals(compile, &node, &first_arg) ||
             !oem_op_literal(compile, node.op, &head) ||
             !oem_emit(compile, (OemStep){
-                          .kind = OEM_S_TEST, .op = node.op,
+                          .kind = OEM_S_TEST, .recovers = node.recovers,
+                          .op = node.op,
                           .first_arg = first_arg, .arg_count = node.count,
                           .value = head,
                       }, &test_step) ||
@@ -9600,13 +9607,15 @@ static inline bool oem_is_list_cell(const Atom *atom) {
 
 /* Whether `atom` is a list the region reads as the search machine does: an
  * expression that is no internal representation (a counted collection, a
- * cons cell, a Prolog term), all of whose elements are carried as they
- * stand. */
+ * cons cell, a Prolog term, a registered callable), all of whose elements
+ * are carried as they stand.  A callable's tag stands inside its parameter
+ * list, so the first element alone does not tell. */
 static bool oem_plain_list(const Atom *atom) {
     return atom->kind == ATOM_EXPR &&
         (atom->expr.len == 0u ||
          atom->expr.elems[0]->kind != ATOM_GROUNDED ||
-         atom->expr.elems[0]->ground.gkind != GV_INTERNAL_TAG);
+         atom->expr.elems[0]->ground.gkind != GV_INTERNAL_TAG) &&
+        atom_petta_value_representation(atom) == PETTA_VALUE_ORDINARY;
 }
 
 /* A resolved operand of a grounded operation, which reads structure: every
@@ -12696,12 +12705,18 @@ static __attribute__((cold, noinline)) OemRun oem_he_raise(
     return oem_he_error_answer(cursor);
 }
 
+/* What an error means that a step raised itself: under the handler of the
+ * step's own dispatch that path fails and nothing else ends; otherwise the
+ * receivers the step returns to decide. */
 static inline OemRun oem_raised(CettaOpenEquationCursor *cursor,
-                                const OemCont *cont, OemRun run) {
+                                const OemCont *cont, const OemStep *step,
+                                OemRun run) {
     if (run != OEM_RUN_RAISE)
         return run;
     if (cursor->runtime.raises_he_errors)
         return oem_he_raise(cursor, cont);
+    if (step->recovers && cursor->runtime.dispatch_recovers)
+        return OEM_RUN_FAILED;
     return cursor->runtime.raises_abort_collections
         ? oem_raise_scopes(cursor, cont)
         : oem_recovering(cursor, cont) ? OEM_RUN_FAILED : run;
@@ -13885,18 +13900,14 @@ static OemRun oem_lexical_callable_step(
         *target_out = oem_callable_program(cursor, program->space, head, arity);
         return OEM_RUN_DECLINED;
     }
+    /* The register code ran the callable's body in place of the frames a
+     * dispatched body is entered as: an error it raises is the step's own
+     * (oem_raised). */
     OemRun completed = oem_entered_call_result(cursor, program, pc, locals,
         local_count, cont, depth, step, returned, value_out);
     if (completed == OEM_RUN_CALLED)
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PURE_CALLABLE);
-    /* The register code ran the callable's body in place of the frames a
-     * dispatched body is entered as, so the dispatch's implicit handler,
-     * which those frames would hold, holds this raise too: the raising path
-     * fails and the other alternatives remain (DispatchErrorScope). */
-    if (completed == OEM_RUN_RAISE && step->recovers &&
-        cursor->runtime.dispatch_recovers && !cursor->runtime.raises_he_errors)
-        return OEM_RUN_FAILED;
     return completed;
 }
 
@@ -14781,14 +14792,9 @@ static __attribute__((noinline)) OemRun oem_member_step(
         return OEM_RUN_HANDOFF;
     if (atom_has_vars(probe) || atom_has_vars(list))
         return OEM_RUN_DECLINED;
-    if (petta_semantics_open_cons_built() &&
-        atom_structural_may_have_list_carrier(list)) {
-        list = petta_semantics_materialize_closed_logical_list(
-            &cursor->region, list);
-        if (!list)
-            return OEM_RUN_DECLINED;
-    }
-    if (!oem_plain_list(list))
+    probe = oem_grounded_operand(cursor, probe);
+    list = oem_grounded_operand(cursor, list);
+    if (!probe || !list || !oem_plain_list(list))
         return OEM_RUN_DECLINED;
     uint32_t matches = 0u;
     for (CettaExprIndex index = 0u; index < list->expr.len; index++) {
@@ -16996,7 +17002,7 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
                                                  left, right, &value, &truth,
                                                  value_out, he);
                 if (run != OEM_RUN_CALLED)
-                    return oem_raised(cursor, cont, run);
+                    return oem_raised(cursor, cont, step, run);
                 if (step->kind == OEM_S_TEST) {
                     pc = truth ? pc + 1u : step->target;
                     continue;
@@ -17082,7 +17088,7 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
                             continue;
                         }
                         if (native != OEM_RUN_DECLINED)
-                            return oem_raised(cursor, cont, native);
+                            return oem_raised(cursor, cont, step, native);
                     }
                     return oem_local_step(cursor, program, pc, locals,
                                           local_count, cont, depth, step);
@@ -17116,7 +17122,7 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
                     return OEM_RUN_CALLED;
                 bool declined = run == OEM_RUN_DECLINED;
                 if (!declined) {
-                    OemRun completed = oem_raised(cursor, cont, run);
+                    OemRun completed = oem_raised(cursor, cont, step, run);
                     if (step->target == OEM_HOST_NATIVE &&
                         completed == OEM_RUN_HANDOFF) {
                         if (cursor->handoff == CETTA_OPEN_EQUATION_HANDOFF_NONE)
@@ -17145,7 +17151,7 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
                     continue;
                 }
                 if (run != OEM_RUN_DECLINED)
-                    return oem_raised(cursor, cont, run);
+                    return oem_raised(cursor, cont, step, run);
             }
             return oem_host_step(cursor, program, pc, locals, local_count,
                                  cont, depth, step);
@@ -22162,7 +22168,9 @@ static bool oem_export_grounded(OemContinuationExport *export,
     call = call->expr.elems[0]
         ? atom_expr_builder_finish(cursor->answer_arena, call) : NULL;
     return oem_export_emit(export, CETTA_OPEN_EQUATION_HOST_GROUNDED,
-                            call, destination, NULL);
+                            call, destination, NULL) &&
+        (!step->recovers || oem_export_emit(export,
+            CETTA_OPEN_EQUATION_HOST_RECOVER, NULL, NULL, NULL));
 }
 
 static bool oem_export_commit_prefix(OemContinuationExport *export,

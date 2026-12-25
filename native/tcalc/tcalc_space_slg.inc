@@ -336,6 +336,7 @@ static TcTerm tcalc_slg_eval_prim(TcalcSpaceCacheEntry *entry,
         case TCPRIM_DIV:
             if (ib == 0 || (ia == INT64_MIN && ib == -1)) { *fallback = true; return 0u; }
             if (ia % ib == 0) return tc_integer(terms, ia / ib);
+            if (!grounded_inexact_quotient_is_float()) { *fallback = true; return 0u; }
             return tcalc_encode_float(terms, fsym, (double)ia / (double)ib);
         case TCPRIM_MOD:
             if (ib <= 0 || ia < 0) { *fallback = true; return 0u; }

@@ -6,6 +6,9 @@ same question has without the word, and it is refused only if that one is. A
 search that looks for something else than this answer can miss what another
 inference would have given, and such a miss is undecided. A judgment that
 returns nothing has no other answer, so nothing can be missed there.
+
+With `(budget N (again M))` an undecided question is searched once more, for
+every answer. The verdict is then that of the page without the word.
 """
 
 import argparse
@@ -28,8 +31,8 @@ def ask(binary, program):
     return said
 
 
-def one(binary, program, question):
-    said = ask(binary, f"(budget 100000)\n{program}\n{question}\n")
+def one(binary, program, question, again=0):
+    said = ask(binary, f"(budget 100000 (again {again}))\n{program}\n{question}\n")
     assert len(said) == 1, said
     return said[0]
 
@@ -103,9 +106,12 @@ def check_misses(binary):
                 said = one(binary, program.replace("{}", value), f'(query {judgment} ("a"))')[0]
                 expected = with_first if first else without
                 assert said == expected if expected else said in ("answered", "undecided"), (title, first, said)
+                said = one(binary, program.replace("{}", value), f'(query {judgment} ("a"))', again=10000)[0]
+                assert said == without, (title, first, said)
             if complete:
-                said = one(binary, program.replace("{}", '("b")'), f'(query {judgment} ("a"))')[0]
-                assert said == complete[not first], (title, first, said)
+                for again in (0, 10000):
+                    said = one(binary, program.replace("{}", '("b")'), f'(query {judgment} ("a"))', again)[0]
+                    assert said == complete[not first], (title, first, again, said)
     # an inference about other terms could not have answered, however many of them there are
     others = "\n".join(f'(infer Other{i} --- (Gives ("k{i}" $x) ("c")))' for i in range(60))
     program = SIGNATURE.replace("{first}", " (first)") + f'(infer One --- (Gives $x ("b")))\n{others}'
@@ -129,6 +135,8 @@ def check_absence(binary):
 (mode Lacks (in $i))
 (infer Lacks (absent (Wants $x)) --- (Lacks $x))"""
     assert one(binary, page, '(query Lacks ("a"))')[0] == "undecided"
+    assert one(binary, page, '(query Lacks ("a"))', again=10000)[0] == "refused"
+    assert one(binary, page, '(query Lacks ("d"))', again=10000)[0] == "answered"
     alone = page.replace('(infer Two --- (Gives ("a") ("c")))\n', "")
     assert one(binary, alone, '(query Lacks ("a"))')[0] == "answered"
     assert one(binary, alone.replace('("b")', '("c")'), '(query Lacks ("a"))')[0] == "refused"
@@ -216,6 +224,96 @@ def check_derivations(binary):
             assert run(binary, f"{program}(read-judgment {line})\n").startswith("(judgment-proof checked"), line
 
 
+COLOURS = """(mode Colour (in) (out $c) (first))
+(mode Likes (in $c))
+(mode Endless (in $c) (first))
+(mode Asks (in $c))
+(infer Red --- (Colour ("red")))
+(infer Blue --- (Colour ("blue")))
+(infer Likes (Colour $c) --- (Likes $c))
+(infer Endless (Endless ("s" $c)) --- (Endless $c))
+(infer Asks (Likes $c) (Endless $c) --- (Asks $c))"""
+
+
+def check_again(binary):
+    """The second search takes every answer, with so many units at most and no more than the first one has left."""
+    def verdicts(question, *settings):
+        return [ask(binary, f"(budget {setting})\n{COLOURS}\n{question}\n")[0] for setting in settings]
+
+    usual, twice, few, short = settings = "10000", "10000 (again 10000)", "10000 (again 2)", "9 (again 10000)"
+    # the question itself has one answer, also in the second search
+    assert verdicts("(query Colour)", *settings) == 4 * [("answered", ['("red")'])]
+    assert verdicts('(query Colour (out ("blue")))', usual, twice) == [("undecided", []), ("answered", ['("blue")'])]
+    assert verdicts('(query Colour (out ("green")))', usual, twice) == [("undecided", []), ("refused", [])]
+    assert verdicts('(query Likes ("red"))', *settings) == 4 * [("answered", ["arguments"])]
+    assert [said for said, _ in verdicts('(query Likes ("blue"))', *settings)] == [
+        "undecided", "answered", "undecided", "undecided"]
+    assert [said for said, _ in verdicts('(query Likes ("green"))', *settings)] == [
+        "undecided", "refused", "undecided", "undecided"]
+    # a first search that has met the end of the budget is not repeated, a second one that does leaves the question open
+    assert [said for said, _ in verdicts('(query Asks ("red"))', usual, twice)] == 2 * ["incomplete"]
+    assert [said for said, _ in verdicts('(query Asks ("blue"))', usual, twice)] == 2 * ["undecided"]
+    for text, right in [("(budget 9 (again 0))", True), ("(budget 9 (again 1) (again 1))", False), ("(budget (again 9))", False),
+                        ("(budget 9 (again))", False), ("(budget 9 (more 1))", False), ("(budget 9 (again -1))", False)]:
+        assert ("error" not in run(binary, f"{text}\n{COLOURS}\n")) == right, text
+
+
+def check_absences(binary):
+    """What only the second search shows to be absent is so also when the derivation is read back or listed."""
+    page = (f"{COLOURS}\n(mode Dislikes (in $c))\n(infer Dislikes (absent (Likes $c)) --- (Dislikes $c))\n"
+            "(mode Rests (in $c))\n(infer Rests (absent (Asks $c)) --- (Rests $c))\n")
+    step = ('(derivation (inference (sequent {} (arguments ("{}")) arguments (context)) {}'
+            ' (fresh 0 0) (parents) (reads) (members)))')
+    for units, decided in ((0, False), (2, False), (10000, True)):
+        program = f"(budget 10000 (again {units}))\n{page}"
+        for colour, holds in (("red", "invalid"), ("blue", "invalid"), ("green", "checked")):
+            said = run(binary, f"{program}(read-judgment {step.format(4, colour, 5)})\n")
+            wanted = holds if decided or colour == "red" else "undecided"
+            assert said.startswith(f"(judgment-proof {wanted}"), (units, colour, said)
+        for question in ("query Dislikes {}", "derive Dislikes {}", "derive (Dislikes {}) (proofs 1)"):
+            verdict, _ = ask(binary, f"{program}({question.format('("green")')})\n")[0]
+            assert verdict == ("answered" if decided else "undecided"), (units, question, verdict)
+        # the second search has no end
+        said = run(binary, f"{program}(read-judgment {step.format(5, 'blue', 6)})\n")
+        assert said.startswith("(judgment-proof undecided"), (units, said)
+
+
+# The first search finds the grey shade in many steps. What it leaves out leads to the blue one in few.
+SHADES = """(mode Colour (in) (out $c) (first))
+(mode Cold (in $c))
+(mode Down (in $n))
+(mode Shade (in) (out $c))
+(infer Red --- (Colour ("red")))
+(infer Blue --- (Colour ("blue")))
+(infer Cold --- (Cold ("blue")))
+(infer End --- (Down ("z")))
+(infer Down (Down $n) --- (Down ("s" $n)))
+(infer Dyed (Colour $c) (Cold $c) --- (Shade $c))
+(infer Plain (Down {number}) --- (Shade ("grey")))"""
+
+
+def check_kept(binary, steps=60):
+    """What the first search has found stays an answer, also if the second one ends before it finds that."""
+    page = SHADES.format(number=steps * '("s" ' + '("z")' + steps * ")")
+    nothing_hidden = page.replace('(infer Blue --- (Colour ("blue")))\n', "")
+    grey, both = ['("grey")'], ['("blue")', '("grey")']
+    for word in ("query", "derive"):
+        for units in (0, 1, steps, 100000):
+            verdict, answers = one(binary, page, f"({word} Shade)", again=units)
+            assert verdict == ("answered" if units > steps else "undecided"), (word, units, verdict)
+            assert set(both if units > steps else grey) <= set(answers) <= set(both), (word, units, answers)
+            assert one(binary, nothing_hidden, f"({word} Shade)", again=units) == ("answered", grey), (word, units)
+        assert one(binary, page, f'({word} Shade (out ("grey")))', again=1) == ("answered", grey), word
+    # With so many units the second search finds the blue shade alone. Each answer has its derivation.
+    assert sorted(one(binary, page, "(derive Shade)", again=steps)[1]) == both
+    program = f"(budget 100000 (again {steps}))\n{page}\n"
+    listing = run(binary, f"{program}(derive Shade)\n").splitlines()
+    derivations = [line for line in listing if line.startswith("(derivation ")]
+    assert len(derivations) == 2, listing
+    for line in derivations:
+        assert run(binary, f"{program}(read-judgment {line})\n").startswith("(judgment-proof checked"), line
+
+
 def check_syntax(binary):
     """`(first)` stands once, at the end of the mode of a judgment that has inferences here."""
     for mode, right in [("(mode J (in $i) (out $o) (first))", True), ('(mode J (in 0) (sorts "S") (first))', True),
@@ -281,9 +379,9 @@ def written(term):
     return term if term.startswith("$") else f'("{term}")'
 
 
-def page_text(returns, rules, first):
+def page_text(returns, rules, first, again=0):
     """The page with a question for each judgment and constant. `first` has what stands at the end of a mode."""
-    lines = ["(budget 1000000)"]
+    lines = [f"(budget 1000000 (again {again}))"]
     for judgment, returned in enumerate(returns):
         lines.append(f"(mode M{judgment} (in $i){' (out $o)' * returned}{first.get(judgment, '')})")
     for number, (judgment, subject, result, body) in enumerate(rules):
@@ -303,8 +401,8 @@ def check_random(binary, pages=60):
         returns, rules = random_page(rng)
         facts = table(returns, rules)
         firsts = {judgment for judgment in range(len(returns)) if rng.random() < .6}
-        for first in (set(), firsts):
-            questions, program = page_text(returns, rules, dict.fromkeys(first, " (first)"))
+        for first, again in ((set(), 0), (firsts, 0), (firsts, 1000000)):
+            questions, program = page_text(returns, rules, dict.fromkeys(first, " (first)"), again)
             said = ask(binary, program)
             assert len(said) == len(questions), program
             silent = not any(returns[judgment] for judgment in first)
@@ -314,7 +412,7 @@ def check_random(binary, pages=60):
                 assert set(answers) <= true and len(set(answers)) == len(answers), where
                 assert verdict == "answered" and answers or verdict in ("refused", "undecided") and not (
                     verdict == "refused" and true), where
-                if silent:
+                if silent or again:
                     assert verdict != "undecided", where
                 if not first or silent and judgment not in first:
                     assert set(answers) == true, where
@@ -350,10 +448,13 @@ def main():
     check_endless(binary)
     check_names(binary)
     check_derivations(binary)
+    check_again(binary)
+    check_absences(binary)
+    check_kept(binary)
     check_syntax(binary)
     check_random(binary)
     check_growth(binary)
-    print("PASS: a first answer is one of all answers, and what it hides is not refused")
+    print("PASS: a first answer is one of all answers, what it hides is not refused, and a second search finds it")
 
 
 if __name__ == "__main__":

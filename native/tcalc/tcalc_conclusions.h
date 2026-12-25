@@ -1,34 +1,42 @@
 #ifndef CETTA_TCALC_CONCLUSIONS_H
 #define CETTA_TCALC_CONCLUSIONS_H
 
-#include "tcalc_solver.h"
+#include "tcalc_core.h"
 
-/* The conclusions of a list of inferences, each found by a part of its input.
+/* The conclusions of a list of inferences, found by the input of a question.
  *
- * The unknowns of an inference can have any values. It is filed under a part
- * of its input that is a value, without unknowns and with nothing left to be
- * computed, at the place of this part. Around the part there are only
- * operations whose arguments stay at their places at all values. So the
- * inference never answers a question that has another value at this place, and
- * such a question does not come to it. Where several parts can be taken, it is
- * the one that the fewest inferences are filed under so far: what is said about
- * a new constructor is found by this constructor. The cost of a question then
- * does not grow with the number of inferences about other things. */
+ * The unknowns of an inference can have any values. Around them it has
+ * operations whose arguments stay at their places at all values, and values
+ * without unknowns. So it never answers a question that has another operation
+ * or another value at one of these places. The places of a question are looked
+ * at one after the other, always at one that tells the inferences apart that
+ * are left. What is said about a new constructor is found by this constructor,
+ * and the cost of a question does not grow with the number of inferences about
+ * other things.
+ *
+ * Which places these are is found out where questions come. Before that, and
+ * where memory is short, a question gets more inferences than it could.
+ *
+ * The terms are read as the table has them: an operation before its arguments,
+ * and a tuple as its fields. */
 typedef struct TcConclusions TcConclusions;
 
-/* Whether the arguments of this application stay at their places when its
- * unknowns get values. */
-typedef bool (*TcKeepsPlaces)(const tr_ctx *context, tr_term application);
+/* Whether the arguments of an operation with this name stay at their places
+ * when the unknowns in them get values. */
+typedef bool (*TcKeepsPlaces)(const TcTerms *terms, TcTerm name);
 
-TcConclusions *tc_conclusions_new(const tr_ctx *context, TcKeepsPlaces keeps);
+TcConclusions *tc_conclusions_new(const TcTerms *terms, TcKeepsPlaces keeps);
 void tc_conclusions_free(TcConclusions *conclusions);
 
 /* The input of an inference for a judgment, with a number that is larger than
  * those of the earlier ones. False without memory for it. */
-bool tc_conclusions_add(TcConclusions *conclusions, uint32_t judgment, tr_term input, size_t number);
-/* The smallest number behind `after` of an inference that can answer this
- * question, or zero. The input can have unknowns, and TR_NONE is one. */
-size_t tc_conclusions_next(TcConclusions *conclusions, uint32_t judgment, tr_term input, size_t after);
+bool tc_conclusions_add(TcConclusions *conclusions, uint32_t judgment, TcTerm input, size_t number);
+/* The numbers of all inferences that can answer this question, in their order.
+ * They stay where they are until the next one is added. The input can have
+ * unknowns, and zero is one. */
+const uint32_t *tc_conclusions_for(TcConclusions *conclusions, uint32_t judgment, TcTerm input, uint32_t *count);
+/* The first of them behind `after`, or zero. */
+size_t tc_conclusions_next(TcConclusions *conclusions, uint32_t judgment, TcTerm input, size_t after);
 /* The number of the last question's input can stand for another term from now
  * on, as after a collection of the table. */
 void tc_conclusions_forget(TcConclusions *conclusions);

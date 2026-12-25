@@ -1,0 +1,29 @@
+; Rules read a number digit by digit and write it digit by digit (binary_numbers.tcalc). A number is written behind itself
+; five times, so three digits become 96. Its digits are first turned round: what begins with the digit zero is no number,
+; and it stays a term like any other.
+(binary-digits ("Zero") "Even" "Odd")
+(step one)
+(turn ("Even" ("Odd" ("Odd" ("Zero")))) ("Zero") ("Even" ("Odd" ("Odd" ("Zero")))) (s (s (s (s z)))))
+(rule turn-even (take (turn ("Even" $a) $turned $b $times)) (make (turn $a ("Even" $turned) $b $times)))
+(rule turn-odd (take (turn ("Odd" $a) $turned $b $times)) (make (turn $a ("Odd" $turned) $b $times)))
+(rule turned (take (turn ("Zero") $turned $b $times)) (make (write $turned $b $times)))
+(rule write-even (take (write ("Even" $turned) $b $times)) (make (write $turned ("Even" $b) $times)))
+(rule write-odd (take (write ("Odd" $turned) $b $times)) (make (write $turned ("Odd" $b) $times)))
+(rule written (take (write ("Zero") $b (s $times))) (make (turn $b ("Zero") $b $times)))
+(rule at-the-end (take (write ("Zero") $b z)) (make (number $b) (parts $b)))
+; whatever stands at the head of a term
+(rule parts (take (parts ($digit $half))) (make (last $digit) (half $half)))
+; numbers in the order of terms, beside what is no number
+(number ("Odd" ("Odd" ("Zero"))))
+(number ("Even" ("Odd" ("Zero"))))
+(number ("Zero"))
+(number ("Odd" ("Zero")))
+(number ("Even" ("Zero")))
+(number ("Odd" ("Even" ("Zero"))))
+(number ("Odd" ("Even" ("Odd" ("Zero")))))
+(number ("Odd" x))
+(number "Odd")
+; two copies of one number are taken together, however they came about
+(rule twice (take (number ("Odd" $n)) (number ("Odd" $n))) (make (twice $n)))
+(half-of ("Even" ("Odd" ("Even" ("Odd" ("Zero"))))))
+(rule half (take (half-of ("Even" $n))) (make (number $n)))

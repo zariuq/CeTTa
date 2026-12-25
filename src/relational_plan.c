@@ -368,6 +368,8 @@ static bool relational_account(CettaRelationalPlan *plan, size_t key_bytes, size
             !relational_add_bytes(&bytes, factor->width > 1u ? factor->width - 1u : 1u, sizeof(size_t)))
             return false;
     }
+    if (!relational_add_bytes(&bytes, (size_t)plan->scan_candidate_count, sizeof(CettaIndex)))
+        return false;
     plan->info.retained_bytes = bytes;
     if (__builtin_add_overflow(bytes, temporary, &bytes))
         return false;
@@ -502,6 +504,7 @@ void cetta_relational_plan_free(CettaRelationalPlan *plan) {
     free(plan->incidences);
     free(plan->scan_positions);
     free(plan->scan_constants);
+    free(plan->scan_candidates);
     for (size_t i = 0u; i < plan->open_part_count; i++) {
         cetta_relational_plan_free(plan->open_parts[i].plan);
         free(plan->open_parts[i].sources);
@@ -515,6 +518,54 @@ static bool relational_open_parts(
     CettaRelationalPlan *plan, Space *space, Arena *scratch, Atom **resolved,
     size_t pattern_count, CettaRelationalAdmission admission,
     const bool *ground_only, size_t *budget, const RelationalOpenTuples *open);
+
+/* The tuples a factor reads, in occurrence order.  A pattern headed by a
+ * symbol meets only those the space's head index gives for its head and
+ * length, where the index serves the tuples read as they stand: none is
+ * removed by mark, and they are the space's own, no fact a relation keeps.
+ * Any other pattern reads every tuple below `count`. */
+typedef struct {
+    CettaSpaceHeadCursor cursor;
+    bool indexed;
+    CettaIndex next, count;
+} RelationalTupleSource;
+
+static void relational_tuples_open(Space *space, const Atom *pattern,
+                                   CettaIndex count, RelationalTupleSource *source) {
+    *source = (RelationalTupleSource){.count = count};
+    if (pattern->expr.len && pattern->expr.elems[0]->kind == ATOM_SYMBOL &&
+        space->native.marked == 0u && space->native.start == 0u &&
+        count == space->native.len)
+        source->indexed = space_head_index_open_key(
+            space, pattern->expr.elems[0]->sym_id, pattern->expr.len, &source->cursor);
+}
+
+static bool relational_tuples_next(RelationalTupleSource *source, CettaIndex *index) {
+    if (source->indexed)
+        return space_head_index_next(&source->cursor, source->count, NULL, 0u, index);
+    if (source->next >= source->count)
+        return false;
+    *index = source->next++;
+    return true;
+}
+
+/* Keep the tuple at INDEX as a candidate of a single-pattern enumeration. */
+static bool relational_candidate_push(CettaRelationalPlan *plan, CettaIndex index,
+                                      CettaCount *capacity) {
+    if (plan->scan_candidate_count == *capacity) {
+        CettaCount next = *capacity ? *capacity * 2u : 16u;
+        if (next < *capacity || next > SIZE_MAX / sizeof(CettaIndex))
+            return false;
+        CettaIndex *grown = realloc(plan->scan_candidates,
+                                    (size_t)next * sizeof(CettaIndex));
+        if (!grown)
+            return false;
+        plan->scan_candidates = grown;
+        *capacity = next;
+    }
+    plan->scan_candidates[plan->scan_candidate_count++] = index;
+    return true;
+}
 
 /* Prepare a plan whose factors listed in `ground_only` (NULL for none)
  * read only the tuples without stored variables; `budget` counts the parts
@@ -681,8 +732,21 @@ static bool relational_plan_prepare_with(
                 term_universe_lookup_atom_id(space->native.universe, pattern->expr.elems[c]);
         }
         const TermUniverse *universe = space->native.universe;
-        for (CettaIndex tuple_index = 0u; ready && tuple_index < tuple_count; tuple_index++) {
+        RelationalTupleSource source;
+        relational_tuples_open(space, pattern, tuple_count, &source);
+        /* A single-pattern enumeration matches its tuples again when it runs:
+         * it keeps those the index gave, which no later tuple joins, since
+         * removals wait for the run's end and additions come after. */
+        bool keep_candidates = plan->tuples_unsorted && source.indexed;
+        CettaCount candidate_capacity = 0u;
+        CettaIndex tuple_index;
+        while (ready && relational_tuples_next(&source, &tuple_index)) {
             plan->info.scanned_tuples++;
+            if (keep_candidates &&
+                !relational_candidate_push(plan, tuple_index, &candidate_capacity)) {
+                ready = false;
+                break;
+            }
             AtomId id = space_get_atom_id_at64(space, tuple_index);
             /* The tuple's record header, read once: nothing below changes the
              * universe. */
@@ -779,11 +843,14 @@ static bool relational_plan_prepare_with(
         if (ready && plan->tuples_unsorted) {
             plan->scan_len = pattern->expr.len;
             plan->scan_tuples = tuple_count;
+            if (keep_candidates && !plan->scan_candidates)
+                plan->scan_candidates = relational_array(1u, sizeof(CettaIndex));
             plan->scan_positions = relational_array((size_t)pattern->expr.len,
                                                     sizeof(*positions));
             plan->scan_constants = relational_array((size_t)pattern->expr.len,
                                                     sizeof(*constants));
-            ready = plan->scan_positions && plan->scan_constants;
+            ready = plan->scan_positions && plan->scan_constants &&
+                (!keep_candidates || plan->scan_candidates);
             for (CettaExprIndex c = 0u; ready && c < pattern->expr.len; c++) {
                 plan->scan_positions[c] = positions[c];
                 plan->scan_constants[c] = constants[c];
@@ -795,7 +862,8 @@ static bool relational_plan_prepare_with(
             relational_add_bytes(&temporary, pattern_count, sizeof(*resolved)) &&
             relational_add_bytes(&temporary, pattern->expr.len ? (size_t)pattern->expr.len : 1u, sizeof(*constants) + sizeof(*positions)) &&
             relational_add_bytes(&temporary, factor->width, sizeof(*tuple)) &&
-            relational_add_bytes(&temporary, factor->length + factor->capacity / 2u, factor->width * sizeof(*factor->tuples));
+            relational_add_bytes(&temporary, factor->length + factor->capacity / 2u, factor->width * sizeof(*factor->tuples)) &&
+            relational_add_bytes(&temporary, (size_t)candidate_capacity, sizeof(CettaIndex));
         if (ready)
             ready = relational_account(plan, (variable_capacity ? variable_capacity : 1u) * sizeof(*plan->variables), temporary) &&
                 (plan->tuples_unsorted || relational_factor_sort(factor));

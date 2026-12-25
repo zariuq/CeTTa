@@ -19,6 +19,7 @@ typedef enum {
     HE_CANONICAL_STATE,
     HE_CANONICAL_RETURN_CONTEXT,
     HE_CANONICAL_PROVIDER,
+    HE_CANONICAL_READER,
 } HeCanonicalKind;
 
 typedef struct {
@@ -324,6 +325,8 @@ static void he_canonical_release(HeCanonicalFrame *frame) {
         frame->saved_context = NULL;
     }
     if (frame->delivery_owner) frame->delivery_owner->delivery_pending = false;
+    if (frame->kind == HE_CANONICAL_READER)
+        cetta_fs_close_owned_silent(g_library_context, frame->live[0]);
     if (frame->provider) {
         cetta_owned_execution_cancel(frame->provider);
         free(frame->provider);
@@ -730,21 +733,26 @@ static bool he_canonical_argument_schedule(Space *s, Arena *a, Atom *type,
     return true;
 }
 
-static HeCanonicalFrame *he_canonical_caller_push(Space *s, Arena *a,
-    Atom *type, Atom *atom, int fuel, const Bindings *prefix, bool preserve,
-    OutcomeSet *os, bool *scheduled) {
-    *scheduled = false;
+/* Whether a frame pushed now may answer into os: the running instruction
+ * waits for it there. Stack-local foreign result sets cannot become
+ * suspended targets. */
+static bool he_canonical_instruction_target(const OutcomeSet *os) {
     HeCanonicalFrame *frame = g_he_canonical_driver
         ? (HeCanonicalFrame *)g_he_canonical_driver->stack.top : NULL;
     if (!frame || frame->kind != HE_CANONICAL_INSTRUCTION ||
         !frame->instructions.top)
-        return NULL;
+        return false;
     HeInstructionFrame *instruction =
         (HeInstructionFrame *)frame->instructions.top;
-    /* Stack-local foreign result sets cannot become suspended targets. */
-    if (os != &instruction->inner && os != instruction->target)
+    return os == &instruction->inner || os == instruction->target;
+}
+
+static HeCanonicalFrame *he_canonical_caller_push(Space *s, Arena *a,
+    Atom *type, Atom *atom, int fuel, const Bindings *prefix, bool preserve,
+    OutcomeSet *os, bool *scheduled) {
+    *scheduled = he_canonical_instruction_target(os);
+    if (!*scheduled)
         return NULL;
-    *scheduled = true;
     return he_canonical_push(HE_CANONICAL_CALLER, s, a, atom, type, fuel,
         prefix, preserve, os);
 }
@@ -756,6 +764,55 @@ static bool he_canonical_caller_schedule(Space *s, Arena *a, Atom *type,
     he_canonical_caller_push(s, a, type, atom, fuel, prefix, preserve, os,
         &scheduled);
     return scheduled;
+}
+
+/* What a native call answered, into its caller's target. */
+static void he_canonical_answer_native(Space *s, Arena *a,
+    CettaCallOutcome answered, const Bindings *env, OutcomeSet *os) {
+    Atom *expression = NULL;
+    if (!sequence_native_call(s, a, answered, false, atom_symbol(a, "Atom"),
+                              env, os, &expression) && expression)
+        outcome_set_add(os, expression, env);
+}
+
+/* fs:with-open-read opens its reader and leaves the body to a frame that
+ * holds the reader (live[0]) and closes it as it leaves, however it leaves:
+ * a body that reads a long file runs on the owned stack like any other. */
+static bool he_canonical_reader_schedule(Space *s, Arena *a, Atom *call,
+    int fuel, const Bindings *env, OutcomeSet *os) {
+    if (!he_canonical_instruction_target(os) || g_hyperpose_thread_unsafe_requested ||
+        !g_library_context || !(g_library_context->active_mask & CETTA_LIBRARY_FS))
+        return false;
+    CettaCallOutcome answered;
+    Atom *reader = fs_reader_open(g_library_context, a, call->expr.elems + 1u,
+        (uint32_t)expr_nargs(call), &answered);
+    if (!reader) {
+        he_canonical_answer_native(s, a, answered, env, os);
+        return true;
+    }
+    HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_READER, s, a,
+        call, NULL, fuel, env, true, os);
+    if (frame)
+        frame->live[0] = reader;
+    else
+        cetta_fs_close_owned_silent(g_library_context, reader);
+    return true;
+}
+
+static void he_canonical_resume_reader(HeCanonicalFrame *frame) {
+    Arena *a = frame->arena;
+    if (!frame->phase) {
+        frame->phase = 1u;
+        Bindings empty;
+        bindings_init(&empty);
+        he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
+            atom_expr2(a, expr_arg(frame->atom, 1u), frame->live[0]), NULL,
+            eval_get_default_fuel(), &empty, false, &frame->child);
+        return;
+    }
+    he_canonical_answer_native(frame->space, a,
+        fs_reader_answers(a, &frame->child), &frame->env, frame->target);
+    he_canonical_pop();
 }
 
 /* The same for metta, whose caller lifts the nested computation's answers:
@@ -780,13 +837,64 @@ static void he_canonical_instruction_push(HeCanonicalFrame *parent, Atom *invoca
     if (frame) {
         frame->typed = public_instruction;
         frame->selected = allow_tail;
-        frame->query_closed = parent->query_closed;
+        frame->query_closed |= parent->query_closed;
         frame->control = he_instruction_control_plan(atom);
         frame->live[0] = atom;
         if (!public_instruction && invocation && !he_minimal_instruction(invocation) &&
             atom_head_symbol_id(atom) == g_builtin_syms.function)
             frame->live[0] = invocation;
     }
+}
+
+/* Whether a frame's answers tell its caller what they bind. */
+static bool he_canonical_tells_bindings(const HeCanonicalFrame *frame) {
+    return frame->preserve_bindings && !frame->query_closed;
+}
+
+/* The operand of a control has been started on the frame above it.  When
+ * neither the pattern and the bodies, which wait for it, nor the control's
+ * caller can read a variable of the operand, it is evaluated as a query
+ * without variables is: it has nothing to tell but its answers.  A frame
+ * whose environment still binds something is left as it is: what its
+ * variables stand for is not seen in the atoms compared here. */
+static void he_canonical_operand_started(
+    const HeCanonicalFrame *frame, HeCanonicalFrame *operand) {
+    if (!operand || operand->query_closed || !eval_gc_enabled() ||
+        he_canonical_tells_bindings(frame) ||
+        !bindings_logically_empty(&frame->env) ||
+        cetta_observation_atoms_share_variable(operand->atom, frame->type))
+        return;
+    for (CettaExprIndex i = 0u; i < expr_nargs(frame->atom); i++) {
+        if (i != frame->control.source &&
+            cetta_observation_atoms_share_variable(operand->atom, expr_arg(frame->atom, i)))
+            return;
+    }
+    operand->query_closed = true;
+}
+
+/* The same for the argument INDEX of a call or a tuple, for which the other
+ * arguments and the call wait.  A long tuple is not looked through. */
+#define HE_CANONICAL_ARGUMENTS_LOOKED_AT 16u
+static void he_canonical_argument_started(
+    const HeCanonicalFrame *frame, CettaExprIndex index, const Bindings *env) {
+    HeCanonicalFrame *argument =
+        (HeCanonicalFrame *)g_he_canonical_driver->stack.top;
+    const HeCanonicalRegisters *registers = frame->registers;
+    if (!argument || argument == frame || argument->kind != HE_CANONICAL_BIND ||
+        argument->query_closed || !eval_gc_enabled() ||
+        he_canonical_tells_bindings(frame) ||
+        registers->len > HE_CANONICAL_ARGUMENTS_LOOKED_AT ||
+        !bindings_logically_empty(env) ||
+        cetta_observation_atoms_share_variable(argument->atom, registers->op))
+        return;
+    for (CettaExprIndex i = 0u; i < registers->len; i++) {
+        if ((i != index && cetta_observation_atoms_share_variable(argument->atom,
+                i < index ? registers->prefix[i] : registers->source[i])) ||
+            (registers->types && cetta_observation_atoms_share_variable(
+                argument->atom, registers->types[i])))
+            return;
+    }
+    argument->query_closed = true;
 }
 
 static void he_canonical_arguments_push(HeCanonicalFrame *parent,
@@ -798,6 +906,8 @@ static void he_canonical_arguments_push(HeCanonicalFrame *parent,
         env, true, target);
     if (!frame)
         return;
+    frame->query_closed = !he_canonical_tells_bindings(parent) &&
+        !cetta_observation_atoms_share_variable(parent->atom, parent->type);
     HeCanonicalRegisters *registers = cetta_malloc(sizeof(*registers));
     if (!registers) { eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY); return; }
     memset(registers, 0, sizeof(*registers));
@@ -851,6 +961,7 @@ static void he_canonical_argument_next(HeCanonicalFrame *frame,
         env, true, frame->target);
     if (!child)
         return;
+    child->query_closed = frame->query_closed;
     child->registers = frame->registers;
     if (frame->kind == HE_CANONICAL_ARGUMENTS) {
         child->argument_state = cetta_malloc(sizeof(*child->argument_state));
@@ -886,6 +997,8 @@ static void he_canonical_resume_arguments(HeCanonicalFrame *frame) {
         he_canonical_pop();
     else if (action == INTERPRET_FUNCTION_ARGS_PUSH)
         he_canonical_argument_next(frame, argument->idx + 1u, child_env, NULL);
+    else if (action == INTERPRET_FUNCTION_ARGS_WAIT)
+        he_canonical_argument_started(frame, argument->idx, argument->env);
 }
 
 static void he_canonical_resume_tuple(HeCanonicalFrame *frame) {
@@ -919,6 +1032,7 @@ static void he_canonical_resume_tuple(HeCanonicalFrame *frame) {
             registers->source[tuple->idx]);
         he_canonical_argument_schedule(frame->space, a, NULL, elem,
             frame->fuel, tuple->ctx, &tuple->sub);
+        he_canonical_argument_started(frame, tuple->idx, tuple->ctx);
         return;
     }
     /* Single deterministic outcome with trivially empty item bindings: advance
@@ -952,6 +1066,7 @@ static void he_canonical_resume_tuple(HeCanonicalFrame *frame) {
                 registers->source[tuple->idx]);
             he_canonical_argument_schedule(frame->space, a, NULL, elem,
                 frame->fuel, tuple->ctx, &tuple->sub);
+            he_canonical_argument_started(frame, tuple->idx, tuple->ctx);
             return;
         }
     }
@@ -1210,7 +1325,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_bind(
             frame->fuel > 0 ? frame->fuel - 1 : frame->fuel,
             &frame->env, true, he_relay_sink(frame, &frame->child));
         if (call)
-            call->query_closed = frame->query_closed;
+            call->query_closed |= frame->query_closed;
     }
 }
 
@@ -1327,7 +1442,7 @@ static void he_canonical_resume_caller(HeCanonicalFrame *frame) {
         &frame->env, true, he_relay_sink(frame, &frame->child));
     if (bind) {
         bind->typed = true;
-        bind->query_closed = frame->query_closed;
+        bind->query_closed |= frame->query_closed;
     }
 }
 
@@ -1342,7 +1457,7 @@ static bool he_canonical_control_schedule(Space *s, Arena *a, Atom *atom,
         cetta_control_operation_decode(atom_head_symbol_id(atom), expr_nargs(atom),
             &frame->control, &g_builtin_syms);
         frame->live[0] = source;
-        frame->query_closed = query_closed;
+        frame->query_closed |= query_closed;
         frame->selected = direct_source;
     }
     return true;
@@ -1499,7 +1614,7 @@ static void he_canonical_control_body(HeCanonicalFrame *frame,
         source, frame->preserve_bindings, &frame->paths);
     if (source == &merged) bindings_free(&merged);
     if (body_frame && tail) {
-        body_frame->query_closed = frame->query_closed;
+        body_frame->query_closed |= frame->query_closed;
         frame->tail_waiting = frame->index >= frame->child.len && !frame->head_index;
     }
 }
@@ -1572,6 +1687,7 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
         if (source && formal)
             source->typed = true;
         frame->condition_cast = formal != NULL;
+        he_canonical_operand_started(frame, source);
         return;
     }
     eval_observation_demand_leave(&frame->observation);
@@ -1722,8 +1838,14 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
                 bindings_init(&empty);
                 /* case and switch are functions whose range is %Undefined%
                  * (he_canonical_undefined_range_demand). */
-                he_canonical_control_body(frame, body,
-                    single && !frame->preserve_bindings ? &empty : env,
+                /* The body has the bindings of the match already. They are
+                 * kept for collapse-bind, which shows them, and for the
+                 * caller. A query without variables has nothing to tell its
+                 * caller: kept, each turn of a loop would add its own. */
+                bool retained = !single ||
+                    atom_head_symbol_id(body) == g_builtin_syms.collapse_bind ||
+                    (frame->preserve_bindings && !frame->query_closed);
+                he_canonical_control_body(frame, body, retained ? env : &empty,
                     single, he_canonical_undefined_range_demand(frame));
             }
             bindings_builder_free(&matched);
@@ -1904,7 +2026,7 @@ static bool he_canonical_dispatch_schedule(Space *s, Arena *a, Atom *atom,
     HeCanonicalFrame *frame = he_canonical_push(HE_CANONICAL_DISPATCH,
         s, a, atom, type, fuel, env, preserve, os);
     if (frame)
-        frame->query_closed = closed;
+        frame->query_closed |= closed;
     return true;
 }
 
@@ -1954,7 +2076,7 @@ static void he_canonical_tail_push(HeCanonicalFrame *frame,
             frame->fuel > 0 ? frame->fuel - 1 : frame->fuel,
             env, frame->preserve_bindings, target);
         if (tail) {
-            tail->query_closed = frame->query_closed;
+            tail->query_closed |= frame->query_closed;
             /* The body of the last argument tuple's only equation, or of a
              * delivery: what remains is to publish the invocation. */
             frame->tail_waiting = frame->kind == HE_CANONICAL_DISPATCH &&
@@ -2352,7 +2474,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             &frame->env, frame->preserve_bindings, frame->target);
         if (delivery) {
             delivery->selected = true;
-            delivery->query_closed = frame->query_closed;
+            delivery->query_closed |= frame->query_closed;
             delivery->typed = frame->type_count == 1u &&
                 frame->work.len == 1u && frame->child.len == 1u &&
                 frame->paths.len == 1u;
@@ -2434,7 +2556,7 @@ static bool he_canonical_match_schedule(Space *s, Arena *a, Atom *atom,
         s, a, atom, type, fuel, env, preserve, os);
     if (frame) {
         frame->sourced_match = nargs == 2u;
-        frame->query_closed = closed;
+        frame->query_closed |= closed;
     }
     return true;
 }
@@ -2895,7 +3017,7 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
          * Keep the incoming matcher refinements, while carrying the
          * original scope through interpretation and return. */
         if (body_frame)
-            body_frame->query_closed = frame->query_closed;
+            body_frame->query_closed |= frame->query_closed;
         bindings_free(&projected);
         return;
     }
@@ -3190,6 +3312,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume(
     case HE_CANONICAL_STATE: he_canonical_resume_state(frame); break;
     case HE_CANONICAL_RETURN_CONTEXT: he_canonical_pop(); break;
     case HE_CANONICAL_PROVIDER: he_canonical_resume_provider(frame); break;
+    case HE_CANONICAL_READER: he_canonical_resume_reader(frame); break;
     case HE_CANONICAL_CAPTURE:
         if (!frame->phase) {
             CaptureClosure *closure = frame->atom->expr.elems[0]->ground.ptr;
@@ -3337,8 +3460,7 @@ static OutcomeSet *he_last_call_sink(HeCanonicalFrame *frame) {
 /* A frame that waits on its last child alone, has published nothing of it,
  * and has nothing to restore when it leaves.  A call has handed its atom to
  * what it scheduled; a control or a dispatch has started the body of its
- * last alternative, under no bindings of its own (its publication would
- * merge them). */
+ * last alternative. */
 static bool he_last_call_waiting(HeCanonicalFrame *frame) {
     if (frame->saved_context || frame->saved_options || frame->provider ||
         frame->delivery_pending || frame->instructions.top ||
@@ -3354,7 +3476,7 @@ static bool he_last_call_waiting(HeCanonicalFrame *frame) {
         break;
     case HE_CANONICAL_CONTROL:
     case HE_CANONICAL_DISPATCH:
-        if (!frame->tail_waiting || !he_bindings_empty(&frame->env))
+        if (!frame->tail_waiting)
             return false;
         break;
     default:
@@ -3391,7 +3513,10 @@ static bool he_last_call_producer(const HeCanonicalFrame *frame) {
  *   as they are, keeping no bindings, or their bindings projected onto what
  *   b's call, types and the answer reach.  Where b's call and types are
  *   ground that is what the answer reaches, a subset of what x keeps, and x
- *   publishes so from then on (*closed); any other projection is not x's. */
+ *   publishes so from then on (*closed); any other projection is not x's.
+ *   Bindings of its own b merges with each answer it keeps bindings for.
+ *   Where x holds the same ones, x has merged them: the turns of a loop
+ *   that runs under the bindings of the expression around it. */
 static bool he_last_call_absorbs(HeCanonicalFrame *x, HeCanonicalFrame *b,
     bool *closed) {
     *closed = false;
@@ -3403,17 +3528,17 @@ static bool he_last_call_absorbs(HeCanonicalFrame *x, HeCanonicalFrame *b,
     if (b->kind == HE_CANONICAL_CALL)
         return b->relay_redirected || b->preserve_bindings ||
             (!x->preserve_bindings && he_bindings_empty(&x->env));
-    if (x->preserve_bindings != b->preserve_bindings ||
-        !he_bindings_empty(&x->env))
+    if (x->preserve_bindings != b->preserve_bindings)
         return false;
+    bool unbound = he_bindings_empty(&x->env) && he_bindings_empty(&b->env);
     if (!b->preserve_bindings)
-        return true;
+        return unbound;
     /* nop publishes each operand answer's bindings directly. */
     if (x->kind == HE_CANONICAL_CONTROL &&
         atom_head_symbol_id(x->atom) == g_builtin_syms.nop)
         return false;
     *closed = b->publish_closed || he_frame_call_closed(b);
-    return *closed;
+    return *closed && (unbound || bindings_eq(&x->env, &b->env));
 }
 
 /* x takes b's place: b's target and its owner, b's run, and the root b

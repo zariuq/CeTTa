@@ -1,0 +1,17 @@
+; Below a binder a premise asks what a term is, and the place has a term there already. Another answer is not this
+; term, and the search goes on.
+(budget 10000) (step one) (native-binder lam) (object-signature)
+(result-sort "T" "Sort")
+(telescope "f" (Pi "T" (x. (result "T")))) (telescope "g" (Pi "T" (x. (result "T")))) (telescope "h" (Pi "T" (x. (result "T"))))
+(telescope "all" (Pi (Arrow "T" "T") (p. (result "T"))))
+(mode is (in 0) (out 1) (sorts "T" "T"))
+(infer Itself (($x "T")) --- (is $x $x))
+(infer Named (($x "T")) --- (is ("f" $x) ("g" $x)))
+(equation "Means" (at "T" $a = $b (when (relation "is" (sorts "T" "T") $a $b))))
+(mode equal (in 0 1) (out) (sorts "T" "T"))
+(infer Equal (($a "T") ($b "T")) (prove "T" $a = $b) --- (equal $a $b))
+(query equal ("all" (x. ("f" x))) ("all" (x. ("g" x))))
+(query equal ("all" (x. ("g" x))) ("all" (x. ("f" x))))
+(query equal ("all" (x. ("f" x))) ("all" (x. ("h" x))))
+(query equal ("all" (x. ("h" x))) ("all" (x. ("f" x))))
+(query equal ("all" (x. x)) ("all" (x. ("h" x))))

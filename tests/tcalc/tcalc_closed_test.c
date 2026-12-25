@@ -110,7 +110,8 @@ static tr_term drawn_new(uint32_t size, uint32_t binders, bool scheme, uint32_t 
   }
   uint32_t count = 1 + draw(3);
   for (uint32_t i = 0; i < count; ++i) parts[i] = drawn(size / 2, binders, scheme, variable);
-  return operation(draw(2) ? "f" : "g", count, parts);
+  static const char *const names[] = {"f", "g", ","};
+  return operation(names[draw(3)], count, parts);
 }
 
 /* A value for a variable: for `arity` arguments mostly a function of so many. */
@@ -284,6 +285,8 @@ int main(int argc, char **argv) {
   if (argc > 2) seed = strtoull(argv[2], NULL, 10);
   terms = tr_ctx_new();
   TcClosed *closed = tc_closed_new(terms);
+  TcNumbers *numbers = tc_numbers_new();
+  TcNames *names = tc_names_new(tr_ctx_table(terms), numbers);
   counts n = {0};
   long faults = 0;
   for (round_number = 1; round_number <= rounds && faults < 10; ++round_number) {
@@ -297,7 +300,7 @@ int main(int argc, char **argv) {
     tr_term scheme = drawn(2 + draw(5), 0, true, VARIABLES), values[VARIABLES], known[VARIABLES] = {0};
     for (uint32_t v = 0; v < VARIABLES; ++v) values[v] = value_for(v, 1 + draw(6));
     TcClosedPlace place = {.values = values, .first = QUESTION_NAMES, .opened = OPENED, .depths = now.depths,
-                           .parents = now.chain ? NULL : now.parents, .one_arity = now.one_arity};
+                           .parents = now.chain ? NULL : now.parents, .one_arity = now.one_arity, .names = names};
     uint32_t number = tc_closed_scheme(closed, scheme), missing;
     REQUIRE(number == tc_closed_scheme(closed, scheme));
 
@@ -312,6 +315,7 @@ int main(int argc, char **argv) {
     tr_state_free(s);
     if (filled == TC_CLOSED_YES) {
       ++n.filled;
+      instance = tr_term_of(terms, instance);
       if (resolved != TR_ADMITTED || written != instance) {
         ++faults;
         explain("a fill differs", scheme, instance);
@@ -326,6 +330,7 @@ int main(int argc, char **argv) {
     tr_term term = draw(3) ? written : draw(3) ? changed(written, 0) : drawn(1 + draw(4), 0, false, VARIABLES);
     place.values = known;
     TcClosedAnswer answer = tc_closed_match(closed, number, &place, term);
+    REQUIRE(answer != TC_CLOSED_YES || tc_closed_read_values(closed, &place));
     s = world();
     bool chosen = false;
     tr_verdict verdict = tell(s, opened(scheme), term, &chosen);
@@ -380,6 +385,8 @@ int main(int argc, char **argv) {
     ++faults;
   }
   tc_closed_free(closed);
+  tc_names_free(names);
+  tc_numbers_free(numbers);
   tr_ctx_free(terms);
   if (faults) return 1;
   /* what a solver is asked for is the exception */

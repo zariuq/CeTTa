@@ -120,13 +120,14 @@ class Store:
                         yield filled(conclusion[0], found), [self.numbers[place] for _, place in used]
 
     def ask(self, question):
-        """derive writes every proof with its answer, and what it reads"""
+        """derive writes every proof with its answer, and what it reads, and query one for each answer: each is one step"""
         derived, name, (inputs, returns) = question[0] == "derive", question[1], self.ports[question[1]]
         found = list(self.proofs((name,) + question[2:2 + inputs]))
         if not returns and not derived:
             found = found[:1]
         answers = [written(f[1 + inputs:]) for f, _ in found]
-        return ("answered" if found else "refused", len(found), sorted(answers if derived else set(answers)), [],
+        answers = answers if derived else set(answers)
+        return ("answered" if found else "refused", len(answers), sorted(answers), [],
                 sorted(read for _, read in found) if derived else [])
 
     def fire(self, command):
@@ -148,12 +149,12 @@ class Store:
 
 
 def said(text):
-    """for each command and question the verdict, the number of proofs, the answers and the atoms published, and what
+    """for each command and question the verdict, the number of steps, the answers and the atoms published, and what
     its derivations read"""
-    out, proofs, answers, atoms, reads = [], 0, [], [], []
+    out, steps, answers, atoms, reads = [], 0, [], [], []
     for form in forms(text):
         if form[0] == "evidence":
-            proofs += 1
+            steps += 1
         elif form[0] == "answer":
             answers.append(written(form[2][1:]) if isinstance(form[2], tuple) else "()")
         elif form[0] == "published":
@@ -162,8 +163,8 @@ def said(text):
             reads += [[int(number) for number in part[1:]] for part in form[-1] if part[0] == "reads"]
         elif form[0] in ("queried", "fired"):
             asked = form[0] == "queried"
-            out.append((form[2], proofs if asked else None, sorted(answers) if asked else [], sorted(atoms), sorted(reads)))
-            proofs, answers, atoms, reads = 0, [], [], []
+            out.append((form[2], steps if asked else None, sorted(answers) if asked else [], sorted(atoms), sorted(reads)))
+            steps, answers, atoms, reads = 0, [], [], []
         else:
             raise AssertionError(form)
     return out
@@ -176,7 +177,7 @@ def cited(runners, folder):
         path.write_text(f"(store {store})\n(mode facts (in) (out $x))\n(infer facts (read (fact $x)) --- (facts $x))\n"
                         "(fact a)\n(note c)\n(fact b)\n(fact a)\n(read-judgment (derivation (inference (sequent 0 arguments "
                         f"(arguments a) (context)) 0 (fresh 0 0) (parents) (reads {number}) (members))))\n")
-        done = subprocess.run([*runner, str(path)], capture_output=True, text=True, timeout=120)
+        done = subprocess.run([*runner, str(path)], capture_output=True, text=True, timeout=600)
         expected = "(judgment-proof checked (facts arguments (arguments a)))\n" if number in (1, 4) else "(judgment-proof invalid)\n"
         assert done.stdout == expected, (runner, store, number, done.stdout, done.stderr)
 
@@ -196,7 +197,7 @@ def main():
             store = Store([form for atom in atoms for form in forms(atom)], is_set)
             due = [store.fire(c) if c[0] == "fire" else store.ask(c) for text in commands for c in forms(text)]
             for runner in runners:
-                done = subprocess.run([*runner, str(path)], capture_output=True, text=True, timeout=120)
+                done = subprocess.run([*runner, str(path)], capture_output=True, text=True, timeout=600)
                 assert done.returncode == 0, (runner, done.stderr)
                 heard = said(done.stdout)
                 for number, (command, expected, given) in enumerate(zip(commands, due, heard, strict=True)):

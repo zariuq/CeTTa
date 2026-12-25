@@ -6,15 +6,16 @@ Usage: check_trie_window_scaling.py CETTA_BINARY
 The trie reads an atom's first 511 elements and 8 levels.  Atoms of 522
 columns asked by their last bound column, and facts ten deep asked by a
 value below the trie's levels (fewer than make a relation), each asked
-once per atom: from N to 4 N atoms the lookups' time (best of three) grows at
-most eightfold, where reading every atom per lookup grows it sixteenfold,
-and every lookup answers.
+once per atom: from N to 4 N atoms the lookups' processor time (best of three)
+grows at most eightfold, where reading every atom per lookup grows it
+sixteenfold, and every lookup answers.  What else the machine does is no part
+of this time.
 """
 import os
+import resource
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -39,6 +40,12 @@ def deep(atoms):
     return lines
 
 
+def processor_seconds():
+    """what the programs that this one has started and awaited have used"""
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return used.ru_utime + used.ru_stime
+
+
 def run(binary, work, name, lines, atoms):
     lines = lines + [
         "(= (all $n $acc) (if (== $n 0) $acc "
@@ -49,10 +56,10 @@ def run(binary, work, name, lines, atoms):
         f.write("\n".join(lines) + "\n")
     best = None
     for _ in range(3):
-        began = time.perf_counter()
+        began = processor_seconds()
         p = subprocess.run([binary, "--lang", "petta", path], cwd=ROOT,
                            capture_output=True, text=True, timeout=900)
-        took = time.perf_counter() - began
+        took = processor_seconds() - began
         if p.returncode != 0 or p.stdout.split() != [str(atoms)]:
             print(f"FAIL: {name} over {atoms} atoms answered {p.stdout.split()[:3]}")
             return None

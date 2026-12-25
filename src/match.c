@@ -13633,6 +13633,12 @@ static bool atom_pair_walk(Atom *left, Atom *right, Bindings *bindings,
             } else if (!alpha_add_pair(&pairs, left->var_id, right->var_id)) {
                 goto done;
             }
+        } else if (alpha && left->kind == ATOM_EXPR &&
+                   !atom_has_vars(left) && !atom_has_vars(right)) {
+            /* Without variables this is equality, which takes a part that
+             * stands in many places once. */
+            if (!atom_eq(left, right))
+                goto done;
         } else if (!alpha && left->kind == ATOM_VAR) {
             if (!(builder ? bindings_builder_add_var_fresh(builder, left, right)
                           : bindings_add_var(bindings, left, right)))

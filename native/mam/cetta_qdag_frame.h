@@ -36,6 +36,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -235,7 +236,8 @@ typedef enum {
     CETTA_QDAG_FR_ERR_TRUNCATED = 7,
     CETTA_QDAG_FR_ERR_TRAILING = 8,
     CETTA_QDAG_FR_ERR_LIMIT = 9,
-    CETTA_QDAG_FR_ERR_NOMEM = 10
+    CETTA_QDAG_FR_ERR_NOMEM = 10,
+    CETTA_QDAG_FR_ERR_OPTIONS = 11 /* a right header with flags that are not known here */
 } CettaQdagFrameStatus;
 
 /* Streaming frame reader: accepts arbitrary byte chunks and emits verified
@@ -333,9 +335,7 @@ static inline CettaQdagFrameStatus cetta_qdag_fr_pump(CettaQdagFrameReader *fr) 
         const uint8_t *p = fr->in_buf + fr->in_pos;
         if (memcmp(p, CETTA_QDAG_MAGIC, 8u) != 0) return CETTA_QDAG_FR_ERR_MAGIC;
         uint32_t ver = cetta_qdag_get_u32le(p + 40u);
-        if (ver != CETTA_QDAG_VERSION) return CETTA_QDAG_FR_ERR_VERSION;
         uint32_t flags = cetta_qdag_get_u32le(p + 44u);
-        if (flags & ~CETTA_QDAG_FLAGS_SUPPORTED) return CETTA_QDAG_FR_ERR_HEADER;
         uint32_t policy = cetta_qdag_get_u32le(p + 48u);
         uint32_t nsorts = cetta_qdag_get_u32le(p + 52u);
         if (nsorts == 0 || nsorts > CETTA_QDAG_MAX_SORTS) return CETTA_QDAG_FR_ERR_HEADER;
@@ -345,6 +345,9 @@ static inline CettaQdagFrameStatus cetta_qdag_fr_pump(CettaQdagFrameReader *fr) 
         uint64_t got_hash = cetta_qdag_get_u64le(p + hbytes - 8u);
         uint64_t exp_hash = cetta_xxh64(p, hbytes - 8u, 0);
         if (got_hash != exp_hash) return CETTA_QDAG_FR_ERR_HASH;
+        /* Only now do the version and the flags say what a writer meant. */
+        if (ver != CETTA_QDAG_VERSION) return CETTA_QDAG_FR_ERR_VERSION;
+        if (flags & ~CETTA_QDAG_FLAGS_SUPPORTED) return CETTA_QDAG_FR_ERR_OPTIONS;
         memcpy(fr->hdr.profile_id, p + 8u, 32u);
         fr->hdr.version = ver;
         fr->hdr.flags = flags;
@@ -408,6 +411,96 @@ static inline CettaQdagFrameStatus cetta_qdag_fr_pump(CettaQdagFrameReader *fr) 
 
     if (fr->in_pos != fr->in_len) return CETTA_QDAG_FR_ERR_TRAILING;
     return CETTA_QDAG_FR_DONE;
+}
+
+/* How many bytes the next step still needs: the rest of the header, of a
+ * frame or of the trailer, or of the length that says how long this is. A
+ * reader that asks a pipe for no more never waits for bytes that it can do
+ * without. */
+static inline size_t cetta_qdag_fr_wanted(const CettaQdagFrameReader *fr) {
+    if (fr->trailer_done) return 0;
+    const uint8_t *p = fr->in_buf + fr->in_pos;
+    size_t have = fr->in_len - fr->in_pos, need;
+    if (!fr->header_done) {
+        need = 56u;
+        if (have >= need) need = cetta_qdag_header_bytes(cetta_qdag_get_u32le(p + 52u));
+    } else {
+        need = 4u;
+        if (have >= need) {
+            uint32_t raw_len = cetta_qdag_get_u32le(p);
+            need = raw_len ? 16u + (size_t)raw_len : 20u;
+        }
+    }
+    return need > have ? need - have : 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Frame writer                                                              */
+/* ------------------------------------------------------------------------ */
+
+/* Cuts a payload into frames of one size. A failure to write is kept and
+ * said at the end. */
+typedef struct {
+    FILE *out;
+    uint8_t *frame;
+    uint32_t size, room;
+    uint64_t chain;
+    bool ok;
+} CettaQdagFrameWriter;
+
+static inline void cetta_qdag_fw_bytes(CettaQdagFrameWriter *fw, const void *bytes, size_t n) {
+    if (fw->ok && n && fwrite(bytes, 1, n, fw->out) != n) fw->ok = false;
+}
+
+static inline bool cetta_qdag_fw_open(CettaQdagFrameWriter *fw, FILE *out,
+                                      const CettaQdagHeader *h, uint32_t frame_bytes) {
+    uint8_t header[64u + 8u * CETTA_QDAG_MAX_SORTS];
+    memset(fw, 0, sizeof *fw);
+    fw->out = out;
+    fw->room = frame_bytes;
+    fw->frame = (uint8_t *)malloc(frame_bytes ? frame_bytes : 1u);
+    fw->ok = fw->frame && frame_bytes && frame_bytes <= CETTA_QDAG_MAX_FRAME_BYTES;
+    size_t n = cetta_qdag_write_header(header, sizeof header, h, &fw->chain);
+    if (!n) fw->ok = false;
+    cetta_qdag_fw_bytes(fw, header, n);
+    return fw->ok;
+}
+
+static inline void cetta_qdag_fw_frame(CettaQdagFrameWriter *fw) {
+    uint8_t number[8];
+    cetta_qdag_put_u32le(number, fw->size);
+    cetta_qdag_put_u32le(number + 4, fw->size);
+    cetta_qdag_fw_bytes(fw, number, 8u);
+    cetta_qdag_fw_bytes(fw, fw->frame, fw->size);
+    fw->chain = cetta_qdag_frame_hash(fw->chain, fw->size, fw->frame);
+    cetta_qdag_put_u64le(number, fw->chain);
+    cetta_qdag_fw_bytes(fw, number, 8u);
+    fw->size = 0;
+}
+
+static inline void cetta_qdag_fw_put(CettaQdagFrameWriter *fw, const void *bytes, size_t n) {
+    const uint8_t *p = (const uint8_t *)bytes;
+    while (fw->ok && n) {
+        size_t part = n < fw->room - fw->size ? n : fw->room - fw->size;
+        memcpy(fw->frame + fw->size, p, part);
+        fw->size += (uint32_t)part;
+        p += part;
+        n -= part;
+        if (fw->size == fw->room) cetta_qdag_fw_frame(fw);
+    }
+}
+
+/* The last frame and the trailer. The file itself stays open. */
+static inline bool cetta_qdag_fw_close(CettaQdagFrameWriter *fw, uint64_t records) {
+    uint8_t trailer[20];
+    if (fw->ok && fw->size) cetta_qdag_fw_frame(fw);
+    cetta_qdag_put_u32le(trailer, 0u);
+    cetta_qdag_put_u64le(trailer + 4, records);
+    cetta_qdag_put_u64le(trailer + 12, cetta_qdag_trailer_hash(fw->chain, records));
+    cetta_qdag_fw_bytes(fw, trailer, sizeof trailer);
+    free(fw->frame);
+    fw->frame = NULL;
+    return fw->ok;
 }
 
 #endif /* CETTA_QDAG_FRAME_H */

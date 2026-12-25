@@ -70,8 +70,8 @@ tr_ctx *tr_ctx_new(void);
 void tr_ctx_free(tr_ctx *ctx);
 
 /* A solver on the terms of a table that the caller keeps (tcalc_core.h), and frees after the solver.
- * What it makes is made in the table. After a collection of the table it still knows the terms kept;
- * no state may be open then.
+ * What it makes is made in the table. After a collection of the table it still knows the terms kept. A
+ * state that is open then needs all terms that tr_state_visit_terms names, and no firing may be open.
  * By fields it reads a term as a rewrite rule does: an expression is the tuple of all its items, its
  * head among them, and a symbol is an atom like a string. The unknowns of the table are the locals of
  * a firing, and its locals are the variables of a frame.
@@ -265,6 +265,9 @@ uint32_t tr_vars(const tr_state *s);
 uint32_t tr_names(const tr_state *s);
 size_t tr_present_count(const tr_state *s);
 tr_occ tr_next_present(const tr_state *s, tr_occ after, tr_term *label);
+/* Every term that the state holds between two firings, as it stands there: the values of the unknowns, what is told and
+ * what has to stay apart, and the atoms. False as soon as `visit` is. */
+bool tr_state_visit_terms(const tr_state *s, bool (*visit)(tr_term term, void *data), void *data);
 /* The occurrences that have the pattern's operation, or an unknown one. */
 tr_occ tr_next_candidate(const tr_state *s, tr_term pattern, tr_occ after, tr_term *label);
 /* The occurrences that can match a pattern, in the same order. An occurrence
@@ -400,7 +403,8 @@ typedef enum {
   TR_BUDGET = 6,
   TR_NESTING = 7, /* a term nests deeper than the stack that can be had */
   TR_SIZE = 8,    /* one decision or resolve would go through more terms than it may */
-  TR_MEMORY = 9   /* the machine has refused memory (tcalc_memory.h) */
+  TR_MEMORY = 9,  /* the machine has refused memory (tcalc_memory.h) */
+  TR_NUMBER = 10  /* a number would have more digits than one can have here */
 } tr_reason;
 
 /* Executor that decided solvability and guards. Preparation and publication

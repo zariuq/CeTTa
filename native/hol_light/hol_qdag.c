@@ -98,29 +98,12 @@ struct HolQdagReplay {
 /* ------------------------------------------------------------------------ */
 
 static void mark_sort_roots(HolKernel *k, const CettaQdagSort *s, int kind) {
-    for (uint32_t i = 0; i < s->sp; i++) {
-        void *o = s->stk[i];
-        if (!o || o == CETTA_QDAG_FAILED) continue;
+    void *o;
+    for (uint64_t at = 0; cetta_qdag_sort_next(s, &at, &o);) {
+        if (o == CETTA_QDAG_FAILED) continue;
         if (kind == HOL_QDAG_SORT_Y) hk_mark_type(k, (HolType *)o);
         else if (kind == HOL_QDAG_SORT_T) hk_mark_term(k, (HolTerm *)o);
         else hk_mark_thm(k, (HolThm *)o);
-    }
-    uint32_t n = s->next_fresh;
-    uint32_t nw0 = (n + 63u) >> 6;
-    for (uint32_t w = 0; w < nw0; w++) {
-        uint32_t base = w << 6;
-        uint32_t rem = n - base;
-        uint64_t valid = rem >= 64u ? ~0ULL : ((1ULL << rem) - 1ULL);
-        uint64_t occ = (~s->l0[w]) & valid;
-        while (occ) {
-            unsigned b = cetta_qdag_ctz64(occ);
-            occ &= occ - 1u;
-            void *o = s->slots[base + b];
-            if (!o || o == CETTA_QDAG_FAILED) continue;
-            if (kind == HOL_QDAG_SORT_Y) hk_mark_type(k, (HolType *)o);
-            else if (kind == HOL_QDAG_SORT_T) hk_mark_term(k, (HolTerm *)o);
-            else hk_mark_thm(k, (HolThm *)o);
-        }
     }
 }
 
@@ -1032,9 +1015,7 @@ HolQdagValidateResult hol_qdag_validate(const uint8_t *bytes, size_t len,
                 res.reason = "invalid HOLR v2 profile header";
                 goto done;
             }
-            bool use_mru = (fr.hdr.flags & CETTA_QDAG_FLAG_MRU32) != 0u;
-            for (int i = 0; i < HOL_QDAG_NSORTS; i++)
-                cetta_qdag_sort_init(&s[i], fr.hdr.max_stack[i], fr.hdr.max_slots[i], use_mru);
+            cetta_qdag_sorts_init(s, &fr.hdr);
             sorts_init = true;
         }
 
@@ -2634,9 +2615,7 @@ HolReplayState hol_qdag_replay_resume(HolQdagReplay *r, uint64_t budget) {
             }
             r->probe_mode = (r->fr.hdr.flags & CETTA_QDAG_FLAG_PROBE) != 0u;
             r->use_mru = (r->fr.hdr.flags & CETTA_QDAG_FLAG_MRU32) != 0u;
-            for (int i = 0; i < HOL_QDAG_NSORTS; i++)
-                cetta_qdag_sort_init(&r->s[i], r->fr.hdr.max_stack[i],
-                                     r->fr.hdr.max_slots[i], r->use_mru);
+            cetta_qdag_sorts_init(r->s, &r->fr.hdr);
             int pol = (int)r->fr.hdr.policy > r->host_policy
                           ? (int)r->fr.hdr.policy
                           : r->host_policy;

@@ -179,8 +179,9 @@ static void add_dependency(TcInferenceIndex *x, uint32_t judgment, judgment_depe
   of->whole |= more.whole;
   of->chooses |= more.chooses;
   of->hidden |= more.hidden;
+  of->given |= more.given;
   if (of->changed || (of->calls == before.calls && of->whole == before.whole && of->chooses == before.chooses &&
-                      of->hidden == before.hidden)) return;
+                      of->hidden == before.hidden && of->given == before.given)) return;
   of->changed = true;
   PUSH(x->changed, x->nchanged, x->changed_cap, judgment);
 }
@@ -192,8 +193,8 @@ static void add_call(TcInferenceIndex *x, uint32_t judgment, uint32_t asked) {
   add_dependency(x, judgment, *of);
 }
 
-static void add_dependencies(TcInferenceIndex *x, const tr_ctx *ctx, const tc_call_rule *rule) {
-  judgment_dependency of = {.whole = rule->producer != NULL, .chooses = can_choose(ctx, rule)};
+static void add_dependencies(TcInferenceIndex *x, const tr_ctx *ctx, const tc_call_rule *rule, bool given) {
+  judgment_dependency of = {.whole = rule->producer != NULL, .chooses = can_choose(ctx, rule), .given = given};
   const tc_call_producer *p = rule->producer;
   if (p && p->calls)
     for (size_t i = 0; i < p->ncalls; ++i) add_call(x, rule->judgment, p->calls[i]);
@@ -223,24 +224,62 @@ static TcInferenceIndex *rule_index(run *r) {
   if (x->count >= r->nrules && x->conclusions) return x;
   const tr_ctx *ctx = tr_state_ctx(r->snapshot);
   if (!x->numbers) x->numbers = tc_numbers_new();
-  if (!x->conclusions && !(x->conclusions = tc_conclusions_new(ctx, settled_form))) tc_out_of_memory();
+  if (!x->conclusions && !(x->conclusions = tc_conclusions_new(tr_ctx_table(ctx), plain_operation))) tc_out_of_memory();
   for (; x->count < r->nrules; ++x->count) {
     if (r->views.only_cited && r->views.only_cited(r->views.data, x->count)) continue;
     const tc_call_rule *rule = &r->rules[x->count];
     if (!tc_conclusions_add(x->conclusions, rule->judgment, rule->input, x->count + 1)) tc_out_of_memory();
-    add_dependencies(x, ctx, rule);
+    add_dependencies(x, ctx, rule, x->count + r->views.lines >= r->nrules);
+    x->sought = x->count + 1;
+    x->of[rule->judgment].concluded = true;
+    x->reads_proofs |= rule->producer && rule->producer->ncalls;
   }
   spread_dependencies(x);
   return x;
 }
+
+/* Whether an unknown that nothing determines is given values. They can come from the whole context. */
+static bool values_offered(const run *r) { return enumerating(r) || r->candidates.values; }
 
 static judgment_dependency dependency_of(run *r, uint32_t judgment) {
   TcInferenceIndex *x = rule_index(r);
   judgment_dependency of = judgment < x->judgments ? x->of[judgment] :
                            (judgment_dependency){.calls = tc_numbers_add(x->numbers, 0, judgment)};
   const tr_state *s = r->snapshot;
-  of.whole |= !compares_as_written(s) || tr_state_rational(s) || (of.chooses && (enumerating(r) || r->candidates.values));
+  of.whole |= !compares_as_written(s) || tr_state_rational(s) || (of.chooses && values_offered(r));
   return of;
+}
+
+/* Whether something is assumed that an answer to a question of the judgment could come from: about the judgment itself,
+ * or about one that its inferences can come to ask. A binding is nothing of this kind. */
+static bool uses_context(run *r, uint32_t judgment, TcNumberSet facts) {
+  if (!facts) return false;
+  TcInferenceIndex *x = rule_index(r);
+  judgment_dependency of = *dependency_at(x, judgment);
+  tc_contexts *t = r->contexts;
+  TcNumberSet usable = usable_facts(t, facts, x->numbers, of.calls);
+  return of.whole || usable != tc_numbers_common(t->numbers, facts, t->bindings);
+}
+
+/* Whether questions of the judgment are answered without an inference where this is assumed. What is assumed, or a line
+ * that was given, can say more than the inferences. */
+static bool computes_under(run *r, uint32_t judgment, TcNumberSet facts) {
+  return r->views.computed && r->views.computes(r->views.data, judgment, TR_NONE) &&
+         !dependency_at(rule_index(r), judgment)->given && !uses_context(r, judgment, facts);
+}
+
+/* Whether an inference ends at its first premise: there is no inference for what that asks, and the question has no
+ * assumption about it. */
+static bool ends_at_once(run *r, const tc_context *context, const tc_call_rule *rule) {
+  if (!rule->ngoals || !rule->goals || rule->goals[0].kind != TC_CALL_PREMISE) return false;
+  const tc_call_goal *first = rule->goals;
+  uint32_t asked = first->as.call.judgment;
+  if (r->index->of[asked].concluded) return false;
+  for (size_t i = 0; i < first->as.call.nscope; ++i)
+    if (!first->as.call.scope || first->as.call.scope[i].kind != TC_SCOPE_RESET) return false;
+  tc_contexts *t = r->contexts;
+  index_facts(t);
+  return !tc_numbers_common(t->numbers, context->facts, tc_memo_get(&t->of_judgment, asked));
 }
 
 /* A question that must have no answer is decided before the one that asks it:
@@ -260,30 +299,71 @@ static bool descends(run *r, uint32_t from, uint32_t to) {
   return true;
 }
 
-/* Give the question of a premise names of its own. The assumptions are those
- * of its whole context. Returns the names under which its answers are read. */
-static TcNumberSet own_question(run *r, request *question, TcNumberSet facts) {
-  tc_contexts *t = r->contexts;
-  judgment_dependency of = dependency_of(r, question->judgment);
-  own_context own = owned_context(t, of.whole, of.whole ? facts : usable_facts(t, facts, r->index->numbers, of.calls),
-                                  tc_names_of(t->names, question->input));
-  tr_term input = renamed_term(t, own.names, question->input, false);
-  if (!input) { /* no memory for it */
-    question->context = context_of_facts(t, facts);
-    return 0;
+/* The context of a question. Its judgment, the names in its input, the assumptions around it and whether values are
+ * offered decide it: a run always has the same inferences. The premises of one part of a search have the same few of
+ * them again and again, so a run keeps the last one for each place of a small table. */
+typedef struct owned_question {
+  uint32_t judgment;
+  bool offered;
+  TcNumberSet facts, names;
+  own_context own; /* without a context where nothing is kept */
+} owned_question;
+
+static own_context context_of_question(run *r, uint32_t judgment, TcNumberSet facts, TcNumberSet names) {
+  enum { OWNED_PLACES = 1024 };
+  if (!r->owned) {
+    r->owned = tc_memory_zero(OWNED_PLACES, sizeof *r->owned);
+    if (!r->owned) tc_out_of_memory();
   }
-  question->input = input;
-  question->context = own.context;
-  return own.names;
+  uint32_t mixed = (judgment * UINT32_C(0x9e3779b1) ^ facts) * UINT32_C(0x85ebca77) ^ names * UINT32_C(0xc2b2ae3d);
+  owned_question *kept = &r->owned[(mixed ^ mixed >> 15) % OWNED_PLACES];
+  bool offered = values_offered(r);
+  if (kept->own.context && kept->judgment == judgment && kept->facts == facts && kept->names == names &&
+      kept->offered == offered) return kept->own;
+  tc_contexts *t = r->contexts;
+  judgment_dependency of = dependency_of(r, judgment);
+  own_context own = owned_context(t, of.whole, of.whole ? facts : usable_facts(t, facts, r->index->numbers, of.calls), names);
+  if (own.count != UNORDERED_NAMES) *kept = (owned_question){judgment, offered, facts, names, own};
+  return own;
 }
 
-static void clear_index(TcInferenceIndex *x) {
+/* Give the question of a premise names of its own. The assumptions are those
+ * of its whole context. The names in the result are those under which its
+ * answers are read. */
+static own_context own_question(run *r, uint32_t judgment, tr_term *input, TcNumberSet facts) {
+  tc_contexts *t = r->contexts;
+  TcNumberSet names = tc_names_of(t->names, *input);
+  if (!facts && !names) return (own_context){.context = empty_context(t)};
+  own_context own = context_of_question(r, judgment, facts, names);
+  tr_term renamed = renamed_closed(t, own.names, *input, false);
+  /* no memory for it: the question can be asked as it stands */
+  if (!renamed) return (own_context){.context = context_of_facts(t, facts), .count = UNORDERED_NAMES};
+  *input = renamed;
+  return own;
+}
+
+/* All that was found out about the inferences. */
+static void forget_inferences(TcInferenceIndex *x) {
   tc_numbers_free(x->numbers);
   free(x->of);
   free(x->changed);
   tc_conclusions_free(x->conclusions);
   free(x->arity);
+  free_stack_program(x->stack);
+  *x = (TcInferenceIndex){.closed = x->closed, .collections = x->collections};
+}
+
+static void clear_index(TcInferenceIndex *x) {
+  forget_inferences(x);
   tc_closed_free(x->closed);
+}
+
+/* An inference that no question looks for has been passed over, and only its arity can be known. If one of the others
+ * is gone everything is found out again. */
+void tc_inference_index_shorten(TcInferenceIndex *x, size_t count, size_t before) {
+  if (x->sought > count) forget_inferences(x);
+  if (x->count > count) x->count = count;
+  for (size_t i = count; i < before && i < x->arities; ++i) x->arity[i] = 0;
 }
 
 TcInferenceIndex *tc_inference_index_new(void) { return calloc(1, sizeof(TcInferenceIndex)); }

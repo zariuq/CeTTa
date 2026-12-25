@@ -1,0 +1,8 @@
+; The judgment "applied" is about a function of functions, and a telescope says so.
+(native-binder lam)
+(telescope "z" (result "N"))
+(object-signature)
+(mode applied (in 0) (telescope (Pi (Arrow (Arrow "N" "N") "N") (g. (result "applied")))))
+(infer Applied (($g (Arrow (Arrow "N" "N") "N"))) --- (applied $g))
+(infer At (($m "N")) --- (applied (f. (@apply f $m))))
+(derive (applied (f. (@apply f ("z")))))

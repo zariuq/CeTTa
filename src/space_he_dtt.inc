@@ -2958,8 +2958,7 @@ static void dtt_atom_types(Dtt *d, Atom *atom, DttTypings *out,
         }
         Atom *type = get_grounded_type(a, atom);
         if (type && !dtt_is_undefined(type))
-            dtt_push_value(d, out, atom_has_vars(type)
-                ? cetta_instantiate_frame_syntax(a, type) : type, NULL);
+            dtt_push_value(d, out, type, NULL);
         break;
     }
     case ATOM_SYMBOL: {

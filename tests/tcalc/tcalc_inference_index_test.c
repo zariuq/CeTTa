@@ -6,8 +6,14 @@
  * The inferences are drawn at random: with and without premises, below new
  * names, with assumptions that a question reaches only through other judgments,
  * and with calls between judgments in both directions. In some of the programs
- * a goal can be an absence. */
+ * a goal can be an absence. In some, the terms that only the questions of before
+ * had are dropped, and the next questions have others with the same numbers. The
+ * same holds where the list also gets shorter, others come in the place of those
+ * that are gone, and no question looks for some of them. Where the table of
+ * terms has no room at some point of a search, that search has no verdict. */
 #include "tcalc_frontier.h"
+#include "tcalc_pool.h"
+#include "tcalc_records.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +39,7 @@ typedef struct {
 static tr_ctx *terms;
 static tc_call_rule rule[MANY];
 static rule_body body[RULES];
+static bool cited[RULES];   /* no question looks for this inference */
 
 static tr_term arguments(tr_term value) { return tr_app(terms, tr_symbol(terms, "arguments", 1), &value); }
 
@@ -86,9 +93,8 @@ static void make_rule(uint32_t i, bool absences) {
   }
 }
 
-static tc_call_report answers(const tr_state *state, size_t nrules, uint32_t judgment, tr_term input,
-                              const tc_assumption *context, size_t count, bool own_names, TcInferenceIndex *index) {
-  TcInputViews views = {.own_names = own_names, .index = index};
+static tc_call_report report_of(const tr_state *state, size_t nrules, uint32_t judgment, tr_term input,
+                                const tc_assumption *context, size_t count, TcInputViews views) {
   tc_query_cursor *cursor = tc_query_open_views(state, rule, nrules, judgment, input, context, count, WORK, NULL,
                                                 NULL, 0, NULL, (tc_query_candidates){0}, views);
   REQUIRE(cursor);
@@ -97,6 +103,18 @@ static tc_call_report answers(const tr_state *state, size_t nrules, uint32_t jud
   REQUIRE(tc_query_take_report(cursor, &report));
   tc_query_close(cursor);
   return report;
+}
+
+static tc_call_report answers(const tr_state *state, size_t nrules, uint32_t judgment, tr_term input,
+                              const tc_assumption *context, size_t count, bool own_names, TcInferenceIndex *index) {
+  return report_of(state, nrules, judgment, input, context, count, (TcInputViews){.own_names = own_names, .index = index});
+}
+
+static tr_verdict verdict_of(const tr_state *state, size_t nrules, uint32_t judgment, tr_term input, TcInferenceIndex *index) {
+  tc_call_report report = answers(state, nrules, judgment, input, NULL, 0, true, index);
+  tr_verdict verdict = report.verdict;
+  tc_call_report_free(&report);
+  return verdict;
 }
 
 static void compare(const tc_call_report *a, const tc_call_report *b) {
@@ -122,6 +140,28 @@ static bool outputs_within(const tc_call_report *a, const tc_call_report *b) {
     if (j == b->nanswers) return false;
   }
   return true;
+}
+
+typedef struct { const tc_assumption *context; size_t ncontext; uint32_t rules; } kept_terms;
+
+static bool keep(TcRetainer *kept, tr_term input, tr_term output) {
+  return (!input || tc_retain_term(kept, input)) && (!output || tc_retain_term(kept, output));
+}
+
+static bool keep_terms(TcRetainer *kept, const void *data) {
+  const kept_terms *all = data;
+  bool ok = true;
+  for (size_t i = 0; ok && i < all->ncontext; ++i) ok = keep(kept, all->context[i].input, all->context[i].output);
+  for (uint32_t i = 0; ok && i < all->rules; ++i) {
+    ok = keep(kept, rule[i].input, rule[i].output);
+    for (size_t k = 0; ok && k < rule[i].ngoals; ++k) {
+      const tc_call_goal *g = &rule[i].goals[k];
+      ok = keep(kept, g->as.call.input, g->as.call.output);
+      for (size_t j = 0; ok && j < g->as.call.nscope; ++j)
+        ok = keep(kept, g->as.call.scope[j].with.input, g->as.call.scope[j].with.output);
+    }
+  }
+  return ok;
 }
 
 static void check_programs(void) {
@@ -161,6 +201,7 @@ static void check_programs(void) {
         else ++others;
         tc_call_report_free(&grown);
         tc_call_report_free(&made);
+        if (program % 2) REQUIRE(tc_terms_collect_from(tr_ctx_table(terms), 1, keep_terms, &(kept_terms){context, 4, n}));
       }
     }
     REQUIRE(taken == RULES);
@@ -168,6 +209,119 @@ static void check_programs(void) {
     tr_state_free(state);
   }
   REQUIRE(answered > 300 && refused > 300 && others > 100);
+}
+
+static bool only_cited(void *data, size_t inference) { return ((const bool *)data)[inference]; }
+
+static void check_shorter_lists(void) {
+  size_t answered = 0, refused = 0;
+  for (uint32_t program = 0; program < PROGRAMS; ++program) {
+    tr_state *state = tr_state_new(terms);
+    TcInferenceIndex *index = tc_inference_index_new();
+    REQUIRE(state && index);
+    TcInputViews grown = {.own_names = true, .step_by_step = program % 2, .only_cited = only_cited, .data = cited, .index = index};
+    TcInputViews alone = grown;
+    alone.index = NULL;
+    uint32_t n = 0;
+    for (uint32_t turn = 0; turn < 3 * RULES; ++turn) {
+      if (n && (n == RULES || draw(3) == 0)) {
+        uint32_t left = n - 1 - draw(n < 4 ? n : 4);
+        tc_inference_index_shorten(index, left, n);
+        n = left;
+      }
+      for (uint32_t some = draw(4); some && n < RULES; --some, ++n) {
+        make_rule(n, program % 4 == 0);
+        cited[n] = draw(2);
+      }
+      if (draw(4) == 0) continue;
+      for (uint32_t judgment = 0; judgment < JUDGMENTS - FACTS; ++judgment) {
+        tr_term input = arguments(draw(3) ? around(constant()) : constant());
+        tc_call_report a = report_of(state, n, judgment, input, NULL, 0, grown), b = report_of(state, n, judgment, input, NULL, 0, alone);
+        compare(&a, &b);
+        if (a.verdict == TR_ADMITTED) ++answered;
+        else if (a.verdict == TR_REFUSED) ++refused;
+        tc_call_report_free(&a);
+        tc_call_report_free(&b);
+      }
+    }
+    tc_inference_index_free(index);
+    tr_state_free(state);
+  }
+  REQUIRE(answered > 300 && refused > 300);
+}
+
+/* A question that nothing answers is asked first, and its terms are gone before the next one. In that one the premise
+ * asks for a function at an argument, and what comes out has to be computed further. More terms are made before it each
+ * time, so what has to be computed has another of the numbers of the first question's terms: something is applied in those
+ * as well, but nothing can be computed. */
+static void check_dropped_terms(void) {
+  tr_term a = tr_const(terms, "a"), known = tr_app(terms, tr_symbol(terms, "p", 1), &a);
+  tr_term parts[2] = {tr_local(terms, 0), tr_local(terms, 1)};
+  uint32_t apply = tr_symbol(terms, "@apply", 2), pair = tr_symbol(terms, "pair", 2);
+  rule_body goal = {.goal[0] = {.kind = TC_CALL_PREMISE,
+                            .as.call = {.judgment = 1, .input = arguments(tr_app(terms, apply, parts)), .output = arguments(a)}}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 2, .input = arguments(tr_app(terms, pair, parts)), .output = arguments(a),
+                           .goals = goal.goal, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 1, .input = arguments(known), .output = arguments(a)};
+  tr_state *state = tr_state_new(terms);
+  TcInferenceIndex *index = tc_inference_index_new();
+  REQUIRE(state && index);
+  REQUIRE(tc_terms_collect_from(tr_ctx_table(terms), 1, keep_terms, &(kept_terms){.rules = 2}));
+  for (uint32_t before = 0; before < 24; ++before) {
+    tr_term other = tr_lam(terms, tr_app(terms, apply, (tr_term[]){tr_bvar(terms, 0), tr_const(terms, "b")}));
+    for (uint32_t i = 0; i < 48; ++i) other = tr_app(terms, tr_symbol(terms, "f", 1), &other);
+    REQUIRE(verdict_of(state, 2, 1, arguments(other), index) == TR_REFUSED);
+    REQUIRE(tc_terms_collect_from(tr_ctx_table(terms), 1, keep_terms, &(kept_terms){.rules = 2}));
+    other = a;
+    for (uint32_t i = 0; i < before; ++i) other = tr_app(terms, tr_symbol(terms, "f", 1), &other);
+    tr_term bound = tr_bvar(terms, 0), at_itself[2] = {bound, tr_lam(terms, bound)}, at_a[2] = {bound, tr_const(terms, "a")};
+    tr_term inside = tr_app(terms, apply, at_a);
+    tr_term given[2] = {tr_lam(terms, tr_app(terms, apply, at_itself)), tr_lam(terms, tr_app(terms, tr_symbol(terms, "p", 1), &inside))};
+    REQUIRE(verdict_of(state, 2, 0, arguments(tr_app(terms, pair, given)), index) == TR_ADMITTED);
+    REQUIRE(tc_terms_collect_from(tr_ctx_table(terms), 1, keep_terms, &(kept_terms){.rules = 2}));
+  }
+  tc_inference_index_free(index);
+  tr_state_free(state);
+}
+
+/* From the look at this inference on the table has no room for another term. */
+typedef struct { uint32_t looks, last; } room_left;
+
+static bool look(void *data, size_t inference) {
+  room_left *room = data;
+  (void)inference;
+  if (++room->looks == room->last) tr_ctx_table(terms)->failed = true;
+  return false;
+}
+
+/* Whatever a search finds after that, an answer or that there is none, can rest on a term that is missing. */
+static void check_missing_terms(void) {
+  size_t settled_without = 0, ended = 0;
+  for (uint32_t program = 0; program < PROGRAMS; ++program) {
+    tr_state *state = tr_state_new(terms);
+    REQUIRE(state);
+    for (uint32_t n = 0; n < RULES; ++n) make_rule(n, program % 4 == 0);
+    for (uint32_t judgment = 0; judgment < JUDGMENTS - FACTS; ++judgment) {
+      tr_term input = arguments(draw(3) ? around(constant()) : constant());
+      room_left enough = {0};
+      TcInputViews views = {.own_names = true, .step_by_step = program % 2, .only_cited = look, .data = &enough};
+      tc_call_report whole = report_of(state, RULES, judgment, input, NULL, 0, views);
+      settled_without += settled(&whole);
+      for (uint32_t last = 1; last <= enough.looks; last += 1 + draw(1 + enough.looks / 32)) {
+        room_left some = {.last = last};
+        views.data = &some;
+        tc_call_report report = report_of(state, RULES, judgment, input, NULL, 0, views);
+        REQUIRE(report.verdict == TR_BUDGET_EXHAUSTED && tr_ctx_limit(terms) == TR_MEMORY);
+        REQUIRE(outputs_within(&report, &whole));
+        tc_call_report_free(&report);
+        tr_ctx_table(terms)->failed = false;
+        ++ended;
+      }
+      tc_call_report_free(&whole);
+    }
+    tr_state_free(state);
+  }
+  REQUIRE(settled_without > 200 && ended > 1000);
 }
 
 /* The order of the inferences is that of the list, also of those with the same
@@ -229,6 +383,9 @@ int main(void) {
   terms = tr_ctx_new();
   REQUIRE(terms);
   check_programs();
+  check_shorter_lists();
+  check_dropped_terms();
+  check_missing_terms();
   check_order();
   check_absence();
   tr_ctx_free(terms);

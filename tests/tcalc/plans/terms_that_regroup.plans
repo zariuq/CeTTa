@@ -1,0 +1,2 @@
+(inference Item (sorts checked))
+(query item (sorts checked))

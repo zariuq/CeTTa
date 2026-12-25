@@ -4,6 +4,7 @@
 #include "guest_manifest.h"
 #include "../kernel/proof_worker.h"
 #include "seal.h"
+#include "tcalc_memory.h"
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -536,7 +537,7 @@ static Atom *worker_call(Arena *a, Session *s, const Operation *op,
                          const TcGuestValue *inputs, size_t n, Atom *reserved) {
     char *text = NULL;
     size_t bytes = 0;
-    FILE *stream = open_memstream(&text,&bytes);
+    FILE *stream = tc_text_open(&text,&bytes);
     if (!stream) return resource(a);
     bool ports = s->guest == HOTG && (op->output == RULE_NAME || op->output == PARENTS);
     const char *wire = ports ? "PORTS" : s->guest == HOTG && op->output == AUXILIARY ? "TYPED_ARG" : op->name;
@@ -556,8 +557,7 @@ static Atom *worker_call(Arena *a, Session *s, const Operation *op,
         else fprintf(stream,"%" PRIu64,v->value);
     }
     fputc('\n',stream);
-    bool written = !ferror(stream);
-    if (fclose(stream)) written=false;
+    bool written = tc_text_close(stream);
     bool received = written && proof_worker_exchange(&s->worker,text,bytes);
     free(text);
     if (!written) return resource(a);

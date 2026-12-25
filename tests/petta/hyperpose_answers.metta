@@ -9,3 +9,19 @@
 !(sort-atom (collapse (hyperpose ((let $x 1 $x) (let $x 2 $x)))))
 !(let* (($v (collapse (hyperpose ((let $x 1 ok))))) ($x 7)) ($v $x))
 !(msort (collapse (let $v (hyperpose ((let ($p $q) (a b) ok) (let ($p $q) (c d) ok))) ($p $q))))
+
+; An error that is raised in a branch is the hyperpose's error, however deep in
+; the branch; an Error that a branch answers is an answer.
+(= (boom $n) (seen (/ $n 0)))
+(= (outcome $o) (case $o (((Error $what $where) raised) ($answer (gave $answer)))))
+(= (branches $n) (hyperpose ((boom $n) 2)))
+(= (branches-of-forms $n) (hyperpose ((case $n ((1 (boom $n)) (2 fine))) (let $x (boom $n) $x))))
+!(collapse (outcome (catch (let $x (hyperpose ((boom 1) 2)) (after $x)))))
+!(collapse (outcome (catch (let $x (branches 1) (after $x)))))
+!(collapse (outcome (catch (let $x (branches-of-forms 1) (after $x)))))
+!(outcome (catch (collapse (branches 1))))
+!(outcome (catch (collapse (hyperpose ((boom 1))))))
+!(outcome (catch (transaction (branches 1))))
+!(msort (collapse (outcome (catch (let $x (hyperpose ((Error a b) 2)) (after $x))))))
+!(msort (collapse (hyperpose ((case 1 ((1 (Error a b)))) 2))))
+!(collapse (hyperpose ((outcome (catch (boom 1))) (outcome (catch (seen 1))))))

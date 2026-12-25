@@ -22,7 +22,7 @@ enum { TC_WRITTEN_STEPS = 4096 };
 /* One term of the table.  The kind is a TcKind (tcalc_core.h). */
 typedef struct {
     uint8_t kind;
-    uint8_t ground;   /* mentions no local and no unknown                       */
+    uint8_t ground;   /* TC_NODE_GROUND: mentions no local and no unknown       */
     uint8_t binder_flags; /* memoized by the binder walk, cleared on ID reuse */
     uint8_t binding;      /* contains a native binding form */
     uint32_t length;  /* expression: items; symbol, string: bytes              */
@@ -36,6 +36,11 @@ typedef struct {
 } TcNode;
 
 enum { TC_RECYCLED_NODE = UINT8_MAX };
+/* TcNode.ground: a number (tcalc_digits.h) is a closed expression too. */
+enum { TC_NODE_GROUND = 1, TC_NODE_NUMBER = 2 };
+/* The second item of a number stands for its half: this bit and the place of the number's entry. No term has a number
+ * of its own with this bit. */
+#define TC_HALF (UINT32_C(1) << 31)
 /* TcNode.binding bit layout (zero node size growth, propagated by single OR in intern()):
  *   bit 0 (0x01): contains a TC_BINDING native binding form
  *   bits 1..6 (0x02..0x40): contains (tracked_head, tracked_key[0..5])
@@ -107,8 +112,7 @@ struct TcTerms {
     TcTerm tracked_head;
     TcTerm tracked_keys[TC_TRACKED_SLOTS];
     unsigned tracked_count;
-    uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
-    uint64_t parent_hits, parent_inserts;
+    uint64_t hits, misses, probes, max_probe, collections, copied_bytes;
     uint32_t declarations; /* the last number given to the declarations of a program */
     /* What the checks of formation remember of these terms (tcalc_formation.c). */
     void *formed;
@@ -121,7 +125,33 @@ struct TcTerms {
     /* The solver of scoped requests, kept with the terms it has read. */
     void *solver;
     void (*free_solver)(void *);
+    /* The natural numbers, once a program has named their constructors (tcalc_digits.c). */
+    void *digits;
 };
+
+/* The term that stands for the half of a number. It is made if the table does not have it, and then no address in the
+ * table changes: who only reads the terms can not tell. Zero without memory. */
+__attribute__((cold)) TcTerm tc_half(const TcTerms *, uint32_t item);
+
+/* The item at a place of the item table. Whoever takes a term apart that can be a number reads its items so. */
+static inline TcTerm tc_read_item(const TcTerms *t, size_t at) {
+    TcTerm item = t->item[at];
+    return item < TC_HALF ? item : tc_half(t, item);
+}
+
+static inline bool tc_is_number(const TcTerms *t, TcTerm term) { return (t->node[term].ground & TC_NODE_NUMBER) != 0; }
+
+/* The number that is a list of these two items. TC_HALF if they are none, and zero without memory. */
+__attribute__((cold)) TcTerm tc_digit_on(TcTerms *, const TcTerm *items);
+/* After a collection: the entries of numbers that are gone are free, and halves that are gone are made again when
+ * somebody looks at them. */
+void tc_digits_collected(TcTerms *);
+void tc_digits_free(void *);
+/* The node of a number that the table does not have, with this hash in the index. The table has room for the node and
+ * its items if somebody only `looked_at` a term. Zero without memory. */
+TcTerm tc_add_number(TcTerms *, TcTerm name, uint32_t half, uint32_t hash, bool looked_at);
+/* One more place in the index for a term, by another hash. */
+bool tc_index_term(TcTerms *, TcTerm, uint32_t hash);
 
 /* A setting for tests. With TC_MOVE_TABLES=N every addition gives the
  * table another place, and its old memory is overwritten and freed. A new
@@ -149,21 +179,22 @@ static inline void *tc_moved(void *table, size_t entries, size_t capacity, size_
 #endif
 }
 
-/* Equal tuples choose the same child. Its first parent can be indexed in
- * the child itself; further parents go through the regular content table. */
 static inline uint8_t tc_node_param_mask(const TcTerms *t, TcTerm id) {
     return id && id < t->nodes ? (t->node[id].binding & TC_NODE_PARAM_MASK) : TC_NODE_PARAM_OTHER;
 }
 
-static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
+static inline TcTerm tc_largest_item(const TcTerm *items, uint32_t n) {
     TcTerm largest = 0;
     for (uint32_t i = 0; i < n; ++i) if (items[i] > largest) largest = items[i];
-    return t->node[largest].kind == TC_EXPRESSION ? largest : 0;
+    return largest;
 }
 
-/* A closed instance of an expression template, with every item already
- * validated. The known head can be carried from the template. */
-TcTerm tc_ground_expression(TcTerms *terms, TcTerm head, const TcTerm *items, uint32_t count);
+/* Equal tuples choose the same child. Its first parent can be indexed in
+ * the child itself; further parents go through the regular content table. */
+static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
+    TcTerm largest = tc_largest_item(items, n);
+    return t->node[largest].kind == TC_EXPRESSION ? largest : 0;
+}
 
 /* The compiled dispatcher selects rules by authored ID. */
 bool tc_program_add_ordered_rule(TcProgram *program, const TcRule *rule);
@@ -185,6 +216,7 @@ typedef struct {
     bool contextual;
     TcDirection direction;
     TcTerm sort, target_sort;
+    bool open_sort;       /* the left side can leave a variable of the sort open */
     uint32_t products;    /* display labels indexed by make position */
 } TcStoredRule;
 

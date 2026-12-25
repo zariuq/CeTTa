@@ -1,8 +1,9 @@
 /* A level is a maximum of guarded summands, following the normal forms of
  * Géran and Lean4Lean.Level. The summand (S,x,n) contributes x+n when all
  * parameters in S are positive, and zero otherwise. For a variable x,
- * S includes x. An anonymous x denotes the constant n. This handles imax
- * without enumerating assignments to all universe variables. */
+ * S includes x. With nil for x, which is no name, the summand is the
+ * constant n. This handles imax without enumerating assignments to all
+ * universe variables. */
 #include "lean_operations.h"
 #include <string.h>
 
@@ -46,7 +47,7 @@ static bool dominates(const LeanKernel *k, LeanTerm a, LeanTerm b) {
     int64_t i = tc_value(k->terms, second(k, a)), j = tc_value(k->terms, second(k, b));
     /* With precisely b's guard positive, a variable can witness a
      * constant up to i+1. A variable itself is unbounded. */
-    bool tall = y == k->anonymous ? i + (x != k->anonymous) >= j : x == y && i >= j;
+    bool tall = y == k->nil ? i + (x != k->nil) >= j : x == y && i >= j;
     return tall && subset(k, part(k, a, 0), part(k, b, 0));
 }
 
@@ -82,7 +83,7 @@ static LeanTerm normal(LeanKernel *k, LeanTerm u) {
         v = LEAN_TUPLE(k, LEAN_TUPLE(k, LEAN_TUPLE(k, x), x, small(k, 0)));
     } else if (op == L_SUCC) {
         x = normal(k, x);
-        if (!x || !include(k, &sum, LEAN_TUPLE(k, k->nil, k->anonymous, small(k, 1)))) goto done;
+        if (!x || !include(k, &sum, LEAN_TUPLE(k, k->nil, k->nil, small(k, 1)))) goto done;
         for (uint32_t i = 0; i < width(k, x); ++i) {
             LeanTerm a = part(k, x, i);
             LeanTerm inc = tc_integer(k->terms, tc_value(k->terms, second(k, a)) + 1);

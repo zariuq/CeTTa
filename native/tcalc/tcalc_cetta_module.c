@@ -40,7 +40,7 @@
  *
  * Every operation runs the same runner as the command line, on the canonical
  * text of its arguments, so a program answers here as it does there. */
-#define _POSIX_C_SOURCE 200809L   /* open_memstream */
+#define _POSIX_C_SOURCE 200809L   /* fmemopen */
 
 #include "tcalc_cetta_module.h"
 #include "native/regular_token_compiler_v1.h"
@@ -48,6 +48,7 @@
 #include "tcalc_cli.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
+#include "tcalc_memory.h"
 #include "tcalc_notation.h"
 #include "tcalc_records.h"
 #include "tcalc_syntax.h"
@@ -150,7 +151,7 @@ static const char *print_form(Atom *x, FILE *f) {
 
 /* The text of a stream that has been written, or NULL with the reason. */
 static char *written_text(FILE *f, char **text, const char *fault, char *error, size_t capacity) {
-    if (fclose(f)) fault = "out of memory";
+    if (!tc_text_close(f)) fault = "out of memory";
     if (!fault) return *text;
     snprintf(error, capacity, "%s", fault);
     free(*text);
@@ -162,7 +163,7 @@ static char *written_text(FILE *f, char **text, const char *fault, char *error, 
 static char *lines_of(Atom *items, bool state, size_t *length, char *error, size_t capacity) {
     char *buf = NULL;
     *length = 0;
-    FILE *f = open_memstream(&buf, length);
+    FILE *f = tc_text_open(&buf, length);
     if (!f) { snprintf(error, capacity, "out of memory"); return NULL; }
     const char *fault = NULL;
     for (CettaExprLen i = 0; !fault && i < items->expr.len; i++) {
@@ -176,18 +177,30 @@ static char *lines_of(Atom *items, bool state, size_t *length, char *error, size
 static char *text_of(Atom *x, size_t *length, char *error, size_t capacity) {
     char *buf = NULL;
     *length = 0;
-    FILE *f = open_memstream(&buf, length);
+    FILE *f = tc_text_open(&buf, length);
     if (!f) { snprintf(error, capacity, "out of memory"); return NULL; }
     return written_text(f, &buf, print_form(x, f), error, capacity);
 }
 
+/* CeTTa's reader fails without memory and for a text that is no atoms, and does not say which. So it reads again with
+ * the memory of the reserve, and once more if there can be a new reserve then: tc_memory_short() tells afterwards. */
+static int read_atoms(const char *text, Arena *a, Atom ***atoms) {
+    int count = parse_metta_text(text, a, atoms);
+    for (int again = 0; count < 0 && again < 2 && tc_memory_refused(); ++again) {
+        count = parse_metta_text(text, a, atoms);
+        if (count < 0) tc_memory_reserve();
+    }
+    return count;
+}
+
 /* The runner's output as atoms, one per line.  An unknown, which tcalc prints
  * ?N, is written as the variable $uN, so that terms read back as a state keep
- * their unknowns. */
+ * their unknowns. NULL without memory for them. */
 static Atom *output_atoms(Arena *a, const char *text, size_t n) {
     size_t longer = 0;
+    tc_memory_reserve();   /* the operation before can have used it up */
     for (size_t i = 0; i < n; i++) longer += text[i] == '?' ? 1 : text[i] ? 0 : 3;
-    char *rewritten = malloc(n + longer + 1);
+    char *rewritten = tc_memory(NULL, n + longer + 1, 1);
     if (!rewritten) return NULL;
     char *w = rewritten;
     bool quoted = false;
@@ -210,9 +223,9 @@ static Atom *output_atoms(Arena *a, const char *text, size_t n) {
     }
     *w = 0;
     Atom **atoms = NULL;
-    int count = parse_metta_text(rewritten, a, &atoms);
+    int count = read_atoms(rewritten, a, &atoms);
     free(rewritten);
-    if (count < 0) { free(atoms); return NULL; }
+    if (count < 0) return NULL;
     Atom **kept = arena_alloc(a, sizeof(Atom *) * (size_t)(count ? count : 1));
     for (int i = 0; i < count; i++) kept[i] = atoms[i];
     free(atoms);
@@ -318,7 +331,7 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
     }
     char *text = NULL;
     size_t length = 0;
-    FILE *stream = open_memstream(&text, &length);
+    FILE *stream = tc_text_open(&text, &length);
     if (!stream) { snprintf(error, capacity, "out of memory"); return NULL; }
     fputs("(native-binder lam)\n", stream);
     const char *fault = NULL;
@@ -523,7 +536,9 @@ static char *load_text(const char *path, char *message, size_t message_size) {
         length += got;
         if (got == 0) break;
     }
+    bool bad = ferror(f) != 0;
     fclose(f);
+    if (bad) { free(text); snprintf(message, message_size, "error: cannot read %s", path); return NULL; }
     text[length] = 0;
     TcNotation notation = tc_notation_of_path(path);
     if (notation == TC_NOTATION_TCALC) return text;
@@ -3725,6 +3740,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
         ok = false;
     }
     if (!ok) {
+        if (entry->terms->failed) snprintf(err, err_cap, "out of memory");
         tcalc_space_entry_release_compiled(entry);
         return false;
     }
@@ -3790,7 +3806,7 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         slot->language_id = language_id;
         slot->rule_forms = rule_forms;
         slot->presence_only = presence_only;
-        slot->compile_declined = true;
+        slot->compile_declined = strcmp(err, "out of memory") != 0; /* the next time there can be some */
         slot->declined_token = space_theory_token(space);
         snprintf(slot->declined_reason, sizeof slot->declined_reason, "%s",
                  err[0] ? err : "outside the compiled fragment");
@@ -4996,49 +5012,51 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *se
         break;
     case SESSION_SUBMIT: {
         TcSubmission submitted;
+        if (!(out = tc_text_open(&written, &length))) break;
         ok = tc_session_submit(session, text[1], text[2], text[3], &submitted, &fault);
         where = submitted.foreign ? "the text, " : "what is asked for, ";
+        if (ok && submitted.kind == TC_SUBMITTED_LEMMA) tc_session_print_label(session, submitted.label, out);
+        bool whole = tc_text_close(out);
         if (!ok) break;
         if (submitted.kind == TC_SUBMITTED_TERMS)
             answer = atom_expr3(a, atom_symbol(a, "terms"), args[1], atom_int(a, (int64_t)submitted.next));
         else if (submitted.kind == TC_SUBMITTED_PROOF)
             answer = atom_expr2(a, atom_symbol(a, "proof"), session_verdict(a, submitted.verdict));
-        else if ((out = open_memstream(&written, &length))) {
-            tc_session_print_label(session, submitted.label, out);
-            Atom *label = fclose(out) == 0 ? output_atom(a, written, length) : NULL;
+        else {
+            Atom *label = whole ? output_atom(a, written, length) : NULL;
             if (label) answer = atom_expr3(a, atom_symbol(a, "lemma"), label, session_verdict(a, submitted.verdict));
         }
         break;
     }
     case SESSION_LINE:
-        if (!(out = open_memstream(&written, &length))) break;
+        if (!(out = tc_text_open(&written, &length))) break;
         ok = tc_session_line(session, text[1], out, &fault);
-        if (fclose(out) == 0 && ok) {
+        if (tc_text_close(out) && ok) {
             Atom *says = output_atom(a, written, length);
             if (says) answer = atom_expr3(a, atom_symbol(a, "line"), args[1], says);
         }
         break;
     case SESSION_FACTS:
-        if (!(out = open_memstream(&written, &length))) break;
-        ok = tc_session_facts(session, out);
-        if (fclose(out) == 0 && ok) answer = output_atoms(a, written, length);
-        break;
     case SESSION_ASK:
     case SESSION_FIRE:
     case SESSION_COMMAND:
-        out = open_memstream(&written, &length);
-        err = open_memstream(&refused, &refused_length);
+        out = tc_text_open(&written, &length);
+        err = tc_text_open(&refused, &refused_length);
         if (out && err)
-            ok = (op == SESSION_COMMAND ? tc_session_command(session, text[1], out, err, &fault) :
+            ok = (op == SESSION_FACTS ? tc_session_facts(session, out, err) :
+                  op == SESSION_COMMAND ? tc_session_command(session, text[1], out, err, &fault) :
                   tc_session_ask(session, text[1], text[2], op == SESSION_FIRE, out, err, &fault)) == 0;
-        if (out && fclose(out) == 0 && ok)
-            answer = op == SESSION_COMMAND ? output_atoms(a, written, length) : output_atom(a, written, length);
-        if (err && fclose(err) == 0 && !ok && refused) snprintf(error, capacity, "%s", refused);
+        if (out && tc_text_close(out) && ok)
+            answer = op == SESSION_ASK || op == SESSION_FIRE ? output_atom(a, written, length) :
+                     output_atoms(a, written, length);
+        if (err && tc_text_close(err) && !ok) snprintf(error, capacity, "%s", refused);
         break;
     default: break;
     }
     free(written);
     free(refused);
+    /* what the operation has added is there, and nobody would hear of it */
+    if (ok && !answer && tc_memory_short() && op != SESSION_LINE && op != SESSION_FACTS) tc_out_of_memory();
     if (fault.line) snprintf(error, capacity, "error: %s%zu:%zu: %s", where, fault.line, fault.column, fault.message);
     else if (!answer && !error[0]) snprintf(error, capacity, "error: out of memory");
     return answer;
@@ -5264,15 +5282,16 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             char *text = load_text(args[0]->ground.sval, message, sizeof message);
             TcTerms *terms = text ? tc_terms_new() : NULL;
             TcDeclarations d;
-            TcSyntaxError e;
+            TcSyntaxError e = {0};
             TcProgram *p = terms ? tc_read_program(terms, text, strlen(text), &d, &e) : NULL;
             if (p) {
                 free(d.region);
                 tc_judgments_free(d.judgments);
                 result = output_atoms(a, text, strlen(text));
-            } else if (text) {
+            } else if (e.line) {
                 snprintf(message, sizeof message, "error: %zu:%zu: %s", e.line, e.column, e.message);
             }
+            if (!result && !message[0]) snprintf(message, sizeof message, "error: out of memory");
             tc_program_free(p);
             tc_terms_free(terms);
             free(text);
@@ -5303,8 +5322,8 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     const char *profile = args[1]->ground.sval;
     char *result_text = NULL, *error_text = NULL;
     size_t result_length = 0, error_length = 0;
-    FILE *result = open_memstream(&result_text, &result_length);
-    FILE *error = open_memstream(&error_text, &error_length);
+    FILE *result = tc_text_open(&result_text, &result_length);
+    FILE *error = tc_text_open(&error_text, &error_length);
     int status = 1;
     if (program && result && error && (op == OP_OUTCOMES || third)) {
         if (op == OP_OUTCOMES)
@@ -5314,9 +5333,9 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         else
             status = tcalc_query_text(program, program_length, third, third_length, profile, result, error);
     }
-    if (result) fclose(result);
-    if (error) fclose(error);
-    Atom *value = status == 0 && result_text ? output_atoms(a, result_text, result_length) : NULL;
+    bool whole = result && tc_text_close(result);
+    if (error) tc_text_close(error);
+    Atom *value = status == 0 && whole ? output_atoms(a, result_text, result_length) : NULL;
     if (!value)
         value = refusal(a, head, args, nargs, error_text && error_text[0] ? error_text :
                         message[0] ? message : "error: out of memory");

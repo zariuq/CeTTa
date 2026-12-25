@@ -47,7 +47,7 @@
 (query visit-spine (cons A Wrong))
 (query visit-set (set B A A))
 (query visit-context (Many A B))
-(query repeated-read (Many A A))
+(derive (repeated-read (Many A A) A) (proofs 1))
 (query read-class (set A A))
 (query read-class (set (x. x) (y. y)))
 (query read-class (Many A))

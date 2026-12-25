@@ -36,6 +36,14 @@
 (infer second-other (fresh $w (fresh $x (fresh $y (fresh $z (with (End $y) (second $x $y) (second $y $z)))))) --- (second-under "another name"))
 (query (second-under "the same name twice"))
 (query (second-under "another name"))
+; two questions about the same name, of which only the second one comes to ask about the assumption
+(mode blank (in $x) (out))
+(infer blank --- (blank $x))
+(mode ended (in $x) (out))
+(infer ended (end $x) --- (ended $x))
+(mode both-under (in $what))
+(infer both (fresh $x (with (End $x) (blank $x) (ended $x))) --- (both-under "one after the other"))
+(query (both-under "one after the other"))
 ; a sort that a question asks for its first name, which is the second one outside
 (mode is-s (in 0) (out) (sorts "S"))
 (infer is-s --- (is-s $x))

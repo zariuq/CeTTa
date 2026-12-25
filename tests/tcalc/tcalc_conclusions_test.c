@@ -3,6 +3,7 @@
  * the question are unknown, in the order in which they were added. What is
  * said about one constructor among many does not come to the others. */
 #include "tcalc_conclusions.h"
+#include "tcalc_solver.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -31,9 +32,10 @@ static tr_term text(char letter) { return tr_string(ctx, &letter, 1); }
 
 /* (group A B) is a collection, whose members can change their places, and the
  * value of (@apply F X) can be any term. */
-static bool keeps_places(const tr_ctx *context, tr_term application) {
-  const char *name = tr_symbol_name(context, tr_term_symbol(context, application));
-  return *name != '@' && strcmp(name, "group");
+static bool keeps_places(const TcTerms *terms, TcTerm name) {
+  size_t length;
+  const char *bytes = tc_bytes(terms, name, &length);
+  return *bytes != '@' && (length != 5 || memcmp(bytes, "group", 5));
 }
 
 static tr_term term(uint32_t depth, bool open) {
@@ -116,7 +118,7 @@ static bool found(TcConclusions *index, uint32_t judgment, tr_term question, siz
 }
 
 static void instances_are_found(void) {
-  TcConclusions *index = tc_conclusions_new(ctx, keeps_places);
+  TcConclusions *index = tc_conclusions_new(tr_ctx_table(ctx), keeps_places);
   conclusion *said = calloc(CONCLUSIONS, sizeof *said);
   REQUIRE(index && said);
   size_t number = 40;
@@ -157,7 +159,7 @@ static size_t candidates(TcConclusions *index, tr_term question) {
 }
 
 static void others_are_left_out(uint32_t constants) {
-  TcConclusions *index = tc_conclusions_new(ctx, keeps_places);
+  TcConclusions *index = tc_conclusions_new(tr_ctx_table(ctx), keeps_places);
   REQUIRE(index);
   for (uint32_t i = 0; i < constants; ++i)
     REQUIRE(tc_conclusions_add(index, 0, about_constant(i, tr_local(ctx, 0)), i + 1));

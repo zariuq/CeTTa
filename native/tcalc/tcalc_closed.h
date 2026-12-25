@@ -1,6 +1,7 @@
 #ifndef CETTA_TCALC_CLOSED_H
 #define CETTA_TCALC_CLOSED_H
 
+#include "tcalc_names.h"
 #include "tcalc_solver.h"
 
 /* The schemes of an inference and closed terms.
@@ -24,7 +25,11 @@
  * tr_state_has_theory, tr_state_rational, ...) has to use its solver.
  *
  * OPEN says that these operations do not decide it. Nothing has been decided
- * then, and a solver has to look. */
+ * then, and a solver has to look.
+ *
+ * The operations read closed terms in the table of the context, and make new
+ * ones there. A solver that is to look at one of these has to read it first
+ * (tr_term_of). */
 typedef struct TcClosed TcClosed;
 
 typedef enum { TC_CLOSED_NO, TC_CLOSED_YES, TC_CLOSED_OPEN } TcClosedAnswer;
@@ -41,8 +46,10 @@ typedef struct {
                               way, or 0. NULL if each was opened below the one before */
   bool one_arity;          /* each variable has one number of arguments wherever it stands. Then the
                               value with which X x is n x is the abstraction of n x, not n */
+  TcNames *names;          /* the names of the terms of the table, for a match with opened names */
 } TcClosedPlace;
 
+/* The context is one that reads by heads (tr_ctx_on_heads), and it has read the schemes. */
 TcClosed *tc_closed_new(tr_ctx *ctx);
 void tc_closed_free(TcClosed *closed);
 
@@ -57,6 +64,8 @@ void tc_closed_clear(TcClosed *closed);
  * this term. NO: there are no such values. If the answer is not YES, the values
  * are as before. */
 TcClosedAnswer tc_closed_match(TcClosed *closed, uint32_t scheme, const TcClosedPlace *place, tr_term value);
+/* Read for the solver the values that the last match has given. False without memory. */
+bool tc_closed_read_values(TcClosed *closed, const TcClosedPlace *place);
 
 /* The term that the scheme is with these values: YES and the term, or OPEN.
  * `missing` is then a variable without a value, or UINT32_MAX if there is more

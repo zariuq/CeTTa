@@ -451,8 +451,9 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     if (!visit || !count || !cetta_relational_plan_valid_for(plan, space))
         return false;
     if (plan->tuples_unsorted) {
-        /* One pattern: each tuple below scan_tuples that matches it is a
-         * solution of weight one, matched again in turn. */
+        /* One pattern: each tuple below scan_tuples (each candidate the head
+         * index gave, where it did) that matches it is a solution of weight
+         * one, matched again in turn. */
         const RelationalFactor *factor = &plan->factors[0];
         const TermUniverse *universe = space->native.universe;
         size_t variables = plan->info.variable_count;
@@ -465,7 +466,10 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
         }
         bool stopped = false;
         uint64_t total = 0u;
-        for (CettaIndex tuple_index = 0u; !stopped && tuple_index < plan->scan_tuples; tuple_index++) {
+        CettaCount candidates = plan->scan_candidates ? plan->scan_candidate_count
+                                                      : plan->scan_tuples;
+        for (CettaCount at = 0u; !stopped && at < candidates; at++) {
+            CettaIndex tuple_index = plan->scan_candidates ? plan->scan_candidates[at] : at;
             AtomId id = space_get_atom_id_at64(space, tuple_index);
             if (tu_kind(universe, id) != ATOM_EXPR ||
                 tu_arity(universe, id) != plan->scan_len)

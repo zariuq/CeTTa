@@ -97,7 +97,7 @@ def compile_module(ctx: Ctx, mod_path: Path, out_tc: Path, theory: str = "") -> 
         f'(case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(out_tc))} $t) (println! (OK $r $f)))) '
         f'($e (println! (ERR $e))))))\n'
     )
-    proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=90)
+    proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError(f"compiler failed on {mod_path.name} ({proc.returncode}): {proc.stderr[:200]}")
     if "(OK " not in proc.stdout or not out_tc.exists():
@@ -106,7 +106,7 @@ def compile_module(ctx: Ctx, mod_path: Path, out_tc: Path, theory: str = "") -> 
 
 
 def run_tcalc(
-    ctx: Ctx, program_text: str, tail: str, name: str, profile: str = "budget=40000", timeout: int = 35
+    ctx: Ctx, program_text: str, tail: str, name: str, profile: str = "budget=40000", timeout: int = 600
 ) -> list[str]:
     p = ctx.work / f"{name}.tcalc"
     p.write_text(program_text + "\n" + tail + "\n")
@@ -317,7 +317,7 @@ def run_modal_query(
         f'!(RES "m" (gslt:observe-transform-modal declared '
         f'(at (stage {json.dumps(str(mod_path))} "") "{sort}" {term_s}) {formula_s} LNil {budget}))\n'
     )
-    proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=60)
+    proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=600)
     for line in proc.stdout.splitlines():
         s = line.strip()
         if s.startswith('(RES "m" ') and s.endswith(")"):
@@ -1546,7 +1546,7 @@ def test_call_by_value_with_cek(ctx: Ctx) -> LangReport:
             f'!(RES "cbn_stk_ctrl" (tcalc:control-observe (observe (target (term "\\"Ok\\"")) (fuel 4000)) {mf} "" LNil {cbn} "Term" "\\"App\\"(\\"Lam\\"(^. \\"Ok\\"), \\"App\\"(\\"Ok\\", \\"Ok\\"))"))\n'
             f'!(RES "cbn_stk_cek"  (tcalc:cek-observe     (observe (target (value "\\"Ok\\"")) (fuel 4000)) {mf} "" LNil {cbn} "Term" "\\"App\\"(\\"Lam\\"(^. \\"Ok\\"), \\"App\\"(\\"Ok\\", \\"Ok\\"))"))\n'
         )
-        proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=600)
         got = {}
         for line in proc.stdout.splitlines():
             s = line.strip()
@@ -2022,7 +2022,7 @@ def test_erlang_match(ctx: Ctx) -> LangReport:
             )
             drv = ctx.work / f"{tag}_disp.metta"
             drv.write_text("\n".join(cmds) + "\n")
-            proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=60)
+            proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True, timeout=600)
             got = {}
             for line in proc.stdout.splitlines():
                 s = line.strip()

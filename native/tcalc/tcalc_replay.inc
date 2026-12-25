@@ -290,6 +290,16 @@ static bool pay_names(run *r, const request *q, uint32_t top) {
   return true;
 }
 
+/* The step says that its answer is computed: so it is computed again. */
+static tr_verdict replay_computed(run *r, const tc_call_evidence *node) {
+  if (!r->views.computed || node->produced || node->nparents || node->nreads || node->nmember_reads || node->nfresh ||
+      node->nbindings || node->ncomputations || node->nabsences || node->nscope_uses) return TR_REFUSED;
+  tr_term output;
+  tr_verdict found = r->views.computed(r->views.data, node->judgment, node->input, &r->work, &output);
+  if (found == TR_BUDGET_EXHAUSTED) note_limit(r);
+  return found == TR_ADMITTED && same_value(r, output, node->output) ? TR_ADMITTED : TR_REFUSED;
+}
+
 tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *rules, size_t nrules,
                                      const tc_call_evidence *nodes, tc_contexts *table,
                                      const tc_context *const *contexts, TcNumberSet *const *names, size_t count,
@@ -307,6 +317,7 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
   run r = {.views = views, .snapshot = snapshot, .rules = rules, .nrules = nrules, .providers = providers,
            .nproviders = nproviders, .work = *work, .requests = &goal, .contexts = table, .context_asks = &context_asks,
            .own_names = views.own_names && !base};
+  r.terms = tr_ctx_table(tr_state_ctx(snapshot));
   r.index = views.index ? views.index : &r.own_index;
   if (observer) r.candidates.formation = observer->formation;
   const tc_context *caller = tc_context_of(table, NULL, context, ncontext);
@@ -316,7 +327,7 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
                                     .steps = resize(NULL, count, sizeof *derivation.steps)};
   memset(derivation.steps, 0, count * sizeof *derivation.steps);
   find_needed(nodes, count, derivation.steps);
-  if (views.asks) r.asks = resize(NULL, count, sizeof *r.asks);
+  if (views.asks) r.answers = resize(NULL, count, sizeof *r.answers);
   for (uint32_t i = 0; i < base; ++i) {
     uint32_t level = tr_state_name_level(snapshot, i);
     if (level > r.root_level) r.root_level = level;
@@ -325,6 +336,7 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
   for (size_t at = 0; at < count && verdict == TR_ADMITTED; ++at) {
     if (!pay(&r)) { verdict = TR_BUDGET_EXHAUSTED; break; }
     r.chosen = false;
+    if (views.apart_at) r.views.apart = views.apart_at[at] ? views.apart : NULL;
     const tc_call_evidence *node = &nodes[at];
     rule_values values = {.items = values.few};
     derivation.nunseen = 0;
@@ -355,6 +367,8 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
             }
           }
         }
+      } else if (node->rule == TC_CALL_COMPUTED) {
+        verdict = replay_computed(&r, node);
       } else if (node->rule < nrules) {
         const tc_call_rule *rule = &rules[node->rule];
         if (rule->judgment == node->judgment && !rule->admission && rule->fresh == node->nfresh) {
@@ -380,23 +394,24 @@ tr_verdict tc_replay_with_views(const tr_state *snapshot, const tc_call_rule *ru
         }
       }
     }
-    if (r.cut || r.undecided || (r.chosen && verdict == TR_REFUSED)) verdict = unsettled(&r);
+    if (lacks_terms(&r) || r.cut || r.undecided || (r.chosen && verdict == TR_REFUSED)) verdict = unsettled(&r);
     if (verdict == TR_ADMITTED) {
       derivation.steps[at].needs_absence = rests_on_absence(&r, node, derivation.steps);
       derivation.steps[at].open = tc_numbers_count(table->numbers, goal.visible) != contexts[at]->nbound || base;
       if (views.asks && derivation.steps[at].needed) {
-        r.asks[at] = 0;
+        r.answers[at] = (answer_note){.output = node->output, .context = contexts[at]->number,
+                                      .on_absence = derivation.steps[at].needs_absence};
         verdict = check_step(&r, &goal, node, names ? names[at] : NULL, &values, derivation.unseen, derivation.nunseen,
-                             &r.work, &r.asks[at]);
+                             &r.work, &r.answers[at].asks);
         /* a later step can know what this one waits for */
-        if (verdict == TR_NO_VERDICT && r.asks[at] && at + 1 < count) verdict = TR_ADMITTED;
+        if (verdict == TR_NO_VERDICT && r.answers[at].asks && at + 1 < count) verdict = TR_ADMITTED;
       }
     }
     free_values(&values);
   }
   free(derivation.steps);
   free(derivation.unseen);
-  free(r.asks);
+  free(r.answers);
   free(context_asks.slots);
   clear_index(&r.own_index);
   free(r.opened_levels);

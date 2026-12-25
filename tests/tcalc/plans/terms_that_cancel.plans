@@ -1,0 +1,24 @@
+(plans back
+  (enter 0
+    (probe 0 (open))
+    (unify 0)
+    (take 0)
+    (make 0))
+  (every
+    (probe 0 (open))
+    (unify 0)
+    (take 0)
+    (make 0)))
+(plans back
+  (enter 0
+    (probe 0 (open))
+    (unify 0)
+    (take 0)
+    (make 0))
+  (every
+    (probe 0 (open))
+    (unify 0)
+    (take 0)
+    (make 0)))
+(inference Item (sorts checked))
+(query item (sorts checked))

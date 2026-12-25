@@ -1,6 +1,7 @@
 #include "eval.h"
 #include "library.h"
 #include "library_binary.h"
+#include "native/native_modules.h"
 #include "parser.h"
 #include "petta_program.h"
 #include "symbol.h"
@@ -80,10 +81,12 @@ int main(void) {
     uint32_t saved_length = library.loaded_module_len;
     library.loaded_modules = loaded;
     library.loaded_module_len = 1u;
+    cetta_native_modules_note_loaded(&library);
     assert(eval_current_native_observer_mask() == CETTA_NATIVE_IMPORT_BINARY);
     assert(petta_program_relation_safety(program, &space, unsigned_head, 1u) == PETTA_RELATION_SAFETY_STATIC);
     library.loaded_modules = saved_loaded;
     library.loaded_module_len = saved_length;
+    cetta_native_modules_note_loaded(&library);
     assert(petta_program_relation_safety(program, &space, unsigned_head, 1u) == PETTA_RELATION_SAFETY_UNSAFE);
     library.active_mask = CETTA_NATIVE_IMPORT_BINARY;
     const char *refused[] = {"observer-wrong-arity", "observer-partial", "observer-effect",

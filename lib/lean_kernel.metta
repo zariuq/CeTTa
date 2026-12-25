@@ -1094,43 +1094,50 @@
 ; The term E, which has no loose variable, and whose free ones are in the scope S. Variables of
 ; S above those of E play no part, so E is read once for all places that differ only in them.
 (= (kernel:expanded $s $e)
-   (let (Marks 0 $n $_p $z) (kernel:marks $e)
-     (if $z
-         (let* (($around (kernel:up-to $n $s)) ($o (kernel:number $around)))
-           (case (collapse (match &kernel:expanded (Expanded $o $e $r) $r))
-             (((cons $r ()) $r)
-              (() (let* (($r (kernel:without-lets $around $e))
-                         ($_ (add-atom &kernel:expanded (Expanded $o $e $r))))
-                    $r)))))
-         $e)))
+   (let (Marks 0 $_n $_p $_z) (kernel:marks $e)
+     (kernel:expand $s () 0 $e)))
 (= (kernel:do (Expanded $s) $e) (kernel:expanded $s $e))
+
+; The term E in scope S, with its loose variables replaced by the let-free terms ES (numbered O).
+(= (kernel:expand $s $es $o $e)
+   (let (Marks $i $n $_p $z) (kernel:marks $e)
+     (if $z
+         (if (== $i 0)
+             (let $around (kernel:up-to $n $s)
+               (kernel:expanded-at (kernel:pair 0 (kernel:number $around)) $around () 0 $e))
+             (kernel:expanded-at (kernel:pair $o (kernel:number $s)) $s $es $o $e))
+         (if (== $i 0) $e (kernel:filled $es $o $e)))))
+
+(= (kernel:expanded-at $k $s $es $o $e)
+   (case (collapse (match &kernel:expanded (Expanded $k $e $r) $r))
+     (((cons $r ()) $r)
+      (() (let* (($r (kernel:without-lets $s $es $o $e))
+                 ($_ (add-atom &kernel:expanded (Expanded $k $e $r))))
+            $r)))))
 
 ; The variables of S below level N.
 (= (kernel:up-to $n $s)
    (case $s
      (((cons (Free $m $_x) $outer) (if (< $m $n) $s (kernel:up-to $n $outer))) ($_ ()))))
 
-(= (kernel:without-lets $s $e)
+(= (kernel:without-lets $s $es $o $e)
    (case (kernel:parts (kernel:form $e))
-     (((Parts Let 1 $_t $_b) (kernel:chain $s () 0 $e))
-      ((Parts $kind 0 $a $b)
-       (let* (($c (kernel:expanded $s $a)) ($d (kernel:expanded $s $b)))
-         (kernel:node (kernel:whole $kind $c $d))))
-      ((Parts $kind 1 $a $b)
-       (let* (($n (kernel:above $s)) ($x (kernel:node (Local $n (kernel:expanded $s $a)))))
-         (kernel:over $kind (cons $x ())
-                      (kernel:expanded (cons (Free $n $x) $s) (kernel:open $b (cons $x ())))))))))
-
-; Lets inside lets. The loose variables of E stand for the values ES, which have the number O.
-(= (kernel:chain $s $es $o $e)
-   (case (kernel:form $e)
-     (((Let $t $b)
-       (let* (((Typed $a $v) (kernel:form $t)) ($c (kernel:expanded $s (kernel:filled $es $o $a)))
-              ($w (kernel:expanded $s (kernel:filled $es $o $v)))
+     (((Parts Let 1 $t $b)
+       (let* (((Typed $a $v) (kernel:form $t)) ($c (kernel:expand $s $es $o $a))
+              ($w (kernel:expand $s $es $o $v))
               ($claims (get-state &kernel:claims)) ($all (cons (Claim $s $w $c) $claims))
               ($_ (change-state! &kernel:claims $all)))
-         (kernel:chain $s (cons $w $es) (kernel:pair $w $o) $b)))
-      ($_ (kernel:expanded $s (kernel:filled $es $o $e))))))
+         (kernel:expand $s (cons $w $es) (kernel:pair $w $o) $b)))
+      ((Parts $kind 0 $a $b)
+       (let* (($c (kernel:expand $s $es $o $a)) ($d (kernel:expand $s $es $o $b)))
+         (kernel:node (kernel:whole $kind $c $d))))
+      ((Parts $kind 1 $a $b)
+       (let* (($n (kernel:above $s)) ($x (kernel:node (Local $n (kernel:expand $s $es $o $a))))
+              ($inner (cons (Free $n $x) $s)))
+         (kernel:over $kind (cons $x ())
+                      (if (== $o 0)
+                          (kernel:expand $inner () 0 (kernel:open $b (cons $x ())))
+                          (kernel:expand $inner (cons $x $es) (kernel:pair $x $o) $b))))))))
 
 ; The same as (kernel:open E ES), for a list with the number O.
 (= (kernel:filled $es $o $e)

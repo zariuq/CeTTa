@@ -1302,9 +1302,10 @@ static bool actionvec_push_unique(CettaLpNativeActionVec *actions,
     uint32_t i;
     bool same_key_seen = false;
 
-    for (i = 0; i < actions->len; i++) {
-        CettaLpNativeAction *cur = &actions->data[i];
-        if (cur->state != state || cur->token_idx != token_idx)
+    /* The table is filled state by state: this state's actions come last. */
+    for (i = actions->len; i > 0u && actions->data[i - 1u].state == state; i--) {
+        CettaLpNativeAction *cur = &actions->data[i - 1u];
+        if (cur->token_idx != token_idx)
             continue;
         if (cur->kind == kind && cur->value == value)
             return true;

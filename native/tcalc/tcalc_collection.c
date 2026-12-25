@@ -2,6 +2,7 @@
 
 #include "tcalc_binder.h"
 #include "tcalc_derivation.h"
+#include "tcalc_digits.h"
 #include "tcalc_formation.h"
 #include "tcalc_term_memo.h"
 
@@ -36,6 +37,18 @@ const TcCollectionLaw *tc_collection_law(const TcCollectionLaw *laws, size_t cou
     for (size_t i = 0; i < count; ++i)
         if (laws[i].head == head) return &laws[i];
     return NULL;
+}
+
+/* Whether a number has no value but itself: its digits are no carriers, and the program has no law about them. */
+static bool plain_digits(const TcTerms *terms, const ProgramView *program) {
+    TcTerm digit[3];
+    if (!tc_digits_constructors(terms, digit)) return false;
+    for (int i = 1; i < 3; ++i)
+        if (tc_builtin_collection_kind(terms, digit[i]) != TC_NOT_COLLECTION) return false;
+    if (!program) return true;
+    for (size_t i = 0; i < program->collections; ++i)
+        if (tc_digits_name(terms, program->collection[i].head)) return false;
+    return !tc_digits_name(terms, program->cancellation.outer);
 }
 
 static uint32_t carrier_width(const TcTerms *terms, TcTerm value, TcTerm head) {
@@ -894,8 +907,9 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
             --*remaining;
             if (!search) {
-                result = plain && subject < program->carrier_free_count &&
-                         program->carrier_free[subject] ? subject : tc_memo_get(&assembled, subject);
+                result = (plain && subject < program->carrier_free_count && program->carrier_free[subject]) ||
+                         (tc_is_number(terms, subject) && plain_digits(terms, program)) ?
+                             subject : tc_memo_get(&assembled, subject);
                 if (result) {
                     subject = 0;
                     continue;
@@ -1236,9 +1250,11 @@ TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollecti
 uint8_t *tc_carrier_free_terms(const TcTerms *terms) {
     uint8_t *plain = calloc(terms->nodes, sizeof(*plain));
     if (!plain) return NULL;
+    bool digits = plain_digits(terms, NULL);
     for (size_t i = 1; i < terms->nodes; ++i) {
         const TcNode *node = &terms->node[i];
         if (node->kind == TC_RECYCLED_NODE || !node->ground || node->binding) continue;
+        if (tc_is_number(terms, (TcTerm)i)) { plain[i] = digits; continue; }
         if (node->kind == TC_EXPRESSION && node->length) {
             const TcTerm *children = terms->item + node->start;
             if (tc_binder_tag(terms, (TcTerm)i) != TC_SYNTAX || tc_free_name(terms, (TcTerm)i) ||

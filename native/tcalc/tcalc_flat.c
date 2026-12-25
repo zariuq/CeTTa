@@ -149,7 +149,7 @@ static bool flat_decide(Explorer *x, uint32_t rule, const FlatPlan *plan) {
     for (uint32_t i = 0; i < total; i++) {   /* each selected atom's items, then 0 */
         const TcNode *n = node_of(x->terms, occurrence_atom(x->pick[i]));
         for (uint32_t c = 0; c < FLAT_ITEMS; c++)
-            x->flat_words[FLAT_ITEMS * i + c] = c < n->length ? x->terms->item[n->start + c] : 0;
+            x->flat_words[FLAT_ITEMS * i + c] = c < n->length ? term_item(x->terms, (size_t)n->start + c) : 0;
         premise[i] = FLAT_ITEMS * i;
     }
     uint64_t verdict = x->how.flat(x->flat_words, (size_t)FLAT_ITEMS * total, premise, total,
@@ -233,7 +233,8 @@ static bool flat_start(Explorer *x) {
  * cache; appended terms retain their ids. No binding-dependent value is kept.
  * Failure to prepare an optimization leaves the ordinary solver available. */
 static void resident_prepare(TcProgram *p) {
-    if (!cetta_kernel_batch || p->prepared_count==p->rules || p->rules>SIZE_MAX/sizeof(FlatPlan)) return;
+    /* A batch reads the items of an atom where they lie, and there a number has none for its half. */
+    if (!cetta_kernel_batch || p->terms->digits || p->prepared_count==p->rules || p->rules>SIZE_MAX/sizeof(FlatPlan)) return;
     FlatPlan *grown=realloc(p->prepared,p->rules*sizeof *grown);
     if (!grown) return;
     p->prepared=grown;

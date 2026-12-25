@@ -1,0 +1,62 @@
+true
+true
+(3 4)
+(3 4)
+(3)
+(3)
+8
+8
+((1 2) (0 2))
+((1 2) (0 2))
+(3 4)
+(3 4)
+(2 4)
+(2 4)
+((pair (one 1) (got 2)) (pair 2 (got 2)))
+((pair (one 1) (got 2)) (pair 2 (got 2)))
+2
+2
+(caught (type_error evaluable (/ x 0)))
+(caught (type_error evaluable (/ x 0)))
+((2 3) (3 4))
+((2 3) (3 4))
+()
+()
+(2)
+(2)
+()
+()
+(pair 1 1)
+()
+()
+(pair 1 1)
+()
+()
+(pair 1 1)
+(fits)
+(fits)
+(pair 2 2)
+(pair (3 4) 8)
+(pair (3 4) 8)
+(two 2)
+(two 2)
+((got 1) (got 2))
+((got 1) (got 2))
+24
+24
+24
+24
+(7 8)
+(7 8)
+7
+7
+24
+24
+(7 8)
+(7 8)
+()
+()
+dense
+(TensorData i64 (2) ((0 2) (1 10)))
+(TensorData i64 (2) ((0 2) (1 4)))
+(tensor:layout (unknown 2))

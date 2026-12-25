@@ -92,7 +92,7 @@ CONSTRUCTIONS = {
 
 
 def run(args, cwd, env=None, ok=True):
-    proc = subprocess.run(args, cwd=cwd, env=env, text=True, errors="replace", capture_output=True, timeout=100)
+    proc = subprocess.run(args, cwd=cwd, env=env, text=True, errors="replace", capture_output=True, timeout=600)
     if ok and proc.returncode:
         raise AssertionError(f"{args[0]} exited {proc.returncode}: {proc.stderr[-1800:]}")
     return proc

@@ -1,0 +1,167 @@
+Checking that a proof file of Metamath Zero proves its specification
+====================================================================
+
+  cetta --no-results --lang petta tools/check_mm0_spec.metta \
+        [--budget N] PROGRAM SPECIFICATION PROOFS [SPECIFICATION PROOFS]...
+
+SPECIFICATION is a specification file of Metamath Zero (.mm0), such as
+examples/peano.mm0 of the MM0 repository, and PROOFS a proof file written as
+plain text (.mmu), such as examples/peano.mmu. PROGRAM is the definition of
+MM0's logic, compiled to a program of Transform (docs/mm0_check.txt).
+
+Whoever wants to know what is proved reads the specification: its axioms, its
+definitions and its theorems. The proof file need not be read. What it has
+beside the specification is checked, too, and has to be marked as local.
+
+What is asked
+-------------
+
+lib/mm0_spec_source.metta reads the specification, statement by statement, by
+the grammar langdef/mm0/Mm0Syntax.module. A statement import "FILE"; stands
+for the statements of this file, which is looked for from the folder of the
+file that has the import. They are read once, where the first import is.
+
+lib/mm0_math.metta reads the formulas, by the delimiters, notations and
+coercions that are declared before them.
+
+lib/mm0_spec_session.metta compares. The proof file has to declare what the
+specification declares, in the same order, and nothing more except what it
+marks as local. The same are
+
+  sorts                 with the same name and the same properties
+  terms, definitions    with the same name, variables and type. A definition
+                        has the same value, too, or any value if the
+                        specification does not give it
+  axioms, theorems      with the same name, variables, hypotheses and
+                        conclusion. An axiom is not a theorem
+
+where two variables are the same if both are bound or both are not, and they
+have the same sort and depend on the same variables. The names of variables
+and hypotheses may be others, and a dummy variable of a definition counts only
+if the value mentions it.
+
+Then lib/mm0_session.metta checks all declarations of the proof file and its
+proofs, also what is local. docs/mm0_check.txt says how, and in which places
+the logic is less strict than MM0's own verifier.
+
+What a verdict means
+--------------------
+
+There is one line for each pair of files:
+
+  ((SPECIFICATION PROOFS)
+   (Checked VERDICT (asked M) (specified S) (theorems T) (axioms A) (defs D)))
+
+The specification has S declarations. The numbers behind it are those of the
+proof file. The exit status is that of the worst line:
+
+  0  (Accepted N)              all N declarations of the proof file are right,
+                               and it proves the specification
+
+  1  (Refused (specification LINE) WHY)
+                               the statement at this line of the specification
+                               is wrong, or the proof file ends without it,
+                               (Missing KIND NAME). If it does not parse, then
+                               (NoParse N COLUMN (expected ...)) or
+                               (NoToken N COLUMN) says where, as in
+                               docs/mm0_check.txt. Number, Formula and Text are
+                               any number, any formula and any text between
+                               quotation marks
+     (Refused (specification FILE LINE) WHY)
+                               the same in a file that is imported
+     (Refused LINE NAME WHY)   the declaration NAME at this line of the proof
+                               file is wrong as docs/mm0_check.txt says, or it
+                               is not the one of the specification:
+                               (Expected KIND NAME PLACE) if another one is
+                               next there, (Differs PART PLACE) if this part
+                               of it is another one, or NotSpecified
+
+  2  Nothing is known: (Limit ..), (Undecided ..), or (NotRead PLACE WHAT) for
+     something that is not read here, for instance (NoText N COLUMN): this byte
+     of line N is no text in UTF-8
+
+  3  There is no verdict: (NoProgram WHY), (NoFile FILE WHY),
+     (NoAnswer LINE NAME), or NoAnswer
+
+lib/mm0_spec_session.metta and lib/mm0_math.metta explain each reason. Status
+1 is a refusal only if its line is there: cetta ends with 1, too, when it
+cannot write its output or cannot read the command.
+
+Where this differs from MM0's own programs
+------------------------------------------
+
+What a specification may say is written in mm0.md, and as a formal definition
+in examples/mm0.mm0. Three programs of the MM0 repository read it: mm0-hs,
+mm0-c and mm0-rs. They do not agree on everything, and mm0.md allows a program
+to read less than all. A formula must not mean something else here than it
+means to them. So a text is accepted if mm0.md allows it and the programs that
+take it agree on what it says. It is refused if none of them takes it, or if
+mm0.md excludes it. What is left is not read (status 2):
+
+  a constant that begins a notation   mm0.md has both readings. mm0-hs takes
+  and is also a variable or a term    the variable, the others the notation
+  a token with a right delimiter      mm0-hs ends the token behind the
+  that is not its end, as )a          delimiter, mm0-c does not
+  a value that begins with --         it is a comment for mm0-c
+  a notation that begins with an      mm0-hs has them, mm0.md, mm0-c and
+  argument, or has an associativity   mm0-rs do not
+  a notation that leaves out an       mm0-hs and mm0-c have them, mm0-rs does
+  argument, or has it twice           not
+  operators of one level that go to   mm0-hs has all this, mm0-c does not
+  different sides, a level of more
+  than 65529, a parenthesis as a
+  constant
+  a coercion between other sorts      mm0-c has them, mm0-hs does not
+  than those of its term
+  an operator behind an expression    mm0.md has no such formula, and the
+  of a level that is too low for it   programs do not look at the level
+  delimiters that are letters or      mm0.md excludes them, mm0-hs and mm0-c
+  digits                              have them
+  a binder without a variable, as     it declares nothing for the programs,
+  (: $ a $)                           though it looks like a hypothesis
+  {_: s}                              a bound variable for mm0-c, and one that
+                                      is not bound for mm0-hs
+  (._: s), {h: $ a $}, two binders    only one of mm0-hs and mm0-c has them
+  with one name
+  an axiom or a theorem with the      mm0-hs takes a theorem with any name,
+  name of another one, or of a term   mm0-c one with the name of a term
+  characters that nobody sees,        mm0-hs and mm0-c allow them in comments
+  except spaces and ends of lines
+  input and output                    they are about programs, not proofs
+
+A type that depends on variables is read in the specification, but not in the
+proof file (docs/mm0_check.txt).
+
+Some texts are accepted although one of the programs refuses them. mm0-hs does
+not take arrows in the type of a definition or of a notation, other names for
+the arguments of a notation than its term has, and a dummy variable in a
+definition without a value. And all three miss some ways of more than one
+coercion, if the coercions are not declared one after the other. An import is
+no part of mm0.md: MM0's tools join the files before the programs read them.
+
+Some are refused although one of the programs takes them, since mm0.md
+excludes them: the properties of a sort in another order or twice, and a level
+that begins with 0 (mm0-c), and dummy variables of a strict sort (mm0-c, if
+the value does not mention them) or of a free one (mm0-hs).
+
+Letters of all alphabets can stand in a formula, as in MM0. Nothing warns of a
+constant that looks like another one.
+
+What a verdict rests on
+-----------------------
+
+On what docs/mm0_check.txt says, and on the three files above, which read the
+specification and compare it. An error in the reading of a formula can lead to
+a wrong acceptance only if the proof file has the same wrong expression there.
+
+Performance
+-----------
+
+  peano.mm0 and peano.mmu   200 declarations, 2,646 theorems
+                            495 G instructions  273 MiB
+  peano.mmu alone           481 G instructions  256 MiB
+
+verifier.mm0, the largest specification among MM0's examples with 1,313
+declarations in five files, is read in 28 G instructions, less than 5 s.
+
+make test-mm0-computed-kernel tests this, too.

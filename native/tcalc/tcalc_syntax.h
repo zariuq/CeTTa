@@ -95,7 +95,7 @@ typedef struct {
     TcBackend backend;
     TcObserve observe;
     RunSchedule schedule;
-    uint64_t budget;
+    uint64_t budget, again;
     uint32_t *region;   /* rule indices; owned, free() it */
     uint32_t regions;
     TcJudgments *judgments;
@@ -126,6 +126,8 @@ void tc_judgments_free(TcJudgments *judgments);
 int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
 int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
                         const TcJudgmentStore *host, FILE *out, FILE *err);
+/* Writes for each inference and each question of a program with sorts whether the steps by it are checked. */
+int tc_judgments_plans(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
 
 /* A program that has been read and answers one operation after the other. It
  * keeps tables of terms, to which entries are only added, and lines. A line is
@@ -171,6 +173,11 @@ typedef struct {
  * status where the declarations of the program do not hold. */
 TcJudgmentSession *tc_judgment_session_open(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
                                             const TcJudgmentStore *host, FILE *out, FILE *err, int *status);
+/* Nobody but the session keeps a term that is made in the table of the program from now on. Then the session drops, before
+ * an operation, those that it does not need any more: when the terms take twice as many bytes as after the last time, and
+ * at least LEAST. With 0 that is before each operation. A term that an operation has told, as the label of a submission, is
+ * known until the next one. Without this call nothing is dropped. */
+void tc_session_drops_terms(TcJudgmentSession *session, size_t least);
 void tc_judgment_session_close(TcJudgmentSession *session);
 bool tc_session_terms(TcJudgmentSession *session, TcText table, TcText first, TcText entries, uint64_t *next,
                       TcSyntaxError *error);
@@ -201,8 +208,8 @@ bool tc_session_submit(TcJudgmentSession *session, TcText table, TcText judgment
 void tc_session_print_label(const TcJudgmentSession *session, TcTerm label, FILE *out);
 /* Writes what the line says, or `none`. */
 bool tc_session_line(TcJudgmentSession *session, TcText label, FILE *out, TcSyntaxError *error);
-/* Writes the atoms of the store. */
-bool tc_session_facts(TcJudgmentSession *session, FILE *out);
+/* Writes the atoms of the store. The exit status, with the reason in `err` if they cannot be read. */
+int tc_session_facts(TcJudgmentSession *session, FILE *out, FILE *err);
 /* A question, a command, or one of the operations above as a form:
  *   (terms TABLE FIRST ENTRY ...) (release TABLE NUMBER ...)
  *   (given LABEL STATEMENT) (extend CONSTRUCTOR (STATEMENT ...))

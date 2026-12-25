@@ -13,11 +13,16 @@ With lean:check-authored a program runs the language definition of Lean,
 compiled to Transform, on an export. The answer is data and issues no
 theorem. See Qualification below.
 
-tools/check_lean_export.metta checks an export by the definition of Lean's
-logic, which is compiled to a program of Transform. Neither of the two
-checkers above has a part in it. See docs/lean_export_check.txt.
-tools/check_dedukti.metta does the same for Dedukti files. See
-docs/dedukti_check.txt.
+Five MeTTa programs check files by the definition of a logic, which is
+compiled to a program of Transform (make proof-checkers). The machine that
+runs it knows no logic, and the checkers above have no part in it:
+
+  Lean           tools/check_lean_export.metta  docs/lean_export_check.txt
+  Dedukti        tools/check_dedukti.metta      docs/dedukti_check.txt
+  Megalodon      tools/check_megalodon.metta    docs/megalodon_check.txt
+  HOL Light      tools/check_hol_light.metta    docs/hol_light_check.txt
+  Metamath Zero  tools/check_mm0.metta          docs/mm0_check.txt
+                 tools/check_mm0_spec.metta     docs/mm0_spec_check.txt
 
 Examples from the checkout
 --------------------------
@@ -58,6 +63,12 @@ What the checkers do
               recursor can have a checked equation that cannot fire
               because the major premise's family lacks large elimination.
 
+              Lean checks a nested type by means of a copy of each type
+              that it is nested in, and refuses a block in which another
+              type or constructor has the name of such a copy, for
+              example _nested.List_1. This checker makes no copies and
+              accepts such a block.
+
               The 4.38 rules also change conversion and make a quotient
               of a proposition a type. The first field of a string gives
               its UTF-8 bytes. The first field of a byte array gives its
@@ -79,6 +90,13 @@ What the checkers do
               --root selects the declaration for --explain. Dependencies
               describe that declaration. The input digest covers the
               complete accepted export. A - input reads standard input.
+              Names are written with dots between their components and
+              with digits for a number. The anonymous name is
+              [anonymous]. A string stands between « and » if it is
+              empty, could be read in another way or has a character
+              that does not show. There » and \ are written twice, and
+              such a character by its code, for example \u{0}. --root
+              reads the same form.
               Each new declaration extends the checked prefix atomically.
               The default work allowance renews at each admission.
               An explicit --steps allowance covers the entire input.
@@ -140,8 +158,9 @@ false since U can be one.
 Direct PeTTa evaluation of Lean expressions
 -------------------------------------------
 
-The reference library reads a Lean export from standard input. Run it
-from the checkout with a work allowance per judgment.
+The reference library reads a Lean export from standard input, in the
+format 3.1.0 only, the one of Lean 4.36. Run it from the checkout with
+a work allowance per judgment.
 
   ./cetta --lang petta --no-results -e '!(import! &self "lib/lean_packets.metta") !(lean:propose 300000)' < proof.ndjson
 
@@ -377,6 +396,30 @@ intended question. Run tests/lean/check_scopes.py with the CeTTa binary
 to compare the full declaration bodies with unsplit exports, including
 theorem proofs and recursor equations.
 
+Compact Lean exports
+--------------------
+
+  ./cetta --lang lean --emit-leanb proof.leanb proof.ndjson
+  ./cetta --lang lean --profile open proof.leanb
+
+The first command writes the records of an export in a binary form, which
+takes about a twelfth of the bytes. It reads the export as a check does,
+and what it cannot read gives no file. It proves nothing. The second
+command checks the compact file, and its answer is the one for the
+export. A line in this answer is the number of the record, which is its
+line in the export. The input digest belongs to the file that was read.
+
+A record says which earlier entries it mentions for the last time. So the
+checker keeps only what is still needed, also from a pipe, where it has
+to keep every entry of an export in lines. The hashes in the file find
+damage. They say nothing about who wrote it, and the checker trusts
+nothing in it. native/lean/lean_qdag.h describes the form. To compare the
+two forms of further exports with a second reader, name the files or
+their directories after the binary. For every 10,000 records it takes
+about a second and 140 MB of memory.
+
+  ./cetta --no-results --lang petta tests/lean/check_compact.metta ./cetta proof.ndjson
+
 Lean receipts
 -------------
 
@@ -433,8 +476,33 @@ and run commands. The entry reads the path in $IN and uses open
 policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
 
+  python3 tools/qualify_proof_checker.py TESTS/good TESTS/bad --jobs 4 -- \
+    ./cetta --quiet --lang lean --profile open
+
+runs the entry over the Arena's test files, which are right in TESTS/good
+and wrong in TESTS/bad. See the next section.
+
 Qualification
 -------------
+
+  python3 tools/qualify_proof_checker.py RIGHT WRONG [--suffix S] \
+    [--jobs N] [--seconds N] [--rows FILE] -- COMMAND...
+
+runs a checker over all files with the suffix S in the folder RIGHT and in
+the folder WRONG. It counts what the checker says, accepted, refused,
+undecided or something else, with the reasons, and names the files where
+this is not what the folder says. COMMAND is any checker that takes the
+file as its last argument. These are the commands for the definitions that
+are compiled to Transform (make proof-checkers):
+
+  Lean     ./cetta --no-results --lang petta \
+             tools/check_lean_export.metta runtime/checkers/lean.tcalc
+           over the files of the Arena, TESTS/good and TESTS/bad
+  Dedukti  ./cetta --no-results --lang petta \
+             tools/check_dedukti.metta runtime/checkers/dedukti.tcalc
+           with --suffix .dk over tests/OK and tests/KO of Dedukti. Some
+           files of KO are wrong only with the options that its test suite
+           gives. docs/dedukti_check.txt says where the two differ
 
   make test-lean-standalone test-proof-hosts
   make test-proof-documents LEAN_ARENA_SUITE=path/to/extracted/suite

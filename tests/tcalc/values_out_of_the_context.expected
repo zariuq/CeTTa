@@ -28,6 +28,4 @@
 (evidence 2 step (parents 1) (proof (scope (sorts "T") (lam (prove "R" ("known") ~> ("value" ^0) (witness (rewrite "Known" (at) ("value" ^0) (premises (judgment 1)))))))))
 (evidence 3 reached-known (parents 2))
 (queried reached answered)
-(evidence 1 assumption (parents))
-(evidence 2 step (parents 1) (proof (scope (sorts "T" "T") (lam (lam (prove "R" ("known") ~> ("value" ^0) (witness (rewrite "Known" (at) ("value" ^0) (premises (judgment 1))))))))))
 (queried reached refused)

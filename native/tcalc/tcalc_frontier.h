@@ -36,12 +36,23 @@ typedef struct {
 /* What a list of inferences says about its questions: which inferences can
  * answer one, and what its answers can depend on. Who asks several questions
  * over a list keeps it between them, and then it is found once. The list can
- * grow behind its end: the next question takes in what has come. What stands in
- * it already must not change, nor may the list grow while a question is open. */
+ * grow behind its end: the next question takes in what has come. Where it gets
+ * shorter the index has to be told before anything else comes in that place.
+ * What stands in the list must not change, nor may the list itself while a
+ * question is open. */
 typedef struct TcInferenceIndex TcInferenceIndex;
 /* NULL without memory. */
 TcInferenceIndex *tc_inference_index_new(void);
 void tc_inference_index_free(TcInferenceIndex *index);
+/* Of the first `before` inferences only the first `count` are left. */
+void tc_inference_index_shorten(TcInferenceIndex *index, size_t count, size_t before);
+
+/* In place of an inference, see `only_answers`. No replay takes such a step. */
+#define TC_INFERENCE_NOT_KEPT (SIZE_MAX - 1)
+
+/* In place of an inference: the answer is computed, see `computed`. The step has no premises, and a replay computes the
+ * answer again. */
+#define TC_CALL_COMPUTED (SIZE_MAX - 2)
 
 /* The terms of a judgment are values: each collection has its canonical
  * form. A claim that is to be computed keeps its written form, in which
@@ -77,6 +88,8 @@ typedef struct {
     /* In a schematic question, distinct inputs can still coincide at
      * an instance. Check stability on the resolved operands. */
     tr_verdict (*apart)(void *data, tr_term left, tr_term right, size_t *work);
+    /* If this is given, a replay asks so only in the steps that are marked here. */
+    const bool *apart_at;
     /* The sorts that an inference declares for its parameters, each as a
      * term of the parameters before it. False: they cannot be told. */
     bool (*parameter_sorts)(void *data, size_t rule, tr_term *sorts);
@@ -89,6 +102,16 @@ typedef struct {
      * its outer list behind it and states the last assumption. Without this
      * view terms are not checked for formation. */
     tr_verdict (*asks)(void *data, const TcFormationStep *step, size_t *work, uint32_t *number);
+    /* Whether the text of this inference shows that it keeps the sorts. Then a
+     * question that is formed and asks nothing gets only such answers from it,
+     * and its premises ask only such questions, as long as its values are found
+     * by matching and no answer that it cites asks anything. None of these steps
+     * has to be checked. The answer can turn from yes to no during a run, so it
+     * counts where the step is taken.
+     * `asks_nothing` is the number for a step that asks nothing. Without this
+     * view every step is checked. */
+    bool (*keeps_sorts)(void *data, size_t rule);
+    uint32_t asks_nothing;
     /* The output of a question that has nothing to return. One such answer is
      * enough. With zero every question keeps all its answers. */
     tr_term nothing;
@@ -97,17 +120,40 @@ typedef struct {
      * one of those that the question has without this. Where another one could
      * have led elsewhere, a miss is no refutation. */
     bool (*first)(void *data, uint32_t judgment);
+    /* The units of a second search, for a question that is still open when the one for first answers has ended, or zero
+     * for none. It takes every answer, and the outermost question alone ends with its first one. It has no more units
+     * than are left, and what it does not decide stays open, with the answers of both. */
+    size_t again;
     /* The units that this inference may use before the later ones for the same
      * question are taken, or zero for no limit. What it has begun is laid
      * aside then and goes on later: this decides the order of the work, never
      * whether there is an answer. Only where the first answer is enough. */
     size_t (*allowance)(void *data, size_t rule);
+    /* Questions that are answered without an inference. ADMITTED with the only answer, REFUSED if there is none,
+     * BUDGET_EXHAUSTED at a limit, which the context names (tr_ctx_limit), and NO_VERDICT for a question that is left to
+     * the inferences. This says how an answer is found and nothing else: the inferences derive the same one. NULL: there
+     * are no such questions. */
+    tr_verdict (*computed)(void *data, uint32_t judgment, tr_term input, size_t *work, tr_term *output);
+    /* Whether questions of this judgment are, and an answer that is found so can have this value in one of its places.
+     * Where something else is expected of the answer, the inferences alone answer the question and all that it leads
+     * to. `by_inferences` says this of the outermost question. */
+    bool (*computes)(void *data, uint32_t judgment, tr_term value);
+    bool by_inferences;
     /* The question of a premise gets names of its own and keeps of its context
      * what it can reach. The same question in another context, or below other
      * names, is then asked once. The steps of the derivation have these names:
      * who reads them takes the names under which they are cited with the
      * report (tc_query_take_scopes). */
     bool own_names;
+    /* Nothing is taken for granted that a shorter way could tell: every step is
+     * looked at by itself, and every question goes through the queue. Without
+     * an `index` it also finds out by itself what it needs of the inferences. */
+    bool step_by_step;
+    /* The caller reads of the report the verdict and the answers of the outermost question. Then the search writes no
+     * other steps, and keeps a few words of each answer. The steps of these answers do not say on what they rest, so
+     * they cannot be replayed, and one that does not tell its inference has TC_INFERENCE_NOT_KEPT in its place. A
+     * producer that asks questions can read the proofs of the answers: with one of these all steps are written. */
+    bool only_answers;
     /* The index of the inferences that the caller keeps for all questions over
      * them. Without it each question makes its own. */
     TcInferenceIndex *index;

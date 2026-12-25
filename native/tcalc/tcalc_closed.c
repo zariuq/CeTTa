@@ -3,9 +3,15 @@
  * A scheme is translated once into two lists of parts. Those of a match stand in the order in which a walk
  * from the root meets them, those of a fill in the order in which the terms are made: arguments first.
  * A scheme that is large when it is written out can have few different parts. The lists of such a one have each
- * part once and say where it stands again. The same term has to stand there, whatever the variables are. */
+ * part once and say where it stands again. The same term has to stand there, whatever the variables are.
+ *
+ * The solver has read the schemes. Closed terms are read and made in the table alone. The node of a term says what
+ * form it has, how far its indices reach, and whether an application or a name is in it. Most terms of a search are
+ * never looked at by a solver, so nothing is kept for one until it is (tr_term_of). */
 #include "tcalc_closed.h"
+#include "tcalc_binder.h"
 #include "tcalc_memory.h"
+#include "tcalc_records.h"
 #include "tcalc_solver_internal.h"
 
 #include <stdio.h>
@@ -16,9 +22,12 @@ typedef enum {
   SAME,     /* this very term */
   OPENED,   /* a name that the inference has opened */
   VARIABLE, /* a variable alone */
-  FORM,     /* an operation at `count` arguments */
-  BINDER,   /* an abstraction */
+  HEADED,   /* in a match: an expression that begins with `what`, with `count` terms behind it. Also a tuple whose
+               first field is always the same */
+  FIELDS,   /* in a match: any other tuple of `count` */
   APPLIED,  /* in a match: a variable at arguments, see `application` */
+  MADE,     /* in a fill: the expression of the last `count` terms made */
+  TUPLE,    /* in a fill: the tuple of them */
   COMPUTED, /* in a fill: a variable at the last `count` terms made */
   UNDER,    /* in a fill: a variable at the `count` innermost bound variables */
   KEEP,     /* the term of the part that follows, in a fill the last one made, gets the place `what` */
@@ -27,7 +36,7 @@ typedef enum {
 
 typedef struct {
   uint32_t kind;
-  uint32_t what; /* the term, or the number of the name, the variable, the operation or the application */
+  uint32_t what; /* the term, or the number of the name, the variable or the application */
   uint32_t count;
 } part;
 
@@ -54,12 +63,10 @@ typedef struct {
   uint32_t round, value;
 } slot;
 
-/* A term that is made again with other leaves: its next part, and where the new parts begin. */
+/* A term that is made again with other leaves, and its next item. */
 typedef struct {
   tr_term term;
-  uint32_t below, next, count;
-  size_t made;
-  bool changed;
+  uint32_t below, next; /* so many binders are around its items */
 } rewriting;
 
 /* A part of a match that is left for the end: a variable at arguments, and the term in its place. */
@@ -70,6 +77,9 @@ typedef struct {
 
 struct TcClosed {
   tr_ctx *ctx;
+  TcTerms *terms;                       /* its table */
+  tr_term lambda, apply, index, name;   /* the marks of the binding forms, once the table has one */
+  tr_term comma;                        /* the name of a tuple */
   scheme *schemes; /* none has the number 0 */
   size_t nschemes, scheme_cap;
   part_list parts;
@@ -79,8 +89,6 @@ struct TcClosed {
   size_t natoms, atom_cap;
   slot *numbers; /* of the schemes, by their terms */
   size_t number_cap;
-  uint8_t *applies; /* by operation: 1 applies its first argument to the others, 2 does not, 0 is not known */
-  size_t applies_cap;
   uint8_t *normal; /* by term: 1 nothing in it can be computed, 2 something can, 0 is not known */
   size_t normal_cap;
   slot *memo;
@@ -94,6 +102,8 @@ struct TcClosed {
   size_t step_cap;
   tr_term *named; /* the atoms of a pattern where it is read */
   size_t named_cap;
+  tr_term *items; /* of an expression that is made, or the arguments that a solver reads */
+  size_t item_cap;
   later *waiting;
   size_t nwaiting, waiting_cap;
   uint32_t *taken; /* the variables that have got their value in this match */
@@ -102,11 +112,15 @@ struct TcClosed {
   size_t kept_cap;
 };
 
-/* A scheme with more parts than this is no written one: its equal parts are looked for. */
+/* A scheme with more parts than MOST_PARTS is no written one: its equal parts are looked for. In a term with more than a
+ * FEW parts to be made again, equal ones are made once. */
 #ifndef TC_CLOSED_MOST_PARTS
 #define TC_CLOSED_MOST_PARTS (1 << 16)
 #endif
-enum { MOST_PARTS = TC_CLOSED_MOST_PARTS, LOOSE_UNKNOWN = 65535 };
+#ifndef TC_CLOSED_FEW_PARTS
+#define TC_CLOSED_FEW_PARTS 128
+#endif
+enum { MOST_PARTS = TC_CLOSED_MOST_PARTS, FEW = TC_CLOSED_FEW_PARTS };
 
 static void *resize(void *p, size_t count, size_t size) {
   void *q = tc_memory(p, count, size);
@@ -149,6 +163,7 @@ TcClosed *tc_closed_new(tr_ctx *ctx) {
   TcClosed *c = calloc(1, sizeof *c);
   if (!c) tc_out_of_memory();
   c->ctx = ctx;
+  c->terms = tr_ctx_table(ctx);
   tc_closed_clear(c);
   return c;
 }
@@ -160,13 +175,13 @@ void tc_closed_free(TcClosed *c) {
   free(c->applications);
   free(c->atoms);
   free(c->numbers);
-  free(c->applies);
   free(c->normal);
   free(c->memo);
   free(c->stack);
   free(c->made);
   free(c->steps);
   free(c->named);
+  free(c->items);
   free(c->waiting);
   free(c->taken);
   free(c->kept);
@@ -174,6 +189,7 @@ void tc_closed_free(TcClosed *c) {
 }
 
 void tc_closed_clear(TcClosed *c) {
+  c->lambda = c->apply = c->index = c->name = c->comma = TR_NONE;
   c->nschemes = 0;
   PUSH(c->schemes, c->nschemes, c->scheme_cap, (scheme){0});
   c->parts.count = c->napplications = c->natoms = 0;
@@ -234,45 +250,108 @@ static void memo_put(TcClosed *c, tr_term term, uint32_t below, tr_term value) {
   slot_put(c->memo, c->memo_cap, (slot){(uint64_t)term << 32 | below, c->round, value});
 }
 
-/* Terms. */
+/* Terms. Each binding form is an expression with a mark at its head. An operation stands before its arguments, and
+ * alone it is a symbol. A tuple is its fields alone: its name stands before them only where the first field is a
+ * symbol, which would be read as an operation otherwise. */
 
-static bool is_application(TcClosed *c, tr_term term) {
-  if (tr_term_kind(c->ctx, term) != TR_APP) return false;
-  uint32_t operation = tr_term_symbol(c->ctx, term);
-  note_room(&c->applies, &c->applies_cap, (size_t)operation + 1);
-  if (!c->applies[operation]) c->applies[operation] = strcmp(tr_symbol_name(c->ctx, operation), "@apply") ? 2 : 1;
-  return c->applies[operation] == 1;
+static const TcNode *node_of(const TcClosed *c, tr_term term) { return &c->terms->node[term]; }
+
+/* What stands at the head of an expression, and any item of one. The last item of a number is made where it is looked
+ * at, and then no address changes. */
+static tr_term head_of(const TcClosed *c, const TcNode *n) { return c->terms->item[n->start]; }
+static tr_term item_of(const TcClosed *c, const TcNode *n, uint32_t i) { return tc_read_item(c->terms, (size_t)n->start + i); }
+
+static void make_marks(TcClosed *c) {
+  c->lambda = tc_binding(c->terms, TC_BINDER_LAMBDA);
+  c->apply = tc_binding(c->terms, TC_BINDER_APPLY);
+  c->index = tc_binding(c->terms, TC_BINDER_INDEX);
+  c->name = tc_binding(c->terms, TC_BINDER_NAME);
 }
 
-/* The table keeps the number of binders that a term needs around it only up to a bound. If the number of a term is
- * known, those of its parts are known as well. */
-static bool bound_known(const tr_ctx *ctx, tr_term term) { return tr_term_loose(ctx, term) < LOOSE_UNKNOWN; }
+/* As long as the table has no binding form there is none to be known. */
+static void know_marks(TcClosed *c) {
+  if (!c->lambda && c->terms->has_binding) make_marks(c);
+  if (!c->comma) c->comma = tc_symbol(c->terms, ",", 1);
+}
+
+/* An abstraction, a bound variable or a name, each of which is its mark and one term. */
+static bool is_form(const TcClosed *c, const TcNode *n, tr_term mark) {
+  return n->kind == TC_EXPRESSION && n->length == 2 && head_of(c, n) == mark;
+}
+
+static bool is_application(const TcClosed *c, tr_term term) {
+  const TcNode *n = node_of(c, term);
+  return n->kind == TC_EXPRESSION && n->length && head_of(c, n) == c->apply;
+}
+
+static uint64_t number_of(const TcClosed *c, const TcNode *form) { return (uint64_t)node_of(c, item_of(c, form, 1))->value; }
+
+static tr_term made_of(TcClosed *c, tr_term first, tr_term second) {
+  return first && second ? tc_expression(c->terms, (tr_term[]){first, second}, 2) : TR_NONE;
+}
+
+static tr_term numbered(TcClosed *c, tr_term mark, uint64_t number) {
+  return made_of(c, mark, tc_integer(c->terms, (int64_t)number));
+}
+
+/* These terms behind another one. */
+static tr_term headed(TcClosed *c, tr_term head, const tr_term *terms, uint32_t count) {
+  if (!head) return TR_NONE;
+  ROOM(c->items, c->item_cap, (size_t)count + 1);
+  c->items[0] = head;
+  if (count) memcpy(c->items + 1, terms, count * sizeof *terms);
+  return tc_expression(c->terms, c->items, count + 1);
+}
+
+static tr_term tuple_of(TcClosed *c, const tr_term *fields, uint32_t count) {
+  if (count && fields[0] && node_of(c, fields[0])->kind == TC_SYMBOL) return headed(c, c->comma, fields, count);
+  return tc_expression(c->terms, fields, count);
+}
+
+/* Whether the term is a tuple of so many fields, of which there is one at least. They are its last items. */
+static bool has_fields(const TcClosed *c, const TcNode *n, uint32_t count) {
+  if (n->kind != TC_EXPRESSION || n->length < count) return false;
+  if (n->length > count) return n->length == count + 1 && head_of(c, n) == c->comma;
+  uint8_t first = node_of(c, head_of(c, n))->kind;
+  return first != TC_SYMBOL && first != TC_BINDING;
+}
+
+/* Whether the table has counted how many binders a term needs around it. Then it has done so for its parts. */
+static bool bound_known(const TcNode *n) {
+  return (n->binder_flags & (TC_INFO_KNOWN | TC_INFO_RANGE_HIGH)) == TC_INFO_KNOWN;
+}
 
 /* Whether no index of the term belongs to a binder further out than so many. */
-static bool bound_within(const tr_ctx *ctx, tr_term term, uint32_t binders) {
-  return bound_known(ctx, term) && tr_term_loose(ctx, term) <= binders;
+static bool bound_within(const TcNode *n, uint32_t binders) { return bound_known(n) && n->loose <= binders; }
+
+/* The form that the table has noted for a term with its bound: an abstraction or a bound variable. */
+static bool noted_form(const TcNode *n, unsigned form) { return (n->binder_flags & TC_INFO_EDIT_MASK) == form; }
+
+/* False only for a term without an application. */
+static bool can_apply(const TcNode *n) {
+  return (n->binder_flags & (TC_INFO_KNOWN | TC_INFO_HAS_APPLICATION)) != TC_INFO_KNOWN;
 }
 
 /* Whether nothing in the term can be computed: no abstraction is applied, and no application is applied again. Each
  * term gets its note once, whichever term it was looked at for. */
 static bool normal(TcClosed *c, tr_term root) {
-  tr_ctx *ctx = c->ctx;
-  if (tr_term_is_rigid(ctx, root)) return true;
-  note_room(&c->normal, &c->normal_cap, tr_ctx_terms(ctx) + 1);
+  if (!can_apply(node_of(c, root))) return true;
+  note_room(&c->normal, &c->normal_cap, c->terms->nodes);
   size_t count = 0;
   if (!c->normal[root]) PUSH(c->made, count, c->made_cap, root);
   while (count) {
     size_t before = count;
     tr_term t = c->made[count - 1];
-    uint32_t arity = tr_term_arity(ctx, t);
+    const TcNode *n = node_of(c, t);
+    uint32_t length = n->kind == TC_EXPRESSION ? n->length : 0;
     uint8_t note = 1;
     if (is_application(c, t)) {
-      tr_term head = arity < 2 ? TR_NONE : tr_term_arg(ctx, t, 0);
-      if (!head || tr_term_kind(ctx, head) == TR_LAM || is_application(c, head)) note = 2;
+      tr_term head = length > 2 ? item_of(c, n, 1) : TR_NONE;
+      if (!head || is_form(c, node_of(c, head), c->lambda) || is_application(c, head)) note = 2;
     }
-    for (uint32_t i = 0; note == 1 && i < arity; ++i) {
-      tr_term argument = tr_term_arg(ctx, t, i);
-      if (tr_term_is_rigid(ctx, argument)) continue;
+    for (uint32_t i = 0; note == 1 && i < length; ++i) {
+      tr_term argument = item_of(c, n, i);
+      if (!can_apply(node_of(c, argument))) continue;
       if (c->normal[argument] == 2) note = 2;
       else if (!c->normal[argument]) PUSH(c->made, count, c->made_cap, argument);
     }
@@ -283,53 +362,79 @@ static bool normal(TcClosed *c, tr_term root) {
   return c->normal[root] == 1;
 }
 
-/* What stands in the place of a term, or TR_NONE if its parts have to be looked at. `failed` if nothing can. */
-typedef tr_term (*new_leaf)(TcClosed *c, const void *data, tr_term term, uint32_t below, bool *failed);
-
-/* The term made again from these parts. What is applied in it may have become an abstraction. */
-static tr_term made_again(TcClosed *c, tr_term term, const tr_term *parts) {
-  tr_ctx *ctx = c->ctx;
-  if (tr_term_kind(ctx, term) == TR_LAM) return tr_lam(ctx, parts[0]);
-  if (is_application(c, term) && parts[0] != tr_term_arg(ctx, term, 0))
-    return tr_beta_reduce(ctx, parts[0], parts + 1, tr_term_arity(ctx, term) - 1);
-  return tr_app(ctx, tr_term_symbol(ctx, term), parts);
+/* What a head at arguments is: one application with those that the head has already, or what the solver computes for
+ * an abstraction. */
+static tr_term at_arguments(TcClosed *c, tr_term head, const tr_term *arguments, uint32_t count) {
+  const TcNode *n = node_of(c, head);
+  if (!count) return head;
+  if (is_form(c, n, c->lambda)) {
+    ROOM(c->items, c->item_cap, count);
+    for (uint32_t i = 0; i < count; ++i)
+      if (!(c->items[i] = tr_term_of(c->ctx, arguments[i]))) return TR_NONE;
+    head = tr_term_of(c->ctx, head);
+    return head ? tr_beta_reduce(c->ctx, head, c->items, count) : TR_NONE;
+  }
+  uint32_t own = is_application(c, head) ? n->length : 2;
+  ROOM(c->items, c->item_cap, (size_t)own + count);
+  c->items[0] = c->apply;
+  if (own == 2) c->items[1] = head;
+  if (is_application(c, head)) memcpy(c->items, c->terms->item + n->start, own * sizeof *c->items);
+  memcpy(c->items + own, arguments, count * sizeof *arguments);
+  return tc_expression(c->terms, c->items, own + count);
 }
 
-/* The term with other leaves. It looks at each part once for each number of binders around it, and has a stack of
- * its own: neither shared nor deep terms are a danger. TR_NONE if a leaf has failed, or without memory. */
-static tr_term with_leaves(TcClosed *c, tr_term root, new_leaf leaf, const void *data, bool *failed) {
-  tr_ctx *ctx = c->ctx;
-  tr_term out = leaf(c, data, root, 0, failed);
+/* Whether a term stays below so many binders, as the table shows without looking at its parts. */
+typedef bool (*staying)(const TcClosed *c, const void *data, tr_term term, uint32_t below);
+
+/* What stands in the place of another term, or TR_NONE if its parts have to be looked at. `failed` if nothing can. */
+typedef tr_term (*new_leaf)(TcClosed *c, const void *data, tr_term term, uint32_t below, bool *failed);
+
+/* The expression made again from these parts. What is applied in it may have become an abstraction. */
+static tr_term made_again(TcClosed *c, tr_term term, const tr_term *parts, uint32_t count) {
+  const TcNode *n = node_of(c, term);
+  if (parts[0] == c->apply && parts[1] != item_of(c, n, 1)) return at_arguments(c, parts[1], parts + 2, count - 2);
+  return parts[0] == head_of(c, n) ? tc_expression(c->terms, parts, count) : tuple_of(c, parts, count);
+}
+
+/* The term with other leaves. In a term with more than a FEW parts each one is looked at once for each number of
+ * binders around it, and the walk has a stack of its own: neither shared nor deep terms are a danger. TR_NONE if a
+ * leaf has failed, or without memory. It is written out for each kind of leaf, since most items stay as they are and
+ * to find that out is most of the work. The items of a number stay, so none of them is read here. */
+static inline __attribute__((always_inline)) tr_term with_leaves(TcClosed *c, tr_term root, staying stays, new_leaf leaf,
+                                                                 const void *data, bool *failed) {
+  size_t nsteps = 0, first = 0, met = 0; /* the new items of the term at hand stand in `made` from `first` on */
+  tr_term out = stays(c, data, root, 0) ? root : leaf(c, data, root, 0, failed);
   if (out || *failed) return out;
-  size_t nsteps = 0, nmade = 0;
   memo_begin(c);
-  PUSH(c->steps, nsteps, c->step_cap, (rewriting){.term = root, .count = tr_term_arity(ctx, root)});
+  ROOM(c->made, c->made_cap, node_of(c, root)->length);
+  rewriting at = {.term = root, .below = noted_form(node_of(c, root), TC_INFO_EDIT_LAMBDA)};
   for (;;) {
-    rewriting *s = &c->steps[nsteps - 1];
-    if (s->next < s->count) {
-      tr_term argument = tr_term_arg(ctx, s->term, s->next);
-      uint32_t below = s->below + (tr_term_kind(ctx, s->term) == TR_LAM);
-      out = memo_get(c, argument, below);
+    const TcNode *n = node_of(c, at.term);
+    const tr_term *item = c->terms->item + n->start;
+    tr_term *made = c->made + first, inner = TR_NONE;
+    uint32_t count = n->length;
+    for (; at.next < count && stays(c, data, inner = item[at.next], at.below); ++at.next) made[at.next] = inner;
+    if (at.next < count) {
+      out = leaf(c, data, inner, at.below, failed);
+      if (*failed) return TR_NONE;
+      if (!out && ++met > FEW) out = memo_get(c, inner, at.below);
       if (!out) {
-        out = leaf(c, data, argument, below, failed);
-        if (*failed) return TR_NONE;
-        if (out && out != argument) memo_put(c, argument, below, out);
-      }
-      if (!out) {
-        PUSH(c->steps, nsteps, c->step_cap,
-             (rewriting){.term = argument, .below = below, .count = tr_term_arity(ctx, argument), .made = nmade});
+        PUSH(c->steps, nsteps, c->step_cap, at);
+        n = node_of(c, inner);
+        first += count;
+        ROOM(c->made, c->made_cap, first + n->length);
+        at = (rewriting){.term = inner, .below = at.below + noted_form(n, TC_INFO_EDIT_LAMBDA)};
         continue;
       }
     } else {
-      out = s->changed ? made_again(c, s->term, c->made + s->made) : s->term;
-      if (!out || nsteps == 1) return out;
-      memo_put(c, s->term, s->below, out);
-      nmade = s->made;
-      s = &c->steps[--nsteps - 1];
+      inner = at.term;
+      bool alike = made[0] == item[0] && made[0] != c->apply;
+      if (!(out = alike ? tc_expression(c->terms, made, count) : made_again(c, inner, made, count)) || !nsteps) return out;
+      at = c->steps[--nsteps];
+      first -= node_of(c, at.term)->length;
+      if (met > FEW) memo_put(c, inner, at.below, out);
     }
-    s->changed |= out != tr_term_arg(ctx, s->term, s->next);
-    ++s->next;
-    PUSH(c->made, nmade, c->made_cap, out);
+    c->made[first + at.next++] = out;
   }
 }
 
@@ -339,39 +444,46 @@ typedef struct {
   uint32_t count;
 } replacement;
 
-static tr_term replaced(TcClosed *c, const void *data, tr_term term, uint32_t below, bool *failed) {
+static inline __attribute__((always_inline)) bool not_replaced(const TcClosed *c, const void *data, tr_term term, uint32_t below) {
+  (void)data;
+  return bound_within(node_of(c, term), below);
+}
+
+static inline __attribute__((always_inline)) tr_term replaced(TcClosed *c, const void *data, tr_term term, uint32_t below,
+                                                              bool *failed) {
   const replacement *r = data;
-  (void)failed;
-  if (bound_within(c->ctx, term, below)) return term;
-  if (tr_term_kind(c->ctx, term) != TR_BVAR) return TR_NONE;
-  uint64_t index = tr_bvar_index(c->ctx, term);
-  if (index < below) return term;
-  index -= below;
-  if (index >= r->count) return tr_bvar(c->ctx, index - r->count + below);
-  return tr_shift_bvar(c->ctx, r->terms[r->count - 1 - index], (int32_t)below, 0);
+  const TcNode *n = node_of(c, term);
+  if (!noted_form(n, TC_INFO_EDIT_INDEX)) return TR_NONE;
+  uint64_t index = (uint64_t)(uint32_t)(n->loose - 1) - below; /* a variable needs one binder more than its number */
+  if (index >= r->count) return numbered(c, c->index, index - r->count + below);
+  tr_term value = r->terms[r->count - 1 - index];
+  if (!below || bound_within(node_of(c, value), 0)) return value;
+  value = tr_term_of(c->ctx, value);
+  if (value) value = tr_shift_bvar(c->ctx, value, (int32_t)below, 0);
+  *failed = !value;
+  return value;
 }
 
 /* A value at arguments, which can contain variables bound around the place. TR_NONE if there is still something
  * to compute in the end. */
 static tr_term applied(TcClosed *c, tr_term value, const tr_term *arguments, uint32_t count) {
-  tr_ctx *ctx = c->ctx;
   bool failed = false;
   replacement r = {arguments, 0};
-  for (; r.count < count && tr_term_kind(ctx, value) == TR_LAM; ++r.count) value = tr_term_arg(ctx, value, 0);
-  if (r.count) value = with_leaves(c, value, replaced, &r, &failed);
-  if (value && r.count < count) value = tr_beta_reduce(ctx, value, arguments + r.count, count - r.count);
+  for (const TcNode *n; r.count < count && is_form(c, n = node_of(c, value), c->lambda); ++r.count) value = item_of(c, n, 1);
+  if (r.count) value = with_leaves(c, value, not_replaced, replaced, &r, &failed);
+  if (value && r.count < count) value = at_arguments(c, value, arguments + r.count, count - r.count);
   return value && normal(c, value) ? value : TR_NONE;
 }
 
 /* The same at the innermost variables bound around the place. */
 static tr_term body_under(TcClosed *c, tr_term value, uint32_t count) {
-  tr_ctx *ctx = c->ctx;
   tr_term body = value;
   uint32_t i = 0;
-  for (; i < count && tr_term_kind(ctx, body) == TR_LAM; ++i) body = tr_term_arg(ctx, body, 0);
+  for (const TcNode *n; i < count && is_form(c, n = node_of(c, body), c->lambda); ++i) body = item_of(c, n, 1);
   if (i == count) return body;
   ROOM(c->named, c->named_cap, count);
-  for (i = 0; i < count; ++i) c->named[i] = tr_bvar(ctx, count - 1 - i);
+  for (i = 0; i < count; ++i)
+    if (!(c->named[i] = numbered(c, c->index, count - 1 - i))) return TR_NONE;
   return applied(c, value, c->named, count);
 }
 
@@ -379,22 +491,26 @@ static tr_term body_under(TcClosed *c, tr_term value, uint32_t count) {
 typedef struct {
   const tr_term *atoms;
   uint32_t count, least; /* the least of the names, UINT32_MAX without one */
+  TcNames *names;
 } abstraction;
+
+static bool not_abstracted(const TcClosed *c, const void *data, tr_term term, uint32_t below) {
+  const abstraction *a = data;
+  return bound_within(node_of(c, term), below) && (a->least == UINT32_MAX || tc_names_before(a->names, term, a->least));
+}
 
 static tr_term abstracted(TcClosed *c, const void *data, tr_term term, uint32_t below, bool *failed) {
   const abstraction *a = data;
-  tr_ctx *ctx = c->ctx;
-  if (bound_within(ctx, term, below) && tr_term_names(ctx, term) <= a->least) return term;
-  tr_kind kind = tr_term_kind(ctx, term);
-  if (kind != TR_BVAR && kind != TR_NAME) return TR_NONE;
-  uint64_t index = kind == TR_BVAR ? tr_bvar_index(ctx, term) : 0;
-  if (kind == TR_BVAR && index < below) return term;
+  const TcNode *n = node_of(c, term);
+  bool named = is_form(c, n, c->name);
+  if (!named && !is_form(c, n, c->index)) return TR_NONE;
+  uint64_t index = named ? 0 : number_of(c, n) - below;
   for (uint32_t i = 0; i < a->count; ++i) {
-    tr_term atom = a->atoms[i];
-    if (tr_term_kind(ctx, atom) == kind && (kind == TR_NAME ? atom == term : tr_bvar_index(ctx, atom) == index - below))
-      return tr_bvar(ctx, (uint64_t)below + a->count - 1 - i);
+    const TcNode *atom = node_of(c, a->atoms[i]);
+    if (named ? a->atoms[i] == term : is_form(c, atom, c->index) && number_of(c, atom) == index)
+      return numbered(c, c->index, (uint64_t)below + a->count - 1 - i);
   }
-  if (kind == TR_NAME) return term;
+  if (named) return term;
   *failed = true; /* a variable bound around the place, which a value cannot have */
   return TR_NONE;
 }
@@ -419,10 +535,9 @@ static bool name_seen(uint32_t name, void *data) {
   return opened >= l->place->opened || sees(l->place, l->variable, opened);
 }
 
-static bool names_seen(const TcClosed *c, const TcClosedPlace *place, uint32_t variable, tr_term value) {
-  if (!place->opened || tr_term_names(c->ctx, value) <= place->first) return true;
+static bool names_seen(const TcClosedPlace *place, uint32_t variable, tr_term value) {
   looking l = {place, variable};
-  return tr_term_visit_names(c->ctx, value, place->first, name_seen, &l);
+  return !place->opened || tc_names_visit(place->names, value, place->first, name_seen, &l);
 }
 
 /* The translation of a scheme. */
@@ -437,14 +552,17 @@ static bool leaf_part(const tr_ctx *ctx, tr_term t, part *p) {
   return true;
 }
 
-/* An operation or an abstraction. The operations with a meaning of their own are left to a solver. */
-static bool form_part(const tr_ctx *ctx, tr_term t, part *p) {
+/* Whether these operations read the form of a term with parts: it is an abstraction, or an operation that has no
+ * meaning of its own. */
+static bool plain_form(const tr_ctx *ctx, tr_term t) {
   tr_kind kind = tr_term_kind(ctx, t);
-  if (kind == TR_LAM) *p = (part){BINDER, 0, 1};
-  else if (kind == TR_APP && *tr_symbol_name(ctx, tr_term_symbol(ctx, t)) != '@')
-    *p = (part){FORM, tr_term_symbol(ctx, t), tr_term_arity(ctx, t)};
-  else return false;
-  return true;
+  return kind == TR_LAM || (kind == TR_APP && *tr_symbol_name(ctx, tr_term_symbol(ctx, t)) != '@');
+}
+
+/* What stands before the arguments of such a term, or TR_NONE for a tuple. */
+static tr_term written_head(const TcClosed *c, tr_term t) {
+  const TcNode *n = node_of(c, t);
+  return n->length > tr_term_arity(c->ctx, t) ? head_of(c, n) : TR_NONE;
 }
 
 static bool applies_variable(const tr_ctx *ctx, tr_term t) {
@@ -490,15 +608,17 @@ static void keep(places *kept, tr_term t, part_list *out) {
   slot_put(kept->slots, kept->cap, (slot){t, 1, ++kept->count});
 }
 
-/* Each list has every part as often as it stands in the scheme, up to MOST_PARTS, or with `kept` once. */
+/* Each list has every part as often as it stands in the scheme, up to MOST_PARTS, or with `kept` once. `depth` is
+ * how many terms wait at most when the list is gone through. */
 
-static bool match_parts(TcClosed *c, tr_term root, uint32_t number, part_list *out, places *kept) {
+static bool match_parts(TcClosed *c, tr_term root, uint32_t number, part_list *out, places *kept, size_t *depth) {
   tr_ctx *ctx = c->ctx;
   tr_term *todo = NULL;
   size_t count = 0, cap = 0;
   bool readable = true;
   PUSH(todo, count, cap, root);
   while (count && readable) {
+    if (count > *depth) *depth = count;
     tr_term t = todo[--count];
     part p;
     bool leaf = leaf_part(ctx, t, &p);
@@ -518,8 +638,13 @@ static bool match_parts(TcClosed *c, tr_term root, uint32_t number, part_list *o
         PUSH(c->atoms, c->natoms, c->atom_cap, tr_term_arg(ctx, t, i + 1));
       p = (part){APPLIED, (uint32_t)c->napplications, 0};
       PUSH(c->applications, c->napplications, c->application_cap, a);
-    } else if (form_part(ctx, t, &p)) {
-      for (uint32_t i = p.count; i-- > 0;) PUSH(todo, count, cap, tr_term_arg(ctx, t, i));
+    } else if (plain_form(ctx, t)) {
+      tr_term head = written_head(c, t);
+      uint32_t arity = tr_term_arity(ctx, t), first = 0;
+      part field;
+      if (!head && arity && leaf_part(ctx, tr_term_arg(ctx, t, 0), &field) && field.kind == SAME) head = field.what, first = 1;
+      p = (part){head ? HEADED : FIELDS, head, arity - first};
+      for (uint32_t i = arity; i-- > first;) PUSH(todo, count, cap, tr_term_arg(ctx, t, i));
     } else readable = false;
     if (readable) PUSH(out->items, out->count, out->cap, p);
     readable = readable && (kept || out->count <= MOST_PARTS);
@@ -528,20 +653,33 @@ static bool match_parts(TcClosed *c, tr_term root, uint32_t number, part_list *o
   return readable;
 }
 
-static bool fill_parts(TcClosed *c, tr_term root, part_list *out, places *kept) {
+/* A tuple can get its name when the values are there: if its first field is a variable, or one at arguments. */
+static bool can_be_named(const TcClosed *c, tr_term t) {
+  tr_term first = tr_term_arg(c->ctx, t, 0);
+  return tr_term_kind(c->ctx, first) == TR_LOCAL || is_application(c, first);
+}
+
+static void wait_more(size_t *waiting, size_t *depth) {
+  if (++*waiting > *depth) *depth = *waiting;
+}
+
+static bool fill_parts(TcClosed *c, tr_term root, part_list *out, places *kept, size_t *depth) {
   tr_ctx *ctx = c->ctx;
   typedef struct { tr_term term; bool complete; } visit;
   visit *todo = NULL;
-  size_t count = 0, cap = 0;
+  size_t count = 0, cap = 0, waiting = 0;
   bool readable = true;
   PUSH(todo, count, cap, (visit){root, false});
   while (count && readable) {
     visit v = todo[--count];
-    tr_term t = v.term;
+    tr_term t = v.term, head = TR_NONE;
     uint32_t first = 0;
     part p;
     bool leaf = leaf_part(ctx, t, &p);
-    if (!leaf && !v.complete && stands_again(kept, t, out)) continue;
+    if (!leaf && !v.complete && stands_again(kept, t, out)) {
+      wait_more(&waiting, depth);
+      continue;
+    }
     if (leaf) v.complete = true;
     else if (is_application(c, t)) {
       readable = applies_variable(ctx, t);
@@ -550,13 +688,22 @@ static bool fill_parts(TcClosed *c, tr_term root, part_list *out, places *kept) 
       p = (part){innermost ? UNDER : COMPUTED, tr_term_index(ctx, tr_term_arg(ctx, t, 0)), tr_term_arity(ctx, t) - 1};
       v.complete |= innermost;
       first = 1;
-    } else readable = form_part(ctx, t, &p);
+    } else if ((readable = plain_form(ctx, t))) {
+      head = written_head(c, t);
+      p = (part){head || !can_be_named(c, t) ? MADE : TUPLE, 0, tr_term_arity(ctx, t) + (head != 0)};
+    }
     if (!readable) break;
     if (v.complete) {
       PUSH(out->items, out->count, out->cap, p);
+      if (p.kind == MADE || p.kind == TUPLE || p.kind == COMPUTED) waiting -= p.count;
+      wait_more(&waiting, depth);
       if (kept && !leaf) keep(kept, t, out);
       readable = kept || out->count <= MOST_PARTS;
       continue;
+    }
+    if (head) {
+      PUSH(out->items, out->count, out->cap, (part){SAME, head, 0});
+      wait_more(&waiting, depth);
     }
     PUSH(todo, count, cap, (visit){t, true});
     for (uint32_t i = tr_term_arity(ctx, t); i-- > first;) PUSH(todo, count, cap, (visit){tr_term_arg(ctx, t, i), false});
@@ -580,13 +727,16 @@ uint32_t tc_closed_scheme(TcClosed *c, tr_term term) {
   if (known) return known - 1;
   uint32_t number = (uint32_t)c->nschemes;
   PUSH(c->schemes, c->nschemes, c->scheme_cap, (scheme){0});
+  know_marks(c);
   part_list match = {0}, fill = {0};
   places filled = {0}, matched = {0};
-  bool readable = fill_parts(c, term, &fill, NULL) && match_parts(c, term, number, &match, NULL);
+  size_t depth = 0;
+  bool readable = fill_parts(c, term, &fill, NULL, &depth) && match_parts(c, term, number, &match, NULL, &depth);
   if (!readable && (fill.count > MOST_PARTS || match.count > MOST_PARTS)) {
     fill.count = match.count = 0;
-    readable = fill_parts(c, term, &fill, &filled) && match_parts(c, term, number, &match, &matched);
+    readable = fill_parts(c, term, &fill, &filled, &depth) && match_parts(c, term, number, &match, &matched, &depth);
   }
+  ROOM(c->stack, c->stack_cap, depth + 1);
   if (readable)
     c->schemes[number] = (scheme){.match = keep_parts(c, &match), .fill = keep_parts(c, &fill),
                                   .nmatch = match.count, .nfill = fill.count,
@@ -602,102 +752,108 @@ uint32_t tc_closed_scheme(TcClosed *c, tr_term term) {
 
 /* The two operations. */
 
+/* There is room for all variables of the scheme. */
 static void take(TcClosed *c, const TcClosedPlace *place, uint32_t variable, tr_term value) {
   place->values[variable] = value;
-  PUSH(c->taken, c->ntaken, c->taken_cap, variable);
+  c->taken[c->ntaken++] = variable;
 }
 
 /* The value with which a variable at a pattern is this term. OPEN if there are several. */
-static TcClosedAnswer solution(TcClosed *c, const application *a, const TcClosedPlace *place, tr_term term,
-                               tr_term *value) {
-  tr_ctx *ctx = c->ctx;
+static __attribute__((noinline)) TcClosedAnswer solution(TcClosed *c, const application *a, const TcClosedPlace *place,
+                                                         tr_term term, tr_term *value) {
   if (a->innermost) {
-    if (!bound_within(ctx, term, a->count)) return TC_CLOSED_NO;
+    if (!bound_within(node_of(c, term), a->count)) return TC_CLOSED_NO;
   } else {
     ROOM(c->named, c->named_cap, a->count);
-    abstraction over = {c->named, a->count, UINT32_MAX};
+    abstraction over = {c->named, a->count, UINT32_MAX, place->names};
     for (uint32_t i = 0; i < a->count; ++i) {
       tr_term atom = c->atoms[a->atoms + i];
-      if (tr_term_kind(ctx, atom) == TR_FRESH) {
-        uint32_t name = tr_term_index(ctx, atom);
+      if (tr_term_kind(c->ctx, atom) == TR_FRESH) {
+        uint32_t name = tr_term_index(c->ctx, atom);
         if (name >= place->opened || sees(place, a->variable, name)) return TC_CLOSED_OPEN;
         name += place->first;
         if (name < over.least) over.least = name;
-        atom = tr_name(ctx, name);
+        if (!(atom = numbered(c, c->name, name))) return TC_CLOSED_OPEN;
       }
       c->named[i] = atom;
     }
     bool failed = false;
-    term = with_leaves(c, term, abstracted, &over, &failed);
+    term = with_leaves(c, term, not_abstracted, abstracted, &over, &failed);
     if (!term) return failed ? TC_CLOSED_NO : TC_CLOSED_OPEN;
   }
-  if (!names_seen(c, place, a->variable, term)) return TC_CLOSED_NO;
+  if (!names_seen(place, a->variable, term)) return TC_CLOSED_NO;
   /* n x, where x is the last of the new variables: n is a value as well, if it has no x in it */
-  uint32_t arity = tr_term_arity(ctx, term);
   if (!place->one_arity && is_application(c, term)) {
-    tr_term last = tr_term_arg(ctx, term, arity - 1);
-    if (tr_term_kind(ctx, last) == TR_BVAR && !tr_bvar_index(ctx, last)) return TC_CLOSED_OPEN;
+    const TcNode *n = node_of(c, term), *last = node_of(c, item_of(c, n, n->length - 1));
+    if (is_form(c, last, c->index) && !number_of(c, last)) return TC_CLOSED_OPEN;
   }
-  for (uint32_t i = 0; i < a->count; ++i) term = tr_lam(ctx, term);
+  for (uint32_t i = 0; i < a->count; ++i) term = made_of(c, c->lambda, term);
   *value = term;
   return term ? TC_CLOSED_YES : TC_CLOSED_OPEN;
 }
 
 /* Go through the scheme and the term together. NO at the first place where they differ, and otherwise YES or, if
  * something waits for the values of the others, OPEN. */
-static TcClosedAnswer compare(TcClosed *c, scheme s, const TcClosedPlace *place, tr_term root) {
-  tr_ctx *ctx = c->ctx;
-  size_t count = 0;
+static TcClosedAnswer compare(TcClosed *c, scheme s, const TcClosedPlace *place, tr_term t) {
+  const TcTerms *terms = c->terms;
+  const part *p = c->parts.items + s.match, *end = p + s.nmatch;
+  tr_term *top = c->stack;
   ROOM(c->kept, c->kept_cap, s.places);
-  PUSH(c->stack, count, c->stack_cap, root);
-  for (size_t i = s.match; i < s.match + s.nmatch; ++i) {
-    part p = c->parts.items[i];
-    tr_term t = c->stack[--count];
-    switch (p.kind) {
+  ROOM(c->taken, c->taken_cap, s.nmatch);
+  for (;;) {
+    const TcNode *n = terms->node + t;
+    if (p->kind == HEADED) {
+      if (n->kind != TC_EXPRESSION || n->length != p->count + 1) return TC_CLOSED_NO;
+      const tr_term *item = terms->item + n->start;
+      uint32_t behind = p->count;
+      if (*item != p->what) return TC_CLOSED_NO;
+      if (behind) {
+        for (; behind > 2; --behind) *top++ = item[behind];
+        if (behind == 2) *top++ = item[2];
+        t = behind == 2 ? item[1] : item_of(c, n, 1); /* only an expression of two items can be a number */
+        ++p;
+        continue;
+      }
+    } else if (p->kind == VARIABLE) {
+      tr_term known = place->values[p->what];
+      if (known ? known != t : !bound_within(n, 0) || !names_seen(place, p->what, t)) return TC_CLOSED_NO;
+      if (!known) take(c, place, p->what, t);
+    } else switch (p->kind) {
     case SAME:
-      if (t != p.what) return TC_CLOSED_NO;
+      if (t != p->what) return TC_CLOSED_NO;
       break;
     case OPENED:
-      if (tr_term_kind(ctx, t) != TR_NAME || tr_term_index(ctx, t) != place->first + p.what) return TC_CLOSED_NO;
+      if (!is_form(c, n, c->name) || number_of(c, n) != (uint64_t)place->first + p->what) return TC_CLOSED_NO;
       break;
-    case VARIABLE: {
-      tr_term known = place->values[p.what];
-      if (known ? known != t : tr_term_loose(ctx, t) || !names_seen(c, place, p.what, t)) return TC_CLOSED_NO;
-      if (!known) take(c, place, p.what, t);
-      break;
-    }
-    case FORM:
-      if (tr_term_kind(ctx, t) != TR_APP || tr_term_symbol(ctx, t) != p.what) return TC_CLOSED_NO;
-      ROOM(c->stack, c->stack_cap, count + p.count);
-      for (uint32_t j = p.count; j-- > 0;) c->stack[count++] = tr_term_arg(ctx, t, j);
-      break;
-    case BINDER:
-      if (tr_term_kind(ctx, t) != TR_LAM) return TC_CLOSED_NO;
-      c->stack[count++] = tr_term_arg(ctx, t, 0);
+    case FIELDS:
+      if (!has_fields(c, n, p->count)) return TC_CLOSED_NO;
+      for (uint32_t i = p->count; i > 0; --i) *top++ = item_of(c, n, n->length - p->count + i - 1);
       break;
     case KEEP:
-      c->kept[p.what] = t;
-      ++count;
-      break;
+      c->kept[p->what] = t;
+      ++p;
+      continue;
     case AGAIN:
-      if (t != c->kept[p.what]) return TC_CLOSED_NO;
+      if (t != c->kept[p->what]) return TC_CLOSED_NO;
       break;
     default: {
-      application a = c->applications[p.what];
+      const application *a = &c->applications[p->what];
       tr_term value = TR_NONE;
       TcClosedAnswer found = TC_CLOSED_OPEN;
-      if (a.pattern && !place->values[a.variable]) found = solution(c, &a, place, t, &value);
+      if (a->pattern && !place->values[a->variable]) found = solution(c, a, place, t, &value);
       if (found == TC_CLOSED_NO) return TC_CLOSED_NO;
-      if (found == TC_CLOSED_YES) take(c, place, a.variable, value);
-      else PUSH(c->waiting, c->nwaiting, c->waiting_cap, (later){p.what, t});
+      if (found == TC_CLOSED_YES) take(c, place, a->variable, value);
+      else PUSH(c->waiting, c->nwaiting, c->waiting_cap, (later){p->what, t});
     }
     }
+    if (++p == end) return c->nwaiting ? TC_CLOSED_OPEN : TC_CLOSED_YES;
+    t = *--top;
   }
-  return c->nwaiting ? TC_CLOSED_OPEN : TC_CLOSED_YES;
 }
 
 TcClosedAnswer tc_closed_match(TcClosed *c, uint32_t number, const TcClosedPlace *place, tr_term value) {
-  if (!number || !bound_known(c->ctx, value) || !normal(c, value)) return TC_CLOSED_OPEN;
+  know_marks(c);
+  if (!number || !bound_known(node_of(c, value)) || !normal(c, value)) return TC_CLOSED_OPEN;
   c->nwaiting = c->ntaken = 0;
   TcClosedAnswer answer = compare(c, c->schemes[number], place, value);
   if (answer == TC_CLOSED_OPEN) answer = TC_CLOSED_YES;
@@ -714,42 +870,57 @@ TcClosedAnswer tc_closed_match(TcClosed *c, uint32_t number, const TcClosedPlace
   return answer;
 }
 
+bool tc_closed_read_values(TcClosed *c, const TcClosedPlace *place) {
+  for (size_t i = 0; i < c->ntaken; ++i) {
+    tr_term *value = &place->values[c->taken[i]];
+    if (!(*value = tr_term_of(c->ctx, *value))) return false;
+  }
+  return true;
+}
+
 TcClosedAnswer tc_closed_fill(TcClosed *c, uint32_t number, const TcClosedPlace *place, tr_term *out,
                               uint32_t *missing) {
-  tr_ctx *ctx = c->ctx;
   scheme s = c->schemes[number];
-  size_t count = 0;
   *out = TR_NONE;
   *missing = UINT32_MAX;
   if (!number) return TC_CLOSED_OPEN;
   ROOM(c->kept, c->kept_cap, s.places);
-  for (size_t i = s.fill; i < s.fill + s.nfill; ++i) {
-    part p = c->parts.items[i];
-    tr_term t = TR_NONE;
-    if (p.kind == KEEP) {
-      c->kept[p.what] = c->stack[count - 1];
+  tr_term *top = c->stack;
+  for (const part *p = c->parts.items + s.fill, *end = p + s.nfill; p < end; ++p) {
+    tr_term t = p->what;
+    switch (p->kind) {
+    case SAME: break;
+    case OPENED:
+      if (p->what >= place->opened) return TC_CLOSED_OPEN;
+      if (!c->name) make_marks(c);
+      t = numbered(c, c->name, (uint64_t)place->first + p->what);
+      break;
+    case MADE:
+      top -= p->count;
+      t = tc_expression(c->terms, top, p->count);
+      break;
+    case TUPLE:
+      top -= p->count;
+      t = tuple_of(c, top, p->count);
+      break;
+    case KEEP:
+      c->kept[p->what] = top[-1];
       continue;
-    }
-    if (p.kind == VARIABLE || p.kind == UNDER || p.kind == COMPUTED) {
-      t = place->values[p.what];
+    case AGAIN: t = c->kept[p->what]; break;
+    default:
+      t = place->values[p->what];
       if (!t) {
-        *missing = p.what;
+        *missing = p->what;
         return TC_CLOSED_OPEN;
       }
-    }
-    if (p.kind == FORM || p.kind == BINDER || p.kind == COMPUTED) count -= p.count;
-    switch (p.kind) {
-    case SAME: t = p.what; break;
-    case OPENED: t = p.what < place->opened ? tr_name(ctx, place->first + p.what) : TR_NONE; break;
-    case FORM: t = tr_app(ctx, p.what, c->stack + count); break;
-    case BINDER: t = tr_lam(ctx, c->stack[count]); break;
-    case UNDER: t = body_under(c, t, p.count); break;
-    case COMPUTED: t = applied(c, t, c->stack + count, p.count); break;
-    case AGAIN: t = c->kept[p.what]; break;
-    default: break;
+      if (p->kind == UNDER) t = body_under(c, t, p->count);
+      if (p->kind == COMPUTED) {
+        top -= p->count;
+        t = applied(c, t, top, p->count);
+      }
     }
     if (!t) return TC_CLOSED_OPEN;
-    PUSH(c->stack, count, c->stack_cap, t);
+    *top++ = t;
   }
   *out = c->stack[0];
   return TC_CLOSED_YES;

@@ -1,0 +1,8 @@
+; The constant "next" is a function that can be applied. The steps of all inferences are checked.
+(native-binder lam)
+(telescope "z" (result "N"))
+(telescope "next" (result (Arrow "N" "N")))
+(object-signature)
+(mode at (in 0) (sorts "N"))
+(infer At (($m "N")) --- (at $m))
+(derive (at ("z")))

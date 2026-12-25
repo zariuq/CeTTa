@@ -89,6 +89,21 @@ LOOP_KEPT = """(= (loop $n) (if (== $n 0) done (case (car-atom (a b)) ((a (loop 
 !(let $r (loop {n}) $r)
 !(wrap (loop {n}))
 """
+# A pattern that binds a variable at each level.  The body has the value, and
+# a call without variables has nothing to tell about it to its caller.
+LOOP_BOUND = """(= (by-case $n) (if (== $n 0) done (case (car-atom (a b)) (($v (by-case (- $n 1)))))))
+(= (by-switch $n) (if (== $n 0) done (switch (car-atom (a b)) (($v (by-switch (- $n 1)))))))
+!(let $r (by-case {n}) $r)
+!(let $r (by-switch {n}) $r)
+"""
+# The expression around the loop has variables and is told what they are bound
+# to: each level runs under the same bindings, and holds nothing more.
+LOOP_UNDER = """(= (count $n $k) (if (== $n 0) $k (case (car-atom (a b)) (($v (count (- $n 1) (+ $k 1)))))))
+!(== {n} (case (car-atom (a b)) (($v (count {n} 0)))))
+!(chain (eval (count {n} 0)) $r (== $r {n}))
+!(let $r (case (car-atom (a b)) (($v (count {n} 0)))) (== $r {n}))
+!(== {n} (let ($v $w) (a b) (count {n} 0)))
+"""
 # An open call: its variable is passed down and bound at the bottom.
 LOOP_OPEN = """(= (loop $n $x) (if (== $n 0) (unify $x k $x no) (let $o (car-atom (a b)) (loop (- $n 1) $x))))
 !(loop {n} $q)
@@ -97,6 +112,8 @@ POSITIVE = (("python", LOOP_PY, "[done]\n"),
              ("car-atom", LOOP_CAR, "[done]\n"),
              ("typed", LOOP_TYPED, "[done]\n"),
              ("kept bindings", LOOP_KEPT, "[done]\n[done]\n"),
+             ("bound at each level", LOOP_BOUND, "[done]\n[done]\n"),
+             ("under a variable", LOOP_UNDER, "[True]\n" * 4),
              ("open call", LOOP_OPEN, "[k]\n"))
 
 # Each level keeps work after its child, on the canonical route.
@@ -192,7 +209,9 @@ def check_memory(binary):
                              f"without the rule {reference!r}")
     print("PASS: HE recursions whose levels end in a tail call hold the same "
           "frames at every depth and flat memory (Python, car-atom, typed, "
-          "kept bindings, an open call); levels with work left answer alike"
+          "kept bindings, variables bound at each level and around the "
+          "loop, an open call); "
+          "levels with work left answer alike"
           + ("" if not notes else " (" + "; ".join(notes) + ")"))
 
 
@@ -368,6 +387,9 @@ DEEP = (
 !(let $r (keep 300 a) $r)
 !(typed 2000)
 !(let $r (typed 2000) $r)
+!(pair $w (case (m n) ((($q $w) (loop 2000)))))
+!(pair $w (case (m n) ((($q $w) (open 2000 $w)))))
+!(pair $w (case (m n) ((($q $w) (keep 300 $q)))))
 """),
 )
 
@@ -383,7 +405,14 @@ TYPES = ("(-> Number Atom Atom)", "(-> Number Atom Symbol)", "(-> Number $t $t)"
 CONTEXTS = ("!{call}", "!(let $r {call} $r)", "!(let $r {call} ($r $q))",
             "!(wrap {call})", "!(collapse {call})", "!(collapse-bind {call})",
             "!(case {call} (($y (got $y))))", "!(superpose ({call} other))",
-            "!(nop {call})")
+            "!(nop {call})",
+            # The call runs under bindings of the expression around it.
+            "!(wrap (case (m n) ((($q $w) {call}))))",
+            "!(pair $w (case (m n) ((($q $w) {call}))))",
+            "!(let $r (case (m n) ((($q $w) {call}))) ($r $q $w))",
+            "!(collapse-bind (case (m n) ((($q $w) {call}))))",
+            "!(wrap (let ($q $w) (m n) {call}))",
+            "!(chain (eval {call}) $r (wrap $r))")
 
 
 def leaf_tail(rng):
@@ -417,7 +446,7 @@ def tail(rng, funcs, depth):
     if shape == 1:
         return f"(if {rng.choice(('True', '(== 1 1)', '(== $n 1)'))} {inner} {rng.choice(LEAVES)})"
     if shape == 2:
-        return f"(case {rng.choice(SOURCES)} ((a {inner}) ($_ {rng.choice(LEAVES)})))"
+        return f"(case {rng.choice(SOURCES)} (({rng.choice(('a', '$v'))} {inner}) ($_ {rng.choice(LEAVES)})))"
     if shape == 3:
         return f"(switch {rng.choice(SOURCES)} (($_ {inner})))"
     if shape == 4:

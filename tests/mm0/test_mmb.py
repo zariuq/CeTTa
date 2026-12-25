@@ -10,8 +10,10 @@ KNOWN_MM0C_DIFFERENCES with the reason.
     python3 tests/mm0/test_mmb.py runtime/native-mm0/mm0_check [--mm0c PATH]
 """
 import argparse
+import atexit
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1336,7 +1338,10 @@ def main():
     ap.add_argument("--keep", type=Path)
     args = ap.parse_args()
     native = [str(Path(args.native).resolve())]
-    work = args.keep or Path(tempfile.mkdtemp(prefix="mm0-cases-"))
+    work = args.keep
+    if work is None:
+        work = Path(tempfile.mkdtemp(prefix="mm0-cases-"))
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     failures = 0
     differences = []

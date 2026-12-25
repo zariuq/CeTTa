@@ -31,6 +31,7 @@ static frame *fork_frame(const tc_call_rule *rule, const frame *waiting) {
   frame *f = resize(NULL, 1, sizeof *f);
   *f = *waiting;
   f->asked = f->coming = 0;
+  f->all_there = false;
   f->before_there = f->after_there = f->before_own = f->after_own = NULL;
   f->tied = false;
   if (waiting->world) f->world = tr_state_fork_frame(waiting->world);
@@ -119,17 +120,24 @@ static void drop_frame(run *r, frame *f) {
   free_frame(f);
 }
 
-static void link_frame(run *r, frame *f, size_t asked) {
-  request *there = &r->requests[asked], *own = &r->requests[f->request];
-  f->asked = asked;
-  f->before_there = there->last_waiting;
-  if (there->last_waiting) there->last_waiting->after_there = f;
-  else there->waiting = f;
-  there->last_waiting = f;
+/* The frame is one of those of its question that wait. */
+static void link_own(run *r, frame *f) {
+  request *own = &r->requests[f->request];
   f->after_own = own->own;
   if (own->own) own->own->before_own = f;
   own->own = f;
   ++r->nwaiting;
+}
+
+static void link_frame(run *r, frame *f, size_t asked) {
+  request *there = &r->requests[asked];
+  f->asked = asked;
+  f->all_there = false;
+  f->before_there = there->last_waiting;
+  if (there->last_waiting) there->last_waiting->after_there = f;
+  else there->waiting = f;
+  there->last_waiting = f;
+  link_own(r, f);
 }
 
 static void untie_frame(run *r, frame *f) {
@@ -139,11 +147,14 @@ static void untie_frame(run *r, frame *f) {
 }
 
 static void unlink_frame(run *r, frame *f) {
-  request *there = &r->requests[f->asked], *own = &r->requests[f->request];
-  if (f->before_there) f->before_there->after_there = f->after_there;
-  else there->waiting = f->after_there;
-  if (f->after_there) f->after_there->before_there = f->before_there;
-  else there->last_waiting = f->before_there;
+  request *own = &r->requests[f->request];
+  if (!f->all_there) {
+    request *there = &r->requests[f->asked];
+    if (f->before_there) f->before_there->after_there = f->after_there;
+    else there->waiting = f->after_there;
+    if (f->after_there) f->after_there->before_there = f->before_there;
+    else there->last_waiting = f->before_there;
+  }
   if (f->before_own) f->before_own->after_own = f->after_own;
   else own->own = f->after_own;
   if (f->after_own) f->after_own->before_own = f->before_own;
@@ -198,10 +209,17 @@ static bool await(run *r, frame *f, size_t asked) {
   return false;
 }
 
+/* The question that can still have another answer for this frame, or NULL. */
+static request *not_ended(const run *r, const frame *f) {
+  if (f->all_there) return NULL;
+  request *q = &r->requests[f->asked];
+  return q->ended ? NULL : q;
+}
+
 /* The frame that goes on with an answer from the queue. The waiting one goes
  * itself if nothing else can come for it. */
 static frame *receiving_frame(run *r, frame *waiting) {
-  if (--waiting->coming || !r->requests[waiting->asked].ended) return copy_frame(r, waiting);
+  if (--waiting->coming || not_ended(r, waiting)) return copy_frame(r, waiting);
   unlink_frame(r, waiting);
   return waiting;
 }
@@ -249,11 +267,9 @@ static void stop_work(run *r, request *q) {
   while (q->own) {
     frame *f = q->own;
     unlink_frame(r, f);
-    const request *asked = &r->requests[f->asked];
-    if (!asked->ended) {
-      if (asked->waiting) r->doubtful_waiting = true;
-      else PUSH(r->orphans, r->norphans, r->orphan_cap, f->asked);
-    }
+    const request *asked = not_ended(r, f);
+    if (asked && asked->waiting) r->doubtful_waiting = true;
+    else if (asked) PUSH(r->orphans, r->norphans, r->orphan_cap, f->asked);
     if (!f->coming) { free_frame(f); continue; }
     clear_frame(f);
     f->dropped = true;
@@ -274,14 +290,14 @@ static void dismiss(run *r, const request *q) {
   }
 }
 
-static size_t next_rule(run *r, const request *q, size_t after);
+static size_t next_rule(run *r, uint32_t judgment, tr_term input, const tc_context *context, size_t after);
 
 static bool start_next(run *r, size_t id) {
   request *q = &r->requests[id];
   if (!q->next_rule) return false;
   size_t rule = q->next_rule - 1;
   push_entry(r, (work_item){.kind = ENTER_RULE, .request = id, .rule = rule});
-  q->next_rule = next_rule(r, q, q->next_rule);
+  q->next_rule = next_rule(r, q->judgment, q->input, q->context, q->next_rule);
   if (q->first && q->next_rule && r->views.allowance) set_limit(r, id, rule);
   return true;
 }
@@ -370,8 +386,10 @@ static bool mark_wanted(run *r, id_stack *todo, bool doubt) {
   while (todo->count) {
     const request *q = &r->requests[todo->items[--todo->count]];
     if (doubt && q->doubt) return true;
-    for (const frame *f = q->own; f; f = f->after_own)
-      if (!r->requests[f->asked].ended && r->requests[f->asked].round != WANTED(r)) mark(r, todo, f->asked, WANTED(r));
+    for (const frame *f = q->own; f; f = f->after_own) {
+      const request *asked = not_ended(r, f);
+      if (asked && asked->round != WANTED(r)) mark(r, todo, f->asked, WANTED(r));
+    }
   }
   return false;
 }

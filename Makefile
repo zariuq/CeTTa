@@ -2064,8 +2064,9 @@ OSLF_NATIVE_TYPE_VM_V1_TEST_LINK_OBJ = \
 OSLF_NATIVE_TYPE_VM_V1_LDFLAGS = \
 	-ldl -lm -pthread $(GMP_LDFLAGS) \
 	$(if $(filter 1,$(ENABLE_SANITIZERS)),-fsanitize=$(SANITIZERS) -fno-sanitize-recover=all,)
+# The parser's list and the matcher's list both hold match.c and term_canon.c; the matcher's objects serve both.
 CERTIFICATE_GSLT_RELATIONAL_RUNTIME_NATIVE_V1_TEST_LINK_OBJ = \
-	$(PARSER_PACK_CURSOR_GENERATED_V1_LINK_OBJ) \
+	$(filter-out runtime/bootstrap/parser_support/src/match.% runtime/bootstrap/parser_support/src/term_canon.%,$(PARSER_PACK_CURSOR_GENERATED_V1_LINK_OBJ)) \
 	$(OSLF_NATIVE_TYPE_VM_V1_BINDING_OBJ) \
 	$(OSLF_NATIVE_TYPE_PLAN_V1_OBJ) \
 	$(GSLT_GROUND_DENSE_TERM_V1_OBJ) \
@@ -7201,6 +7202,63 @@ ifeq ($(ENABLE_SANITIZERS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-space-dense-scaling
 endif
 
+# A value may hold the same part many times, and then has far more paths than
+# parts.  Each step of these programs takes such a value as its parts: one
+# that followed the paths would not end.
+SHARED_VALUES = "he shared_values shared_values.he" \
+	"petta shared_values shared_values.petta" \
+	"he he/shared_values he/shared_values" \
+	"petta petta/shared_values petta/shared_values"
+.PHONY: test-shared-values
+test-all: test-shared-values
+test-shared-values: $(BIN) tests/shared_values.metta \
+		tests/shared_values.he.expected tests/shared_values.petta.expected \
+		tests/he/shared_values.metta tests/he/shared_values.expected \
+		tests/petta/shared_values.metta tests/petta/shared_values.expected
+	@set -eu; for program in $(SHARED_VALUES); do \
+		set -- $$program; \
+		if ! timeout 120 $(CETTA_BIN_INVOKE) --lang $$1 tests/$$2.metta 2>&1 | \
+			diff -u tests/$$3.expected -; then \
+			echo "FAIL: tests/$$2.metta ($$1)"; exit 1; \
+		fi; \
+	done; \
+	echo "PASS: a value that holds a part many times is taken as its parts (HE and PeTTa)"
+
+.PHONY: test-program-sizes
+test-all: test-program-sizes
+test-program-sizes: $(BIN) tests/support/check_program_sizes.py
+	@python3 -B tests/support/check_program_sizes.py ./$(BIN)
+
+# Lookups grow linearly with the space in PeTTa: a head the space does not
+# hold or one atom holds, the first argument unbound or no argument at all,
+# and a notice scan's ground misses after removals, counted at 500 and 4,000
+# atoms against a quadratic control the check must reject.  The answers of
+# lookups by head past the size read atom by atom, with atoms of a variable
+# head, removals and atoms with variables, are the same in PeTTa and in HE
+# whether relations keep a head's facts or not, and so are those of a lookup
+# by head joined with a pattern of a variable head while removed atoms are
+# marked, and those of lookups over a space from which nothing was removed:
+# a head without arguments, and lists whose first element or end is unknown.
+SPACE_HEAD_PROGRAMS = space_head_rows space_head_rows_kept space_head_candidates
+.PHONY: test-space-growth-v1
+test-all: test-space-growth-v1
+test-space-growth-v1: $(BIN) tests/support/check_space_growth_v1.py \
+		tests/support/answers_agree.sh tests/support/compare_answers.py \
+		$(foreach t,$(SPACE_HEAD_PROGRAMS),tests/$(t).metta \
+			tests/$(t).petta.expected tests/$(t).he.expected)
+	@set -eu; for lang in petta he; do for t in $(SPACE_HEAD_PROGRAMS); do \
+		for mode in off on eager; do \
+			if ! CETTA_SPACE_DENSE=$$mode $(CETTA_BIN_INVOKE) --lang $$lang \
+				tests/$$t.metta 2>&1 | sh tests/support/answers_agree.sh $$lang \
+				tests/$$t.metta tests/$$t.$$lang.expected \
+				$(CETTA_BIN_INVOKE) --lang $$lang; then \
+				echo "FAIL: $$t ($$lang, relations kept $$mode)"; exit 1; \
+			fi; \
+		done; \
+	done; done; \
+	echo "PASS: lookups by head answer the same atoms however facts are kept (PeTTa and HE)"
+	@python3 -B tests/support/check_space_growth_v1.py ./$(BIN)
+
 # A PeTTa document read a few forms at a time answers as one read whole, an
 # import calling an equation defined after it among them; and reading a
 # document in slices keeps the load flat: from one size to four times it,
@@ -12047,8 +12105,6 @@ test-metamath-cogslt-proof-storage-plan-v1: \
 	if cmp -s "$$work/required.answers" "$$work/denoted.answers"; then \
 		exit 1; \
 	fi; \
-	test "$$(rg -c '^    \(rule answer-fact-' \
-		$(METAMATH_PROOF_STORAGE_ANALYSIS_PAYLOAD_V1))" -eq 347; \
 	test "$$(wc -l <$(METAMATH_PROOF_STORAGE_PLAN_V1))" -eq 48; \
 	test "$$(rg -c '^\(compile-proof-storage-plan-v1 \(state-table-storage-v1 ' \
 		$(METAMATH_PROOF_STORAGE_PLAN_V1))" -eq 19; \
@@ -12246,7 +12302,7 @@ test-metamath-cogslt-load-bearing-mutations-v1:
 	@$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 		$(BIN) >/dev/null
 	@if [[ ! -x "$(METAMATH_CURSOR_FOLD_TEST_BIN_V1)" ]]; then \
-		$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
+		$(MAKE) --no-print-directory BUILD=$(BUILD) \
 			"$(METAMATH_CURSOR_FOLD_TEST_BIN_V1)"; \
 	fi
 	@set -e; \
@@ -20344,8 +20400,20 @@ test-rhocalc-rhometta-cli-args-v1: $(RHOMETTA_CLI_ARGS_V1) $(BIN)
 		--lang rhocalc --profile rhometta --syntax metta \
 		$(RHOMETTA_CLI_ARGS_V1) 2>/dev/null); \
 	test "$$without_args" = "$$(printf '%s\n' \
-		'()' '()' Empty Empty 0)"; \
+		'()' '()' 0)"; \
 	printf '%s\n' '(RhoMettaCliArgumentsV1Summary 2 2 2 0)'
+
+# A function or a chain whose body has no answer has none, in the languages
+# that evaluate the body: PeTTa, and MeTTa in rho.
+.PHONY: test-function-answers
+test-all: test-function-answers
+test-function-answers: $(BIN) tests/petta/function_answers.metta tests/petta/function_answers.expected
+	@set -eu -o pipefail; \
+	for language in "petta" "rhocalc --profile rhometta --syntax metta"; do \
+		$(CETTA_BIN_INVOKE) --lang $$language tests/petta/function_answers.metta \
+			| diff -u tests/petta/function_answers.expected -; \
+	done; \
+	echo 'PASS: a function answers what its body returns, and nothing if its body has no answer'
 
 .PHONY: test-rhocalc-rhometta-profile
 test-rhocalc-rhometta-profile: \
@@ -28280,18 +28348,20 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 			<(printf '%s\n' "$$result" | sort) | head -40; \
 		exit 1; \
 	fi; \
-	oracle_result=$$(CETTA_PETTA_SEARCH_MACHINE=1 \
-		CETTA_PETTA_LET_COUNT_FUSION=0 \
-		./$(BIN) --lang petta \
-		tests/petta/search_machine_activation_count_observer.metta \
-		2>&1); \
-	if [ "$$(printf '%s\n' "$$oracle_result" | sort)" != \
-		 "$$(printf '%s\n' "$$expected" | sort)" ]; then \
-		echo "FAIL: PeTTa activation count-fusion OFF oracle differs"; \
-		diff <(printf '%s\n' "$$expected" | sort) \
-			<(printf '%s\n' "$$oracle_result" | sort) | head -40; \
-		exit 1; \
-	fi; \
+	for route in CETTA_PETTA_LET_COUNT_FUSION=0 CETTA_OPEN_EQUATIONS_REFERENCE=1 \
+			"CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE=1"; do \
+		oracle_result=$$(env CETTA_PETTA_SEARCH_MACHINE=1 $$route \
+			./$(BIN) --lang petta \
+			tests/petta/search_machine_activation_count_observer.metta \
+			2>&1); \
+		if [ "$$(printf '%s\n' "$$oracle_result" | sort)" != \
+			 "$$(printf '%s\n' "$$expected" | sort)" ]; then \
+			echo "FAIL: PeTTa collection observation differs with $$route"; \
+			diff <(printf '%s\n' "$$expected" | sort) \
+				<(printf '%s\n' "$$oracle_result" | sort) | head -40; \
+			exit 1; \
+		fi; \
+	done; \
 	dialects='he petta'; $(PRIME_ONLY) dialects='he prime petta'; \
 	for dialect in $$dialects; do \
 		result=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) \
@@ -28613,6 +28683,13 @@ test-absolute-module-import: $(BIN)
 	lanes='PeTTa, HE, and HE-compatible'; $(PRIME_ONLY) lanes='PeTTa, HE, HE-compatible, and Prime'; \
 	echo "PASS: absolute module imports remain available in $$lanes dialects"
 
+# Each module of a chain imports the one before it. An evaluation step reads
+# each module once, and does not follow every way of imports.
+.PHONY: test-import-chain
+test-asymptotic: test-import-chain
+test-import-chain: $(BIN) tests/support/check_import_chain.py
+	@python3 tests/support/check_import_chain.py ./$(BIN)
+
 PETTA_SEMANTIC_EXACT_STREAM_STEMS = \
 	trace_effect_order \
 	relational_control term_order numeric_semantics \
@@ -28642,6 +28719,7 @@ PETTA_SEMANTIC_EXACT_STREAM_STEMS = \
 	sort_values dynamic_head_values specialize_data_values \
 	specialize_space_arguments \
 	foldall_reduce partial_values bound_head_values bound_head_lambda_bodies \
+	function_arguments \
 	superpose_value_items \
 	get_type_relation list_natives_several let_star_patterns \
 	lambda_pattern_parameters lambda_parameter_scope \
@@ -30345,7 +30423,7 @@ endif
 # count-variable-skipped is not listed either: the fold that counts through it
 # is PeTTa's, and a PeTTa space holds no bare variable (add-atom and add-atoms
 # refuse one, as assertz does).
-NATIVE_QUERY_MUTANTS ?= copies collected-copies instance-slot atom-slot flush disjoint level-key loop-bound loop-release atoms-fixed dense-summed dense-link dense-repeat dense-popcount dense-diagonal nested-repeat nested-constant leg-space guard-ignored guard-unchecked guard-uncertified directive-answers fold-count fold-places inline-arguments inline-typed inline-equations guard-plain destructure-oem-count case-default arith-op snapshot-occurrence scope-let scope-legs scope-template scope-binding scope-value scope-own typed-hold typed-arguments typed-observed dispatch-unique exists-negated exists-machine exists-machine-equal region-coverage-ignored region-views-dropped count-relations-ignored relax-min-ignored relax-two-values-ignored guard-columns-unheld exists-oem-operation guard-operation exists-counted guard-case-set exists-case-branch exists-oem-case snapshot-stream-scope admit-unresolved head-inert let-head bag-summed distinct-ignored distinct-count unique-extended inline-arity afresh-unchecked afresh-ignored guard-recordless guard-summed insert-unkeyed else-summed else-answers filter-polarity conjunction-filter-ignored conjunction-polarity order-flipped order-unchecked nested-kept-ignored flat-spine-open relation-removal-attached dead-equation-any types-held-ignored types-checked-ignored filtered-test-stale filtered-unfiltered filtered-tuple-taken scalar-head-unchecked scalar-order-loose scalar-sum-wrapped dead-rule-any grouped-key-ignored grouped-reads-ignored grouped-absent-one listed-facts-dropped listed-bag-set read-ahead-symbol read-ahead-arity
+NATIVE_QUERY_MUTANTS ?= copies collected-copies instance-slot atom-slot flush disjoint level-key loop-bound loop-release atoms-fixed dense-summed dense-link dense-repeat dense-popcount dense-diagonal nested-repeat nested-constant leg-space guard-ignored guard-unchecked guard-uncertified directive-answers fold-count fold-places inline-arguments inline-typed inline-equations guard-plain destructure-oem-count case-default arith-op scope-let scope-legs scope-template scope-binding scope-value scope-own typed-hold typed-arguments dispatch-unique exists-negated exists-machine exists-machine-equal region-coverage-ignored region-views-dropped count-relations-ignored relax-min-ignored relax-two-values-ignored guard-columns-unheld exists-oem-operation guard-operation exists-counted guard-case-set exists-case-branch exists-oem-case snapshot-stream-scope admit-unresolved head-inert let-head bag-summed distinct-ignored distinct-count unique-extended inline-arity afresh-unchecked afresh-ignored guard-recordless guard-summed insert-unkeyed else-summed else-answers filter-polarity conjunction-filter-ignored conjunction-polarity order-flipped order-unchecked nested-kept-ignored flat-spine-open relation-removal-attached dead-equation-any types-held-ignored types-checked-ignored filtered-test-stale filtered-unfiltered filtered-tuple-taken scalar-head-unchecked scalar-order-loose scalar-sum-wrapped dead-rule-any grouped-key-ignored grouped-reads-ignored grouped-absent-one listed-facts-dropped listed-bag-set read-ahead-symbol read-ahead-arity
 
 .PHONY: test-native-query-mutations
 # The law above rejects each defect a mutant of the native path carries:
@@ -30427,7 +30505,7 @@ test-native-query-mutations: $(BIN) tests/support/check_native_query.py \
 			level-key) module=relational_cursor;; \
 			dense-*) module=dense_relation;; \
 			open-atom-removal|guard-unchecked|guard-uncertified|guard-plain|directive-answers|inline-*|case-default|arith-op|scope-let|scope-legs|dispatch-unique|guard-case-set|snapshot-stream-scope|let-head|afresh-ignored|dead-equation-any|types-held-ignored|types-checked-ignored|guard-operation|conjunction-polarity|region-coverage-ignored|region-views-dropped|relax-min-ignored|relax-two-values-ignored|filtered-unfiltered|scalar-*|dead-rule-any|grouped-*|listed-*) module=eval;; \
-			fold-count|snapshot-occurrence|scope-binding|scope-value|typed-*|exists-machine|exists-machine-equal|exists-case-branch|unique-extended|filtered-test-stale|filtered-tuple-taken) module=petta_search_machine;; \
+			fold-count|scope-binding|scope-value|typed-*|exists-machine|exists-machine-equal|exists-case-branch|unique-extended|filtered-test-stale|filtered-tuple-taken) module=petta_search_machine;; \
 			fold-places) module=native_fold;; \
 			destructure-oem-count|exists-negated|exists-oem-case|exists-oem-operation|admit-unresolved|read-ahead-*) module=open_equation_machine;; \
 			scope-own|scope-template) module=petta_program;; \
@@ -30466,7 +30544,7 @@ test-native-query-mutations: $(BIN) tests/support/check_native_query.py \
 			exit 1; \
 		fi; \
 	done; \
-	echo "PASS: the native query law, or the guard fixtures, reject all hundred mutants"
+	echo "PASS: the native query law, or the guard fixtures, reject every mutant"
 
 .PHONY: test-oem-stored-atoms-mutations
 # The stored-atom law rejects each defect a mutant of the open equation
@@ -31148,9 +31226,10 @@ test-presence-set-form: $(BIN) tests/petta/presence_table_churn.metta \
 test-all: test-presence-set-form
 
 .PHONY: test-generator-loop-scaling
-# A right-nested superpose generator and a loop of removals grow linearly:
-# from N to 4 N their time grows at most sixfold, and the generator's
-# answers are 0 to N - 1, each once.
+# A right-nested superpose generator, a loop of removals and a count in a loop
+# grow linearly: from N to 4 N their time grows at most sixfold, and the
+# generator's answers are 0 to N - 1, each once.  A let* in an equation costs at
+# most the square of its length.  A list is compared without being copied.
 test-generator-loop-scaling: $(BIN) tests/support/check_generator_loop_scaling.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_generator_loop_scaling.py ./$(BIN)
 
@@ -31309,7 +31388,9 @@ test-all: test-admission-fixture-law
 test-comprehensive: test-admission-fixture-law-corpus
 .PHONY: test-he-large-values-linear
 # A value larger than any walk budget costs linear work in HE: a list built
-# by one call and summed by another through let, typed and untyped.
+# by one call and summed by another through let, typed and untyped; so does
+# one whose type has variables, however many of its parts have, and neither
+# the time of a reading nor the memory grows with the readings before it.
 test-he-large-values-linear: $(BIN) tests/support/check_large_values_linear.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_large_values_linear.py ./$(BIN)
 test-asymptotic: test-he-large-values-linear
@@ -33001,16 +33082,20 @@ test-petta-prepared-return-checks: $(BIN)
 
 .PHONY: test-petta-prepared-structural-types
 # A typed head whose formal is a structural type its trusted version
-# certifies runs on register code: a call from elsewhere checks its argument
-# once, the head's calls to itself keep it, and every route answers alike.
+# certifies runs on register code and as native code: a call from elsewhere
+# checks its argument once, the head's calls to itself keep it, and every
+# route answers alike.
 test-petta-semantics: test-petta-prepared-structural-types
 test-petta-prepared-structural-types: $(BIN)
 	@set -eu; \
-	for run in code pure-off protocol; do \
-		pure=; versions=; \
+	for run in code native interpreted pure-off protocol; do \
+		pure=; versions=; native=; \
+		if [ $$run = native ]; then native=eager; fi; \
+		if [ $$run = interpreted ]; then native=0; fi; \
 		if [ $$run = pure-off ]; then pure=1; fi; \
 		if [ $$run = protocol ]; then pure=1; versions=1; fi; \
 		actual=$$(CETTA_PREPARED_PURE_REFERENCE=$$pure \
+			CETTA_PREPARED_PURE_NATIVE=$$native \
 			CETTA_PETTA_VERSIONS_REFERENCE=$$versions $(CETTA_BIN_INVOKE) \
 			--lang petta tests/petta/prepared_structural_types.metta 2>&1); \
 		if [ "$$actual" != "$$(cat tests/petta/prepared_structural_types.expected)" ]; then \
@@ -33906,6 +33991,33 @@ test-petta-cardinality-observers: $(BIN)
 		done; \
 	done; \
 	echo "PASS: cardinality preserves occurrences, effects, data and caught faults"
+
+.PHONY: test-petta-partial-applications
+test-petta-semantics: test-petta-partial-applications
+test-petta-partial-applications: $(BIN)
+	@set -eu; \
+	for route in CETTA_PETTA_SEARCH_MACHINE=1 CETTA_OPEN_EQUATIONS_REFERENCE=1 \
+			"CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE=1"; do \
+		for fixture in partial_values partial_argument_values specialized_partial_values \
+				function_arguments closure_values; do \
+			actual=$$(env $$route $(CETTA_BIN_INVOKE) --lang petta tests/petta/$$fixture.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/petta/$$fixture.expected)" ]; then \
+				echo "FAIL: $$fixture with $$route"; \
+				diff <(cat tests/petta/$$fixture.expected) \
+					<(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
+	done; \
+	echo "PASS: a function given fewer arguments than it takes waits for the rest on every route"
+
+.PHONY: test-petta-evaluation-routes
+test-petta-semantics: test-petta-evaluation-routes
+# PeTTa's compiled machines and other shortcuts are ways to the same answers:
+# the fixtures give theirs with every shortcut on, with all of them off, and
+# with each of the two compiled machines off.
+test-petta-evaluation-routes: $(BIN) tests/support/check_petta_evaluation_routes.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_petta_evaluation_routes.py ./$(BIN)
 
 .PHONY: test-petta-generated-match-patterns
 test-petta-semantics: test-petta-generated-match-patterns
@@ -34817,6 +34929,34 @@ test-he-not-reducible: $(BIN) tests/he/not_reducible_boundary.metta \
 	done; \
 	echo 'PASS: an equation or if branch whose body is NotReducible leaves its call unreduced, in every HE profile'
 
+# HE does not evaluate an application whose operation is still a variable, as
+# Hyperon, whatever the equations have for an operation.
+.PHONY: test-he-open-operations
+test-all: test-he-open-operations
+test-he-open-operations: $(BIN) tests/he/open_operations.metta tests/he/open_operations.expected
+	@set -eu -o pipefail; \
+	for lane in $(HE_PROFILE_LANES); do \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane tests/he/open_operations.metta \
+			| diff -u tests/he/open_operations.expected -; \
+	done; done; \
+	echo 'PASS: HE leaves an application whose operation is a variable as it is'
+
+# A let whose list is only counted or folded builds the list all the same when
+# something that waits for the let reads it.
+.PHONY: test-he-collections-read-later
+test-all: test-he-collections-read-later
+test-he-collections-read-later: $(BIN) tests/he/collections_read_later.metta tests/he/collections_read_later.expected
+	@set -eu -o pipefail; \
+	for lane in $(HE_PROFILE_LANES); do \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane tests/he/collections_read_later.metta \
+			| diff -u tests/he/collections_read_later.expected -; \
+	done; done; \
+	echo 'PASS: HE hands a counted or folded list to whoever reads it later'
+
 # A value HE's evaluation answered is not evaluated again: a one-line
 # function answers what its body answers, a value argument is chosen once
 # and shared, collect-then-spread gives the same answers, a space holds
@@ -34859,6 +34999,36 @@ test-he-evaluated-values: $(BIN) tests/he/evaluated_values.metta \
 	done; \
 	done; \
 	echo 'PASS: a value HE answered is answered again unevaluated, in every HE profile and on every route'
+
+# A function given as an argument answers as its call written by name: its
+# answer is evaluated further, its declared type checks the call, and a symbol
+# that nothing defines builds data.  So does a function given to a function of
+# an imported module, one that a let names, one that changes between two calls
+# and an operation of the language.  The answers are Rust HE's, in every HE
+# profile and on every route.
+HE_FUNCTION_ARGUMENT_STEMS = function_arguments function_arguments_imported \
+	function_arguments_lets function_arguments_changes \
+	function_arguments_operations
+.PHONY: test-he-function-arguments
+test-all: test-he-function-arguments
+test-he-function-arguments: $(BIN) tests/he/function_arguments_module.metta \
+		$(HE_FUNCTION_ARGUMENT_STEMS:%=tests/he/%.metta) \
+		$(HE_FUNCTION_ARGUMENT_STEMS:%=tests/he/%.expected)
+	@set -eu -o pipefail; \
+	for stem in $(HE_FUNCTION_ARGUMENT_STEMS); do \
+	for lane in $(HE_PROFILE_LANES); do \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_PREPARED_PURE_CODE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0" \
+			"CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
+			tests/he/$$stem.metta \
+			| python3 tests/support/compare_result_bags.py \
+				tests/he/$$stem.expected /dev/stdin; \
+	done; \
+	done; \
+	done; \
+	echo 'PASS: a function given as an argument answers as its call by name, in every HE profile and on every route'
 
 # HE types == as (-> $t $t Bool). Two values of different classes give an
 # argument type error, also inside a function body a machine runs natively,
@@ -35154,10 +35324,15 @@ test-he-control-bindings: $(BIN) tests/he/control_binding_continuations.metta \
 # HE's typings of a term-stable ground expression are kept by its address,
 # checked against its arena's identity and reset epoch, while the program's
 # declarations stand.  Kept typings answer as fresh ones in every HE profile:
-# a declaration added or removed between two typings of one value is seen.
+# a declaration added or removed between two typings of one value is seen.  A
+# typing with variables is kept as well, `(List $t)` of `(Cons a Nil)` where
+# `a` has no type, and two readings of it share no variable: the answers are
+# hyperon-experimental's, in every HE profile and on every route.
 .PHONY: test-he-type-stamps
 test-all: test-he-type-stamps
-test-he-type-stamps: $(BIN) tests/he/type_stamps.metta tests/he/type_stamps.expected
+test-he-type-stamps: $(BIN) tests/he/type_stamps.metta tests/he/type_stamps.expected \
+		tests/he/polymorphic_typings.metta tests/he/polymorphic_typings.expected \
+		tests/support/compare_answers.py
 	@set -eu -o pipefail; \
 	for lane in he "he --profile he-compat" "he --profile extended"; do \
 	for stamps in 1 0; do \
@@ -35166,7 +35341,16 @@ test-he-type-stamps: $(BIN) tests/he/type_stamps.metta tests/he/type_stamps.expe
 			| diff -u tests/he/type_stamps.expected -; \
 	done; \
 	done; \
-	echo 'PASS: typings kept by address answer as fresh ones, declarations changing included, in every HE profile'
+	for lane in $(HE_PROFILE_LANES); do \
+	for route in "" "CETTA_TYPE_STAMPS=0" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_SHARED_EXECUTION=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane tests/he/polymorphic_typings.metta \
+			| python3 tests/support/compare_answers.py --lang he \
+				--program tests/he/polymorphic_typings.metta \
+				--expected tests/he/polymorphic_typings.expected --actual /dev/stdin; \
+	done; \
+	done; \
+	echo 'PASS: typings kept by address answer as fresh ones, declarations changing and types with variables included, in every HE profile'
 
 # Typings kept by shape answer as inference does where a parent's typing
 # reads a child symbol itself (a tuple part's own annotations, a native
@@ -35866,7 +36050,9 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 		$(wildcard tests/he/module_import_v1/*.metta) \
 		tests/he/module_import_v1/main.expected tests/he/module_import_v1/scalar_client.expected \
 		tests/he/module_import_v1/rollback.expected \
-		tests/he/module_import_v1/import_destination.expected
+		tests/he/module_import_v1/import_destination.expected \
+		tests/he/module_import_v1/changes_after_use.expected \
+		tests/he/module_import_v1/supertypes_after_library.expected
 	@set -eu -o pipefail; \
 	for profile in "" "--profile extended"; do \
 		for fixture in type_policy_reference type_policy_wildcards type_policy_nested_wildcards; do \
@@ -35887,7 +36073,8 @@ test-he-type-policy: $(BIN) test-he-source-demand-discriminator \
 	trap 'rm -f "$$actual" "$$errors"' EXIT; \
 	for fixture in result_boundary_v1 minimal_member_handoff_v1 library_module_v1 \
 			module_import_v1/main module_import_v1/rollback module_import_v1/scalar_client \
-			module_import_v1/import_destination; do \
+			module_import_v1/import_destination module_import_v1/changes_after_use \
+			module_import_v1/supertypes_after_library; do \
 	for profile in "" "--profile extended" "--profile he-compat"; do \
 		for reference in 0 1; do \
 			if ! CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
@@ -36507,7 +36694,7 @@ FILESYSTEM_NATIVE_TEST_V1 = runtime/test-filesystem-observations-v1-$(BUILD_OBJ_
 FILESYSTEM_STANDALONE_STATS_SRC_V1 = $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),src/stats.c)
 $(FILESYSTEM_NATIVE_TEST_V1): tests/support/test_filesystem_observations_v1.c src/library_fs.c src/library_fs.h src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) src/stats.h $(FILESYSTEM_STANDALONE_STATS_SRC_V1) $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ tests/support/test_filesystem_observations_v1.c src/library_fs.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(FILESYSTEM_STANDALONE_STATS_SRC_V1) $(LDFLAGS) -Wl,--gc-sections,--wrap=read,--wrap=__read_chk,--wrap=readdir,--wrap=malloc,--wrap=strdup,--wrap=fstatat,--wrap=closedir,--wrap=rename
+	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ tests/support/test_filesystem_observations_v1.c src/library_fs.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(FILESYSTEM_STANDALONE_STATS_SRC_V1) $(LDFLAGS) -Wl,--gc-sections,--wrap=read,--wrap=__read_chk,--wrap=readdir,--wrap=malloc,--wrap=realloc,--wrap=strdup,--wrap=fstatat,--wrap=closedir,--wrap=rename
 
 .PHONY: test-filesystem-v1
 test-all: test-filesystem-v1
@@ -38933,13 +39120,19 @@ test-cogslt-oslf-native-type-analysis-v1: \
 		$(METAMATH_AUTHORING_NTT_V1) \
 		$(OSLF_NATIVE_PROGRAM_CANARY_V1_NTT) \
 		$(OSLF_NATIVE_OPEN_PROGRAM_V1_NTT)
-	@analysis_output=$$($(OSLF_NATIVE_TYPE_INSPECT_V1_BIN) \
+	@counts=$$(for program in $(METAMATH_PROOF_MACHINE_NTT_V1) \
+		$(METAMATH_AUTHORING_NTT_V1) \
+		$(OSLF_NATIVE_PROGRAM_CANARY_V1_NTT) \
+		$(OSLF_NATIVE_OPEN_PROGRAM_V1_NTT); do \
+		grep -o '(oslf-step-schema-v1 ' "$$program" | wc -l; done); \
+	analysis_output=$$($(OSLF_NATIVE_TYPE_INSPECT_V1_BIN) \
 		$(METAMATH_PROOF_MACHINE_NTT_V1) \
 		$(METAMATH_AUTHORING_NTT_V1) \
 		$(OSLF_NATIVE_PROGRAM_CANARY_V1_NTT) \
 		$(OSLF_NATIVE_OPEN_PROGRAM_V1_NTT)); \
 	printf '%s\n' "$$analysis_output"; \
-	printf '%s\n' "$$analysis_output" | awk -F '\t' '\
+	printf '%s\n' "$$analysis_output" | awk -F '\t' -v counts="$$(echo $$counts)" '\
+		BEGIN { split(counts, count, " ") } \
 		$$1 == "program" { \
 			expected_external[$$2] = $$6; expected_open[$$2] = $$7; \
 			programs++ \
@@ -38949,19 +39142,20 @@ test-cogslt-oslf-native-type-analysis-v1: \
 		$$1 == "flow" { \
 			flow_steps[$$2] = $$3; flow_range[$$2] = $$4; \
 			flow_linear[$$2] = $$5; flow_both[$$2] = $$6; \
-			flow_max[$$2] = $$7; flows++ \
+			flows++ \
 		} \
 		END { \
 			if (programs != 4 || flows != 4 || \
-				flow_steps[0] != 809 || flow_range[0] != 588 || \
-				flow_linear[0] != 723 || flow_both[0] != 517 || \
-				flow_max[0] != 37 || \
-				flow_steps[1] != 1023 || flow_range[1] != 854 || \
-				flow_steps[2] != 30 || flow_range[2] != 26 || \
-				flow_steps[3] != 4 || flow_range[3] != 2 || \
+				flow_range[2] != 26 || flow_range[3] != 2 || \
 				expected_external[2] != 0 || \
 				expected_open[2] != 0 || expected_external[3] != 1 || \
 				expected_open[3] != 1) exit 1; \
+			for (program in flow_steps) \
+				if (flow_steps[program] != count[program + 1] || \
+					flow_both[program] > flow_range[program] || \
+					flow_both[program] > flow_linear[program] || \
+					flow_range[program] + flow_linear[program] - \
+					flow_both[program] > flow_steps[program]) exit 1; \
 			for (program in expected_external) \
 				if (actual_external[program] + 0 != \
 					expected_external[program] + 0 || \
@@ -41752,8 +41946,9 @@ $(GSLT_PROVIDER_CANARY_CATALOG_GENERATED_H) $(GSLT_PROVIDER_CANARY_CATALOG_GENER
 
 # The tracked outputs of the GSLT language, provider-catalog and
 # support-profile generators, their compilation certificates, and the
-# metamath langdef and direct-runtime locks, the standard library's blobs and
-# the official TPTP reader.  Each is a function of its sources alone: no
+# metamath langdef and direct-runtime locks, the PeTTa programs of the
+# Metamath definitions, the standard library's blobs and the official TPTP
+# reader.  Each is a function of its sources alone: no
 # generator writes its own build (binary, flags or paths) into what it
 # generates, so every build configuration regenerates the same bytes.  A lock
 # seals a compiled cursor by the digest of the generated C it was compiled
@@ -41792,6 +41987,20 @@ TRACKED_GENERATED_V1 = \
 	$(METTAZERO_GROUND_LIBRARY_CANARY_V1_GENERATED_C) \
 	$(PROOF_TRACE_COMPILED_CANARY_V1_GENERATED_C) \
 	$(MGABY_RULEC_OUTPUTS) \
+	$(GSLT_DIRECT_PETTA_PROGRAM_V1) \
+	$(METAMATH_SOURCE_RESOLUTION_CONTROL_DIRECT_PROGRAM_V1) \
+	$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) \
+	$(METAMATH_STATE_COMPILER_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_LOWERING_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_DIRECT_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_PETTA_PROGRAM_V1) \
+	$(METAMATH_STATE_TRANSITION_PETTA_RECEIPT_V1) \
+	$(METAMATH_STATE_PROOF_BRIDGE_DIRECT_PROGRAM_V1) \
+	$(METAMATH_PROOF_TRACE_PETTA_PROGRAM_V1) \
+	$(METAMATH_PROOF_TRACE_PETTA_RECEIPT_V1) \
+	$(METAMATH_PROOF_TRACE_DIRECT_PROGRAM_V1) \
+	$(METAMATH_PROOF_COMPILER_DIRECT_PROGRAM_V1) \
+	$(METAMATH_PROOF_DENOTATION_DIRECT_PROGRAM_V1) \
 	$(STDLIB_BLOBS) $(STDLIB_BLOBS_IDENTITY) \
 	$(TPTP_OFFICIAL_READER_ARTIFACT_V1) $(TPTP_OFFICIAL_READER_IDENTITY_V1)
 

@@ -1,0 +1,37 @@
+1
+1
+1
+2
+1
+2
+true
+true
+(one 1)
+(one 2)
+2
+2
+true
+true
+(got (three 2 7))
+(got 2)
+(answer (three 2 7))
+(answer 2)
+(three 2 7)
+2
+((three 2 $V0))
+1
+(late 5)
+(late 6)
+2
+2
+(got 1 (early 5))
+(got (early 5) (early 5))
+(got 2)
+(1 1)
+(named 5)
+((named 1) (named 2))
+true
+(1 1)
+(fresh 6)
+5
+(new 6)

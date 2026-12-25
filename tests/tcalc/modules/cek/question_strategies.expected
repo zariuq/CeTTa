@@ -1,9 +1,19 @@
 true
-((QuestionStrategy "Answers" "Adding" ((given "sum" (LCons 0 (LCons 2 LNil)) 3) (given "less" (LCons 0 (LCons 1 LNil)) 2) (given "largest" LNil 0)) ((word "computed" (LCons "less" LNil)) (word "sum" (LCons "all" LNil)) (word "*" (LCons "first" LNil)))) (ValuedWords "Answers" "Adding" (("Zero" 0) ("Succ" 1 (requires (0)))) ((word "Succ" (LCons (field "n") (LCons root LNil))))))
+((QuestionStrategy "Answers" "Adding" ((given "sum" (LCons 0 (LCons 2 LNil)) 3) (given "less" (LCons 0 (LCons 1 LNil)) 2) (given "largest" LNil 0)) ((word "computed" (LCons "less" LNil)) (word "sum" (LCons "all" LNil)) (word "LessSucc" (LCons (units 2000) LNil)) (word "*" (LCons "first" LNil)))) (ValuedWords "Answers" "Adding" (("Zero" 0) ("Succ" 1 (requires (0)))) ((word "Succ" (LCons (field "n") (LCons root LNil))))))
 (execution (language "Adding" (LCons "Digits" LNil) (LCons (grule "Zero" "Digits" LNil none bare) (LCons (grule "Succ" "Digits" (LCons (psimple "n" (tbase "Digits")) LNil) none bare) (LCons (grule "Ok" "Digits" LNil none bare) LNil))) LNil LNil) (evaluation (values "Zero" (value-at "Succ" 0)) (strict "Succ" 0)))
 (accepted 1)
 (rejected "a strategy for questions has plain words" "UsingVisit")
 (rejected "a strategy for questions has plain words" "WordGuard")
 (rejected "a strategy for questions has plain words" "FallbackRetry")
+(accepted 1)
+syntax-rejected
+(rejected "only a strategy for questions counts units" "2000")
 (rejected "invalid Strategy header" "Given")
 (rejected "expected Value or Given" "Known")
+(accepted 1)
+(rejected "expected by" "with")
+(rejected "expected Given, Digits and Arithmetic" ("Given" "Numbers" "Arithmetic"))
+(rejected "expected Given, Digits and Arithmetic" ("Given" "Digits" "Machine"))
+syntax-rejected
+syntax-rejected
+syntax-rejected

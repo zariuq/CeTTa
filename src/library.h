@@ -20,7 +20,6 @@
 typedef struct ResultSet ResultSet;
 typedef struct EvalOutcome EvalOutcome;
 
-#define CETTA_MAX_CMDLINE_ARGS 256
 #define CETTA_IMPORT_PREFIX_MAX 128
 
 /* One name of a module instance (import-as!): the space that shows the
@@ -246,7 +245,7 @@ typedef struct CettaLibraryContext {
         Space *logical_space;
     } *import_space_aliases;
     uint32_t import_space_alias_len, import_space_alias_cap;
-    const char *cmdline_args[CETTA_MAX_CMDLINE_ARGS];
+    char *const *cmdline_args; /* the end of argv, which outlives the context */
     uint32_t cmdline_arg_len;
     /* Initializers retain their module record across nested loads. Grow
        the pointer inventory without moving those active records. */

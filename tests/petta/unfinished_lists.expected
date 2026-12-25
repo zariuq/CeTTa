@@ -1,0 +1,36 @@
+((of reverse ((5 1))) (of last (5)) (of append ((1 5 9))) (of onto ((9 1 5))) (of length (2)) (of sort ((1 5))) (of unique ((1 5))) (of exclude ((5))) (of common ((1))) (of without ((5))) (of least (1)) (of greatest (5)) (of map (((got 1) (got 5)))) (of fold (6)) (of each (1 5)) (of first (1)) (of second (5)) (of member (true)) (of alpha (true)) (of absent (true)) (of tail ((5))))
+((of reverse ()) (of last ()) (of append ()) (of onto ((cons 9 (cons 1 5)))) (of length raises) (of sort raises) (of unique raises) (of exclude ()) (of common ((1))) (of without ()) (of least raises) (of greatest raises) (of map ()) (of fold ()) (of each (1)) (of first (1)) (of second ()) (of member (true)) (of alpha (true)) (of absent (false)) (of tail (5)))
+((of reverse ()) (of last ()) (of append ()) (of onto ((cons 9 (cons 1 (partial max (1)))))) (of length raises) (of sort raises) (of unique raises) (of exclude ()) (of common ((1))) (of without ()) (of least raises) (of greatest raises) (of map ()) (of fold ()) (of each (1)) (of first (1)) (of second ()) (of member (true)) (of alpha (true)) (of absent (false)) (of tail ((partial max (1)))))
+(cons 1 (partial max (1)))
+1
+1
+true
+false
+(existence_error matching_rule (: lists (max_list 5 1 $V0)))
+(existence_error matching_rule (: lists (min_list 5 1 $V0)))
+(existence_error matching_rule (: lists (max_list 5 a $V0)))
+(existence_error matching_rule (: lists (min_list 5 true $V0)))
+(type_error evaluable (/ a 0))
+(type_error evaluable (/ a 0))
+a
+(type_error evaluable (/ a 0))
+2
+(got ((1)) $V0)
+1
+raises
+(got (1 2) ())
+1
+(got true (cons 7 $V0))
+true
+false
+false
+true
+false
+true
+false
+true
+false
+3346443198
+1366276699
+true
+false

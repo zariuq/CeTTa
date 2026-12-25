@@ -19,6 +19,7 @@ true
 ((put (price 10)) (put (item a)) (put (item b)) (rule priced (take (item $V0)) (read (price $V1)) (make (cost $V0 $V1))))
 (refused "error: the profile value step=sideways is not one this axis takes")
 (refused "error: 3:5: expected '!' and the message of a send, found 'x'")
+(refused "error: cannot read tests/tcalc/plans")
 (refused "tcalc:step takes a state, an expression of atoms")
 (refused "tcalc:outcomes takes a program as forms or text and a profile string")
 refused

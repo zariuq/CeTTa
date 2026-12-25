@@ -1,0 +1,44 @@
+-- What small.mmu proves, as a specification.
+
+delimiter $ ( ~ $ $ ) $;
+
+strict provable sort wff;
+sort nat;
+
+term im (p q: wff): wff; infixr im: $->$ prec 25;
+term not (p: wff): wff; prefix not: $~$ prec 41;
+term al {x: nat} (p: wff x): wff; prefix al: $A.$ prec 41;
+term eq (a b: nat): wff; infixl eq: $=$ prec 50;
+term zero: nat;
+
+axiom ax_1 (a b: wff): $ a -> b -> a $;
+axiom ax_2 (a b c: wff): $ (a -> b -> c) -> (a -> b) -> a -> c $;
+axiom ax_mp (a b: wff): $ a -> b $ > $ a $ > $ b $;
+axiom ax_gen {x: nat} (p: wff x): $ p $ > $ A. x p $;
+axiom ax_4 {x: nat} (p q: wff x): $ A. x (p -> q) -> A. x p -> A. x q $;
+axiom ax_5 {x: nat} (p: wff): $ p -> A. x p $;
+axiom ax_refl (a: nat): $ a = a $;
+
+def an (p q: wff): wff = $ ~(p -> ~q) $; infixl an: $/\$ prec 34;
+def ex {x: nat} (p: wff x): wff = $ ~A. x ~p $; prefix ex: $E.$ prec 41;
+def tru {.x: nat}: wff = $ A. x x = x $;
+def some (a .x: nat): wff = $ E. x x = a $;
+
+theorem id (a: wff): $ a -> a $;
+theorem twice (a b: wff) (h: $ a $) (g: $ a -> a -> b $): $ b $;
+
+theorem an_open (a b: wff): $ (a /\ b) -> ~(a -> ~b) $;
+theorem an_close (a b: wff): $ ~(a -> ~b) -> (a /\ b) $;
+theorem truth: $ tru $;
+theorem some_open {x: nat} (a: nat): $ some a -> ~A. x ~(x = a) $;
+theorem al_ex {x: nat} (p: wff x): $ A. x (E. x p -> ~A. x ~p) $;
+
+theorem alimi {x: nat} (p q: wff x): $ p -> q $ > $ A. x p -> A. x q $;
+theorem al_mp {x: nat} (p q: wff x): $ p -> q $ > $ p $ > $ A. x q $;
+theorem al2 {x y: nat} (p: wff x y): $ p $ > $ A. x A. y p $;
+theorem al2imi {x y: nat} (p q: wff x y):
+  $ p -> q $ > $ A. x A. y p -> A. x A. y q $;
+
+theorem zero_zero: $ zero = zero $;
+theorem self {x: nat}: $ x = x $;
+theorem al_self {x: nat}: $ A. x x = x $;

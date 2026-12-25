@@ -1,0 +1,13 @@
+; A derivation that rests on an absence. When it is read back the question is asked again.
+; Here only a second search shows that it has no answer, and it does not end within its own units. So nobody knows it,
+; as with the question itself, and no larger budget would help.
+(budget 100000 (again 5))
+(mode colour (in) (out $x) (first))
+(infer red --- (colour red))
+(infer blue --- (colour blue))
+(mode likes (in $x))
+(infer likes (colour $x) --- (likes $x))
+(mode dislikes (in $x))
+(infer dislikes (absent (likes $x)) --- (dislikes $x))
+(read-judgment
+ (derivation (inference (sequent 2 (arguments green) arguments (context)) 3 (fresh 0 0) (parents) (reads) (members))))

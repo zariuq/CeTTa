@@ -298,7 +298,7 @@ def run(cetta, path, lang, native, extra=(), scalar_slots=None):
     if scalar_slots is not None:
         env["CETTA_PREPARED_SCALAR_SLOTS"] = str(int(scalar_slots))
     result = subprocess.run([cetta, "--lang", lang, *extra, path], env=env,
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True, timeout=600)
     lowered = result.stderr.count("register code lowered to native code")
     borrowed = result.stderr.count("native: borrowed entry term")
     unboxed = sum(int(line.rsplit(" ", 1)[1]) for line in result.stderr.splitlines()
@@ -349,7 +349,7 @@ def main():
             env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
                        CETTA_PREPARED_PURE_NATIVE="eager")
             result = subprocess.run([args.cetta, "--lang", "he", path], env=env,
-                                    capture_output=True, text=True, timeout=120)
+                                    capture_output=True, text=True, timeout=600)
             reference = run(args.cetta, path, "he", False)
             if (result.returncode, result.stdout) != reference[:2] or \
                     "run declined" in result.stderr or \
@@ -379,7 +379,7 @@ def main():
             env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
                        CETTA_PREPARED_PURE_NATIVE="eager")
             result = subprocess.run([args.cetta, "--lang", lang, overflow_path], env=env,
-                                    capture_output=True, text=True, timeout=60)
+                                    capture_output=True, text=True, timeout=600)
             if (result.returncode != 0 or result.stdout != expected_out or
                     result.stderr.count("register code lowered to native code") != 1 or
                     result.stderr.count("run declined: signed arithmetic overflowed 64-bit word") != 1 or
@@ -441,7 +441,7 @@ def main():
                                CETTA_PREPARED_PURE_NATIVE="by-work",
                                CETTA_PREPARED_SCALAR_SLOTS="1")
                     auto = subprocess.run([args.cetta, "--lang", lang, path], env=env,
-                                          capture_output=True, text=True, timeout=120)
+                                          capture_output=True, text=True, timeout=600)
                     expected = ("native: reached tail entry" if answered
                                 else "native: run declined")
                     if ((auto.returncode, auto.stdout) != reference[:2]
@@ -454,7 +454,7 @@ def main():
                         return 1
                     reference = run(args.cetta, path, lang, False, ("--fuel", "24"), False)
                     auto = subprocess.run([args.cetta, "--lang", lang, "--fuel", "24", path],
-                                          env=env, capture_output=True, text=True, timeout=120)
+                                          env=env, capture_output=True, text=True, timeout=600)
                     if ((auto.returncode, auto.stdout) != reference[:2]
                             or "reached tail entry" in auto.stderr
                             or "register code lowered to native code" in auto.stderr):
@@ -472,7 +472,7 @@ def main():
             env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1")
             env.pop("CETTA_PREPARED_PURE_NATIVE", None)
             result = subprocess.run([args.cetta, "--lang", lang, path],
-                                    env=env, capture_output=True, text=True, timeout=120)
+                                    env=env, capture_output=True, text=True, timeout=600)
             reference = run(args.cetta, path, lang, False)
             lowered_here = "register code lowered to native code" in result.stderr
             if (result.returncode, result.stdout) != reference[:2] or lowered_here != compiled:

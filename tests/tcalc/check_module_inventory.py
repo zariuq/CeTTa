@@ -29,6 +29,8 @@ FAMILIES = [
     ("AttachedStrategy LocalWordRow FallbackItem LocalVisit LocalWordItem StrategyName TheoryPath "
      "ValueHead Wild StrategyDirective Selector ContextMark",
      "execution/local_words", "cli.c", "modules/cek/check_local_word_machines", "../EvaluationLocalWords"),
+    ("DigitForm ComputedRow ComputedArgument PatternVariable",
+     "interpretation/computed_judgments", "computed.inc", "numbers_on_a_page", "../../LanguageDef/ModuleSource/JoinedTheories"),
     ("FormationRow SortRow TypeExpr TypeExpr1 TypeArg Binding",
      "formation/parameters", "formation.c", "sort_parameters", "ParametricSource"),
     ("ExportRow Replacement", "presentation/extensions", "formation.c", "collection_replacement", "AuthoredExtensions"),
@@ -91,6 +93,20 @@ def parsed(binary, names, grammar):
         yield path, {labels[key] for key in keys}
 
 
+def productions(grammar):
+    """The named productions of a grammar, each with its category."""
+    return {(group, name) for name, group in re.findall(r"^(\w+)\s*\.\s*(\w+)\s*::=", grammar.read_text(), re.M) if name != "_"}
+
+
+def compare(ours, theirs):
+    """The two copies of the grammar are the same. If one is ahead of the other, say by which productions."""
+    if ours.read_bytes() == theirs.read_bytes(): return
+    here, there = productions(ours), productions(theirs)
+    ahead = [f"the one in {place} is ahead by {len(more)} productions: {', '.join(sorted(name for _, name in more))}"
+             for place, more in (("langdef/parsers", here - there), ("the library of modules", there - here)) if more]
+    raise ValueError(f"the two copies of {ours.name} differ: {'; '.join(ahead) or 'they have the same productions in another text'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -99,11 +115,9 @@ def main():
     args = parser.parse_args()
     base = args.gslt.resolve()
     lean = base.parents[1] / "lean/mettapedia"
-    if GRAMMAR.read_bytes() != (base / "module/module_v1.cf").read_bytes():
-        raise ValueError("the module grammars differ")
+    compare(GRAMMAR, base / "module/module_v1.cf")
     index = categories(lean)
-    grammar = {(group, name) for name, group in re.findall(
-        r"^(\w+)\s*\.\s*(\w+)\s*::=", GRAMMAR.read_text(), re.M) if name != "_"}
+    grammar = productions(GRAMMAR)
     owners = {group for group, _ in grammar}
     if owners != index.keys():
         raise ValueError(f"grammar categories changed {owners ^ index.keys()}")

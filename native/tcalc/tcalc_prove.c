@@ -2,6 +2,7 @@
 #include "tcalc_context.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
+#include "tcalc_digits.h"
 #include "tcalc_formation.h"
 #include "tcalc_scoped.h"
 #include "tcalc_term_memo.h"
@@ -896,8 +897,12 @@ static bool scan_symbols(const TcTerms *terms, const ProgramView *program,
                        (binder != TC_SYNTAX || (!tc_ground(terms, head) || tc_has_binding(terms, head))))
                 return false;
         }
+        /* A number can have all the symbols that numbers are written with, and needs that of its last digit. */
+        TcTerm digits[3];
+        bool number = tc_is_number(terms, term) && tc_digits_constructors(terms, digits);
+        if (number) n = mode == SYMBOL_REQUIRED ? 0 : 3;
         for (uint32_t i = (mode == SYMBOL_REQUIRED); i < n; ++i) {
-            TcTerm child = tc_item(terms, term, i);
+            TcTerm child = number ? digits[i] : tc_item(terms, term, i);
             if (uses[child].visited == pass) continue;
             uses[child].visited = pass;
             todo[count++] = child;

@@ -17,7 +17,9 @@ typedef struct {
 typedef struct {
   TcNumberSet names;
   const tc_context *context;
+  uint32_t count; /* the question has the names below this one and no others, or it is UNORDERED_NAMES */
 } own_context;
+#define UNORDERED_NAMES UINT32_MAX
 
 struct tc_contexts {
   tr_ctx *ctx;
@@ -94,6 +96,7 @@ static const tc_assumption *context_binding(const tc_context *c, uint32_t name) 
 
 static void add_binding(tc_contexts *t, context_node *n, const tc_assumption *a) {
   if (a->family != TC_CALL_BINDING) return;
+  if (!tc_sort_of_terms(tr_ctx_table(t->ctx), a->output)) n->value.sorts_of_terms = false;
   bool named = tr_term_kind(t->ctx, a->input) == TR_NAME;
   tc_bound_name last = {.name = named ? tr_term_index(t->ctx, a->input) : 0, .binding = a};
   if (!named || context_binding(&n->value, last.name)) {
@@ -146,7 +149,7 @@ tc_contexts *tc_contexts_new(tr_ctx *ctx) {
   tc_contexts *t = resize(NULL, 1, sizeof *t);
   *t = (tc_contexts){.ctx = ctx, .numbers = tc_numbers_new()};
   t->names = tc_names_new(tr_ctx_table(ctx), t->numbers);
-  add_context(t, (context_node){.value = {.closed = true, .distinct = true}});
+  add_context(t, (context_node){.value = {.closed = true, .distinct = true, .sorts_of_terms = true}});
   return t;
 }
 
@@ -291,6 +294,14 @@ static TcNumberSet usable_facts(tc_contexts *t, TcNumberSet facts, const TcNumbe
   return usable;
 }
 
+/* Whether the context has no assumption of the families of the goal. */
+static bool lacks_families(tc_contexts *t, const tc_context *context, const tc_call_goal *goal) {
+  index_facts(t);
+  for (size_t i = 0; i < goal->as.empty.nfamilies; ++i)
+    if (tc_numbers_common(t->numbers, context->facts, tc_memo_get(&t->of_family, goal->as.empty.families[i]))) return false;
+  return true;
+}
+
 /* The assumptions of a premise: those of its conclusion after these changes.
  * The added ones are given in the order of the changes. */
 static TcNumberSet changed_facts(tc_contexts *t, TcNumberSet facts, const tc_scope *changes, size_t count,
@@ -307,12 +318,19 @@ static TcNumberSet changed_facts(tc_contexts *t, TcNumberSet facts, const tc_sco
   return facts;
 }
 
-/* A term with the ranks of its names in the set, or with the names of these
- * ranks. Zero stands for no renaming. */
+/* A closed term with the ranks of its names in the set, or with the names of
+ * these ranks. Zero stands for no renaming. */
+static tr_term renamed_closed(tc_contexts *t, TcNumberSet names, tr_term term, bool placed) {
+  if (!names) return term;
+  return placed ? tc_names_placed(t->names, names, term) : tc_names_ranked(t->names, names, term);
+}
+
+/* A term of the table for a solver, which has to read it before it looks at
+ * it. TR_NONE without memory for that. */
+static tr_term read_term(const tc_contexts *t, tr_term term) { return term ? tr_term_of(t->ctx, term) : TR_NONE; }
+
 static tr_term renamed_term(tc_contexts *t, TcNumberSet names, tr_term term, bool placed) {
-  if (!names || !tr_term_names(t->ctx, term)) return term;
-  TcTerm made = placed ? tc_names_placed(t->names, names, term) : tc_names_ranked(t->names, names, term);
-  return made ? tr_term_of(t->ctx, made) : TR_NONE;
+  return read_term(t, renamed_closed(t, names, term, placed));
 }
 
 tr_term tc_term_placed(tc_contexts *t, TcNumberSet names, tr_term term) { return renamed_term(t, names, term, true); }
@@ -461,13 +479,14 @@ static own_context owned_context(tc_contexts *t, bool whole, TcNumberSet facts, 
   for (TcNumbersWalk w = tc_numbers_walk(local); tc_numbers_step(n, &w);)
     for (; w.bits; w.bits &= w.bits - 1) fact[count++] = w.word * 64 + tc_low_bit(w.bits);
   if (count) count = reached_facts(t, whole, fact, count, &counted);
-  own_context own = {.names = tc_numbers_gap(n, counted, 0) == tc_numbers_count(n, counted) ? 0 : counted};
+  own_context own = {.count = tc_numbers_count(n, counted)};
+  if (tc_numbers_gap(n, counted, 0) != own.count) own.names = counted;
   if (own.names) {
     for (uint32_t i = 0; i < count; ++i) fact[i] = renamed_fact(t, own.names, fact[i], false);
     qsort(fact, count, sizeof *fact, number_order);
   }
   /* no memory for the terms of one: the question can always be asked as it stands */
-  if (count && !fact[0]) own = (own_context){.context = context_of_facts(t, facts)};
+  if (count && !fact[0]) own = (own_context){.context = context_of_facts(t, facts), .count = UNORDERED_NAMES};
   else {
     own.context = context_of_facts(t, tc_numbers_union(n, plain, tc_numbers_of(n, fact, count)));
     PUSH(t->own, t->nown, t->own_cap, own);

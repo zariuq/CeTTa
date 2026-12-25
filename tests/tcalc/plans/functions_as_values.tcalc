@@ -1,0 +1,11 @@
+; Here a function sort is an element of "Sort". It can be the value of $a, and then $x is a function: the steps of all
+; inferences are checked.
+(native-binder lam)
+(result-sort "o" "Sort")
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(object-signature)
+(mode same (in 0 1) (out 2) (telescope (Pi "Sort" (a. (Pi a (x. (Pi a (y. (result "same")))))))))
+(infer Same (($a "Sort") ($x $a)) --- (same $a $x $x))
+(derive same (Arrow "o" "o") (x. x))

@@ -27,6 +27,18 @@
 (= (whole-eq) (let $u (add-atom &self (= (t14 $x) v)) (t14 1)))
 !(WholeEquation (whole-eq))
 
+; The body of a map, the test of a filter and the step of a fold; quoted code
+; in them stays data.
+!(Mapped (let $u (add-atom &self (= (t31 $x) (seen $x))) (map-atom (1 2) $m (t31 $m))))
+!(MappedInside (let $u (add-atom &self (= (t32 $x) (seen $x))) (map-atom (1 2) $m (pair $m (t32 $m)))))
+!(MappedBranch (let $u (add-atom &self (= (t33 $x) $x)) (map-atom (1 2) $m (if (== $m 1) (t33 one) (t33 other)))))
+!(Filtered (let $u (add-atom &self (= (t34 $x) $x)) (filter-atom (1 2) $m (== $m (t34 $m)))))
+!(FilteredAway (let $u (add-atom &self (= (t35 $x) (+ $x 1))) (filter-atom (1 2) $m (== $m (t35 1)))))
+!(Folded (let $u (add-atom &self (= (t36 $x $y) (joined $x $y))) (foldl-atom (1 2) 0 $a $b (t36 $a $b))))
+!(MappedQuoted (let $u (add-atom &self (= (t37 $x) (seen $x))) (map-atom (1 2) $m (quote (t37 $m)))))
+(= (map-late $list) (let $u (add-atom &self (= (t38 $x) (seen $x))) (map-atom $list $m (t38 $m))))
+!(MappedInBody (map-late (1 2)))
+
 ; A change made by a called equation, in the caller's body.
 (= (install) (add-atom &self (= (t21 $x) v)))
 (= (use) (let $u (install) (t21 1)))

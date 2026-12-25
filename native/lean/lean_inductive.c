@@ -198,7 +198,7 @@ static bool uniform(Inductive *b, LeanTerm t) {
 }
 
 /* Lean keeps the names below this one for the auxiliary types of a nested
- * block. No declaration of a block has such a name, or uses one. */
+ * block. No type in a block mentions one. */
 static bool reserved(LeanKernel *k, LeanTerm name) {
     while (name && first(k, name) != k->anonymous) name = first(k, name);
     return name && name == lean_name(k, "_nested");
@@ -785,7 +785,7 @@ static bool construct(Inductive *b) {
         return lean_fail(k, LEAN_REFUSE, "mutual block");
     for (uint32_t i = 0; i < source->size; ++i) {
         LeanTerm name = source->decls[i].name;
-        if (lean_find(k, name) || reserved(k, name) || lean_quotient_name(k, name) ||
+        if (lean_find(k, name) || lean_quotient_name(k, name) ||
             (source->decls[i].kind != LD_REC && uses_reserved(b, source->decls[i].type)))
             return lean_fail(k, LEAN_REFUSE, "inductive name");
         for (uint32_t j = 0; j < i; ++j)

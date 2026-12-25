@@ -38,3 +38,25 @@
 !(activation-count-sequential alpha)
 !(activation-count-sequential missing)
 !(activation-count-materialized alpha)
+
+; What else reads the variable gets the list itself: a goal after the let, the
+; caller whose variable it is, a value that mentions it, and a quotation of the
+; let that runs as code afterwards.
+(= (three) (collapse (superpose (1 2 3))))
+(= (activation-count-read-later)
+   (let $n (let $items (three) (size-atom $items)) (later $n $items)))
+(= (activation-count-callers $items)
+   (let $items (three) (size-atom $items)))
+(= (activation-count-mentioned $z)
+   (let* (($pair (pair $items $z)) ($items (three)) ($n (size-atom $items)))
+         (mentioned $n $pair)))
+(= (activation-count-quoted)
+   (let $code (quote (let $items (three) (size-atom $items)))
+        (let $n (eval $code) (quoted $n $code))))
+
+!(activation-count-read-later)
+!(let $n (activation-count-callers $mine) (callers $n $mine))
+!(let $n (activation-count-callers (1 $two 3)) (partly $n $two))
+!(collapse (activation-count-callers (1 2)))
+!(activation-count-mentioned 5)
+!(activation-count-quoted)

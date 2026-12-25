@@ -19,11 +19,13 @@ Module QuestionStrategies {
       Largest . |- largest((Ok));
     }
   }
-  -- How the judgments are asked: which arguments are given, which are only computed, and how many answers count.
+  -- How the judgments are asked: which arguments are given, which are only computed, how many answers count, and
+  -- after how many units the inferences behind LessSucc are tried beside it.
   Strategy Answers for Adding {
     Given { sum(a, _, b); less(a, b); largest; }
     computed: less;
     sum: all;
+    LessSucc: 2000;
     *: first;
   }
   -- A strategy for terms can have the same name.

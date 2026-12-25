@@ -131,11 +131,12 @@ static void go_on(run *r, size_t id) {
     q->seen = r->look;
     if (q->shares) take_back(r, q);
     ++seen;
-    for (const frame *f = q->own; f; f = f->after_own, ++seen)
-      if (!laid_aside(q, f->rule) && !r->requests[f->asked].ended && rests(r, &r->requests[f->asked])) {
-        r->requests[f->asked].seen = r->look;
-        PUSH(todo.items, todo.count, todo.cap, f->asked);
-      }
+    for (const frame *f = q->own; f; f = f->after_own, ++seen) {
+      request *asked = laid_aside(q, f->rule) ? NULL : not_ended(r, f);
+      if (!asked || !rests(r, asked)) continue;
+      asked->seen = r->look;
+      PUSH(todo.items, todo.count, todo.cap, f->asked);
+    }
   }
   free(todo.items);
   size_t cost = seen / SEEN_FOR_ONE_UNIT;

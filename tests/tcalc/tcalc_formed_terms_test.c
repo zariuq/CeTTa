@@ -10,7 +10,8 @@
  * little work, and across collections that give the number of a dropped term
  * to another one.
  * The work of a check follows the number of different terms, also for terms
- * that stand in each other many times. */
+ * that stand in each other many times.
+ * A text with more bytes than the table can count is no term. */
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
 #include "tcalc_pool.h"
@@ -441,6 +442,23 @@ static bool numbers_run_out(void) {
     return agreed;
 }
 
+#if SIZE_MAX > UINT32_MAX
+/* Four gigabytes and two bytes are not two bytes. Nothing reads what is not there. */
+static bool long_texts(void) {
+    static TcTerm (*const make[])(TcTerms *, const char *, size_t) = {tc_string, tc_symbol};
+    bool agreed = true;
+    for (size_t i = 0; i < sizeof make / sizeof *make; ++i) {
+        TcTerms *t = tc_terms_new();
+        agreed &= make[i](t, "ab", 2) && !make[i](t, "ab", (size_t)UINT32_MAX + 3);
+        tc_terms_free(t);
+    }
+    if (!agreed) fputs("FAIL: a text that is too long is taken for a shorter one\n", stderr);
+    return agreed;
+}
+#else
+static bool long_texts(void) { return true; }
+#endif
+
 /* So many terms that a table of bounded size cannot keep all of them: first
  * terms with a sort, then as many without it. */
 static bool many_terms(void) {
@@ -628,8 +646,8 @@ static bool work_follows_the_terms(void) {
 /* An argument chooses other random terms. */
 int main(int argc, char **argv) {
     uint64_t seed = argc > 1 ? strtoull(argv[1], NULL, 10) : 1;
-    if (!added_declarations() || !numbers_run_out() || !many_terms() || !many_names() || !binders_around() ||
-        !work_follows_the_terms()) return 1;
+    if (!added_declarations() || !numbers_run_out() || !long_texts() || !many_terms() || !many_names() ||
+        !binders_around() || !work_follows_the_terms()) return 1;
     for (unsigned variant = 0; variant < 4; ++variant)
         if (!random_terms(seed + variant, variant & 1, variant & 2)) return 1;
     puts("PASS: a term that was found to be formed answers as it does from scratch");

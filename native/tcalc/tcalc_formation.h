@@ -67,8 +67,23 @@ TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *construct
 TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm value,
                         const TcSortEntry *opened, size_t openings, uint64_t *remaining);
 TcTerm tc_element_sort(const TcTerms *terms, const ProgramView *program, TcTerm head);
+/* The sort of all numbers (tcalc_digits.h), if the program declares their constructors with one sort that is also the
+ * sort of what stands behind a digit. Zero if it says something else of them. */
+TcTerm tc_digits_sort(const TcTerms *terms, const ProgramView *program);
+/* Terms and functions of terms. A sort of terms is none of the calculus itself, which has functions, blocks and
+ * collections. Only a vector of a constant sort is one: it is empty, or it has an element in front of a vector. */
+bool tc_sort_of_terms(const TcTerms *terms, TcTerm sort);
+bool tc_first_order_sort(const TcTerms *terms, TcTerm sort);
+/* All fields are of first order, and what they give is a sort of terms or a judgment. */
+bool tc_first_order_telescope(const TcTerms *terms, TcTerm telescope);
+bool tc_first_order_operation(const TcTerms *terms, const TcConstructor *operation);
+/* All operations are of first order, and terms are equal only if they are written alike. No value of an unknown is a
+ * sort of the calculus then, because none of them is an operation of the program. */
+bool tc_first_order_program(const TcTerms *terms, const ProgramView *program);
 /* An occurrence of a variadic abstraction supplies the number of binders. */
 bool tc_variadic_arrow(const TcTerms *terms, TcTerm type);
+/* Whether a check in this table of terms has met a free atom. */
+bool tc_free_atoms_met(const TcTerms *terms);
 TcDecision tc_block_type(TcTerms *terms, TcTerm type, TcTerm block, TcTerm *body_type,
                          uint64_t *remaining);
 /* With no argument, the range is read under a binder. With an argument,

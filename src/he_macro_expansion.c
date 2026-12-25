@@ -113,6 +113,8 @@ static bool he_minimal_fold_has_var_id(
     const Atom *atom, VarId id, uint32_t depth) {
     if (atom->kind == ATOM_VAR)
         return var_id_eq(atom->var_id, id);
+    if (!atom_has_vars(atom))
+        return false;
     if (atom->kind != ATOM_EXPR || depth > HE_MINIMAL_FOLD_MAX_DEPTH)
         return atom->kind == ATOM_EXPR;
     for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {

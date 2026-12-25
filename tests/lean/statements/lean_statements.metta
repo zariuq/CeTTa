@@ -1,8 +1,9 @@
 ; What the reader of Lean's files states, and which files it refuses. Run it in its own directory.
 ;
-; files/records.ndjson and files/nested.ndjson are what Lean 4.38 exports of Records.lean and of
-; Nested.lean; the other files are written by hand. What is said here about a file, that it is right
-; or wrong, is what Lean 4.38 says of it.
+; files/records.ndjson, files/nested.ndjson and files/levels.ndjson are what Lean 4.38 exports of
+; Records.lean, Nested.lean and Levels.lean, and files/older.ndjson is what Lean 4.37 exports of
+; propext, Classical.choice and Or.symm, in the format 3.1; the other files are written by hand.
+; What is said here about a file, that it is right or wrong, is what Lean 4.38 says of it.
 !(import! &self system)
 !(import! &self "../../../lib/lean_statements.metta")
 !(import! &self "changes.metta")
@@ -63,6 +64,119 @@
 !(test (reads "records" Nobody) (Stated 17))
 !(test (reads "nested" Knows) (Stated 11))
 !(test (reads "nested" Nobody) (Refused 861))
+!(test (reads "levels" Nobody) (Stated 9))
+
+; ---- The format 3.1 says of a type that it is recursive, or reflexive, and none of the other flags. The
+; reader states the same about such a file: here all types of a file are written like this. Only the
+; types in Prop with recursors into Prop are taken for those with fields of every universe, which have
+; no projections: so these flags are changed first. The entries of made have other numbers, because
+; there are questions more; so they are written out in what is stated.
+(= (older-lines $lines)
+   (case $lines
+     ((() ())
+      ((cons $line $more)
+       (let* (($first (older-line $line)) ($rest (older-lines $more))) (cons $first $rest))))))
+(= (older-line $line)
+   (case (json:parse $line)
+     (((JsonObject ((JsonPair "inductive" (JsonObject $parts))))
+       (let* (($older (older-parts $parts)) ($record (JsonObject ((JsonPair "inductive" (JsonObject $older))))))
+         (json:stringify $record)))
+      ($_ $line))))
+(= (older-parts $parts)
+   (case $parts
+     ((() ())
+      ((cons (JsonPair "types" (JsonArray $types)) $more)
+       (let $older (older-types $types) (cons (JsonPair "types" (JsonArray $older)) $more)))
+      ((cons $part $more) (let $rest (older-parts $more) (cons $part $rest))))))
+(= (older-types $types)
+   (case $types
+     ((() ())
+      ((cons (JsonObject $flags) $more)
+       (let* (($kept (older-flags $flags)) ($rest (older-types $more)))
+         (cons (JsonObject (cons (JsonPair "isReflexive" false) $kept)) $rest))))))
+(= (older-flags $flags)
+   (case $flags
+     ((() ())
+      ((cons (JsonPair $key $x) $more)
+       (let $rest (older-flags $more)
+         (if (is-member $key ("hasEta" "hasLargeElim" "hasProjections" "isImpredicative" "isK")) $rest
+             (cons (JsonPair $key $x) $rest)))))))
+(= (statement:computed Knows (Admitted $_scheme) $_levels $_variables) (NotAdmitted))
+(= (statement:computed Listener $question $levels $variables)
+   (statement:computed Knows $question $levels $variables))
+(= (told-of $lines)
+   (let* (($_none (change-state! &told ())) ($_empty (remove-atom &entries (Entry $_n $_form)))
+          ($verdict (said $lines Listener)) ($sentences (reverse (get-state &told)))
+          ($written (written-out $sentences)))
+     ($verdict $written)))
+!(bind! &entries (new-space))
+(= (written-out $sentences)
+   (case $sentences
+     ((() ())
+      ((cons (terms made $first $forms) $more)
+       (let $_kept (keep-entries $first $forms) (written-out $more)))
+      ((cons $sentence $more)
+       (let* (($one (with-forms $sentence)) ($rest (written-out $more))) (cons $one $rest))))))
+(= (keep-entries $n $forms)
+   (case $forms
+     ((() true)
+      ((cons $form $more)
+       (let* (($_kept (add-atom &entries (Entry $n $form))) ($next (+ $n 1))) (keep-entries $next $more))))))
+(= (with-forms $x)
+   (case $x
+     (((of made $n) (form-of $n))
+      ((cons $first $more)
+       (let* (($one (with-forms $first)) ($rest (with-forms $more))) (cons $one $rest)))
+      ($_ $x))))
+(= (form-of $n) (let $form (match &entries (Entry $n $f) $f) (form-out $form)))
+; In a form of this table a number is the entry with this number, except as part of one of these.
+(= (form-out $x)
+   (case $x
+     (((of made $n) (form-of $n)) ((of $_table $_n) $x)
+      ((name $_n) $x) ((bound $_n) $x) ((integer $_n) $x)
+      ((cons $first $more)
+       (let* (($one (form-out $first)) ($rest (form-out $more))) (cons $one $rest)))
+      ($_ (case (get-type $x) ((Number (form-of $x)) ($_type $x)))))))
+(= (as-in-the-older $name $changes)
+   (let* (($file (lines $name)) ($lines (changed $file $changes))
+          ($older (older-lines $lines)) (($verdict $new) (told-of $lines))
+          (($same $old) (told-of $older)))
+     ($verdict (== $verdict $same) (== $new $old) (== $lines $older))))
+(= (into-prop $line $k $projections)
+   (superpose ((cons $line ("inductive" "types" $k "isImpredicative" true))
+               (cons $line ("inductive" "types" $k "hasProjections" $projections)))))
+!(test (let $changes (collapse (superpose ((into-prop 58 0 false) (into-prop 58 1 false)
+                                           (into-prop 445 0 false) (into-prop 445 1 false))))
+         (as-in-the-older "records" $changes)) ((Stated 17) true true false))
+!(test (as-in-the-older "records" ()) ((Stated 17) true false false))
+!(test (as-in-the-older "nested" ()) ((Stated 11) true true false))
+; What it says is compared all the same.
+!(test (let* (($lines (lines "records")) ($older (older-lines $lines))
+              ($new (changed $older ((58 "inductive" "types" 0 "isRec" false))))) (said $new Knows)) (Refused 58))
+; In this format a recursor into Prop says how it computes, as every other one does: line 204 has the two
+; rules of Or.rec. One of them alone, or both in another order, are not what belongs to Or. In the newer
+; format such a recursor has no rules, as the first one in line 58 of the records.
+(= (with-rules $name $n $change)
+   (let* (($lines (lines $name)) ($new (changed $lines (($n "inductive" "recs" 0 "rules" $change)))))
+     (said $new Nobody)))
+!(test (reads "older" Nobody) (Stated 7))
+!(test (collapse (with-rules "older" 204 (superpose ((Without 0) (Without 1) (Twice 1) (Exchanged 1)))))
+       ((Refused 204) (Refused 204) (Refused 204) (Refused 204)))
+!(test (let $rule (JsonObject ((JsonPair "ctor" 4) (JsonPair "nfields" 1) (JsonPair "rhs" 1)))
+         (with-rules "records" 58 (And $rule)))
+       (Refused 58))
+; Neither does this format say that a recursor does less than it could, so the reader asks whether one that
+; does more would be admitted. If it is, then the file is wrong: the recursor of Iff, in line 66, does not
+; compute with K. Without an answer nothing is known, and the reading ends there too. The newer format says
+; it, and there nothing is asked.
+(= (statement:tell Admits $_sentence) ())
+(= (statement:computed Admits (Admitted $_scheme) $_levels $_variables) (Admitted))
+(= (statement:tell Silent $_sentence) ())
+(= (statement:computed Silent $_question $_levels $_variables) (empty))
+!(test (reads "older" Admits) (Refused 66))
+!(test (reads "older" Silent) (Refused 66))
+!(test (reads "records" Admits) (Stated 17))
+!(test (reads "records" Silent) (Stated 17))
 
 ; ---- One line of the file identity is written in another way. Each line of files/lines.tsv has the
 ; number of the line, who refuses the file then, what is different, and the new line. It is the
@@ -80,6 +194,13 @@
 !(test (let* (($texts (fs:read-lines "files/lines.tsv")) ($table (rows $texts)) ($lines (lines "identity")))
          (tally (collapse (unlike-the-lines $table $lines))))
        (38 ()))
+; The first line is a header, whatever it says; but it says it in an object.
+(= (with-header $text)
+   (let* (($lines (lines "identity")) ($new (with-text $lines 1 $text))) (said $new Nobody)))
+!(test (with-header "{\"meta\":{}}") (Stated 3))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":3},\"more\":[]}}") (Stated 3))
+!(test (with-header "{\"meta\":null}") (Refused 1))
+!(test (with-header "{\"meta\":{},\"in\":1}") (Refused 1))
 ; A line is not there, or it stands there twice; or an empty one follows.
 (= (with-other-lines $how $n)
    (let* (($lines (lines "identity")) ($new ($how $lines $n))) (said $new Nobody)))
@@ -111,6 +232,9 @@
    (records 413 (380 "const" "us" (3 2))) (nested 60 (17 "const" "name" 5)) (nested 60 (23 "forallE" "body" 3))
    ; W is nested in P at a type that depends on the first argument of W.mk.
    (nested 925 (866 "app" "arg" 14))
+   ; Two nested types whose levels are not written in the same way, and the record counts them as one;
+   ; and the same type twice, which the record counts as two.
+   (levels 241 (109 "const" "us" (8))) (levels 241 (241 "inductive" "types" 0 "numNested" 3))
    ; The type of a type: it goes into no universe; it has an index, and the record says none; it
    ; mentions the new types, as the type itself or as the type of an index.
    (records 225 (188 "forallE" "body" 59)) (records 413 (377 "forallE" "body" 57))
@@ -120,8 +244,9 @@
    (nested 406 (225 "str" "str" "rec_4")) (nested 406 (225 "str" "pre" 16))
    (nested 406 (406 "inductive" "recs" 1 "name" 40) (406 "inductive" "recs" 2 "name" 39))
    (nested 800 (800 "inductive" "recs" 0 "name" 58) (800 "inductive" "recs" 1 "name" 56))
-   ; Lean calls the nested types _nested.… while it checks them, so no type nests under this name.
-   (nested 406 (2 "str" "str" "_nested"))
+   ; Lean calls the nested types _nested.… while it checks them, so no constructor mentions such a
+   ; name, not even as its own type.
+   (nested 60 (2 "str" "str" "_nested"))
    ; A recursor stays as it is although all the rest is marked unsafe; one level parameter twice;
    ; one type with a level parameter, and the other one without.
    (records 58 (58 "inductive" "types" 0 "isUnsafe" true) (58 "inductive" "types" 1 "isUnsafe" true)
@@ -132,7 +257,7 @@
    (let* (($table (other-names)) ((cons $name (cons $line $changes)) (superpose $table))
           ($file (repr $name)) ($verdict (with $file $changes)))
      (if (== $verdict (Refused $line)) right ($name $line $changes $verdict))))
-!(test (tally (collapse (unlike-the-names))) (22 ()))
+!(test (tally (collapse (unlike-the-names))) (24 ()))
 ; The recursors for nested types have numbers in the order in which Lean finds these types; where they
 ; stand in the record says nothing. If only their rules tell two of them apart, then the kernel sees
 ; that they are exchanged, and not the reader.
@@ -141,6 +266,8 @@
        (Stated 11))
 ; The recursor of N is not in the file. Lean makes it all the same, so its name is taken.
 !(test (with "small" ((24 "inductive" "recs" (Without 0)))) (Stated 3))
+!(test (let* (($lines (lines "small")) ($older (older-lines $lines))
+              ($new (changed $older ((24 "inductive" "recs" (Without 0)))))) (said $new Knows)) (Stated 3))
 !(test (with "small" ((24 "inductive" "recs" (Without 0)) (28 "str" "pre" 2) (28 "str" "str" "rec")))
        (Refused 29))
 
@@ -277,8 +404,11 @@
 (= (without-the-last $n $text)
    (let* (($all (str:byte-length $text)) ($end (- $all $n))) (str:byte-slice $text 0 $end)))
 !(test (let $text (fs:read-text "files/identity.ndjson") (as-file $text Nobody)) (Stated 3))
-; It ends within its last line, of which only the end of the line is missing, or more.
+; Its last line is whole without the end of the line, and not without its last bracket.
 !(test (let* (($text (fs:read-text "files/identity.ndjson")) ($cut (without-the-last 1 $text)))
+         (as-file $cut Nobody))
+       (Stated 3))
+!(test (let* (($text (fs:read-text "files/identity.ndjson")) ($cut (without-the-last 2 $text)))
          (as-file $cut Nobody))
        (Unread (Unfinished 24)))
 !(test (let* (($text (fs:read-text "files/identity.ndjson")) ($cut (without-the-last 40 $text)))
@@ -292,6 +422,21 @@
      $verdict))
 !(test (if-the-longest-is 133) (Stated 3))
 !(test (if-the-longest-is 132) (Unread (TooLong 1)))
+; A line that is refused ends the reading. A stream does not go back: with a second answer for a
+; line before it the reading would go on behind the line that is refused.
+(= (stands-in $line $part) (< -1 (str:find-index $part $line)))
+(= (refuses-axioms $line) (if (stands-in $line "\"axiom\"") (empty) true))
+(= (says-it-twice $line)
+   (if (stands-in $line "\"meta\"") (superpose (true true)) (refuses-axioms $line)))
+(= (accepts-all $_line) true)
+(= (read-with $do) (collapse (statement:each (File "files/identity.ndjson") $do)))
+(= (given-to $do) (let $lines (lines "identity") (collapse (statement:each (Lines $lines) $do))))
+!(test (read-with accepts-all) (done))
+!(test (given-to accepts-all) (done))
+!(test (read-with refuses-axioms) ())
+!(test (given-to refuses-axioms) ())
+!(test (read-with says-it-twice) ())
+!(test (given-to says-it-twice) ())
 ; There is no such file; or it has to be read a second time, and is gone by then.
 (= (unread $verdict) (case $verdict (((Unread $_why) unread) ($_ $verdict))))
 (= (statement:tell Removes $sentence)

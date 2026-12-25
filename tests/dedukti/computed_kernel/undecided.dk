@@ -1,0 +1,11 @@
+(; The second rule of c begins a computation without an end. So the search for another result of c does not end, and it
+   is not shown that c is not s z. ;)
+N : Type.
+z : N.
+s : N -> N.
+def f : N -> N.
+[x] f x --> f (s x).
+def c : N.
+[] c --> z.
+[] c --> f z.
+#ASSERTNOT c == s z.

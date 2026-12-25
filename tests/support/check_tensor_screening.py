@@ -170,7 +170,7 @@ def main():
             env = dict(os.environ, CETTA_TENSOR_SCREEN_REFERENCE=reference)
             result = subprocess.run(command + (['--fuel', '10000000'] if fuel else []) + ['-e', source],
                 cwd=ROOT, env=env, text=True, capture_output=True, timeout=120)
-            assert result.returncode == 0 and result.stdout.splitlines()[-len(cases):] == [truth] * len(cases), (
+            assert result.returncode == 0 and result.stdout.splitlines()[1:] == [truth] * len(cases), (
                 language, reference, fuel, result.stdout[-3000:], result.stderr[-1000:])
             checks += len(cases)
         for expression, expected in failures:

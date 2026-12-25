@@ -269,7 +269,9 @@ bool ppnative_v1_finish(PPNativeV1Result *result,
 
 /* Replay a fresh native forest against its immutable compiled owner. No
  * canonical evidence or digest is constructed. Equal-valued derivations
- * remain distinct. External forest data must use the checked finish APIs. */
+ * remain distinct. External forest data must use the checked finish APIs.
+ * The values share the witness values of `extension`, which must live until
+ * the results are read for the last time; freeing the result reads none. */
 bool ppnative_v1_finish_values(
     PPNativeV1Result *result, const PPABIV1Pack *pack,
     const PPNativeV1ForestExtension *extension,

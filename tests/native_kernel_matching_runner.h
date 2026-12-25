@@ -10,12 +10,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     cetta_kernel_enable_stats();
-#ifdef KERNEL_CASE_ARGV
-    char *case_argv[] = {argv[0], NULL};
-    int result = kernel_matching_case_main(1, case_argv);
-#else
     int result = kernel_matching_case_main();
-#endif
     CettaKernelStats kernel_stats = cetta_kernel_stats();
     bool strict = kernel_mode == CETTA_KERNEL_X86;
     if (strict && (kernel_stats.c_calls ||

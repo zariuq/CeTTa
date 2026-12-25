@@ -42,7 +42,6 @@ static void buf_name(Buf *b, const char *s) {
 
 static Buf wrap_qdag(const Buf *payload, uint64_t nrecs, uint32_t flags,
                      uint32_t policy, const uint32_t max_stk[3], const uint32_t max_sl[3]) {
-    Buf out = {0};
     CettaQdagHeader h;
     memset(&h, 0, sizeof h);
     memcpy(h.profile_id, test_sha, 32u);
@@ -54,34 +53,16 @@ static Buf wrap_qdag(const Buf *payload, uint64_t nrecs, uint32_t flags,
         h.max_stack[i] = max_stk ? max_stk[i] : 0u;
         h.max_slots[i] = max_sl ? max_sl[i] : 0u;
     }
-    uint8_t hb[128];
-    uint64_t chain = 0;
-    size_t hn = cetta_qdag_write_header(hb, sizeof hb, &h, &chain);
-    assert(hn > 0);
-    buf_push(&out, hb, hn);
-
-    /* Split payload into small 37-byte frames to exercise multi-frame chaining! */
-    size_t pos = 0;
-    while (pos < payload->len) {
-        size_t chunk = payload->len - pos;
-        if (chunk > 37u) chunk = 37u;
-        uint8_t fh_pre[8], fh_post[8];
-        cetta_qdag_put_u32le(fh_pre, (uint32_t)chunk);
-        cetta_qdag_put_u32le(fh_pre + 4, (uint32_t)chunk);
-        uint64_t fh = cetta_qdag_frame_hash(chain, (uint32_t)chunk, payload->buf + pos);
-        cetta_qdag_put_u64le(fh_post, fh);
-        buf_push(&out, fh_pre, 8u);
-        buf_push(&out, payload->buf + pos, chunk);
-        buf_push(&out, fh_post, 8u);
-        chain = fh;
-        pos += chunk;
-    }
-    uint8_t trl[20];
-    cetta_qdag_put_u32le(trl, 0u);
-    cetta_qdag_put_u64le(trl + 4, nrecs);
-    cetta_qdag_put_u64le(trl + 12, cetta_qdag_trailer_hash(chain, nrecs));
-    buf_push(&out, trl, 20u);
-    return out;
+    /* Frames of 37 bytes, so that records cross their borders. */
+    char *bytes = NULL;
+    size_t n = 0;
+    FILE *out = open_memstream(&bytes, &n);
+    CettaQdagFrameWriter fw;
+    assert(out && cetta_qdag_fw_open(&fw, out, &h, 37u));
+    cetta_qdag_fw_put(&fw, payload->buf, payload->len);
+    bool written = cetta_qdag_fw_close(&fw, nrecs);
+    assert(written && !fclose(out));
+    return (Buf){.buf = (uint8_t *)bytes, .len = n, .cap = n};
 }
 
 static HolReplayState run_chunked(const Buf *stream, size_t chunk, uint64_t budget,

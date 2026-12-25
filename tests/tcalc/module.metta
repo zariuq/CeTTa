@@ -51,6 +51,7 @@
 ; Error at the top level ends the file)
 !(case (tcalc:outcomes ((token 1)) "step=sideways") (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:load "tests/tcalc/refused_rho_new.rho") (((Error $s $m) (refused $m)) ($x $x)))
+!(case (tcalc:load "tests/tcalc/plans") (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:step ((rule a (take (t)) (make (u)))) "step=one" token) (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:outcomes program "") (((Error $s $m) (refused $m)) ($x $x)))
 

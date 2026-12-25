@@ -43,7 +43,7 @@ tc_proof_view tc_producer_proof(const tc_producer_table *table, size_t citation)
   if (!table || !citation || citation > table->end) return (tc_proof_view){0};
   size_t id = table->source->arrivals[citation - 1];
   const tc_call_report *report = &table->machine->result;
-  if (!id || id > report->nevidence) return (tc_proof_view){0};
+  if (!table->machine->keeps_steps || !id || id > report->nevidence) return (tc_proof_view){0};
   return (tc_proof_view){&report->evidence[id - 1], id};
 }
 
@@ -126,7 +126,7 @@ static void wake_producer(run *r, const frame *waiting, size_t answer) {
   producer_source *source = waiting->subscriber;
   subquestion *q = &source->queries[waiting->next];
   PUSH(source->arrivals, source->received, source->slots, answer);
-  tc_table_reply hit = {r->result.evidence[answer - 1].output, source->received};
+  tc_table_reply hit = {note_of(r, answer).output, source->received};
   PUSH(q->items, q->count, q->capacity, hit);
   if (!source->queued) {
     source->queued = true;
@@ -165,7 +165,8 @@ static void subscribe(run *r, producer_source *source) {
       tc_assumption binding = {TC_CALL_BINDING, TC_CALL_BINDING, tr_name(ctx, source->first + j), q->sorts[j]};
       facts = tc_numbers_add(r->contexts->numbers, facts, fact_number(r->contexts, &binding));
     }
-    request asked = {.judgment = q->judgment, .input = q->input, .context = context_of_facts(r->contexts, facts)};
+    request asked = {.judgment = q->judgment, .input = q->input, .context = context_of_facts(r->contexts, facts),
+                     .by_inferences = caller->by_inferences};
     if (!asked.context->closed) {
       drop_frame(r, wait);
       r->undecided = true;
@@ -281,7 +282,7 @@ static void advance_producer(run *r, work_item item) {
       tc_call_evidence proof = {.rule = item.rule, .input = asked->input, .output = answer.output,
         .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
         .parents = table.chosen, .nparents = table.count};
-      if (record_answer(r, asked, proof, NULL, NULL)) table.chosen = NULL;
+      if (record_answer(r, asked, proof, NULL, NULL, false)) table.chosen = NULL;
     }
   }
   free(table.chosen);

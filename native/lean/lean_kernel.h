@@ -302,6 +302,8 @@ typedef struct {
 
 bool lean_collect(const LeanKernel *, LeanReferences *, LeanTerm, bool transitive);
 void lean_references_free(LeanReferences *);
+/* The decimal digits of a natural number, in SMALL unless it is large. */
+const char *lean_digits(const LeanKernel *, LeanTerm number, char small[24], size_t *length);
 
 bool lean_fail(LeanKernel *, LeanVerdict, const char *);
 bool lean_tick_slow(LeanKernel *, uintptr_t frame, bool ticked);

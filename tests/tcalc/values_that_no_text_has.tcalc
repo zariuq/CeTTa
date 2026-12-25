@@ -1,0 +1,12 @@
+; A comparison can give an unknown a value that stands nowhere in the program: here a function with its arguments turned
+; around. An equation that waits for another unknown goes on with this value.
+(budget 10000)
+(native-binder lam)
+(object-signature)
+(mode turned (in $p) (out $y))
+(infer turned (= ("pair" (x. ($k x)) ($k ($g "b"))) ("pair" (z. ($f "1" "2")) ($f "1" "2"))) --- (turned (x. (y. ($f y x))) ($f "1" "2")))
+(query turned (x. (y. ("two" x y))))
+(mode apart-turned (in $p) (out $y))
+(infer apart-turned (= ("pair" (x. ($k x)) ($k ($g "b"))) ("pair" (z. ($f "1" "2")) ($f "2" "1"))) --- (apart-turned (x. (y. ($f y x))) ($f "1" "2")))
+(query apart-turned (x. (y. ("two" x y))))
+(query apart-turned (x. (y. ("two" "0" "0"))))

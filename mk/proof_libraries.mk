@@ -1,5 +1,5 @@
 # Libraries of other provers, checked again by the programs of mk/proof_checkers.mk, in sessions of the Transform
-# calculus (tests/tcalc/libraries).
+# calculus (tools/check_megalodon.metta, tools/check_hol_light.metta, tools/check_mm0.metta).
 #
 #   make test-tcalc-libraries            small ones, right and wrong; test-tcalc runs this
 #
@@ -9,25 +9,29 @@
 #   make test-tcalc-mm0-library MM0_LIBRARY=FILE                 an MM0 file with its proofs as text, like
 #                                                                examples/peano.mmu of the MM0 repository
 #   make test-tcalc-hol-library HOL_LIGHT_ROOT=DIRECTORY         all that a built HOL Light loads when it starts; its
-#                                                                inferences are recorded first, which takes minutes
-#   make test-tcalc-hol-library HOL_LIGHT_RECORD=FILE            such a record
+#                                                                inferences are recorded first, which takes minutes,
+#                                                                and then written as proofs of its theorems
+#   make test-tcalc-hol-library HOL_LIGHT_RECORD=FILE            such a record of theorems with their proofs
 PROOF_LIBRARIES := tests/tcalc/libraries
-CHECK_MEGALODON_LIBRARY = python3 -B $(PROOF_LIBRARIES)/check_megalodon.py $(TCALC_TEST_DIR)/tcalc_session_main $(PROOF_CHECKER_DIR)/megalodon.tcalc
-CHECK_HOL_LIBRARY = python3 -B $(PROOF_LIBRARIES)/check_hol_light.py $(TCALC_TEST_DIR)/tcalc_session_main $(PROOF_CHECKER_DIR)/hol_light.tcalc
-CHECK_MM0_LIBRARY = python3 -B $(PROOF_LIBRARIES)/check_mm0.py $(TCALC_TEST_DIR)/tcalc_session_main $(PROOF_CHECKER_DIR)/mm0.tcalc
+CHECK_MEGALODON_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_megalodon.metta $(PROOF_CHECKER_DIR)/megalodon.tcalc
+CHECK_HOL_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_hol_light.metta $(PROOF_CHECKER_DIR)/hol_light.tcalc
+CHECK_MM0_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_mm0.metta $(PROOF_CHECKER_DIR)/mm0.tcalc
 
-PROOF_LIBRARY_TESTS := test-tcalc-libraries test-tcalc-megalodon-library test-tcalc-hol-library test-tcalc-mm0-library
+PROOF_LIBRARY_TESTS := test-tcalc-libraries test-tcalc-hol-proofs test-tcalc-megalodon-library test-tcalc-hol-library test-tcalc-mm0-library
 .PHONY: $(PROOF_LIBRARY_TESTS)
-$(PROOF_LIBRARY_TESTS): $(TCALC_TEST_DIR)/tcalc_session_main
-test-tcalc-libraries test-tcalc-megalodon-library: $(PROOF_CHECKER_DIR)/megalodon.tcalc
-test-tcalc-libraries test-tcalc-hol-library: $(PROOF_CHECKER_DIR)/hol_light.tcalc
-test-tcalc-libraries test-tcalc-mm0-library: $(PROOF_CHECKER_DIR)/mm0.tcalc
+test-tcalc-megalodon-library: $(PROOF_CHECKER_DIR)/megalodon.tcalc
+test-tcalc-hol-proofs test-tcalc-hol-library: $(PROOF_CHECKER_DIR)/hol_light.tcalc
+test-tcalc-mm0-library: $(PROOF_CHECKER_DIR)/mm0.tcalc
 
 test-tcalc: test-tcalc-libraries
-test-tcalc-libraries:
-	$(CHECK_MEGALODON_LIBRARY)
-	$(CHECK_HOL_LIBRARY)
-	$(CHECK_MM0_LIBRARY)
+test-tcalc-libraries: test-megalodon-computed-kernel test-hol_light-computed-kernel test-mm0-computed-kernel test-tcalc-hol-proofs
+
+# The inferences of a small library, written as proofs of its theorems, in one part and in parts of one lemma.
+test-tcalc-hol-proofs: | $(TCALC_TEST_DIR)
+	@set -eu; for size in 100000 1; do \
+		python3 -B $(PROOF_LIBRARIES)/hol_light_proofs.py tests/hol_light/computed_kernel/inferences.txt $(TCALC_TEST_DIR)/hol_light_small.txt $$size; \
+		$(CHECK_HOL_LIBRARY) $(TCALC_TEST_DIR)/hol_light_small.txt | grep '(Accepted .*(theorems 17) (axioms ("ETA_AX")) (definitions 4) (type-definitions 4)'; \
+	done
 
 test-tcalc-megalodon-library:
 	@test -n "$(MEGALODON_DOCUMENT)" || { echo "set MEGALODON_DOCUMENT to what megalodon -sexprinfo prints for a document" >&2; exit 2; }
@@ -39,8 +43,11 @@ test-tcalc-mm0-library:
 
 ifneq ($(strip $(HOL_LIGHT_ROOT)),)
 HOL_LIGHT_RECORD ?= $(TCALC_TEST_DIR)/hol_light_record.txt
-$(TCALC_TEST_DIR)/hol_light_record.txt: $(PROOF_LIBRARIES)/hol_light_record.py $(wildcard $(HOL_LIGHT_ROOT)/*.ml) | $(TCALC_TEST_DIR)
+$(TCALC_TEST_DIR)/hol_light_inferences.txt: $(PROOF_LIBRARIES)/hol_light_record.py $(wildcard $(HOL_LIGHT_ROOT)/*.ml) | $(TCALC_TEST_DIR)
 	python3 -B $< "$(HOL_LIGHT_ROOT)" $@.part
+	@mv $@.part $@
+$(TCALC_TEST_DIR)/hol_light_record.txt: $(PROOF_LIBRARIES)/hol_light_proofs.py $(TCALC_TEST_DIR)/hol_light_inferences.txt
+	python3 -B $^ $@.part
 	@mv $@.part $@
 endif
 test-tcalc-hol-library: $(HOL_LIGHT_RECORD)

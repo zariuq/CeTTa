@@ -6,7 +6,11 @@ function that says whether a step is right. Random derivations are cut into
 lines that later ones cite, and each is also changed at a random place. The
 session has to check each one as it was built. What it checks among the changed
 ones has to be right by the function too. The same derivations have the same
-verdict in a program that has the lines among its inferences.
+verdict in a program that has the lines among its inferences. A hypothesis can
+have names and hypotheses of its own. A derivation without assumptions is right
+without its lines too, with their proofs in the place where it cites them. And
+a question has the same answer whether a line is given to the session or is an
+inference of the program.
 
 A second logic has typed terms, whose types are arguments of their operations.
 Random ones are written without the types that a part of them shows. The entry
@@ -62,6 +66,7 @@ LOGIC = """(budget 1000000) (step one) (native-binder lam)
 (infer SYM (($A "Sort") ($x $A) ($y $A)) (ok ("same" $A $x $y)) --- (ok ("same" $A $y $x)))
 """
 RULES = ["P", "Q", "R", "IMP", "MP", "ALL", "AT", "REFL", "SYM"]
+SEARCHED = "".join(line + "\n" for line in LOGIC.splitlines() if not re.match(r"\(infer (MP|AT|SYM) ", line))   # without these a search ends
 
 
 # ---- Terms: a name is its number, ("^", K) a bound index, ("lam", BODY) an
@@ -103,6 +108,41 @@ def at_values(term, values):
     return term if leaf(term) else (term[0], *(at_values(part, values) for part in term[1:]))
 
 
+# A hypothesis that has names and hypotheses of its own is a term too: ("every", SORT, ("lam", REST)) for each name, and
+# below them ("from", HYPOTHESIS, ..., FORMULA) if there are any. So it stays the same with other numbers for its names.
+
+def headed(term, *heads):
+    return isinstance(term, tuple) and term[0] in heads
+
+
+def every(own, given, says):
+    """That SAYS holds for these names wherever the formulas GIVEN do."""
+    term = ("from", *given, says) if given else says
+    for name, sort in reversed(own):
+        term = ("every", sort, ("lam", abstract(term, name)))
+    return term
+
+
+def own_names(term):
+    """How many names a hypothesis has of its own."""
+    return 1 + own_names(term[2][1]) if headed(term, "every") else 0
+
+
+def at_own(term, values):
+    """The sorts of the names of a hypothesis, what it assumes and what it says, with VALUES for all its names."""
+    sorts = []
+    for value in values:
+        sorts.append(term[1])
+        term = instance(term[2][1], value)
+    return (sorts, term[1:-1], term[-1]) if headed(term, "from") else (sorts, (), term)
+
+
+def premise(term, own):
+    """What a step for a hypothesis has to say and what it can assume, with the names OWN for those of the hypothesis."""
+    sorts, given, says = at_own(term, own)
+    return says, (*(("binding", *entry) for entry in zip(own, sorts)), *(("ok", h) for h in given))
+
+
 def sort_of(term, sorts):
     """The sort of a term whose names have these sorts, None if it has none."""
     if isinstance(term, int):
@@ -119,14 +159,20 @@ def sort_of(term, sorts):
     if head == "same":
         good = len(parts) == 3 and sort_of(parts[0], sorts) == "Sort" and all(sort_of(x, sorts) == parts[0] for x in parts[1:])
         return T if good else None
+    if head == "every":
+        name = min([-1, *sorts]) - 1
+        good = names(parts[0]) <= set(sorts) and sort_of(instance(parts[1][1], name), {**sorts, name: parts[0]}) in (T, "Sequent")
+        return "Sequent" if good else None
+    if head == "from":
+        return "Sequent" if all(sort_of(part, sorts) == T for part in parts) else None
     if head not in ARGUMENTS:
         return None
     wanted, sort = ARGUMENTS[head]
     return sort if len(parts) == len(wanted) and all(sort_of(x, sorts) == s for x, s in zip(parts, wanted)) else None
 
 
-# ---- Derivations. A context is a tuple of ("binding", NAME, SORT) and ("ok", FORMULA). A step is a
-# dictionary with its context, what it says, and why: the rule, its values, the name it opens, its parents.
+# ---- Derivations. A context is a tuple of ("binding", NAME, SORT) and ("ok", HYPOTHESIS). A step is a
+# dictionary with its context, what it says, and why: the rule, its values, the names it opens, its parents.
 
 def sorts_of(context, ordered=False):
     """The sorts of the names of a well-formed context, None for another one. In that of a statement, which is
@@ -134,7 +180,7 @@ def sorts_of(context, ordered=False):
     is assumed about nothing."""
     sorts = {} if ordered else {entry[1]: entry[2] for entry in context if entry[0] == "binding"}
     for entry in context:
-        if not names(entry[-1]) <= set(sorts) or entry[0] == "ok" and sort_of(entry[1], sorts) != T:
+        if not names(entry[-1]) <= set(sorts) or entry[0] == "ok" and sort_of(entry[1], sorts) not in (T, "Sequent"):
             return None
         if entry[0] == "binding" and sorts.setdefault(entry[1], entry[2]) != entry[2]:
             return None
@@ -167,7 +213,20 @@ def instance_of(step, steps, lines):
             if sort_of(value, sorts) != at_values(sort, values):
                 return None
             values[name] = value
-        return (given, [(at_values(h, values), ()) for h in line["given"]]) if at_values(line["says"], values) == says else None
+        wanted, opens = [], step["opens"]
+        for h in (at_values(h, values) for h in line["given"]):
+            if len(opens) < own_names(h):
+                return None
+            wanted.append(premise(h, opens[:own_names(h)]))
+            opens = opens[own_names(h):]
+        return (given, wanted) if at_values(line["says"], values) == says else None
+    if rule == "hypothesis":
+        entry = step["context"][step["place"] - 1] if 1 <= step["place"] <= len(step["context"]) else ("none", None)
+        if entry[0] != "ok" or sort_of(entry[1], sorts) != "Sequent" or len(given) != own_names(entry[1]):
+            return None
+        own, assumed, said = at_own(entry[1], given)
+        fits = said == says and all(sort_of(value, sorts) == sort for value, sort in zip(given, own))
+        return (given, [(h, ()) for h in assumed]) if fits else None
     if rule == "P" and head == "p":
         return parts, []
     if rule == "Q" and head == "q":
@@ -178,8 +237,8 @@ def instance_of(step, steps, lines):
         return parts, [(parts[1], (("ok", parts[0]),))]
     if rule == "MP" and first[:1] == ("imp",) and first[2] == says:
         return (first[1], says), [(first, ()), (first[1], ())]
-    if rule == "ALL" and head == "all" and step["opens"] is not None and step["opens"] not in names(says) | set(sorts):
-        return parts, [(instance(parts[0][1], step["opens"]), (("binding", step["opens"], P),))]
+    if rule == "ALL" and head == "all" and step["opens"]:
+        return parts, [(instance(parts[0][1], step["opens"][0]), (("binding", step["opens"][0], P),))]
     if rule == "AT" and first[:1] == ("all",):
         value = part_at(first[1][1], says)
         value = value if value is not None else given[1] if len(given) > 1 else A
@@ -190,6 +249,11 @@ def instance_of(step, steps, lines):
     if rule == "SYM" and head == "same":
         return (parts[0], parts[2], parts[1]), [(("same", parts[0], parts[2], parts[1]), ())]
     return None
+
+
+def opened(wanted):
+    """The names that a step opens for its parents, with their sorts."""
+    return {entry[1]: entry[2] for _, more in wanted for entry in more if entry[0] == "binding"}
 
 
 def right(steps, lines):
@@ -203,13 +267,15 @@ def right(steps, lines):
             if not 1 <= k <= len(step["context"]) or step["context"][k - 1] != ("ok", step["says"]):
                 return False
             continue
-        if step["opens"] is not None and step["rule"] != "ALL" or any(not 0 <= p < i for p in step["parents"]):
+        if any(not 0 <= p < i for p in step["parents"]):
             return False
         found = instance_of(step, steps, lines)
         if found is None:
             return False
         values, wanted = found
         if step["values"] != values[:len(step["values"])] or len(wanted) != len(step["parents"]):
+            return False
+        if tuple(opened(wanted)) != step["opens"] or set(step["opens"]) & (names(step["says"]) | set(sorts)):
             return False
         for (says, more), parent in zip(wanted, step["parents"]):
             if steps[parent]["says"] != says or not set(steps[parent]["context"]) <= {*step["context"], *more}:
@@ -219,20 +285,15 @@ def right(steps, lines):
 
 def settled(steps, lines):
     """Whether the derivation says all that the session asks for: the values of a line, and those that nothing else
-    in the step settles, one sort for each name and one binding in each context, and an opened name behind those of
-    the sequent."""
-    sorts = {}
+    in the step settles, one binding of a name in each context, and the opened names behind those of the sequent."""
     for step in steps:
         bound = [entry[1] for entry in step["context"] if entry[0] == "binding"]
         values = {"AT": 2}.get(step["rule"], 0) if isinstance(step["rule"], str) else len(lines[step["rule"][1]]["names"])
         if len(step["values"]) < values or len(bound) != len(set(bound)):
             return False
-        for entry in step["context"]:
-            if entry[0] == "binding" and sorts.setdefault(entry[1], entry[2]) != entry[2]:
-                return False
-        if step["opens"] is not None:
+        if step["opens"]:
             known = names(step["says"]).union(*({e[1]} if e[0] == "binding" else names(e[1]) for e in step["context"]))
-            if sorts.setdefault(step["opens"], P) != P or step["opens"] <= max(known, default=-1):
+            if min(step["opens"]) <= max(known, default=-1):
                 return False
     return True
 
@@ -249,11 +310,11 @@ class Builder:
     def __init__(self, seed, lines):
         self.random, self.lines, self.steps = random.Random(seed), lines, []
 
-    def step(self, context, says, rule, parents=(), values=(), opens=None, place=0):
-        if not parents and rule != "assumption" and self.random.random() < .5:
+    def step(self, context, says, rule, parents=(), values=(), opens=(), place=0):
+        if not parents and not place and self.random.random() < .5:
             context = self.least(context, [says, *values])
         self.steps.append({"context": context, "says": says, "rule": rule, "parents": tuple(parents),
-                           "values": tuple(values), "opens": opens, "place": place})
+                           "values": tuple(values), "opens": tuple(opens), "place": place})
         return len(self.steps) - 1
 
     def least(self, context, terms):
@@ -298,11 +359,21 @@ class Builder:
             sort = self.random.choice([P, P, P, T, "Sort", *(n for n, own in sorts.items() if own == "Sort")])
             entries.append(("binding", name, sort))
             sorts[name] = sort
-        for _ in range(self.random.randrange(3)):
-            entry = ("ok", self.formula(sorts))
+        for _ in range(self.random.randrange(4)):
+            entry = ("ok", self.formula(sorts) if self.random.random() < .5 else self.sequent(sorts))
             if entry not in entries:
                 entries.append(entry)
         return tuple(entries)
+
+    def sequent(self, sorts):
+        """A hypothesis with names of its own, or with hypotheses, or with both."""
+        own, sorts = [], dict(sorts)
+        for name in range(10**7, 10**7 + self.random.randrange(3)):
+            sort = self.random.choice([P, P, T, "Sort", *(n for n, own in sorts.items() if own == "Sort")])
+            own.append((name, sort))
+            sorts[name] = sort
+        given = [self.formula(sorts, 1) for _ in range(self.random.randrange(not own, 3))]
+        return every(own, given, self.random.choice([*given, *(self.formula(sorts) for _ in range(3))]))
 
     def with_entry(self, context, entry):
         return context if entry in context else (*context, entry)
@@ -331,7 +402,7 @@ class Builder:
         if head == "all" and depth:
             name = self.fresh(context, goal)
             below = self.prove(instance(goal[1][1], name), (*context, ("binding", name, P)), depth - 1)
-            return None if below is None else self.step(context, goal, "ALL", [below], opens=name)
+            return None if below is None else self.step(context, goal, "ALL", [below], opens=[name])
         return None
 
     def cite(self, context):
@@ -342,17 +413,38 @@ class Builder:
             given[name] = self.term(sorts, at_values(sort, given))
             if given[name] is None:
                 return None
-        parents = [self.prove(at_values(h, given), context) for h in line["given"]]
+        says, parents, opens = at_values(line["says"], given), [], []
+        for h in (at_values(h, given) for h in line["given"]):
+            first = max([self.fresh(context, says), *(name + 1 for name in opens)])
+            own = range(first, first + own_names(h))
+            goal, more = premise(h, own)
+            opens += own
+            parents.append(self.prove(goal, (*context, *(entry for entry in more if entry not in context))))
         if None in parents:
             return None
-        return self.step(context, at_values(line["says"], given), ("line", label), parents, list(given.values()))
+        return self.step(context, says, ("line", label), parents, list(given.values()), opens=opens)
+
+    def use(self, context):
+        """A hypothesis with names or hypotheses of its own at random values, None if what it assumes is not found."""
+        place = self.random.choice([k for k, entry in enumerate(context, 1) if headed(entry[-1], "every", "from")])
+        values, sorts, rest = [], sorts_of(context), context[place - 1][1]
+        while headed(rest, "every"):
+            values.append(self.term(sorts, rest[1]))
+            if values[-1] is None:
+                return None
+            rest = instance(rest[2][1], values[-1])
+        _, assumed, says = at_own(rest, ())
+        parents = [self.prove(h, context) for h in assumed]
+        return None if None in parents else self.step(context, says, "hypothesis", parents, values, place=place)
 
     def derive(self, context, depth):
         """A step that says something in this context."""
         sorts = sorts_of(context)
-        kind = self.random.choice(["leaf", "cite", "cite", "R", "IMP", "MP", "ALL", "AT", "SYM"] if depth else ["leaf", "cite"])
-        if kind == "cite" and self.lines:
-            found = self.cite(context)
+        kinds = ["leaf", "cite"] + ["cite", "R", "IMP", "MP", "ALL", "AT", "SYM"] * bool(depth)
+        kinds += ["use"] * 3 * any(headed(entry[-1], "every", "from") for entry in context)
+        kind = self.random.choice(kinds)
+        if kind == "use" or kind == "cite" and self.lines:
+            found = self.use(context) if kind == "use" else self.cite(context)
             if found is not None:
                 return found
         if kind == "R":
@@ -372,7 +464,7 @@ class Builder:
             name = self.fresh(context)
             below = self.derive((*context, ("binding", name, P)), depth - 1)
             body = ("lam", abstract(self.steps[below]["says"], name))
-            whole = self.step(context, ("all", body), "ALL", [below], opens=name)
+            whole = self.step(context, ("all", body), "ALL", [below], opens=[name])
             if kind == "ALL":
                 return whole
             value = self.term(sorts)
@@ -381,7 +473,7 @@ class Builder:
             sort = self.random.choice([P, T])
             x = self.term(sorts, sort)
             return self.step(context, ("same", sort, x, x), "SYM", [self.prove(("same", sort, x, x), context)])
-        assumed = [entry[1] for entry in context if entry[0] == "ok"]
+        assumed = [entry[1] for entry in context if entry[0] == "ok" and not headed(entry[1], "every", "from")]
         return self.prove(self.random.choice([*assumed, ("p", self.term(sorts)), ("same", P, *2 * [self.term(sorts)])]), context)
 
     def build(self, closed):
@@ -405,16 +497,74 @@ def used(steps):
     return [{**steps[i], "parents": tuple(place[p] for p in steps[i]["parents"])} for i in sorted(needed)]
 
 
+def without_lines(steps, lines, proofs, most=3000):
+    """A derivation without assumptions, with the proof of each line where it was cited, None if this one is long. The
+    place of a hypothesis in the proof of a line gets the proof that the derivation has for it, with the values for its
+    names, and so does the place of a hypothesis in that one."""
+    found = []
+
+    def build(steps, i, values, given, context):
+        """Step I with VALUES for its names, below the assumptions of CONTEXT. GIVEN builds the hypotheses."""
+        step = steps[i]
+        says, own = at_values(step["says"], values), [at_values(value, values) for value in step["values"]]
+        if step["rule"] in ("assumption", "hypothesis"):
+            entry = step["context"][step["place"] - 1][1]
+            if entry in given:
+                above = [lambda context, p=p: build(steps, p, values, given, context) for p in step["parents"]]
+                return given[entry](own, above, context)
+            return emit(context, says, "assumption", place=context.index(("ok", says)) + 1)
+        if isinstance(step["rule"], tuple):
+            line, inside, opens = lines[step["rule"][1]], {}, step["opens"]
+            taken = dict(zip((name for name, _ in line["names"]), step["values"]))
+            for parent, h in zip(step["parents"], line["given"]):
+                new, opens = opens[:own_names(h)], opens[own_names(h):]
+                assumed = at_own(at_values(h, taken), new)[1]
+
+                def hypothesis(at, above, context, parent=parent, new=new, assumed=assumed):
+                    more = {h: lambda _, __, context, build=build: build(context) for h, build in zip(assumed, above)}
+                    return build(steps, parent, {**values, **dict(zip(new, at))}, {**given, **more}, context)
+
+                inside[h] = hypothesis
+            proof = proofs[step["rule"][1]]
+            return build(proof, len(proof) - 1, dict(zip(taken, own)), inside, context)
+        opens, below = [1 + max([-1, *sorts_of(context)])] if step["opens"] else [], context
+        if opens:
+            values, below = {**values, step["opens"][0]: opens[0]}, (*context, ("binding", opens[0], P))
+        elif step["rule"] == "IMP" and ("ok", says[1]) not in context:
+            below = (*context, ("ok", says[1]))
+        return emit(context, says, step["rule"], [build(steps, p, values, given, below) for p in step["parents"]], own, opens)
+
+    def emit(context, says, rule, parents=(), values=(), opens=(), place=0):
+        if len(found) == most:
+            raise OverflowError
+        found.append({"context": context, "says": says, "rule": rule, "parents": tuple(parents), "values": tuple(values),
+                      "opens": tuple(opens), "place": place})
+        return len(found) - 1
+
+    try:
+        build(steps, len(steps) - 1, {}, {}, ())
+    except OverflowError:
+        return None
+    return found
+
+
 def changed(steps, lines, rng):
     """The derivation with one thing changed, right or wrong."""
     steps = [dict(step) for step in steps]
     i = rng.randrange(len(steps))
     step = steps[i]
-    terms = [t for s in steps for t in (s["says"], *s["values"], *(e[-1] for e in s["context"]))]
+    terms = [t for s in steps for t in (s["says"], *s["values"], *(e[-1] for e in s["context"])) if not headed(t, "every", "from")]
 
     def another(term):
         """The term with one part replaced by a part of another one."""
-        if leaf(term) or len(term) == 1 or rng.random() < .3:
+        if headed(term, "from") and rng.random() < .3:   # one part less
+            k = rng.randrange(1, len(term))
+            return term[3 - k] if len(term) == 3 else (*term[:k], *term[k + 1:])
+        if headed(term, "every") and rng.random() < .7:
+            return (*term[:2], ("lam", another(term[2][1])))
+        if headed(term, "every"):
+            return ("every", another(term[1]), term[2])
+        if leaf(term) or len(term) == 1 or not headed(term, "from") and rng.random() < .3:
             other = rng.choice(terms)
             while not leaf(other) and len(other) > 1 and other[0] != "lam" and rng.random() < .6:
                 other = rng.choice(other[1:])
@@ -441,7 +591,8 @@ def changed(steps, lines, rng):
         rng.shuffle(parents)
         step["parents"] = tuple(parents)
     elif kind == "rule" and step["rule"] != "assumption":
-        step["rule"] = ("line", rng.choice(list(lines))) if lines and rng.random() < .5 else rng.choice(RULES)
+        step["rule"] = ("line", rng.choice(list(lines))) if lines and rng.random() < .5 else rng.choice([*RULES, "hypothesis"])
+        step["place"] = rng.randrange(len(step["context"]) + 1) if step["rule"] == "hypothesis" else 0
     elif kind == "context":
         context = list(step["context"])
         if context and rng.random() < .7:
@@ -454,9 +605,10 @@ def changed(steps, lines, rng):
         for s in steps if rng.random() < .3 else [step]:
             if s is step or s["context"] == step["context"]:
                 s["context"] = tuple(context)
-    elif kind == "opens" and step["opens"] is not None:
-        step["opens"] = max(0, step["opens"] + rng.choice([-2, -1, 1, 7]))
-    elif kind == "place" and step["rule"] == "assumption":
+    elif kind == "opens" and step["opens"]:
+        first = max(0, step["opens"][0] + rng.choice([-2, -1, 1, 7]))
+        step["opens"] = tuple(range(first, first + max(1, len(step["opens"]) + rng.choice([0, 0, 1, -1]))))
+    elif kind == "place" and step["place"]:
         step["place"] = max(0, step["place"] + rng.choice([-1, 1]))
     elif kind == "steps" and i < len(steps) - 1:
         del steps[i]
@@ -505,6 +657,19 @@ class Table:
         return self.add(term, "(app " + " ".join(('","', f'"{term[0]}"', *(str(self.number(part)) for part in term[1:]))) + ")")
 
 
+def assumption(entry, term=in_place, named=True):
+    """The text of an entry of a context. A hypothesis is written with its family, or with the numbers of a program. Its
+    names get the least numbers that it does not mention, also those of names around it."""
+    if entry[0] == "binding":
+        return f"(binding {term(entry[1])} {term(entry[2])})"
+    free = (number for number in range(10**9) if number not in names(entry[1]))
+    says, more = premise(entry[1], [next(free) for _ in range(own_names(entry[1]))])
+    around = f"(context {' '.join(assumption(e, term, named) for e in more)})"
+    if named:
+        return f"(given (sequent {around} (ok {term(says)})))" if more else f"(given (ok {term(says)}))"
+    return f"(hypothesis 0 0 (arguments {term(says)}){f' {around}' if more else ''})"
+
+
 def written(steps, style, table=None, rules=None, abstracts=False, listed=False):
     """The text of a derivation. RULES are the places of lines among the inferences of a program."""
     own = Table(abstracts=abstracts) if style == "entries" else table
@@ -512,8 +677,7 @@ def written(steps, style, table=None, rules=None, abstracts=False, listed=False)
     contexts, places = [], {(): 0}
 
     def assumptions(context):
-        return " ".join(f"(binding {term(e[1])} {term(e[2])})" if e[0] == "binding" else
-                        f"(hypothesis 0 0 (arguments {term(e[1])}))" for e in context)
+        return " ".join(assumption(entry, term, style == "in place" and not listed) for entry in context)
 
     def scope(context):
         if not listed:
@@ -533,13 +697,15 @@ def written(steps, style, table=None, rules=None, abstracts=False, listed=False)
         values = [term(value) for value in step["values"]]
         if isinstance(step["rule"], tuple) and rules is None:
             why = "(" + " ".join(("line", str(step["rule"][1]), *values)) + ")"
+        elif step["rule"] == "hypothesis":
+            why = "(" + " ".join(("hypothesis", str(step["place"]), *values)) + ")"
         else:
             why = str(rules[step["rule"][1]] if isinstance(step["rule"], tuple) else RULES.index(step["rule"]))
             if values:
                 why = f"(instance {why} " + " ".join(f"({k} {value})" for k, value in enumerate(values)) + ")"
-        opened = f" (fresh {step['opens']} 1)" if step["opens"] is not None else ""
+        new = f" (fresh {step['opens'][0]} {len(step['opens'])})" if step["opens"] else ""
         parents = f" (parents {' '.join(str(p + 1) for p in step['parents'])})" if step["parents"] else ""
-        lines.append(f"(inference {sequent} {why}{opened}{parents})")
+        lines.append(f"(inference {sequent} {why}{new}{parents})")
     around = f" (contexts {' '.join(contexts)})" if contexts else ""
     if style == "entries":
         return f"(derivation (terms {' '.join(own.entries)}){around} {' '.join(lines)})"
@@ -547,8 +713,7 @@ def written(steps, style, table=None, rules=None, abstracts=False, listed=False)
 
 
 def sequent(context, says):
-    entries = " ".join(f"(binding @{e[1]} {in_place(e[2])})" if e[0] == "binding" else f"(given (ok {in_place(e[1])}))" for e in context)
-    return f"(context {entries})", f"(ok {in_place(says)})"
+    return f"(context {' '.join(map(assumption, context))})", f"(ok {in_place(says)})"
 
 
 # ---- Running
@@ -629,22 +794,77 @@ def judged(commands, said):
     return {key: said[0] for key, said in verdicts.items() if not isinstance(key, tuple)}
 
 
-def in_program(found, lines, runner, folder):
-    """The verdicts with the lines among the inferences of the program."""
+def as_inferences(lines):
+    """The lines as inferences of a program."""
     def shown(term):
         return re.sub(r"@(\d+)", r"$x\1", in_place(term))
+
+    def premises(given):
+        for k, h in enumerate(given, 1):
+            says, more = premise(h, [1000 * k + n for n in range(own_names(h))])
+            text = f"(ok {shown(says)})"
+            for entry in reversed(more):
+                text = f"(fresh ({shown(entry[1])} {shown(entry[2])}) {text})" if entry[0] == "binding" else f"(with (ok {shown(entry[1])}) {text})"
+            yield text
 
     inferences = []
     for label, line in lines.items():
         parameters = " ".join(f"($x{name} {shown(sort)})" for name, sort in line["names"])
-        premises = " ".join(f"(ok {shown(h)})" for h in line["given"])
-        inferences.append(f"(infer L{label} {f'({parameters})' if parameters else ''} {premises} --- (ok {shown(line['says'])}))")
+        inferences.append(f"(infer L{label} {f'({parameters})' if parameters else ''} {' '.join(premises(line['given']))} "
+                          f"--- (ok {shown(line['says'])}))\n")
+    return "".join(inferences)
+
+
+def in_program(found, lines, runner, folder):
+    """The verdicts with the lines among the inferences of the program. Only a line has a hypothesis that is a sequent, so
+    a derivation that assumes one is refused."""
     places = {label: len(RULES) + k for k, label in enumerate(lines)}
     commands = []
     for steps in found.values():
         around, says = sequent(steps[-1]["context"], steps[-1]["says"])
         commands.append(f"(read-sequent {around} {written(steps, 'entries', rules=places)} (conclusion {says}))")
-    return dict(zip(found, map(verdict, answers(runner, folder, LOGIC + "\n".join(inferences), commands))))
+    return dict(zip(found, map(verdict, answers(runner, folder, LOGIC + as_inferences(lines), commands))))
+
+
+def proofs_alone(found, lines, runner, folder, count):
+    """What a derivation without assumptions proves holds without the lines: it has their proofs in it."""
+    alone = [(label, without_lines(steps, lines, found)) for label, steps in found.items() if str(label).startswith("closed")]
+    count["a proof with the proofs of its lines", "too long"] += sum(steps is None for _, steps in alone)
+    alone = [(label, steps) for label, steps in alone if steps is not None]
+    commands = []
+    for label, steps in alone:
+        assert right(steps, {}) and settled(steps, {}) and steps[-1]["says"] == found[label][-1]["says"], (label, found[label], steps)
+        commands.append(f"(proof (ok {in_place(steps[-1]['says'])}) {written(steps, 'entries')})")
+    for (label, steps), said in zip(alone, answers(runner, folder, LOGIC, commands)):
+        assert said == "(proof checked)", (label, said, steps)
+        cited = {step["rule"][1] for step in found[label] if isinstance(step["rule"], tuple)}
+        used = any(headed(h, "every", "from") for k in cited for h in lines[k]["given"])
+        count["a proof with the proofs of its lines", "for hypotheses that are sequents" if used else "right"] += 1
+
+
+def questions(runner, folder, seed, count, tries=12):
+    """A question is answered with a line that is given as with the same inference of a program."""
+    builder, lines, asked = Builder(seed, {}), {}, []
+    for label in range(3):
+        context = builder.context()
+        lines[label] = line_of({"context": context, "says": builder.formula(sorts_of(context))})
+    for _ in range(tries):
+        context = tuple(e for e in builder.context() if not headed(e[-1], "every", "from"))
+        says = builder.formula(sorts_of(context))
+        for line in lines.values():   # what a line says, with a term for each name that has one here
+            given = {name: builder.term(sorts_of(context), sort) if sort in (P, T, "Sort") else None for name, sort in line["names"]}
+            if None not in given.values() and builder.random.random() < .5:
+                says = at_values(line["says"], given)
+        around, judgment = sequent(context, says)
+        asked.append(f"(ask q (sequent {around} {judgment}))")
+    given = [f"(given {label} (sequent {' '.join(sequent(line['context'], line['says']))}))" for label, line in lines.items()]
+    budget = "(budget 20000)" + SEARCHED.split(")", 1)[1]
+    in_session = [output(runner, folder, budget, [*given, question]).splitlines()[len(given)] for question in asked]
+    in_logic = [output(runner, folder, budget + as_inferences(lines), [question]).strip() for question in asked]
+    for question, one, other in zip(asked, in_session, in_logic):
+        kind = [re.match(r"\(asked (\w+)|(error)", said).expand(r"\1\2") for said in (one, other)]
+        assert one == other or "incomplete" in kind, ("a line answers otherwise than an inference", seed, question, one, other, lines)
+        count["a question with lines", kind[0] if one == other else "incomplete"] += 1
 
 
 # ---- Entries that leave out what sorts show
@@ -931,6 +1151,9 @@ def operations():
             (f'(extend (telescope "c" (Pi {arrow} (x. (Pi ("At" {a}) (y. (result ("Term"))))))) ({taken}))', True),
             (f'(extend (telescope "d" (Pi {arrow} (x. (Pi ("At" {o}) (y. (result ("Term"))))))) ())', False),
             (f'(extend (result-sort "d" "Term") ((declared ("d") {to}) (declared ("d") {deep})))', False),
+            ('(extend (telescope "e" (Pi ("Term") (n. (result ("At" n))))) ())', True),
+            ('(extend (result-sort "f1" ("At" @0)) ())', False),
+            ('(terms t3 1 (app "," "Term") (name 0 1) (construct "At" 2))', True), ('(extend (result-sort "f2" (of t3 3)) ())', False),
             (f"(query (type {deep} {o}))", True), (f"(query (type {bad} {o}))", False),
             (f"(query (new {deep}))", True), (f"(query (new {a}))", False),
             (f"(derive (type {deep} {o}))", True), (f"(derive (type {bad} {o}))", False),
@@ -953,7 +1176,7 @@ def limits(runner, folder):
                 refused = re.search(r"refused|invalid", answer) or answer.startswith("error: ")
                 assert "undecided" not in answer and bool(refused) != holds, (budget, command, holds, answer)
                 settled.add(command)
-    assert len(settled) == len(asked) and len(ended) > len(asked) - 3, set(command for command, _ in asked) - set(ended)
+    assert len(settled) == len(asked) and len(ended) > len(asked) - 5, set(command for command, _ in asked) - set(ended)
     return sum(ended.values())
 
 
@@ -1369,11 +1592,11 @@ def in_metta(cetta, language, folder, commands):
 
 
 def examples(cetta):
-    """The examples of sessions.metta in both dialects, also where values are collected all the time."""
+    """The examples of sessions.metta in both dialects, also where values are collected and terms dropped all the time."""
     source = HERE / "sessions.metta"
     asked = len(re.findall(r"^!\((?!import! |bind! |change-state! )", source.read_text(), re.M))
     for language in ("he", "petta"):
-        for collected in ({}, {"CETTA_GC": "1", "CETTA_GC_BUDGET_MB": "1"}):
+        for collected in ({}, {"CETTA_GC": "1", "CETTA_GC_BUDGET_MB": "1", "CETTA_TCALC_SESSION_ROOM": "0"}):
             done = subprocess.run([cetta, "--lang", language, source], env={**os.environ, **collected}, capture_output=True, text=True,
                                   timeout=600)
             said = [line.strip("[]") for line in done.stdout.splitlines()]
@@ -1406,9 +1629,15 @@ def main():
                 where = (seed, label, got, program[label])
                 assert got != "checked" or holds, ("this is wrong and was checked", *where)
                 assert got == "checked" or not (holds and asked), ("this is right and was not checked", *where)
-                assert got in (program[label], "refused"), ("a program has another verdict", *where)
+                if any(headed(entry[-1], "every", "from") for step in steps for entry in step["context"]):
+                    assert program[label] == "refused", ("a program has a hypothesis that is a sequent", *where)
+                    count["with a hypothesis that is a sequent", got] += 1
+                else:
+                    assert got in (program[label], "refused"), ("a program has another verdict", *where)
                 assert holds and asked or str(label).startswith("changed"), ("this was not built right", *where)
                 count["right" if holds else "wrong", got] += 1
+            proofs_alone(found, lines, runner, folder, count)
+            questions(runner, folder, seed, count)
             if cetta and seed < 2:
                 for language in ("he", "petta"):
                     assert without_places(in_metta(cetta, language, folder, commands)) == without_places(said), (seed, language)

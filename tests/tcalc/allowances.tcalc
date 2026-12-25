@@ -102,6 +102,14 @@
 (infer both-endless (up ("t" $n)) --- (both $n))
 (infer both-beside (beside $n) --- (both $n))
 (query both ("z"))
+; An allowance is for all that its inference asks, also where that has longer ones of its own.
+(mode deeper (in $n) (first (deeper-on 1000)))
+(infer deeper-on (deeper ("s" $n)) --- (deeper $n))
+(infer deeper-end --- (deeper $n))
+(mode within (in $n) (first (within-deeper 50)))
+(infer within-deeper (deeper $n) (down ("t" $n)) --- (within $n))
+(infer within-down (down $n) --- (within $n))
+(query within ("s" ("z")))
 ; An absence is looked for in the same way.
 (mode lacks (in $n))
 (infer lacks (absent (alone $n)) --- (lacks $n))

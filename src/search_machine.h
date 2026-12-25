@@ -127,6 +127,10 @@ typedef bool (*CettaObservationUnaryConsumerPredicate)(
 typedef bool (*CettaObservationExecutableChildrenPredicate)(
     void *context, SymbolId head);
 
+/* Whether LEFT and RIGHT mention a variable in common.  True also where the
+ * answer would take a look at many variables. */
+bool cetta_observation_atoms_share_variable(const Atom *left, const Atom *right);
+
 bool cetta_observation_atom_contains_var(
     const Atom *root, VarId variable);
 bool cetta_observation_environment_var_is_private(

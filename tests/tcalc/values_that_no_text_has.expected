@@ -1,0 +1,7 @@
+(answer turned (arguments ("two" "2" "1")) (evidence 1))
+(evidence 1 turned (parents))
+(queried turned answered)
+(queried apart-turned refused)
+(answer apart-turned (arguments ("two" "0" "0")) (evidence 1))
+(evidence 1 apart-turned (parents))
+(queried apart-turned answered)

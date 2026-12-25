@@ -25,7 +25,7 @@ static unsigned evaluate(LeanKernel *k, LeanTerm u, unsigned x, unsigned y) {
 }
 
 static bool universe_grid(LeanKernel *k) {
-    LeanTerm levels[240] = {k->zero, LEAN_NODE(k,L_PARAM,k->nat), LEAN_NODE(k,L_PARAM,k->eq)};
+    LeanTerm levels[240] = {k->zero, LEAN_NODE(k,L_PARAM,k->nat), LEAN_NODE(k,L_PARAM,k->anonymous)};
     unsigned seed = 5;
     for (unsigned i = 3; i < 240; ++i) {
         seed = 1664525u*seed + 1013904223u;

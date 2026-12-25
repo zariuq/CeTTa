@@ -1,0 +1,8 @@
+(queried uses refused)
+(queried uses refused)
+(queried uses refused)
+(answer uses arguments (evidence 2))
+(evidence 1 free (parents))
+(evidence 2 uses (parents 1))
+(queried uses answered)
+(queried uses refused)

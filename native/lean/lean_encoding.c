@@ -56,33 +56,48 @@ Form receipt_num(LeanClaim *c, uint32_t n) {
     return v;
 }
 
-Form receipt_name(LeanClaim *c, LeanTerm name) {
-    Form known = tc_memo_get(&c->names, name);
-    if (known) return known;
-    if (!receipt_tick(c)) return 0;
+/* The binary digits of a natural number, the lowest one first. */
+static bool binary_digits(LeanClaim *c, LeanTerm literal, CettaByteBuffer *out) {
+    CettaBigInteger n;
+    cetta_big_init(&n);
+    bool ok = lean_decode_nat(c->k, literal, &n);
+    while (ok && cetta_big_sign(&n))
+        ok = receipt_tick(c) && cetta_byte_buffer_append_byte(out, (uint8_t)cetta_big_mod_u64(&n, 2)) &&
+             cetta_big_fdiv_2exp(&n, &n, 1);
+    cetta_big_free(&n);
+    if (!ok) resource(c, "MMB numeral");
+    return ok;
+}
+
+static Form name_form(LeanClaim *c, LeanTerm name) {
     LeanKernel *k = c->k;
     if (name == k->anonymous) return CONST(c, "anon");
     Form parent = receipt_name(c, first(k, name)), bits = CONST(c, "endBits");
-    LeanTerm field = second(k, name);
     if (tag(k, name) == L_NUMBER) {
-        uint64_t n = (uint64_t)tc_value(k->terms, field);
-        for (int i = n ? 63 - __builtin_clzll(n) : -1; i >= 0; --i)
-            bits = FORM(c, (n >> i) & 1 ? "bitOne" : "bitZero", bits);
-        Form encoded = FORM(c, "numName", parent, bits);
-        cached(c, &c->original, encoded, name);
-        return cached(c, &c->names, name, encoded);
+        CettaByteBuffer digits = {0};
+        bool ok = binary_digits(c, LEAN_NODE(k, L_NAT, second(k, name)), &digits);
+        for (size_t i = digits.len; ok && i; --i) bits = FORM(c, digits.bytes[i-1] ? "bitOne" : "bitZero", bits);
+        cetta_byte_buffer_free(&digits);
+        return ok ? FORM(c, "numName", parent, bits) : 0;
     }
     if (tag(k, name) != L_NAME) return outside(c, "MMB constant name");
     size_t len;
-    const unsigned char *s = (const unsigned char *)tc_bytes(k->terms, field, &len);
+    const unsigned char *s = (const unsigned char *)tc_bytes(k->terms, second(k, name), &len);
     bits = FORM(c, "bitOne", bits);
     for (size_t j = 0; j < len; ++j) {
         if (!receipt_tick(c)) return 0;
         for (int i = 7; i >= 0; --i)
             bits = FORM(c, (s[j] >> i) & 1 ? "bitOne" : "bitZero", bits);
     }
-    Form encoded = FORM(c, "strName", parent, bits);
-    cached(c, &c->original, encoded, name);
+    return FORM(c, "strName", parent, bits);
+}
+
+Form receipt_name(LeanClaim *c, LeanTerm name) {
+    Form known = tc_memo_get(&c->names, name);
+    if (known) return known;
+    if (!receipt_tick(c)) return 0;
+    Form encoded = name_form(c, name);
+    if (encoded) lean_put(c->k, &c->original, encoded, name);
     return cached(c, &c->names, name, encoded);
 }
 
@@ -127,21 +142,15 @@ static Form natural(LeanClaim *c, LeanTerm x) {
     LeanKernel *k = c->k;
     LeanTerm digits = first(k, x);
     if (tc_kind(k->terms, digits) == TC_INTEGER) return receipt_binary(c, (uint64_t)tc_value(k->terms, digits));
-    CettaBigInteger n;
-    cetta_big_init(&n);
     CettaByteBuffer b = {0};
-    bool ok = lean_decode_nat(k, x, &n);
-    while (ok && cetta_big_sign(&n))
-        ok = receipt_tick(c) && cetta_byte_buffer_append_byte(&b, (uint8_t)cetta_big_mod_u64(&n, 2)) &&
-             cetta_big_fdiv_2exp(&n, &n, 1);
-    cetta_big_free(&n);
+    bool ok = binary_digits(c, x, &b);
     Form pos = CONST(c, "p1");
     if (ok && b.len) {
         for (size_t i = b.len-1; i; --i)
             pos = FORM(c, b.bytes[i-1] ? "pI" : "pO", pos);
     }
     cetta_byte_buffer_free(&b);
-    return ok ? FORM(c, "bpos", pos) : resource(c, "MMB numeral");
+    return ok ? FORM(c, "bpos", pos) : 0;
 }
 
 static Form string_chars(LeanClaim *c, LeanTerm value) {

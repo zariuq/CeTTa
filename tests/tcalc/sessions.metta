@@ -79,6 +79,24 @@
 !(let $answer (prover (line ba)) (compared $answer (line ba (sequent (context) ("prove" ("b") ("a"))))))
 !(let $answer (prover (given ab ("proves" ("a") ("b")))) (compared $answer refused))
 
+; ---- Equations and parameters as hypotheses
+
+; They are written in the way in which they can be given.
+!(bind! &claims (new-state none))
+!(change-state! &claims (tcalc:open
+   ((step one) (native-binder lam) (object-signature) (result-sort "T" "Sort") (result-sort "a" "T") (result-sort "b" "T")
+    (mode ok (in 0) (out) (sorts "T")) (family ok ok) (family same (prove))
+    (parameter moved 1 (context (binding @0 "T") (binding @1 "T") (given (ok @0))) (ok @1))) ""))
+(= (claims $operation)
+   (case (perform (get-state &claims) $operation) (((Error $form $message) refused) ($answer $answer))))
+!(let $answer (claims (given l (sequent (context (binding @0 "T") (given (same "T" @0 = ("a"))) (given (moved @0))) (ok @0))))
+   (compared $answer (given l)))
+!(let $answer (claims (line l))
+   (compared $answer (line l (sequent (context (binding @0 "T") (given (same "T" @0 = ("a"))) (given (moved @0))) (ok @0)))))
+!(let $answer (claims (given step (sequent (context (given (same "T" ("a") ~>* ("b")))) (ok ("b"))))) (compared $answer (given step)))
+!(let $answer (claims (line step)) (compared $answer (line step (sequent (context (given (same "T" ("a") ~>* ("b")))) (ok ("b"))))))
+!(let $answer (claims (given other (sequent (context (given (same "T" ("a") ("b")))) (ok ("b"))))) (compared $answer refused))
+
 ; ---- Tables of terms
 
 !(answers (terms t 1 ((name 0) (app "," "P") (app "," "p" 1) (abstract 1 3) (app "," "all" 4)))
@@ -709,6 +727,154 @@
 !(cited below 2 through 0 undecided)
 !(cited below 2 through 1 checked)
 
+; ---- A hypothesis that is a sequent holds at all values of its names
+
+!(change-state! &session (let $program (logic) (tcalc:open $program "")))
+!(answers (given same (sequent (context (binding @0 ("P"))) (ok ("same" ("P") @0 @0)))) (given same))
+!(answers (given gen (sequent (context (binding @0 (Arrow ("P") ("T"))) (given (sequent (context (binding @1 ("P"))) (ok (@apply @0 @1))))) (ok ("all" @0)))) (given gen))
+!(answers (line gen) (line gen (sequent (context (binding @0 (Arrow "P" "T")) (given (sequent (context (binding @1 "P")) (ok (@apply @0 @1))))) (ok ("all" @0)))))
+; its step has a new name: a step for one value, a name of another sort, no new name, a name that the conclusion has
+!(answers (prove (ok ("all" (x. ("p" x)))) (derivation (inference (sequent 0 (arguments ("p" @0)) (context (binding @0 ("P")))) 0)
+      (inference (sequent 0 (arguments ("all" (x. ("p" x)))) (context)) (line gen (x. ("p" x))) (fresh 0 1) (parents 1)))) (proof checked))
+!(answers (prove (ok ("all" (x. ("p" x)))) (derivation (inference (sequent 0 (arguments ("p" ("a"))) (context (binding @0 ("P")))) 0)
+      (inference (sequent 0 (arguments ("all" (x. ("p" x)))) (context)) (line gen (x. ("p" x))) (fresh 0 1) (parents 1)))) (proof invalid))
+!(answers (prove (ok ("all" (x. ("p" ("a"))))) (derivation (inference (sequent 0 (arguments ("p" ("a"))) (context (binding @0 ("N")))) 0)
+      (inference (sequent 0 (arguments ("all" (x. ("p" ("a"))))) (context)) (line gen (x. ("p" ("a")))) (fresh 0 1) (parents 1)))) (proof invalid))
+!(answers (prove (ok ("all" (x. ("p" x)))) (derivation (inference (sequent 0 (arguments ("p" @0)) (context (binding @0 ("P")))) 0)
+      (inference (sequent 0 (arguments ("all" (x. ("p" x)))) (context)) (line gen (x. ("p" x))) (parents 1)))) (proof invalid))
+!(answers (lemma own (derivation (inference (sequent 0 (arguments ("same" ("P") @1 @1)) (context (binding @0 ("P")) (binding @1 ("P")))) (line same @1))
+      (inference (sequent 0 (arguments ("all" (x. ("same" ("P") x x)))) (context (binding @0 ("P")))) (line gen (x. ("same" ("P") x x))) (fresh 1 1) (parents 1))))
+   (lemma own checked))
+!(answers (lemma not-new (derivation (inference (sequent 0 (arguments ("same" ("P") @0 @0)) (context (binding @0 ("P")))) (line same @0))
+      (inference (sequent 0 (arguments ("all" (x. ("same" ("P") @0 x)))) (context (binding @0 ("P")))) (line gen (x. ("same" ("P") @0 x))) (fresh 0 1) (parents 1))))
+   (lemma not-new invalid))
+; a proof uses it at the values that the step gives: another conclusion, a value of another sort
+!(answers (lemma at (derivation (inference (sequent 0 (arguments (@apply @0 ("a"))) (context (binding @0 (Arrow ("P") ("T")))
+      (given (sequent (context (binding @1 ("P"))) (ok (@apply @0 @1)))))) (hypothesis 2 ("a"))))) (lemma at checked))
+!(answers (lemma at-other (derivation (inference (sequent 0 (arguments (@apply @0 ("s" ("a")))) (context (binding @0 (Arrow ("P") ("T")))
+      (given (sequent (context (binding @1 ("P"))) (ok (@apply @0 @1)))))) (hypothesis 2 ("a"))))) (lemma at-other invalid))
+!(answers (lemma some-n (derivation (inference (sequent 0 (arguments ("absurd")) (context (given (sequent (context (binding @1 ("N"))) (ok ("absurd"))))))
+      (hypothesis 1 ("a"))))) (lemma some-n invalid))
+!(answers (lemma some-n (derivation (inference (sequent 0 (arguments ("absurd")) (context (given (sequent (context (binding @1 ("N"))) (ok ("absurd")))) (binding @0 ("N"))))
+      (hypothesis 1 @0)))) (lemma some-n checked))
+; no value, two values, an assumption that is no sequent, a sequent that is cited as if it had no names
+!(answers (lemma bad (derivation (inference (sequent 0 (arguments ("absurd")) (context (given (sequent (context (binding @1 ("P"))) (ok ("absurd")))))) (hypothesis 1)))) refused)
+!(answers (lemma bad (derivation (inference (sequent 0 (arguments ("absurd")) (context (given (sequent (context (binding @1 ("P"))) (ok ("absurd"))))))
+      (hypothesis 1 ("a") ("a"))))) refused)
+!(answers (lemma bad (derivation (inference (sequent 0 (arguments ("absurd")) (context (given (ok ("absurd"))))) (hypothesis 1)))) refused)
+!(answers (lemma bad (derivation (assumption (sequent 0 (arguments ("absurd")) (context (given (sequent (context (binding @1 ("P"))) (ok ("absurd")))))) 1))) (lemma bad invalid))
+; names that depend on one another, at a sort and a value of it
+!(answers (lemma sorted (derivation (inference (sequent 0 (arguments ("same" ("P") ("a") ("a"))) (context (given (sequent (context (binding @1 "Sort") (binding @2 @1))
+      (ok ("same" @1 @2 @2)))))) (hypothesis 1 ("P") ("a"))))) (lemma sorted checked))
+!(answers (lemma missorted (derivation (inference (sequent 0 (arguments ("same" ("N") ("a") ("a"))) (context (given (sequent (context (binding @1 "Sort") (binding @2 @1))
+      (ok ("same" @1 @2 @2)))))) (hypothesis 1 ("N") ("a"))))) (lemma missorted invalid))
+; with hypotheses of its own, here induction: the step of each of them is a parent, for the same value
+!(answers (lemma twice (derivation (contexts (context 0 (binding @0 (Arrow ("P") ("T"))) (given (ok (@apply @0 ("a"))))
+         (given (sequent (context (binding @1 ("P")) (given (ok (@apply @0 @1)))) (ok (@apply @0 ("s" @1)))))))
+      (assumption (sequent 0 (arguments (@apply @0 ("a"))) 1) 2)
+      (inference (sequent 0 (arguments (@apply @0 ("s" ("a")))) 1) (hypothesis 3 ("a")) (parents 1))
+      (inference (sequent 0 (arguments (@apply @0 ("s" ("s" ("a"))))) 1) (hypothesis 3 ("s" ("a"))) (parents 2)))) (lemma twice checked))
+!(answers (lemma once (derivation (contexts (context 0 (binding @0 (Arrow ("P") ("T"))) (given (ok (@apply @0 ("a"))))
+         (given (sequent (context (binding @1 ("P")) (given (ok (@apply @0 @1)))) (ok (@apply @0 ("s" @1)))))))
+      (assumption (sequent 0 (arguments (@apply @0 ("a"))) 1) 2)
+      (inference (sequent 0 (arguments (@apply @0 ("s" ("s" ("a"))))) 1) (hypothesis 3 ("s" ("a"))) (parents 1)))) (lemma once invalid))
+!(answers (lemma none (derivation (contexts (context 0 (binding @0 (Arrow ("P") ("T"))) (given (ok (@apply @0 ("a"))))
+         (given (sequent (context (binding @1 ("P")) (given (ok (@apply @0 @1)))) (ok (@apply @0 ("s" @1)))))))
+      (inference (sequent 0 (arguments (@apply @0 ("s" ("a")))) 1) (hypothesis 3 ("a"))))) (lemma none invalid))
+!(answers (line twice) (line twice (sequent (context (binding @0 (Arrow "P" "T")) (given (ok (@apply @0 ("a"))))
+      (given (sequent (context (binding @1 "P") (given (ok (@apply @0 @1)))) (ok (@apply @0 ("s" @1)))))) (ok (@apply @0 ("s" ("s" ("a"))))))))
+; the step for it can assume these hypotheses, or less, and nothing else
+!(answers (prove (ok ("imp" ("absurd") ("same" ("P") ("s" ("s" ("a"))) ("s" ("s" ("a"))))))
+      (derivation (inference (sequent 0 (arguments ("same" ("P") ("a") ("a"))) (context (given (ok ("absurd"))))) (line same ("a")))
+      (inference (sequent 0 (arguments ("same" ("P") ("s" @0) ("s" @0))) (context (binding @0 ("P")) (given (ok ("same" ("P") @0 @0))))) (line same ("s" @0)))
+      (inference (sequent 0 (arguments ("same" ("P") ("s" ("s" ("a"))) ("s" ("s" ("a"))))) (context (given (ok ("absurd"))))) (line twice (x. ("same" ("P") x x))) (fresh 0 1) (parents 1 2))
+      (inference (sequent 0 (arguments ("imp" ("absurd") ("same" ("P") ("s" ("s" ("a"))) ("s" ("s" ("a")))))) (context)) 3 (parents 3)))) (proof checked))
+!(answers (prove (ok ("same" ("P") ("s" ("s" ("a"))) ("s" ("s" ("a")))))
+      (derivation (inference (sequent 0 (arguments ("same" ("P") ("a") ("a"))) (context)) (line same ("a")))
+      (inference (sequent 0 (arguments ("same" ("P") ("s" @0) ("s" @0))) (context (binding @0 ("P")) (given (ok ("absurd"))))) (line same ("s" @0)))
+      (inference (sequent 0 (arguments ("same" ("P") ("s" ("s" ("a"))) ("s" ("s" ("a"))))) (context)) (line twice (x. ("same" ("P") x x))) (fresh 0 1) (parents 1 2)))) (proof invalid))
+; what can be said: its names stand for nothing outside and can cover one there, two of them can have one number, each is bound
+; once and before it is used, and its hypotheses are judgments
+!(answers (given out (sequent (context (given (sequent (context (binding @1 ("P"))) (ok ("p" @1))))) (ok ("p" @1)))) refused)
+!(answers (given out (sequent (context (given (sequent (context (binding @1 ("P"))) (ok ("p" @1)))) (given (ok ("p" @1)))) (ok ("absurd")))) refused)
+!(answers (given covers (sequent (context (binding @0 ("P")) (given (sequent (context (binding @0 ("P"))) (ok ("p" @0)))) (given (sequent (context (binding @0 ("N"))) (ok ("n" @0)))))
+      (ok ("p" @0)))) (given covers))
+!(answers (line covers) (line covers (sequent (context (binding @0 "P") (given (sequent (context (binding @1 "P")) (ok ("p" @1)))) (given (sequent (context (binding @1 "N")) (ok ("n" @1)))))
+      (ok ("p" @0)))))
+!(answers (given again (sequent (context (given (sequent (context (binding @1 ("P")) (binding @1 ("P"))) (ok ("p" @1))))) (ok ("absurd")))) refused)
+!(answers (given late (sequent (context (given (sequent (context (given (ok ("p" @1))) (binding @1 ("P"))) (ok ("p" @1))))) (ok ("absurd")))) refused)
+!(answers (given misformed (sequent (context (given (sequent (context (binding @1 ("N"))) (ok ("p" @1))))) (ok ("absurd")))) refused)
+!(answers (given nested (sequent (context (given (sequent (context (given (sequent (context (binding @1 ("P"))) (ok ("p" @1))))) (ok ("absurd"))))) (ok ("absurd")))) refused)
+!(answers (given plain (sequent (context (given (sequent (context) (ok ("absurd"))))) (ok ("p" ("a"))))) (given plain))
+!(answers (line plain) (line plain (sequent (context (given (ok ("absurd")))) (ok ("p" ("a"))))))
+; in a derivation by numbers, and with other numbers for the names
+!(answers (lemma numbered (derivation (terms (name 5) "P" "a" "p" (app "," 4 1) (app "," 2) (app "," 3) (app "," 4 7))
+      (contexts (context 0 (hypothesis 0 0 (arguments 5) (context (binding 1 6)))))
+      (inference (sequent 0 (arguments 8) 1) (hypothesis 1 7)))) (lemma numbered checked))
+!(answers (line numbered) (line numbered (sequent (context (given (sequent (context (binding @0 "P")) (ok ("p" @0))))) (ok ("p" ("a"))))))
+!(answers (lemma renamed (derivation (inference (sequent 0 (arguments ("p" @2)) (context (given (sequent (context (binding @7 ("P"))) (ok ("p" @7)))) (binding @2 ("P")))) (hypothesis 1 @2))
+      (inference (sequent 0 (arguments ("all" (x. ("p" x)))) (context (given (sequent (context (binding @1 ("P"))) (ok ("p" @1)))))) 5 (fresh 2 1) (parents 1)))) (lemma renamed checked))
+; the proof of a lemma puts values for the names. So what holds of a new name and not at all values is no step for its
+; hypothesis: 8 asks that two terms differ, 9 takes assumptions away. It is one for a line that is given and for an inference.
+!(answers (prove (ok ("all" (x. ("imp" ("p" x) ("p" ("a")))))) (derivation (inference (sequent 0 (arguments ("imp" ("p" @0) ("p" ("a")))) (context (binding @0 ("P")))) 8)
+      (inference (sequent 0 (arguments ("all" (x. ("imp" ("p" x) ("p" ("a")))))) (context)) (line gen (x. ("imp" ("p" x) ("p" ("a"))))) (fresh 0 1) (parents 1)))) (proof checked))
+!(answers (prove (ok ("imp" ("p" ("a")) ("p" ("a")))) (derivation (inference (sequent 0 (arguments ("imp" ("p" @0) ("p" ("a")))) (context (binding @0 ("P")))) 8)
+      (inference (sequent 0 (arguments ("imp" ("p" ("a")) ("p" ("a")))) (context)) (line at (x. ("imp" ("p" x) ("p" ("a"))))) (fresh 0 1) (parents 1)))) (proof undecided))
+!(answers (prove (ok ("imp" ("p" ("s" ("a"))) ("p" ("a")))) (derivation (inference (sequent 0 (arguments ("imp" ("p" ("s" @0)) ("p" ("a")))) (context (binding @0 ("P")))) 8)
+      (inference (sequent 0 (arguments ("imp" ("p" ("s" ("a"))) ("p" ("a")))) (context)) (line at (x. ("imp" ("p" ("s" x)) ("p" ("a"))))) (fresh 0 1) (parents 1)))) (proof checked))
+!(answers (prove (ok ("imp" ("absurd") ("p" ("a")))) (derivation (inference (sequent 0 (arguments ("p" @0)) (context (binding @0 ("P")))) 0)
+      (inference (sequent 0 (arguments ("imp" ("absurd") ("p" @0))) (context (binding @0 ("P")))) 9 (parents 1))
+      (inference (sequent 0 (arguments ("imp" ("absurd") ("p" ("a")))) (context)) (line at (x. ("imp" ("absurd") ("p" x)))) (fresh 0 1) (parents 2)))) (proof undecided))
+; so it is for all that this step rests on, and for nothing else in the derivation
+!(answers (prove (ok ("imp" ("absurd") ("imp" ("p" ("a")) ("p" ("a"))))) (derivation (inference (sequent 0 (arguments ("imp" ("p" @0) ("p" ("a")))) (context (binding @0 ("P")))) 8)
+      (inference (sequent 0 (arguments ("imp" ("absurd") ("imp" ("p" @0) ("p" ("a"))))) (context (binding @0 ("P")))) 3 (parents 1))
+      (inference (sequent 0 (arguments ("imp" ("absurd") ("imp" ("p" ("a")) ("p" ("a"))))) (context)) (line at (x. ("imp" ("absurd") ("imp" ("p" x) ("p" ("a")))))) (fresh 0 1) (parents 2))))
+   (proof undecided))
+!(answers (prove (ok ("all" (x. ("imp" ("p" x) ("p" ("a")))))) (derivation (inference (sequent 0 (arguments ("imp" ("p" ("s" @0)) ("p" ("a")))) (context (binding @0 ("P")))) 8)
+      (inference (sequent 0 (arguments ("imp" ("p" ("s" ("a"))) ("p" ("a")))) (context)) (line at (x. ("imp" ("p" ("s" x)) ("p" ("a"))))) (fresh 0 1) (parents 1))
+      (inference (sequent 0 (arguments ("imp" ("p" @0) ("p" ("a")))) (context (binding @0 ("P")))) 8)
+      (inference (sequent 0 (arguments ("all" (x. ("imp" ("p" x) ("p" ("a")))))) (context)) 5 (fresh 0 1) (parents 3))
+      (inference (sequent 0 (arguments ("imp" ("imp" ("p" ("s" ("a"))) ("p" ("a"))) ("all" (x. ("imp" ("p" x) ("p" ("a"))))))) (context)) 3 (parents 4))
+      (inference (sequent 0 (arguments ("all" (x. ("imp" ("p" x) ("p" ("a")))))) (context)) 4 (parents 5 2))))
+   (proof checked))
+; an atom of the store has no names: what is read from it holds at all values, as long as the store has it
+!(answers (prove (ok ("p" ("s" ("a")))) (derivation (inference (sequent 0 (arguments ("p" ("s" ("a")))) (context (binding @0 ("P")))) 7 (reads 1))
+      (inference (sequent 0 (arguments ("p" ("s" ("a")))) (context)) (line at (x. ("p" ("s" ("a"))))) (fresh 0 1) (parents 1)))) (proof checked))
+!(answers (lemma read (derivation (inference (sequent 0 (arguments ("p" ("s" ("a")))) (context (binding @0 ("P")))) 7 (reads 1))
+      (inference (sequent 0 (arguments ("p" ("s" ("a")))) (context)) (line at (x. ("p" ("s" ("a"))))) (fresh 0 1) (parents 1)))) (lemma read needs-obligations))
+; a question can use such a line, and has no such hypothesis itself
+!(answers (ask q (ok ("all" (x. ("same" ("P") x x))))) (asked answered (terms q 1)))
+!(answers (ask q (sequent (context (given (sequent (context (binding @1 ("P"))) (ok ("p" @1))))) (ok ("p" ("a"))))) refused)
+
+; ---- A question looks for a value of each name of a line, also of one that nothing else settles
+
+!(change-state! &session (let $program (absences) (tcalc:open $program "")))
+!(answers (ask t (more ("a"))) (asked refused (terms t 1)))
+; N has no object that can be written, but the question can have one among its names
+!(answers (given some-n (sequent (context (binding @0 ("N"))) (more ("a")))) (given some-n))
+!(answers (ask t (more ("a"))) (asked incomplete (terms t 1)))
+!(answers (ask t (sequent (context (binding @5 ("N"))) (more ("a")))) (asked answered (terms t 1)))
+!(answers (given some-t (sequent (context (binding @0 ("T"))) (more ("a")))) (given some-t))
+!(answers (ask t (more ("a"))) (asked answered (terms t 1)))
+
+; ---- A line can say more of a judgment than what the machine computes
+
+; The machine finds what `next` and `after` say of a number in binary digits. The inference of `after` asks `next`.
+(= (counting)
+   ((budget 1000) (binary-digits ("Zero") "Even" "Odd") (mode next (in $a) (out $b)) (mode after (in $a) (out $b))
+    (infer next-zero --- (next ("Zero") ("Odd" ("Zero")))) (infer next-even --- (next ("Even" $a) ("Odd" $a)))
+    (infer next-odd (next $a $b) --- (next ("Odd" $a) ("Even" $b))) (infer after (next $a $b) --- (after $a $b))
+    (compute (next $a) (next $a)) (compute (after $a) (next $a))))
+!(change-state! &session (let $program (counting) (tcalc:open $program "")))
+!(answers (ask t (next ("Zero") ("Odd" ("Zero")))) (asked answered (terms t 1)))
+!(answers (ask t (next ("Zero") ("Even" ("Odd" ("Zero"))))) (asked refused (terms t 1)))
+!(answers (ask t (after ("Zero") ("Even" ("Odd" ("Zero"))))) (asked refused (terms t 1)))
+!(answers (given two (next ("Zero") ("Even" ("Odd" ("Zero"))))) (given two))
+!(answers (ask t (next ("Zero") ("Even" ("Odd" ("Zero"))))) (asked answered (terms t 1)))
+!(answers (ask t (after ("Zero") ("Even" ("Odd" ("Zero"))))) (asked answered (terms t 1)))
+!(answers (ask t (after ("Zero") ("Odd" ("Zero")))) (asked answered (terms t 1)))
+!(answers (ask t (after ("Zero") ("Odd" ("Odd" ("Zero"))))) (asked refused (terms t 1)))
+
 ; ---- A command says of which sorts its arguments are
 
 (= (learning)
@@ -907,6 +1073,56 @@
 !(answers (terms c 13 ((construct-at 10 "constant" 3))) refused)
 !(answers (terms c 13 ((construct-at 4 "constant" 1))) refused)
 
+; ---- The sort of an equation is the sort of the place where it is used
+
+; Every text is a term of T and a term of U, and what "x" stands for is said at each of the two.
+(= (places)
+   ((budget 20000) (step one) (native-binder lam) (object-signature (String "T") (String "U"))
+    (result-sort "T" "Sort") (result-sort "U" "Sort") (result-sort "All" "Sort")
+    (result-sort "N" "Sort") (result-sort "0" "N") (telescope "Vec" (Pi "N" (n. (result "Sort"))))
+    (telescope "f" (Pi "N" (n. (result ("Vec" n))))) (telescope "g" (Pi "N" (n. (result ("Vec" n)))))
+    (telescope "all" (Pi (Pi "N" (n. ("Vec" n))) (f. (result "All"))))
+    (mode stands (in 0 1) (out 2) (telescope (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result "stands")))))))))
+    (mode equal (in 0 1 2) (out) (telescope (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result "equal")))))))))
+    (infer 0-in-T --- (stands ("T") "x" "y"))
+    (infer 1-in-U --- (stands ("U") "x" "z"))
+    (infer 2-below (($n "N")) --- (stands ("Vec" $n) ("f" $n) ("g" $n)))
+    (infer 3-equal (($A "Sort") ($a $A) ($b $A)) (prove $A $a = $b) --- (equal $A $a $b))
+    (equation "Means" (at $A $a = $b (when (relation "stands" (sorts "Sort" $A $A) $A $a $b))))))
+
+!(change-state! &session (let $program (places) (tcalc:open $program "")))
+!(answers (ask t (equal ("T") "x" "y")) (asked answered (terms t 1)))
+!(answers (ask t (equal ("U") "x" "z")) (asked answered (terms t 1)))
+!(answers (ask t (equal ("T") "x" "z")) (asked incomplete (terms t 1)))
+; a proof cites what is said at the sort of its place
+!(answers (prove (equal ("T") "x" "y") (derivation (inference (sequent 0 (arguments ("T") "x" "y") (context)) 0)
+    (computed (sequent 2 (arguments "T" "x" = "y") arguments (context)) 4 (prove "T" "x" = "y" (witness (forward "Means" (at) "y" (premises (judgment 1))))) (parents 1))
+    (inference (sequent 1 (arguments ("T") "x" "y") (context)) 3 (parents 2)))) (proof checked))
+!(answers (prove (equal ("T") "x" "z") (derivation (inference (sequent 0 (arguments ("U") "x" "z") (context)) 1)
+    (computed (sequent 2 (arguments "T" "x" = "z") arguments (context)) 4 (prove "T" "x" = "z" (witness (forward "Means" (at) "z" (premises (judgment 1))))) (parents 1))
+    (inference (sequent 1 (arguments ("T") "x" "z") (context)) 3 (parents 2)))) (proof invalid))
+; below a binder the sort can name the bound variable, and what is said has to be said of this one
+!(answers (prove (equal ("All") ("all" (n. ("f" n))) ("all" (n. ("g" n)))) (derivation (inference (sequent 0 (arguments ("Vec" @0) ("f" @0) ("g" @0)) (context (binding @0 "N"))) 2)
+    (computed (sequent 2 (arguments "All" ("all" (n. ("f" n))) = ("all" (n. ("g" n)))) arguments (context)) 4 (prove "All" ("all" (n. ("f" n))) = ("all" (n. ("g" n))) (witness (forward "Means" (at 0 0) ("all" (n. ("g" n))) (premises (judgment 1))))) (parents 1))
+    (inference (sequent 1 (arguments ("All") ("all" (n. ("f" n))) ("all" (n. ("g" n)))) (context)) 3 (parents 2)))) (proof checked))
+!(answers (prove (equal ("All") ("all" (n. ("f" n))) ("all" (n. ("g" n)))) (derivation (inference (sequent 0 (arguments ("Vec" ("0")) ("f" ("0")) ("g" ("0"))) (context)) 2)
+    (computed (sequent 2 (arguments "All" ("all" (n. ("f" n))) = ("all" (n. ("g" n)))) arguments (context)) 4 (prove "All" ("all" (n. ("f" n))) = ("all" (n. ("g" n))) (witness (forward "Means" (at 0 0) ("all" (n. ("g" n))) (premises (judgment 1))))) (parents 1))
+    (inference (sequent 1 (arguments ("All") ("all" (n. ("f" n))) ("all" (n. ("g" n)))) (context)) 3 (parents 2)))) (proof invalid))
+; what is given answers, too
+!(answers (given before (stands ("T") "y" "w")) (given before))
+!(answers (ask t (equal ("T") "x" "w")) (asked answered (terms t 1)))
+!(answers (ask t (equal ("U") "x" "w")) (asked incomplete (terms t 1)))
+; a new constant with the name of the text is another term, of its own sort
+!(answers (extend (result-sort "V" "Sort") ()) (extended "V"))
+!(answers (extend (result-sort "v" "V") ()) (extended "v"))
+!(answers (extend (result-sort "x" "V") ((stands ("V") ("x") ("v")))) (extended "x"))
+!(answers (ask t (equal ("V") ("x") ("v"))) (asked answered (terms t 1)))
+!(answers (ask t (equal ("T") "x" "w")) (asked answered (terms t 1)))
+!(answers (ask t (equal ("U") "x" "z")) (asked answered (terms t 1)))
+!(answers (ask t (equal ("U") "x" "w")) (asked incomplete (terms t 1)))
+!(answers (ask t (equal ("V") "x" ("v"))) refused)
+!(answers (ask t (equal ("T") ("x") "y")) refused)
+
 ; ---- An entry is a value: the members of a set or a bag have no order
 
 (= (differences $budget) (tcalc:open ((budget $budget) (mode apart (in $x $y)) (infer apart (check (/= $x $y)) --- (apart $x $y))) ""))
@@ -949,6 +1165,22 @@
 !(let $entries (pairs) (answers (terms t 1 $entries) (terms t 13)))
 !(answers (terms t 13 ((abstract 1 2) (at 13 (app "a")))) (terms t 15))
 !(answers (terms t 15 ((abstract 1 12))) refused)
+
+; ---- An atom that is not read
+
+; no question is answered then, and no atom is told, the second time as little as the first
+!(change-state! &session (tcalc:open ((budget 1000) (mode p (in $a) (out)) (infer p (read (fact $x)) --- (p $x)) (fact a) (fact $u) (fact b)) ""))
+(: unread (-> Atom %Undefined%))
+(= (unread $operation)
+   (case (perform (session) $operation)
+     (((Error $form $message) (compared $message "error: could not read the entry store as closed terms")) ($answer (wrong $answer)))))
+!(unread facts)
+!(unread (ask t (p b)))
+!(unread (ask t (p b)))
+!(unread facts)
+!(change-state! &session (tcalc:open ((budget 1000) (mode p (in $a) (out)) (infer p (read (fact $x)) --- (p $x)) (fact a) (fact b)) ""))
+!(answers facts ((fact a) (fact b)))
+!(answers (ask t (p b)) (asked answered (terms t 1)))
 
 !(change-state! &session closed)
 !(answers (line every) refused)

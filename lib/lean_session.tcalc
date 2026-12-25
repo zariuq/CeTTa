@@ -4,6 +4,11 @@
 (mode publish (in 0 1) (out) (sorts "Name" "Scheme"))
 (admit Publish (read (publish $c $S)) (admitted ("Open") $S) (stated ("Declared" $c) $S $R)
   --- (published $c $R))
+; An axiom of the file says what an axiom of Lean's library says, if the policy that admits only
+; this one admits it.
+(mode standard (in 0 1) (out) (sorts "Policy" "Name"))
+(infer StandardAxiom (($p "Policy") ($c "Name") ($S "Scheme"))
+  (read (published $c $S)) (admitted $p $S) --- (standard $p $c))
 ; What is published of a theorem is its statement: once its proof is admitted, no other declaration
 ; looks at it, so the theorem itself stands in the place of its proof. It is the same with the value
 ; of an opaque constant. Everything else is published as it is asked. Each form of a scheme has its

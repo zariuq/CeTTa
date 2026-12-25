@@ -1617,7 +1617,7 @@
    (let (cons gslt:result:ProofAssertionBuildEnvironmentV1:100 (cons $v5 (cons $v7 ()))) (superpose (collapse (gslt:mode:ProofAssertionBuildEnvironmentV1:100 $v0)))
    (let (cons gslt:result:ProofAssertionCheckEssentialsV1:101 (cons $v6 ())) (superpose (collapse (gslt:mode:ProofAssertionCheckEssentialsV1:101 $v1 $v7)))
    (let gslt:result:ProofAssertionCheckDisjointsV1:11 (superpose (collapse (gslt:mode:ProofAssertionCheckDisjointsV1:11 $v4 $v7)))
-   (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $v8 ())) (once (gslt:fn:ProofSequenceInstantiateV1:110 $v3 $v7))
+   (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $v8 ())) (gslt:fn:ProofSequenceInstantiateV1:110 $v3 $v7)
    (quote (gslt:result:MetamathProvableV1:0 (ProofSequenceConsV1 $v2 $v8)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=7 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-use-premise-v1 target=mode relation=MetamathProvableV1 input=0 functional=relational
@@ -1627,7 +1627,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=1 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-build-environment-cons-v1 target=mode relation=ProofAssertionBuildEnvironmentV1 input=000 functional=relational
 (= (gslt:mode:ProofAssertionBuildEnvironmentV1:000)
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v0 ())) (once (gslt:fn:ProofTokenVariableV1:0))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v0 ())) (gslt:fn:ProofTokenVariableV1:0)
    (let (cons gslt:result:MetamathProvableV1:0 (cons (cons ProofSequenceConsV1 (cons $v1 (cons $v2 ()))) ())) (superpose (collapse (gslt:mode:MetamathProvableV1:0)))
    (let (cons gslt:result:ProofAssertionBuildEnvironmentV1:000 (cons $v3 (cons $v4 (cons $v5 ())))) (superpose (collapse (gslt:mode:ProofAssertionBuildEnvironmentV1:000)))
    (quote (gslt:result:ProofAssertionBuildEnvironmentV1:000 (ProofAssertionListConsV1 (ProofAssertionVariableV1 $v0 $v1) $v3) (ProofAssertionListConsV1 $v2 $v4) (ProofEnvironmentConsV1 $v0 $v2 $v5)))))))
@@ -1638,7 +1638,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=3 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-check-disjoints-cons-v1 target=mode relation=ProofAssertionCheckDisjointsV1 input=00 functional=relational
 (= (gslt:mode:ProofAssertionCheckDisjointsV1:00)
-   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $v0 (cons $v1 ()))) (once (gslt:fn:ProofTokenDifferentV1:00))
+   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $v0 (cons $v1 ()))) (gslt:fn:ProofTokenDifferentV1:00)
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $v3 (cons $v4 ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $v0)))
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $v3 (cons $v5 ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $v1)))
    (let $_ (gslt:ProofSequenceSupportApartV1 (ProofSequenceSupportApartV1 $v4 $v5))
@@ -1651,9 +1651,9 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=3 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-check-disjoints-cons-v1 target=mode relation=ProofAssertionCheckDisjointsV1 input=11 functional=relational
 (= (gslt:mode:ProofAssertionCheckDisjointsV1:11 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionDisjointV1 (cons $v0 (cons $v1 ()))) (cons $v2 ()))) $v3)
-   (let gslt:result:ProofTokenDifferentV1:11 (once (gslt:fn:ProofTokenDifferentV1:11 $v0 $v1))
-   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $v4 ())) (once (gslt:fn:ProofEnvironmentLookupV1:110 $v3 $v0))
-   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $v5 ())) (once (gslt:fn:ProofEnvironmentLookupV1:110 $v3 $v1))
+   (let gslt:result:ProofTokenDifferentV1:11 (gslt:fn:ProofTokenDifferentV1:11 $v0 $v1)
+   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $v4 ())) (gslt:fn:ProofEnvironmentLookupV1:110 $v3 $v0)
+   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $v5 ())) (gslt:fn:ProofEnvironmentLookupV1:110 $v3 $v1)
    (let gslt:result:ProofSequenceSupportApartV1:11 (superpose (collapse (gslt:mode:ProofSequenceSupportApartV1:11 $v4 $v5)))
    (let gslt:result:ProofAssertionCheckDisjointsV1:11 (superpose (collapse (gslt:mode:ProofAssertionCheckDisjointsV1:11 $v2 $v3)))
    (quote gslt:result:ProofAssertionCheckDisjointsV1:11)))))))
@@ -1676,7 +1676,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-check-essentials-cons-v1 target=mode relation=ProofAssertionCheckEssentialsV1 input=101 functional=relational
 (= (gslt:mode:ProofAssertionCheckEssentialsV1:101 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $v0 ())) (cons $v2 ()))) $v4)
    (let (cons gslt:result:MetamathProvableV1:0 (cons $v1 ())) (superpose (collapse (gslt:mode:MetamathProvableV1:0)))
-   (let gslt:result:ProofSequenceInstantiateV1:111 (once (gslt:fn:ProofSequenceInstantiateV1:111 $v0 $v4 $v1))
+   (let gslt:result:ProofSequenceInstantiateV1:111 (gslt:fn:ProofSequenceInstantiateV1:111 $v0 $v4 $v1)
    (let (cons gslt:result:ProofAssertionCheckEssentialsV1:101 (cons $v3 ())) (superpose (collapse (gslt:mode:ProofAssertionCheckEssentialsV1:101 $v2 $v4)))
    (quote (gslt:result:ProofAssertionCheckEssentialsV1:101 (ProofAssertionListConsV1 $v1 $v3)))))))
 
@@ -1748,7 +1748,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-instantiate-cons-v1 target=mode relation=ProofSequenceInstantiateV1 input=000 functional=relational
 (= (gslt:mode:ProofSequenceInstantiateV1:000)
-   (let (cons gslt:result:ProofTokenClassV1:00 (cons $v0 (cons $v3 ()))) (once (gslt:fn:ProofTokenClassV1:00))
+   (let (cons gslt:result:ProofTokenClassV1:00 (cons $v0 (cons $v3 ()))) (gslt:fn:ProofTokenClassV1:00)
    (let (cons gslt:result:ProofSequenceInstantiateClassV1:11000 (cons $v1 (cons $v2 (cons $v4 ())))) (superpose (collapse (gslt:mode:ProofSequenceInstantiateClassV1:11000 $v3 $v0)))
    (quote (gslt:result:ProofSequenceInstantiateV1:000 (ProofSequenceConsV1 $v0 $v1) $v2 $v4)))))
 
@@ -1798,19 +1798,19 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=21 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-token-pair-apart-v1 target=mode relation=ProofTokenPairAllowedV1 input=11 functional=relational
 (= (gslt:mode:ProofTokenPairAllowedV1:11 $v0 $v1)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $v0))
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $v1))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $v0)
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $v1)
    (let gslt:result:ProofTokenApartV1:11 (superpose (collapse (gslt:mode:ProofTokenApartV1:11 $v0 $v1)))
    (quote gslt:result:ProofTokenPairAllowedV1:11)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=22 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-token-pair-left-literal-v1 target=mode relation=ProofTokenPairAllowedV1 input=11 functional=relational
 (= (gslt:mode:ProofTokenPairAllowedV1:11 $v0 $v1)
-   (let gslt:result:ProofTokenLiteralV1:1 (once (gslt:fn:ProofTokenLiteralV1:1 $v0))
+   (let gslt:result:ProofTokenLiteralV1:1 (gslt:fn:ProofTokenLiteralV1:1 $v0)
    (quote gslt:result:ProofTokenPairAllowedV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=23 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-token-pair-right-literal-v1 target=mode relation=ProofTokenPairAllowedV1 input=11 functional=relational
 (= (gslt:mode:ProofTokenPairAllowedV1:11 $v0 $v1)
-   (let gslt:result:ProofTokenLiteralV1:1 (once (gslt:fn:ProofTokenLiteralV1:1 $v1))
+   (let gslt:result:ProofTokenLiteralV1:1 (gslt:fn:ProofTokenLiteralV1:1 $v1)
    (quote gslt:result:ProofTokenPairAllowedV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=24 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-context-member-v1 target=mode relation=ProofTraceContextMemberV1 input=11 functional=semidet
@@ -1969,15 +1969,15 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-realize-assertion-result-v1 target=mode relation=ProofTraceRealizeAssertionResultV1 input=1110 functional=relational
 (= (gslt:mode:ProofTraceRealizeAssertionResultV1:1110 (cons ProofAssertionV1 (cons $variables (cons $essentials (cons $conclusion-type (cons $conclusion-template (cons $disjoints ())))))) $frame $input)
-   (let gslt:result:ProofTraceFrameProjectV1:111 (once (gslt:fn:ProofTraceFrameProjectV1:111 $frame $variables $essentials))
-   (let (cons gslt:result:ProofTraceFrameApplyResultV1:110 (cons $frame-result ())) (once (gslt:fn:ProofTraceFrameApplyResultV1:110 $frame $input))
+   (let gslt:result:ProofTraceFrameProjectV1:111 (gslt:fn:ProofTraceFrameProjectV1:111 $frame $variables $essentials)
+   (let (cons gslt:result:ProofTraceFrameApplyResultV1:110 (cons $frame-result ())) (gslt:fn:ProofTraceFrameApplyResultV1:110 $frame $input)
    (let (cons gslt:result:ProofTraceRealizeFrameResultV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceRealizeFrameResultV1:1111110 $frame-result $variables $essentials $conclusion-type $conclusion-template $disjoints)))
    (quote (gslt:result:ProofTraceRealizeAssertionResultV1:1110 $result))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=51 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-realize-frame-applied-v1 target=mode relation=ProofTraceRealizeFrameResultV1 input=1111110 functional=relational
 (= (gslt:mode:ProofTraceRealizeFrameResultV1:1111110 (cons ProofTraceFrameAppliedV1 (cons $images (cons $actuals (cons $rest ())))) $variables $essentials $conclusion-type $conclusion-template $disjoints)
-   (let (cons gslt:result:ProofTraceBuildEnvironmentV1:110 (cons $environment ())) (once (gslt:fn:ProofTraceBuildEnvironmentV1:110 $variables $images))
-   (let (cons gslt:result:ProofTraceCheckEssentialsResultV1:1110 (cons $essentials-result ())) (once (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 $essentials $actuals $environment))
+   (let (cons gslt:result:ProofTraceBuildEnvironmentV1:110 (cons $environment ())) (gslt:fn:ProofTraceBuildEnvironmentV1:110 $variables $images)
+   (let (cons gslt:result:ProofTraceCheckEssentialsResultV1:1110 (cons $essentials-result ())) (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 $essentials $actuals $environment)
    (let (cons gslt:result:ProofTraceRealizeEssentialsResultV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceRealizeEssentialsResultV1:1111110 $essentials-result $conclusion-type $conclusion-template $disjoints $environment $rest)))
    (quote (gslt:result:ProofTraceRealizeFrameResultV1:1111110 $result))))))
 
@@ -1988,7 +1988,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-realize-essentials-succeeded-v1 target=mode relation=ProofTraceRealizeEssentialsResultV1 input=1111110 functional=relational
 (= (gslt:mode:ProofTraceRealizeEssentialsResultV1:1111110 ProofTraceEssentialsSucceededV1 $conclusion-type $conclusion-template $disjoints $environment $rest)
    (let (cons gslt:result:ProofTraceCheckDisjointsResultV1:110 (cons $disjoint-result ())) (superpose (collapse (gslt:mode:ProofTraceCheckDisjointsResultV1:110 $disjoints $environment)))
-   (let (cons gslt:result:ProofTraceRealizeDisjointsResultV1:111110 (cons $result ())) (once (gslt:fn:ProofTraceRealizeDisjointsResultV1:111110 $disjoint-result $conclusion-type $conclusion-template $environment $rest))
+   (let (cons gslt:result:ProofTraceRealizeDisjointsResultV1:111110 (cons $result ())) (gslt:fn:ProofTraceRealizeDisjointsResultV1:111110 $disjoint-result $conclusion-type $conclusion-template $environment $rest)
    (quote (gslt:result:ProofTraceRealizeEssentialsResultV1:1111110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=73 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-realize-essentials-refused-v1 target=mode relation=ProofTraceRealizeEssentialsResultV1 input=1111110 functional=relational
@@ -2006,70 +2006,70 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=56 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-left-literal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:000)
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $left ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $left ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:000 $left $right ProofTracePairAllowedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=57 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-right-literal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:000)
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $right ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $right ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:000 $left $right ProofTracePairAllowedV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=58 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-equal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:000)
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1))))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1)))
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:000 $left $right (ProofTracePairConflictV1 $left $right)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-apart-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:000)
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:000 $left $right ProofTracePairAllowedV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-not-apart-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:000)
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:000 $left $right (ProofTracePairConflictV1 $left $right))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=56 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-left-literal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:110 $left $right)
-   (let gslt:result:ProofTokenLiteralV1:1 (once (gslt:fn:ProofTokenLiteralV1:1 $left))
+   (let gslt:result:ProofTokenLiteralV1:1 (gslt:fn:ProofTokenLiteralV1:1 $left)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:110 ProofTracePairAllowedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=57 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-right-literal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:110 $left $right)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let gslt:result:ProofTokenLiteralV1:1 (once (gslt:fn:ProofTokenLiteralV1:1 $right))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let gslt:result:ProofTokenLiteralV1:1 (gslt:fn:ProofTokenLiteralV1:1 $right)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:110 ProofTracePairAllowedV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=58 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-equal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:110 $left $right)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $right))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1))))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $right)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1)))
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:110 (ProofTracePairConflictV1 $left $right)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-apart-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:110 $left $right)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $right))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $right)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:110 ProofTracePairAllowedV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-not-apart-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:110 $left $right)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $right))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $right)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:110 (ProofTracePairConflictV1 $left $right))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-against-sequence-nil-v1 target=mode relation=ProofTraceTokenAgainstSequenceResultV1 input=000 functional=relational
@@ -2136,7 +2136,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-disjoints-cons-result-v1 target=mode relation=ProofTraceCheckDisjointsResultV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceCheckDisjointsResultV1:000)
-   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $left (cons $right ()))) (once (gslt:fn:ProofTokenDifferentV1:00))
+   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $left (cons $right ()))) (gslt:fn:ProofTokenDifferentV1:00)
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $environment (cons $left-image ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $left)))
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $environment (cons $right-image ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $right)))
    (let (cons gslt:result:ProofTraceSequenceSupportApartResultV1:000 (cons $left-image (cons $right-image (cons $head-result ())))) (superpose (collapse (gslt:mode:ProofTraceSequenceSupportApartResultV1:000)))
@@ -2149,9 +2149,9 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-disjoints-cons-result-v1 target=mode relation=ProofTraceCheckDisjointsResultV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceCheckDisjointsResultV1:110 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionDisjointV1 (cons $left (cons $right ()))) (cons $rest ()))) $environment)
-   (let gslt:result:ProofTokenDifferentV1:11 (once (gslt:fn:ProofTokenDifferentV1:11 $left $right))
-   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $left-image ())) (once (gslt:fn:ProofEnvironmentLookupV1:110 $environment $left))
-   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $right-image ())) (once (gslt:fn:ProofEnvironmentLookupV1:110 $environment $right))
+   (let gslt:result:ProofTokenDifferentV1:11 (gslt:fn:ProofTokenDifferentV1:11 $left $right)
+   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $left-image ())) (gslt:fn:ProofEnvironmentLookupV1:110 $environment $left)
+   (let (cons gslt:result:ProofEnvironmentLookupV1:110 (cons $right-image ())) (gslt:fn:ProofEnvironmentLookupV1:110 $environment $right)
    (let (cons gslt:result:ProofTraceSequenceSupportApartResultV1:110 (cons $head-result ())) (superpose (collapse (gslt:mode:ProofTraceSequenceSupportApartResultV1:110 $left-image $right-image)))
    (let (cons gslt:result:ProofTraceCheckDisjointHeadResultV1:111110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceCheckDisjointHeadResultV1:111110 $head-result $left $right $rest $environment)))
    (quote (gslt:result:ProofTraceCheckDisjointsResultV1:110 $result))))))))
@@ -2248,13 +2248,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=96 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-push-v1 target=mode relation=ProofTraceExecStateResultV1 input=11110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:11110 $context (cons ProofTraceConsV1 (cons (cons ProofTracePushV1 (cons $formula ())) (cons $trace ()))) $stack $saved)
-   (let gslt:result:ProofTraceContextMemberV1:11 (once (gslt:fn:ProofTraceContextMemberV1:11 $context $formula))
+   (let gslt:result:ProofTraceContextMemberV1:11 (gslt:fn:ProofTraceContextMemberV1:11 $context $formula)
    (let (cons gslt:result:ProofTraceExecStateResultV1:11110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceExecStateResultV1:11110 $context $trace (quote (ProofTraceStackConsV1 $formula $stack)) $saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=97 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-apply-v1 target=mode relation=ProofTraceExecStateResultV1 input=11110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:11110 $context (cons ProofTraceConsV1 (cons (cons ProofTraceApplyV1 (cons $assertion (cons $frame ()))) (cons $trace ()))) $stack $saved)
-   (let (cons gslt:result:ProofTraceFrameStackDepthV1:110 (cons $depth-result ())) (once (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame $stack))
+   (let (cons gslt:result:ProofTraceFrameStackDepthV1:110 (cons $depth-result ())) (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame $stack)
    (let (cons gslt:result:ProofTraceApplyDepthResultV1:11111110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceApplyDepthResultV1:11111110 $depth-result $context $trace $assertion $frame $stack $saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:11110 $result)))))
 
@@ -2265,13 +2265,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-save-v1 target=mode relation=ProofTraceExecStateResultV1 input=11110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:11110 $context (cons ProofTraceConsV1 (cons ProofTraceSaveV1 (cons $trace ()))) (cons ProofTraceStackConsV1 (cons $formula (cons $stack ()))) $saved)
-   (let (cons gslt:result:ProofTraceSavedAppendV1:110 (cons $next-saved ())) (once (gslt:fn:ProofTraceSavedAppendV1:110 $saved $formula))
+   (let (cons gslt:result:ProofTraceSavedAppendV1:110 (cons $next-saved ())) (gslt:fn:ProofTraceSavedAppendV1:110 $saved $formula)
    (let (cons gslt:result:ProofTraceExecStateResultV1:11110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceExecStateResultV1:11110 $context $trace (quote (ProofTraceStackConsV1 $formula $stack)) $next-saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:11110 $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=104 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-restore-v1 target=mode relation=ProofTraceExecStateResultV1 input=11110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:11110 $context (cons ProofTraceConsV1 (cons (cons ProofTraceRestoreV1 (cons $index ())) (cons $trace ()))) $stack $saved)
-   (let (cons gslt:result:ProofTraceSavedLookupResultV1:110 (cons $lookup-result ())) (once (gslt:fn:ProofTraceSavedLookupResultV1:110 $index $saved))
+   (let (cons gslt:result:ProofTraceSavedLookupResultV1:110 (cons $lookup-result ())) (gslt:fn:ProofTraceSavedLookupResultV1:110 $index $saved)
    (let (cons gslt:result:ProofTraceRestoreLookupExecutionResultV1:111110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceRestoreLookupExecutionResultV1:111110 $lookup-result $context $trace $stack $saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:11110 $result)))))
 
@@ -2422,7 +2422,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=118 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-result-v1 target=mode relation=ProofTraceCheckResultV1 input=1111 functional=relational
 (= (gslt:mode:ProofTraceCheckResultV1:1111 $context $trace $target $result)
    (let (cons gslt:result:ProofTraceExecStateResultV1:11110 (cons $execution-result ())) (superpose (collapse (gslt:mode:ProofTraceExecStateResultV1:11110 $context $trace ProofTraceStackNilV1 ProofTraceSavedNilV1)))
-   (let gslt:result:ProofTraceCheckExecutionResultV1:111 (once (gslt:fn:ProofTraceCheckExecutionResultV1:111 $execution-result $target $result))
+   (let gslt:result:ProofTraceCheckExecutionResultV1:111 (gslt:fn:ProofTraceCheckExecutionResultV1:111 $execution-result $target $result)
    (quote gslt:result:ProofTraceCheckResultV1:1111))))
 
 ; gslt-lowered-equation-v1 source-rewrite=119 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-execution-result-succeeded-v1 target=mode relation=ProofTraceCheckExecutionResultV1 input=111 functional=semidet
@@ -2460,7 +2460,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-nat-alias-canonical-v1 target=mode relation=ProofTraceNatAliasCanonicalV1 input=00 functional=relational
 (= (gslt:mode:ProofTraceNatAliasCanonicalV1:00)
    (let (cons source-proof-trace-nat-alias-v1 (cons $alias (cons $source ()))) (gslt:source-proof-trace-nat-alias-v1 (source-proof-trace-nat-alias-v1 $alias $source))
-   (let (cons gslt:result:ProofTraceNatAliasExpansionCanonicalV1:10 (cons $canonical ())) (once (gslt:fn:ProofTraceNatAliasExpansionCanonicalV1:10 $source))
+   (let (cons gslt:result:ProofTraceNatAliasExpansionCanonicalV1:10 (cons $canonical ())) (gslt:fn:ProofTraceNatAliasExpansionCanonicalV1:10 $source)
    (quote (gslt:result:ProofTraceNatAliasCanonicalV1:00 $alias $canonical)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=150 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-nat-alias-canonical-v1 target=mode relation=ProofTraceNatAliasCanonicalV1 input=10 functional=semidet
@@ -2557,7 +2557,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-cons-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=00 functional=relational
 (= (gslt:mode:ProofTraceHeaderAllDifferentFromV1:00)
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:00 (cons $label (cons $head ()))) (once (gslt:fn:source-proof-trace-input-label-different-v1:00))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:00 (cons $label (cons $head ()))) (gslt:fn:source-proof-trace-input-label-different-v1:00)
    (let (cons gslt:result:ProofTraceHeaderAllDifferentFromV1:10 (cons $tail ())) (superpose (collapse (gslt:mode:ProofTraceHeaderAllDifferentFromV1:10 $label)))
    (quote (gslt:result:ProofTraceHeaderAllDifferentFromV1:00 $label (ProofTraceLabelConsV1 $head $tail))))))
 
@@ -2576,8 +2576,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-cons-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=01 functional=relational
 (= (gslt:mode:ProofTraceHeaderAllDifferentFromV1:01 (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))))
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:01 (cons $label ())) (once (gslt:fn:source-proof-trace-input-label-different-v1:01 $head))
-   (let gslt:result:ProofTraceHeaderAllDifferentFromV1:11 (once (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $tail))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:01 (cons $label ())) (gslt:fn:source-proof-trace-input-label-different-v1:01 $head)
+   (let gslt:result:ProofTraceHeaderAllDifferentFromV1:11 (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $tail)
    (quote (gslt:result:ProofTraceHeaderAllDifferentFromV1:01 $label)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=162 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-nil-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=10 functional=relational
@@ -2586,7 +2586,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-cons-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=10 functional=relational
 (= (gslt:mode:ProofTraceHeaderAllDifferentFromV1:10 $label)
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:10 (cons $head ())) (once (gslt:fn:source-proof-trace-input-label-different-v1:10 $label))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:10 (cons $head ())) (gslt:fn:source-proof-trace-input-label-different-v1:10 $label)
    (let (cons gslt:result:ProofTraceHeaderAllDifferentFromV1:10 (cons $tail ())) (superpose (collapse (gslt:mode:ProofTraceHeaderAllDifferentFromV1:10 $label)))
    (quote (gslt:result:ProofTraceHeaderAllDifferentFromV1:10 (ProofTraceLabelConsV1 $head $tail))))))
 
@@ -2596,7 +2596,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=165 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-member-tail-v1 target=mode relation=ProofTraceHeaderMemberV1 input=11 functional=relational
 (= (gslt:mode:ProofTraceHeaderMemberV1:11 $label (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))))
-   (let gslt:result:source-proof-trace-input-label-different-v1:11 (once (gslt:fn:source-proof-trace-input-label-different-v1:11 $label $head))
+   (let gslt:result:source-proof-trace-input-label-different-v1:11 (gslt:fn:source-proof-trace-input-label-different-v1:11 $label $head)
    (let gslt:result:ProofTraceHeaderMemberV1:11 (superpose (collapse (gslt:mode:ProofTraceHeaderMemberV1:11 $label $tail)))
    (quote gslt:result:ProofTraceHeaderMemberV1:11))))
 
@@ -2606,7 +2606,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=165 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-member-tail-v1 target=mode relation=ProofTraceHeaderMemberV1 input=01 functional=relational
 (= (gslt:mode:ProofTraceHeaderMemberV1:01 (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))))
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:01 (cons $label ())) (once (gslt:fn:source-proof-trace-input-label-different-v1:01 $head))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:01 (cons $label ())) (gslt:fn:source-proof-trace-input-label-different-v1:01 $head)
    (let gslt:result:ProofTraceHeaderMemberV1:11 (superpose (collapse (gslt:mode:ProofTraceHeaderMemberV1:11 $label $tail)))
    (quote (gslt:result:ProofTraceHeaderMemberV1:01 $label)))))
 
@@ -2616,7 +2616,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=165 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-member-tail-v1 target=mode relation=ProofTraceHeaderMemberV1 input=10 functional=relational
 (= (gslt:mode:ProofTraceHeaderMemberV1:10 $label)
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:10 (cons $head ())) (once (gslt:fn:source-proof-trace-input-label-different-v1:10 $label))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:10 (cons $head ())) (gslt:fn:source-proof-trace-input-label-different-v1:10 $label)
    (let (cons gslt:result:ProofTraceHeaderMemberV1:10 (cons $tail ())) (superpose (collapse (gslt:mode:ProofTraceHeaderMemberV1:10 $label)))
    (quote (gslt:result:ProofTraceHeaderMemberV1:10 (ProofTraceLabelConsV1 $head $tail))))))
 
@@ -2649,15 +2649,15 @@
    (let $_ (gslt:ProofTraceHeaderAdmittedV1 (ProofTraceHeaderAdmittedV1 $initial-labels $explicit-labels))
    (let (cons gslt:result:ProofTraceCompileInstructionListV1:00 (cons $initial-labels (cons $initial-instructions ()))) (superpose (collapse (gslt:mode:ProofTraceCompileInstructionListV1:00)))
    (let (cons gslt:result:ProofTraceCompileInstructionListV1:00 (cons $explicit-labels (cons $explicit-instructions ()))) (superpose (collapse (gslt:mode:ProofTraceCompileInstructionListV1:00)))
-   (let (cons gslt:result:ProofTraceInstructionListAppendV1:110 (cons $dictionary ())) (once (gslt:fn:ProofTraceInstructionListAppendV1:110 $initial-instructions $explicit-instructions))
+   (let (cons gslt:result:ProofTraceInstructionListAppendV1:110 (cons $dictionary ())) (gslt:fn:ProofTraceInstructionListAppendV1:110 $initial-instructions $explicit-instructions)
    (quote (gslt:result:ProofTraceCompileDictionaryV1:000 $initial-labels $explicit-labels $dictionary)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=171 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-dictionary-v1 target=mode relation=ProofTraceCompileDictionaryV1 input=110 functional=relational
 (= (gslt:mode:ProofTraceCompileDictionaryV1:110 $initial-labels $explicit-labels)
-   (let gslt:result:ProofTraceHeaderAdmittedV1:11 (once (gslt:fn:ProofTraceHeaderAdmittedV1:11 $initial-labels $explicit-labels))
+   (let gslt:result:ProofTraceHeaderAdmittedV1:11 (gslt:fn:ProofTraceHeaderAdmittedV1:11 $initial-labels $explicit-labels)
    (let (cons gslt:result:ProofTraceCompileInstructionListV1:10 (cons $initial-instructions ())) (superpose (collapse (gslt:mode:ProofTraceCompileInstructionListV1:10 $initial-labels)))
    (let (cons gslt:result:ProofTraceCompileInstructionListV1:10 (cons $explicit-instructions ())) (superpose (collapse (gslt:mode:ProofTraceCompileInstructionListV1:10 $explicit-labels)))
-   (let (cons gslt:result:ProofTraceInstructionListAppendV1:110 (cons $dictionary ())) (once (gslt:fn:ProofTraceInstructionListAppendV1:110 $initial-instructions $explicit-instructions))
+   (let (cons gslt:result:ProofTraceInstructionListAppendV1:110 (cons $dictionary ())) (gslt:fn:ProofTraceInstructionListAppendV1:110 $initial-instructions $explicit-instructions)
    (quote (gslt:result:ProofTraceCompileDictionaryV1:110 $dictionary)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=172 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-dictionary-resolve-v1 target=mode relation=ProofTraceDictionaryResolveV1 input=111 functional=semidet
@@ -2837,7 +2837,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=0000 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:0000)
-   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0))
+   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:0000 (cons $labels (cons $target (cons $tail-status (cons $trace ()))))) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:0000)))
    (quote (gslt:result:ProofTraceCompileNormalStatusV1:0000 (ProofTraceLabelConsV1 $label $labels) $target ProofTraceStatusIncompleteV1 (ProofTraceConsV1 (ProofTraceIncompleteStepV1 $target) $trace))))))
 
@@ -2847,13 +2847,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=196 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-cons-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=1111 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:1111 (cons ProofTraceLabelConsV1 (cons $label (cons $labels ()))) $target $status (cons ProofTraceConsV1 (cons $instruction (cons $trace ()))))
-   (let gslt:result:source-proof-trace-label-instruction-v1:11 (once (gslt:fn:source-proof-trace-label-instruction-v1:11 $label $instruction))
+   (let gslt:result:source-proof-trace-label-instruction-v1:11 (gslt:fn:source-proof-trace-label-instruction-v1:11 $label $instruction)
    (let gslt:result:ProofTraceCompileNormalStatusV1:1111 (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:1111 $labels $target $status $trace)))
    (quote gslt:result:ProofTraceCompileNormalStatusV1:1111))))
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=1111 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:1111 (cons ProofTraceLabelConsV1 (cons $label (cons $labels ()))) $target ProofTraceStatusIncompleteV1 (cons ProofTraceConsV1 (cons (cons ProofTraceIncompleteStepV1 (cons $target ())) (cons $trace ()))))
-   (let gslt:result:source-proof-trace-input-incomplete-normal-label-v1:1 (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:1 $label))
+   (let gslt:result:source-proof-trace-input-incomplete-normal-label-v1:1 (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:1 $label)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:1101 (cons $tail-status ())) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:1101 $labels $target $trace)))
    (quote gslt:result:ProofTraceCompileNormalStatusV1:1111))))
 
@@ -2863,13 +2863,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=196 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-cons-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=1101 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:1101 (cons ProofTraceLabelConsV1 (cons $label (cons $labels ()))) $target (cons ProofTraceConsV1 (cons $instruction (cons $trace ()))))
-   (let gslt:result:source-proof-trace-label-instruction-v1:11 (once (gslt:fn:source-proof-trace-label-instruction-v1:11 $label $instruction))
+   (let gslt:result:source-proof-trace-label-instruction-v1:11 (gslt:fn:source-proof-trace-label-instruction-v1:11 $label $instruction)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:1101 (cons $status ())) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:1101 $labels $target $trace)))
    (quote (gslt:result:ProofTraceCompileNormalStatusV1:1101 $status)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=1101 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:1101 (cons ProofTraceLabelConsV1 (cons $label (cons $labels ()))) $target (cons ProofTraceConsV1 (cons (cons ProofTraceIncompleteStepV1 (cons $target ())) (cons $trace ()))))
-   (let gslt:result:source-proof-trace-input-incomplete-normal-label-v1:1 (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:1 $label))
+   (let gslt:result:source-proof-trace-input-incomplete-normal-label-v1:1 (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:1 $label)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:1101 (cons $tail-status ())) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:1101 $labels $target $trace)))
    (quote (gslt:result:ProofTraceCompileNormalStatusV1:1101 ProofTraceStatusIncompleteV1)))))
 
@@ -2882,7 +2882,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=198 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-compressed-v1 target=mode relation=ProofTraceCompileCompressedV1 input=1111 functional=relational
 (= (gslt:mode:ProofTraceCompileCompressedV1:1111 $initial-labels $explicit-labels $codes $trace)
    (let (cons gslt:result:ProofTraceCompileDictionaryV1:110 (cons $dictionary ())) (superpose (collapse (gslt:mode:ProofTraceCompileDictionaryV1:110 $initial-labels $explicit-labels)))
-   (let gslt:result:ProofTraceDecodeV1:1111 (once (gslt:fn:ProofTraceDecodeV1:1111 $dictionary $codes ProofTraceNatZeroV1 $trace))
+   (let gslt:result:ProofTraceDecodeV1:1111 (gslt:fn:ProofTraceDecodeV1:1111 $dictionary $codes ProofTraceNatZeroV1 $trace)
    (quote gslt:result:ProofTraceCompileCompressedV1:1111))))
 
 ; gslt-lowered-equation-v1 source-rewrite=199 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-accepted-v1 target=mode relation=ProofTraceCompileNormalAcceptedV1 input=101 functional=relational
@@ -2976,7 +2976,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-compare-v1 target=mode relation=ProofTokenCompareV1 input=000 functional=relational
 (= (gslt:mode:ProofTokenCompareV1:000)
    (let (cons gslt:result:source-proof-trace-input-token-compare-v1:000 (cons $left (cons $right (cons $raw-comparison ())))) (superpose (collapse (gslt:mode:source-proof-trace-input-token-compare-v1:000)))
-   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (once (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison))
+   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison)
    (quote (gslt:result:ProofTokenCompareV1:000 $left $right $comparison)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-compare-v1 target=mode relation=ProofTokenCompareV1 input=111 functional=semidet
@@ -3023,7 +3023,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-push-instruction-v1 target=mode relation=source-proof-trace-label-instruction-v1 input=00 functional=relational
 (= (gslt:mode:source-proof-trace-label-instruction-v1:00)
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
    (let (cons gslt:result:source-proof-trace-input-push-label-v1:100 (cons $label (cons $formula ()))) (superpose (collapse (gslt:mode:source-proof-trace-input-push-label-v1:100 $request)))
    (quote (gslt:result:source-proof-trace-label-instruction-v1:00 $label (ProofTracePushV1 $formula))))))
 
@@ -3045,8 +3045,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-push-instruction-v1 target=mode relation=source-proof-trace-label-instruction-v1 input=10 functional=relational
 (= (gslt:mode:source-proof-trace-label-instruction-v1:10 $label)
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-push-label-v1:110 (cons $formula ())) (once (gslt:fn:source-proof-trace-input-push-label-v1:110 $request $label))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-push-label-v1:110 (cons $formula ())) (gslt:fn:source-proof-trace-input-push-label-v1:110 $request $label)
    (quote (gslt:result:source-proof-trace-label-instruction-v1:10 (ProofTracePushV1 $formula))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=228 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-apply-instruction-v1 target=mode relation=source-proof-trace-label-instruction-v1 input=10 functional=relational
@@ -3056,7 +3056,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=217 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-current-apart-forward-v1 target=mode relation=ProofTokenApartV1 input=11 functional=relational
 (= (gslt:mode:ProofTokenApartV1:11 $left $right)
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1)
    (quote gslt:result:ProofTokenApartV1:11)))
 
 ; gslt-lowered-equation-v1 source-rewrite=218 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-current-apart-reverse-v1 target=mode relation=ProofTokenApartV1 input=11 functional=relational
@@ -3075,7 +3075,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=221 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-context-cons-v1 target=mode relation=ProofTraceInputBuildContextV1 input=1110 functional=relational
 (= (gslt:mode:ProofTraceInputBuildContextV1:1110 $request $index $count)
-   (let (cons gslt:result:source-proof-trace-input-context-v1:110 (cons $formula ())) (once (gslt:fn:source-proof-trace-input-context-v1:110 $request $index))
+   (let (cons gslt:result:source-proof-trace-input-context-v1:110 (cons $formula ())) (gslt:fn:source-proof-trace-input-context-v1:110 $request $index)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request (quote (ProofTraceNatSuccV1 $index)) $count)))
    (quote (gslt:result:ProofTraceInputBuildContextV1:1110 (ProofTraceContextConsV1 $formula $context))))))
 
@@ -3094,7 +3094,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=223 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-frame-cons-v1 target=mode relation=ProofTraceInputBuildFrameV1 input=1110 functional=relational
 (= (gslt:mode:ProofTraceInputBuildFrameV1:1110 $assertion $index $count)
-   (let (cons gslt:result:source-proof-trace-input-frame-v1:110 (cons $entry ())) (once (gslt:fn:source-proof-trace-input-frame-v1:110 $assertion $index))
+   (let (cons gslt:result:source-proof-trace-input-frame-v1:110 (cons $entry ())) (gslt:fn:source-proof-trace-input-frame-v1:110 $assertion $index)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1110 (cons $frame ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1110 $assertion (quote (ProofTraceNatSuccV1 $index)) $count)))
    (quote (gslt:result:ProofTraceInputBuildFrameV1:1110 (ProofTraceFrameConsV1 $entry $frame))))))
 
@@ -3129,11 +3129,11 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=226 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-assertion-v1 target=mode relation=ProofTraceInputAssertionV1 input=000 functional=relational
 (= (gslt:mode:ProofTraceInputAssertionV1:000)
-   (let (cons gslt:result:source-proof-trace-input-assertion-v1:000 (cons $label (cons $conclusion-type (cons $conclusion-template ())))) (once (gslt:fn:source-proof-trace-input-assertion-v1:000))
-   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (once (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label))
-   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (once (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label))
+   (let (cons gslt:result:source-proof-trace-input-assertion-v1:000 (cons $label (cons $conclusion-type (cons $conclusion-template ())))) (gslt:fn:source-proof-trace-input-assertion-v1:000)
+   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label)
+   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1110 (cons $frame ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1110 $label ProofTraceNatZeroV1 $frame-count)))
-   (let (cons gslt:result:ProofTraceFrameProjectV1:100 (cons $variables (cons $essentials ()))) (once (gslt:fn:ProofTraceFrameProjectV1:100 $frame))
+   (let (cons gslt:result:ProofTraceFrameProjectV1:100 (cons $variables (cons $essentials ()))) (gslt:fn:ProofTraceFrameProjectV1:100 $frame)
    (let (cons gslt:result:ProofTraceInputBuildApartnessV1:1110 (cons $apartness ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildApartnessV1:1110 $label ProofTraceNatZeroV1 $apartness-count)))
    (quote (gslt:result:ProofTraceInputAssertionV1:000 $label (ProofAssertionV1 $variables $essentials $conclusion-type $conclusion-template $apartness) $frame)))))))))
 
@@ -3843,8 +3843,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=328 source-presentation=CertificateGSLTTraceEvidenceCanaryV1 source-rule=proof-trace-input-normal-evidence-v1 target=mode relation=ProofTraceInputNormalEvidenceV1 input=1111 functional=relational
 (= (gslt:mode:ProofTraceInputNormalEvidenceV1:1111 $request $labels $target $trace)
-   (let gslt:result:source-proof-trace-input-request-v1:11 (once (gslt:fn:source-proof-trace-input-request-v1:11 $request $target))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let gslt:result:source-proof-trace-input-request-v1:11 (gslt:fn:source-proof-trace-input-request-v1:11 $request $target)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let gslt:result:ProofTraceCompileNormalV1:11 (superpose (collapse (gslt:mode:ProofTraceCompileNormalV1:11 $labels $trace)))
    (let gslt:result:ProofTraceAcceptedV1:111 (superpose (collapse (gslt:mode:ProofTraceAcceptedV1:111 $context $trace $target)))
@@ -3852,8 +3852,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=329 source-presentation=CertificateGSLTTraceEvidenceCanaryV1 source-rule=proof-trace-input-compressed-evidence-v1 target=mode relation=ProofTraceInputCompressedEvidenceV1 input=111111 functional=relational
 (= (gslt:mode:ProofTraceInputCompressedEvidenceV1:111111 $request $initial-labels $explicit-labels $codes $target $trace)
-   (let gslt:result:source-proof-trace-input-request-v1:11 (once (gslt:fn:source-proof-trace-input-request-v1:11 $request $target))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let gslt:result:source-proof-trace-input-request-v1:11 (gslt:fn:source-proof-trace-input-request-v1:11 $request $target)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let gslt:result:ProofTraceCompileCompressedV1:1111 (superpose (collapse (gslt:mode:ProofTraceCompileCompressedV1:1111 $initial-labels $explicit-labels $codes $trace)))
    (let gslt:result:ProofTraceAcceptedV1:111 (superpose (collapse (gslt:mode:ProofTraceAcceptedV1:111 $context $trace $target)))
@@ -3871,7 +3871,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=1 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-build-environment-cons-v1 target=mode relation=ProofAssertionBuildEnvironmentV1 input=100 functional=relational
 (= (gslt:mode:ProofAssertionBuildEnvironmentV1:100 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionVariableV1 (cons $v0 (cons $v1 ()))) (cons $v3 ()))))
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $v0))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $v0)
    (let (cons gslt:result:MetamathProvableV1:0 (cons (cons ProofSequenceConsV1 (cons $v1 (cons $v2 ()))) ())) (superpose (collapse (gslt:mode:MetamathProvableV1:0)))
    (let (cons gslt:result:ProofAssertionBuildEnvironmentV1:100 (cons $v4 (cons $v5 ()))) (superpose (collapse (gslt:mode:ProofAssertionBuildEnvironmentV1:100 $v3)))
    (quote (gslt:result:ProofAssertionBuildEnvironmentV1:100 (ProofAssertionListConsV1 $v2 $v4) (ProofEnvironmentConsV1 $v0 $v2 $v5)))))))
@@ -3888,7 +3888,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-instantiate-cons-v1 target=mode relation=ProofSequenceInstantiateV1 input=001 functional=relational
 (= (gslt:mode:ProofSequenceInstantiateV1:001 $v4)
-   (let (cons gslt:result:ProofTokenClassV1:00 (cons $v0 (cons $v3 ()))) (once (gslt:fn:ProofTokenClassV1:00))
+   (let (cons gslt:result:ProofTokenClassV1:00 (cons $v0 (cons $v3 ()))) (gslt:fn:ProofTokenClassV1:00)
    (let (cons gslt:result:ProofSequenceInstantiateClassV1:11001 (cons $v1 (cons $v2 ()))) (superpose (collapse (gslt:mode:ProofSequenceInstantiateClassV1:11001 $v3 $v0 $v4)))
    (quote (gslt:result:ProofSequenceInstantiateV1:001 (ProofSequenceConsV1 $v0 $v1) $v2)))))
 
@@ -3908,13 +3908,13 @@
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-compare-v1 target=mode relation=ProofTokenCompareV1 input=010 functional=relational
 (= (gslt:mode:ProofTokenCompareV1:010 $right)
    (let (cons gslt:result:source-proof-trace-input-token-compare-v1:010 (cons $left (cons $raw-comparison ()))) (superpose (collapse (gslt:mode:source-proof-trace-input-token-compare-v1:010 $right)))
-   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (once (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison))
+   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison)
    (quote (gslt:result:ProofTokenCompareV1:010 $left $comparison)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-compare-v1 target=mode relation=ProofTokenCompareV1 input=100 functional=relational
 (= (gslt:mode:ProofTokenCompareV1:100 $left)
    (let (cons gslt:result:source-proof-trace-input-token-compare-v1:100 (cons $right (cons $raw-comparison ()))) (superpose (collapse (gslt:mode:source-proof-trace-input-token-compare-v1:100 $left)))
-   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (once (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison))
+   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison)
    (quote (gslt:result:ProofTokenCompareV1:100 $right $comparison)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=13 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-instantiate-class-literal-v1 target=mode relation=ProofSequenceInstantiateClassV1 input=11000 functional=relational
@@ -3973,7 +3973,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-instantiate-cons-v1 target=mode relation=ProofSequenceInstantiateV1 input=100 functional=relational
 (= (gslt:mode:ProofSequenceInstantiateV1:100 (cons ProofSequenceConsV1 (cons $v0 (cons $v1 ()))))
-   (let (cons gslt:result:ProofTokenClassV1:10 (cons $v3 ())) (once (gslt:fn:ProofTokenClassV1:10 $v0))
+   (let (cons gslt:result:ProofTokenClassV1:10 (cons $v3 ())) (gslt:fn:ProofTokenClassV1:10 $v0)
    (let (cons gslt:result:ProofSequenceInstantiateClassV1:11100 (cons $v2 (cons $v4 ()))) (superpose (collapse (gslt:mode:ProofSequenceInstantiateClassV1:11100 $v3 $v0 $v1)))
    (quote (gslt:result:ProofSequenceInstantiateV1:100 $v2 $v4)))))
 
@@ -4001,7 +4001,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=44 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-build-environment-cons-v1 target=mode relation=ProofTraceBuildEnvironmentV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceBuildEnvironmentV1:100 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionVariableV1 (cons $variable (cons $typecode ()))) (cons $variables ()))))
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $variable))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $variable)
    (let (cons gslt:result:ProofTraceBuildEnvironmentV1:100 (cons $images (cons $environment ()))) (superpose (collapse (gslt:mode:ProofTraceBuildEnvironmentV1:100 $variables)))
    (quote (gslt:result:ProofTraceBuildEnvironmentV1:100 (ProofAssertionListConsV1 $image $images) (ProofEnvironmentConsV1 $variable $image $environment))))))
 
@@ -4011,7 +4011,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-disjoints-cons-result-v1 target=mode relation=ProofTraceCheckDisjointsResultV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceCheckDisjointsResultV1:100 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionDisjointV1 (cons $left (cons $right ()))) (cons $rest ()))))
-   (let gslt:result:ProofTokenDifferentV1:11 (once (gslt:fn:ProofTokenDifferentV1:11 $left $right))
+   (let gslt:result:ProofTokenDifferentV1:11 (gslt:fn:ProofTokenDifferentV1:11 $left $right)
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $environment (cons $left-image ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $left)))
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $environment (cons $right-image ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $right)))
    (let (cons gslt:result:ProofTraceSequenceSupportApartResultV1:000 (cons $left-image (cons $right-image (cons $head-result ())))) (superpose (collapse (gslt:mode:ProofTraceSequenceSupportApartResultV1:000)))
@@ -4029,36 +4029,36 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=56 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-left-literal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:100 $left)
-   (let gslt:result:ProofTokenLiteralV1:1 (once (gslt:fn:ProofTokenLiteralV1:1 $left))
+   (let gslt:result:ProofTokenLiteralV1:1 (gslt:fn:ProofTokenLiteralV1:1 $left)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:100 $right ProofTracePairAllowedV1))))
 
 ; gslt-lowered-equation-v1 source-rewrite=57 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-right-literal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:100 $left)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $right ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $right ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:100 $right ProofTracePairAllowedV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=58 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-equal-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:100 $left)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1))))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1)))
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:100 $right (ProofTracePairConflictV1 $left $right)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-apart-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:100 $left)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:100 $right ProofTracePairAllowedV1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-not-apart-v1 target=mode relation=ProofTraceTokenPairDecisionV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceTokenPairDecisionV1:100 $left)
-   (let gslt:result:ProofTokenVariableV1:1 (once (gslt:fn:ProofTokenVariableV1:1 $left))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1))
+   (let gslt:result:ProofTokenVariableV1:1 (gslt:fn:ProofTokenVariableV1:1 $left)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1)
    (quote (gslt:result:ProofTraceTokenPairDecisionV1:100 $right (ProofTracePairConflictV1 $left $right))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=67 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-sequence-support-apart-head-allowed-v1 target=mode relation=ProofTraceSequenceSupportApartHeadResultV1 input=1000 functional=relational
@@ -4206,7 +4206,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-save-v1 target=mode relation=ProofTraceExecStateResultV1 input=00110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:00110 (cons ProofTraceStackConsV1 (cons $formula (cons $stack ()))) $saved)
-   (let (cons gslt:result:ProofTraceSavedAppendV1:110 (cons $next-saved ())) (once (gslt:fn:ProofTraceSavedAppendV1:110 $saved $formula))
+   (let (cons gslt:result:ProofTraceSavedAppendV1:110 (cons $next-saved ())) (gslt:fn:ProofTraceSavedAppendV1:110 $saved $formula)
    (let (cons gslt:result:ProofTraceExecStateResultV1:00110 (cons $context (cons $trace (cons $result ())))) (superpose (collapse (gslt:mode:ProofTraceExecStateResultV1:00110 (quote (ProofTraceStackConsV1 $formula $stack)) $next-saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:00110 $context (ProofTraceConsV1 ProofTraceSaveV1 $trace) $result)))))
 
@@ -4228,7 +4228,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=97 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-apply-v1 target=mode relation=ProofTraceExecStateResultV1 input=01110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:01110 (cons ProofTraceConsV1 (cons (cons ProofTraceApplyV1 (cons $assertion (cons $frame ()))) (cons $trace ()))) $stack $saved)
-   (let (cons gslt:result:ProofTraceFrameStackDepthV1:110 (cons $depth-result ())) (once (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame $stack))
+   (let (cons gslt:result:ProofTraceFrameStackDepthV1:110 (cons $depth-result ())) (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame $stack)
    (let (cons gslt:result:ProofTraceApplyDepthResultV1:10111110 (cons $context (cons $result ()))) (superpose (collapse (gslt:mode:ProofTraceApplyDepthResultV1:10111110 $depth-result $trace $assertion $frame $stack $saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:01110 $context $result)))))
 
@@ -4239,13 +4239,13 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=103 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-save-v1 target=mode relation=ProofTraceExecStateResultV1 input=01110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:01110 (cons ProofTraceConsV1 (cons ProofTraceSaveV1 (cons $trace ()))) (cons ProofTraceStackConsV1 (cons $formula (cons $stack ()))) $saved)
-   (let (cons gslt:result:ProofTraceSavedAppendV1:110 (cons $next-saved ())) (once (gslt:fn:ProofTraceSavedAppendV1:110 $saved $formula))
+   (let (cons gslt:result:ProofTraceSavedAppendV1:110 (cons $next-saved ())) (gslt:fn:ProofTraceSavedAppendV1:110 $saved $formula)
    (let (cons gslt:result:ProofTraceExecStateResultV1:01110 (cons $context (cons $result ()))) (superpose (collapse (gslt:mode:ProofTraceExecStateResultV1:01110 $trace (quote (ProofTraceStackConsV1 $formula $stack)) $next-saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:01110 $context $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=104 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-restore-v1 target=mode relation=ProofTraceExecStateResultV1 input=01110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:01110 (cons ProofTraceConsV1 (cons (cons ProofTraceRestoreV1 (cons $index ())) (cons $trace ()))) $stack $saved)
-   (let (cons gslt:result:ProofTraceSavedLookupResultV1:110 (cons $lookup-result ())) (once (gslt:fn:ProofTraceSavedLookupResultV1:110 $index $saved))
+   (let (cons gslt:result:ProofTraceSavedLookupResultV1:110 (cons $lookup-result ())) (gslt:fn:ProofTraceSavedLookupResultV1:110 $index $saved)
    (let (cons gslt:result:ProofTraceRestoreLookupExecutionResultV1:101110 (cons $context (cons $result ()))) (superpose (collapse (gslt:mode:ProofTraceRestoreLookupExecutionResultV1:101110 $lookup-result $trace $stack $saved)))
    (quote (gslt:result:ProofTraceExecStateResultV1:01110 $context $result)))))
 
@@ -4301,8 +4301,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10000000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10000000 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons ProofTraceNatMulAddV1 (cons $canonical-radix (cons $accumulator (cons $canonical-digit (cons $number ()))))) (gslt:ProofTraceNatMulAddV1 (ProofTraceNatMulAddV1 $canonical-radix $accumulator $canonical-digit $number))
    (let (cons ProofTraceDictionaryResolveV1 (cons $number (cons $dictionary (cons $instruction ())))) (gslt:ProofTraceDictionaryResolveV1 (ProofTraceDictionaryResolveV1 $number $dictionary $instruction))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
@@ -4310,15 +4310,15 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10000000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10000000 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons ProofTraceNatMulAddV1 (cons $canonical-radix (cons $accumulator (cons $canonical-digit (cons $next-accumulator ()))))) (gslt:ProofTraceNatMulAddV1 (ProofTraceNatMulAddV1 $canonical-radix $accumulator $canonical-digit $next-accumulator))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10000000 $dictionary $codes $accumulator $phase $target $status $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10000000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10000000 ProofTraceSaveCodeV1)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:00 (cons $phase (cons $next-phase ()))) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:00))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:00 (cons $phase (cons $next-phase ()))) (gslt:fn:ProofTraceSavePhaseTransitionV1:00)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10000000 $dictionary $codes ProofTraceNatZeroV1 $phase $target $status (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -4335,7 +4335,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=157 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-nat-mul-add-v1 target=mode relation=ProofTraceNatMulAddV1 input=1010 functional=relational
 (= (gslt:mode:ProofTraceNatMulAddV1:1010 $radix $digit)
    (let (cons ProofTraceNatMulV1 (cons $radix (cons $value (cons $scaled ())))) (gslt:ProofTraceNatMulV1 (ProofTraceNatMulV1 $radix $value $scaled))
-   (let (cons gslt:result:ProofTraceNatAddV1:110 (cons $result ())) (once (gslt:fn:ProofTraceNatAddV1:110 $scaled $digit))
+   (let (cons gslt:result:ProofTraceNatAddV1:110 (cons $result ())) (gslt:fn:ProofTraceNatAddV1:110 $scaled $digit)
    (quote (gslt:result:ProofTraceNatMulAddV1:1010 $value $result)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=172 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-dictionary-resolve-v1 target=mode relation=ProofTraceDictionaryResolveV1 input=100 functional=relational
@@ -4374,41 +4374,41 @@
 ; gslt-lowered-equation-v1 source-rewrite=188 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-terminal-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceDecodeFirstRefusalV1:0110 $accumulator $phase)
    (let (cons source-proof-trace-code-class-v1 (cons $code (cons (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) ()))) (gslt:source-proof-trace-code-class-v1 (source-proof-trace-code-class-v1 $code (ProofTraceTerminalCodeV1 $digit $radix)))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $reason ()))))) (gslt:ProofTraceDecodeFirstRefusalV1 (ProofTraceDecodeFirstRefusalV1 $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $reason))
    (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:0110 (ProofTraceCodeConsV1 $code $codes) $reason))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=189 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-continuation-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceDecodeFirstRefusalV1:0110 $accumulator $phase)
    (let (cons source-proof-trace-code-class-v1 (cons $code (cons (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) ()))) (gslt:source-proof-trace-code-class-v1 (source-proof-trace-code-class-v1 $code (ProofTraceContinuationCodeV1 $digit $radix)))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $reason ()))))) (gslt:ProofTraceDecodeFirstRefusalV1 (ProofTraceDecodeFirstRefusalV1 $codes $next-accumulator ProofTracePhaseOpenIndexV1 $reason))
    (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:0110 (ProofTraceCodeConsV1 $code $codes) $reason))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=190 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-valid-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceDecodeFirstRefusalV1:0110 ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1)
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 ProofTracePhaseJustCompletedV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 ProofTracePhaseJustCompletedV1)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $reason ()))))) (gslt:ProofTraceDecodeFirstRefusalV1 (ProofTraceDecodeFirstRefusalV1 $codes ProofTraceNatZeroV1 $next-phase $reason))
    (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:0110 (ProofTraceCodeConsV1 $code $codes) $reason))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=191 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-nonzero-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceDecodeFirstRefusalV1:0110 (cons ProofTraceNatSuccV1 (cons $accumulator ())) $phase)
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:0110 (ProofTraceCodeConsV1 $code $codes) (ProofTraceRefusedSaveDuringIndexV1 (ProofTraceNatSuccV1 $accumulator))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=192 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-open-zero-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceDecodeFirstRefusalV1:0110 ProofTraceNatZeroV1 ProofTracePhaseOpenIndexV1)
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:0110 (ProofTraceCodeConsV1 $code $codes) (ProofTraceRefusedSaveDuringIndexV1 ProofTraceNatZeroV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=193 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-between-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceDecodeFirstRefusalV1:0110 ProofTraceNatZeroV1 ProofTracePhaseBetweenV1)
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:0110 (ProofTraceCodeConsV1 $code $codes) (ProofTraceRefusedSavePlacementV1 ProofTracePhaseBetweenV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=195 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-nil-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=0110 functional=relational
@@ -4423,7 +4423,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=0110 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:0110 $target ProofTraceStatusIncompleteV1)
-   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0))
+   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:0100 (cons $labels (cons $tail-status (cons $trace ())))) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:0100 $target)))
    (quote (gslt:result:ProofTraceCompileNormalStatusV1:0110 (ProofTraceLabelConsV1 $label $labels) (ProofTraceConsV1 (ProofTraceIncompleteStepV1 $target) $trace))))))
 
@@ -4449,7 +4449,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=0010 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:0010 ProofTraceStatusIncompleteV1)
-   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0))
+   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:0000 (cons $labels (cons $target (cons $tail-status (cons $trace ()))))) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:0000)))
    (quote (gslt:result:ProofTraceCompileNormalStatusV1:0010 (ProofTraceLabelConsV1 $label $labels) $target (ProofTraceConsV1 (ProofTraceIncompleteStepV1 $target) $trace))))))
 
@@ -4539,11 +4539,11 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=226 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-assertion-v1 target=mode relation=ProofTraceInputAssertionV1 input=100 functional=relational
 (= (gslt:mode:ProofTraceInputAssertionV1:100 $label)
-   (let (cons gslt:result:source-proof-trace-input-assertion-v1:100 (cons $conclusion-type (cons $conclusion-template ()))) (once (gslt:fn:source-proof-trace-input-assertion-v1:100 $label))
-   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (once (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label))
-   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (once (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label))
+   (let (cons gslt:result:source-proof-trace-input-assertion-v1:100 (cons $conclusion-type (cons $conclusion-template ()))) (gslt:fn:source-proof-trace-input-assertion-v1:100 $label)
+   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label)
+   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1110 (cons $frame ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1110 $label ProofTraceNatZeroV1 $frame-count)))
-   (let (cons gslt:result:ProofTraceFrameProjectV1:100 (cons $variables (cons $essentials ()))) (once (gslt:fn:ProofTraceFrameProjectV1:100 $frame))
+   (let (cons gslt:result:ProofTraceFrameProjectV1:100 (cons $variables (cons $essentials ()))) (gslt:fn:ProofTraceFrameProjectV1:100 $frame)
    (let (cons gslt:result:ProofTraceInputBuildApartnessV1:1110 (cons $apartness ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildApartnessV1:1110 $label ProofTraceNatZeroV1 $apartness-count)))
    (quote (gslt:result:ProofTraceInputAssertionV1:100 (ProofAssertionV1 $variables $essentials $conclusion-type $conclusion-template $apartness) $frame)))))))))
 
@@ -4558,7 +4558,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=221 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-context-cons-v1 target=mode relation=ProofTraceInputBuildContextV1 input=1100 functional=relational
 (= (gslt:mode:ProofTraceInputBuildContextV1:1100 $request $index)
-   (let (cons gslt:result:source-proof-trace-input-context-v1:110 (cons $formula ())) (once (gslt:fn:source-proof-trace-input-context-v1:110 $request $index))
+   (let (cons gslt:result:source-proof-trace-input-context-v1:110 (cons $formula ())) (gslt:fn:source-proof-trace-input-context-v1:110 $request $index)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1100 (cons $count (cons $context ()))) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1100 $request (quote (ProofTraceNatSuccV1 $index)))))
    (quote (gslt:result:ProofTraceInputBuildContextV1:1100 $count (ProofTraceContextConsV1 $formula $context))))))
 
@@ -4568,7 +4568,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=223 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-frame-cons-v1 target=mode relation=ProofTraceInputBuildFrameV1 input=1100 functional=relational
 (= (gslt:mode:ProofTraceInputBuildFrameV1:1100 $assertion $index)
-   (let (cons gslt:result:source-proof-trace-input-frame-v1:110 (cons $entry ())) (once (gslt:fn:source-proof-trace-input-frame-v1:110 $assertion $index))
+   (let (cons gslt:result:source-proof-trace-input-frame-v1:110 (cons $entry ())) (gslt:fn:source-proof-trace-input-frame-v1:110 $assertion $index)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1100 (cons $count (cons $frame ()))) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1100 $assertion (quote (ProofTraceNatSuccV1 $index)))))
    (quote (gslt:result:ProofTraceInputBuildFrameV1:1100 $count (ProofTraceFrameConsV1 $entry $frame))))))
 
@@ -4578,12 +4578,12 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=226 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-assertion-v1 target=mode relation=ProofTraceInputAssertionV1 input=010 functional=relational
 (= (gslt:mode:ProofTraceInputAssertionV1:010 (cons ProofAssertionV1 (cons $variables (cons $essentials (cons $conclusion-type (cons $conclusion-template (cons $apartness ())))))))
-   (let (cons gslt:result:source-proof-trace-input-assertion-v1:011 (cons $label ())) (once (gslt:fn:source-proof-trace-input-assertion-v1:011 $conclusion-type $conclusion-template))
-   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (once (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label))
-   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (once (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label))
+   (let (cons gslt:result:source-proof-trace-input-assertion-v1:011 (cons $label ())) (gslt:fn:source-proof-trace-input-assertion-v1:011 $conclusion-type $conclusion-template)
+   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label)
+   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1110 (cons $frame ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1110 $label ProofTraceNatZeroV1 $frame-count)))
-   (let gslt:result:ProofTraceFrameProjectV1:111 (once (gslt:fn:ProofTraceFrameProjectV1:111 $frame $variables $essentials))
-   (let gslt:result:ProofTraceInputBuildApartnessV1:1111 (once (gslt:fn:ProofTraceInputBuildApartnessV1:1111 $label ProofTraceNatZeroV1 $apartness-count $apartness))
+   (let gslt:result:ProofTraceFrameProjectV1:111 (gslt:fn:ProofTraceFrameProjectV1:111 $frame $variables $essentials)
+   (let gslt:result:ProofTraceInputBuildApartnessV1:1111 (gslt:fn:ProofTraceInputBuildApartnessV1:1111 $label ProofTraceNatZeroV1 $apartness-count $apartness)
    (quote (gslt:result:ProofTraceInputAssertionV1:010 $label $frame)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=201 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-compressed-accepted-v1 target=mode relation=ProofTraceCompileCompressedAcceptedV1 input=10001 functional=relational
@@ -4707,7 +4707,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-realize-assertion-result-v1 target=mode relation=ProofTraceRealizeAssertionResultV1 input=1010 functional=relational
 (= (gslt:mode:ProofTraceRealizeAssertionResultV1:1010 (cons ProofAssertionV1 (cons $variables (cons $essentials (cons $conclusion-type (cons $conclusion-template (cons $disjoints ())))))) $input)
    (let (cons ProofTraceFrameProjectV1 (cons $frame (cons $variables (cons $essentials ())))) (gslt:ProofTraceFrameProjectV1 (ProofTraceFrameProjectV1 $frame $variables $essentials))
-   (let (cons gslt:result:ProofTraceFrameApplyResultV1:110 (cons $frame-result ())) (once (gslt:fn:ProofTraceFrameApplyResultV1:110 $frame $input))
+   (let (cons gslt:result:ProofTraceFrameApplyResultV1:110 (cons $frame-result ())) (gslt:fn:ProofTraceFrameApplyResultV1:110 $frame $input)
    (let (cons gslt:result:ProofTraceRealizeFrameResultV1:1111110 (cons $result ())) (superpose (collapse (gslt:mode:ProofTraceRealizeFrameResultV1:1111110 $frame-result $variables $essentials $conclusion-type $conclusion-template $disjoints)))
    (quote (gslt:result:ProofTraceRealizeAssertionResultV1:1010 $frame $result))))))
 
@@ -4742,8 +4742,8 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10001110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10001110 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $phase $target $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons ProofTraceNatMulAddV1 (cons $canonical-radix (cons $accumulator (cons $canonical-digit (cons $number ()))))) (gslt:ProofTraceNatMulAddV1 (ProofTraceNatMulAddV1 $canonical-radix $accumulator $canonical-digit $number))
    (let (cons ProofTraceDictionaryResolveV1 (cons $number (cons $dictionary (cons $instruction ())))) (gslt:ProofTraceDictionaryResolveV1 (ProofTraceDictionaryResolveV1 $number $dictionary $instruction))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
@@ -4751,15 +4751,15 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10001110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10001110 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $phase $target $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons ProofTraceNatMulAddV1 (cons $canonical-radix (cons $accumulator (cons $canonical-digit (cons $next-accumulator ()))))) (gslt:ProofTraceNatMulAddV1 (ProofTraceNatMulAddV1 $canonical-radix $accumulator $canonical-digit $next-accumulator))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10001110 $dictionary $codes $accumulator $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10001110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10001110 ProofTraceSaveCodeV1 $phase $target $status)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10001110 $dictionary $codes ProofTraceNatZeroV1 (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -4788,24 +4788,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011000 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
-   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (once (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
+   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011000 $codes $target $status (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011000 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011000 $codes $target $status $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011000 ProofTraceSaveCodeV1 $dictionary ProofTraceNatZeroV1 $phase)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011000 $codes $target $status (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -4821,24 +4821,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011000 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $accumulator $phase)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDictionaryResolveV1 (cons $number (cons $dictionary (cons $instruction ())))) (gslt:ProofTraceDictionaryResolveV1 (ProofTraceDictionaryResolveV1 $number $dictionary $instruction))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011000 $dictionary $codes $target $status (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011000 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $accumulator $phase)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011000 $dictionary $codes $target $status $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011000 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011000 ProofTraceSaveCodeV1 ProofTraceNatZeroV1 $phase)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011000 $dictionary $codes $target $status (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -4864,7 +4864,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=mode relation=ProofTraceCompileNormalStatusV1 input=0100 functional=relational
 (= (gslt:mode:ProofTraceCompileNormalStatusV1:0100 $target)
-   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0))
+   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:0100 (cons $labels (cons $tail-status (cons $trace ())))) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:0100 $target)))
    (quote (gslt:result:ProofTraceCompileNormalStatusV1:0100 (ProofTraceLabelConsV1 $label $labels) ProofTraceStatusIncompleteV1 (ProofTraceConsV1 (ProofTraceIncompleteStepV1 $target) $trace))))))
 
@@ -4876,24 +4876,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011010 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011010 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
-   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (once (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
+   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011010 $codes $target (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011010 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011010 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011010 $codes $target $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011010 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011010 ProofTraceSaveCodeV1 $dictionary ProofTraceNatZeroV1 $phase $status)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011010 $codes $target (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -4909,24 +4909,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011110 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase $target $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
-   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (once (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
+   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011110 $codes (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011110 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase $target $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011110 $codes $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011110 ProofTraceSaveCodeV1 $dictionary ProofTraceNatZeroV1 $phase $target $status)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011110 $codes (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -5029,24 +5029,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011110 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $accumulator $phase $target $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDictionaryResolveV1 (cons $number (cons $dictionary (cons $instruction ())))) (gslt:ProofTraceDictionaryResolveV1 (ProofTraceDictionaryResolveV1 $number $dictionary $instruction))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011110 $dictionary $codes (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011110 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $accumulator $phase $target $status)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011110 $dictionary $codes $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011110 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011110 ProofTraceSaveCodeV1 ProofTraceNatZeroV1 $phase $target $status)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011110 $dictionary $codes (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -5062,24 +5062,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011100 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011100 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $accumulator $phase $target)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDictionaryResolveV1 (cons $number (cons $dictionary (cons $instruction ())))) (gslt:ProofTraceDictionaryResolveV1 (ProofTraceDictionaryResolveV1 $number $dictionary $instruction))
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011100 $dictionary $codes $status (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011100 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011100 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $accumulator $phase $target)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011100 $dictionary $codes $status $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=10011100 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:10011100 ProofTraceSaveCodeV1 ProofTraceNatZeroV1 $phase $target)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:10011100 $dictionary $codes $status (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -5095,24 +5095,24 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=180 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-terminal-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011100 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011100 (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase $target)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
-   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (once (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
+   (let (cons gslt:result:ProofTraceDictionaryResolveV1:110 (cons $instruction ())) (gslt:fn:ProofTraceDictionaryResolveV1:110 $number $dictionary)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011100 $codes $status (ProofTraceConsV1 $instruction $trace)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=181 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-continuation-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011100 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011100 (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) $dictionary $accumulator $phase $target)
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
-   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (once (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
+   (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes $next-accumulator ProofTracePhaseOpenIndexV1 $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011100 $codes $status $trace)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=mode relation=ProofTraceDecodeCodeClassV1 input=11011100 functional=relational
 (= (gslt:mode:ProofTraceDecodeCodeClassV1:11011100 ProofTraceSaveCodeV1 $dictionary ProofTraceNatZeroV1 $phase $target)
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 $phase)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (gslt:result:ProofTraceDecodeCodeClassV1:11011100 $codes $status (ProofTraceConsV1 ProofTraceSaveV1 $trace))))))
 
@@ -5297,13 +5297,13 @@
    (let (cons gslt:result:ProofAssertionBuildEnvironmentV1:100 (cons $v5 (cons $v7 ()))) (superpose (collapse (gslt:mode:ProofAssertionBuildEnvironmentV1:100 $v0)))
    (let (cons gslt:result:ProofAssertionCheckEssentialsV1:101 (cons $v6 ())) (superpose (collapse (gslt:mode:ProofAssertionCheckEssentialsV1:101 $v1 $v7)))
    (let gslt:result:ProofAssertionCheckDisjointsV1:11 (superpose (collapse (gslt:mode:ProofAssertionCheckDisjointsV1:11 $v4 $v7)))
-   (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $v8 ())) (once (gslt:fn:ProofSequenceInstantiateV1:110 $v3 $v7))
+   (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $v8 ())) (gslt:fn:ProofSequenceInstantiateV1:110 $v3 $v7)
    (quote (MetamathProvableV1 (ProofSequenceConsV1 $v2 $v8))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=1 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-build-environment-cons-v1 target=relation
 (= (gslt:ProofAssertionBuildEnvironmentV1 $__gslt_input_v1_0_0)
    (let (cons ProofAssertionBuildEnvironmentV1 (cons (cons ProofAssertionListConsV1 (cons (cons ProofAssertionVariableV1 (cons $v0 (cons $v1 ()))) (cons $v3 ()))) (cons (cons ProofAssertionListConsV1 (cons $v2 (cons $v4 ()))) (cons (cons ProofEnvironmentConsV1 (cons $v0 (cons $v2 (cons $v5 ())))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v0 ())) (once (gslt:fn:ProofTokenVariableV1:0))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v0 ())) (gslt:fn:ProofTokenVariableV1:0)
    (let (cons gslt:result:MetamathProvableV1:0 (cons (cons ProofSequenceConsV1 (cons $v1 (cons $v2 ()))) ())) (superpose (collapse (gslt:mode:MetamathProvableV1:0)))
    (let (cons gslt:result:ProofAssertionBuildEnvironmentV1:000 (cons $v3 (cons $v4 (cons $v5 ())))) (superpose (collapse (gslt:mode:ProofAssertionBuildEnvironmentV1:000)))
    (quote (ProofAssertionBuildEnvironmentV1 (ProofAssertionListConsV1 (ProofAssertionVariableV1 $v0 $v1) $v3) (ProofAssertionListConsV1 $v2 $v4) (ProofEnvironmentConsV1 $v0 $v2 $v5))))))))
@@ -5316,7 +5316,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=3 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-assertion-check-disjoints-cons-v1 target=relation
 (= (gslt:ProofAssertionCheckDisjointsV1 $__gslt_input_v1_0_0)
    (let (cons ProofAssertionCheckDisjointsV1 (cons (cons ProofAssertionListConsV1 (cons (cons ProofAssertionDisjointV1 (cons $v0 (cons $v1 ()))) (cons $v2 ()))) (cons $v3 ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $v0 (cons $v1 ()))) (once (gslt:fn:ProofTokenDifferentV1:00))
+   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $v0 (cons $v1 ()))) (gslt:fn:ProofTokenDifferentV1:00)
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $v3 (cons $v4 ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $v0)))
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $v3 (cons $v5 ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $v1)))
    (let $_ (gslt:ProofSequenceSupportApartV1 (ProofSequenceSupportApartV1 $v4 $v5))
@@ -5393,7 +5393,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=15 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-sequence-instantiate-cons-v1 target=relation
 (= (gslt:ProofSequenceInstantiateV1 $__gslt_input_v1_0_0)
    (let (cons ProofSequenceInstantiateV1 (cons (cons ProofSequenceConsV1 (cons $v0 (cons $v1 ()))) (cons $v2 (cons $v4 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenClassV1:00 (cons $v0 (cons $v3 ()))) (once (gslt:fn:ProofTokenClassV1:00))
+   (let (cons gslt:result:ProofTokenClassV1:00 (cons $v0 (cons $v3 ()))) (gslt:fn:ProofTokenClassV1:00)
    (let (cons gslt:result:ProofSequenceInstantiateClassV1:11000 (cons $v1 (cons $v2 (cons $v4 ())))) (superpose (collapse (gslt:mode:ProofSequenceInstantiateClassV1:11000 $v3 $v0)))
    (quote (ProofSequenceInstantiateV1 (ProofSequenceConsV1 $v0 $v1) $v2 $v4))))))
 
@@ -5429,21 +5429,21 @@
 ; gslt-lowered-equation-v1 source-rewrite=21 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-token-pair-apart-v1 target=relation
 (= (gslt:ProofTokenPairAllowedV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenPairAllowedV1 (cons $v0 (cons $v1 ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v0 ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v1 ())) (once (gslt:fn:ProofTokenVariableV1:0))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v0 ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $v1 ())) (gslt:fn:ProofTokenVariableV1:0)
    (let gslt:result:ProofTokenApartV1:11 (superpose (collapse (gslt:mode:ProofTokenApartV1:11 $v0 $v1)))
    (quote (ProofTokenPairAllowedV1 $v0 $v1)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=22 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-token-pair-left-literal-v1 target=relation
 (= (gslt:ProofTokenPairAllowedV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenPairAllowedV1 (cons $v0 (cons $v1 ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $v0 ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $v0 ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (ProofTokenPairAllowedV1 $v0 $v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=23 source-presentation=GeneratedSemanticGSLTV1_fcc33247a0eabe6ceefbbde98071090ad1524c99a22a4fdf0a2edacbc9a483e3 source-rule=proof-token-pair-right-literal-v1 target=relation
 (= (gslt:ProofTokenPairAllowedV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenPairAllowedV1 (cons $v0 (cons $v1 ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $v1 ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $v1 ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (ProofTokenPairAllowedV1 $v0 $v1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=24 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-context-member-v1 target=relation
@@ -5562,7 +5562,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=44 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-build-environment-cons-v1 target=relation
 (= (gslt:ProofTraceBuildEnvironmentV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceBuildEnvironmentV1 (cons (cons ProofAssertionListConsV1 (cons (cons ProofAssertionVariableV1 (cons $variable (cons $typecode ()))) (cons $variables ()))) (cons (cons ProofAssertionListConsV1 (cons $image (cons $images ()))) (cons (cons ProofEnvironmentConsV1 (cons $variable (cons $image (cons $environment ())))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $variable ())) (once (gslt:fn:ProofTokenVariableV1:0))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $variable ())) (gslt:fn:ProofTokenVariableV1:0)
    (let $_ (gslt:ProofTraceBuildEnvironmentV1 (ProofTraceBuildEnvironmentV1 $variables $images $environment))
    (quote (ProofTraceBuildEnvironmentV1 (ProofAssertionListConsV1 (ProofAssertionVariableV1 $variable $typecode) $variables) (ProofAssertionListConsV1 $image $images) (ProofEnvironmentConsV1 $variable $image $environment)))))))
 
@@ -5640,40 +5640,40 @@
 ; gslt-lowered-equation-v1 source-rewrite=56 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-left-literal-v1 target=relation
 (= (gslt:ProofTraceTokenPairDecisionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceTokenPairDecisionV1 (cons $left (cons $right (cons ProofTracePairAllowedV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $left ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $left ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (ProofTraceTokenPairDecisionV1 $left $right ProofTracePairAllowedV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=57 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-right-literal-v1 target=relation
 (= (gslt:ProofTraceTokenPairDecisionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceTokenPairDecisionV1 (cons $left (cons $right (cons ProofTracePairAllowedV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $right ())) (once (gslt:fn:ProofTokenLiteralV1:0))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenLiteralV1:0 (cons $right ())) (gslt:fn:ProofTokenLiteralV1:0)
    (quote (ProofTraceTokenPairDecisionV1 $left $right ProofTracePairAllowedV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=58 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-equal-v1 target=relation
 (= (gslt:ProofTraceTokenPairDecisionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceTokenPairDecisionV1 (cons $left (cons $right (cons (cons ProofTracePairConflictV1 (cons $left (cons $right ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1))))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenEqualV1)))
    (quote (ProofTraceTokenPairDecisionV1 $left $right (ProofTracePairConflictV1 $left $right))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=59 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-apart-v1 target=relation
 (= (gslt:ProofTraceTokenPairDecisionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceTokenPairDecisionV1 (cons $left (cons $right (cons ProofTracePairAllowedV1 ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartPresentV1)
    (quote (ProofTraceTokenPairDecisionV1 $left $right ProofTracePairAllowedV1))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=60 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-pair-unequal-not-apart-v1 target=relation
 (= (gslt:ProofTraceTokenPairDecisionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceTokenPairDecisionV1 (cons $left (cons $right (cons (cons ProofTracePairConflictV1 (cons $left (cons $right ()))) ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (once (gslt:fn:ProofTokenVariableV1:0))
-   (let gslt:result:ProofTokenCompareV1:111 (once (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1))))
-   (let gslt:result:ProofTokenApartDecisionV1:111 (once (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1))
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $left ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let (cons gslt:result:ProofTokenVariableV1:0 (cons $right ())) (gslt:fn:ProofTokenVariableV1:0)
+   (let gslt:result:ProofTokenCompareV1:111 (gslt:fn:ProofTokenCompareV1:111 $left $right (quote (ProofTokenUnequalV1)))
+   (let gslt:result:ProofTokenApartDecisionV1:111 (gslt:fn:ProofTokenApartDecisionV1:111 $left $right ProofTraceApartMissingV1)
    (quote (ProofTraceTokenPairDecisionV1 $left $right (ProofTracePairConflictV1 $left $right)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=61 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-token-against-sequence-nil-v1 target=relation
@@ -5730,7 +5730,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=70 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-disjoints-cons-result-v1 target=relation
 (= (gslt:ProofTraceCheckDisjointsResultV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceCheckDisjointsResultV1 (cons (cons ProofAssertionListConsV1 (cons (cons ProofAssertionDisjointV1 (cons $left (cons $right ()))) (cons $rest ()))) (cons $environment (cons $result ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $left (cons $right ()))) (once (gslt:fn:ProofTokenDifferentV1:00))
+   (let (cons gslt:result:ProofTokenDifferentV1:00 (cons $left (cons $right ()))) (gslt:fn:ProofTokenDifferentV1:00)
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $environment (cons $left-image ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $left)))
    (let (cons gslt:result:ProofEnvironmentLookupV1:010 (cons $environment (cons $right-image ()))) (superpose (collapse (gslt:mode:ProofEnvironmentLookupV1:010 $right)))
    (let (cons gslt:result:ProofTraceSequenceSupportApartResultV1:000 (cons $left-image (cons $right-image (cons $head-result ())))) (superpose (collapse (gslt:mode:ProofTraceSequenceSupportApartResultV1:000)))
@@ -6179,7 +6179,7 @@
 (= (gslt:ProofTraceNatAliasCanonicalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceNatAliasCanonicalV1 (cons $alias (cons $canonical ()))) $__gslt_input_v1_0_0
    (let (cons source-proof-trace-nat-alias-v1 (cons $alias (cons $source ()))) (gslt:source-proof-trace-nat-alias-v1 (source-proof-trace-nat-alias-v1 $alias $source))
-   (let (cons gslt:result:ProofTraceNatAliasExpansionCanonicalV1:10 (cons $canonical ())) (once (gslt:fn:ProofTraceNatAliasExpansionCanonicalV1:10 $source))
+   (let (cons gslt:result:ProofTraceNatAliasExpansionCanonicalV1:10 (cons $canonical ())) (gslt:fn:ProofTraceNatAliasExpansionCanonicalV1:10 $source)
    (quote (ProofTraceNatAliasCanonicalV1 $alias $canonical))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=151 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-nat-alias-expansion-zero-v1 target=relation
@@ -6254,7 +6254,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=163 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-cons-v1 target=relation
 (= (gslt:ProofTraceHeaderAllDifferentFromV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceHeaderAllDifferentFromV1 (cons $label (cons (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))) ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:00 (cons $label (cons $head ()))) (once (gslt:fn:source-proof-trace-input-label-different-v1:00))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:00 (cons $label (cons $head ()))) (gslt:fn:source-proof-trace-input-label-different-v1:00)
    (let (cons gslt:result:ProofTraceHeaderAllDifferentFromV1:10 (cons $tail ())) (superpose (collapse (gslt:mode:ProofTraceHeaderAllDifferentFromV1:10 $label)))
    (quote (ProofTraceHeaderAllDifferentFromV1 $label (ProofTraceLabelConsV1 $head $tail)))))))
 
@@ -6266,7 +6266,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=165 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-member-tail-v1 target=relation
 (= (gslt:ProofTraceHeaderMemberV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceHeaderMemberV1 (cons $label (cons (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))) ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-label-different-v1:00 (cons $label (cons $head ()))) (once (gslt:fn:source-proof-trace-input-label-different-v1:00))
+   (let (cons gslt:result:source-proof-trace-input-label-different-v1:00 (cons $label (cons $head ()))) (gslt:fn:source-proof-trace-input-label-different-v1:00)
    (let (cons gslt:result:ProofTraceHeaderMemberV1:10 (cons $tail ())) (superpose (collapse (gslt:mode:ProofTraceHeaderMemberV1:10 $label)))
    (quote (ProofTraceHeaderMemberV1 $label (ProofTraceLabelConsV1 $head $tail)))))))
 
@@ -6307,7 +6307,7 @@
    (let $_ (gslt:ProofTraceHeaderAdmittedV1 (ProofTraceHeaderAdmittedV1 $initial-labels $explicit-labels))
    (let (cons gslt:result:ProofTraceCompileInstructionListV1:00 (cons $initial-labels (cons $initial-instructions ()))) (superpose (collapse (gslt:mode:ProofTraceCompileInstructionListV1:00)))
    (let (cons gslt:result:ProofTraceCompileInstructionListV1:00 (cons $explicit-labels (cons $explicit-instructions ()))) (superpose (collapse (gslt:mode:ProofTraceCompileInstructionListV1:00)))
-   (let (cons gslt:result:ProofTraceInstructionListAppendV1:110 (cons $dictionary ())) (once (gslt:fn:ProofTraceInstructionListAppendV1:110 $initial-instructions $explicit-instructions))
+   (let (cons gslt:result:ProofTraceInstructionListAppendV1:110 (cons $dictionary ())) (gslt:fn:ProofTraceInstructionListAppendV1:110 $initial-instructions $explicit-instructions)
    (quote (ProofTraceCompileDictionaryV1 $initial-labels $explicit-labels $dictionary))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=172 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-dictionary-resolve-v1 target=relation
@@ -6377,8 +6377,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=182 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-save-phase-immediate-v1 target=relation
 (= (gslt:ProofTraceSavePhaseTransitionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceSavePhaseTransitionV1 (cons ProofTracePhaseJustCompletedV1 (cons $next-phase ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-save-placement-v1:0 (cons $placement ())) (once (gslt:fn:source-proof-trace-save-placement-v1:0))
-   (let (cons gslt:result:ProofTraceSavePlacementTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePlacementTransitionV1:10 $placement))
+   (let (cons gslt:result:source-proof-trace-save-placement-v1:0 (cons $placement ())) (gslt:fn:source-proof-trace-save-placement-v1:0)
+   (let (cons gslt:result:ProofTraceSavePlacementTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePlacementTransitionV1:10 $placement)
    (quote (ProofTraceSavePhaseTransitionV1 ProofTracePhaseJustCompletedV1 $next-phase))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=183 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-save-placement-immediate-v1 target=relation
@@ -6394,7 +6394,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=185 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-class-save-v1 target=relation
 (= (gslt:ProofTraceDecodeCodeClassV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeCodeClassV1 (cons ProofTraceSaveCodeV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $phase (cons $target (cons $status (cons (cons ProofTraceConsV1 (cons ProofTraceSaveV1 (cons $trace ()))) ()))))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:00 (cons $phase (cons $next-phase ()))) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:00))
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:00 (cons $phase (cons $next-phase ()))) (gslt:fn:ProofTraceSavePhaseTransitionV1:00)
    (let (cons ProofTraceDecodeStatusV1 (cons $dictionary (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $target (cons $status (cons $trace ())))))))) (gslt:ProofTraceDecodeStatusV1 (ProofTraceDecodeStatusV1 $dictionary $codes ProofTraceNatZeroV1 $next-phase $target $status $trace))
    (quote (ProofTraceDecodeCodeClassV1 ProofTraceSaveCodeV1 $dictionary $codes ProofTraceNatZeroV1 $phase $target $status (ProofTraceConsV1 ProofTraceSaveV1 $trace)))))))
 
@@ -6414,8 +6414,8 @@
 (= (gslt:ProofTraceDecodeFirstRefusalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons $accumulator (cons $phase (cons $reason ()))))) $__gslt_input_v1_0_0
    (let (cons source-proof-trace-code-class-v1 (cons $code (cons (cons ProofTraceTerminalCodeV1 (cons $digit (cons $radix ()))) ()))) (gslt:source-proof-trace-code-class-v1 (source-proof-trace-code-class-v1 $code (ProofTraceTerminalCodeV1 $digit $radix)))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons ProofTraceNatMulAddV1 (cons $canonical-radix (cons $accumulator (cons $canonical-digit (cons $number ()))))) (gslt:ProofTraceNatMulAddV1 (ProofTraceNatMulAddV1 $canonical-radix $accumulator $canonical-digit $number))
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons $codes (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $reason ()))))) (gslt:ProofTraceDecodeFirstRefusalV1 (ProofTraceDecodeFirstRefusalV1 $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $reason))
    (quote (ProofTraceDecodeFirstRefusalV1 (ProofTraceCodeConsV1 $code $codes) $accumulator $phase $reason)))))))))
@@ -6424,8 +6424,8 @@
 (= (gslt:ProofTraceDecodeFirstRefusalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons $accumulator (cons $phase (cons $reason ()))))) $__gslt_input_v1_0_0
    (let (cons source-proof-trace-code-class-v1 (cons $code (cons (cons ProofTraceContinuationCodeV1 (cons $digit (cons $radix ()))) ()))) (gslt:source-proof-trace-code-class-v1 (source-proof-trace-code-class-v1 $code (ProofTraceContinuationCodeV1 $digit $radix)))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit))
-   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (once (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix))
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
+   (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons ProofTraceNatMulAddV1 (cons $canonical-radix (cons $accumulator (cons $canonical-digit (cons $next-accumulator ()))))) (gslt:ProofTraceNatMulAddV1 (ProofTraceNatMulAddV1 $canonical-radix $accumulator $canonical-digit $next-accumulator))
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons $codes (cons $next-accumulator (cons ProofTracePhaseOpenIndexV1 (cons $reason ()))))) (gslt:ProofTraceDecodeFirstRefusalV1 (ProofTraceDecodeFirstRefusalV1 $codes $next-accumulator ProofTracePhaseOpenIndexV1 $reason))
    (quote (ProofTraceDecodeFirstRefusalV1 (ProofTraceCodeConsV1 $code $codes) $accumulator $phase $reason)))))))))
@@ -6433,27 +6433,27 @@
 ; gslt-lowered-equation-v1 source-rewrite=190 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-valid-v1 target=relation
 (= (gslt:ProofTraceDecodeFirstRefusalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons ProofTraceNatZeroV1 (cons ProofTracePhaseJustCompletedV1 (cons $reason ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
-   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (once (gslt:fn:ProofTraceSavePhaseTransitionV1:10 ProofTracePhaseJustCompletedV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
+   (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 ProofTracePhaseJustCompletedV1)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons $codes (cons ProofTraceNatZeroV1 (cons $next-phase (cons $reason ()))))) (gslt:ProofTraceDecodeFirstRefusalV1 (ProofTraceDecodeFirstRefusalV1 $codes ProofTraceNatZeroV1 $next-phase $reason))
    (quote (ProofTraceDecodeFirstRefusalV1 (ProofTraceCodeConsV1 $code $codes) ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1 $reason)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=191 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-nonzero-v1 target=relation
 (= (gslt:ProofTraceDecodeFirstRefusalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons (cons ProofTraceNatSuccV1 (cons $accumulator ())) (cons $phase (cons (cons ProofTraceRefusedSaveDuringIndexV1 (cons (cons ProofTraceNatSuccV1 (cons $accumulator ())) ())) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (ProofTraceDecodeFirstRefusalV1 (ProofTraceCodeConsV1 $code $codes) (ProofTraceNatSuccV1 $accumulator) $phase (ProofTraceRefusedSaveDuringIndexV1 (ProofTraceNatSuccV1 $accumulator)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=192 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-open-zero-v1 target=relation
 (= (gslt:ProofTraceDecodeFirstRefusalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons ProofTraceNatZeroV1 (cons ProofTracePhaseOpenIndexV1 (cons (cons ProofTraceRefusedSaveDuringIndexV1 (cons ProofTraceNatZeroV1 ())) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (ProofTraceDecodeFirstRefusalV1 (ProofTraceCodeConsV1 $code $codes) ProofTraceNatZeroV1 ProofTracePhaseOpenIndexV1 (ProofTraceRefusedSaveDuringIndexV1 ProofTraceNatZeroV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=193 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-between-v1 target=relation
 (= (gslt:ProofTraceDecodeFirstRefusalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceDecodeFirstRefusalV1 (cons (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons ProofTraceNatZeroV1 (cons ProofTracePhaseBetweenV1 (cons (cons ProofTraceRefusedSavePlacementV1 (cons ProofTracePhaseBetweenV1 ())) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (ProofTraceDecodeFirstRefusalV1 (ProofTraceCodeConsV1 $code $codes) ProofTraceNatZeroV1 ProofTracePhaseBetweenV1 (ProofTraceRefusedSavePlacementV1 ProofTracePhaseBetweenV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=194 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-v1 target=relation
@@ -6477,7 +6477,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=197 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-compile-normal-status-incomplete-v1 target=relation
 (= (gslt:ProofTraceCompileNormalStatusV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceCompileNormalStatusV1 (cons (cons ProofTraceLabelConsV1 (cons $label (cons $labels ()))) (cons $target (cons ProofTraceStatusIncompleteV1 (cons (cons ProofTraceConsV1 (cons (cons ProofTraceIncompleteStepV1 (cons $target ())) (cons $trace ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (once (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0))
+   (let (cons gslt:result:source-proof-trace-input-incomplete-normal-label-v1:0 (cons $label ())) (gslt:fn:source-proof-trace-input-incomplete-normal-label-v1:0)
    (let (cons gslt:result:ProofTraceCompileNormalStatusV1:0000 (cons $labels (cons $target (cons $tail-status (cons $trace ()))))) (superpose (collapse (gslt:mode:ProofTraceCompileNormalStatusV1:0000)))
    (quote (ProofTraceCompileNormalStatusV1 (ProofTraceLabelConsV1 $label $labels) $target ProofTraceStatusIncompleteV1 (ProofTraceConsV1 (ProofTraceIncompleteStepV1 $target) $trace)))))))
 
@@ -6560,15 +6560,15 @@
 ; gslt-lowered-equation-v1 source-rewrite=211 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-class-v1 target=relation
 (= (gslt:ProofTokenClassV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenClassV1 (cons $token (cons $class ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-token-class-v1:00 (cons $token (cons $raw-class ()))) (once (gslt:fn:source-proof-trace-input-token-class-v1:00))
-   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $class ())) (once (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-class))
+   (let (cons gslt:result:source-proof-trace-input-token-class-v1:00 (cons $token (cons $raw-class ()))) (gslt:fn:source-proof-trace-input-token-class-v1:00)
+   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $class ())) (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-class)
    (quote (ProofTokenClassV1 $token $class))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=212 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-compare-v1 target=relation
 (= (gslt:ProofTokenCompareV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenCompareV1 (cons $left (cons $right (cons $comparison ())))) $__gslt_input_v1_0_0
    (let (cons gslt:result:source-proof-trace-input-token-compare-v1:000 (cons $left (cons $right (cons $raw-comparison ())))) (superpose (collapse (gslt:mode:source-proof-trace-input-token-compare-v1:000)))
-   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (once (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison))
+   (let (cons gslt:result:ProofTraceTokenResultValueV1:10 (cons $comparison ())) (gslt:fn:ProofTraceTokenResultValueV1:10 $raw-comparison)
    (quote (ProofTokenCompareV1 $left $right $comparison))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=213 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-literal-v1 target=relation
@@ -6580,26 +6580,26 @@
 ; gslt-lowered-equation-v1 source-rewrite=214 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-variable-v1 target=relation
 (= (gslt:ProofTokenVariableV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenVariableV1 (cons $token ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-token-variable-v1:0 (cons $token ())) (once (gslt:fn:source-proof-trace-input-token-variable-v1:0))
+   (let (cons gslt:result:source-proof-trace-input-token-variable-v1:0 (cons $token ())) (gslt:fn:source-proof-trace-input-token-variable-v1:0)
    (quote (ProofTokenVariableV1 $token)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=215 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-token-different-v1 target=relation
 (= (gslt:ProofTokenDifferentV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenDifferentV1 (cons $left (cons $right ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-token-different-v1:00 (cons $left (cons $right ()))) (once (gslt:fn:source-proof-trace-input-token-different-v1:00))
+   (let (cons gslt:result:source-proof-trace-input-token-different-v1:00 (cons $left (cons $right ()))) (gslt:fn:source-proof-trace-input-token-different-v1:00)
    (quote (ProofTokenDifferentV1 $left $right)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=216 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-push-instruction-v1 target=relation
 (= (gslt:source-proof-trace-label-instruction-v1 $__gslt_input_v1_0_0)
    (let (cons source-proof-trace-label-instruction-v1 (cons $label (cons (cons ProofTracePushV1 (cons $formula ())) ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
    (let (cons gslt:result:source-proof-trace-input-push-label-v1:100 (cons $label (cons $formula ()))) (superpose (collapse (gslt:mode:source-proof-trace-input-push-label-v1:100 $request)))
    (quote (source-proof-trace-label-instruction-v1 $label (ProofTracePushV1 $formula)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=217 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-current-apart-forward-v1 target=relation
 (= (gslt:ProofTokenApartV1 $__gslt_input_v1_0_0)
    (let (cons ProofTokenApartV1 (cons $left (cons $right ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:ProofTokenApartDecisionV1:001 (cons $left (cons $right ()))) (once (gslt:fn:ProofTokenApartDecisionV1:001 ProofTraceApartPresentV1))
+   (let (cons gslt:result:ProofTokenApartDecisionV1:001 (cons $left (cons $right ()))) (gslt:fn:ProofTokenApartDecisionV1:001 ProofTraceApartPresentV1)
    (quote (ProofTokenApartV1 $left $right)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=218 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-current-apart-reverse-v1 target=relation
@@ -6634,7 +6634,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=223 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-build-frame-cons-v1 target=relation
 (= (gslt:ProofTraceInputBuildFrameV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputBuildFrameV1 (cons $assertion (cons $index (cons $count (cons (cons ProofTraceFrameConsV1 (cons $entry (cons $frame ()))) ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-frame-v1:000 (cons $assertion (cons $index (cons $entry ())))) (once (gslt:fn:source-proof-trace-input-frame-v1:000))
+   (let (cons gslt:result:source-proof-trace-input-frame-v1:000 (cons $assertion (cons $index (cons $entry ())))) (gslt:fn:source-proof-trace-input-frame-v1:000)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1100 (cons $count (cons $frame ()))) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1100 $assertion (quote (ProofTraceNatSuccV1 $index)))))
    (quote (ProofTraceInputBuildFrameV1 $assertion $index $count (ProofTraceFrameConsV1 $entry $frame)))))))
 
@@ -6653,11 +6653,11 @@
 ; gslt-lowered-equation-v1 source-rewrite=226 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-assertion-v1 target=relation
 (= (gslt:ProofTraceInputAssertionV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputAssertionV1 (cons $label (cons (cons ProofAssertionV1 (cons $variables (cons $essentials (cons $conclusion-type (cons $conclusion-template (cons $apartness ())))))) (cons $frame ())))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-assertion-v1:000 (cons $label (cons $conclusion-type (cons $conclusion-template ())))) (once (gslt:fn:source-proof-trace-input-assertion-v1:000))
-   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (once (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label))
-   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (once (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label))
+   (let (cons gslt:result:source-proof-trace-input-assertion-v1:000 (cons $label (cons $conclusion-type (cons $conclusion-template ())))) (gslt:fn:source-proof-trace-input-assertion-v1:000)
+   (let (cons gslt:result:source-proof-trace-input-frame-count-v1:10 (cons $frame-count ())) (gslt:fn:source-proof-trace-input-frame-count-v1:10 $label)
+   (let (cons gslt:result:source-proof-trace-input-apartness-count-v1:10 (cons $apartness-count ())) (gslt:fn:source-proof-trace-input-apartness-count-v1:10 $label)
    (let (cons gslt:result:ProofTraceInputBuildFrameV1:1110 (cons $frame ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildFrameV1:1110 $label ProofTraceNatZeroV1 $frame-count)))
-   (let (cons gslt:result:ProofTraceFrameProjectV1:100 (cons $variables (cons $essentials ()))) (once (gslt:fn:ProofTraceFrameProjectV1:100 $frame))
+   (let (cons gslt:result:ProofTraceFrameProjectV1:100 (cons $variables (cons $essentials ()))) (gslt:fn:ProofTraceFrameProjectV1:100 $frame)
    (let (cons gslt:result:ProofTraceInputBuildApartnessV1:1110 (cons $apartness ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildApartnessV1:1110 $label ProofTraceNatZeroV1 $apartness-count)))
    (quote (ProofTraceInputAssertionV1 $label (ProofAssertionV1 $variables $essentials $conclusion-type $conclusion-template $apartness) $frame))))))))))
 
@@ -6676,8 +6676,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=229 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-verify-normal-v1 target=relation
 (= (gslt:ProofTraceInputVerifyNormalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputVerifyNormalV1 (cons $request (cons $labels ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let (cons gslt:result:ProofTraceCompileNormalAcceptedV1:101 (cons $labels ())) (superpose (collapse (gslt:mode:ProofTraceCompileNormalAcceptedV1:101 $context $target)))
    (quote (ProofTraceInputVerifyNormalV1 $request $labels))))))))
@@ -6685,8 +6685,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=230 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-accept-incomplete-normal-v1 target=relation
 (= (gslt:ProofTraceInputAcceptIncompleteNormalV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputAcceptIncompleteNormalV1 (cons $request (cons $labels ()))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let (cons gslt:result:ProofTraceCompileNormalIncompleteAcceptedV1:101 (cons $labels ())) (superpose (collapse (gslt:mode:ProofTraceCompileNormalIncompleteAcceptedV1:101 $context $target)))
    (quote (ProofTraceInputAcceptIncompleteNormalV1 $request $labels))))))))
@@ -6694,8 +6694,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=231 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-verify-compressed-v1 target=relation
 (= (gslt:ProofTraceInputVerifyCompressedV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputVerifyCompressedV1 (cons $request (cons $initial-labels (cons $explicit-labels (cons $codes ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let (cons gslt:result:ProofTraceCompileCompressedAcceptedV1:10001 (cons $initial-labels (cons $explicit-labels (cons $codes ())))) (superpose (collapse (gslt:mode:ProofTraceCompileCompressedAcceptedV1:10001 $context $target)))
    (quote (ProofTraceInputVerifyCompressedV1 $request $initial-labels $explicit-labels $codes))))))))
@@ -6703,8 +6703,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=232 source-presentation=CertificateGSLTTraceInputV1 source-rule=proof-trace-input-accept-incomplete-compressed-v1 target=relation
 (= (gslt:ProofTraceInputAcceptIncompleteCompressedV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputAcceptIncompleteCompressedV1 (cons $request (cons $initial-labels (cons $explicit-labels (cons $codes ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let (cons gslt:result:ProofTraceCompileCompressedIncompleteAcceptedV1:10001 (cons $initial-labels (cons $explicit-labels (cons $codes ())))) (superpose (collapse (gslt:mode:ProofTraceCompileCompressedIncompleteAcceptedV1:10001 $context $target)))
    (quote (ProofTraceInputAcceptIncompleteCompressedV1 $request $initial-labels $explicit-labels $codes))))))))
@@ -6934,7 +6934,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=277 source-presentation=MetamathProofTraceCodecV1 source-rule=mm-proof-trace-save-code-compat-v1 target=relation
 (= (gslt:source-proof-trace-save-code-v1 $__gslt_input_v1_0_0)
    (let (cons source-proof-trace-save-code-v1 (cons $code ())) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (once (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1))
+   (let (cons gslt:result:source-proof-trace-code-class-v1:01 (cons $code ())) (gslt:fn:source-proof-trace-code-class-v1:01 ProofTraceSaveCodeV1)
    (quote (source-proof-trace-save-code-v1 $code)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=278 source-presentation=MetamathProofTraceCodecV1 source-rule=mm-proof-trace-incomplete-code-class-v1 target=relation
@@ -7190,8 +7190,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=328 source-presentation=CertificateGSLTTraceEvidenceCanaryV1 source-rule=proof-trace-input-normal-evidence-v1 target=relation
 (= (gslt:ProofTraceInputNormalEvidenceV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputNormalEvidenceV1 (cons $request (cons $labels (cons $target (cons $trace ()))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let (cons gslt:result:ProofTraceCompileNormalV1:00 (cons $labels (cons $trace ()))) (superpose (collapse (gslt:mode:ProofTraceCompileNormalV1:00)))
    (let gslt:result:ProofTraceAcceptedV1:111 (superpose (collapse (gslt:mode:ProofTraceAcceptedV1:111 $context $trace $target)))
@@ -7200,8 +7200,8 @@
 ; gslt-lowered-equation-v1 source-rewrite=329 source-presentation=CertificateGSLTTraceEvidenceCanaryV1 source-rule=proof-trace-input-compressed-evidence-v1 target=relation
 (= (gslt:ProofTraceInputCompressedEvidenceV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceInputCompressedEvidenceV1 (cons $request (cons $initial-labels (cons $explicit-labels (cons $codes (cons $target (cons $trace ()))))))) $__gslt_input_v1_0_0
-   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (once (gslt:fn:source-proof-trace-input-request-v1:00))
-   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (once (gslt:fn:source-proof-trace-input-context-count-v1:10 $request))
+   (let (cons gslt:result:source-proof-trace-input-request-v1:00 (cons $request (cons $target ()))) (gslt:fn:source-proof-trace-input-request-v1:00)
+   (let (cons gslt:result:source-proof-trace-input-context-count-v1:10 (cons $context-count ())) (gslt:fn:source-proof-trace-input-context-count-v1:10 $request)
    (let (cons gslt:result:ProofTraceInputBuildContextV1:1110 (cons $context ())) (superpose (collapse (gslt:mode:ProofTraceInputBuildContextV1:1110 $request ProofTraceNatZeroV1 $context-count)))
    (let (cons gslt:result:ProofTraceCompileCompressedV1:0000 (cons $initial-labels (cons $explicit-labels (cons $codes (cons $trace ()))))) (superpose (collapse (gslt:mode:ProofTraceCompileCompressedV1:0000)))
    (let gslt:result:ProofTraceAcceptedV1:111 (superpose (collapse (gslt:mode:ProofTraceAcceptedV1:111 $context $trace $target)))
@@ -7240,11 +7240,11 @@
 ; gslt-lowered-equation-v1 source-rewrite=335 source-presentation=CertificateGSLTTraceEvidenceCanaryV1 source-rule=proof-trace-canary-essentials-succeeded-v1 target=relation
 (= (gslt:ProofTraceCanaryEssentialsSucceededV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceCanaryEssentialsSucceededV1 (cons ProofTraceEssentialsSucceededV1 ())) $__gslt_input_v1_0_0
-   (let gslt:result:ProofTraceCheckEssentialsResultV1:1111 (once (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 (quote (ProofAssertionListConsV1 (ProofAssertionEssentialV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1))) (ProofAssertionListNilV1))) (quote (ProofAssertionListConsV1 (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofAssertionListNilV1))) (quote (ProofEnvironmentConsV1 input-x-v1 (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofEnvironmentNilV1))) ProofTraceEssentialsSucceededV1))
+   (let gslt:result:ProofTraceCheckEssentialsResultV1:1111 (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 (quote (ProofAssertionListConsV1 (ProofAssertionEssentialV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1))) (ProofAssertionListNilV1))) (quote (ProofAssertionListConsV1 (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofAssertionListNilV1))) (quote (ProofEnvironmentConsV1 input-x-v1 (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofEnvironmentNilV1))) ProofTraceEssentialsSucceededV1)
    (quote (ProofTraceCanaryEssentialsSucceededV1 ProofTraceEssentialsSucceededV1)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=336 source-presentation=CertificateGSLTTraceEvidenceCanaryV1 source-rule=proof-trace-canary-essentials-refused-v1 target=relation
 (= (gslt:ProofTraceCanaryEssentialsRefusedV1 $__gslt_input_v1_0_0)
    (let (cons ProofTraceCanaryEssentialsRefusedV1 (cons (cons ProofTraceRefusedEssentialMismatchV1 (cons (cons ProofSequenceConsV1 (cons input-x-v1 (cons (cons ProofSequenceNilV1 ()) ()))) (cons (cons ProofSequenceConsV1 (cons input-a-v1 (cons (cons ProofSequenceNilV1 ()) ()))) (cons (cons ProofSequenceConsV1 (cons input-dummy-v1 (cons (cons ProofSequenceNilV1 ()) ()))) ())))) ())) $__gslt_input_v1_0_0
-   (let gslt:result:ProofTraceCheckEssentialsResultV1:1111 (once (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 (quote (ProofAssertionListConsV1 (ProofAssertionEssentialV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1))) (ProofAssertionListNilV1))) (quote (ProofAssertionListConsV1 (ProofSequenceConsV1 input-dummy-v1 (ProofSequenceNilV1)) (ProofAssertionListNilV1))) (quote (ProofEnvironmentConsV1 input-x-v1 (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofEnvironmentNilV1))) (quote (ProofTraceRefusedEssentialMismatchV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1)) (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofSequenceConsV1 input-dummy-v1 (ProofSequenceNilV1))))))
+   (let gslt:result:ProofTraceCheckEssentialsResultV1:1111 (gslt:fn:ProofTraceCheckEssentialsResultV1:1111 (quote (ProofAssertionListConsV1 (ProofAssertionEssentialV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1))) (ProofAssertionListNilV1))) (quote (ProofAssertionListConsV1 (ProofSequenceConsV1 input-dummy-v1 (ProofSequenceNilV1)) (ProofAssertionListNilV1))) (quote (ProofEnvironmentConsV1 input-x-v1 (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofEnvironmentNilV1))) (quote (ProofTraceRefusedEssentialMismatchV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1)) (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofSequenceConsV1 input-dummy-v1 (ProofSequenceNilV1)))))
    (quote (ProofTraceCanaryEssentialsRefusedV1 (ProofTraceRefusedEssentialMismatchV1 (ProofSequenceConsV1 input-x-v1 (ProofSequenceNilV1)) (ProofSequenceConsV1 input-a-v1 (ProofSequenceNilV1)) (ProofSequenceConsV1 input-dummy-v1 (ProofSequenceNilV1))))))))

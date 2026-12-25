@@ -364,6 +364,8 @@ typedef struct {
     TcMatches matches;
     uint64_t budget;        /* units of work: states expanded, bags examined,
                                orders tried; never exceeded                   */
+    uint64_t again;         /* so many of them at most for the second search of
+                               a question that first answers have left open    */
     const uint32_t *region; /* every: the rules it ranges over                 */
     uint32_t regions;       /* 0: every rule of the program                    */
     TcBackend backend;      /* x86-flat: `flat` decides each firing, under step

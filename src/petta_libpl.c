@@ -7202,16 +7202,11 @@ static bool petta_libpl_call_raising(
     if (head == g_builtin_syms.op_neq &&
         expression->expr.len == 3u &&
         petta_libpl_standard_function_current(runtime, head, 2u)) {
-        Atom *left = expression->expr.elems[1];
-        Atom *right = expression->expr.elems[2];
-        if (atom_structural_may_have_list_carrier(left))
-            left = petta_semantics_materialize_value(arena, left);
-        if (atom_structural_may_have_list_carrier(right))
-            right = petta_semantics_materialize_value(arena, right);
-        if (!left || !right)
+        bool equal = false;
+        if (!petta_semantics_values_equal(arena, expression->expr.elems[1],
+                                          expression->expr.elems[2], &equal))
             return false;
-        Atom *answer = petta_semantics_boolean_value(
-            arena, !atom_value_eq(left, right));
+        Atom *answer = petta_semantics_boolean_value(arena, !equal);
         if (!answer)
             return false;
         *recognized = true;

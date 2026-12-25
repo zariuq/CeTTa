@@ -23,7 +23,8 @@
 ; Sometimes a type of the file does not show its form: it is a definition, or a function at an
 ; argument, and it has to be computed before its indices or its recursion can be seen. This file
 ; computes nothing. It asks the one that it tells, and refuses the declaration if there is no
-; answer (statement:computed).
+; answer (statement:computed). In the same way it asks whether recursors could do more, where the
+; format does not let the file say that they do less than they can (statement:weaker).
 !(import! &self json)
 !(import! &self fs)
 !(import! &self str)
@@ -94,18 +95,23 @@
 (= (statement:tell Show $sentence) (println! $sentence))
 (= (statement:tell Nobody $sentence) true)
 
-; What a type of the text is when its form is computed:
+; What a type of the text is when its form is computed, and whether a declaration may be made:
 ;   (Telescope A)   the type A as (x : A1) -> .. -> W, where W begins with its head and is no such
 ;                   product. The answer is (Arity B N L): B is this type, and it has N variables and
 ;                   ends in the universe L.
 ;   (Fields C)      the type C of a constructor with each of its fields in this form. The answer is
 ;                   (Type D).
-; LEVELS are the level parameters that may stand in it, and VARIABLES are the other names, the first
-; one first, each as (Variable V TYPE). Show and Nobody compute nothing.
+;   (Admitted S)    whether the scheme S is admitted here. The answer is (Admitted) or
+;                   (NotAdmitted), and there is none if that is not decided. It claims nothing and
+;                   publishes nothing.
+; LEVELS are the level parameters that may stand in a type, and VARIABLES are the other names, the
+; first one first, each as (Variable V TYPE). Show and Nobody compute nothing, and admit nothing.
 (= (statement:computes $question $levels $variables)
    (let $to (get-state &statement:to) (statement:computed $to $question $levels $variables)))
-(= (statement:computed Show $_question $_levels $_variables) (empty))
-(= (statement:computed Nobody $_question $_levels $_variables) (empty))
+(= (statement:computed Show $question $_levels $_variables) (statement:without-answer $question))
+(= (statement:computed Nobody $question $_levels $_variables) (statement:without-answer $question))
+(= (statement:without-answer $question)
+   (case $question (((Admitted $_scheme) (NotAdmitted)) ($_ (empty)))))
 
 ; What a file has to keep. If it does not, then WHY is the reason for which it is refused.
 (= (statement:hold $condition $why) (if $condition true (statement:refuse $why)))
@@ -270,20 +276,12 @@
               ($constructors (statement:new-constructors $cs $names $terms))
               ($recursors (statement:new-recursors $rs $names $terms)))
          (Types $types $constructors $recursors)))
-      (("meta" ((JsonPair "exporter" $e) (JsonPair "format" $f) (JsonPair "lean" $l)))
-       (let* ((true (statement:has-texts (statement:pairs $e) ("name" "version")))
-              (true (statement:has-texts (statement:pairs $f) ("version")))
-              (true (statement:has-texts (statement:pairs $l) ("githash" "version"))))
-         (Header))))))
+      ; What the header says of the exporter and of the versions is not needed.
+      (("meta" $_any) (Header)))))
 (= (statement:with-value $kind $all $c $ps $t $v $height $counts $names $terms)
    (let* (($_all (statement:names-of $all $names)) ($d (statement:name-of $c $names))
           ($qs (statement:names-of $ps $names)) (true (statement:all-below ($t $v) $terms)))
      (Value $kind $d $qs $t $v $height $counts)))
-(= (statement:has-texts $pairs $keys)
-   (case ($pairs $keys)
-     (((() ()) true)
-      (((cons (JsonPair $key $x) $more) (cons $key $others))
-       (if (statement:string $x) (statement:has-texts $more $others) false)))))
 ; An abbreviation is unfolded before all else, and what is opaque after all else.
 (= (statement:height $x)
    (case $x
@@ -296,7 +294,10 @@
 ; parameters and whether it is marked unsafe:
 ;   (NewType C T PS UNSAFE ALL CTORS FLAGS STRUCTURE COUNTS)   FLAGS are K, impredicative, large
 ;        elimination and recursive, STRUCTURE is projections and eta, and COUNTS are the numbers
-;        of parameters, indices and nested types
+;        of parameters, indices and nested types. The export format 3.1 says only whether a type
+;        is recursive and whether it is reflexive: then FLAGS is (Unsaid RECURSIVE) and STRUCTURE
+;        is Unsaid, until the rest of the declaration tells what they are (statement:with-flags,
+;        statement:with-structure)
 ;   (NewConstructor C T PS UNSAFE OF COUNTS)         COUNTS are parameters, its place and fields
 ;   (NewRecursor C T PS UNSAFE ALL K RULES COUNTS)   COUNTS are parameters, indices, motives and
 ;        minors, and RULES are (Computes CTOR FIELDS RHS)
@@ -321,6 +322,17 @@
           (true (statement:all-natural ($count $indices $nested))))
      (NewType $d $t $qs $unsafe $every $own ($k $impredicative $large $recursive)
               ($fields $eta) ($count $indices $nested))))
+(= (statement:new-type ((JsonPair "all" $all) (JsonPair "ctors" $cs) (JsonPair "isRec" $recursive)
+                        (JsonPair "isReflexive" $reflexive) (JsonPair "isUnsafe" $unsafe)
+                        (JsonPair "levelParams" $ps) (JsonPair "name" $c)
+                        (JsonPair "numIndices" $indices) (JsonPair "numNested" $nested)
+                        (JsonPair "numParams" $count) (JsonPair "type" $t)) $names $terms)
+   (let* (($d (statement:name-of $c $names)) ($qs (statement:names-of $ps $names))
+          ($every (statement:names-of $all $names)) ($own (statement:names-of $cs $names))
+          (true (statement:below $t $terms))
+          (true (statement:all-truths ($recursive $reflexive $unsafe)))
+          (true (statement:all-natural ($count $indices $nested))))
+     (NewType $d $t $qs $unsafe $every $own (Unsaid $recursive) Unsaid ($count $indices $nested))))
 (= (statement:new-constructors $xs $names $terms)
    (case $xs
      ((() ())
@@ -456,36 +468,39 @@
           (($names $levels $terms) (get-state &statement:read))
           ($_entries (statement:enter $names $levels $terms)) ($n (get-state &statement:stated)))
      (Stated $n)))
-; DO has the answer true for each of the lines, one after the other. Then this is done, and
-; without an answer if DO does not answer for a line. A line is one alternative, and an
-; alternative that is over leaves nothing behind: so a long file needs memory for what is known
-; of it, and not for the way to it.
+; DO has one answer for each of the lines, one after the other, and it is true. Then this is
+; done, and without an answer if that is not so for a line. A second answer for a line has to end
+; the reading, too: what is read does not go back with it, and so it would go on behind a line
+; that is refused. Nothing is left to do for a line when the next one is read: so a long file
+; needs memory for what is known of it, and not for the way to it.
 (= (statement:each $source $do)
    (case $source
-     (((Lines $lines)
-       (case (collapse (once (let $line (superpose $lines) (statement:stops $do $line)))) ((() done))))
+     (((Lines $lines) (statement:each-given $do $lines))
       ((File $path)
-       (case (fs:with-open-read $path (statement:each-of $path $do))
+       (case (fs:with-open-read $path (statement:each-read $path $do))
          (((fs:failed $_kind $_call $_path $_number $_progress $why) (Unread $path $why))
           ($end $end)))))))
-(= (statement:each-of $path $do $open)
-   (case (collapse (once (let $_more (statement:again) (statement:next $path $do $open))))
-     (((cons $end ()) (if (== $end here) (empty) $end)))))
-(= (statement:again) true)
-(= (statement:again) (statement:again))
-; No answer if there is one more line and DO answers true for it.
-(= (statement:next $path $do $open)
+(= (statement:each-given $do $lines)
+   (case $lines
+     ((() done)
+      ((cons $line $more)
+       (case (collapse ($do $line))
+         (((true) (statement:each-given $do $more)) ($_ (empty))))))))
+(= (statement:each-read $path $do $open)
    (case (fs:read-line $open (get-state &statement:longest))
      (((fs:record $line $_before)
-       (if (str:ends-with $line "\n") (statement:stops $do $line)
+       (if (or (str:ends-with $line "\n") (statement:is-whole $line))
+           (case (collapse ($do $line))
+             (((true) (statement:each-read $path $do $open)) ($_ (empty))))
            (statement:unread $path Unfinished)))
       ((fs:end $_bytes) done)
       ((fs:failed fs:limit-exceeded $_call $_path $_number $_progress $_why)
        (statement:unread $path TooLong))
       ((fs:failed $_kind $_call $_path $_number $_progress $why) (Unread $path $why)))))
+; The last line of a file is whole, or the file was cut off within it.
+(= (statement:is-whole $line) (case (json:parse $line) (((JsonObject $_pairs) true) ($_ false))))
 (= (statement:unread $path $what)
    (let $line (+ (get-state &statement:line) 1) (Unread $path ($what $line))))
-(= (statement:stops $do $line) (case (collapse ($do $line)) (((true) (empty)) ($_ here))))
 
 ; What the types, their constructors and their recursors are in the whole file. If a line is
 ; wrong, then it is refused when the file is read again.
@@ -1084,8 +1099,9 @@
 ; The types in the order in which each of them lists them all, each with its constructors in
 ; the order in which it lists them, and the recursors with the places of their types. Either
 ; all of it is marked unsafe, or at most some of the recursors.
-(= (statement:family $types $constructors $recursors)
-   (let* (((cons (NewType $_c $_t $ps $unsafe $all $_cs $flags $_structure $_counts) $_more) $types)
+(= (statement:family $said $constructors $recursors)
+   (let* (($types (statement:with-flags $said $recursors))
+          ((cons (NewType $_c $_t $ps $unsafe $all $_cs $flags $_structure $_counts) $_more) $types)
           (true (statement:hold (statement:all-marked $unsafe $types) Unsafe))
           (true (statement:hold (statement:all-marked $unsafe $constructors) Unsafe)))
      (if $unsafe
@@ -1101,6 +1117,63 @@
                 ($_stand (statement:members-stand $d 0 $members))
                 ($places (statement:recursors-stand $d $all $large $recursors ())))
            (Family $d $all $ps $members $places)))))
+; Where the file does not say it, a recursor tells whether it computes with K, and it goes into
+; every universe if it has one more level parameter than the types. Without a recursor nothing is
+; claimed.
+(= (statement:with-flags $types $recursors)
+   (case ($types $recursors)
+     (((() $_none) ())
+      (((cons (NewType $c $t $ps $u $all $cs (Unsaid $recursive) $structure $counts) $more)
+        (cons (NewRecursor $r $s $qs $v $every $k $rules $numbers) $others))
+       (let* (($large (< (size-atom $ps) (size-atom $qs)))
+              ($same (cons (NewRecursor $r $s $qs $v $every $k $rules $numbers) $others))
+              ($rest (statement:with-flags $more $same))
+              ($flags ($k Unsaid $large $recursive))
+              ($type (NewType $c $t $ps $u $all $cs $flags $structure $counts)))
+         (cons $type $rest)))
+      (((cons (NewType $c $t $ps $u $all $cs (Unsaid $recursive) $structure $counts) $more) ())
+       (let* (($rest (statement:with-flags $more ())) ($flags (false Unsaid false $recursive))
+              ($type (NewType $c $t $ps $u $all $cs $flags $structure $counts)))
+         (cons $type $rest)))
+      (((cons $type $more) $_same)
+       (let $rest (statement:with-flags $more $recursors) (cons $type $rest))))))
+; And with the universe LEVEL of the types, for recursors that compute with K or not, and that are
+; LARGE or go only into Prop: what lies in Prop and has recursors only into Prop may have fields of
+; every universe. That is so for all such types here, since the file does not say which of them have
+; only proofs as fields. A type with one constructor and no index has projections, unless it is one
+; of these, and it has eta if it does not recurse.
+(= (statement:with-structure $members $level $k $large)
+   (case $members
+     ((() ())
+      ((cons ((NewType $c $t $ps $u $all $cs $flags Unsaid $counts) $own) $more)
+       (let* ((($_k Unsaid $_large $recursive) $flags) (($_np $indices $_nested) $counts)
+              ($rest (statement:with-structure $more $level $k $large))
+              ($impredicative (and (statement:is-zero $level) (not $large)))
+              ($one (and (== (size-atom $cs) 1) (== $indices 0)))
+              ($projections (and $one (not $impredicative)))
+              ($eta (and $projections (not $recursive))) ($structure ($projections $eta))
+              ($all-flags ($k $impredicative $large $recursive))
+              ($type (NewType $c $t $ps $u $all $cs $all-flags $structure $counts)))
+         (cons ($type $own) $rest)))
+      ((cons $member $more)
+       (let $rest (statement:with-structure $more $level $k $large) (cons $member $rest))))))
+; Whether a level is 0 at all values of its parameters, and whether it is 0 at none.
+(= (statement:is-zero $level)
+   (case $level (((of il $n) (statement:zero (statement:level-at $n))) ($_ false))))
+(= (statement:zero $l)
+   (case $l
+     ((Zero true)
+      ((Max $a $b) (and (statement:is-zero (of il $a)) (statement:is-zero (of il $b))))
+      ((IMax $_a $b) (statement:is-zero (of il $b)))
+      ($_ false))))
+(= (statement:nowhere-zero $level)
+   (case $level (((of il $n) (statement:above-zero (statement:level-at $n))) ($_ false))))
+(= (statement:above-zero $l)
+   (case $l
+     (((Succ $_a) true)
+      ((Max $a $b) (or (statement:nowhere-zero (of il $a)) (statement:nowhere-zero (of il $b))))
+      ((IMax $_a $b) (statement:nowhere-zero (of il $b)))
+      ($_ false))))
 (= (statement:all-marked $unsafe $members)
    (case $members
      ((() true)
@@ -1193,29 +1266,62 @@
 (= (statement:types $family)
    (case $family
      (((Unsafe) true)
-      ((Family $d $all $ps $members $recursors)
-       (let* ((true (statement:distinct $ps)) ((cons ($first $_own) $_more) $members)
-              ((NewType $_c $t $_ps $_u $_all $_cs $flags $_structure ($np $_ni $_nn)) $first)
-              ($n (size-atom $members)) ($_start (statement:start-text $d $ps $np $n))
+      ((Family $d $all $ps $said $recursors)
+       (let* ((true (statement:distinct $ps)) ((cons ($first $_own) $_more) $said)
+              ((NewType $_c $t $_ps $_u $_all $_cs $flags $structure ($np $_ni $_nn)) $first)
+              (($k $_impredicative $large $_recursive) $flags) ($older (== $structure Unsaid))
+              ($n (size-atom $said)) ($_start (statement:start-text $d $ps $np $n))
               ($parameters (statement:parameters $t 0 $np ()))
-              (($formers $level) (statement:formers $members 0 $np $parameters None))
-              (($own $recursive) (statement:constructors $members $np () false))
-              (($constructors $front $others) (statement:nested-types 0 $own $formers ()))
-              ($body (statement:in-sight $constructors $front))
+              (($formers $level) (statement:formers $said 0 $np $parameters None))
+              ($front ($ps $np $formers $level))
+              ((Text $m $members $marks $others) (statement:types-text $said $front $k $large))
               ($nested (size-atom $others))
               ($motives (union-atom (statement:motives $members) (reverse $others)))
-              (($k $impredicative $large $_recursive) $flags)
-              ($marks ($k $impredicative $large $recursive))
               (true (statement:members-agree $members $all $ps $marks $np $nested))
               ($_names (statement:take-recursors $d 1 $nested))
-              (true (statement:recursors-agree $recursors $all $ps $k $large $np $motives))
-              ($says (statement:declaration-link $level $marks))
-              ($last (cons $says (statement:level-links $ps ())))
-              ($links (union-atom $body (cons ("Where" ()) (union-atom $front $last))))
-              ($m (statement:chain (app "," "Done") $links)) ($_said (statement:publish $d $m))
+              (true (statement:recursors-agree $recursors $all $ps $k $large $older $np $motives))
+              ($weaker (if (and $older (not (== $recursors ())))
+                           (statement:weaker $said $front $k $large) false))
+              (true (statement:hold (not $weaker) (WeakerRecursors $d)))
+              ($_said (statement:publish $d $m))
               ($_members (statement:member-claims $d $ps $members 0))
               ($_recursors (statement:recursor-claims $d $ps $large $recursors)))
          (add-atom &statement:constants (Types $d $ps $n)))))))
+; (Text M MEMBERS MARKS OTHERS): the declaration of the types SAID is the entry M, if their recursors
+; compute with K or not, and are LARGE or go only into Prop. MEMBERS are the types with all their
+; flags, MARKS the flags of the declaration, and OTHERS the motives of the types that the new ones are
+; nested in. In front of the constructors stand the level parameters, the parameters and the types.
+(= (statement:types-text $said ($ps $np $formers $level) $k $large)
+   (let* (($members (statement:with-structure $said $level $k $large))
+          (($own $recursive) (statement:constructors $members $np () false))
+          (($constructors $front $others) (statement:nested-types 0 $own $formers ()))
+          ($body (statement:in-sight $constructors $front))
+          ((cons ($first $_own) $_more) $members)
+          ((NewType $_c $_t $_ps $_u $_all $_cs $flags $_structure $_counts) $first)
+          (($_k $impredicative $_large $_recursive) $flags)
+          ($marks ($k $impredicative $large $recursive))
+          ($says (statement:declaration-link $level $marks))
+          ($last (cons $says (statement:level-links $ps ())))
+          ($links (union-atom $body (cons ("Where" ()) (union-atom $front $last))))
+          ($m (statement:chain (app "," "Done") $links)))
+     (Text $m $members $marks $others)))
+; Whether recursors that do more are admitted for the same types: they compute with K, or they go
+; into every universe, and those of the file do not. In the older format the file cannot say
+; that it wants less, and Lean makes the recursors that do the most; so weaker ones are wrong. In
+; the newer format it says it, and then they are right. Of types that lie in Prop at some levels and
+; not at others nothing is known: if a field is no proof, then Lean lets their recursors go only into
+; Prop in the older version, and into every universe in the newer one. If one of the questions is not
+; decided, then the reading ends here, because nothing is known about the file.
+(= (statement:weaker $said ($ps $np $formers $level) $k $large)
+   (if (or (statement:is-zero $level) (statement:nowhere-zero $level))
+       (let $front ($ps $np $formers $level)
+         (if (if $k false (statement:may-be $said $front true $large)) true
+             (if $large false (statement:may-be $said $front $k true))))
+       false))
+(= (statement:may-be $said $front $k $large)
+   (let* (((Text $m $_members $_marks $_others) (statement:types-text $said $front $k $large))
+          ((cons $answer ()) (statement:asked (Admitted (of made $m)) ())))
+     (== $answer (Admitted))))
 
 ; The new types lie in the universe at the end of the first one. The recursors go into every
 ; universe, or only into Prop, and with K they compute on every proof.
@@ -1317,7 +1423,8 @@
      ((() $n)
       ((cons (Motive $_ni $cs) $more)
        (let $next (+ $n (size-atom $cs)) (statement:minors $more $next))))))
-(= (statement:recursors-agree $recursors $all $ps $k $large $np $motives)
+; A recursor into Prop has no rules, because all proofs are equal. In the older format it has them all.
+(= (statement:recursors-agree $recursors $all $ps $k $large $older $np $motives)
    (case $recursors
      ((() true)
       ((cons ($place (NewRecursor $c $_t $qs $_u $every $kc $rules ($count $ni $nm $nc))) $more)
@@ -1329,9 +1436,10 @@
               (true (statement:agree Indices $c $ni $indices))
               (true (statement:agree Motives $c $nm (size-atom $motives)))
               (true (statement:agree Minors $c $nc $minors))
-              (true (statement:agree Rules $c $computes (if $large $cs ())))
+              ($none (and (not $large) (or (not $older) (== $computes ()))))
+              (true (statement:agree Rules $c $computes (if $none () $cs)))
               (true (statement:recursor-levels $c $qs $ps $large)))
-         (statement:recursors-agree $more $all $ps $k $large $np $motives))))))
+         (statement:recursors-agree $more $all $ps $k $large $older $np $motives))))))
 (= (statement:rule-fields $rules)
    (case $rules
      ((() ())
@@ -1701,8 +1809,11 @@
 ; The types of a declaration mention nothing else of it, and nothing whose name begins with _nested.
 (= (statement:earlier $c)
    (let* (($what (statement:standing $c))
-          (($d $_ps $_np $reserved) (get-state &statement:declaration))
+          (($d $_ps $_np $_reserved) (get-state &statement:declaration))
           (true (statement:hold (not (== $d (statement:declaration-of $what))) (NotYet $c))))
+     (statement:not-reserved $c)))
+(= (statement:not-reserved $c)
+   (let ($_d $_ps $_np $reserved) (get-state &statement:declaration)
      (case $reserved
        ((() true)
         ((cons $r $_none) (statement:hold (not (statement:below-name $c $r)) (Reserved $c)))))))
@@ -1720,7 +1831,8 @@
 
 ; A new type stands everywhere at the level parameters and the parameters of the declaration.
 (= (statement:new-type-call $c $k $us $ps $np $scope $args $deep)
-   (let* ((true (statement:hold (statement:are-parameters $us $ps $scope) (OtherLevels $c)))
+   (let* ((true (statement:not-reserved $c))
+          (true (statement:hold (statement:are-parameters $us $ps $scope) (OtherLevels $c)))
           (($given $rest) (statement:split $args $np $c))
           (true (statement:hold (statement:in-front $given 0) (OtherParameters $c)))
           ($i (+ $np $k)) ($m (statement:entry (Variable $i))) ($outer (< 0 $np)))

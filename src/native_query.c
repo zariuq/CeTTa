@@ -2901,6 +2901,10 @@ CettaNativeQueryStatus cetta_native_query_run(
                    query->pattern_count, NULL,
                    CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan)) {
         variables.len = cetta_relational_plan_variable_count(plan);
+        if (variables.len > NATIVE_QUERY_VARIABLES) {
+            cetta_relational_plan_free(plan);
+            return CETTA_NATIVE_QUERY_DECLINED;
+        }
         for (size_t i = 0u; i < variables.len; i++)
             variables.ids[i] = cetta_relational_plan_variable_at(plan, i);
     } else {

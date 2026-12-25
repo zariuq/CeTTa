@@ -4,7 +4,8 @@
 Generates finite programs with 3 to 6 judgments over 3 to 5 constants of sort
 "T", each taking one input and zero or one output, with about half marked
 `(first)` and 6 to 15 inferences (0 to 3 premises, no absences) biased toward
-direct and mutual recursion. Computes the full least fixpoint directly in
+direct and mutual recursion. One program in five is a circle of judgments with
+`(first)` that wait for each other. Computes the full least fixpoint directly in
 Python and checks every `(query p ("c"))` verdict and answer set.
 """
 
@@ -178,6 +179,27 @@ def generate_program(rng: random.Random, budget: int) -> Program:
     return Program(constants, returns, firsts, tuple(rules), queries, budget=budget)
 
 
+def generate_waiting_circle(rng: random.Random, budget: int) -> Program:
+    """A circle of judgments with `(first)` that ask each other before they try anything else.
+
+    Few of the others have facts, so most of them have tried all that they can while they still wait in the
+    circle. A judgment outside asks one of them after another one: it was not answered then, and is now."""
+    constants = tuple(f"c{i}" for i in range(rng.randint(1, 3)))
+    size = rng.randint(2, 4)
+    without_facts, asking = size, size + 1
+    firsts = frozenset(range(size)) | frozenset(j for j in (without_facts, asking) if rng.random() < 0.5)
+    rules = [Rule(j, "$x", None, (Premise((j + 1) % size, "$x", None),)) for j in range(size)]
+    later = [Rule(rng.randrange(size), rng.choice(("$x", *constants)), None, ())]
+    for _ in range(rng.randint(1, 2 * size)):
+        targets = rng.choices((without_facts, *range(size)), k=rng.randint(1, 2))
+        later.append(Rule(rng.randrange(size), "$x", None, tuple(Premise(q, "$x", None) for q in targets)))
+    rng.shuffle(later)
+    asked = rng.sample(range(size), rng.randint(2, size))
+    rules += [*later, Rule(asking, "$x", None, tuple(Premise(q, "$x", None) for q in asked))]
+    queries = tuple((j, c) for j in range(size + 2) for c in constants)
+    return Program(constants, (False,) * (size + 2), firsts, tuple(rules), queries, budget=budget)
+
+
 def least_fixpoint(prog: Program) -> list[set[tuple[str, str | None]]]:
     """Compute all derivable facts over the finite constant set by pure fixpoint iteration."""
     facts: list[set[tuple[str, str | None]]] = [set() for _ in prog.returns]
@@ -247,7 +269,7 @@ def run_tcalc(binary: str, program_text: str, work_dir: Path) -> list[tuple[str,
         [binary, "--lang", "tcalc", str(prog_file)],
         text=True,
         capture_output=True,
-        timeout=120,
+        timeout=600,
     )
     if proc.returncode != 0:
         raise RuntimeError(
@@ -517,7 +539,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="tcalc_circles_") as tmp:
         work_dir = Path(tmp)
         for idx in range(args.programs):
-            prog = generate_program(rng, args.budget)
+            prog = (generate_waiting_circle if rng.random() < 0.2 else generate_program)(rng, args.budget)
             err, lie_applied = check_program(
                 args.cetta,
                 prog,

@@ -3,7 +3,6 @@
 (evidence 2 second-by-first (parents 1))
 (evidence 3 pair-both (parents 1 2))
 (queried pair answered)
-(evidence 1 third (parents))
 (queried pair refused)
 (queried no-pair refused)
 (answer no-pair arguments (evidence 1))

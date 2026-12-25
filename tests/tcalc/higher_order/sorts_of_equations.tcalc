@@ -1,0 +1,34 @@
+; A law can leave its sort open. Where it is used, the place has a sort, and the premises are asked at this one.
+(budget 20000) (step one) (native-binder lam)
+; Every text is a term of T and a term of U.
+(object-signature (String "T") (String "U"))
+(result-sort "T" "Sort") (result-sort "U" "Sort")
+(telescope "Prod" (Pi "Sort" (A. (Pi "Sort" (B. (result "Sort"))))))
+(telescope "pair" (Pi "Sort" (A. (Pi "Sort" (B. (Pi A (x. (Pi B (y. (result ("Prod" A B)))))))))))
+(result-sort "All" "Sort")
+(telescope "all" (Pi "Sort" (A. (Pi (Arrow A A) (f. (result "All"))))))
+(telescope "f" (Pi "T" (x. (result "T")))) (telescope "g" (Pi "T" (x. (result "T"))))
+; What a name stands for, as a document says it.
+(mode stands (in 0 1) (out 2) (telescope (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result "stands")))))))))
+(infer in-T --- (stands ("T") "x" "y"))
+(infer in-U --- (stands ("U") "x" "z"))
+(infer below (($x "T")) --- (stands ("T") ("f" $x) ("g" $x)))
+(equation "Means" (at $A $a = $b (when (relation "stands" (sorts "Sort" $A $A) $A $a $b))))
+(mode equal (in 0 1 2) (out) (telescope (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result "equal")))))))))
+(infer Equal (($A "Sort") ($a $A) ($b $A)) (prove $A $a = $b) --- (equal $A $a $b))
+
+(query equal ("T") "x" "y")
+(query equal ("T") "y" "x")
+(query equal ("U") "x" "z")
+(query equal ("Prod" ("T") ("U")) ("pair" ("T") ("U") "x" "x") ("pair" ("T") ("U") "y" "z"))
+; The name stands for this at the other sort only.
+(query equal ("T") "x" "z")
+(query equal ("U") "x" "y")
+(query equal ("Prod" ("T") ("U")) ("pair" ("T") ("U") "x" "x") ("pair" ("T") ("U") "z" "y"))
+; Below a binder, from both ends.
+(query equal ("All") ("all" ("T") (x. ("f" x))) ("all" ("T") (x. ("g" x))))
+(query equal ("All") ("all" ("T") (x. ("g" x))) ("all" ("T") (x. ("f" x))))
+(query equal ("All") ("all" ("T") (x. "x")) ("all" ("T") (x. "y")))
+(query equal ("All") ("all" ("U") (x. "x")) ("all" ("U") (x. "z")))
+(query equal ("All") ("all" ("T") (x. "x")) ("all" ("T") (x. "z")))
+(query equal ("All") ("all" ("T") (x. ("f" x))) ("all" ("T") (x. x)))

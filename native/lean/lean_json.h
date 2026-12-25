@@ -4,6 +4,8 @@
 /* Borrowed fields of a JSON GSLT value, valid until the next record. */
 #include "atom.h"
 #include "lean_kernel.h"
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 static inline const char *string(const Atom *a) {
@@ -30,6 +32,18 @@ static inline bool natural(const Atom *a, uint64_t *v) {
         return false;
     *v = (uint64_t)a->ground.ival;
     return true;
+}
+
+/* The decimal digits of a natural number, in SMALL if it is below 2^63. */
+static inline const char *natural_digits(const Atom *a, char small[24]) {
+    uint64_t n;
+    if (natural(a, &n)) {
+        snprintf(small, 24, "%" PRIu64, n);
+        return small;
+    }
+    if (!a || a->kind != ATOM_GROUNDED || a->ground.gkind != GV_BIGINT) return NULL;
+    const char *digits = atom_bigint_cstr(a);
+    return *digits != '-' ? digits : NULL;
 }
 
 /* The height of a definition. Lean takes any natural number modulo 2^32. */
@@ -90,8 +104,9 @@ static inline int lean_json_fields(Atom *a, const char *names) {
 
 /* Leave auxiliary metadata opaque. Two compiler labels may not select
  * different interpretations of the same stream. A missing label uses
- * the original rules of its format. */
-static inline const LeanVersion *header_version(Atom *meta) {
+ * the original rules of its format. So the format and the first label
+ * determine the version. */
+static inline const LeanVersion *header_version(Atom *meta, const char **label) {
     const char *format = string(field(field(meta, "format"), "version"));
     const LeanVersion *selected = NULL;
     Atom *fields = body(meta, "JsonObject");
@@ -109,6 +124,7 @@ static inline const LeanVersion *header_version(Atom *meta) {
                 return NULL;
             const LeanVersion *current = lean_export_version(format, release);
             if (!current || (selected && current != selected)) return NULL;
+            if (!selected && label) *label = release;
             selected = current;
         }
     }

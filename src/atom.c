@@ -2375,11 +2375,35 @@ static inline __attribute__((always_inline)) bool atom_hash_resolved(
     return true;
 }
 
+/* A stable expression keeps its structural hash.  Any other hash is folded
+ * anew, and a part that the atom holds in many places would be folded once
+ * per path to it.  Past a few steps a walk therefore remembers the hashes of
+ * the parts it has folded, in a direct-mapped cache that forgets on a
+ * collision and allocates nothing, as an equality walk remembers its pairs. */
+#define ATOM_HASH_MEMO_AFTER 32u
+#define ATOM_HASH_MEMO_SLOTS 1024u
+
+typedef struct {
+    const Atom *node;
+    uint64_t walk;
+    uint32_t hash;
+} AtomHashMemoSlot;
+
+static _Thread_local AtomHashMemoSlot g_atom_hash_memo[ATOM_HASH_MEMO_SLOTS];
+static _Thread_local uint64_t g_atom_hash_walks;
+
+static AtomHashMemoSlot *atom_hash_memo_slot(const Atom *node) {
+    uint64_t key = (uint64_t)(uintptr_t)node * UINT64_C(0x9E3779B97F4A7C15);
+    return &g_atom_hash_memo[(key >> 32) & (ATOM_HASH_MEMO_SLOTS - 1u)];
+}
+
 static uint32_t atom_hash_fold(Atom *root, bool value_mode,
                                bool ignore_root_cache) {
     uint32_t result = 0u;
     if (atom_hash_resolved(root, value_mode, ignore_root_cache, &result))
         return result;
+    uint32_t steps = 0u;
+    uint64_t walk = 0u;
     AtomHashFrame inline_frames[32];
     AtomHashFrame *frames = inline_frames;
     size_t len = 1u, capacity = 32u;
@@ -2393,6 +2417,19 @@ static uint32_t atom_hash_fold(Atom *root, bool value_mode,
                 frame->hash = ((frame->hash << 5) + frame->hash) ^ result;
                 frame->next++;
                 continue;
+            }
+            if (value_mode || !atom_is_hash_stable(child)) {
+                if (walk) {
+                    const AtomHashMemoSlot *met = atom_hash_memo_slot(child);
+                    if (met->walk == walk && met->node == child) {
+                        frame->hash =
+                            ((frame->hash << 5) + frame->hash) ^ met->hash;
+                        frame->next++;
+                        continue;
+                    }
+                } else if (++steps > ATOM_HASH_MEMO_AFTER) {
+                    walk = ++g_atom_hash_walks;
+                }
             }
             if (len == capacity) {
                 size_t grown = capacity * 2u;
@@ -2414,6 +2451,9 @@ static uint32_t atom_hash_fold(Atom *root, bool value_mode,
         result = ATOM_HASH_SPELL(atom_hash_expr_finish(frame->hash));
         if (!value_mode && len > 1u && atom_is_hash_stable(frame->node))
             atom_hash_cache_store(frame->node, result);
+        else if (walk)
+            *atom_hash_memo_slot(frame->node) =
+                (AtomHashMemoSlot){frame->node, walk, result};
         len--;
         if (len) {
             frame = &frames[len - 1u];

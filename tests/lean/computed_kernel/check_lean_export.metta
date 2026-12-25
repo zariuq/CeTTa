@@ -24,9 +24,10 @@
        (0 ("(Checked (Stated 3) (asked 3) (computed 0) (axioms (\"P\")) (aside ()))"
            "(Rests \"second\" (\"P\"))" "(NotDeclared \"third\")" "")))
 
-; 0 is a right file, 1 a wrong one, 2 a limit, and 3 is no verdict.
+; 0 is a right file, 1 a wrong one, 2 a limit or a question that is not decided, and 3 is no verdict.
 (= (statuses) (
    ("a right file" 0 (PROGRAM "files/theorems.ndjson"))
+   ("a right file in the format 3.1" 0 (PROGRAM "../statements/files/older.ndjson"))
    ("a budget that is enough" 0 ("--budget" "1000000" PROGRAM "files/theorems.ndjson"))
    ("a budget that is not enough" 2 ("--budget" "1" PROGRAM "files/theorems.ndjson"))
    ("a budget that is no number" 3 ("--budget" "much" PROGRAM "files/theorems.ndjson"))
@@ -38,23 +39,53 @@
 (= (status-of-each)
    (let* (($table (statuses)) (($what $status $given) (superpose $table)) (($is $_lines) (check $given)))
      (if (== $is $status) right ($what $is))))
-!(test (tally (collapse (status-of-each))) (9 ()))
-; The second theorem cites itself; or its line is not all there.
-(= (status-of $text)
+!(test (tally (collapse (status-of-each))) (10 ()))
+; The same for a file with this text.
+(= (check-text $text)
    (let* (($file (str:concat (system:runtime-root) "/runtime/lean/check_lean_export.ndjson"))
-          ($_written (fs:write $file $text)) (($status $_lines) (check (PROGRAM $file)))
-          ($_removed (fs:remove $file)))
-     $status))
+          ($_written (fs:write $file $text)) ($said (check (PROGRAM $file))) ($_removed (fs:remove $file)))
+     $said))
+(= (status-of $text) (let ($status $_lines) (check-text $text) $status))
 (= (text-of $lines) (let $text (str:join "\n" $lines) (str:concat $text "\n")))
+; The second theorem cites itself; or its line is not all there.
 !(test (let* (($lines (fs:read-lines "files/theorems.ndjson")) ($text (text-of $lines))) (status-of $text)) 0)
 !(test (let* (($lines (fs:read-lines "files/theorems.ndjson"))
               ($new (changed $lines ((14 "thm" "value" 3)))) ($text (text-of $new)))
+         (status-of $text))
+       1)
+; It proves another statement than it says.
+!(test (let* (($lines (fs:read-lines "files/theorems.ndjson"))
+              ($new (changed $lines ((14 "thm" "type" 1)))) ($text (text-of $new)))
          (status-of $text))
        1)
 !(test (let* (($lines (fs:read-lines "files/theorems.ndjson")) ($text (text-of $lines))
               ($n (- (str:byte-length $text) 9)) ($cut (str:byte-slice $text 0 $n)))
          (status-of $cut))
        3)
+; The two rules of Or.rec are exchanged, each with the name of the other one: in the format 3.1 a recursor
+; into Prop has rules, and they are asked like all others.
+!(test (let* (($lines (fs:read-lines "../statements/files/older.ndjson"))
+              ($new (changed $lines ((204 "inductive" "recs" 0 "rules" 0 "rhs" 158)
+                                     (204 "inductive" "recs" 0 "rules" 1 "rhs" 152))))
+              ($text (text-of $new)))
+         (status-of $text))
+       1)
+; The verdict stands on one line that a terminal shows as it is, whatever the names are: here the axiom has a
+; line break in its name, a delete, and a character that turns the direction of writing.
+!(test (let* (($lines (fs:read-lines "files/theorems.ndjson")) ($name (str:from-codepoints (80 10 127 8238 81)))
+              ($new (changed $lines ((2 "str" "str" $name)))) ($text (text-of $new)))
+         (check-text $text))
+       (0 ("(Checked (Stated 3) (asked 3) (computed 0) (axioms (\"P\\n\\x7f\\xe2\\x80\\xaeQ\")) (aside ()))" "")))
+; Classical.choice, line 151, is declared after the lines that mention the constructors of Or and before
+; the declaration of Or, line 204. So the file is read a second time, and each axiom is named once.
+!(test (let* (($lines (fs:read-lines "../statements/files/older.ndjson"))
+              ($choice (index-atom $lines 150)) ($or (index-atom $lines 203))
+              ($both (str:join "\n" ($choice $or))) ($later (with-text $lines 204 $both))
+              ($new (without $later 150)) ($text (text-of $new))
+              (($status (cons $line $_end)) (check-text $text))
+              ((Checked $verdict $_asked $_computed $axioms $_aside) (sread $line)))
+         ($status $verdict $axioms))
+       (0 (Stated 7) (axioms ("propext" "Classical.choice"))))
 ; With --progress each question is announced, by its number and the line of the file.
 !(test (let ($status $lines) (check ("--progress" PROGRAM "files/theorems.ndjson"))
          (let ($first $second $third $_verdict $_end) $lines ($status $first $second $third)))

@@ -73,6 +73,16 @@ def check_nesting(binary):
             assert large <= 4 * 4 * 2 * small + 2 * 32 * units, (units, first, small, large)
 
 
+def check_counted_once(binary):
+    """The units of an inference are all that are used while it waits, those of the inferences below it too. So where
+    each level waits for the next one all allowances run out together, and the levels do not add theirs up."""
+    program = page(2000, ('(infer A (Goal $x) (Up $x) --- (Goal ("s" $x)))', '(infer B (Goal $x) --- (Goal ("s" $x)))',
+                          '(infer Z --- (Goal ("z")))'))
+    for size in (10, 20, 40):
+        budget = least_budget(binary, program, f"(query Goal {number(size)})")
+        assert budget <= 2 * (2 * 2000 + 40 * size), (size, budget)
+
+
 def check_work(binary):
     """What is laid aside goes on where it stood: together the two parts take no more than each of them alone."""
     long, bad = "(infer {} (Down $x) --- (Goal $x))", '(infer {} (Down ("t" $x)) --- (Goal $x))'
@@ -173,6 +183,7 @@ def main():
     check_syntax(binary)
     check_order(binary)
     check_nesting(binary)
+    check_counted_once(binary)
     check_work(binary)
     check_shared(binary)
     check_knots(binary)

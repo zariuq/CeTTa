@@ -35,9 +35,10 @@
   --- (escape $label $reply))
 
 (query seeds)
+(derive (seeds A) (proofs 1))
 (query missing A)
 (query missing C)
-(query stored-members)
+(derive (stored-members A) (proofs 1))
 (query picked Inner)
 (query picked Outer)
 (query escape Inner)

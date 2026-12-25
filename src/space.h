@@ -2598,7 +2598,7 @@ bool space_scalar_types_name_no_metatype(
     Space *space);
 /* Whether the type stamp store holds typings of this incarnation of `atom`:
  * an unbudgeted HE inference of a term-stable ground expression, in an arena
- * the evaluator vouches for, whose answers were ground. */
+ * the evaluator vouches for. */
 bool space_type_stamps_hold(Space *s, const Atom *atom);
 /* Without copying any type out: the number of `atom`'s typings (as
  * get_atom_types answers them) where the store holds or reads them by shape,
@@ -2632,12 +2632,14 @@ void space_type_stamps_record_type(Space *s, Arena *a, Atom *atom,
 int space_type_stamps_unifies(Space *s, Arena *a, Atom *atom, Atom *type);
 /* `range` under the unifier of `atom`'s one typing that unifies with
  * `formal`: 1 with *instance set, 0 where none or several fit, -1 where the
- * store holds none of its typings.  Kept per typing state. */
+ * store holds none of its typings.  Kept per typing state, whose variables,
+ * if it has any, the instance has for itself. */
 int space_type_stamps_instance(Space *s, Arena *a, Atom *atom, Atom *formal,
                                Atom *range, Atom **instance);
 /* The typings the store holds for this incarnation of `atom`, borrowed
  * until the store next records or clears, and their number; -1 where it
- * holds none. */
+ * holds none.  Typings with variables are an instance of them in `a`, whose
+ * variables are the caller's own. */
 int space_type_stamps_types(Space *s, Arena *a, Atom *atom,
                             Atom *const **types);
 /* Carry `from`'s kept typings onto `to`, a same-shaped copy, where they were

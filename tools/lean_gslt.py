@@ -250,7 +250,7 @@ def name_parts(name):
             parts.append(int(part))
         else:
             require(tag == '"lean:str"' and part[0] == ("Free", '"Text"'), tag)
-            parts.append(json.loads(part[1]))
+            parts.append(json.loads(part[1], strict=False))  # characters stand for themselves
     return parts[::-1]
 
 

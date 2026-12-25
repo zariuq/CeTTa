@@ -1,0 +1,296 @@
+b | bool
+k 0 T
+b 0 0 | fun
+b 1 0 | fun
+b 1 2 | fun
+c 3 =
+v 0 p
+f 1 1
+e 0 2
+e 3 2
+C 4 T
+R 2
+c 0 T
+R 5
+R 5
+b 0 1 | fun
+c 4 =
+R 6
+E 4 0
+E 5 3
+P 6 2
+P 7 1
+U 1
+Z 9 8
+v 0 q
+S 10 1 7
+R 7
+R 7
+R 6
+E 14 11
+E 15 13
+P 16 12
+V 10 17
+e 6 1
+e 8 5
+U 9
+R 1
+R 1
+R 6
+E 22 19
+E 23 21
+P 24 20
+P 25 8
+Z 10 26
+a A
+b 5 5 | fun
+k 6 I
+v 5 x
+f 10 10
+C 11 I
+e 11 10
+B 12
+R 10
+E 28 30
+V 31 29
+T 32 5 0
+v 0 x
+S 33 13 5
+F 10 32
+R 10
+R 10
+Z 37 8
+P 38 36
+b 5 0 | fun
+b 7 0 | fun
+k 8 !
+v 7 P
+b 7 8 | fun
+c 9 =
+e 15 14
+f 10 5
+e 16 17
+f 14 18
+C 19 !
+a B
+b 5 10 | fun
+b 11 0 | fun
+b 12 0 | fun
+c 13 !
+v 11 t
+b 11 12 | fun
+c 14 =
+e 21 10
+f 10 23
+e 22 24
+e 25 21
+f 21 26
+e 20 27
+X 28
+T 40 5 11
+R 27
+E 42 43
+v 12 P
+b 12 13 | fun
+c 15 =
+e 30 29
+v 11 x
+f 32 5
+e 31 33
+f 29 34
+e 35 29
+B 36
+S 45 29 27
+V 44 46
+P 47 41
+v 11 f
+R 37
+E 48 49
+e 33 32
+B 38
+S 51 32 37
+V 50 52
+e 27 21
+B 39
+S 54 21 37
+e 27 37
+R 40
+R 40
+R 6
+E 58 55
+E 59 57
+P 60 56
+V 61 53
+e 37 10
+f 10 41
+e 22 42
+e 43 37
+R 44
+R 44
+R 6
+E 65 62
+E 66 64
+P 67 63
+P 68 8
+T 69 10 5
+v 6 f
+c 6 I
+S 70 45 46
+e 2 1
+B 47
+S 72 1 5
+e 2 5
+R 48
+R 48
+R 6
+E 76 73
+E 77 75
+P 78 74
+P 79 8
+y 0 one
+b | one
+b 0 16 | fun
+k 17 one_ABS
+b 16 0 | fun
+k 18 one_REP
+A 80 one one_ABS one_REP
+D
+e 17 10
+B 49
+R 49
+R 49
+R 6
+E 86 83
+E 87 85
+P 88 84
+P 89 8
+y 1 copy
+b 5 | copy
+b 5 19 | fun
+k 20 copy_ABS
+b 19 5 | fun
+k 21 copy_REP
+A 90 copy copy_ABS copy_REP
+D
+B 49
+v 5 r
+S 93 10 50
+e 17 50
+R 51
+R 51
+R 6
+E 97 94
+E 98 96
+P 99 95
+P 100 8
+P 92 101
+R 50
+F 10 103
+R 50
+F 10 105
+F 50 106
+b 0 5 | fun
+b 5 22 | fun
+k 23 K
+f 1 10
+f 10 52
+C 53 K
+y 1 first
+b 5 | first
+b 23 24 | fun
+k 25 first_ABS
+b 24 23 | fun
+k 26 first_REP
+A 108 first first_ABS first_REP
+D
+y 2 all
+b 5 10 | all
+b 12 27 | fun
+k 28 all_ABS
+b 27 12 | fun
+k 29 all_REP
+A 41 all all_ABS all_REP
+D
+e 6 5
+e 54 4
+N 0 55 | T_DEF
+N 8 5 | TRUTH
+N 10 1 9 | EQT_INTRO
+e 8 7
+N 18 1 7 56 | BOTH
+e 6 9
+e 57 1
+N 27 58 | EQ_T
+b 5 7 | fun
+c 30 =
+e 46 10
+e 59 60
+e 61 10
+N 32 62 | I_THM
+c 1 I
+e 63 5
+e 6 64
+e 65 5
+N 34 66 | I_T
+b 6 0 | fun
+b 6 31 | fun
+c 32 =
+f 10 60
+e 67 68
+e 69 11
+N 35 70 | I_ABS
+N 39 5 | TRUTH_AGAIN
+N 69 44 | ETA
+e 69 46
+N 71 71 | I_ETA
+b 16 18 | fun
+c 33 =
+c 17 one_ABS
+c 18 one_REP
+v 16 a
+e 74 75
+e 73 76
+e 72 77
+e 78 75
+N 81 79 | one_ABS_REP
+c 21 copy_REP
+c 20 copy_ABS
+e 81 50
+e 80 82
+e 59 83
+e 84 50
+N 102 85 | COPY
+f 10 50
+e 67 86
+e 87 86
+N 104 88 | CONSTANT
+b 5 6 | fun
+b 34 0 | fun
+b 34 35 | fun
+c 36 =
+f 50 86
+e 89 90
+e 91 90
+N 107 92 | CONSTANTS
+b 24 0 | fun
+b 24 37 | fun
+c 38 =
+c 25 first_ABS
+c 26 first_REP
+v 24 a
+e 95 96
+e 94 97
+e 93 98
+e 99 96
+N 109 100 | first_ABS_REP
+b 27 0 | fun
+b 27 39 | fun
+c 40 =
+c 28 all_ABS
+c 29 all_REP
+v 27 a
+e 103 104
+e 102 105
+e 101 106
+e 107 104
+N 111 108 | all_ABS_REP

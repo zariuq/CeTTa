@@ -1,0 +1,147 @@
+Checking theorems of HOL Light by the definition of HOL Light's logic
+=====================================================================
+
+  cetta --no-results --lang petta tools/check_hol_light.metta \
+        [--budget N] PROGRAM FILE...
+
+FILE is a record of theorems of HOL Light with their proofs. HOL Light itself
+keeps no proofs. So it is run once with a kernel that writes down each inference
+that it performs, and then the ones that a theorem with a name rests on are
+written as proofs:
+
+  python3 -B tests/tcalc/libraries/hol_light_record.py HOL_LIGHT INFERENCES
+  python3 -B tests/tcalc/libraries/hol_light_proofs.py INFERENCES FILE
+
+HOL_LIGHT is the directory of a built HOL Light. With a file of OCaml as a third
+argument, only the kernel is loaded and then this file. Nothing of this is
+trusted. If a step were left out or said something else, the record would be
+refused.
+
+PROGRAM is the definition of HOL Light's logic, compiled to a program of
+Transform: make proof-checkers writes it to runtime/checkers/hol_light.tcalc.
+The definition is a list of ten inferences, langdef/hol_light/HOLLogic.module
+(theory HOL). Every step of a proof is checked by this program. The machine that
+runs it has no rule of HOL Light, so another definition gives another checker.
+
+What is asked
+-------------
+
+lib/hol_light_source.metta reads the record line by line and says what each line
+means. Types, terms and theorems have numbers, and the lines behind mention them
+by these numbers. lib/hol_light_session.metta puts the lines to a session of the
+calculus, one after the other:
+
+  b a v c t  is this a type, a type variable, a variable, a constant or a term?
+  p          a theorem with its proof: is each step an inference of the logic
+             from the steps and the theorems that it names, and does the last
+             one show the theorem? If so, the theorem is told for the later
+             lines
+  d          a constant is told with its type, and the theorem that it equals
+             its value, if the constant is new, the value has this type, has no
+             free variable and does not mention the constant, and all its type
+             variables stand in the type of the constant
+  w          a type is told with its two functions, and the two theorems about
+             them, if the three names are new and an earlier theorem without
+             hypotheses says P x, where P has no free variable. The type takes
+             the type variables of P
+  k y        a constant or a type is told that nothing defines, if it is new
+  x          an axiom is told, if it is one of HOL Light's three, and the
+             constants in it are defined as HOL Light defines them
+  n          a theorem gets a name, if it is there and nothing has the name yet
+  g          the record goes on in a new session, in which only the theorems on
+             this line are told again, so that a long record needs less memory
+  z          the record ends here, and has so many lines
+
+These are the conditions of HOL Light's own kernel, fusion.ml. In two places a
+record can say more than the kernel does: BETA is asked for any argument and
+not only for the bound variable, and a proof can use a variable that its theorem
+does not have, since every type has a value.
+
+What is not looked at
+---------------------
+
+The names of variables and of type variables are for a reader only. Two terms
+that differ in the names of bound variables are one term here, as they are for
+HOL Light's inferences, and the record has no such names.
+
+That FILE has all theorems of a library, and under the names that they have
+there, is not known here. An inference that no theorem with a name rests on is
+not in FILE. So whoever wants to know what a record shows has to read its
+definitions and what its theorems say in FILE.
+
+What a verdict means
+--------------------
+
+There is one line for each file, whatever the names in it are: a character that
+is not printable is written as its escape.
+
+  (FILE (Checked VERDICT (asked M) (theorems T) (axioms NAMES)
+                 (definitions D) (type-definitions W) (declared NAMES)))
+
+T theorems have a name, and have a proof that was checked or are told by a
+definition. All of them rest on these axioms and on the D + W definitions. What
+is declared are the types and the constants that nothing defines. The exit
+status is that of the worst line:
+
+  0  (Accepted N)              all N lines are right
+
+  1  (Refused LINE WHY)        this line is wrong. WHY is
+     (NotAdmitted (ProofOf ID))
+                               the steps do not show the theorem ID
+     (NotAdmitted (Axiom NAME))
+                               this is not HOL Light's axiom
+     (NotHolLights HEAD)       the axiom mentions something that is not defined
+                               as in HOL Light
+     (NotFormed WHY)           something is no type or no term of the logic, or
+                               a definition breaks one of its conditions
+     (NotInOrder WHY)          something is mentioned that does not stand
+                               before, or something new has a name that is taken
+     NoEnd, (NotTheEnd N)      the record is cut off
+                               Any other WHY comes from the reader too:
+                               lib/hol_light_session.metta lists them
+
+  2  Nothing is known about the line:
+     (Limit LINE NAME)         a proof met a limit. With budget a larger
+                               --budget can help
+     (Undecided LINE WHY)      the program has no answer to this line
+     (NotRead LINE (Arity N))  a type of more than 1000 arguments is declared,
+                               which is not read here
+
+  3  There is no verdict:
+     (NoProgram WHY)           PROGRAM is no program for this logic
+     (NoFile FILE WHY)         FILE cannot be read
+     (NoAnswer LINE)           the checker itself has no answer for this line.
+                               NoAnswer alone: it has none for the file
+
+Status 1 is a refusal only if its line is there: cetta ends with 1, too, when it
+cannot write its output or cannot read the command.
+
+What a verdict rests on
+-----------------------
+
+On the definition; on its compilation; on the machine that runs programs of
+Transform; and on the reader and lib/hol_light_session.metta, which puts the
+lines as questions, tells what was answered, and has the conditions for
+definitions, type definitions and axioms. What it shares with the programs for
+other provers is lib/checker_session.metta.
+
+Performance
+-----------
+
+The core library of HOL Light is all that it loads when it starts. It has 3,001
+theorems with a name, 263 definitions, 19 type definitions and the three axioms.
+FILE has 336 MB then, with 1,128,609 proofs of 11,652,106 steps. To check it
+takes 1,525 G instructions and 226 s. This is 4,500 instructions for a byte, for
+small parts of the library, too.
+
+The program holds up to 5,300 MiB for this, since it keeps every term of the
+proofs until the end. So the machine should have 6 GB of memory for it. Where it
+has less, a part goes to its swap space. Where the program may not take as much,
+it ends with (Limit LINE memory), with a limit of 2 GB for example.
+
+HOL Light needs 19 minutes to write its inferences. To write FILE from them
+takes hol_light_proofs.py 180 s and less than 3 GB.
+
+make test-hol_light-computed-kernel tests all of it, and
+make test-tcalc-hol-library HOL_LIGHT_ROOT=DIRECTORY checks the library of a
+built HOL Light.

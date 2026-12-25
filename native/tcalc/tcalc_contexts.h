@@ -32,6 +32,7 @@ struct tc_context {
   bool distinct;                /* every binding binds a name, and no two of them the same one */
   uint32_t number;              /* from 1, greater than that of `outer` */
   bool closed;                  /* no term has an unknown or a loose index */
+  bool sorts_of_terms;          /* each binding gives its name a sort of terms */
 };
 
 /* The table keeps its assumptions by the numbers of their terms. It must be

@@ -21,6 +21,10 @@ TcNames *tc_names_new(TcTerms *terms, TcNumbers *numbers);
 void tc_names_free(TcNames *names);
 
 TcNumberSet tc_names_of(TcNames *names, TcTerm term);
+/* Whether each name of the term is less than this number. */
+bool tc_names_before(TcNames *names, TcTerm term, uint32_t end);
+/* Whether this holds for each name of the term from the first one on. */
+bool tc_names_visit(TcNames *names, TcTerm term, uint32_t first, bool (*holds)(uint32_t name, void *data), void *data);
 /* The term with the rank of each name in its place. Zero if the set does not
  * have a name of the term, or without memory for it. */
 TcTerm tc_names_ranked(TcNames *names, TcNumberSet set, TcTerm term);

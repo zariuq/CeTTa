@@ -1,2 +1,7 @@
 [(((kept 1) (Bindings (($a kept)) ()))), (((kept 2) (Bindings (($a kept)) ())))]
 [(((pair 8 9) (Bindings (($a 8) ($b 9)) ())))]
+[(((pair 8 9) (Bindings (($a 8) ($b 9)) ())))]
+[(((pair 8 9) (Bindings (($a 8) ($b 9)) ())))]
+[(((one 8) (Bindings (($a 8) ($b 9)) ())))]
+[((1 (Bindings (($c a)) ()))), ((2 (Bindings (($c a)) ())))]
+[(((at 1) (Bindings (($a 1)) ()))), (((at 2) (Bindings (($a 2)) ())))]

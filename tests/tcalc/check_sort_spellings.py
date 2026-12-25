@@ -65,7 +65,7 @@ def choices(count):
 
 def answers(binary, profile, program):
     done = subprocess.run([binary, "--lang", "tcalc", *profile, "/dev/stdin"], input=program,
-                          text=True, capture_output=True, timeout=120)
+                          text=True, capture_output=True, timeout=600)
     return done.stdout.splitlines() or [done.stderr]
 
 

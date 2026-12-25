@@ -565,8 +565,9 @@ static void check_recycled_terms(void) {
     uint32_t known = tr_symbol(judgments, "First", 1);
     size_t extent = 0;
     for (int round = 0; round < 6; ++round) {
-        /* An odd round makes other terms in the same order as an even one. */
+        /* An odd round makes other terms in the same order as an even one, behind one more. */
         bool odd = round % 2;
+        if (odd) tc_symbol(terms, "z", 1);
         const char *name = odd ? "Second" : "First";
         TcTerm a = tc_symbol(terms, "a", 1), b = tc_symbol(terms, "b", 1);
         TcTerm x = odd ? b : a, y = odd ? a : b;
@@ -586,6 +587,16 @@ static void check_recycled_terms(void) {
         assert(tr_term_arg(judgments, read, 0) == stated && tr_term_arg(judgments, read, 1) == y);
         assert(tr_app(judgments, known, &x) == pair_of(terms, "First", x, 0));
 
+        /* Each round has a tuple with more fields. Its name is written where the first of them is a symbol. */
+        TcTerm fields[] = {tc_symbol(terms, ",", 1), a, x, y, x, y, x, y, x};
+        uint32_t width = (uint32_t)round + 2;
+        TcTerm written = tc_expression(terms, fields, width + 1);
+        fields[1] = stated;
+        read = tr_term_of(judgments, tc_expression(terms, fields + 1, width));
+        assert(tr_term_arity(judgments, read) == width);
+        fields[1] = a;
+        assert(tr_app(judgments, tr_term_symbol(judgments, read), fields + 1) == written);
+
         uint32_t total = 0;
         uint64_t fuel = 100000;
         assert(tc_scoped_request(terms, TC_SCOPED_NORMALIZE, chooses, 0, 0, &chosen, &total, &fuel) ==
@@ -598,6 +609,26 @@ static void check_recycled_terms(void) {
         assert(tc_terms_collect(terms, 1, NULL, 0));
     }
     tr_ctx_free(judgments);
+    tc_terms_free(terms);
+}
+
+/* A walk over a term marks what it has met with its number, and after a collection the walks are counted from the
+ * beginning. The first state is one atom, whose last mark is of the third walk. The atom that has its number afterwards is
+ * the third of a state, and the third walk is the first that comes to it. */
+static void check_marks_of_walks(void) {
+    TcTerms *terms = tc_terms_new();
+    for (int round = 0; round < 2; ++round) {
+        const char *name = round ? "Third" : "Alone";
+        TcTerm a = tc_symbol(terms, "a", 1);
+        TcTerm state[] = {pair_of(terms, "First", a, 0), pair_of(terms, "Second", a, 0), pair_of(terms, name, tc_unknown(terms, 1), 0)};
+        size_t first = round ? 0 : 2, count = 0, renamed = 0;
+        TcTerm *key = tc_canonical_key(terms, state + first, 3 - first, TC_STORE_MULTISET, &count);
+        assert(key && count == 3 - first);
+        for (size_t i = 0; i < count; ++i) renamed += key[i] == pair_of(terms, name, tc_unknown(terms, 0), 0);
+        assert(renamed == 1);
+        free(key);
+        assert(tc_terms_collect(terms, 1, NULL, 0));
+    }
     tc_terms_free(terms);
 }
 
@@ -800,6 +831,51 @@ static void check_residuals(void) {
     tr_ctx_free(ctx);
 }
 
+static tr_term term_of(tr_ctx *ctx, const char *name, tr_term first, tr_term second) {
+    return tr_app(ctx, tr_symbol(ctx, name, second ? 2 : 1), (tr_term[]){first, second});
+}
+
+static tr_verdict tells(tr_state *s, tr_term left, tr_term right) {
+    return tr_fire(s, &(tr_firing){.tells = &(tr_eq){left, right}, .ntells = 1}, NULL);
+}
+
+/* What `tr_state_visit_terms` visits is all that a state has to keep: the values of its unknowns, the equations that hold
+ * in it, what has to stay apart, and the atoms. So it says the same when other terms have the numbers of the rest. */
+static bool keep_term(tr_term term, void *kept) { return tc_retain_term(kept, term); }
+static bool keep_state(TcRetainer *kept, const void *state) { return tr_state_visit_terms(state, keep_term, kept); }
+
+static void check_kept_state(void) {
+    for (int turn = 0; turn < 2; ++turn) {
+        tr_ctx *ctx = tr_ctx_new();
+        TcTerms *terms = tr_ctx_table(ctx);
+        tr_state *s = tr_state_new(ctx);
+        tr_state_set_backend(s, TR_BACKEND_C);
+        tr_term vars[3];
+        assert(tr_fire(s, &(tr_firing){.locals = 3}, &(tr_result){.locals = vars}) == TR_ADMITTED);
+        tr_term a = tr_const(ctx, "a"), apart = term_of(ctx, "apart", a, 0);
+        tr_eq told = {vars[0], term_of(ctx, "value", a, vars[1])}, forbidden = {vars[2], apart};
+        tr_make made = {.label = term_of(ctx, "atom", a, vars[1])};
+        assert(tr_fire(s, &(tr_firing){.tells = &told, .ntells = 1, .apart = &forbidden, .napart = 1, .makes = &made, .nmakes = 1},
+                       NULL) == TR_ADMITTED);
+        tr_state_add_bubble_eq(s, term_of(ctx, "left", a, 0), term_of(ctx, "right", a, 0));
+        size_t before = terms->nodes;
+        if (turn) {
+            assert(tc_terms_collect_from(terms, 1, keep_state, s));
+            for (int i = 0; terms->nodes < 2 * before; ++i) term_of(ctx, i % 2 ? "other" : "others", tr_code(ctx, i), 0);
+        }
+        a = tr_const(ctx, "a");
+        apart = term_of(ctx, "apart", a, 0);
+        tr_term value = term_of(ctx, "value", a, tr_var(ctx, 1)), label;
+        assert(tr_resolve(s, tr_var(ctx, 0)) == value);
+        assert(tr_next_present(s, 0, &label) && tr_resolve(s, label) == term_of(ctx, "atom", a, tr_var(ctx, 1)));
+        assert(tells(s, tr_var(ctx, 2), apart) == TR_REFUSED && tells(s, tr_var(ctx, 2), a) == TR_ADMITTED);
+        assert(tells(s, term_of(ctx, "left", a, 0), apart) == TR_REFUSED);
+        assert(tells(s, term_of(ctx, "left", a, 0), term_of(ctx, "right", a, 0)) == TR_ADMITTED);
+        tr_state_free(s);
+        tr_ctx_free(ctx);
+    }
+}
+
 static TcTerm atom(TcTerms *terms, const char *name) {
     return tc_symbol(terms, name, strlen(name));
 }
@@ -968,7 +1044,15 @@ static void check_functional_calls(void) {
         "(successors T (Open (x. x) (A)))",
         "(result-sort root T) (result-sort A T)\n"
         "(rewrite loop (at T (root) ~> (A) (when (step T (root) (A)))))\n"
-        "(rewrite base (at T (root) ~> (A))) (successors T (root))"
+        "(rewrite base (at T (root) ~> (A))) (successors T (root))",
+        /* Both rules apply: their sort is one, written in two ways. */
+        "(native-binder lam) (result-sort \"T\" \"Sort\") (result-sort \"U\" \"Sort\")\n"
+        "(telescope \"f\" (Pi \"Sort\" (A. (result (Arrow A \"U\")))))\n"
+        "(telescope \"g\" (Pi \"Sort\" (A. (result (Arrow A \"U\")))))\n"
+        "(telescope \"h\" (Pi \"Sort\" (A. (result (Arrow A \"U\")))))\n"
+        "(rewrite a (at (Arrow $A \"U\") (\"f\" $A) ~> (\"g\" $A)))\n"
+        "(rewrite b (at (Arrow \"T\" \"U\") (\"f\" (\"T\")) ~> (\"h\" (\"T\"))))\n"
+        "(successors (Arrow \"T\" \"U\") (\"f\" (\"T\")))"
     };
     for (size_t i = 0; i < sizeof(programs)/sizeof(*programs); ++i) {
         TcTerms *t = tc_terms_new();
@@ -983,7 +1067,7 @@ static void check_functional_calls(void) {
         assert(plan);
         tc_functional_share(plan);
         TcCheckedCall answer = tc_functional_call(plan, &how, NULL, 0, d.goal.sort, d.goal.source, &remaining);
-        if (i == 1) {
+        if (i == 1 || i == 4) {
             assert(answer.status == TC_CALL_AMBIGUOUS && !answer.value && !answer.claim);
         } else {
             assert(answer.status == TC_CALL_CHECKED && answer.searched == (i >= 2));
@@ -2083,10 +2167,12 @@ int main(void) {
     check_functional_calls();
     check_functional_snapshots();
     check_recycled_terms();
+    check_marks_of_walks();
     check_local_closure();
     check_scoped_verdicts();
     check_scoped_laws();
     check_residuals();
+    check_kept_state();
     check_name_levels();
     check_names_in_values();
     check_read_ordinals();

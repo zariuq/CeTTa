@@ -6,7 +6,8 @@
 ; its parts mean), and it is the exit status too:
 ;   0   all that the file declares is admitted
 ;   1   a declaration is refused, by the reader of the file or by the program
-;   2   a question met a limit, which has its name in the verdict: nothing is known about the file
+;   2   a question is not decided: it met a limit, or its search ended without a proof and does not
+;       show that there is none. Nothing is known about the file
 ;   3   there is no verdict: the file cannot be read to its end, or PROGRAM is no such program
 ; If the file is admitted, there is one more line for each NAME, with the axioms on which this
 ; constant rests. The options are
@@ -24,12 +25,12 @@
        (case (str:string->number (check-lean:text $n))
          (((Error $_call $_why) (check-lean:usage))
           ($budget
-           (let $_budget (change-state! &lean-session:budget $budget) (check-lean:main $more))))))
+           (let $_budget (change-state! &checker:budget $budget) (check-lean:main $more))))))
       ((cons $program (cons $file $names))
        (let* (($receiver (if (== $names ()) Session (Axioms Session)))
               ($definition (check-lean:text $program)) ($export (check-lean:text $file))
               ($checked (lean-session:check $receiver $definition $export))
-              ($_said (println! $checked))
+              ($_said (check-lean:say $checked))
               ((Checked $verdict $_asked $_computed $_axioms $_aside) $checked)
               ($_rests (case $verdict (((Stated $_n) (check-lean:axioms $names)) ($_ true)))))
          (check-lean:status $verdict)))
@@ -39,17 +40,20 @@
 (= (check-lean:status $verdict)
    (case $verdict
      (((Stated $_n) 0)
-      ((Refused $_n $_line (Limit $_sentence $_name)) 2)
-      ((Refused $_n $_line (NoAnswer $_sentence $_why)) 3)
-      ((Refused $_n $_line (NoProgram $_why)) 3)
       ((Refused $_n $_line $_why) 1)
+      ((Undecided $_n $_line (NoAnswer $_sentence $_why)) 3)
+      ((Undecided $_n $_line (NoProgram $_why)) 3)
+      ((Undecided $_n $_line $_why) 2)
       ($_ 3))))
 (= (check-lean:axioms $names)
    (case $names
      ((() true)
       ((cons $name $more)
-       (let* (($text (check-lean:text $name)) ($rests (axioms:of $text)) ($_said (println! $rests)))
+       (let* (($text (check-lean:text $name)) ($rests (axioms:of $text)) ($_said (check-lean:say $rests)))
          (check-lean:axioms $more))))))
+; What is said takes one line, whatever the names of the file are.
+(= (check-lean:say $atom)
+   (let $line (checker:line $atom) (system:write stdout (str:concat $line "\n"))))
 ; An argument is a symbol.
 (= (check-lean:text $argument) (str:concat $argument ""))
 !(let $status (check-lean:main (system:args)) (system:exit $status))

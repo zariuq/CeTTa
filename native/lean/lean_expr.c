@@ -461,8 +461,7 @@ void lean_destroy(LeanKernel *k) {
 }
 
 bool lean_install(LeanKernel *k, const LeanDecl *decl) {
-    if (!decl->name || decl->name == k->anonymous || lean_find(k, decl->name))
-        return lean_fail(k, LEAN_REFUSE, "duplicate or anonymous declaration");
+    if (!decl->name || lean_find(k, decl->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     lean_end_evaluation(k);
     if (!lean_reserve(k, (void **)&k->decls, &k->capacity, k->count + 1, sizeof(*decl)))
         return false;

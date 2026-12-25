@@ -1,0 +1,21 @@
+; An operation's truth value is the program's own True or False: it equals
+; them, selects a branch, matches an arm and is found among other values,
+; whichever part of a function's body computes it.
+(= (is-nan $x) (isnan-math $x))
+(= (compared $x) (== (isnan-math $x) False))
+(= (compared-true $x) (== (isnan-math $x) True))
+(= (extent $x) (case (isinf-math $x) ((True infinite) (False finite))))
+(= (chosen $x) (if (isnan-math $x) nan number))
+(= (distinct $x) (length (unique-atom ((isnan-math $x) False))))
+(= (tagged $x) (tag (isnan-math $x)))
+!(is-nan 7)
+!(compared 7)
+!(compared-true 7)
+!(extent 7)
+!(extent inf)
+!(chosen 7)
+!(distinct 7)
+!(== (tagged 7) (tag False))
+!(== (tagged 7) (tag True))
+!(is-member (is-nan 7) (True False))
+!(filter-atom (1 2.5) isnan-math)

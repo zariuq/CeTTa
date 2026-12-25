@@ -178,12 +178,15 @@ Module LeanComputation {
       near(Expr) -> (Expr, Expr);                         -- e ≡ w : T, where only opening goes on from w
       opened(Expr) -> (Expr, Expr);                       -- e ≡ d : T, with the value of the head of e
       stepped(Expr) -> (Expr, Expr);                      -- e ≡ w : T, opened once
+      unfolded(Expr) -> (Expr, Expr);                     -- the same, by its definition where the head computes
       followed(Expr) -> (Expr, Expr);                     -- e ≡ w : T, opened until nothing can be opened
       head(Expr) -> (Expr, Expr);                         -- e ≡ w : T, where nothing can be opened
       typehead(Expr) -> (Expr, Level);                    -- A ≡ W : Sort u, and the same of W
       rank(Expr) -> (Rank);                               -- forms, which claim nothing
       before(Rank, Rank);
       open(Rank);
+      late(Rank, Rank);                                   -- the first of two heads is opened as well, when all
+                                                          -- else takes long
       stuck(Expr);
       active(Expr);
       closed(Expr);                                       -- every variable in it has a value
@@ -192,6 +195,7 @@ Module LeanComputation {
       asproduct(Expr) -> (Expr, Expr -> Expr);            -- pi A B, read apart
       unitlike(Expr);                                     -- W, where all x and y of the type W are equal
       units(Expr);                                        -- a form: a constructor of proofs and of such elements
+      natural(Head) -> (Expr, Expr, Expr);                -- the numbers of h, and the successor is a function on them
 
       convertible(Expr, Expr) -> (Level);                 -- A ≡ B : Sort u
       agree(Expr, Expr);                                  -- A and B are one term, or A ≡ B : Sort u for some u
@@ -282,6 +286,8 @@ Module LeanComputation {
       OpenForemost . |- open((Foremost));
       OpenHeight . n:Digits |- open((Height n));
       OpenOperating . n:Digits |- open((Operating n));
+      LateBehind . r:Rank, s:Rank | before(s, r), open(r) |- late(r, s);
+      LateOperating . n:Digits, s:Rank |- late((Operating n), s);
 
       -- Equal types.
       SameType . A:Expr, u:Level | sorted(A, u) |- convertible(A, A, u);
@@ -322,9 +328,6 @@ Module LeanComputation {
         |- differ(f, g, "lean:pi"(A, ^x.?B[x]));
       AtUnits . e:Expr, f:Expr, W:Expr, E:Expr, F:Expr |
         unitlike(W), type(e, E), agree(E, W), type(f, F), agree(F, W) |- differ(e, f, W);
-      AtOther . e:Expr, f:Expr, W:Expr, v:Expr, w:Expr, S:Expr, R:Expr, Q:Expr |
-        stuck(W), near(e, v, S), near(f, w, R), meets(v, w, Q), agree(S, W), agree(R, W), agree(Q, W)
-        |- differ(e, f, W);
 
       -- Two terms are equal when their parts are.  If they are not, or if the heads differ, the one
       -- whose head comes first is opened, or both.
@@ -342,6 +345,12 @@ Module LeanComputation {
       MeetsBoth . e:Expr, f:Expr, r:Rank, v:Expr, w:Expr, S:Expr, T:Expr, Q:Expr |
         rank(e, r), rank(f, r), open(r), stepped(e, v, S), stepped(f, w, T), meets(v, w, Q),
         agree(Q, S), agree(Q, T) |- meets(e, f, S);
+      -- Where that takes long, the other head may be opened first, for the heights are only hints, and a
+      -- function that computes by its definition, for its arguments may be out of reach.
+      MeetsFirstLate . e:Expr, f:Expr, r:Rank, s:Rank, w:Expr, T:Expr, Q:Expr |
+        rank(e, r), rank(f, s), late(r, s), unfolded(e, w, T), meets(w, f, Q), agree(Q, T) |- meets(e, f, T);
+      MeetsSecondLate . e:Expr, f:Expr, r:Rank, s:Rank, w:Expr, T:Expr, Q:Expr |
+        rank(e, r), rank(f, s), late(s, r), unfolded(f, w, T), meets(e, w, Q), agree(Q, T) |- meets(e, f, T);
 
       NeutralSame . e:Expr, T:Expr | type(e, T) |- neutral(e, e, T);
       NeutralConstant . h:Head, k:Head, T:Expr, V:Value |
@@ -563,7 +572,7 @@ Module LeanComputation {
           n:Digits, m:Digits, Q:Expr |
         near(f, (Const (ConstructorOf (Member h (First)) (Next (First)))), S),
         numerals(h, N, Z, (Const (ConstructorOf (Member h (First)) (Next (First))))),
-        applies(f, a, S, A, ^x.?B[x]), closed(a), head(a, "lean:lit"((Number h n)), Q), agree(Q, N),
+        applies(f, a, S, A, ^x.?B[x]), closed(a), head(a, "lean:lit"((Number h n)), Q), agree(Q, A),
         following(n, m), agree(N, ?B[a])
         |- opened("lean:app"(f, a), "lean:lit"((Number h m)), ?B[a]);
 
@@ -572,19 +581,10 @@ Module LeanComputation {
       SuitsFunction . A:Expr, L:Expr -> Expr, T:Expr -> Expr, u:Level, k:Place |
         sorted(A, u), fresh x:Expr with declared(x, A) in { suits(?L[x], ?T[x], k) }
         |- suits("lean:lam"(A, ^x.?L[x]), "lean:pi"(A, ^x.?T[x]), (Next k));
-      SuitsDomain . D:Expr, A:Expr, L:Expr -> Expr, T:Expr -> Expr, u:Level, v:Level, k:Place |
-        [Expr] D /= A, convertible(D, A, u),
-        fresh x:Expr with declared(x, D) in { suits(?L[x], ?T[x], k), sorted(?T[x], v) }
-        |- suits("lean:lam"(D, ^x.?L[x]), "lean:pi"(A, ^x.?T[x]), (Next k));
-      SuitsHidden . D:Expr, L:Expr -> Expr, T:Expr, A:Expr, B:Expr -> Expr, u:Level, k:Place |
-        active(T), typehead(T, "lean:pi"(A, ^x.?B[x]), u),
-        suits("lean:lam"(D, ^x.?L[x]), "lean:pi"(A, ^x.?B[x]), k)
-        |- suits("lean:lam"(D, ^x.?L[x]), T, (First));
       SuitsPlain . e:Expr, S:Expr, T:Expr |
         nonfunction(e), type(e, S), agree(S, T) |- suits(e, T, (First));
       PlainStuck . e:Expr | stuck(e) |- nonfunction(e);
       PlainValued . x:Expr, v:Expr, T:Expr | valued(x, v, T) |- nonfunction(x);
-      PlainLet . v:Expr, A:Expr, b:Expr -> Expr |- nonfunction("lean:let"(v, A, ^x.?b[x]));
       PlainProduct . A:Expr, b:Expr -> Expr |- nonfunction("lean:pi"(A, ^x.?b[x]));
       PlainSort . l:Level |- nonfunction("lean:sort"(l));
       PlainLiteral . l:Literal |- nonfunction("lean:lit"(l));
@@ -658,6 +658,11 @@ Module LeanComputation {
       OpenedCall . f:Expr, a:Expr, D:Expr, L:Expr -> Expr, A:Expr, B:Expr -> Expr, C:Expr, k:Place |
         function(f, D, ^x.?L[x], A, ^x.?B[x], k), type(a, C), agree(C, D)
         |- opened("lean:app"(f, a), ?L[a], ?B[a]);
+      Unfolded . f:Expr, a:Expr, D:Expr, L:Expr -> Expr, A:Expr, B:Expr -> Expr, C:Expr, w:Expr, R:Expr,
+          k:Place |
+        function(f, D, ^x.?L[x], A, ^x.?B[x], k), type(a, C), agree(C, D), near(?L[a], w, R), agree(R, ?B[a])
+        |- unfolded("lean:app"(f, a), w, ?B[a]);
+      UnfoldedOther . e:Expr, w:Expr, T:Expr | stepped(e, w, T) |- unfolded(e, w, T);
       OpenedApplication . f:Expr, a:Expr, g:Expr, S:Expr, A:Expr, B:Expr -> Expr |
         opened(f, g, S), applies(f, a, S, A, ^x.?B[x])
         |- opened("lean:app"(f, a), "lean:app"(g, a), ?B[a]);
@@ -756,9 +761,6 @@ Module LeanComputation {
         |- computes(h, (Gcd), f);
 
       ReplacedHere . s:Expr |- replaced(s, s, ^b.b);
-      ReplacedBoth . s:Expr, f:Expr, a:Expr, F:Expr -> Expr, A:Expr -> Expr |
-        replaced(s, f, ^b.?F[b]), replaced(s, a, ^b.?A[b])
-        |- replaced(s, "lean:app"(f, a), ^b."lean:app"(?F[b], ?A[b]));
       ReplacedFunction . s:Expr, f:Expr, a:Expr, F:Expr -> Expr |
         replaced(s, f, ^b.?F[b]) |- replaced(s, "lean:app"(f, a), ^b."lean:app"(?F[b], a));
       ReplacedArgument . s:Expr, f:Expr, a:Expr, A:Expr -> Expr |
@@ -836,22 +838,6 @@ Module LeanComputation {
         |- computes(h, (Digitwise i j k), f);
 
       -- The loop of a logarithm is what the head of f x applies to x and x.
-      HalvingsByLoop . h:Head, f:Expr, g:Expr, e:Expr, d:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr,
-          R:Expr -> Expr |
-        numerals(h, N, Z, S), comparison(h, e, B, T, F), helper(h, (Div), d),
-        fresh x:Expr with declared(x, N) in { head("lean:app"(f, x), "lean:app"("lean:app"(g, x), x), ?R[x]) },
-        equal(g, g, "lean:pi"(N, ^n."lean:pi"(N, ^x.N))),
-        fresh x:Expr with declared(x, N) in {
-          equal("lean:app"(f, x), "lean:app"("lean:app"(g, x), x), N),
-          equal("lean:app"("lean:app"(g, Z), x), Z, N),
-          fresh n:Expr with declared(n, N) in {
-            with assumed("lean:app"("lean:app"(e, "lean:app"(S, "lean:app"(S, Z))), x), F, B) in {
-              equal("lean:app"("lean:app"(g, "lean:app"(S, n)), x), Z, N) },
-            with assumed("lean:app"("lean:app"(e, "lean:app"(S, "lean:app"(S, Z))), x), T, B) in {
-              equal("lean:app"("lean:app"(g, "lean:app"(S, n)), x),
-                "lean:app"(S, "lean:app"("lean:app"(g, n),
-                  "lean:app"("lean:app"(d, x), "lean:app"(S, "lean:app"(S, Z))))), N) } } }
-        |- computes(h, (Log), f);
 
       -- A declaration of texts, whose type K has the element x of a hint.
       TextsWithSample . p:Policy, h:Head, N:Expr, Z:Expr, S:Expr, A:Expr, L:Expr, M:Expr, K:Expr, f:Expr, e:Expr,
@@ -870,11 +856,13 @@ Module LeanComputation {
         |- built(a, w, T);
 
       -- A number and a constructor.
+      Natural . h:Head, N:Expr, Z:Expr, S:Expr, F:Expr |
+        numerals(h, N, Z, S), type(S, F), agree(F, "lean:pi"(N, ^n.N)) |- natural(h, N, Z, S);
       NeutralNext . h:Head, m:Digits, n:Digits, N:Expr, Z:Expr, S:Expr, b:Expr |
-        previous(m, n), numerals(h, N, Z, S), equal("lean:lit"((Number h n)), b, N)
+        previous(m, n), natural(h, N, Z, S), equal("lean:lit"((Number h n)), b, N)
         |- neutral("lean:lit"((Number h m)), "lean:app"(S, b), N);
       NextNeutral . h:Head, m:Digits, n:Digits, N:Expr, Z:Expr, S:Expr, b:Expr |
-        previous(m, n), numerals(h, N, Z, S), equal(b, "lean:lit"((Number h n)), N)
+        previous(m, n), natural(h, N, Z, S), equal(b, "lean:lit"((Number h n)), N)
         |- neutral("lean:app"(S, b), "lean:lit"((Number h m)), N);
       NeutralZero . h:Head, N:Expr, Z:Expr, S:Expr |
         numerals(h, N, Z, S) |- neutral("lean:lit"((Number h (Zero))), Z, N);
@@ -923,28 +911,27 @@ Module LeanComputation {
         typehead(Q, W, u),
         structure(W, c, k, z, b, C), part(c, k, e, n, (First), C, A)
         |- neutral((Field c k n e), (Field c k n f), A);
-      NeutralSettled . c:Name, k:Place, n:Place, e:Expr, f:Expr, Q:Expr, W:Expr, A:Expr, z:Eta, b:Expr, C:Expr,
-          u:Level |
-        [Expr] e /= f, rank((Field c k n e), (Settled)), rank((Field c k n f), (Settled)),
-        type(e, Q), typehead(Q, W, u), equal(e, f, W),
-        structure(W, c, k, z, b, C), part(c, k, e, n, (First), C, A)
-        |- neutral((Field c k n e), (Field c k n f), A);
       RankOfField . c:Name, k:Place, n:Place, e:Expr, a:Expr, A:Expr |
         opened((Field c k n e), a, A) |- rank((Field c k n e), (Foremost));
       RankOfApplication . f:Expr, a:Expr, r:Rank | rank(f, r) |- rank("lean:app"(f, a), r);
       RankOfOther . e:Expr |- rank(e, (Settled));
 
-      -- An element of a structure with eta is equal to a constructor when its fields are.  Elsewhere
-      -- two elements are equal only part by part, or because all are.
+      -- Elements of a type of data are equal when their values are.  An element of a structure with eta is
+      -- equal to a constructor when its fields are.  Elsewhere two elements are equal only part by part, or
+      -- because all are.
+      AtData . e:Expr, f:Expr, W:Expr, v:Expr, w:Expr |
+        way(e, f, W, (Asked), (Computed v w)), alike(v, w, W) |- differ(e, f, W);
+      AtMet . e:Expr, f:Expr, W:Expr | way(e, f, W, (Asked), (Met)) |- differ(e, f, W);
+      AtOther . e:Expr, f:Expr, W:Expr | way(e, f, W, (Asked), (Compared)), met(e, f, W) |- differ(e, f, W);
       AtConstructor . e:Expr, f:Expr, W:Expr, c:Name, k:Place, b:Expr, C:Expr, v:Expr, w:Expr, E:Expr, F:Expr,
           Q:Expr |
-        structure(W, c, k, (WithEta), b, C),
+        way(e, f, W, (Asked), (Compared)), structure(W, c, k, (WithEta), b, C),
         head(e, v, E), constructed(v), agree(E, W), type(f, F), agree(F, W),
         rebuilt(W, c, k, f, (First), C, b, w), neutral(v, w, Q), agree(Q, W)
         |- differ(e, f, W);
       BesideConstructor . e:Expr, f:Expr, W:Expr, c:Name, k:Place, b:Expr, C:Expr, v:Expr, w:Expr, E:Expr, F:Expr,
           Q:Expr |
-        structure(W, c, k, (WithEta), b, C),
+        way(e, f, W, (Asked), (Compared)), structure(W, c, k, (WithEta), b, C),
         head(f, w, F), constructed(w), agree(F, W), type(e, E), agree(E, W),
         rebuilt(W, c, k, e, (First), C, b, v), neutral(v, w, Q), agree(Q, W)
         |- differ(e, f, W);
@@ -1039,24 +1026,313 @@ Module LeanComputation {
     }
   }
 
-  -- What a type shows when it is computed.  The text of a declaration of types shows the indices of
-  -- each type, the universe in which it ends, and of what each field of a constructor is a function.
-  -- A file may hide these behind a definition or behind a function at an argument.  They are
-  -- computed here, and a text that is written with them is judged like every other text.
-  Theory Shapes() {
+  -- Programs.  A closed term of a type of data is computed by codes.  A code says what a closed
+  -- function does with its arguments.  It is found once, at variables, where the types of all
+  -- parts are known, and a call is an instance of it.  So a program that runs asks for no type of
+  -- an argument.
+  --
+  -- A call is a closed function at arguments, and each argument is a call again.  A function is a
+  -- constant or is written with lambdas, and it has no more arguments than its type or its lambdas
+  -- show.  A variable that stands for a function is called like one: it stands for a call that takes
+  -- as many arguments more as its type shows.
+  --
+  -- What is computed is said at the type that goes with the code, because nothing says that two types
+  -- of one term are equal.  The code says the types of the calls that it goes to as these calls have
+  -- them, so the types are compared once, while the code is made.  Where a value is used at another
+  -- type, the two are compared.
+  Theory Evaluation() {
     Computation()
+    Types { Code; Cases; Makers; Standing; Origin; Way; Scope; }
+    Terms {
+      Take . ^x.P:[Expr -> Code] |- "Take" P : Code;      -- a function: P[x] at the argument x
+      Goto . e:Expr, S:Expr |- "Goto" e S : Code;         -- the call e : S
+      Is . w:Expr |- "Is" w : Code;                       -- a value
+      -- Compute t : S and go on with K[F b1 .. bn] : B[u b1 .. bn], where u is the constructor of its value,
+      -- b1 .. bn are the fields, and F is the case for u.  What this gives is an element of B[t].
+      Look . t:Expr, S:Expr, G:Cases, ^h.K:[Expr -> Expr], ^z.B:[Expr -> Expr], ^z.H:[Expr -> Makers]
+        |- "Look" t S G K B H : Code;
+      Operate . h:Head, o:Operation, a:Expr, b:Expr |- "Operate" h o a b : Code;
+      Case . u:Expr, C:Expr, n:Place, F:Expr, G:Cases |- "Case" u C n F G : Cases;    -- F for u : C with n fields
+      NoCase . |- "NoCase" : Cases;
+      -- H[z]: the constructors of the type of data B[z] with the number of their fields.  (NoMaker) says
+      -- nothing, and stands where they are the same for all z.
+      Maker . u:Expr, n:Place, H:Makers |- "Maker" u n H : Makers;
+      NoMaker . |- "NoMaker" : Makers;
+      Each . ^w.H:[Expr -> Makers] |- "Each" H : Makers;    -- with a variable in them
+      -- What stands at the head: something that can be called or is a value, or a recursor or a
+      -- projection that waits for an element.
+      Called . |- "Called" : Standing;
+      Waiting . |- "Waiting" : Standing;
+      -- A closed term of the file, or a call.
+      Asked . |- "Asked" : Origin;
+      Made . |- "Made" : Origin;
+      -- What is known of two elements that are compared: that they are equal, their values, or nothing.
+      Met . |- "Met" : Way;
+      Computed . v:Expr, w:Expr |- "Computed" v w : Way;
+      Compared . |- "Compared" : Way;
+      -- The variables of the functions around a term, the last one first.
+      Under . x:Expr, V:Scope |- "Under" x V : Scope;
+      NoVariable . |- "NoVariable" : Scope;
+    }
     Judgments {
+      proper(Expr) -> (Expr);                             -- in the context: x : A stands for a call that takes the
+                                                          -- arguments that A shows
+
+      -- Forms, which claim nothing: a type of data, whose elements hold no functions; the same or a type of
+      -- proofs; a function from such types to data; a definition at data and proofs, with its type as it is
+      -- written.
+      data(Expr);
+      standing(Expr) -> (Standing);                       -- (Waiting) for a type that waits for an element
+      simple(Constructors);
+      holds(Expr);
+      ordinary(Expr);
+      returning(Expr);
+      goes(Expr) -> (Expr);
+
+      -- e ≡ w : T, computed until a call stands at the head or something waits
+      bare(Expr) -> (Expr, Expr, Standing);
+      exhibits(Expr) -> (Expr, Expr);                     -- the same, where w begins with a constructor
+      seen(Expr, Expr) -> (Expr, Expr, Expr, Expr, Expr); -- as shown, by bare
+      -- Forms: w is K[L] with the functions at its head contracted.  L is a function of the element that w
+      -- waits for and of what stands behind it.
+      framed(Expr) -> (Expr, Expr -> Expr);
+      waited(Expr -> Expr) -> (Expr);                     -- a form: the element for which such a call waits
+      longer(Expr) -> (Expr);                             -- L, with one variable more
+      carried(Expr) -> (Standing);                        -- a form: (Called) for a type of data
+      kept(Expr) -> (Standing);                           -- (Waiting) for a recursor whose elements are no data
+      inner(Expr, Expr -> Expr) -> (Expr);                -- L, with J around its body
+      -- e ≡ c : U, where c is a call that takes as many arguments more as the place says.  The function at
+      -- its head shows their types: in S with the arguments as they stand in c, in U with those of e.  The
+      -- functions in c have no variables: they take those of the scope as arguments.
+      shaped(Expr, Scope, Place) -> (Expr, Expr, Expr);
+      call(Expr, Scope) -> (Expr, Expr, Expr);            -- the same for no argument, and e is computed first
+      -- For a : D, where A is this domain in S: a ≡ c : D, and c takes as many arguments as A shows.
+      passed(Expr, Scope, Expr, Expr) -> (Expr);
+      enclosed(Expr, Scope, Expr) -> (Expr);              -- a : A stands in a function that is written for it
+      joined(Expr, Scope, Place) -> (Expr, Expr);         -- e ≡ c : T, and T shows the types of the arguments
+      -- Forms: a constant that is no recursor; a recursor at arguments; a variable at arguments; a type that
+      -- is no product, whatever the calls are that its variables stand for; how many products a type shows,
+      -- and that it shows so many at least.
+      callable(Head);
+      recurring(Expr);
+      led(Expr);
+      final(Expr);
+      products(Expr) -> (Place);
+      displays(Expr) -> (Expr);                           -- a form: the declared type of a constant, at its arguments
+      showing(Expr, Place);
+      literal(Expr);                                      -- a form
+      finished(Expr);                                     -- a form: a literal or a constructor
+      -- E ≡ E : S, and K[E] is E at variables of the scope.  e ≡ K[g] : T for every g with g ≡ E : S.  The
+      -- place and T as for shaped.
+      closure(Expr, Scope, Place) -> (Expr, Expr, Expr -> Expr, Expr);
+      typed(Expr, Place) -> (Expr);                       -- e ≡ e : T, and T shows so many lambdas of e
+      bound(Expr, Expr) -> (Expr -> Expr);                -- a form: e with a variable where x stands
+
       -- A ≡ B : Sort u, where B is (x1 : A1) -> ... -> W, and W begins with its head and is no product
       telescope(Expr) -> (Expr, Level);
       -- W ≡ B : Sort u, the same for a type W that begins with its head
       telescoped(Expr) -> (Expr, Level);
-      -- C ≡ D : Sort u, where C is (x1 : A1) -> ... -> R as it stands, and D is C with such a telescope
-      -- in the place of each Ai
-      displayed(Expr) -> (Expr, Level);
-      -- a form: B is (x1 : A1) -> ... -> Sort l, with as many variables as the place says
-      counted(Expr) -> (Place, Level);
+
+      sought(Expr, Expr) -> (Place);                      -- a form: below so many lambdas e waits for the variable z
+      searched(Expr, Expr) -> (Standing);                 -- a form: whether it does
+      -- ?b[z] : ?S[z] for each constructor in the place of z : A, where ?S[z] shows as many products as the
+      -- place says
+      cased(Expr, Expr -> Expr, Expr -> Expr, Scope, Place) -> (Cases);
+      listing(Constructors, Head, Place, Head -> Expr, Expr, Expr -> Expr, Expr -> Expr, Scope, Place) -> (Cases);
+      -- The same for the constructor u : C: a function of its fields and its type, the number of the fields,
+      -- and this number with the products.
+      bodied(Expr, Expr, Expr, Expr -> Expr, Expr -> Expr, Place) -> (Expr, Expr, Place, Place);
+      -- What a term of the type ?R[t] does that is K[F b1 .. bn] in each case, with the variables that ?R shows;
+      -- ?H[z] has the constructors behind these domains of ?R[z].
+      ended(Expr -> Expr, Expr -> Makers, Place, Expr, Expr, Cases, Expr -> Expr) -> (Code);
+      -- The constructors of the type of data that stands behind so many domains.
+      makers(Expr, Place) -> (Makers);
+      makings(Constructors, Head, Place, Head -> Expr, Expr) -> (Makers);
+      paired(Expr, Makers, Makers);                      -- of one type at two equal elements: the same constructors
+      closing(Expr, Expr) -> (Place);                     -- R is (x1 : A1) -> ... -> B with so many xi, and B ≡ A
+      lambda(Expr);                                       -- a form: a function that is written
+      looking(Expr);                                      -- a form: a call of one
+      onward(Expr, Expr) -> (Code);                       -- what is done for the call c : T
+      waits(Expr, Expr) -> (Code);
+      fits(Expr, Expr);                                   -- S ≡ T, and both show the same products
+      -- e ≡ c : T, where c has a variable for each domain that T shows, and the rest of T for its type.
+      lengthened(Expr, Expr) -> (Expr);
+      kind(Expr);                                         -- a form: (x1 : A1) -> ... -> Sort l
+
+      code(Expr, Scope) -> (Expr, Code);                  -- E ≡ E : T, and what E is at T
+      reading(Head) -> (Standing);                        -- a form: (Waiting) for what may be an operation
+      runs(Expr) -> (Expr, Code);                         -- the same for a call
+      value(Expr) -> (Expr, Expr);                        -- e ≡ w : T for a call e, and w is one
+      -- v ≡ u a1 .. an : R in one of the cases, F a1 .. an, u a1 .. an, and how many fields are left in R.
+      branch(Expr, Cases) -> (Expr, Expr, Place);
+      -- w with the constructors of the second list in the place of those of the first, which are the same up to
+      -- their parameters; and w with v in the place of u, which has so many arguments there.
+      renewed(Expr, Makers, Makers) -> (Expr);
+      exchanged(Expr, Expr, Place, Expr) -> (Expr);
+      selected(Expr, Cases) -> (Expr, Expr, Place);
+      stands(Expr, Expr, Expr, Place);                    -- v ≡ u : C, and v takes the first arguments that C shows
+      numbers(Head, Expr, Expr, Expr, Expr);              -- Z : C is zero and S : D the successor of the numbers of h
+      spelled(Expr) -> (Expr, Expr);                      -- a text v ≡ w : K, where w begins with a constructor
+      counting(Head) -> (Expr, Expr, Expr);               -- the numbers of h, and the successor is a function on them
+      digits(Head, Expr) -> (Digits);                     -- v ≡ a number
+      raises(Head, Expr) -> (Expr, Expr, Expr);           -- e ≡ x ^ y : T
+      evaluated(Expr) -> (Expr, Expr);                    -- e ≡ w : T for a closed term e
+      known(Expr, Origin) -> (Expr, Expr);                -- the same for a term or a call e
+      eligible(Expr, Expr, Origin);                       -- a form: neither of the two has a variable
+      settled(Expr, Expr, Origin);                        -- a form: one of the two is a value as it stands
+      arrived(Expr, Origin);
+      decisive(Expr);                                     -- a form: a number or a constructor, and no text
+      met(Expr, Expr, Expr);                              -- e ≡ f : W, part by part
+      -- (Met): e ≡ f : W.  (Computed v w): e ≡ v : W and f ≡ w : W, for two values v and w that show whether
+      -- they are equal.  (Compared): nothing.
+      way(Expr, Expr, Expr, Origin) -> (Way);
+      alike(Expr, Expr, Expr);                            -- v ≡ w : W for two values of the type W
+      alongside(Expr, Expr) -> (Expr, Expr);              -- C as ≡ C bs : T for calls as and bs, and C bs : R
+      matches(Expr, Expr, Expr);                          -- a ≡ b : A for two calls of the type A
     }
     Inferences {
+      DataType . A:Expr, W:Expr, u:Level, v:Level, g:Head, k:Place, q:Head -> Expr, B:Block, H:Constructors,
+          J:Constructors |
+        sorted(A, u), within("lean:succ"("lean:zero"), u), standing(A, (Called)), typehead(A, W, v),
+        instance(W, g, k, ^d.?q[d], B),
+        inside(g, (First), ^d.?q[d], B, H), after(k, H, J), with data(W) in { simple(J) }
+        |- data(A);
+      StandingWaits . A:Expr, W:Expr, R:Expr | bare(A, W, R, (Waiting)) |- standing(A, (Waiting));
+      StandingOther . A:Expr |- standing(A, (Called));
+      SimpleConstructor . C:Expr, J:Constructors | holds(C), simple(J) |- simple((Constructor C J));
+      SimpleStructure . w:Eta, J:Constructors | simple(J) |- simple((Structure w J));
+      SimpleComplete . J:Constructors |- simple((Complete J));
+      HoldsField . A:Expr, C:Expr -> Expr |
+        ordinary(A), fresh x:Expr with declared(x, A) in { holds(?C[x]) } |- holds("lean:pi"(A, ^x.?C[x]));
+      HoldsEnd . C:Expr | stuck(C) |- holds(C);
+      OrdinaryData . A:Expr | data(A) |- ordinary(A);
+      OrdinaryProof . A:Expr, u:Level | sorted(A, u), levels(u, "lean:zero") |- ordinary(A);
+      ReturningData . A:Expr | data(A) |- returning(A);
+      ReturningFunction . A:Expr, B:Expr -> Expr |
+        ordinary(A), fresh x:Expr with declared(x, A) in { returning(?B[x]) } |- returning("lean:pi"(A, ^x.?B[x]));
+      GoesConstant . h:Head, T:Expr, v:Expr | says(h, (Says T (Defined v))) |- goes((Const h), T);
+      GoesArgument . f:Expr, a:Expr, A:Expr, B:Expr -> Expr |
+        goes(f, "lean:pi"(A, ^x.?B[x])), ordinary(A) |- goes("lean:app"(f, a), ?B[a]);
+
+      -- A definition at data and proofs is a call.  Every other one is opened: so its types, instances
+      -- and functions are known where a code is made.  Nothing is computed below what waits.
+      BareVariable . x:Expr, T:Expr | declared(x, T) |- bare(x, x, T, (Called));
+      BareLiteral . l:Literal, T:Expr | type("lean:lit"(l), T) |- bare("lean:lit"(l), "lean:lit"(l), T, (Called));
+      BareFunction . A:Expr, b:Expr -> Expr, T:Expr | type("lean:lam"(A, ^x.?b[x]), T)
+        |- bare("lean:lam"(A, ^x.?b[x]), "lean:lam"(A, ^x.?b[x]), T, (Called));
+      BareConstructor . e:Expr, T:Expr | constructed(e), type(e, T) |- bare(e, e, T, (Called));
+      BareCall . e:Expr, S:Expr, T:Expr | goes(e, S), returning(S), type(e, T) |- bare(e, e, T, (Called));
+      BareLed . f:Expr, a:Expr, T:Expr |
+        led(f), type("lean:app"(f, a), T) |- bare("lean:app"(f, a), "lean:app"(f, a), T, (Called));
+      LedVariable . x:Expr, T:Expr | declared(x, T) |- led(x);
+      LedArgument . f:Expr, a:Expr | led(f) |- led("lean:app"(f, a));
+      BareConstant . h:Head, d:Expr, T:Expr, w:Expr, R:Expr, m:Standing |
+        opened((Const h), d, T), bare(d, w, R, m), agree(R, T) |- bare((Const h), w, T, m);
+      BareLet . v:Expr, A:Expr, b:Expr -> Expr, C:Expr, B:Expr -> Expr, w:Expr, R:Expr, u:Level, m:Standing |
+        sorted(A, u), type(v, C), agree(C, A), fresh x:Expr with valued(x, v, A) in { type(?b[x], ?B[x]) },
+        bare(?b[v], w, R, m), agree(R, ?B[v]) |- bare("lean:let"(v, A, ^x.?b[x]), w, ?B[v], m);
+      BareRedex . f:Expr, a:Expr, D:Expr, L:Expr -> Expr, A:Expr, B:Expr -> Expr, C:Expr, w:Expr, R:Expr,
+          k:Place, m:Standing |
+        function(f, D, ^x.?L[x], A, ^x.?B[x], k), type(a, C), agree(C, D), bare(?L[a], w, R, m), agree(R, ?B[a])
+        |- bare("lean:app"(f, a), w, ?B[a], m);
+      BareRecursor . f:Expr, a:Expr, S:Expr, A:Expr, B:Expr -> Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr,
+          j:Expr -> Expr, w:Expr, Q:Expr, L:Expr, R:Expr, T:Expr, V:Expr, z:Expr, Y:Expr, m:Standing |
+        turn(f, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))), applies(f, a, S, A, ^x.?B[x]),
+        seen(a, "lean:app"(F, b), w, Q, L, R, T), agree(Q, A), neutral(L, "lean:app"(f, w), V), agree(V, ?B[a]),
+        agree(T, ?B[a]), bare(R, z, Y, m), agree(Y, ?B[a])
+        |- bare("lean:app"(f, a), z, ?B[a], m);
+      BareStuckOver . f:Expr, a:Expr, S:Expr, A:Expr, B:Expr -> Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr,
+          j:Expr -> Expr, v:Expr, Q:Expr |
+        turn(f, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))), applies(f, a, S, A, ^x.?B[x]),
+        bare(a, v, Q, (Waiting)), agree(Q, A)
+        |- bare("lean:app"(f, a), "lean:app"(f, v), ?B[a], (Waiting));
+      BareStuck . f:Expr, a:Expr, S:Expr, A:Expr, B:Expr -> Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr,
+          j:Expr -> Expr |
+        turn(f, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))), applies(f, a, S, A, ^x.?B[x])
+        |- bare("lean:app"(f, a), "lean:app"(f, a), ?B[a], (Waiting));
+      BareExposed . f:Expr, a:Expr, g:Expr, S:Expr, T:Expr, A:Expr, B:Expr -> Expr, w:Expr, R:Expr,
+          n:Standing, m:Standing |
+        bare(f, g, S, n), [Expr] f /= g, applies(f, a, T, A, ^x.?B[x]), agree(S, T),
+        bare("lean:app"(g, a), w, R, m), agree(R, ?B[a])
+        |- bare("lean:app"(f, a), w, ?B[a], m);
+      BareBehind . f:Expr, a:Expr, S:Expr, T:Expr, A:Expr, B:Expr -> Expr |
+        bare(f, f, S, (Waiting)), applies(f, a, T, A, ^x.?B[x])
+        |- bare("lean:app"(f, a), "lean:app"(f, a), ?B[a], (Waiting));
+      BarePart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr, z:Eta, b:Expr,
+          C:Expr, a:Expr, D:Expr, v:Expr, R:Expr, u:Level, m:Standing |
+        exhibits(e, w, P), type((Field c k n e), A), type(w, Q), agree(P, Q), typehead(Q, W, u),
+        structure(W, c, k, z, b, C), argument(b, w, n, a), part(c, k, w, n, (First), C, D),
+        agree(D, A), bare(a, v, R, m), agree(R, A)
+        |- bare((Field c k n e), v, A, m);
+      BareFieldOver . c:Name, k:Place, n:Place, e:Expr, v:Expr, P:Expr, W:Expr, u:Level, w:Eta, b:Expr, C:Expr, A:Expr |
+        bare(e, v, P, (Waiting)), typehead(P, W, u), structure(W, c, k, w, b, C), part(c, k, e, n, (First), C, A)
+        |- bare((Field c k n e), (Field c k n v), A, (Waiting));
+      BareField . c:Name, k:Place, n:Place, e:Expr, A:Expr |
+        type((Field c k n e), A) |- bare((Field c k n e), (Field c k n e), A, (Waiting));
+      -- An instance without variables is opened for its constructor.  If it is data, as a decision is, the
+      -- constructor has to stand there at once: a program is not run here.
+      ExhibitsBare . e:Expr, w:Expr, P:Expr |
+        bare(e, w, P, (Called)), constructed(w) |- exhibits(e, w, P);
+      ExhibitsOpened . e:Expr, d:Expr, R:Expr |
+        closed(e), opened(e, d, R), constructed(d) |- exhibits(e, d, R);
+      SeenByK . a:Expr, E:Expr, Q:Expr, W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, l:Level,
+          O:Elimination, r:Recursion, J:Block, C:Expr, L:Expr, R:Expr, T:Expr |
+        type(a, Q), typehead(Q, W, u), family(W, g, k, ^d.?q[d]), says(g, (Inductive l (WithK O) r J)),
+        levels(u, "lean:zero"), type(?q[(ConstructorOf (Member g k) (First))], C), agree(C, W),
+        filled(?q[(ConstructorOf (Member g k) (First))], E, L, R, T, (First))
+        |- seen(a, E, ?q[(ConstructorOf (Member g k) (First))], W, L, R, T);
+      SeenByHead . a:Expr, E:Expr, w:Expr, Q:Expr, L:Expr, R:Expr, T:Expr |
+        bare(a, w, Q, (Called)), constructed(w), filled(w, E, L, R, T, (First)) |- seen(a, E, w, Q, L, R, T);
+      SeenByEta . a:Expr, E:Expr, Q:Expr, W:Expr, u:Level, c:Name, k:Place, b:Expr, C:Expr, f:Expr,
+          L:Expr, R:Expr, T:Expr |
+        type(a, Q), typehead(Q, W, u), structure(W, c, k, (WithEta), b, C),
+        rebuilt(W, c, k, a, (First), C, b, f), filled(f, E, L, R, T, (First))
+        |- seen(a, E, f, W, L, R, T);
+
+      -- What waits for an element of a type of data is a function of this element.  Of a type that is
+      -- none, as a pair of a value and the recursion below it, no element is computed: the function
+      -- is one of the element for which that pair waits.  This claims nothing, for K[L] is computed again.
+      FramedRecursor . g:Expr, t:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^s."lean:app"(?P[s], ?j[s]))), data(D)
+        |- framed("lean:app"(g, t), "lean:lam"(D, ^z."lean:app"(g, z)), ^h."lean:app"(h, t));
+      FramedOver . g:Expr, t:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr, L:Expr,
+          K:Expr -> Expr, M:Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^s."lean:app"(?P[s], ?j[s]))), framed(t, L, ^h.?K[h]),
+        inner(L, ^x."lean:app"(g, x), M)
+        |- framed("lean:app"(g, t), M, ^h.?K[h]);
+      FramedElement . g:Expr, t:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^s."lean:app"(?P[s], ?j[s]))), led(t)
+        |- framed("lean:app"(g, t), "lean:lam"(D, ^z."lean:app"(g, z)), ^h."lean:app"(h, t));
+      FramedArgument . f:Expr, q:Expr, L:Expr, K:Expr -> Expr, M:Expr |
+        framed(f, L, ^h.?K[h]), kept(q, (Called)), longer(L, M)
+        |- framed("lean:app"(f, q), M, ^h."lean:app"(?K[h], q));
+      -- An argument that is no data goes into the function.  Where it speaks of the element t for which the
+      -- call waits, as the pair of the recursions below t does, it speaks there of the function's variable.
+      FramedAlong . f:Expr, q:Expr, D:Expr, b:Expr -> Expr, K:Expr -> Expr, t:Expr, Q:Expr -> Expr,
+          d:Expr -> Expr, S:Expr |
+        framed(f, "lean:lam"(D, ^z.?b[z]), ^h.?K[h]), kept(q, (Waiting)), waited(^h.?K[h], t), bound(t, q, ^z.?Q[z]),
+        fresh z:Expr in { inner(?b[z], ^x."lean:app"(x, ?Q[z]), ?d[z]) }, type("lean:lam"(D, ^z.?d[z]), S)
+        |- framed("lean:app"(f, q), "lean:lam"(D, ^z.?d[z]), ^h.?K[h]);
+      WaitedHere . t:Expr |- waited(^h."lean:app"(h, t), t);
+      WaitedBefore . K:Expr -> Expr, a:Expr, t:Expr | waited(^h.?K[h], t) |- waited(^h."lean:app"(?K[h], a), t);
+      CarriedData . S:Expr | data(S) |- carried(S, (Called));
+      CarriedOther . S:Expr |- carried(S, (Waiting));
+      KeptRecursor . q:Expr, S:Expr | recurring(q), type(q, S), carried(S, (Waiting)) |- kept(q, (Waiting));
+      KeptOther . q:Expr |- kept(q, (Called));
+      RecurringConstant . d:Head, l:Level |- recurring((Const (Recursor d l)));
+      RecurringArgument . f:Expr, a:Expr | recurring(f) |- recurring("lean:app"(f, a));
+      FramedChosen . c:Name, k:Place, n:Place, e:Expr, S:Expr | type(e, S), data(S)
+        |- framed((Field c k n e), "lean:lam"(S, ^z.(Field c k n z)), ^h."lean:app"(h, e));
+      FramedPart . c:Name, k:Place, n:Place, e:Expr, S:Expr | led(e), type(e, S)
+        |- framed((Field c k n e), "lean:lam"(S, ^z.(Field c k n z)), ^h."lean:app"(h, e));
+      FramedField . c:Name, k:Place, n:Place, e:Expr, L:Expr, K:Expr -> Expr, M:Expr |
+        framed(e, L, ^h.?K[h]), inner(L, ^x.(Field c k n x), M) |- framed((Field c k n e), M, ^h.?K[h]);
+      LongerFunction . A:Expr, b:Expr -> Expr, d:Expr -> Expr |
+        fresh x:Expr with declared(x, A) in { longer(?b[x], ?d[x]) }
+        |- longer("lean:lam"(A, ^x.?b[x]), "lean:lam"(A, ^x.?d[x]));
+      LongerBody . b:Expr, S:Expr, A:Expr, B:Expr -> Expr, D:Expr, u:Level, v:Level |
+        type(b, S), typehead(S, "lean:pi"(A, ^w.?B[w]), u), telescope(A, D, v)
+        |- longer(b, "lean:lam"(D, ^w."lean:app"(b, w)));
       Telescope . A:Expr, W:Expr, B:Expr, u:Level, v:Level |
         typehead(A, W, u), telescoped(W, B, v), levels(u, v) |- telescope(A, B, u);
       TelescopedProduct . A:Expr, B:Expr -> Expr, C:Expr -> Expr, u:Level, v:Level, w:Level |
@@ -1065,7 +1341,496 @@ Module LeanComputation {
         |- telescoped("lean:pi"(A, ^x.?B[x]), "lean:pi"(A, ^x.?C[x]), w);
       TelescopedSort . l:Level | leveled(l) |- telescoped("lean:sort"(l), "lean:sort"(l), "lean:succ"(l));
       TelescopedStuck . W:Expr, u:Level | stuck(W), sorted(W, u) |- telescoped(W, W, u);
+      InnerFunction . A:Expr, b:Expr -> Expr, J:Expr -> Expr, d:Expr -> Expr |
+        fresh x:Expr in { inner(?b[x], ^h.?J[h], ?d[x]) }
+        |- inner("lean:lam"(A, ^x.?b[x]), ^h.?J[h], "lean:lam"(A, ^x.?d[x]));
+      InnerBody . b:Expr, J:Expr -> Expr |- inner(b, ^h.?J[h], ?J[b]);
 
+      ShapedLiteral . l:Literal, V:Scope, T:Expr |
+        type("lean:lit"(l), T) |- shaped("lean:lit"(l), V, (First), "lean:lit"(l), T, T);
+      ShapedSort . l:Level, V:Scope, k:Place |
+        leveled(l)
+        |- shaped("lean:sort"(l), V, k, "lean:sort"(l), "lean:sort"("lean:succ"(l)), "lean:sort"("lean:succ"(l)));
+      ShapedConstant . h:Head, V:Scope, k:Place, T:Expr, U:Value |
+        callable(h), says(h, (Says T U)), same(h, h) |- shaped((Const h), V, k, (Const h), T, T);
+      CallableDeclared . c:Name |- callable((Declared c));
+      CallableLevel . h:Head, l:Level | callable(h) |- callable((AtLevel h l));
+      CallableType . h:Head, k:Place |- callable((Member h k));
+      CallableConstructor . d:Head, i:Place |- callable((ConstructorOf d i));
+      ShapedVariable . x:Expr, V:Scope, k:Place, A:Expr |
+        proper(x, A), declared(x, A), showing(A, k) |- shaped(x, V, k, x, A, A);
+      ShapedFunction . A:Expr, b:Expr -> Expr, V:Scope, k:Place, E:Expr, S:Expr, K:Expr -> Expr, T:Expr |
+        closure("lean:lam"(A, ^x.?b[x]), V, k, E, S, ^h.?K[h], T)
+        |- shaped("lean:lam"(A, ^x.?b[x]), V, k, ?K[E], T, T);
+      ShapedArgument . f:Expr, a:Expr, V:Scope, k:Place, g:Expr, c:Expr, A:Expr, B:Expr -> Expr, D:Expr,
+          G:Expr -> Expr, C:Expr |
+        shaped(f, V, (Next k), g, "lean:pi"(A, ^x.?B[x]), "lean:pi"(D, ^x.?G[x])), type(a, C), agree(C, D),
+        passed(a, V, A, D, c)
+        |- shaped("lean:app"(f, a), V, k, "lean:app"(g, c), ?B[c], ?G[a]);
+      KindSort . l:Level |- kind("lean:sort"(l));
+      KindProduct . A:Expr, B:Expr -> Expr | fresh x:Expr in { kind(?B[x]) } |- kind("lean:pi"(A, ^x.?B[x]));
+      FinalConstant . h:Head |- final((Const h));
+      FinalApplication . f:Expr, a:Expr |- final("lean:app"(f, a));
+      FinalField . c:Name, k:Place, n:Place, e:Expr |- final((Field c k n e));
+      DisplaysConstant . h:Head, R:Expr, U:Value | says(h, (Says R U)) |- displays((Const h), R);
+      DisplaysArgument . f:Expr, a:Expr, A:Expr, B:Expr -> Expr |
+        displays(f, "lean:pi"(A, ^x.?B[x])) |- displays("lean:app"(f, a), ?B[a]);
+      ProductsNext . A:Expr, B:Expr -> Expr, n:Place |
+        fresh x:Expr in { products(?B[x], n) } |- products("lean:pi"(A, ^x.?B[x]), (Next n));
+      ProductsSort . l:Level |- products("lean:sort"(l), (First));
+      ProductsEnd . A:Expr | final(A) |- products(A, (First));
+      ShowingNext . A:Expr, B:Expr -> Expr, n:Place |
+        fresh x:Expr in { showing(?B[x], n) } |- showing("lean:pi"(A, ^x.?B[x]), (Next n));
+      ShowingEnd . A:Expr |- showing(A, (First));
+      -- An argument that is no data is never computed.  It is a function of an element that it does not
+      -- use, and so a call like the others.  Where a function is expected it is written as one, with the
+      -- domains that are expected.
+      PassedVariable . x:Expr, V:Scope, A:Expr, D:Expr |
+        proper(x, A), declared(x, A) |- passed(x, V, A, D, x);
+      PassedKind . a:Expr, V:Scope, A:Expr, D:Expr, k:Place, c:Expr, T:Expr, U:Expr |
+        kind(D), products(A, k), shaped(a, V, k, c, T, U), fits(T, A), agree(U, D) |- passed(a, V, A, D, c);
+      PassedData . a:Expr, V:Scope, A:Expr, D:Expr, c:Expr, U:Expr |
+        final(A), data(A), call(a, V, c, A, U), agree(U, D) |- passed(a, V, A, D, c);
+      PassedProof . a:Expr, V:Scope, A:Expr, D:Expr, c:Expr, u:Level |
+        sorted(D, u), levels(u, "lean:zero"), fits(D, A), enclosed(a, V, D, c) |- passed(a, V, A, D, c);
+      PassedWritten . a:Expr, V:Scope, A:Expr, D:Expr, k:Place, c:Expr, U:Expr |
+        products(A, k), shaped(a, V, k, c, A, U), agree(U, D) |- passed(a, V, A, D, c);
+      PassedOther . a:Expr, V:Scope, A:Expr, D:Expr, c:Expr |
+        enclosed(a, V, A, c), agree(A, D) |- passed(a, V, A, D, c);
+      Enclosed . a:Expr, V:Scope, A:Expr, f:Expr, k:Place, c:Expr, T:Expr |
+        lengthened(a, A, f), products(A, k), joined(f, V, k, c, T), fits(T, A) |- enclosed(a, V, A, c);
+      JoinedFunction . A:Expr, b:Expr -> Expr, V:Scope, k:Place, E:Expr, S:Expr, K:Expr -> Expr, T:Expr |
+        closure("lean:lam"(A, ^x.?b[x]), V, k, E, S, ^h.?K[h], T) |- joined("lean:lam"(A, ^x.?b[x]), V, k, ?K[E], T);
+      JoinedOther . e:Expr, V:Scope, k:Place, E:Expr, S:Expr, K:Expr -> Expr, T:Expr |
+        closure("lean:lam"("lean:sort"("lean:succ"("lean:zero")), ^t.e), V, (Next k), E, S, ^h.?K[h],
+          "lean:pi"("lean:sort"("lean:succ"("lean:zero")), ^t.T))
+        |- joined(e, V, k, "lean:app"(?K[E], "lean:sort"("lean:zero")), T);
+      -- Proofs are not computed.  A variable stands for a call or a value.
+      CallVariable . e:Expr, V:Scope, x:Expr, R:Expr, D:Expr, u:Level |
+        bare(e, x, R, (Called)), proper(x, D), declared(x, D), agree(D, R), sorted(R, u),
+        within("lean:succ"("lean:zero"), u)
+        |- call(e, V, x, D, D);
+      CallReady . e:Expr, V:Scope, w:Expr, R:Expr, c:Expr, S:Expr, U:Expr, u:Level |
+        bare(e, w, R, (Called)), shaped(w, V, (First), c, S, U), agree(U, R), sorted(R, u),
+        within("lean:succ"("lean:zero"), u)
+        |- call(e, V, c, S, U);
+      CallWaiting . e:Expr, V:Scope, w:Expr, R:Expr, L:Expr, K:Expr -> Expr, Q:Expr, c:Expr, S:Expr, U:Expr, u:Level |
+        bare(e, w, R, (Waiting)), framed(w, L, ^h.?K[h]), bare(?K[L], w, Q, (Waiting)), agree(Q, R),
+        shaped(?K[L], V, (First), c, S, U), agree(U, R), sorted(R, u), within("lean:succ"("lean:zero"), u)
+        |- call(e, V, c, S, U);
+      Literal . l:Literal |- literal("lean:lit"(l));
+      FinishedLiteral . e:Expr | literal(e) |- finished(e);
+      FinishedConstructor . e:Expr | constructed(e) |- finished(e);
+
+      -- A term becomes a function of the variables in it one after the other, the last one first, because its
+      -- type may have those before it.
+      ClosureWhole . e:Expr, k:Place, T:Expr | typed(e, k, T) |- closure(e, (NoVariable), k, e, T, ^h.h, T);
+      ClosureBeside . e:Expr, x:Expr, V:Scope, k:Place, d:Expr, E:Expr, S:Expr, K:Expr -> Expr, T:Expr |
+        bound(x, e, ^z.d), closure(e, V, k, E, S, ^h.?K[h], T) |- closure(e, (Under x V), k, E, S, ^h.?K[h], T);
+      ClosureOver . e:Expr, x:Expr, V:Scope, k:Place, A:Expr, L:Expr -> Expr, E:Expr, S:Expr, K:Expr -> Expr,
+          T:Expr -> Expr |
+        bound(x, e, ^z.?L[z]), proper(x, A), declared(x, A),
+        closure("lean:lam"(A, ^z.?L[z]), V, (Next k), E, S, ^h.?K[h], "lean:pi"(A, ^z.?T[z]))
+        |- closure(e, (Under x V), k, E, S, ^h."lean:app"(?K[h], x), ?T[x]);
+      TypedFunction . A:Expr, b:Expr -> Expr, k:Place, B:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in { typed(?b[x], k, ?B[x]) }
+        |- typed("lean:lam"(A, ^x.?b[x]), (Next k), "lean:pi"(A, ^x.?B[x]));
+      TypedEnd . e:Expr, T:Expr | type(e, T) |- typed(e, (First), T);
+      BoundHere . x:Expr |- bound(x, x, ^z.z);
+      BoundApplication . x:Expr, f:Expr, a:Expr, F:Expr -> Expr, C:Expr -> Expr |
+        bound(x, f, ^z.?F[z]), bound(x, a, ^z.?C[z]) |- bound(x, "lean:app"(f, a), ^z."lean:app"(?F[z], ?C[z]));
+      BoundFunction . x:Expr, A:Expr, b:Expr -> Expr, D:Expr -> Expr, L:Expr -> Expr -> Expr |
+        bound(x, A, ^z.?D[z]), fresh y:Expr in { bound(x, ?b[y], ^z.?L[z,y]) }
+        |- bound(x, "lean:lam"(A, ^y.?b[y]), ^z."lean:lam"(?D[z], ^y.?L[z,y]));
+      BoundProduct . x:Expr, A:Expr, b:Expr -> Expr, D:Expr -> Expr, L:Expr -> Expr -> Expr |
+        bound(x, A, ^z.?D[z]), fresh y:Expr in { bound(x, ?b[y], ^z.?L[z,y]) }
+        |- bound(x, "lean:pi"(A, ^y.?b[y]), ^z."lean:pi"(?D[z], ^y.?L[z,y]));
+      BoundLet . x:Expr, v:Expr, A:Expr, b:Expr -> Expr, C:Expr -> Expr, D:Expr -> Expr, L:Expr -> Expr -> Expr |
+        bound(x, v, ^z.?C[z]), bound(x, A, ^z.?D[z]), fresh y:Expr in { bound(x, ?b[y], ^z.?L[z,y]) }
+        |- bound(x, "lean:let"(v, A, ^y.?b[y]), ^z."lean:let"(?C[z], ?D[z], ^y.?L[z,y]));
+      BoundField . x:Expr, c:Name, k:Place, n:Place, e:Expr, E:Expr -> Expr |
+        bound(x, e, ^z.?E[z]) |- bound(x, (Field c k n e), ^z.(Field c k n ?E[z]));
+      BoundOther . x:Expr, e:Expr |- bound(x, e, ^z.e);
+
+      -- The code of a function whose body waits for one of its variables z.  The case for a constructor
+      -- is the function with the constructor in the place of z.
+      SoughtFunction . D:Expr, b:Expr -> Expr, z:Expr, k:Place |
+        fresh w:Expr in { sought(?b[w], z, k) } |- sought("lean:lam"(D, ^w.?b[w]), z, (Next k));
+      SoughtRecursor . g:Expr, z:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^s."lean:app"(?P[s], ?j[s]))) |- sought("lean:app"(g, z), z, (First));
+      SoughtArgument . f:Expr, a:Expr, z:Expr | sought(f, z, (First)) |- sought("lean:app"(f, a), z, (First));
+      SoughtOver . g:Expr, t:Expr, z:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^s."lean:app"(?P[s], ?j[s]))), sought(t, z, (First))
+        |- sought("lean:app"(g, t), z, (First));
+      SoughtPart . c:Name, k:Place, n:Place, z:Expr |- sought((Field c k n z), z, (First));
+      SoughtField . c:Name, k:Place, n:Place, e:Expr, z:Expr |
+        sought(e, z, (First)) |- sought((Field c k n e), z, (First));
+      SearchedVariable . b:Expr, z:Expr, k:Place | sought(b, z, k) |- searched(b, z, (Waiting));
+      SearchedOther . b:Expr, z:Expr |- searched(b, z, (Called));
+      Cased . A:Expr, b:Expr -> Expr, S:Expr -> Expr, V:Scope, j:Place, W:Expr, u:Level, g:Head, k:Place,
+          q:Head -> Expr, B:Block, H:Constructors, J:Constructors, G:Cases |
+        typehead(A, W, u), instance(W, g, k, ^d.?q[d], B), inside(g, (First), ^d.?q[d], B, H), after(k, H, J),
+        listing(J, (Member g k), (First), ^d.?q[d], A, ^z.?b[z], ^z.?S[z], V, j, G)
+        |- cased(A, ^z.?b[z], ^z.?S[z], V, j, G);
+      ListingConstructor . C:Expr, J:Constructors, d:Head, i:Place, q:Head -> Expr, A:Expr, b:Expr -> Expr,
+          S:Expr -> Expr, V:Scope, j:Place, R:Expr, F:Expr, n:Place, m:Place, c:Expr, T:Expr, G:Cases,
+          U:Expr, B:Expr -> Block |
+        type(?q[(ConstructorOf d i)], R), made(?q[(ConstructorOf d i)], i, (Former U ^K.?B[K])),
+        displays(?q[(ConstructorOf d i)], R), fits(R, C),
+        bodied(C, ?q[(ConstructorOf d i)], A, ^z.?b[z], ^z.?S[z], j, F, T, n, m), joined(F, V, m, c, T),
+        listing(J, d, (Next i), ^e.?q[e], A, ^z.?b[z], ^z.?S[z], V, j, G)
+        |- listing((Constructor C J), d, i, ^e.?q[e], A, ^z.?b[z], ^z.?S[z], V, j,
+             (Case ?q[(ConstructorOf d i)] C n c G));
+      ListingStructure . w:Eta, J:Constructors, d:Head, i:Place, q:Head -> Expr, A:Expr, b:Expr -> Expr,
+          S:Expr -> Expr, V:Scope, j:Place, G:Cases |
+        listing(J, d, i, ^e.?q[e], A, ^z.?b[z], ^z.?S[z], V, j, G)
+        |- listing((Structure w J), d, i, ^e.?q[e], A, ^z.?b[z], ^z.?S[z], V, j, G);
+      ListingEnd . J:Constructors, d:Head, i:Place, q:Head -> Expr, A:Expr, b:Expr -> Expr, S:Expr -> Expr,
+          V:Scope, j:Place |-
+        listing((Complete J), d, i, ^e.?q[e], A, ^z.?b[z], ^z.?S[z], V, j, (NoCase));
+      BodiedField . D:Expr, C:Expr -> Expr, u:Expr, A:Expr, b:Expr -> Expr, S:Expr -> Expr, j:Place,
+          F:Expr -> Expr, T:Expr -> Expr, n:Place, m:Place, v:Level |
+        sorted(D, v), fresh y:Expr with declared(y, D) in {
+          bodied(?C[y], "lean:app"(u, y), A, ^z.?b[z], ^z.?S[z], j, ?F[y], ?T[y], n, m) }
+        |- bodied("lean:pi"(D, ^y.?C[y]), u, A, ^z.?b[z], ^z.?S[z], j, "lean:lam"(D, ^y.?F[y]),
+             "lean:pi"(D, ^y.?T[y]), (Next n), (Next m));
+      BodiedEnd . C:Expr, u:Expr, A:Expr, b:Expr -> Expr, S:Expr -> Expr, j:Place, F:Expr |
+        final(C), agree(C, A), lengthened(?b[u], ?S[u], F)
+        |- bodied(C, u, A, ^z.?b[z], ^z.?S[z], j, F, ?S[u], (First), j);
+      EndedFunction . D:Expr -> Expr, R:Expr -> Expr -> Expr, H:Expr -> Expr -> Makers, k:Place, t:Expr, S:Expr,
+          G:Cases, K:Expr -> Expr, P:Expr -> Code |
+        fresh w:Expr in { ended(^z.?R[z,w], ^z.?H[z,w], k, t, S, G, ^h."lean:app"(?K[h], w), ?P[w]) }
+        |- ended(^z."lean:pi"(?D[z], ^w.?R[z,w]), ^z.(Each ^w.?H[z,w]), (Next k), t, S, G, ^h.?K[h],
+             (Take ^w.?P[w]));
+      EndedAlike . B:Expr -> Expr, H:Makers, t:Expr, S:Expr, G:Cases, K:Expr -> Expr |-
+        ended(^z.?B[z], ^z.H, (First), t, S, G, ^h.?K[h], (Look t S G ^h.?K[h] ^z.?B[z] ^z.(NoMaker)));
+      EndedOver . B:Expr -> Expr, H:Expr -> Makers, t:Expr, S:Expr, G:Cases, K:Expr -> Expr |-
+        ended(^z.?B[z], ^z.?H[z], (First), t, S, G, ^h.?K[h], (Look t S G ^h.?K[h] ^z.?B[z] ^z.?H[z]));
+      PairedSame . T:Expr, H:Makers |- paired(T, H, H);
+      PairedOver . D:Expr, R:Expr -> Expr, H:Expr -> Makers, J:Expr -> Makers |
+        fresh w:Expr with declared(w, D) in { paired(?R[w], ?H[w], ?J[w]) }
+        |- paired("lean:pi"(D, ^w.?R[w]), (Each ^w.?H[w]), (Each ^w.?J[w]));
+      PairedMaker . T:Expr, u:Expr, v:Expr, n:Place, m:Place, H:Makers, J:Makers, R:Expr, Q:Expr, S:Expr,
+          i:Place, U:Expr, B:Expr -> Block |
+        displays(u, R), displays(v, Q), fits(R, Q), neutral(u, v, S), agree(S, R),
+        made(v, i, (Former U ^K.?B[K])), paired(T, H, J)
+        |- paired(T, (Maker u n H), (Maker v m J));
+      MakersOver . D:Expr, R:Expr -> Expr, n:Place, H:Expr -> Makers |
+        fresh w:Expr with declared(w, D) in { makers(?R[w], n, ?H[w]) }
+        |- makers("lean:pi"(D, ^w.?R[w]), (Next n), (Each ^w.?H[w]));
+      MakersOf . A:Expr, W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, B:Block, I:Constructors, J:Constructors,
+          H:Makers |
+        typehead(A, W, u), instance(W, g, k, ^d.?q[d], B), inside(g, (First), ^d.?q[d], B, I), after(k, I, J),
+        makings(J, (Member g k), (First), ^d.?q[d], A, H) |- makers(A, (First), H);
+      MakersNone . A:Expr |- makers(A, (First), (NoMaker));
+      MakingsConstructor . C:Expr, J:Constructors, d:Head, i:Place, q:Head -> Expr, A:Expr, R:Expr, n:Place,
+          H:Makers, U:Expr, B:Expr -> Block |
+        type(?q[(ConstructorOf d i)], R), made(?q[(ConstructorOf d i)], i, (Former U ^K.?B[K])),
+        displays(?q[(ConstructorOf d i)], R), closing(R, A, n), makings(J, d, (Next i), ^e.?q[e], A, H)
+        |- makings((Constructor C J), d, i, ^e.?q[e], A, (Maker ?q[(ConstructorOf d i)] n H));
+      MakingsStructure . w:Eta, J:Constructors, d:Head, i:Place, q:Head -> Expr, A:Expr, H:Makers |
+        makings(J, d, i, ^e.?q[e], A, H) |- makings((Structure w J), d, i, ^e.?q[e], A, H);
+      MakingsEnd . J:Constructors, d:Head, i:Place, q:Head -> Expr, A:Expr |-
+        makings((Complete J), d, i, ^e.?q[e], A, (NoMaker));
+      ClosingNext . D:Expr, R:Expr -> Expr, A:Expr, n:Place |
+        fresh x:Expr with declared(x, D) in { closing(?R[x], A, n) } |- closing("lean:pi"(D, ^x.?R[x]), A, (Next n));
+      ClosingEnd . R:Expr, A:Expr | final(R), agree(R, A) |- closing(R, A, (First));
+
+      CodeOperation . c:Name, V:Scope, h:Head, o:Operation, N:Expr, Z:Expr, S:Expr, U:Expr, W:Value |
+        suggested(c, h, o), numerals(h, N, Z, S), says((Declared c), (Says "lean:pi"(N, ^x."lean:pi"(N, ^y.U)) W)),
+        same((Declared c), (Declared c)), computes(h, o, (Const (Declared c)))
+        |- code((Const (Declared c)), V, "lean:pi"(N, ^x."lean:pi"(N, ^y.U)), (Take ^x.(Take ^y.(Operate h o x y))));
+      ReadingOperation . c:Name, h:Head, o:Operation, N:Expr, Z:Expr, S:Expr, U:Expr, W:Value |
+        suggested(c, h, o), numerals(h, N, Z, S), says((Declared c), (Says "lean:pi"(N, ^x."lean:pi"(N, ^y.U)) W))
+        |- reading((Declared c), (Waiting));
+      ReadingOther . h:Head |- reading(h, (Called));
+      CodeDefinition . h:Head, V:Scope, T:Expr, U:Value, d:Expr, k:Place, e:Expr, R:Expr, P:Code |
+        reading(h, (Called)), says(h, (Says T U)), tells(h, (Says T (Defined d)), k), lengthened(d, T, e),
+        code(e, (NoVariable), R, P), fits(T, R) |- code((Const h), V, T, P);
+      CodeConstructor . d:Head, i:Place, V:Scope, T:Expr, U:Value, P:Code |
+        says((ConstructorOf d i), (Says T U)), same((ConstructorOf d i), (ConstructorOf d i)),
+        waits(T, (Const (ConstructorOf d i)), P)
+        |- code((Const (ConstructorOf d i)), V, T, P);
+      -- Where the type of z has no variable of the scope, the body takes these variables as arguments, and
+      -- its cases have none.
+      CodeApart . A:Expr, b:Expr -> Expr, V:Scope, k:Place, E:Expr -> Expr, S:Expr -> Expr, K:Expr -> Expr,
+          R:Expr -> Expr, j:Place, G:Cases, H:Expr -> Makers, P:Expr -> Code, u:Level |
+        sorted(A, u), fresh z:Expr in { sought(?b[z], z, k) }, closed(A),
+        fresh z:Expr with declared(z, A) in { closure(?b[z], V, k, ?E[z], ?S[z], ^h.?K[h], ?R[z]) },
+        fresh z:Expr in { products(?S[z], j) }, cased(A, ^z.?E[z], ^z.?S[z], (NoVariable), j, G),
+        fresh z:Expr with declared(z, A) in { makers(?R[z], k, ?H[z]) },
+        fresh z:Expr with declared(z, A) in { fresh y:Expr with valued(y, z, A) in { fits(?R[z], ?R[y]) } },
+        fresh z:Expr with declared(z, A) in { fresh y:Expr with valued(y, z, A) in { paired(?R[z], ?H[z], ?H[y]) } },
+        fresh z:Expr in { ended(^y.?R[y], ^y.?H[y], k, z, A, G, ^h.?K[h], ?P[z]) }
+        |- code("lean:lam"(A, ^z.?b[z]), V, "lean:pi"(A, ^z.?R[z]), (Take ^z.?P[z]));
+      CodeLook . A:Expr, b:Expr -> Expr, V:Scope, k:Place, R:Expr -> Expr,
+          G:Cases, H:Expr -> Makers, P:Expr -> Code, u:Level |
+        sorted(A, u), fresh z:Expr in { sought(?b[z], z, k) },
+        fresh z:Expr with declared(z, A) in { typed(?b[z], k, ?R[z]) },
+        cased(A, ^z.?b[z], ^z.?R[z], V, k, G), fresh z:Expr with declared(z, A) in { makers(?R[z], k, ?H[z]) },
+        fresh z:Expr with declared(z, A) in { fresh y:Expr with valued(y, z, A) in { fits(?R[z], ?R[y]) } },
+        fresh z:Expr with declared(z, A) in { fresh y:Expr with valued(y, z, A) in { paired(?R[z], ?H[z], ?H[y]) } },
+        fresh z:Expr in { ended(^y.?R[y], ^y.?H[y], k, z, A, G, ^h.h, ?P[z]) }
+        |- code("lean:lam"(A, ^z.?b[z]), V, "lean:pi"(A, ^z.?R[z]), (Take ^z.?P[z]));
+      CodeFunction . A:Expr, b:Expr -> Expr, V:Scope, B:Expr -> Expr, P:Expr -> Code, u:Level |
+        sorted(A, u), fresh x:Expr in { searched(?b[x], x, (Called)) },
+        fresh x:Expr with declared(x, A) in { with proper(x, A) in { code(?b[x], (Under x V), ?B[x], ?P[x]) } }
+        |- code("lean:lam"(A, ^x.?b[x]), V, "lean:pi"(A, ^x.?B[x]), (Take ^x.?P[x]));
+      -- A value has the parameters of the type T, and so what looks at it has nothing to compare.  Where the
+      -- type S of a call has others, its value is taken apart and put together again.
+      CodeValue . e:Expr, V:Scope, c:Expr, S:Expr, Q:Expr, T:Expr, u:Level |
+        call(e, V, c, S, Q), finished(c), type(e, T), agree(Q, T), typehead(T, S, u)
+        |- code(e, V, T, (Is c));
+      CodeOther . e:Expr, V:Scope, c:Expr, S:Expr, Q:Expr, T:Expr, G:Cases, g:Expr, d:Expr |
+        call(e, V, c, S, Q), finished(c), type(e, T), agree(Q, T), cased(T, ^z.z, ^z.T, V, (First), G),
+        branch(c, G, g, d, (First))
+        |- code(e, V, T, (Is d));
+      CodeCall . e:Expr, V:Scope, c:Expr, S:Expr, Q:Expr, T:Expr, W:Expr, u:Level, v:Level, P:Code |
+        call(e, V, c, S, Q), type(e, T), agree(Q, T), typehead(T, W, u), stuck(W), typehead(S, W, v), onward(c, S, P)
+        |- code(e, V, T, P);
+      CodeAgain . e:Expr, V:Scope, c:Expr, S:Expr, Q:Expr, T:Expr, W:Expr, u:Level, G:Cases |
+        call(e, V, c, S, Q), type(e, T), agree(Q, T), typehead(T, W, u), stuck(W), agree(S, T),
+        cased(S, ^z.z, ^z.T, V, (First), G)
+        |- code(e, V, T, (Look c S G ^h.h ^z.T ^z.(NoMaker)));
+      -- A call of a function that looks at an argument at once, and an operation, need no jump.
+      OnwardLook . c:Expr, T:Expr, R:Expr, t:Expr, S:Expr, G:Cases, K:Expr -> Expr, B:Expr -> Expr,
+          H:Expr -> Makers |
+        looking(c), runs(c, R, (Look t S G ^h.?K[h] ^z.?B[z] ^z.?H[z])), agree(R, T)
+        |- onward(c, T, (Look t S G ^h.?K[h] ^z.?B[z] ^z.?H[z]));
+      OnwardOperation . n:Name, h:Head, o:Operation, a:Expr, b:Expr, T:Expr, R:Expr |
+        suggested(n, h, o), runs("lean:app"("lean:app"((Const (Declared n)), a), b), R, (Operate h o a b)), agree(R, T)
+        |- onward("lean:app"("lean:app"((Const (Declared n)), a), b), T, (Operate h o a b));
+      Lambda . D:Expr, b:Expr -> Expr |- lambda("lean:lam"(D, ^x.?b[x]));
+      LookingFunction . f:Expr, a:Expr | lambda(f) |- looking("lean:app"(f, a));
+      LookingArgument . f:Expr, a:Expr | looking(f) |- looking("lean:app"(f, a));
+      OnwardCall . c:Expr, T:Expr |- onward(c, T, (Goto c T));
+      WaitsArgument . A:Expr, B:Expr -> Expr, e:Expr, P:Expr -> Code |
+        fresh x:Expr in { waits(?B[x], "lean:app"(e, x), ?P[x]) } |- waits("lean:pi"(A, ^x.?B[x]), e, (Take ^x.?P[x]));
+      WaitsEnd . T:Expr, e:Expr | final(T) |- waits(T, e, (Is e));
+      FitsSame . T:Expr |- fits(T, T);
+      FitsProduct . A:Expr, B:Expr -> Expr, D:Expr, C:Expr -> Expr |
+        agree("lean:pi"(A, ^x.?B[x]), "lean:pi"(D, ^x.?C[x])), fits(A, D),
+        fresh x:Expr with declared(x, A) in { with products(x, (First)) in { fits(?B[x], ?C[x]) } }
+        |- fits("lean:pi"(A, ^x.?B[x]), "lean:pi"(D, ^x.?C[x]));
+      FitsEnd . S:Expr, T:Expr |
+        products(S, (First)), products(T, (First)), agree(S, T) |- fits(S, T);
+      LengthenedFunction . D:Expr, b:Expr -> Expr, A:Expr, B:Expr -> Expr, c:Expr -> Expr, u:Level |
+        convertible(D, A, u), fresh x:Expr with declared(x, A) in { lengthened(?b[x], ?B[x], ?c[x]) }
+        |- lengthened("lean:lam"(D, ^x.?b[x]), "lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?c[x]));
+      LengthenedBody . e:Expr, A:Expr, B:Expr -> Expr, c:Expr -> Expr, R:Expr, u:Level |
+        sorted(A, u), type(e, R), agree(R, "lean:pi"(A, ^x.?B[x])),
+        fresh x:Expr with declared(x, A) in { lengthened("lean:app"(e, x), ?B[x], ?c[x]) }
+        |- lengthened(e, "lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?c[x]));
+      LengthenedEnd . e:Expr, T:Expr, R:Expr |
+        type(e, R), agree(R, T) |- lengthened(e, T, "lean:app"("lean:lam"(T, ^r.r), e));
+
+      -- Running.  For a call one asks for its value, and for what its code looks at; the end of an inference
+      -- goes on with the value of the next call.  This one has the type that the code says, and so ValueCall
+      -- and ValueLook find the same text.  ValueGoto and ValueOver are for the others, and compare the types.
+      RunsArguments . f:Expr, a:Expr, b:Expr, c:Expr, d:Expr, e:Expr, A:Expr, B:Expr -> Expr,
+          C:Expr -> Expr -> Expr, D:Expr -> Expr -> Expr -> Expr, E:Expr -> Expr -> Expr -> Expr -> Expr,
+          T:Expr -> Expr -> Expr -> Expr -> Expr -> Expr, P:Expr -> Expr -> Expr -> Expr -> Expr -> Code |
+        runs(f, "lean:pi"(A, ^x."lean:pi"(?B[x], ^y."lean:pi"(?C[x,y], ^z."lean:pi"(?D[x,y,z], ^v.
+            "lean:pi"(?E[x,y,z,v], ^w.?T[x,y,z,v,w]))))),
+          (Take ^x.(Take ^y.(Take ^z.(Take ^v.(Take ^w.?P[x,y,z,v,w]))))))
+        |- runs("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(f, a), b), c), d), e), ?T[a,b,c,d,e],
+             ?P[a,b,c,d,e]);
+      RunsThree . f:Expr, a:Expr, b:Expr, c:Expr, A:Expr, B:Expr -> Expr, C:Expr -> Expr -> Expr,
+          D:Expr -> Expr -> Expr -> Expr, P:Expr -> Expr -> Expr -> Code |
+        runs(f, "lean:pi"(A, ^x."lean:pi"(?B[x], ^y."lean:pi"(?C[x,y], ^z.?D[x,y,z]))),
+          (Take ^x.(Take ^y.(Take ^z.?P[x,y,z]))))
+        |- runs("lean:app"("lean:app"("lean:app"(f, a), b), c), ?D[a,b,c], ?P[a,b,c]);
+      RunsArgument . f:Expr, a:Expr, A:Expr, B:Expr -> Expr, P:Expr -> Code |
+        runs(f, "lean:pi"(A, ^x.?B[x]), (Take ^x.?P[x])) |- runs("lean:app"(f, a), ?B[a], ?P[a]);
+      RunsConstant . h:Head, T:Expr, P:Code | code((Const h), (NoVariable), T, P) |- runs((Const h), T, P);
+      RunsFunction . A:Expr, b:Expr -> Expr, T:Expr, P:Code |
+        code("lean:lam"(A, ^x.?b[x]), (NoVariable), T, P) |- runs("lean:lam"(A, ^x.?b[x]), T, P);
+      RunsLiteral . e:Expr, T:Expr | literal(e), type(e, T) |- runs(e, T, (Is e));
+      ValueNumber . h:Head, n:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S) |- value("lean:lit"((Number h n)), N, "lean:lit"((Number h n)));
+      ValueLiteral . l:Literal, T:Expr | type("lean:lit"(l), T) |- value("lean:lit"(l), T, "lean:lit"(l));
+      ValueLook . e:Expr, T:Expr, t:Expr, S:Expr, G:Cases, K:Expr -> Expr, B:Expr -> Expr, v:Expr, g:Expr,
+          c:Expr, w:Expr |
+        runs(e, T, (Look t S G ^h.?K[h] ^z.?B[z] ^z.(NoMaker))), value(t, S, v), branch(v, G, g, c, (First)),
+        value(?K[g], ?B[c], w)
+        |- value(e, T, w);
+      ValueReached . e:Expr, T:Expr, w:Expr | runs(e, T, (Is w)) |- value(e, T, w);
+      ValueCall . e:Expr, T:Expr, d:Expr, S:Expr, w:Expr |
+        runs(e, T, (Goto d S)), value(d, S, w) |- value(e, T, w);
+      ValueGoto . e:Expr, T:Expr, d:Expr, S:Expr, R:Expr, w:Expr |
+        runs(e, T, (Goto d S)), value(d, R, w), agree(R, S) |- value(e, T, w);
+      ValueOver . e:Expr, T:Expr, t:Expr, S:Expr, G:Cases, K:Expr -> Expr, B:Expr -> Expr, H:Expr -> Makers,
+          Z:Expr, v:Expr, g:Expr, c:Expr, R:Expr, x:Expr, w:Expr |
+        runs(e, T, (Look t S G ^h.?K[h] ^z.?B[z] ^z.?H[z])), value(t, Z, v), agree(Z, S), branch(v, G, g, c, (First)),
+        value(?K[g], R, x), agree(R, ?B[c]), renewed(x, ?H[c], ?H[t], w)
+        |- value(e, T, w);
+      RenewedTwo . u:Expr, a:Expr, b:Expr, H:Makers, v:Expr, m:Place, J:Makers |-
+        renewed("lean:app"("lean:app"(u, a), b), (Maker u (Next (Next (First))) H), (Maker v m J),
+          "lean:app"("lean:app"(v, a), b));
+      RenewedHere . w:Expr, u:Expr, n:Place, H:Makers, v:Expr, m:Place, J:Makers, x:Expr |
+        exchanged(w, u, n, v, x) |- renewed(w, (Maker u n H), (Maker v m J), x);
+      RenewedNext . w:Expr, u:Expr, n:Place, H:Makers, v:Expr, m:Place, J:Makers, x:Expr |
+        renewed(w, H, J, x) |- renewed(w, (Maker u n H), (Maker v m J), x);
+      RenewedEnd . w:Expr |- renewed(w, (NoMaker), (NoMaker), w);
+      ExchangedField . f:Expr, a:Expr, u:Expr, n:Place, v:Expr, g:Expr |
+        exchanged(f, u, n, v, g) |- exchanged("lean:app"(f, a), u, (Next n), v, "lean:app"(g, a));
+      ExchangedEnd . u:Expr, v:Expr |- exchanged(u, u, (First), v, v);
+      -- The remainder of a power is found without the power, which may be too long to be written.
+      RaisesHere . h:Head, a:Expr, T:Expr, x:Expr, y:Expr | runs(a, T, (Operate h (Pow) x y)) |- raises(h, a, T, x, y);
+      RaisesFurther . h:Head, a:Expr, T:Expr, d:Expr, S:Expr, R:Expr, x:Expr, y:Expr |
+        runs(a, T, (Goto d S)), raises(h, d, R, x, y), agree(R, S) |- raises(h, a, T, x, y);
+      ValueRemainder . e:Expr, T:Expr, h:Head, a:Expr, b:Expr, x:Expr, y:Expr, A:Expr, B:Expr, X:Expr, Y:Expr,
+          u:Expr, v:Expr, w:Expr, j:Digits, m:Digits, n:Digits, r:Digits, N:Expr, Z:Expr, S:Expr |
+        runs(e, T, (Operate h (Mod) a b)), raises(h, a, A, x, y), numerals(h, N, Z, S), agree(A, N),
+        value(b, B, w), agree(B, N), digits(h, w, m), value(y, Y, v), agree(Y, N), digits(h, v, n),
+        value(x, X, u), agree(X, N), digits(h, u, j), residue(j, n, m, r), agree(N, T)
+        |- value(e, T, "lean:lit"((Number h r)));
+      -- A test gives a constant, every other operation a number.
+      ValueEqual . e:Expr, T:Expr, h:Head, a:Expr, b:Expr, m:Digits, n:Digits, A:Expr, B:Expr, v:Expr, w:Expr,
+          N:Expr, Z:Expr, S:Expr, g:Head, D:Expr, E:Expr, F:Expr, U:Expr |
+        runs(e, T, (Operate h (Equal D E F) a b)), numerals(h, N, Z, S), value(a, A, v), agree(A, N), digits(h, v, m),
+        value(b, B, w), agree(B, N), digits(h, w, n),
+        outcome(h, (Equal D E F), m, n, (Const g), U), agree(U, T)
+        |- value(e, T, (Const g));
+      ValueAtMost . e:Expr, T:Expr, h:Head, a:Expr, b:Expr, m:Digits, n:Digits, A:Expr, B:Expr, v:Expr, w:Expr,
+          N:Expr, Z:Expr, S:Expr, g:Head, D:Expr, E:Expr, F:Expr, U:Expr |
+        runs(e, T, (Operate h (AtMost D E F) a b)), numerals(h, N, Z, S), value(a, A, v), agree(A, N), digits(h, v, m),
+        value(b, B, w), agree(B, N), digits(h, w, n),
+        outcome(h, (AtMost D E F), m, n, (Const g), U), agree(U, T)
+        |- value(e, T, (Const g));
+      ValueOperation . e:Expr, T:Expr, h:Head, o:Operation, a:Expr, b:Expr, m:Digits, n:Digits, A:Expr, B:Expr,
+          v:Expr, w:Expr, N:Expr, Z:Expr, S:Expr, k:Digits, U:Expr |
+        runs(e, T, (Operate h o a b)), numerals(h, N, Z, S), value(a, A, v), agree(A, N), digits(h, v, m),
+        value(b, B, w), agree(B, N), digits(h, w, n),
+        outcome(h, o, m, n, "lean:lit"((Number h k)), U), agree(U, T)
+        |- value(e, T, "lean:lit"((Number h k)));
+      BranchZero . h:Head, Z:Expr, C:Expr, F:Expr, S:Expr, D:Expr, E:Expr, G:Cases |
+        numbers(h, Z, C, S, D)
+        |- branch("lean:lit"((Number h (Zero))), (Case Z C (First) F (Case S D (Next (First)) E G)), F, Z, (First));
+      BranchNumber . h:Head, m:Digits, n:Digits, Z:Expr, C:Expr, E:Expr, S:Expr, D:Expr, F:Expr, G:Cases |
+        previous(m, n), numbers(h, Z, C, S, D)
+        |- branch("lean:lit"((Number h m)), (Case Z C (First) E (Case S D (Next (First)) F G)),
+             "lean:app"(F, "lean:lit"((Number h n))), "lean:app"(S, "lean:lit"((Number h n))), (First));
+      BranchBare . u:Expr, C:Expr, n:Place, F:Expr, G:Cases |- branch(u, (Case u C n F G), F, u, n);
+      BranchOne . u:Expr, a:Expr, C:Expr, n:Place, F:Expr, G:Cases |-
+        branch("lean:app"(u, a), (Case u C (Next n) F G), "lean:app"(F, a), "lean:app"(u, a), n);
+      BranchTwo . u:Expr, a:Expr, b:Expr, C:Expr, n:Place, F:Expr, G:Cases |-
+        branch("lean:app"("lean:app"(u, a), b), (Case u C (Next (Next n)) F G), "lean:app"("lean:app"(F, a), b),
+          "lean:app"("lean:app"(u, a), b), n);
+      BranchSecond . u:Expr, C:Expr, n:Place, F:Expr, G:Cases, x:Expr, D:Expr, k:Place, E:Expr |-
+        branch(u, (Case x D k E (Case u C n F G)), F, u, n);
+      BranchSecondOne . u:Expr, a:Expr, C:Expr, n:Place, F:Expr, G:Cases, x:Expr, D:Expr, k:Place, E:Expr |-
+        branch("lean:app"(u, a), (Case x D k E (Case u C (Next n) F G)), "lean:app"(F, a), "lean:app"(u, a), n);
+      BranchSecondTwo . u:Expr, a:Expr, b:Expr, C:Expr, n:Place, F:Expr, G:Cases, x:Expr, D:Expr, k:Place,
+          E:Expr |-
+        branch("lean:app"("lean:app"(u, a), b), (Case x D k E (Case u C (Next (Next n)) F G)),
+          "lean:app"("lean:app"(F, a), b), "lean:app"("lean:app"(u, a), b), n);
+      BranchField . v:Expr, a:Expr, G:Cases, g:Expr, c:Expr, n:Place |
+        branch(v, G, g, c, (Next n)) |- branch("lean:app"(v, a), G, "lean:app"(g, a), "lean:app"(c, a), n);
+      BranchConstructor . v:Expr, G:Cases, F:Expr, u:Expr, n:Place | selected(v, G, F, u, n) |- branch(v, G, F, u, n);
+      BranchText . v:Expr, u:Expr, C:Expr, k:Place, F:Expr, g:Expr, c:Expr, n:Place, K:Expr, w:Expr |
+        spelled(v, K, w), closing(C, K, k), branch(w, (Case u C k F (NoCase)), g, c, n)
+        |- branch(v, (Case u C k F (NoCase)), g, c, n);
+      SpelledText . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr,
+          l:Expr, q:Expr, Q:Expr, T:Expr, w:Expr |
+        says(k, (Texts h K f e c ^l.?P[l] o)), listed(h, f, e, c, s, l), witness(k, s, q), type(q, Q),
+        agree(Q, ?P[l]), evaluated("lean:app"("lean:app"(o, l), q), T, w), agree(T, K)
+        |- spelled("lean:lit"((Written k s)), K, w);
+      SelectedHere . v:Expr, u:Expr, C:Expr, n:Place, F:Expr, G:Cases |
+        stands(v, u, C, n) |- selected(v, (Case u C n F G), F, u, n);
+      SelectedNext . v:Expr, u:Expr, C:Expr, n:Place, F:Expr, G:Cases, E:Expr, c:Expr, k:Place |
+        selected(v, G, E, c, k) |- selected(v, (Case u C n F G), E, c, k);
+      StandsSame . u:Expr, C:Expr, n:Place |- stands(u, u, C, n);
+      Stands . v:Expr, u:Expr, C:Expr, n:Place, T:Expr, S:Expr, i:Place, U:Expr, B:Expr -> Block |
+        neutral(v, u, T), agree(T, C), made(v, i, (Former U ^K.?B[K])), displays(v, S), fits(S, C)
+        |- stands(v, u, C, n);
+      Numbers . h:Head, N:Expr, Z:Expr, S:Expr, C:Expr, D:Expr |
+        numerals(h, N, Z, S), agree(N, C), fits("lean:pi"(N, ^n.N), D) |- numbers(h, Z, C, S, D);
+      Counting . h:Head, N:Expr, Z:Expr, S:Expr, D:Expr, C:Expr -> Expr, P:Expr -> Code |
+        numerals(h, N, Z, S), runs(S, "lean:pi"(D, ^n.?C[n]), (Take ^n.?P[n])), agree(D, N),
+        fresh n:Expr with declared(n, D) in { agree(?C[n], N) } |- counting(h, N, Z, S);
+      DigitsLiteral . h:Head, n:Digits |- digits(h, "lean:lit"((Number h n)), n);
+      DigitsZero . h:Head, N:Expr, Z:Expr, S:Expr | numerals(h, N, Z, S) |- digits(h, Z, (Zero));
+      DigitsNext . h:Head, N:Expr, Z:Expr, S:Expr, a:Expr, A:Expr, v:Expr, n:Digits, m:Digits |
+        counting(h, N, Z, S), value(a, A, v), agree(A, N), digits(h, v, n), following(n, m)
+        |- digits(h, "lean:app"(S, a), m);
+      Evaluated . e:Expr, c:Expr, S:Expr, T:Expr, R:Expr, w:Expr |
+        call(e, (NoVariable), c, S, T), value(c, R, w), agree(R, T) |- evaluated(e, T, w);
+
+      EligibleAsked . e:Expr, f:Expr | closed(e), closed(f) |- eligible(e, f, (Asked));
+      EligibleMade . e:Expr, f:Expr |- eligible(e, f, (Made));
+      KnownAsked . e:Expr, T:Expr, w:Expr | evaluated(e, T, w) |- known(e, (Asked), T, w);
+      KnownMade . e:Expr, T:Expr, w:Expr | value(e, T, w) |- known(e, (Made), T, w);
+      ArrivedAsked . e:Expr, w:Expr, T:Expr | bare(e, w, T, (Called)), decisive(w) |- arrived(e, (Asked));
+      ArrivedMade . e:Expr, w:Expr, T:Expr | runs(e, T, (Is w)), decisive(w) |- arrived(e, (Made));
+      DecisiveNumber . h:Head, n:Digits |- decisive("lean:lit"((Number h n)));
+      DecisiveConstructor . e:Expr | constructed(e) |- decisive(e);
+      SettledFirst . e:Expr, f:Expr, o:Origin | arrived(e, o) |- settled(e, f, o);
+      SettledSecond . e:Expr, f:Expr, o:Origin | arrived(f, o) |- settled(e, f, o);
+
+      -- Two closed elements of a type of data are equal when their values are.  Where one of them is a
+      -- value as it stands, the other is computed.  Else they are compared part by part, where nothing is
+      -- computed that is in both; and after a while their values are computed beside it, for two programs
+      -- with the same value need not have a part in common.  Two values decide, if each shows its constructor
+      -- or its number: no other way is tried then.
+      ByParts . e:Expr, f:Expr, W:Expr, v:Expr, w:Expr, S:Expr, R:Expr, Q:Expr |
+        stuck(W), near(e, v, S), near(f, w, R), meets(v, w, Q), agree(S, W), agree(R, W), agree(Q, W)
+        |- met(e, f, W);
+      WaySettled . e:Expr, f:Expr, W:Expr, o:Origin, E:Expr, F:Expr, v:Expr, w:Expr |
+        eligible(e, f, o), data(W), settled(e, f, o), known(e, o, E, v), decisive(v), agree(E, W),
+        known(f, o, F, w), decisive(w), agree(F, W)
+        |- way(e, f, W, o, (Computed v w));
+      WayMet . e:Expr, f:Expr, W:Expr, o:Origin |
+        eligible(e, f, o), data(W), met(e, f, W) |- way(e, f, W, o, (Met));
+      WayComputed . e:Expr, f:Expr, W:Expr, o:Origin, E:Expr, F:Expr, v:Expr, w:Expr |
+        eligible(e, f, o), data(W), known(e, o, E, v), decisive(v), agree(E, W),
+        known(f, o, F, w), decisive(w), agree(F, W)
+        |- way(e, f, W, o, (Computed v w));
+      WayCompared . e:Expr, f:Expr, W:Expr, o:Origin |- way(e, f, W, o, (Compared));
+      AlikeSame . v:Expr, W:Expr |- alike(v, v, W);
+      AlikeZero . h:Head, N:Expr, Z:Expr, S:Expr, W:Expr |
+        numerals(h, N, Z, S), agree(N, W) |- alike(Z, "lean:lit"((Number h (Zero))), W);
+      ZeroAlike . h:Head, N:Expr, Z:Expr, S:Expr, W:Expr |
+        numerals(h, N, Z, S), agree(N, W) |- alike("lean:lit"((Number h (Zero))), Z, W);
+      AlikeNext . h:Head, N:Expr, Z:Expr, S:Expr, a:Expr, m:Digits, n:Digits, W:Expr |
+        previous(m, n), counting(h, N, Z, S), agree(N, W), matches(a, "lean:lit"((Number h n)), N)
+        |- alike("lean:app"(S, a), "lean:lit"((Number h m)), W);
+      NextAlike . h:Head, N:Expr, Z:Expr, S:Expr, a:Expr, m:Digits, n:Digits, W:Expr |
+        previous(m, n), counting(h, N, Z, S), agree(N, W), matches("lean:lit"((Number h n)), a, N)
+        |- alike("lean:lit"((Number h m)), "lean:app"(S, a), W);
+      AlikeConstructors . v:Expr, w:Expr, W:Expr, T:Expr, R:Expr |
+        alongside(v, w, T, R), agree(T, W) |- alike(v, w, W);
+      AlongsideMade . v:Expr, w:Expr, T:Expr, R:Expr, Q:Expr, i:Place, j:Place, U:Expr, B:Expr -> Block, D:Expr,
+          E:Expr -> Block |
+        made(v, i, (Former U ^K.?B[K])), made(w, j, (Former D ^K.?E[K])), displays(v, T), displays(w, R),
+        neutral(v, w, Q), agree(Q, T)
+        |- alongside(v, w, T, R);
+      AlongsideField . f:Expr, g:Expr, a:Expr, b:Expr, A:Expr, B:Expr -> Expr, D:Expr, C:Expr -> Expr |
+        alongside(f, g, "lean:pi"(A, ^x.?B[x]), "lean:pi"(D, ^x.?C[x])), agree(D, A), matches(a, b, A)
+        |- alongside("lean:app"(f, a), "lean:app"(g, b), ?B[a], ?C[b]);
+      MatchesSame . a:Expr, A:Expr |- matches(a, a, A);
+      MatchesComputed . a:Expr, b:Expr, A:Expr, v:Expr, w:Expr |
+        way(a, b, A, (Made), (Computed v w)), alike(v, w, A) |- matches(a, b, A);
+      MatchesMet . a:Expr, b:Expr, A:Expr | way(a, b, A, (Made), (Met)) |- matches(a, b, A);
+      MatchesOther . a:Expr, b:Expr, A:Expr |
+        way(a, b, A, (Made), (Compared)), equal(a, b, A) |- matches(a, b, A);
+    }
+  }
+
+  -- What a type shows when it is computed.  The text of a declaration of types shows the indices of
+  -- each type, the universe in which it ends, and of what each field of a constructor is a function.
+  -- A file may hide these behind a definition or behind a function at an argument.  They are
+  -- computed here, and a text that is written with them is judged like every other text.
+  Theory Shapes() {
+    Evaluation()
+    Judgments {
+      -- C ≡ D : Sort u, where C is (x1 : A1) -> ... -> R as it stands, and D is C with such a telescope
+      -- in the place of each Ai
+      displayed(Expr) -> (Expr, Level);
+      -- a form: B is (x1 : A1) -> ... -> Sort l, with as many variables as the place says
+      counted(Expr) -> (Place, Level);
+    }
+    Inferences {
       DisplayedProduct . A:Expr, T:Expr, B:Expr -> Expr, C:Expr -> Expr, u:Level, v:Level, w:Level |
         telescope(A, T, u), fresh x:Expr with declared(x, A) in { displayed(?B[x], ?C[x], v) },
         productlevel(u, v, w)
@@ -1087,12 +1852,13 @@ Module LeanComputation {
       lookup ::= _ ∈ _;
       level ::= _ ≈ _;
 
-      MeansDeclared . x:Expr, A:Expr | declared(x, A) |- x ∈ A;
-      MeansValued . x:Expr, v:Expr, A:Expr | valued(x, v, A) |- x ∈ A;
-      MeansValue . x:Expr, v:Expr, A:Expr | valued(x, v, A) |- vlookup(x, v, A);
-      MeansAssumed . e:Expr, w:Expr, T:Expr | assumed(e, w, T) |- e ≡ w : T;
-      MeansParameter . u:Level | parameter(u) |- u ≈ u;
+      -- What the logic assumes, as the contexts of the kernel have it.
+      AssumedDeclared . x:Expr, A:Expr | x ∈ A |- declared(x, A);
+      AssumedValued . x:Expr, v:Expr, A:Expr | x ∈ A, vlookup(x, v, A) |- valued(x, v, A);
+      AssumedEqual . e:Expr, w:Expr, T:Expr | e ≡ w : T |- assumed(e, w, T);
+      AssumedParameter . u:Level | u ≈ u |- parameter(u);
 
+      -- What an answer of the kernel means.
       MeansSorted . A:Expr, u:Level | sorted(A, u) |- A ≡ A : "lean:sort"(u);
       MeansType . e:Expr, T:Expr | type(e, T) |- e ≡ e : T;
       MeansConvertible . A:Expr, B:Expr, u:Level | convertible(A, B, u) |- A ≡ B : "lean:sort"(u);
@@ -1124,16 +1890,34 @@ Module LeanComputation {
   -- computed is asked only through the judgments above.  A question ends with its first answer, where
   -- the inferences are tried as they are written.  Only a helper and a test are looked for among all
   -- that serve: a library can have two, and one function goes by the first, another by the second.
+  -- An inference that need not end has an allowance: after so many units those behind it are tried too.
   Strategy Answers for Kernel {
     Given {
       next(a, _); sum(a, b, _); less(a, b); product(a, b, _); power(a, b, _); quotient(a, b, _, _);
       behind(a, b, _); residue(a, b, m, _); logarithm(a, _); follows(i, a, _); gives(o, a, b, _);
       issued(c, _); numerals(h, _, _, _); listed(h, C, z, s, l, _); chosen(i, t, f, _);
     }
+    -- The machine answers these judgments about numbers itself. The inferences derive what it finds, and they answer
+    -- where an argument is no number.
+    Digits { (Zero); Even; Odd; (Off); (On); }
+    Arithmetic {
+      following(a, _) by next;
+      previous(a, _) by previous;
+      sum(a, b, _) by sum;
+      difference(a, b, _) by difference;
+      smaller(a, b) by less;
+      product(a, b, _) by product;
+      power(a, b, _) by power;
+      divided(a, b, _, _) by quotient;
+      behind(a, b, _) by behind;
+      residue(a, b, m, _) by residue;
+      gives((Digitwise i j k), a, b, _) by digitwise;
+    }
     computed: eq, lookup, level, less, quotient;
     helper: all;
     comparison: all;
     equality: all;
+    WayMet: 2000; MeetsParts: 2000; MeetsFirst: 2000; MeetsSecond: 2000; MeetsBoth: 2000; MeetsFirstLate: 2000;
     *: first;
   }
   theory Kernel()

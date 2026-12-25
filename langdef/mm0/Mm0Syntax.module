@@ -1,0 +1,120 @@
+{- Specification files of Metamath Zero (.mm0), as mm0.md describes them.
+
+     delimiter $ ( { ~ $  $ } ) , $;
+     provable sort wff;
+     term al {x: nat} (p: wff x): wff;
+     prefix al: $A.$ prec 41;
+     def ex {x: nat} (p: wff x): wff = $ ~A. x ~p $;
+     axiom ax_gen {x: nat} (p: wff x): $ p $ > $ A. x p $;
+     theorem id (a: wff): $ a -> a $;
+
+   A formula stands between dollar signs and is one token here: how it is read
+   depends on the notations before it. All statements have the same binders, and
+   the same types, with arrows or without. So this grammar has some texts more
+   than mm0.md, among them all that other programs for MM0 read, and a reader
+   can say what he does not take: a hypothesis in a definition, a dummy variable
+   without a name, a notation with an associativity, or an import.
+
+   A word that begins a statement or a part of it can also be a name. Then the
+   label of the name ends with the word.
+
+   The next token decides about each production, so the grammar is LL(1). -}
+Module Mm0Syntax {
+  Theory Spec() {
+    Empty Terms {
+      comment "--" ;
+      token Mm0Id
+        (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"])
+        (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit | '_')* ;
+      token Mm0UnderId
+        '_' (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit | '_')+ ;
+      token Mm0Number '0' | (["123456789"] (digit)*) ;
+      token Mm0Formula '$' (char - ["$"])* '$' ;
+      token Mm0Text '"' (char - ["\"\n"])* '"' ;
+
+      Mm0Statements . Mm0File ::= [Mm0Statement] ;
+      terminator Mm0Statement "" ;
+
+      Mm0Sort . Mm0Statement ::= Mm0Pure Mm0Strict Mm0Provable Mm0Free "sort" Mm0Name ";" ;
+      Mm0NotPure     . Mm0Pure     ::= ;
+      Mm0IsPure      . Mm0Pure     ::= "pure" ;
+      Mm0NotStrict   . Mm0Strict   ::= ;
+      Mm0IsStrict    . Mm0Strict   ::= "strict" ;
+      Mm0NotProvable . Mm0Provable ::= ;
+      Mm0IsProvable  . Mm0Provable ::= "provable" ;
+      Mm0NotFree     . Mm0Free     ::= ;
+      Mm0IsFree      . Mm0Free     ::= "free" ;
+
+      Mm0Term    . Mm0Statement ::= "term" Mm0Name [Mm0Binder] ":" [Mm0Type] ";" ;
+      Mm0Def     . Mm0Statement ::= "def" Mm0Name [Mm0Binder] ":" [Mm0Type] Mm0Value ";" ;
+      Mm0Axiom   . Mm0Statement ::= "axiom" Mm0Name [Mm0Binder] ":" [Mm0Type] ";" ;
+      Mm0Theorem . Mm0Statement ::= "theorem" Mm0Name [Mm0Binder] ":" [Mm0Type] ";" ;
+      Mm0NoValue . Mm0Value ::= ;
+      Mm0IsValue . Mm0Value ::= "=" Mm0Formula ;
+
+      Mm0Round   . Mm0Binder ::= "(" [Mm0Variable] ":" Mm0Type ")" ;
+      Mm0Curly   . Mm0Binder ::= "{" [Mm0Variable] ":" Mm0Type "}" ;
+      terminator Mm0Binder "" ;
+      Mm0Dummy   . Mm0Variable ::= "." Mm0Variable1 ;
+      _          . Mm0Variable ::= Mm0Variable1 ;
+      Mm0Named   . Mm0Variable1 ::= Mm0Name ;
+      Mm0Unnamed . Mm0Variable1 ::= "_" ;
+      terminator Mm0Variable "" ;
+      Mm0OfSort  . Mm0Type ::= Mm0Name [Mm0Name] ;
+      Mm0Says    . Mm0Type ::= Mm0Formula ;
+      separator nonempty Mm0Type ">" ;
+
+      Mm0Delimiter . Mm0Statement ::= "delimiter" Mm0Formula Mm0Right ";" ;
+      Mm0Both      . Mm0Right ::= ;
+      Mm0IsRight   . Mm0Right ::= Mm0Formula ;
+      Mm0Prefix    . Mm0Statement ::= "prefix" Mm0Name ":" Mm0Formula "prec" Mm0Level ";" ;
+      Mm0Infixl    . Mm0Statement ::= "infixl" Mm0Name ":" Mm0Formula "prec" Mm0Level ";" ;
+      Mm0Infixr    . Mm0Statement ::= "infixr" Mm0Name ":" Mm0Formula "prec" Mm0Level ";" ;
+      Mm0Notation  . Mm0Statement ::= "notation" Mm0Name [Mm0Binder] ":" [Mm0Type] "=" [Mm0Literal] Mm0Side ";" ;
+      Mm0Coercion  . Mm0Statement ::= "coercion" Mm0Name ":" Mm0Name ">" Mm0Name ";" ;
+      Mm0IsLevel   . Mm0Level ::= Mm0Number ;
+      Mm0Max       . Mm0Level ::= "max" ;
+      Mm0Constant  . Mm0Literal ::= "(" Mm0Formula ":" Mm0Level ")" ;
+      Mm0Argument  . Mm0Literal ::= Mm0Name ;
+      terminator nonempty Mm0Literal "" ;
+      Mm0NoSide    . Mm0Side ::= ;
+      Mm0IsSide    . Mm0Side ::= ":" Mm0Level Mm0Associates ;
+      Mm0Lassoc    . Mm0Associates ::= "lassoc" ;
+      Mm0Rassoc    . Mm0Associates ::= "rassoc" ;
+
+      Mm0Input     . Mm0Statement ::= "input" Mm0Name ":" [Mm0Part] ";" ;
+      Mm0Output    . Mm0Statement ::= "output" Mm0Name ":" [Mm0Part] ";" ;
+      Mm0PartName  . Mm0Part ::= Mm0Name ;
+      Mm0PartSays  . Mm0Part ::= Mm0Formula ;
+      terminator Mm0Part "" ;
+      Mm0Import    . Mm0Statement ::= "import" Mm0Text ";" ;
+
+      Mm0IsName      . Mm0Name ::= Mm0Id ;
+      Mm0IsUnderName . Mm0Name ::= Mm0UnderId ;
+      terminator Mm0Name "" ;
+      Mm0Name_axiom     . Mm0Name ::= "axiom" ;
+      Mm0Name_coercion  . Mm0Name ::= "coercion" ;
+      Mm0Name_def       . Mm0Name ::= "def" ;
+      Mm0Name_delimiter . Mm0Name ::= "delimiter" ;
+      Mm0Name_free      . Mm0Name ::= "free" ;
+      Mm0Name_import    . Mm0Name ::= "import" ;
+      Mm0Name_infixl    . Mm0Name ::= "infixl" ;
+      Mm0Name_infixr    . Mm0Name ::= "infixr" ;
+      Mm0Name_input     . Mm0Name ::= "input" ;
+      Mm0Name_lassoc    . Mm0Name ::= "lassoc" ;
+      Mm0Name_max       . Mm0Name ::= "max" ;
+      Mm0Name_notation  . Mm0Name ::= "notation" ;
+      Mm0Name_output    . Mm0Name ::= "output" ;
+      Mm0Name_prec      . Mm0Name ::= "prec" ;
+      Mm0Name_prefix    . Mm0Name ::= "prefix" ;
+      Mm0Name_provable  . Mm0Name ::= "provable" ;
+      Mm0Name_pure      . Mm0Name ::= "pure" ;
+      Mm0Name_rassoc    . Mm0Name ::= "rassoc" ;
+      Mm0Name_sort      . Mm0Name ::= "sort" ;
+      Mm0Name_strict    . Mm0Name ::= "strict" ;
+      Mm0Name_term      . Mm0Name ::= "term" ;
+      Mm0Name_theorem   . Mm0Name ::= "theorem" ;
+    }
+  }
+  theory Spec()
+}

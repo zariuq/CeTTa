@@ -25,8 +25,12 @@
 !(sort-atom (collapse ((max (policy-operand)) 4)))
 !(collapse ((min (+ 1 1)) 3))
 ; Atom-domain partial capture remains raw; completing it must not run that code.
+; The primitive raises on the raw operand.  An error inside a run-time dispatch
+; fails its own path alone, so no catch sees it and the authored answer, which
+; shows the operand as it was captured, remains.
 !(collapse (let (Error $formal $context)
     (catch (let $partial (max (+ 1 2)) ($partial 4))) raw-partial-fault))
+!(collapse (let $partial (max (+ 1 2)) ($partial 4)))
 
 ; The demanded output must not prune the mutation that enables that answer.
 (= (policy-late-chain)

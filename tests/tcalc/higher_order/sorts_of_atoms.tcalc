@@ -1,0 +1,12 @@
+; A term of the store has the sort that it has by itself. The law goes at pairs whose parts have one sort.
+(budget 20000) (step one) (native-binder lam) (object-signature)
+(result-sort "T" "Sort") (result-sort "U" "Sort")
+(result-sort "a" "T") (result-sort "b" "T") (result-sort "c" "U")
+(telescope "Prod" (Pi "Sort" (A. (Pi "Sort" (B. (result "Sort"))))))
+(telescope "pair" (Pi "Sort" (A. (Pi "Sort" (B. (Pi A (x. (Pi B (y. (result ("Prod" A B)))))))))))
+(telescope "same" (Pi "Sort" (A. (result "Done"))))
+(rewrite "Same" (at (sorts ("Prod" $A $A) "Done") $p ~> ("same" $A)))
+; A rewrite beside it that says no sort.
+(rewrite "Rename" ("old") ~> ("new"))
+("pair" ("T") ("T") ("a") ("b"))
+("pair" ("T") ("U") ("a") ("c"))

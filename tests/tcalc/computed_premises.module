@@ -13,10 +13,12 @@ Module CheckedTerms {
       One . |- "one" : Term;
       Let . a:Term, ^x.b:[Term -> Term] |- "let" a b : Program;
       The . a:Term, A:Ty |- "the" a A : Program;
+      Both . a:Term, ^[x,y].b:[Term -> Term -> Term] |- "both" a b : Program;
     }
     Equations { endo . A:Ty |- (Endo A) = (Arrow A A); }
     Judgments {
       typed(Term, Ty);
+      stands(Term, Term);
       runs(Program, Ty);
       inhabited(Ty);
     }
@@ -32,6 +34,18 @@ Module CheckedTerms {
       Definition . a:Term, b:Term -> Term, A:Ty, B:Ty |
         typed(a, A), fresh x:Term with typed(x, A) in { typed(?b[x], B) } |- runs((Let a ^x.?b[x]), B);
       Annotation . a:Term, A:Ty | typed(a, A) |- runs((The a A), A);
+      -- A name that stands for a term has all its types. The other name has one of them.
+      Standing . x:Term, a:Term, A:Ty | stands(x, a), typed(a, A) |- typed(x, A);
+      Naming . a:Term, b:Term -> Term -> Term, A:Ty, B:Ty |
+        typed(a, A),
+        fresh x:Term with typed(x, A) in {
+          fresh y:Term with typed(y, A) in {with stands(x, a) in { typed(?b[x,y], B) }}}
+        |- runs((Both a ^x.^y.?b[x,y]), B);
+      -- It holds as well, but no computation knows a name that stands for a term and has no type.
+      Untyped . a:Term, b:Term -> Term -> Term, A:Ty, B:Ty |
+        typed(a, A),
+        fresh x:Term with stands(x, a) in { fresh y:Term with typed(y, A) in { typed(?b[x,y], B) }}
+        |- runs((Both a ^x.^y.?b[x,y]), B);
       -- No computation finds a term of a type.
       Witness . a:Term, A:Ty | typed(a, A) |- inhabited(A);
     }
@@ -40,6 +54,7 @@ Module CheckedTerms {
     Typing()
     Judgments {
       assumed(Term) -> (Ty);
+      named(Term) -> (Term, Ty);
       constant(Term) -> (Ty);
       type(Term) -> (Ty);
       function(Ty) -> (Ty, Ty);
@@ -48,6 +63,8 @@ Module CheckedTerms {
     }
     Inferences {
       TypeAssumed . t:Term, A:Ty | assumed(t, A) |- type(t, A);
+      TypeNamed . x:Term, a:Term, A:Ty | named(x, a, A) |- type(x, A);
+      TypeOfNamed . x:Term, a:Term, A:Ty, B:Ty | named(x, a, A), type(a, B) |- type(x, B);
       TypeConstant . t:Term, A:Ty | constant(t, A) |- type(t, A);
       TypeFunction . A:Ty, B:Ty, b:Term -> Term |
         fresh x:Term with assumed(x, A) in { type(?b[x], B) } |- type((Fun A ^x.?b[x]), (Arrow A B));
@@ -66,7 +83,26 @@ Module CheckedTerms {
   Theory Kernel() {
     Checking()
     Inferences {
-      MeansAssumed . t:Term, A:Ty | assumed(t, A) |- typed(t, A);
+      AssumedTyped . t:Term, A:Ty | typed(t, A) |- assumed(t, A);
+      AssumedNamed . x:Term, a:Term, A:Ty | typed(x, A), stands(x, a) |- named(x, a, A);
+      MeansType . t:Term, A:Ty | type(t, A) |- typed(t, A);
+      MeansChecks . t:Term, A:Ty | checks(t, A) |- typed(t, A);
+    }
+  }
+  -- The first inference for alike goes on without an end, and the second one ends.
+  Theory Comparing() {
+    Checking()
+    Judgments { alike(Ty, Ty); }
+    Inferences {
+      AlikeWrapped . A:Ty, B:Ty | alike((Endo A), (Endo B)) |- alike(A, B);
+      AlikeSame . A:Ty, B:Ty | same(A, B) |- alike(A, B);
+    }
+  }
+  Theory Patience() {
+    Comparing()
+    Inferences {
+      AssumedTyped . t:Term, A:Ty | typed(t, A) |- assumed(t, A);
+      AssumedNamed . x:Term, a:Term, A:Ty | typed(x, A), stands(x, a) |- named(x, a, A);
       MeansType . t:Term, A:Ty | type(t, A) |- typed(t, A);
       MeansChecks . t:Term, A:Ty | checks(t, A) |- typed(t, A);
     }
@@ -79,21 +115,71 @@ Module CheckedTerms {
       MeansChecks . t:Term, A:Ty | checks(t, A) |- typed(t, A);
     }
   }
+  -- What a judgment means does not say how to assume it.
+  Theory Backwards() {
+    Checking()
+    Inferences {
+      MeansAssumed . t:Term, A:Ty | assumed(t, A) |- typed(t, A);
+      MeansNamed . x:Term, a:Term, A:Ty | named(x, a, A) |- stands(x, a);
+      MeansType . t:Term, A:Ty | type(t, A) |- typed(t, A);
+      MeansChecks . t:Term, A:Ty | checks(t, A) |- typed(t, A);
+    }
+  }
+  -- The unknown a of a meaning and the unknown a of a premise are two unknowns, also where they stand below
+  -- a binder. Twice and Crossed speak of two terms, and the meanings of one.
+  Theory Applying() {
+    Typing()
+    Judgments {
+      applies(Term -> Term, Term);
+      argument(Term);
+      held(Term);
+      once(Term);
+      twice(Term, Term);
+    }
+    Inferences {
+      Applies . a:Term |- applies(^x.(App x a), a);
+      Argument . a:Term |- argument(a);
+      Once . b:Term |
+        applies(^y.(App y b), b),
+        fresh x:Term with applies(^y.(App y x), x) in { applies(^y.(App y x), x) } |- once(b);
+      Twice . a:Term, b:Term | applies(^x.(App x a), b) |- twice(a, b);
+      Crossed . a:Term, b:Term | with applies(^x.(App x a), b) in { argument(a) } |- twice(b, a);
+    }
+  }
+  Theory Applied() {
+    Applying()
+    Inferences {
+      AssumedHeld . a:Term | applies(^x.(App x a), a) |- held(a);
+      MeansArgument . a:Term | argument(a) |- applies(^x.(App x a), a);
+    }
+  }
   Strategy Answers for Kernel {
     Given { runs(p, _); inhabited(A); }
-    computed: typed;
+    computed: typed, stands;
     runs: all; type: all; constant: all;
     *: first;
   }
-  Strategy Answers for Unassumed { Given { runs(p, _); inhabited(A); } computed: typed; }
+  Strategy Answers for Unassumed { Given { runs(p, _); inhabited(A); } computed: typed, stands; }
+  Strategy Answers for Backwards { Given { runs(p, _); inhabited(A); } computed: typed, stands; }
+  Strategy Answers for Applied { Given { once(a); twice(a, b); } computed: applies; *: first; }
   -- The first type of a term need not be the one that fits.
   Strategy Hasty for Kernel {
     Given { runs(p, _); inhabited(A); }
-    computed: typed;
+    computed: typed, stands;
     *: first;
   }
+  -- The outermost theory says what results mean. Nothing is left of a page without such a theory.
+  Strategy Bare for Typing { Given { runs(p, _); } *: first; }
   Strategy Undeclared for Kernel { Given { typing(t, _); } computed: typed; *: first; }
   Strategy Short for Kernel { Given { runs(p); } computed: typed; *: first; }
   Strategy Vague for Kernel { Given { runs(p, _); } computed: typed; type: some; *: first; }
+  -- After a hundred units the inferences behind AlikeWrapped are tried beside it.
+  Strategy Patient for Patience { Given { runs(p, _); } computed: typed; AlikeWrapped: 100; *: first; }
+  Strategy Stubborn for Patience { Given { runs(p, _); } computed: typed; *: first; }
+  Strategy Twice for Patience { Given { runs(p, _); } computed: typed; AlikeWrapped: 100, 200; *: first; }
+  Strategy Again for Patience { Given { runs(p, _); } computed: typed; AlikeWrapped: 100; AlikeWrapped: 200; *: first; }
+  Strategy Never for Patience { Given { runs(p, _); } computed: typed; AlikeWrapped: 0; *: first; }
+  Strategy Leaving for Patience { Given { runs(p, _); } computed: typed; Witness: 100; *: first; }
+  Strategy Every for Patience { Given { runs(p, _); } computed: typed; AlikeWrapped: 100; alike: all; }
   theory Kernel()
 }

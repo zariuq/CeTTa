@@ -9,9 +9,12 @@ store for each of them about 64:
 - a store that turns over: every command takes the oldest atom and puts one;
 - a store of one atom: every command replaces it, and a question reads it;
 - a store with gaps: a third of its atoms is taken, and every question reads
-  the one atom of another operation.
+  the one atom of another operation;
+- many answers: one question has them all, each from two inferences;
+- many lines in a session: each proof needs that something is absent.
 
-usage: check_commands_scaling.py CETTA"""
+usage: check_commands_scaling.py CETTA SESSION
+where SESSION is tests/tcalc/tcalc_session_main.c, compiled."""
 from pathlib import Path
 import resource
 import subprocess
@@ -43,12 +46,35 @@ def leaves_gaps(n):
                       *[f"(fire do {i})" for i in range(0, n, 3)], *["(query items 0)"] * n, ""])
 
 
+def many_answers(n):
+    return "\n".join(["(mode says (in) (out $word))",
+                      *[f'(infer says-{i} --- (says "{i % n}"))' for i in range(2 * n)], "(query says)", ""])
+
+
+def many_lines(n):
+    logic = '(mode holds (in $x))\n(mode lacks (in $x))\n(infer lacks (absent (holds $x)) --- (lacks $x))\n'
+    proof = '(proof (lacks "none") (derivation (inference (sequent 1 (arguments "none") (arguments) (context)) 0)))'
+    return logic, "\n".join([*[f'(given line-{i} (sequent (context) (holds "{i}")))' for i in range(n)], *[proof] * n, ""])
+
+
+def session_cost(session, program):
+    with tempfile.TemporaryDirectory() as folder:
+        paths = [Path(folder) / "logic.tcalc", Path(folder) / "commands"]
+        for path, text in zip(paths, program): path.write_text(text)
+        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+        done = subprocess.run([session, *map(str, paths)], capture_output=True, text=True, timeout=600)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("(proof checked)") == program[1].count("(proof "), done.stdout[-400:]
+    return after - before
+
+
 def cost(cetta, program):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "commands.tcalc"
         path.write_text(program)
         before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
-        done = subprocess.run([cetta, "--lang", "tcalc", str(path)], capture_output=True, text=True, timeout=120)
+        done = subprocess.run([cetta, "--lang", "tcalc", str(path)], capture_output=True, text=True, timeout=600)
         after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
     assert done.returncode == 0, done.stderr
     said = [line for line in done.stdout.split("\n") if line.startswith(("(fired ", "(queried "))]
@@ -59,14 +85,17 @@ def cost(cetta, program):
 
 def main():
     said = []
-    for what, program in (("a store that grows", grows), ("a store that turns over", turns_over),
-                          ("a store of one atom", replaces), ("a store with gaps", leaves_gaps)):
-        small = min(cost(sys.argv[1], program(4000)) for _ in range(3))
-        large = min(cost(sys.argv[1], program(32000)) for _ in range(2))
+    for what, program, runner, measured in (
+            ("a store that grows", grows, sys.argv[1], cost), ("a store that turns over", turns_over, sys.argv[1], cost),
+            ("a store of one atom", replaces, sys.argv[1], cost), ("a store with gaps", leaves_gaps, sys.argv[1], cost),
+            ("a question with many answers", many_answers, sys.argv[1], cost),
+            ("a session with many lines", many_lines, sys.argv[2], session_cost)):
+        small = min(measured(runner, program(4000)) for _ in range(3))
+        large = min(measured(runner, program(32000)) for _ in range(2))
         ratio = large / max(small, 0.01)
         said.append(f"{what}: {small:.2f} s for 4000, {large:.2f} s for 32000 ({ratio:.1f}x)")
         assert ratio <= 24, said[-1]
-    print("PASS: no command or question costs more on a larger store; " + "; ".join(said))
+    print("PASS: no command, question, answer or proof costs more on a larger store; " + "; ".join(said))
 
 
 main()

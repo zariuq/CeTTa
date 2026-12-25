@@ -16,6 +16,7 @@
 
 #include "tcalc_notation.h"
 #include "tcalc_binder.h"
+#include "tcalc_memory.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -1457,8 +1458,8 @@ static const char *const declaration_words[] = {
 /* The first words of what is neither an atom, nor a rule, nor a setting. */
 static const char *const unwritten_words[] = {
     "mode", "host-rel", "infer", "admit", "rewrite", "equation", "context", "congruence", "collection", "native-binder",
-    "object-signature", "result-sort", "telescope", "relation-table", "relation-step", "collection-members",
-    "canonical", "under", "presentations", NULL};
+    "object-signature", "result-sort", "telescope", "relation-table", "relation-step", "collection-members", "binary-digits",
+    "compute", "canonical", "under", "presentations", NULL};
 
 static bool begins_with(const Sexp *form, const char *const *words) {
     for (; *words; words++)
@@ -1525,7 +1526,7 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
         }
     char *buf = NULL;
     size_t buf_length = 0;
-    FILE *o = r.failed ? NULL : open_memstream(&buf, &buf_length);
+    FILE *o = r.failed ? NULL : tc_text_open(&buf, &buf_length);
     if (!r.failed && !o) no_memory(&r);
     Writer w = {.notation = notation, .r = &r, .out = o, .plain_variables = plain_spellings_distinct(&vars)};
     if (!r.failed && notation == TC_NOTATION_RHO) {   /* the declarations, as the profile comment */
@@ -1541,10 +1542,16 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
                 fail(&r, f->line, 1, "a halt atom ends a run, and an f1r3lang profile has no such setting");
                 break;
             }
-            const Sexp *v = sexp_item(f, 1);
-            if (!v || v->list || f->item.len != 2) { fail(&r, f->line, 1, "a malformed declaration"); break; }
+            const Sexp *v = sexp_item(f, 1), *again = sexp_item(f, 2);
+            const Sexp *more = again && sexp_is(sexp_item(f, 0), "budget") && sexp_is(sexp_item(again, 0), "again") ?
+                               sexp_item(again, 1) : NULL;   /* (budget N (again M)) */
+            if (!v || v->list || f->item.len != (more ? 3u : 2u) || (more && (more->list || again->item.len != 2))) {
+                fail(&r, f->line, 1, "a malformed declaration");
+                break;
+            }
             fprintf(o, "%s%.*s=%.*s", any ? ";" : "// profile: ", (int)sexp_item(f, 0)->length,
                     sexp_item(f, 0)->text, (int)v->length, v->text);
+            if (more) fprintf(o, ";again=%.*s", (int)more->length, more->text);
             any = true;
         }
         if (any) fputc('\n', o);
@@ -1581,7 +1588,7 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
         if (!ok) break;
     }
     if (o && !r.failed && notation == TC_NOTATION_RHO) fputs(first ? "Nil\n" : "\n", o);
-    if (o) fclose(o);
+    if (o && !tc_text_close(o) && !r.failed) no_memory(&r);
     if (!r.failed) fwrite(buf, 1, buf_length, out);
     free(buf);
     for (size_t i = 0; i < r.owned_len; i++) free(r.owned[i]);

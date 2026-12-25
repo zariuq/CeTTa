@@ -11,9 +11,17 @@
 ; results are unknown where the premise stands. So "A ≡ A : sort(u)" becomes
 ; "sorted(A, u)" where u is unknown, and a comparison where u is known.
 ;
-; A hypothesis is what a judgment without inferences means. The judgments that
-; are only computed lose their own inferences. An inference with a premise that
-; nothing computes is left out and reported.
+; A premise of the first page may assume something. The computation has judgments
+; for its contexts, which no inference concludes, and what is assumed is told as
+; one of them. An inference from the first page to the second says how:
+;
+;   AssumedDeclared . x:Expr, A:Expr | x ∈ A |- declared(x, A);
+;   AssumedValued . x:Expr, v:Expr, A:Expr | x ∈ A, value(x, v, A) |- valued(x, v, A);
+;
+; Its last premise is what is assumed there, and the others are assumed around it.
+;
+; The judgments that are only computed lose their own inferences. An inference
+; with a premise that nothing computes is left out and reported.
 
 ; ---- the ports ----
 
@@ -67,17 +75,27 @@
 
 ; ---- the meanings ----
 
+; The patterns fit if they are the terms once their unknowns have the values that they find there.
+; No value is found below a binder. An unknown there can have the name of another one in the premise,
+; so what stands there is compared with its values, too.
+(= (gslt:fit $bound $patterns $terms)
+   (case (gslt:fit-patterns $bound $patterns $terms)
+     (((some $found)
+       (let $names (gslt:context-names $found)
+         (if (and (== (gslt:still-open (gslt:collect-fields gslt:names $patterns) $names) LNil)
+                  (gslt:same (gslt:erase-list (gslt:edit-patterns
+                               (InstantiateFormals $names (gslt:binding-values $found)) 0 $patterns))
+                             (gslt:erase-list $terms)))
+             (some $found) none)))
+      (none none))))
 (= (gslt:fit-pattern $bound $pattern $term)
    (case $pattern
-     (((fvar $x)
-       (case (gslt:lookup-type $bound $x)
-         (((some $value) (if (gslt:same $value $term) (some $bound) none))
-          (none (some (LCons ($x $term) $bound))))))
+     (((fvar $x) (if (gslt:is-none (gslt:lookup-type $bound $x)) (some (LCons ($x $term) $bound)) (some $bound)))
       ((apply $label $fields)
        (case $term
          (((apply $other $arguments) (if (gslt:same $label $other) (gslt:fit-patterns $bound $fields $arguments) none))
           ($_ none))))
-      ($other (if (gslt:same $other $term) (some $bound) none)))))
+      ($other (some $bound)))))
 (= (gslt:fit-patterns $bound LNil LNil) (some $bound))
 (= (gslt:fit-patterns $bound LNil (LCons $x $xs)) none)
 (= (gslt:fit-patterns $bound (LCons $p $ps) LNil) none)
@@ -97,7 +115,7 @@
      (if (== $meant $head)
          (case $premises
            (((LCons (judgment $computed $results) LNil)
-             (case (gslt:fit-patterns LNil $patterns $arguments)
+             (case (gslt:fit LNil $patterns $arguments)
                (((some $bound)
                  (if (== (gslt:still-open (gslt:collect-fields gslt:names $results) (gslt:context-names $bound)) LNil)
                      (some (judgment $computed
@@ -121,23 +139,61 @@
                  (gslt:computed-call $others $open $head $arguments))
              (gslt:computed-call $others $open $head $arguments)))
         (none (gslt:computed-call $others $open $head $arguments))))))
-(= (gslt:computed-hypothesis (Computing LNil $inputs $computed $concluded) $head $arguments) none)
-(= (gslt:computed-hypothesis (Computing (LCons $meaning $meanings) $inputs $computed $concluded) $head $arguments)
-   (let $others (Computing $meanings $inputs $computed $concluded)
-     (case (gslt:computation-of $meaning $head $arguments)
-       (((some (judgment $call $values))
-         (if (gslt:member $call $concluded) (gslt:computed-hypothesis $others $head $arguments)
-             (some (judgment $call $values))))
-        (none (gslt:computed-hypothesis $others $head $arguments))))))
+
+; What is told where the given judgment is assumed, or none. KNOWN is what is assumed around it.
+(= (gslt:computed-hypothesis (Computing LNil $inputs $computed $concluded) $known $head $arguments) none)
+(= (gslt:computed-hypothesis (Computing (LCons $meaning $meanings) $inputs $computed $concluded) $known $head $arguments)
+   (case (gslt:told-as $meaning $known $head $arguments)
+     (((some (judgment $told $facts))
+       (if (or (gslt:member $told $computed) (gslt:member $told $concluded))
+           (gslt:computed-hypothesis (Computing $meanings $inputs $computed $concluded) $known $head $arguments)
+           (some (judgment $told $facts))))
+      (none (gslt:computed-hypothesis (Computing $meanings $inputs $computed $concluded) $known $head $arguments)))))
+(= (gslt:told-as $meaning $known $head $arguments)
+   (let (dinference $name $context $premises (judgment $told $facts)) $meaning
+     (case (gslt:last-premise $premises)
+       (((some ($before (judgment $meant $patterns)))
+         (if (== $meant $head)
+             (case (gslt:fit-known (gslt:fit LNil $patterns $arguments) $known $before)
+               (((some $bound)
+                 (let $names (gslt:context-names $bound)
+                   (if (== (gslt:still-open (gslt:collect-fields gslt:names $facts) $names) LNil)
+                       (some (judgment $told
+                         (gslt:edit-patterns (InstantiateFormals $names (gslt:binding-values $bound)) 0 $facts)))
+                       none)))
+                (none none)))
+             none))
+        ($other none)))))
+(= (gslt:last-premise LNil) none)
+(= (gslt:last-premise (LCons $premise LNil)) (some (LNil $premise)))
+(= (gslt:last-premise (LCons $premise (LCons $next $more)))
+   (let (some ($before $last)) (gslt:last-premise (LCons $next $more)) (some ((LCons $premise $before) $last))))
+; The first way in which all the premises are among the known facts, or none.
+(= (gslt:fit-known none $known $premises) none)
+(= (gslt:fit-known (some $bound) $known LNil) (some $bound))
+(= (gslt:fit-known (some $bound) $known (LCons $premise $rest))
+   (case $premise
+     (((judgment $head $patterns) (gslt:fit-fact $bound $known $known $head $patterns $rest))
+      ($other none))))
+(= (gslt:fit-fact $bound LNil $known $head $patterns $rest) none)
+(= (gslt:fit-fact $bound (LCons (judgment $other $arguments) $facts) $known $head $patterns $rest)
+   (case (gslt:fit-known (if (== $other $head) (gslt:fit $bound $patterns $arguments) none) $known $rest)
+     (((some $all) (some $all))
+      (none (gslt:fit-fact $bound $facts $known $head $patterns $rest)))))
+; The known facts below a new variable.
+(= (gslt:known-below LNil) LNil)
+(= (gslt:known-below (LCons (judgment $head $arguments) $rest))
+   (LCons (judgment $head (gslt:edit-patterns (ShiftIndices 1) 0 $arguments)) (gslt:known-below $rest)))
 
 ; ---- the premises ----
 
-(= (gslt:compute-premises $page $open LNil) (Computed LNil $open))
-(= (gslt:compute-premises $page $open (LCons $premise $rest))
-   (let* (((Computed $first $next) (gslt:compute-premise $page $open $premise))
-          ((Computed $others $last) (gslt:compute-premises $page $next $rest)))
+; KNOWN is what is assumed around a premise.
+(= (gslt:compute-premises $page $known $open LNil) (Computed LNil $open))
+(= (gslt:compute-premises $page $known $open (LCons $premise $rest))
+   (let* (((Computed $first $next) (gslt:compute-premise $page $known $open $premise))
+          ((Computed $others $last) (gslt:compute-premises $page $known $next $rest)))
      (Computed (LCons $first $others) $last)))
-(= (gslt:compute-premise (Computing $meanings $inputs $computed $concluded) $open $premise)
+(= (gslt:compute-premise (Computing $meanings $inputs $computed $concluded) $known $open $premise)
    (let $page (Computing $meanings $inputs $computed $concluded)
      (case $premise
        (((judgment $head $arguments)
@@ -151,12 +207,13 @@
                                       (gslt:bad "nothing computes a premise" $premise) $premise)
                                   $next)))))))
         ((opening $hint $type $body)
-         (let (Computed $inside $next) (gslt:compute-premises $page $open $body)
+         (let (Computed $inside $next) (gslt:compute-premises $page (gslt:known-below $known) $open $body)
            (Computed (opening $hint $type $inside) $next)))
         ((assuming (judgment $head $arguments) $body)
-         (let* (((Computed $inside $next) (gslt:compute-premises $page $open $body))
+         (let* (((Computed $inside $next)
+                   (gslt:compute-premises $page (LCons (judgment $head $arguments) $known) $open $body))
                 ($fact (if (gslt:member $head $computed)
-                           (case (gslt:computed-hypothesis $page $head $arguments)
+                           (case (gslt:computed-hypothesis $page $known $head $arguments)
                              (((some $call) $call)
                               (none (gslt:bad "no judgment stands for a hypothesis" (judgment $head $arguments)))))
                            (judgment $head $arguments))))
@@ -173,7 +230,7 @@
        (((dinference $name $context $premises (judgment $head $arguments))
          (if (gslt:member $head $computed) (Computed $others $left)
              (let (Computed $asked $_)
-                  (gslt:compute-premises $page
+                  (gslt:compute-premises $page LNil
                     (gslt:still-open (gslt:inference-names $context)
                       (gslt:collect-fields gslt:names (gslt:input-values $inputs $head $arguments))) $premises)
                (case (gslt:bad-in $asked)
@@ -238,13 +295,14 @@
 ; The page's strategy for questions, as the module reader gives it: the positions that are given,
 ; and words. "computed: eq, level;" names the judgments that are asked only through their
 ; computations. "helper: all;" and "*: first;" say what a question wants of the named judgment and of
-; every other: all its answers, or the first.
+; every other: all its answers, or the first. "Unfold: 2000;" is the allowance of an inference: after so
+; many units the inferences behind it are tried as well.
 (= (gslt:question-strategies $theory $name LNil) LNil)
 (= (gslt:question-strategies $theory $name (LCons $block $blocks))
    (let $others (gslt:question-strategies $theory $name $blocks)
      (if (and (strategy:question-block (gslt:label $block))
               (and (== (strategy:name (gslt:child $block 0)) $name) (== (strategy:path (gslt:child $block 1)) $theory)))
-         (LCons (Questions (gslt:child $block 2) (gslt:child $block 3)) $others)
+         (LCons (Questions (gslt:child $block 2) (gslt:child $block 3) (gslt:child $block 4)) $others)
          $others)))
 
 (= (gslt:words-of $name LNil) none)
@@ -265,50 +323,188 @@
 (= (gslt:declared-judgment $name (LCons (djudgment $head $ports $inputs $observation) $rest))
    (if (== $head $name) (some (djudgment $head $ports $inputs $observation)) (gslt:declared-judgment $name $rest)))
 
+; The allowances of a strategy, each with the judgment that its inference concludes. An inference
+; that is not in the program can have none.
+(= (gslt:units-of LNil) LNil)
+(= (gslt:units-of (LCons (word $label $words) $rest))
+   (let* (($others (gslt:units-of $rest)) ($again (gslt:words-of $label $rest)))
+     (if (not (gslt:counts-units $words)) $others
+         (LCons (case ($again $words)
+                  (((none (LCons (units $count) LNil)) ($label $count))
+                   ($_ (gslt:bad "an inference has one allowance" $label))))
+                $others))))
+(= (gslt:counts-units LNil) False)
+(= (gslt:counts-units (LCons $word $words)) (case $word (((units $count) True) ($_ (gslt:counts-units $words)))))
+(= (gslt:concluded-by $name LNil) none)
+(= (gslt:concluded-by $name (LCons (dinference $label $context $premises (judgment $head $arguments)) $rest))
+   (if (== $label $name) (some $head) (gslt:concluded-by $name $rest)))
+(= (gslt:allowances $inferences LNil) LNil)
+(= (gslt:allowances $inferences (LCons $entry $rest))
+   (LCons (case $entry
+            ((($name $units)
+              (if (> $units 0)
+                  (case (gslt:concluded-by $name $inferences)
+                    (((some $head) (Allowance $head $name $units))
+                     (none (gslt:bad "an allowance is for an inference of the program" $name))))
+                  (gslt:bad "an allowance is a positive number of units" $name)))
+             ($bad $bad)))
+          (gslt:allowances $inferences $rest)))
+(= (gslt:allowances-for $name LNil) LNil)
+(= (gslt:allowances-for $name (LCons (Allowance $head $label $units) $rest))
+   (let $others (gslt:allowances-for $name $rest)
+     (if (== $head $name) (LCons ($label $units) $others) $others)))
+
 ; A judgment that no inference concludes stands only in contexts. It is looked up there, wherever it
 ; stands, and not asked.
 (= (gslt:wanted $words $concluded $name)
-   (if (not (gslt:member $name $concluded)) ordinary
+   (if (not (gslt:member $name $concluded)) all
        (case (gslt:words-of $name $words)
-         (((some (LCons "all" LNil)) ordinary)
+         (((some (LCons "all" LNil)) all)
           ((some (LCons "first" LNil)) first)
-          (none (case (gslt:words-of "*" $words) (((some (LCons "first" LNil)) first) ($_ ordinary))))
+          (none (case (gslt:words-of "*" $words) (((some (LCons "first" LNil)) first) ($_ all))))
           ($other (gslt:bad "a question wants all answers of a judgment or the first" $name))))))
-(= (gslt:want-items $words $concluded LNil) LNil)
-(= (gslt:want-items $words $concluded (LCons (item $origin $label $body) $rest))
+(= (gslt:wanted-with $wanted $allowances)
+   (case $wanted
+     ((first (First $allowances))
+      (all (if (== $allowances LNil) ordinary
+               (gslt:bad "an allowance is for a judgment whose first answer is wanted" $allowances)))
+      ($bad $bad))))
+(= (gslt:want-items $words $concluded $allowances LNil) LNil)
+(= (gslt:want-items $words $concluded $allowances (LCons (item $origin $label $body) $rest))
    (LCons (item $origin $label
             (case $body
               (((djudgment $name $ports $inputs $observation)
-                (if (== $observation ordinary) (djudgment $name $ports $inputs (gslt:wanted $words $concluded $name)) $body))
+                (if (== $observation ordinary)
+                    (djudgment $name $ports $inputs
+                      (gslt:wanted-with (gslt:wanted $words $concluded $name) (gslt:allowances-for $name $allowances)))
+                    $body))
                ($other $other))))
-          (gslt:want-items $words $concluded $rest)))
+          (gslt:want-items $words $concluded $allowances $rest)))
 
 (= (gslt:compile-computing $path $theory $library $strategy)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
        (case (gslt:question-strategies $theory $strategy $blocks)
-         (((LCons (Questions $given $words) LNil)
+         (((LCons (Questions $given $words $numbers) LNil)
            (case (scheme:elaborate $value)
-             (((Ok $plain $_) (gslt:compile-asked $name $plain $given $words))
+             (((Ok $plain $_) (gslt:compile-asked $name $plain $given $words $numbers))
               ((gslt:bad $reason $detail) (gslt:refused $reason $detail))
               ($unread $unread))))
           (LNil (gslt:refused "no such strategy for questions" ($theory $strategy)))
           ($many (gslt:refused "two strategies have one name" ($theory $strategy))))))
       ($refused $refused))))
-(= (gslt:compile-asked $name (gvalue $items $exports $origins $collections $bare) $given $words)
+(= (gslt:compile-asked $name (gvalue $items $exports $origins $collections $bare) $given $words $numbers)
    (let $chosen (gslt:given-choices (gslt:items-of-kind judgment $items) $given)
      (case (gslt:bad-in $chosen)
        (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
         (none
          (let* (((Computed (gvalue $kept $more $from $sets $rest) $left)
                   (gslt:computing-page (gvalue $items $exports $origins $collections $bare) (gslt:named-words "computed" $words) $chosen))
-                ($asked (gslt:want-items $words (gslt:concluded-judgments (gslt:items-of-kind inference $kept)) $kept)))
+                ($inferences (gslt:items-of-kind inference $kept))
+                ($allowances (gslt:allowances $inferences (gslt:units-of $words)))
+                ($asked (case (gslt:bad-in $allowances)
+                          (((some $bad) $bad)
+                           (none (if (== $inferences LNil) (gslt:bad "the program has no inferences" $name)
+                                     (gslt:want-items $words (gslt:concluded-judgments $inferences) $allowances $kept)))))))
            (case (gslt:bad-in $asked)
              (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
               (none
                (case (gslt:transform-presentation $name (gvalue $asked $more $from $sets $rest) ())
                  (((Presentation $language $page)
-                   (case (gslt:transform-theory-observing $language $page $chosen)
-                     (((Compiled $rules $frames $text) (Compiled $rules $frames $text $left))
-                      ($refused $refused))))
+                   (let $computes (gslt:number-lines $numbers (gslt:language-terms $language)
+                                    (gslt:append (gslt:chosen-inputs $chosen) (gslt:declared-inputs (gslt:items-of-kind judgment $items)))
+                                    (gslt:items-of-kind judgment $kept) (gslt:concluded-judgments $inferences))
+                     (case (gslt:bad-in $computes)
+                       (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
+                        (none
+                         (case (gslt:transform-theory-observing $language $page $chosen)
+                           (((Compiled $rules $frames $text) (Compiled $rules $frames (str:concat $text $computes) $left))
+                            ($refused $refused))))))))
                   ($refused $refused))))))))))))
+
+; ---- what the machine computes ----
+
+; The strategy names the constructors that write numbers: zero, twice a number, twice a number and one, and where an
+; operation takes digits, those for zero and one. For a judgment about numbers it names an operation of the machine.
+; The program then says both, and the inferences of the judgment stay in it:
+;
+;   sum(a, b, _) by sum;                              (compute (sum $a $b) (sum $a $b))
+;   gives((Digitwise i j k), a, b, _) by digitwise;   (compute (gives ("Digitwise" $i $j $k) $a $b) (digitwise $i $j $k $a $b))
+;
+; The operation takes the variables of the known arguments in the order in which they are written.
+(= (gslt:number-lines none $terms $inputs $declared $concluded) "")
+(= (gslt:number-lines (some ($digits $rows)) $terms $inputs $declared $concluded)
+   (let* (($names (gslt:digit-names $digits $terms))
+          ($lines (gslt:computed-lines $terms $inputs $declared $concluded $rows LNil)))
+     (case (gslt:bad-in ($names $lines))
+       (((some $bad) $bad)
+        (none (if (or (== (gslt:length $digits) 3) (== (gslt:length $digits) 5))
+                  (gslt:joined-text (LCons "(binary-digits" (gslt:append $names (LCons ")\n" $lines))))
+                  (gslt:bad "numbers are written with zero, twice a number and twice a number and one" (gslt:length $digits))))))))
+(= (gslt:joined-text LNil) "")
+(= (gslt:joined-text (LCons $text $texts)) (str:concat $text (gslt:joined-text $texts)))
+
+(= (gslt:digit-names LNil $terms) LNil)
+(= (gslt:digit-names (LCons $digit $digits) $terms)
+   (LCons (case $digit
+            (((digit-term $name) (if (gslt:has-fields $name 0 $terms) (gslt:format " ({})" (repr $name))
+                                     (gslt:bad "a digit in brackets is a constructor without an argument" $name)))
+             ((digit-head $name) (if (gslt:has-fields $name 1 $terms) (gslt:format " {}" (repr $name))
+                                     (gslt:bad "a digit is a constructor with one argument" $name)))))
+          (gslt:digit-names $digits $terms)))
+(= (gslt:has-fields $name $count $terms)
+   (case (gslt:find-rule $name $terms)
+     (((some (grule $label $sort $parameters $syntax $rule)) (== (gslt:length $parameters) $count))
+      (none False))))
+
+(= (gslt:computed-lines $terms $inputs $declared $concluded LNil $seen) LNil)
+(= (gslt:computed-lines $terms $inputs $declared $concluded (LCons (computed-by $name $arguments $operation) $rows) $seen)
+   (LCons (gslt:computed-line $terms $inputs $declared $concluded $name $arguments $operation $seen)
+          (gslt:computed-lines $terms $inputs $declared $concluded $rows (LCons $name $seen))))
+(= (gslt:computed-line $terms $inputs $declared $concluded $name $arguments $operation $seen)
+   (case (gslt:declared-judgment $name $declared)
+     (((some (djudgment $_ (PortTelescope $names $types) $count $observation))
+       (let $known (gslt:known-positions $arguments 0)
+         (if (not (== (gslt:length $types) (gslt:length $arguments)))
+             (gslt:bad "the strategy gives a judgment another number of arguments" $name)
+         (if (not (== $known (gslt:in-order (gslt:input-positions $inputs $name) 0 (gslt:length $arguments))))
+             (gslt:bad "the machine finds the arguments that are not given" $name)
+         (if (not (gslt:member $name $concluded))
+             (gslt:bad "the machine answers only what inferences derive" $name)
+         (if (gslt:member $name $seen)
+             (gslt:bad "one operation answers a judgment" $name)
+             (gslt:computed-text $terms $name $arguments $operation)))))))
+      ($none (gslt:bad "the strategy speaks of an undeclared judgment" $name)))))
+(= (gslt:known-positions LNil $i) LNil)
+(= (gslt:known-positions (LCons $argument $arguments) $i)
+   (let $more (gslt:known-positions $arguments (+ $i 1)) (if (== $argument found) $more (LCons $i $more))))
+(= (gslt:in-order $positions $i $count)
+   (if (== $i $count) LNil
+       (let $more (gslt:in-order $positions (+ $i 1) $count) (if (gslt:member $i $positions) (LCons $i $more) $more))))
+
+(= (gslt:computed-text $terms $name $arguments $operation)
+   (let* (($patterns (gslt:known-patterns $terms $arguments)) ($variables (gslt:known-variables $arguments)))
+     (case (gslt:bad-in $patterns)
+       (((some $bad) $bad)
+        (none
+         (if (== (gslt:dedup $variables) $variables)
+             (gslt:format "(compute ({}{}) ({}{}))\n" $name (gslt:joined-text $patterns) $operation (gslt:variables-text $variables))
+             (gslt:bad "a variable stands once among the known arguments" $name)))))))
+(= (gslt:known-patterns $terms LNil) LNil)
+(= (gslt:known-patterns $terms (LCons $argument $arguments))
+   (let $more (gslt:known-patterns $terms $arguments)
+     (case $argument
+       ((found $more)
+        ((known $x) (LCons (gslt:format " ${}" $x) $more))
+        ((known-parts $constructor $parts)
+         (LCons (if (gslt:has-fields $constructor (gslt:length $parts) $terms)
+                    (gslt:format " ({}{})" (repr $constructor) (gslt:variables-text $parts))
+                    (gslt:bad "a known argument is a variable or a constructor with a variable for each argument" $constructor))
+                $more))))))
+(= (gslt:known-variables LNil) LNil)
+(= (gslt:known-variables (LCons $argument $arguments))
+   (let $more (gslt:known-variables $arguments)
+     (case $argument
+       ((found $more) ((known $x) (LCons $x $more)) ((known-parts $constructor $parts) (gslt:append $parts $more))))))
+(= (gslt:variables-text LNil) "")
+(= (gslt:variables-text (LCons $x $xs)) (str:concat (gslt:format " ${}" $x) (gslt:variables-text $xs)))

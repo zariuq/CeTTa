@@ -1,0 +1,169 @@
+Checking documents of Megalodon by the definition of Megalodon's logic
+======================================================================
+
+  megalodon -sexprinfo ... document.mg > FILE
+
+  cetta --no-results --lang petta tools/check_megalodon.metta \
+        [--budget N] PROGRAM FILE...
+
+FILE is what Megalodon prints about a document with -sexprinfo: one record on
+each line, with every definition, every axiom, and every theorem with its proof
+as a term. Megalodon is needed only to print it, and nothing that it has checked
+is taken over. -sexprinfo stands before -I, or what is read with -I is not
+printed. If Megalodon does not end with status 0, FILE is only the beginning of
+a document, and the verdict speaks of this beginning.
+
+PROGRAM is the definition of Megalodon's logic, compiled to a program of
+Transform: make proof-checkers writes it to runtime/checkers/megalodon.tcalc.
+The definition is a list of inferences,
+langdef/megalodon/MegalodonComputation.module with the file that it imports.
+Every step of a proof is checked by this program. The machine that runs it has
+no rule of Megalodon, so another definition gives another checker.
+
+What is asked
+-------------
+
+lib/mg_source.metta reads the records by the grammar
+langdef/megalodon/MgSyntax.module. make proof-checkers compiles it too, and
+stores the parser beside the program, in megalodon.parser. If there is no parser
+of this grammar beside PROGRAM, the command compiles the grammar itself, and
+begins later. Then each record is put to the program:
+
+  (PARAM ..) (PRIM ..)   the constant is told with its type
+  (DEF ..)               the constant is told with its type and its value, if the
+                         value has this type
+  (AXIOM ..)             a proof of the formula is told
+  (THM ..) (PROOF ..)    does the proof show the formula? If so, a proof of the
+  (QED)                  formula is told for the later records
+  (THM ..) (ADMITTED)    a proof of the formula is told, and the theorem is
+                         listed as admitted. The same with (QEDWITHADMITS)
+
+A constant or a proposition has a name of its own, and the other records call it
+by its label. Megalodon makes the label from the normal form of what it stands
+for. So a label can come again with other words for the same, and then this is
+asked, and nothing more is told:
+
+  (DEF ..)               is the value that the constant has the same as this one?
+  (AXIOM ..) (THM ..)    does what stands under the label show this formula too?
+
+A constant that was declared without a value can get one later. But a value that
+mentions the constant, directly or through another definition, is no new one: it
+is asked whether it is the same as the constant.
+
+What is not looked at
+---------------------
+
+These parts of a record claim nothing, and whatever they say is taken:
+
+  - the name, but no two records have one name
+  - the number of the line, and the third word of (THM ..)
+  - (DELTA ..) and (USESKNOWN ..), which say what a proof opens and what it cites
+  - more type variables than something mentions
+
+That a label is the hash of what it stands for is not checked, and neither is
+that a primitive has the number and the type that Megalodon has for it. So
+whoever wants to know what a document shows has to read its axioms, its
+definitions and its theorems in FILE.
+
+What a verdict means
+--------------------
+
+There is one line for each file, whatever the names in it are: a character that
+is not printable is written as its escape.
+
+  (FILE (Checked VERDICT (asked M) (theorems T)
+                 (axioms NAMES) (admitted NAMES)))
+
+T theorems have a proof that was checked. All of them rest on these axioms and
+on the theorems that are admitted without a proof. What says the same as an
+earlier record with its label is not listed again. The exit status is that of
+the worst line:
+
+  0  (Accepted N)              all N records are right
+
+  1  (Refused LINE WHY)        the record on this line is wrong. WHY is
+     (NotAdmitted (ProofOf NAME))
+                               the proof does not show the theorem
+     (NotAdmitted (DeclaredTwice LABEL))
+                               the label comes again, and not with the same
+     (NotFormed WHY)           something is no term of the logic, for instance
+                               the value of a definition at another type
+     (DeclaredTwice LABEL)     the label comes again with another type or another
+                               number of type variables, or a primitive gets a
+                               value
+     (NamedTwice NAME)         another record has this name
+     (TypeVariables N)         a type mentions a type variable that is not among
+                               the N of the record, or a constant without a value
+                               has type variables, or something has more than six
+     (WithoutProof NAME)       another record stands where the proof of the
+                               theorem has to stand
+     (WithoutQed NAME)         no (QED) stands behind the proof
+     WithoutTheorem            a proof or its end stands without a theorem
+     (NoParse LINE COLUMN (expected ...))
+                               the line does not parse: it goes wrong at this
+                               column. At most four signs or words that could
+                               stand there are named: Text is any text between
+                               quotation marks, Number is any number, End is the
+                               end of the line, and ... stands for more of them
+     (NoToken LINE COLUMN)     nothing in the language is written like that
+                               Any other WHY comes from the reader too
+
+  2  Nothing is known about the document:
+     (Undecided LINE (NoProof (ProofOf NAME) END))
+                               it was not found that the proof shows the theorem,
+                               and it is not shown that it does not. With
+                               (DeclaredTwice LABEL) in this place: it was not
+                               found that the record says the same as before
+     (Limit LINE NAME)         this question met a limit. With budget a larger
+                               --budget can help
+     (NotRead LINE WHAT)       the record has a form that is not read here.
+                               (NoText LINE COLUMN): this byte is no text in
+                               UTF-8
+
+  3  There is no verdict:
+     (NoProgram WHY)           PROGRAM is no program for this logic
+     (NoFile FILE WHY)         FILE cannot be read
+     (NoAnswer LINE)           the checker itself has no answer for the record.
+                               NoAnswer alone: it has none for the file
+
+Status 1 is a refusal only if its line is there: cetta ends with 1, too, when it
+cannot write its output or cannot read the command.
+
+When a term is computed, the program takes the first result that it finds. If
+this gives no proof, it asks once more and looks at every result. The second
+search has a bound, and a record that it does not decide is Undecided.
+
+Where Megalodon says something else
+-----------------------------------
+
+tests/megalodon/corpus_verdicts.tsv lists 74 example documents of Megalodon. It
+accepts 68 of them, and these 68 are accepted here. Two kinds of documents that
+it accepts are refused here:
+
+  Messages       Megalodon prints a warning, or the answer to a tactic ?t:?,
+                 between the records. That line is refused, because it is no
+                 record. All records begin with a bracket.
+  Tuples         A tuple [a, b] in a term is printed with a wrong type at one of
+                 its binders, so it is no term of the logic.
+
+What a verdict rests on
+-----------------------
+
+On the definition; on its compilation; on the machine that runs programs of
+Transform; and on the reader and lib/mg_session.metta, which puts the records as
+questions and tells what was answered. A parser that stands beside PROGRAM is
+trusted like PROGRAM. What it shares with the programs for other provers is
+lib/checker_session.metta.
+
+Performance
+-----------
+
+Megalodon's document 100thms_12.mg has 999 theorems, and 24 MB are printed about
+it. To check them takes 391 G instructions, 58 s and 1,750 MiB.
+
+Three quarters of the work is reading the text: the parser is made from the
+grammar, and it takes 12,000 instructions for a byte. Most of the memory is for
+the longest record. It has 1.7 MB here, and to read it alone takes 1,390 MiB.
+
+make test-megalodon-computed-kernel tests all of it, and
+make test-tcalc-megalodon-library MEGALODON_DOCUMENT=FILE checks a document.

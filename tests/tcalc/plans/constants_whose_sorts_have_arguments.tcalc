@@ -1,0 +1,8 @@
+; The sort of the constant "one" has an argument. The steps are not checked.
+(native-binder lam)
+(telescope "z" (result "N"))
+(telescope "one" (result ("Below" ("z"))))
+(object-signature)
+(mode at (in 0) (sorts "N"))
+(infer At (($m "N")) --- (at $m))
+(derive (at ("z")))

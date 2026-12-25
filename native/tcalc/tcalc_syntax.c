@@ -1,6 +1,6 @@
 /* tcalc_syntax.c - reads .tcalc programs (the syntax is in tcalc_syntax.h). */
 
-#define _POSIX_C_SOURCE 200809L   /* open_memstream */
+#define _POSIX_C_SOURCE 200809L   /* fmemopen */
 
 #include "tcalc_syntax.h"
 #include "tcalc_binder.h"
@@ -8,9 +8,12 @@
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
+#include "tcalc_closed.h"
 #include "tcalc_construct.h"
+#include "tcalc_digits.h"
 #include "tcalc_memory.h"
 #include "tcalc_names.h"
+#include "tcalc_pool.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
 #include "tcalc_solver.h"
@@ -107,16 +110,26 @@ typedef struct {
  * canonical form. Its sort is zero where no text says it. */
 typedef struct { tr_term written, value; TcTerm sort; } EntryTerm;
 
+/* A line: its place among the inferences, SIZE_MAX for none, and the number of
+ * its names. A step gives a value for each, and behind them the names `outer`
+ * as they are. */
+typedef struct {
+    size_t place;
+    uint32_t names, nouter;
+    const tr_term *outer;
+} OutsideLine;
+
 /* What was read before this text: an entry of a table of terms, false where
- * there is none, and the place of a line among the inferences with the number
- * of its names, SIZE_MAX where there is none. The first `inferences` are
- * declared, and only those have a number in the text. */
+ * there is none, the line with a label, and the line that a sequent among the
+ * assumptions of a step is. The first `inferences` are declared, and only
+ * those have a number in the text. */
 typedef struct {
     void *data;
     const TcProgram *program;
     tr_ctx *context;    /* of the entries */
     bool (*entry)(void *data, TcTerm table, uint64_t number, EntryTerm *entry);
-    size_t (*line)(void *data, TcTerm label, uint32_t *names);
+    OutsideLine (*line)(void *data, TcTerm label);
+    OutsideLine (*hypothesis)(void *data, tr_term sequent);
     size_t inferences;
 } TcOutside;
 
@@ -160,6 +173,7 @@ typedef struct {
     bool collections;   /* a value is a collection */
     const TcOutside *outside;
     uint64_t work;      /* what the walks for its entries can still cost, for such a text */
+    TcTerm digit[2];    /* the declared terms for a single digit, zero and one, or nothing */
 } Reader;
 
 /* Records the first error met; later ones follow from it. */
@@ -1287,16 +1301,51 @@ static bool read_relation_definition(Reader *r, TcTerms *terms, TcProgram *progr
         fail(r, form->line, form->column, "conflicting interpretations for this relation and signature");
 }
 
-static bool premise_term_in_scope(TcTerms *terms, TcTerm term, uint64_t depth, uint32_t locals) {
+/* Whether a variable stands in a form. No variable is more than TC_RULE_DEPTH lists deep in a term. */
+static bool form_mentions(const Reader *r, const Form *form, const char *name, size_t length, uint32_t depth) {
+    if (form->kind == F_VARIABLE) return form->length == length && !memcmp(form->text, name, length);
+    if (form->kind != F_LIST || depth > TC_RULE_DEPTH) return false;
+    for (uint32_t i = 0; i < form->count; ++i)
+        if (form_mentions(r, item_of(r, form, i), name, length, depth + 1)) return true;
+    return false;
+}
+
+/* The variables that are known at a part of a law: those that stand before it, and those of the sort of the place.
+ * Where a law is used, the term at the place and its sort are both given. */
+typedef struct {
+    uint32_t before;
+    const Reader *reader;
+    const Scope *law;
+    const Form *place;   /* NULL without a sort */
+} Known;
+
+static bool known_variable(const Known *known, uint64_t variable) {
+    return variable < known->before ||
+        (known->place && form_mentions(known->reader, known->place, known->law->name[variable],
+                                       known->law->length[variable], 0));
+}
+
+/* Whether the part itself has no variable that is not known. */
+static bool all_known(const Known *known) {
+    for (uint32_t i = known->before; i < known->law->count; ++i)
+        if (!known_variable(known, i)) return false;
+    return true;
+}
+
+static bool known_term(TcTerms *terms, TcTerm term, uint64_t depth, const Known *known) {
     if (tc_ground(terms, term)) return tc_indices_within(terms, term, depth);
     TcKind kind = tc_kind(terms, term);
-    if (kind == TC_LOCAL) return tc_index(terms, term) < locals;
+    if (kind == TC_LOCAL) return known_variable(known, tc_index(terms, term));
     if (kind == TC_UNKNOWN) return false;
     uint32_t fields = tc_length(terms, term);
     if (tc_binder_tag(terms, term) == TC_BINDER_LAMBDA) ++depth;
     for (uint32_t i = 0; i < fields; ++i)
-        if (!premise_term_in_scope(terms, tc_item(terms, term, i), depth, locals)) return false;
+        if (!known_term(terms, tc_item(terms, term, i), depth, known)) return false;
     return true;
+}
+
+static bool premise_term_in_scope(TcTerms *terms, TcTerm term, uint64_t depth, uint32_t locals) {
+    return known_term(terms, term, depth, &(Known){.before = locals});
 }
 
 static TcTerm closed_term(Reader *r, TcTerms *terms, const Form *form, const char *message) {
@@ -1370,18 +1419,26 @@ static TcTerm closed_sort(Reader *r, TcTerms *terms, const Form *form) {
     return sort ? declared_form(r, terms, form, sort) : 0;
 }
 
+/* The sort that a place has where a law is used: SORT, or the first one of (sorts IN OUT). */
+static const Form *place_sort(const Reader *r, const Form *annotation, bool step) {
+    bool pair = step && annotation && annotation->kind == F_LIST && annotation->count == 3 &&
+                is_word(r, item_of(r, annotation, 0), "sorts");
+    return pair ? item_of(r, annotation, 1) : annotation;
+}
+
+/* The sorts of a law. The one of the place can have variables of its own, the other one is a result. */
 static bool read_rule_sorts(Reader *r, TcTerms *terms, const Form *form, Scope *scope,
-                            bool step, TcTerm *source, TcTerm *target) {
-    uint32_t locals = scope->count;
+                            Known known, bool step, TcTerm *source, TcTerm *target) {
+    known.before = scope->count;
     TcTerm annotation = term_of(r, terms, form, scope, true);
     if (!annotation) return no_memory(r);
-    if (scope->count != locals || !premise_term_in_scope(terms, annotation, 0, locals))
+    if (!all_known(&known) || !premise_term_in_scope(terms, annotation, 0, scope->count))
         return fail(r, form->line, form->column, "endpoint sorts use the variables of the rule's terms and premises");
     return endpoint_sorts(r, terms, form, annotation, step, source, target);
 }
 
 static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
-                               uint64_t depth, uint32_t captures, uint32_t locals,
+                               uint64_t depth, const Known *known, uint32_t locals,
                                bool *private_bindings) {
     if (depth > TC_PREMISE_DEPTH) {
         fail(r, form->line, form->column, "premises nest at most 1024 deep");
@@ -1411,18 +1468,18 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         TcKind name = tc_kind(terms, annotation);
         TcTerm sorts = tc_item(terms, term, 2);
         if ((name == TC_SYMBOL || name == TC_STRING) && tc_form_head(terms, sorts, "sorts") &&
-            tc_length(terms, sorts) == length - 2 && premise_term_in_scope(terms, sorts, depth, captures) &&
+            tc_length(terms, sorts) == length - 2 && known_term(terms, sorts, depth, known) &&
             premise_term_in_scope(terms, term, depth, locals)) return term;
         fail(r, form->line, form->column, "a relation premise needs a name and a declared sort for each argument");
         return 0;
     }
     if (tc_form_head(terms, term, "inhabited") && length == 2) {
-        if (premise_term_in_scope(terms, annotation, depth, captures)) return term;
+        if (known_term(terms, annotation, depth, known)) return term;
         fail(r, form->line, form->column, "an inhabitant requires a sort in the current scope");
         return 0;
     }
     if (tc_form_head(terms, term, "fresh") && length == 4) {
-        if (!premise_term_in_scope(terms, term, depth, captures)) {
+        if (!known_term(terms, term, depth, known)) {
             fail(r, form->line, form->column, "freshness reads an available name and subject at a declared sort");
             return 0;
         }
@@ -1445,7 +1502,7 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
     /* A parameter in the enclosing telescope can determine both the
      * element sort of a collection and the domain of a scoped call.
      * The call's own private binders are introduced after this check. */
-    if ((!each && !scope) || !premise_term_in_scope(terms, annotation, depth, captures)) {
+    if ((!each && !scope) || !known_term(terms, annotation, depth, known)) {
         fail(r, form->line, form->column, "expected a step, path, scope, each, freshness, inhabitance, or relation premise");
         return 0;
     }
@@ -1453,7 +1510,7 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
     uint32_t binders = 1;
     if (each) {
         if (tc_length(terms, annotation) != 2 || !tc_builtin_collection_kind(terms, annotation) ||
-            !premise_term_in_scope(terms, value, depth, captures)) {
+            !known_term(terms, value, depth, known)) {
             fail(r, form->line, form->column, "each reads an already captured collection at a declared collection sort");
             return 0;
         }
@@ -1476,7 +1533,7 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "write consecutive local binders in a single scope");
         return 0;
     }
-    body = prepare_premise(r, terms, form, body, depth + binders, captures, locals, private_bindings);
+    body = prepare_premise(r, terms, form, body, depth + binders, known, locals, private_bindings);
     if (!body) return 0;
     for (uint32_t i = 0; i < binders && body; ++i)
         body = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);
@@ -1486,14 +1543,15 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
     return term;
 }
 
-static TcTerm read_contextual_premise(Reader *r, TcTerms *terms, Scope *scope, const Form *goal) {
-    uint32_t captures = scope->count;
+static TcTerm read_contextual_premise(Reader *r, TcTerms *terms, Scope *scope, Known known, const Form *goal) {
+    known.before = scope->count;
     TcTerm term = term_of(r, terms, goal, scope, true);
     if (!term) { no_memory(r); return 0; }
     bool private_bindings = false;
-    term = prepare_premise(r, terms, goal, term, 0, captures, scope->count, &private_bindings);
+    term = prepare_premise(r, terms, goal, term, 0, &known, scope->count, &private_bindings);
     if (private_bindings)
-        for (uint32_t i = captures; i < scope->count; ++i) scope->length[i] = 0;
+        for (uint32_t i = known.before; i < scope->count; ++i)
+            if (!known_variable(&known, i)) scope->length[i] = 0;
     return term;
 }
 
@@ -1501,6 +1559,7 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
                                  const Form *before, const Form *after, const Form *annotation,
                                  const Form *when, bool equational, TcCancellation *candidate) {
     Scope scope = {0};
+    Known known = {.reader = r, .law = &scope, .place = place_sort(r, annotation, !equational)};
     TcTerm left = term_of(r, terms, before, &scope, true);
     TcSpelling left_names = scope.spelling;
     TcTerm right = equational ? term_of(r, terms, after, &scope, true) : 0;
@@ -1513,14 +1572,14 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
         return no_memory(r);
     }
     for (uint32_t i = 0; i < count; ++i) {
-        premises[i] = read_contextual_premise(r, terms, &scope, item_of(r, when, i + 1));
+        premises[i] = read_contextual_premise(r, terms, &scope, known, item_of(r, when, i + 1));
         if (!premises[i]) {
             free(premises);
             scope_free(&scope);
             return false;
         }
     }
-    size_t captures = scope.count;
+    known.before = scope.count;
     if (!equational) {
         right = term_of(r, terms, after, &scope, true);
         right_names = scope.spelling;
@@ -1528,11 +1587,11 @@ static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, 
     TcTerm sort = 0, target_sort = 0;
     bool ok = false;
     if (!right) no_memory(r);
-    else if (!equational && scope.count != captures)
+    else if (!equational && !all_known(&known))
         fail(r, after->line, after->column, when ?
              "a rewrite output uses only variables bound by its left side and premises" :
              "a rewrite uses only the variables bound by its left side");
-    else if (!annotation || read_rule_sorts(r, terms, annotation, &scope, !equational, &sort, &target_sort)) {
+    else if (!annotation || read_rule_sorts(r, terms, annotation, &scope, known, !equational, &sort, &target_sort)) {
         char *label = malloc(name->length + 1);
         if (label) {
             memcpy(label, word_text(r, name), name->length);
@@ -1624,12 +1683,27 @@ static TcTerm declaration_term(Reader *r, TcTerms *terms, const Form *form) {
     return value;
 }
 
+/* The parts of a judgment, of a sequent and of its hypotheses have their places. A law of the program would give them
+ * others, and the judgment would say something else. */
+static bool writes_judgments(const TcTerms *terms, TcTerm head) {
+    static const char *const words[] = {"arguments", "sequent", "given"};
+    if (tc_kind(terms, head) != TC_SYMBOL) return false;
+    size_t length;
+    const char *text = tc_bytes(terms, head, &length);
+    for (size_t i = 0; i < sizeof words / sizeof *words; ++i)
+        if (spelled(words[i], text, length)) return true;
+    return false;
+}
+
 static bool read_collection_law(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
     if (form->count < 2)
         return fail(r, form->line, form->column, "a collection declares a carrier head and its kind");
     const Form *head = item_of(r, form, 1);
     TcTerm carrier = closed_sort(r, terms, head);
     if (!carrier) return false;
+    if (writes_judgments(terms, carrier))
+        return fail(r, head->line, head->column,
+                    "judgments are written with this word: a constructor of the same name is written as a text");
     TcCollectionKind builtin = tc_builtin_collection_kind(terms, carrier), kind = builtin;
     uint32_t first = 2;
     if (form->count > first) {
@@ -1905,7 +1979,7 @@ static bool read_open_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclar
         const Form *premise = item_of(r, premises, i);
         TcTerm written = term_of(r, terms, premise, &scope, false);
         bool private_bindings = false;
-        fields[i] = written ? prepare_premise(r, terms, premise, written, 0, 0, 0, &private_bindings) : 0;
+        fields[i] = written ? prepare_premise(r, terms, premise, written, 0, &(Known){0}, 0, &private_bindings) : 0;
         ok = fields[i] != 0;
     }
     scope_free(&scope);
@@ -1989,6 +2063,24 @@ void tc_print_goal_status(FILE *out, TcGoal goal, bool conditional, bool canonic
             conditional ? "conditional-" : "", name, answer, used);
 }
 
+/* (binary-digits ZERO EVEN ODD): with these constructors the program writes natural numbers. Behind them can stand the
+ * terms for a single digit, zero and one. */
+static bool read_digits(Reader *r, TcTerms *terms, const Form *form, bool *made) {
+    TcTerm part[5] = {0};
+    if (!once(r, form, made)) return false;
+    if (form->count != 4 && form->count != 6)
+        return fail(r, form->line, form->column, "the digits of numbers are written (binary-digits ZERO EVEN ODD) or "
+                                                 "(binary-digits ZERO EVEN ODD OFF ON)");
+    for (uint32_t i = 0; i < form->count - 1; ++i)
+        if (!(part[i] = declaration_term(r, terms, item_of(r, form, i + 1)))) return false;
+    if (part[3] && part[3] == part[4]) return fail(r, form->line, form->column, "two digits have two different terms");
+    r->digit[0] = part[3];
+    r->digit[1] = part[4];
+    if (tc_digits_declare(terms, part[0], part[1], part[2])) return true;
+    return terms->failed ? no_memory(r) :
+        fail(r, form->line, form->column, "digits are three different names, and zero can be a list of its name in quotes");
+}
+
 #include "tcalc_judgments.inc"
 #include "tcalc_sessions.inc"
 
@@ -2012,7 +2104,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                 if (form_head(&r, item_of(&r, signature, j), "Double")) r.doubles = true;
         }
     }
-    bool binder_declared = false;
+    bool binder_declared = false, digits_declared = false;
     for (size_t k = 0; ok && k < tops; ++k) {
         const Form *form = form_at(&r, top[k]);
         if (form_head(&r, form, "native-binder")) {
@@ -2034,6 +2126,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                 d->judgments->contexts = tc_contexts_new(d->judgments->context);
             }
         }
+        if (ok && form_head(&r, form, "binary-digits")) ok = read_digits(&r, t, form, &digits_declared);
         if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
         if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
     }
@@ -2122,9 +2215,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             ok = read_relation_definition(&r, t, p, f);
             relation = f;
         }
-        else if (head && (is_word(&r, head, "native-binder") || is_word(&r, head, "collection"))) continue;
+        else if (head && (is_word(&r, head, "native-binder") || is_word(&r, head, "collection") ||
+                          is_word(&r, head, "binary-digits"))) continue;
         else if (d->judgments && head &&
-                 (is_word(&r, head, "mode") || is_word(&r, head, "family") ||
+                 (is_word(&r, head, "mode") || is_word(&r, head, "compute") || is_word(&r, head, "family") ||
                   is_word(&r, head, "host-rel") || is_word(&r, head, "signature") ||
                   is_word(&r, head, "lemma") || is_word(&r, head, "parameter"))) continue;
         else if (d->judgments && head && (is_word(&r, head, "infer") || is_word(&r, head, "admit")))
@@ -2159,11 +2253,14 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             ok = w && (run_schedule_from_name(w->text, w->length, &d->schedule) ||
                        fail(&r, w->line, w->column, "a schedule is canonical or rotating"));
         } else if (head && is_word(&r, head, "budget")) {
-            const Form *w = f->count == 2 ? item_of(&r, f, 1) : NULL;
+            const Form *w = f->count > 1 ? item_of(&r, f, 1) : NULL, *a = f->count == 3 ? item_of(&r, f, 2) : NULL;
+            const Form *m = a && form_head(&r, a, "again") && a->count == 2 ? item_of(&r, a, 1) : NULL;
             ok = once(&r, f, &d->has_budget) &&
-                 ((w && w->kind == F_INTEGER && w->value > 0) ||
-                  fail(&r, f->line, f->column, "a budget is written (budget N), N positive"));
+                 ((w && w->kind == F_INTEGER && w->value > 0 &&
+                   (f->count == 2 || (m && m->kind == F_INTEGER && m->value >= 0))) ||
+                  fail(&r, f->line, f->column, "a budget is written (budget N) or (budget N (again M)), N positive"));
             if (ok) d->budget = (uint64_t)w->value;
+            if (ok && m) d->again = (uint64_t)m->value;
         } else if (head && is_word(&r, head, "tcalc")) {
             const Form *w = f->count == 2 ? item_of(&r, f, 1) : NULL;
             ok = once(&r, f, &d->has_version) &&
@@ -2181,8 +2278,8 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             ok = f->count == 2 || fail(&r, f->line, f->column, "a halt is written (halt T)");
             if (ok) {
                 TcTerm atom = term_of(&r, t, item_of(&r, f, 1), &atoms, false);
-                ok = atom && (tc_program_add_halt(p, atom) ||
-                              fail(&r, f->line, f->column, "a halt atom is a fixed term"));
+                ok = atom && (tc_ground(t, atom) || fail(&r, f->line, f->column, "a halt atom is a fixed term"));
+                if (ok && !tc_program_add_halt(p, atom)) ok = no_memory(&r);
             }
         } else if (head && is_word(&r, head, "put")) {
             ok = f->count == 2 || fail(&r, f->line, f->column, "an atom is put as (put T)");
@@ -2200,6 +2297,10 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     for (size_t k = 0; ok && d->judgments && k < tops; ++k) {
         const Form *form = form_at(&r, top[k]);
         if (form_head(&r, form, "mode")) ok = judgment_allowances(&r, d->judgments, form);
+        if (form_head(&r, form, "compute")) {
+            ProgramView view = tc_program_view(p);
+            ok = judgment_compute_decl(&r, t, &view, d->judgments, form);
+        }
     }
     if (ok && (d->goal.sort || d->proof_claim) && d->judgments && (d->judgments->nqueries || d->judgments->nreceipt))
         ok = fail(&r, 1, 1, "a program observes a proof goal or judgment queries");
@@ -2282,6 +2383,8 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     if (ok && d->judgments) {
         d->judgments->doubles = r.doubles;
         d->judgments->collections = r.collections;
+        ProgramView formation = tc_program_view(p);
+        judgment_find_first_order(d->judgments, t, &formation);
         if (r.binder && !(d->judgments->binder = judgment_word(r.binder))) ok = no_memory(&r);
     }
     if (t->failed) {   /* whatever seems wrong in the text, a term could not be made */

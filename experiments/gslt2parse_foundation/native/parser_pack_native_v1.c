@@ -2271,10 +2271,11 @@ static Atom *ppnative_v1_terminal_value(PPNativeV1ReplayContext *context,
             context->status = PPNATIVE_V1_REPLAY_MALFORMED;
             return NULL;
         }
-        return ppnative_v1_replay_copy(
-            context,
-            context->extension->witness_values[
-                node->terminal_witness_id]);
+        Atom *value = context->extension->witness_values[
+            node->terminal_witness_id];
+        /* A replay of values is read while its extension lives. */
+        return context->occurrences
+            ? value : ppnative_v1_replay_copy(context, value);
     }
     if (node->terminal_value_kind !=
         CETTA_LP_NATIVE_UTF8_TERMINAL_VALUE_SCALAR) {

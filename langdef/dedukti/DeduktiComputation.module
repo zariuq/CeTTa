@@ -16,6 +16,8 @@ import "DeduktiLogic.module" as dedukti
 --   def c : A.              declared(c, C) and definable(c)
 --   injective c : A.        declared(c, C), definable(c) and injective(c)
 --   thm c : A := t.         the same as c : A, once  checks(t, C)  has an answer
+--   defac c [A].            declared(c, C), definable(c) and ac(c), once  sorted(A -> A -> A)  has answered C
+--   defacu c [A, e].        the same and  unit(c, u), once  checks(e, A)  has answered u
 --   [x, y] c p q --> r.     an inference for  fires(c a b), once  keeps(R)  has answered the rule with all
 --                           parts of r.  Its premises compute the arguments until they fit.  For
 --                           plus (S n) m --> S (plus n m)  it is
@@ -25,6 +27,12 @@ import "DeduktiLogic.module" as dedukti
 --                           variable that is not applied to y is what the argument is  without  y.
 --                           A place {t} says when the rule fires.  What the rule answers has the type of
 --                           the left side whether or not t has a type, so t is not asked for one.
+--                           Where a sum stands in the pattern, the premises take its parts from the
+--                           argument, one by one.  For  pred (plus (S n) m) --> plus n m  they are
+--                               flat(plus, a, k, e), taken(plus, k, e, b, l, m), head(b, S n).
+--                           A rule  c p q --> r  for a sum tells that  c p q x --> c r x,  too.  In a
+--                           rule  c x x --> x  the variable is asked with `among`, since with the unit
+--                           for x the rule would fire at each sum, and never end.
 Module DeduktiComputation {
   Theory Computation() {
     dedukti.LambdaPi()
@@ -85,10 +93,95 @@ Module DeduktiComputation {
     }
   }
 
+  -- Symbols that are associative and commutative.
+  --
+  -- For such a symbol c the expression c a b, which is (App (App c a) b), is a sum.  Its parts are the
+  -- parts of a and the parts of b, and an expression that is no sum is its own part.  A sum is flat if it
+  -- is c x1 (c x2 (... xn)) with the parts x1 to xn, and its size is n.  Two flat sums are the same if the
+  -- parts of one are, in some order, the same as the parts of the other.
+  --
+  -- A unit is no part of a flat sum, since  fires  has left it out before.  It can only be the whole.
+  Theory Sums() {
+    Computation()
+    Types { Size; }
+    Terms {
+      One . |- "one" : Size;
+      More . k:Size |- "more" k : Size;
+    }
+    Judgments {
+      ac(Expr);                                       -- c a b == c b a  and  c (c a b) d == c a (c b d),
+      unit(Expr) -> (Expr);                           -- c a u == a, because the file says so
+      flat(Expr, Expr) -> (Size, Expr);               -- e == w, where w is flat
+      onto(Expr, Expr, Size, Expr) -> (Size, Expr);   -- c e s == w, where s and w are flat
+      -- The sums of these judgments are flat, and the size of each one stands before it.
+      among(Expr, Size, Expr) -> (Expr, Size, Expr);          -- e == c x r, for each part x of e
+      taken(Expr, Size, Expr) -> (Expr, Size, Expr);          -- the same, and x can also be the unit
+      minus(Expr, Size, Expr, Size, Expr) -> (Size, Expr);    -- e == c v r
+      equal(Expr, Size, Expr, Expr);                          -- e == v, where both have this size
+      divided(Expr, Size, Expr) -> (Expr, Size, Expr);        -- e == c x r, for each way to divide the parts of e
+      some(Expr, Size, Expr) -> (Expr, Size, Expr);           -- the same, and x or r can also be the unit
+      fits(Expr, Size, Expr, Size, Expr -> Expr) -> (Expr);   -- e == c x q[x], where q[x] is a sum of so many x
+    }
+    Inferences {
+      FiresLeft . c:Expr, a:Expr, b:Expr, u:Expr | unit(c, u), same(b, u) |- fires((App (App c a) b), a);
+      FiresRight . c:Expr, a:Expr, b:Expr, u:Expr | ac(c), unit(c, u), same(a, u) |- fires((App (App c a) b), b);
+      MeetsSum . c:Expr, a:Expr, b:Expr, d:Expr, e:Expr, k:Size, v:Expr, w:Expr |
+        ac(c), flat(c, (App (App c a) b), k, v), flat(c, (App (App c d) e), k, w), equal(c, k, w, v)
+        |- meets((App (App c a) b), (App (App c d) e));
+
+      FlatSum . c:Expr, e:Expr, a:Expr, b:Expr, k:Size, s:Expr, m:Size, w:Expr |
+        head(e, (App (App c a) b)), flat(c, b, k, s), onto(c, a, k, s, m, w) |- flat(c, e, m, w);
+      FlatPart . c:Expr, e:Expr |- flat(c, e, (One), e);
+      OntoSum . c:Expr, e:Expr, k:Size, s:Expr, a:Expr, b:Expr, l:Size, t:Expr, m:Size, w:Expr |
+        ac(c), head(e, (App (App c a) b)), onto(c, b, k, s, l, t), onto(c, a, l, t, m, w) |- onto(c, e, k, s, m, w);
+      OntoPart . c:Expr, e:Expr, k:Size, s:Expr |- onto(c, e, k, s, (More k), (App (App c e) s));
+
+      AmongFirst . c:Expr, k:Size, x:Expr, s:Expr |- among(c, (More k), (App (App c x) s), x, k, s);
+      AmongNext . c:Expr, k:Size, y:Expr, s:Expr, x:Expr, m:Size, r:Expr |
+        ac(c), among(c, (More k), s, x, m, r)
+        |- among(c, (More (More k)), (App (App c y) s), x, (More m), (App (App c y) r));
+      AmongLast . c:Expr, y:Expr, x:Expr | ac(c) |- among(c, (More (One)), (App (App c y) x), x, (One), y);
+      AmongOnly . c:Expr, x:Expr, u:Expr | unit(c, u) |- among(c, (One), x, x, (One), u);
+      TakenPart . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | among(c, k, e, x, m, r) |- taken(c, k, e, x, m, r);
+      TakenUnit . c:Expr, k:Size, e:Expr, u:Expr | ac(c), unit(c, u) |- taken(c, k, e, u, k, e);
+
+      MinusPart . c:Expr, k:Size, e:Expr, y:Expr, x:Expr, m:Size, r:Expr |
+        taken(c, k, e, x, m, r), same(y, x) |- minus(c, k, e, (One), y, m, r);
+      MinusMore . c:Expr, k:Size, e:Expr, j:Size, y:Expr, v:Expr, l:Size, s:Expr, m:Size, r:Expr |
+        ac(c), minus(c, k, e, (One), y, l, s), minus(c, l, s, j, v, m, r)
+        |- minus(c, k, e, (More j), (App (App c y) v), m, r);
+      EqualPart . c:Expr, x:Expr, y:Expr | same(x, y) |- equal(c, (One), x, y);
+      EqualMore . c:Expr, k:Size, e:Expr, y:Expr, v:Expr, r:Expr |
+        minus(c, (More k), e, (One), y, k, r), equal(c, k, r, v) |- equal(c, (More k), e, (App (App c y) v));
+
+      DividedFirst . c:Expr, k:Size, y:Expr, s:Expr |- divided(c, (More k), (App (App c y) s), y, k, s);
+      DividedOthers . c:Expr, k:Size, y:Expr, s:Expr | ac(c) |- divided(c, (More k), (App (App c y) s), s, (One), y);
+      DividedWith . c:Expr, k:Size, y:Expr, s:Expr, x:Expr, m:Size, r:Expr |
+        ac(c), divided(c, k, s, x, m, r) |- divided(c, (More k), (App (App c y) s), (App (App c y) x), m, r);
+      DividedWithout . c:Expr, k:Size, y:Expr, s:Expr, x:Expr, m:Size, r:Expr |
+        ac(c), divided(c, k, s, x, m, r) |- divided(c, (More k), (App (App c y) s), x, (More m), (App (App c y) r));
+      SomeDivided . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr |
+        divided(c, k, e, x, m, r) |- some(c, k, e, x, m, r);
+      SomeAll . c:Expr, k:Size, e:Expr, u:Expr | unit(c, u) |- some(c, k, e, e, (One), u);
+      SomeNone . c:Expr, k:Size, e:Expr, u:Expr | ac(c), unit(c, u) |- some(c, k, e, u, k, e);
+
+      FitsUnit . c:Expr, e:Expr, j:Size, q:Expr -> Expr, u:Expr |
+        unit(c, u), same(e, u), same(?q[u], u) |- fits(c, (One), e, j, ^x.?q[x], u);
+      -- Each part of x is a part of the sum, and as often a part of q[x].  So x is found part by part, and it
+      -- does not matter with which part of the sum this begins.
+      FitsPart . c:Expr, k:Size, x:Expr, s:Expr, q:Expr -> Expr |
+        equal(c, k, s, ?q[x]) |- fits(c, (More k), (App (App c x) s), k, ^x.?q[x], x);
+      FitsMore . c:Expr, k:Size, x:Expr, s:Expr, j:Size, q:Expr -> Expr, l:Size, t:Expr, y:Expr |
+        ac(c), minus(c, k, s, j, ?q[x], l, t), fits(c, l, t, j, ^x.?q[x], y),
+        fresh a:Expr in { fresh b:Expr in { same(?q[(App (App c a) b)], (App (App c ?q[a]) ?q[b])) } }
+        |- fits(c, (More k), (App (App c x) s), j, ^x.?q[x], (App (App c x) y));
+    }
+  }
+
   -- An expression in a file may leave out the type of a function's argument.  The answers are the
   -- expressions with all their parts.
   Theory Typing() {
-    Computation()
+    Sums()
     Terms {
       Fun . ^x.t:[Expr -> Expr] |- "\\" "_" t : Expr;    -- a function as the file writes it.  It has no type.
     }
@@ -302,11 +395,27 @@ Module DeduktiComputation {
       MeansMeets . a:Expr, b:Expr | meets(a, b) |- a = b;
       MeansWithout . t:Expr -> Expr, u:Expr, x:Expr | without(^x.?t[x], u) |- ?t[x] = u;
       MeansOutside . t:Expr -> Expr, u:Expr, x:Expr | outside(^x.?t[x], u) |- ?t[x] = u;
+      MeansCommutes . c:Expr, a:Expr, b:Expr | ac(c) |- (App (App c a) b) = (App (App c b) a);
+      MeansAssociates . c:Expr, a:Expr, b:Expr, d:Expr |
+        ac(c) |- (App (App c (App (App c a) b)) d) = (App (App c a) (App (App c b) d));
+      MeansUnit . c:Expr, a:Expr, u:Expr | unit(c, u) |- (App (App c a) u) = a;
+      MeansFlat . c:Expr, e:Expr, k:Size, w:Expr | flat(c, e, k, w) |- e = w;
+      MeansOnto . c:Expr, e:Expr, k:Size, s:Expr, m:Size, w:Expr | onto(c, e, k, s, m, w) |- (App (App c e) s) = w;
+      MeansAmong . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | among(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansTaken . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | taken(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansMinus . c:Expr, k:Size, e:Expr, j:Size, v:Expr, m:Size, r:Expr |
+        minus(c, k, e, j, v, m, r) |- e = (App (App c v) r);
+      MeansEqual . c:Expr, k:Size, e:Expr, v:Expr | equal(c, k, e, v) |- e = v;
+      MeansDivided . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr |
+        divided(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansSome . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | some(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansFits . c:Expr, k:Size, e:Expr, j:Size, q:Expr -> Expr, x:Expr |
+        fits(c, k, e, j, ^x.?q[x], x) |- e = (App (App c x) ?q[x]);
     }
     Inferences {
       typed ::= _ ∈ _;
 
-      MeansDeclared . c:Expr, A:Expr | declared(c, A) |- c ∈ A;
+      AssumedDeclared . c:Expr, A:Expr | c ∈ A |- declared(c, A);
       MeansType . t:Expr, u:Expr, A:Expr | type(t, u, A) |- u ∈ A;
       MeansSorted . A:Expr, C:Expr, s:Universe | sorted(A, C, s) |- C ∈ (Sort s);
       MeansProduct . f:Expr, g:Expr, A:Expr, B:Expr -> Expr | product(f, g, A, ^x.?B[x]) |- g ∈ (Pi A ^x.?B[x]);
@@ -317,6 +426,11 @@ Module DeduktiComputation {
   Strategy Answers for Kernel {
     Given { typed(t, A); }
     computed: typed;
+    -- With a unit u the sum  c a b  is also  c u (c a b).  So a rule  c u x --> x  can answer with the sum that
+    -- is asked, and then another rule has to be tried.
+    fires: all;
+    -- Which part of a sum is the right one for a pattern is seen later.
+    among: all;  taken: all;  divided: all;  some: all;
     *: first;
   }
   theory Kernel()

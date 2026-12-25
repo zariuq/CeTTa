@@ -316,6 +316,15 @@ typedef struct {
      * profile allows them they are the machine's own controls, the first
      * answers of a body and all of them; otherwise they are the host's. */
     bool bounded_collections;
+    /* A value is never evaluated again: where a value stands in a text that
+     * runs, it stands there as a constant.  Only the text's plan tells such
+     * a value from a call that is written there, so a text without a plan
+     * has a variable in the value's place, bound to the value.  False for
+     * HE, which evaluates what it has substituted. */
+    bool values_are_constants;
+    /* PeTTa's index-atom, intersection-atom and subtraction-atom relate
+     * their operands: nth0/3 and select/3 bind the variables in them. */
+    bool list_operations_unify;
     /* Explicit dependent domains belong to the active language profile,
      * not to the shared declaration cache. */
     bool dependent_type_domains;
@@ -506,12 +515,13 @@ typedef struct {
      * again, and returns false, adding nothing, when the operation needs
      * the ordinary evaluator; the call then goes to evaluate as before.
      * `end` is how an applied operation ended, as for `evaluate`: RAISED
-     * with its error, which adds no answer.  Optional. */
+     * with its error, which adds no answer.  `declined` is set when the
+     * operation was tried and does not apply to these values.  Optional. */
     bool (*apply_ready_values)(
         void *context, Space *space, Arena *arena,
         const CettaInvocation *invocation,
         const Bindings *environment, OutcomeSet *outcomes,
-        CettaCallOutcome *end);
+        CettaCallOutcome *end, bool *declined);
     /* Whether the operation `head` names makes a value built to be consumed
      * by later calls, such as a grounder's program: the machine then gives
      * apply_ready_values its old generation as the arena, so no collection
@@ -599,9 +609,10 @@ typedef struct {
         const Bindings *environment,
         PettaMachineBorrowedItemConsumer consume_item,
         void *consumer_context);
-    /* Consume a private let-bound pure collection directly into a data
-     * append. The host stages all atoms before publication; false leaves the
-     * original let authoritative, including effects and visible bindings. */
+    /* Consume a let-bound pure collection that BODY alone reads directly into
+     * a data append. The host stages all atoms before publication; false
+     * leaves the original let authoritative, including effects and visible
+     * bindings. */
     bool (*append_private_collection)(
         void *context, Space *space, Arena *arena,
         Atom *binder, Atom *producer, Atom *body,

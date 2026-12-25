@@ -22,26 +22,38 @@ from guest_derivations import display, forms
 HERE = Path(__file__).resolve().parent
 
 # Theory, strategy, and what the compiler leaves out or why it refuses.
+UNTOLD = {"Untyped": "no judgment stands for a hypothesis", "Witness": "nothing computes a premise"}
+NOT_ASSUMED = {**UNTOLD, "Definition": "no judgment stands for a hypothesis", "Naming": "no judgment stands for a hypothesis"}
 COMPILED = [
-    ("Kernel", "Answers", {"Witness": "nothing computes a premise"}),
-    ("Kernel", "Hasty", {"Witness": "nothing computes a premise"}),
-    ("Unassumed", "Answers", {"Definition": "no judgment stands for a hypothesis", "Witness": "nothing computes a premise"}),
+    ("Kernel", "Answers", UNTOLD),
+    ("Kernel", "Hasty", UNTOLD),
+    ("Unassumed", "Answers", NOT_ASSUMED),
+    ("Backwards", "Answers", NOT_ASSUMED),
+    ("Applied", "Answers", {"Twice": "nothing computes a premise", "Crossed": "no judgment stands for a hypothesis"}),
     ("Kernel", "Undeclared", "the strategy speaks of an undeclared judgment"),
     ("Kernel", "Short", "the strategy gives a judgment another number of arguments"),
     ("Kernel", "Vague", "a question wants all answers of a judgment or the first"),
     ("Kernel", "Missing", "no such strategy for questions"),
+    ("Patience", "Patient", {"Witness": "nothing computes a premise"}),
+    ("Patience", "Stubborn", {"Witness": "nothing computes a premise"}),
+    ("Patience", "Twice", "an inference has one allowance"),
+    ("Patience", "Again", "an inference has one allowance"),
+    ("Patience", "Never", "an allowance is a positive number of units"),
+    ("Patience", "Leaving", "an allowance is for an inference of the program"),
+    ("Patience", "Every", "an allowance is for a judgment whose first answer is wanted"),
     ("Typing", "Answers", "no such strategy for questions"),
+    ("Typing", "Bare", "the program has no inferences"),
 ]
 
 
-def compile_page(binary, work, dialect, jobs):
+def compile_page(binary, work, dialect, jobs, module="computed_premises.module"):
     """Write the program of each strategy. Return what was left out, or the refusal."""
     driver = work / f"compile-{dialect}.metta"
     lines = [f"!(import! &self {json.dumps(str(HERE.parents[1] / 'lib/tcalc_gslt_computed.metta'))})"]
     for theory, strategy, _ in jobs:
         target = work / f"{theory}-{strategy}-{dialect}.tcalc"
         target.unlink(missing_ok=True)
-        call = f"(gslt:compile-computing {json.dumps(str(HERE / 'computed_premises.module'))} {json.dumps(theory)} LNil {json.dumps(strategy)})"
+        call = f"(gslt:compile-computing {json.dumps(str(HERE / module))} {json.dumps(theory)} LNil {json.dumps(strategy)})"
         lines.append(f"""!(case {call}
           (((Compiled $rules $frames $text $left)
             (let $written (fs:write {json.dumps(str(target))} $text) (compiled "{theory}" "{strategy}" $left)))
@@ -70,14 +82,15 @@ def unfolded(kind):
 
 
 def types(term, known):
+    """The types of a term. KNOWN gives the types of each variable."""
     if isinstance(term, str):
-        return {known[term]}
+        return known[term]
     head, *parts = term
     if head == "One":
         return {BASE, ("Arrow", BASE, BASE)}
     if head == "Fun":
         domain, (variable, body) = unfolded(parts[0]), parts[1]
-        return {("Arrow", domain, result) for result in types(body, {**known, variable: domain})}
+        return {("Arrow", domain, result) for result in types(body, {**known, variable: {domain}})}
     functions, arguments = (types(part, known) for part in parts)
     return {kind[2] for kind in functions if kind[0] == "Arrow" and kind[1] in arguments}
 
@@ -86,8 +99,12 @@ def program_types(program):
     head, first, second = program
     if head == "The":
         return {unfolded(second)} & types(first, {})
+    kinds = types(first, {})
+    if head == "Both":
+        named, (typed, body) = second
+        return {result for kind in kinds for result in types(body, {named: kinds, typed: {kind}})}
     variable, body = second
-    return {result for kind in types(first, {}) for result in types(body, {variable: kind})}
+    return {result for kind in kinds for result in types(body, {variable: {kind}})}
 
 
 # ---- programs ----
@@ -104,7 +121,7 @@ def some_term(rng, known, depth):
         return rng.choice([ONE, *known])
     if choice < .5:
         variable, domain = f"x{len(known)}", some_type(rng)
-        return "Fun", domain, (variable, some_term(rng, {**known, variable: unfolded(domain)}, depth - 1))
+        return "Fun", domain, (variable, some_term(rng, {**known, variable: {unfolded(domain)}}, depth - 1))
     function = some_term(rng, known, depth - 1)
     domains = {kind[1] for kind in types(function, known) if kind[0] == "Arrow"}
     arguments = [some_term(rng, known, depth - 1) for _ in range(6)]
@@ -114,11 +131,13 @@ def some_term(rng, known, depth):
 
 def some_program(rng):
     term = some_term(rng, {}, 3)
-    if rng.random() < .5:
-        kinds = sorted(types(term, {}))
-        return "The", term, rng.choice(kinds) if kinds and rng.random() < .6 else some_type(rng)
-    kinds = sorted(types(term, {})) or [BASE]
-    return "Let", term, ("y", some_term(rng, {"y": rng.choice(kinds)}, 2))
+    form, kinds = rng.choice(["The", "Let", "Both"]), sorted(types(term, {}))
+    if form == "The":
+        return form, term, rng.choice(kinds) if kinds and rng.random() < .6 else some_type(rng)
+    kind = rng.choice(kinds or [BASE])
+    if form == "Let":
+        return form, term, ("y", some_term(rng, {"y": {kind}}, 2))
+    return form, term, ("x", ("y", some_term(rng, {"x": {kind, *kinds}, "y": {kind}}, 2)))
 
 
 def written(value):
@@ -161,15 +180,15 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
 
     def compiled(dialect):
-        jobs = [job for job in COMPILED if dialect == "petta" or job[1] in ("Answers", "Short")]
+        jobs = [job for job in COMPILED if dialect == "petta" or job[1] in ("Answers", "Short", "Patient")]
         answers = compile_page(binary, work, dialect, jobs)
         assert answers == {job[:2]: job[2] for job in jobs}, (dialect, answers)
 
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(compiled, ("petta", "he")))
-    for theory in ("Kernel", "Unassumed"):
-        texts = [(work / f"{theory}-Answers-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]
-        assert texts[0] == texts[1], theory
+    for name in ("Kernel-Answers", "Unassumed-Answers", "Backwards-Answers", "Applied-Answers", "Patience-Patient"):
+        texts = [(work / f"{name}-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]
+        assert texts[0] == texts[1], name
 
     rng = random.Random(20261224)
     identity = "Fun", ("Endo", BASE), ("x", "x")
@@ -178,11 +197,12 @@ def main():
         second, ("Let", ONE, ("y", "y")), ("Let", ONE, ("y", ("App", "y", "y"))),
         ("The", identity, ("Endo", ("Endo", BASE))), ("The", identity, ("Arrow", ("Arrow", BASE, BASE), ("Endo", BASE))),
         ("The", identity, ("Endo", BASE)), ("Let", identity, ("y", ("App", "y", "y"))),
+        ("Both", ONE, ("x", ("y", ("App", "x", "x")))), ("Both", ONE, ("x", ("y", ("App", "y", "y")))),
     ]
     programs += [some_program(rng) for _ in range(options.programs)]
     expected = [program_types(program) for program in programs]
     # The reader agrees with what the first programs are written to show.
-    assert [len(kinds) for kinds in expected[:7]] == [1, 2, 0, 1, 1, 0, 0], expected[:7]
+    assert [len(kinds) for kinds in expected[:9]] == [1, 2, 0, 1, 1, 0, 0, 1, 0], expected[:9]
     for program, kinds, (answers, verdict) in zip(programs, expected, ask(binary, work, "Answers", programs)):
         assert set(answers) == kinds, (display(written(program)), answers, kinds)
         assert verdict == ("answered" if kinds else "refused"), (display(written(program)), verdict)
@@ -194,8 +214,17 @@ def main():
         assert (verdict == "answered") == bool(answers) and not (kinds and verdict == "refused"), (display(written(program)), verdict)
     assert hasty[0] == ([], "undecided")
 
+    # An inference that does not end hides the one behind it, unless it has an allowance. Nothing else is found.
+    alike = [(BASE, BASE), (("Endo", BASE), ("Arrow", BASE, BASE)), (BASE, ("Endo", BASE))]
+    for name, found in (("Patient", ["answered", "answered", "incomplete"]), ("Stubborn", ["incomplete"] * 3)):
+        path = work / f"{name}-alike.tcalc"
+        path.write_text("(budget 100000)\n" + (work / f"Patience-{name}-petta.tcalc").read_text() + "\n" + "\n".join(
+            f"(query alike {display(written(first))} {display(written(second))})" for first, second in alike) + "\n")
+        verdicts = [line.rstrip(")").split()[-1] for line in run(binary, "--lang", "tcalc", path).splitlines() if line.startswith("(queried ")]
+        assert verdicts == found, (name, verdicts)
+
     # With little work a question stays open. More work never changes what was decided.
-    chosen, last = programs[:7], [None] * 7
+    chosen, last = programs[:9], [None] * 9
     for budget in (1, *(16 << i for i in range(12))):
         verdicts = [verdict for _, verdict in ask(binary, work, "Answers", chosen, budget)]
         assert all(new == old if old not in (None, "incomplete") else new == "incomplete" or new == ("answered" if kinds else "refused")

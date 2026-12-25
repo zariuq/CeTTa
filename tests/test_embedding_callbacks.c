@@ -278,6 +278,91 @@ static void fuel_partitions(cetta_engine_t *engine, Context *context) {
     }
 }
 
+static void expect_integer(cetta_query_t *work, uint64_t allowance, int64_t expected) {
+    cetta_atom_t *value = take(work, allowance);
+    assert(value && integer(value) == expected);
+    cetta_embed_atom_release(value);
+}
+static void expect_error(cetta_engine_t *engine, cetta_query_t *work, uint64_t allowance, const char *message) {
+    cetta_atom_t *value = take(work, allowance);
+    assert(value && cetta_embed_atom_arity(value) == 3u);
+    const char *expected[] = {"Error", message};
+    for (size_t i = 0; i < 2u; ++i) {
+        cetta_atom_t *part = NULL, *wanted = parse(engine, expected[i]);
+        assert(cetta_embed_atom_child(value, 2u * i, &part) == CETTA_OK && atoms_equal(part, wanted));
+        cetta_embed_atom_release(part);
+        cetta_embed_atom_release(wanted);
+    }
+    cetta_embed_atom_release(value);
+}
+
+/* HE: the body of `function` is an instruction; `metta` is the one that evaluates a call. A returned value is told
+ * as soon as the host has given it. An error is an answer only if nothing returned, so it waits for the end. */
+static void returned_values(cetta_engine_t *engine, Context *mixed) {
+    const char mixed_body[] = "(function (metta (host:mixed 3) %Undefined% &self))";
+    const uint64_t allowances[] = {1u, UINT64_MAX};
+    for (size_t i = 0; i < 2u; ++i) {
+        const uint64_t allowance = allowances[i];
+        const Context start = *mixed;
+        cetta_query_t *work = query(engine, mixed_body);
+        expect_integer(work, allowance, 11);
+        assert(mixed->pulls == start.pulls + 2u);
+        expect_integer(work, allowance, 13);
+        assert(mixed->pulls == start.pulls + 3u);
+        assert(!take(work, allowance) && mixed->pulls == start.pulls + 4u);
+        cetta_embed_query_release(work);
+        assert(mixed->opens == start.opens + 1u && mixed->closes == start.closes + 1u);
+        /* Closed early, the host is asked for nothing more. */
+        work = query(engine, mixed_body);
+        expect_integer(work, allowance, 11);
+        cetta_embed_query_release(work);
+        assert(mixed->pulls == start.pulls + 6u && mixed->closes == start.closes + 2u);
+        /* No alternative returns: every one of them is told, after the end. */
+        for (unsigned count = 1u; count <= 2u; ++count) {
+            const unsigned pulls = mixed->pulls;
+            work = query(engine, count == 1u ? "(function (metta (host:mixed 1) %Undefined% &self))"
+                : "(function (metta (superpose (8 (host:mixed 1))) %Undefined% &self))");
+            for (unsigned told = 0u; told < count; ++told) {
+                expect_error(engine, work, allowance, "NoReturn");
+                assert(mixed->pulls == pulls + 2u);
+            }
+            assert(!take(work, allowance));
+            cetta_embed_query_release(work);
+        }
+        /* A call that stands as the body itself is no instruction: it is data, and the host is not asked. */
+        const Context idle = *mixed;
+        work = query(engine, "(function (host:mixed 3))");
+        expect_error(engine, work, allowance, "NoReturn");
+        assert(!take(work, allowance));
+        cetta_embed_query_release(work);
+        assert(mixed->opens == idle.opens && mixed->pulls == idle.pulls);
+    }
+}
+
+/* An error beside other alternatives. HE tells it only if none of them succeeds; in PeTTa it is a value like the others. */
+static void errors_between_values(cetta_engine_t *engine, Context *values, bool he) {
+    const uint64_t allowances[] = {1u, UINT64_MAX};
+    for (size_t i = 0; i < 2u; ++i) {
+        const unsigned pulls = values->pulls;
+        cetta_query_t *work = query(engine, "(superpose ((Error a b) (host:values 2)))");
+        if (!he) {
+            expect_error(engine, work, allowances[i], "b");
+            assert(values->pulls == pulls);
+        }
+        expect_integer(work, allowances[i], 0);
+        assert(values->pulls == pulls + 1u);
+        expect_integer(work, allowances[i], 0);
+        assert(!take(work, allowances[i]) && values->pulls == pulls + 3u);
+        cetta_embed_query_release(work);
+        work = query(engine, "(superpose ((Error a b) (host:values 0) (Error a c)))");
+        expect_error(engine, work, allowances[i], "b");
+        assert(values->pulls == pulls + (he ? 4u : 3u));
+        expect_error(engine, work, allowances[i], "c");
+        assert(!take(work, allowances[i]) && values->pulls == pulls + 4u);
+        cetta_embed_query_release(work);
+    }
+}
+
 int main(int argc, char **argv) {
     bool he = argc > 1 && !strcmp(argv[1], "--he");
     cetta_engine_config_t config = {.size = sizeof(config), .abi_version = CETTA_EMBED_ABI_VERSION,
@@ -307,14 +392,6 @@ int main(int argc, char **argv) {
     cetta_atom_t *retained = take(work, 1u);
     assert(integer(retained) == 0 && stream.opens == 1u && stream.pulls == 1u);
     cetta_embed_query_release(work);
-    if (he) {
-        work = query(engine, "(function (host:mixed 3))");
-        cetta_atom_t *value = take(work, 1u);
-        assert(integer(value) == 11 && mixed.pulls == 2u);
-        cetta_embed_atom_release(value);
-        cetta_embed_query_release(work);
-        assert(mixed.opens == 1u && mixed.closes == 1u && mixed.pulls == 2u);
-    }
     assert(stream.closes == 1u && stream.pulls == 1u);
     work = query(engine, "(host:values 6)");
     for (int64_t i = 0; i < 6; ++i) {
@@ -405,6 +482,8 @@ int main(int argc, char **argv) {
     cetta_embed_atom_release(truth);
     cetta_embed_query_release(work);
     fuel_partitions(engine, &stream);
+    if (he) returned_values(engine, &mixed);
+    errors_between_values(engine, &stream, he);
     cetta_embed_engine_close(engine);
     cetta_embed_engine_release(engine);
     assert(integer(retained) == 0);

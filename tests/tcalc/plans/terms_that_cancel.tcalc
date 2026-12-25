@@ -1,0 +1,11 @@
+; The operations "up" and "down" cancel, so terms that are written differently are equal. The steps of all inferences
+; are checked.
+(native-binder lam)
+(telescope "a" (result "Item"))
+(telescope "up" (Pi "Item" (x. (result "Item"))))
+(telescope "down" (Pi "Item" (x. (result "Item"))))
+(equation back ("up" ("down" $x)) = $x)
+(object-signature)
+(mode item (in 0) (sorts "Item"))
+(infer Item (($x "Item")) --- (item $x))
+(derive (item ("a")))

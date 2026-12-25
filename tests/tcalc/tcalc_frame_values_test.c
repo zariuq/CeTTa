@@ -8,15 +8,19 @@
  *   with values    the frames keep them as long as they are terms,
  *   with unknowns  every frame has a world, as in a program with collections,
  *   half and half  a computation brings the first collection in the middle.
- * The verdict, the answers and all steps are the same. In a part of the
+ * The verdict, the answers and all steps are the same. That is the search in
+ * the queue. Answered on the stack where it can be, a question has the same
+ * answers, and the same verdict if it has come to one. In a part of the
  * programs values are proposed for what no premise determines, and in another
  * part the table of terms is collected after each question, so that its numbers
  * are given to other terms. The derivation of an answer is then replayed in the
  * three ways, also after one of its steps has been changed, and by inferences
  * that leave a part of a premise to its step. No step of an accepted one has a
- * name that it cannot know. */
+ * name that it cannot know. Where the table of terms has no room from some step
+ * on, nothing is said of a derivation. */
 #include "tcalc_frontier.h"
 #include "tcalc_pool.h"
+#include "tcalc_records.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -403,7 +407,7 @@ static tr_verdict proposed(void *data, size_t index, TcTerm sort, bool contextua
   return TR_ADMITTED;
 }
 
-typedef enum { WITH_VALUES, WITH_UNKNOWNS, HALF_AND_HALF } manner;
+typedef enum { WITH_VALUES, WITH_UNKNOWNS, HALF_AND_HALF, ON_THE_STACK } manner;
 
 static TcInputViews views_for(collections *now, bool own_names, TcInferenceIndex *index) {
   return (TcInputViews){.computation = UINT32_MAX, .regroups = &now->come, .grouped = no_groups, .own_names = own_names, .index = index};
@@ -413,8 +417,10 @@ static tc_call_report answers(const tr_state *state, uint32_t judgment, tr_term 
                               size_t count, bool own_names, bool values, TcInferenceIndex *index, manner how) {
   collections now = {.come = how == WITH_UNKNOWNS, .comes = how == HALF_AND_HALF};
   tc_call_provider provider = {"twice", twice, &now};
+  TcInputViews views = views_for(&now, own_names, index);
+  views.step_by_step = how != ON_THE_STACK;
   tc_query_cursor *cursor = tc_query_open_views(state, rule, ALL_RULES, judgment, input, context, count, WORK, NULL, &provider, 1,
-                                                NULL, (tc_query_candidates){0}, views_for(&now, own_names, index));
+                                                NULL, (tc_query_candidates){0}, views);
   REQUIRE(cursor);
   /* a question that no inference can answer has ended already */
   if (values) tc_query_enumerate_arguments(cursor, TR_NONE, (TcArgumentStream){no_sort, proposed}, NULL);
@@ -472,12 +478,26 @@ static void compare(const tc_call_report *a, const tc_call_report *b, bool own_n
   }
 }
 
-/* The values of the locals in all steps, one after the other. */
-typedef struct { tr_term *value; size_t count, room; } instances;
+static bool settled(const tc_call_report *report) { return report->verdict == TR_ADMITTED || report->verdict == TR_REFUSED; }
+
+/* Whether b has every answer of a. */
+static bool answers_within(const tc_call_report *a, const tc_call_report *b) {
+  for (size_t i = 0; i < a->nanswers; ++i) {
+    size_t j = 0;
+    while (j < b->nanswers && b->evidence[b->answers[j] - 1].output != a->evidence[a->answers[i] - 1].output) ++j;
+    if (j == b->nanswers) return false;
+  }
+  return true;
+}
+
+/* The values of the locals in all steps, one after the other. Behind the last of these steps the table of terms has no
+ * room any more. */
+typedef struct { tr_term *value; size_t count, room, steps, last; } instances;
 
 static bool observe(void *data, size_t node, size_t inference, const tr_term *values, uint32_t count) {
   instances *seen = data;
   (void)inference;
+  if (++seen->steps == seen->last) tr_ctx_table(terms)->failed = true;
   if (seen->count + count + 1 > seen->room) {
     seen->room = 2 * (seen->count + count + 1);
     seen->value = realloc(seen->value, seen->room * sizeof *seen->value);
@@ -497,7 +517,7 @@ static tr_verdict replayed(const tr_state *state, const tc_call_rule *rules, con
   REQUIRE(table && contexts);
   size_t work = 100000;
   tc_replay_observer observer = {.observe = observe, .data = seen};
-  seen->count = 0;
+  seen->count = seen->steps = 0;
   tr_verdict verdict = tc_replay_with_views(state, rules, ALL_RULES, nodes, table, contexts, NULL, count, context, ncontext, &provider,
                                             1, NULL, NULL, &work, &observer, views_for(&now, false, NULL), false);
   free(contexts);
@@ -587,12 +607,26 @@ static void change_step(tc_call_evidence *node, size_t at) {
   if (itself || node->input != other) node->output = other;
 }
 
+/* The derivation is right, and whatever is found once a term is missing does not count. */
+static void check_missing_terms(const tr_state *state, const tc_call_evidence *nodes, size_t count,
+                                const tc_assumption *context, size_t ncontext) {
+  static instances seen;
+  for (manner how = WITH_VALUES; how <= HALF_AND_HALF; ++how) {
+    seen.last = 0;
+    REQUIRE(replayed(state, rule, nodes, count, context, ncontext, how, &seen) == TR_ADMITTED);
+    seen.last = 1 + draw((uint32_t)seen.steps);
+    REQUIRE(replayed(state, rule, nodes, count, context, ncontext, how, &seen) == TR_BUDGET_EXHAUSTED);
+    tr_ctx_table(terms)->failed = false;
+  }
+}
+
 static void check_replay(const tr_state *state, const tc_call_report *report) {
   /* the caller's assumptions as the run has them: with values */
   const tc_assumption *context = report->root_scope;
   size_t ncontext = report->nroot_scope;
   size_t count = report->answers[draw((uint32_t)report->nanswers)];
   REQUIRE(replay(state, rule, report->evidence, count, context, ncontext, 0) == TR_ADMITTED);
+  check_missing_terms(state, report->evidence, count, context, ncontext);
   replay(state, weaker, report->evidence, count, context, ncontext, 1);
   for (uint32_t change = 0; change < 3; ++change) {
     size_t at = draw((uint32_t)count);
@@ -639,6 +673,12 @@ static void check_question(TcInferenceIndex *index, const question *q, const tc_
     compare(&report, &other, q->own_names, q->values);
     tc_call_report_free(&other);
   }
+  tc_call_report stack = answers(state, q->judgment, q->input, context, count, q->own_names, q->values, index, ON_THE_STACK);
+  if (settled(&report) && settled(&stack)) {
+    REQUIRE(report.verdict == stack.verdict);
+    if (q->own_names) REQUIRE(answers_within(&report, &stack) && answers_within(&stack, &report));
+  }
+  tc_call_report_free(&stack);
   ++verdicts[report.verdict];
   if (!q->own_names && report.nanswers) check_replay(state, &report);
   tc_call_report_free(&report);

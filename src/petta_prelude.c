@@ -2,6 +2,7 @@
 
 #include "match.h"
 #include "petta_numeric.h"
+#include "petta_semantics.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -361,7 +362,7 @@ static bool prelude_fold_mpz(const mpz_t value, uint32_t *h) {
 typedef enum { PRELUDE_HASHED, PRELUDE_NONGROUND, PRELUDE_UNHASHABLE }
     PreludeHashStatus;
 
-static PreludeHashStatus prelude_list_hash(Atom *list, uint32_t *out);
+static PreludeHashStatus prelude_compound_hash(Atom *term, uint32_t *out);
 
 /* Fold the primitive `atom` into *h, or the hash of the compound it is. */
 static PreludeHashStatus prelude_fold_term(Atom *atom, uint32_t *h) {
@@ -379,7 +380,7 @@ static PreludeHashStatus prelude_fold_term(Atom *atom, uint32_t *h) {
             return prelude_fold_atom("[]", 2u, h)
                 ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
         uint32_t child = 0u;
-        PreludeHashStatus status = prelude_list_hash(atom, &child);
+        PreludeHashStatus status = prelude_compound_hash(atom, &child);
         if (status == PRELUDE_HASHED)
             prelude_fold_hash(child, h);
         return status;
@@ -451,36 +452,68 @@ static PreludeHashStatus prelude_fold_term(Atom *atom, uint32_t *h) {
     }
 }
 
-/* The hash of the list of `list`'s elements: each cell '[|]'(E, Rest),
- * computed from the last cell back. */
-static PreludeHashStatus prelude_list_hash(Atom *list, uint32_t *out) {
-    CettaExprLen length = list->expr.len;
+/* The hash of a list: each cell '[|]'(E, Rest), computed from the last cell
+ * back.  The last rest is [], or END where the list ends in that atom. */
+static PreludeHashStatus prelude_list_hash(Atom *const *elements,
+                                           size_t length, Atom *end,
+                                           uint32_t *out) {
     uint32_t rest = 0u;
-    for (CettaExprLen index = length; index > 0u; index--) {
+    for (size_t index = length; index > 0u; index--) {
         uint32_t h = PRELUDE_MURMUR_SEED;
         if (!prelude_fold_atom("[|]", 3u, &h))
             return PRELUDE_UNHASHABLE;
-        PreludeHashStatus status =
-            prelude_fold_term(list->expr.elems[index - 1u], &h);
+        PreludeHashStatus status = prelude_fold_term(elements[index - 1u], &h);
+        if (status == PRELUDE_HASHED && index < length)
+            prelude_fold_hash(rest, &h);
+        else if (status == PRELUDE_HASHED && end)
+            status = prelude_fold_term(end, &h);
+        else if (status == PRELUDE_HASHED && !prelude_fold_atom("[]", 2u, &h))
+            status = PRELUDE_UNHASHABLE;
         if (status != PRELUDE_HASHED)
             return status;
-        if (index == length) {
-            if (!prelude_fold_atom("[]", 2u, &h))
-                return PRELUDE_UNHASHABLE;
-        } else {
-            prelude_fold_hash(rest, &h);
-        }
         rest = h;
     }
     *out = rest;
     return PRELUDE_HASHED;
 }
 
+/* The hash of the compound that TERM, an expression with elements, is in
+ * Prolog: a list, or partial(Function, Arguments). */
+static PreludeHashStatus prelude_compound_hash(Atom *term, uint32_t *out) {
+    Atom *function = NULL;
+    Atom *arguments = NULL;
+    if (petta_semantics_partial_view(term, &function, &arguments)) {
+        *out = PRELUDE_MURMUR_SEED;
+        if (!prelude_fold_atom("partial", 7u, out))
+            return PRELUDE_UNHASHABLE;
+        PreludeHashStatus status = prelude_fold_term(function, out);
+        return status == PRELUDE_HASHED ? prelude_fold_term(arguments, out)
+                                        : status;
+    }
+    if (!petta_semantics_is_open_cons_value(term))
+        return prelude_list_hash(term->expr.elems, term->expr.len, NULL, out);
+    size_t length = 0u;
+    Atom *end = term;
+    for (; petta_semantics_is_open_cons_value(end); end = end->expr.elems[2])
+        length++;
+    Atom **elements = malloc(length * sizeof(*elements));
+    if (!elements)
+        return PRELUDE_UNHASHABLE;
+    end = term;
+    for (size_t index = 0u; index < length; index++) {
+        elements[index] = end->expr.elems[1];
+        end = end->expr.elems[2];
+    }
+    PreludeHashStatus status = prelude_list_hash(elements, length, end, out);
+    free(elements);
+    return status;
+}
+
 static Atom *prelude_term_hash(Arena *arena, Atom *term) {
     uint32_t hash = 0u;
     PreludeHashStatus status;
     if (term->kind == ATOM_EXPR && term->expr.len > 0u) {
-        status = prelude_list_hash(term, &hash);
+        status = prelude_compound_hash(term, &hash);
     } else {
         hash = PRELUDE_MURMUR_SEED;
         status = prelude_fold_term(term, &hash);
@@ -829,7 +862,7 @@ static bool prelude_push_pair(PreludeUnifier *u, Atom *left, Atom *right) {
 }
 
 /* 1 when A and B unify, 0 when they do not, -1 when memory runs out. */
-static int prelude_unifiable(Atom *a, Atom *b) {
+static int prelude_unifiable(Arena *arena, Atom *a, Atom *b) {
     PreludeUnifier u = {0};
     int verdict = prelude_push_pair(&u, a, b) ? 1 : -1;
     while (verdict == 1 && u.stack_len > 0u) {
@@ -850,6 +883,27 @@ static int prelude_unifiable(Atom *a, Atom *b) {
                 break;
             }
             u.bindings[u.binding_len++] = (PreludeBinding){var->var_id, value};
+            continue;
+        }
+        /* A cell meets a list spelled otherwise as its first element and
+         * its rest. */
+        bool left_cell = petta_semantics_is_open_cons_value(left);
+        if (left_cell != petta_semantics_is_open_cons_value(right)) {
+            Atom *cell = left_cell ? left : right;
+            Atom *list = left_cell ? right : left;
+            Atom *const *elements;
+            CettaExprLen length;
+            if (!petta_semantics_sequence_view(list, &elements, &length) ||
+                length == 0u) {
+                verdict = 0;
+                break;
+            }
+            Atom *rest = atom_is_list(list)
+                ? atom_list_tail(arena, list, 1u)
+                : atom_expr_suffix(arena, list, 1u);
+            if (!rest || !prelude_push_pair(&u, cell->expr.elems[2], rest) ||
+                !prelude_push_pair(&u, cell->expr.elems[1], elements[0]))
+                verdict = -1;
             continue;
         }
         if (left->kind == ATOM_EXPR && right->kind == ATOM_EXPR) {
@@ -917,7 +971,7 @@ Atom *petta_prelude_apply(Arena *arena, SymbolId head, Atom **args,
         if (!args[k])
             return NULL;
     if (head == g_builtin_syms.petta_unifiable) {
-        int verdict = prelude_unifiable(args[0], args[1]);
+        int verdict = prelude_unifiable(arena, args[0], args[1]);
         return verdict < 0 ? NULL
                            : atom_symbol(arena, verdict ? "true" : "false");
     }

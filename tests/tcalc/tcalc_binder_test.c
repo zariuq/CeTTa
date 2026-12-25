@@ -506,6 +506,29 @@ static void recycled_record(bool fields) {
     tc_terms_free(t);
 }
 
+/* The names that a term was written with go with it. A term that gets its
+ * number has none, and one that stays has the names that it had. */
+static void names_of_a_term(void) {
+    TcTerms *t = tc_terms_new();
+    TcTerm f = word(t, "f");
+    size_t kept = tc_terms_extent(t);
+    TcTerm low = bind(t, f), stays = bind(t, bind(t, low)), high = bind(t, stays), named[] = {low, stays, high};
+    const TcSpelling none[] = {0, 0};
+    for (int i = 0; i < 3; ++i) assert(tc_spell(t, named[i], "x", 1, none, 2) == tc_spelling(t, named[i]));
+    assert(tc_terms_collect(t, kept, &stays, 1));
+    assert(tc_spelling(t, low) && tc_spelling(t, stays) && !tc_spelling(t, high));
+    TcTerm other = tc_expression(t, (TcTerm[]){f, stays}, 2);
+    assert(other == high && !tc_spelling(t, other));
+    assert(tc_terms_collect(t, kept, &other, 1));
+    assert(tc_spelling(t, stays));
+    assert(tc_terms_collect(t, kept, &f, 1));
+    for (int i = 0; i < 4; ++i) {
+        other = tc_expression(t, (TcTerm[]){f, other, f}, 3);
+        assert(other <= high && !tc_spelling(t, other));
+    }
+    tc_terms_free(t);
+}
+
 /* A part is used twice at each level and every third level is a binder.
  * Both parameters and the binder just around them are used at the bottom. */
 static TcTerm doubled(TcTerms *t, uint32_t levels, TcTerm first, TcTerm second) {
@@ -539,6 +562,7 @@ int main(void) {
     shared_parts();
     recycled_record(true);
     recycled_record(false);
+    names_of_a_term();
     if (SEEDS > 1 && !crowded()) return 1;
     for (uint64_t seed = 1; seed <= SEEDS; ++seed) {
         uint64_t random = seed * UINT64_C(0x9e3779b97f4a7c15);

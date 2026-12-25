@@ -1,0 +1,8 @@
+(answer le arguments (evidence 1))
+(evidence 1 le-ab (parents))
+(queried le answered)
+(queried le refused)
+(answer all arguments (evidence 1))
+(evidence 1 all-ab (parents))
+(queried all answered)
+(queried all refused)

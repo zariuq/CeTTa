@@ -16,6 +16,8 @@ static bool interrupted, read_fault, directory_fault, unknown_hint, allocation_f
 static unsigned eintr_inject;
 static bool eintr_then_interrupt;
 static unsigned reads, checks;
+static unsigned stop_at_read;
+static bool growth_fault;
 static int last_read_fd;
 static int last_directory_fd;
 static unsigned directory_reads;
@@ -30,33 +32,28 @@ int __wrap_rename(const char *source, const char *target) {
 }
 
 bool eval_native_interrupted(void) { return interrupted; }
-ssize_t __real_read(int fd, void *bytes, size_t size);
-ssize_t __wrap_read(int fd, void *bytes, size_t size) {
+/* Whether a read stops before it reaches the system. */
+static bool read_stopped(int fd) {
     reads++;
     last_read_fd = fd;
-    if (eintr_inject > 0u) {
-        eintr_inject--;
-        if (eintr_then_interrupt) interrupted = true;
+    if (eintr_inject > 0u || reads == stop_at_read) {
+        if (eintr_inject > 0u) eintr_inject--;
+        if (eintr_then_interrupt || reads == stop_at_read) interrupted = true;
         errno = EINTR;
-        return -1;
+        return true;
     }
-    if (read_fault) { errno = EIO; return -1; }
-    return __real_read(fd, bytes, size);
+    if (read_fault) errno = EIO;
+    return read_fault;
+}
+ssize_t __real_read(int fd, void *bytes, size_t size);
+ssize_t __wrap_read(int fd, void *bytes, size_t size) {
+    return read_stopped(fd) ? -1 : __real_read(fd, bytes, size);
 }
 /* Fortified builds may lower read to the checked libc entry point. Inject
  * through that actual boundary too, without disabling the build's checks. */
 ssize_t __real___read_chk(int fd, void *bytes, size_t size, size_t available);
 ssize_t __wrap___read_chk(int fd, void *bytes, size_t size, size_t available) {
-    reads++;
-    last_read_fd = fd;
-    if (eintr_inject > 0u) {
-        eintr_inject--;
-        if (eintr_then_interrupt) interrupted = true;
-        errno = EINTR;
-        return -1;
-    }
-    if (read_fault) { errno = EIO; return -1; }
-    return __real___read_chk(fd, bytes, size, available);
+    return read_stopped(fd) ? -1 : __real___read_chk(fd, bytes, size, available);
 }
 struct dirent *__real_readdir(DIR *directory);
 struct dirent *__wrap_readdir(DIR *directory) {
@@ -93,6 +90,15 @@ void *__wrap_malloc(size_t size) {
         return NULL;
     }
     return __real_malloc(size);
+}
+void *__real_realloc(void *block, size_t size);
+void *__wrap_realloc(void *block, size_t size) {
+    if (growth_fault) {
+        growth_fault = false;
+        errno = ENOMEM;
+        return NULL;
+    }
+    return __real_realloc(block, size);
 }
 
 #define check(condition) do { \
@@ -270,6 +276,29 @@ static void delimited_controls(CettaLibraryContext *ctx, Arena *arena, const cha
     owner = open_reader(ctx, &big_arena, p_big);
     r = read_until_call(ctx, &big_arena, owner, 10, (int64_t)ten_mb);
     check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:limit-exceeded"));
+    close_reader(ctx, &big_arena, owner);
+
+    /* What stops half-way through the line loses none of it: an interruption at its third read,
+     * then no memory to hold more. The bytes read so far come first, and then the rest. */
+    owner = open_reader(ctx, &big_arena, p_big);
+    stop_at_read = reads + 3u;
+    CettaCallOutcome stopped;
+    check(cetta_fs_call(ctx, &big_arena, atom_symbol(&big_arena, "__cetta_lib_fs_read_until"),
+                        (Atom *[]){owner, atom_int(&big_arena, 10), atom_int(&big_arena, INT64_MAX)},
+                        3u, &stopped));
+    check(stopped.kind == CETTA_CALL_INTERRUPTED);
+    interrupted = false;
+    growth_fault = true;
+    r = read_until_call(ctx, &big_arena, owner, 10, INT64_MAX);
+    check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:capacity") &&
+          atom_is_symbol(r->expr.elems[5]->expr.elems[2], "known-position"));
+    r = chunk(ctx, &big_arena, owner, 2);
+    check(headed(r, "fs:chunk", 3u) && atom_string_equals_cstr(r->expr.elems[1], "Ax") &&
+          r->expr.elems[2]->ground.ival == 0);
+    r = read_until_call(ctx, &big_arena, owner, 10, INT64_MAX);
+    check(headed(r, "fs:record", 3u) && r->expr.elems[2]->ground.ival == 2 &&
+          atom_string_len(r->expr.elems[1]) == ten_mb - 1u &&
+          r->expr.elems[1]->ground.sval[ten_mb - 3u] == 'Z');
     close_reader(ctx, &big_arena, owner);
     arena_free(&big_arena);
     (void)unlink(p_big);

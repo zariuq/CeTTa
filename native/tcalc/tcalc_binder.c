@@ -1,4 +1,5 @@
 #include "tcalc_binder.h"
+#include "tcalc_digits.h"
 #include "tcalc_records.h"
 #include "tcalc_term_memo.h"
 
@@ -282,7 +283,7 @@ TcTerm tc_binder_spine(TcBinder *binder, TcTerm tag, TcTerm call, uint32_t *argc
         const TcNode *node = terms->node + call;
         if (node->kind != TC_EXPRESSION || !node->length || tc_expression_label(node->value) != tag) break;
         ++n;
-        call = node->length < 2 ? 0 : terms->item[node->start + 1];
+        call = node->length < 2 ? 0 : tc_read_item(terms, (size_t)node->start + 1);
     }
     if (slot) *slot = (SpineEntry){tag, root, call, n};
     *argc = n;
@@ -583,8 +584,7 @@ static inline LiftEntry *lift_slot(LiftEntry *rows, TcTerm term, uint32_t depth,
 
 /* Only complete tuples are reusable. Every child id is nonzero, so
  * the zero in the third position distinguishes a pair from a triple. */
-static inline TcTerm edited_expression(TcTerms *terms, EditedTuple *tuples, const TcNode *node,
-                                       const TcTerm *args, bool ground) {
+static inline TcTerm edited_expression(TcTerms *terms, EditedTuple *tuples, const TcNode *node, const TcTerm *args) {
     EditedTuple *slot = NULL;
     TcTerm x = 0, y = 0;
     if (tuples && (node->length == 3 || node->length == 2)) {
@@ -593,8 +593,7 @@ static inline TcTerm edited_expression(TcTerms *terms, EditedTuple *tuples, cons
         slot = tuples + ((h ^ (h >> 16)) & (TUPLE_SLOTS - 1));
         if (slot->x == x && slot->y == y && slot->label == args[0]) return slot->result;
     }
-    TcTerm result = ground ? tc_ground_expression(terms, node->head, args, node->length)
-                           : tc_expression(terms, args, node->length);
+    TcTerm result = tc_expression(terms, args, node->length);
     if (slot && result) *slot = (EditedTuple){args[0], x, y, result};
     return result;
 }
@@ -727,7 +726,7 @@ static TcTerm run_plan(TcBinder *binder, Plan *plan, const TcTerm *args, uint32_
             if (x != op->x || y != op->y) {
                 TcTerm items[] = {op->label, x, y};
                 TcNode node = {.length=op->length};
-                TcTerm made = edited_expression(terms, tuples, &node, items, false);
+                TcTerm made = edited_expression(terms, tuples, &node, items);
                 if (!made) return 0;
                 op->x = x; op->y = y; op->result = made;
             }
@@ -839,8 +838,7 @@ static TcTerm edit_records(BinderEdit *edit, TcTerm term, uint32_t depth, EditWo
         } else {
             result = f->term;
             if (f->changed) {
-                bool ground = !edit->scoped && node.ground && (!edit->replacement || t->node[edit->replacement].ground);
-                result = edited_expression(t, tuples, &node, args, ground);
+                result = edited_expression(t, tuples, &node, args);
                 if (!result) return 0;
             }
             if (lifts)
@@ -1024,9 +1022,7 @@ static inline __attribute__((always_inline)) TcTerm edit_narrow(
                 result = frame->source;
             } else {
                 TcTerm parts[] = {children[0], left, middle, result};
-                bool ground = mode != EDIT_APPLY && parent->ground &&
-                              (mode != EDIT_OPEN || t->node[edit->replacement].ground);
-                result = edited_expression(t, tuples, parent, parts, ground);
+                result = edited_expression(t, tuples, parent, parts);
                 if (!result) return 0;
             }
             if (lifts) {
@@ -1104,6 +1100,23 @@ static bool is_name(const TcTerms *terms, TcTerm term) {
     return tc_kind(terms, term) == TC_SYMBOL || tc_binder_tag(terms, term) == TC_BINDER_NAME;
 }
 
+/* The items of an expression, one behind the other. Those of a number are written to `pair`. */
+static const TcTerm *items_of(const TcTerms *t, TcTerm term, TcTerm pair[2]) {
+    size_t start = t->node[term].start;
+    if (!tc_is_number(t, term)) return t->item + start;
+    pair[0] = t->item[start];
+    pair[1] = tc_read_item(t, start + 1);
+    return pair;
+}
+
+/* Whether the term is a number in which none of these stands. */
+static bool number_without(const TcTerms *terms, TcTerm term, const TcTerm *names, uint32_t count) {
+    if (!tc_is_number(terms, term)) return false;
+    for (uint32_t i = 0; names && i < count; ++i)
+        if (names[i] && tc_digits_hold(terms, term, names[i])) return false;
+    return true;
+}
+
 /* Invert an application of an unknown to distinct names in opening order.
  * The subject is closed relative to those names and any surrounding scope.
  * At depth d the last parameter is index d. Existing inner indices stay
@@ -1160,7 +1173,7 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
                         result = index_term(terms, terms->item[node.start], (uint64_t)depth + count - 1 - i);
                         if (!result) goto done;
                     }
-                } else if (node.kind == TC_EXPRESSION && node.length) {
+                } else if (node.kind == TC_EXPRESSION && node.length && !number_without(terms, term, names, count)) {
                     if ((tag == TC_BINDER_LAMBDA && (node.length != 2 || depth == UINT32_MAX)) ||
                         arguments > SIZE_MAX - node.length) goto done;
                     EditFrame *frames = grow_work(work.frames, &work.frame_capacity, used + 1, sizeof *frames);
@@ -1173,7 +1186,7 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
                     if (tagged) args[arguments] = terms->item[node.start];
                     frames[used++] = (EditFrame){term, depth, tagged, arguments, false, false};
                     arguments += node.length;
-                    term = terms->item[node.start + tagged];
+                    term = tc_read_item(terms, (size_t)node.start + tagged);
                     depth += tag == TC_BINDER_LAMBDA;
                     continue;
                 }
@@ -1184,9 +1197,9 @@ static TcTerm capture(TcTerms *terms, const TcTerm *names, const uint32_t *spine
         TcNode node = terms->node[f->term];
         TcTerm *args = work.arguments + f->output;
         args[f->next] = result;
-        f->changed |= result != terms->item[node.start + f->next];
+        f->changed |= result != tc_read_item(terms, (size_t)node.start + f->next);
         if (++f->next < node.length) {
-            term = terms->item[node.start + f->next];
+            term = tc_read_item(terms, (size_t)node.start + f->next);
             depth = f->depth;
             continue;
         }
@@ -1497,7 +1510,8 @@ bool tc_binder_images_agree(TcBinder *binder, TcBinderInstance a, TcBinderInstan
         if (op != tc_binder_tag(terms, y.code)) return false;
         unsigned head = op != TC_SYNTAX || u->head ? 1u : 0u;
         if ((op != TC_SYNTAX || v->head ? 1u : 0u) != head) return false;
-        const TcTerm *xs = terms->item + u->start, *ys = terms->item + v->start;
+        TcTerm half_x[2], half_y[2];
+        const TcTerm *xs = items_of(terms, x.code, half_x), *ys = items_of(terms, y.code, half_y);
         if (head && xs[0] != ys[0]) return false;
         if (u->length - head > LIMIT - size) return false;
         if (op == TC_BINDER_LAMBDA) { ++x.cut; ++y.cut; }
@@ -1805,15 +1819,16 @@ TcTerm tc_binder_readback_fields(TcBinder *binder, TcTerm body, TcTerm tuple,
         first += count - (uint32_t)info.loose;
         count = (uint32_t)info.loose;
     }
+    TcTerm pair[2];
+    const TcTerm *fields = items_of(terms, tuple, pair) + first;
     if (terms->node[body].length >= 4) {
-        TcTerm projected = direct_fields(binder, body, terms->item + source->start + first,
-                                         count, candidate);
+        TcTerm projected = direct_fields(binder, body, fields, count, candidate);
         if (projected) return projected;
     }
     TcTerm local[32];
     TcTerm *args = count <= 32 ? local : malloc((size_t)count * sizeof *args);
     if (!args) return 0;
-    memcpy(args, terms->item + source->start + first, count * sizeof *args);
+    memcpy(args, fields, count * sizeof *args);
     TcTerm result = readback(binder, body, args, count, candidate);
     if (args != local) free(args);
     return result;
@@ -1852,7 +1867,8 @@ TcTerm tc_binder_append(TcBinder *binder, TcTerm function, TcTerm spine, uint32_
     TcTerms *terms = binder->terms;
     TcNode node = terms->node[spine];
     if (node.length <= first) return function;
-    return pending_application(binder, function, terms->item + node.start + first, node.length - first);
+    TcTerm pair[2];
+    return pending_application(binder, function, items_of(terms, spine, pair) + first, node.length - first);
 }
 
 /* What is made of a term: of a template the term with fresh names in place of

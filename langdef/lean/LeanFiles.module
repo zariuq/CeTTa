@@ -1,4 +1,4 @@
-import "LeanLiterals.module" as lean
+import "LeanAxioms.module" as lean
 
 -- What a file of declarations says.  A file is an article: it publishes one declaration
 -- after the other, each in the library of those before it, and it says more about them than
@@ -21,7 +21,7 @@ import "LeanLiterals.module" as lean
 -- its first array of bytes, and as another one before its first text.
 Module LeanFiles {
   Theory Files() {
-    lean.Lean438()
+    lean.Axioms()
     Terms {
       -- The recursor into Sort m computes at the constructor c what the function f says, a
       -- function of the parameters, the motives, the methods and the fields.

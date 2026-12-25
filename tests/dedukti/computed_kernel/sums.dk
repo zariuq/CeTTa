@@ -1,0 +1,7 @@
+T : Type.
+a : T.
+defac o [T].
+private defac h [T].
+def twice : T -> T.
+[x, y] twice (o x y) --> h (twice x) (twice y).
+[x, y] h x y --> o x y.

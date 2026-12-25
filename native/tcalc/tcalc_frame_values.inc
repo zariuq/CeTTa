@@ -89,6 +89,7 @@ static bool tell_values(run *r, frame *f, const tr_term *values) {
  * place of its local, until the goal ends. */
 static bool open_world(run *r, frame *f) {
   if (f->world) return true;
+  f->formed = false; /* its values are not found by matching alone any more */
   const tc_call_rule *rule = &r->rules[f->rule];
   const request *called = question_of(f);
   uint32_t base = tr_names(r->snapshot);
@@ -132,6 +133,8 @@ static TcClosed *closed_terms(TcInferenceIndex *x, const tr_state *snapshot) {
   if (!x->closed) x->closed = tc_closed_new(ctx);
   else if (x->collections != collections) { /* another term can have the number of one that is gone */
     tc_closed_clear(x->closed);
+    free_stack_program(x->stack);
+    x->stack = NULL;
     if (x->conclusions) tc_conclusions_forget(x->conclusions);
   }
   x->collections = collections;
@@ -157,7 +160,8 @@ static bool has_no_world(const run *r, const frame *f) { return !f->world && !re
 static TcClosedPlace values_of(run *r, const frame *f) {
   const tc_call_rule *rule = &r->rules[f->rule];
   return (TcClosedPlace){.values = f->locals, .first = f->first_name, .opened = rule->fresh, .depths = rule->local_depths,
-                         .parents = rule->fresh_parents, .one_arity = known_arity(r, f->rule)};
+                         .parents = rule->fresh_parents, .one_arity = known_arity(r, f->rule),
+                         .names = r->contexts->names};
 }
 
 /* A term of the inference can have the names of the state and no others. */
@@ -165,29 +169,50 @@ static uint32_t scheme_of(const run *r, tr_term term) {
   return tr_term_names(tr_state_ctx(r->snapshot), term) > tr_names(r->snapshot) ? 0 : tc_closed_scheme(r->closed, term);
 }
 
-/* The three questions about values. OPEN if they do not decide it: nothing is changed then. */
+/* The three questions about values. OPEN if they do not decide it: nothing is changed then. The solver has read the
+ * values that they give. */
+
+static TcClosedAnswer fill_at(run *r, const TcClosedPlace *place, tr_term operand, tr_term *value) {
+  uint32_t missing;
+  TcClosedAnswer answer = tc_closed_fill(r->closed, scheme_of(r, operand), place, value, &missing);
+  *value = read_term(r->contexts, *value);
+  return answer == TC_CLOSED_YES && !*value ? TC_CLOSED_OPEN : answer;
+}
+
+static TcClosedAnswer match_at(run *r, const TcClosedPlace *place, tr_term pattern, tr_term value) {
+  TcClosedAnswer answer = tc_closed_match(r->closed, scheme_of(r, pattern), place, value);
+  if (answer == TC_CLOSED_YES && !tc_closed_read_values(r->closed, place)) tc_out_of_memory();
+  return answer;
+}
+
+/* A side with unknowns takes them from the other one. */
+static TcClosedAnswer equal_at(run *r, const TcClosedPlace *place, tr_eq sides) {
+  tr_term left, right;
+  bool left_known = fill_at(r, place, sides.left, &left) == TC_CLOSED_YES;
+  bool right_known = fill_at(r, place, sides.right, &right) == TC_CLOSED_YES;
+  if (left_known && right_known) return tc_closed_same(r->closed, left, right);
+  if (left_known) return match_at(r, place, sides.right, left);
+  return right_known ? match_at(r, place, sides.left, right) : TC_CLOSED_OPEN;
+}
+
+/* The same for the values of a frame. */
 
 static TcClosedAnswer fill_values(run *r, const frame *f, tr_term operand, tr_term *value) {
   if (!has_no_world(r, f)) return TC_CLOSED_OPEN;
   TcClosedPlace place = values_of(r, f);
-  uint32_t missing;
-  return tc_closed_fill(r->closed, scheme_of(r, operand), &place, value, &missing);
+  return fill_at(r, &place, operand, value);
 }
 
 static TcClosedAnswer match_values(run *r, const frame *f, tr_term pattern, tr_term value) {
   if (!has_no_world(r, f)) return TC_CLOSED_OPEN;
   TcClosedPlace place = values_of(r, f);
-  return tc_closed_match(r->closed, scheme_of(r, pattern), &place, value);
+  return match_at(r, &place, pattern, value);
 }
 
-/* A side with unknowns takes them from the other one. */
 static TcClosedAnswer equal_values(run *r, const frame *f, tr_eq sides) {
-  tr_term left, right;
-  bool left_known = fill_values(r, f, sides.left, &left) == TC_CLOSED_YES;
-  bool right_known = fill_values(r, f, sides.right, &right) == TC_CLOSED_YES;
-  if (left_known && right_known) return tc_closed_same(r->closed, left, right);
-  if (left_known) return match_values(r, f, sides.right, left);
-  return right_known ? match_values(r, f, sides.left, right) : TC_CLOSED_OPEN;
+  if (!has_no_world(r, f)) return TC_CLOSED_OPEN;
+  TcClosedPlace place = values_of(r, f);
+  return equal_at(r, &place, sides);
 }
 
 /* The same, with a world for the frame where they decide nothing. NO then also says that there is no memory for it,

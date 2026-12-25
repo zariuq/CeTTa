@@ -47,4 +47,5 @@
 (query there ("a"))
 ; the same form written twice
 (query there ("b"))
-(query listed)
+(derive (listed ("a")) (proofs 1))
+(derive (listed ("b")) (proofs 1))

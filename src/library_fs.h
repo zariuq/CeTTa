@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+/* The library's bit in a session's import mask. */
+#define CETTA_LIBRARY_FS (1u << 1)
+
 struct CettaLibraryContext;
 struct Space;
 
@@ -14,6 +17,8 @@ struct Space;
  * must be serialized with explicit close and context teardown. */
 bool cetta_fs_call(struct CettaLibraryContext *ctx, Arena *arena,
                    Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out);
+/* Whether fs:open-read has answered a reader. If not, the answer says why. */
+bool cetta_fs_is_reader(Atom *answer);
 /* Unconditionally close an owned file-reader handle during scope teardown,
  * ignoring host interruption and treating an already-closed handle as a no-op. */
 void cetta_fs_close_owned_silent(struct CettaLibraryContext *ctx, Atom *owner);

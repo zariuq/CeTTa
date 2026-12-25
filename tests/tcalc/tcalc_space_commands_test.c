@@ -7,7 +7,8 @@
  *
  * The program runs once for each change that it makes, and that change is
  * refused. Link with --wrap=space_add_atom_ids_batch and
- * --wrap=space_remove_atom_id. */
+ * --wrap=space_remove_atom_id. A run whose answers cannot be written, since
+ * the disk is full, ends with an error as well. */
 #define _POSIX_C_SOURCE 200809L
 #include "native/tcalc/tcalc_space.h"
 #include "src/space.h"
@@ -60,8 +61,9 @@ static char *text_of(FILE *file) {
 }
 
 /* What the program with the first COUNT commands says when the space refuses
- * this change, none for 0, with the exit status and the text of its error. */
-static char *run(size_t count, size_t refuse, int *status, char **error) {
+ * this change, none for 0, with the exit status and the text of its error.
+ * With FULL its answers go to this file. */
+static char *run(size_t count, size_t refuse, const char *full, int *status, char **error) {
     const char *base = getenv("TMPDIR");
     char path[1024];
     int n = snprintf(path, sizeof path, "%s/cetta-space-commands-XXXXXX", base && *base ? base : "/tmp");
@@ -73,7 +75,7 @@ static char *run(size_t count, size_t refuse, int *status, char **error) {
     fputs(declarations, program);
     for (size_t i = 0; i < count; ++i) fprintf(program, "%s\n(query facts)\n(query notes)\n", commands[i]);
     fclose(program);
-    FILE *said[2] = {tmpfile(), tmpfile()};
+    FILE *said[2] = {full ? fopen(full, "w") : tmpfile(), tmpfile()};
     int kept[2] = {dup(STDOUT_FILENO), dup(STDERR_FILENO)};
     fflush(stdout);
     for (int i = 0; i < 2; ++i)
@@ -82,13 +84,16 @@ static char *run(size_t count, size_t refuse, int *status, char **error) {
     refused = refuse;
     *status = cetta_tcalc_space_run_file(path, NULL, NULL, NULL, SPACE_ENGINE_NATIVE);
     fflush(stdout);
+    clearerr(stdout);
     for (int i = 0; i < 2; ++i) {
         assert(dup2(kept[i], i ? STDERR_FILENO : STDOUT_FILENO) >= 0);
         close(kept[i]);
     }
     unlink(path);
     *error = text_of(said[1]);
-    return text_of(said[0]);
+    if (!full) return text_of(said[0]);
+    fclose(said[0]);
+    return NULL;
 }
 
 int main(void) {
@@ -96,7 +101,7 @@ int main(void) {
     size_t made[COMMANDS + 1], runs = 0;
     int status;
     for (size_t i = 0; i <= COMMANDS; ++i) {
-        text[i] = run(i, 0, &status, &error);
+        text[i] = run(i, 0, NULL, &status, &error);
         made[i] = changes;
         assert(!status && !*error && made[i] > (i ? made[i - 1] : 0) && (!i || strlen(text[i]) > strlen(text[i - 1])));
         free(error);
@@ -104,7 +109,7 @@ int main(void) {
     for (size_t at = 1, i = 0; at <= made[COMMANDS]; ++at, ++runs) {
         if (at > made[i]) ++i;
         const char *expected = at <= made[0] ? "" : text[i - 1];
-        char *said = run(COMMANDS, at, &status, &error);
+        char *said = run(COMMANDS, at, NULL, &status, &error);
         if (strcmp(said, expected) || status != 1 || strcmp(error, "error: out of memory\n") || changes != at) {
             fprintf(stderr, "FAIL: change %zu refused, then %zu more; status %d\n%s%s--- expected\n%s", at, changes - at,
                     status, said, error, expected);
@@ -114,6 +119,11 @@ int main(void) {
         free(error);
     }
     for (size_t i = 0; i <= COMMANDS; ++i) free(text[i]);
+    if (!access("/dev/full", W_OK)) {
+        run(COMMANDS, 0, "/dev/full", &status, &error);
+        assert(status == 1 && !strcmp(error, "error: cannot write the answers\n"));
+        free(error);
+    }
     printf("PASS: a run ends where its space refuses a change (%zu runs)\n", runs);
     return 0;
 }

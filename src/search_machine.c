@@ -94,6 +94,32 @@ bool cetta_observation_atom_contains_var(const Atom *root, VarId variable) {
         binding_value_from_atom((Atom *)root), variable);
 }
 
+/* ATOM's variables looked for in OTHER, at most *LOOKS of them. */
+static bool cetta_observation_variable_shared_with(
+        const Atom *atom, const Atom *other, uint32_t depth, uint32_t *looks) {
+    if ((atom_variable_bloom(atom) & atom_variable_bloom(other)) == 0u)
+        return false;
+    if (depth == 0u || *looks == 0u)
+        return true;
+    if (atom->kind == ATOM_VAR) {
+        --*looks;
+        return cetta_observation_atom_contains_var(other, atom->var_id);
+    }
+    for (CettaExprIndex index = 0u;
+         atom->kind == ATOM_EXPR && index < atom->expr.len; index++) {
+        if (cetta_observation_variable_shared_with(
+                atom->expr.elems[index], other, depth - 1u, looks))
+            return true;
+    }
+    return false;
+}
+
+bool cetta_observation_atoms_share_variable(const Atom *left, const Atom *right) {
+    uint32_t looks = 64u;
+    return left && right &&
+        cetta_observation_variable_shared_with(left, right, 64u, &looks);
+}
+
 bool cetta_observation_environment_var_is_private(
         const Bindings *environment, VarId variable) {
     if (!environment || var_id_is_none(variable))

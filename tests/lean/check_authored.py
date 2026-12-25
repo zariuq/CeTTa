@@ -184,6 +184,57 @@ def axiom_controls(reader):
     print('Standard signatures and explicit assumptions checked.', flush=True)
 
 
+def name_controls(reader):
+    """Whatever a declaration or a level parameter is called, it is found by this name and by no other. The
+    library says so in both languages, with this presentation and with the checker in C."""
+    import inductive_blocks as b
+    from check_kernel import PRINTED, anonymous_cases, assumptions, level_lists, name_cases, spelled
+    cases = [*name_cases([(('b',), ()), (('a',), ('a\0b',)), ((5,), (2**64 + 5,)), ((2**63 - 1,), (2**63,))]),
+             *anonymous_cases(), *((label, data, verdict == 'accepted') for label, data, verdict, _, _ in level_lists()),
+             ('axioms', assumptions(PRINTED), True)]
+    paths = [reader.work / f'name-{i}.ndjson' for i in range(len(cases))]
+    for path, (_, data, _) in zip(paths, cases):
+        path.write_bytes(data)
+    questions = '\n'.join(f'(Both {i} (lean:check-authored {quote(path)} $kernel "" open 160 20000000)'
+                          f' and (lean:check-file {quote(path)} open))' for i, path in enumerate(paths))
+    program = reader.work / 'names.metta'
+    program.write_text(f'!(import! &self fs)\n!(import! &self lib_lean)\n'
+                       f'!(let $kernel (fs:read-text {quote(reader.kernel)}) (Answers {questions}))\n')
+
+    def printed(part, dialect):
+        """A part of a name in the list of the assumptions."""
+        if isinstance(part, int):
+            return str(part)
+        text = part.replace('\\', r'\\').replace('"', r'\"')
+        if dialect == 'he':
+            text = text.replace('\n', r'\n').replace('\t', r'\t')
+            text = re.sub(r'[\0-\x1f\x7f]', lambda c: rf'\x{ord(c[0]):02x}', text)
+        return f'"{text}"'
+
+    for dialect in 'petta', 'he':
+        p = subprocess.run([reader.binary, '--lang', dialect, program], cwd=ROOT, capture_output=True)
+        out = p.stdout.decode()
+        answers = re.findall(r'\(Both (\d+) \(LeanGSLT (\w+) .*?\) and \((\w+) ', out, re.S)
+        require(p.returncode == 0 and [int(n) for n, *_ in answers] == list(range(len(cases))), (dialect, p.stderr[-300:]))
+        for (label, _, good), (_, *answer) in zip(cases, answers):
+            require(answer == ['accepted', 'Checked'] if good else
+                    answer[0] in ('refused', 'rejected') and answer[1] in ('Refused', 'Declined'), (dialect, label, answer))
+        names = ' '.join('(' + ' '.join(printed(part, dialect) for part in name) + ')' for name in PRINTED)
+        require(f' complete (Assuming {names})) and ' in out, (dialect, 'names of the assumptions'))
+
+    names = [(), ('a\0b',), (2**64 + 5,), ('user',)]
+    doc = spelled(**{f'x{i}': name for i, name in enumerate(names)})
+    value = b.fun(b.PROP, body=lambda p: b.fun(p, body=lambda h: h))
+    for i in range(len(names)):
+        doc.theorem(f'x{i}', b.every(b.PROP, body=lambda p: b.arrow(p, p)), value)
+        value = b.const(f'x{i}')
+    stream, steps = reader.work / 'names.derivations', reader.work / 'names.applications'
+    require(reader.read(doc.encode(), logic=reader.logic, output=stream).status == 'accepted', 'names in derivations')
+    require(replay(reader, stream, steps) == len(names), 'theorems of the derivations')
+    require([tuple(json.loads(line)[0]) for line in steps.read_text().splitlines()] == names, 'names after a replay')
+    print('Names of every kind checked,', len(cases), 'documents, with both checkers and in both languages.', flush=True)
+
+
 def generic_pair_controls(reader):
     """Unfold a binary tower once per level and keep the two operands typed."""
     import inductive_blocks as b
@@ -434,6 +485,7 @@ def main():
                         Path(work), metta / "mm0/lean/arena/013_thmProof.ndjson")
         controls(reader)
         axiom_controls(reader)
+        name_controls(reader)
         generic_pair_controls(reader)
         cache_controls(reader)
         if args.telescopes:

@@ -39,13 +39,16 @@ def main():
          "(|-> ($x) (* $x 2.0))", "()", vector(["6.0", "4.0", "2.0"])),
         ("((tensor:from-values index (2) (0 18446744073709551615)))",
          "(|-> ($x) (if (== $x 0) 0.0 1.0))", "()", vector(["0.0", "1.0"])),
+        (f"({unary} {unary} {unary})", "(|-> ($x $y $z) (+ (+ $x $y) $z))", "()",
+         vector(["3.0", "-0.0", "9.0"])),
+        (f"({unary} {unary} {unary} {unary})", "(|-> ($k $x $y $z $w) (- (+ (* $k $x) (* $y $z)) $w))",
+         "(2.0)", vector(["2.0", "0.0", "12.0"])),
     ]
     negatives = [
         (f"({unary})", '(|-> ($x) (let $_ (println! "SpeculativeLexicalEffect") $x))', "()"),
         (f"({unary})", "(|-> ($x) (superpose ($x 7.0)))", "()"),
         (f"({unary})", "(|-> ($x) (superpose ()))", "()"),
         (f"({unary})", "(|-> ($x $y) (+ $x $y))", "()"),
-        (f"({unary} {unary} {unary})", "(|-> ($x $y $z) (+ (+ $x $y) $z))", "()"),
         (f"({unary})", "(quote (Lam (identity 1) (idx 0)))", "()"),
         (f"({unary})", "(|-> ($x) (Data $x))", "()"),
         (f"({vector(['1.0','0.0'])})", '(|-> ($x) (if (> $x 0.0) $x "not-a-number"))', "()"),

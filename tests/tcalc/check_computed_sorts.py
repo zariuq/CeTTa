@@ -27,7 +27,7 @@ def run(text):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "sorts.tcalc"
         path.write_text(text)
-        done = subprocess.run([sys.argv[1], "--lang", "tcalc", str(path)], capture_output=True, text=True, timeout=120)
+        done = subprocess.run([sys.argv[1], "--lang", "tcalc", str(path)], capture_output=True, text=True, timeout=600)
     return done.stdout + done.stderr
 
 

@@ -5,6 +5,7 @@
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
+#include "tcalc_digits.h"
 #include "tcalc_lists.generated.h"
 #include "tcalc_numbers.h"
 #include "tcalc_term_memo.h"
@@ -95,6 +96,12 @@ TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigne
                 !tc_push_u32(tc_memory_bytes, &items, &count, &available, term)) goto done;
             continue;
         }
+        TcTerm digit[3];
+        if (tc_is_number(terms, term) && tc_digits_constructors(terms, digit)) {
+            if ((literals || tc_kind(terms, digit[0]) == TC_EXPRESSION) &&
+                !tc_push_u32(tc_memory_bytes, &stack, &size, &cap, digit[0])) goto done;
+            continue;
+        }
         for (uint32_t j = tc_length(terms, term); j; --j) {
             TcTerm child = tc_item(terms, term, j - 1);
             if (((literals && j > 1) || tc_kind(terms, child) == TC_EXPRESSION) &&
@@ -158,6 +165,54 @@ static SortParts sort_parts(const TcTerms *terms, TcTerm sort) {
             return (SortParts){domain, tc_item(terms, range, 1), true};
     }
     return (SortParts){0};
+}
+
+/* The words at the head of a sort or of a value that the calculus itself has. */
+static bool calculus_word(const TcTerms *terms, TcTerm head) {
+    static const char *const words[] = {"Arrow", "Pi", "Multi", "HashBag", "HashSet", "Vec", "result"};
+    if (tc_kind(terms, head) != TC_SYMBOL) return false;
+    size_t length;
+    const char *name = tc_bytes(terms, head, &length);
+    for (size_t i = 0; i < sizeof words / sizeof *words; ++i)
+        if (length == strlen(words[i]) && !memcmp(name, words[i], length)) return true;
+    return tc_builtin_collection_kind(terms, head) != TC_NOT_COLLECTION;
+}
+
+bool tc_sort_of_terms(const TcTerms *terms, TcTerm sort) {
+    uint32_t width = arity(terms, sort);
+    if (!width || !calculus_word(terms, tc_item(terms, sort, 0))) return true;
+    if (width != 2 || tc_builtin_collection_kind(terms, sort) != TC_VECTOR) return false;
+    TcKind element = tc_kind(terms, tc_sort_value(terms, tc_item(terms, sort, 1)));
+    return element == TC_SYMBOL || element == TC_STRING;
+}
+
+bool tc_first_order_sort(const TcTerms *terms, TcTerm sort) {
+    for (SortParts parts; (parts = sort_parts(terms, sort)).domain; sort = parts.body)
+        if (!tc_sort_of_terms(terms, parts.domain)) return false;
+    return tc_sort_of_terms(terms, sort);
+}
+
+bool tc_first_order_telescope(const TcTerms *terms, TcTerm telescope) {
+    TcTerm domain, abstraction;
+    for (; tc_telescope_field(terms, telescope, &domain, &abstraction); telescope = tc_item(terms, abstraction, 1))
+        if (!tc_first_order_sort(terms, domain)) return false;
+    TcTerm result = tc_telescope_result(terms, telescope);
+    return result && tc_sort_of_terms(terms, result);
+}
+
+bool tc_first_order_operation(const TcTerms *terms, const TcConstructor *operation) {
+    TcKind kind = tc_kind(terms, operation->head);
+    if ((kind != TC_SYMBOL && kind != TC_STRING) || calculus_word(terms, operation->head)) return false;
+    return operation->dependent ? tc_first_order_telescope(terms, operation->type) : tc_sort_of_terms(terms, operation->type);
+}
+
+bool tc_first_order_program(const TcTerms *terms, const ProgramView *program) {
+    if (program->collections || program->cancellation.outer) return false;
+    for (size_t i = 0; i < program->constructors; ++i)
+        if (!tc_first_order_operation(terms, &program->constructor[i])) return false;
+    for (size_t i = 0; i < program->ports; ++i)
+        if (program->port[i].equational && !tc_first_order_sort(terms, program->port[i].sort)) return false;
+    return true;
 }
 
 static TcTerm sort_with_parts(TcTerms *terms, TcTerm sort, SortParts p, TcTerm domain, TcTerm body) {
@@ -624,7 +679,8 @@ TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm valu
     if (free) return free;
     if (!head && program->object_signature && tc_literal_class(terms, value)) {
         TcTerm literal = tc_literal_sort(terms, program, value, 0);
-        if (literal) return literal;
+        /* One of several sorts is not the sort of the literal, nor is that of a constant with its name. */
+        if (literal || literal_at_sort(terms, program, value, 0, false)) return literal;
     }
     TcTerm opened_type = opened_sort(opened, openings, value);
     if (opened_type) return opened_type;
@@ -808,6 +864,7 @@ typedef struct {
     PairTable binders, names;
     TcNumbers *sets;
     TcTermMemo computed; /* the sorts that apply something, each with its form */
+    bool met_atoms;
 } FormationNotes;
 
 static void forget_rows(FormationNotes *notes) {
@@ -844,6 +901,11 @@ static FormationNotes *formation_notes(TcTerms *terms) {
         terms->free_formed = free_notes;
     }
     return terms->formed;
+}
+
+bool tc_free_atoms_met(const TcTerms *terms) {
+    const FormationNotes *notes = terms->formed;
+    return notes && notes->met_atoms;
 }
 
 TcDecision tc_computed_sort(TcTerms *terms, TcBinder **binder, TcTerm *sort, uint64_t *remaining) {
@@ -1130,6 +1192,48 @@ static TcDecision assumed_fresh(const TcTerms *terms, TcTerm premises, Absent ab
     return TC_DECIDED_DECLINED;
 }
 
+/* The sort of the terms of a constructor without a field, or with one field of the same sort. Zero for another one. */
+static TcTerm digit_sort(const TcTerms *terms, const ProgramView *program, TcTerm head, bool field) {
+    const TcConstructor *constructor = tc_constructor(program, head);
+    TcTerm sort = constructor ? constructor->type : 0, domain = 0, abstraction;
+    if (constructor && constructor->dependent) {
+        if (field && !tc_telescope_field(terms, sort, &domain, &abstraction)) return 0;
+        sort = tc_telescope_result(terms, field ? tc_item(terms, abstraction, 1) : sort);
+    } else if (sort && field) {
+        const TcContextPort *half = tc_port(program, head, 0, true);
+        domain = half && !half->body ? half->sort : 0;
+    }
+    return !field || domain == sort ? sort : 0;
+}
+
+TcTerm tc_digits_sort(const TcTerms *terms, const ProgramView *program) {
+    TcTerm digit[3];
+    if (!tc_digits_constructors(terms, digit) || tc_kind(terms, digit[0]) == TC_STRING) return 0;
+    if (arity(terms, digit[0])) digit[0] = tc_item(terms, digit[0], 0);
+    TcTerm sort = 0;
+    for (uint32_t i = 0; i < 3; ++i) {
+        TcTerm its = digit_sort(terms, program, digit[i], i);
+        if (!its || (sort && its != sort) ||
+            tc_collection_law(program->collection, program->collections, digit[i]) ||
+            tc_builtin_collection_kind(terms, digit[i]) != TC_NOT_COLLECTION) return 0;
+        sort = its;
+        for (uint32_t j = tc_last_port(program, digit[i]); j; j = program->port_link[j - 1]) {
+            const TcContextPort *port = &program->port[j - 1];
+            if (port->equational && port->head == digit[i] && port->port != UINT32_MAX && port->port >= (i ? 1u : 0u))
+                return 0;
+        }
+    }
+    return sort;
+}
+
+/* The same for this number. Zero as well if a name that is opened here stands in it. Then it is checked digit by digit. */
+static __attribute__((noinline)) TcTerm number_sort(const TcTerms *terms, const ProgramView *program, TcTerm number, TcOpenScope scope, TcTerm local) {
+    if (local && tc_digits_hold(terms, number, local)) return 0;
+    for (size_t i = 0; i < scope.count; ++i)
+        if (tc_digits_hold(terms, number, scope.name[i].name)) return 0;
+    return tc_digits_sort(terms, program);
+}
+
 /* Check the fields as well as the result sort. A binder retains its domain
  * until its body has been checked. An application learns the function's
  * type first, then instantiates its codomain at each checked argument. */
@@ -1190,6 +1294,13 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             if (absent.local && absent.local == frame->value) {
                 status = TC_DECIDED_DECLINED;
                 break;
+            }
+            TcTerm digits = tc_is_number(terms, frame->value) ? number_sort(terms, program, frame->value, scope, absent.local) : 0;
+            if (digits) {
+                status = formed_sort(terms, &substitute, frame, digits, remaining);
+                if (status != TC_DECIDED_ADMITTED) break;
+                result = finish_field(&check, stack, &depth, absent.closed ? constants : 0);
+                continue;
             }
             if (binding == TC_BINDER_NAME) {
                 TcTerm known = name_sort(terms, scope, infer, frame->value);
@@ -1310,6 +1421,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     TcTerm opened = opened_sort(scope.name, scope.count, frame->value);
                     if (opened) frame->names = one_name(&check, frame->value, opened);
                     if (free_sort(terms, frame->value, frame->head)) {
+                        notes->met_atoms = true;
                         if (absent.closed) {
                             if (!constants) {
                                 status = tc_question_atoms(terms, program, 0, &constants, remaining);

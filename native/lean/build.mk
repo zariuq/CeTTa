@@ -13,7 +13,8 @@ $(LEAN_MM0_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) lib/proof/Lean.mm0 lib/proof/L
 	mv "$$tmp" "$@"
 $(foreach variant,o stage0.o runtime-stats.o,native/lean/lean_receipt.$(BUILD_OBJ_TAG).$(variant)): $(LEAN_MM0_INCLUDE)
 SRC += native/lean/lean_cetta_module.c native/lean/lean_authored.c \
-       native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_input.c native/lean/lean_history.c \
+       native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_ndjson.c native/lean/lean_qdag.c \
+       native/lean/lean_input.c native/lean/lean_history.c \
        native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
        native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
        native/lean/lean_observe.c native/lean/lean_search.c
@@ -32,6 +33,7 @@ test-lean-kernel: $(BIN) | $(LEAN_BUILD_DIR)
 	python3 tests/lean/check_kernel.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
 		--controls "$(abspath $(LEAN_EVIDENCE_CHECK))" \
 		$(if $(LEAN_ARENA_SUITE),--arena "$(LEAN_ARENA_SUITE)")
+	"$(abspath $(BIN))" --no-results --lang petta tests/lean/check_compact.metta "$(abspath $(BIN))"
 
 test-lean-receipts: $(BIN)
 	python3 tests/lean/check_receipt_theory.py "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
