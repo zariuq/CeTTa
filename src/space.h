@@ -2478,6 +2478,11 @@ bool space_exact_frontier_certified_head(Space *s, SymbolId head,
  * without settling the facts kept in relations, which are ground.  False when
  * the index cannot answer, or the space has imports. */
 bool space_exact_head_certified(Space *s, SymbolId head);
+/* The positions, in order, of the atoms that the ground PATTERN meets in LAYER, which a
+ * transaction has laid over a space, as equal atoms are looked up: all of them, or those
+ * that EQUAL it where no more is asked.  False where a lookup does not say it. */
+bool space_layer_ground_positions(Space *layer, Atom *pattern, bool equal,
+                                  CettaIndex **positions, CettaIndex *len);
 /* Remove every occurrence equal to one of the ground atoms IDS, all of head HEAD,
  * in one pass through the exact index.  False, having removed nothing, when
  * the index cannot answer for them: no current index, an occurrence under HEAD or

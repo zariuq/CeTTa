@@ -27003,6 +27003,31 @@ bool space_exact_head_certified(Space *s, SymbolId head) {
     return exact_index_head_exact(s, head);
 }
 
+static int space_index_compare(const void *left, const void *right) {
+    CettaIndex a = *(const CettaIndex *)left, b = *(const CettaIndex *)right;
+    return (a > b) - (a < b);
+}
+
+bool space_layer_ground_positions(Space *layer, Atom *pattern, bool equal,
+                                  CettaIndex **positions, CettaIndex *len) {
+    *positions = NULL;
+    *len = 0u;
+    if (!space_is_transaction_layer(layer) || !space_layer_finds_equal(layer) ||
+        pattern->kind != ATOM_EXPR || pattern->expr.len == 0u ||
+        pattern->expr.elems[0]->kind != ATOM_SYMBOL || !atom_is_exact_indexable(pattern))
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(layer_ground, layer);
+    /* An atom with a variable, wherever it stands, can meet the pattern, too. */
+    SymbolId head = atom_symbol_current_id(pattern->expr.elems[0]);
+    for (Space *at = layer; !equal && at; at = (Space *)at->overlay_base)
+        if (!exact_index_head_exact(at, head))
+            return false;
+    *len = space_exact_match_indices_filed64(layer, pattern, positions);
+    if (*len > 1u)
+        qsort(*positions, (size_t)*len, sizeof(**positions), space_index_compare);
+    return true;
+}
+
 static void space_exact_removal_dispose(SpaceExactRemoval *selection) {
     if (!selection)
         return;

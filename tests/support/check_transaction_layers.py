@@ -336,6 +336,19 @@ EMPTIED = """!(bind! &s (new-space))
 !(println! (left (length (collapse (match &s $x $x)))))
 """
 
+# A queue of the transaction's own rows, whose terms get deeper: each is found by what it
+# is, not by comparing it with all that begin alike.
+DEEPENED = """!(bind! &s (new-space))
+!(add-atom &s (other 1))
+(= (fill $n) (if (== $n 0) done (let $m (- $n 1) (let $_ (add-atom &s (row $m)) (fill $m)))))
+(= (work $n) (if (== $n 0) done
+  (let* (($m (- $n 1)) ($x (once (match &s (row $x) $x))) ($_1 (remove-atom &s (row $x)))
+         ($_2 (add-atom &s (row (new $x)))))
+    (work $m))))
+!(transaction (progn (fill 200) (work 16000)))
+!(println! (left (length (collapse (match &s $x $x)))))
+"""
+
 
 def seconds(binary, path, program, copies, answer):
     """The processor time of PROGRAM, which must say ANSWER; None where it does not."""
@@ -353,14 +366,16 @@ def seconds(binary, path, program, copies, answer):
 def check_cost(binary, directory):
     """The processor time that 400 transactions add to a program with 60,000 rows."""
     path = os.path.join(directory, "cost.metta")
-    laid, copied = (seconds(binary, path, EMPTIED, copies, "(left 0)")
-                    for copies in (False, True))
-    if laid is None or copied is None:
-        return None
-    if laid > 2 * copied + 1:
-        print("FAIL: a transaction that takes 12,000 rows away takes %.2f s of processor time, "
-              "and on a copy of the space %.2f s" % (laid, copied))
-        return None
+    for does, program, answer in (("takes 12,000 rows away", EMPTIED, "(left 0)"),
+                                  ("works through 16,000 rows", DEEPENED, "(left 201)")):
+        laid, copied = (seconds(binary, path, program, copies, answer)
+                        for copies in (False, True))
+        if laid is None or copied is None:
+            return None
+        if laid > 2 * copied + 1:
+            print("FAIL: a transaction that %s takes %.2f s of processor time, and on a "
+                  "copy of the space %.2f s" % (does, laid, copied))
+            return None
     spent = [seconds(binary, path, COST % turns, False, "(changed %d)" % turns)
              for turns in (0, 400)]
     if None in spent:

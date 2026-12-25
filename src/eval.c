@@ -6475,6 +6475,11 @@ static bool petta_space_remove_pattern_bounded(
              space_priority_candidates(space, pattern, &candidates,
                                        &candidate_len))
         indexed = true;
+    /* In a transaction's layer a ground pattern's atoms are looked up as equal atoms
+     * are. */
+    else if (indexed && ground && space_is_transaction_layer(space) &&
+             space_layer_ground_positions(space, pattern, take, &candidates, &candidate_len))
+        ;
     else
         candidate_len = indexed
             ? space_match_candidates64(space, pattern, &candidates)
