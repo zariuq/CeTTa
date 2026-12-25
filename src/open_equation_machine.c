@@ -8932,6 +8932,10 @@ struct CettaOpenEquationCursor {
      * decoded copy it reaches removes them all
      * (term_universe_decode_holder_emptied). */
     TermUniverseDecodeHolder decode_holder;
+    /* A collection left the epochs that the cursor keeps, since others kept
+     * them too: looked at again when the machine that runs the cursor has
+     * let go of them (oem_detach_waiting). */
+    bool detach_waits;
     /* Verdicts for the entry facts of trusted versions, made on demand. */
     PettaContractMemo *contract_memo;
     void *program_lifetime_hold;
@@ -20804,6 +20808,23 @@ static void oem_sweep_versions(CettaOpenEquationCursor *cursor) {
                                                  : (uint32_t)next;
 }
 
+/* What a major collection of the cursor reaches at most. */
+static size_t oem_reached_bytes(const CettaOpenEquationCursor *cursor) {
+    return arena_accounted_live_bytes(&cursor->region) +
+        (cursor->old_ready ? arena_accounted_live_bytes(&cursor->old) : 0u);
+}
+
+/* A major collection after which the cursor keeps no atom of any epoch. */
+static bool oem_collect_letting_go(CettaOpenEquationCursor *cursor,
+                                   bool resource_due) {
+    if (!oem_collect_generation(cursor, 0u, true, true, resource_due))
+        return false;
+    cursor->detach_waits = false;
+    cursor->atoms_read = (SpaceReadToken){0};
+    term_universe_decode_holder_emptied(&cursor->decode_holder);
+    return true;
+}
+
 /* A minor collection, or a major one once promotion has grown the old
  * generation to its bound. */
 static bool oem_collect(CettaOpenEquationCursor *cursor) {
@@ -20817,16 +20838,31 @@ static bool oem_collect(CettaOpenEquationCursor *cursor) {
      * major one that detaches them: the copies the cursor reaches become its
      * own, its atom cache is read again, and it keeps no atom of any epoch.
      * The decoding that filled those epochs repays the collection. */
-    size_t reached = arena_accounted_live_bytes(&cursor->region) +
-        (cursor->old_ready ? arena_accounted_live_bytes(&cursor->old) : 0u);
-    if (term_universe_decode_detach_due(&cursor->decode_holder, reached)) {
-        if (!oem_collect_generation(cursor, 0u, true, true, resource_due))
-            return false;
-        cursor->atoms_read = (SpaceReadToken){0};
-        term_universe_decode_holder_emptied(&cursor->decode_holder);
-        return true;
-    }
+    if (term_universe_decode_detach_due(&cursor->decode_holder,
+                                        oem_reached_bytes(cursor)))
+        return oem_collect_letting_go(cursor, resource_due);
+    cursor->detach_waits = cursor->decode_holder.held != 0u;
     return oem_collect_generation(cursor, 0u, false, major, resource_due);
+}
+
+/* A cursor lends its epochs to the machine that runs it, which keeps them
+ * while it answers a goal of the cursor's: a collection then finds that the
+ * cursor does not keep them alone.  When the goal has no answer left, the
+ * machine returns to its mark and resumes the cursor (term_universe_decode_
+ * restore): a detaching collection that was due but for the machine's hold
+ * runs now, before the cursor goes on.  False only when out of memory. */
+static __attribute__((noinline)) bool oem_detach_waiting(
+    CettaOpenEquationCursor *cursor) {
+    const TermUniverseDecodeHolder *below = cursor->decode_holder.below;
+    if (!below || !(cursor->decode_holder.held & ~below->held))
+        return true;
+    cursor->detach_waits = false;
+    return !term_universe_decode_detach_due(&cursor->decode_holder,
+                                            oem_reached_bytes(cursor)) ||
+        oem_collect_letting_go(
+            cursor, cursor->old_ready &&
+                cursor->old.retained_resource_bytes >=
+                    cursor->major_resource_after);
 }
 
 void cetta_open_equation_cursor_decode_receive(CettaOpenEquationCursor *cursor,
@@ -22104,6 +22140,7 @@ CettaOpenEquationCursor *cetta_open_equation_cursor_open(
     }
     cursor->decode_holder =
         (TermUniverseDecodeHolder)TERM_UNIVERSE_DECODE_HOLDER_INIT;
+    cursor->detach_waits = false;
     cursor->ledger_counted = cetta_runtime_stats_is_enabled();
     if (cursor->ledger_counted)
         cetta_runtime_stats_gauge_add(
@@ -22335,8 +22372,14 @@ CettaOpenEquationStep cetta_open_equation_cursor_next_above(
         term_universe_decode_holder_leave(&cursor->decode_holder);
         return CETTA_OPEN_EQUATION_HANDOFF;
     }
-    CettaOpenEquationStep step = oem_cursor_run(cursor, base, &value,
-                                                query_values_out);
+    CettaOpenEquationStep step;
+    if (__builtin_expect(cursor->detach_waits, 0) && cursor->frame_len > base &&
+        !oem_detach_waiting(cursor)) {
+        cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
+        step = CETTA_OPEN_EQUATION_FAULT;
+    } else {
+        step = oem_cursor_run(cursor, base, &value, query_values_out);
+    }
     term_universe_decode_holder_leave(&cursor->decode_holder);
     cursor->query_vars = NULL;
     return oem_cursor_outcome(cursor, step, value, returned);
