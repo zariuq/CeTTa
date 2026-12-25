@@ -1137,7 +1137,7 @@ static bool sj_env_check_definitions(SjSetEnv *env) {
     if (env->theory_checking) return true;
     env->theory_checking = true;
     Arena *a = &env->arena;
-    space_init(&env->theory);
+    space_init_inner(&env->theory, NULL);
     uint64_t theory = space_instance_id(&env->theory);
     size_t inserted = 0u;
     for (size_t d = 0u; d < env->definition_count && !env->theory_failed; d++) {
@@ -1351,7 +1351,7 @@ static SjSetEnv *sj_env(Space *space) {
         return env;
     if (env->overlay_ready) space_free(&env->overlay);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SCOPED_ENVIRONMENT_REBUILD);
-    space_init_overlay(&env->overlay, space);
+    space_init_inner_overlay(&env->overlay, space);
     for (size_t i = 0u; i < env->signature_count; i++)
         space_add(&env->overlay, env->signature[i]);
     /* The rules of the signature's definitions compute in the extended
@@ -2381,7 +2381,7 @@ Space *prime_scoped_stored_space(Arena *a, Space *space) {
     SjSetEnv *env = sj_env(space);
     if (!env) return space;
     if (g_stored_space_ready) space_free(&g_stored_space);
-    space_init_overlay(&g_stored_space, space);
+    space_init_inner_overlay(&g_stored_space, space);
     for (size_t i = 0u; i < env->stored_atom_count; i++)
         space_add(&g_stored_space, env->stored_atoms[i]);
     g_stored_space_ready = true;
@@ -8883,7 +8883,7 @@ static Atom *sj_inductive_check_declarations(
     Atom *principle_name, Atom *principle, CettaPrimeRegularKernelBudget *budget,
     bool type_open, const bool *ctor_open) {
     Space view;
-    space_init_overlay(&view, &env->overlay);
+    space_init_inner_overlay(&view, &env->overlay);
     if (params->count == 0u) {
         Atom *obstruction = sj_declaration_check_obstruction(
             a, &view, judgment, type, sj_expr2(a, "type:formed", universe), budget, NULL);
@@ -8933,7 +8933,7 @@ static Atom *sj_inductive_check_declarations(
      * with the parameters standing as constants of their sorts. */
     if (!obstruction) {
         Space fields;
-        space_init_overlay(&fields, &view);
+        space_init_inner_overlay(&fields, &view);
         for (size_t i = 0u; i < n; i++)
             space_add(&fields, sj_expr3(a, ":", constants[i], params->sorts[i]));
         for (size_t i = 0u; i < ctor_count && !obstruction; i++) {
@@ -8970,7 +8970,7 @@ static Atom *sj_inductive_check_declarations(
      * at closed types is a substitution instance of it. */
     if (!obstruction) {
         Space statement;
-        space_init_overlay(&statement, &view);
+        space_init_inner_overlay(&statement, &view);
         for (size_t i = 0u; i < n; i++)
             space_add(&statement, sj_expr3(a, ":", constants[i], params->sorts[i]));
         Atom *body = sj_is_expr(principle, "schema", 3u) ? principle->expr.elems[2] : principle;
@@ -10158,7 +10158,7 @@ static Atom *sj_set_family(Arena *a, Space *space, Atom *judgment,
      * declaration at a proposition declares a proof of it; nothing after it
      * mentions it. */
     Space view;
-    space_init_overlay(&view, &env->overlay);
+    space_init_inner_overlay(&view, &env->overlay);
     for (size_t i = 0u; i < decl_count; i++) {
         Atom *obstruction = sj_declaration_check_obstruction(
             a, &view, judgment, names[i], sj_expr2(a, "type:formed", types[i]),
@@ -10464,7 +10464,7 @@ static Atom *sj_definition_equation_obstruction(
     if (!kernel_type || !kernel_left || !kernel_right)
         return sj_undetermined(a, judgment, sj_expr1(a, SJ_S("set:define-native-context")));
     Space view;
-    space_init_overlay(&view, &st->env->overlay);
+    space_init_inner_overlay(&view, &st->env->overlay);
     space_add(&view, sj_expr3(a, ":", judgment->expr.elems[1],
                             judgment->expr.elems[2]));
     for (size_t i = 0u; i < st->instance_count; i++) {

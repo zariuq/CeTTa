@@ -33684,7 +33684,7 @@ test-petta-transform: test-transform-guard-reference
 # An answer fires while its question would still be answered the same; a question
 # that did something is not asked twice.
 test-transform-questions: $(BIN) tests/support/check_transform_questions.py
-	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_questions.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_questions.py ./$(BIN) $(if $(filter 1,$(ENABLE_PATHMAP_SPACE)),--pathmap)
 
 SUITE_CORRECTNESS_GATES += test-transform-questions
 test-petta-transform test-transform-he: test-transform-questions

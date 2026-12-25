@@ -561,7 +561,8 @@ typedef struct Space {
      * (cetta_library_import_as_collision). */
     bool links_import_as_views;
     /* The engine's own, which no program can name: what comes to it or leaves
-     * it is nobody's act, and what is read there is nobody's condition. */
+     * it is nobody's act, and what is read there is nobody's condition; where it is
+     * laid over another space, it is read of that one. */
     bool inner;
     /* A step's copy, which nobody else sees, of this space: what is asked of
      * the copy is asked of the space (space_look_follow). */
@@ -808,6 +809,7 @@ Space *space_new_data_view(TermUniverse *universe, Atom **rows, CettaCount count
 void space_init_with_universe(Space *s, TermUniverse *universe);
 /* The same for a space of the engine's own (Space.inner). */
 void space_init_inner(Space *s, TermUniverse *universe);
+void space_init_inner_overlay(Space *s, const Space *base);
 /* Space atoms and captured views retain this owner through existing arena
  * finalizers. Closing an owner may revoke operations while holds keep its
  * header address valid. A stale owned Space never resolves as an empty one. */
@@ -1637,6 +1639,8 @@ static inline uint64_t space_equational_revision(const Space *s) {
                                     memory_order_relaxed)
              : 0u;
 }
+/* Spaces made from now on have this identity or a later one. */
+uint64_t space_next_instance_id(void);
 static inline uint64_t space_instance_id(const Space *s) {
     return s ? atomic_load_explicit(&s->instance_id, memory_order_relaxed) : 0u;
 }
@@ -2240,6 +2244,8 @@ bool space_entry_reacquire(Space *s, SpaceEntry *entry);
 void space_entry_hold_again(Space *s);
 void space_entry_release(Space *s);
 void space_entry_close(SpaceEntry *entry);
+/* The same where the space ends, which nobody else has any more. */
+void space_entry_end(SpaceEntry *entry);
 /* ENTRY's point as data, its serial as a number, and back; the point read
  * back holds nothing. */
 Atom *space_entry_point(Arena *arena, const SpaceEntry *entry);
@@ -2247,6 +2253,14 @@ bool space_entry_from_point(const Atom *point, SpaceEntry *entry);
 /* How many questions of the thread are to hear, through eval_note_space_change, of
  * each atom that the thread itself brings to a space or takes from it. */
 extern _Thread_local uint32_t space_changes_told;
+/* What they hear. */
+typedef struct SpaceChange {
+    AtomId id;          /* CETTA_ATOM_ID_NONE: no atom says how the space has changed */
+    int64_t delta;      /* so many copies have come, or, below zero, have left */
+    uint64_t serial;    /* the number of this step in the space's journal, or 0 */
+    uint64_t kept;      /* where the journal could not note which atom it was: from
+                         * which serial on it had known all until then; else 0 */
+} SpaceChange;
 static inline void cetta_space_changes_told_again(const uint32_t *told) {
     space_changes_told = *told;
 }
@@ -2269,14 +2283,42 @@ bool space_entry_lost(const SpaceEntry *entry);
  * itself, and write what it changed into S afterwards. */
 bool space_copy_follows(const Space *s);
 
-/* Whether the atom CHANGED certainly does not answer PATTERN. */
-typedef bool (*SpaceEntryMisses)(void *context, Atom *pattern, Atom *changed);
-/* Has any journalled edit affected the pattern? With *RANK zero every
- * matching change counts. For a selected ground copy an ordered bag may
- * have consumed the earlier copies: *RANK then says how many are left before
+/* The steps of the journal GENERATION (serial >> 32) that a reader has made itself. */
+typedef struct {
+    uint64_t generation;
+    uint64_t (*runs)[2];    /* the first and the last of steps that follow one another,
+                             * ascending */
+    size_t len, cap;
+    uint64_t lost[2];       /* the last ones that say no atom: from which serial on the
+                             * journal had known all before them, and their last */
+} SpaceOwnSteps;
+/* What space_entry_pattern_current asks of who reads, CONTEXT. */
+typedef struct {
+    /* Whether the atom CHANGED certainly does not answer PATTERN. */
+    bool (*misses)(void *context, Atom *pattern, Atom *changed);
+    /* How many copies of the atom ID it had put there itself at the step *AT of the
+     * journal, or at an earlier one, to which it then sets *AT. */
+    int64_t (*copies)(void *context, AtomId id, uint64_t *at);
+    /* Whether the step SERIAL, with which others have changed CHANGED, an answer to
+     * PATTERN, is nothing to it, nor what they have changed after that. */
+    bool (*passes)(void *context, Atom *pattern, Atom *changed, uint64_t serial);
+} SpaceEntryReader;
+/* Whether others have changed nothing since ENTRY that can answer PATTERN, or nothing at
+ * all, if that is NULL.  What the reader has changed itself, OWN or NULL, does not count,
+ * nor that others take what it had put there: of equal copies its own go first.
+ * With *RANK zero every matching change counts. For a selected ground copy an ordered
+ * bag may have consumed the earlier copies: *RANK then says how many are left before
  * it. An addition cannot restore a removal. */
-bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
-                                 SpaceEntryMisses misses, void *context);
+bool space_entry_pattern_current(const SpaceEntry *entry, Atom *pattern, size_t *rank,
+                                 const SpaceOwnSteps *own, const SpaceEntryReader *reader,
+                                 void *context);
+/* Of the copies of the atom ID in S, how many the reader has put there itself and nobody
+ * has taken before the step BEFORE, where there were THEN at the step SINCE; 0 where the
+ * journal cannot tell. */
+int64_t space_own_copies(const Space *s, AtomId id, const SpaceOwnSteps *own,
+                         uint64_t since, int64_t then, uint64_t before);
+/* Whether OWN has all the steps from FIRST to LAST. */
+bool space_own_steps_hold(const SpaceOwnSteps *own, uint64_t first, uint64_t last);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);

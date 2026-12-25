@@ -761,10 +761,13 @@ typedef struct CettaEvalReadScope {
     /* An explicit query can depend on only part of an append-only prefix. */
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
     bool (*legs)(void *context, const CettaEvalReadLeg *legs, size_t len);
-    /* The code has brought the atom ID to SPACE or taken it away; with
-     * CETTA_ATOM_ID_NONE, no atom says how it has changed SPACE. */
-    bool (*written)(void *context, Space *space, AtomId id);
+    /* The code has changed SPACE itself, an atom of it at a time. */
+    bool (*written)(void *context, Space *space, const SpaceChange *change);
+    /* SPACE ends, in which there is still a point to read from. */
+    void (*ended)(void *context, const Space *space);
     const void *transaction;
+    /* The number of the first space that was made after it began. */
+    uint64_t next_space;
     /* The outer delivery only. A read while looking for a later answer does
      * not justify an answer already in this bag. Both pointers are borrowed. */
     const ResultSet *destination;
@@ -772,7 +775,8 @@ typedef struct CettaEvalReadScope {
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
-void eval_note_space_change(Space *space, AtomId id) __attribute__((weak));
+void eval_note_space_change(Space *space, const SpaceChange *change) __attribute__((weak));
+void eval_note_space_end(const Space *space) __attribute__((weak));
 /* The code that runs has done something that no change of a space or a state
  * tells. */
 void eval_note_act(void) __attribute__((weak));

@@ -85,7 +85,7 @@ static Image *image_new(void) {
     term_universe_set_persistent_arena(&im->universe,&im->arena);
     im->space=calloc(1,sizeof(*im->space));
     if (!im->space) { image_free(im); return NULL; }
-    space_init_with_universe(im->space,&im->universe); return im;
+    space_init_inner(im->space,&im->universe); return im;
 }
 /* Only inert, ground string/integer tuples enter this private native space.
  * Payload strings are binary-safe and are never interpreted as programs. */

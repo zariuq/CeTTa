@@ -3408,6 +3408,7 @@ static bool langdef_activate_program(CettaLangDefV1 *resource,
                           "langdef program transaction allocation failed");
         goto done;
     }
+    work->inner = true;
     for (index = 0; index < form_count; index++) {
         if (!space_admit_atom(work, arena, forms[index])) {
             langdef_set_error(error, error_size,
@@ -7429,6 +7430,7 @@ static Atom *langdef_publish_values(CettaLangDefV1 *resource,
         return langdef_error(
             arena, source,
             "langdef import transaction allocation failed");
+    work->inner = true;
     for (index = 0u; index < value_len; index++) {
         if (!space_admit_atom(work, arena, values[index])) {
             space_free(work);

@@ -193,9 +193,26 @@ CASES = {
         "!(bind! &w (new-space))\n" + asks("(let $_ (add-atom &w (a)) (let $n (collapse (match &w (a) here))"
                                           " (let $y (three) ($n $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &w (new-space))) $x))", with_each("(here)")),
+    # There is none in the one and none in the other.
+    # The next question gives the name a space, and then this one puts there what it had asked for.
+    **{f"a name to which the next question gives a space{also}": (
+        "(= (q) (let $n (collapse (match &fresh (a) here)) (1 $n)))\n(= (q) (let $_ (add-atom &fresh (a)) (2 ())))\n"
+        "(= (next (1 $n)) (add-atom &fresh (b)))\n(= (next (2 $n)) done)",
+        f"(let $x (transform &s (, (let $y (q)) (let $_ (next $y))) (got $y)) {then})", wanted)
+       for also, then, wanted in (
+           ("", "$x", "(got (1 ())) (got (2 ()))"),
+           (", and who asks adds something else", "(let $_ (add-atom &fresh (c)) $x)", "(got (1 ())) (got (2 ()))"),
+           (", and who asks takes that away", "(let $_ (remove-atom &fresh (a)) $x)", "(got (1 ())) (got (2 ()))"),
+           (", and who asks adds that", "(let $_ (add-atom &fresh (a)) $x)", "(got (1 ()))"),
+           (", and who asks puts it there again",
+            "(let $_ (remove-atom &fresh (a)) (let $_ (add-atom &fresh (a)) $x))", "(got (1 ()))"))},
     "who asks gives a name that nothing had to another space": (
         asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (b)) (let $y (three) ($n $y))))")[0],
-        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space))) $x))", "(got (() 1))"),
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space))) $x))", with_each("()")),
+    "who asks gives a name that nothing had to another space, and puts it there": (
+        asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (b)) (let $y (three) ($n $y))))")[0],
+        "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space)))"
+        " (let $_ (add-atom &fresh (a)) $x)))", "(got (() 1))"),
     "who asks gives the name to another space, and it had put there what it asked for": (
         asks("(let $n (collapse (match &fresh (a) here)) (let $_ (add-atom &fresh (a)) (let $y (three) ($n $y))))")[0],
         "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (collapse (bind! &fresh (new-space))) $x))", with_each("()")),
@@ -222,7 +239,8 @@ CASES = {
             ("adds one for whom it had written", "add-atom &log (grant 9)", FIRST),
             ("adds one for anybody", "add-atom &log (grant $any)", FIRST),
             ("removes what it had found", "remove-atom &log (grant 7)", FIRST),
-            ("adds somebody", "add-atom &log (who 5)", with_each("(7)")),
+            # Who asked has added one itself, and that one alone is exempt.
+            ("adds somebody", "add-atom &log (who 5)", FIRST),
             ("removes what it had written", "remove-atom &log (who 9)", with_each("(7)")))},
     "who asks wants one": (*(asks("(put &log (a))")[0], "(once (transform &s (let $y (q)) got))"), "got"),
     "who asks wants one in a transaction": (
@@ -368,6 +386,10 @@ ACTS = '(let* (($sign (until READ 4000)) ($_ {change}) ($_ (fs:append-text CHANG
 WROTE = asks("(let $_ (add-atom &log (a)) (let $n (collapse (match &log (a) here)) (let $y (three) ($n $y))))")
 SAW = ("!(add-atom &log (b))\n" + asks(
     "(let $_ (add-atom &log (a)) (let $n (collapse (match &log (b) here)) (let $y (three) ($n $y))))")[0], WROTE[1])
+# It asks for all grants, and then it adds one, or takes the one that there is.
+GRANTS, TOOK = [("!(add-atom &log (grant 7))\n" + asks(
+    f"(let $n (collapse (match &log (grant $x) $x)) (let $_ ({act}) (let $y (three) ($n $y))))")[0], asks("")[1])
+    for act in ("add-atom &log (grant 5)", "remove-atom &log (grant 7)")]
 AGAIN = """(= (q)
    (let* (($all (collapse (match &log (a) here)))
           ($_ (if (== $all ()) (fs:append-text NOTES "x") none))
@@ -382,9 +404,14 @@ OTHERS = {
         JOIN, asks("")[1], with_each("(7)"), "(add-atom &log (grant 99))"),
     "another branch changes that": (*SAW, "(got ((here) 1))", "(add-atom &log (b))"),
     "another branch removes that": (*SAW, "(got ((here) 1))", "(remove-atom &log (b))"),
-    "another branch adds to what it wrote itself": (*WROTE, with_each("(here)"), "(add-atom &log (a))"),
+    # What it asked for it has written itself, and that is exempt: one that another adds is not.
+    "another branch adds to what it wrote itself": (*WROTE, "(got ((here) 1))", "(add-atom &log (a))"),
     "another branch removes what it wrote itself": (*WROTE, with_each("(here)"), "(remove-atom &log (a))"),
     "another branch adds something else": (*WROTE, with_each("(here)"), "(add-atom &log (b))"),
+    "another branch removes a grant beside its own": (*GRANTS, "(got ((7) 1))", "(remove-atom &log (grant 7))"),
+    "another branch adds a grant beside its own": (*GRANTS, "(got ((7) 1))", "(add-atom &log (grant 6))"),
+    "another branch removes the grant that it added": (*GRANTS, with_each("(7)"), "(remove-atom &log (grant 5))"),
+    "another branch adds a grant, and it has taken one": (*TOOK, with_each("(7)"), "(add-atom &log (grant 6))"),
     "another branch removes something else": (
         "!(add-atom &log (b))\n" + WROTE[0], WROTE[1], with_each("(here)"), "(remove-atom &log (b))"),
     "another branch takes the row": (

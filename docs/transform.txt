@@ -123,10 +123,17 @@ Other code can run between a question and the firing of its answers:
 a later premise, the continuation of an earlier answer, or another
 thread. These rules say which answers still fire:
 
-  * What a question has read must still be so, except what the question
-    changed itself. A service can read a counter, advance it, and keep
-    the number. An unrelated counter can change without cancelling the
-    answer.
+  * What a question has read must still be so when the rule fires, except
+    for the question's own changes, each by itself. A service can look
+    through a log and add an entry. Its own entry leaves the answer alone,
+    and one that somebody else adds there cancels it. A change to something
+    that it has not read never does.
+  * What a question has ended itself, by taking an atom that it had not put
+    there or by setting a state that it has read, cannot also be so when
+    the rule fires. The answer stands as it was given, and only what others
+    had changed there before that counts. A service can read a counter,
+    advance it, and keep the number. Asking for the same once more is no
+    new condition.
   * A question that only looked must still have the same answers. If the
     program has changed, the question is asked again. Its answers fire if
     they are the same and as many as before. Otherwise none of them does.
@@ -146,6 +153,15 @@ withdraws the equation that the first one used:
        (let $_ (remove-atom &self (= (ticket) $n)) (let $m (+ $n 1)
        (let $_ (add-atom &self (= (ticket) $m)) $n)))))
     !(collapse (transform &s (, (job $x) (let $i (draw))) (got $x $i)))
+
+The firing is one moment in which the questions follow one another. What
+a question has ended itself cannot also hold in that moment, and what it
+has not ended must. So two numbers in one firing need a counter that is
+taken and put back. Whoever counts the rows of a log and adds a row gets
+one number per firing: a second question of that kind makes the log longer
+than the first has counted, and the rule does not fire. An answer that
+says which places are free, from a question that has taken one of them,
+stands although a later question takes another.
 
 Write a check that must hold at the firing as a premise of its own. In
 (, (job $x) (let True (allowed $x)) (let $_ (note $x))) withdrawing the

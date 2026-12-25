@@ -235,6 +235,10 @@ static uint64_t space_fresh_instance_id(void) {
     return id;
 }
 
+uint64_t space_next_instance_id(void) {
+    return atomic_load_explicit(&g_space_next_instance_id, memory_order_relaxed);
+}
+
 static uint64_t space_fresh_prefix_epoch(void) {
     uint64_t epoch = atomic_fetch_add_explicit(
         &g_space_next_prefix_epoch, 1u, memory_order_relaxed);
@@ -3239,6 +3243,40 @@ static inline void space_journal_placed(Space *s, AtomId was, AtomId is) {
         space_journal_placed_slow(s, was, is);
 }
 
+_Thread_local uint32_t space_changes_told;
+
+/* The space whose rows space_replay_onto moves: how they have changed is told and
+ * journalled when all are in their places. */
+static _Thread_local const Space *space_replayed;
+
+/* The questions that the thread is answering hear what it changes itself. */
+static inline bool space_change_is_told(const Space *s) {
+    return __builtin_expect(space_changes_told != 0u, 0) && !s->inner && s != space_replayed;
+}
+
+/* The change as they are to hear it, once the journal of S, if it has one, has noted it. */
+static __attribute__((noinline, cold)) SpaceChange space_journal_step(Space *s, AtomId id,
+                                                                      int64_t delta) {
+    SpaceChange change = {.id = delta ? id : CETTA_ATOM_ID_NONE, .delta = delta};
+    if (!s->journal)
+        return change;
+    const uint64_t serial = s->journal->serial, lost = s->journal->lost;
+    space_journal_note_slow(s, id, delta);
+    const struct SpaceJournal *j = s->journal;
+    if (j && j->serial != serial) {
+        change.serial = j->serial;
+        change.kept = j->lost != lost ? lost : 0u;
+    }
+    return change;
+}
+
+static __attribute__((noinline, cold)) void space_journal_tell(Space *s, AtomId id,
+                                                               int64_t delta) {
+    SpaceChange change = space_journal_step(s, id, delta);
+    if (space_change_is_told(s))
+        eval_note_space_change(s, &change);
+}
+
 /* A module contributes its own occurrences once to each direct
  * importer. Imports are already flattened, so sending a change any
  * further would count a second path twice. The source write guard
@@ -3246,64 +3284,43 @@ static inline void space_journal_placed(Space *s, AtomId was, AtomId is) {
  * maintenance lock while extending the same journal. */
 static void space_journal_import(Space *importer, const Space *source,
                                  AtomId id, int64_t delta) {
-    if (!importer->journal || (importer->module_own_view && importer->overlay_base != source))
+    const bool told = space_change_is_told(source);
+    if ((!importer->journal && !told) ||
+        (importer->module_own_view && importer->overlay_base != source))
         return;
-    SPACE_MAINTAIN_IMPORTER(change, importer);
-    if (importer->journal && !importer->journal->readers) {
+    if (source->native.universe != importer->native.universe)
+        id = CETTA_ATOM_ID_NONE;
+    SpaceChange change = {.id = delta ? id : CETTA_ATOM_ID_NONE, .delta = delta};
+    if (importer->journal) {
+        SPACE_MAINTAIN_IMPORTER(section, importer);
         /* Sibling writes share the pointer. Invalidate unheld points
          * without freeing it out from under another writer. */
-        importer->journal->lost = ++importer->journal->serial;
-    } else if (importer->journal) {
-        if (source->native.universe != importer->journal->universe)
-            id = CETTA_ATOM_ID_NONE;
-        space_journal_note_slow(importer, id, delta);
+        if (importer->journal && !importer->journal->readers)
+            importer->journal->lost = ++importer->journal->serial;
+        else
+            change = space_journal_step(importer, id, delta);
     }
+    if (told)
+        eval_note_space_change(importer, &change);
 }
 
 static void space_journal_importers(Space *s, AtomId id, int64_t delta) {
-    if (space_journal_quiet(s))
+    if (space_journal_quiet(s) || s == space_replayed)
         return;
     for (uint32_t i = 0u; i < s->importer_count; ++i)
         space_journal_import(s->importers[i], s, id, delta);
-}
-
-_Thread_local uint32_t space_changes_told;
-
-static __attribute__((noinline, cold)) void space_tell_change_slow(Space *s, AtomId id) {
-    eval_note_space_change(s, id);
-    for (uint32_t i = 0u; i < s->importer_count; ++i) {
-        Space *importer = s->importers[i];
-        if (!importer->module_own_view || importer->overlay_base == s)
-            eval_note_space_change(importer,
-                importer->native.universe == s->native.universe ? id : CETTA_ATOM_ID_NONE);
-    }
-}
-
-static inline bool space_change_is_told(const Space *s) {
-    return __builtin_expect(space_changes_told != 0u, 0) && !s->inner;
-}
-
-/* The questions that the thread is answering hear what it changes itself. */
-static inline void space_tell_change(Space *s, AtomId id) {
-    if (space_change_is_told(s))
-        space_tell_change_slow(s, id);
-}
-
-/* S has changed, and no atoms can say how. */
-static void space_tell_any_change(Space *s) {
-    space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
-    space_tell_change(s, CETTA_ATOM_ID_NONE);
 }
 
 /* Linking, unlinking or moving the imported prefix changes just this
  * interval of the module's contribution to its importer. */
 static void space_journal_link(Space *importer, const Space *source,
                                CettaIndex first, CettaIndex end, int64_t delta) {
-    space_tell_any_change(importer);
-    if (!importer->journal ||
+    space_look_tell(importer, CETTA_ATOM_ID_NONE, 0);
+    const bool told = space_change_is_told(source);
+    if ((!importer->journal && !told) ||
         (importer->module_own_view && importer->overlay_base != source))
         return;
-    if (first < end && !importer->journal->readers) {
+    if (first < end && !told && !importer->journal->readers) {
         space_journal_import(importer, source, CETTA_ATOM_ID_NONE, 0);
         return;
     }
@@ -3320,12 +3337,11 @@ static inline bool space_journal_followed(const Space *s) {
 
 /* A removal reports the occurrence before letting go of its atom. */
 static inline void space_journal_note(Space *s, AtomId id, int64_t delta) {
-    if (!space_journal_quiet(s)) {
-        space_look_tell(s, id, delta);
-        space_tell_change(s, delta ? id : CETTA_ATOM_ID_NONE);
-    }
-    if (__builtin_expect(s->journal != NULL, 0))
-        space_journal_note_slow(s, id, delta);
+    if (space_journal_quiet(s))
+        return;
+    space_look_tell(s, id, delta);
+    if (__builtin_expect(s->journal != NULL, 0) || space_change_is_told(s))
+        space_journal_tell(s, id, delta);
     if (__builtin_expect(s->importer_count != 0u, 0))
         space_journal_importers(s, id, delta);
 }
@@ -3464,16 +3480,18 @@ void space_entry_watch_head(Space *s, SymbolId head) {
     space_entry_register_head(s, head);
 }
 
+/* The head without which no atom answers PATTERN, if there is one. */
+static SymbolId space_entry_pattern_head(const Atom *pattern) {
+    if (pattern && pattern->kind == ATOM_SYMBOL)
+        return atom_symbol_current_id(pattern);
+    return pattern && pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
+           pattern->expr.elems[0]->kind == ATOM_SYMBOL && !atom_is_carrier(pattern)
+        ? atom_symbol_current_id(pattern->expr.elems[0]) : SYMBOL_ID_NONE;
+}
+
 void space_entry_watch(Space *s, const Atom *pattern) {
     space_look_ask_matches(s, pattern);
-    SymbolId head = SYMBOL_ID_NONE;
-    if (pattern && pattern->kind == ATOM_SYMBOL)
-        head = atom_symbol_current_id(pattern);
-    else if (pattern && pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
-             pattern->expr.elems[0]->kind == ATOM_SYMBOL &&
-             !atom_is_carrier(pattern))
-        head = atom_symbol_current_id(pattern->expr.elems[0]);
-    space_entry_register_head(s, head);
+    space_entry_register_head(s, space_entry_pattern_head(pattern));
 }
 
 bool space_entry_open(Space *s, SpaceEntry *entry) {
@@ -3483,7 +3501,8 @@ bool space_entry_open(Space *s, SpaceEntry *entry) {
 bool space_entry_needs_occurrences(const Space *s) {
     if (!s)
         return false;
-    if (s->journal && s->journal->readers)
+    /* A question knows what it has put there itself by the atom, also before it reads. */
+    if ((s->journal && s->journal->readers) || space_change_is_told(s))
         return true;
     for (uint32_t i = 0u; i < s->importer_count; ++i) {
         const Space *parent = s->importers[i];
@@ -3564,6 +3583,12 @@ void space_entry_close(SpaceEntry *entry) {
     space_entry_release(s);
 }
 
+void space_entry_end(SpaceEntry *entry) {
+    struct SpaceJournal *j = entry->space->journal;
+    if (j && j->readers > 0u) j->readers--;
+    entry->space = NULL;
+}
+
 Atom *space_entry_point(Arena *arena, const SpaceEntry *entry) {
     return atom_int(arena, (int64_t)entry->serial);
 }
@@ -3628,42 +3653,85 @@ static bool space_journal_names_row(const struct SpaceJournal *j, uint64_t seria
     return true;
 }
 
-/* Whether the steps of A, which is the row, since SERIAL leave the one of its copies
- * with the ordinal *RANK, 0 for all of them, which becomes its ordinal now. */
-static bool space_journal_row_stands(const Space *space, const SpaceJournalAtom *a,
-                                     uint64_t serial, size_t *rank) {
-    if (!*rank || space->kind != SPACE_KIND_ATOM || space_imported_length(space))
-        return false;
-    /* Only a prefix of removals can leave this ordinal available.
-     * Observe each change, since a net count hides replacements. */
-    int64_t total = space_journal_total_at(a, serial);
-    for (uint32_t k = 0u; k <= a->more_len; ++k) {
-        SpaceJournalStep edit = k ? a->more[k - 1u] : a->first;
-        if (edit.serial <= serial) continue;
-        if (edit.total >= total) return false;
-        uint64_t removed = (uint64_t)total - (uint64_t)edit.total;
-        if (removed > *rank) return false;
-        *rank -= removed;
-        total = edit.total;
-    }
-    return true;
-}
-
 static uint64_t space_journal_last_serial(const SpaceJournalAtom *a) {
     return a->more_len ? a->more[a->more_len - 1u].serial : a->first.serial;
 }
 
+bool space_own_steps_hold(const SpaceOwnSteps *own, uint64_t first, uint64_t last) {
+    size_t lo = 0u, hi = own ? own->len : 0u, len = hi;
+    /* Of the runs the first that ends with LAST or after it. */
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (own->runs[mid][1] < last)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo < len && own->runs[lo][0] <= first;
+}
+
+/* The steps of A from SINCE to BEFORE, not counting these two, of which the reader made
+ * OWN, one after another, as a net count hides replacements.  *MINE of the copies were
+ * its own at SINCE, and who takes one takes those first.  The first step after ENTRY with
+ * which others have brought a copy, or taken more than the *RANK before the one that was
+ * read, and 0 for none, when *MINE and *RANK are what is left of both. */
+static uint64_t space_journal_others_step(const SpaceJournalAtom *a, const SpaceOwnSteps *own,
+                                          uint64_t since, uint64_t before, int64_t *mine,
+                                          uint64_t entry, size_t *rank) {
+    int64_t total = 0;
+    for (uint32_t k = 0u; k <= a->more_len; ++k) {
+        const SpaceJournalStep *step = k ? &a->more[k - 1u] : &a->first;
+        int64_t delta = step->total - total;
+        total = step->total;
+        if (step->serial <= since) continue;
+        if (step->serial >= before) break;
+        bool counts = !space_own_steps_hold(own, step->serial, step->serial);
+        if (delta > 0 && !counts) *mine += delta;
+        uint64_t taken = delta < 0 ? (uint64_t)-delta : 0u;
+        uint64_t its = taken < (uint64_t)*mine ? taken : (uint64_t)*mine;
+        *mine -= (int64_t)its;
+        taken -= its;
+        if (!counts || step->serial <= entry) continue;
+        if (delta > 0 || taken > *rank) return step->serial;
+        *rank -= (size_t)taken;
+    }
+    return 0u;
+}
+
+int64_t space_own_copies(const Space *s, AtomId id, const SpaceOwnSteps *own,
+                         uint64_t since, int64_t then, uint64_t before) {
+    CETTA_SCOPED_SPACE_ASKED(moment, s);
+    const struct SpaceJournal *j = s->journal;
+    if (!space_journal_keeps(j, since))
+        return 0;
+    const SpaceJournalAtom *a = space_journal_find(j, id);
+    size_t rank = 0u;
+    if (a)
+        (void)space_journal_others_step(a, own, since, before, &then, UINT64_MAX, &rank);
+    return then;
+}
+
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
-                                 SpaceEntryMisses misses, void *context) {
-    if (!entry || !entry->space || !row)
+                                 const SpaceOwnSteps *own, const SpaceEntryReader *reader,
+                                 void *context) {
+    if (!entry || !entry->space)
         return false;
     Space *space = entry->space;
     CETTA_SCOPED_SPACE_MATCHES(observe, space, row);
     const struct SpaceJournal *j = space->journal;
-    if (!space_journal_keeps(j, entry->serial) || !j->watch_all || j->serial == entry->serial ||
+    /* Where the last that the journal could not note is the reader's own, it knows of
+     * the others what it had known before that. */
+    const bool known = space_journal_keeps(j, entry->serial) ||
+        (j && own && own->generation == j->generation && own->lost[1] == j->lost &&
+         (entry->serial >> 32) == j->generation && entry->serial >= own->lost[0]);
+    if (!known || !j->watch_all || j->serial == entry->serial ||
         j->dependency_epoch != space_entry_dependency_stamp(space))
         return false;
-    const bool named = space_journal_names_row(j, entry->serial, row);
+    if (own && space_own_steps_hold(own, entry->serial + 1u, j->serial))
+        return true;
+    const bool named = row && space_journal_names_row(j, entry->serial, row);
+    const uint32_t hash = named ? atom_hash(row) : 0u;
+    const SymbolId head = named ? SYMBOL_ID_NONE : space_entry_pattern_head(row);
     uint32_t looked = 0u;
     for (uint32_t at = j->last; at;) {
         const SpaceJournalAtom *a = &j->atoms[at - 1u];
@@ -3675,13 +3743,33 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *ran
             if (!a) break;
             at = 0u;
         }
-        if (space_journal_last_serial(a) <= entry->serial) break;
+        /* All that is left was there before, or is the reader's own. */
+        const uint64_t last = space_journal_last_serial(a);
+        if (last <= entry->serial ||
+            (own && space_own_steps_hold(own, entry->serial + 1u, last))) break;
+        /* Most are told apart by their records. */
+        if (named && tu_hash32(j->universe, a->id) != hash) continue;
+        if (head != SYMBOL_ID_NONE) {
+            const SymbolId its = tu_head_sym(j->universe, a->id);
+            if (its != SYMBOL_ID_NONE && its != head) continue;
+        }
         /* The journal holds it. */
         Atom *changed = term_universe_peek_atom(j->universe, a->id);
         if (!changed) return false;
-        const bool same = atom_eq(changed, row);
-        if ((named && !same) || misses(context, row, changed)) continue;
-        if (!same || !space_journal_row_stands(space, a, entry->serial, rank))
+        const bool same = row && atom_eq(changed, row);
+        if (row && ((named && !same) || reader->misses(context, row, changed))) continue;
+        /* Only what takes the copies before it can leave the one that was read. */
+        size_t none = 0u, *left = same && space->kind == SPACE_KIND_ATOM &&
+            !space_imported_length(space) ? rank : &none;
+        uint64_t since = entry->serial;
+        int64_t mine = reader->copies(context, a->id, &since);
+        if (!space_journal_keeps(j, since)) {
+            since = entry->serial;
+            mine = 0;
+        }
+        const uint64_t step = space_journal_others_step(a, own, since, UINT64_MAX, &mine,
+                                                        entry->serial, left);
+        if (step && !reader->passes(context, row, changed, step))
             return false;
         if (named) break;
     }
@@ -4185,7 +4273,7 @@ bool space_entry_replay(const SpaceEntry *entry, uint32_t first_link,
     return ok;
 }
 
-/* The writes of REPLAY, one after another, in the journal of S. */
+/* The writes of REPLAY, one after another, in the journal of S and to its importers. */
 static void space_replay_continue(Space *s, const SpaceReplay *replay) {
     const struct SpaceJournal *j = replay->copy->journal;
     uint32_t placed = 0u;
@@ -4198,8 +4286,8 @@ static void space_replay_continue(Space *s, const SpaceReplay *replay) {
         size_t at = space_replay_renamed_at(replay, id);
         if (at < replay->renamed_len && replay->renamed[at][0] == id)
             id = replay->renamed[at][1];
-        space_journal_note_slow(s, id, left ? -1 : 1);
-        space_tell_change(s, id);
+        space_journal_tell(s, id, left ? -1 : 1);
+        space_journal_importers(s, id, left ? -1 : 1);
         if (left && s->journal && placed < j->placed_len &&
             j->placed[placed] == replay->since + k) {
             placed++;
@@ -4216,10 +4304,10 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
     /* What happens to its rows here is the outcome of the writes. */
     struct SpaceJournal *own = cetta_guard_alone(&s->guard) && replay->steps
         ? s->journal : NULL;
-    uint32_t told = space_changes_told;
+    const Space *outer = space_replayed;
     if (own) {
         s->journal = NULL;
-        space_changes_told = 0u;
+        space_replayed = s;
     }
     CettaIndex *leave = malloc((replay->row_len + 1u) * sizeof(*leave));
     size_t leaving = 0u;
@@ -4263,7 +4351,7 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
     free(ids);
     if (own) {
         s->journal = own;
-        space_changes_told = told;
+        space_replayed = outer;
         space_replay_continue(s, replay);
     }
     return ok;
@@ -15279,11 +15367,11 @@ static void space_set_overlay_base(Space *space, const Space *base) {
 }
 static void space_select_module_storage(Space *view, const Space *storage) {
     const Space *old = view->overlay_base;
-    space_tell_any_change(view);
-    if (old && view->journal)
+    space_look_tell(view, CETTA_ATOM_ID_NONE, 0);
+    if (old)
         space_journal_link(view, old, space_imported_length(old), space_length64(old), -1);
     space_set_overlay_base(view, storage);
-    if (storage && view->journal)
+    if (storage)
         space_journal_link(view, storage, space_imported_length(storage), space_length64(storage), 1);
 }
 
@@ -15625,6 +15713,7 @@ static bool space_add_dependency_link(Space *importer, Space *dependency) {
 }
 
 bool space_init_like(Space *s, const Space *made, TermUniverse *universe) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     space_init_with_universe(s, universe);
     space_copy_kind(s, made);
     bool ok = space_match_backend_try_set(s, made->match_backend.kind);
@@ -15984,6 +16073,11 @@ void space_init_overlay(Space *s, const Space *base) {
     space_set_overlay_base(s, base);
     if (space_proof_present(base)) space_proof_expose_prefix((Space *)base);
     s->overlay_base_visible_len = space_length64(base);
+}
+
+void space_init_inner_overlay(Space *s, const Space *base) {
+    space_init_overlay(s, base);
+    s->inner = true;
 }
 
 bool space_init_overlay_local(Space *s, const Space *base) {
@@ -16484,10 +16578,24 @@ static void space_release_contents(Space *s, bool ends) {
     }
 }
 
+/* The questions of the thread give back the points that they have in S, which only they
+ * had.  A checked build (CETTA_GUARD_CHECKS) stops where somebody else has one. */
+static __attribute__((noinline, cold)) void space_end_readers(const Space *s) {
+    if (eval_note_space_end) eval_note_space_end(s);
+#ifdef CETTA_GUARD_CHECKS
+    if (s->journal->readers) {
+        fputs("CeTTa: a space ends while somebody still reads from a point in it\n", stderr);
+        abort();
+    }
+#endif
+}
+
 /* ENDS: no contents follow these. */
 static void space_free_instance(Space *s, bool notify_subscriber, bool ends) {
     if (!s)
         return;
+    if (ends && s->journal && s->journal->readers)
+        space_end_readers(s);
     cetta_step_forget_change(s);
     if (ends) {
         space_waiting_end(s);
@@ -18972,7 +19080,7 @@ static void space_publish_mutation_noted(
             atomic_fetch_add_explicit(&cetta_space_global_equational_epoch, 1u,
                                       memory_order_release);
             /* Beside equal terms a pattern meets what it does not spell. */
-            space_tell_any_change(s);
+            space_look_tell(s, CETTA_ATOM_ID_NONE, 0);
         }
         program_changed = true;
     }
@@ -19030,8 +19138,10 @@ static void space_publish_mutation(
 
 void space_note_write_authority_change(Space *s) {
     /* Permissions affect future firings while leaving the stored atoms and
-     * their journal intact. Invalidate retained snapshots and importers. */
-    space_tell_change(s, CETTA_ATOM_ID_NONE);
+     * their journal intact. Invalidate retained snapshots and importers.  A question
+     * that does it itself knows that by a step, as nothing else says who it was. */
+    if (space_change_is_told(s))
+        space_journal_tell(s, CETTA_ATOM_ID_NONE, 0);
     space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
                            SPACE_MUTATION_PREFIX_REWRITTEN);
 }
@@ -20406,6 +20516,7 @@ static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_id
 Space *space_new_data_view(TermUniverse *universe, Atom **rows, CettaCount count) {
     if (!universe || (count && !rows) || count > SIZE_MAX / sizeof(AtomId))
         return NULL;
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     Space *view = cetta_malloc(sizeof(*view));
     space_init_with_universe(view, universe);
     AtomId *ids = count ? cetta_malloc(sizeof(*ids) * count) : NULL;
@@ -20849,6 +20960,7 @@ SpaceAdditiveCopyResult space_heap_additive_copy(
     CettaCount right_count = space_length64(right);
     if (right_count > UINT64_MAX - left_count)
         return SPACE_ADDITIVE_COPY_FAILED;
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     SpaceAdditiveCopySource first = space_additive_copy_source(left);
     SpaceAdditiveCopySource second = space_additive_copy_source(right);
     void *left_hold = space_lifetime_pin ? space_lifetime_pin(left) : NULL;
@@ -20908,6 +21020,7 @@ Space *space_heap_clone_shallow(Space *src) {
         return NULL;
     space_init_with_universe(clone, src ? src->native.universe : NULL);
     space_copy_kind(clone, src);
+    clone->inner = src->inner;
     if (copy_source) {
         if (!copy_source(clone, src)) {
             space_free(clone);
@@ -21014,19 +21127,15 @@ static __attribute__((noinline, cold)) void space_tell_replacement(Space *dst,
             : space_atom_id_order(&ids[0][at[0]], &ids[1][at[1]]);
         if (order) {
             AtomId id = ids[order > 0][at[order > 0]];
-            if (dst->journal)
-                space_journal_note_slow(dst, id, order);
-            space_tell_change(dst, id);
+            space_journal_tell(dst, id, order);
         }
         at[0] += order <= 0;
         at[1] += order >= 0;
     }
     free(ids[0]);
     free(ids[1]);
-    if (!known) {
-        space_journal_lose_local(dst);
-        space_tell_change(dst, CETTA_ATOM_ID_NONE);
-    }
+    if (!known)
+        space_journal_tell(dst, CETTA_ATOM_ID_NONE, 0);
 }
 
 static void space_commit_replacement_classified(SpaceReplacement *plan,
@@ -21357,8 +21466,8 @@ bool space_publish_native_replacements(Space *const *destinations,
     }
     free(seals);
     for (size_t i = 0; i < count; ++i) {
-        space_tell_any_change(destinations[i]);
-        space_tell_any_change(prepared[i]);
+        space_journal_lose(destinations[i]);
+        space_journal_lose(prepared[i]);
         space_publish_mutation(destinations[i], SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
                                SPACE_MUTATION_PREFIX_REWRITTEN);
         space_publish_mutation(prepared[i], SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
@@ -21430,7 +21539,7 @@ Space *space_native_bag_publication_clone(Space *source,
     }
     Space *image = malloc(sizeof(*image));
     if (!image) { free(excluded); return NULL; }
-    space_init_with_universe(image, source->native.universe);
+    space_init_inner(image, source->native.universe);
     space_set_strict(image, source->strict);
     bool copied = space_match_backend_try_set(image, source->match_backend.kind);
     size_t next = 0u;
@@ -24828,7 +24937,7 @@ static bool space_contract_occurrence_mask(
     SpaceReadToken source = space_read_token(s);
     Space *replacement = cetta_malloc(sizeof(*replacement));
     if (!replacement) return false;
-    space_init_with_universe(replacement, s->native.universe);
+    space_init_inner(replacement, s->native.universe);
     replacement->kind = s->kind;
     space_set_strict(replacement, s->strict);
     bool ok = space_match_backend_try_set(

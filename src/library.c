@@ -2747,6 +2747,13 @@ Space *cetta_library_logical_module_space(CettaLibraryContext *ctx, Space *space
     return ctx ? logical_import_space(ctx, space) : space;
 }
 
+Space *cetta_library_loaded_into(const CettaLibraryContext *ctx, const Space *space) {
+    for (uint32_t i = ctx ? ctx->import_space_alias_len : 0u; i > 0u; i--)
+        if (ctx->import_space_aliases[i - 1u].work_space == space)
+            return ctx->import_space_aliases[i - 1u].logical_space;
+    return NULL;
+}
+
 Space *cetta_library_import_execution_space(const CettaLibraryContext *ctx,
                                            Space *space) {
     if (!ctx || !space)

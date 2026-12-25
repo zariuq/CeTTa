@@ -6,7 +6,8 @@ the same visit, or what follows the firing of an answer before.  Where it has ch
 program, a question that only looked is asked again, and its answers fire if it still has
 the same ones.  A space that the question evaluates in belongs to the program.  A question
 that did something is not asked twice: it has happened, and its answers stand.  What a
-question has read must still be so, except what it changed itself.
+question has read must still be so, except for its own changes, each by itself.  What it
+has ended itself is as it said, and no condition any more.
 
 Every program answers the same by itself, as a step of a transaction, and in a branch."""
 import argparse
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 LIBRARIES = """!(import! &self (library io))
 !(import! &self (library tensor))
@@ -31,12 +33,14 @@ FRAME = """!(import! &self (library lib_transform))
 # A state in PeTTa belongs to the thread that makes it, and HE reads its name with the program.
 CLOCKS = {"petta": ("", "(let $_ (bind! &clock (new-state 5)) (let $_ (bind! &other (new-state 0)) {work}))"),
           "he": ("!(bind! &clock (new-state 5))\n!(bind! &other (new-state 0))\n", "{work}")}
-# By itself on one worker and on several, as one step of a transaction, and beside another branch.
+# By itself on one worker and on several, as one step of a transaction and in one that is no step,
+# and beside another branch.
 # HE also by its reference evaluation, and without the libraries, by its open equation machine.
 WAYS = {
     "by itself": ("!(answers (work))\n", 1, None),
     "with several workers": ("!(answers (work))\n", 4, None),
     "as a step": ("!(answers (transaction (work)))\n", 1, "CETTA_TRANSACTION_STEPS=1"),
+    "in a transaction": ("!(answers (transaction (work)))\n", 1, None),
     "by the reference evaluation": ("!(answers (work))\n", 1, "CETTA_HE_CANONICAL_EXECUTION=0"),
     "without the libraries": ("!(answers (work))\n", 1, None),
     "in a branch": ("!(answers (collapse (hyperpose ((work)))))\n", 1, None),
@@ -146,6 +150,7 @@ STORES = """(= (counted) (let $n (match &log (count $n) $n) (let $_ (remove-atom
 (= (fill $n) (if (== $n 0) done (let $_ (add-atom &log (fact $n)) (fill (- $n 1)))))
 (= (learn $n) (let $seen (collapse (match &log (known $v) $v)) (let $_ (fill $n) (size-atom $seen))))
 (= (both) (collapse (hyperpose ((granted 7) (granted 8)))))
+(= (free-before $x) (let $free (collapse (match &log (grant $y) $y)) (let $_ (remove-atom &log (grant $x)) (size-atom $free))))
 !(add-atom &log (grant 7))
 !(add-atom &log (grant 8))
 !(add-atom &s (row 3))
@@ -162,8 +167,11 @@ READ = {
         " (let $j (let $_ (change-state! &clock 2) (get-state &clock)))) ($i $j)", "(1 2)"),
     "two remember among the atoms": (
         "(, (row 3) (let $v (remembered 3)) (let $w (remembered 4)) (let $u (remembered 3))) ($v $w $u)", "(9 16 9)"),
+    # The second makes the log longer than the first has counted: one number for each firing.  Two in
+    # one need a counter that is taken and put back, as above.  (This was (3 4) while an own entry
+    # exempted all of what the question had read.)
     "the whole space is read, and an entry made, twice": (
-        "(, (row 3) (let $i (enter)) (let $j (enter))) ($i $j)", "(3 4)"),
+        "(, (row 3) (let $i (enter)) (let $j (enter))) ($i $j)", ""),
     "a look, and then an act that it can see": (
         "(, (row 3) (let $n (entries)) (let $_ (add-atom &log (entry 1)))) $n", ""),
     "a look at a state, and then a tick": ("(, (row 3) (let $t (get-state &clock)) (let $_ (tick))) $t", ""),
@@ -180,11 +188,15 @@ READ = {
         "(, (row 3) (let $g (logs 7)) (let True (gone (grant 7)))) $g", ""),
     "an entry in the log, then a grant, and the entry goes": (
         "(, (row 3) (let $g (logs 7)) (let True (gone (asked 7)))) $g", "(yes)"),
-    # Its entry ends what the count of all says, and not what it knows of the grant.
+    # Of the count of all its own entry alone is exempt, and not another that goes.
     "all are counted, a grant, an entry in the log, and the grant goes": (
         "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 7)))) $g", ""),
     "all are counted, a grant, an entry in the log, and another goes": (
-        "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 8)))) $g", "(yes)"),
+        "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 8)))) $g", ""),
+    # What was free before a question took one stands, although the next takes another: having ended it
+    # itself, no question can still have it when the rule fires.
+    "how many are free, and it takes one, twice": (
+        "(, (row 3) (let $i (free-before 8)) (let $j (free-before 7))) ($i $j)", "(2 1)"),
     "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
 }
 # The first who writes to such a space makes it.
@@ -195,7 +207,7 @@ MADE = {
     "all of a space to come, a grant there, an entry, and the grant comes": (
         "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 7)))) $n", ""),
     "all of a space to come, a grant there, an entry, and another comes": (
-        "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 8)))) $n", "0"),
+        "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 8)))) $n", ""),
 }
 # A question that evaluates in another space, and what a later one changes there.
 RULES = """!(add-atom &code (= (limit) 3))
@@ -279,7 +291,8 @@ BOTH = {
     "a grant within": ("(of-role 7)", "yes", "(grant (asked 7))", ("-(grant (role 7))",), ("-(grant (role 8))",)),
     "a grant, its entry holds a variable": ("(granted 7)", "yes", "(asked $any)", ("-(grant 7)",), ("-(grant 8)",)),
     "a grant, its entry is a rule": ("(granted 7)", "yes", "(rule (p $x) (q $x))", ("-(grant 7)",), ("-(grant 8)",)),
-    "a grant, its entry is one for any": ("(granted 7)", "yes", "(grant $any)", (), ("*-(grant 7)", "*+(grant 7)")),
+    # Its own answers what it has asked for, and what others then do there counts none the less.
+    "a grant, its entry is one for any": ("(granted 7)", "yes", "(grant $any)", ("-(grant 7)", "+(grant 7)"), ("+(grant 8)",)),
     "a join": (f"(collapse {JOIN})", "7", "(grant 99)", *PAIR),
     "a join in the head of another": (f"(let $l (collapse {JOIN}) (size-atom $l))", "1", "(grant 99)", *PAIR),
     "a match within a match": ("(collapse (match &log (who $x) (match &log (grant $x) $x)))", "7", "(grant 99)", *PAIR),
@@ -312,9 +325,9 @@ BOTH = {
         ("-(link 6 5)",), ("-(link 5 (more 4))", "+(link 98 7)")),
     "three links": ("(collapse (match &log (, (link 7 $x) (link $x $y) (link $y $z)) $z))", "more 4", "(link 99 9)",
                     ("-(link 6 5)", "-(link 7 6)", "-(link 5 (more 4))"), ("+(link 98 7)", "-(who 7)")),
-    # Of the rights of 7, that it has given one is no news; of 5 it knows that there are none.
+    # Of the rights of 7, that it has given one itself is no news, and another is.
     "rights, and it gives one": ("(collapse (match &log (, (who $x) (may $x $r)) ($x $r)))", "7 read", "(may 7 write)",
-                                 ("+(may 5 read)", "-(who 5)"), ("*-(may 7 read)", "*+(may 7 go)", "-(may 8 read)", "+(may 98 read)")),
+                                 ("+(may 5 read)", "-(who 5)", "-(may 7 read)", "+(may 7 go)"), ("-(may 8 read)", "+(may 98 read)")),
     "what is not there": ("(collapse (case (match &log (grant 9) yes) ((Empty no) ($y $y))))", "no", "(grant 99)",
                           ("+(grant 9)",), ("+(grant 98)", "-(grant 7)")),
     "there is none": ("(if (== (collapse (match &log (grant 9) yes)) ()) none some)", "none", "(grant 99)",
@@ -418,6 +431,196 @@ HE = {
                                                 ("-(grant 8)",)),
 }
 
+# What a question reads and changes itself, and what others do there then: a later question of the
+# visit, or what follows the firing of the first of two answers.  Its own changes are exempt, each by
+# itself, and one that takes a row which it has not put there ends what it has read there: that is no
+# condition from then on.  The question, what it finds, what leaves its answers, and what ends them.
+GRANTS, WHOLE = "(collapse (match &log (grant $x) $x))", "(entries)"
+HOLDS = STORES + "!(add-atom &log (who 7))\n!(add-atom &log (who 5))\n" + "!(space-push &pile a)\n" * 2
+
+
+def then_does(read, *acts):
+    """What READ finds, after which the question does ACTS."""
+    return f"(let $g {read} " + "".join(f"(let $did{n} {act} " for n, act in enumerate(acts)) + "$g" + ")" * (len(acts) + 1)
+
+
+def does_first(act, read):
+    return f"(let $before {act} {read})"
+
+
+ADDS, TAKES, OTHERS_DO = "(add-atom &log (grant 9))", "(remove-atom &log (grant 8))", ("-(grant 7)", "+(grant 5)")
+ITSELF = {
+    "it adds one": (then_does(GRANTS, ADDS), "7 8", ("+(other)", "-(who 7)", "-(grant 9)", "+($any 5 6)"),
+                    (*OTHERS_DO, "+(grant 9)", "-(grant 9) +(grant 9)", "+($any 5)")),
+    "it adds one and asks": (does_first(ADDS, GRANTS), "7 8 9", ("+(other)", "-(grant 9)"), (*OTHERS_DO, "+(grant 9)")),
+    "it takes one": (then_does(GRANTS, TAKES), "7 8", ("+(other)", *OTHERS_DO, "+(grant 8)"), ()),
+    "it takes one and asks": (does_first(TAKES, GRANTS), "7", ("+(other)",), (*OTHERS_DO, "+(grant 8)")),
+    # Asked again, that is no other condition, and what is asked for the first time is one.
+    "it takes one and asks again": (then_does(GRANTS, TAKES, GRANTS), "7 8", ("+(other)", *OTHERS_DO, "+(grant 8)"), ()),
+    "it takes one, asks again, and for one alone": (
+        then_does(GRANTS, TAKES, GRANTS, "(granted 5)"), "7 8", ("+(other)", "-(grant 7)", "+(grant 8)"), ("+(grant 5)",)),
+    "it takes one that it has joined, and joins again": (
+        then_does(f"(collapse {JOIN})", "(remove-atom &log (grant 7))", f"(collapse {JOIN})"), "7", ("+(grant 7)", "+(grant 98)"),
+        ("+(grant 5)", "-(who 5)", "+(who 98)")),
+    # What a join asks for with the values that it has found can have been asked for before, or be asked for again.
+    "it takes one that it has asked for alone, and joins it": (
+        then_does("(granted 7)", "(remove-atom &log (grant 7))", f"(collapse {JOIN})"), "yes", ("+(grant 7)", "+(grant 98)"),
+        ("+(grant 5)", "-(who 5)", "+(who 98)")),
+    "it takes one that it has joined, and asks for it alone": (
+        then_does(f"(collapse {JOIN})", "(remove-atom &log (grant 7))", "(granted 7)"), "7", ("+(grant 7)", "+(grant 98)"),
+        ("+(grant 5)", "-(who 5)", "+(who 98)")),
+    "it takes one that it has joined, and joins it with others": (
+        then_does(f"(collapse {JOIN})", "(remove-atom &log (grant 7))", "(collapse (match &log (, (who $y) (grant $y) (grant $z)) $z))"),
+        "7", ("+(grant 7)", "+(grant 98)"), ("+(grant 5)", "-(who 5)", "+(who 98)")),
+    "it adds one that leads its join on, and joins again": (
+        then_does(f"(collapse {JOIN})", "(add-atom &log (who 8))", f"(collapse {JOIN})"), "7", ("-(who 8)", "+(grant 98)"),
+        ("-(grant 8)", "+(grant 8)", "-(grant 7)", "+(grant 5)", "-(who 5)", "+(who 98)")),
+    "it takes one that it has not asked for, joins it, and asks for it alone": (
+        does_first("(remove-atom &log (grant 7))", then_does(f"(collapse {JOIN})", "(granted 7)")), "", ("+(grant 98)",),
+        ("+(grant 7)", "+(grant 5)", "-(who 5)", "+(who 98)")),
+    "it counts all, takes one, and counts again": (then_does(WHOLE, TAKES, WHOLE), "5", ("+(other)", "-(who 7)"), ()),
+    "it adds one and takes it again": (
+        then_does(GRANTS, ADDS, "(remove-atom &log (grant 9))"), "7 8", ("+(other)",), (*OTHERS_DO, "+(grant 9)")),
+    "it asks for one that is not there, and adds that": (
+        then_does("(granted 9)", ADDS), "", ("+(other)", "-(grant 9)", *OTHERS_DO), ("+(grant 9)", "+(grant $any)")),
+    "it adds one for a row it has joined": (
+        then_does(f"(collapse {JOIN})", "(add-atom &log (grant 5))"), "7",
+        ("+(other)", "-(grant 5)", "+(grant 98)", "-(grant 8)"), ("+(grant 5)", "-(grant 7)", "-(who 5)", "+(who 8)")),
+    "it takes one that it has joined": (
+        then_does(f"(collapse {JOIN})", "(remove-atom &log (grant 7))"), "7",
+        ("+(grant 7)", "+(grant 98)"), ("+(grant 5)", "-(who 5)", "+(who 98)")),
+    "it counts all and adds one": (
+        then_does(WHOLE, "(add-atom &log (entry))"), "5", ("-(entry)",), ("+(other)", "-(who 7)", "+(entry)")),
+    "it counts all and takes one": (then_does(WHOLE, TAKES), "5", ("+(other)", "-(who 7)"), ()),
+    "it takes one and counts all": (does_first(TAKES, WHOLE), "4", (), ("+(other)", "-(who 7)")),
+    "it adds facts to the program": (
+        then_does("(collapse (match &self (worker $x) $x))", "(add-atom &self (worker 9))"), "7 6",
+        ("-&self (worker 9)", "+&self (other)"), ("-&self (worker 7)", "+&self (worker 5)")),
+    "a transform that it asks adds one": (
+        then_does(GRANTS, "(collapse (transform &s (, (row 4) (let $added (add-atom &log (grant 9)))) done))"), "7 8",
+        ("+(other)", "-(grant 9)"), OTHERS_DO),
+    "a transform that it asks makes one": (
+        then_does(GRANTS, "(collapse (transform &s (row 4) (grant 9) &log))"), "7 8", ("+(other)", "-(grant 9)"), OTHERS_DO),
+    "a transform that it asks takes one": (
+        then_does(GRANTS, "(collapse (transform &log (take (grant 8)) done))"), "7 8", ("+(other)", *OTHERS_DO), ()),
+    # That has asked for what its rule says, and not for the row that it has found.
+    "a transform that it asks takes all, and it asks for one": (
+        does_first("(collapse (transform &log (take (grant $x)) done))", "(collapse (match &log (grant 7) yes))"), "",
+        ("+(other)", "+(grant 8)"), ("+(grant 7)",)),
+    "a transform that it asks takes the one for any, and it asks for all": (
+        does_first("(collapse (transform &self (take (free 3)) done))", "(collapse (match &self (free $u) $u))"), "",
+        ("+&self (other)",), ("+&self (free 4)",)),
+    "it sets a state": (then_does("(get-state &clock)", "(change-state! &clock 6)"), "5", ("(change-state! &clock 9)",), ()),
+    "it sets another state": (
+        then_does("(get-state &clock)", "(change-state! &other 6)"), "5", ("(change-state! &other 9)",), ("(change-state! &clock 9)",)),
+}
+# One row alone, named by each kind of value.
+VALUES = ("a", "7", "-7", "4294967303", "123456789012345678901234567890", "2.5", '"a"', '"a longer text, with spaces"', "True", "(a 7)")
+for value, other in zip(VALUES, VALUES[1:] + VALUES[:1]):
+    ITSELF[f"it asks for {value} alone, and puts it there"] = (
+        f"(let $there (collapse (match &log (held {value}) yes)) (let $did (add-atom &log (held {value})) (size-atom $there)))", "0",
+        (f"-(held {value})", f"+(held {other})"), (f"+(held {value})",))
+# By way of a space that ends before the question does.
+FILES = {"grants.metta": "(grant 11)\n", "items.metta": "(item 1)\n",
+         "asks.metta": "!(let $at (collapse (match &self (worker $w) $w)) (add-atom &self (asked $at)))\n"}
+NEEDS = {"&items": "!(import! &self items)\n!(bind! &items (mod-space! items))\n", "rhometta": "!(import! &self rhometta)\n"}
+ITEMS, ALONE = "(collapse (match &self (item $x) $x))", "(collapse (match (module-space-no-deps &items) (item $x) $x))"
+
+
+def carried(code):
+    """What a process has received that was sent CODE to evaluate."""
+    sent = f"(rho:send (rho:quote rho:nil) (rhometta:eval {code}))"
+    return f"(collapse (let (rho:val $v) (rhometta:run (rho:par {sent} (rho:recv (rho:quote rho:nil) $p (rho:drop $p)))) $v))"
+
+
+ITSELF.update({
+    "it loads a file": (
+        does_first("(collapse (import! &self grants))", "(collapse (match &self (grant $x) $x))"), "11",
+        ("+&self (other)", "-&self (grant 11)"), ("+&self (grant 5)",)),
+    "it asks a snapshot": ("(with-space-snapshot $z &log (collapse (match $z (grant $x) $x)))", "7 8", ("+(other)",), ()),
+    "it asks a snapshot that it writes to": (
+        f"(with-space-snapshot $z &log {does_first('(add-atom $z (grant 9))', '(collapse (match $z (grant $x) $x))')})", "7 8 9",
+        ("+(other)",), ()),
+    "it asks two spaces as one": ("(collapse (match (| &log &s) (grant $x) $x))", "7 8", ("+(other)",), ()),
+    "it asks for what two spaces have": ("(collapse (match (, &log &log) (grant $x) $x))", "7 8", ("+(other)",), ()),
+    "it makes two spaces, and asks the later": (
+        "(let* (($one (new-space)) ($two (new-space)) ($did (add-atom $one (grant 1))) ($too (add-atom $two (grant 2)))) "
+        "(collapse (match $two (grant $x) $x)))", "2", ("+(other)", "-(grant 7)"), ()),
+})
+ITSELF_IN = {
+    "petta": {
+        "it loads a file that asks": (
+            does_first("(collapse (import! &self asks))", "(collapse (match &self (asked $x) $x))"), "7 6",
+            ("+&self (other)",), ("-&self (worker 7)", "+&self (worker 5)")),
+        "it adds another of one": (then_does(GRANTS, "(add-atom &log (grant 7))"), "7 8", ("+(other)",), OTHERS_DO),
+        "a name that nothing had, and it puts one there": (
+            then_does("(length (collapse (match &later (grant $x) $x)))", "(add-atom &later (grant 1))"), "0",
+            ("+&later (other)", "-&later (grant 1)"), ("+&later (grant 2)", "+&later (grant 1)")),
+        "a name that nothing had, it counts all, and puts one there": (
+            then_does("(length (collapse (get-atoms &later)))", "(add-atom &later (grant 1))"), "0",
+            ("-&later (grant 1)",), ("+&later (other)",)),
+        "a transaction of its own adds one": (
+            then_does(GRANTS, "(transaction (add-atom &log (grant 9)))"), "7 8", ("+(other)", "-(grant 9)"), OTHERS_DO),
+        "a transaction of its own takes one": (
+            then_does(GRANTS, "(transaction (remove-atom &log (grant 8)))"), "7 8", ("+(other)", *OTHERS_DO), ()),
+        "a transaction of its own sets a state": (
+            then_does("(get-state &clock)", "(transaction (change-state! &clock 6))"), "5", ("(change-state! &clock 9)",), ()),
+    },
+    # Of equal copies its own go first.
+    "he": {
+        "it asks in what it sends": (carried("(match &log (grant $x) $x)"), "7 8", ("+(other)",), OTHERS_DO),
+        "it writes in what it sends": (
+            carried(does_first("(add-atom &log (grant 9))", "(match &log (grant $x) $x)")), "7 8 9",
+            ("+(other)",), (*OTHERS_DO, "+(grant 9)")),
+        "it adds one to a space that is imported": (
+            then_does(ITEMS, "(add-atom &items (item 2))"), "1", ("+&items (other)", "-&items (item 2)"),
+            ("-&items (item 1)", "+&items (item 5)")),
+        "it takes one from a space that is imported": (
+            then_does(ITEMS, "(remove-atom &items (item 1))"), "1", ("+&items (other)", "+&items (item 5)"), ()),
+        # A module's space without what it imports is asked as a whole.
+        "it adds one to a space that it asks alone": (
+            then_does(ALONE, "(add-atom &items (item 2))"), "1", ("-&items (item 2)",),
+            ("-&items (item 1)", "+&items (item 5)", "+&items (other)")),
+        "it adds another of one": (
+            then_does(GRANTS, "(add-atom &log (grant 7))"), "7 8", ("+(other)", "-(grant 7)"),
+            ("-(grant 7) -(grant 7)", "+(grant 7)", "-(grant 8)")),
+        "it adds another of one and takes one": (
+            then_does(GRANTS, "(add-atom &log (grant 7))", "(remove-atom &log (grant 7))"), "7 8", ("+(other)",), OTHERS_DO),
+        "it adds another of one and takes both": (
+            then_does(GRANTS, "(add-atom &log (grant 7))", *["(remove-atom &log (grant 7))"] * 2), "7 8", ("+(grant 7)", "-(grant 8)"), ()),
+    },
+}
+ITS_ROWS = "!(add-atom &self (worker 7))\n!(add-atom &self (worker 6))\n!(add-atom &self (free $any))\n"
+# In a space of another KIND, where a question may rest on all of the space.
+KINDS_OF_SPACE = ("set", "hash", "stack", "queue", "priority")
+THERE = "(collapse (match &kind (grant $x) $x))"
+IN_A_KIND = {
+    "it adds one": (then_does(THERE, "(add-atom &kind (grant 9))"), "7 8", ("-&kind (grant 9)",), ("-&kind (grant 7)", "+&kind (grant 5)")),
+    "it adds one and asks": (does_first("(add-atom &kind (grant 9))", THERE), "7 8 9", ("-&kind (grant 9)",),
+                             ("-&kind (grant 7)", "+&kind (grant 5)")),
+    "it takes one": (then_does(THERE, "(remove-atom &kind (grant 8))"), "7 8", ("-&kind (grant 7)", "+&kind (grant 5)"), ()),
+    "it counts all and adds one": (
+        then_does("(let $all (collapse (get-atoms &kind)) (size-atom $all))", "(add-atom &kind (grant 9))"), "2",
+        ("-&kind (grant 9)",), ("-&kind (grant 7)", "+&kind (grant 5)")),
+}
+# A question with two answers changes something with the second, or with the first, of what it has
+# read before: a later question does so after the first.  HE has all the answers of a question
+# before the next question; PeTTa asks for the second when all is done that follows the first.
+TURNS = """(= (turns) (let $g READS (let $y (superpose (1 2)) (let $did (if (== $y WITH) CHANGES none) $y))))
+"""
+BETWEEN = {
+    f"{what}, {when}": (TURNS.replace("READS", reads).replace("CHANGES", changes).replace("WITH", which), others, wanted)
+    for what, reads, changes, others in (
+        ("a grant that it takes", GRANTS, TAKES, "-(grant 7)"),
+        ("a grant that it takes in all", WHOLE, TAKES, "+(other)"),
+        ("a grant that it takes and has joined", f"(collapse {JOIN})", "(remove-atom &log (grant 7))", "-(grant 7) +(grant 7)"),
+        ("a state that it sets", "(get-state &clock)", "(change-state! &clock 6)", "(change-state! &clock 9)"))
+    for when, which, wanted in (("others first", "2", {"petta": "", "he": "1 2"}), ("others after it", "1", "1 2"))
+}
+# Questions that write and do not look, twice: neither rests on what the other changes.
+WRITES = ["(add-atom &log (grant 9))", "(remove-atom &log (grant 8))", "(remove-atom &log (never))", "(space-push &pile b)",
+          "(space-pop &pile)", "(change-state! &clock 6)", "(add-atom &kinds (grant 9))"]
+
 # While others write other things to the space that a question reads, it is asked at some moment, and fires.
 BUSY = """!(bind! &out (new-space))
 (= (saw) (let $seen QUESTION (let $_ (add-atom &out (noted)) $seen)))
@@ -491,12 +694,18 @@ def fire(sources):
 
 
 def altered(text):
-    """"-(p)" or "+&s (p)": (p) goes from &log, or comes to &s."""
-    space, _, atom = text[1:].partition(" ") if text[1] == "&" else ("&log", "", text[1:])
-    return f"(let $_ ({'add' if text[0] == '+' else 'remove'}-atom {space} {atom}) True)"
+    """"-(p)" or "+&s (p)": (p) goes from &log, or comes to &s; "-(p) +(q)": one after another.
+    Another TEXT says itself what is done."""
+    if text[0] not in "+-":
+        return f"(let $_ {text} True)"
+    done = "True"
+    for one in reversed(re.split(r" (?=[+-][(&])", text)):
+        space, _, atom = one[1:].partition(" ") if one[1] == "&" else ("&log", "", one[1:])
+        done = f"(let $_ ({'add' if one[0] == '+' else 'remove'}-atom {space} {atom}) {done})"
+    return done
 
 
-def cases(lang):
+def cases(lang, kinds=KINDS_OF_SPACE):
     """The name of each case, what it defines, what it asks, and its answers."""
     states, within = CLOCKS[lang]
     for question, change, wanted in FOLLOWED:
@@ -521,6 +730,30 @@ def cases(lang):
                 [(c, question, finds.split()) for c in stands if c[0] != "*"]:
             yield f"joined: {name}: {then}, and {what}", states + STORES + JOINED, \
                 within.format(work=fire(f"(, (row 3) (let $g {then}) (let True {altered(what)})) $g")), wanted
+    for name, (question, finds, stands, falls) in {**ITSELF, **ITSELF_IN[lang]}.items():
+        holds = states + HOLDS + ITS_ROWS + "".join(text for word, text in NEEDS.items() if word in question)
+        for change in (*stands, *falls):
+            yield f"itself: {name}, and then {change}", holds, \
+                within.format(work=fire(f"(, (row 3) (let $g {question}) (let True {altered(change)})) (found $g)")), \
+                ["found", *finds.split()] if change in stands else []
+            yield f"itself: {name}, one fires, and then {change}", \
+                holds + f"(= (after $y) (let True {altered(change)} $y))\n", \
+                within.format(work=fire(f"(, (row 3) (let $g {question}) (let $y (superpose (1 2)))) (after $y)")), \
+                "1 2" if change in stands else "1"
+    for kind in kinds:
+        for name, (question, finds, stands, falls) in IN_A_KIND.items():
+            for change in (*stands, *falls):
+                yield f"itself: in a {kind}, {name}, and then {change}", states + STORES + "".join(
+                    f"!({row})\n" for row in (f"bind! &kind (new-space {kind})", *(f"add-atom &kind (grant {n})" for n in (7, 8)))), \
+                    within.format(work=fire(f"(, (row 3) (let $g {question}) (let True {altered(change)})) (found $g)")), \
+                    ["found", *finds.split()] if change in stands else []
+    for name, (turns, others, wanted) in BETWEEN.items():
+        yield f"itself: {name}", states + HOLDS + turns, \
+            within.format(work=fire(f"(, (row 3) (let $y (turns)) (let True (if (== $y 1) {altered(others)} True))) $y")), \
+            wanted if isinstance(wanted, str) else wanted[lang]
+    for write in WRITES:
+        yield f"itself: twice {write}", states + HOLDS + "!(bind! &kinds (new-space set))\n", \
+            within.format(work=fire(f"(, (row 3) (let $_ {write}) (let $_ {write})) yes")), "yes"
     for question in READERS:
         yield f"others write, and {question}", states + STORES + BUSY.replace("QUESTION", question), "(saw-all)", "120"
     looks, acts = ONLY[lang]
@@ -535,13 +768,18 @@ def cases(lang):
 
 def goes(lang, way, name):
     """Whether the case NAME goes this WAY."""
-    joined = name.startswith("joined:")
+    joined, itself = name.startswith("joined:"), name.startswith("itself:")
     if way in ("by the reference evaluation", "without the libraries"):
-        return lang == "he" and joined
+        return lang == "he" and (joined or itself)
+    # What a file does as it is loaded cannot be a part of a transaction yet.
+    if lang == "petta" and "a file that asks" in name and way in ("in a transaction", "as a step"):
+        return False
+    if way == "in a transaction":
+        return lang == "petta" and itself
     # HE has no transactions of the program's own, and PeTTa's branches beside others no kept work.
     if way == "as a step" if lang == "he" else way == "beside others" and "work-" in name:
         return False
-    if joined:
+    if joined or itself:
         return way in ("by itself", "as a step", "beside others")
     return way in ("with several workers", "beside others") or not name.startswith("others write")
 
@@ -551,8 +789,13 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--only", default="", help="cases whose name holds this")
+    parser.add_argument("--pathmap", action="store_true", help="Include the PathMap backend")
     options = parser.parse_args()
     binary = str(options.binary.resolve())
+    kinds = KINDS_OF_SPACE + ("pathmap",) * options.pathmap
+    folder = tempfile.TemporaryDirectory()
+    for name, text in FILES.items():
+        Path(folder.name, name).write_text(text)
 
     def run(case):
         lang, way, (name, setup, work, wanted) = case
@@ -563,7 +806,7 @@ def main():
         done = subprocess.run([binary, "--lang", lang, "--profile", "extended", "--num-threads", str(workers),
                                "-e", FRAME.format(setup=setup, work=work,
                                                   libraries="" if way == "without the libraries" else LIBRARIES) + asks],
-                              env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              env=environment, cwd=folder.name, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, timeout=60)
         said = [line.strip("[]") for line in done.stdout.splitlines()]
         found = [re.sub(r"^\(answers \(*(.*?)\)*\)$", r"\1", line) for line in said if line.startswith("(answers")]
@@ -576,7 +819,7 @@ def main():
         return f"FAIL: {lang}, {way}: {name}: wanted {wanted or 'nothing'}, found {found} ({done.returncode})" + \
             ("" if found else "\n" + done.stdout[-600:])
 
-    jobs = [(lang, way, case) for lang in ("petta", "he") for case in cases(lang) if options.only in case[0]
+    jobs = [(lang, way, case) for lang in ("petta", "he") for case in cases(lang, kinds) if options.only in case[0]
             for way in WAYS if goes(lang, way, case[0])]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = list(filter(None, pool.map(run, jobs)))

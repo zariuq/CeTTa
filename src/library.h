@@ -485,6 +485,8 @@ Space *cetta_library_import_execution_space(const CettaLibraryContext *ctx,
                                            Space *space);
 /* Public module identity, never the temporary storage of an inline load. */
 Space *cetta_library_logical_module_space(CettaLibraryContext *ctx, Space *space);
+/* The space that a file is loaded into while SPACE holds what it is to be, or NULL. */
+Space *cetta_library_loaded_into(const CettaLibraryContext *ctx, const Space *space);
 
 bool cetta_library_register_module(CettaLibraryContext *ctx, const char *path,
                                    Arena *eval_arena, Arena *persistent_arena,
