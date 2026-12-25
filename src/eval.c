@@ -43010,13 +43010,17 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
         };
         return CETTA_OWNED_EXECUTION_RETURN;
     }
+    /* What follows from the last answer does not have to come back here. */
+    bool final = (!moment || moment->settled) &&
+        cetta_transform_run_has_answered(producer->run);
     if (producer->into) {
         *returned = (CettaOwnedReturn){.outcome = cetta_call_completed_value(value),
-            .environment = &producer->environment};
+            .environment = &producer->environment, .final = final};
         return CETTA_OWNED_EXECUTION_RETURN;
     }
     if (producer->prepared.theory.space &&
         petta_transform_template_return(producer, value, returned)) {
+        returned->final = final;
         if (returned->outcome.kind != CETTA_CALL_INTERRUPTED)
             return CETTA_OWNED_EXECUTION_RETURN;
         *completion = producer->stopped = g_eval_completion_tracker &&
@@ -43040,15 +43044,17 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
     if (!expression)
         goto failed;
     *returned = (CettaOwnedReturn){.outcome = cetta_call_value(expression),
-        .environment = &producer->environment};
+        .environment = &producer->environment, .final = final};
     return CETTA_OWNED_EXECUTION_RETURN;
 failed:
     producer->stopped = *completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
     return CETTA_OWNED_EXECUTION_INTERRUPTED;
 }
 
+/* Unless TAIL is NULL, what HE has still to evaluate of the last answer is left
+ * there, for the caller to go on with in the place of CALL. */
 static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
-        int fuel, const Bindings *environment, OutcomeSet *outcomes) {
+        int fuel, const Bindings *environment, OutcomeSet *outcomes, Atom **tail) {
     bool he = eval_current_language_id() == CETTA_LANGUAGE_HE;
     if (environment && !bindings_logically_empty(environment))
         call = bindings_apply_if_vars((Bindings *)environment, arena, call);
@@ -43083,6 +43089,8 @@ static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
         bindings_init(&frame);
         if (returned.outcome.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE) {
             outcome_set_add(outcomes, he ? he_answer_as_value(arena, answer) : answer, &frame);
+        } else if (tail && returned.final && !producer->held) {
+            *tail = answer;
         } else {
             bool ready = true;
             if (producer->held) {
@@ -43277,7 +43285,7 @@ bool cetta_eval_transform_module_call(
     OutcomeSet outcomes;
     outcome_set_init(&outcomes);
     bool handled = eval_transform_run_head(atom_symbol_current_id(head), (CettaExprLen)nargs)
-        ? eval_try_transform_run(space, a, call, -1, NULL, &outcomes)
+        ? eval_try_transform_run(space, a, call, -1, NULL, &outcomes, NULL)
         : eval_try_transform_fire(space, a, call, -1, NULL, &outcomes);
     Atom *raised = petta_eval_take_raise();
     if (!handled) {
@@ -87172,7 +87180,7 @@ static bool petta_eval_machine_evaluate_host_body(
     bool transform_run = cetta_transform_is_run_call(host_expression);
     int transform_fuel = eval_context ? eval_context->fuel : -1;
     if ((transform_run && eval_try_transform_run(space, arena, host_expression,
-             transform_fuel, environment, outcomes)) ||
+             transform_fuel, environment, outcomes, NULL)) ||
         (eval_transform_head(host_head, host_arity) &&
          eval_try_transform_fire(space, arena, host_expression, transform_fuel,
                                  environment, outcomes)))
@@ -118047,8 +118055,20 @@ tail_call: ;
              head_id == cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM) &&
              eval_transform_in_profile_signature(language_id == CETTA_LANGUAGE_HE
                  ? CETTA_TRANSFORM_DIALECT_HE : CETTA_TRANSFORM_DIALECT_PETTA));
-        if (transform_run && eval_try_transform_run(s, a, atom, fuel, CURRENT_ENV, os))
-            return;
+        Atom *last = NULL;
+        if (transform_run && eval_try_transform_run(s, a, atom, fuel, CURRENT_ENV, os, &last)) {
+            if (!last)
+                return;
+            /* It has the environment's values, and gives the caller no bindings. */
+            bindings_builder_free(&current_env_builder);
+            if (!bindings_builder_init(&current_env_builder, NULL)) {
+                eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                return;
+            }
+            preserve_bindings = false;
+            etype = atom_undefined_type(a);
+            TAIL_REENTER(last);
+        }
         if (eval_transform_head(head_id, (CettaExprLen)nargs) &&
             eval_try_transform_fire(s, a, atom, fuel, CURRENT_ENV, os))
             return;

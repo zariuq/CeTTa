@@ -8410,6 +8410,17 @@ bool cetta_transform_run_goes_on(const CettaTransformRun *run) {
     return !run->first_firing;
 }
 
+bool cetta_transform_run_has_answered(const CettaTransformRun *run) {
+    if (run->observation.completion != CETTA_TRANSFORM_PENDING)
+        return true;
+    if (!run->first_firing || !run->published)
+        return false;
+    if (!run->fired || run->fired_at >= run->fired->expr.len)
+        return true;
+    return run->split && run->fired_at + 1u == run->fired->expr.len &&
+        run->part >= run->fired->expr.elems[run->fired_at]->expr.len;
+}
+
 /* The run is the turn of a rule that stays: what it is to remember. */
 static void tf_run_remembers(CettaTransformRun *run) {
     bool some = false, each = false;
