@@ -545,6 +545,12 @@ static inline bool tu_entry_has_blob_at(const TermUniverse *universe,
            CETTA_TERM_ENTRY_BLOB_NONE;
 }
 
+/* Whether any entry has an image instead of a record.  Another thread may
+ * be making the first one; who has the id of an image sees it. */
+static inline bool tu_has_images(const TermUniverse *universe) {
+    return universe && __atomic_load_n(&universe->fallbacks, __ATOMIC_ACQUIRE);
+}
+
 _Static_assert(sizeof(AtomId) == 8, "AtomId must remain 64-bit");
 _Static_assert(sizeof(TermEntry) == 8, "a term entry is eight bytes");
 _Static_assert(CETTA_ATOM_ID_NONE == UINT64_MAX, "AtomId sentinel must stay all-ones");

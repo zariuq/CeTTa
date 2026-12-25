@@ -86,7 +86,10 @@ static inline uint64_t cetta_term_key_number(double value) {
         value = 0.0;
     uint64_t bits = 0;
     memcpy(&bits, &value, sizeof(bits));
-    return UINT64_C(0x6a09e667f3bcc909) ^ (bits * UINT64_C(0x9e3779b97f4a7c15));
+    /* The low bits of a small integer's double are 0, and stay so in a product:
+     * the high ones come to their place, where tables look. */
+    return UINT64_C(0x6a09e667f3bcc909) ^
+        __builtin_bswap64(bits * UINT64_C(0x9e3779b97f4a7c15));
 }
 
 static inline uint64_t cetta_term_key_symbol(SymbolId symbol) {

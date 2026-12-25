@@ -775,6 +775,7 @@ typedef struct {
      * the whole result bag instead depends on every matching row. */
     const SpaceEntry *edits;
     bool projected;
+    bool fallen;            /* judged when its question has ended: it stays so */
     size_t rank;
 } TfServiceRead;
 
@@ -2485,7 +2486,7 @@ static bool tf_name_stands(const CettaTransformHost *host, Atom *space_ref,
     return now == space;
 }
 
-typedef enum { TF_HOLD_FAILED, TF_HOLD_RENAMED, TF_HELD } TfHeld;
+typedef enum { TF_HOLD_FAILED, TF_HOLD_RENAMED, TF_HOLD_STOPPED, TF_HELD } TfHeld;
 
 /* STEP holds, together, the spaces PLAN names, or those it reads where it only
  * PROPOSES, or, for a NULL plan, those LOOK asked, those of the CANDIDATES
@@ -2583,38 +2584,39 @@ static void tf_entries_claim(const CettaTransformHost *host, const TfEntries *en
                             true);
 }
 
-/* Whether STEP, which holds what it is about to change, has to wait, since
- * somebody claims it.  *TURN is its place in the line. */
-static bool tf_step_waits(const TfSection *step, CettaClaim **turn) {
+/* Whether STEP, which holds what it is about to change, has to wait, or to wait
+ * again, since somebody claims it.  *TURN is its place in the line. */
+static bool tf_step_waits(const TfSection *step, CettaClaim **turn, bool waited) {
     return *turn && cetta_guard_section_alone(&step->section) &&
-        space_claim_waits(*turn);
+        space_claim_waits(*turn, waited);
 }
 
 /* The same for a PLAN just read, once it is its turn to take what it takes and
  * make MAKES; for NULL it waits for nobody.  A name given to another space
- * before its space was held is read again: some branch has gone on each time. */
-static bool tf_plan_hold(TfSection *step, const TfPlanner *planner,
-                         TfPlan *plan, bool proposes, Atom *target,
-                         Atom *makes, Arena *arena) {
+ * before its space was held is read again: some branch has gone on each time.
+ * TF_HOLD_STOPPED: the evaluation stopped before that. */
+static TfHeld tf_plan_hold(TfSection *step, const TfPlanner *planner,
+                           TfPlan *plan, bool proposes, Atom *target,
+                           Atom *makes, Arena *arena) {
     CettaClaim *turn = NULL;
-    bool held, waits;
+    TfHeld took;
+    bool waits, waited = false;
     do {
-        TfHeld took = tf_step_hold(step, planner->host, arena, plan, proposes,
-                                   NULL, NULL, 0u, target);
-        held = took == TF_HELD;
-        bool first = held && makes && !turn && space_claims_any();
-        if (first) {
+        took = tf_step_hold(step, planner->host, arena, plan, proposes,
+                            NULL, NULL, 0u, target);
+        if (took == TF_HELD && makes && (turn || space_claims_any())) {
             tf_plan_claim(planner->host, plan, &turn);
             tf_makes_claim(planner->host, target, makes, &turn);
         }
-        waits = first && tf_step_waits(step, &turn);
+        waits = took == TF_HELD && tf_step_waits(step, &turn, waited);
+        waited = waited || waits;
         if (waits || took == TF_HOLD_RENAMED)
             tf_step_close(step);
-        (void)space_claim_wait(waits ? turn : NULL, NULL);
-        waits = waits || took == TF_HOLD_RENAMED;
-    } while (waits && tf_plan_resolve(planner, plan));
+        if (waits)
+            took = space_claim_wait(turn, NULL) ? TF_HOLD_RENAMED : TF_HOLD_STOPPED;
+    } while (took == TF_HOLD_RENAMED && tf_plan_resolve(planner, plan));
     space_claim_end(&turn);
-    return held && !waits;
+    return took;
 }
 
 static void tf_trace_again(void) {
@@ -2721,7 +2723,7 @@ static void tf_look_again(TfLook *look) {
         space_claim_end(&look->claim);
         return;
     }
-    (void)space_claim_again(&look->claim, &look->own);
+    (void)space_claim_again(&look->claim, &look->own, false);
     space_look_end(&look->own);
     (void)space_claim_wait(look->claim, NULL);
 }
@@ -2741,7 +2743,7 @@ static void tf_look_end(TfLook *look) {
 static bool tf_look_lost(CettaLook *look, bool interrupted, CettaClaim **claim) {
     bool lost = !interrupted && space_look_told(look);
     if (lost)
-        (void)space_claim_again(claim, look);
+        (void)space_claim_again(claim, look, false);
     space_look_end(look);
     if (lost) {
         tf_trace_again();
@@ -2792,7 +2794,7 @@ static bool tf_candidate_cursor_open(
     __attribute__((cleanup(tf_step_close))) TfSection moment = {0};
     if (ok && CETTA_COORDINATION_ACTIVE())
         ok = tf_plan_hold(&moment, &planner, &cursor->fire.plan, true, NULL, NULL,
-                          &cursor->scratch);
+                          &cursor->scratch) == TF_HELD;
     for (size_t i = 0u; ok && i < count; i++) {
         TfConjunct *c = &cursor->fire.plan.items[i];
         if ((c->kind != TF_READ && c->kind != TF_TAKE) || c->joint || c->part ||
@@ -3338,6 +3340,36 @@ static bool tf_let_rank(Arena *arena, TfLetClass **classes, size_t len,
     return true;
 }
 
+/* The classes of answers that come one by one: a power of two of buckets, and no
+ * more classes than those. */
+typedef struct {
+    TfLetClass **buckets;
+    size_t width, len;
+} TfLetClasses;
+
+static bool tf_let_classes_rank(Arena *arena, TfLetClasses *of, Atom *answer, size_t *rank) {
+    if (of->len == of->width) {
+        size_t width = of->width ? of->width * 2u : 32u;
+        TfLetClass **buckets = arena_alloc(arena, width * sizeof(*buckets));
+        if (!buckets)
+            return false;
+        memset(buckets, 0, width * sizeof(*buckets));
+        for (size_t i = 0u; i < of->width; i++)
+            for (TfLetClass *c = of->buckets[i], *next; c; c = next) {
+                next = c->next;
+                TfLetClass **slot = &buckets[cetta_term_key_of_atom(c->answer) % width];
+                c->next = *slot;
+                *slot = c;
+            }
+        of->buckets = buckets;
+        of->width = width;
+    }
+    if (!tf_let_rank(arena, of->buckets, of->width, answer, rank))
+        return false;
+    of->len += *rank == 0u;
+    return true;
+}
+
 typedef struct {
     Atom *answer;
     size_t first;
@@ -3373,7 +3405,7 @@ typedef struct {
     TfNotes notes;
     TfWritten *written;
     TfAsking asking;
-    TfLetClass **projections;
+    TfLetClasses projections;
 } TfLetWalk;
 
 /* HE collects the whole answer bag before running the continuations.
@@ -3809,11 +3841,31 @@ static bool tf_read_hold(TfFire *f, CettaGuardSection *section, const TfServiceR
     return held;
 }
 
+/* READ stands in SPACE as that is, its row at the ordinal RANK, and so it is as
+ * if it were made now: what came before is not looked at again.  The caller holds
+ * SPACE since it judged.  Where the legs before it had looked stays as it was. */
+static void tf_service_renew(TfFire *f, TfServiceRead *read, Space *space, size_t rank) {
+    if (!read->token.space)
+        return;
+    CETTA_LOOK_COVER(asked);    /* READ's own pattern */
+    const TfDirectRead *since = f->direct;
+    while (since && since->entry.space != space)
+        since = since->next;
+    const SpaceEntry *edits = since && !space_entry_written(&since->entry)
+        ? &since->entry : tf_direct_open(&f->direct, f->scratch, space);
+    if (!edits)
+        return;
+    read->token = space_read_token(space);
+    read->length = space_length64(space);
+    read->rank = rank;
+    read->edits = edits;
+}
+
 /* Preserve the order and multiplicity of a whole answer bag. For a
  * projected row, the journal also distinguishes removal and reinsertion
  * from the consumption of an unrelated row; *RANK becomes the row's ordinal
  * now. Never call the premise here. */
-static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space *space,
+static bool tf_service_current(TfFire *f, TfServiceRead *read, Space *space,
                                size_t *rank) {
     if (read->pattern && space == read->token.space)
         space_look_ask_matches(space, read->pattern);
@@ -3830,8 +3882,10 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
     cetta_guard_stretch();
     if (read->token.space && now.instance_id != read->token.instance_id) return false;
     if (read->edits && space_entry_pattern_current(
-            read->edits, read->pattern, rank, tf_others_miss, &judged))
+            read->edits, read->pattern, rank, tf_others_miss, &judged)) {
+        tf_service_renew(f, read, space, *rank);
         return true;
+    }
     *rank = read->rank;
     if (read->token.space && !space_read_token_prefix_intact(read->token)) return false;
     CettaCount length = space_length64(space);
@@ -3842,7 +3896,9 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
         if (!added || !tf_others_miss(&judged, read->pattern, added))
             return false;
     }
-    return space_read_token_is_current(now);
+    if (!space_read_token_is_current(now)) return false;
+    tf_service_renew(f, read, space, *rank);
+    return true;
 }
 
 /* Whether what E, a probe, read stands: as others see it, and, INSIDE a step of
@@ -3850,7 +3906,9 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
  * the step wrote there.  *RANK: see tf_service_current. */
 static bool tf_probe_stands(TfFire *f, const TfEntry *e, bool inside, size_t *rank) {
     const CettaTransformHost *host = f->host;
-    const TfServiceRead *read = e->observation;
+    TfServiceRead *read = e->observation;
+    if (read->fallen)
+        return false;
     Space *space = (Space *)read->token.space;
     CettaTransformCopy own = {0};
     bool copied = inside && space && host->step_copy(host->context, space, &own);
@@ -3862,10 +3920,17 @@ static bool tf_probe_stands(TfFire *f, const TfEntry *e, bool inside, size_t *ra
         space = space ? space : named;
     }
     TfJudged judged = {f, read};
-    return tf_service_current(f, read, space, rank) &&
-        (!copied || !own.changed ||
-         (tf_service_reads_rows(read, own.space) &&
-          space_entry_pattern_current(own.changes, read->pattern, rank, tf_others_miss, &judged)));
+    if (!tf_service_current(f, read, space, rank) ||
+        (copied && own.changed &&
+         !(tf_service_reads_rows(read, own.space) &&
+           space_entry_pattern_current(own.changes, read->pattern, rank, tf_others_miss, &judged)))) {
+        read->fallen = !f->interrupted;
+        return false;
+    }
+    /* What the thread's copy, which nobody else writes, holds is what it read. */
+    if (copied && own.changed && space_retain_in_arena(own.space, f->scratch))
+        tf_service_renew(f, read, own.space, *rank);
+    return true;
 }
 
 /* The question changes SPACE: the atom ID comes to it or leaves it.  What the
@@ -3874,9 +3939,12 @@ static bool tf_probe_stands(TfFire *f, const TfEntry *e, bool inside, size_t *ra
 static bool tf_observe_written(void *raw, Space *space, AtomId id) {
     TfLetWalk *walk = raw;
     TfFire *f = walk->fire;
+    /* Copied from its record, with which no decoded atom is kept then; one that
+     * holds a space or a handle has none, and is an atom. */
+    const TermUniverse *universe = space->native.universe;
     Atom *row = id == CETTA_ATOM_ID_NONE ? NULL
-        : term_universe_get_atom(space->native.universe, id);
-    row = row ? atom_deep_copy(f->scratch, row) : NULL;
+        : tu_hdr(universe, id) ? term_universe_copy_atom(universe, f->scratch, id)
+        : atom_deep_copy(f->scratch, term_universe_peek_atom(universe, id));
     space = tf_named_space(space);
     TfWritten *written = arena_alloc(f->scratch, sizeof(*written));
     if (!written || (!row && id != CETTA_ATOM_ID_NONE) ||
@@ -4387,18 +4455,11 @@ static TfStatus tf_after_reply(TfLetWalk *walk) {
          * answer. Keep the saved projection and its ordinal together. */
         row = atom_deep_copy(f->scratch, row);
         if (!row) return TF_ERROR;
-        enum { buckets = 32 };
-        if (!walk->projections) {
-            size_t bytes = buckets * sizeof(*walk->projections);
-            walk->projections = arena_alloc(f->scratch, bytes);
-            if (!walk->projections) return TF_ERROR;
-            memset(walk->projections, 0, bytes);
-        }
         TfServiceRead *reply = arena_alloc(f->scratch, sizeof(*reply));
         if (!reply) return TF_ERROR;
         *reply = *question;
         reply->pattern = row;
-        if (!tf_let_rank(f->scratch, walk->projections, buckets, row, &reply->rank))
+        if (!tf_let_classes_rank(f->scratch, &walk->projections, row, &reply->rank))
             return TF_ERROR;
         e->observation = reply;
         TfStatus status = tf_walk(f, walk->at + 1u);
@@ -6939,6 +7000,7 @@ static bool tf_named_outside(void *host, TfEntry *e) {
 /* What the legs before READ had found in a copy of the step's is kept as rows. */
 static bool tf_waiting_legs(TfFire *f, const TfServiceRead *read) {
     bool kept = true;
+    space_look_question(true);
     for (size_t i = 0u; kept && read->legs && i < read->leg; i++) {
         TfLeg *leg = &read->legs->at[i];
         if (leg->rows || !leg->since || !leg->since->space || !leg->since->space->stands_for)
@@ -6952,6 +7014,7 @@ static bool tf_waiting_legs(TfFire *f, const TfServiceRead *read) {
             kept = (leg->rows[leg->row_len] = atom_deep_copy(f->scratch, rows[leg->row_len]));
         free(rows);
     }
+    space_look_question(false);
     return kept;
 }
 
@@ -7056,9 +7119,11 @@ static bool tf_waiting_lands(void *context) {
 static CettaTransformStepFate tf_waiting_commit(TfLook *look, Atom *source, Arena *a,
                                                 TfPending *pending, Atom **error) {
     const CettaTransformSteps *steps = look->host->steps;
-    TfWaiting w = {.fire = {.host = look->host, .scratch = a, .committing = true},
+    TfWaiting w = {.fire = {.host = look->host, .scratch = a, .committing = true,
+                            .direct = pending->direct},
                    .pending = pending};
     w.complete = steps->enter(look->step) && tf_waiting_each(&w, tf_waiting_asked);
+    pending->direct = w.fire.direct;
     w.knows = w.complete && pending->program.theory.space == tf_program(look->host) &&
         tf_knowledge_current(&pending->program) &&
         tf_elsewhere_stands(look->host, pending->elsewhere);
@@ -7112,8 +7177,11 @@ static CettaTransformOutcome tf_fire_attempt(
     bool looks = false;
     if (held) {
         /* A run that holds them since its look has waited then. */
-        planned = tf_plan_hold(step, &planner, &f.plan, false, target,
-                               step->section.held ? NULL : template_atom, &scratch);
+        TfHeld took = tf_plan_hold(step, &planner, &f.plan, false, target,
+                                   step->section.held ? NULL : template_atom, &scratch);
+        planned = took == TF_HELD;
+        if (took == TF_HOLD_STOPPED)
+            outcome = CETTA_TRANSFORM_INTERRUPTED;
     } else if (planned && !resuming) {
         planned = tf_look_read(look, host, f.plan.has_let, &looks);
         if (!planned)
@@ -7220,7 +7288,7 @@ static CettaTransformOutcome tf_fire_attempt(
         decide = took == TF_HELD;
         if (took == TF_HOLD_FAILED)
             status = f.effects ? TF_ERROR : TF_FAIL;
-        waits = decide && !waited && !tf_look_acted(look) &&
+        waits = decide && !tf_look_acted(look) &&
             (look->claim || space_claims_any());
         for (size_t i = next; waits && i < until; i++) {
             tf_entries_claim(host, &f.candidates[i].kernel, &look->claim);
@@ -7230,11 +7298,12 @@ static CettaTransformOutcome tf_fire_attempt(
         }
         if (waits)
             tf_makes_claim(host, target, template_atom, &look->claim);
-        waits = waits && tf_step_waits(&own_step, &look->claim);
+        waits = waits && tf_step_waits(&own_step, &look->claim, waited);
         if (waits) {
             tf_step_close(&own_step);
-            (void)space_claim_wait(look->claim, asked);
             waited = true;
+            waits = decide = space_claim_wait(look->claim, asked);
+            f.interrupted = !decide && !(asked && space_look_told(asked));
         }
     }
     /* With its spaces held, or with nothing to fire, this is the moment,
@@ -7243,7 +7312,7 @@ static CettaTransformOutcome tf_fire_attempt(
         *lost = !f.interrupted && space_look_told(asked);
     /* What it would take, while its plan is there to tell. */
     if (*lost && looks && !look->step &&
-        space_claim_again(&look->claim, &look->own))
+        space_claim_again(&look->claim, &look->own, false))
         tf_plan_claim(host, &f.plan, &look->claim);
     if (decide && !*lost && f.plan.has_parts &&
         !(tf_candidates_in_step(&f, next, until, true) &&
@@ -7517,7 +7586,8 @@ static CettaTransformOutcome cetta_transform_propose_impl(
     bool planned = tf_plan_use(&planner, &f.plan, call->expr.elems[2], prepared);
     if (planned && cetta_shared_transition_scope_active() &&
         tf_plan_holds(&f.plan, true)) {
-        planned = tf_plan_hold(&moment, &planner, &f.plan, true, NULL, NULL, &scratch);
+        planned = tf_plan_hold(&moment, &planner, &f.plan, true, NULL, NULL,
+                               &scratch) == TF_HELD;
     } else if (planned && look) {
         bool looks = false;
         planned = tf_look_read(look, host, f.plan.has_let, &looks);
@@ -8013,7 +8083,8 @@ static CettaTransformOutcome tf_reads_only_attempt(
     if (reads && cetta_shared_transition_scope_active()) {
         if (guarded ? !tf_plan_waits(&f.plan, f.plan.len)
                     : tf_plan_holds(&f.plan, false)) {
-            reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, NULL, &scratch);
+            reads = tf_plan_hold(&step, &planner, &f.plan, false, NULL, NULL,
+                                 &scratch) == TF_HELD;
         } else {
             space_look_read(look);
             reads = tf_plan_resolve(&planner, &f.plan);
@@ -8385,11 +8456,15 @@ static CettaTransformOutcome tf_run_start(CettaTransformRun *run, TfSection *ste
     if (run->memory)
         tf_run_remembers(run);
     run->held = shared && tf_plan_holds(&run->plan, false);
-    if (run->held && !tf_plan_hold(step, &planner, &run->plan, false, run->target,
+    if (run->held) {
+        TfHeld took = tf_plan_hold(step, &planner, &run->plan, false, run->target,
                                    run->demand == CETTA_TRANSFORM_FIRST
                                        ? NULL : run->propose->expr.elems[3],
-                                   &run->proposals))
-        return CETTA_TRANSFORM_DECLINED;
+                                   &run->proposals);
+        if (took != TF_HELD)
+            return took == TF_HOLD_STOPPED ? CETTA_TRANSFORM_INTERRUPTED
+                                           : CETTA_TRANSFORM_DECLINED;
+    }
     if (run->first_firing && !run->target &&
         run->observation.demand != CETTA_TRANSFORM_ONE_FIRING) {
         run->first_firing = false;
@@ -8515,7 +8590,7 @@ static bool tf_run_passes(CettaTransformRun *run, Atom *selected) {
         tf_plan_claim(run->host, &plan, &turn);
         tf_makes_claim(run->host, run->target, run->propose->expr.elems[3], &turn);
     }
-    bool waits = space_claim_waits(turn);
+    bool waits = space_claim_waits(turn, false);
     space_claim_end(&turn);
     if (waits && !run->passed) {
         tf_plan_claim(run->host, &plan, &run->turn);

@@ -219,11 +219,13 @@ static bool petta_eval_step_claims(PettaEvalTransaction *step) {
         space_claim_look(&step->claim, &step->look);
         if (first)
             petta_eval_step_claim_changes(step, petta_eval_active_transaction());
-        space_claim_act(step->claim);
-        if (!space_claim_settled(step->claim) &&
-            space_claim_wait(step->claim, &step->look))
-            /* Whoever wrote there before the claim stood has finished. */
+        /* Whoever wrote there before the claim stood has finished. */
+        if (space_claim_act(step->claim, &step->look)) {
+            {
+                CETTA_SCOPED_WORLD(names);
+            }
             (void)space_look_each_space(&step->look, petta_eval_step_visits, NULL);
+        }
     }
     return !space_look_told(&step->look) && !eval_native_interrupted();
 }

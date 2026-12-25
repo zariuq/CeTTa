@@ -2799,8 +2799,9 @@ typedef struct Registry {
     uint32_t index_cap;
     uint32_t inline_index_slots[32];
     /* PeTTa's named state, a namespace beside the bindings; NULL until a
-       state is first set. */
+       state is first set.  ALONE: one thread uses it, so nobody is told of it. */
     _Atomic(struct RegistryStates *) states;
+    bool alone;
     /* A branch's table: the names it shares, the latest it has taken as its
        own, and the arena its bindings of them live in. */
     SharedNames *shared;
@@ -2937,6 +2938,12 @@ bool registry_state_read(const Registry *r, const Atom *name, Arena *arena,
 Atom *registry_state_lookup(const Registry *r, SymbolId key);
 bool registry_state_set(Registry *r, SymbolId key, Atom *value);
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name);
+/* As what R's states are asked and told of (space_look.h). */
+static inline const void *registry_states_subject(const Registry *r) {
+    return &r->states;
+}
+/* The symbol of the state at INDEX, or SYMBOL_ID_NONE for a name nobody numbers. */
+SymbolId registry_state_symbol(const Registry *r, uint32_t index);
 /* Zero denotes an absent state. A saturated revision cannot certify reuse. */
 uint64_t registry_state_revision(const Registry *r, const Atom *name);
 bool registry_state_set_symbol(Registry *r, const Atom *name, Atom *value);

@@ -92,6 +92,12 @@ A transaction that has to start again begins its requests once.  Their answers g
 it said when it has ended.  One that fails undoes what it wrote and where it sent answers
 on, not what it has begun: that is answered where it was asked for.
 
+What it has done outside cannot be undone.  So nobody else gets what it took before that,
+or sets a state that it read and set, until it has ended: take first, and act then.  Where
+two have acted and only afterwards take the same atom, neither can have come first, and
+one of them ends with the error OutsideEffectRemains, which says what it had done.  The
+questions of a rule that is having its turn are a transaction in this respect.
+
 Processes
 ---------
 

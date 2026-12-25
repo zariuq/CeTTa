@@ -16,11 +16,12 @@ from pathlib import Path
 import re
 import subprocess
 
-FRAME = """!(import! &self (library lib_transform))
-!(import! &self (library io))
+LIBRARIES = """!(import! &self (library io))
 !(import! &self (library tensor))
 !(import! &self (library work))
-!(bind! &s (new-space))
+"""
+FRAME = """!(import! &self (library lib_transform))
+{libraries}!(bind! &s (new-space))
 !(bind! &log (new-space))
 !(bind! &code (new-space))
 !(bind! &pile (new-space stack))
@@ -31,13 +32,16 @@ FRAME = """!(import! &self (library lib_transform))
 CLOCKS = {"petta": ("", "(let $_ (bind! &clock (new-state 5)) (let $_ (bind! &other (new-state 0)) {work}))"),
           "he": ("!(bind! &clock (new-state 5))\n!(bind! &other (new-state 0))\n", "{work}")}
 # By itself on one worker and on several, as one step of a transaction, and beside another branch.
+# HE also by its reference evaluation, and without the libraries, by its open equation machine.
 WAYS = {
-    "by itself": ("!(answers (work))\n", 1, False),
-    "with several workers": ("!(answers (work))\n", 4, False),
-    "as a step": ("!(answers (transaction (work)))\n", 1, True),
-    "in a branch": ("!(answers (collapse (hyperpose ((work)))))\n", 1, False),
+    "by itself": ("!(answers (work))\n", 1, None),
+    "with several workers": ("!(answers (work))\n", 4, None),
+    "as a step": ("!(answers (transaction (work)))\n", 1, "CETTA_TRANSACTION_STEPS=1"),
+    "by the reference evaluation": ("!(answers (work))\n", 1, "CETTA_HE_CANONICAL_EXECUTION=0"),
+    "without the libraries": ("!(answers (work))\n", 1, None),
+    "in a branch": ("!(answers (collapse (hyperpose ((work)))))\n", 1, None),
     "beside others": ("(= (other $n) (if (== $n 0) () (other (- $n 1))))\n"
-                      "!(answers (collapse (hyperpose ((work) (other 300) (other 300)))))\n", 4, False),
+                      "!(answers (collapse (hyperpose ((work) (other 300) (other 300)))))\n", 4, None),
 }
 
 # What follows an answer changes the program: QUESTION, what each firing does, the answers.
@@ -243,6 +247,8 @@ JOINED = """(= (then $g $atom) (let $_ (add-atom &log $atom) $g))
 (= (pairs) (match &log (who $x) (match &log (grant $x) $x)))
 (= (all-of $l) (collapse (let $y (superpose $l) (match &log (grant $y) $y))))
 (= (listed-ones) (let $l (collapse (match &log (who $x) $x)) (let $y (superpose $l) (match &log (grant $y) $y))))
+(= (itself $x) $x)
+(= (each-one) (collapse (match &log (, (who $x) (grant $x)) (itself $x))))
 (= (how-many $x) (let $l (collapse (match &log (grant $x) yes)) (size-atom $l)))
 (= (add-isa $c $x) (if (== (collapse (match &set (isa $c $x) t)) ())
    (let $_ (add-atom &set (isa $c $x)) (fire-isa $c $x)) (empty)))
@@ -278,6 +284,8 @@ BOTH = {
     "a join in the head of another": (f"(let $l (collapse {JOIN}) (size-atom $l))", "1", "(grant 99)", *PAIR),
     "a match within a match": ("(collapse (match &log (who $x) (match &log (grant $x) $x)))", "7", "(grant 99)", *PAIR),
     "a match within a function": ("(collapse (pairs))", "7", "(grant 99)", *PAIR),
+    "a join, a function of each": ("(collapse (match &log (, (who $x) (grant $x)) (itself $x)))", "7", "(grant 99)", *PAIR),
+    "a join, a function of each, by a function": ("(each-one)", "7", "(grant 99)", *PAIR),
     "a join within a function": ("(collapse (within $x))", "7", "(grant 99)", *PAIR),
     "a join within a function, given": ("(collapse (within 7))", "7", "(grant 99)", ("-(grant 7)", "-(who 7)"),
                                         ("+(grant 5)", "+(who 98)")),
@@ -309,6 +317,8 @@ BOTH = {
                                  ("+(may 5 read)", "-(who 5)"), ("*-(may 7 read)", "*+(may 7 go)", "-(may 8 read)", "+(may 98 read)")),
     "what is not there": ("(collapse (case (match &log (grant 9) yes) ((Empty no) ($y $y))))", "no", "(grant 99)",
                           ("+(grant 9)",), ("+(grant 98)", "-(grant 7)")),
+    "there is none": ("(if (== (collapse (match &log (grant 9) yes)) ()) none some)", "none", "(grant 99)",
+                      ("+(grant 9)",), ("+(grant 98)", "-(grant 7)")),
     "a case of a join": (f"(collapse (case {JOIN} (($y $y) (Empty no))))", "7", "(grant 99)", *PAIR),
     "a transform": ("(collapse (transform &log (, (who $x) (grant $x)) $x))", "7", "(grant 99)", *PAIR),
     "a transform of two spaces": ("(collapse (transform &a (, (who $x) (read &b (grant $x))) $x))", "7", "(got 99)",
@@ -338,7 +348,6 @@ PETTA = {
         "(foldall + (match &self (, (worker $x) (badge $x)) $x) 0)", "7", "(got 99)",
         ("-&self (badge 7)", "-&self (worker 7)", "+&self (badge 5)"), ("+&self (badge 98)", "-(who 7)")),
     "a join, once": (f"(once {JOIN})", "7", "(grant 99)", ("-(grant 7)", "-(who 7)"), ("+(grant 98)", "-(grant 8)")),
-    "a join, a function of each": ("(collapse (match &log (, (who $x) (grant $x)) (id $x)))", "7", "(grant 99)", *PAIR),
     "a join, filtered": ("(collapse (match &log (, (who $x) (grant $x)) (if (> $x 6) $x (empty))))", "7", "(grant 99)", *PAIR),
     "a match, filtered": ("(collapse (match &log (who $x) (if (> $x 6) $x (empty))))", "7", "(got 99)",
                           ("-(who 7)", "+(who 98)"), ("-(grant 7)", "+(link 1 2)")),
@@ -368,6 +377,36 @@ PETTA = {
        for name, read, finds in (("a function", "(collapse (within $x))", "7 8"), ("a join", f"(collapse {JOIN})", "7 8"),
                                  ("folded", "(foldall + (match &log (, (who $x) (grant $x)) 1) 0)", "2"),
                                  ("each", "(collapse (match &log (, (who $x) (grant $x)) (id $x)))", "7 8"))},
+}
+# A question looks for a grant and has three answers, and every firing brings many rows, this one first.
+# HE finds 7 and 7.0 equal.
+CROWDS = {f"asked for a grant of {one}, and many rows come with each answer, first {row}": (one, row, wanted)
+          for one, row, wanted in (
+              ("7", "(z 0)", "1 2 3"), ("7", "(grant 8)", "1 2 3"), ("7", "(grant (7))", "1 2 3"),
+              ("7", "(grant 7)", "1"), ("7", "(grant $any)", "1"),
+              ("7", "(grant 7.0)", {"petta": "1 2 3", "he": "1"}), ("7.0", "(grant 7)", {"petta": "1 2 3", "he": "1"}),
+              ("True", "(grant True)", "1"), ("True", "(grant $holds)", "1"), ("(== 1 1)", "(grant True)", "1"),
+              ("(== 1 1)", "(grant $holds)", "1"), ("(== 1 2)", "(grant $holds)", "1 2 3"), ("True", '(grant "True")', "1 2 3"))}
+CROWD = "(let $_ (collapse (transform &s (, (row 3) (let $holds (== 1 1)) (let $g (granted ONE)) (let $y (superpose (1 2 3))))" \
+    f" (, (got $y) ROW {' '.join(f'(z {n})' for n in range(1, 31))}) &log)) (collapse (match &log (got $y) $y)))"
+# What a table has kept of its rows says no more than which spaces it has read.
+TABLED = f"""!(import! &self (library lib_tabling))
+(= (counted-from $z) (+ $z (length (collapse {JOIN}))))
+!(tabled (counted-from $z))
+"""
+KEPT = {
+    f"joined: a count kept in a table, {when}, and {change}": (
+        f"{before}(collapse (transform &s (, (row 3) (let $n (counted-from 0)) (let True CHANGE)) $n)){')' * bool(before)}", change, wanted)
+    for when, before in (("asked for here", ""), ("asked for before", "(let $_ (counted-from 0) "))
+    for change, wanted in (("-(grant 7)", ""), ("-(who 7)", ""), ("+(grant 5)", ""), ("+&b (grant 5)", "1"))
+}
+# Each answer has a row of its own, and one of two alike goes after each firing.
+ALIKE = {
+    f"rows that are {what}, one by one": (
+        "!(bind! &rows (new-space))\n" + "".join(f"!(let $p {row} (add-atom &rows $p))\n" for row in (one, one, other)) +
+        f"(= (one-less $y) (let $p {one} (let $_ (collapse (once (transform &rows (take $p) gone))) $y)))\n",
+        f"{one} {one} {other}")
+    for what, one, other in (("plain", "(r 1)", "(r 2)"), ("cells", "(cons r 1)", "(cons r 2)"))
 }
 HE = {
     "a join, unified": ("(collapse (unify &log (, (who $x) (grant $x)) $x no))", "7", "(grant 99)", *PAIR),
@@ -467,6 +506,13 @@ def cases(lang):
         yield name, OWNERS, fire(sources), wanted
     for name, (sources, wanted) in {**READ, **BRANCHES, **({**MADE, **TRANSACTIONS} if lang == "petta" else {})}.items():
         yield name, states + STORES + (LATER if name in MADE else ""), within.format(work=fire(sources)), wanted
+    for name, (work, change, wanted) in (KEPT if lang == "petta" else {}).items():
+        yield name, states + STORES + JOINED + TABLED, within.format(work=work.replace("True CHANGE", f"True {altered(change)}")), wanted
+    for name, (one, row, wanted) in CROWDS.items():
+        yield name, states + STORES, within.format(work=CROWD.replace("ONE", one).replace("ROW", row)), \
+            wanted if isinstance(wanted, str) else wanted[lang]
+    for name, (rows, wanted) in (ALIKE if lang == "petta" else {}).items():
+        yield name, rows, fire("(let $y (match &rows $p $p)) (one-less $y)"), wanted
     for name, (sources, wanted) in ELSEWHERE.items():
         yield name, RULES, fire(sources), wanted
     for name, (question, finds, own, falls, stands) in {**BOTH, **(PETTA if lang == "petta" else HE)}.items():
@@ -487,6 +533,19 @@ def cases(lang):
     yield "a type goes", TYPES, fire("(let $t (get-type item)) (without $t)"), "Kind"
 
 
+def goes(lang, way, name):
+    """Whether the case NAME goes this WAY."""
+    joined = name.startswith("joined:")
+    if way in ("by the reference evaluation", "without the libraries"):
+        return lang == "he" and joined
+    # HE has no transactions of the program's own, and PeTTa's branches beside others no kept work.
+    if way == "as a step" if lang == "he" else way == "beside others" and "work-" in name:
+        return False
+    if joined:
+        return way in ("by itself", "as a step", "beside others")
+    return way in ("with several workers", "beside others") or not name.startswith("others write")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -497,12 +556,13 @@ def main():
 
     def run(case):
         lang, way, (name, setup, work, wanted) = case
-        asks, workers, forced = WAYS[way]
+        asks, workers, setting = WAYS[way]
         environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
-        if forced:
-            environment["CETTA_TRANSACTION_STEPS"] = "1"
+        if setting:
+            environment.update([setting.split("=")])
         done = subprocess.run([binary, "--lang", lang, "--profile", "extended", "--num-threads", str(workers),
-                               "-e", FRAME.format(setup=setup, work=work) + asks],
+                               "-e", FRAME.format(setup=setup, work=work,
+                                                  libraries="" if way == "without the libraries" else LIBRARIES) + asks],
                               env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, timeout=60)
         said = [line.strip("[]") for line in done.stdout.splitlines()]
@@ -516,11 +576,8 @@ def main():
         return f"FAIL: {lang}, {way}: {name}: wanted {wanted or 'nothing'}, found {found} ({done.returncode})" + \
             ("" if found else "\n" + done.stdout[-600:])
 
-    # HE has no transactions of the program's own, and PeTTa's branches beside others no kept work.
     jobs = [(lang, way, case) for lang in ("petta", "he") for case in cases(lang) if options.only in case[0]
-            for way in WAYS if (way != "as a step" if lang == "he" else way != "beside others" or "work-" not in case[0])
-            and (way in ("by itself", "as a step", "beside others") or not case[0].startswith("joined:"))
-            and (way in ("with several workers", "beside others") or not case[0].startswith("others write"))]
+            for way in WAYS if goes(lang, way, case[0])]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = list(filter(None, pool.map(run, jobs)))
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 6))]) + f"\n{len(failures)} of {len(jobs)} runs"

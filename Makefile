@@ -8638,11 +8638,15 @@ DECODED_COPY_FLAT_REWRITES ?= 100000
 DECODED_COPY_FLAT_PROGRAMS = tests/petta/decoded_copy_rewrite_loop.metta \
 	tests/petta/decoded_copy_rewrite_held.metta \
 	tests/petta/decoded_copy_rewrite_handle.metta
+# And one that has no copy made: a transform that only looks at what its
+# question writes.
+DECODED_COPY_NONE_PROGRAMS = tests/petta/decoded_copy_question_writes.metta
 .PHONY: test-decoded-copy-flat
 test-decoded-copy-flat: $(BIN) $(DECODED_COPY_FLAT_PROGRAMS) \
-		tests/support/check_decoded_copy_flat.py
+		$(DECODED_COPY_NONE_PROGRAMS) tests/support/check_decoded_copy_flat.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_decoded_copy_flat.py \
 		$(DECODED_COPY_FLAT_REWRITES) $(DECODED_COPY_FLAT_PROGRAMS) \
+		--no-copies $(DECODED_COPY_NONE_PROGRAMS) \
 		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
 ifeq ($(ENABLE_SANITIZERS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-decoded-copy-flat
