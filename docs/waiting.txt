@@ -202,9 +202,9 @@ begin.
 Within one expression a rule sees only how things stand at its end.  In a transaction,
 rules that are left or cancelled count when it is committed.
 
-PeTTa gives turns on all the threads the run has, HE on one.  Rules
-at one space look one after another, who has waited longest first; those that take
-nothing look together.  On one thread the same rule therefore always takes the same
+PeTTa gives turns on all the threads the run has, HE on one.  Rules at one space look
+one after another, who has waited longest first; those that take nothing and have no
+destination look together.  On one thread the same rule therefore always takes the same
 atom.  On several, one that is looking just then can take an atom that comes before an
 older rule has had its turn.  What follows from the firings runs side by side, and so
 does all that happens at different spaces.
@@ -217,10 +217,11 @@ Now and then the memory that turns have used is cleared, and no rule has its tur
 meanwhile.  Where another thread is inside one long call just then, a rule that is ready
 can wait for that up to 20 milliseconds, at most twice a second.
 
-While a rule's question is answered, the others at its space wait.  In PeTTa a rule
-whose question waits for something outside, a request or a process, steps aside
-meanwhile.  A question is asked again each time its rule looks, so what is to happen
-once, printing too, belongs after the firing.
+While a rule's question is answered, the others at its space wait, so long work belongs
+after the firing: take first, and work then.  In PeTTa a rule whose question waits for
+something outside, a request or a process, steps aside meanwhile.  A question is asked
+again each time its rule looks, so what is to happen once, printing too, belongs after
+the firing.
 
 A rule that has looked and not fired rests while everything that kept it from firing is
 still so.  What others change is news wherever the rule has read it.  What its own
