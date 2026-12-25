@@ -2880,6 +2880,9 @@ typedef struct {
     /* In the trie of atoms removed. */
     bool removed;
     uint32_t more_len, more_cap;
+    /* In the order of the last steps: the places plus one of the atom before
+     * it and the one after it, 0 for none. */
+    uint32_t before, after;
     SpaceJournalStep first;
     SpaceJournalStep *more;
 } SpaceJournalAtom;
@@ -2905,6 +2908,11 @@ struct SpaceJournal {
     TermUniverse *universe;
     SpaceJournalAtom *atoms;
     uint32_t len, cap;
+    uint32_t last;      /* the place plus one of the atom with the last step */
+    /* The last step of an atom that rows can meet without being it: one that holds
+     * a variable or a space, or is a list's cell; and one that holds a number other
+     * than an integer, which HE finds equal to the integer of its value. */
+    uint64_t open, inexact;
     /* The steps, ascending, with which an atom came to the place of the one
      * that left with the next step. */
     uint64_t *placed;
@@ -3011,6 +3019,44 @@ static int64_t space_journal_total_at(const SpaceJournalAtom *atom,
 static int64_t space_journal_total(const SpaceJournalAtom *atom) {
     return atom->more_len ? atom->more[atom->more_len - 1u].total
                           : atom->first.total;
+}
+
+static bool space_journal_inexact(const TermUniverse *universe, AtomId id) {
+    if (tu_kind(universe, id) != ATOM_GROUNDED)
+        return false;
+    GroundedKind kind = tu_ground_kind(universe, id);
+    return kind == GV_FLOAT || kind == GV_BIGINT || kind == GV_RATIONAL;
+}
+
+/* The last step is ATOM's. */
+static void space_journal_put_last(struct SpaceJournal *j, SpaceJournalAtom *atom) {
+    uint32_t place = (uint32_t)(atom - j->atoms) + 1u;
+    if (j->last == place)
+        return;
+    if (atom->after) {
+        j->atoms[atom->after - 1u].before = atom->before;
+        if (atom->before)
+            j->atoms[atom->before - 1u].after = atom->after;
+        atom->after = 0u;
+    }
+    atom->before = j->last;
+    if (j->last)
+        j->atoms[j->last - 1u].after = place;
+    j->last = place;
+}
+
+/* The last step is that of ID: how rows can meet it. */
+static void space_journal_note_meeting(struct SpaceJournal *j, AtomId id) {
+    const TermUniverse *u = j->universe;
+    if (!tu_hdr(u, id) || tu_has_vars(u, id) || tu_is_carrier(u, id)) {
+        j->open = j->serial;
+        return;
+    }
+    bool inexact = space_journal_inexact(u, id);
+    for (uint32_t i = 0u; !inexact && tu_kind(u, id) == ATOM_EXPR && i < tu_arity(u, id); i++)
+        inexact = space_journal_inexact(u, tu_child(u, id, i));
+    if (inexact)
+        j->inexact = j->serial;
 }
 
 /* The atoms journalled, held while the journal lives. */
@@ -3147,6 +3193,8 @@ static __attribute__((noinline, cold)) void space_journal_note_slow(
             .serial = serial, .total = total};
         atom->more_len++;
     }
+    space_journal_put_last(j, atom);
+    space_journal_note_meeting(j, id);
     /* A removed atom stays where a reader begun before the removal finds
      * it.  The removal journals it before it lets go of the occurrence. */
     if (delta < 0 && !atom->removed) {
@@ -3559,6 +3607,48 @@ bool space_copy_follows(const Space *s) {
         !s->links_import_as_views && s->imported_len == 0u;
 }
 
+/* Whether of what J has noted since SERIAL nothing but ROW itself meets ROW: a row of
+ * symbols, integers, truth values and strings, which equal nothing else. */
+static bool space_journal_names_row(const struct SpaceJournal *j, uint64_t serial, const Atom *row) {
+    if (j->open > serial)
+        return false;
+    for (CettaExprIndex i = 0u; i < (row->kind == ATOM_EXPR ? row->expr.len : 1u); i++) {
+        const Atom *e = row->kind == ATOM_EXPR ? row->expr.elems[i] : row;
+        if (e->kind == ATOM_SYMBOL)
+            continue;
+        if (e->kind != ATOM_GROUNDED ||
+            !(e->ground.gkind == GV_BOOL || e->ground.gkind == GV_STRING ||
+              (e->ground.gkind == GV_INT && j->inexact <= serial)))
+            return false;
+    }
+    return true;
+}
+
+/* Whether the steps of A, which is the row, since SERIAL leave the one of its copies
+ * with the ordinal *RANK, 0 for all of them, which becomes its ordinal now. */
+static bool space_journal_row_stands(const Space *space, const SpaceJournalAtom *a,
+                                     uint64_t serial, size_t *rank) {
+    if (!*rank || space->kind != SPACE_KIND_ATOM || space_imported_length(space))
+        return false;
+    /* Only a prefix of removals can leave this ordinal available.
+     * Observe each change, since a net count hides replacements. */
+    int64_t total = space_journal_total_at(a, serial);
+    for (uint32_t k = 0u; k <= a->more_len; ++k) {
+        SpaceJournalStep edit = k ? a->more[k - 1u] : a->first;
+        if (edit.serial <= serial) continue;
+        if (edit.total >= total) return false;
+        uint64_t removed = (uint64_t)total - (uint64_t)edit.total;
+        if (removed > *rank) return false;
+        *rank -= removed;
+        total = edit.total;
+    }
+    return true;
+}
+
+static uint64_t space_journal_last_serial(const SpaceJournalAtom *a) {
+    return a->more_len ? a->more[a->more_len - 1u].serial : a->first.serial;
+}
+
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
                                  SpaceEntryMisses misses, void *context) {
     if (!entry || !entry->space || !row)
@@ -3569,28 +3659,27 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *ran
     if (!space_journal_keeps(j, entry->serial) || !j->watch_all || j->serial == entry->serial ||
         j->dependency_epoch != space_entry_dependency_stamp(space))
         return false;
-    for (uint32_t i = 0u; i < j->len; ++i) {
-        const SpaceJournalAtom *a = &j->atoms[i];
-        uint64_t last = a->more_len ? a->more[a->more_len - 1u].serial : a->first.serial;
-        if (last <= entry->serial) continue;
-        Atom *changed = term_universe_get_atom(j->universe, a->id);
-        if (!changed) return false;
-        if (misses(context, row, changed)) continue;
-        if (!*rank || !atom_eq(changed, row) || space->kind != SPACE_KIND_ATOM ||
-            space_imported_length(space))
-            return false;
-        /* Only a prefix of removals can leave this ordinal available.
-         * Observe each change, since a net count hides replacements. */
-        int64_t total = space_journal_total_at(a, entry->serial);
-        for (uint32_t k = 0u; k <= a->more_len; ++k) {
-            SpaceJournalStep edit = k ? a->more[k - 1u] : a->first;
-            if (edit.serial <= entry->serial) continue;
-            if (edit.total >= total) return false;
-            uint64_t removed = (uint64_t)total - (uint64_t)edit.total;
-            if (removed > *rank) return false;
-            *rank -= removed;
-            total = edit.total;
+    const bool named = space_journal_names_row(j, entry->serial, row);
+    uint32_t looked = 0u;
+    for (uint32_t at = j->last; at;) {
+        const SpaceJournalAtom *a = &j->atoms[at - 1u];
+        at = a->before;
+        /* A few changes are looked through sooner than ROW is found by itself. */
+        if (named && looked++ == 16u) {
+            AtomId id = term_universe_lookup_atom_id(j->universe, row);
+            a = id == CETTA_ATOM_ID_NONE ? NULL : space_journal_find(j, id);
+            if (!a) break;
+            at = 0u;
         }
+        if (space_journal_last_serial(a) <= entry->serial) break;
+        /* The journal holds it. */
+        Atom *changed = term_universe_peek_atom(j->universe, a->id);
+        if (!changed) return false;
+        const bool same = atom_eq(changed, row);
+        if ((named && !same) || misses(context, row, changed)) continue;
+        if (!same || !space_journal_row_stands(space, a, entry->serial, rank))
+            return false;
+        if (named) break;
     }
     return true;
 }

@@ -378,6 +378,15 @@ PETTA = {
                                  ("folded", "(foldall + (match &log (, (who $x) (grant $x)) 1) 0)", "2"),
                                  ("each", "(collapse (match &log (, (who $x) (grant $x)) (id $x)))", "7 8"))},
 }
+# A question looks for a grant and has three answers, and every firing brings many rows, this one first.
+# HE finds 7 and 7.0 equal.
+CROWDS = {f"asked for a grant of {one}, and many rows come with each answer, first {row}": (one, row, wanted)
+          for one, row, wanted in (
+              ("7", "(z 0)", "1 2 3"), ("7", "(grant 8)", "1 2 3"), ("7", "(grant (7))", "1 2 3"),
+              ("7", "(grant 7)", "1"), ("7", "(grant $any)", "1"),
+              ("7", "(grant 7.0)", {"petta": "1 2 3", "he": "1"}), ("7.0", "(grant 7)", {"petta": "1 2 3", "he": "1"}))}
+CROWD = "(let $_ (collapse (transform &s (, (row 3) (let $g (granted ONE)) (let $y (superpose (1 2 3))))" \
+    f" (, (got $y) ROW {' '.join(f'(z {n})' for n in range(1, 31))}) &log)) (collapse (match &log (got $y) $y)))"
 # What a table has kept of its rows says no more than which spaces it has read.
 TABLED = f"""!(import! &self (library lib_tabling))
 (= (counted-from $z) (+ $z (length (collapse {JOIN}))))
@@ -497,6 +506,9 @@ def cases(lang):
         yield name, states + STORES + (LATER if name in MADE else ""), within.format(work=fire(sources)), wanted
     for name, (work, change, wanted) in (KEPT if lang == "petta" else {}).items():
         yield name, states + STORES + JOINED + TABLED, within.format(work=work.replace("True CHANGE", f"True {altered(change)}")), wanted
+    for name, (one, row, wanted) in CROWDS.items():
+        yield name, states + STORES, within.format(work=CROWD.replace("ONE", one).replace("ROW", row)), \
+            wanted if isinstance(wanted, str) else wanted[lang]
     for name, (rows, wanted) in (ALIKE if lang == "petta" else {}).items():
         yield name, rows, fire("(let $y (match &rows $p $p)) (one-less $y)"), wanted
     for name, (sources, wanted) in ELSEWHERE.items():

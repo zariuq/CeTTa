@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
+import resource
 import shlex
 import subprocess
 import tempfile
@@ -256,6 +257,76 @@ CASES = {
         "(= (q $x) (collapse (match &fresh (a) here)))",
         "(transform &s (, (item $x) (let $n (q $x)) (let True (does (add-atom &fresh (b))))) (got $n))", "(got ())"),
 }
+# Who asks changes something after each answer, and all the answers rest on what one question
+# has read: for each of them only that is judged which has changed since the one before.
+FILLS = """
+(= (fills $space $n) (if (== $n 0) done (let $_ (add-atom $space (z $n)) (fills $space (- $n 1)))))
+(= (one-less $row) (let $_ (collapse (once (transform &s (take $row) gone))) done))
+(= (rows $n) (if (== $n 0) done (let $_ (add-atom &s (r $n)) (rows (- $n 1)))))"""
+MANY = "(fills &log 30)"
+
+
+def then(transform, *acts):
+    """TRANSFORM, and what who asks does after each of its answers."""
+    return f"(let $x {transform} " + "".join(f"(let $_ {act} " for act in acts) + "$x" + ")" * (len(acts) + 1)
+
+
+def saw(pattern, found, *acts, more=""):
+    """What is asked for once is (PATTERN FOUND)'s, and there are (grant 7) and MORE of it."""
+    return (more + "!(add-atom &log (grant 7))" + FILLS + "\n" + asks(
+        f"(let $_ (add-atom &log (a)) (let $n (collapse (match &log {pattern} {found})) (let $y (three) ($n $y))))")[0],
+        then(asks("")[1], *acts))
+
+
+TWICE = "(transform &s (, (let $_ (add-atom &s (used))) (let $x (match &s (r $z) $z)) (let $y (three))) (got ($x $y)))"
+SEVEN, STANDS = ("(grant 7)", "here"), with_each("(here)")
+CASES |= {
+    # Of the rows alike the first goes each time, and with it the answers that it has left.
+    "one of the rows alike goes": (ALIKE + FILLS, then(TWICE, "(one-less (r 1))"), " ".join(["(got (1 1))"] * 3)),
+    "many others come, and one of the rows alike goes": (
+        ALIKE + FILLS, then(TWICE, "(fills &s 30)", "(one-less (r 1))"), " ".join(["(got (1 1))"] * 3)),
+    "one of the rows alike goes, and many others come": (
+        ALIKE + FILLS, then(TWICE, "(one-less (r 1))", "(fills &s 30)"), " ".join(["(got (1 1))"] * 3)),
+    "a row for any among others, and another comes": (
+        "!(add-atom &s (r 1))\n!(add-atom &s (r $any))\n!(add-atom &s (r 2))" + FILLS,
+        then("(transform &s (, (let $_ (add-atom &s (used))) (let $x (match &s (r $z) $z))) (got $x))",
+             "(add-atom &s (r 3))"), "(got 1) (got 2)"),
+    "many come": (*saw(*SEVEN, MANY), STANDS),
+    "it goes, and many come": (*saw(*SEVEN, "(remove-atom &log (grant 7))", MANY), "(got ((here) 1))"),
+    "many come, and it goes": (*saw(*SEVEN, MANY, "(remove-atom &log (grant 7))"), "(got ((here) 1))"),
+    "it goes and comes back, and many come": (
+        *saw(*SEVEN, "(remove-atom &log (grant 7))", "(add-atom &log (grant 7))", MANY), "(got ((here) 1))"),
+    "it comes once more, and many come": (*saw(*SEVEN, "(add-atom &log (grant 7))", MANY), "(got ((here) 1))"),
+    "one for anybody comes, and many come": (*saw(*SEVEN, "(add-atom &log (grant $any))", MANY), "(got ((here) 1))"),
+    "one of 7.0 comes, and many come": (*saw(*SEVEN, "(add-atom &log (grant 7.0))", MANY), STANDS),
+    "another goes, and many come": (
+        *saw(*SEVEN, "(remove-atom &log (grant 8))", MANY, more="!(add-atom &log (grant 8))\n"), STANDS),
+    "all of them, and many come": (*saw("(grant $g)", "$g", MANY), with_each("(7)")),
+    "all of them, one comes, and many come": (
+        *saw("(grant $g)", "$g", "(add-atom &log (grant 5))", MANY), "(got ((7) 1))"),
+    "what the question before has brought, before more, goes": (
+        FILLS + "\n(= (brings) (let $_ (length (collapse (match &log (a) here)))"
+        " (let $_ (add-atom &log (grant 7)) (fills &log 5))))\n"
+        + asks("(let $n (collapse (match &log (grant 7) here)) (let $y (three) ($n $y)))")[0],
+        then("(transform &s (, (let $_ (brings)) (let $y (q))) (got $y))", "(remove-atom &log (grant 7))"),
+        "(got ((here) 1))"),
+    "eighty rows, two of each, of which each firing takes its own": (
+        FILLS + "\n!(rows 40)\n!(rows 40)",
+        "(transform &s (, (let $_ (add-atom &s (used))) (let $x (match &s (r $z) $z)) (take (r $x))) (got $x))",
+        " ".join(f"(got {n})" for n in range(1, 41) for _ in range(2))),
+}
+# Its cost: so many answers, more than which an engine cannot judge in time that looks for each
+# of them at all that has changed since the question.
+LONG = {
+    "each has asked for a pattern of its own, and written": (1400, """(= (asks $x) (let $_ (counts $x) (let $_ (add-atom &log (b $x)) $x)))
+(= (counts $x) (length (collapse (match &log (a $x) here))))
+(= (q) (let $x (match &s (r $x) $x) (asks $x)))""", "(transform &s (let $x (q)) (got $x) &log)"),
+    "each has asked for a pattern of its own": (1400, """(= (counts $x) (length (collapse (match &log (a $x) here))))
+(= (q) (let $x (match &s (r $x) $x) (let $_ (counts $x) $x)))""", "(transform &s (let $x (q)) (got $x) &log)"),
+    "each takes a row of its own": (
+        20000, "", "(transform &s (, (let $_ (add-atom &log (used))) (let $x (match &s (r $z) $z)) (take (r $x))) (got $x) &log)"),
+}
+SECONDS = 15
 STATE = "(bind! &st (new-state 0))"
 # The same, where the branch itself has made a state first: a state belongs to its thread.
 STATES = {
@@ -408,6 +479,29 @@ def run(options, workers, forced, inside, name):
         f" found {' '.join(found) or 'nothing'}" + ("" if status == 0 else "\n" + said[-1500:])
 
 
+def count(options, forced, inside, name):
+    """The answers of NAME, counted within so many seconds of the processor's time."""
+    wanted, definitions, transform = LONG[name]
+    work = f"(length (collapse {transform}))"
+    text = "\n".join(FRAME.splitlines()[:5]) + f"{FILLS}\n{definitions}\n!(let $_ (rows {wanted}) done)\n" \
+        f"!(println! (answers {f'(transaction {work})' if inside else work}))\n"
+    environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
+    if forced:
+        environment["CETTA_TRANSACTION_STEPS"] = "1"
+    with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
+        program = Path(folder) / "program.metta"
+        program.write_text(text)
+        done = subprocess.run(
+            [options.binary, "--lang", "petta", "--profile", "extended", "--num-threads", "1", str(program)],
+            env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (SECONDS, SECONDS)))
+    if f"(answers {wanted})" in done.stdout.splitlines():
+        return None
+    where = ("as a step" if forced else "by itself") + (" in a transaction" if inside else "")
+    return f"FAIL: {wanted} answers, {name}, {where}: status {done.returncode}, within {SECONDS} seconds" \
+        f" {done.stdout[-300:].strip() or 'nothing'}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -424,15 +518,18 @@ def main():
              for inside in (False, True) if not inside or workers < 4]
     cases += [(workers, False, False, name) for name in OTHERS if options.only in name for workers in threads if workers > 1]
     cases += [(workers, False, False, name) for name in MEANWHILE if options.only in name for workers in threads if workers > 2]
+    long = [(forced, inside, name) for name in LONG if options.only in name and not options.under
+            for forced in (False, True) for inside in (False, True)]
     with ThreadPoolExecutor(options.jobs) as pool:
         done = list(pool.map(lambda case: run(options, *case), cases))
-    failures = [text for _, _, text in done if text]
+        failures = [text for _, _, text in done if text]
+        failures += filter(None, pool.map(lambda case: count(options, *case), long))
     for name in (*CASES, *STATES, *OTHERS, *MEANWHILE):
         left = {tuple(atoms) for of, atoms, text in done if of == name and not text}
         if len(left) > 1:
             failures.append(f"FAIL: {name}: the spaces hold {' or '.join(map(str, left))} in the end")
-    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(cases)} runs"
-    print(f"PASS: answers that wait stand as long as what they rest on does, in {len(cases)} runs")
+    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(cases) + len(long)} runs"
+    print(f"PASS: answers that wait stand as long as what they rest on does, in {len(cases) + len(long)} runs")
 
 
 if __name__ == "__main__":

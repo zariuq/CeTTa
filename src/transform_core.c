@@ -775,6 +775,7 @@ typedef struct {
      * the whole result bag instead depends on every matching row. */
     const SpaceEntry *edits;
     bool projected;
+    bool fallen;            /* judged when its question has ended: it stays so */
     size_t rank;
 } TfServiceRead;
 
@@ -3338,6 +3339,36 @@ static bool tf_let_rank(Arena *arena, TfLetClass **classes, size_t len,
     return true;
 }
 
+/* The classes of answers that come one by one: a power of two of buckets, and no
+ * more classes than those. */
+typedef struct {
+    TfLetClass **buckets;
+    size_t width, len;
+} TfLetClasses;
+
+static bool tf_let_classes_rank(Arena *arena, TfLetClasses *of, Atom *answer, size_t *rank) {
+    if (of->len == of->width) {
+        size_t width = of->width ? of->width * 2u : 32u;
+        TfLetClass **buckets = arena_alloc(arena, width * sizeof(*buckets));
+        if (!buckets)
+            return false;
+        memset(buckets, 0, width * sizeof(*buckets));
+        for (size_t i = 0u; i < of->width; i++)
+            for (TfLetClass *c = of->buckets[i], *next; c; c = next) {
+                next = c->next;
+                TfLetClass **slot = &buckets[cetta_term_key_of_atom(c->answer) % width];
+                c->next = *slot;
+                *slot = c;
+            }
+        of->buckets = buckets;
+        of->width = width;
+    }
+    if (!tf_let_rank(arena, of->buckets, of->width, answer, rank))
+        return false;
+    of->len += *rank == 0u;
+    return true;
+}
+
 typedef struct {
     Atom *answer;
     size_t first;
@@ -3373,7 +3404,7 @@ typedef struct {
     TfNotes notes;
     TfWritten *written;
     TfAsking asking;
-    TfLetClass **projections;
+    TfLetClasses projections;
 } TfLetWalk;
 
 /* HE collects the whole answer bag before running the continuations.
@@ -3809,11 +3840,31 @@ static bool tf_read_hold(TfFire *f, CettaGuardSection *section, const TfServiceR
     return held;
 }
 
+/* READ stands in SPACE as that is, its row at the ordinal RANK, and so it is as
+ * if it were made now: what came before is not looked at again.  The caller holds
+ * SPACE since it judged.  Where the legs before it had looked stays as it was. */
+static void tf_service_renew(TfFire *f, TfServiceRead *read, Space *space, size_t rank) {
+    if (!read->token.space)
+        return;
+    CETTA_LOOK_COVER(asked);    /* READ's own pattern */
+    const TfDirectRead *since = f->direct;
+    while (since && since->entry.space != space)
+        since = since->next;
+    const SpaceEntry *edits = since && !space_entry_written(&since->entry)
+        ? &since->entry : tf_direct_open(&f->direct, f->scratch, space);
+    if (!edits)
+        return;
+    read->token = space_read_token(space);
+    read->length = space_length64(space);
+    read->rank = rank;
+    read->edits = edits;
+}
+
 /* Preserve the order and multiplicity of a whole answer bag. For a
  * projected row, the journal also distinguishes removal and reinsertion
  * from the consumption of an unrelated row; *RANK becomes the row's ordinal
  * now. Never call the premise here. */
-static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space *space,
+static bool tf_service_current(TfFire *f, TfServiceRead *read, Space *space,
                                size_t *rank) {
     if (read->pattern && space == read->token.space)
         space_look_ask_matches(space, read->pattern);
@@ -3830,8 +3881,10 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
     cetta_guard_stretch();
     if (read->token.space && now.instance_id != read->token.instance_id) return false;
     if (read->edits && space_entry_pattern_current(
-            read->edits, read->pattern, rank, tf_others_miss, &judged))
+            read->edits, read->pattern, rank, tf_others_miss, &judged)) {
+        tf_service_renew(f, read, space, *rank);
         return true;
+    }
     *rank = read->rank;
     if (read->token.space && !space_read_token_prefix_intact(read->token)) return false;
     CettaCount length = space_length64(space);
@@ -3842,7 +3895,9 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
         if (!added || !tf_others_miss(&judged, read->pattern, added))
             return false;
     }
-    return space_read_token_is_current(now);
+    if (!space_read_token_is_current(now)) return false;
+    tf_service_renew(f, read, space, *rank);
+    return true;
 }
 
 /* Whether what E, a probe, read stands: as others see it, and, INSIDE a step of
@@ -3850,7 +3905,9 @@ static bool tf_service_current(TfFire *f, const TfServiceRead *read, const Space
  * the step wrote there.  *RANK: see tf_service_current. */
 static bool tf_probe_stands(TfFire *f, const TfEntry *e, bool inside, size_t *rank) {
     const CettaTransformHost *host = f->host;
-    const TfServiceRead *read = e->observation;
+    TfServiceRead *read = e->observation;
+    if (read->fallen)
+        return false;
     Space *space = (Space *)read->token.space;
     CettaTransformCopy own = {0};
     bool copied = inside && space && host->step_copy(host->context, space, &own);
@@ -3862,10 +3919,17 @@ static bool tf_probe_stands(TfFire *f, const TfEntry *e, bool inside, size_t *ra
         space = space ? space : named;
     }
     TfJudged judged = {f, read};
-    return tf_service_current(f, read, space, rank) &&
-        (!copied || !own.changed ||
-         (tf_service_reads_rows(read, own.space) &&
-          space_entry_pattern_current(own.changes, read->pattern, rank, tf_others_miss, &judged)));
+    if (!tf_service_current(f, read, space, rank) ||
+        (copied && own.changed &&
+         !(tf_service_reads_rows(read, own.space) &&
+           space_entry_pattern_current(own.changes, read->pattern, rank, tf_others_miss, &judged)))) {
+        read->fallen = !f->interrupted;
+        return false;
+    }
+    /* What the thread's copy, which nobody else writes, holds is what it read. */
+    if (copied && own.changed && space_retain_in_arena(own.space, f->scratch))
+        tf_service_renew(f, read, own.space, *rank);
+    return true;
 }
 
 /* The question changes SPACE: the atom ID comes to it or leaves it.  What the
@@ -4387,18 +4451,11 @@ static TfStatus tf_after_reply(TfLetWalk *walk) {
          * answer. Keep the saved projection and its ordinal together. */
         row = atom_deep_copy(f->scratch, row);
         if (!row) return TF_ERROR;
-        enum { buckets = 32 };
-        if (!walk->projections) {
-            size_t bytes = buckets * sizeof(*walk->projections);
-            walk->projections = arena_alloc(f->scratch, bytes);
-            if (!walk->projections) return TF_ERROR;
-            memset(walk->projections, 0, bytes);
-        }
         TfServiceRead *reply = arena_alloc(f->scratch, sizeof(*reply));
         if (!reply) return TF_ERROR;
         *reply = *question;
         reply->pattern = row;
-        if (!tf_let_rank(f->scratch, walk->projections, buckets, row, &reply->rank))
+        if (!tf_let_classes_rank(f->scratch, &walk->projections, row, &reply->rank))
             return TF_ERROR;
         e->observation = reply;
         TfStatus status = tf_walk(f, walk->at + 1u);
@@ -7058,9 +7115,11 @@ static bool tf_waiting_lands(void *context) {
 static CettaTransformStepFate tf_waiting_commit(TfLook *look, Atom *source, Arena *a,
                                                 TfPending *pending, Atom **error) {
     const CettaTransformSteps *steps = look->host->steps;
-    TfWaiting w = {.fire = {.host = look->host, .scratch = a, .committing = true},
+    TfWaiting w = {.fire = {.host = look->host, .scratch = a, .committing = true,
+                            .direct = pending->direct},
                    .pending = pending};
     w.complete = steps->enter(look->step) && tf_waiting_each(&w, tf_waiting_asked);
+    pending->direct = w.fire.direct;
     w.knows = w.complete && pending->program.theory.space == tf_program(look->host) &&
         tf_knowledge_current(&pending->program) &&
         tf_elsewhere_stands(look->host, pending->elsewhere);
