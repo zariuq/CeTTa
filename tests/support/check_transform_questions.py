@@ -89,6 +89,7 @@ OWNERS = """(= (known 0) 0)
 (= (pick) 1)
 (= (pick) 2)
 (= (drop-two $x) (let $_ (remove-atom &self (= (pick) 2)) True))
+(= (sure-or-not $x) (if (== $x 4) (unsure 3) (sure $x)))
 (= (limit) 3)
 (= (limited) (limit))
 (= (lift) (let $_ (remove-atom &self (= (limit) 3)) (let $_ (add-atom &self (= (limit) 4)) True)))
@@ -116,6 +117,8 @@ OWNED = {
         "(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (undo $x))))) $x", "3 4"),
     "a later one decides the case of one of all": (
         "(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (if (== $x 4) (unsure 3) True))))) $x", ""),
+    "all ask one question, which decides another case": (
+        "(, (row 3) (all (, (row $x) (let True (sure-or-not $x))))) $x", ""),
     "a later one withdraws an answer": ("(, (let $x (pick)) (let True (drop-two $x))) $x", ""),
     "a later one lifts the limit": ("(, (row 3) (let $n (limited)) (let $_ (lift))) $n", ""),
     "the third lifts the limit of the first": (

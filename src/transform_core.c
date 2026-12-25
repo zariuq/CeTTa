@@ -7234,10 +7234,11 @@ static CettaTransformOutcome tf_fire_attempt(
         *pending = (TfPending){0};
     }
     /* Between the last question and the firing no code runs, unless answers
-     * wait. */
+     * wait.  One that an (all ...) asks counts as several. */
     size_t questions = pending != NULL;
     for (size_t i = 0u; f.plan.has_let && i < f.plan.len; i++)
-        questions += f.plan.items[i].kind == TF_LET;
+        if (f.plan.items[i].kind == TF_LET)
+            questions += f.plan.has_all && i >= f.plan.kernel_len ? 2u : 1u;
     f.asks_again = f.plan.has_let && questions > 1u && host->program &&
         host->read_enter && host->read_leave;
     TfStatus status = resuming ? TF_CONTINUE : tf_walk(&f, 0u);
