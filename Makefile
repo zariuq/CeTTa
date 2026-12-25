@@ -6226,11 +6226,12 @@ test-symbol-id-shift: $(BIN) $(SYMBOL_SHIFT_TEST_BIN)
 	fi; \
 	echo "PASS: shifted symbol IDs preserve reader, type, data and foreign-value observations"
 
-$(NATIVE_HANDLE_OWNERSHIP_TEST_BIN): tests/test_native_handle_ownership.c src/native_handle.c src/native_handle.h src/atom.c src/binding/frame_identity.c src/atom.h src/library.h $(SYMBOL_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(BUILD_CONFIG_HEADER)
+$(NATIVE_HANDLE_OWNERSHIP_TEST_BIN): tests/test_native_handle_ownership.c src/native_handle.c src/native_handle.h src/atom.c src/binding/frame_identity.c src/atom.h src/library.h $(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_NATIVE_HANDLE_TEST_HOOKS=1 -DCETTA_NATIVE_HANDLE_ALLOCATION_TEST=1 -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -Wl,--gc-sections -o $@ tests/test_native_handle_ownership.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_NATIVE_HANDLE_TEST_HOOKS=1 -DCETTA_NATIVE_HANDLE_ALLOCATION_TEST=1 -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -Wl,--gc-sections -o $@ tests/test_native_handle_ownership.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-native-handle-ownership
+SUITE_CORRECTNESS_GATES += test-native-handle-ownership
 test-native-handle-ownership: $(NATIVE_HANDLE_OWNERSHIP_TEST_BIN)
 	@$(call cetta_exec,./$(NATIVE_HANDLE_OWNERSHIP_TEST_BIN))
 
