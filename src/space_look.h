@@ -23,7 +23,8 @@
  *
  * A look is one thread's.  What this thread writes while it reads tells the look
  * nothing: a step reads its own writes, as it does alone.  At rest it is told
- * of them, since it is not the step that writes then.  Where no other branch
+ * of them, since it is not the step that writes then, and a rule's look always is,
+ * but for what its questions write (space_look_question).  Where no other branch
  * can act no look is opened, and each function here is a test of one
  * thread-local pointer. */
 
@@ -45,6 +46,13 @@ typedef struct CettaLook {
     struct WaitingRule *rule;     /* the rule that is ready once this is told,
                                    * and that keeps no space from ending */
     uint64_t began;               /* when it first read, in nanoseconds */
+    uint32_t asks;                /* questions of the rule that run now, one within
+                                   * another, */
+    bool settles;                 /* or what they did in a step is done now */
+    bool acted;                   /* they have changed something, */
+    bool undoable;                /* in a step that may yet be undone, */
+    bool differs;                 /* and a pattern finds other atoms than before, */
+    bool differed;                /* ... which one did before that step */
     bool reads;
     bool apart;                   /* the looks around it know nothing of what it
                                    * asks (space_look_count) */
@@ -81,6 +89,30 @@ void space_look_count(const CettaLook *look);
 typedef bool (*SpaceLookVisit)(void *context, struct Space *space);
 bool space_look_each_space(const CettaLook *look, SpaceLookVisit visit,
                            void *context);
+
+/* ── What a rule does itself ────────────────────────────────────────────────
+ *
+ * A rule that waits rests while everything that kept it from firing is still so.
+ * It may be ready again through its own firing, so its look is told of what this
+ * thread changes.  What one of its questions changes is another matter: the
+ * question knows it, and so does whatever the rule looks at later.  It is news only
+ * for a pattern of the rule that had looked before, and only where it is still so
+ * once the rule has not fired. */
+
+/* What the thread reads and changes from here on is a question's, of the rule whose
+ * turn it has, or the rule's own again. */
+void space_look_question(bool runs);
+/* The reader that asked PATTERN of S goes on to the next atom it meets.  What the
+ * rule's questions have done meanwhile decides what it still finds. */
+void space_look_asks_on(const struct Space *s, const Atom *pattern);
+static inline void space_look_goes_on(const struct Space *s, const Atom *pattern) {
+    if (__builtin_expect(cetta_look != NULL, 0))
+        space_look_asks_on(s, pattern);
+}
+/* The rule has not fired, and what its questions did in a step is done from here
+ * on; or that is over, and it STANDS or has not happened. */
+void space_look_settle(void);
+void space_look_settled(bool stands);
 
 /* ── What a reader asks ─────────────────────────────────────────────────────
  *

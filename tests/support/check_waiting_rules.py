@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Rules that wait at a space, and other languages in the same program, in PeTTa and in HE.
+"""Rules that wait at a space, in PeTTa and in HE.
 
-Every program under tests/waiting and tests/languages, and the examples of their pages
-in docs, is run by each language that has it, under each of its profiles and on several
-workers, and must print the same: who was served, what is left and what still waits.
+Every program under tests/waiting, and the examples of docs/waiting.txt, is run by
+each language that has it, under each of its profiles and on several workers, and must
+print the same: who was served, which messages are left and how many rules still wait.
 Programs in petta/ or he/ say what only that language can.  PeTTa's rules have their
 turns on all workers at once, HE's on one."""
 import argparse
@@ -13,33 +13,31 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-PAGES = {ROOT.parent / "docs" / (folder + ".txt"): folder for folder in ("waiting", "languages")}
+ROOT = Path(__file__).resolve().parents[1] / "waiting"
+PAGE = ROOT.parents[1] / "docs" / "waiting.txt"
 PROFILES = {
     "petta": ("", "extended", "ai"),
     "he": ("", "he-compat", "he-dtt", "extended", "ai"),
 }
 # Only these profiles have HE's branches, stacks and queues, and a bind! in PeTTa that
 # gives a name that has a space another.
-ONLY = {program: ("extended", "ai") for program in
-        ("waiting/he/branches", "waiting/petta/renamed", "waiting/emptied")}
+ONLY = {program: ("extended", "ai") for program in ("he/branches", "petta/renamed", "emptied")}
 # An uncaught error of PeTTa's ends the run with status 2.
-STATUS = {"waiting/petta/failing": 2}
+STATUS = {"petta/failing": 2}
 
 
 def programs(language):
-    return list(PAGES) + [program for folder in PAGES.values() for place in ("", language)
-                          for program in sorted((ROOT / folder / place).glob("*.metta"))]
+    return [PAGE] + sorted(ROOT.glob("*.metta")) + sorted((ROOT / language).glob("*.metta"))
 
 
 def name_of(program):
-    return PAGES[program] + "/page" if program in PAGES else str(program.relative_to(ROOT).with_suffix(""))
+    return "page" if program == PAGE else str(program.relative_to(ROOT).with_suffix(""))
 
 
 def text_of(program):
     """The program's text; of the page, its examples, which are one program."""
     text = program.read_text()
-    if program not in PAGES:
+    if program != PAGE:
         return text
     lines, example = [], False
     for line in text.splitlines():
@@ -53,7 +51,7 @@ def run(binary, language, profile, workers, program):
     name = name_of(program)
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
         text = text_of(program)
-        if program in PAGES or "STORE_PATH" in text:
+        if program == PAGE or "STORE_PATH" in text:
             (Path(folder) / "store").mkdir(mode=0o700)
             program = Path(folder) / "program.metta"
             program.write_text(text.replace("STORE_PATH", str(Path(folder) / "store")))
@@ -106,10 +104,11 @@ def refused(binary, language):
     lines = """!(import! &self waiting)
 !(import! &self io)
 !(bind! &door (new-space))
-!(io:submit (timer:after 5) &door)
-!(io:submit (timer:after 10) &door)
 !(whenever (transform &door (take (io:event $id $_)) (println! (came $id))))
-!(io:sleep 30)
+!(io:submit (timer:after 0) &door)
+!(io:sleep 1)
+!(io:submit (timer:after 0) &door)
+!(io:sleep 1)
 !(println! (still-there (io:wait 1 0)))
 !(println! (read (io:wait 1 0)))
 :quit
@@ -119,10 +118,19 @@ def refused(binary, language):
                           env=dict(os.environ, CETTA_DIAG_SPACE_WRITE_REFUSE_AT="2"))
     said = ["refused" if "DiagnosticWriteRefused" in line else line for line in done.stdout.splitlines()
             if line.startswith(("(came", "(still-there", "(read", "(WaitingRuleFailedV1"))]
-    if done.returncode == 0 and said == ["refused", "(came 2)", "(still-there (io:event 1 (timer:fired 5)))",
+    if done.returncode == 0 and said == ["refused", "(came 2)", "(still-there (io:event 1 (timer:fired 0)))",
                                          "(read (io:unknown 1))"]:
         return None
     return f"FAIL: an answer that is refused in {language}, status {done.returncode}\n{done.stdout}{done.stderr}"
+
+
+def evaluated(binary, workers, text):
+    """The program TEXT in PeTTa on so many WORKERS."""
+    with tempfile.NamedTemporaryFile("w", suffix=".metta", dir=os.environ.get("TMPDIR")) as program:
+        program.write(text)
+        program.flush()
+        return subprocess.run([binary, "--lang", "petta", "--no-results", "--num-threads", str(workers), program.name],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
 
 
 def together(binary, workers):
@@ -157,16 +165,64 @@ def together(binary, workers):
 !(await (transform &asks (take (second)) (add-atom &signs answered)))
 !(progn (add-atom &asks (first)) (add-atom &asks (second)))
 """
-    with tempfile.NamedTemporaryFile("w", suffix=".metta", dir=os.environ.get("TMPDIR")) as program:
-        program.write(text)
-        program.flush()
-        done = subprocess.run([binary, "--lang", "petta", "--no-results", "--num-threads", str(workers), program.name],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    done = evaluated(binary, workers, text)
     groups = [sorted(group.split("\n")) for group in done.stdout.strip("\n").split("\nnext\n")]
     if done.returncode == 0 and groups == [["(saw one)", "(saw two)"], ["(saw early)", "(saw late)"],
                                            ["(saw left)", "(saw right)"], ["(saw answered)"]]:
         return None
     return f"FAIL: rules that meet on {workers} workers, status {done.returncode}\n{done.stdout}"
+
+
+def started_again(binary, workers):
+    """What a try of a transaction has said about an answer counts for nothing once the
+    transaction starts again or is cut off, and what it has begun is answered where it said."""
+    text = """!(import! &self waiting)
+!(import! &self io)
+!(bind! &old (new-space))
+!(bind! &new (new-space))
+!(bind! &flag (new-space))
+!(add-atom &flag (way there))
+(= (process) (proc:request ("sleep" "60") "." (("PATH" "/usr/bin:/bin")) 600000 "/dev/null" "/dev/null"))
+(= (asked) (let (io:pending $id) (io:submit (process) &old) $id))
+(= (until-told) (let $slept (io:sleep 1) (until-told)))
+(= (sent-on $id) (transaction (let $said (io:forward $id &new) (until-told))))
+; The next try goes another way, on which nothing is sent on.
+(= (one-way-or-other $id) (transaction (if (== (match &flag (way $w) $w) there) (sent-on $id) went-back)))
+(= (turned) (let $slept (io:sleep 20) (transform &flag (take (way there)) (way back) &flag)))
+(= (in-time $answer) (let $slept (io:sleep 20) $answer))
+(= (until-begun $id) (if (== (io:status $id) (io:unknown $id)) (until-begun $id) cut-off))
+; The next try names another place, and then it fails.
+(= (one-place-or-other)
+   (transaction (if (== (match &flag (way $w) $w) there) (let $asked (io:submit (process) &old) (until-told))
+                                                         (let $asked (io:submit (process) &new) (/ 1 0)))))
+(= (failed) (let (Error $what $_) (catch (one-place-or-other)) failed))
+(= (comes $id $label)
+   (await (choose (transform &old (take (io:event $id $_)) (println! ($label old)))
+                  (transform &new (take (io:event $id $_)) (println! ($label new))))))
+!(let* (($id (asked)) ($all (collapse (hyperpose ((one-way-or-other $id) (turned))))) ($said (io:signal $id 15)))
+   (comes $id (msort $all)))
+!(let* (($id (asked)) ($first (once (hyperpose ((sent-on $id) (in-time cut-off))))) ($said (io:signal $id 15)))
+   (comes $id $first))
+!(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
+        ($first (once (hyperpose ((transaction (let $asked (io:submit (timer:after 0) &new) (until-told))) (until-begun $id))))))
+   (comes $id ($first after-it-has-begun)))
+; This is the first half of io:submit, which begins the request, without the second.
+!(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
+        ($first (once (hyperpose ((transaction (let $asked (__cetta_lib_io_submit (timer:after 0) &new) (until-told)))
+                                  (until-begun $id))))))
+   (comes $id ($first between-the-halves)))
+!(transform &flag (take (way back)) (way there) &flag)
+!(let* (($last (asked)) ($id (+ $last 1)) ($ended (io:cancel $last &old))
+        ($all (collapse (hyperpose ((failed) (turned))))) ($said (io:signal $id 15)))
+   (comes $id (msort $all)))
+"""
+    done = evaluated(binary, workers, text)
+    # Each says so when its request has ended, and these end in any order.
+    if done.returncode == 0 and set(done.stdout.splitlines()) == {
+            "((1 went-back) old)", "(cut-off old)", "((cut-off after-it-has-begun) new)",
+            "((cut-off between-the-halves) new)", "((1 failed) new)"}:
+        return None
+    return f"FAIL: transactions that start again on {workers} workers, status {done.returncode}\n{done.stdout}"
 
 
 def main():
@@ -186,9 +242,10 @@ def main():
         failures = [text for text in pool.map(lambda case: run(*case), runs) if text]
         for session in (prompt, refused):
             failures += [text for text in pool.map(lambda language: session(binary, language), PROFILES) if text]
-        failures += [text for text in pool.map(lambda count: together(binary, count), (2, 4, 8)) if text]
-    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + 2 * len(PROFILES) + 3} runs"
-    print(f"PASS: waiting rules fire once, in order, with what they left, and languages meet, in {len(runs)} runs of PeTTa and HE")
+        for meeting in (together, started_again):
+            failures += [text for text in pool.map(lambda count: meeting(binary, count), (2, 4, 8)) if text]
+    assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(runs) + 2 * len(PROFILES) + 6} runs"
+    print(f"PASS: waiting rules fire once, in order, with what they left, in {len(runs)} runs of PeTTa and HE")
 
 
 if __name__ == "__main__":

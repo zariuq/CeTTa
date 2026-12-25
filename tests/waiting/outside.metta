@@ -28,6 +28,13 @@
     (let $read (io:wait $id 60000) (let $said (io:forward $id &door) (println! (read-already $said)))))
 !(let $all (collapse (transform &door (take (io:event $id $answer)) $id)) (println! (all-taken $all)))
 
+; Only the space that it goes to ends it or takes it back.  One that waits to be read goes to none.
+!(let (io:pending $id) (io:submit (timer:after 3600000) &door)
+    (let* (($elsewhere (io:cancel $id &known)) ($there (io:cancel $id &door)))
+      (println! (cancelled-elsewhere $elsewhere and-there $there))))
+!(let (io:pending $id) (io:submit (timer:after 0))
+    (let* (($said (io:cancel $id &door)) ($read (io:wait $id 60000))) (println! (waits-to-be-read $said $read))))
+
 ; What could not be begun, for no fault of the program's, is told there too.
 !(let (io:pending $id) (io:submit (fs:changed "/no/such/folder") &door)
     (await (transform &door (take (io:event $id (io:refused $why))) (println! (refused $why)))))

@@ -1,4 +1,0 @@
-(sum 3)
-(child bob)
-(east answered zero)
-(Resumed sample east zero zero (Return Nat (Lam Nat Nat) Nat (succ zero)))

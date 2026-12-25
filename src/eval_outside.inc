@@ -97,7 +97,7 @@ static bool eval_outside_requests_own(const PettaEvalTransaction *step,
     for (CettaExprIndex i = 1u; i < args[0]->expr.len; i++)
         if (!cetta_outside_record_made(&step->outside, args[0]->expr.elems[i]))
             return false;
-    return args[0]->expr.len > 1u;
+    return true;
 }
 
 /* What CALL is to its step: whether it acts, what it is about, and where. */
@@ -359,38 +359,76 @@ void cetta_eval_outside_call_end(CettaOutsideCall *call, const CettaCallOutcome 
         cetta_maker_renew(&step->maker);
 }
 
-void eval_once_decided(EvalDeed *deed, void *context, uint64_t subject, Space *space) {
-    eval_note_act();
-    PettaEvalTransaction *step = petta_eval_undecided_step();
-    if (!step) {
-        deed(context, subject, space);
-        return;
-    }
-    size_t at = 0u;
-    while (at < step->deed_len &&
-           (step->deeds[at].deed != deed || step->deeds[at].context != context ||
-            step->deeds[at].subject != subject))
-        at++;
-    if (at < step->deed_len) {
-        space_lifetime_unpin(step->deeds[at].pin);
-    } else if (step->deed_len++ == step->deed_cap) {
-        step->deed_cap = step->deed_cap ? step->deed_cap * 2u : 4u;
-        step->deeds = cetta_realloc(step->deeds, step->deed_cap * sizeof(*step->deeds));
-    }
-    step->deeds[at] = (PettaEvalStepDeed){.deed = deed, .context = context,
-        .subject = subject, .space = space, .pin = space_lifetime_pin(space)};
+/* The innermost transaction that the calling thread is in and that is not over yet. */
+static PettaEvalTransaction *petta_eval_open_transaction(void) {
+    PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    return transaction && (!transaction->step || petta_eval_undecided_step())
+        ? transaction : NULL;
 }
 
-/* STEP, which holds nothing, is decided, and does what has waited for that; or it was
- * lost, and never does it. */
-static void petta_eval_step_do(PettaEvalTransaction *step, bool decided) {
-    for (size_t i = 0u; i < step->deed_len; i++) {
-        const PettaEvalStepDeed *deed = &step->deeds[i];
-        if (decided)
+static PettaEvalTransaction *petta_eval_outermost_transaction(PettaEvalTransaction *inner) {
+    while (inner && inner->parent)
+        inner = inner->parent;
+    return inner;
+}
+
+static void petta_eval_transaction_put_off(PettaEvalTransaction *transaction,
+                                           const PettaEvalDeed *deed) {
+    if (transaction->deed_len == transaction->deed_cap) {
+        transaction->deed_cap = transaction->deed_cap ? transaction->deed_cap * 2u : 4u;
+        transaction->deeds = cetta_realloc(transaction->deeds,
+            transaction->deed_cap * sizeof(*transaction->deeds));
+    }
+    transaction->deeds[transaction->deed_len++] = *deed;
+}
+
+bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space *space,
+                         bool begun) {
+    eval_note_act();
+    PettaEvalTransaction *transaction = petta_eval_open_transaction();
+    if (!transaction)
+        return false;
+    petta_eval_transaction_put_off(
+        begun ? petta_eval_outermost_transaction(transaction) : transaction,
+        &(PettaEvalDeed){.deed = deed, .context = context, .subject = subject, .space = space,
+                         .pin = space_lifetime_pin(space), .begun = begun});
+    return true;
+}
+
+bool eval_once_over(CettaOutsideLetGo *let_go, void *context, uint64_t subject) {
+    PettaEvalTransaction *transaction =
+        petta_eval_outermost_transaction(petta_eval_open_transaction());
+    if (!transaction)
+        return false;
+    cetta_outside_record_hold(&transaction->outside, let_go, context, subject);
+    return true;
+}
+
+Space *eval_space_put_off(const void *context, uint64_t subject) {
+    for (const PettaEvalTransaction *transaction = petta_eval_open_transaction(); transaction;
+         transaction = transaction->parent)
+        for (size_t i = transaction->deed_len; i; i--) {
+            const PettaEvalDeed *deed = &transaction->deeds[i - 1u];
+            if (deed->context == context && deed->subject == subject)
+                return deed->space;
+        }
+    return NULL;
+}
+
+/* TRANSACTION, which holds nothing, has ended, and what it has put off is done.  One that
+ * STANDS inside another leaves that to it. */
+static void petta_eval_transaction_do(PettaEvalTransaction *transaction, bool stands) {
+    for (size_t i = 0u; i < transaction->deed_len; i++) {
+        const PettaEvalDeed *deed = &transaction->deeds[i];
+        if (stands && transaction->parent) {
+            petta_eval_transaction_put_off(transaction->parent, deed);
+            continue;
+        }
+        if (stands || deed->begun)
             deed->deed(deed->context, deed->subject, deed->space);
         space_lifetime_unpin(deed->pin);
     }
-    step->deed_len = 0u;
+    transaction->deed_len = 0u;
 }
 
 /* LOST, which another branch came before, counts for nothing, and this is what

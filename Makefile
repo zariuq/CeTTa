@@ -1194,7 +1194,6 @@ SRC += src/library_supervise.c $(DURABLE_SRC)
 # Shared opaque authority (lib_seal): runtime objects and the seal library.
 SRC += src/seal.c native/seal_module.c
 SRC += src/interaction_core.c native/interaction_module.c
-SRC += src/languages.c
 # Native Megalodon kernel and its CeTTa library (lib/megalodon.metta).
 MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c native/megalodon/mg_program.c \
 	native/megalodon/mg_rules.c native/megalodon/mg_conv.c \
@@ -5625,7 +5624,6 @@ test-persistent-space-api: $(BIN)
 SUITE_CORRECTNESS_GATES += test-waiting-rules
 test-waiting-rules: $(BIN)
 	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
-	@$(PYTHON) tools/library_spelling.py lib/languages.metta lib/petta/languages.metta --check
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
 
 .PHONY: test-transaction-steps
@@ -31702,8 +31700,13 @@ test-petta-body-policy-arity: $(BIN) tests/petta/body_policy_arity_local.metta t
 # passes a value when some answer of its test is true and stops at the first
 # value that fails.  foldall folds its generator's answers as the values they
 # are, runs a match, a let or a let* inside the fold, and evaluates the
-# arguments of any other generator before it.  The expected answers are
-# SWI-PeTTa's.
+# arguments of any other generator before it.  A call with too many or too few
+# operands, a space, a predicate and the template of a query read a value as
+# one; so does a query that a collapse answers as a whole, where a value that
+# reads as a write would otherwise write; and the body of a function does with
+# what is given to it and what it found around it.  A call written in the
+# pattern of a let or a case is evaluated under a match and over a list too.
+# The expected answers are SWI-PeTTa's.
 test-petta-semantics: test-petta-value-stays-a-value
 test-petta-value-stays-a-value: $(BIN) tests/petta/value_stays_a_value.metta tests/petta/value_stays_a_value.expected
 	@set -e; \
@@ -37059,6 +37062,7 @@ test-petta-hyperpose-errors: $(BIN)
 	}; \
 	for threads in 1 2 4 8; do check hyperpose_errors $$threads 0; done; \
 	for threads in 2 4 8; do check hyperpose_error_ends_group $$threads 2; done; \
+	for threads in 2 4 8; do check hyperpose_first_answer $$threads 0; done; \
 	echo "PASS: a hyperpose gives its answers and then its error, as on SWI-Prolog"
 
 # A step reads a space handle out of &self and writes the space it names

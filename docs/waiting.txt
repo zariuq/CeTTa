@@ -14,7 +14,7 @@ to it.
     (whenever FIRING)     a firing each time it can happen
     (choose FIRING ...)   one firing now, of the first alternative that can happen
     (else FIRING BODY)    the same, or else BODY
-    (par PROCESS ...)     each PROCESS by itself, side by side
+    (par PROCESS ...)     each PROCESS by itself
     (waiting SPACE)       the rules that wait at SPACE, as a space
 
 FIRING is a transform or (choose FIRING ...).
@@ -39,14 +39,18 @@ go to, and waits there.
 One of several
 --------------
 
-The first alternative that can happen wins, and in the same step the others are
-gone.  So one reply is taken where two come, and nothing of an alternative that is
-not chosen is evaluated.
+The first alternative that can happen wins, in the order in which they are written,
+and in the same step the others are gone.  So one reply is taken where two come.  A
+question in an alternative that is not chosen may have been asked; what would have
+followed from it is never evaluated.
 
     !(await (choose (transform &desk (take (done $x)) (println! (finished $x)))
                     (transform &desk (take stop) (println! stopped))))
     !(add-atom &desk stop)                ; prints stopped
     !(add-atom &desk (done 1))            ; stays: nobody waits for it now
+
+Where something may come without end, write before it what must not be missed, like
+the stop of a server.
 
 A function can make an alternative.  It returns it quoted:
 
@@ -69,23 +73,27 @@ request, and its answer can go to a space, where it is an atom like any other.
                          (println! (request $id is done)))))   ; prints (request 1 is done)
 
 (io:submit REQUEST SPACE) answers at once.  When the request is done, SPACE gets
-(io:event ID ANSWER), once, whether a rule waits for it or not.  What cannot be begun
+(io:event ID ANSWER), once, whether a rule waits for it or not.  It gets it when rules
+have their turns (below), so not before the current top-level expression is done.
+What cannot be begun
 for no fault of the program's, a process that does not start or a folder that is not
 there, is told in the same place: (io:event ID (io:refused WHY)).
 
 (io:cancel ID SPACE) ends the request, or takes its answer back if nobody has taken it;
-where somebody has, it says (io:unknown ID).  (io:forward ID SPACE) sends the answer to
-SPACE instead, as long as it has neither been read nor come to a space.
+where somebody has, or where the answer goes elsewhere, it says (io:unknown ID).
+(io:forward ID SPACE) sends the answer to SPACE instead, as long as it has neither been
+read nor come to a space.
 
 A SPACE that refuses the answer, as one whose head io:event is sealed does, makes an
 error of the turn in which it came (Errors).  Nothing is lost: io:wait still reads it,
 and io:forward sends it elsewhere.
 
 A transaction that has to start again begins its requests once.  Their answers go where
-it said when it has ended.  One that fails undoes what it wrote, not what it has begun.
+it said when it has ended.  One that fails undoes what it wrote and where it sent answers
+on, not what it has begun: that is answered where it was asked for.
 
-Side by side
-------------
+Processes
+---------
 
 What a process finds for somebody it makes an atom of.  A rule can join several:
 
@@ -93,6 +101,12 @@ What a process finds for somebody it makes an atom of.  A rule can join several:
           (let $y (* 4 4) (add-atom &desk (part b $y))))
     !(await (transform &desk (, (take (part a $x)) (take (part b $y)))
                        (let $sum (+ $x $y) (println! (sum $sum)))))   ; (sum 25)
+
+PeTTa runs them at the same time as far as it has threads for them (--num-threads), HE
+one after another.  So a process that needs something of another one leaves a rule for
+what is to follow, and does not stay until it sees it.  One that stays while something
+outside is done, as with io:wait or io:sleep, keeps its thread meanwhile; an answer
+that comes to a space needs none.
 
 One at a time
 -------------
@@ -120,8 +134,8 @@ it absent.
 Listing and cancelling
 ----------------------
 
-(waiting SPACE) is a space.  match and get-atoms list its rules, remove-atom cancels
-one, and so does a take:
+(waiting SPACE) is a space.  match and get-atoms list its rules.  A take cancels one,
+and remove-atom does as it does with other atoms: PeTTa's cancels all that fit.
 
     !(await (transform &desk (take (reply $x)) (println! (got $x))))
     !(let $rules (collapse (get-atoms (waiting &desk)))
@@ -134,12 +148,12 @@ So an answer and a cancellation never both win.
 
 A rule waits at the space its first transform names, and a choice is listed at the
 first space it names.  Rules can also be kept in one list, whatever space each waits
-at, and be cancelled together:
+at, and be cancelled in one step:
 
     !(bind! &team (new-space))
     !(add-atom (waiting &team) (await (transform &desk (take (answer $x)) done)))
     !(add-atom (waiting &team) (await (transform &phone (take (answer $x)) done)))
-    !(transform (waiting &team) (take $rule) cancelled)
+    !(transform (waiting &team) (all (take $rule)) cancelled)
 
 What par leaves is listed in (waiting &self) until it begins.
 
@@ -158,6 +172,11 @@ and again when what it had found has ended and holds once more:
 
 What a question (let P E) answers is no part of the choice.
 
+Such a rule sees how things stand when it looks.  What went and came back between two of
+its looks is the same to it as before.  And each look goes through all its choices, the
+old ones too.  Where there are thousands of facts, let what is new come to a space of
+its own and take it there.
+
 When rules have their turns
 ---------------------------
 
@@ -172,27 +191,45 @@ begin.
 Within one expression a rule sees only how things stand at its end.  In a transaction,
 rules that are left or cancelled count when it is committed.
 
-PeTTa gives turns on all the threads the run has (--num-threads), HE on one.  Rules
+PeTTa gives turns on all the threads the run has, HE on one.  Rules
 at one space look one after another, who has waited longest first; those that take
 nothing look together.  On one thread the same rule therefore always takes the same
 atom.  On several, one that is looking just then can take an atom that comes before an
 older rule has had its turn.  What follows from the firings runs side by side, and so
 does all that happens at different spaces.
 
+Of the atoms that fit, a take in PeTTa finds the one that has been there longest.  A space
+of HE's keeps no order, and one atom can wait for ever where others keep coming.  A
+(new-space queue) keeps it, in the profiles extended and ai.
+
 While a rule's question is answered, the others at its space wait.  In PeTTa a rule
 whose question waits for something outside, a request or a process, steps aside
 meanwhile.  A question is asked again each time its rule looks, so what is to happen
 once, printing too, belongs after the firing.
 
+A rule that has looked and not fired rests while everything that kept it from firing is
+still so.  What others change is news wherever the rule has read it.  What its own
+questions change is news for its patterns, where one of them would now find something else
+than it did, and not for its questions.  So a question that draws a number or keeps a log
+is asked once in each look, and one that puts another job in the place of this one is
+followed by a look at that job.  An atom taken out and put back is no news, unless the
+rule has fired for it: it is another atom then, and the rule fires for that one, too.
+But two rules whose questions both change what the other's have read, as two that draw
+numbers from one counter, look again and again.
+Where every question has said yes and the rule still cannot fire, since one of them has
+changed what another had read, the match is tried once more.  If it is spoilt again, the
+rule waits for news from others.
+
 What follows from a firing
 --------------------------
 
-It is evaluated after the step in which the rule fired, and its answers are nobody's.
+It is evaluated after the step in which the rule fired.  An await that can fire at once
+answers what follows, and () where it has to wait.  Later nobody gets the answers.
 
 A rule is code, and a value bound around it becomes part of its text.  It is evaluated
-with the text: what looks like a call and is meant as data goes in as (quote $x).  The
-same holds for rules one looks at in HE, where match evaluates the instance it answers:
-a rule in it is left once more.  There use get-atoms, or answer (quote $rule).
+with the text: what looks like a call and is meant as data, as anything a stranger has
+sent, goes in as (quote $x).  The same holds for rules one looks at in HE, where every
+answer is evaluated: a rule in it is left once more.  There answer (quote $rule).
 
 These names are calls once the library is imported.  A program that does not import it
 keeps them for its own functions and data.
@@ -208,6 +245,11 @@ An error in a question lets nothing fire.  In PeTTa it is raised.  In HE it is a
 and the rule goes on with its other choices.  An await that errs before it has waited
 leaves nothing.
 
+A PeTTa program that has to go on whatever it is sent catches errors in both places:
+
+    (whenever (transform &desk (, (take (tenth $n $back)) (let true (catch (> $n 0))))
+                         (let $answer (catch (/ $n 10)) (add-atom $back $answer))))
+
 In other languages
 ------------------
 
@@ -221,7 +263,8 @@ In other languages
     P | Q                           (par P Q)
     new c in { P }                  (let $c (new-space) P)
 
-A select with a default, as Go has it, is (else (choose A B) DEFAULT).  A channel is a
-space, so a take can pass over messages that do not match, as Erlang's receive does.
+A select with a default, as Go has it, is (else (choose A B) DEFAULT).  Where several can
+happen, those languages may take any, and choose takes the first.  A channel is a space,
+so a take can pass over messages that do not match, as Erlang's receive does.
 One firing can also take several atoms from one space, or from several, and ask that
 something is absent.

@@ -1378,7 +1378,7 @@ typedef struct {
     uint32_t head_destination_arities;
     uint32_t *late_binds;
     uint32_t late_bind_len, late_bind_cap;
-    /* While a let's pattern is lowered: the let (for a let*, the whole),
+    /* While a let's pattern is read: the let (for a let*, the whole),
      * and the bindings a let* evaluates before this one. */
     const Atom *let_scope;
     /* Building the inside of guarded call-free data: its own data
@@ -1874,6 +1874,25 @@ static bool oem_pattern_head_fresh(const OemCompile *compile,
         in_scope -= before;
     }
     return in_body == in_scope;
+}
+
+/* Whether PATTERN, one of compile->let_scope, is data, as a match reads its
+ * pattern: nothing in it is a call. */
+static bool oem_pattern_is_data(const OemCompile *compile, const Atom *pattern,
+                                const PettaPlanNode *plan, uint32_t depth) {
+    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
+        return true;
+    if (depth > OEM_MAX_DEPTH ||
+        (plan && plan->role != PETTA_PLAN_DATA &&
+         !oem_pattern_head_fresh(compile, pattern)))
+        return false;
+    for (CettaExprIndex index = 0u; index < pattern->expr.len; index++) {
+        if (!oem_pattern_is_data(compile, pattern->expr.elems[index],
+                                 plan ? petta_plan_child(plan, index) : NULL,
+                                 depth + 1u))
+            return false;
+    }
+    return true;
 }
 
 static bool oem_lower_pattern(OemCompile *compile, Atom *pattern,
@@ -3508,6 +3527,13 @@ static bool oem_build_control(OemCompile *compile, Atom *expr,
     if (!argument_plan)
         return oem_build_host(compile, expr, plan, depth,
                               "control without a plan", out);
+    /* The threads that run a group end the others at the answer that is enough,
+     * and only they can: here a group is one goal, over when each branch is. */
+    if (head == g_builtin_syms.once && argument->kind == ATOM_EXPR &&
+        argument->expr.len == 2u &&
+        atom_is_symbol_id(argument->expr.elems[0], g_builtin_syms.hyperpose))
+        return oem_build_host(compile, expr, plan, depth,
+                              "one answer of a group", out);
     if (head == g_builtin_syms.collapse || head == g_builtin_syms.once) {
         bool ok = oem_build_local_control(
             compile,
@@ -5039,10 +5065,10 @@ static bool oem_build_match(OemCompile *compile, Atom *expr,
     const PettaPlanNode *template_plan = plan ? petta_plan_child(plan, 3u)
                                               : NULL;
     /* `(match S Q[$x] (let P $x B))`, $x occurring nowhere else in the
-     * equation: the let unifies P with the atom's part at $x, as matching Q
-     * with P there does, so the pattern reads P and the template is B.  The
-     * reference evaluation (cetta_native_query_enabled) reads the equation
-     * as written. */
+     * equation and P data: the let unifies P with the atom's part at $x, as
+     * matching Q with P there does, so the pattern reads P and the template
+     * is B.  The reference evaluation (cetta_native_query_enabled) reads the
+     * equation as written. */
     if (cetta_native_query_enabled() &&
         template->kind == ATOM_EXPR && template->expr.len == 4u &&
         template_plan &&
@@ -5055,13 +5081,17 @@ static bool oem_build_match(OemCompile *compile, Atom *expr,
             arena_init_detached(&compile->program->atoms);
             compile->program->atoms_ready = true;
         }
-        Atom *refined =
-            oem_var_occurrences(pattern, var, 0u) == 1u &&
-                    oem_var_occurrences(compile->lhs, var, 0u) +
-                            oem_var_occurrences(compile->rhs, var, 0u) == 2u
-                ? oem_var_substitute(&compile->program->atoms, pattern, var,
-                                     template->expr.elems[1])
-                : NULL;
+        compile->let_scope = template;
+        bool folds = oem_var_occurrences(pattern, var, 0u) == 1u &&
+            oem_var_occurrences(compile->lhs, var, 0u) +
+                    oem_var_occurrences(compile->rhs, var, 0u) == 2u &&
+            oem_pattern_is_data(compile, template->expr.elems[1],
+                                petta_plan_child(template_plan, 1u), 0u);
+        compile->let_scope = NULL;
+        Atom *refined = folds
+            ? oem_var_substitute(&compile->program->atoms, pattern, var,
+                                 template->expr.elems[1])
+            : NULL;
         if (refined) {
             pattern = refined;
             template = template->expr.elems[3];
@@ -13602,6 +13632,10 @@ static Atom *oem_match_goal(CettaOpenEquationCursor *cursor, Arena *arena,
         pattern = atom_expr(arena, items, (CettaExprLen)count + 1u);
     }
     Atom *head = atom_symbol_id(arena, point ? g_builtin_syms.match_at_point : g_builtin_syms.match);
+    /* The goal has no plan to say that the space is a value by now. */
+    if (reference && reference->kind == ATOM_EXPR &&
+        !petta_space_expression_is_algebra(reference))
+        reference = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), reference);
     if (!pattern || !reference || !success || !head)
         return NULL;
     *pc = end;

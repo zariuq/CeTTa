@@ -1082,11 +1082,6 @@ not; the checker does not consult those. Changes to an overlay's base
 dependencies can conservatively invalidate the grant. Returning to the
 unchanged issuing Space after trying another one is allowed.
 
-(world:space WORLD) gives the owner the facts as a space, and
-(port:space PORT) those of a port. Everybody who has it can read it and
-wait at it, in every language of the program (docs/languages.txt); only
-commits write it. add-atom and take answer ReadOnlySpace.
-
 The premise concerns closed syntax. Bind a required live fact to a
 read or take in the rule itself. The owner chooses which premise
 licenses which action; a proof does not establish that choice for

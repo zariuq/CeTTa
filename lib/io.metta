@@ -124,7 +124,7 @@
 ; are two calls: a transaction that starts again does the second again, and not the first.
 (= (io:submit $request $space)
    (case (__cetta_lib_io_submit $request $space)
-     (((io:pending $id) (let $told (__cetta_lib_io_address $id $space) (io:pending $id)))
+     (((io:pending $id) (let $told (__cetta_lib_io_address (io:pending $id) $space) (io:pending $id)))
       ($other $other))))
 
 (= (io:poll)
@@ -385,12 +385,9 @@
       ((Error $source $reason) (io:failed))
       ($other (io:failed)))))
 
-; () once the milliseconds have passed; other requests go on meanwhile.
+; () once the milliseconds have passed; other requests go on meanwhile, and it waits for none.
 (: io:sleep (-> Number %Undefined%))
 (= (io:sleep $milliseconds)
-   (case (io:submit (timer:after $milliseconds))
-     (((io:pending $id)
-       (case (io:wait $id (+ $milliseconds 60000))
-         (((io:event $received $rung) ())
-          ($late $late))))
+   (case (io:wait-ready (io:ids) $milliseconds)
+     (((io:idle) ())
       ($refused $refused))))

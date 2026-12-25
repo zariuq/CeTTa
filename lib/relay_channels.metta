@@ -39,11 +39,6 @@
 (= (port:history (Port $world $schema $label $request))
    (world:history $world))
 
-; What the port holds, as a space: a rule of any language of the program can
-; wait there for the reply. Only a commit writes it.
-(= (port:space (Port $world $schema $label $request))
-   (world:space $world))
-
 ; Delivery consumes Waiting. The receiving continuation is checked in
 ; the same module. It produces another program; it runs no other handler.
 (= (port:continue $schema $Q $R $A $q $k $reply)

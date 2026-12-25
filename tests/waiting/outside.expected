@@ -9,6 +9,8 @@
 (two ((io:event 3 (timer:fired 0)) (io:event 4 (timer:fired 0))))
 (read-already (io:unknown 5))
 (all-taken (3 4))
+(cancelled-elsewhere (io:unknown 6) and-there ())
+(waits-to-be-read (io:unknown 7) (io:event 7 (timer:fired 0)))
 (refused "file-watch directory is unavailable")
 (hundred-answers)
 (a-timer-was-heard)

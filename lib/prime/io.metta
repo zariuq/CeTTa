@@ -129,7 +129,7 @@
 (= (io:submit $request $space)
    (function (case (__cetta_lib_io_submit $request $space)
      (((io:pending $id)
-       (chain (eval (__cetta_lib_io_address $id $space)) $told (return (io:pending $id))))
+       (chain (eval (__cetta_lib_io_address (io:pending $id) $space)) $told (return (io:pending $id))))
       ($other (return $other)))){$id $told $other}))
 
 (= (io:poll)
@@ -394,12 +394,9 @@
       ((Error $source $reason) (return (io:failed)))
       ($other (return (io:failed))))){$received $outcome $source $reason $other}))
 
-; () once the milliseconds have passed; other requests go on meanwhile.
+; () once the milliseconds have passed; other requests go on meanwhile, and it waits for none.
 (: io:sleep (-> Number %Undefined%))
 (= (io:sleep $milliseconds)
-   (function (case (io:submit (timer:after $milliseconds))
-     (((io:pending $id)
-       (case (io:wait $id (+ $milliseconds 60000))
-         (((io:event $received $rung) (return ()))
-          ($late (return $late)))))
-      ($refused (return $refused)))){$id $received $rung $late $refused}))
+   (function (case (io:wait-ready (io:ids) $milliseconds)
+     (((io:idle) (return ()))
+      ($refused (return $refused)))){$refused}))

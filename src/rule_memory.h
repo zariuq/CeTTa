@@ -45,7 +45,8 @@ typedef struct {
     size_t len, cap;
     struct RuleFiring *tried;     /* has not happened yet */
     uint64_t looks, matches;      /* how many there have been */
-    uint64_t turn;                /* the first look of this turn */
+    uint64_t turn;                /* the first look of this turn, */
+    uint64_t gone;                /* and how many copies had left before it */
     RuleRead *reads;              /* of the match, that of the rule itself first */
     uint32_t read_cap;
     uint32_t arm;                 /* the alternative it tries */
@@ -54,8 +55,9 @@ typedef struct {
 /* The rule has its turn. */
 void rule_memory_turn(RuleMemory *memory);
 /* The turn has gone through everything there is, and so what it has not met has
- * ended. */
-void rule_memory_looked(RuleMemory *memory);
+ * ended.  Whether something that it has met has ended since: an atom like the one
+ * that has left may be there. */
+bool rule_memory_looked(RuleMemory *memory);
 /* The search for matches begins, or begins again. */
 void rule_memory_look(RuleMemory *memory);
 /* The next match is tried; what is new of it stays so however many answers it

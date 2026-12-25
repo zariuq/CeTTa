@@ -4117,6 +4117,8 @@ static void space_replay_continue(Space *s, const SpaceReplay *replay) {
 }
 
 bool space_replay_onto(Space *s, const SpaceReplay *replay) {
+    /* What the step has read there it has asked for already. */
+    CETTA_LOOK_COVER(asked);
     CETTA_SCOPED_SPACE_WRITE(replaying, s);
     /* What happens to its rows here is the outcome of the writes. */
     struct SpaceJournal *own = cetta_guard_alone(&s->guard) && replay->steps
@@ -15299,7 +15301,6 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->kind = SPACE_KIND_ATOM;
     s->strict = false;
     s->dense_from_first = false;
-    s->read_only = false;
     s->order = NULL;
     s->map_index = NULL;
     s->map_policy = (uint8_t)SPACE_MAP_REFUSE;
@@ -22240,7 +22241,7 @@ void registry_follow(Registry *r, const Registry *source) {
  * of them gives them (space_look_name_given). */
 static void registry_name_changed(Registry *r, SymbolId key) {
     registry_revision_advance(r);
-    if (!r->shared)
+    if (!r->shared && !r->adopts)
         space_look_name_changed(registry_subject(r), key);
 }
 
