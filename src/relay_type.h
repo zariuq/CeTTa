@@ -30,7 +30,7 @@ typedef struct RelayDeclaration {
 
 struct TmProgram;
 struct RelayAdmission;
-void relay_admission_free(struct RelayAdmission *admission);
+void relay_admission_release(struct RelayAdmission *admission);
 
 /* Check syntax without executing it. A NULL expected type requests synthesis.
  * For a conversion request supply two terms and their common type. */

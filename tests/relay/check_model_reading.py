@@ -26,7 +26,7 @@ def check(binary, src, *expected):
 def transport(binary):
     path = Path("langdef/relay/ModelObservations.module")
     code = compile_sources(binary, [("T", path, "Example")])["T"]
-    top = f"""!(import! &self relay_theory)
+    top = f"""!(import! &self theory)
 !(bind! &code {json.dumps(code)})
 """
     worlds = '("Original") ("Image") ("Smaller")'

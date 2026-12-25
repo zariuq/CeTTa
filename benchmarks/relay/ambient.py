@@ -32,7 +32,7 @@ def main():
         samples = {route: [] for route in queries}
         for rep in range(args.repeat):
             for route in list(queries)[::1 if rep % 2 == 0 else -1]:
-                source = "!(import! &self relay_sets)\n"
+                source = "!(import! &self set)\n"
                 for x in [n, n+1]:
                     source += "!" + queries[route].replace("X", ordinal(x)).replace("Y", ordinal(n)) + "\n"
                 samples[route].append(measure(binary, source, "[()]\n[True]\n[False]\n"))

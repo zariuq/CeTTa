@@ -1,9 +1,9 @@
 ; Interpret a replayed derivation in premise order. Resolve the rule
 ; labels in the selected image, including shared declarations. Step
 ; positions start at 1; inference ordinals start at 0.
-!(import! &self relay)
-!(import! &self relay_theory)
-!(import! &self relay_evidence)
+!(import! &self relay (reverse))
+!(import! &self theory)
+!(import-as! &self evidence ev)
 
 (= (article:rules $name)
    (reverse (foldl-atom (theory:forms $name) () $seq $r

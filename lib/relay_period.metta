@@ -1,5 +1,9 @@
-!(import! &self relay_stream)
-!(import! &self relay_observed_types)
+!(import! &self stream)
+!(import! &self stream (Stream))
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (is?))
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
 
 ; Finite evidence for one productive deterministic stream. A head repeat
 ; is not a loop: the entire normalized unfolding must recur, with at

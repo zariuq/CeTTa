@@ -1,3 +1,6 @@
+!(import! &self clauses (eq))
+!(import! &self observed-types (is?))
+
 ; Consented names an ordering property, not evidence of actual consent.
 ; What to see in a plan: does it act before it has asked? does it ask?
 (= (see done) (Sees False False))

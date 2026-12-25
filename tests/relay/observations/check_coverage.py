@@ -1,7 +1,8 @@
 """An empty prefix and a complete absence certificate are different."""
 from runner import exact, example
 
-exact("ranked tables", """!(import! &self relay_detector)
+exact("ranked tables", """!(import! &self clauses (eq))
+!(import! &self detect)
 (= (switch $lo $hi)
     (detect:ask rev1 (Signature ((c 0) (s 1)) ())
       (quote (((Pos (eq (s (s $x)) $x))) ((Neg (eq (s $x) $x)))))
@@ -33,7 +34,8 @@ exact("ranked tables", """!(import! &self relay_detector)
     "[(Outside interval)]",
 ])
 
-exact("reachable states", """!(import! &self relay_detector)
+exact("reachable states", """!(import-as! &self finite-memory mem)
+!(import! &self detect)
 (= (scan z) even)
 (= (scan (s even)) odd)
 (= (scan (s odd)) even)

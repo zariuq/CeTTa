@@ -14,11 +14,11 @@ def articles():
     fixtures = {
         "inquiry.metta": ("Nat", "Inquiry", "Rose", "Level"),
         "forest.metta": ("Forest",),
-        "relay_vectors": ("Vec", "End"),
-        "relay_lists": ("List",),
-        "relay_stream": ("Stream",),
-        "relay_effects": ("Program",),
-        "relay_course": ("AtMost",),
+        "vectors": ("vectors::Vec", "vectors::End"),
+        "lists": ("lists::List",),
+        "stream": ("stream::Stream",),
+        "effects": ("effects::Program",),
+        "course": ("course::AtMost",),
     }
     for source, names in fixtures.items():
         with Engine(language="relay") as e:
@@ -84,18 +84,18 @@ def main():
         command = [*command, "--material"]
     checks, escapes = [], []
     with Engine(language="relay") as e:
-        e.import_("relay_port_paths")
-        occurrence, = e.eval("(type:induction Occurs)").to_python()
+        e.import_("occurs")
+        occurrence, = e.eval("(type:induction occurs::Occurs)").to_python()
     for packet in [*articles(), panel(), occurrence]:
         checks.append(("original", packet, "Established"))
-        if packet[1] == Symbol("Stream"):
+        if packet[1] == Symbol("stream::Stream"):
             op, key, (d, n, (pi, small, _), cs) = packet
             other = op, key, (d, n, (pi, small, small), cs)
             checks.append(("lowered-sort", other, "Outside" if args.material else "Established"))
-        if packet[1] == Symbol("Program"):
+        if packet[1] == Symbol("effects::Program"):
             op, key, (d, n, kind, (cs, *ctors)) = packet
             ask, body, positions = ctors[-1]
-            assert ask == Symbol("AskFor")
+            assert ask == Symbol("effects::AskFor")
             # Substitute the result type A for Q in the request slot.
             # The binder typing R q no longer has the right argument.
             pi, domain_q, (_, domain_r, (_, domain_a, (_, q, k))) = body
@@ -131,9 +131,9 @@ def main():
             if result[-1] != Symbol("IllScopedTerm") or reader.invocations != initial:
                 raise AssertionError(("escape", str(result)[-250:]))
             counts["IllScopedTerm"] += 1
-        e.import_("relay_vectors")
-        vec = e.eval(f'(conv:induction host:induction "{authority}" Vec)').to_python()[0]
-        if vec[:2] != (Symbol("Paths"), Symbol("Vec")) or vec[2][2][0][-1] != Symbol("Established"):
+        e.import_("vectors")
+        vec = e.eval(f'(conversion:induction host:induction "{authority}" vectors:Vec)').to_python()[0]
+        if vec[:2] != (Symbol("Paths"), Symbol("vectors::Vec")) or vec[2][2][0][-1] != Symbol("Established"):
             raise AssertionError(vec)
         print("PASS", authority, "induction articles:", dict(counts), "and live Vec review")
 

@@ -1,4 +1,6 @@
 ; Additional packets for the independent reader. Load occurrences.metta first.
+!(import! &self formation)
+!(import! &self lists (List))
 (= (ask-path $m $p $t)
    (family:packet $m Occurs $p $t (path:infer $m $p)))
 !(ask-path &s &left &type)
@@ -19,7 +21,7 @@
 !(ask-path &alt (quote (first-at Nat zero (gap Nat))) (quote (Occurs Nat zero (cons Nat zero (gap Nat)))))
 !(ask-path &alt &left &type)
 
-!(import! &self relay_vectors)
+!(import! &self vectors (Cons Nil Vec))
 !(bind! &v (math:freeze))
 !(let $p (quote (Cons (List Nat) zero (nil Nat) (Nil (List Nat))))
     (family:packet &v Vec $p (quote (Vec (List Nat) (succ zero))) (family:infer &v Vec $p 60000)))

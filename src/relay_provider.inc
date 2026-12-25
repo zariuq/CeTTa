@@ -12,7 +12,7 @@ static bool relay_enter_provider(TmMachine *m, TmBranch *b, Atom *call) {
     b->provider = provider;
     b->code = NULL;
     b->value = NULL;
-    m->escaped_locals = true;
+    if (atom_has_vars(call)) m->escaped_locals = true;
     CettaInvocation invocation = {.head = binding_value_from_atom(call->expr.elems[0]),
         .supplied = {.atoms = call->expr.elems + 1, .count = call->expr.len - 1}};
     CettaEvalCompletion status = CETTA_EVAL_COMPLETE;

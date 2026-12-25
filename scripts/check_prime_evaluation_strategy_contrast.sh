@@ -13,9 +13,9 @@ run_case() {
     local expected="$EXAMPLES/${source%.metta}.${lane}.expected"
     local actual status=0 expected_status=0
 
-    # Extended directives report an incomplete answer stream explicitly.
-    # Prime keeps its local residual-judgment observation.
-    if [[ "$lane" == extended && "$source" == evaluation_strategy_divergence.metta ]]; then
+    # An HE directive that runs out of its budget reports an incomplete answer
+    # stream.  Prime keeps its local residual-judgment observation.
+    if [[ "$lane" != prime && "$source" == evaluation_strategy_divergence.metta ]]; then
         expected_status=1
     fi
 

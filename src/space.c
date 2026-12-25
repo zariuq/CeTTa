@@ -19379,6 +19379,7 @@ bool registry_try_init(Registry *r) {
     r->len = 0;
     r->word_len = 0;
     r->space_spelled_len = 0;
+    r->binds_values = false;
     r->cap = (uint32_t)(sizeof(r->inline_entries) /
                         sizeof(r->inline_entries[0]));
     r->name_keys = name_key_table_new(32u);
@@ -19411,6 +19412,7 @@ void registry_free(Registry *r) {
     r->len = 0;
     r->word_len = 0;
     r->space_spelled_len = 0;
+    r->binds_values = false;
     r->cap = (uint32_t)(sizeof(r->inline_entries) /
                         sizeof(r->inline_entries[0]));
     r->name_keys = NULL;
@@ -19521,6 +19523,11 @@ static bool registry_ensure_capacity(Registry *r, uint32_t min_needed) {
 }
 
 static void registry_publish_entry(Registry *r, uint32_t existing, SymbolId key, NameId name, Atom *value) {
+    const char *spelling = key != SYMBOL_ID_NONE ? symbol_bytes(g_symbols, key) : NULL;
+    bool word = spelling && spelling[0] != '&';
+    if (!word && (!value || value->kind != ATOM_GROUNDED ||
+                  value->ground.gkind != GV_SPACE))
+        r->binds_values = true;
     if (existing != UINT32_MAX) {
         r->entries[existing].value = value;
         return;
@@ -19528,13 +19535,10 @@ static void registry_publish_entry(Registry *r, uint32_t existing, SymbolId key,
     r->entries[r->len] = (RegistryEntry){ .key = key, .name_id = name, .value = value };
     registry_index_insert(r, r->len);
     r->len++;
-    if (key != SYMBOL_ID_NONE) {
-        const char *spelling = symbol_bytes(g_symbols, key);
-        if (spelling[0] != '&')
-            r->word_len++;
-        else if (strncmp(spelling, "&space(", 7u) == 0)
-            r->space_spelled_len++;
-    }
+    if (word)
+        r->word_len++;
+    else if (spelling && strncmp(spelling, "&space(", 7u) == 0)
+        r->space_spelled_len++;
 }
 
 static bool registry_reserve_bindings(Registry *r, uint32_t extra) {

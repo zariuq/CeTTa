@@ -48,7 +48,7 @@ def joint_tests():
             yield "wrong-projection", material(changed), "Unresolved"
             head, n, (tag, row, _) = material(article)
             yield "other-source", (head, n, (tag, row, changed)), "Conflict"
-        if article[1] == Symbol("Stream"):
+        if article[1] == Symbol("stream::Stream"):
             op, key, (d, n, (pi, small, _), cs) = article
             yield "lowered-sort", material((op, key, (d, n, (pi, small, small), cs))), "TooLarge"
 
@@ -123,7 +123,7 @@ def mixed_tests(e):
 
 
 def program_tests(e):
-    e.import_("relay_effects")
+    e.eval("(import! &self effects (AskFor Program Return))")
     _, row = e.eval("(formation:paths (formation:source (quote (Program))))").to_python()[0]
     # The answer is itself evidence. Pass it on instead of discarding it.
     params = "Nat (fn q Nat (Id Nat q q)) (Id Nat zero zero)"
@@ -209,19 +209,20 @@ def revision_tests(e):
 
 def computed_fields():
     with Engine(language="relay") as e:
-        e.import_("relay_formation")
-        e.import_("relay_binary_depth")
+        e.import_("formation")
+        e.eval("(import! &self depth)")
+        e.eval("(import! &self depth (Depth Halvings half halve halves small-one small-zero))")
         ds, = e.eval("(formation:paths (formation:source (quote (halves half Depth Halvings))))").to_python()
         _, pair, pick, depth, pending = ds
         yield "applied reference", packet(ds[1:], budget=512), "Formed"
         yield "computed index", packet([pair, pick, depth[1], pending[1]], budget=512), "Formed"
 
         def change(t, fn):
-            if t == (Symbol("Ref"), Symbol("half")):
+            if t == quote(e, "(Ref half)"):
                 return fn
             return tuple(change(x, fn) for x in t) if isinstance(t, tuple) else t
 
-        for fn in (Symbol("half"), (Symbol("Ref"), Symbol("halves"))):
+        for fn in (quote(e, "half"), quote(e, "(Ref halves)")):
             report = change(depth[2], fn)
             if report == depth[2]:
                 raise AssertionError("index reference not found")
@@ -276,7 +277,7 @@ def computed_fields():
         tag, n, rest, count, trace = work
         if tag != Symbol("Prefix") or rest != quote(e, "(succ " * 16 + "zero" + ")" * 16):
             raise AssertionError(work)
-        result = Symbol("Halvings"), n, rest, count
+        result = quote(e, "Halvings"), n, rest, count
         rows = using(row=pending)
         cost = (8 + 6 * 65) + (8 + 6 * 32)
         yield "paused", member(rows, trace, result, cost), "MaterialMember"
@@ -302,6 +303,7 @@ def coupled_edits():
     # move independently. Expected answers come from integer arithmetic.
     with Engine(language="relay") as e:
         e.load(ROOT / "examples/relay/measurement_revision.metta")
+        e.import_("formation")
         for sender, si in (("one", 1), ("two", 2)):
             for receiver, ri in (("one", 1), ("two", 2)):
                 block, = e.eval(f"""(let (Answers ($all))
@@ -321,8 +323,9 @@ def coupled_edits():
 
 def indexed_by_lists():
     with Engine(language="relay") as e:
-        e.import_("relay_formation")
-        e.import_("relay_port_paths")
+        e.import_("formation")
+        e.eval("(import! &self lists (List cons nil))")
+        e.eval("(import! &self occurs (Occurs))")
         block, = e.eval("(formation:paths (formation:source (quote (List Occurs))))").to_python()
         _, first, second = block
         joint = Symbol("MaterialFamily"), 256
@@ -399,7 +402,8 @@ def main():
         if live[:2] != (Symbol("Audited"), "formation") or live[2][0][-1] != Symbol("Checked"):
             raise AssertionError(live)
         material_ask = '(formation:material host:formation "formation" 128 Program)'
-        e.import_("relay_port_paths")
+        e.eval("(import! &self lists (List))")
+        e.eval("(import! &self occurs (Occurs))")
         indexed = '(formation:material host:formation "formation" 256 (After List Occurs))'
         seen, = e.eval(indexed).to_python()
         if seen[:2] != (Symbol("Audited"), "formation") or seen[2][0][-1] != Symbol("MaterialFamily"):
@@ -407,7 +411,7 @@ def main():
         live, = e.eval(material_ask).to_python()
         if live[:2] != (Symbol("Audited"), "formation") or live[2][0][-1] != Symbol("MaterialFamily"):
             raise AssertionError(live)
-        e.import_("relay_binary_depth")
+        e.eval("(import! &self depth (Depth half halve halves small-one))")
         proof_ask = """(formation:member host:formation "formation" 512
           (Using 1000 (halves half Depth)) 26 (quote (halve (succ zero) zero small-one))
           (quote (Depth (succ (succ (succ zero))) (succ zero))))"""

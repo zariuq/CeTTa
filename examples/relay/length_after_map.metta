@@ -1,7 +1,9 @@
 ; The same equations serve as a live function and as the source of
 ; the induction program. The recursive call is on the tail at length k.
-!(import! &self relay_family_equations)
-!(import! &self relay_formation)
+!(import-as! &self family-equations ind)
+!(import! &self formation (kernel:review-in))
+!(import! &self level)
+!(import-as! &self equations eqs)
 !(bind! &vec (module:install (quote (Source (Record (: Vec (Inductive 1 (Pi A (Sort 0) (Pi n Nat (Sort 0)))
      (Constructors
        (Nil (Pi A (Sort 0) (Vec A zero)))
@@ -57,7 +59,6 @@
 ; A station can report twice. Build the vector only from a completed
 ; enumeration of natural-valued readings. A new reading can change the
 ; survey while the theorem about the retained vector is unchanged.
-!(import! &self relay_levels)
 (= (survey:record (Readings $n $xs) $x)
    (let $item (foldl-atom (range-atom 0 $x) zero $k $i (succ $k))
       (Readings (succ $n) (Cons Nat $n $item $xs))))

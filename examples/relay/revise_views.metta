@@ -1,5 +1,6 @@
 ; The same report can have a finite source and a self-containing one.
-!(import! &self relay_view_revision)
+!(import! &self set)
+!(import! &self graph)
 !(bind! &seen (set:observe (Picture 0 ((1) (2) ())) 2))
 !(bind! &models (set:self-worlds &seen))
 !(let (Undecided (Absent $a) (Present $b)) &models

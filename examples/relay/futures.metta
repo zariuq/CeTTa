@@ -1,7 +1,7 @@
 ; Looking one step into a box, all we know is that it isn't empty.
 ; The next look may find only an empty child, only a nonempty child,
 ; or both. The third possibility was invisible on the first look.
-!(import! &self relay_extensions)
+!(import! &self set)
 (= (loop-view $d) (Picture 0 ((0))))
 (= (short-view $d) (Picture 0 ((1) ())))
 (= (split-view $d) (Picture 0 ((1 2) () (2))))

@@ -1,6 +1,6 @@
 ; Two observations of an inquiry at horizon k+1. The caller needs a
 ; sample with a witness at that horizon. The right reply is at k.
-!(import! &self relay_inspection)
+!(import! &self inspect)
 !(bind! &base (module:install (quote (Source
     (Record (: Inquiry (Inductive 1 (Pi A (Sort 0) (Pi n Nat (Sort 0)))
        (Constructors

@@ -1,5 +1,5 @@
-!(import! &self relay_synthesis)
-!(import! &self relay_compact)
+!(import! &self theory)
+!(import! &self set)
 
 ; Being able to mention a term does not license a membership law.
 !(theory:check Compact (quote (denotes (Collect (fn x (Both (In x (Union (PairSet EmptySet (Collect (fn y (Same y y))))))

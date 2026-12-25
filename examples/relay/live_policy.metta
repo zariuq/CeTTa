@@ -1,4 +1,6 @@
-!(import! &self relay_gates)
+!(import! &self policy)
+!(import! &self policy (pass veto Vote))
+!(import! &self lists (cons nil))
 ; Both the policy and the outgoing record use the same request.
 (: Request (Inductive 0 (Sort 0) (Constructors (draft Request) (send Request))))
 (: review (Definition (Pi x Request Vote) (fn x pass)))

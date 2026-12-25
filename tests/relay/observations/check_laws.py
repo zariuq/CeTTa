@@ -64,7 +64,12 @@ if __name__ == "__main__":
                 for _ in range(rng.randrange(1, 3))]
         text = w.source().replace(f"see{k} ()))", "see%d (quote (%s))))" % (k, " ".join(
             f"((Pos (eq {lib.show(l)} {lib.show(r)})))" for l, r in laws)))
-        source = f'!(import! &self relay_observed_types)\n{text}\n!(lawful? (w{k}))\n!(respects? (w{k}) f{k})\n'
+        source = f"""!(import! &self clauses (eq))
+!(import! &self observed-types (is? lawful? respects?))
+{text}
+!(lawful? (w{k}))
+!(respects? (w{k}) f{k})
+"""
         lines = [x[1:-1] for x in lib.run(source, 2, 15, label=f"world {k}", incomplete=True)]
         small = [x for xs in lib.values(w.cons, 5).values() for x in xs][:40]
         for f, line in zip([None, f"f{k}"], lines):

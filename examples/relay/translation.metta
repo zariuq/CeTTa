@@ -1,6 +1,7 @@
 ; Competing interpretations of one message. The offset is an explicit
 ; policy, not evidence that the underlying instruments really agree.
-!(import! &self relay_views)
+!(import! &self view)
+!(import-as! &self mathematics math)
 (: answer (Definition Nat zero))
 !(bind! &initial (math:freeze))
 !(remove-atom &self (quote (: answer (Definition Nat zero))))

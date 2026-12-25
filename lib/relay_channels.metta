@@ -1,5 +1,4 @@
-!(import! &self relay_math)
-!(import! &self relay_effects)
+!(import! &self effects (AskFor Program))
 
 ; Keep the owner and continuation on the receiving side. A delegate
 ; receives only the right to publish one particular checked reply.

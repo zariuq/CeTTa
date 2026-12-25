@@ -32,15 +32,19 @@
        (((List:GroupedSums $sums) $sums)
         ($other (let $fallback-sums (list:group-sums-number-reference $items)
                   $fallback-sums))))))
+; The sums are bound and returned by their variable, so a caller's type demand
+; meets the sums themselves: HE checks a let's body at the type the let is
+; expected at, where map-atom's declared range Expression meets only Expression.
 (= (list:group-sums-number-reference $entries)
    (let* (($all-keys (map-atom $entries $entry (car-atom $entry)))
-          ($keys (unique-atom $all-keys)))
-     (map-atom $keys $key
-       (let* (($keyed (filter-atom $entries $entry
-                        (let $entry-key (car-atom $entry) (== $entry-key $key))))
-              ($amount (foldl-atom $keyed 0 $total $entry
-                         (let $value (index-atom $entry 1) (+ $total $value)))))
-         ($key $amount)))))
+          ($keys (unique-atom $all-keys))
+          ($sums (map-atom $keys $key
+                   (let* (($keyed (filter-atom $entries $entry
+                                    (let $entry-key (car-atom $entry) (== $entry-key $key))))
+                          ($amount (foldl-atom $keyed 0 $total $entry
+                                     (let $value (index-atom $entry 1) (+ $total $value)))))
+                     ($key $amount)))))
+     $sums))
 
 ; Stable first-matching-key encoding. Codes retain every occurrence; keys
 ; follow first introduction, and firsts records each key's source position.

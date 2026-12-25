@@ -1,4 +1,4 @@
-!(import! &self relay_paths)
+!(import! &self formation (kernel:lift kernel:review))
 
 ; A type, a value of that type, and an operation on it move together.
 (: Family (Definition (Sort 2) Nat))

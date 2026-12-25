@@ -1,7 +1,8 @@
 ; Addressed pure gate decisions. A positive or negative result here
 ; conveys no authority for an external action. A closed-world decision
 ; algorithm must not turn a missing rule or an exhausted search into a vote.
-!(import! &self relay_lists)
+!(import! &self lists (cons List nil))
+!(import! &self identity (cong sym trans))
 
 (: Vote (Inductive 0 (Sort 0) (Constructors (pass Vote) (veto Vote))))
 

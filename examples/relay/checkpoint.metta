@@ -1,6 +1,6 @@
 ; The source and a saved computation have distinct images. Restore the
 ; latter without repeating earlier answers or entering the caller's theory.
-!(import! &self relay_image)
+!(import! &self image)
 !(bind! &m (module:install (source:read metta "(= (ints $n) (amb $n (ints (+ $n 1))))")))
 !(bind! &s (module:search &m (quote (ints 10))))
 !(take &s 3 200)

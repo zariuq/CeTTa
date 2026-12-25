@@ -248,7 +248,7 @@ Atom *abt_bind(const AbtSignature *signature, Arena *arena,
 Atom *abt_print(const AbtSignature *signature, Arena *arena, Atom *term);
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
 
-/* Expand a surface binder into ABTBind at its point of scope entry. Return
+/* Expand a written binder into ABTBind at its point of scope entry. Return
  * the original node when it is ordinary syntax. This keeps shadowing and
  * signature validation in the same iterative reader for every notation.
  * The expansion depends on the node and the context alone: a node that is
@@ -259,9 +259,20 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
 
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term);
+/* Terms outside all binders that a caller has seen before: in scope and free
+ * of external notation. A term made from such parts is read without walking
+ * through them again. LEARN reports each term that a scan finds to be one. */
+typedef struct {
+    bool (*known)(void *context, const Atom *term);
+    void (*learn)(void *context, const Atom *term);
+    void *context;
+} AbtScopeMemo;
+bool abt_scope_check_with(const AbtSignature *signature, Atom *term,
+                          const AbtScopeMemo *memo);
 /* Matching accepts parsed notation or, when that does not parse,
  * the original well-scoped operand. Never accept a free index. */
-Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term);
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term,
+                          const AbtScopeMemo *memo);
 bool abt_alpha_eq(Atom *left, Atom *right);
 
 bool abt_is_op(SymbolId id);

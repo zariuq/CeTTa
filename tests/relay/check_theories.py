@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from relay_theories import compile_sources
 
-IMPORT = "!(import! &self relay_ambient_proofs)\n!(import! &self relay_synthesis)\n"
+IMPORT = "!(import! &self theory)\n"
 QUESTIONS = (ROOT / "tests/relay/theory_cases.metta").read_text()
 CORE = 30
 COUNTS = {"Shared": 12, "Common": 16, "Foundation": 17, "Aczel": 19,
@@ -162,7 +162,7 @@ def positive_implications(binary):
     rows += [(form(3), form(3)) for _ in range(24)]
     n = 0
     for start in range(0, len(rows), 10):
-        script, expected = ["!(import! &self relay_descriptions)"], []
+        script, expected = ["!(import! &self compact)"], []
         for (a, x), (b, y) in rows[start:start+10]:
             script.append(f"""!(let* (($x (quote (Collect (fn x {a}))))
                           ($y (quote (Collect (fn x {b}))))
@@ -284,8 +284,9 @@ def synthesis(binary):
 
 def constructor_readings(binary):
     return check(binary, """
-!(import! &self relay_binary_depth)
-!(import! &self relay_family)
+!(import! &self depth (Depth halve small-one small-zero))
+!(import-as! &self mathematics math)
+!(import! &self family)
 !(bind! &m (math:freeze))
 !(family:show (family:infer &m Depth small-one 60000))
 !(family:show (family:infer &m (quote (Depth)) small-one 60000))
@@ -297,7 +298,7 @@ def constructor_readings(binary):
 !(family:show (family:infer &m Depth (quote (halve (succ zero) zero $u)) 60000))
 !(family:show (family:infer &m Depth (quote (halve (succ zero) zero (Build FirstRow NoFields))) 60000))
 !(family:show (family:infer &m Depth (quote (halve (succ zero) zero (small-one))) 60000))
-""", '"small-one : (Depth 1 0)"', "(Outside constructor)", "(Outside names)", "(Outside empty)",
+""", '"depth::small-one : (depth::Depth 1 0)"', "(Outside constructor)", "(Outside names)", "(Outside empty)",
                  "(NotSelected (Missing) ())", "(NotDerived Dependent)", "(Pending budget)",
                  "(Outside open)", "(Outside ground)", "(Outside ground)")
 
@@ -306,7 +307,8 @@ def two_readings(binary):
     # Both verdicts refer to exactly the same term and expected type.
     # A native conversion judgment need not preserve a reduction path.
     script = QUESTIONS + """
-!(import! &self relay_judgments)
+!(import! &self judgment)
+!(import-as! &self mathematics math)
 !(bind! &m (math:freeze))
 (= (reading-status $result)
     (case $result
@@ -331,6 +333,7 @@ def two_readings(binary):
 def set_readings(binary):
     readings = (ROOT / "tests/relay/reading_cases.metta").read_text()
     n = check(binary, readings + """
+!(import! &self theory)
 !(let* ((($q $f $m $u) (reading:requests))
         ($art (theory:article (theory:derive HOTG $q 5000)))
         ($read (reading:replay $q $art 5000))
@@ -351,7 +354,7 @@ def set_readings(binary):
           "(SetInduction)", "(NotDerived HOTG)", "(Pending budget)",
           "(Unmapped Reflexive)", "(NotDerived HOTG)")
     return n + check(binary, """
-!(import! &self relay_set_reading)
+!(import! &self theory)
 !(map-atom (quote (        (checks (fn f (Pi k Nat (App (fn y Nat (Id Nat y y)) k)) zero)
                 (Pi f (Pi k Nat (Id Nat k k)) Nat))
         (checks (Ann (App (fn x Nat Nat) zero) zero) Nat)
@@ -415,7 +418,8 @@ def dependencies(binary):
 
 def domains(binary):
     return check(binary, """
-!(import! &self relay_watch_price)
+!(import! &self theory)
+!(import! &self watch)
 !(bind! &id (quote (simpleHas (fn x Nat x) (Pi n Nat Nat))))
 !(bind! &term (watch:invoice))
 !(bind! &step (watch:law (watch:upfront) &term))
@@ -438,7 +442,7 @@ def rule_profiles(binary):
     n = 0
     for name in COUNTS:
         n += check(binary, QUESTIONS + f"""
-!(import! &self relay_article)
+!(import! &self article)
 !(let $name {name}
    (foldl-atom (across $name) True $ok $q
      (let* (($plain (theory:article (theory:derive $name $q 60000)))

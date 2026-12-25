@@ -1,6 +1,8 @@
 ; Multiplication returns a function whose body uses both a helper
 ; and the recursive computation. Keep the module when passing it on.
-!(import! &self relay_linked_method)
+!(import! &self link)
+!(import-as! &self equations eqs)
+!(import-as! &self affine aff)
 !(bind! &doc (quote (Source
   (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
   (Record (= (rec.plus zero) (fn x Nat x)))

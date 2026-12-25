@@ -1,4 +1,4 @@
-!(import! &self relay_history)
+!(import! &self history)
 !(bind! &cell (world:recorded (quote ((Cross lit dark) (Cross dark lit) (Face lit)))))
 !(bind! &negate (world:grant &cell
    (quote (Rule (, (take (Face $x)) (read (Cross $x $y))) (Face $y)))))

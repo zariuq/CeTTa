@@ -1,6 +1,6 @@
 ; A candidate t-ISA lowering for one class of signed bounds tests.
 ; v0 is the frame. The signed index enters in v1, the result leaves v2.
-!(import! &self relay_numerals)
+!(import! &self nat)
 (= (index:lower $fn)
    (case (scope:generalize $fn)
      (((Contextual 0 (fn i (if (< i 0) 0 (if (< i $n) 1 0))))

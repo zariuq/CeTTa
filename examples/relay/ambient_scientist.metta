@@ -1,6 +1,8 @@
 ; A lab has two models of a regulator. With only the membership
 ; relation visible, a fixed point and a two-phase oscillation agree.
-!(import! &self relay_perspectives)
+!(import! &self set)
+!(import! &self vectors (Cons Nil Vec))
+!(import! &self graph)
 !(bind! &lab (new-space))
 !(graph:sort &lab Phase)
 !(graph:role &lab Phase advances Phase bag)
@@ -29,7 +31,6 @@
 
 ; Retain the answer as a typed vector AND an inspectable material
 ; object. Reconstruct the vector from membership, not the original term.
-!(import! &self relay_material_vectors)
 !(bind! &readings
     (let* (($x (== (temperature &lab fixed) warm))
            ($y (== (temperature &lab a) warm)))

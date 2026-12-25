@@ -1,7 +1,10 @@
 ; Addition after a recursive copy of n agrees with direct addition.
 ; For a variable n, the copy is stuck. Prove agreement by carrying the
 ; previous path through successor, not by comparing example results.
-!(import! &self relay_linked_method)
+!(import! &self link)
+!(import! &self formation (kernel:review-in))
+!(import-as! &self equations eqs)
+!(import-as! &self affine aff)
 !(bind! &doc (quote (Source
   (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
   (Record (= (rec.plus zero $x) $x))
@@ -46,7 +49,6 @@
 
 ; Compare the returned syntax to the checked program at every later
 ; argument. An answer alone would not justify this step.
-!(import! &self relay_formation)
 !(bind! &twice (let (Answers ($f)) (module:query &m
     (quote (rec.times (succ (succ zero))))) $f))
 !(bind! &fast (link:prepare &m rec.times (Depth 2)))

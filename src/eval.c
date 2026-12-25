@@ -22952,25 +22952,6 @@ static const char *string_like_atom(Atom *atom) {
     return NULL;
 }
 
-/* import-as!'s prefix names a namespace.  One trailing colon is the
- * separator itself, so `mg` and `mg:` are the same prefix. */
-static bool import_as_prefix_spelling(Atom *atom, char *out, size_t size) {
-    const char *name = string_like_atom(atom);
-    size_t len = name ? strlen(name) : 0u;
-    if (len && name[len - 1u] == ':')
-        len--;
-    if (len == 0u || len >= size)
-        return false;
-    for (size_t i = 0u; i < len; i++) {
-        unsigned char c = (unsigned char)name[i];
-        if (c <= ' ' || c == '(' || c == ')' || c == '"')
-            return false;
-    }
-    memcpy(out, name, len);
-    out[len] = '\0';
-    return true;
-}
-
 typedef enum {
     ORDERED_SPACE_NONE, ORDERED_SPACE_PEEK, ORDERED_SPACE_POP,
     ORDERED_SPACE_GET, ORDERED_SPACE_TRUNCATE,
@@ -60247,7 +60228,11 @@ static bool petta_eval_machine_admits_root(
             petta_eval_machine_relational_subject(expression);
         SymbolId relation_head =
             atom_head_symbol_id(relational_subject);
+        /* Prime reads a bound name as its value wherever it demands one: in
+         * an argument, in an equation and in stored data.  The machine reads
+         * the name itself, except where an operation takes a space. */
         if (fuel >= 0 ||
+            (g_registry && g_registry->binds_values) ||
             prime_need_receipt_observer_requested() ||
             relation_head == SYMBOL_ID_NONE ||
             space_head_declares_type(space, relation_head) ||
@@ -67854,8 +67839,8 @@ static __attribute__((noinline, cold)) EvalImportStep eval_import_form(
         return EVAL_IMPORT_ANSWERED;
     }
     if (import_as &&
-        !import_as_prefix_spelling(expr_arg(atom, 2), import_prefix,
-                                   sizeof(import_prefix))) {
+        !cetta_library_import_as_prefix(expr_arg(atom, 2), import_prefix,
+                                        sizeof(import_prefix))) {
         outcome_set_add(os,
             atom_error(a, atom,
                        atom_symbol(a, "import-as! expects a prefix name")),

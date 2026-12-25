@@ -1,7 +1,7 @@
 ; An investigation supplies its children in response to a query.
 ; The first component of the response is their common horizon.
-!(import! &self relay_family_equations)
-!(import! &self relay_formation)
+!(import-as! &self family-equations ind)
+!(import! &self formation (kernel:review-in))
 !(bind! &base (module:install (quote (Source
    (Record (: Investigation (Inductive 1 (Pi A (Sort 0) (Pi horizon Nat (Sort 0)))
   (Constructors

@@ -1,7 +1,7 @@
 ; Two compatible changes of scale. Keep exactly the same family
 ; declaration and word, and ask about both the root and its child.
-!(import! &self relay_family)
-!(import! &self relay_numerals)
+!(import! &self family)
+!(import! &self nat)
 
 (= (scale $offset)
     (case $offset

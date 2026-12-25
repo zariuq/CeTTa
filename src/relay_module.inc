@@ -43,14 +43,12 @@ static Atom *relay_install(TmMachine *m, Atom *document) {
         relay_module_drop(p);
         return err;
     }
-    if (program->math_declarations) {
-        RelayJudgment check = relay_judge(program, a, &m->episode,
-                                          atom_unit(a), NULL, NULL, RELAY_SYNTHESIZE);
-        if (check.outcome != CETTA_NIK_OUTCOME_ESTABLISHED) {
-            relay_module_drop(p);
-            if (check.outcome == CETTA_NIK_OUTCOME_INCOMPLETE) return NULL;
-            return atom_expr2(a, atom_symbol(a, "Unadmitted"), atom_symbol(a, check.reason));
-        }
+    RelayJudgment check = relay_judge(program, a, &m->episode,
+                                      atom_unit(a), NULL, NULL, RELAY_SYNTHESIZE);
+    if (check.outcome != CETTA_NIK_OUTCOME_ESTABLISHED) {
+        relay_module_drop(p);
+        if (check.outcome == CETTA_NIK_OUTCOME_INCOMPLETE) return NULL;
+        return atom_expr2(a, atom_symbol(a, "Unadmitted"), atom_symbol(a, check.reason));
     }
     tm_program_retain(program);
     p->program = program;

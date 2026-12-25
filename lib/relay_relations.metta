@@ -1,7 +1,7 @@
 ; An ordered table of natural-number pairs. The root has one port
 ; per occurrence; membership forgets order and duplicate ports.
-!(import! &self relay_sets)
-!(import! &self relay_numerals)
+!(import! &self set)
+!(import-as! &self evidence ev)
 
 (= (relation:bound $pairs)
    (if (and (ev:closed $pairs) (== (get-metatype $pairs) Expression))

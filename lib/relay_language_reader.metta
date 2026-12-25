@@ -1,5 +1,6 @@
 ; Compile an authored syntax entirely from the supplied module text.
-!(import! &self lib_module)
+!(import-as! &self lib_module module)
+!(import! &self langdef)
 (= (reader:compile $ns $name $start $module-source)
    (let* (($reader (langdef:load-baked-parser "module-core-reader"))
           ($module (module:read-text $reader $ns $module-source))

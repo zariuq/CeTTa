@@ -14,7 +14,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/support"))
 import check_atp_superposition as atp
 
-HEADER = """!(import! &self relay_mixed)
+HEADER = """!(import! &self relay (reverse))
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
+!(import-as! &self saturation gc)
+!(import! &self mixed)
 !(bind! &sig (quote (Signature ((f 1) (g 1) (a 0) (b 0)) ((p 1) (q 2) (t 1) (r 1)))))
 """
 QUIET = ("--quiet",)
@@ -78,8 +82,10 @@ def exchange(r):
             raise AssertionError(f"search did not return a proof for {name}")
         # Relay reads the original TPTP separately. Preserve the submitted
         # occurrence order and variable scopes, including vanishing variables.
-        src = f"""!(import! &self relay_mixed)
-!(import! &self relay_cnf)
+        src = f"""!(import-as! &self clause-check check)
+!(import! &self mixed)
+!(import! &self cnf)
+!(import-as! &self lib_tptp tptp)
 !(bind! &reader (tptp:open-reader strict))
 !(bind! &problem (cnf:problem &reader {json.dumps(path.read_text())}))
 !(bind! &query (quote {atp.display(target)}))
@@ -172,7 +178,7 @@ def edits(r):
 !(bind! &tail (quote (Line (Resolve 2 0 1 0) (Contextual 0 ()))))
 !(bind! &first (quote (Line (Factor 0 0 0) (Contextual 1 (lam ((Pos (p (idx 0)))))))))
 !(bind! &lines (&first &tail))
-!(import! &self relay_receipts)
+!(import-as! &self receipts proof)
 !(bind! &r (proof:admit))
 !(bind! &p (quote (Refl (succ zero))))
 !(bind! &T (quote (Id Nat (succ zero) (succ zero))))
@@ -239,7 +245,7 @@ def edits(r):
             "(Imported ((Line (Super either 0 0 forward 1 0 (1 1)) (Contextual 0 ((Pos (p (g a)))))) "
             "(Line (Resolve 3 0 2 0) (Contextual 0 ()))) 4)",
             *["(Rejected input)"] * 4, "(Outside article)", args=QUIET)
-    r.check("""!(import! &self relay_mixed)
+    r.check("""!(import! &self mixed)
 !(bind! &sig (quote (Signature ((f 1) (g 1) (a 0) (b 0)) ((p 1)))))
 !(bind! &roots (quote (((Pos (p (g $x)))) ((Neg (p $x)) (Pos (p (f $x)))))))
 !(bind! &prefix (let (Extended $p $c) (mixed:submit &sig &roots () (Resolve 0 0 1 0)) $p))
@@ -263,7 +269,7 @@ def example(r):
      (mixed:replay &sig &roots &lines 6 (Article $src (refutes ("Start") ("Conclude" ("Z"))) $proof) 5000000))
 """
     r.check(source,
-            "(Opening ((Line (Super decreasing 0 0 forward 1 0 (1)) (Contextual 0 ((Neg (p (g a))) (Pos (t a)))))) (Contextual 0 (Instance ((Neg (p (g a))) (Pos (t a))) ((a) ()) (((Pos (eq (f a) (g a))) (Pos (t a))) ((Neg (p (f a))))))))",
+            "(Opening ((Line (Super decreasing 0 0 forward 1 0 (1)) (Contextual 0 ((Neg (p (g a))) (Pos (t a)))))) (Contextual 0 (Instance ((Neg (p (g a))) (Pos (t a))) ((a) ()) (((Pos (clauses::eq (f a) (g a))) (Pos (t a))) ((Neg (p (f a))))))))",
             "Incomplete",
             "(Paused after-one)",
             "(Discharged (Contextual 0 ((Neg (p (g a))))) (Line (Resolve 4 1 3 0) (Contextual 0 ((Neg (p (g a)))))))",

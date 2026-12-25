@@ -1,7 +1,12 @@
 ; Attach typed positions to ranked ports of a graph.
-!(import! &self relay_occurs)
-!(import! &self relay_graph)
-!(import! &self relay_relations)
+!(import-as! &self occurs hop)
+!(import! &self occurs (Occurs position-of))
+!(import! &self relation)
+!(import! &self relay (answers reverse))
+!(import! &self nat)
+!(import! &self lists (cons nil))
+!(import-as! &self evidence ev)
+!(import! &self set)
 
 ; A snapshot is one query of an existing graph. Rank is local to
 ; (source,role); two identical target values can have distinct ranks.

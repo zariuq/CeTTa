@@ -1,12 +1,17 @@
 ; One route through a checked client, relative to a family of
 ; admissible responses. No enumeration of alternative routes.
-!(import! &self relay_sessions)
-!(import! &self relay_channels)
-!(import! &self relay_pattern)
-!(import! &self relay_numerals)
-!(import! &self relay_direction)
-!(import! &self relay_empty)
-!(import! &self relay_occurs)
+!(import! &self session)
+!(import! &self session (Access PathResult record-one))
+!(import! &self port)
+!(import! &self pattern)
+!(import! &self nat)
+!(import! &self direction (Direction Left Right))
+!(import! &self empty (Void))
+!(import-as! &self occurs hop)
+!(import! &self occurs (Occurs position-of))
+!(import! &self lists (cons List nil))
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self results (AllResults))
 
 (: turn-type (Definition
    (Pi L (Sort 0) (Pi B (Sort 0) (Pi d Direction (Sort 0))))

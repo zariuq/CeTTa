@@ -16,7 +16,7 @@ import subprocess
 
 
 SPLIT = "c06a1af0da17dbf68369fb6f854109464d190e69a0f5cfebb3f970ebdb0f560c"
-CLIENT = """!(import! &self relay_learn)
+CLIENT = """!(import! &self learn)
 (= (forecast $prefix)
    (let $rule (learn:discover $prefix 4)
       (case $rule

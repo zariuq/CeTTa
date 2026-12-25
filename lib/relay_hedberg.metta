@@ -1,4 +1,5 @@
-!(import! &self relay_identity)
+!(import! &self identity (cong sym trans))
+!(import! &self empty (Void))
 
 ; Invert a path and follow it by the same path. This is path induction,
 ; not an assumption that all loops at the endpoint are trivial.
@@ -46,7 +47,6 @@
              (App (App c y) p) (App (App c y) q) constant)
           (Ref straightens A x c y q))))))))))))
 
-!(import! &self relay_empty)
 (: Decision (Inductive 1 (Pi A (Sort 0) (Sort 0))
    (Constructors
      (Found (Pi A (Sort 0) (Pi reason A (Decision A))))

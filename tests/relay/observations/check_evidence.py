@@ -44,7 +44,9 @@ if __name__ == "__main__":
     counts = {}
     for k in range(worlds):
         w = Single(k, rng)
-        text, asked = ['!(import! &self relay_observed_evidence)', w.source()], []
+        text = ["""!(import! &self observed-types (is?))
+!(import! &self observed-evidence (prove-subtype prove-typed))""", w.source()]
+        asked = []
         for _ in range(3):
             s, t = w.random_type(2, False), w.random_type(2, False)
             f = f"f{k}" if rng.random() < .75 else None

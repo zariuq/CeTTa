@@ -1,6 +1,6 @@
 ; Finite positive justifications. Distinct choice occurrences have
 ; distinct derivations; premises within one support are idempotent.
-!(import! &self relay)
+!(import! &self relay (answers))
 
 (= (ev:has $s $x)
    (foldl-atom $s False $ok $y (or $ok (== $x $y))))

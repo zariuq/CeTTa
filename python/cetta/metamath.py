@@ -44,7 +44,7 @@ class Metamath:
         self.timeout = timeout
         self.documents = {}
         self.invocations = 0
-        engine.import_("relay_metamath")
+        engine.import_("metamath")
         self.handle = engine.register_callback(name, Callback(self._check, 1))
 
     def grant(self, data):
@@ -77,4 +77,4 @@ class Metamath:
         return (Symbol("CheckedBy"), self.identity, key, verdict)
 
     def verify(self, engine, key):
-        return engine.call("mm:verified", self.handle, self.identity, key)
+        return engine.call("metamath:verified", self.handle, self.identity, key)

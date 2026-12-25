@@ -1,7 +1,7 @@
 ; A finite screen for the unary class language in relay_sets.
 ; All parameters to set:screen are closed views at the same depth.
 ; A hit is not a joint witness, even for an intersection.
-!(import! &self relay_perspectives)
+!(import-as! &self evidence ev)
 
 (= (set:fits-stage $v $n)
    (if (set:shadow? $v) (== $n (index-atom $v 1)) False))

@@ -1,7 +1,7 @@
 ; The same equations serve as a live function and as the source of
 ; the induction program. The recursive call is on the tail at length k.
-!(import! &self relay_family_equations)
-!(import! &self relay_formation)
+!(import-as! &self family-equations ind)
+!(import! &self formation (kernel:review-in))
 !(bind! &vec (module:install (quote (Source (Record (: Vec (Inductive 1 (Pi A (Sort 0) (Pi n Nat (Sort 0)))
      (Constructors
        (Nil (Pi A (Sort 0) (Vec A zero)))

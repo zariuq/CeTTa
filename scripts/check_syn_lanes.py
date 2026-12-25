@@ -157,7 +157,7 @@ def check_he_reflection_unchanged(cetta: Path) -> int:
         "he": '[(Error (parse "&@(agent zar)") ParseFailed)]',
         "he-compat": "[&@]",
         "extended": '[(Error (parse "&@(agent zar)") ParseFailed)]',
-        "he-dtt": '[(Error (parse "&@(agent zar)") ParseFailed)]',
+        "he-dtt": "[&@]",
     }
     arguments = (
         "-e", '!(parse "A")',

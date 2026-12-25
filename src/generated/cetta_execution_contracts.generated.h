@@ -2,7 +2,7 @@
 #define CETTA_EXECUTION_CONTRACTS_GENERATED_H
 
 /* Generated from lib/gslt_execution_contracts.metta.
- * Source SHA-256: 175be5d2e486db55ea08f34dd121b1ed3f3305d5790e909e0e7b02a127de1aee
+ * Source SHA-256: a00b0a16dfcaea886f91c1232031b9291278151690a8f07dff6bb2cfe968c644
  */
 
 #include <stdbool.h>

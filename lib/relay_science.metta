@@ -3,7 +3,7 @@
 ; Only compare likelihood counts after verifying the same positive number
 ; of tickets at every reachable step. Priors are equal. Candidate experiments
 ; are action words, ordered first by length and then by canonical syntax.
-!(import! &self relay)
+!(import! &self relay (answers length))
 
 (= (traces $model $state $word)
    (case $word

@@ -1,4 +1,6 @@
-!(import! &self relay_saturation)
+!(import-as! &self saturation gc)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
 ; One equality depends on a second literal. Select two jobs by age,
 ; then resume the saved search using the weight policy.
 !(bind! &sig (quote (Signature ((f 1) (g 1) (a 0) (b 0)) ((p 1) (q 2) (t 1) (r 1)))))

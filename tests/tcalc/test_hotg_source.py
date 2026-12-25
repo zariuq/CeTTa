@@ -103,7 +103,8 @@ def check_definition_identity(binary, env, dialects, records):
             call = "!(mg:tcalc)"
             expected = '(tcalc:refused "initial guest theory")'
         for dialect in dialects:
-            check(binary, selected, dialect, "!(import! &self tcalc)\n" + call, expected)
+            names = "!(import! &self tcalc (mg:tcalc))\n" if dialect == "relay" else ""
+            check(binary, selected, dialect, "!(import! &self tcalc)\n" + names + call, expected)
 
 
 def main():
@@ -121,6 +122,7 @@ def main():
         for dialect in dialects:
             code, inputs = program, []
             if dialect == "relay":
+                code = code.replace("!(import! &self megalodon)", "!(import-as! &self megalodon mg)")
                 for key, path in (("current", SOURCE), ("oracle", records)):
                     code = code.replace(json.dumps(str(path)), "&" + key)
                     inputs.extend(["--relay-input", key, str(path)])

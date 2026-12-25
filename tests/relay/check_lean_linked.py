@@ -31,12 +31,14 @@ def check(binary, row, reverse, held):
                    f"(Record (= (rec.mix (succ $k) $x) {step}))"]
     if reverse:
         clauses.reverse()
-    source = [f"""!(import! &self relay_linked_method)
+    source = [f"""!(import-as! &self equations eqs)
+        !(import-as! &self affine aff)
+        !(import! &self link)
         !(bind! &m (eqs:install (quote (Source {HELPERS}
             (Record (: rec.mix (Pi n Nat (Pi m Nat Nat))))
             {' '.join(clauses)}))))
         !(let (Linked $entries) (link:summary &m) (link:find $entries rec.mix))"""]
-    expected = ["[()]", "[()]"]
+    expected = ["[()]"]*4
     declined = decision == "-"
     if declined:
         expected.append("<declined>")
@@ -62,8 +64,8 @@ def check(binary, row, reverse, held):
     proc = subprocess.run([binary, "--lang", "relay", "-e", "\n".join(source)],
                           cwd=ROOT, capture_output=True, text=True, timeout=30, check=True)
     got = proc.stdout.splitlines()
-    if declined and got[2:3] in (["[NotTranslation]"], ["[Nonlinear]"], ["[Outside]"]):
-        got[2] = "<declined>"
+    if declined and got[4:5] in (["[NotTranslation]"], ["[Nonlinear]"], ["[Outside]"]):
+        got[4] = "<declined>"
     if proc.stderr or got != expected:
         raise AssertionError((row, reverse, held, expected, got, proc.stderr))
     return 2*len(points) if not declined else 0
@@ -77,7 +79,8 @@ def cutoff(binary, d):
         body = "(succ $k)"
         for _ in range(layers):
             body = f"(rec.pred {body} $b)"
-        source = [f"""!(import! &self relay_linked_method)
+        source = [f"""!(import-as! &self equations eqs)
+          !(import! &self link)
           !(bind! &m (eqs:install (quote (Source
             (Record (: rec.pred (Pi n Nat (Pi m Nat Nat))))
             (Record (= (rec.pred zero $x) zero))
@@ -86,7 +89,7 @@ def cutoff(binary, d):
             (Record (= (rec.strip zero $x) zero))
             (Record (= (rec.strip (succ $k) $b) {body}))))))
           !(link:prepare &m rec.strip 2)"""]
-        expected = ["[()]", "[()]", "[Outside]"]
+        expected = ["[()]", "[()]", "[()]", "[Outside]"]
         for n in range(d + 2):
             for head in ("rec.strip", "Ref rec.strip"):
                 source.append(f"!(module:query &m (quote ({head} {numeral(n)} {numeral(n%3)})))")

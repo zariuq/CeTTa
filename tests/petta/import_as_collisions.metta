@@ -26,3 +26,14 @@
 !(collapse (match &self (note $x) $x))
 !(remove-atom &self (note t:other))
 !(collapse (match &self (note $x) $x))
+; A definition uses the names a prefix gives, called, quoted or passed on;
+; only the names it defines are its own.
+(= (both $x) (u:quad (t:twice $x)))
+!(both 3)
+(= (code $x) (quote (t:twice $x)))
+!(code 3)
+(= (apply-to $f $x) ($f $x))
+!(apply-to t:twice 5)
+!(add-atom &self (= (thrice $x) (+ $x (t:twice $x))))
+!(thrice 2)
+!(catch (add-atom &self (= (u:quad $x) (t:twice $x))))

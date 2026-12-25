@@ -1,5 +1,9 @@
 ; Withdraw occurrence zero, not every copy of the same words.
-!(import! &self relay_support)
+!(import! &self why)
+!(import-as! &self clauses cl)
+!(import! &self mixed)
+!(import-as! &self model-reading reading)
+!(import! &self observe)
 !(bind! &s (quote (Signature ((a 0)) ((p 1) (q 1)))))
 !(bind! &r (quote (((Pos (p a))) ((Neg (p $x)) (Pos (q $x))) ((Pos (p a))))))
 !(bind! &q (observe:ask one &s &r () Entails (Pos (q a))))

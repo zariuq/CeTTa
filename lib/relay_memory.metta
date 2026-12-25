@@ -1,4 +1,9 @@
-!(import! &self relay_observed_types)
+!(import-as! &self observed-types obs)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
+!(import-as! &self finite-model fm)
 
 ; Finite memories for a named set of unary questions. Discovery produces
 ; witnesses. Replay checks reachability, the full constructor square, every

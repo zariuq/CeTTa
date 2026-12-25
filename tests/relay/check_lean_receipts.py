@@ -58,7 +58,10 @@ def main():
     parser.add_argument("--lean-command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    opening = "!(import! &self relay_receipts) !(bind! &rules (proof:admit)) "
+    opening = """!(import-as! &self inference il)
+        !(import-as! &self receipts proof)
+        !(bind! &rules (proof:admit))
+        """
     decl = execute(binary, opening + "!(inference:source &rules)")[-1]
     batch, expected = [], []
     for term, ty in cases():

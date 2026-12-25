@@ -8,17 +8,21 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def occurrences(r):
     source = (ROOT / "examples/relay/occurrences.metta").read_text()
-    expected = ('"(first-at Nat 0 (cons Nat 0 (nil Nat))) : (Occurs Nat 0 (cons Nat 0 (cons Nat 0 (nil Nat))))"',
-                '"(past-one Nat 0 0 (cons Nat 0 (nil Nat)) (first-at Nat 0 (nil Nat))) : '
-                '(Occurs Nat 0 (cons Nat 0 (cons Nat 0 (nil Nat))))"',
+    one = "(lists::cons Nat 0 (lists::nil Nat))"
+    goal = f"(occurs::Occurs Nat 0 (lists::cons Nat 0 {one}))"
+    expected = (f'"(occurs::first-at Nat 0 {one}) : {goal}"',
+                f'"(occurs::past-one Nat 0 0 {one} (occurs::first-at Nat 0 (lists::nil Nat))) : {goal}"',
                 "(Position 0)", "(Position 1)", "(Published 1 1 (1 1) (1 1))",
                 "(At Evidence Checked)", "(At NotDerived Rejected)",
                 "(Revised (Position 0) (At Evidence Checked) (Withdrawn (0 1 1)))")
     r.check(source, *expected, args=("--quiet",))
 
     r.check("""
-!(import! &self relay_port_paths)
-!(import! &self relay_family)
+!(import! &self lists (cons List nil))
+!(import! &self occurs (first-at Occurs))
+!(import-as! &self mathematics math)
+!(import! &self formation)
+!(import! &self family)
 !(bind! &s (math:freeze))
 !(bind! &left (quote (first-at Nat zero (cons Nat zero (nil Nat)))))
 !(bind! &type (quote (Occurs Nat zero (cons Nat zero (cons Nat zero (nil Nat))))))
@@ -39,16 +43,20 @@ def occurrences(r):
 !(let (FamilyRead $ids (Readings $q (Evidence $id $goal $old $assignments) $native))
         (family:infer &s Occurs &left 60000)
    (family:show (family:replay &alt Occurs &left &type $old 60000)))
-""", "True", "(Outside family)", "(NotSelected (Occurs List) (List Occurs))",
-            '"(cons (List Nat) (cons Nat 0 (nil Nat)) (nil (List Nat))) : (List (List Nat))"',
+""", "True", "(Outside family)", "(NotSelected (occurs::Occurs lists::List) (lists::List occurs::Occurs))",
+            f'"(lists::cons (lists::List Nat) {one} (lists::nil (lists::List Nat))) : '
+            '(lists::List (lists::List Nat))"',
             "(Pending budget)", "(NotDerived Dependent)",
-            '"(first-at Nat 0 (gap Nat)) : (Occurs Nat 0 (cons Nat 0 (gap Nat)))"',
+            '"(occurs::first-at Nat 0 (gap Nat)) : (occurs::Occurs Nat 0 (lists::cons Nat 0 (gap Nat)))"',
             "(Outside ground)", "(Read (Native Checked) (Transform Rejected))", args=("--quiet",))
 
+    listed = ('"(lists::cons (vectors::Vec Nat 0) (vectors::Nil Nat) (lists::nil (vectors::Vec Nat 0))) : '
+              '(lists::List (vectors::Vec Nat 0))"')
     r.check("""
-!(import! &self relay_vectors)
-!(import! &self relay_port_paths)
-!(import! &self relay_family)
+!(import! &self vectors (Cons Nil Vec))
+!(import! &self lists (cons List nil))
+!(import-as! &self mathematics math)
+!(import! &self family)
 !(bind! &v (math:freeze))
 !(family:show (family:infer &v Vec (quote (Cons Nat zero zero (Nil Nat))) 60000))
 !(family:show (family:infer &v Vec (quote (Cons Nat (succ zero) zero (Nil Nat))) 60000))
@@ -56,12 +64,10 @@ def occurrences(r):
 !(family:show (family:infer &v (Vec List) (quote (cons (Vec Nat zero) (Nil Nat) (nil (Vec Nat zero)))) 60000))
 !(family:show (family:infer &v Vec (quote (nil Nat)) 60000))
 !(family:show (family:infer &v List (quote (cons (Vec Nat zero) (Nil Nat) (nil (Vec Nat zero)))) 60000))
-""", '"(Cons Nat 0 0 (Nil Nat)) : (Vec Nat 1)"', "(NotDerived Dependent)",
-            '"(Cons (List Nat) 0 (nil Nat) (Nil (List Nat))) : (Vec (List Nat) 1)"',
-            '"(cons (Vec Nat 0) (Nil Nat) (nil (Vec Nat 0))) : (List (Vec Nat 0))"',
-            "(Outside family)",
-            '"(cons (Vec Nat 0) (Nil Nat) (nil (Vec Nat 0))) : (List (Vec Nat 0))"',
-            args=("--quiet",))
+""", '"(vectors::Cons Nat 0 0 (vectors::Nil Nat)) : (vectors::Vec Nat 1)"', "(NotDerived Dependent)",
+            '"(vectors::Cons (lists::List Nat) 0 (lists::nil Nat) (vectors::Nil (lists::List Nat))) : '
+            '(vectors::Vec (lists::List Nat) 1)"',
+            listed, "(Outside family)", listed, args=("--quiet",))
 
     paths(r)
 
@@ -70,8 +76,10 @@ def paths(r):
     # Independent reference: suffixes and positions of plain Python lists.
     # An edit after a selected entry tests more than its value and address.
     base = """
-!(import! &self relay_port_paths)
-!(import! &self relay_family)
+!(import! &self lists (cons nil))
+!(import! &self occurs (first-at Occurs past-one))
+!(import-as! &self mathematics math)
+!(import! &self family)
 !(bind! &m (math:freeze))
 (= (verdict $p $xs)
    (case (family:compare &m Occurs $p $xs 60000)

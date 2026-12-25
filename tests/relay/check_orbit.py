@@ -7,7 +7,7 @@ from conformance import Relay
 
 
 def batch(r, source, expected):
-    r.check("!(import! &self relay_orbit)\n" + source, *expected, args=("--quiet",))
+    r.check("!(import! &self orbit)\n!(import! &self relation)\n" + source, *expected, args=("--quiet",))
 
 
 def controls(r):
@@ -44,7 +44,8 @@ def controls(r):
     # Keep finite enumeration separate from symbolic search. Some instrumented
     # builds take longer than the small-episode timeout for all 90 tables.
     finite = r.execute("""
-!(import! &self relay_finite)
+!(import! &self clauses (eq))
+!(import-as! &self finite-model fm)
 !(bind! &s (quote (Signature ((s 1) (z 0)) ())))
 !(bind! &p (quote (((Neg (eq (s $x) (s $y))) (Pos (eq $x $y))) ((Neg (eq (s $x) z))))))
 !(fm:decide &s &p 500)

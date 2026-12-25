@@ -1,4 +1,3 @@
-!(import! &self relay_proof)
 
 ; An occurrence is a selected subterm, a path for replay, and a
 ; function which plugs a term back into that one position. Paths start

@@ -1,4 +1,4 @@
-!(import! &self relay_formation)
+!(import! &self formation)
 ; Two instruments report numbers, in different units. Only readings
 ; from the named instrument can extend one series.
 (: Instrument (Inductive 0 (Sort 0)

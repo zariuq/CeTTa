@@ -1,5 +1,6 @@
-!(import! &self relay_equation_method)
-!(import! &self relay_numerals)
+!(import-as! &self affine aff)
+!(import! &self nat)
+!(import! &self level)
 
 ; Prices are in logical calls. A source visit includes every recursive
 ; argument. The scan enters once and then visits depths n through zero.

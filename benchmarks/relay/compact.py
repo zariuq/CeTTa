@@ -16,7 +16,10 @@ from normalize import measure
 
 ROOT = Path(__file__).resolve().parents[2]
 
-PRELUDE = """!(import! &self relay_descriptions)
+PRELUDE = """!(import! &self relay (id))
+!(import-as! &self evidence ev)
+!(import! &self set)
+!(import! &self compact)
 (= (bench:prune $xs)
    (foldl-atom $xs () $out $x
      (if (foldl-atom $out False $found $y (if $found True (ev:subset $y $x)))
@@ -81,7 +84,7 @@ def query(size, subject, route):
         odds = [f"(Same y {label(i*2+1)})" for i in range(size)]
         source = f"(Collect (fn y {combine('Either', odds)}))"
     return (PRELUDE + f"!(bench:run {route} (quote {source}) (quote {query}))",
-            f"[()]\n[{subject != 'none'}]\n")
+            "[()]\n"*4 + f"[{subject != 'none'}]\n")
 
 
 def main():

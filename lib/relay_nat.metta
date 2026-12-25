@@ -1,4 +1,7 @@
-!(import! &self relay_hedberg)
+!(import! &self hedberg (decidable-uip DecidableId Decision Excluded Found
+                         UIP))
+!(import! &self identity (cong sym))
+!(import! &self empty (Void))
 
 ; Transport unit across an alleged path between unlike constructors.
 (: at-zero (Definition (Pi k Nat (Sort 0))

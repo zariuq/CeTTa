@@ -1,7 +1,9 @@
 ; Finite synchronous monitors. A state emits a message (a point of a
 ; shared membership graph) and then chooses one of its successors.
 ; A terminal outcome needs an explicit stuttering state, not a missing row.
-!(import! &self relay_perspectives)
+!(import! &self set)
+!(import! &self relay (reverse))
+!(import-as! &self evidence ev)
 
 (= (twin:monitor? $m $letters)
    (case $m

@@ -1,9 +1,9 @@
 ; Ask for the output ports of an authored judgment. Read the conclusion
 ; from the proof (not from pretty-printed names in the answer) and replay
 ; the same proof at the reconstructed Relay question.
-!(import! &self relay)
-!(import! &self relay_theory)
-!(import! &self relay_equations)
+!(import! &self relay (reverse))
+!(import-as! &self equations eqs)
+!(import! &self pattern)
 
 (= (theory:height $l)
    (case $l

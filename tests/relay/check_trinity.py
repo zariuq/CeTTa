@@ -33,7 +33,10 @@ def batch(r, source, pairs, stride=16):
 def lists(r):
     # All ordered tables of at most three rows on two indices and
     # two values. Use the mathematical relation, not the row order.
-    header = "!(import! &self relay_list_graph)\n"
+    header = """!(import! &self lists (append nil onto plain))
+!(import! &self relation)
+!(import-as! &self list-graph seq)
+"""
     probes = []
     for n in range(4):
         for rows in product(list(product(range(2), repeat=2)), repeat=n):
@@ -75,8 +78,8 @@ def binary(r):
             "(Read (Native Checked) (Transform Evidence))",
             "(Read (Native Checked) (Transform Rejected))",
             "(Read (Native Checked) (Transform Evidence))",
-            '"(halve 1 1 (halve 0 0 small-one)) : (Depth 3 2)"',
-            '"(halve 1 0 small-one) : (Depth 3 1)"', args=("--quiet",))
+            '"(depth::halve 1 1 (depth::halve 0 0 depth::small-one)) : (depth::Depth 3 2)"',
+            '"(depth::halve 1 0 depth::small-one) : (depth::Depth 3 1)"', args=("--quiet",))
     r.check((ROOT / "examples/relay/measurement_revision.metta").read_text(),
             "(Scale one one (Root Checked) (OldChild Checked))",
             "(Scale one two (Root NotChecked) (OldChild Checked))",
@@ -84,7 +87,11 @@ def binary(r):
             "(Scale two two (Root Checked) (OldChild NotChecked))", args=("--quiet",))
     # Reference: bit length on integers. Distribute pauses across
     # every halving boundary and test exact preservation of the proof.
-    header = """!(import! &self relay_binary_depth)
+    header = """!(import! &self nat)
+!(import! &self course (at-limit recall))
+!(import! &self depth)
+!(import! &self depth (capped-log Depth depth-agrees depth-from-answer
+                       depth-of floor-log log-explained start-log))
 (= (pause-at $n $t $more)
    (let* (($x (nat:term $n)) ($limit (nat:term $t))
           ($early (depth:resume (depth:start $n) $t))
@@ -117,7 +124,7 @@ def binary(r):
 !(depth:resume (Prefix zero zero (succ zero) (start-log zero)) 0)
 """, "Checked", "Rejected", "Rejected", "Rejected", "Normal",
         "(Invalid budget)", "(Invalid input)",
-        "(Rejected type-mismatch (type:check (start-log zero) (Halvings zero zero (succ zero))))",
+        "(Rejected type-mismatch (type:check (depth::start-log zero) (depth::Halvings zero zero (succ zero))))",
         args=("--quiet",))
 
 
@@ -135,7 +142,11 @@ def signals(r):
         rows.extend([[x], [x, last+3], [first, first+1], [first+2]])
         return first+3, rows
 
-    header = """!(import! &self relay_stream_view)
+    header = """!(import! &self nat)
+!(import! &self stream (Unfold))
+!(import! &self set)
+!(import! &self relation)
+!(import-as! &self stream-view stream)
 (= (emit $x $y)
    (let* (($i (nat:term $x)) ($j (nat:term $y)))
      (quote (Unfold Nat Nat $i (fn state (Pair state $j))))))
@@ -160,7 +171,7 @@ def signals(r):
     batch(r, header, probes, 12)
 
     r.check(header + """
-!(import! &self relay_list_graph)
+!(import-as! &self list-graph seq)
 !(bind! &s (quote (Unfold Nat Nat zero (fn state (Pair state (succ state))))))
 !(bind! &partial (relation:slice ((0 0) (2 2)) 0))
 !(bind! &slice (relation:resume &partial 25))
@@ -209,7 +220,7 @@ def signals(r):
 
 
 def occurrences(r):
-    r.check("""!(import! &self relay_port_paths)
+    r.check("""!(import-as! &self port-paths hop)
 !(bind! &rows (Ports next ((0 1 1) (0 4 1) (0 5 2))))
 !(bind! &p (hop:witness &rows 1))
 !(let (Through $name $row $proof) &p

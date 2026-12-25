@@ -1,4 +1,6 @@
-!(import! &self relay_history)
+!(import! &self history)
+!(import! &self effects (AskFor Choose Fail Return))
+!(import! &self direction (Left Right))
 
 ; Two dependent requests. A read may return a proof only at its index.
 (= (walk-route $key)

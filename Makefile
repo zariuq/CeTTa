@@ -5214,7 +5214,7 @@ test-name-key: $(NAME_KEY_TEST_BIN) $(NAME_KEY_MUTATION_TEST_BIN)
 
 $(PRIME_NEED_TEST_BIN): tests/test_prime_need.c src/prime_need.c src/prime_need.h $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need.c src/prime_need.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need.c src/prime_need.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(TERM_TEST_LDFLAGS)
 
 $(PRIME_CONTEXT_MUTATION_TEST_BIN): tests/test_prime_need.c src/prime_need.c src/prime_need.h $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
@@ -23089,12 +23089,16 @@ test-precise-vocabulary-differential: $(BIN) scripts/check_precise_vocabulary.py
 	@python3 scripts/check_precise_vocabulary.py
 	@python3 tests/support/check_precise_vocabulary_v1.py ./$(BIN) --output runtime/vocabulary-differential-$(BUILD_OBJ_TAG)
 
+# Two tests of lib/egraph.metta write its request (Check DAG); Prime does not
+# run them.
 test-prime-public-judgment-vocabulary:
 	@if rg -n \
 		'prime-judge|PrimeVerdict|show-native-status|\((Synth|Check|Analyze|Convert|Form|Refine|May|Must)([[:space:]]|\))' \
 		examples/prime tests/prime tests/prime_02_completion_resources.metta \
 		tests/prime_02_completion_resources.expected tests/support tools \
-		--glob '*.metta' --glob '*.expected' --glob '*.py'; then \
+		--glob '*.metta' --glob '*.expected' --glob '*.py' \
+		--glob '!tests/support/check_equality_proofs.py' \
+		--glob '!tests/support/check_atp_matrices.py'; then \
 		echo 'FAIL: retired Prime executable judgment vocabulary remains'; \
 		exit 1; \
 	fi
@@ -23704,6 +23708,7 @@ test-prime-relational-plan: $(BIN)
 		exit 1; \
 	fi; \
 	for relational_case in \
+		tests/prime/relational_plan_bound_names.metta \
 		tests/prime/relational_first_demand.metta \
 		tests/prime/typed_bound_head_application.metta \
 		tests/prime/authored_frontier_chaining.metta \
@@ -50253,6 +50258,8 @@ test-relay-observation-campaigns: $(BIN)
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_library.py 100 7
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_laws.py 80 9
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_evidence.py 150 8
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_finite.py 40 4
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_gaps.py 40 5
 
 test-relay-observation-kernel: all
 	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
@@ -50268,6 +50275,10 @@ test-relay-observation-live: all
 	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
 
+.PHONY: test-relay-modules
+test-relay-modules: $(BIN)
+	@python3 -B tests/relay/check_modules.py --binary ./$(BIN)
+
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
 	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
@@ -50281,7 +50292,7 @@ test-relay-mixed-stamp: all
 	@test -n "$(RELAY_STAMP)" || { echo "Set RELAY_STAMP to the reviewed STAMP-replay.zip."; exit 2; }
 	@python3 -B tests/relay/check_mixed_stamp.py "$(RELAY_STAMP)"
 
-test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
+test-relay: all test-relay-modules test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_method_replay.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_orbit.py --binary ./$(BIN)

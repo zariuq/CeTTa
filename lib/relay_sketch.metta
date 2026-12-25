@@ -1,7 +1,11 @@
 ; Constructor sketches are data, not equations. Open the complete
 ; result telescope, then recover exactly the slots fixed by the goal.
-!(import! &self relay_family_equations)
-!(import! &self relay_family)
+!(import! &self family-equations (tel:app tel:args tel:head tel:inst
+                                  tel:open tel:spine tel:take))
+!(import! &self family)
+!(import! &self relay (reverse))
+!(import! &self pattern)
+!(import! &self judgment)
 
 (= (sketch:constructor $m $name $key)
    (case (module:query $m (quote (type:induction $name)))

@@ -1,7 +1,8 @@
 ; A saturated model as an ordinary data type. The world is STAMP problem
 ; 1279_203: one constant, one operation, and the three laws that the prover
 ; ended with. The model is infinite; its image modulo 11 is the table.
-!(import! &self relay_observed_types)
+!(import! &self observed-types (apart? example is? lawful? same?))
+!(import! &self clauses (eq))
 (= (residue a) 1)
 (= (residue (m $x $y)) (% (+ $x (* 7 $y)) 11))
 (= (Nine $r) (== $r 9))

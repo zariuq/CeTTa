@@ -195,6 +195,12 @@ typedef struct CettaLibraryContext {
     bool nik_runtime_mutex_ready;
     struct CettaNikRuntimeV1 *nik_runtime;
     struct CettaTmettaRuntime *tmetta_runtime;
+    /* The modules a Relay program has met (relay_modules.inc), and of a
+     * pending import!, which its next import takes, the names it lists and
+     * whether it is a line of a text. */
+    struct CettaRelayModules *relay_modules;
+    Atom *import_names;
+    bool import_line;
     pthread_mutex_t parser_cache_mutex;
     bool parser_cache_mutex_ready;
     struct CettaAuthoredParserV1 *parser_cache;
@@ -477,6 +483,39 @@ bool cetta_library_import_module(CettaLibraryContext *ctx, const char *spec,
  * authority snapshot. Its storage is borrowed from the live module view. */
 const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId given,
     SymbolId *own_out, const SymbolId **given_names, uint32_t *name_count);
+/* The namespace import-as!'s PREFIX names, a symbol or a string. One trailing
+ * colon is the separator itself, so `mg` and `mg:` are the same prefix. */
+bool cetta_library_import_as_prefix(const Atom *prefix, char *out, size_t size);
+
+/* STATEMENT of the file being read, a Relay program's or a library's, with
+ * the words its imports gave it read as the names they stand for.  NONE with
+ * *ERROR_OUT set when a word stands for two names, or when the statement
+ * defines a name of a module it does not belong to. */
+AtomId cetta_relay_read_statement(CettaLibraryContext *ctx, TermUniverse *universe,
+                                  Arena *arena, AtomId statement, bool directive,
+                                  Atom **error_out);
+/* Why ATOM may not be added to DESTINATION, or NULL: it would define a name
+ * of a module other than the one whose space is WRITER (NULL: a program), or
+ * a shared word in a module's own space. */
+Atom *cetta_relay_refused_definition(const CettaLibraryContext *ctx, Arena *a,
+                                     const Space *destination, const Space *writer,
+                                     const Atom *atom);
+/* Whether STATEMENT is import!, import-as! or include. */
+bool cetta_relay_import_line(const Atom *statement);
+/* Whether one of Relay's modules that is loaded, or being loaded, lists the
+ * file GIVEN. */
+bool cetta_relay_file_loaded(const CettaLibraryContext *ctx, const char *given);
+/* Read the statements of the file SPEC names into SPACE.  They have the words
+ * of the text that includes the file, if the include is a LINE of it. */
+bool cetta_relay_include(CettaLibraryContext *ctx, const char *spec, Space *space, bool line,
+                         Arena *eval_arena, Arena *persistent_arena, Registry *registry,
+                         int fuel, Atom **error_out);
+/* The name of the module whose files SPACE holds, or NULL, and back. */
+const char *cetta_relay_module_name(const CettaLibraryContext *ctx, const Space *space);
+const Space *cetta_relay_module_space(const CettaLibraryContext *ctx, const Atom *name);
+/* The space of the module that owns NAME, or NULL. */
+const Space *cetta_relay_owner(const CettaLibraryContext *ctx, SymbolId name);
+void cetta_relay_modules_free(CettaLibraryContext *ctx);
 /* A write addressed to VIEW, a name import-as! gave a module instance, is
  * made to the instance: this answers the instance, with `*atom` spelled in
  * the instance's names (the names the prefix gave return to the module's,
@@ -494,9 +533,10 @@ Space *cetta_library_import_as_write_target(Space *view, Arena *arena,
 bool cetta_library_import_as_private_name(Space *view, Atom *atom,
                                           SymbolId *name_out,
                                           CettaExprLen *arity_out);
-/* Whether ATOM, written to IMPORTER, spells a name that a view import-as!
- * linked into IMPORTER gives a module's definition: the importer's own
- * symbol would then be read as the module's, and the prefix would rename
+/* Whether ATOM, written to IMPORTER, defines, or as data spells, a name that
+ * a view import-as! linked into IMPORTER gives a module's definition. The
+ * body and patterns of a definition may use such names. Otherwise the
+ * importer's own symbol would be read as the module's, and the prefix would rename
  * two names alike, which no renaming does (Mettapedia SpaceKindAtoms,
  * `Controls.prefix_collision`).  *NAME_OUT is that spelling and *ARITY_OUT
  * the arity of the expression it heads, else 0. */

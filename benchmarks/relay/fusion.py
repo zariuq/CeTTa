@@ -20,22 +20,23 @@ def numeral(n):
 
 
 def vector(values):
-    result = "(Nil Nat)"
+    result = "(vectors::Nil Nat)"
     for i, x in enumerate(reversed(values)):
-        result = f"(Cons Nat {numeral(i)} {numeral(x)} {result})"
+        result = f"(vectors::Cons Nat {numeral(i)} {numeral(x)} {result})"
     return result
 
 
 def workload(n, calls, mode):
     length = numeral(n)
     inputs = [[(i + phase) % 3 for i in range(n)] for phase in (0, 1)]
-    code = ["""!(import! &self relay_vector_map)
+    code = ["""!(import! &self vectors (Vec))
+!(import! &self vmap)
 !(bind! &pass (vmap:plan Nat (Pi n Nat Nat) Nat
     (quote (fn n (fn ignored (succ n)))) (quote (fn f (App f zero)))))""", f"!(bind! &n {length})"]
     code.extend(f"!(bind! &v{i} (quote {vector(items)}))" for i, items in enumerate(inputs))
     if mode == "installed":
         code.append("!(bind! &worker (vmap:install &pass))")
-    expected = ["[()]"] * (len(code) + 1)
+    expected = ["[()]"] * (len(code) + 2)
     for i in range(calls):
         ref = f"&v{i%2}"
         if mode == "installed":
@@ -49,7 +50,7 @@ def workload(n, calls, mode):
             raise ValueError(mode)
         code.append("!" + expr)
         output = vector([x+1 for x in inputs[i%2]])
-        expected.append(f"[(Normal (Vec Nat {length}) {output})]")
+        expected.append(f"[(Normal (vectors::Vec Nat {length}) {output})]")
     return "\n".join(code), "\n".join(expected) + "\n"
 
 

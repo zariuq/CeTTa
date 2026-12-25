@@ -2,7 +2,11 @@
 ; Use the same scoped clause, field telescope and descent check that
 ; produce the function. At a held site it is the mathematical reference
 ; that is inspected, not another call to the live equation.
-!(import! &self relay_family_equations)
+!(import-as! &self family-equations ind)
+!(import! &self family-equations (tel:app tel:apply tel:args tel:cut
+                                  tel:forall tel:fresh tel:head tel:spine
+                                  tel:take))
+!(import-as! &self equations eqs)
 
 (= (inspect:join $a $b) (str:string->symbol (str:concat (str:symbol->string $a) (str:symbol->string $b))))
 (= (inspect:family $name) (inspect:join Inspections. $name))

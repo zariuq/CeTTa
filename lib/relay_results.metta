@@ -1,7 +1,7 @@
 ; Evidence is required at every Return, on both sides of Choose, and
 ; for each well-typed reply at AskFor. This says nothing about whether
 ; an answer is found. In particular Fail has no Return to justify.
-!(import! &self relay_effects)
+!(import! &self effects (AskFor Choose Fail Program Return))
 
 (: AllResults (Definition
   (Pi Q (Sort 0) (Pi R (Pi q Q (Sort 0)) (Pi A (Sort 0)

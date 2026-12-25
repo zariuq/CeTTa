@@ -1,4 +1,4 @@
-!(import! &self relay_math)
+!(import-as! &self mathematics math)
 (: pressure (Definition Nat zero))
 !(bind! &old (math:freeze))
 !(bind! &q (quote (type:normal (Ref pressure))))

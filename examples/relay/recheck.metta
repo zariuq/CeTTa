@@ -1,5 +1,5 @@
 ; Same one-based occurrence and withdrawal as UnitProofControls.
-!(import! &self relay_proof)
+!(import-as! &self superposition sp)
 (Equation 7 (p a) a)
 (Pos 4 (q a))
 (Neg 2 (q (p a)))

@@ -1,6 +1,7 @@
 ; Closed instances, observed by action label and remaining bag.
 ; Take and make are bags. Repeated reads of one value can share.
-!(import! &self relay_evidence)
+!(import-as! &self evidence ev)
+!(import! &self relay (reverse))
 
 (= (wave:plus $xs $ys)
    (foldl-atom $xs $ys $w $x (cons-atom $x $w)))

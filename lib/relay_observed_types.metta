@@ -16,8 +16,11 @@
 ; Assumes pure constructor data and a deterministic, total algebra on
 ; reachable tuples (including any explicit Skip). Types concern raw
 ; values. Check lawfulness separately before descending to a quotient.
-!(import! &self relay)
-!(import! &self relay_finite)
+!(import-as! &self finite-model fm)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
 
 ; ---------------------------------------------------------------- values
 (= (obs:head $t) (if (== (get-metatype $t) Expression) (car-atom $t) $t))
@@ -570,12 +573,12 @@
    (foldl-atom $rows $t $now $law
      (foldl-atom (obs:rewrites $law $t) $now $best $new
        (if (sp:greater $fs $best $new) $new $best))))
-(= (obs:normal $fs $rows $t)
-   (let* (($u (obs:node (obs:head $t) (map-atom (obs:kids $t) $k (obs:normal $fs $rows $k))))
+(= (obs:normalize $fs $rows $t)
+   (let* (($u (obs:node (obs:head $t) (map-atom (obs:kids $t) $k (obs:normalize $fs $rows $k))))
           ($v (obs:reduce $fs $rows $u)))
-     (if (== $u $v) $u (obs:normal $fs $rows $v))))
+     (if (== $u $v) $u (obs:normalize $fs $rows $v))))
 (= (normal $w $t)
-   (let (World (Signature $fs $ps) $see $laws) $w (obs:normal $fs (cl:pack $laws) $t)))
+   (let (World (Signature $fs $ps) $see $laws) $w (obs:normalize $fs (cl:pack $laws) $t)))
 ; A common reduct proves equality. Divergent reducts alone prove nothing:
 ; no confluence certificate is an argument of this operation.
 (= (same? $w $t $u)

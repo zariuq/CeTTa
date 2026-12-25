@@ -1,9 +1,12 @@
 ; A language laboratory for strict bounds. The grammar reads a small,
-; explicit fragment of each surface, and two forms of Informath Prop tree.
+; explicit fragment of each syntax, and two forms of Informath Prop tree.
 ; Reading a command does not execute it. See bounds.metta.
-!(import! &self relay_language_reader)
-!(import! &self relay_vector_index)
-!(import! &self relay_numerals)
+!(import! &self reader)
+!(import! &self vector-index (at-vector Below))
+!(import! &self nat)
+!(import! &self empty (Void))
+!(import! &self vectors (End end Vec))
+!(import! &self langdef)
 
 (= (bounds:reader)
    (reader:compile "bounds" "Bounds" "Utterance"

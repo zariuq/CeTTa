@@ -1,7 +1,12 @@
 ; Four possible fault locations, four instruments. No fixed pair
 ; of columns separates all the rows. A first observation tells
 ; the scientist which instruments can discriminate the survivors.
-!(import! &self relay_diagnosis)
+!(import! &self diagnose)
+!(import! &self diagnose (bright dark ReadingBit))
+!(import-as! &self mathematics math)
+!(import! &self consult)
+!(import! &self adaptive)
+!(import! &self readiness (preferReady))
 
 !(bind! &rows (quote ((0 0 0 1) (0 1 0 0) (1 0 0 0) (1 0 1 0))))
 !(diagnose:design &rows 1)

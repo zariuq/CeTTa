@@ -1,5 +1,9 @@
-!(import! &self relay_mixed)
-!(import! &self relay_model)
+!(import! &self mixed)
+!(import-as! &self finite-model fm)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import-as! &self clause-check check)
+!(import-as! &self saturation gc)
 
 ; A ground literal is read in a named revision. Extra clauses constrain
 ; a particular interpretation; they are never premises of source entailment.

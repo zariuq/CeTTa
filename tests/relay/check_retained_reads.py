@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 import random
+import tempfile
 
 from conformance import Relay
 
@@ -25,21 +26,27 @@ def count(rows, start):
     return sum(out[b] for a, b in rows if a == start)
 
 
-def exercise(r, seed, size, edit):
+def exercise(r, seed, size, edit, module):
+    # A third of the roads may be those of a module.
     rows = network(seed, size)
+    linked = rows[::3] if module else []
+    own = [road for i, road in enumerate(rows) if not linked or i % 3]
     here, later = 0, (seed % 8) + 1
     visited = {here, *(b for a, b in rows if a == here)}
     added = [(edit, here), (edit, later)]
     first = count(rows, here)
     expected = count(rows + added, later)
-    program = [f"(road {a} {b})" for a, b in rows]
+    if linked:
+        module.write_text("".join(f"(road {a} {b})\n" for a, b in linked))
+    program = [f'!(import! &self "{module}")'] if linked else []
+    program += [f"(road {a} {b})" for a, b in own]
     program += [
         "(= (paths $k) (count (reify (match &self (, (road $k $i) (road $i $j)) $j))))",
         f"!(bind! &s (search (amb (paths {here}) (paths {later}))))",
         "!(work:schedule &s dfs)", "!(take &s 1)",
         *(f"!(add-atom &self (road {a} {b}))" for a, b in added),
         "!(work:revalidate &s)", "!(take &s 1)"]
-    wanted = ["()", "dfs", f"(Page ({first}) more)", "()", "()"]
+    wanted = ["()"]*(1 + bool(linked)) + ["dfs", f"(Page ({first}) more)", "()", "()"]
     if edit in visited:
         wanted.extend(["invalidated", "invalidated"])
     else:
@@ -56,8 +63,10 @@ def main():
     if opts.seeds < 1:
         parser.error("supply a positive number of seeds")
     r = Relay(opts.binary)
-    results = Counter(exercise(r, seed, size, edit)
-                      for size in (8, 24, 64) for seed in range(opts.seeds) for edit in range(10))
+    with tempfile.TemporaryDirectory() as folder:
+        results = Counter(exercise(r, seed, size, edit, module)
+                          for module in (None, Path(folder) / "roads.metta")
+                          for size in (8, 15, 24, 64) for seed in range(opts.seeds) for edit in range(10))
     print(f"PASS: {results[False]} revalidated, {results[True]} refused; {r.count} observations")
 
 

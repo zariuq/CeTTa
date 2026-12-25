@@ -1,7 +1,14 @@
 ; The second opinion is needed only if the first observer declines.
 ; The rule is a checked program, not a list of manually written paths.
-!(import! &self relay_sessions)
-!(import! &self relay_vote_results)
+!(import! &self session)
+!(import! &self session (Access spend))
+!(import! &self policy)
+!(import! &self policy (decide pass veto Vote))
+!(import! &self trail)
+!(import! &self hedberg (Excluded Found))
+!(import! &self lists (cons List nil))
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Program Return))
 (: Choice (Inductive 0 (Sort 0)
      (Constructors (use-first Choice) (use-other Choice) (wait-here Choice) (send-away Choice))))
 (: keep-local (Definition (Pi x Choice Vote)
@@ -68,7 +75,6 @@
 
 ; A selected route: keep a copyable, typed prefix and supply
 ; choices at the prompt. No world is needed to explore either side.
-!(import! &self relay_trails)
 !(bind! &session (local-session))
 !(bind! &schema (math:freeze))
 !(bind! &first (trail:start &schema &session))

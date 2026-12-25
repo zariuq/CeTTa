@@ -1,7 +1,7 @@
 ; One checked proof, then change which reductions are admitted.
 ; The remaining DFS agenda is not restarted. Completion refers only
 ; to the policy used; it is not a decision of satisfiability.
-!(import! &self relay_prover)
+!(import-as! &self superposition sp)
 (= (order) (quote ((q 2) (f 1) (g 1) (a 0) (b 0))))
 (Equation orient (f $x) (g $x))
 (Neg root (q (f a) (f a)))

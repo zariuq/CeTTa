@@ -95,7 +95,10 @@ def certify(name, laws, apart, order, false_claim):
 
 
 if __name__ == "__main__":
-    match_source("plans", "!(import! &self relay_observed_types)\n" + example("plan_world"),
+    match_source("plans", """!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import! &self observed-types (is?))
+""" + example("plan_world"),
                  LAWS, "((both 2) (then 2) (act 0) (ask 0) (done 0))")
     match_source("chain", example("interface").split("!(rule?")[0],
                  LAWS[:3], "((then 2) (q 0) (p 0) (done 0))")

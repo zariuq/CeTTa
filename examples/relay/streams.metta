@@ -1,4 +1,5 @@
-!(import! &self relay_stream)
+!(import! &self stream)
+!(import! &self stream (next Stream Unfold))
 (: naturals (Definition (Stream Nat)
    (Unfold Nat Nat zero (fn n (Pair n (succ n))))))
 !(type:infer (Ref naturals))

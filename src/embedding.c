@@ -795,6 +795,16 @@ static char *text_copy(const char *text, size_t length, cetta_status_t *status) 
     return copy;
 }
 
+static bool relay_words(cetta_engine_t *engine, Arena *owner, AtomId *id) {
+    Atom *error = NULL;
+    *id = cetta_relay_read_statement(&engine->session.libraries,
+        &engine->session.libraries.term_universe, owner, *id, true, &error);
+    if (!error) return true;
+    char *why = atom_to_string(owner, error);
+    snprintf(engine->diagnostic.message, sizeof(engine->diagnostic.message), "%s", why ? why : "");
+    return false;
+}
+
 static int read_forms(cetta_engine_t *engine, const char *text, Arena *owner, Atom ***forms) {
     AtomId *ids = NULL;
     int count = parse_metta_text_ids_diagnostic(text, &engine->session.libraries.term_universe, &ids,
@@ -810,6 +820,11 @@ static int read_forms(cetta_engine_t *engine, const char *text, Arena *owner, At
         if (engine->language == CETTA_LANGUAGE_HE)
             ids[i] = eval_read_registry_words_id(&engine->session.registry,
                 &engine->session.libraries.term_universe, owner, &engine->persistent, ids[i]);
+        /* Relay reads it with the words that its imports gave the program. */
+        if (engine->language == CETTA_LANGUAGE_RELAY && !relay_words(engine, owner, &ids[i])) {
+            ok = false;
+            break;
+        }
         Atom *atom = term_universe_get_atom(&engine->session.libraries.term_universe, ids[i]);
         values[i] = atom ? atom_deep_copy_session_copy(copy, atom) : NULL;
         ok = values[i] != NULL;
@@ -861,7 +876,12 @@ static cetta_status_t atom_scalar(cetta_engine_t *engine, const char *text, int6
     cetta_status_t status = engine_enter(engine, &scope);
     if (status != CETTA_OK) return status;
     EmbeddingOwner *owner = owner_new(engine);
-    status = !owner ? CETTA_OUT_OF_MEMORY : atom_wrap(owner,
+    TermUniverse *universe = &engine->session.libraries.term_universe;
+    AtomId word = owner && kind == 0u && engine->language == CETTA_LANGUAGE_RELAY ?
+        tu_intern_symbol(universe, symbol_intern_cstr(g_symbols, text)) : CETTA_ATOM_ID_NONE;
+    bool read = word == CETTA_ATOM_ID_NONE || relay_words(engine, &owner->arena, &word);
+    status = !owner ? CETTA_OUT_OF_MEMORY : !read ? CETTA_PARSE_ERROR : atom_wrap(owner,
+        word != CETTA_ATOM_ID_NONE ? atom_symbol_id(&owner->arena, tu_sym(universe, word)) :
         kind == 0u ? atom_symbol(&owner->arena, text) : kind == 1u
             ? atom_string(&owner->arena, text) : kind == 2u ? atom_int(&owner->arena, integer)
             : kind == 3u ? atom_float(&owner->arena, real)

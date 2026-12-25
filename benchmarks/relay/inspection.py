@@ -21,7 +21,7 @@ def program(mode, width, n):
     for _ in range(1, width):
         body = f"(App (App (fn x Nat (fn y Nat x)) {body}) {term})"
     expression = "(succ " * n + "zero" + ")" * n
-    return f"""!(import! &self relay_inspection)
+    return f"""!(import! &self inspect)
 !(bind! &base (module:install (quote (Source))))
 !(bind! &doc (quote (Source
     (Record (: rec.f (Pi x Nat Nat)))

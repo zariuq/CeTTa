@@ -28,9 +28,11 @@ def workload(mode, depth, count):
     code = ["(= (unary $n) (foldl-atom (range-atom 0 $n) zero $z $i (succ $z)))"]
     expected = []
     if mode != "hand":
-        library = "relay_linked_method" if mode == "linked" else "relay_equations"
-        code.extend([f"!(import! &self {library})", SOURCE])
-        expected.extend(["[()]", "[()]"])
+        libraries = ["!(import-as! &self equations eqs)"]
+        if mode == "linked":
+            libraries += ["!(import-as! &self affine aff)", "!(import! &self link)"]
+        code.extend([*libraries, SOURCE])
+        expected.extend(["[()]"] * (len(libraries) + 1))
     if mode == "linked":
         code.append("!(bind! &method (link:prepare &m rec.product 3))")
         expected.append("[()]")
@@ -59,7 +61,10 @@ def batch(mode, count, distinct, mixed=False):
         setup = program[:program.index("!(bind! &two ")]
         times, plus = "rec.times", "rec.plus"
     else:
-        setup = "!(import! &self relay_linked_method)\n" + SOURCE
+        setup = """!(import-as! &self equations eqs)
+!(import-as! &self affine aff)
+!(import! &self link)
+""" + SOURCE
         times, plus = "rec.product", "rec.sum"
     requests = [(times if i % 2 == 0 else plus, i if distinct else i % 7)
                 for i in range(count)]
@@ -73,7 +78,7 @@ def batch(mode, count, distinct, mixed=False):
     code.append("!(map-atom &plans $p (aff:stats $p))")
     values = " ".join(str(100*x if f == times else 100+x) for f, x in requests)
     counters = " ".join(["(Executions 1 0 0 native)"] * count)
-    return "\n".join(code), "[()]\n" * (5 if mixed else 4) + f"[({values})]\n[({counters})]\n"
+    return "\n".join(code), "[()]\n" * (8 if mixed else 6) + f"[({values})]\n[({counters})]\n"
 
 
 def main():

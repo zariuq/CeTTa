@@ -1,6 +1,12 @@
 ; The same value twice: keep its ordinal among equal replies.
-!(import! &self relay_reply_rank)
-!(import! &self relay_nat)
+!(import! &self rank)
+!(import! &self nat (compare-nat))
+!(import! &self lists (cons nil))
+!(import-as! &self occurs hop)
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Return))
+!(import! &self session (Access look))
+!(import! &self trail)
 
 (= (recording $xs)
    (quote (Session Nat (fn i Nat) Nat (fn v (Id Nat v v)) (fn k $xs)

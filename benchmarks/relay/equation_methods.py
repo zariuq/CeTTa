@@ -22,11 +22,11 @@ DOCUMENT = """(Source
 
 def workload(mode, depth, calls, *, phase=None):
     if mode == "summary":
-        steps = ["!(import! &self relay_equation_method)",
+        steps = ["!(import-as! &self equations eqs) !(import-as! &self affine aff)",
                  f"!(bind! &m (eqs:install (quote {DOCUMENT})))",
                  "!(bind! &p (aff:prepare &m 3))",
                  "!(aff:review &m 3 (aff:plan &p))"]
-        setup = ["[()]"] * 3 + ["[matches]"]
+        setup = ["[()]"] * 4 + ["[matches]"]
         if phase is not None:
             return "\n".join(steps[:phase]), "\n".join(setup[:phase]) + "\n"
         source = "\n".join(steps)

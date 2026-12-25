@@ -1,4 +1,4 @@
-!(import! &self relay_race)
+!(import! &self race)
 (= (options) (quote ((Bid blue 2/5) (Bid green 1/5))))
 
 !(bind! &partial (race:draw (options) (quote (1 0))))

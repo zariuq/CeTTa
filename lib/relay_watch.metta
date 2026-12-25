@@ -1,10 +1,16 @@
-!(import! &self relay_watch_price)
-!(import! &self relay_stage)
-!(import! &self relay_trace_fibres)
-!(import! &self relay_relations)
-!(import! &self relay_care)
-!(import! &self relay_recall)
-!(import! &self relay_skill)
+!(import! &self stage)
+!(import! &self twin)
+!(import! &self relation)
+!(import! &self care)
+!(import! &self recall)
+!(import! &self skill)
+!(import! &self relay (reverse))
+!(import! &self image)
+!(import! &self nat)
+!(import! &self vectors (end Tuple))
+!(import-as! &self evidence ev)
+!(import-as! &self probability dm)
+!(import! &self set)
 
 ; Ask an observer for a complete discriminating plan, not a decision
 ; about a particular job. Each forwarded plan retains its certificate.
@@ -43,11 +49,11 @@
         (method:prepare (fn n (+ $b (* $a n)))))
        ($other NoMethod))))
 
-(= (watch:roundtrip $doc $surface)
-    (let $text (source:write $surface $doc)
+(= (watch:roundtrip $doc $syntax)
+    (let $text (source:write $syntax $doc)
       (case $text
         (((Unreadable $why) (Unreadable $why))
-         ($ok (== (image:pack $doc) (image:pack (source:read $surface $text))))))))
+         ($ok (== (image:pack $doc) (image:pack (source:read $syntax $text))))))))
 
 (= (watch:offers $terms $machine (Stable $depth $proof))
    (Unresolved (Indistinguishable $depth $proof)))

@@ -37,13 +37,20 @@ def record(bits):
 def workload(depth, count, mode):
     bits = [format(i, f"0{depth}b") for i in range(2**depth)]
     table = " ".join("(" + " ".join(row) + ")" for row in bits)
-    src = f"""!(import! &self relay_report)
+    src = f"""!(import! &self lists (nil))
+!(import-as! &self mathematics math)
+!(import! &self effects (Return))
+!(import! &self policy (Vote))
+!(import! &self readiness (preferReady))
+!(import! &self diagnose (dark Investigation ReadingBit testBit))
+!(import! &self report)
+!(import! &self report (Certification Finding))
 (: client (Definition (Ref Investigation) {tree(depth)}))
 !(bind! &rows (quote ({table})))
 !(bind! &p (quote (Ref client)))
 !(bind! &m (math:freeze))
 """
-    expected = ["()"]*4
+    expected = ["()"]*11
     basis = "Derive"
     if mode != "derive":
         src += f"!(bind! &cache (report:derive &m &rows &p {depth}))\n"

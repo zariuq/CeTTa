@@ -1,7 +1,8 @@
 ; Compile constructor clauses in a fixed mathematical signature.
 ; Open a scoped cut together with its slots, in telescope order. No
 ; object variable is printed as a name and read back for substitution.
-!(import! &self relay_equations)
+!(import-as! &self equations eqs)
+!(import! &self pattern)
 (= (tel:var $w $i) (scope:make (eqs:site $w) (Bound (- $w (+ $i 1)))))
 (= (tel:open $site)
    (let* (($w (pattern:width $site))

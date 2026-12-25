@@ -1,5 +1,5 @@
 ; Repeated use, quotation and a nested scope all affect a parameter.
-!(import! &self relay_pattern)
+!(import! &self pattern)
 (= (left) (quote (fn n (Pair (f n) (f n)))))
 (= (right) (quote (fn m (Pair (g m) (g m)))))
 (= (find) (pattern:generalize (left) (right)))

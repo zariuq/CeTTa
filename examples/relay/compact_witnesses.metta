@@ -1,6 +1,6 @@
 ; S names only U. D collects all self-members.
 ; C collects those self-members containing U.
-!(import! &self relay_descriptions)
+!(import! &self compact)
 !(bind! &u (quote (Collect (fn p (Same p p)))))
 !(bind! &d (quote (Collect (fn p (In p p)))))
 !(bind! &s (PairSet &u &u))

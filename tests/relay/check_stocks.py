@@ -9,7 +9,7 @@ from check_theories import ROOT, run, check
 from check_views import parse
 
 
-IMPORT = "!(import! &self relay_stocks)\n"
+IMPORT = "!(import-as! &self evidence ev)\n!(import! &self stock)\n"
 IDS = ("a", "b", "c", "d")
 CUTS = [frozenset(x for x, bit in zip(IDS, flags) if bit) for flags in product([0, 1], repeat=4)]
 

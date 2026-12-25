@@ -122,13 +122,14 @@ static const TmEquation *relay_unique_rule(const TmProgram *program, Atom *head,
         tm_named(head, "Fst") || tm_named(head, "Snd") || tm_named(head, "idx") ||
         tm_named(head, "search") || tm_named(head, "take") || tm_named(head, "preview") ||
         tm_named(head, "commit") || tm_named(head, "propose")) return NULL;
-    /* Namespaced service calls are interpreted at the live boundary. */
-    const char *name = atom_name_cstr(head);
-    if (!name || name[0] == '&' || name[0] == '?' || strchr(name, ':')) return NULL;
+    /* Namespaced service calls are interpreted at the live boundary.  A
+     * module's name, memory::keep, is a program's as any other. */
+    const char *name = atom_name_cstr(head), *colon = name ? strchr(name, ':') : NULL;
+    if (!name || name[0] == '&' || name[0] == '?' || (colon && colon[1] != ':')) return NULL;
     size_t i, end;
     tm_equation_range(program, head->sym_id, &i, &end);
     if (end - i != 1) return NULL;
-    const TmEquation *eq = &program->equations[program->by_head[i].ordinal];
+    const TmEquation *eq = program->equations[program->by_head[i].ordinal];
     if (!eq->projection || eq->left->expr.len != arity + 1u) return NULL;
     return eq;
 }
@@ -206,7 +207,7 @@ static bool relay_lower_int(RelayLower *, TmCode *, PpnOperand *);
 
 static bool relay_put_call(RelayLower *l, TmCode *code, bool tail, PpnOperand *operand) {
     uint32_t index;
-    if (code->arity > PPN_MAX_ARITY) return false;
+    if (code->arity > PPN_MAX_ARITY || code->shared) return false;
     PpnSymbols symbols = {.arity = code->arity};
     PpnOperand args[PPN_MAX_ARITY];
     for (uint32_t i = 0; i < code->arity; ++i) {
@@ -287,6 +288,7 @@ static bool relay_plain_theory(const TmProgram *program) {
 static Atom *relay_integer_body(Atom *fn, Atom **env) {
     *env = NULL;
     if (relay_closure(fn)) {
+        if (fn->expr.len == 4) return NULL;  /* calls more than operations */
         *env = fn->expr.elems[1];
         if (!relay_tagged(*env, "Env")) return NULL;
         fn = fn->expr.elems[2];
@@ -300,7 +302,7 @@ static Atom *relay_integer_body(Atom *fn, Atom **env) {
     return fn->expr.elems[fn->expr.len-1];
 }
 
-static bool relay_lower(RelayLower *l, TmProgram *scratch, Atom *fn) {
+static bool relay_lower(RelayLower *l, TmText *scratch, Atom *fn) {
     if (!relay_plain_theory(l->program)) return false;
     Atom *body = relay_integer_body(fn, &l->env);
     if (!body) return false;
@@ -460,10 +462,10 @@ static void relay_plan_event(const char *event) {
 #include "relay_method_review.inc"
 
 /* Preparation is the only author of a method. In particular checking a
- * method never provisions a scratch program, lowers code or runs a JIT. */
+ * method never provisions a scratch text, lowers code or runs a JIT. */
 static void relay_prepare_image(const TmProgram *program, RelayMethod *f) {
     relay_plan_event("lower");
-    TmProgram scratch = {.relay = true};
+    TmText scratch = {.relay = true};
     if (!arena_try_init_detached(&scratch.arena)) return;
     RelayLower l = {.program = program};
     eval_c_stack_boundary_capture(&l.stack);
@@ -477,7 +479,7 @@ static void relay_prepare_image(const TmProgram *program, RelayMethod *f) {
         }
     }
     relay_lower_drop(&l);
-    tm_program_dispose(&scratch);
+    tm_text_dispose(&scratch);
 }
 
 static void relay_capture_footprint(TmMachine *m, RelayMethod *f) {
@@ -585,7 +587,7 @@ static bool relay_lower_entry(RelayLower *l, Atom *head, uint32_t arity, const P
 
 /* No plan atoms or live values need to be retained. Symbols refer to
  * the same namespace as the immutable program owning this entry. */
-static struct RelayImage *relay_promote(TmProgram *p, TmEquation *eq, Atom *head,
+static struct RelayImage *relay_promote(TmProgram *p, size_t ordinal, Atom *head,
                                         uint32_t arity, const PpnSymbols *symbols) {
     RelayLower l = {.program = p};
     eval_c_stack_boundary_capture(&l.stack);
@@ -596,7 +598,7 @@ static struct RelayImage *relay_promote(TmProgram *p, TmEquation *eq, Atom *head
         if (image) {
             entry = malloc(sizeof *entry);
             if (entry) {
-                *entry = (struct RelayImage){eq, image, l.reads, l.read_len, *symbols};
+                *entry = (struct RelayImage){p->equations[ordinal], image, l.reads, l.read_len, *symbols};
                 l.reads = NULL;
                 tm_relay_image_drop(p->auto_method);
                 p->auto_method = entry;
@@ -613,7 +615,7 @@ static struct RelayImage *relay_promote(TmProgram *p, TmEquation *eq, Atom *head
                 relay_lower_drop(&l);
                 return NULL;
             }
-        eq->visits = UINT32_MAX;
+        p->visits[ordinal] = UINT32_MAX;
     }
     relay_lower_drop(&l);
     return entry;
@@ -667,10 +669,13 @@ static void relay_route_event(const char *event, Atom *head, uint32_t arity) {
  * that entry starts a new warm-up for the former owner. */
 enum { RELAY_WARM_ENTRIES = 32 };
 
-static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *call,
+static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *call,
                              bool *handled) {
+    TmProgram *p = m->program;
+    const TmEquation *eq = p->equations[ordinal];
+    uint32_t *visits = &p->visits[ordinal];
     *handled = false;
-    if (!eq->projection || eq->visits == UINT32_MAX || m->native_declined == m->program ||
+    if (!eq->projection || *visits == UINT32_MAX || m->native_declined == p ||
         m->answer_use != TM_VALUES_ONLY || m->read_only || m->transaction || m->retain_reads ||
         m->checkpoint.instance_id || m->collectors || b->collector != &m->root ||
         b->producer || b->census || b->delay || b->residual || b->retry_constraints ||
@@ -692,13 +697,12 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, TmEquation *eq, Atom *ca
             args[i] = (uint64_t)a->ground.ival;
         } else return true;
     }
-    TmProgram *p = m->program;
     struct RelayImage *entry = p->auto_method;
     Atom *head = call->expr.elems[0];
     if (!entry || entry->entry != eq || !ppn_symbols_agree(&entry->symbols, &symbols)) {
-        if (mode != PPN_AUTO_EAGER && ++eq->visits < RELAY_WARM_ENTRIES) return true;
-        eq->visits = 0;
-        entry = relay_promote(p, eq, head, arity, &symbols);
+        if (mode != PPN_AUTO_EAGER && ++*visits < RELAY_WARM_ENTRIES) return true;
+        *visits = 0;
+        entry = relay_promote(p, ordinal, head, arity, &symbols);
         if (!entry) {
             m->native_declined = p;
             return !tm_capacity_failed();

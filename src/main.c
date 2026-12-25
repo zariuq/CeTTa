@@ -2637,6 +2637,22 @@ static bool main_check_declaration_block_import_as(
     return true;
 }
 
+/* STATEMENT, read with the words the Relay program's imports gave it. */
+static bool main_relay_read(CettaLibraryContext *ctx, Arena *scratch, AtomId *statement,
+                            bool directive) {
+    Atom *error = NULL;
+    AtomId read = cetta_relay_read_statement(ctx, cetta_library_context_universe(ctx), scratch,
+                                             *statement, directive, &error);
+    if (!error) {
+        *statement = read;
+        return true;
+    }
+    fputs("error: ", stderr);
+    atom_print(error, stderr);
+    fputc('\n', stderr);
+    return false;
+}
+
 static bool main_check_declaration_block_head_seals(
         const Space *space, TermUniverse *universe,
         const AtomId *atom_ids, int atom_count) {
@@ -5402,6 +5418,11 @@ petta_next_slice:
                     goto cleanup;
                 }
             }
+            if (lang->id == CETTA_LANGUAGE_RELAY &&
+                !main_relay_read(&runtime.libraries, &eval_arena, &payload_id, true)) {
+                rc = 1;
+                goto cleanup;
+            }
             const PettaPlanNode *source_plan = NULL;
             if (lang->id == CETTA_LANGUAGE_PETTA) {
                 Atom *source = term_universe_get_pinned_atom(
@@ -5690,6 +5711,11 @@ petta_next_slice:
                     &runtime.registry, cetta_library_context_universe(&runtime.libraries), &eval_arena, arena,
                     atom_ids[form]);
         }
+        for (int form = i; lang->id == CETTA_LANGUAGE_RELAY && form < block_end; form++)
+            if (!main_relay_read(&runtime.libraries, &eval_arena, &atom_ids[form], false)) {
+                rc = 1;
+                goto cleanup;
+            }
         /* Prime and HE also read each declaration into the program their
          * compiled relations come from. */
         bool planned =

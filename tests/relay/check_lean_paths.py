@@ -76,7 +76,7 @@ def paths(e):
             raise AssertionError((tag, result))
         yield tag, check(levels(0, 0, 0), quote(e, f"(Has {term} {goal})")), verdict
 
-    e.import_("relay_identity")
+    e.eval("(import! &self identity (cong sym trans))")
     rows = one("(formation:source (quote (cong sym trans)))")
     if len(rows) != 4:
         raise AssertionError(rows)

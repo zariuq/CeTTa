@@ -1,4 +1,4 @@
-!(import! &self relay_coherence)
+!(import-as! &self coherence qc)
 
 ; Same branches, distinguishable or identical records.
 !(qc:basis 5 (quote ((Path out a 3 0) (Path out b 3 0))))

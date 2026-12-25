@@ -12,3 +12,7 @@
 [(t:other)]
 [()]
 [()]
+[24]
+[()]
+[6]
+[((Error (add-atom ModuleSpace(GroundingSpace-top) (= (u:quad $x) (t:twice $x))) (permission_error modify static_procedure (/ u:quad 1))))]

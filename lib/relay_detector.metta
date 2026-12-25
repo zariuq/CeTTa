@@ -1,5 +1,10 @@
-!(import! &self relay_memory)
-!(import! &self relay_model_reading)
+!(import-as! &self finite-memory mem)
+!(import-as! &self model-reading reading)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import-as! &self clause-check check)
+!(import-as! &self finite-model fm)
+!(import-as! &self observed-types obs)
 
 ; A search interval is part of the mathematical request. A work budget
 ; only limits what is produced. No finite interval licenses an unbounded

@@ -1,4 +1,4 @@
-!(import! &self relay_lists)
+!(import! &self lists (cons List nil onto plain reversals-agree))
 
 ; The argument order is type, list, then (for onto) accumulator.
 (= (xs) (quote (cons Nat zero (cons Nat (succ zero) (nil Nat)))))

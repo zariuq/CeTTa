@@ -14,6 +14,9 @@ CettaEvalQueryStep cetta_relay_advance(struct TmMachine *, Arena *, CettaEvalEpi
                                        uint64_t allowance, EvalOutcome *,
                                        CettaEvalQueryAnswer *, uint64_t *transitions);
 void cetta_relay_close(struct TmMachine *);
+/* Whether Relay itself gives a name a meaning, with some number of
+ * arguments. A module can define every other name. */
+bool cetta_relay_operation_named(SymbolId name);
 
 /* A shared execution service; the session selects a language, not an
  * alternate type checker or an implicit retry in another evaluator. */

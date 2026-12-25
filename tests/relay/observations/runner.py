@@ -32,11 +32,12 @@ def run(source, count, seconds=120, *, language="relay", label="", incomplete=Fa
 
 
 def example(name):
+    """The example's text for a program elsewhere: what it includes in place,
+    what it imports by its full path."""
     src = (EX / (name + ".metta")).read_text()
-    for name in ("plan_world", "run_world", "exchange_world"):
-        token = f'!(import! &self "{name}.metta")'
-        if token in src:
-            src = src.replace(token, (EX / (name + ".metta")).read_text())
+    for world in EX.glob("*_world.metta"):
+        src = src.replace(f'!(include "{world.name}")', world.read_text())
+        src = src.replace(f'"{world.name}"', f'"{world}"')
     return src
 
 

@@ -1,7 +1,9 @@
 ; A large proposed experiment need not be run to completion. Build a
 ; compact study with 2^30 samples, answer the first request, inspect
 ; the next one on the same path and cancel without asking for more.
-!(import! &self relay_study)
+!(import! &self study)
+!(import! &self study (again reported sample))
+!(import! &self consult)
 !(bind! &p (study:plan))
 !(bind! &script (foldl-atom (range-atom 0 30) (quote (sample zero))
                     $t $i (quote (again $t))))

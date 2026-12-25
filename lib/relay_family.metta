@@ -1,9 +1,13 @@
 ; Present a selected, already checked family to the dependent rules.
 ; Keep a dictionary beside each table: indices into the table are local
 ; addresses, never persistent identities for constructors or proofs.
-!(import! &self relay_formation)
-!(import! &self relay_judgments)
-!(import! &self relay_numerals)
+!(import! &self formation)
+!(import! &self judgment)
+!(import! &self nat)
+!(import! &self relay (reverse))
+!(import-as! &self conversion conv)
+!(import-as! &self equations eqs)
+!(import! &self theory)
 
 (= (family:find $names $name $site)
    (foldl-atom (reverse $names) Absent $slot $key

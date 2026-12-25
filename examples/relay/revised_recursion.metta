@@ -1,7 +1,8 @@
 ; Move succ into a recursive call. This is safe with f(0,x)=x.
 ; A numerical comparison may justify reusing an existing method.
 ; Its former source, derivation and execution history remain distinct.
-!(import! &self relay_equation_observation)
+!(import-as! &self affine aff)
+!(import-as! &self equations eqs)
 !(bind! &a (eqs:install (quote (Source
     (Record (: rec.before (Pi n Nat (Pi m Nat Nat))))
     (Record (= (rec.before zero $x) $x))

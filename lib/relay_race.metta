@@ -1,7 +1,7 @@
 ; Exact weighted choice from an explicit supply of bits. The half-open
 ; interval [lo,hi) is what the available prefix tells us. No fresh draw
 ; is made at suspension, and suffix bits are returned uninspected.
-!(import! &self relay_probability)
+!(import-as! &self probability dm)
 
 (= (race:weight $entry)
    (case $entry

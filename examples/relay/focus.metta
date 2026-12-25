@@ -1,6 +1,6 @@
 ; Take one fair computation step to reveal two pending occurrences.
 ; The scoring function here is ordinary Relay, not a scheduler opcode.
-!(import! &self relay)
+!(import! &self relay (focus prefer))
 !(bind! &w (search (amb red blue)))
 !(work:schedule &w dfs)
 !(take &w 1 1)

@@ -1,9 +1,11 @@
 ; Plans with consent. A plan asks, acts, does one thing after another, or
 ; does two things side by side. There are infinitely many plans, and the
 ; laws say which of them are the same plan.
-!(import! &self relay_observed_types)
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (apart? example forget keep lawful? respects?
+                                same? subtype? typed?))
 
-!(import! &self "plan_world.metta")
+!(include "plan_world.metta")
 
 ; 1. The types respect the laws, so they are sets of plans, not of texts.
 !(lawful? (plans))

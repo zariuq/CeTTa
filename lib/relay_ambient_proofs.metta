@@ -1,4 +1,3 @@
-!(import! &self relay_theory)
 
 ; The same question can be asked under different assumptions.
 (= (set:no-self-members)
@@ -19,8 +18,8 @@
 
 ; The local universal class contains itself by positive comprehension.
 (= (set:universal-claim)
-   (let $u (Collect (fn y (Same y y)))
-     (proves (Exhibit $u (fn x (Same x x)) (Reflexive $u)) (In $u $u))))
+   (let $u (quote (Collect (fn y (Same y y))))
+     (quote (proves (Exhibit $u (fn x (Same x x)) (Reflexive $u)) (In $u $u)))))
 
 ; Power n belongs to UnivOf n. Nothing assumes a universe of all sets.
 (= (hotg:power-claim)

@@ -1937,7 +1937,7 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
 
         if (current != task.term) goto fail;
         /* A bound name in operator position is a use, including in
-         * structural ABTBind syntax with no surface expansion hook. */
+         * structural ABTBind syntax with no notation to expand. */
         bool symbolic_head = current->expr.len > 0u &&
             current->expr.elems[0]->kind == ATOM_SYMBOL &&
             (!env.depth || !abt_name_env_lookup(&env, current->expr.elems[0]));
@@ -1986,7 +1986,7 @@ fail:
 }
 
 static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth,
-                          Atom *term, bool *has_notation) {
+                          Atom *term, bool *has_notation, const AbtScopeMemo *memo) {
     if (!signature || !term || signature->in_term_binders > 0u) return false;
     if (!atom_may_mention_binder(term)) return true;
     AbtTaskStack stack;
@@ -2000,6 +2000,7 @@ static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth
         AbtTask task = stack.tasks[--stack.len];
         if (task.kind == ABT_TASK_BUILD) {
             abt_active_leave(&active, task.term);
+            if (memo && !task.depth && !*has_notation) memo->learn(memo->context, task.term);
             continue;
         }
         uint64_t variable = 0;
@@ -2032,8 +2033,10 @@ static bool abt_scope_scan(const AbtSignature *signature, uint64_t initial_depth
             uint32_t field_depth = entry
                 ? entry->depths[(uint32_t)(child - 1u)] : 0u;
             uint64_t child_depth = 0;
-            if (!abt_depth_add(task.depth, field_depth, &child_depth) ||
-                !abt_task_push(&stack, (AbtTask){
+            if (!abt_depth_add(task.depth, field_depth, &child_depth)) goto fail;
+            if (memo && !child_depth && memo->known(memo->context, task.term->expr.elems[child]))
+                continue;
+            if (!abt_task_push(&stack, (AbtTask){
                     ABT_TASK_VISIT, task.term->expr.elems[child], child_depth,
                     NULL, NULL}))
                 goto fail;
@@ -2051,16 +2054,23 @@ fail:
 
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term) {
-    return abt_scope_scan(signature, initial_depth, term, NULL);
+    return abt_scope_scan(signature, initial_depth, term, NULL, NULL);
 }
 
-Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term) {
+bool abt_scope_check_with(const AbtSignature *signature, Atom *term,
+                          const AbtScopeMemo *memo) {
+    bool notation = false;
+    return abt_scope_scan(signature, 0, term, &notation, memo);
+}
+
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term,
+                          const AbtScopeMemo *memo) {
     /* With no external notation a successful parse is the identity, and an
      * index that is out of scope has no parse either. Recognize both in the
      * scope traversal without allocating a second array of operands for
      * each internal node. */
     bool notation = false;
-    bool closed = abt_scope_scan(signature, 0, term, &notation);
+    bool closed = abt_scope_scan(signature, 0, term, &notation, memo);
     if (!notation) return closed ? term : NULL;
     Atom *read = abt_parse(signature, arena, term);
     return read ? read : closed && !abt_memory_refused() ? term : NULL;

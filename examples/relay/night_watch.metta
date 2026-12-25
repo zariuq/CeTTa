@@ -1,7 +1,17 @@
 ; Night watch: should we open a local investigation on Ada's behalf?
 ; All jobs, records, mailboxes and actions in this example are simulated.
-!(import! &self relay_watch)
-!(import! &self relay_watch_desk)
+!(import! &self watch)
+!(import! &self desk)
+!(import! &self desk (watch:document watch:order))
+!(import! &self relay (reverse))
+!(import! &self image)
+!(import-as! &self evidence ev)
+!(import! &self skill)
+!(import! &self set)
+!(import! &self relation)
+!(import! &self theory)
+!(import-as! &self superposition sp)
+!(import-as! &self language lang)
 
 ; A sparse record and a record with its job pointer look the same
 ; at depth one. At depth three we can also see a commit ticket.
