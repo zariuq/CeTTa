@@ -63,8 +63,8 @@ typedef struct {
     bool asked;             /* by this try */
 } CettaOutsideQuestion;
 
-/* What the step keeps from others until it is over: its replies are given again as long
- * as that. */
+/* What a transaction keeps from others until it is over.  A step that begins again after it
+ * has acted keeps it on: replies that rest on it are given again. */
 typedef void CettaOutsideLetGo(void *context, uint64_t subject);
 typedef struct {
     CettaOutsideLetGo *let_go;
@@ -115,6 +115,8 @@ void cetta_outside_record_keep(CettaOutsideRecord *record,
 /* LET_GO is called for SUBJECT when the record ends. */
 void cetta_outside_record_hold(CettaOutsideRecord *record, CettaOutsideLetGo *let_go,
                                void *context, uint64_t subject);
+/* What FROM keeps from others is kept by TO from now on. */
+void cetta_outside_record_take_holds(CettaOutsideRecord *to, CettaOutsideRecord *from);
 
 static inline bool cetta_outside_record_acted(const CettaOutsideRecord *record) {
     return record->acted_len != 0u;

@@ -434,9 +434,11 @@ bool eval_transaction_around(uint64_t number) {
     return transaction != NULL;
 }
 
-bool eval_once_over(CettaOutsideLetGo *let_go, void *context, uint64_t subject) {
-    PettaEvalTransaction *transaction =
-        petta_eval_outermost_transaction(petta_eval_open_transaction());
+bool eval_once_over(CettaOutsideLetGo *let_go, void *context, uint64_t subject,
+                    bool outermost) {
+    PettaEvalTransaction *transaction = petta_eval_open_transaction();
+    if (outermost)
+        transaction = petta_eval_outermost_transaction(transaction);
     if (!transaction)
         return false;
     cetta_outside_record_hold(&transaction->outside, let_go, context, subject);

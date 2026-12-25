@@ -57,8 +57,10 @@ static const OutsideKindRow outside_kinds[] = {
     {LOOKS, "system_", "cwd environ env_nonempty getenv_or_default monotonic_ns"},
     {WAITS, "", "system_read_line readln!"},
 
-    {KEPT, "io_", "address retract"},
-    {LOOKS, "io_", "capabilities forward http_head status wait_ready"},
+    /* What io_forward keeps from others it keeps no longer than its transaction lasts:
+     * a try that begins again asks for it again. */
+    {KEPT, "io_", "address forward retract"},
+    {LOOKS, "io_", "capabilities http_head status wait_ready"},
     {OWN, "io_", "cancel http_read poll wait"},
     {FREE, "proc_", "abort_signal"},
     {LOOKS, "proc_", "status"},
@@ -384,6 +386,13 @@ void cetta_outside_record_hold(CettaOutsideRecord *record, CettaOutsideLetGo *le
     record->holds[record->hold_len++] = (CettaOutsideKept){let_go, context, subject};
 }
 
+void cetta_outside_record_take_holds(CettaOutsideRecord *to, CettaOutsideRecord *from) {
+    for (size_t i = 0u; i < from->hold_len; i++)
+        cetta_outside_record_hold(to, from->holds[i].let_go, from->holds[i].context,
+                                  from->holds[i].subject);
+    from->hold_len = 0u;
+}
+
 bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id,
                                bool ever) {
     size_t from = ever ? 0u : record->acted_len > record->given ? record->acted_len
@@ -450,10 +459,7 @@ void cetta_outside_record_absorb(CettaOutsideRecord *to, CettaOutsideRecord *fro
     if (!from->acted_len)
         return;
     record_open(to);
-    for (size_t i = 0u; i < from->hold_len; i++)
-        cetta_outside_record_hold(to, from->holds[i].let_go, from->holds[i].context,
-                                  from->holds[i].subject);
-    from->hold_len = 0u;
+    cetta_outside_record_take_holds(to, from);
     /* What this try of TO has come to so far is behind it. */
     size_t before = to->len, questions = to->question_len;
     for (size_t i = 1u; i < from->acted_questions; i++)

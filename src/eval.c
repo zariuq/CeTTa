@@ -83020,6 +83020,8 @@ static bool petta_eval_machine_transaction_commit(
     petta_eval_transaction_settle_clauses(transaction, true);
     (void)cetta_host_output_write(&transaction->output);
     petta_eval_transaction_do(transaction, 0u);
+    if (transaction->parent)
+        cetta_outside_record_take_holds(&transaction->parent->outside, &transaction->outside);
     petta_eval_transaction_destroy(transaction);
     return true;
 }

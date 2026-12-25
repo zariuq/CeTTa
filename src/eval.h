@@ -712,10 +712,11 @@ uint64_t eval_transaction_number(uint64_t *outermost) __attribute__((weak));
 uint64_t eval_transaction_loads(void) __attribute__((weak));
 /* Whether the caller is in the transaction with this NUMBER, or in one inside it. */
 bool eval_transaction_around(uint64_t number) __attribute__((weak));
-/* LET_GO is called after all of those, once the outermost transaction is over, however it
- * has ended and however often it had to start again. */
+/* LET_GO is called after all of those, once the transaction that the caller is in has failed
+ * or the outermost one around it is over, however often that had to start again; if
+ * OUTERMOST, only then. */
 bool eval_once_over(CettaOutsideLetGo *let_go, void *context,
-                    uint64_t subject) __attribute__((weak));
+                    uint64_t subject, bool outermost) __attribute__((weak));
 /* Whether DEED has been put off here for SUBJECT; then SPACE, unless it is NULL, gets the
  * space of the last one. */
 bool eval_put_off(EvalDeed *deed, const void *context, uint64_t subject,
