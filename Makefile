@@ -8599,6 +8599,21 @@ ifeq ($(ENABLE_SANITIZERS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-decoded-copy-flat
 endif
 
+# A program that goes round keeps what it holds, not what went by: twice as
+# many rounds answer the same in the same memory.
+MEMORY_LEVEL_PROGRAMS = $(wildcard tests/memory_level/*.metta)
+.PHONY: test-memory-level
+SUITE_ASYMPTOTIC_GATES += test-memory-level
+test-memory-level: $(BIN) $(MEMORY_LEVEL_PROGRAMS) \
+		$(MEMORY_LEVEL_PROGRAMS:.metta=.expected) \
+		tests/support/check_memory_level.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_memory_level.py \
+		$(MEMORY_LEVEL_PROGRAMS) \
+		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
+ifeq ($(ENABLE_SANITIZERS),1)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-memory-level
+endif
+
 # Decoded-copy epochs free memory and change nothing a program does: every
 # test program (PeTTa, HE and top-level), under AddressSanitizer, prints the
 # same and exits alike with epochs off as with 16 KB epochs, and again with

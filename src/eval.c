@@ -57886,8 +57886,10 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
 
     bool has_func_type = false;
     bool has_non_func_type = false;
+    /* A declared call's results are its caller's, as an undeclared call's
+     * are: they live and die with the evaluation. */
     OutcomeSet func_results;
-    outcome_set_init_with_owner(&func_results, eval_storage_arena(a));
+    outcome_set_init(&func_results);
     __attribute__((cleanup(applicability_errors_cleanup)))
     ApplicabilityErrors func_errors;
     applicability_errors_init(&func_errors);
