@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import tempfile
 
@@ -657,6 +658,15 @@ PROGRAMS = {
            (progn (add-atom &s (tok $n)) (io:sleep 5) (other (+ $n 1) $until)))))
 !(collapse (hyperpose ((step) (other 1 (+ (current-time) 30)))))""",
         r"\(\(found \d+\) ended\)", ["once"]),
+    # What one has begun nobody else knows before it is committed, so nobody disturbs another.
+    "each has many requests of its own": ("""!(import! &self (library io))
+(= (begins-and-cancels $left)
+   (if (== $left 0) done
+       (let* (((io:pending $id) (io:submit (timer:after 600000))) ($_ (io:status $id)) ($_ (io:cancel $id)))
+         (begins-and-cancels (- $left 1)))))
+!(collapse (hyperpose ((transaction (begins-and-cancels 1000)) (transaction (begins-and-cancels 1000))
+                       (transaction (begins-and-cancels 1000)) (transaction (begins-and-cancels 1000)))))""",
+        r"\(done done done done\)", []),
 }
 
 # A space is read through its index once it has a number of atoms.
@@ -670,9 +680,11 @@ def start(binary, workers, text, folder):
         text = text.replace(file.upper(), f'"{folder}/{file}"')
     program.write_text(text)
     profile = ["--profile", "extended"] if "(new-space queue)" in text else []
+    # They wait more than they compute: only one that begins again without end needs so much of a processor.
     done = subprocess.run([binary, "--lang", "petta", *profile, "--num-threads", str(workers), str(program)],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, timeout=120)
+                          text=True, timeout=120,
+                          preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (30, 30)))
     notes = Path(folder) / "notes"
     return done, notes.read_text().splitlines() if notes.exists() else []
 
