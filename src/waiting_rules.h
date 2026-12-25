@@ -50,8 +50,12 @@ typedef struct WaitingWork {
 struct Space *space_waiting_list(struct Space *s, TermUniverse *universe);
 /* The space whose waiting list S is; NULL for every other space. */
 struct Space *space_waiting_home(const struct Space *s);
-/* What the waiting list LIST holds changes (space_look_tell). */
-void space_waiting_told(struct Space *list, AtomId row, int64_t delta);
+/* What the waiting list LIST holds changes (space_look_tell).  False: nothing has left for
+ * good yet, since the list is held. */
+bool space_waiting_told(struct Space *list, AtomId row, int64_t delta);
+/* As long as LIST is held, a rule that leaves it can come back as the one it was, with its
+ * place in the line and what it has fired on. */
+void space_waiting_hold(struct Space *list, bool held);
 /* S ends, and with it its waiting list, or it is one. */
 void space_waiting_end(struct Space *s);
 /* Rules that wait at S keep it although nothing else may reach it, where one of

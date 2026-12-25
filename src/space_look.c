@@ -547,9 +547,9 @@ void space_look_tell(Space *s, AtomId id, int64_t delta) {
                                       s->native.universe, id, delta <= 0);
         return;
     }
-    if (__builtin_expect(s && s->rules, 0))
+    const bool goes = !__builtin_expect(s && s->rules, 0) ||
         space_waiting_told(s, id, delta);
-    if (__builtin_expect(delta < 0 && space_copies_counted(), 0) && s &&
+    if (__builtin_expect(delta < 0 && space_copies_counted(), 0) && s && goes &&
         id != CETTA_ATOM_ID_NONE)
         space_copies_left(s, id, (uint64_t)-delta);
     if (!s || !space_look_watched(s))

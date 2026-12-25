@@ -293,6 +293,8 @@ typedef struct CettaLibraryContext {
     CettaHEModuleRunScope *he_module_run_scope;
     struct CettaImportFailureScope *import_failure_scope;
     struct CettaDocumentSourceScope *document_source_scope;
+    /* The program's own space as long as a file is being loaded, else NULL. */
+    const Space *loads_for;
     CettaLibraryResourceScope *resource_scope;
     /* HE's top module space, named `top`. */
     const Space *top_module_space;
@@ -488,6 +490,12 @@ Space *cetta_library_import_execution_space(const CettaLibraryContext *ctx,
                                            Space *space);
 /* Public module identity, never the temporary storage of an inline load. */
 Space *cetta_library_logical_module_space(CettaLibraryContext *ctx, Space *space);
+/* The space of the program that SPACE is there for: a file is loaded into that one by way
+ * of SPACE, or SPACE is a transaction's copy of it.  What is kept for later names it. */
+Space *cetta_library_program_space(CettaLibraryContext *ctx, Space *space);
+/* Whether SPACE is what a file that is being loaded calls &self, and nobody will once it
+ * is loaded, since it is not the program's own. */
+bool cetta_library_loads_elsewhere(const CettaLibraryContext *ctx, const Space *space);
 /* The space that a file is loaded into while SPACE holds what it is to be, or NULL. */
 Space *cetta_library_loaded_into(const CettaLibraryContext *ctx, const Space *space);
 /* TRANSACTION is over, and the caller holds the world.  The files it has loaded are now

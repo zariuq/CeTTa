@@ -41,6 +41,7 @@ struct WaitingList {
     uint32_t len, cap;
     WaitingRule *anew;           /* ready where the rows changed and nobody said
                                   * which */
+    uint32_t holds;              /* space_waiting_hold */
 };
 
 /* Whose turn is next in a program. */
@@ -318,7 +319,7 @@ Space *space_waiting_list(Space *s, TermUniverse *universe) {
 
 /* Where no copy of RULE is left, its next turn lets it go. */
 static void rule_goes(WaitingRule *rule) {
-    if (rule->copies != 0u || rule->gone)
+    if (rule->copies != 0u || rule->gone || rule->list->rules->holds)
         return;
     rule->gone = true;
     struct WaitingList *rules = rule->list->rules;
@@ -329,12 +330,12 @@ static void rule_goes(WaitingRule *rule) {
         rule_ready(rule);
 }
 
-void space_waiting_told(Space *list, AtomId row, int64_t delta) {
+bool space_waiting_told(Space *list, AtomId row, int64_t delta) {
     struct WaitingList *rules = list->rules;
     LINE_SECTION(line, rules->line);
     if (row == CETTA_ATOM_ID_NONE || delta == 0) {
         rule_ready(rules->anew);
-        return;
+        return !rules->holds;
     }
     WaitingRule *rule = rule_find(rules, row);
     if (delta > 0) {
@@ -348,6 +349,7 @@ void space_waiting_told(Space *list, AtomId row, int64_t delta) {
         rule->copies -= gone < rule->copies ? gone : rule->copies;
         rule_goes(rule);
     }
+    return !rules->holds;
 }
 
 /* The rows of LIST changed and nobody said which. */
@@ -378,6 +380,17 @@ static void list_read(Space *list) {
                 rule_goes(rule);
     }
     free(rows);
+}
+
+void space_waiting_hold(Space *list, bool held) {
+    if (!list || !list->rules)
+        return;
+    {
+        LINE_SECTION(line, list->rules->line);
+        list->rules->holds += held ? 1u : UINT32_MAX;
+    }
+    if (!held)
+        list_read(list);
 }
 
 /* What a rule asked may be let go of only by who holds nothing, so each rule

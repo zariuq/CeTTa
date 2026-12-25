@@ -29159,6 +29159,8 @@ typedef struct {
     bool is_fresh;
 } ImportDestination;
 
+static Arena *eval_names_arena(const Registry *names, Arena *a);
+
 static ImportDestination resolve_import_destination(Arena *a, Atom *target, Atom **error_out) {
     ImportDestination dest = {0};
     /* A module's `&self` arrives as its space. HE's ImportOp accepts that
@@ -29236,10 +29238,13 @@ static ImportDestination resolve_import_destination(Arena *a, Atom *target, Atom
     dest.space = ns;
     dest.bind_key = bind_key;
     dest.is_fresh = true;
+    /* A name of PeTTa's stands for a space before anything is there, and what is to be
+     * loaded may use it.  The other branches find it once that is. */
+    if (active_language_id() == CETTA_LANGUAGE_PETTA)
+        registry_bind_id(g_registry, bind_key,
+                         atom_space(eval_names_arena(g_registry, a), ns));
     return dest;
 }
-
-static Arena *eval_names_arena(const Registry *names, Arena *a);
 
 /* An import into a new name has loaded: the name means what it loaded, in a
  * branch for every branch (a transaction's names, once it is kept). */
@@ -29256,6 +29261,31 @@ static void import_destination_name(Arena *a, const ImportDestination *dest) {
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
     }
     registry_bind_id(g_registry, dest->bind_key, value);
+}
+
+/* The space that was made for a new name is not what the name is to mean.  In PeTTa it
+ * stays: what has been loaded may have used the name, the transaction may know the space
+ * by now, and so may whoever is to put an answer there. */
+static void import_destination_unused(const ImportDestination *dest) {
+    if (active_language_id() != CETTA_LANGUAGE_PETTA)
+        space_free(dest->space);
+}
+
+/* A new name denotes MODULE, which the import has loaded or made. */
+static void import_destination_denotes(ImportDestination *dest, Space *module) {
+    if (!dest->is_fresh || !module || module == dest->space)
+        return;
+    import_destination_unused(dest);
+    dest->space = module;
+}
+
+/* An import into a new name has failed.  In PeTTa it is a name of an empty space. */
+static void import_destination_failed(Arena *a, const ImportDestination *dest) {
+    if (!dest->is_fresh || !dest->space)
+        return;
+    import_destination_unused(dest);
+    if (active_language_id() == CETTA_LANGUAGE_PETTA)
+        import_destination_name(a, dest);
 }
 
 /* Upstream reports a failure inside an imported module by its message alone:
@@ -40953,8 +40983,14 @@ static bool eval_transform_call_admitted(Space *s, SymbolId head,
 
 /* The list of the rules that wait at SPACE. */
 static Space *eval_waiting_list(Space *space) {
-    return space_waiting_list(eval_original_space(space),
+    return space_waiting_list(cetta_library_program_space(g_library_context, space),
                               cetta_library_context_universe(g_library_context));
+}
+
+Space *eval_waiting_rules(Space *space) {
+    space = cetta_library_program_space(g_library_context, space);
+    return atomic_load_explicit(&space->waiting, memory_order_acquire)
+        ? eval_transaction_space(eval_waiting_list(space), true) : NULL;
 }
 
 /* (waiting S) names a space wherever a transform names one (lib/waiting.metta). */
@@ -41025,7 +41061,7 @@ Space *eval_space_to_write(Space *root, Arena *arena, Atom *space_ref) {
         ? eval_transform_resolve_space(&host, space_ref, &space)
         : eval_transform_resolve_space_he(&host, space_ref, &space);
     space = names && space ? eval_transform_write_lands(&host, space) : NULL;
-    return space ? eval_original_space(space) : NULL;
+    return space ? cetta_library_program_space(g_library_context, space) : NULL;
 }
 
 /* Whether SPACE_REF names a space that a firing which holds its own may still
@@ -84335,7 +84371,7 @@ static bool petta_token_space_boundary_try(
         if (ref_slot) {
             registered = petta_token_space_clause_register(
                 library_context->petta_token_space_clause_registry,
-                petta_eval_original_space(target), stored, &ref_handle);
+                cetta_library_program_space(library_context, target), stored, &ref_handle);
             Atom *ref_atom = registered
                 ? petta_token_space_ref_atom(arena, &ref_handle)
                 : NULL;
@@ -110853,11 +110889,8 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 g_library_context->import_as_prefix[0] = '\0';
                 import_result_count = imported ? 1u : 0u;
                 /* HE: a fresh token denotes the module's own space. */
-                if (imported && dest.is_fresh && module_space &&
-                    module_space != dest.space) {
-                    space_free(dest.space);
-                    dest.space = module_space;
-                }
+                if (imported)
+                    import_destination_denotes(&dest, module_space);
             }
         }
         if (language_id == CETTA_LANGUAGE_PRIME) {
@@ -110881,9 +110914,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                     empty);
             }
         } else if (error) {
-            if (dest.is_fresh && dest.space) {
-                space_free(dest.space);
-            }
+            import_destination_failed(a, &dest);
             if (active_profile_uses_rust_he_compat_semantics())
                 error = he_compat_import_reason(a, error);
             if (language_id == CETTA_LANGUAGE_PETTA &&
@@ -110917,14 +110948,13 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                     ? error : atom_error(a, (*call), error));
             }
         } else if (missing_library) {
-            if (dest.is_fresh && dest.space)
-                space_free(dest.space);
+            import_destination_failed(a, &dest);
             Atom *missing = petta_semantics_missing_import_error(
                 a, missing_library);
             if (missing)
                 petta_eval_raise(missing);
-        } else if (dest.is_fresh && dest.space) {
-            space_free(dest.space);
+        } else {
+            import_destination_failed(a, &dest);
         }
         return METTA_DISPATCH_HANDLED;
     }
@@ -117455,11 +117485,8 @@ static __attribute__((noinline, cold)) EvalImportStep eval_import_form(
                 g_library_context->import_as_destination = NULL;
                 import_result_count = imported ? 1u : 0u;
                 /* HE: a fresh token denotes the module's own space. */
-                if (imported && dest.is_fresh && module_space &&
-                    module_space != dest.space) {
-                    space_free(dest.space);
-                    dest.space = module_space;
-                }
+                if (imported)
+                    import_destination_denotes(&dest, module_space);
             }
         }
         if (!error && imported) {
@@ -117477,9 +117504,7 @@ static __attribute__((noinline, cold)) EvalImportStep eval_import_form(
                     &_empty);
             }
         } else if (error) {
-            if (dest.is_fresh && dest.space) {
-                space_free(dest.space);
-            }
+            import_destination_failed(a, &dest);
             if (active_profile_uses_rust_he_compat_semantics())
                 error = he_compat_import_reason(a, error);
             if (refused_before_loading) {
@@ -117517,14 +117542,13 @@ static __attribute__((noinline, cold)) EvalImportStep eval_import_form(
                 outcome_set_add(os, atom_error(a, atom, error), &_empty);
             }
         } else if (missing_library) {
-            if (dest.is_fresh && dest.space)
-                space_free(dest.space);
+            import_destination_failed(a, &dest);
             Atom *missing = petta_semantics_missing_import_error(
                 a, missing_library);
             if (missing)
                 petta_eval_raise(missing);
-        } else if (dest.is_fresh && dest.space) {
-            space_free(dest.space);
+        } else {
+            import_destination_failed(a, &dest);
         }
         return EVAL_IMPORT_ANSWERED;
     }

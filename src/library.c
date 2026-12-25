@@ -64,6 +64,7 @@
 #include "llm_stream.h"
 #include "str_natives.h"
 #include "utf8.h"
+#include "waiting_rules.h"
 #include <math.h>
 #include "float_natives.h"
 #include "integer_natives.h"
@@ -849,6 +850,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     ctx->he_module_failures = NULL;
     ctx->he_module_run_scope = NULL;
     ctx->document_source_scope = NULL;
+    ctx->loads_for = NULL;
     ctx->resource_scope = NULL;
     ctx->top_module_space = NULL;
     ctx->top_module_registry = NULL;
@@ -2740,6 +2742,11 @@ static Space *logical_import_space(CettaLibraryContext *ctx, Space *space) {
 
 Space *cetta_library_logical_module_space(CettaLibraryContext *ctx, Space *space) {
     return ctx ? logical_import_space(ctx, space) : space;
+}
+
+bool cetta_library_loads_elsewhere(const CettaLibraryContext *ctx, const Space *space) {
+    const Space *own = ctx ? __atomic_load_n(&ctx->loads_for, __ATOMIC_RELAXED) : NULL;
+    return own && own != space;
 }
 
 Space *cetta_library_loaded_into(const CettaLibraryContext *ctx, const Space *space) {
@@ -5140,12 +5147,11 @@ static bool resolve_import_plan(CettaLibraryContext *ctx, const CettaModuleSpec 
     return true;
 }
 
-/* The space of the program that SPACE is there for: a file is loaded into that one by
- * way of SPACE, or SPACE is a transaction's copy of it. */
-static Space *library_program_space(CettaLibraryContext *ctx, Space *space) {
+Space *cetta_library_program_space(CettaLibraryContext *ctx, Space *space) {
     for (Space *at = NULL; at != space;) {
         at = space;
-        space = logical_import_space(ctx, eval_original_space ? eval_original_space(at) : at);
+        space = cetta_library_logical_module_space(
+            ctx, eval_original_space ? eval_original_space(at) : at);
     }
     return space;
 }
@@ -5166,7 +5172,7 @@ static bool imported_file_found(const CettaImportedFile *file) {
 
 static int64_t imported_file_lookup(CettaLibraryContext *ctx, Space *space,
                                     const char *path) {
-    space = library_program_space(ctx, space);
+    space = cetta_library_program_space(ctx, space);
     if (cetta_look && space)
         space_look_ask_name(&ctx->imported_files, imported_file_name(space, path));
     for (uint32_t i = 0; i < ctx->imported_file_len; i++) {
@@ -5186,7 +5192,7 @@ static int64_t imported_file_note(CettaLibraryContext *ctx, Space *space,
     if (!library_reserve_imported_file(ctx))
         return -1;
     CettaImportedFile *file = &ctx->imported_files[ctx->imported_file_len];
-    file->space = library_program_space(ctx, space);
+    file->space = cetta_library_program_space(ctx, space);
     file->loading = false;
     file->loader = eval_transaction_loads ? eval_transaction_loads() : 0u;
     snprintf(file->path, sizeof(file->path), "%s", path);
@@ -12141,7 +12147,7 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
         *error_out = atom_symbol(eval_arena, "ModuleSourceContextChanged");
         return false;
     }
-    logical_space = library_program_space(ctx, logical_space);
+    logical_space = cetta_library_program_space(ctx, logical_space);
     if (!last_results && document_source_active(ctx, logical_space, inventory_path)) return true;
     int64_t slot = imported_file_lookup(ctx, logical_space, inventory_path);
     if (slot >= 0) {
@@ -12173,8 +12179,13 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
     ctx->imported_files[slot].depth = ctx->import_dir_len;
 
     Atom *prev_self = NULL;
+    const Space *loads_for = ctx->loads_for;
     if (registry) {
         prev_self = registry_lookup_id(registry, g_builtin_syms.self);
+        if (!loads_for && prev_self && prev_self->kind == ATOM_GROUNDED &&
+            prev_self->ground.gkind == GV_SPACE)
+            __atomic_store_n(&ctx->loads_for,
+                cetta_library_program_space(ctx, prev_self->ground.ptr), __ATOMIC_RELAXED);
         /* Token capture must never publish the temporary transaction owner.
          * Reads/writes resolve this stable identity through the active alias. */
         Atom *self_value = atom_space(persistent_arena, logical_space);
@@ -12258,6 +12269,7 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
         }
     }
 
+    __atomic_store_n(&ctx->loads_for, loads_for, __ATOMIC_RELAXED);
     if (registry) {
         if (prev_self) {
             cetta_provenance_assert_not_transient(
@@ -12279,8 +12291,51 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
     return true;
 }
 
+static void library_free_space(CettaLibraryContext *ctx, Space *space) {
+    if (!space)
+        return;
+    if (ctx->petta_program)
+        petta_program_forget_space(ctx->petta_program, space);
+    space_free(space);
+    free(space);
+}
+
+/* The rules that wait at the space that a file is loaded into.  What the file does to them
+ * is done where they wait, and after a fault they are again those that have been there. */
+typedef struct {
+    Space *list, *before;       /* NULL: none has waited there yet */
+} LibraryRules;
+
+static bool library_rules_hold(LibraryRules *rules, Space *target) {
+    rules->list = eval_waiting_rules ? eval_waiting_rules(target) : NULL;
+    rules->before = rules->list ? space_heap_clone_shallow(rules->list) : NULL;
+    space_waiting_hold(rules->list, true);
+    return !rules->list || rules->before;
+}
+
+/* The file is loaded.  KEEPS: what it has done stays.  False: there is no memory. */
+static bool library_rules_release(CettaLibraryContext *ctx, LibraryRules *rules,
+                                  Space *target, bool keeps) {
+    bool ok = true;
+    if (!keeps) {
+        Space *now = eval_waiting_rules ? eval_waiting_rules(target) : NULL;
+        Space *none = now && !rules->list
+            ? space_new_data_view(now->native.universe, NULL, 0u) : NULL;
+        Space *before = rules->list ? rules->before : none;
+        ok = !now || (before && space_replace_contents(now, before));
+        library_free_space(ctx, none);
+    }
+    space_waiting_hold(rules->list, false);
+    library_free_space(ctx, rules->before);
+    return ok;
+}
+
+/* STRAIGHT: nobody else knows TARGET, a step's copy or a space that the import has made.
+ * The file is loaded into it then, and otherwise by way of a second space, which takes its
+ * place. */
 static bool load_module_file_transactional(CettaLibraryContext *ctx, const char *path,
-                                           Space *logical, Space *target, Arena *eval_arena,
+                                           Space *logical, Space *target, bool straight,
+                                           Arena *eval_arena,
                                            Arena *persistent_arena, Registry *registry,
                                            int fuel, const CettaModuleSource *source,
                                            ResultSet *last_results,
@@ -12290,7 +12345,7 @@ static bool load_module_file_transactional(CettaLibraryContext *ctx, const char 
      * a row at a time, as the reference's consult does in a thread: a
      * private copy put in its place at the end would undo what the others
      * wrote meanwhile.  The rows read before a fault stay. */
-    if (cetta_shared_transition_scope_active() && !target->stands_for) {
+    if (cetta_shared_transition_scope_active() && !straight) {
         ctx->include_fault_keeps_prefix = false;
         bool loaded = load_module_file(ctx, path, logical, target, eval_arena,
                                        persistent_arena, registry, fuel, source,
@@ -12300,30 +12355,23 @@ static bool load_module_file_transactional(CettaLibraryContext *ctx, const char 
             rollback_imported_files(ctx, imported_len_before);
         return loaded;
     }
-    /* A step's copy of the space takes it straight, too, since others may not change what
-     * the file reads there, and WORK_SPACE is what it goes back to after a fault. */
-    bool straight = target->stands_for != NULL;
+    /* Where the file is loaded straight, WORK_SPACE is what there is again after a fault. */
     Space *work_space = space_heap_clone_shallow(target);
-    if (!work_space) {
+    LibraryRules rules;
+    if (!library_rules_hold(&rules, target) || !work_space ||
+        (!straight && !cetta_library_push_import_alias(ctx, work_space, target))) {
+        library_rules_release(ctx, &rules, target, true);
+        library_free_space(ctx, work_space);
         *error_out = atom_symbol(eval_arena, "module transaction allocation failed");
         return false;
     }
-    if (work_space && ctx->petta_program &&
-        !petta_program_clone_space(
-            ctx->petta_program, target, work_space)) {
-        space_free(work_space);
-        free(work_space);
-        *error_out = atom_symbol(
-            eval_arena, "PeTTaProgramCloneFailed");
-        return false;
-    }
-    if (!straight && !cetta_library_push_import_alias(ctx, work_space, target)) {
-        if (ctx->petta_program)
-            petta_program_forget_space(
-                ctx->petta_program, work_space);
-        space_free(work_space);
-        free(work_space);
-        *error_out = atom_symbol(eval_arena, "module transaction allocation failed");
+    if (ctx->petta_program &&
+        !petta_program_clone_space(ctx->petta_program, target, work_space)) {
+        if (!straight)
+            cetta_library_pop_import_alias(ctx);
+        library_rules_release(ctx, &rules, target, true);
+        library_free_space(ctx, work_space);
+        *error_out = atom_symbol(eval_arena, "PeTTaProgramCloneFailed");
         return false;
     }
 
@@ -12336,36 +12384,23 @@ static bool load_module_file_transactional(CettaLibraryContext *ctx, const char 
     bool keeps = ok || ctx->include_fault_keeps_prefix;
     ctx->include_fault_keeps_prefix = false;
 
-    if (!keeps)
-        rollback_imported_files(ctx, imported_len_before);
-    if (keeps == straight) {
-        if (ctx->petta_program)
-            petta_program_forget_space(
-                ctx->petta_program, work_space);
-        space_free(work_space);
-        free(work_space);
-        return ok;
-    }
-
-    SpaceReplacement publication = {.destination = target, .source = work_space};
-    if (!space_prepare_replacements(&publication, 1, NULL, NULL) ||
-        (ctx->petta_program && !petta_program_replace_space(ctx->petta_program, target, work_space))) {
+    bool settled = true;
+    if (keeps != straight) {
+        SpaceReplacement publication = {.destination = target, .source = work_space};
+        settled = space_prepare_replacements(&publication, 1, NULL, NULL) &&
+            (!ctx->petta_program ||
+             petta_program_replace_space(ctx->petta_program, target, work_space));
+        if (settled)
+            space_commit_replacement(&publication);
         space_discard_replacement(&publication);
-        rollback_imported_files(ctx, imported_len_before);
-        if (ctx->petta_program) petta_program_forget_space(ctx->petta_program, work_space);
-        space_free(work_space);
-        free(work_space);
-        *error_out = atom_symbol(eval_arena, "PeTTaProgramCommitFailed");
-        return false;
     }
-    space_commit_replacement(&publication);
-    space_discard_replacement(&publication);
-    if (ctx->petta_program)
-        petta_program_forget_space(
-            ctx->petta_program, work_space);
-    space_free(work_space);
-    free(work_space);
-    return ok;
+    if (!keeps || !settled)
+        rollback_imported_files(ctx, imported_len_before);
+    settled = library_rules_release(ctx, &rules, target, keeps && settled) && settled;
+    library_free_space(ctx, work_space);
+    if (!settled)
+        *error_out = atom_symbol(eval_arena, "PeTTaProgramCommitFailed");
+    return ok && settled;
 }
 
 static bool transform_native_head(SymbolId head) {
@@ -12585,7 +12620,7 @@ static bool record_transform_import(CettaLibraryContext *ctx, Space *space,
 
 /* Whether the file at PATH has been loaded into SPACE, or SPACE is the file's own. */
 static bool library_file_is_loaded(CettaLibraryContext *ctx, Space *space, const char *path) {
-    if (document_source_active(ctx, library_program_space(ctx, space), path))
+    if (document_source_active(ctx, cetta_library_program_space(ctx, space), path))
         return true;
     int64_t slot = imported_file_lookup(ctx, space, path);
     return slot >= 0 && !ctx->imported_files[slot].loading;
@@ -12629,10 +12664,13 @@ static bool execute_import_plan_body(CettaLibraryContext *ctx, const CettaImport
         }
         return true;
     }
-    if (plan->transactional &&
+    /* What PeTTa's import has made stays, and is empty after a fault. */
+    bool made = plan->target_is_fresh && ctx->session.language_id == CETTA_LANGUAGE_PETTA;
+    if ((plan->transactional || made) &&
         plan->logical_target_space == plan->execution_target_space) {
         bool ok = load_module_file_transactional(ctx, plan->canonical_path,
                                                  plan->logical_target_space, target,
+                                                 made || target->stands_for,
                                                  eval_arena, persistent_arena,
                                                  registry, fuel,
                                                  plan->source_image ? &plan->source_image->source : NULL,
@@ -12931,7 +12969,7 @@ static bool library_space_links_to(const Space *s, const Space *other) {
  * holds a copy of its definitions. */
 static bool library_space_copied_module(CettaLibraryContext *ctx, Space *space,
                                         const Space *module) {
-    space = library_program_space(ctx, space);
+    space = cetta_library_program_space(ctx, space);
     for (uint32_t i = 0u; i < ctx->imported_file_len; i++) {
         if (ctx->imported_files[i].space != space ||
             !imported_file_found(&ctx->imported_files[i]))
@@ -13267,7 +13305,7 @@ bool cetta_library_run_text_at(CettaLibraryContext *ctx, Space *space,
     struct CettaDocumentSourceScope *scope = malloc(sizeof(*scope));
     if (!scope) return false;
     *scope = (struct CettaDocumentSourceScope){.previous = ctx->document_source_scope,
-        .space = library_program_space(ctx, space), .path = canonical_path};
+        .space = cetta_library_program_space(ctx, space), .path = canonical_path};
     char directory[PATH_MAX];
     copy_parent_dir(directory, sizeof(directory), canonical_path);
     scope->resources = resource_context_new(directory, directory);
@@ -15865,7 +15903,7 @@ static bool library_import_module(CettaLibraryContext *ctx, const char *spec,
     const CettaLibrarySpec *interface = spec ? cetta_library_lookup(spec) : NULL;
     bool word_interface = interface && interface->he_words;
     if (library_names_builtin(ctx, spec)) {
-        if (target_is_fresh) {
+        if (target_is_fresh && ctx->session.language_id != CETTA_LANGUAGE_PETTA) {
             *error_out = atom_symbol(eval_arena,
                                      "builtin libraries can only import into existing spaces");
             return false;

@@ -256,7 +256,7 @@ static bool eval_moment_run(EvalTransformProducer *producer, Atom **value) {
     }
     WaitingRule *rule = moment->turn ? moment->turn->rule : NULL;
     Space *to = rule && moment->arm == 0u && space &&
-        waiting_rule_moves(rule, eval_original_space(space))
+        waiting_rule_moves(rule, cetta_library_program_space(g_library_context, space))
         ? eval_waiting_list(space) : NULL;
     moment->moves = to;
     if (to)
@@ -414,10 +414,25 @@ static void eval_rule_left(void *context, uint64_t row, Space *home, bool stands
         waiting_rule_left(home, (AtomId)row);
 }
 
+/* RULE as its turns can read it: what a file that is loaded into another space than the
+ * program's own calls &self is that space. */
+static Atom *eval_rule_to_keep(EvalTransformProducer *producer, Atom *rule) {
+    Space *own = cetta_library_program_space(g_library_context, producer->context.root);
+    if (!cetta_library_loads_elsewhere(g_library_context, own))
+        return rule;
+    Registry names;
+    registry_init(&names);
+    registry_bind_id(&names, g_builtin_syms.self, atom_space(&producer->source, own));
+    rule = eval_read_registry_words(&names, &producer->source, rule);
+    registry_free(&names);
+    return rule;
+}
+
 /* RULE is left in the list that LIST_REF is.  The error that refuses it, or NULL. */
 static Atom *eval_moment_leave_rule(EvalTransformProducer *producer, Atom *list_ref,
                                     Atom *rule) {
     Space *list = list_ref->ground.ptr;
+    rule = eval_rule_to_keep(producer, rule);
     waiting_rules_left_at(list);
     Atom *error = producer->host.add_atom(&producer->context, list_ref, rule);
     waiting_rules_left_at(NULL);
