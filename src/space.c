@@ -22121,6 +22121,7 @@ bool registry_try_init(Registry *r) {
     r->through = NULL;
     r->origin = NULL;
     r->states = NULL;
+    r->alone = false;
     r->shared = NULL;
     r->shared_taken = NULL;
     r->shared_owner = NULL;
@@ -22379,6 +22380,9 @@ static bool registry_own(Registry *r) {
     }
     bool inline_entries = own.entries == own.inline_entries;
     bool inline_index = own.index_slots == own.inline_index_slots;
+    /* The states that it has set are its own already. */
+    own.states = r->states;
+    own.alone = r->alone;
     *r = own;
     if (inline_entries)
         r->entries = r->inline_entries;
@@ -22757,6 +22761,7 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
             registry_name_changed(destination, prepared->entries[i].key);
     revision = registry_revision(destination);
     struct RegistryStates *states = destination->states;
+    bool alone = destination->alone;
     const void *origin = destination->origin;
     SharedNames *shared = destination->shared;
     const SharedName *shared_taken = destination->shared_taken;
@@ -22772,6 +22777,7 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
     if (inline_index)
         destination->index_slots = destination->inline_index_slots;
     destination->states = states;
+    destination->alone = alone;
     destination->origin = origin;
     destination->shared = shared;
     destination->shared_taken = shared_taken;
@@ -22888,11 +22894,17 @@ uint64_t registry_state_revision(const Registry *r, const Atom *name) {
     return index == UINT32_MAX ? 0u : states->storage[index].revision;
 }
 
+/* A look asks what R says of the state with the symbol ID. */
+static void registry_state_ask(const Registry *r, SymbolId id) {
+    if (!r->alone)
+        space_look_ask_name(registry_states_subject(r), id);
+}
+
 bool registry_state_read(const Registry *r, const Atom *name, Arena *arena,
                          Atom *(*copy)(Arena *, Atom *), Atom **value) {
     if (!r || !name || name->kind != ATOM_SYMBOL)
         return false;
-    space_look_ask_name(&r->states, atom_symbol_current_id(name));
+    registry_state_ask(r, atom_symbol_current_id(name));
     struct RegistryStates *states = r->states;
     if (!states)
         return false;
@@ -22906,7 +22918,7 @@ bool registry_state_read(const Registry *r, const Atom *name, Arena *arena,
 
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name) {
     if (r && name && name->kind == ATOM_SYMBOL)
-        space_look_ask_name(&r->states, atom_symbol_current_id(name));
+        registry_state_ask(r, atom_symbol_current_id(name));
     struct RegistryStates *states = r ? r->states : NULL;
     if (!states || !name || name->kind != ATOM_SYMBOL)
         return NULL;
@@ -22972,7 +22984,9 @@ static bool registry_state_set_key(Registry *r, const Atom *name,
                                    SymbolId key, Atom *value) {
     if (!registry_state_put(r, name, key, value))
         return false;
-    space_look_name_changed(&r->states, name ? atom_symbol_current_id(name) : key);
+    if (!r->alone)
+        space_look_name_changed(registry_states_subject(r),
+                                name ? atom_symbol_current_id(name) : key);
     return true;
 }
 
@@ -22982,7 +22996,7 @@ bool registry_state_set_symbol(Registry *r, const Atom *name, Atom *value) {
 
 Atom *registry_state_lookup(const Registry *r, SymbolId key) {
     if (r)
-        space_look_ask_name(&r->states, key);
+        registry_state_ask(r, key);
     struct RegistryStates *states = r ? r->states : NULL;
     if (!states) return NULL;
     uint32_t index = registry_id_index(&states->names, key);
@@ -22998,6 +23012,12 @@ uint32_t registry_state_count(const Registry *r) {
     if (!states) return 0u;
     REGISTRY_STATES_SECTION(states, CETTA_GUARD_READ);
     return states->names.len;
+}
+
+SymbolId registry_state_symbol(const Registry *r, uint32_t index) {
+    struct RegistryStates *states = r ? r->states : NULL;
+    return states && index < states->names.len ? states->names.entries[index].key
+                                               : SYMBOL_ID_NONE;
 }
 
 bool registry_state_entry(const Registry *r, uint32_t index, Arena *owner,
