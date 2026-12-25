@@ -444,6 +444,7 @@ TABLED = f"""!(import! &self (library lib_tabling))
 !(tabled (counted-from $z))
 (= (of-its-own $z) (let $n (new-space) (let $_ (add-atom $n (has $z)) (collapse (match $n (has $x) $x)))))
 !(tabled (of-its-own $z))
+(= (and-does $answer) (let $_ (add-atom &s (did)) $answer))
 """
 KEPT = {
     f"joined: a count kept in a table, {when}, and {change}": (
@@ -454,7 +455,7 @@ KEPT = {
 # In the default profile the answers of a table stand as long as the program does, and in the others
 # until something is written.  What the space of a call's own was, nobody asks any more.
 COUNTS = "(collapse (transform &s (, (row 3) (let $n (counted-from 0)) (let True CHANGE)) $n))"
-COUNTS_AND_DOES = COUNTS.replace("(counted-from 0)", "(let $c (counted-from 0) (let $_ (add-atom &s (did)) $c))")
+COUNTS_AND_DOES = COUNTS.replace("(counted-from 0)", "(and-does (counted-from 0))")
 KEPT.update({
     f"kept: {name}, and {change}": (work, change, wanted) for name, work, change, wanted in (
         ("a count", f"(let $_ (counted-from 0) {COUNTS})", "+(other)", "1"),
@@ -463,8 +464,11 @@ KEPT.update({
         ("a count, another comes to it", f"(let $_ (counted-from 0) (let $_ (add-atom &log (grant 5)) " + COUNTS.replace(
             "(counted-from 0)", "(if (> (counted-from 0) 0) some none)") + "))", "+(other)", "some"),
         ("a count, and it does something", f"(let $_ (counted-from 0) {COUNTS_AND_DOES})", "-(grant 7)", ""),
-        ("a count that another question has asked for, and it does something",
-         f"(let $_ {COUNTS.replace('CHANGE', 'True')} {COUNTS_AND_DOES})", "-(grant 7)", ""),
+        ("a count, a row comes, and it does something",
+         f"(let $_ (counted-from 0) (let $_ (add-atom &log (another)) {COUNTS_AND_DOES}))", "+&b (grant 5)", "1"),
+        *(("a count that another question has asked for, and it does something",
+           f"(let $_ {COUNTS.replace('CHANGE', 'True').replace('(row 3)', '(read (row 3))')} {COUNTS_AND_DOES})", change, wanted)
+          for change, wanted in (("-(grant 7)", ""), ("+&b (grant 5)", "1"))),
         ("a count that it asks for itself", COUNTS, "+(other)", "1"),
         ("a count that it asks for itself", COUNTS, "-(grant 7)", ""),
         ("a count that it asks for twice when it has done something", COUNTS.replace(
