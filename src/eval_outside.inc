@@ -279,8 +279,10 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
     *call = (CettaOutsideCall){0};
     CettaOutsideKind kind = told ? CETTA_OUTSIDE_ACTS
         : eval_outside_kind(head, nargs ? args[0] : NULL);
-    if (kind != CETTA_OUTSIDE_FREE)
-        eval_note_act();
+    if (kind != CETTA_OUTSIDE_FREE && !eval_may_act()) {
+        *out = cetta_call_interrupted();
+        return false;
+    }
     PettaEvalTransaction *step = petta_eval_undecided_step();
     if (!step)
         return true;

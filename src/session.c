@@ -1039,8 +1039,13 @@ void cetta_eval_session_request_process_exit(CettaEvalSession *session,
         session, exit_code, CETTA_EXIT_DISCARD_ANSWER_DISPLAY);
 }
 
+/* A question that only looks ends no program (eval.h). */
+bool eval_may_act(void) __attribute__((weak));
+
 void cetta_eval_session_request_process_exit_with_answer_policy(
     CettaEvalSession *session, int exit_code, CettaExitAnswerPolicy policy) {
+    if (eval_may_act && !eval_may_act())
+        return;
     if (!session || atomic_exchange_explicit(
             &session->process_control.exit_claimed, true, memory_order_relaxed))
         return;

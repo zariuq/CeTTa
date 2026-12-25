@@ -4069,8 +4069,8 @@ static bool tf_observe_definitions(void *raw, Space *space) {
 }
 
 /* What the code of WALK's question reads and changes is noted from here to
- * tf_question_leave. */
-static void tf_question_enter(TfLetWalk *walk) {
+ * tf_question_leave.  With LOOKS it changes nothing. */
+static void tf_question_enter(TfLetWalk *walk, CettaEvalOnlyLooks *looks) {
     const CettaTransformHost *host = walk->fire->host;
     if (walk->fire->propose || !host->read_enter || !host->read_leave)
         return;
@@ -4078,8 +4078,15 @@ static void tf_question_enter(TfLetWalk *walk) {
         .observe = tf_observe_reply, .match = tf_observe_match, .legs = tf_observe_legs,
         .context = walk, .location = tf_observe_location,
         .state = tf_observe_state, .named = tf_observe_named,
-        .written = tf_observe_written, .definitions = tf_observe_definitions};
+        .written = tf_observe_written, .definitions = tf_observe_definitions,
+        .looks = looks};
     host->read_enter(&walk->reads);
+}
+
+/* Whether WALK's question has happened: it has done something, or has asked for a change
+ * that there was nothing to make.  Then its answers stand. */
+static bool tf_question_happened(const TfLetWalk *walk) {
+    return walk->reads.acted || walk->reads.wrote;
 }
 
 static void tf_question_leave(TfLetWalk *walk) {
@@ -4190,7 +4197,7 @@ static bool tf_asking_begin(TfLetWalk *walk) {
 static bool tf_asking_answer(TfLetWalk *walk, Atom *result, Atom *given, bool lent) {
     TfFire *f = walk->fire;
     TfAsking *asking = &walk->asking;
-    if (!f->asks_again || walk->reads.acted)
+    if (!f->asks_again || tf_question_happened(walk))
         return true;
     if (asking->len == asking->cap) {
         size_t cap = asking->cap ? asking->cap * 4u : 1u;
@@ -4247,7 +4254,7 @@ static void tf_asking_end(TfLetWalk *walk) {
     if ((kept = asking->kept)) {
         kept->answers = asking->answers;
         kept->len = asking->len;
-        kept->acted = walk->reads.acted;
+        kept->acted = tf_question_happened(walk);
     }
     f->asking = asking->before;
 }
@@ -4286,8 +4293,9 @@ static bool tf_same_answers(Arena *arena, Atom *const *left, Atom *const *right,
     return true;
 }
 
-/* Ask the question of ASKING as it was asked then.  It falls unless it has the
- * same answers.  What it reads now counts, too. */
+/* Ask the question of ASKING, which only looked, as it was asked then.  It falls unless it
+ * has the same answers.  One that would do something now has others: it is stopped before.
+ * What it reads now counts, too. */
 static void tf_ask_again(TfFire *f, TfAsking *asking) {
     const TfConjunct *c = &f->plan.items[asking->at];
     TfLetWalk walk = {.fire = f, .conjunct = c, .at = asking->at, .slot = f->entries.len};
@@ -4303,11 +4311,15 @@ static void tf_ask_again(TfFire *f, TfAsking *asking) {
     for (size_t i = 0u; same && i < c->variable_len; i++)
         same = tf_let_match(f, c->variables[i], asking->values[i]);
     if (same && (same = tf_let_resolve(&walk))) {
-        tf_question_enter(&walk);
+        CettaEvalOnlyLooks looks;
+        tf_question_enter(&walk, &looks);
         same = tf_let_evaluate(&walk, &arena, &results, &givens, &len, &error);
         tf_question_leave(&walk);
-        asking->acted = walk.reads.acted;
-        f->acts += asking->acted;
+        if (tf_question_happened(&walk)) {
+            same = false;
+            if (transform_trace() && !atomic_load(&looks.stopped))
+                fprintf(stderr, "[transform] asked again, it has changed something\n");
+        }
     }
     for (size_t i = 0u; same && givens && i < len; i++)
         same = !givens[i] || (results[i] = atom_expr2(&arena, results[i], givens[i]));
@@ -4381,16 +4393,11 @@ static TfStatus tf_candidate_asked(TfFire *f, TfCandidate *c) {
 }
 
 /* The questions that the candidates FROM up to UNTIL rest on have the answers now
- * that they had, or a candidate is fallen.  A question asked again can do
- * something, and is not asked a third time. */
+ * that they had, or a candidate is fallen. */
 static TfStatus tf_candidates_asked(TfFire *f, size_t from, size_t until) {
     TfStatus status = TF_CONTINUE;
-    size_t acts;
-    do {
-        acts = f->acts;
-        for (size_t i = from; f->asks_again && status == TF_CONTINUE && i < until; i++)
-            status = tf_candidate_asked(f, &f->candidates[i]);
-    } while (status == TF_CONTINUE && f->acts != acts);
+    for (size_t i = from; f->asks_again && status == TF_CONTINUE && i < until; i++)
+        status = tf_candidate_asked(f, &f->candidates[i]);
     return status;
 }
 
@@ -4747,7 +4754,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         if (!tf_let_resolve(&walk) || !tf_asking_begin(&walk))
             return f->effects ? TF_ERROR : TF_FAIL;
         Atom *unbound = walk.unbound;
-        tf_question_enter(&walk);
+        tf_question_enter(&walk, NULL);
         if (keep_answer && !unbound)
             walk.integer_test = tf_integer_test(f, c);
         if (transform_trace())
@@ -6295,6 +6302,11 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         return TF_ERROR;
     }
     /* The firing is valid and admitted; what follows writes. */
+    bool writes = edits.len || f->destination;
+    for (size_t i = 0u; !writes && i < g->len; i++)
+        writes = g->groups[i].entry->access == TF_TAKE;
+    if (writes && f->host->may_write && !f->host->may_write())
+        return TF_INTERRUPTED;
     if (f->reader) {
         cetta_transform_candidate_cursor_close(*f->reader);
         *f->reader = NULL;

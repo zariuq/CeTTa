@@ -740,6 +740,13 @@ typedef struct {
     Atom *pattern;
     SpaceReadToken read;
 } CettaEvalReadLeg;
+/* The run of code that may only look.  It is stopped where it would do something, and
+ * that stays undone. */
+typedef struct {
+    _Atomic bool stopped;
+    CettaEvalCancellationScope cancellation;
+    CettaEvalEpisode episode;
+} CettaEvalOnlyLooks;
 typedef struct CettaEvalReadScope {
     bool (*observe)(void *context, SpaceReadToken read);
     void *context;
@@ -769,6 +776,11 @@ typedef struct CettaEvalReadScope {
      * not justify an answer already in this bag. Both pointers are borrowed. */
     const ResultSet *destination;
     const OutcomeSet *delivered;
+    /* The code has asked for a change of a space or a state, whether or not there was
+     * anything to change. */
+    bool wrote;
+    /* Where this is given, the code may only look. */
+    CettaEvalOnlyLooks *looks;
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
@@ -776,6 +788,8 @@ void eval_note_space_change(Space *space, AtomId id) __attribute__((weak));
 /* The code that runs has done something that no change of a space or a state
  * tells. */
 void eval_note_act(void) __attribute__((weak));
+/* It is about to: false where it may only look, and then it must not. */
+bool eval_may_act(void) __attribute__((weak));
 /* Evaluate the stored code of an interaction request through the ordinary
  * complete-frontier host boundary. The caller owns its request and observer. */
 bool eval_interaction_values(Space *space, Arena *arena, Atom *expression,

@@ -5693,7 +5693,8 @@ static Atom *system_write(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
             "expected stdout or stderr and a byte string");
     FILE *stream = atom_is_symbol(args[0], "stdout") ? stdout : stderr;
     size_t length = atom_string_len(args[1]);
-    eval_note_act();
+    if (!eval_may_act())
+        return atom_unit(a);
     if (cetta_host_output_held && cetta_host_output_held())
         return cetta_host_output_keep(stream == stderr, args[1]->ground.sval, length)
             ? atom_unit(a)
