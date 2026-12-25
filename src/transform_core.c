@@ -3938,9 +3938,12 @@ static bool tf_probe_stands(TfFire *f, const TfEntry *e, bool inside, size_t *ra
 static bool tf_observe_written(void *raw, Space *space, AtomId id) {
     TfLetWalk *walk = raw;
     TfFire *f = walk->fire;
+    /* Copied from its record, with which no decoded atom is kept then; one that
+     * holds a space or a handle has none, and is an atom. */
+    const TermUniverse *universe = space->native.universe;
     Atom *row = id == CETTA_ATOM_ID_NONE ? NULL
-        : term_universe_get_atom(space->native.universe, id);
-    row = row ? atom_deep_copy(f->scratch, row) : NULL;
+        : tu_hdr(universe, id) ? term_universe_copy_atom(universe, f->scratch, id)
+        : atom_deep_copy(f->scratch, term_universe_peek_atom(universe, id));
     space = tf_named_space(space);
     TfWritten *written = arena_alloc(f->scratch, sizeof(*written));
     if (!written || (!row && id != CETTA_ATOM_ID_NONE) ||

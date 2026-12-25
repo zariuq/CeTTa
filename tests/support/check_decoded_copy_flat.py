@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check that loops rewriting stored state keep their memory flat.
 
-usage: check_decoded_copy_flat.py REWRITES PROGRAM... [--answers-only]
+usage: check_decoded_copy_flat.py REWRITES PROGRAM... [--no-copies PROGRAM...]
+                                  [--answers-only]
 
 Each program rewrites one stored state atom as many times as its first
 argument says, reading the state each time as a decoded copy of the space's
@@ -10,7 +11,9 @@ REWRITES and at four times as many, with decoded-copy epochs off and on, and
 must answer the same in all four runs.  From one size to the other its peak
 memory with epochs off grows by what the decoded copies of the extra
 rewrites keep, which must be 8 MiB or more, or the test measures nothing;
-with epochs on it may grow by at most an eighth of that.  The binary is
+with epochs on it may grow by at most an eighth of that.  A program after
+--no-copies looks at the atoms and has none of them decoded to be kept: its
+peak grows by at most 4 MiB, with epochs off as with them on.  The binary is
 $CETTA_BIN."""
 import os
 import resource
@@ -18,6 +21,7 @@ import subprocess
 import sys
 
 FLOOR_KIB = 8 * 1024
+NO_COPIES_KIB = 4 * 1024
 
 
 def peak_kib(program, rewrites, epochs):
@@ -67,6 +71,8 @@ def main():
     args = sys.argv[1:]
     answers_only = '--answers-only' in args
     args = [arg for arg in args if arg != '--answers-only']
+    without = args[args.index('--no-copies') + 1:] if '--no-copies' in args else []
+    args = [arg for arg in args if arg != '--no-copies']
     if len(args) < 2:
         sys.exit(__doc__.split('\n\n')[1])
     rewrites, programs = int(args[0]), args[1:]
@@ -81,7 +87,18 @@ def main():
             print(f"PASS: {program} answers alike with decoded-copy epochs on "
                   f"and off; memory is qualified on the native executable")
             continue
-        if growth[False] < FLOOR_KIB:
+        if program in without:
+            if max(growth.values()) > NO_COPIES_KIB:
+                print(f"FAIL: {program} keeps copies: the peak grew "
+                      f"{growth[True]} KiB from {rewrites} to {4 * rewrites} "
+                      f"rewrites with decoded-copy epochs, {growth[False]} KiB "
+                      f"without")
+                failed = True
+            else:
+                print(f"PASS: {program} keeps no copy: {growth[True]:+d} KiB "
+                      f"with decoded-copy epochs, {growth[False]:+d} KiB "
+                      f"without, from {rewrites} to {4 * rewrites} rewrites")
+        elif growth[False] < FLOOR_KIB:
             print(f"FAIL: {program}: with epochs off the peak grew only "
                   f"{growth[False]} KiB: the test measures nothing")
             failed = True
