@@ -48,6 +48,7 @@ tests/he_e2_states.metta	he	metta	extended	main	native	test	golden	-
 tests/he_e3_match_states.metta	he	metta	extended	main	native	test	golden	-
 tests/he_extended_space_kinds_and_engines.metta	he	metta	extended	main	native	test	property	assertion-only property without golden oracle
 tests/he_g1_docs.metta	he	metta	extended	main	native	test	golden	-
+tests/he_remove_one_of_several_alike.metta	he	metta	extended	main	native	test	golden	-
 tests/petta/argument_redefines_callee.metta	petta	metta		main	native	test-petta-semantics	golden	argument changes callee before dispatch; effect once
 tests/petta/path_index_open_heads.metta	petta	metta		main	native	test	golden	open atoms of a head stay candidates after another head files open atoms
 tests/petta/source_budget_computed_pattern.metta	petta	metta		main	native	test	golden	computed-pattern effects and canonical source-budget prefixes

@@ -24953,6 +24953,7 @@ bench-index:
 	done; } > benchmarks/INDEX.tsv
 	@wc -l benchmarks/INDEX.tsv
 
+SUITE_CORRECTNESS_GATES += test-manifest-check
 test-manifest test-manifest-check:
 	@./scripts/sync_test_manifest.py --check
 
