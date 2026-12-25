@@ -636,6 +636,9 @@ const PettaPlanNode *petta_program_plan_current_in(
 typedef struct {
     const Arena *const *source_arenas;
     size_t source_arena_count;
+    /* The body of a callable that the term opens at fresh parameters, or
+     * NULL.  Every opening of it is the same code. */
+    const Atom *opened;
     const void *host_identity;
     uint64_t foreign_instance;
     uint64_t foreign_revision;
@@ -688,6 +691,19 @@ const PettaPlanNode *petta_program_plan_derived_add(
  * call-free DATA occurrence remains ordinary data. */
 bool petta_plan_match_template_is_single_data_answer(
     const PettaPlanNode *template_plan);
+
+/* Whether an application of HEAD, read in SPACE under the rule syntaxes
+ * FORMS, may be a call: an operation's, or what an equation, a directional
+ * rule or an alias defines. */
+bool petta_program_head_may_call(Space *space, SymbolId head, unsigned forms);
+
+/* ATOM is the occurrence PLAN describes, read with the values of its
+ * variables in their places.  Whether one of these stands where ATOM
+ * computes and may itself be a call: read again without the plan, it would
+ * run.  A field of data, the pattern of a match or of a let and the atom of
+ * an add-atom or a remove-atom are read as they stand. */
+bool petta_plan_holds_call_as_value(Space *space, unsigned forms,
+                                    const Atom *atom, const PettaPlanNode *plan);
 
 /* PLAN's binding_local and value_variables for LET, a
  * `(let $v (collapse X) B)` within ROOT, an equation whose left side is
@@ -978,9 +994,9 @@ bool petta_program_occurrence_may_change_program(
     const PettaPlanNode *plan, CettaExprIndex before_child);
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call);
-/* Whether running TERM, which the machine reaches with no plan (the body of
- * an applied lambda), can reach no effect: planned against the live program,
- * as such an occurrence is decided when it is reached, the table-safety scan
+/* Whether running TERM, the body of an applied lambda, can reach no effect:
+ * planned against the live program, as such a body is translated when it is
+ * reached, the table-safety scan
  * finds no effect in it and no application whose head is decided at run
  * time, and every relation it calls is free of effects but those of the
  * calls its heads resolve to, which a guard reads where they stand. */

@@ -195,8 +195,8 @@
     {
       "source": "io.metta",
       "output": "io.metta",
-      "source_sha256": "342c7d00a7aca817a134dc73e951b0192d3cfe8de8105cf8dc0cf4f88cdb6168",
-      "output_sha256": "586d10cba168c55a1f28d840e15d661d67fbe95084bc454628a7580b29d434a0",
+      "source_sha256": "f43e699ebd4ad9ab0c74445b40f6e4af4e5dbce16d697ead04aa73d27bf278d0",
+      "output_sha256": "bcde46b07acf5452c7429fff9d8ea2d0264d840e9f31c8d7167540c293571a3c",
       "authored": true
     },
     {
@@ -614,8 +614,8 @@
     {
       "source": "str.metta",
       "output": "str.metta",
-      "source_sha256": "f49691727e0554cffd569f63754b4ddc85ee95274e5b075292bf6aba6d8a6334",
-      "output_sha256": "7c82b460c7f1b5079d194ec4357731f146a3a6faa100f8c12e9d39c33ad7dfbe",
+      "source_sha256": "bf30d75f3077680628cb152434af0afc38e7a1d0de50de5a3b2cb916d11597e6",
+      "output_sha256": "00723c032b804051c413580c8a932c50177681a173cb1d47212b6e329bae0a75",
       "edits": 77,
       "code_diagnostics": 0,
       "dialect_replacements": 4

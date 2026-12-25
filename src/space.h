@@ -430,9 +430,6 @@ typedef struct Space {
     /* Heads take their relations from their first fact
      * (space_dense_threshold), as under CETTA_SPACE_DENSE=eager. */
     bool dense_from_first;
-    /* Its owner alone publishes what it holds next, a whole at a time;
-     * everybody else reads it. */
-    bool read_only;
     /* A live projection of a module's own storage, not a writable overlay. */
     bool module_own_view;
     /* Process-local lifetime identity.  A revision identifies a state only
@@ -563,12 +560,12 @@ typedef struct Space {
      * spells a name the view gives is refused
      * (cetta_library_import_as_collision). */
     bool links_import_as_views;
-    /* A step's copy, which nobody else sees, of this space: what is asked of
-     * the copy is asked of the space (space_look_follow). */
-    struct Space *stands_for;
     /* The engine's own, which no program can name: what comes to it or leaves
      * it is nobody's act, and what is read there is nobody's condition. */
     bool inner;
+    /* A step's copy, which nobody else sees, of this space: what is asked of
+     * the copy is asked of the space (space_look_follow). */
+    struct Space *stands_for;
     /* The list of the rules that wait at this space, NULL until one is asked
      * for; and what this space keeps of its rules if it is such a list
      * (waiting_rules.h). */
@@ -841,13 +838,12 @@ void space_set_change_observer(Space *s,
    restoring that selection requires no allocation. */
 bool space_module_own_view_select(Space *view, Space *storage);
 void space_module_own_view_release(Space *view, Space *storage);
-/* Whether what S stands for takes no writes: a view of a snapshot, a source
- * without edits of its own, or a space whose owner keeps the writing. */
+/* Whether what S stands for is storage that takes no writes: a view of a
+ * snapshot, or a source without edits of its own. */
 static inline bool space_is_read_only(const Space *s) {
     s = s && s->module_own_view ? s->overlay_base : s;
-    return s && (s->read_only ||
-        (s->match_backend.kind == SPACE_ENGINE_SOURCE &&
-         (!s->match_backend.ops || !s->match_backend.ops->source_edits)));
+    return s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
+           (!s->match_backend.ops || !s->match_backend.ops->source_edits);
 }
 static inline Space *space_mutation_target(Space *s) {
     s = s && s->module_own_view ? (Space *)s->overlay_base : s;
@@ -2236,7 +2232,8 @@ void space_entry_watch(Space *s, const Atom *pattern);
 void space_entry_watch_head(Space *s, SymbolId head);
 /* Hold the point ENTRY began at again, for a read of S, the space its
  * pattern names: false, counted as lost, when S is not the space it began
- * on or its journal no longer keeps every write since. */
+ * on or its journal no longer keeps every write since.  In a copy of that space
+ * that a step has made since, the point is where the copy begins. */
 bool space_entry_reacquire(Space *s, SpaceEntry *entry);
 /* Let go of a hold of the space S (an entry's `space`), which holds one
  * more of the same while a copy of a continuation does. */
@@ -2272,12 +2269,14 @@ bool space_entry_lost(const SpaceEntry *entry);
  * itself, and write what it changed into S afterwards. */
 bool space_copy_follows(const Space *s);
 
+/* Whether the atom CHANGED certainly does not answer PATTERN. */
+typedef bool (*SpaceEntryMisses)(void *context, Atom *pattern, Atom *changed);
 /* Has any journalled edit affected the pattern? With *RANK zero every
  * matching change counts. For a selected ground copy an ordered bag may
  * have consumed the earlier copies: *RANK then says how many are left before
  * it. An addition cannot restore a removal. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
-                                 bool (*disjoint)(Atom *pattern, Atom *changed));
+                                 SpaceEntryMisses misses, void *context);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2807,6 +2806,9 @@ typedef struct Registry {
     SharedNames *shared;
     const SharedName *shared_taken;
     Arena *shared_owner;
+    /* The program's table takes over what its branches have shared: whoever had
+       asked for those names was told when they were given. */
+    bool adopts;
 } Registry;
 
 void registry_init(Registry *r);

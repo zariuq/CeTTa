@@ -57,6 +57,14 @@ RELATIONS = TOKENS + f"""
 (= (looked-up $value) (let $r (system:getenv-or-default "NO_SUCH_NAME" (set $x)) (let $x $value $r)))"""
 
 
+PAIRS = "((1 1) (1 2) (2 1) (2 2))"
+
+
+def pairs(then, patterns="(tok $x) (tok $y)"):
+    """All pairs of tokens, where THEN writes to their space after each."""
+    return f"(collapse (let $p (match &s (, {patterns}) ($x $y)) (let $_ {then} $p)))"
+
+
 def answers(asked, right):
     """The transaction reads all tokens, $all of them, and asks a relation that writes a line."""
     return RELATIONS, f"(let $all (collapse (match &s (tok $x) $x)) ($all {asked}))", \
@@ -83,6 +91,11 @@ STEPS = {
     "a transform reads": (TOKENS, "(once (transform &s (read (tok $x)) $x))", "(add-atom &s (tok 9))", False, "1"),
     "a transform takes": (TOKENS, "(once (transform &s (take (tok $x)) $x))",
                           "(progn (add-atom &s (tok 9)) (remove-atom &s (tok 2)))", False, "1"),
+    "a transform takes one of two": (
+        "!(add-atom &s (tok 1))\n!(add-atom &s (tok 2))", "(once (transform &s (take (tok $x)) $x))",
+        "(add-atom &s (tok 9))", False, "1"),
+    "it writes to a space that was not there": (
+        TOKENS, "(add-atom &made (tok 1))", "(add-atom &made (tok 2))", False, "true"),
     "a transform fires twice": (
         TOKENS, "(let $x (transform &s (read (tok $x)) $x) (if (> $x 1) $x (empty)))",
         "(add-atom &s (tok 9))", False, "2"),
@@ -96,6 +109,40 @@ STEPS = {
     "a conjunction in the own space": (
         "(tok 1)\n(tok 2)\n(cap 5)", "(once (match &self (, (tok $x) (cap $c)) ($x $c)))",
         "(progn (add-atom &self (tok 9)) (add-atom &self (cap 9)) (remove-atom &self (tok 2)))", False, "(1 5)"),
+    # Some have gone from the space, and it closes up when it is counted.
+    "two are counted, another kind comes": (
+        TOKENS + "\n!(add-atom &s (gone 1))\n!(remove-atom &s (gone 1))",
+        "(length (collapse (match &s (tok $x) $x)))", "(add-atom &s (cap 9))", False, "2"),
+    "it removes one and counts the others, another kind comes": (
+        TOKENS, "(let $_ (remove-atom &s (tok 1)) (length (collapse (match &s (tok $x) $x))))",
+        "(add-atom &s (cap 9))", False, "1"),
+    # What a match of several patterns finds is what was there when it began, also once
+    # the transaction has written there itself.
+    "it notes each pair, another kind comes": (
+        TOKENS, pairs("(add-atom &s (seen $x $y))"), "(add-atom &s (cap 9))", False, PAIRS),
+    "each pair is another token, another kind comes": (
+        TOKENS, pairs("(add-atom &s (tok 7))"), "(add-atom &s (cap 9))", False, PAIRS),
+    "it takes a token at the first pair, another kind comes": (
+        TOKENS, pairs("(if (== ($x $y) (1 1)) (remove-atom &s (tok 2)) ())"), "(add-atom &s (cap 9))", False, PAIRS),
+    "it notes each pair, and one comes": (
+        TOKENS, pairs("(add-atom &s (seen $x $y))"), "(add-atom &s (tok 9))", True,
+        "((1 1) (1 2) (1 9) (2 1) (2 2) (2 9) (9 1) (9 2) (9 9))"),
+    "it notes the first of three, and another kind comes before the last": (
+        TOKENS, pairs("(progn (add-atom &s (seen $x $y)) (if (== ($x $y) (1 1)) (progn WAIT) ()))",
+                      "(one $o) (tok $x) (tok $y)"), "(add-atom &s (cap 9))", False, PAIRS),
+    "a token goes between its first pair and what it notes of it": (
+        TOKENS, pairs("(progn (if (== ($x $y) (1 1)) (progn WAIT) ()) (add-atom &s (seen $x $y)))"),
+        "(remove-atom &s (tok 2))", True, "((1 1))"),
+    "a transaction within it notes each pair": (
+        TOKENS, pairs("(transaction (add-atom &s (seen $x $y)))"), "(add-atom &s (cap 9))", False, PAIRS),
+    "a transaction within it fails after each pair": (
+        TOKENS, pairs("(collapse (transaction (let $_ (add-atom &s (seen $x $y)) (empty))))"),
+        "(add-atom &s (cap 9))", False, PAIRS),
+    "all of it in a transaction within": (
+        TOKENS, f"(transaction {pairs('(add-atom &s (seen $x $y))')})", "(add-atom &s (cap 9))", False, PAIRS),
+    "all of it in a transaction within, after a write": (
+        TOKENS, f"(let $_ (add-atom &s (tok 3)) (transaction {pairs('(add-atom &s (seen $x $y))')}))",
+        "(add-atom &s (cap 9))", False, "((1 1) (1 2) (1 3) (2 1) (2 2) (2 3) (3 1) (3 2) (3 3))"),
     # The match itself, that there is none, and what comes after it, are used.
     "the match goes": (TOKENS, "(once (match &s (tok $x) $x))", "(remove-atom &s (tok 1))", True, "2"),
     "there was none": (TOKENS, "(case (once (match &s (none $x) $x)) (($x some) (Empty none)))",
@@ -147,6 +194,9 @@ STEPS = {
         "!(add-atom &o (one 1))",
         "(case (let $x (match &o (one $x) $x) (if (> $x 1) $x (empty))) (($x $x) (Empty none)))",
         "(add-atom &o (one 3))", True, "3"),
+    "one comes and all are counted, where some have gone": (
+        TOKENS + "\n!(add-atom &s (gone 1))\n!(remove-atom &s (gone 1))",
+        "(length (collapse (match &s (tok $x) $x)))", "(add-atom &s (tok 9))", True, "3"),
     "one comes and all are counted": (TOKENS, "(length (collapse (match &s (tok $x) $x)))",
                                       "(add-atom &s (tok 9))", True, "3"),
     # Its time is not longer because it asks something else and acts again meanwhile.
@@ -177,8 +227,166 @@ STEPS = {
 }
 
 
+# Two workers take jobs.  One acts, and has to wait for the other, which has asked
+# what this one changes in the end.
+WORKERS = """!(import! &self (library fs))
+!(import! &self (library io))
+!(import! &self (library lib_transform))
+!(collapse (let $n (superpose (JOBS)) (add-atom &jobs (job $n))))
+!(add-atom &marks (mark 0))
+(= (until $sign $left)
+   (if (== $left 0) never
+       (if (fs:exists $sign) seen (progn (io:sleep 5) (until $sign (- $left 1))))))
+(= (work) (case (once (transform &jobs (take (job $n)) $n)) (($n $n) (Empty none))))
+(= (waiting)
+   (transaction
+     (let* (($n (work))
+            ($_ (fs:append-text READ "x"))
+            ($sign (until CHANGED 4000))
+            ($_ (add-atom &marks (mark 1))))
+       (took $n $sign))))
+"""
+ONLY = WORKERS.replace("JOBS", "1") + """
+(= (asked)
+   (let $sign (until READ 4000)
+     (transaction
+       (let* (($marks (collapse (match &marks (mark $m) $m)))
+              ($_ (fs:append-text CHANGED "x"))
+              ($_ (io:sleep 200))
+              ($n (work)))
+         (took $n $sign)))))
+"""
+
+# The one that KEEPS the job begins again, and has to wait for the long one for more than
+# a second.  The job is still its own.
+KEEPS = WORKERS.replace("JOBS", "1") + """
+!(add-atom &s (tok 1))
+(= (long)
+   (transaction
+     (let* (($all (collapse (match &s (tok $x) $x))) ($_ (fs:append-text READ "x")) ($_ (io:sleep 2000)))
+       (read (length $all)))))
+(= (keeps) (let* (($sign (until CHANGED 4000)) ($_ (io:sleep 1150)) ($n KEEPS)) (kept $n)))
+(= (others)
+   (let* (($_ (until READ 4000)) ($_ (add-atom &s (tok 5))) ($_ (fs:append-text CHANGED "x"))
+          ($sign (until NOTES 4000)) ($_ (io:sleep 50)) ($_ (add-atom &late (is 1)))
+          ($_ (io:sleep 1400)) ($n (transaction (work))))
+     (found $n $sign)))
+!(collapse (hyperpose ((long) (keeps) (others))))"""
+BOTH = WORKERS + """
+(= (both $own $other $sign $wanted)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job $own)) $own)))
+            ($_ (fs:append-text $sign "x"))
+            ($_ (until $wanted 4000))
+            ($m (case (once (transform &jobs (take (job $other)) $other)) (($m $m) (Empty none)))))
+       (has $n $m))))
+!(let $began (current-time)
+   (let $all (collapse (hyperpose (BRANCHES)))
+     (println! (ended $all in (if (< (- (current-time) $began) 5) time (- (current-time) $began))))))"""
+TRIES = WORKERS + """
+(= (tries $n) (let $_ (fs:append-text NOTES (atom_concat $n "\\n")) (if (== $n 2) ok no)))
+"""
+REMAINS = r"\(Error .*OutsideEffectRemains.*\)"
+KEPT = r"^\(\(read 2\) \(kept 1\) \(found none seen\)\)$"
+QUESTIONS = """(let $late (collapse (match &late (is $x) $x)))
+     (let $_ (fs:append-text NOTES (atom_concat $n "\\n"))) (let $_ (add-atom &s (tok 7)))"""
+# All branches of these run at once.
+AT_ONCE = {
+    "what waits for its next try is kept": (KEEPS.replace("KEEPS", """(transaction
+     (let* (($n (work)) ($late (collapse (match &late (is $x) $x)))
+            ($_ (fs:append-text NOTES (atom_concat $n "\\n"))) ($_ (add-atom &s (tok 7))) ($_ (io:sleep 100)))
+       $n))"""), KEPT, ["1"]),
+    "what waits for its next try is kept by a transform": (KEEPS.replace("KEEPS",
+        "(once (transform &marks (, (read (mark 0)) (let $n (work)) " + QUESTIONS + " (let $_ (io:sleep 100))) $n))"),
+        KEPT, ["1"]),
+    "what waits for its next try is kept by a commit": (KEEPS.replace("KEEPS",
+        "(once (transform &jobs (, (take (job $n)) " + QUESTIONS + ") $n))"), KEPT, ["1"]),
+    "each wants what the next keeps": (BOTH.replace("JOBS", "1 2 3").replace("BRANCHES",
+        "(catch (both 1 2 READ CHANGED)) (catch (both 2 3 CHANGED NOTES)) (catch (both 3 1 NOTES READ))"),
+        f"^\\(ended \\((?:\\(has 1 2\\) {REMAINS} \\(has 3 none\\)|\\(has 1 none\\) \\(has 2 3\\) {REMAINS}|"
+        f"{REMAINS} \\(has 2 none\\) \\(has 3 1\\))\\) in time\\)$", ["x"]),
+    # The third waits for the first only, which has asked what this one changes: it is
+    # the third that goes on, and nobody has worked in vain.
+    "one of them waits for less": (BOTH.replace("JOBS", "1 2 3").replace("BRANCHES", "(asks) (both 2 3 CHANGED NOTES) (changes)")
+        .replace("!(let $began", """(= (asks)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 1)) 1)))
+            ($marks (collapse (match &marks (mark $m) $m)))
+            ($_ (fs:append-text READ "x")) ($_ (until NOTES 4000)) ($_ (io:sleep 200))
+            ($m (case (once (transform &jobs (take (job 2)) 2)) (($m $m) (Empty none)))))
+       (has $n $m))))
+(= (changes)
+   (let $_ (until READ 4000)
+     (transaction
+       (let* (($n (once (transform &jobs (take (job 3)) 3)))
+              ($_ (fs:append-text NOTES "x")) ($_ (until CHANGED 4000)) ($_ (add-atom &marks (mark 1))))
+         (has $n $n)))))
+!(let $began""", 1), r"^\(ended \(\(has 1 none\) \(has 2 none\) \(has 3 3\)\) in time\)$", ["x"]),
+}
 # Whole programs, and what they print.
 PROGRAMS = {
+    # The second begins again while the first waits for it: the job of the first is not
+    # free, and there is its own.
+    "what another keeps is left to it": (WORKERS.replace("JOBS", "1 2") + """
+(= (asked)
+   (let $sign (until READ 4000)
+     (transaction
+       (let* (($n (work))
+              ($marks (collapse (match &marks (mark $m) $m)))
+              ($late (collapse (match &late (is $x) $x)))
+              ($_ (fs:append-text NOTES (atom_concat $n "\\n")))
+              ($_ (fs:append-text CHANGED "x"))
+              ($_ (io:sleep 600)))
+         (took $n $sign)))))
+(= (late) (let* (($sign (until CHANGED 4000)) ($_ (io:sleep 200)) ($_ (add-atom &late (is 1)))) (told $sign)))
+!(collapse (hyperpose ((waiting) (asked) (late))))
+!(collapse (get-atoms &jobs))""", r"^\(\(took 1 seen\) \(took 2 seen\) \(told seen\)\)\n\(\)$", ["2"]),
+    # There is no other job: then the first, which has worked on it, goes on.
+    "there is only what another keeps": (ONLY + """
+!(collapse (hyperpose ((waiting) (asked))))
+!(collapse (get-atoms &jobs))""", r"^\(\(took 1 seen\) \(took none seen\)\)\n\(\)$", []),
+    "there is only what another keeps, for three": (ONLY + """
+!(collapse (hyperpose ((waiting) (asked) (asked) (asked))))
+!(collapse (get-atoms &jobs))""",
+        r"^\(\(took 1 seen\) \(took none seen\) \(took none seen\) \(took none seen\)\)\n\(\)$", []),
+    # Each keeps one, and one waits for that of the other, which only wants any: a third.
+    "each keeps one, and another is free": (WORKERS.replace("JOBS", "1 2 3") + """
+(= (any)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 1)) 1)))
+            ($_ (fs:append-text READ "x")) ($_ (until CHANGED 4000)) ($_ (io:sleep 200)) ($m (work)))
+       (has $n $m))))
+(= (this)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 2)) 2)))
+            ($_ (fs:append-text CHANGED "x")) ($_ (until READ 4000))
+            ($m (case (once (transform &jobs (take (job 1)) 1)) (($m $m) (Empty none)))))
+       (has $n $m))))
+!(collapse (hyperpose ((any) (this))))""", r"^\(\(has 1 3\) \(has 2 none\)\)$", []),
+    # Both have worked, and none can go on without what the other has: one is told that
+    # it cannot, at once.
+    "each wants what the other keeps": (BOTH.replace("JOBS", "1 2")
+        .replace("BRANCHES", "(catch (both 1 2 READ CHANGED)) (catch (both 2 1 CHANGED READ))"),
+        f"^\\(ended \\((?:\\(has 1 2\\) {REMAINS}|{REMAINS} \\(has 2 1\\))\\) in time\\)$", []),
+    # The question has refused both of the first kind, and has noted it: it is not asked
+    # again where the search looks again, since it had to wait or since another has come.
+    "what is refused is not asked again after a wait": (TRIES.replace("JOBS", "1 1 2") + """
+(= (gives-up)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 2)) 2))) ($_ (fs:append-text READ "x")) ($_ (io:sleep 600)))
+       (empty))))
+(= (waits)
+   (let $_ (until READ 4000)
+     (transaction (let $n (once (transform &jobs (, (take (job $n)) (let ok (tries $n))) $n)) (did $n)))))
+!(collapse (hyperpose ((gives-up) (waits))))
+!(collapse (get-atoms &jobs))""", r"^\(\(did 2\)\)\n\(\(job 1\) \(job 1\)\)$", ["1", "1", "2"]),
+    "what is refused is not asked again when another comes": (TRIES.replace("JOBS", "1") + """
+(= (slowly $n) (progn (fs:append-text READ "x") (io:sleep 400) (tries $n)))
+(= (finds)
+   (transaction (let $n (once (transform &jobs (, (take (job $n)) (let ok (slowly $n))) $n)) (did $n))))
+(= (comes) (let* (($_ (until READ 4000)) ($_ (io:sleep 100)) ($_ (add-atom &jobs (job 2)))) came))
+!(collapse (hyperpose ((finds) (comes))))
+!(collapse (get-atoms &jobs))""", r"^\(\(did 2\) came\)\n\(\(job 1\)\)$", ["1", "2"]),
     # Whoever takes the same waits as long as it takes: each is taken once.
     "work of more than a second": ("""!(import! &self (library fs))
 !(import! &self (library io))
@@ -229,10 +437,11 @@ def start(binary, workers, text, folder):
 
 def run(binary, workers, more, name):
     with tempfile.TemporaryDirectory(prefix="cetta-steps-", dir=os.environ.get("TMPDIR")) as folder:
-        if name in PROGRAMS:
-            text, right, wanted = PROGRAMS[name]
+        whole = PROGRAMS.get(name) or AT_ONCE.get(name)
+        if whole:
+            text, right, wanted = whole
             done, notes = start(binary, workers, text, folder)
-            if done.returncode == 0 and re.search(right, done.stdout) and sorted(notes) == wanted:
+            if done.returncode == 0 and re.search(right, done.stdout, re.M) and sorted(notes) == wanted:
                 return None
             return f"FAIL: {name} on {workers} workers, status {done.returncode}, noted {notes}\n{done.stdout}"
         setup, body, change, touches, right = STEPS[name]
@@ -261,6 +470,7 @@ def main():
     cases = [(workers, more, name) for name in STEPS if not (told and name == "another answer is chosen")
              for workers in (2, 4) for more in (False, True)]
     cases += [(workers, False, name) for name in PROGRAMS for workers in (2, 4)]
+    cases += [(4, False, name) for name in AT_ONCE]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = [text for text in pool.map(lambda case: run(binary, *case), cases) if text]
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 4))]) + f"\n{len(failures)} of {len(cases)} runs"

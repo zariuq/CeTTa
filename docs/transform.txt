@@ -130,6 +130,8 @@ thread. These rules say which answers still fire:
   * A question that only looked must still have the same answers. If the
     program has changed, the question is asked again. Its answers fire if
     they are the same and as many as before. Otherwise none of them does.
+    A space that a question evaluates in, as (evalc (plan) &rules) does,
+    belongs to the program.
   * A question that did something has happened. It is not asked again, and
     later changes of the program leave its answers alone. Writing to a
     space, making a space, setting a state, adding or withdrawing an

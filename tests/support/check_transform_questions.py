@@ -4,8 +4,9 @@
 Between a question of a transform and the firing other code can run: a later question of
 the same visit, or what follows the firing of an answer before.  Where it has changed the
 program, a question that only looked is asked again, and its answers fire if it still has
-the same ones.  A question that did something is not asked twice: it has happened, and its
-answers stand.  What a question has read must still be so, except what it changed itself.
+the same ones.  A space that the question evaluates in belongs to the program.  A question
+that did something is not asked twice: it has happened, and its answers stand.  What a
+question has read must still be so, except what it changed itself.
 
 Every program answers the same by itself, as a step of a transaction, and in a branch."""
 import argparse
@@ -137,6 +138,7 @@ STORES = """(= (counted) (let $n (match &log (count $n) $n) (let $_ (remove-atom
 (= (granted $x) (collapse (match &log (grant $x) yes)))
 (= (logged $x) (let $g (granted $x) (let $_ (add-atom &log (asked $x)) $g)))
 (= (logs $x) (let $_ (add-atom &log (asked $x)) (granted $x)))
+(= (surveyed $x) (let $n (entries) (let $g (granted $x) (let $_ (add-atom &log (asked $x)) $g))))
 (= (fill $n) (if (== $n 0) done (let $_ (add-atom &log (fact $n)) (fill (- $n 1)))))
 (= (learn $n) (let $seen (collapse (match &log (known $v) $v)) (let $_ (fill $n) (size-atom $seen))))
 (= (both) (collapse (hyperpose ((granted 7) (granted 8)))))
@@ -174,7 +176,47 @@ READ = {
         "(, (row 3) (let $g (logs 7)) (let True (gone (grant 7)))) $g", ""),
     "an entry in the log, then a grant, and the entry goes": (
         "(, (row 3) (let $g (logs 7)) (let True (gone (asked 7)))) $g", "(yes)"),
+    # Its entry ends what the count of all says, and not what it knows of the grant.
+    "all are counted, a grant, an entry in the log, and the grant goes": (
+        "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 7)))) $g", ""),
+    "all are counted, a grant, an entry in the log, and another goes": (
+        "(, (row 3) (let $g (surveyed 7)) (let True (gone (grant 8)))) $g", "(yes)"),
     "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
+}
+# The first who writes to such a space makes it.
+LATER = """(= (missing $x) (let $all (collapse (get-atoms &later)) (let $g (collapse (match &later (grant $x) yes))
+   (let $_ (add-atom &later (asked $x)) (size-atom $g)))))
+"""
+MADE = {
+    "all of a space to come, a grant there, an entry, and the grant comes": (
+        "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 7)))) $n", ""),
+    "all of a space to come, a grant there, an entry, and another comes": (
+        "(, (row 3) (let $n (missing 7)) (let $_ (add-atom &later (grant 8)))) $n", "0"),
+}
+# A question that evaluates in another space, and what a later one changes there.
+RULES = """!(add-atom &code (= (limit) 3))
+!(add-atom &code (= (other) 1))
+!(add-atom &code (: thing Kind))
+(= (limit-there) (evalc (limit) &code))
+(= (teach $n) (let $_ (remove-atom &code (= (limit) 3)) (let $_ (add-atom &code (= (limit) $n)) True)))
+!(add-atom &s (row 3))
+"""
+ELSEWHERE = {
+    "its rule there changes": ("(, (row 3) (let $n (evalc (limit) &code)) (let $_ (teach 4))) $n", ""),
+    "a function's rule there changes": ("(, (row 3) (let $n (limit-there)) (let $_ (teach 4))) $n", ""),
+    "its rule there changes and answers the same": (
+        "(, (row 3) (let $n (evalc (limit) &code)) (let $_ (teach (+ 1 2)))) $n", "3"),
+    "another rule there changes": (
+        "(, (row 3) (let $n (evalc (limit) &code)) (let $_ (add-atom &code (= (other) 2)))) $n", "3"),
+    "a fact comes there": ("(, (row 3) (let $n (evalc (limit) &code)) (let $_ (add-atom &code (seen $n)))) $n", "3"),
+    "it changes the rule there itself": (
+        "(, (row 3) (let $n (let $m (evalc (limit) &code) (let $_ (teach 4) $m)))) $n", "3"),
+    "it is typed there, and its rule changes": (
+        "(, (row 3) (let $n (metta (limit) %Undefined% &code)) (let $_ (teach 4))) $n", ""),
+    "a type there comes to another": (
+        "(, (row 3) (let $t (get-type-space &code thing)) (let $_ (add-atom &code (: other Kind)))) $t", "Kind"),
+    "its type there goes": (
+        "(, (row 3) (let $t (get-type-space &code thing)) (let $_ (remove-atom &code (: thing Kind)))) $t", ""),
 }
 TRANSACTIONS = {
     "a transaction counts, twice": (
@@ -189,6 +231,164 @@ BRANCHES = {
     "its branches look, and an entry is made": (
         "(, (row 3) (let $g (both)) (let $_ (add-atom &log (asked 7)))) $g", "((yes) (yes))"),
 }
+
+# What a question asks for with the values that it has found.  The question, what it finds, an atom
+# that it adds at the end, what then goes or comes so that its answer falls, and what leaves it:
+# with that atom, which looks like what it has read, or answers a pattern and not what it asked
+# for by it, and without, unless marked by a star.  An atom goes from &log or comes there, or in
+# the space that is named.
+JOINED = """(= (then $g $atom) (let $_ (add-atom &log $atom) $g))
+(= (of-role $x) (collapse (match &log (grant (role $x)) yes)))
+(= (within $x) (match &log (, (who $x) (grant $x)) $x))
+(= (pairs) (match &log (who $x) (match &log (grant $x) $x)))
+(= (all-of $l) (collapse (let $y (superpose $l) (match &log (grant $y) $y))))
+(= (listed-ones) (let $l (collapse (match &log (who $x) $x)) (let $y (superpose $l) (match &log (grant $y) $y))))
+(= (how-many $x) (let $l (collapse (match &log (grant $x) yes)) (size-atom $l)))
+(= (add-isa $c $x) (if (== (collapse (match &set (isa $c $x) t)) ())
+   (let $_ (add-atom &set (isa $c $x)) (fire-isa $c $x)) (empty)))
+(= (fire-isa $c $x) (match &log (sub $c $d) (add-isa $d $x)))
+(= (improve $k $n) (let $cur (collapse (match &far (dist $k $y) $y)) (if (== $cur ())
+   (let $_ (add-atom &far (dist $k $n)) $k)
+   (let ($z) $cur (if (< $n $z) (let* (($_ (remove-atom &far (dist $k $z))) ($_ (add-atom &far (dist $k $n)))) $k)
+      (empty))))))
+(= (relax $u) (match &far (dist $u $d) (match &log (link $u $v) (improve $v (+ $d 1)))))
+!(bind! &a (new-space))
+!(bind! &b (new-space))
+!(bind! &out (new-space))
+!(bind! &far (new-space))
+!(bind! &set (new-space set))
+""" + "".join(f"!(add-atom {space} {atom})\n" for space, atoms in {
+    "&log": ("(who 7)", "(who 5)", "(grant (role 7))", "(grant (role 8))", "(link 7 6)", "(link 6 5)",
+             "(link 5 (more 4))", "(may 7 read)", "(may 8 read)", "(isa a x)", "(sub a b)", "(sub b c)", "(sub c d)", "(sub d e)",
+             "(sub e f)", "(sub z y)"),
+    "&a": ("(who 7)", "(who 5)"), "&b": ("(grant 7)", "(grant 6)"), "&far": ("(dist 7 0)", "(dist 5 9)"),
+    "&self": ("(worker 7)", "(worker 5)", "(badge 7)", "(badge 6)"),
+}.items() for atom in atoms)
+JOIN = "(match &log (, (who $x) (grant $x)) $x)"
+PAIR = ("-(grant 7)", "-(who 7)", "+(grant 5)", "+(who 98)"), ("+(grant 98)", "-(grant 8)")
+LINKS = ("-(link 6 5)", "-(link 7 6)", "+(link 7 5)"), ("+(link 98 7)", "-(link 5 (more 4))")
+MANY = " ".join(map(str, range(1, 21)))
+BOTH = {
+    "a grant": ("(granted 7)", "yes", "(grant (asked 7))", ("-(grant 7)",), ("-(grant 8)", "+(grant (a b))")),
+    "a grant within": ("(of-role 7)", "yes", "(grant (asked 7))", ("-(grant (role 7))",), ("-(grant (role 8))",)),
+    "a grant, its entry holds a variable": ("(granted 7)", "yes", "(asked $any)", ("-(grant 7)",), ("-(grant 8)",)),
+    "a grant, its entry is a rule": ("(granted 7)", "yes", "(rule (p $x) (q $x))", ("-(grant 7)",), ("-(grant 8)",)),
+    "a grant, its entry is one for any": ("(granted 7)", "yes", "(grant $any)", (), ("*-(grant 7)", "*+(grant 7)")),
+    "a join": (f"(collapse {JOIN})", "7", "(grant 99)", *PAIR),
+    "a join in the head of another": (f"(let $l (collapse {JOIN}) (size-atom $l))", "1", "(grant 99)", *PAIR),
+    "a match within a match": ("(collapse (match &log (who $x) (match &log (grant $x) $x)))", "7", "(grant 99)", *PAIR),
+    "a match within a function": ("(collapse (pairs))", "7", "(grant 99)", *PAIR),
+    "a join within a function": ("(collapse (within $x))", "7", "(grant 99)", *PAIR),
+    "a join within a function, given": ("(collapse (within 7))", "7", "(grant 99)", ("-(grant 7)", "-(who 7)"),
+                                        ("+(grant 5)", "+(who 98)")),
+    "a join that adds elsewhere": (
+        "(let $l (collapse (match &log (, (who $x) (grant $x)) (add-atom &out (got $x)))) (collapse (match &out (got $x) $x)))",
+        "7", "(grant 99)", *PAIR),
+    "a list, and a match for each": ("(collapse (listed-ones))", "7", "(grant 99)", *PAIR),
+    "a list given": ("(all-of (7 8))", "7 8", "(grant 99)", ("-(grant 7)", "-(grant 8)"), ("+(grant 5)", "-(who 7)")),
+    "two spaces": ("(collapse (match &a (who $x) (match &b (grant $x) $x)))", "7", "(got 99)",
+                   ("-&a (who 7)", "-&b (grant 7)", "+&b (grant 5)"), ("+&b (grant 98)", "-(who 7)")),
+    "two spaces, the other first": (
+        "(collapse (match &b (grant $x) (match &a (who $x) $x)))", "7", "(got 99)",
+        ("-&a (who 7)", "-&b (grant 7)", "+&a (who 6)"), ("+&a (who 98)", "-(who 7)")),
+    "two spaces, and it wrote to one before": (
+        "(let $_ (add-atom &log (who 8)) (collapse (match &log (who $x) (match &b (grant $x) $x))))", "7", "(got 99)",
+        ("-&b (grant 7)", "+&b (grant 8)", "+&b (grant 5)"), ("+&b (grant 98)", "-(grant 7)")),
+    "a join of facts of the program": (
+        "(collapse (match &self (, (worker $x) (badge $x)) $x))", "7", "(got 99)",
+        ("-&self (badge 7)", "-&self (worker 7)", "+&self (badge 5)"), ("+&self (badge 98)", "-(who 7)")),
+    "links": ("(collapse (match &log (link 7 $y) (match &log (link $y $z) $z)))", "5", "(link 99 9)", *LINKS),
+    "links, joined": ("(collapse (match &log (, (link 7 $y) (link $y $z)) $z))", "5", "(link 99 9)", *LINKS),
+    "links, its entry is the first of others": (
+        "(collapse (match &log (, (link 7 $y) (link $y $z)) $z))", "5", "(link 7 9)",
+        ("-(link 6 5)",), ("-(link 5 (more 4))", "+(link 98 7)")),
+    "three links": ("(collapse (match &log (, (link 7 $x) (link $x $y) (link $y $z)) $z))", "more 4", "(link 99 9)",
+                    ("-(link 6 5)", "-(link 7 6)", "-(link 5 (more 4))"), ("+(link 98 7)", "-(who 7)")),
+    # Of the rights of 7, that it has given one is no news; of 5 it knows that there are none.
+    "rights, and it gives one": ("(collapse (match &log (, (who $x) (may $x $r)) ($x $r)))", "7 read", "(may 7 write)",
+                                 ("+(may 5 read)", "-(who 5)"), ("*-(may 7 read)", "*+(may 7 go)", "-(may 8 read)", "+(may 98 read)")),
+    "what is not there": ("(collapse (case (match &log (grant 9) yes) ((Empty no) ($y $y))))", "no", "(grant 99)",
+                          ("+(grant 9)",), ("+(grant 98)", "-(grant 7)")),
+    "a case of a join": (f"(collapse (case {JOIN} (($y $y) (Empty no))))", "7", "(grant 99)", *PAIR),
+    "a transform": ("(collapse (transform &log (, (who $x) (grant $x)) $x))", "7", "(grant 99)", *PAIR),
+    "a transform of two spaces": ("(collapse (transform &a (, (who $x) (read &b (grant $x))) $x))", "7", "(got 99)",
+                                  ("-&a (who 7)", "-&b (grant 7)", "+&b (grant 5)"), ("+&b (grant 98)", "-(who 7)")),
+    "a transform, none together": (
+        "(collapse (transform &log (, (who 7) (absent (, (who $x) (grant (more $x))))) yes))", "yes", "(grant (more 99))",
+        ("+(grant (more 5))", "-(who 5)"), ("+(grant (more 98))",)),
+    "a transform, all together": (
+        "(collapse (transform &log (collect (, (who $x) (grant $x)) $all) $all))", ", who 7 grant 7", "(grant 99)", *PAIR),
+    # Its own entry leads it to more, or it takes what has led it.
+    "its own leads on": ("(let $_ (add-atom &log (who 8)) (collapse (within $x)))", "7 8", "(grant 99)",
+                         ("-(grant 7)", "-(grant 8)", "+(grant 5)"), ("+(grant 98)",)),
+    "its own has led on, and goes": (
+        "(let $_ (add-atom &log (who 8)) (let $l (collapse (within $x)) (let $_ (remove-atom &log (who 8)) $l)))", "7 8",
+        "(grant 99)", ("-(grant 7)", "-(grant 8)"), ("+(grant 98)",)),
+    "it takes what has led it": (
+        "(let $l (collapse (within $x)) (let $_ (remove-atom &log (who 7)) $l))", "7", "(got 99)",
+        ("-(grant 7)", "+(grant 5)"), ("+(grant 98)", "-(who 5)")),
+    "it takes both": (
+        "(let $l (collapse (within $x)) (let $_ (remove-atom &log (who 7)) (let $_ (remove-atom &log (grant 7)) $l)))",
+        "7", "(got 99)", ("+(grant 5)",), ("+(grant 7)", "+(who 98)", "+(grant 98)")),
+}
+PETTA = {
+    "a join, counted": (f"(length (collapse {JOIN}))", "1", "(grant 99)", *PAIR),
+    "a join, folded": ("(foldall + (match &log (, (who $x) (grant $x)) 1) 0)", "1", "(grant 99)", *PAIR),
+    "a join of facts of the program, folded": (
+        "(foldall + (match &self (, (worker $x) (badge $x)) $x) 0)", "7", "(got 99)",
+        ("-&self (badge 7)", "-&self (worker 7)", "+&self (badge 5)"), ("+&self (badge 98)", "-(who 7)")),
+    "a join, once": (f"(once {JOIN})", "7", "(grant 99)", ("-(grant 7)", "-(who 7)"), ("+(grant 98)", "-(grant 8)")),
+    "a join, a function of each": ("(collapse (match &log (, (who $x) (grant $x)) (id $x)))", "7", "(grant 99)", *PAIR),
+    "a join, filtered": ("(collapse (match &log (, (who $x) (grant $x)) (if (> $x 6) $x (empty))))", "7", "(grant 99)", *PAIR),
+    "a match, filtered": ("(collapse (match &log (who $x) (if (> $x 6) $x (empty))))", "7", "(got 99)",
+                          ("-(who 7)", "+(who 98)"), ("-(grant 7)", "+(link 1 2)")),
+    "a long list": (f"(collapse (let $y (superpose ({MANY})) (match &log (grant $y) $y)))", "7 8", "(grant 99)",
+                    ("-(grant 7)", "-(grant 8)", "+(grant 5)"), ("+(grant 98)", "-(who 7)")),
+    "how many for each": ("(collapse (match &log (who $x) (let $n (length (collapse (match &log (grant $x) yes)))"
+                          " (let $_ (add-atom &out (n $x $n)) (n $x $n)))))", "n 7 1 n 5 0", "(grant 99)",
+                          ("-(grant 7)", "+(grant 5)", "-(who 5)"), ("+(grant 98)", "-(grant 8)")),
+    "how many for each, by a function": ("(collapse (match &log (who $x) (how-many $x)))", "1 0", "(grant 99)",
+                                         ("-(grant 7)", "+(grant 5)", "-(who 5)"), ("+(grant 98)", "-(grant 8)")),
+    "a test for each": ("(collapse (match &log (who $x) (case (match &log (lost $x) yes)"
+                        " ((Empty (let $_ (add-atom &out (free $x)) $x)) ($y (empty))))))", "7 5", "(lost 99)",
+                        ("+(lost 7)", "-(who 5)"), ("+(lost 98)", "-(grant 7)")),
+    "a saturation": ("(let $l (collapse (match &log (isa $c $x) (add-isa $c $x))) (collapse (match &set (isa $c $x) $c)))",
+                     "a b c d e f", "(sub 99 98)", ("-(sub b c)", "+(sub f z)", "+(isa z x)"), ("-(sub z y)", "+(sub 98 97)")),
+    "is it there": ("(case (once (match &log (grant 9) yes)) ((Empty no) ($_ seen)))", "no", "(grant 99)",
+                    ("+(grant 9)", "+(grant $any)"), ("+(grant 98)", "-(grant 7)")),
+    "a relaxation": ("(let $l (collapse (let $u (superpose (7)) (relax $u))) (collapse (match &far (dist $k $v) ($k $v))))",
+                     "7 0 5 9 6 1", "(got 99)", ("-(link 7 6)",), ("+(grant 98)",)),
+    "a pattern put together": ("(collapse (let $p (cons who $t) (match &log $p $t)))", "7 5", "(got 99)",
+                               ("-(who 7)", "+(who 98 99)"), ("-(link 7 6)", "+(grant 98)")),
+    "a transform, once": ("(once (transform &log (, (who $x) (grant $x)) $x))", "7", "(grant 99)",
+                          ("-(grant 7)", "-(who 7)"), ("+(grant 98)", "-(grant 8)")),
+    "a transaction": ("(transaction (collapse (within $x)))", "7", "(grant 99)", *PAIR),
+    **{f"a transaction that adds, {name}": (f"(transaction (let $_ (add-atom &log (who 8)) {read}))", finds, "(grant 99)",
+                                            ("-(grant 7)", "-(grant 8)", "+(grant 5)"), ("+(grant 98)",))
+       for name, read, finds in (("a function", "(collapse (within $x))", "7 8"), ("a join", f"(collapse {JOIN})", "7 8"),
+                                 ("folded", "(foldall + (match &log (, (who $x) (grant $x)) 1) 0)", "2"),
+                                 ("each", "(collapse (match &log (, (who $x) (grant $x)) (id $x)))", "7 8"))},
+}
+HE = {
+    "a join, unified": ("(collapse (unify &log (, (who $x) (grant $x)) $x no))", "7", "(grant 99)", *PAIR),
+    "a join of named spaces": ("(collapse (match (, (&log (who $x)) (&b (grant $x))) $x))", "7", "(got 99)",
+                               ("-(who 7)", "-&b (grant 7)", "+&b (grant 5)"), ("+&b (grant 98)", "-(grant 7)")),
+    "a choice of patterns": ("(collapse (match &log (| (who $x) (may $x read)) $x))", "7 5 7 8", "(got 99)",
+                             ("-(who 7)", "-(may 8 read)"), ("+(grant 98)",)),
+    "a grant of 7, which is asked for as 7.0": ("(granted 7.0)", "yes", "(asked 7)", ("-(grant 7)", "+(grant 7.0)"),
+                                                ("-(grant 8)",)),
+}
+
+# While others write other things to the space that a question reads, it is asked at some moment, and fires.
+BUSY = """!(bind! &out (new-space))
+(= (saw) (let $seen QUESTION (let $_ (add-atom &out (noted)) $seen)))
+(= (ask $n) (if (== $n 0) () (let $_ (collapse (transform &s (, (row 3) (let $seen (saw))) (saw $seen) &out)) (ask (- $n 1)))))
+(= (noise $n) (if (== $n 0) () (let $_ (add-atom &log (noise $n)) (noise (- $n 1)))))
+!(let $_ (collapse (hyperpose ((ask 60) (noise 1500) (ask 60) (noise 1500)))) ())
+(= (saw-all) (let $all (collapse (match &out (saw $seen) $seen)) (size-atom $all)))
+"""
+READERS = ["(== (collapse (match &log (grant 7) yes)) ())", "(case (match &log (grant 7) yes) ((Empty no) ($y $y)))",
+           "(collapse (match &log (grant $x) (match &log (grant $x) $x)))", "(collapse (match &log (, (grant $x) (grant $y)) $x))"]
 
 # The limit is lifted after the question.  Whether it did something before it looked:
 LOOKS = [
@@ -251,6 +451,12 @@ def fire(sources):
     return f"(collapse (transform &s {sources}))"
 
 
+def altered(text):
+    """"-(p)" or "+&s (p)": (p) goes from &log, or comes to &s."""
+    space, _, atom = text[1:].partition(" ") if text[1] == "&" else ("&log", "", text[1:])
+    return f"(let $_ ({'add' if text[0] == '+' else 'remove'}-atom {space} {atom}) True)"
+
+
 def cases(lang):
     """The name of each case, what it defines, what it asks, and its answers."""
     states, within = CLOCKS[lang]
@@ -259,8 +465,18 @@ def cases(lang):
             fire(f"(let True {question}) (follow $x)"), wanted
     for name, (sources, wanted) in OWNED.items():
         yield name, OWNERS, fire(sources), wanted
-    for name, (sources, wanted) in {**READ, **BRANCHES, **(TRANSACTIONS if lang == "petta" else {})}.items():
-        yield name, states + STORES, within.format(work=fire(sources)), wanted
+    for name, (sources, wanted) in {**READ, **BRANCHES, **({**MADE, **TRANSACTIONS} if lang == "petta" else {})}.items():
+        yield name, states + STORES + (LATER if name in MADE else ""), within.format(work=fire(sources)), wanted
+    for name, (sources, wanted) in ELSEWHERE.items():
+        yield name, RULES, fire(sources), wanted
+    for name, (question, finds, own, falls, stands) in {**BOTH, **(PETTA if lang == "petta" else HE)}.items():
+        its = f"(then {question} {own})"
+        for what, then, wanted in [(c, its, []) for c in falls] + [(c.strip("*"), its, finds.split()) for c in stands] + \
+                [(c, question, finds.split()) for c in stands if c[0] != "*"]:
+            yield f"joined: {name}: {then}, and {what}", states + STORES + JOINED, \
+                within.format(work=fire(f"(, (row 3) (let $g {then}) (let True {altered(what)})) $g")), wanted
+    for question in READERS:
+        yield f"others write, and {question}", states + STORES + BUSY.replace("QUESTION", question), "(saw-all)", "120"
     looks, acts = ONLY[lang]
     for operation, did in [(o, False) for o in LOOKS + looks] + [(o, True) for o in ACTS + acts]:
         yield f"{'it did' if did else 'it saw'} {operation}", \
@@ -292,14 +508,19 @@ def main():
         said = [line.strip("[]") for line in done.stdout.splitlines()]
         found = [re.sub(r"^\(answers \(*(.*?)\)*\)$", r"\1", line) for line in said if line.startswith("(answers")]
         flat = re.sub(r"[()]", "", found[0]).split() if found else None
-        if done.returncode == 0 and flat == re.sub(r"[()]", "", wanted).split():
+        # A list: in whatever order.
+        right = flat is not None and sorted(flat) == sorted(wanted) if isinstance(wanted, list) else \
+            flat == re.sub(r"[()]", "", wanted).split()
+        if done.returncode == 0 and right:
             return None
         return f"FAIL: {lang}, {way}: {name}: wanted {wanted or 'nothing'}, found {found} ({done.returncode})" + \
             ("" if found else "\n" + done.stdout[-600:])
 
     # HE has no transactions of the program's own, and PeTTa's branches beside others no kept work.
     jobs = [(lang, way, case) for lang in ("petta", "he") for case in cases(lang) if options.only in case[0]
-            for way in WAYS if (way != "as a step" if lang == "he" else way != "beside others" or "work-" not in case[0])]
+            for way in WAYS if (way != "as a step" if lang == "he" else way != "beside others" or "work-" not in case[0])
+            and (way in ("by itself", "as a step", "beside others") or not case[0].startswith("joined:"))
+            and (way in ("with several workers", "beside others") or not case[0].startswith("others write"))]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = list(filter(None, pool.map(run, jobs)))
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 6))]) + f"\n{len(failures)} of {len(jobs)} runs"

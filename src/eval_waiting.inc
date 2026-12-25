@@ -395,8 +395,8 @@ static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
     if (rule && moment->settled && outcome != CETTA_TRANSFORM_ERROR)
         waiting_rule_wake(rule);
     else if (rule && !moment->settled && outcome == CETTA_TRANSFORM_NONE &&
-             !space_look_told(look))
-        rule_memory_looked(waiting_rule_memory(rule));
+             !space_look_told(look) && rule_memory_looked(waiting_rule_memory(rule)))
+        waiting_rule_wake(rule);
     if (rule && (moment->settled || outcome == CETTA_TRANSFORM_NONE)) {
         waiting_turn_end(moment->turn);
         moment->turn = NULL;

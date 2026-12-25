@@ -1,7 +1,13 @@
 ; Strings are bytes plus a length; a string may hold NUL.  Byte operations
-; are named as such and take any bytes.  Codepoint operations read strict
-; UTF-8 and refuse malformed input, naming the byte offset of the first
-; invalid sequence; nothing indexes characters in O(1).  A text argument is a
+; are named as such and take any bytes.  Codepoint operations (counting,
+; indexing, the code points, classes, cases, trims, splits) read generalized
+; UTF-8: UTF-8 in which a lone surrogate, U+D800 to U+DFFF in UTF-8's bit
+; pattern, is one code point, so the text of a language whose strings are code
+; point sequences (Python's str) reads as it is; on text without a surrogate it
+; is UTF-8 exactly.  They refuse malformed input, naming the byte offset of the
+; first invalid sequence.  Strict UTF-8 stays where text meets what reads it
+; as Unicode: a symbol's name, a code point list's one-character strings, the
+; stream decoders.  Nothing indexes characters in O(1).  A text argument is a
 ; string or a symbol's spelling.  Conversions read their whole input and
 ; refuse anything else.  Prepared equation runners call these operations
 ; under the same names.

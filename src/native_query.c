@@ -2716,6 +2716,28 @@ static void native_query_section_open(CettaGuardSection *section,
                                query->effects[i].data);
 }
 
+/* Tell what QUERY reads: its patterns, then the guard, asked of each solution. */
+static bool native_query_tell(const CettaNativeQuery *query) {
+    size_t len = query->atoms ? 0u : query->pattern_count;
+    if (!query->guard_space)
+        return !len || eval_observe_legs(query->sources, query->source, query->patterns, len);
+    Space **spaces = cetta_malloc((len + 1u) * sizeof(*spaces));
+    Atom **patterns = cetta_malloc((len + 1u) * sizeof(*patterns));
+    for (size_t i = 0u; spaces && patterns && i < len; i++) {
+        spaces[i] = query->sources ? query->sources[i] : query->source;
+        patterns[i] = query->patterns[i];
+    }
+    bool told = spaces && patterns;
+    if (told) {
+        spaces[len] = query->guard_space;
+        patterns[len] = query->guard_pattern;
+        told = eval_observe_legs(spaces, NULL, patterns, len + 1u);
+    }
+    free(spaces);
+    free(patterns);
+    return told;
+}
+
 CettaNativeQueryStatus cetta_native_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result) {
@@ -2790,6 +2812,8 @@ CettaNativeQueryStatus cetta_native_query_run(
                 space_match_backend_index_forced_without_atoms(query->sources[i]))
                 return CETTA_NATIVE_QUERY_DECLINED;
     }
+    if (eval_observe_legs && !query->told && !native_query_tell(query))
+        return CETTA_NATIVE_QUERY_FAILED;
     /* Proof storage falls back to ordinary owned atoms before any consumer
      * effect. A refused conversion is a real allocation/storage failure. */
     for (size_t i = 0u; !query->atoms && i < query->pattern_count; i++) {

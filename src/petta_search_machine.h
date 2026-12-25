@@ -284,6 +284,23 @@ typedef struct {
      * that the machine raises it under its own handlers, as it raises a
      * host application's error.  NULL when the host raised none. */
     Atom *(*take_raised)(void *context);
+    /* Said before a call is handed over: WRITTEN is the call before the
+     * values of its variables were put in their places.  An operand that
+     * stands as a variable there is a value, whether the program has written
+     * the variable or the machine has put it in place of what it has
+     * computed; with COMPUTED every operand is one. */
+    void (*handing_over)(void *context, const Atom *written, bool computed);
+    /* Whether the call has come back: no operation takes it as it is written
+     * and an operand is still to be computed.  Nothing of it has run.  The
+     * machine computes the operands, which tells a value from a call, and
+     * hands the call over once more. */
+    bool (*given_back)(void *context);
+    /* The plan of EXPRESSION, which opens the body CLOSED of a callable at
+     * fresh parameters, as translate_source makes it.  Every opening is the
+     * same code, so the plan is remembered with CLOSED. */
+    const PettaPlanNode *(*translate_opened)(
+        void *context, Space *space, Atom *expression, const Atom *closed,
+        const Arena *const *source_arenas, size_t source_arena_count);
 } PettaMachineOptionalServices;
 
 typedef struct {

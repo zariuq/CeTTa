@@ -40,9 +40,17 @@ typedef struct {
     uint8_t kind;
 } AskNode;
 
+/* When a pattern of a rule has asked it: moments are counted from 1 by the changes
+ * that the rule's own questions had made till then (LookChanges); 0 is never. */
+typedef struct {
+    uint32_t last;
+    uint32_t kept;   /* the last before the step that may yet be undone */
+} AskedWhen;
+
 typedef struct {
     uint64_t key;
     uint32_t len;
+    AskedWhen when;
     AskNode nodes[QUESTION_NODES];
 } Question;
 
@@ -163,6 +171,20 @@ static bool question_same(const Question *left, const Question *right) {
     return same;
 }
 
+/* A question that is kept has room for no more nodes than it has. */
+static size_t question_size(const Question *q) {
+    return offsetof(Question, nodes) + q->len * sizeof(AskNode);
+}
+
+static Question *question_copy(const Question *q) {
+    Question *copy = malloc(question_size(q));
+    if (copy) {
+        memcpy(copy, q, question_size(q));
+        copy->when = (AskedWhen){0};
+    }
+    return copy;
+}
+
 /* Q forgets everything but what an atom it meets begins with. */
 static void question_keep_head(Question *q) {
     if (q->nodes[0].kind == ASK_EXPR && q->nodes[0].known > 0u) {
@@ -213,6 +235,7 @@ static bool question_begins(const Question *q, const Question *head) {
 typedef struct {
     bool whole, definitions;
     uint32_t len, cap;
+    AskedWhen when;     /* where it is everything */
     Question **items;
 } QuestionSet;
 
@@ -223,60 +246,74 @@ static void set_free(QuestionSet *set) {
     *set = (QuestionSet){0};
 }
 
-static bool set_has(const QuestionSet *set, const Question *question) {
-    bool has = set->whole;
-    for (uint32_t i = 0u; !has && i < set->len; i++)
-        has = question_same(set->items[i], question);
-    return has;
+static Question *set_find(const QuestionSet *set, const Question *question) {
+    for (uint32_t i = 0u; i < set->len; i++)
+        if (question_same(set->items[i], question))
+            return set->items[i];
+    return NULL;
 }
 
-/* The questions of SET, by what an atom begins with alone, once each. */
-static void set_keep_heads(QuestionSet *set) {
-    uint32_t kept = 0u;
-    for (uint32_t i = 0u; i < set->len; i++) {
+static bool set_has(const QuestionSet *set, const Question *question) {
+    return set->whole || set_find(set, question);
+}
+
+typedef struct SpaceWatch SpaceWatch;
+static void watch_joins(SpaceWatch *watch, const Question *question,
+                        AskedWhen *when, AskedWhen other);
+
+/* The questions of SET, by what an atom begins with alone, once each.  Where patterns
+ * wait for them (SpaceWatch.waited), they do so at WAITS. */
+static void set_keep_heads(QuestionSet *set, SpaceWatch *waits) {
+    uint32_t len = set->len;
+    set->len = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
         Question *q = set->items[i];
         question_keep_head(q);
-        bool again = false;
-        for (uint32_t k = 0u; !again && k < kept; k++)
-            again = question_same(set->items[k], q);
-        if (again)
-            free(q);
-        else
-            set->items[kept++] = q;
+        Question *same = set_find(set, q);
+        if (!same) {
+            set->items[set->len++] = q;
+            continue;
+        }
+        if (waits)
+            watch_joins(waits, same, &same->when, q->when);
+        free(q);
     }
-    set->len = kept;
 }
 
-static void set_add(QuestionSet *set, const Question *question) {
+static Question *set_everything(QuestionSet *set, SpaceWatch *waits) {
+    set->whole = true;
+    for (uint32_t i = 0u; waits && i < set->len; i++)
+        watch_joins(waits, NULL, &set->when, set->items[i]->when);
+    return NULL;
+}
+
+/* QUESTION, which SET does not have, is in it from here on: as what is answered, or
+ * with everything for NULL. */
+static Question *set_add(QuestionSet *set, const Question *question,
+                         SpaceWatch *waits) {
     if (set->len == SET_QUESTIONS) {
-        set_keep_heads(set);
-        Question head = *question;
+        set_keep_heads(set, waits);
+        Question head;
+        memcpy(&head, question, question_size(question));
         question_keep_head(&head);
-        if (set_has(set, &head))
-            return;
-        if (set->len > SET_QUESTIONS / 2u) {
-            set->whole = true;
-            return;
-        }
+        Question *same = set_find(set, &head);
+        if (same)
+            return same;
+        if (set->len > SET_QUESTIONS / 2u)
+            return set_everything(set, waits);
     }
     if (set->len == set->cap) {
         uint32_t cap = set->cap ? set->cap * 2u : 4u;
         Question **grown = realloc(set->items, cap * sizeof(*grown));
-        if (!grown) {
-            set->whole = true;
-            return;
-        }
+        if (!grown)
+            return set_everything(set, waits);
         set->items = grown;
         set->cap = cap;
     }
-    size_t size = offsetof(Question, nodes) + question->len * sizeof(AskNode);
-    Question *kept = malloc(size);
-    if (!kept) {
-        set->whole = true;
-        return;
-    }
-    memcpy(kept, question, size);
-    set->items[set->len++] = kept;
+    Question *kept = question_copy(question);
+    if (!kept)
+        return set_everything(set, waits);
+    return set->items[set->len++] = kept;
 }
 
 /* ── Watches ────────────────────────────────────────────────────────────────
@@ -286,7 +323,22 @@ static void set_add(QuestionSet *set, const Question *question) {
  * A place outlives every space, so a look can take its watch away whatever
  * became of the space, holding nothing. */
 
-typedef struct SpaceWatch SpaceWatch;
+/* DELTA copies of the atom ID, which WHAT describes, have come or gone. */
+typedef struct {
+    AtomId id;
+    int64_t delta;
+    Question *what;            /* NULL: any */
+} LookChange;
+
+/* What a rule's questions have changed at a watch, in the order in which it
+ * happened. */
+typedef struct {
+    uint32_t len, cap;
+    uint32_t seen;             /* those before were there when a pattern asked last, */
+    uint32_t kept;             /* and those before when the step began */
+    LookChange *items;
+} LookChanges;
+
 struct SpaceWatch {
     SpaceWatch *next, *before; /* at its place, while it stands there */
     SpaceWatch *older;         /* the look's */
@@ -300,6 +352,8 @@ struct SpaceWatch {
     bool follows;              /* a copy answers for the space, as it was
                                 * before PASSED (space_look_follow) */
     QuestionSet asked;
+    QuestionSet waited;        /* what a rule's patterns have asked of that, */
+    LookChanges changes;       /* and what its questions have changed of it since */
     QuestionSet passed;        /* atoms that have changed, and met nothing
                                 * asked till then */
     _Atomic bool any_passed;
@@ -378,7 +432,7 @@ static void watch_pass(SpaceWatch *watch, const Told *told) {
     else if (told->begins || !told->what)
         passed->whole = true;
     else if (!set_has(passed, told->what))
-        set_add(passed, told->what);
+        (void)set_add(passed, told->what, NULL);
     atomic_store_explicit(&watch->any_passed, true, memory_order_relaxed);
 }
 
@@ -386,13 +440,20 @@ static SpaceWatch *place_first(const WatchPlace *place) {
     return atomic_load_explicit(&place->first, memory_order_relaxed);
 }
 
-/* Whether WATCH is at SUBJECT, and its look has yet to be told of a change that
- * is not its own.  A rule may be ready again through its own firing. */
-static bool watch_waits(const SpaceWatch *watch, const void *subject) {
+/* What of SUBJECT the look of WATCH is to be told of: all it has asked, unless it
+ * is told already, or the change is its own.  A rule may be ready again through its
+ * own firing; what its questions change of a space is noted elsewhere
+ * (questions_change). */
+static const QuestionSet *watch_waits(const SpaceWatch *watch, const void *subject) {
     const CettaLook *look = watch->look;
-    return watch->subject == subject &&
-        (look->thread != &cetta_look || !(look->reads || look->apart) || look->rule) &&
-        !atomic_load_explicit(&look->told, memory_order_relaxed);
+    if (watch->subject != subject ||
+        atomic_load_explicit(&look->told, memory_order_relaxed))
+        return NULL;
+    if (look->thread == &cetta_look && (look->asks || look->settles))
+        return watch->names ? &watch->waited : NULL;
+    bool own = look->thread == &cetta_look && !look->rule &&
+        (look->reads || look->apart);
+    return own ? NULL : &watch->asked;
 }
 
 static void look_tell(CettaLook *look) {
@@ -405,11 +466,10 @@ static void watches_tell(const Space *s, const Told *told) {
     WatchPlace *place = watch_place(s);
     WATCH_PLACE_SECTION(section, place);
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
-        if (!watch_waits(watch, s))
-            continue;
-        if (set_concerned(&watch->asked, told))
+        const QuestionSet *asked = watch_waits(watch, s);
+        if (asked && set_concerned(asked, told))
             look_tell(watch->look);
-        else if (watch->follows)
+        else if (asked && watch->follows)
             watch_pass(watch, told);
     }
 }
@@ -433,9 +493,9 @@ bool space_look_awaited(const Space *s, const Atom *pattern) {
 
 static void names_tell(const WatchPlace *place, const void *table, SymbolId id) {
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
-        if (!watch_waits(watch, table))
+        const QuestionSet *asked = watch_waits(watch, table);
+        if (!asked)
             continue;
-        const QuestionSet *asked = &watch->asked;
         bool concerns = asked->whole || id == SYMBOL_ID_NONE;
         for (uint32_t i = 0u; !concerns && i < asked->len; i++)
             concerns = asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
@@ -460,7 +520,23 @@ void space_look_name_given(SharedNames *names, const SharedName *given) {
     atomic_store_explicit(&names->latest, given, memory_order_release);
 }
 
+/* DELTA copies of the atom ID in S, which WHAT is to describe. */
+static Told told_of(const Space *s, AtomId id, int64_t delta, Question *what) {
+    Told told = {.begins = delta == 0};
+    if (id != CETTA_ATOM_ID_NONE && s->native.universe) {
+        what->len = 0u;
+        question_describe_stored(what, s->native.universe, id);
+        question_close(what);
+        told.what = what;
+    }
+    return told;
+}
+
+static void questions_change(const Space *s, AtomId id, int64_t delta);
+
 void space_look_tell(Space *s, AtomId id, int64_t delta) {
+    if (__builtin_expect(cetta_look != NULL, 0) && s)
+        questions_change(s, id, delta);
     if (__builtin_expect(s && s->stands_for, 0)) {
         /* A step's own copy, and nobody else looks at it. */
         const CettaLook *look = cetta_look;
@@ -478,14 +554,8 @@ void space_look_tell(Space *s, AtomId id, int64_t delta) {
         space_copies_left(s, id, (uint64_t)-delta);
     if (!s || !space_look_watched(s))
         return;
-    Told told = {.begins = delta == 0};
     Question what;
-    if (id != CETTA_ATOM_ID_NONE && s->native.universe) {
-        what.len = 0u;
-        question_describe_stored(&what, s->native.universe, id);
-        question_close(&what);
-        told.what = &what;
-    }
+    const Told told = told_of(s, id, delta, &what);
     watches_tell(s, &told);
 }
 
@@ -516,11 +586,8 @@ void space_look_forget(Space *s) {
     SpaceWatch *next;
     for (SpaceWatch *watch = place_first(place); watch; watch = next) {
         next = watch->next;
-        if (watch->subject != s)
-            continue;
-        if (watch->look->rule)
-            look_tell(watch->look);
-        watch_unlink(watch);
+        if (watch->subject == s)
+            watch_unlink(watch);
     }
 }
 
@@ -539,6 +606,160 @@ static void *look_alloc(size_t size) {
         abort();
     }
     return block;
+}
+
+static int change_order(const void *x, const void *y) {
+    const LookChange *a = x, *b = y;
+    return (a->id > b->id) - (a->id < b->id);
+}
+
+/* Of the changes of one atom among the LEN ITEMS one is left, or none. */
+static uint32_t changes_sum(LookChange *items, uint32_t len) {
+    uint32_t left = 0u;
+    if (len > 1u)
+        qsort(items, len, sizeof(*items), change_order);
+    for (uint32_t i = 0u, next; i < len; i = next) {
+        LookChange sum = items[i];
+        for (next = i + 1u; next < len && items[next].id == sum.id; next++) {
+            sum.delta += items[next].delta;
+            free(items[next].what);
+        }
+        if (sum.delta != 0)
+            items[left++] = sum;
+        else
+            free(sum.what);
+    }
+    return left;
+}
+
+static void changes_cut(LookChanges *changes, uint32_t len) {
+    while (changes->len > len)
+        free(changes->items[--changes->len].what);
+    changes->seen = len;
+}
+
+static void watch_changed(SpaceWatch *watch, AtomId id, int64_t delta,
+                          const Question *what) {
+    LookChanges *changes = &watch->changes;
+    if (changes->len == changes->cap) {
+        /* No pattern has asked between the last ones. */
+        changes->len = changes->seen +
+            changes_sum(changes->items + changes->seen, changes->len - changes->seen);
+        if (changes->len >= changes->cap / 2u) {
+            changes->cap = changes->cap ? changes->cap * 2u : 8u;
+            LookChange *items = look_alloc(changes->cap * sizeof(*items));
+            for (uint32_t i = 0u; i < changes->len; i++)
+                items[i] = changes->items[i];
+            free(changes->items);
+            changes->items = items;
+        }
+    }
+    changes->items[changes->len++] = (LookChange){id, delta, question_copy(what)};
+}
+
+/* Whether QUESTION, or everything for NULL, met the same atoms at the moments FROM
+ * and TO. */
+static bool watch_found_alike(const SpaceWatch *watch, const Question *question,
+                              uint32_t from, uint32_t to) {
+    LookChange few[16u];
+    LookChange *some = to - from > 16u ? look_alloc((to - from) * sizeof(*some)) : few;
+    uint32_t len = 0u;
+    for (uint32_t i = from; i < to; i++) {
+        const LookChange *change = &watch->changes.items[i - 1u];
+        if (!question || !change->what || nodes_meet(question, 0u, change->what, 0u))
+            some[len++] = (LookChange){.id = change->id, .delta = change->delta};
+    }
+    len = changes_sum(some, len);
+    if (some != few)
+        free(some);
+    return len == 0u;
+}
+
+/* QUESTION has been asked at the moment *AT, and at ANOTHER: which of them is the
+ * last, and whether it met the same atoms at both. */
+static bool watch_asked_alike(const SpaceWatch *watch, const Question *question,
+                              uint32_t *at, uint32_t another) {
+    uint32_t from = *at < another ? *at : another;
+    *at = *at < another ? another : *at;
+    return from == 0u || from == *at ||
+        watch_found_alike(watch, question, from, *at);
+}
+
+/* What patterns have asked at WHEN and at OTHER is QUESTION from here on. */
+static void watch_joins(SpaceWatch *watch, const Question *question,
+                        AskedWhen *when, AskedWhen other) {
+    CettaLook *look = watch->look;
+    if (!watch_asked_alike(watch, question, &when->last, other.last))
+        look->differs = true;
+    if (!watch_asked_alike(watch, question, &when->kept, other.kept))
+        look->differed = true;
+}
+
+/* A pattern asks QUESTION, or everything for NULL, now, or would. */
+static void watch_waits_for(SpaceWatch *watch, const Question *question) {
+    QuestionSet *waited = &watch->waited;
+    LookChanges *changes = &watch->changes;
+    Question *kept = question ? set_find(waited, question) : NULL;
+    if (question && !kept)
+        kept = set_add(waited, question, watch);
+    if (!kept)
+        waited->whole = true;
+    if (!watch_asked_alike(watch, kept, kept ? &kept->when.last : &waited->when.last,
+                           changes->len + 1u))
+        watch->look->differs = true;
+    changes->seen = changes->len;
+}
+
+/* Whether what the patterns have asked at WATCH meets the atoms that it met. */
+static bool watch_stands(SpaceWatch *watch) {
+    QuestionSet *waited = &watch->waited;
+    uint32_t now = watch->changes.len + 1u;
+    bool stands = watch_asked_alike(watch, NULL, &waited->when.last, now);
+    for (uint32_t i = 0u; stands && i < waited->len; i++)
+        stands = watch_asked_alike(watch, waited->items[i],
+                                   &waited->items[i]->when.last, now);
+    return stands;
+}
+
+/* A step of the rule's begins to change something. */
+static void look_keep(CettaLook *look) {
+    look->acted = look->undoable = true;
+    look->differed = look->differs;
+    for (SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        QuestionSet *waited = &watch->waited;
+        watch->changes.kept = watch->changes.seen = watch->changes.len;
+        waited->when.kept = waited->when.last;
+        for (uint32_t i = 0u; i < waited->len; i++)
+            waited->items[i]->when.kept = waited->items[i]->when.last;
+    }
+}
+
+/* Nothing that has been asked or done in it since then has been. */
+static void look_undo(CettaLook *look) {
+    look->differs = look->differed;
+    for (SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        QuestionSet *waited = &watch->waited;
+        changes_cut(&watch->changes, watch->changes.kept);
+        waited->when.last = waited->when.kept;
+        for (uint32_t i = 0u; i < waited->len; i++)
+            waited->items[i]->when.last = waited->items[i]->when.kept;
+    }
+}
+
+/* The rule has looked.  It does so again where a pattern would find something else
+ * than it did. */
+static void look_has_looked(CettaLook *look) {
+    for (SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        if (watch->changes.len != 0u && !look->differs)
+            look->differs = !watch_stands(watch);
+        set_free(&watch->waited);
+        changes_cut(&watch->changes, 0u);
+        free(watch->changes.items);
+        watch->changes = (LookChanges){0};
+    }
+    if (look->differs && !space_look_told(look))
+        look_tell(look);
+    look->acted = look->undoable = look->differs = look->differed = false;
 }
 
 void space_look_read(CettaLook *look) {
@@ -564,6 +785,8 @@ void space_look_rest(CettaLook *look) {
     cetta_look_covered = look->covered;
     look->enclosing = NULL;
     look->reads = false;
+    if (__builtin_expect(look->rule != NULL, 0))
+        look_has_looked(look);
 }
 
 void space_look_end(CettaLook *look) {
@@ -671,7 +894,7 @@ static void set_ask(QuestionSet *set, const Asked *asked) {
     if (asked->definitions)
         set->definitions = true;
     else if (asked->question)
-        set_add(set, asked->question);
+        (void)set_add(set, asked->question, NULL);
     else
         set->whole = true;
 }
@@ -680,6 +903,10 @@ static void claim_ask(CettaClaim *claim, const Space *s, const Asked *asked);
 
 /* Leave ASKED at WATCH; whether it had not been asked there before. */
 static bool ask_at(SpaceWatch *watch, const Asked *asked) {
+    const CettaLook *look = watch->look;
+    /* No pattern reads definitions. */
+    if (look->rule && !look->asks && !asked->definitions && !space_look_told(look))
+        watch_waits_for(watch, asked->question);
     /* This thread alone changes what its watches ask. */
     if (set_asks(&watch->asked, asked))
         return false;
@@ -712,10 +939,11 @@ static bool ask_here(const void *subject, const Asked *asked) {
 static void ask_followed(const Space *subject, const Asked *asked) {
     for (CettaLook *look = cetta_look; look; look = look->enclosing) {
         SpaceWatch *watch = look_find(look, subject);
-        if (!watch || !watch->follows)
+        if (!watch)
             continue;
         (void)ask_at(watch, asked);
-        if (!atomic_load_explicit(&watch->any_passed, memory_order_relaxed))
+        if (!watch->follows ||
+            !atomic_load_explicit(&watch->any_passed, memory_order_relaxed))
             continue;
         WATCH_PLACE_SECTION(section, watch->place);
         if (set_meets(&watch->passed, asked->question, asked->definitions))
@@ -853,6 +1081,67 @@ void space_look_ask_name(const void *table, SymbolId id) {
         .question = id != SYMBOL_ID_NONE ? &question : NULL});
 }
 
+/* ── What a rule does itself ────────────────────────────────────────────── */
+
+/* The look of the rule whose turn the thread has, or NULL. */
+static CettaLook *look_of_rule(void) {
+    CettaLook *look = cetta_look;
+    while (look && !look->rule)
+        look = look->enclosing;
+    return look;
+}
+
+void space_look_question(bool runs) {
+    CettaLook *look = look_of_rule();
+    if (look)
+        look->asks += runs ? 1u : -1u;
+}
+
+void space_look_asks_on(const Space *s, const Atom *pattern) {
+    const CettaLook *look = look_of_rule();
+    if (look && look->acted && !look->asks)
+        space_look_ask_matches(s, pattern);
+}
+
+void space_look_settle(void) {
+    CettaLook *look = look_of_rule();
+    if (look && !look->asks)
+        look->settles = true;
+}
+
+void space_look_settled(bool stands) {
+    CettaLook *look = look_of_rule();
+    if (!look || look->asks)
+        return;
+    look->settles = false;
+    if (look->undoable && !stands)
+        look_undo(look);
+    look->undoable = false;
+}
+
+/* A question of the rule brings DELTA copies of the atom ID to S, or takes them
+ * away.  S is a space, or the copy of one that the rule's step has.  What happens in
+ * a copy of that one is said where the transaction around it ends. */
+static void questions_change(const Space *s, AtomId id, int64_t delta) {
+    const Space *of = s->stands_for ? s->stands_for : s;
+    CettaLook *look = look_of_rule();
+    if (!look || !look->asks || of->stands_for || space_look_told(look))
+        return;
+    if (!look->undoable)
+        look_keep(look);
+    SpaceWatch *watch = look_find(look, of);
+    if (!watch)
+        return;
+    Question what;
+    const Told told = told_of(s, id, delta, &what);
+    if (!set_concerned(&watch->waited, &told))
+        return;
+    if (told.what && !told.begins)
+        watch_changed(watch, id, delta, &what);
+    else
+        look->differs = true;
+}
+
 /* ── Claims ─────────────────────────────────────────────────────────────── */
 
 /* A sleep and a wake cost this much, in nanoseconds: less than that is lost
@@ -878,6 +1167,7 @@ struct CettaClaim {
     uint64_t lost;              /* the time its tries have cost in vain */
     uint64_t granted;           /* since when it is its turn, or 0 */
     const CettaClaim *turn;     /* whose it waits for */
+    bool firmly;                /* ... since that one keeps what this takes */
     _Atomic uint32_t rung;
     bool stands;                /* in the line */
     bool waits;
@@ -889,6 +1179,7 @@ struct CettaClaim {
 static struct {
     CettaLeafLock lock;
     CettaClaim *first, *last;
+    _Atomic uint32_t len;       /* asked for without the lock, too */
 } g_claims;
 
 #define CLAIMS_SECTION(name) \
@@ -901,7 +1192,8 @@ bool space_claimed(const Space *s) {
 }
 
 bool space_claims_any(void) {
-    return CETTA_COORDINATION_ACTIVE() && __atomic_load_n(&g_claims.first, __ATOMIC_ACQUIRE);
+    return CETTA_COORDINATION_ACTIVE() &&
+        atomic_load_explicit(&g_claims.len, memory_order_acquire) != 0u;
 }
 
 /* Everything from here to space_claim_again needs the lock. */
@@ -971,7 +1263,7 @@ static void claim_join(CettaClaim *claim, const CettaLook *look) {
         asked->definitions = asked->definitions || watch->asked.definitions;
         for (uint32_t i = 0u; i < watch->asked.len; i++)
             if (!set_has(asked, watch->asked.items[i]))
-                set_add(asked, watch->asked.items[i]);
+                (void)set_add(asked, watch->asked.items[i], NULL);
     }
     claim->settled = false;
 }
@@ -1005,31 +1297,55 @@ static ClaimMeeting claims_meet(const CettaClaim *one, const CettaClaim *other) 
     return meeting;
 }
 
+/* Whether CLAIM keeps what it is on from one that so meets it until its step is
+ * decided. */
+static bool claim_keeps(const CettaClaim *claim, ClaimMeeting meeting) {
+    return claim->granted && claim->acts && !claim->aside &&
+        meeting == CLAIMS_TAKE_THE_SAME;
+}
+
 /* Until when CLAIM, whose turn it is, is waited for by one that so meets it. */
 static uint64_t claim_over(const CettaClaim *claim, ClaimMeeting meeting) {
-    if (claim->acts && !claim->aside && meeting == CLAIMS_TAKE_THE_SAME)
+    if (claim_keeps(claim, meeting))
         return UINT64_MAX;
     uint64_t least = claim->acts ? CLAIM_LASTS_ACTING : CLAIM_LASTS;
     uint64_t lasts = claim->lost * 2u;
     return claim->granted + (lasts > least ? lasts : least);
 }
 
-/* Whether the thread of CLAIM waits, over others perhaps, for THREAD.  Nobody
- * begins to wait where this is so, and so nobody waits in a circle. */
-static bool claim_waits_for(const CettaClaim *claim, const void *thread) {
+/* Whether the thread of CLAIM waits, over others perhaps, for THREAD, and in *GOES_ON
+ * whether one of those would go on were it a circle: whoever waits, but not for
+ * what another keeps. */
+static bool claim_waits_for(const CettaClaim *claim, const void *thread,
+                            bool *goes_on) {
     const void *at = claim->thread;
-    for (const CettaClaim *each = g_claims.first; each && at != thread;) {
-        bool on = each->thread == at && each->turn;
-        at = on ? each->turn->thread : at;
-        each = on ? g_claims.first : each->next;
+    *goes_on = false;
+    /* There can be a circle beside THREAD, until one of it has looked again. */
+    for (uint32_t left = g_claims.len; at != thread && left; left--) {
+        const CettaClaim *each = g_claims.first;
+        while (each && !(each->thread == at && each->turn))
+            each = each->next;
+        if (!each)
+            return false;
+        *goes_on = *goes_on || !each->firmly;
+        at = each->turn->thread;
     }
     return at == thread;
 }
 
-/* The first of those CLAIM has to wait for, and until when, in *OVER: whoever
- * was in the line before it, and whose turn it is.  A thread whose turn it is
- * for one claim waits for nobody that is still in line. */
-static const CettaClaim *claim_in_the_way(const CettaClaim *claim, uint64_t *over) {
+/* What stands in the way of a claim: the first that it has to wait for, until
+ * when, and whether that one keeps what it takes.  CIRCLE: one stands there that it
+ * does not wait for, since that one waits for it. */
+typedef struct {
+    const CettaClaim *claim;
+    uint64_t over;
+    bool firmly, circle;
+} ClaimWay;
+
+/* In the way of CLAIM is whoever was in the line before it, and whose turn it is.  A
+ * thread whose turn it is for one claim waits for nobody that is still in line. */
+static ClaimWay claim_way(const CettaClaim *claim) {
+    ClaimWay way = {0};
     uint64_t now = look_clock();
     bool served = false, before = true;
     for (const CettaClaim *other = g_claims.first; other && !served; other = other->next)
@@ -1040,13 +1356,20 @@ static const CettaClaim *claim_in_the_way(const CettaClaim *claim, uint64_t *ove
             !(other->granted || (other->waits && before && !served)))
             continue;
         ClaimMeeting meeting = claims_meet(claim, other);
-        if (meeting == CLAIMS_GO_ALONG || claim_waits_for(other, claim->thread))
+        uint64_t over = other->granted ? claim_over(other, meeting) : UINT64_MAX;
+        if (meeting == CLAIMS_GO_ALONG || over <= now)
             continue;
-        *over = other->granted ? claim_over(other, meeting) : UINT64_MAX;
-        if (*over > now)
-            return other;
+        bool firmly = claim_keeps(other, meeting), goes_on;
+        if (claim_waits_for(other, claim->thread, &goes_on) && !(firmly && goes_on)) {
+            way.circle = true;
+            continue;
+        }
+        way.claim = other;
+        way.over = over;
+        way.firmly = firmly;
+        break;
     }
-    return NULL;
+    return way;
 }
 
 static CettaClaim *claim_of(CettaClaim **claim) {
@@ -1071,11 +1394,15 @@ bool space_claim_again(CettaClaim **claim, CettaLook *look) {
     if (!CETTA_COORDINATION_ACTIVE() || !look->began)
         return false;
     CettaClaim *mine = claim_of(claim);
-    mine->lost += look_clock() - look->began;
+    uint64_t lost = mine->lost + (look_clock() - look->began);
     look->began = 0u;
-    if (!mine->stands && mine->lost < CLAIM_WORTH)
+    if (!mine->stands && lost < CLAIM_WORTH) {
+        /* Nobody else sees it yet. */
+        mine->lost = lost;
         return false;
+    }
     CLAIMS_SECTION(section);
+    mine->lost = lost;
     claim_clear(mine);
     claim_join(mine, look);
     mine->granted = mine->granted ? look_clock() : 0u;
@@ -1156,9 +1483,9 @@ bool space_claim_settled(const CettaClaim *claim) {
 bool space_claim_waits(const CettaClaim *claim) {
     if (!claim || !CETTA_COORDINATION_ACTIVE() || space_claim_settled(claim))
         return false;
-    uint64_t over;
     CLAIMS_SECTION(section);
-    return claim_in_the_way(claim, &over) != NULL;
+    ClaimWay way = claim_way(claim);
+    return way.claim || way.circle;
 }
 
 bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
@@ -1169,7 +1496,7 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
     uint64_t since = look_clock(), now;
     for (;;) {
         bool stop = eval_native_interrupted && eval_native_interrupted();
-        uint64_t over = 0u;
+        ClaimWay way = {0};
         uint32_t rung;
         {
             CLAIMS_SECTION(section);
@@ -1178,17 +1505,22 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
                 claim->before = g_claims.last;
                 *(g_claims.last ? &g_claims.last->next : &g_claims.first) = claim;
                 g_claims.last = claim;
+                g_claims.len++;
                 claim_counts(claim, 0u, 1u);
             }
             told = look && space_look_told(look);
-            claim->turn = told || stop ? NULL : claim_in_the_way(claim, &over);
+            if (!told && !stop)
+                way = claim_way(claim);
+            claim->turn = way.claim;
+            claim->firmly = way.firmly;
             claim->waits = claim->turn != NULL;
             rung = atomic_load_explicit(&claim->rung, memory_order_relaxed);
-            claim->settled = !claim->waits && !told && !stop;
+            bool goes_on = !claim->waits && !told && !stop;
+            claim->settled = goes_on && !way.circle;
             now = look_clock();
             /* One that has acted has no new turn for what it asks later: only the
              * time that it stood in line does not count. */
-            if (claim->settled)
+            if (goes_on)
                 claim->granted = claim->acts && claim->granted
                     ? claim->granted + (now - since) : now;
         }
@@ -1198,7 +1530,7 @@ bool space_claim_wait(CettaClaim *claim, CettaLook *look) {
             return !told;
         }
         /* Now and then it looks whether it is to stop. */
-        uint64_t left = over > now ? (over - now) / UINT64_C(1000000) + 1u : 1u;
+        uint64_t left = way.over > now ? (way.over - now) / UINT64_C(1000000) + 1u : 1u;
         cetta_outside_sleep(&claim->rung, rung, left < 10u ? (int)left : 10);
     }
 }
@@ -1223,6 +1555,7 @@ void space_claim_end(CettaClaim **claim) {
         if (mine->stands) {
             *(mine->before ? &mine->before->next : &g_claims.first) = mine->next;
             *(mine->next ? &mine->next->before : &g_claims.last) = mine->before;
+            g_claims.len--;
         }
         for (CettaClaim *each = g_claims.first; each; each = each->next)
             if (each->turn == mine) {

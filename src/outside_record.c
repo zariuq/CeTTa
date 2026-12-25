@@ -57,7 +57,7 @@ static const OutsideKindRow outside_kinds[] = {
     {WAITS, "", "system_read_line readln!"},
 
     {FREE, "io_", "address retract"},
-    {LOOKS, "io_", "capabilities status"},
+    {LOOKS, "io_", "capabilities forward status"},
     {OWN, "io_", "cancel http_head http_read poll wait*"},
     {FREE, "proc_", "abort_signal"},
     {LOOKS, "proc_", "status"},
@@ -375,6 +375,14 @@ void cetta_outside_record_keep(CettaOutsideRecord *record,
     record->acted = arena_mark(&record->arena);
 }
 
+void cetta_outside_record_hold(CettaOutsideRecord *record, CettaOutsideLetGo *let_go,
+                               void *context, uint64_t subject) {
+    if (record->hold_len == record->hold_capacity)
+        record->holds = record_grown(record->holds, &record->hold_capacity,
+                                     sizeof(*record->holds));
+    record->holds[record->hold_len++] = (CettaOutsideKept){let_go, context, subject};
+}
+
 bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id) {
     size_t from = record->acted_len > record->given ? record->acted_len
                                                     : record->given;
@@ -436,11 +444,14 @@ void cetta_outside_record_again(CettaOutsideRecord *record) {
     record_give(record, 0u);
 }
 
-void cetta_outside_record_absorb(CettaOutsideRecord *to,
-                                 const CettaOutsideRecord *from) {
+void cetta_outside_record_absorb(CettaOutsideRecord *to, CettaOutsideRecord *from) {
     if (!from->acted_len)
         return;
     record_open(to);
+    for (size_t i = 0u; i < from->hold_len; i++)
+        cetta_outside_record_hold(to, from->holds[i].let_go, from->holds[i].context,
+                                  from->holds[i].subject);
+    from->hold_len = 0u;
     /* What this try of TO has come to so far is behind it. */
     size_t before = to->len, questions = to->question_len;
     for (size_t i = 1u; i < from->acted_questions; i++)
@@ -469,9 +480,13 @@ const CettaOutsideEntry *cetta_outside_record_left(
 }
 
 void cetta_outside_record_end(CettaOutsideRecord *record) {
-    if (record->open)
-        arena_free(&record->arena);
-    free(record->entries);
-    free(record->questions);
+    CettaOutsideRecord ended = *record;
     *record = (CettaOutsideRecord){0};
+    if (ended.open)
+        arena_free(&ended.arena);
+    free(ended.entries);
+    free(ended.questions);
+    for (size_t i = 0u; i < ended.hold_len; i++)
+        ended.holds[i].let_go(ended.holds[i].context, ended.holds[i].subject);
+    free(ended.holds);
 }

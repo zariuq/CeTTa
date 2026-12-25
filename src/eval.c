@@ -340,6 +340,53 @@ static bool petta_is_directive(const Atom *atom) {
 }
 /* An explicit host invocation enters with values, independently of source plans. */
 static __thread const Atom *g_petta_value_invocation_atom = NULL;
+/* A call that the search machine has handed over, and what it says of its operands
+ * (PettaMachineOptionalServices.handing_over).  The values of variables are in their places by
+ * then and look like calls. */
+typedef struct {
+    const Atom *call;
+    const Atom *written; /* NULL: nothing is known */
+    bool computed;
+    bool given_back;
+} PettaHandedCall;
+static __thread PettaHandedCall g_petta_handed_call;
+
+static bool petta_plan_node_is_call(const PettaPlanNode *node) {
+    return node->contains_call || node->role == PETTA_PLAN_STATIC_CALL ||
+        node->role == PETTA_PLAN_DYNAMIC_CALL;
+}
+
+static bool petta_call_is_handed_over(const Atom *call) {
+    return call && call == g_petta_handed_call.call && g_petta_handed_call.written;
+}
+
+/* Whether element INDEX of the call handed over is a value.  A value is never evaluated again. */
+static bool petta_handed_value_at(CettaExprIndex index) {
+    if (g_petta_handed_call.computed ||
+        g_petta_handed_call.written->expr.elems[index]->kind == ATOM_VAR)
+        return true;
+    const PettaPlanNode *operand = g_petta_source_plan_atom == g_petta_handed_call.call
+        ? petta_plan_child(g_petta_source_plan, index) : NULL;
+    return operand && !petta_plan_node_is_call(operand);
+}
+
+static bool petta_handed_operands_are_values(const Atom *call) {
+    for (CettaExprIndex i = 1u; i < call->expr.len; ++i)
+        if (!petta_handed_value_at(i))
+            return false;
+    return true;
+}
+
+/* Whether OPERAND, an operand of the call handed over, is a value. */
+static bool petta_is_handed_value(const Atom *operand) {
+    const Atom *call = g_petta_handed_call.call;
+    if (!petta_call_is_handed_over(call))
+        return false;
+    for (CettaExprIndex i = 1u; i < call->expr.len; ++i)
+        if (call->expr.elems[i] == operand)
+            return petta_handed_value_at(i);
+    return false;
+}
 
 static bool eval_root_invocation_has_values(const Atom *call) {
     return call && call == g_petta_value_invocation_atom &&
@@ -469,7 +516,7 @@ static void petta_source_plan_scope_enter(
 
 static const PettaPlanNode *petta_eval_translation_plan_current(
     CettaLibraryContext *library_context,
-    Space *space, Atom *expression,
+    Space *space, Atom *expression, const Atom *opened,
     const Arena *const *source_arenas, size_t source_arena_count);
 static bool active_builtin_allowed(const char *syntax_name);
 static bool active_builtin_symbol_allowed(SymbolId head);
@@ -3304,7 +3351,10 @@ static Space *payload_resolve_space_read(Space *sp);
 static Space *payload_resolve_space_write(Space *sp);
 static void prime_native_observe_space_read(Space *space);
 static void eval_observe_program_read(Space *space);
+static void eval_goes_by(Space *space);
 static void eval_observe_match_read(Space *space, Atom *pattern);
+static void eval_observe_leg_read(Space *space, Arena *arena, Atom *pattern, const Bindings *seed);
+static void eval_observe_conjunction(Space *space, Arena *arena, Atom *pattern, const Bindings *seed);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
 static Space *resolve_single_space_arg_write(Space *s, Arena *a, Atom *space_expr,
@@ -12877,6 +12927,20 @@ EvalSpaceMutationEffect eval_apply_space_addition(
         target, arena, arena, call, payload, suppress_duplicate, renamed);
 }
 
+/* space_remove takes an atom that differs from ATOM in the names of its
+ * variables only where there is just one.  Several are copies to HE: one goes. */
+static bool eval_remove_first_alike(Space *space, Atom *atom) {
+    if (!space || !atom_has_vars(atom))
+        return false;
+    CettaIndex length = space_length64(space);
+    for (CettaIndex i = 0u; i < length; ++i) {
+        Atom *held = space_get_at64(space, i);
+        if (held && atom_alpha_eq(held, atom))
+            return space_remove_atom_id(space, space_get_atom_id_at64(space, i));
+    }
+    return false;
+}
+
 /* TAKE_COPIES nonzero: a firing's take of that many copies of the payload,
  * where remove-atom removes what its dialect's removal removes. */
 static EvalSpaceMutationEffect eval_apply_space_removal_bounded(
@@ -12990,6 +13054,8 @@ static EvalSpaceMutationEffect eval_apply_space_removal_bounded(
             space_remove_atom_id(target, remove_id);
         if (!changed)
             changed = space_remove(target, comparison);
+        if (!changed && language_id == CETTA_LANGUAGE_HE)
+            changed = eval_remove_first_alike(target, comparison);
         if (!changed && take_copies != 0u) {
             effect.error = atom_error(
                 arena, call, atom_symbol(arena, "SpaceTakeFailed"));
@@ -13014,16 +13080,16 @@ static void prime_native_trace_own_write(Space *target, const char *phase);
 static void prime_native_adopt_own_data_publication(
     Space *target, uint64_t revision_before, uint64_t equation_before,
     uint64_t declaration_before, uint64_t prefix_before, bool published);
-/* A change of a step's own copy asks here for what it reads there, and then
- * for nothing more: an atom that defines nothing comes to a bag whatever is in
- * it, and one leaves for what the pattern of its removal meets. */
-static inline bool eval_space_change_asks(Space *copy, Atom *payload, bool remove,
+/* A change of a space, or of a step's copy of it, asks here for what it reads
+ * there, and then for nothing more: an atom that defines nothing comes to a bag
+ * whatever is in it, and one leaves for what the pattern of its removal meets. */
+static inline bool eval_space_change_asks(Space *target, Atom *payload, bool remove,
                                           bool add_nodup) {
-    if (__builtin_expect(cetta_look == NULL, 1) || !cetta_guard_alone(&copy->guard) ||
-        !space_copy_follows(copy) || !space_theory_atom_is_guaranteed_data(payload))
+    if (__builtin_expect(cetta_look == NULL, 1) || !space_copy_follows(target) ||
+        !space_theory_atom_is_guaranteed_data(payload))
         return false;
-    if (remove || add_nodup || copy->kind != SPACE_KIND_ATOM)
-        space_look_ask_matches(copy, payload);
+    if (remove || add_nodup || target->kind != SPACE_KIND_ATOM)
+        space_look_ask_matches(target, payload);
     return true;
 }
 
@@ -23024,7 +23090,8 @@ static void hyperpose_eval_branch_in_thread(HyperposeThreadRun *run,
            transported from its enclosing source occurrence. */
         const Arena *sources[] = {&branch->storage->persistent_arena};
         execution_plan = petta_eval_translation_plan_current(
-            run->lent.library_context, branch->space, branch->branch, sources, 1u);
+            run->lent.library_context, branch->space, branch->branch, NULL,
+            sources, 1u);
         if (!execution_plan) {
             branch->completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
             branch->execution_finished = true;
@@ -24404,11 +24471,12 @@ static void stream_emit(Space *s, Arena *a, Atom *stream_expr, int fuel,
 
     /* The threaded evaluation observes a first answer or a whole bag; a
      * larger bound is a finite prefix, which the ordinary bounded route
-     * below asks for, so it never delivers more than the bound. */
+     * below asks for, so it never delivers more than the bound.  A first
+     * answer ends the other branches, whatever variables they have. */
     if (order == CETTA_SEARCH_POLICY_ORDER_NATIVE &&
         (!bounded || limit == 1) &&
         hyperpose_threaded_execute(
-            s, a, stream_expr, fuel, NULL,
+            s, a, stream_expr, fuel, bounded ? &_empty : NULL,
             bounded
                 ? HYPERPOSE_THREAD_OBSERVE_FIRST
                 : HYPERPOSE_THREAD_OBSERVE_REIFIED_BAG,
@@ -28394,10 +28462,6 @@ static void held_space_register(Space *space, bool published_as_copy) {
         eval_note_act();
 }
 
-void eval_manage_space(Space *space) {
-    held_space_register(space, false);
-}
-
 Atom *eval_new_managed_space(Space *source, Arena *arena) {
     Space *space = calloc(1, sizeof *space);
     if (!space) return NULL;
@@ -29474,9 +29538,10 @@ static Space *resolve_space_operand(Space *s, Arena *a, Atom *space_expr,
                 EVAL_CONTEXT_ROLE_SELF,sp);
         return sp;
     }
-    /* A PeTTa symbol is its own value. */
-    if (direct->kind == ATOM_SYMBOL &&
-        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+    /* A PeTTa symbol is its own value, and so is what the machine hands over as one. */
+    if ((direct->kind == ATOM_SYMBOL &&
+         eval_current_language_id() == CETTA_LANGUAGE_PETTA) ||
+        petta_is_handed_value(space_expr))
         return NULL;
 
     ResultSet rs;
@@ -29768,10 +29833,12 @@ static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared) {
     uint64_t count;
     const SharedName **names = shared_names_since(shared, NULL, &count);
     bool ok = names || !count;
+    g_registry->adopts = true;
     for (uint64_t i = 0u; names && i < count; i++)
         ok = (!names[i]->made || eval_track_new_space(names[i]->space)) &&
              petta_bind_named_space(storage, names[i]->symbol, names[i]->space) &&
              ok;
+    g_registry->adopts = false;
     free(names);
     return ok;
 }
@@ -29806,6 +29873,8 @@ static Space *petta_ensure_named_space(
                             : arena_alloc(storage, sizeof(*created));
     if (!created)
         return NULL;
+    /* Nobody else knows it yet: a step that makes it asks nothing of it. */
+    CETTA_LOOK_COVER(made);
     space_init_with_universe(created, universe);
 
     /* The reference's `&mork` is its MORK space (mork_ffi/morkspaces.pl):
@@ -32388,6 +32457,7 @@ static uint32_t eval_get_atom_types_profiled_uncached_mode(
  * of which the profile shows its declarations. */
 static uint32_t eval_he_get_type_answers(Space *s, Arena *a, Atom *atom,
                                          Atom ***out_types) {
+    eval_goes_by(s);
     /* Curried arrows, an opt-in reading of HE's arrows, are read by the
      * profiled inference (see space_curried_reading). */
     if (he_curried_arrows_enabled())
@@ -47241,6 +47311,17 @@ static void eval_for_caller(Space *s, Arena *a, Atom *type, Atom *atom, int fuel
     outcome_set_free(&inner);
 }
 
+/* The answers of an operand that an operation computes by itself: what it evaluates to, or the
+ * operand where the machine has handed it over as a value.  WRITTEN is the operand in the call,
+ * OPERAND the same read through ENV. */
+static void eval_operand(Space *s, Arena *a, const Atom *written, Atom *operand, int fuel,
+                         const Bindings *env, OutcomeSet *os) {
+    if (petta_is_handed_value(written))
+        outcome_set_add(os, operand, env);
+    else
+        eval_for_caller(s, a, NULL, operand, fuel, env, true, os);
+}
+
 /* An effective prefix synthesized by the caller remains live while the
  * nested evaluator runs and is read again when its outcomes are published.
  * Register that owned carrier explicitly; otherwise a moving collection in
@@ -47354,6 +47435,7 @@ static void eval_direct_outcomes(Space *s, Arena *a, Atom *type, Atom *atom, int
 static void eval_metta_outcomes(Space *s, Arena *a, Atom *type, Atom *atom,
                                 int fuel, const Bindings *environment,
                                 bool preserve, OutcomeSet *os) {
+    eval_goes_by(s);
     Bindings empty;
     bindings_init(&empty);
     const Bindings *prefix = environment ? environment : &empty;
@@ -51265,7 +51347,7 @@ static bool direct_outcome_walk_space_scan(
  * otherwise. */
 static void match_leg_atoms(Space *space, Arena *a, Atom *pattern,
                            const Bindings *seed, BindingSet *out) {
-    eval_observe_match_read(space, pattern);
+    eval_observe_leg_read(space, a, pattern, seed);
     if (!match_scan_atoms(space, a, pattern, seed, out))
         space_query_conjunction(space, a, &pattern, 1u, seed, out);
 }
@@ -51289,6 +51371,14 @@ static bool match_query_push_seed_or_unit(BindingSet *out,
     return ok;
 }
 
+/* PATTERN, a connective, is a conjunction of patterns that are none. */
+static bool match_conjunction_is_flat(const Atom *pattern) {
+    bool flat = atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma);
+    for (CettaExprIndex i = 1u; flat && i < pattern->expr.len; i++)
+        flat = !match_pattern_is_connective(pattern->expr.elems[i]);
+    return flat;
+}
+
 static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
                                  const Bindings *seed, BindingSet *out) {
     if (!match_pattern_is_connective(pattern)) {
@@ -51301,19 +51391,13 @@ static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
     CettaExprLen arity = pattern->expr.len - 1u;
 
     if (is_conjunction) {
-        bool flat = true;
-        for (CettaExprIndex i = 1u; i < pattern->expr.len; i++) {
-            if (match_pattern_is_connective(pattern->expr.elems[i])) {
-                flat = false;
-                break;
-            }
-        }
+        bool flat = match_conjunction_is_flat(pattern);
         /* A flat conjunction is its engine's join, unless the scan reads
          * the space in an order of its own (a module's), when each factor
          * is read through the scan, below. */
         if (flat && (!space_match_scan_admits(space) ||
                      space_match_scan_reads_as_engine(space))) {
-            prime_native_observe_space_read(space);
+            eval_observe_conjunction(space, a, pattern, seed);
             space_query_conjunction(space, a, pattern->expr.elems + 1u,
                                     arity, seed, out);
             return true;
@@ -51963,7 +52047,10 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         return true;
     }
     if (!ms) ms = s;
-    prime_native_observe_space_read(ms);
+    /* Each leg of a chain, and each factor of a conjunction, says what it asks for. */
+    bool by_leg = eval_current_language_id() != CETTA_LANGUAGE_PRIME &&
+        !space_engine_uses_pathmap(ms->match_backend.kind) && eval_patterns_heard();
+    if (!by_leg) prime_native_observe_space_read(ms);
     Atom *mork_error = guard_mork_space_syntax(
         a, atom, ms, "match", "mork:match");
     if (mork_error) {
@@ -51986,6 +52073,7 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         }
         if (code_query
                 ? !prime_code_space_query(ms, a, pattern, &matches)
+                : by_leg ? !match_query_bindings(ms, a, pattern, NULL, &matches)
                 : !space_query_bindings(ms, a, pattern, NULL, &matches)) {
             match_visible_var_set_free(&visible);
             ai_publish_error(a, os,
@@ -52188,6 +52276,20 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         MatchChainCertificate certificate = {.active = nsteps > 2u};
         CettaCount answered = os->len;
 
+        /* The depth-first walk reads a leg's candidates as it reaches them:
+         * only on a certificate. */
+        bool depth_first = match_chain_join_fastpath_enabled() && !preserve_bindings &&
+            nsteps > 1 && pure_template;
+        if (by_leg && depth_first) {
+            Space *asked_of[MAX_CHAIN];
+            Atom *asked[MAX_CHAIN];
+            for (uint32_t i = 0; i < nsteps; i++) {
+                asked_of[i] = steps[i].space;
+                asked[i] = steps[i].pattern;
+            }
+            eval_observe_legs(asked_of, NULL, asked, nsteps);
+        }
+
         match_chain_order_steps(steps, &nsteps);
 
         MatchVisibleVarSet visible;
@@ -52202,10 +52304,7 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         for (uint32_t qi = 0; qi < nsteps; qi++)
             query_spaces[qi] = steps[qi].space;
 
-        /* The depth-first walk reads a leg's candidates as it reaches them:
-         * only on a certificate. */
-        if (match_chain_join_fastpath_enabled() && !preserve_bindings &&
-            nsteps > 1 && pure_template) {
+        if (depth_first && nsteps > 1) {
             certificate.active = true;
             Atom *dfs_patterns[MAX_CHAIN];
             for (uint32_t qi = 0; qi < nsteps; qi++)
@@ -52240,6 +52339,7 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         if (nsteps == 1u) {
             SpaceMatchScan scan;
             MatchScanReader reader;
+            if (by_leg) eval_observe_match_read(steps[0].space, steps[0].pattern);
             if (match_scan_open(steps[0].space, a, steps[0].pattern, NULL,
                                 &scan, &reader)) {
                 for (;;) {
@@ -52723,7 +52823,7 @@ eval_observe_flat_match_existence(
         pattern, environment);
     bool found = false;
     CettaIndex examined = 0u;
-    prime_native_observe_space_read(target);
+    eval_observe_leg_read(target, scratch, pattern, environment);
     if (!space_match_exists_flat_linear_view64(
             target, scratch, &view,
             CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_OBSERVED_V1,
@@ -53224,7 +53324,7 @@ static MatchPresence match_observe_presence(
         return MATCH_PRESENCE_DECLINED;
     SpaceMatchScan scan;
     MatchScanReader reader;
-    prime_native_observe_space_read(ms);
+    eval_observe_match_read(ms, pattern);
     if (!match_scan_open(ms, a, pattern, NULL, &scan, &reader))
         return MATCH_PRESENCE_DECLINED;
     Bindings solution;
@@ -53486,11 +53586,18 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
     space_ref = resolve_registry_refs(a, expr_arg(match_atom, 0));
     ms = g_registry ? resolve_registry_space_payload(g_registry, space_ref) : NULL;
     if (!ms) return false;
-    prime_native_observe_space_read(ms);
-    if (space_occurrences_in_kind_order(ms))
-        return false;
     pattern = resolve_registry_refs(a, expr_arg(match_atom, 1));
     templ = resolve_registry_refs(a, expr_arg(match_atom, 2));
+    bool joined = pattern && space_query_is_connective(pattern);
+    if (joined && eval_patterns_heard()) {
+        /* What is no flat conjunction is counted as it is read, factor by factor. */
+        if (!match_conjunction_is_flat(pattern)) return false;
+        eval_observe_conjunction(ms, a, pattern, NULL);
+    } else {
+        eval_observe_match_read(ms, joined ? NULL : pattern);
+    }
+    if (space_occurrences_in_kind_order(ms))
+        return false;
     if (!pattern || !templ)
         return false;
     SpaceObserverKind requested =
@@ -59314,8 +59421,19 @@ query_done:
             outcome_set_free(&tuples);
             return true;
         }
+        /* No operation has taken the call as it is written.  Its operands are computed by the
+         * machine, which tells a value from a call; a call over values is what it is. */
+        bool handed_over = petta_call_is_handed_over(atom) &&
+            atom->expr.elems[0]->kind == ATOM_SYMBOL;
+        if (handed_over && !petta_handed_operands_are_values(atom)) {
+            g_petta_handed_call.given_back = true;
+            outcome_set_free(&tuples);
+            return true;
+        }
         Atom *dispatch_continuation_atoms[2] = {atom, etype};
-        if (head_ready && eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
+        if (handed_over) {
+            rb_set_add(&tuples, atom, &empty_ctx);
+        } else if (head_ready && eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
             __attribute__((cleanup(eval_gc_external_owner_guard_leave)))
             EvalGcExternalOwnerGuard borrowed_heads = {0};
             eval_gc_external_owner_guard_enter(&borrowed_heads);
@@ -70513,7 +70631,7 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
-        if (scope->paused || (program && scope->data_only) ||
+        if (scope->paused || (program && scope->definitions) ||
             (local.space && local.space->inner)) continue;
         /* Table consumers outlive the private image. A Transform in the
          * transaction itself instead observes its working revision. */
@@ -70542,19 +70660,106 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
     }
 }
 
+static bool eval_reads_followed(void) {
+    return g_prime_eval_top_authority || g_prime_eval_stack_driver ||
+        g_eval_read_scopes || petta_machine_records_host_reads();
+}
+
+/* Nobody needs to hear of a space that no program can name: nothing changes it. */
 static bool eval_reads_observed(const Space *space) {
-    return space && (g_prime_eval_top_authority || g_prime_eval_stack_driver ||
-                     g_eval_read_scopes || petta_machine_records_host_reads());
+    return space && !space->inner && eval_reads_followed();
 }
 
 static void eval_observe_match_read(Space *space, Atom *pattern) {
+    if (!eval_reads_observed(space)) return;
+    CETTA_SCOPED_SPACE_ASKED(moment, space);
+    eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+}
+
+bool eval_patterns_heard(void) {
+    for (const CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->match && !scope->paused) return true;
+    return false;
+}
+
+bool eval_observe_legs(Space *const *spaces, Space *space, Atom *const *patterns, size_t len) {
+    if (len == 1u) {
+        eval_observe_match_read(spaces ? spaces[0] : space, patterns[0]);
+        return !eval_native_interrupted();
+    }
+    /* What has no space finds nothing, and nothing is asked for after it. */
+    for (size_t i = 0u; spaces && i < len; i++)
+        if (!spaces[i]) len = i;
+    if (!eval_reads_followed() || !len || !(spaces || space)) return true;
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection moment = {0};
+    if (!spaces) {
+        space_guard_section_open_asked(&moment, space);
+    } else if (CETTA_COORDINATION_ACTIVE()) {
+        CETTA_LOOK_COVER(asked);
+        CettaGuardMode *modes = cetta_malloc(len * sizeof(*modes));
+        for (size_t i = 0u; i < len; i++) modes[i] = space_observation_mode(spaces[i]);
+        space_guard_section_enter_spaces(&moment, (const Space *const *)spaces, modes, len);
+        free(modes);
+    }
+    CettaEvalReadLeg *legs = cetta_malloc(len * sizeof(*legs));
+    CettaEvalReadScope *scopes = g_eval_read_scopes;
+    /* Those who are no question hear of a space, and not what is asked of it. */
+    g_eval_read_scopes = NULL;
+    for (size_t i = 0u; i < len; i++) {
+        legs[i] = (CettaEvalReadLeg){.space = spaces ? spaces[i] : space, .pattern = patterns[i]};
+        if (!i || legs[i].space != legs[i - 1u].space)
+            eval_observe_match_read(legs[i].space, NULL);
+    }
+    g_eval_read_scopes = scopes;
+    for (CettaEvalReadScope *scope = scopes; scope; scope = scope->previous) {
+        if (scope->paused) continue;
+        bool ok = true;
+        for (size_t i = 0u; ok && i < len; i++) {
+            legs[i].read = eval_read_at_scope(scope, space_read_token(legs[i].space));
+            ok = scope->legs || legs[i].space->inner || !scope->observe ||
+                scope->observe(scope->context, legs[i].read);
+        }
+        if (!ok || (scope->legs && !scope->legs(scope->context, legs, len))) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+    }
+    free(legs);
+    return !eval_native_interrupted();
+}
+
+/* PATTERN is asked of SPACE under what SEED has bound. */
+static void eval_observe_leg_read(Space *space, Arena *arena, Atom *pattern, const Bindings *seed) {
     if (eval_reads_observed(space))
-        eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+        eval_observe_match_read(space, seed && eval_patterns_heard()
+            ? bindings_apply_if_vars(seed, arena, pattern) : pattern);
+}
+
+/* The flat conjunction PATTERN is asked of SPACE at once under what SEED has bound. */
+static void eval_observe_conjunction(Space *space, Arena *arena, Atom *pattern, const Bindings *seed) {
+    Atom *asked = seed && eval_patterns_heard()
+        ? bindings_apply_if_vars(seed, arena, pattern) : pattern;
+    if (asked && asked->expr.len > 1u)
+        eval_observe_legs(NULL, space, asked->expr.elems + 1u, asked->expr.len - 1u);
+    else
+        eval_observe_match_read(space, NULL);
+}
+
+/* The code goes on by the definitions of SPACE. */
+static void eval_goes_by(Space *space) {
+    for (CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->definitions && !scope->paused && !space->inner &&
+            !scope->definitions(scope->context, space)) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
 }
 
 static void eval_observe_program_read(Space *space) {
-    if (eval_reads_observed(space))
-        eval_observe_query_token(space_read_token(space), NULL, NULL, true);
+    if (!eval_reads_observed(space))
+        return;
+    eval_goes_by(space);
+    eval_observe_query_token(space_read_token(space), NULL, NULL, true);
 }
 
 static void prime_native_observe_space_read(Space *space) {
@@ -79241,14 +79446,15 @@ typedef struct {
     bool made;              /* a space for the name, in the program's storage */
 } PettaEvalGivenName;
 
-/* What is done once a step is decided (eval_once_decided). */
+/* What is done once a transaction is committed (eval_once_committed). */
 typedef struct {
     EvalDeed *deed;
     void *context;
     uint64_t subject;
     Space *space;
     void *pin;
-} PettaEvalStepDeed;
+    bool begun;             /* it is done where the transaction fails, too */
+} PettaEvalDeed;
 
 typedef struct {
     uint64_t registry_id;
@@ -79299,7 +79505,7 @@ typedef struct PettaEvalTransaction {
     Registry *named_states; /* the thread's; those it sets are in REGISTRY */
     PettaEvalGivenName *given_names; /* in the order it gave them */
     size_t given_len, given_cap;
-    PettaEvalStepDeed *deeds;
+    PettaEvalDeed *deeds;   /* what each transaction has put off, also one inside */
     size_t deed_len, deed_cap;
     PettaEvalTransactionClause *clauses;
     size_t clause_len, clause_cap;
@@ -79722,6 +79928,8 @@ typedef struct {
     /* The key of the distinct snapshot collection under way, taken by the
      * native query it asks for (CettaNativeQuery.distinct_key). */
     Atom *distinct_key;
+    /* The call handed over next (g_petta_handed_call), and whether the last one came back. */
+    PettaHandedCall handed;
 } PettaEvalMachineContext;
 
 static PettaTransactionCatalog *petta_eval_private_catalog(void *raw, const Space *space) {
@@ -81039,7 +81247,7 @@ static void petta_eval_transaction_destroy(
     transaction->look.claim = NULL;
     space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
-    petta_eval_step_do(transaction, false);
+    petta_eval_transaction_do(transaction, false);
     free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
@@ -81898,7 +82106,8 @@ static bool petta_eval_step_waits(PettaEvalTransaction *step) {
 }
 
 /* LOST, which another branch came before, is to begin again: what it asked and
- * changed is claimed for its next try, where that is worth it. */
+ * changed is claimed for its next try, where that is worth it.  Before the thread
+ * leaves LOST, since it does not lay the claim aside. */
 static CettaClaim *petta_eval_step_claim_again(PettaEvalTransaction *lost) {
     if (space_claim_again(&lost->claim, &lost->look))
         petta_eval_step_claim_changes(lost, lost);
@@ -82266,7 +82475,7 @@ static bool petta_eval_machine_transaction_commit(
     cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_settle_clauses(transaction, true);
     (void)cetta_host_output_write(&transaction->output);
-    petta_eval_step_do(transaction, true);
+    petta_eval_transaction_do(transaction, true);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -82304,7 +82513,7 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         petta_eval_step_give_names(transaction);
         cetta_guard_section_close(&now);
         (void)cetta_host_output_write(&transaction->output);
-        petta_eval_step_do(transaction, true);
+        petta_eval_transaction_do(transaction, false);
     }
     return true;
 }
@@ -82382,9 +82591,9 @@ static bool petta_eval_machine_transaction_again(
     petta_eval_step_was_told(lost);
     if (eval_context->transaction == lost)
         eval_context->transaction = lost->context_previous;
+    CettaClaim *claim = petta_eval_step_claim_again(lost);
     petta_eval_step_leave(lost);
     CettaOutsideRecord outside = petta_eval_step_hand_over(lost);
-    CettaClaim *claim = petta_eval_step_claim_again(lost);
     bool root_copied = lost->root_copied;
     petta_eval_transaction_destroy(lost);
     (void)space_claim_wait(claim, NULL);
@@ -82538,6 +82747,8 @@ static CettaTransformStepFate eval_transform_step_commit(
             ? CETTA_TRANSFORM_STEP_STANDS
         : petta_eval_step_told(transaction) ? CETTA_TRANSFORM_STEP_LOST
                                             : CETTA_TRANSFORM_STEP_BROKEN;
+    if (fate == CETTA_TRANSFORM_STEP_LOST)
+        step->claim = petta_eval_step_claim_again(transaction);
     petta_eval_machine_scope_leave(&step->scope);
     return fate;
 }
@@ -82550,9 +82761,10 @@ static void eval_transform_step_again(void *opaque) {
     if (!step->goes_on || lost->stopped)
         petta_eval_step_was_told(lost);
     step->root_copied = lost->root_copied;
+    if (!step->claim)
+        step->claim = petta_eval_step_claim_again(lost);
     eval_transform_step_rest(step);
     step->outside = petta_eval_step_hand_over(lost);
-    step->claim = petta_eval_step_claim_again(lost);
     petta_eval_machine_transaction_rollback(&step->machine, lost);
     (void)space_claim_wait(step->claim, NULL);
 }
@@ -82983,8 +83195,8 @@ static bool petta_eval_machine_tabled_relation_guarded(
 
 /* Whether the guard admits CALL, an application whose head is an
  * expression, by what applying the head runs.  A lambda runs its body with
- * its parameters bound to the arguments' values, and the machine reaches
- * the body's occurrences with no plan, so no guard reads them: the call is
+ * its parameters bound to the arguments' values, and no relation of the
+ * program stands for that body, so no guard was asked about it: the call is
  * admitted when the table-safety scan proves the body free of effects
  * (petta_program_unplanned_term_effect_free).  Given fewer arguments than
  * its parameters, it runs nothing: the application is a partial value.
@@ -84786,7 +84998,7 @@ static bool petta_eval_machine_candidate_snapshot_lease(
 
 static const PettaPlanNode *petta_eval_translation_plan_current(
         CettaLibraryContext *library_context,
-        Space *space, Atom *expression,
+        Space *space, Atom *expression, const Atom *opened,
     const Arena *const *source_arenas, size_t source_arena_count) {
     if (!library_context || !library_context->petta_program ||
         !space || !expression) {
@@ -84806,6 +85018,7 @@ static const PettaPlanNode *petta_eval_translation_plan_current(
     PettaTranslationEnvironment environment = {
         .source_arenas = source_arenas,
         .source_arena_count = source_arena_count,
+        .opened = opened,
         .host_identity = library_context,
         .foreign_instance = foreign.instance_id,
         .foreign_revision = foreign.revision,
@@ -84819,8 +85032,8 @@ static const PettaPlanNode *petta_eval_translation_plan_current(
         library_context->petta_program, space, expression, &environment);
 }
 
-static const PettaPlanNode *petta_eval_machine_translate_source(
-        void *context, Space *space, Atom *expression,
+static const PettaPlanNode *petta_eval_machine_translate_opened(
+        void *context, Space *space, Atom *expression, const Atom *closed,
     const Arena *const *source_arenas, size_t source_arena_count) {
     PettaEvalMachineContext *eval_context = context;
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
@@ -84828,7 +85041,15 @@ static const PettaPlanNode *petta_eval_machine_translate_source(
         return NULL;
     }
     return petta_eval_translation_plan_current(
-        eval_context->library_context, space, expression, source_arenas, source_arena_count);
+        eval_context->library_context, space, expression, closed,
+        source_arenas, source_arena_count);
+}
+
+static const PettaPlanNode *petta_eval_machine_translate_source(
+        void *context, Space *space, Atom *expression,
+    const Arena *const *source_arenas, size_t source_arena_count) {
+    return petta_eval_machine_translate_opened(
+        context, space, expression, NULL, source_arenas, source_arena_count);
 }
 
 static PettaSpecializeResult petta_eval_machine_prepare_call(
@@ -86796,12 +87017,20 @@ static bool petta_eval_machine_evaluate_host(
                                  delay ? delay->service : NULL);
     CettaCount published = outcomes ? outcomes->len : 0u;
     PettaEvalMachineContext *machine_context = context;
+    const PettaHandedCall handed_before = g_petta_handed_call;
+    g_petta_handed_call = machine_context
+        ? machine_context->handed : (PettaHandedCall){0};
+    g_petta_handed_call.call = expression;
     PettaEvalHostScope scope = {0};
     petta_eval_host_scope_enter(
         &scope, machine_context ? machine_context->transaction : NULL, space);
     bool evaluated = petta_eval_machine_evaluate_host_body(
         context, space, arena, expression, environment, outcomes, end);
     petta_eval_host_scope_leave(&scope);
+    if (machine_context)
+        machine_context->handed = (PettaHandedCall){
+            .given_back = evaluated && g_petta_handed_call.given_back};
+    g_petta_handed_call = handed_before;
     if (!petta_eval_export_outcomes(arena, outcomes, published))
         evaluated = false;
     if (evaluated && outcomes)
@@ -86842,6 +87071,7 @@ static bool petta_eval_machine_evaluate_host_body(
             host_expression != expression)
             petta_source_plan_scope_enter(
                 &rebind_plan_scope, g_petta_source_plan, host_expression);
+        g_petta_handed_call.call = host_expression;
     }
 
     SymbolId host_head =
@@ -87784,6 +88014,39 @@ static Atom *petta_native_query_inline(Space *root, Arena *arena,
     return petta_native_query_inline_as(root, arena, call, false);
 }
 
+static bool petta_native_region_head_calls(Space *root, SymbolId head) {
+    return petta_program_head_may_call(root, head, eval_admitted_rule_forms());
+}
+
+/* Whether PATTERN, a let's, is data.  PeTTa runs the calls written in it
+ * before it meets the value; a pattern matched in a space, or against a
+ * list's atoms, is read as it stands.  An application headed by a variable
+ * is data while nothing has bound the variable: the query's own have no
+ * value yet, but for those that the patterns of QUERY, the chain of matches
+ * around the let, bind (NULL where there is none). */
+static bool petta_native_region_pattern_is_data(Space *root, Atom *pattern,
+                                                Atom *query, uint32_t depth) {
+    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
+        return true;
+    if (depth > 64u)
+        return false;
+    Atom *head = pattern->expr.elems[0];
+    if (head->kind == ATOM_SYMBOL &&
+        petta_native_region_head_calls(root, atom_symbol_current_id(head)))
+        return false;
+    for (Atom *at = query; head->kind == ATOM_VAR && at &&
+             petta_native_query_is_match(at); at = at->expr.elems[3]) {
+        if (atom_mentions_var(at->expr.elems[2], head->var_id))
+            return false;
+    }
+    for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
+        if (!petta_native_region_pattern_is_data(root, pattern->expr.elems[i],
+                                                 query, depth + 1u))
+            return false;
+    }
+    return true;
+}
+
 /* Whether ATOM, evaluated, answers itself: a variable, which holds a
  * value and is not evaluated again; an atom answered as it is; or an
  * expression whose head nothing defines (no equation, intrinsic, declared
@@ -87801,14 +88064,8 @@ static bool petta_native_region_answers_itself(Space *root, Atom *atom,
         space_has_dependencies(root))
         return false;
     SymbolId head = atom_symbol_current_id(atom->expr.elems[0]);
-    if (petta_program_head_is_intrinsic(head) ||
-        petta_native_query_defined(root, head) ||
-        space_head_declares_type(root, head) ||
-        ((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
-         space_directional_rules_may_match_known_head(root, head)) ||
-        (__builtin_expect(space_may_have_equational_aliases(root), 0) &&
-         (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-         space_alias_head_affected_slow(root, head)))
+    if (petta_native_region_head_calls(root, head) ||
+        space_head_declares_type(root, head))
         return false;
     for (CettaExprIndex i = 1u; i < atom->expr.len; i++) {
         if (!petta_native_region_answers_itself(root, atom->expr.elems[i],
@@ -87852,16 +88109,10 @@ static bool petta_native_query_head_inert(void *context,
     if (hdr->tag != ATOM_SYMBOL)
         return false;
     SymbolId head = hdr->sym_or_head;
-    return !petta_program_head_is_intrinsic(head) &&
-        petta_semantics_form(head) == PETTA_FORM_NONE &&
+    return petta_semantics_form(head) == PETTA_FORM_NONE &&
         !is_grounded_op(head) &&
-        !petta_native_query_defined(root, head) &&
-        !space_head_declares_type(root, head) &&
-        !((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
-          space_directional_rules_may_match_known_head(root, head)) &&
-        !(__builtin_expect(space_may_have_equational_aliases(root), 0) &&
-          (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
-          space_alias_head_affected_slow(root, head));
+        !petta_native_region_head_calls(root, head) &&
+        !space_head_declares_type(root, head);
 }
 
 /* ATOM with VALUE for the variable VAR, every other variable kept. */
@@ -88398,8 +88649,8 @@ static Atom *petta_native_region_destructured(Arena *arena, Atom *match,
 /* G9: `(match S Q[$x] ... (let P $x B))`, the innermost template of a chain
  * of nested matches destructuring $x, which occurs once in the patterns and
  * nowhere else in the query: P in the pattern, B the template.  PeTTa's let
- * unifies P with $x's value, the atom's part at $x, as matching P in that
- * place does.  NULL when no such let is there. */
+ * unifies P, which is data, with $x's value, the atom's part at $x, as
+ * matching P in that place does.  NULL when no such let is there. */
 static Atom *petta_native_region_destructure(Space *root, Arena *arena,
                                              Atom *query) {
     Atom *inner = query;
@@ -88425,7 +88676,9 @@ static Atom *petta_native_region_destructure(Space *root, Arena *arena,
     }
     if (in_patterns != 1u ||
         petta_native_region_occurrences(let->expr.elems[1], var) ||
-        petta_native_region_occurrences(let->expr.elems[3], var))
+        petta_native_region_occurrences(let->expr.elems[3], var) ||
+        !petta_native_region_pattern_is_data(root, let->expr.elems[1], query,
+                                             0u))
         return NULL;
     return petta_native_region_destructured(arena, query, var,
                                             let->expr.elems[1],
@@ -90313,6 +90566,7 @@ static Atom *petta_grouped_count_collect(Space *source, Arena *arena,
         .pattern_count = 1u,
         .template_atom = template,
         .consumer = CETTA_NATIVE_QUERY_COLLECT,
+        .told = true,
     };
     CettaNativeQueryResult result = {0};
     if (cetta_native_query_run(&query, arena, &result) !=
@@ -90427,6 +90681,9 @@ static CettaNativeQueryStatus petta_grouped_count_run(
         if (key_at[k] == SIZE_MAX)
             return CETTA_NATIVE_QUERY_DECLINED;
     }
+    if (!eval_observe_legs((Space *[]){source, counted_source}, NULL,
+                           (Atom *[]){pattern, counted}, 2u))
+        return CETTA_NATIVE_QUERY_FAILED;
     Atom *solutions = petta_grouped_count_collect(
         source, arena, &query->expr.elems[2], outer_tuple);
     Atom *grouped = solutions
@@ -90648,9 +90905,13 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
         if (transformed != CETTA_NATIVE_QUERY_DECLINED)
             return transformed;
     }
+    /* From here on the query is read, and rewritten, as it is spelled. */
+    if (petta_plan_holds_call_as_value(root, eval_admitted_rule_forms(),
+                                       query, plan))
+        return CETTA_NATIVE_QUERY_DECLINED;
     /* A frontier of a relaxation runs as one loop
-     * (petta_relaxation_region_run). */
-    if (context) {
+     * (petta_relaxation_region_run), which does not say what it asks for. */
+    if (context && !eval_patterns_heard()) {
         CettaNativeQueryStatus relaxed = petta_relaxation_region_run(
             context, root, arena, query, count_only, wrap_collection, value);
         if (relaxed != CETTA_NATIVE_QUERY_DECLINED)
@@ -90709,6 +90970,9 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
             PETTA_MACHINE_HOST_READY_OVERRIDE)
         return CETTA_NATIVE_QUERY_DECLINED;
     bool listed = petta_native_query_listed(query);
+    if (listed && !petta_native_region_pattern_is_data(
+                      root, query->expr.elems[1], NULL, 0u))
+        return CETTA_NATIVE_QUERY_DECLINED;
     /* A list spread over a match, `(let PAT (superpose (R...)) (match S P
      * T))`: its atoms, each `(listed-atom R)` in a bag of their own, joined
      * with the match as nested legs (petta_listed_match_run). */
@@ -90955,19 +91219,6 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
     }
 
     native.count_only = count_only;
-    /* A fused match can read several spaces. Retain each lookup before
-     * running template effects, including an empty result. A literal
-     * lookup, like its streaming counterpart, can survive unrelated
-     * appends. Listed rows are already data. */
-    if (!listed) {
-        for (size_t i = 0; i < native.pattern_count; ++i)
-            eval_observe_match_read(native.sources ? native.sources[i] : source,
-                                    native.patterns[i]);
-        if (!native.pattern_count)
-            eval_observe_match_read(source, NULL);
-    }
-    if (native.guard_space)
-        eval_observe_match_read(native.guard_space, native.guard_pattern);
     if ((!listed || native.guard_space) && eval_native_interrupted())
         return CETTA_NATIVE_QUERY_FAILED;
     native.snapshot = snapshot;
@@ -91815,6 +92066,25 @@ static Atom *petta_eval_machine_take_raised(void *context) {
     return petta_eval_take_raise();
 }
 
+static void petta_eval_machine_handing_over(
+    void *context, const Atom *written, bool computed) {
+    PettaEvalMachineContext *owner = context;
+    if (owner)
+        owner->handed = (PettaHandedCall){
+            .written = written && written->kind == ATOM_EXPR &&
+                    eval_current_language_id() == CETTA_LANGUAGE_PETTA ? written : NULL,
+            .computed = computed,
+        };
+}
+
+static bool petta_eval_machine_given_back(void *context) {
+    PettaEvalMachineContext *owner = context;
+    bool given_back = owner && owner->handed.given_back;
+    if (owner)
+        owner->handed = (PettaHandedCall){0};
+    return given_back;
+}
+
 static const PettaMachineOptionalServices petta_eval_optional_services = {
     .translator_rule_set = petta_eval_machine_translator_rule_set,
     .tabled_relation_set = petta_eval_machine_tabled_relation_set,
@@ -91822,6 +92092,9 @@ static const PettaMachineOptionalServices petta_eval_optional_services = {
     .tabled_relation_join_set = petta_eval_machine_tabled_relation_join_set,
     .transform_open = petta_eval_machine_transform_open,
     .take_raised = petta_eval_machine_take_raised,
+    .handing_over = petta_eval_machine_handing_over,
+    .given_back = petta_eval_machine_given_back,
+    .translate_opened = petta_eval_machine_translate_opened,
 };
 
 static bool petta_eval_machine_evaluate_planned_host(
@@ -108688,7 +108961,7 @@ static void petta_transform_template_prepare(PettaEvalMachineContext *owner,
     if (space->overlay_base || space_has_dependencies(space))
         return;
     const PettaPlanNode *node = petta_eval_translation_plan_current(
-        owner->library_context, space, body, NULL, 0u);
+        owner->library_context, space, body, NULL, NULL, 0u);
     if (!node)
         return;
     if (!petta_plan_match_template_is_single_data_answer(node) ||
@@ -112659,7 +112932,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_case_dispatch(
                 EvalGcOutcomeSuspension source_suspension = {0};
                 eval_gc_outcome_suspension_begin(
                     &source_suspension, caller_root, os, &scrut);
-                eval_for_caller(s, a, NULL, scrutinee, fuel, CURRENT_ENV, true, &scrut);
+                eval_operand(s, a, expr_arg((*call), 0), scrutinee, fuel, CURRENT_ENV, &scrut);
             }
             /* switch takes its scrutinee as an evaluated argument: an error
              * there is the switch's answer, as an argument error is any call's. */
@@ -113924,8 +114197,8 @@ static __attribute__((noinline)) MettaDispatchResult metta_state_dispatch(
             EvalGcOutcomeSuspension suspension = {0};
             eval_gc_outcome_suspension_begin(&suspension, caller_root, os,
                                              &inner);
-            eval_for_caller(s, a, NULL, expr_arg((*call), 0), fuel, CURRENT_ENV,
-                            true, &inner);
+            eval_operand(s, a, expr_arg((*call), 0), expr_arg((*call), 0), fuel,
+                         CURRENT_ENV, &inner);
         }
         for (CettaCount i = 0u; i < inner.len; i++) {
             Atom *value = outcome_atom_materialize(a, &inner.items[i]);
@@ -120528,7 +120801,10 @@ petta_lowered_to_shared_form:
             return;
         ResultSet inner;
         result_set_init(&inner);
-        metta_eval(s, a, NULL,expr_arg(atom, 0), fuel, &inner);
+        if (petta_is_handed_value(expr_arg(atom, 0)))
+            result_set_add(&inner, expr_arg(atom, 0));
+        else
+            metta_eval(s, a, NULL,expr_arg(atom, 0), fuel, &inner);
         if (language_id == CETTA_LANGUAGE_PETTA) {
             bool witnessed_true = false;
             Atom *failed_goal = expr_arg(atom, 0);
@@ -121261,6 +121537,7 @@ petta_lowered_to_shared_form:
                 "(evalc <atom> <space>)"), &_empty);
             return;
         }
+        eval_goes_by(target);
         if (context_code_is_captured(to_eval)) {
             context_run_captured(s, a, target, to_eval, fuel, os);
             return;

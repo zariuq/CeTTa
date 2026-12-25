@@ -2799,7 +2799,7 @@ static bool petta_translation_value_cached(
     Atom *atom);
 static void petta_translation_value_keep(
     PettaProgram *program, const PettaTranslationEnvironment *environment,
-    Atom *atom);
+    const Atom *atom, const PettaPlanNode *plan);
 
 static bool petta_plan_assign_source_positions(PettaPlanNode *root) {
     PettaPlanNode **work = NULL;
@@ -3365,7 +3365,7 @@ static bool petta_plan_collapse_values(
             break;
         }
         if (item.finish) {
-            petta_translation_value_keep(program, environment, source);
+            petta_translation_value_keep(program, environment, source, NULL);
             *node = petta_plan_value_projection(node);
             continue;
         }
@@ -3408,7 +3408,7 @@ static bool petta_plan_collapse_values(
             if (source->kind == ATOM_EXPR &&
                 (atom_is_list_form(source) ||
                  petta_semantics_is_canonical_closure(source))) {
-                petta_translation_value_keep(program, environment, source);
+                petta_translation_value_keep(program, environment, source, NULL);
             }
             *node = petta_plan_value_projection(node);
             continue;
@@ -4425,8 +4425,15 @@ static bool petta_space_definitions_refresh(
         return true;
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection reading = {0};
-    return !space_guard_section_try_observe(&reading, entry->space) ||
-        petta_space_definitions_read(program, entry);
+    uint32_t cover = space_look_cover();
+    bool held = space_guard_section_try_observe(&reading, entry->space);
+    space_look_uncover(&cover);
+    if (!held)
+        return true;
+    /* A step rests on what is defined there, not on the other atoms. */
+    space_look_ask_definitions(entry->space);
+    CETTA_LOOK_COVER(definitions);
+    return petta_space_definitions_read(program, entry);
 }
 
 /* The calling thread's own step has changed the space. */
@@ -5947,9 +5954,11 @@ static void petta_transient_plan_keep(PettaProgram *program, uint64_t hash,
 
 /* Positive call-free certificates have two independent validity keys:
  * the program/context which classifies heads and the allocation lifetime
- * of the immutable source node. A hit borrows no source storage. */
+ * of the immutable source node. A hit borrows no source storage.  With PLAN
+ * the node is a callable's body and PLAN that of its openings. */
 typedef struct PettaTransientValue {
     const Atom *atom;
+    const PettaPlanNode *plan;
     uint64_t reset_epoch;
     /* The program clock the certificate was made under. */
     uint64_t program_epoch;
@@ -5989,7 +5998,7 @@ static PettaTransientValue *petta_transient_value_slot(
 
 static PettaTransientValue *petta_translation_value_entry(
         PettaProgram *program,
-        const PettaTranslationEnvironment *environment, Atom *atom,
+        const PettaTranslationEnvironment *environment, const Atom *atom,
         const Arena **source_out) {
     *source_out = NULL;
     if (!environment)
@@ -6005,17 +6014,25 @@ static PettaTransientValue *petta_translation_value_entry(
     return petta_transient_value_slot(program, *source_out, atom);
 }
 
-static bool petta_translation_value_cached(
+static const PettaTransientValue *petta_translation_value_kept(
         PettaProgram *program,
-        const PettaTranslationEnvironment *environment, Atom *atom) {
+        const PettaTranslationEnvironment *environment, const Atom *atom) {
     const Arena *source = NULL;
     PettaTransientValue *slot =
         petta_translation_value_entry(
             program, environment, atom, &source);
-    bool cached = slot && slot->atom == atom &&
+    return slot && slot->atom == atom &&
         slot->arena_identity == source->identity &&
         slot->reset_epoch == source->reset_epoch &&
-        slot->program_epoch == space_global_program_epoch();
+        slot->program_epoch == space_global_program_epoch() ? slot : NULL;
+}
+
+static bool petta_translation_value_cached(
+        PettaProgram *program,
+        const PettaTranslationEnvironment *environment, Atom *atom) {
+    const PettaTransientValue *kept =
+        petta_translation_value_kept(program, environment, atom);
+    bool cached = kept && !kept->plan;
     if (cached) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PETTA_TRANSLATION_VALUE_REUSE);
@@ -6025,14 +6042,15 @@ static bool petta_translation_value_cached(
 
 static void petta_translation_value_keep(
         PettaProgram *program,
-        const PettaTranslationEnvironment *environment, Atom *atom) {
+        const PettaTranslationEnvironment *environment, const Atom *atom,
+        const PettaPlanNode *plan) {
     const Arena *source = NULL;
     PettaTransientValue *slot =
         petta_translation_value_entry(
             program, environment, atom, &source);
     if (slot) {
         *slot = (PettaTransientValue){
-            .atom = atom, .reset_epoch = source->reset_epoch,
+            .atom = atom, .plan = plan, .reset_epoch = source->reset_epoch,
             .arena_identity = source->identity,
             .program_epoch = space_global_program_epoch(),
         };
@@ -6084,7 +6102,7 @@ static bool petta_translation_is_value(
             frame->next = 1u;
         }
         if (frame->next == atom->expr.len) {
-            petta_translation_value_keep(program, environment, atom);
+            petta_translation_value_keep(program, environment, atom, NULL);
             len--;
             continue;
         }
@@ -6176,12 +6194,36 @@ static bool petta_plan_collapsed_values_hold(
     return hold;
 }
 
+static const PettaPlanNode *petta_program_plan_new_term(
+    PettaProgram *program, Space *space, Atom *atom,
+    const PettaTranslationEnvironment *environment);
+
 const PettaPlanNode *petta_program_plan_transient(
     PettaProgram *program, Space *space, Atom *atom,
     const PettaTranslationEnvironment *environment) {
     PETTA_PROGRAM_SECTION(program);
     if (!program || !atom)
         return NULL;
+    const Atom *opened = environment && !petta_program_has_private_images(program)
+        ? environment->opened : NULL;
+    if (opened && program->transient_environment_valid &&
+        petta_translation_environment_equal(
+            &program->transient_environment, environment)) {
+        const PettaTransientValue *kept =
+            petta_translation_value_kept(program, environment, opened);
+        if (kept && kept->plan)
+            return kept->plan;
+    }
+    const PettaPlanNode *plan =
+        petta_program_plan_new_term(program, space, atom, environment);
+    if (plan && opened && program->transient_environment_valid)
+        petta_translation_value_keep(program, environment, opened, plan);
+    return plan;
+}
+
+static const PettaPlanNode *petta_program_plan_new_term(
+    PettaProgram *program, Space *space, Atom *atom,
+    const PettaTranslationEnvironment *environment) {
     static const PettaPlanNode value_plan = {
         .role = PETTA_PLAN_VALUE, .output = PETTA_PLAN_OUTPUT_VALUE,
         .computation.control = CETTA_CONTROL_RETURN_VALUE_PLAN,
@@ -6225,6 +6267,7 @@ const PettaPlanNode *petta_program_plan_transient(
             program->transient_environment = *environment;
             program->transient_environment.source_arenas = NULL;
             program->transient_environment.source_arena_count = 0u;
+            program->transient_environment.opened = NULL;
         }
     }
     if (current && environment &&
@@ -6434,6 +6477,48 @@ bool petta_plan_match_template_is_single_data_answer(
         (template_plan->role == PETTA_PLAN_VALUE ||
          (template_plan->role == PETTA_PLAN_DATA &&
           !template_plan->contains_call));
+}
+
+bool petta_program_head_may_call(Space *space, SymbolId head, unsigned forms) {
+    return petta_program_head_is_intrinsic(head) ||
+        petta_program_head_calls(
+            head, space_equations_may_match_known_head(space, head)) ||
+        ((forms & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
+         space_directional_rules_may_match_known_head(space, head)) ||
+        (__builtin_expect(space_may_have_equational_aliases(space), 0) &&
+         (forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
+         space_alias_head_affected_slow(space, head));
+}
+
+bool petta_plan_holds_call_as_value(Space *space, unsigned forms,
+                                    const Atom *atom, const PettaPlanNode *plan) {
+    if (!plan || atom->kind != ATOM_EXPR || atom->expr.len == 0u)
+        return false;
+    SymbolId head = atom->expr.elems[0]->kind == ATOM_SYMBOL
+        ? atom_symbol_current_id(atom->expr.elems[0]) : SYMBOL_ID_NONE;
+    if (plan->role == PETTA_PLAN_VALUE)
+        return head != SYMBOL_ID_NONE &&
+            petta_program_head_may_call(space, head, forms);
+    if (plan->child_count != atom->expr.len)
+        return true;
+    bool call = plan->role == PETTA_PLAN_STATIC_CALL;
+    CettaExprIndex as_it_stands =
+        call && atom->expr.len == 4u && head == g_builtin_syms.match ? 2u
+        : call && atom->expr.len == 4u && head == g_builtin_syms.let ? 1u
+        : call && atom->expr.len == 3u &&
+                (head == g_builtin_syms.add_atom ||
+                 head == g_builtin_syms.remove_atom) ? 2u
+        : atom->expr.len;
+    for (CettaExprIndex index = 0u; index < atom->expr.len; index++) {
+        const PettaPlanNode *part = &plan->children[index];
+        if (index == as_it_stands ||
+            (plan->role == PETTA_PLAN_DATA && part->role == PETTA_PLAN_VALUE))
+            continue;
+        if (petta_plan_holds_call_as_value(space, forms, atom->expr.elems[index],
+                                           part))
+            return true;
+    }
+    return false;
 }
 
 /* The live space proves exactly one own-atom append and no catalog operation
@@ -10819,10 +10904,10 @@ bool petta_program_unplanned_term_effect_free(
         PettaTableSafetyRelation *relations = NULL;
         size_t relation_len = 0u, relation_cap = 0u;
         bool guarded_dynamic = false;
-        /* The machine reaches the term's own occurrences with no plan, so
-         * no guard reads them: an application whose head is decided at run
-         * time there runs unchecked, and is refused here.  A relation the
-         * term calls runs its own equations' plans, under the guard. */
+        /* No relation of the program stands for the term, so no guard was
+         * asked about it: an application whose head is decided at run time
+         * there is refused here.  A relation the term calls runs its own
+         * equations' plans, under the guard. */
         safe = petta_table_safety_push_node(
                    &nodes, &node_len, &node_cap, term, plan) &&
             petta_table_safety_scan_nodes(

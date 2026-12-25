@@ -1981,6 +1981,9 @@ receipts separated by `;` nest, as in f1r3lang.
 **Where CHR's reading differs.**
 * A head is unified with an atom, so a head can decide an unknown of the atom
   (`chr_knowledge`); CHR's head matching never binds a constraint's variables.
+* Two kept heads of a rule may meet the same atom, as two reads may; in CHR
+  each head meets a constraint of its own. So `r @ tok(X), tok(Y) \ w <=> yes`
+  fires here with one `tok`, and there only with two.
 * CHR fires a propagation rule once per match, by keeping a propagation
   history. tcalc keeps none: under a multiset store a propagation rule fires
   again on the same atoms. Under a set store a firing that only makes atoms

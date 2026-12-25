@@ -63,8 +63,19 @@ typedef struct {
     bool asked;             /* by this try */
 } CettaOutsideQuestion;
 
+/* What the step keeps from others until it is over: its replies are given again as long
+ * as that. */
+typedef void CettaOutsideLetGo(void *context, uint64_t subject);
+typedef struct {
+    CettaOutsideLetGo *let_go;
+    void *context;
+    uint64_t subject;
+} CettaOutsideKept;
+
 /* All zero at first. */
 typedef struct {
+    CettaOutsideKept *holds;
+    size_t hold_len, hold_capacity;
     Arena arena;
     bool open;
     CettaOutsideEntry *entries;
@@ -100,6 +111,10 @@ CettaOutsideAnswer cetta_outside_record_ask_print(CettaOutsideRecord *record,
 void cetta_outside_record_keep(CettaOutsideRecord *record,
                                const CettaOutsideEntry *entry);
 
+/* LET_GO is called for SUBJECT when the record ends. */
+void cetta_outside_record_hold(CettaOutsideRecord *record, CettaOutsideLetGo *let_go,
+                               void *context, uint64_t subject);
+
 static inline bool cetta_outside_record_acted(const CettaOutsideRecord *record) {
     return record->acted_len != 0u;
 }
@@ -110,9 +125,8 @@ bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id)
 /* The try is lost, and another one begins. */
 void cetta_outside_record_again(CettaOutsideRecord *record);
 /* What the lost step of FROM did belongs to the step of TO from now on, as if
- * a lost try of its own had done it. */
-void cetta_outside_record_absorb(CettaOutsideRecord *to,
-                                 const CettaOutsideRecord *from);
+ * a lost try of its own had done it, and so does what it keeps from others. */
+void cetta_outside_record_absorb(CettaOutsideRecord *to, CettaOutsideRecord *from);
 
 /* The next entry from *AT on that acted in a lost try and that this one has not
  * come to; NULL: there is none.  SEARCH: a question that this try has not asked
