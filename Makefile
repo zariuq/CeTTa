@@ -53247,6 +53247,7 @@ $(ACTIVITY_SERVICE_OBJ): examples/durable-activities/service.c $(BUILD_CONFIG_HE
 $(ACTIVITY_SERVICE_BIN): $(ACTIVITY_SERVICE_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 activity-service: $(ACTIVITY_SERVICE_BIN)
+SUITE_CORRECTNESS_GATES += test-durable-activity
 test-durable-activity: $(ACTIVITY_SERVICE_BIN)
 	CETTA_ACTIVITY_SERVICE=./$(ACTIVITY_SERVICE_BIN) python3 tests/test_durable_activity.py
 else

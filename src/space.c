@@ -15747,14 +15747,13 @@ bool space_init_like(Space *s, const Space *made, TermUniverse *universe) {
     return ok;
 }
 
-/* A space and the modules it links are read together, by the ids their atoms
- * have in one store of terms.  A space a branch made keeps its atoms in the
- * branch's own store until it links a module: then they go to the module's. */
+/* A space a branch made keeps its atoms in the branch's own store until it links
+ * a module: then they go to the module's, where both are read by the ids their
+ * atoms have.  A host may keep its program's space in a store of its own. */
 static bool space_join_store(Space *s, TermUniverse *universe) {
-    if (s->native.universe == universe)
+    if (s->native.universe == universe || !s->native.universe->resource_scope)
         return true;
-    if (s->module_own_view || s->overlay_base || s->dep_count ||
-        !s->native.universe->resource_scope)
+    if (s->module_own_view || s->overlay_base || s->dep_count)
         return false;
     Space there;
     return space_init_like(&there, s, universe) &&
