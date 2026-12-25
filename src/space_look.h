@@ -99,6 +99,9 @@ bool space_look_each_space(const CettaLook *look, SpaceLookVisit visit,
  * for a pattern of the rule that had looked before, and only where it is still so
  * once the rule has not fired. */
 
+/* Whether the thread has a rule's turn.  A step of its questions has a look within the
+ * rule's. */
+bool space_look_of_rule(void);
 /* What the thread reads and changes from here on is a question's, of the rule whose
  * turn it has, or the rule's own again. */
 void space_look_question(bool runs);

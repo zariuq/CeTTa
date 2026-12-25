@@ -9096,10 +9096,7 @@ static bool tf_run_passes(CettaTransformRun *run, Atom *selected) {
 /* Whether the thread is in a step.  A rule's turn is none: its rule is to know
  * what its own firings change, too. */
 static bool tf_within_step(void) {
-    const CettaLook *look = cetta_look;
-    while (look && !look->rule)
-        look = look->enclosing;
-    return cetta_look && !look;
+    return cetta_look && !space_look_of_rule();
 }
 
 /* What the thread reads is asked to find what fires, or no longer. */

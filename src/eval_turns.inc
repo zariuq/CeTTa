@@ -225,7 +225,7 @@ typedef struct {
 
 /* A rule that looks knows by their ids what its questions have changed. */
 static bool eval_turn_can_rest(void) {
-    return !cetta_guard_any_held() && !(cetta_look && cetta_look->rule);
+    return !cetta_guard_any_held() && !space_look_of_rule();
 }
 
 static void eval_turn_rest(CettaRest *rest) {

@@ -1091,6 +1091,10 @@ static CettaLook *look_of_rule(void) {
     return look;
 }
 
+bool space_look_of_rule(void) {
+    return look_of_rule() != NULL;
+}
+
 void space_look_question(bool runs) {
     CettaLook *look = look_of_rule();
     if (look)
