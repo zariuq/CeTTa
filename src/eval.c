@@ -6411,8 +6411,9 @@ static bool petta_space_remove_pattern_bounded(
     }
     arena_set_block_growth(receipt_storage, 256u);
     SpaceReadToken source = space_read_token(space);
+    /* What is only compared is not kept, as the process-wide table keeps it. */
     Arena scratch;
-    arena_init(&scratch);
+    arena_init_detached(&scratch);
     ArenaMark scratch_origin = arena_mark(&scratch);
     bool ok = true;
 
