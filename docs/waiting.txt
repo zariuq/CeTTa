@@ -211,6 +211,10 @@ Of the atoms that fit, a take in PeTTa finds the one that has been there longest
 of HE's keeps no order, and one atom can wait for ever where others keep coming.  A
 (new-space queue) keeps it, in the profiles extended and ai.
 
+Now and then the memory that turns have used is cleared, and no rule has its turn
+meanwhile.  Where another thread is inside one long call just then, a rule that is ready
+can wait for that up to 20 milliseconds, at most twice a second.
+
 While a rule's question is answered, the others at its space wait.  In PeTTa a rule
 whose question waits for something outside, a request or a process, steps aside
 meanwhile.  A question is asked again each time its rule looks, so what is to happen

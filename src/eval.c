@@ -109627,10 +109627,27 @@ static bool petta_eval_open_admit_atom(
                                                 result_out);
 }
 
+/* A relation that goes round and round is one step of the machine, and stores and takes
+ * out atoms meanwhile: this is the moment to end them.  What eval_step_works asks for
+ * holds at its poll. */
+static void petta_eval_open_collect(void) {
+    TermUniverse *universe =
+        g_library_context ? cetta_library_context_universe(g_library_context) : NULL;
+    if (!universe || petta_machine_steps_open() != 1u || cetta_look ||
+        cetta_guard_any_held() || cetta_shared_transition_scope_active())
+        return;
+    if (space_reclamation_due())
+        (void)space_reclaim_unheld();
+    (void)term_universe_collect_at_safe_point(universe, NULL);
+}
+
 /* A cursor polls between two alternatives, where it holds atoms alone. */
 static bool petta_eval_open_poll(void *context) {
     EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
-    return eval_prepared_pure_interrupt_poll(context);
+    if (eval_prepared_pure_interrupt_poll(context))
+        return true;
+    petta_eval_open_collect();
+    return false;
 }
 
 /* The runtime a cursor of the compiled open tier runs under: one for a
