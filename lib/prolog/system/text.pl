@@ -1,8 +1,5 @@
-:- module(system_text, [atom_number/2, name/2, number_string/2, term_string/2, term_string/3,
-                        text_to_string/2, atomic_concat/3, string_code/3, get_string_code/3,
-                        read_term_from_atom/3, normalize_space/2, string_bytes/3,
-                        wildcard_match/2, wildcard_match/3, sub_atom_icasechk/3,
-                        dwim_match/2, dwim_match/3]).
+:- module(system_text, [term_string/3, normalize_space/2, string_bytes/3, wildcard_match/2,
+                        wildcard_match/3, dwim_match/2, dwim_match/3]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(option)).
@@ -11,71 +8,13 @@
 % numbers (1) and lists of characters or codes (2), leaves out atoms (4) and reports a wrong list
 % as a whole (8).
 simple_text(X, S) :- '$text'(X, 1, string, S).
-unnumbered_text(X, S) :- '$text'(X, 2, string, S).
 any_text(X, S) :- '$text'(X, 3, string, S).
-listed_text(X, S) :- '$text'(X, 6, list, S).
 
-% A number exactly as a program could write it: no layout around it or after its sign.
-number_text(S, N) :-
-    string_codes(S, Codes), Codes = [C|Rest], C > 0' ,
-    last(Codes, E), E > 0' ,
-    ( memberchk(C, `+-`) -> Rest = [D|_], D > 0' , ( C =:= 0'+ -> Digits = Rest ; Digits = Codes )
-    ; Digits = Codes ),
-    \+ ( C =:= 0'+, Rest = [D|_], memberchk(D, `+-`) ),
-    catch(number_codes(N, Digits), error(syntax_error(_),_), fail).
-
-atom_number(Atom, Number) :-
-    ( ( atom(Atom) ; string(Atom) ) -> atom_string(Atom, S), number_text(S, N), Number = N
-    ; nonvar(Number) -> must_be(number, Number), atom_string(A, Number), Atom = A
-    ; must_be(atom, Atom) ).
-
-name(X, Codes) :-
-    ( var(X) -> listed_text(Codes, S), ( number_text(S, N) -> X = N ; atom_string(A, S), X = A )
-    ; atomic(X), X \== [] ->
-      ( atom_codes(X, Codes0), Codes = Codes0 -> true
-      ; \+ open_list(Codes), listed_text(Codes, S),
-        ( number_text(S, N) -> X = N ; atom_string(A, S), X = A ) )
-    ; type_error(atomic, X) ).
-open_list(Xs) :- var(Xs), !.
-open_list([X|Xs]) :- ( var(X) -> true ; open_list(Xs) ).
-
-number_string(Number, String) :-
-    ( nonvar(Number), \+ number(Number) -> type_error(number, Number)
-    ; var(String) -> must_be(number, Number), atom_string(Number, String)
-    ; nonvar(Number), open_list(String) -> string_codes(Number, String)
-    ; '$text'(String, 14, string, S), number_text(S, N), Number = N ).
-
-term_string(Term, String) :- term_string(Term, String, []).
 term_string(Term, String, Options) :-
     ( var(String) ->
       ( option(quoted(_), Options) -> Write = Options ; Write = [quoted(true)|Options] ),
       with_output_to(string(String), write_term(Term, Write))
-    ; any_text(String, S), term_from(S, T, Options),
-      ( T == end_of_file -> syntax_error(end_of_string) ; Term = T ) ).
-% The text of one term, which needs no full stop at its end.
-term_from(S, Term, Options) :-
-    string_concat(S, " \n.", Ended),
-    ( catch(read_from(Ended, T, Options), error(syntax_error(end_of_clause),_), T = end_of_file) -> Term = T ).
-read_from(S, Term, Options) :-
-    open_string(S, Stream),
-    setup_call_cleanup(true, read_term(Stream, Term, Options), close(Stream)).
-
-read_term_from_atom(Text, Term, Options) :-
-    unnumbered_text(Text, S), term_from(S, T, Options), Term = T.
-
-text_to_string(Text, String) :-
-    '$text'(Text, 2, text, S), ( var(String) -> String = S ; string_codes(S, String) ).
-atomic_concat(X, Y, Atom) :- atom_concat(X, Y, Atom0), Atom = Atom0.
-
-string_code(I, Text, Code) :-
-    unnumbered_text(Text, S),
-    ( var(I) -> string_codes(S, Codes), nth1(I, Codes, Code)
-    ; must_be(integer, I), ( I < 0 -> domain_error(not_less_than_zero, I) ; true ),
-      code_at(I, S, Code) ).
-code_at(I, S, Code) :- I > 0, J is I-1, sub_string(S, J, 1, _, C), string_codes(C, [D]), Code = D.
-get_string_code(I, Text, Code) :-
-    any_text(Text, S), string_length(S, N), must_be(integer, I),
-    ( I >= 1, I =< N -> code_at(I, S, Code) ; domain_error(range(1,N), I) ).
+    ; read_term_from_atom(String, Term, Options) ).
 
 % The words of the text, one space apart.
 normalize_space(Out, Text) :-
@@ -212,17 +151,6 @@ matches(D, Ps, [C|Cs], Case) :-
 lower(C, L) :-
     ( C < 0x80 -> ( C >= 0'A, C =< 0'Z -> L is C+0x20 ; L = C )
     ; char_code(X, C), downcase_atom(X, Y), char_code(Y, L) ).
-
-% The first place of Part in Text, where a small letter of Part also takes the capital.
-sub_atom_icasechk(Text, Start, Part) :-
-    any_text(Text, S), any_text(Part, P),
-    string_codes(S, Codes), string_codes(P, Ps),
-    ( var(Start) -> true ; must_be(integer, Start) ),
-    found_at(Codes, 0, Ps, Start), !.
-found_at(Codes, I, Ps, I) :- begins(Ps, Codes).
-found_at([_|Codes], I, Ps, Start) :- J is I+1, found_at(Codes, J, Ps, Start).
-begins([], _).
-begins([P|Ps], [C|Cs]) :- ( P =:= C -> true ; lower(C, P) ), begins(Ps, Cs).
 
 % Do two names differ so little that one can stand for the other by a slip? Between short ones that
 % says nothing.

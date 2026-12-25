@@ -1,7 +1,7 @@
 /* Colours, other attributes of text and links on a terminal that follows
  * ECMA-48. Output that is no terminal, or for which the flag color_term or
  * hyperlink_term is not true, stays plain text. */
-:- module(ansi_term, [ansi_format/3, ansi_format/4, ansi_sgr/2,
+:- module(ansi_term, [ansi_format/3, ansi_format/4, ansi_sgr/2, ansi_get_color/2,
                       ansi_hyperlink/2, ansi_hyperlink/3]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
@@ -13,12 +13,17 @@ links_shown :- getenv('VTE_VERSION', Text), atom_number(Text, Version), Version 
 links_shown :- getenv('TERM_PROGRAM', Name), memberchk(Name, ['iTerm.app', 'WezTerm', vscode]), !.
 links_shown :- member(Name, ['KITTY_WINDOW_ID', 'KONSOLE_VERSION', 'WT_SESSION']), getenv(Name, _), !.
 
-:- multifile prolog:console_color/2, prolog:console_color/3, prolog:theme_base/2,
-             tty_url_hook/2.
-:- dynamic prolog:console_color/2, prolog:console_color/3, prolog:theme_base/2,
-           tty_url_hook/2.
+:- multifile prolog:console_color/2, prolog:console_color/3, prolog:theme/1,
+             prolog:theme_base/2, tty_url_hook/2.
 
-:- create_prolog_flag(color_term, true, [type(boolean), keep(true)]).
+/* Colours are for somebody who sits at a terminal that can show them. */
+colors_shown :-
+    \+ getenv('TERM', dumb),
+    \+ ( member(Name, [user_input, user_output, user_error]),
+         \+ ( stream_property(Stream, alias(Name)), stream_property(Stream, tty(true)) ) ).
+
+:- ( colors_shown -> Colors = true ; Colors = false ),
+   create_prolog_flag(color_term, Colors, [type(boolean), keep(true)]).
 :- ( links_shown -> Links = true ; Links = false ),
    create_prolog_flag(hyperlink_term, Links, [type(boolean), keep(true)]).
 
@@ -29,11 +34,10 @@ ansi_format(Attributes, Format, Args) :-
 
 ansi_format(Stream, Attributes, Format, Args) :-
     (   on_terminal(Stream, color_term),
-        attributes(Attributes, List, Linked), List \== []
-    ->  exclude(is_link, List, Plain),
-        sgr(Plain, Sequence),
+        attributes(Attributes, Plain, Link), Link-Plain \== none-[]
+    ->  sgr(Plain, Sequence),
         unseen(Stream, Sequence),
-        (   Linked = href(Location), begin_link(Stream, Location)
+        (   Link = href(Location), begin_link(Stream, Location)
         ->  format(Stream, Format, Args),
             end_link(Stream)
         ;   format(Stream, Format, Args)
@@ -46,11 +50,14 @@ ansi_format(Stream, Attributes, Format, Args) :-
  * if there is nothing to turn on or the flag color_term is not true. */
 ansi_sgr(Attributes, Sequence) :-
     (   current_prolog_flag(color_term, true),
-        attributes(Attributes, List, _), List \== []
-    ->  exclude(is_link, List, Plain),
-        sgr(Plain, Sequence)
+        attributes(Attributes, Plain, Link), Link-Plain \== none-[]
+    ->  sgr(Plain, Sequence)
     ;   Sequence = ""
     ).
+
+/* ansi_get_color(+Which, -RGB): the terminal says what its color foreground or
+ * background, or one from 0 to 15, looks like. No terminal, no answer. */
+ansi_get_color(Which, RGB) :- '$terminal_color'(Which, RGB).
 
 on_terminal(Stream, Flag) :-
     current_prolog_flag(Flag, true),
@@ -62,30 +69,46 @@ unseen(Stream, Sequence) :-
     write(Stream, Sequence),
     set_stream(Stream, line_position(Column)).
 
+/* Lists of attributes may be nested. */
 sgr(Attributes, Sequence) :-
-    maplist(sgr_code, Attributes, Codes0),
-    append(Codes0, Codes),
+    codes_of(Attributes, Codes, []),
     atomic_list_concat(Codes, ;, Parameters),
     string_concat("\e[", Parameters, Sequence0),
     string_concat(Sequence0, "m", Sequence).
 
-is_link(Attribute) :- nonvar(Attribute), Attribute = href(_).
+codes_of(Attributes, Codes, Rest) :-
+    (   nonvar(Attributes), Attributes = [First|Others]
+    ->  codes_of(First, Codes, Codes1), codes_of(Others, Codes1, Rest)
+    ;   Attributes == [] -> Codes = Rest
+    ;   nonvar(Attributes), code_of(Attributes, Codes0) -> append(Codes0, Rest, Codes)
+    ;   no_attribute(Attributes)
+    ).
 
+/* attributes(+Attributes, -List, -Link): the attributes and, apart from them,
+ * the first link that stands among them, or none. What the program says of them
+ * comes first, for a single attribute, a list or a class. */
 attributes(Attributes, _, _) :- var(Attributes), !, instantiation_error(Attributes).
 attributes(Attributes, List, Link) :-
-    (   is_list(Attributes) -> List = Attributes
-    ;   code_of(Attributes, _) -> List = [Attributes]
-    ;   class_attributes(Attributes, Found) -> ( is_list(Found) -> List = Found ; List = [Found] )
+    (   user:message_property(Attributes, color(Found)) -> true
+    ;   class_attributes(Attributes, Found) -> true
+    ;   ( Attributes == [] ; Attributes = [_|_] ; code_of(Attributes, _) ) -> Found = Attributes
     ;   no_attribute(Attributes)
     ),
-    ( member(Link, List), is_link(Link) -> true ; Link = none ).
+    ( ( Found == [] ; nonvar(Found), Found = [_|_] ) -> List0 = Found ; List0 = [Found] ),
+    ( without_link(List0, Link, List) -> true ; List = List0, Link = none ).
 
-/* The attributes of a class: those of the theme and of the themes that it
- * varies, those for any theme, or the ones below. */
-class_attributes(Class, Attributes) :-
-    current_prolog_flag(theme, Theme),
-    of_theme(Theme, Class, Attributes), !.
+without_link(Attributes, Link, Rest) :-
+    nonvar(Attributes), Attributes = [First|Others],
+    (   nonvar(First), First = href(_) -> Link = First, Rest = Others
+    ;   Rest = [First|Rest1], without_link(Others, Link, Rest1)
+    ).
+
+/* The attributes of a class: those for any theme, those of the theme in use and
+ * of the themes that it varies, or the ones below. */
 class_attributes(Class, Attributes) :- prolog:console_color(Class, Attributes), !.
+class_attributes(Class, Attributes) :-
+    '$current_theme'(Theme),
+    of_theme(Theme, Class, Attributes), !.
 class_attributes(Class, Attributes) :- default_attributes(Class, Attributes), !.
 
 of_theme(Theme, Class, Attributes) :- prolog:console_color(Theme, Class, Attributes), !.
@@ -93,26 +116,36 @@ of_theme(Theme, Class, Attributes) :-
     prolog:theme_base(Theme, Base),
     of_theme(Base, Class, Attributes).
 
-default_attributes(error, [bold, fg(red)]).
-default_attributes(warning, fg(red)).
-default_attributes(comment, fg(green)).
-default_attributes(code, fg(blue)).
 default_attributes(var, fg(red)).
+default_attributes(code, fg(blue)).
+default_attributes(comment, fg(green)).
+default_attributes(warning, fg(red)).
+default_attributes(error, [bold, fg(red)]).
 default_attributes(prompt, bold).
 default_attributes(input, []).
 default_attributes(answer(_), []).
 default_attributes(binding(name), bold).
-default_attributes(truth(true), bold).
 default_attributes(truth(false), [bold, fg(red)]).
+default_attributes(truth(true), bold).
 default_attributes(truth(undefined), [bold, fg(cyan)]).
 default_attributes(frame(level), bold).
 default_attributes(goal(_, _), []).
+default_attributes(predicate(Kind), [italic, fg(Color)]) :- predicate_color(Kind, Color).
 default_attributes(port(Port), [bold, fg(Color)]) :- port_color(Port, Color).
-default_attributes(message(error), [bold, fg(red)]).
-default_attributes(message(warning), fg(red)).
-default_attributes(message(informational), fg(green)).
-default_attributes(message(information), fg(green)).
-default_attributes(message(debug(_)), fg(blue)).
+default_attributes(message(Class), Attributes) :-
+    ( message_color(Class, Color) -> Attributes = fg(Color) ; default_attributes(Class, Attributes) ).
+
+message_color(informational, green).
+message_color(information, green).
+message_color(debug(_), blue).
+
+predicate_color(built_in, cyan).
+predicate_color(iso, cyan).
+predicate_color(foreign, cyan).
+predicate_color(library(_), green).
+predicate_color(module(_), green).
+predicate_color(user, default).
+predicate_color(undefined, red).
 
 port_color(call, green).
 port_color(exit, green).
@@ -121,10 +154,12 @@ port_color(redo, yellow).
 port_color(unify, blue).
 port_color(exception, magenta).
 
-sgr_code(Attribute, Codes) :- nonvar(Attribute), code_of(Attribute, Codes), !.
-sgr_code(Attribute, _) :- no_attribute(Attribute).
-
-no_attribute(Attribute) :- \+ ground(Attribute), !, instantiation_error(Attribute).
+/* A part that is missing is another error only if it could make an attribute. */
+no_attribute(Attribute) :-
+    \+ ground(Attribute),
+    functor(Attribute, Name, _),
+    ( var(Name) ; memberchk(Name, [fg, bg, hfg, hbg, fg8, bg8, font, href]) ), !,
+    instantiation_error(Attribute).
 no_attribute(Attribute) :- domain_error(sgr_code, Attribute).
 
 code_of(reset, [0]).
@@ -211,8 +246,8 @@ prolog:message_line_element(Stream, Element) :-
 
 message_part(begin(Kind, Context), Stream) :-
     on_terminal(Stream, color_term),
-    class_attributes(message(Kind), Attributes),
-    ansi_sgr(Attributes, Start), Start \== "",
+    kind_attributes(Kind, Attributes), Attributes \== [],
+    catch(sgr(Attributes, Start), error(_, _), fail),
     ( paints(Attributes) -> Erase = "\e[K" ; Erase = "" ),
     Context = ansi("\e[0m", Start, Erase),
     unseen(Stream, Start).
@@ -256,8 +291,18 @@ erased(Context, Stream) :-
 again(Context, _) :- var(Context), !.
 again(ansi(Reset, Start, _), Stream) :- unseen(Stream, Reset), unseen(Stream, Start).
 
+/* What a program says of a kind of messages comes before what it says of the
+ * class that such messages have. */
+kind_attributes(Kind, Attributes) :-
+    (   user:message_property(Kind, color(Attributes)) -> true
+    ;   user:message_property(message(Kind), color(Attributes)) -> true
+    ;   class_attributes(message(Kind), Attributes)
+    ).
+
+/* A background reaches the end of the line if it stands in a list. */
 paints(Attributes) :-
-    ( is_list(Attributes) -> member(Attribute, Attributes) ; Attribute = Attributes ),
+    is_list(Attributes),
+    member(Attribute, Attributes),
     memberchk(Attribute, [bg(_), hbg(_), bg8(_), bg(_, _, _)]), !.
 
 location_url(Location, _) :- var(Location), !, instantiation_error(Location).

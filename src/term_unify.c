@@ -277,6 +277,8 @@ static CettaUnifyStatus refused(Undo *undo, BindingsBuilder *b, Arena *arena, At
     if (!mark || !bindings_builder_add_var_fresh(b, var, mark))
         return CETTA_UNIFY_CAPACITY;
     *policy->marked = true;
+    if (policy->closed)
+        *policy->closed = (CettaUnifyCycle){var, image};
     return CETTA_UNIFY_OK;
 }
 /* The store does not look behind a mark. */

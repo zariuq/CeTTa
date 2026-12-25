@@ -1,5 +1,5 @@
 % Where the parts of a term stand in its text, what expansion makes of terms
-% and goals, the order of terms, and tests on lists.
+% and goals, the order of terms, tests on lists, and the parts of a term.
 :- use_module(laws).
 :- use_module(library(prolog_versions)).
 :- use_module(library(solution_sequences)).
@@ -174,4 +174,128 @@ law((T = f(g(1), h), compound_name_arguments(T, _, [A|_]), setarg(1, A, 2)), T, 
 law((L = [g(1)], compound_name_arguments(T, f, L), arg(1, T, A), setarg(1, A, 2)), L, [[g(2)]]).
 law((T = f(1), compound_name_arguments(T, _, L), setarg(1, T, 2)), L-T, [[1]-f(2)]).
 law((L = [g(1)], T =.. [f|L], setarg(1, T, x)), L-T, [[g(1)]-f(x)]).
+law((L = [a|_], length(L, N), N > 2, !), L-N, [[a, _, _]-3]).
+law((L = [a|_], length(L, 3)), L, [[a, _, _]]).
+law(length([a, b|_], 1), x, []).
+law(length([a|T], T), T, []).
+law((length(L, 2), L = [A|_], setarg(1, L, x)), A-L, [x-[x, _]]).
+law((dif(L, [_]), length(L, N), N >= 2, !), N, [2]).
+law(functor(T, f, 2), T, [f(_, _)]).
+law(functor(_, f(x), a), x, raises(type_error(atomic, f(x)))).
+law(functor(_, f(x), -1), x, raises(type_error(atomic, f(x)))).
+law(functor(_, f, a), x, raises(type_error(integer, a))).
+law(functor(_, f, -1180591620717411303424), x,
+    raises(domain_error(not_less_than_zero, -1180591620717411303424))).
+law(functor(_, f, 1180591620717411303424), x,
+    raises(representation_error(size_t(1180591620717411303424)))).
+law(compound_name_arity(_, f, 1180591620717411303424), x,
+    raises(representation_error(size_t(1180591620717411303424)))).
+
+% The cells of a term. A compound that is shared counts once, a number or a
+% string every time.
+law(term_size(f(a, _, 1), N), N, [4]).
+law(term_size(f(), N), N, [1]).
+law((X = g(a, b), term_size(f(X, X), N)), N, [6]).
+law((X = [a|X], term_size(X, N)), N, [3]).
+law(term_size(f(1.5, 1.5), N), N, [9]).
+law((term_size(36028797018963967, N), term_size(36028797018963968, M)), N-M, [0-4]).
+law((term_size(18446744073709551615, N), term_size(18446744073709551616, M)), N-M, [4-5]).
+law((term_size(1r3, N), term_size(1r18446744073709551616, M)), N-M, [6-7]).
+law((term_size("", K), term_size("1234567", N), term_size("123456é", M), term_size("123456€", L)),
+    [K, N, M, L], [[3, 4, 4, 7]]).
+% What a walk met in a term that contains itself says nothing to the next walk.
+law(( B = f(f(f(f(f(f(f(l(B, _)))))))), ( term_size(B, 0) -> true ; catch(throw(B), C, true) ),
+      C = f(f(f(f(f(f(f(l(D, V)))))))), ( D == C, var(V) -> X = same ; X = other ) ), X, [same]).
+
+% Variables that occur once, in the order in which they are met. What is shared
+% is there as often as it is met.
+law((T = f(X, g(_, _), X), term_singletons(T, L)), T-L, [f(A, g(B, C), A)-[B, C]]).
+law((G = g(X), term_singletons(f(G, Y, G, _), L), L = [A, _], A == Y), X, [_]).
+law((G = g(_), H = h(G, _), term_singletons(f(H, H), L)), L, [[]]).
+law((X = f(X), term_singletons(X, _)), x, raises(representation_error(acyclic_term))).
+
+% The variables of a term as numbers.
+law((T = f(X, g(_), X), numbervars(T, 5, N)), T-N, [f('$VAR'(5), g('$VAR'(6)), '$VAR'(5))-7]).
+law((T = f(_), numbervars(T, -3, N)), T-N, [f('$VAR'(-3))- -2]).
+law((X = f(X, _), numbervars(X, 0, N), X = f(_, Y)), N-Y, [1-'$VAR'(0)]).
+law((T = f(X), \+ numbervars(T, 0, 7)), X, [_]).
+law(numbervars(f(_), _, _), x, raises(instantiation_error)).
+law(numbervars(f(_), a, _), x, raises(type_error(integer, a))).
+law(numbervars(f(_), 1180591620717411303424, _), x,
+    raises(representation_error(long(1180591620717411303424)))).
+law((put_attr(X, attribute, 1), numbervars(X, 0, _)), x, raises(instantiation_error)).
+law((put_attr(X, attribute, 1), catch(numbervars(f(X), 0, _), error(type_error(T, f(_)), _), true)), T,
+    [free_of_attvar]).
+
+% A term with variables has no hash, which is no error. A shared part and its
+% copy have the same one.
+law((term_hash(f(_), H), var(H)), x, [x]).
+law((X = g(a), term_hash(f(X, X), H), term_hash(f(g(a), g(a)), I), H == I, integer(H)), x, [x]).
+
+% If something waits for the end of a list, the list gets its elements one by
+% one, and what wakes decides how long it is.
+law((freeze(T, T = [a, b]), length([x|T], N)), N, [3]).
+law((freeze(T, (T = [] ; T = [a])), length([x|T], N)), N, [1, 2]).
+law((freeze(T, T = [a, b]), length([x|T], 3)), T, [[a, b]]).
+law((freeze(T, T = [a, b]), length([x|T], 2)), x, []).
+law((freeze(T, T = foo), length([x|T], _)), x, []).
+law((freeze(T, T = [a|foo]), length([x|T], _)), x, []).
+law((freeze(T, fail), length(T, _)), x, []).
+law((freeze(T, throw(woken)), length(T, _)), x, throws(woken)).
+law((freeze(T, true), once(length(T, N)), length(T, M)), N-M, [0-0]).
+law((dif(T, []), dif(T, [_]), once(length(T, N))), N, [1]).
+law((freeze(N, N > 2), once(length(T, N))), T, [[_, _, _]]).
+
+% The first element that unifies, and no other.
+leaves(Goal, Choice) :- call_cleanup(Goal, Done = true), ( Done == true -> Choice = no ; Choice = yes ).
+law(memberchk(X-b, [1-a, 2-b, 3-b]), X, [2]).
+law(memberchk(f(X, X), [f(1, 2), f(3, 3), f(4, 4)]), X, [3]).
+law(memberchk(1, [1.0, 1]), x, [x]).
+law(memberchk(c, [a, b]), x, []).
+law((L = [a|_], memberchk(b, L)), L, [[a, b|_]]).
+law((memberchk(a, L), memberchk(b, L), memberchk(a, L)), L, [[a, b|_]]).
+law(memberchk(a, [a|b]), x, [x]).
+law(memberchk(a, [c|b]), x, raises(type_error(list, b))).
+law(memberchk(a, "abc"), x, raises(type_error(list, "abc"))).
+law((L = [a, b|L], memberchk(b, L)), x, [x]).
+law((X = f(X), memberchk(X, [f(f(a)), X])), x, [x]).
+law((member(L, [[a, b, a], [b, a|_], _]), leaves(memberchk(a, L), C)), C, [no, no, no]).
+law((numlist(1, 300000, L), memberchk(300000, L)), x, [x]).
+law((length(L, 1000), memberchk(x, L), L = [H|T], term_variables(T, Vs), length(Vs, N)), H-N, [x-999]).
+% Goals that an element wakes can refuse it.
+law((dif(X, a), memberchk(X, [a, b, c])), X, [b]).
+law((dif(X, a), memberchk(X, [a])), x, []).
+law((freeze(X, X == c), memberchk(X-Y, [a-1, b-2, c-3, c-4])), Y, [3]).
+law((freeze(X, throw(ball(X))), memberchk(X, [a, b])), x, throws(ball(a))).
+law((freeze(T, T = [z|_]), memberchk(q, [a|T])), T, [[z, q|_]]).
+law((freeze(T, T = [c]), memberchk(d, [a|T])), x, []).
+
+% The same term: one that is kept once, or equal numbers, texts, and [].
+law((term_to_atom(g(X, Y), 'g([], [])'), same_term(X, Y)), x, [x]).
+law((copy_term([]-[], X-Y), same_term(X, Y)), x, [x]).
+law((length(L, 0), same_term(L, [])), x, [x]).
+law((atom_length(abc, N), same_term(N, 3)), x, [x]).
+law((term_to_atom(f(X, Y), 'f([a], [a])'), same_term(X, Y)), x, []).
+law((term_to_atom(f(X, Y), 'f("s", "s")'), same_term(X, Y)), x, [x]).
+law((term_to_atom(f(X, Y), 'f(1.5, 1.5)'), same_term(X, Y)), x, [x]).
+
+% What waits for variables, and attributes, belong to a term and its variants.
+law((put_attr(X, a, 1), X =@= _), x, []).
+law((put_attr(X, a, 1), _ =@= X), x, []).
+law((put_attr(X, a, 1), put_attr(Y, a, 1), X =@= Y), x, [x]).
+law((put_attr(X, a, 1), put_attr(Y, a, 2), X =@= Y), x, []).
+law((put_attr(X, a, 1), put_attr(X, b, 2), put_attr(Y, b, 2), put_attr(Y, a, 1), X =@= Y), x, []).
+law((put_attr(X, a, f(Y)), put_attr(Z, a, f(W)), g(X, Y) =@= g(Z, W)), x, [x]).
+law((put_attr(X, a, f(_)), put_attr(Z, a, f(W)), g(X, _) =@= g(Z, W)), x, []).
+law((put_attr(X, a, g(Y)), put_attr(Y, a, 1), put_attr(P, a, g(Q)), put_attr(Q, a, 2), X =@= P), x, []).
+law((put_attr(X, a, 1), f(X, _) =@= f(X, _)), x, [x]).
+law((put_attr(X, a, 1), g(X, _, _) =@= g(X, A, A)), x, []).
+law((put_attr(X, a, 1), X \=@= _), x, [x]).
+law((freeze(X, foo(_)), freeze(Y, foo(_)), X =@= Y), x, [x]).
+law((freeze(X, foo), freeze(Y, bar), X =@= Y), x, []).
+law((freeze(X, foo), freeze(X, bar), freeze(Y, bar), freeze(Y, foo), X =@= Y), x, []).
+law((freeze(X, foo), freeze(Y, foo), f(X, X) =@= f(X, Y)), x, []).
+law((freeze(X, foo(Y)), freeze(Y, foo(X)), f(X, Y) =@= f(Y, X)), x, [x]).
+law((dif(X, 1), dif(Y, 1), X =@= Y), x, [x]).
+law((dif(X, 1), dif(Y, 2), X =@= Y), x, []).
 :- initialization(( check_laws(terms), halt )).

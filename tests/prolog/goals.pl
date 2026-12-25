@@ -149,6 +149,19 @@ law((X = (true -> fail), busy, (u:X ; true)), x, [x]).
 law((X = true, busy, u:(X -> fail ; true)), x, []).
 law(ran((X = !, \+ (m(Y), busy, X, Y == 2))), x, []).
 
+% A catcher takes a ball if the goals that this wakes succeed. If one fails, the
+% ball goes on; if one throws a ball of its own, that one does.
+law((freeze(X, fail), catch(throw(b(1)), b(X), true)), x, throws(b(1))).
+law((freeze(X, fail), catch(catch(throw(b(1)), b(X), true), b(Y), true), var(X)), Y, [1]).
+law((freeze(X, throw(inner)), catch(catch(throw(b(1)), b(X), true), Y, true), var(X)), Y, [inner]).
+law((dif(X, 1), catch(catch(throw(b(1)), b(X), true), b(Y), true), var(X)), Y, [1]).
+law((dif(X, 2), catch(catch(throw(b(1)), b(X), true), _, fail)), X, [1]).
+law((freeze(X, true), catch(throw(b(1)), b(X), true)), X, [1]).
+law((freeze(X, m(Y)), catch(throw(b(1)), b(X), true)), Y, [1, 2]).
+law((freeze(X, fail), catch(atom_length(_, _), error(X, _), true)), x, raises(instantiation_error)).
+law((freeze(X, fail), catch(m(Y), b(X), true)), Y, [1, 2]).
+law((freeze(X, X == 2), catch(( m(Y), throw(b(Y)) ), b(X), true)), x, throws(b(1))).
+
 % From some moment on terms can change in place. All this stays as it is.
 late((G = (m(X), true, X == 2), put(G, (m(X), !)), call(G)), x, []).
 late((G = (m(X), true, X == 1), put(G, (m(X), !)), call(G)), x, [x]).

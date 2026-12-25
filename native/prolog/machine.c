@@ -268,6 +268,7 @@ static bool arm_cleanup(Pl *p, Goal *g) {
      * before anything else asks for memory. */
     push_choice(p, g);
     p->run.cleanup = g;
+    p->run.next_look = 0;
     p->run.choices[depth - 1].resume = pl_scan_save(p, g);
     Goal *leave = pl_goal(p, CLEANUP_EXIT, rest, g->handler, depth);
     Goal *body = pl_call_atom(p, call->expr.elems[n > 2 ? 2 : 1], leave, g->handler, depth);
@@ -302,8 +303,7 @@ static Atom *labelled(Pl *p, Name label, Atom *a) {
 static Atom *ball_of(Pl *p, Atom *ball) {
     if (ball)
         return ball;
-    if (!(ball = pl_capture_term(p, p->memory_error, &p->run.scan->terms)))
-        pl_exhausted();
+    ball = pl_capture_term(p, p->memory_error, &p->run.scan->terms);
     return pl_assigns(p) || atom_has_vars(ball) ? pl_fresh_image(p, ball) : ball;
 }
 
@@ -348,7 +348,8 @@ static void finalize(Pl *p, Goal *marker, Termination reason, Goal *after, Handl
         bool raised = reason == CLEAN_ERROR || reason == CLEAN_EXTERNAL;
         Atom *why = labelled(p, labels[reason], raised ? ball_of(p, ball) : NULL);
         if (!(raised ? pl_copy_waiting(p, why, call->expr.elems[3], false)
-                     : meet(s, call->expr.elems[3], why, CETTA_CYCLE_CLOSE))) {
+                     : meet(p, call->expr.elems[3], why))) {
+            p->error = NULL; /* that the catcher would contain itself */
             detach(p, marker);
             return;
         }
@@ -404,6 +405,24 @@ static bool commit(Pl *p, Goal *g) {
     return g->op != REJECT;
 }
 
+static bool unwinds(Pl *p, Atom *ball) {
+    const Atom *t = pl_scan_resolve(p, ball);
+    return t->kind == ATOM_EXPR && t->expr.len == 2 && atom_is_symbol(t->expr.elems[0], "unwind");
+}
+/* A ball unwind(_) is for the outermost level. In SWI-Prolog a recovery sees it,
+ * for one answer, and then it goes on, unless the recovery is '$unwound'. */
+static Goal *recovery(Pl *p, Handler *h, Atom *ball) {
+    if (!pl_swi(p) || !unwinds(p, ball))
+        return protected_call(p, h, true);
+    Atom *goal = operand(p, h->scope, 2);
+    PlQualified bare = pl_qualified(goal);
+    while (pl_next_module(p, &bare))
+        ;
+    if (atom_is_symbol(bare.value, "$unwound"))
+        return protected_call(p, h, true);
+    Atom *once = pl_term(p, "once", goal), *again = pl_term(p, "throw", ball);
+    return shared_call(p, pl_term(p, "call_cleanup", once, again), h->rest, h->outer, h->depth);
+}
 /* Which of two exceptions goes on. BALL is a live term, NULL the error for
  * want of memory. */
 static int urgency(Pl *p, Atom *ball) {
@@ -416,7 +435,7 @@ static int urgency(Pl *p, Atom *ball) {
         return 0;
     Atom *of = (Atom *)pl_scan_resolve(p, t->expr.elems[1]);
     bool compound = of->kind == ATOM_EXPR && of->expr.len == 2;
-    if (t->expr.len == 2 && atom_is_symbol(t->expr.elems[0], "unwind"))
+    if (unwinds(p, t))
         return compound && atom_is_symbol(of->expr.elems[0], "halt")          ? 6
                : compound && atom_is_symbol(of->expr.elems[0], "thread_exit") ? 5
                : atom_is_symbol(of, "abort")                                  ? 4
@@ -534,10 +553,12 @@ static bool handle(Pl *p, Handler *h, Goal *origin, bool thrown) {
     Ball kept = {0};
     if (origin)
         kept = kept_ball(p, ball);
-    else if (!memory && !(kept.term = pl_capture_term(p, p->error, p->saved)))
-        pl_exhausted();
+    else if (!memory)
+        kept.term = pl_capture_term(p, p->error, p->saved);
     Ball notice = kept_ball(p, sent ? origin->propagation.notice : NULL);
     p->error = NULL;
+    /* If the ball leaves what was done for a signal, the others wait no longer. */
+    p->run.postponed = p->run.next_look = 0;
     /* A transaction or mutex runs a delimited call. Choose handlers
      * inside it before unwinding. The caller sees the final exception
      * after rollback, with its own bindings restored. */
@@ -553,6 +574,14 @@ static bool handle(Pl *p, Handler *h, Goal *origin, bool thrown) {
                     image = pl_fresh_image(p, bare(&kept));
                 if (pl_try_catcher(p, h->scope, image))
                     break;
+                if (!p->error)
+                    continue;
+                /* The catcher would contain itself. That error goes on
+                 * from here, and the ball is forgotten. */
+                kept = (Ball){.term = pl_capture_term(p, p->error, p->saved)};
+                p->error = NULL;
+                thrown = false;
+                image = NULL;
             }
         if (!h && !p->run.cleanup)
             break;
@@ -607,10 +636,22 @@ static bool handle(Pl *p, Handler *h, Goal *origin, bool thrown) {
         /* The ball has outlasted a retry: it was stored for good. */
         if (ball->kind != ATOM_SYMBOL)
             pl_note_stored(p);
+        if (pl_swi(p) && !memory && pl_waits(p)) {
+            /* A catcher takes a ball only if what it wakes succeeds. Otherwise the
+             * ball goes on. */
+            Goal *on = propagate(p, ball, h->outer, thrown, NULL);
+            pl_choice(p, pl_goal(p, SUCCEED, on, h->outer, h->depth));
+            size_t otherwise = p->run.depth;
+            arena_reset(p->saved, saved);
+            p->run.todo = pl_match_catcher(p, h->scope, ball) || selected
+                              ? pl_goal(p, PRUNE_ELSE, recovery(p, h, ball), h->outer, otherwise)
+                              : pl_goal(p, FAIL, NULL, h->outer, h->depth);
+            return true;
+        }
         if (!pl_match_catcher(p, h->scope, ball) && !selected)
             continue;
         arena_reset(p->saved, saved);
-        p->run.todo = protected_call(p, h, true);
+        p->run.todo = recovery(p, h, ball);
         return true;
     }
     p->error = kept.term ? pl_observe_term(p, NULL, bare(&kept)) : p->memory_error;
@@ -663,11 +704,6 @@ static void resume_code(Pl *p, Goal *g, Code *code) {
         p->run.todo->conditional = g->conditional;
 }
 
-static bool direct_operand(Pl *p, Code *code, PlFrame *frame) {
-    return code->op == ARITHMETIC ? pl_frame_arithmetic(p, code->term, frame)
-                                  : pl_run_primitive(p, code, frame);
-}
-
 /* No conditional choice can escape a read-only guard. Execute the
  * tests in order and enter only the selected branch. A throw still
  * reaches the enclosing handler. */
@@ -681,7 +717,7 @@ static bool guarded(Pl *p, Goal *g, int64_t *budget, Code *code) {
         if (both)
             pl_charge_step(p, budget);
         pl_charge_step(p, budget);
-        if (!direct_operand(p, both ? test->left : test, frame)) {
+        if (!pl_run_direct(p, both ? test->left : test, frame)) {
             if (p->error)
                 return false;
             /* A failed test has not used any variable. */
@@ -713,7 +749,12 @@ static bool direct_prefix(Pl *p, Goal *g, int64_t *budget) {
         /* The caller has already charged the conjunction. */
         pl_charge_step(p, budget);
         Code *left = code->left;
-        bool ok = direct_operand(p, left, frame);
+        bool ok = pl_run_direct(p, left, frame);
+        if (!ok && p->run.interrupted) {
+            p->run.interrupted = false;
+            resume_code(p, g, code);
+            return true;
+        }
         code = code->right;
         if (p->run.scan->open_position) {
             resume_code(p, g, code);
@@ -945,6 +986,8 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     }
     case DETERMINE_REST: return determine_rest(p, g);
     case REST_END: return true;
+    case LOOK_AGAIN: p->run.postponed = 0; /* fall through */
+    case LEAVE_ATOMIC: p->run.next_look = 0; return true;
     case DETERMINED:
         /* Only the alternative that tells of a failure is there. */
         if (p->run.depth != g->cut + 1)
@@ -996,8 +1039,6 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     case TABLE_FINISH:
     case TABLE_NEXT: return pl_table_step(p, g);
     case WORK_STEP: return pl_work_step(p, g, budget);
-    case NEXT_SPLIT: return pl_next_split(p, g);
-    case NEXT_SLICE: return pl_next_slice(p, g);
     case NEXT_ROW: return next_row(p, g, g->row);
     case RETRY_BUILTIN: return pl_next_answer(p, g);
     /* pl_scan_prepare opens a call. The others are parts of a clause, or a
@@ -1017,14 +1058,15 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
 }
 /* No definition, built-in or library answers this call. */
 bool pl_unknown(Pl *p, Name module, Name name, unsigned arity) {
+    Name flag = pl_unknown_flag(p, module);
+    if (!strcmp(flag, "warning"))
+        fprintf(p->err, "warning: unknown predicate %s%s%s/%u\n", module ? module : "",
+                module ? ":" : "", name, arity);
+    if (strcmp(flag, "error"))
+        return false;
     Term *indicator = pl_indicator(p, name, arity);
     if (module)
         indicator = binary(p, ":", atom(p, module), indicator);
-    else if (strcmp(p->unknown, "error")) {
-        if (!strcmp(p->unknown, "warning"))
-            fprintf(p->err, "warning: unknown predicate %s/%u\n", name, arity);
-        return false;
-    }
     return pl_error(p, "existence_error", "procedure", indicator);
 }
 void pl_prepare(Pl *p) {
@@ -1035,7 +1077,8 @@ void pl_prepare(Pl *p) {
     p->run.step_handler = NULL;
     p->run.snapshot = NULL;
     assert(!p->run.cleanup && !p->run.finishing);
-    p->run.closing = p->run.halting = false;
+    p->run.closing = p->run.interrupted = false;
+    p->run.postponed = p->run.next_look = 0;
     p->error = NULL;
     p->load_mark = (Mark){.wake = p->run.delays.mark};
     p->collect_after = cetta_gc_budget_add(cetta_gc_budget_product(pl_terms_held(p), 2), 1u << 20);
@@ -1055,6 +1098,22 @@ static Goal *first_answer(Pl *p) {
     }
     return pl_goal(p, COMMIT, NULL, NULL, 0);
 }
+/* The error is a ball that nothing has caught. */
+static PlStatus uncaught(Pl *p, bool thrown) {
+    Term *ball = p->error, *halt = has(ball, "unwind", 1) ? arg(ball, 0) : NULL;
+    if (pl_swi(p) && halt && has(halt, "halt", 1) && pl_tag(arg(halt, 0)) == INTEGER) {
+        p->exit_code = (int)pl_i64(arg(halt, 0));
+        p->error = NULL;
+        p->halt = true;
+        return PL_HALT;
+    }
+    /* An enclosing host catches the original ball. Only one that was thrown and
+     * leaves the program gets the ISO wrapper. */
+    if (thrown && !p->host)
+        p->error = binary(p, "error", atom(p, "system_error"), unary(p, "uncaught", ball));
+    p->run.finished = true;
+    return PL_EXCEPTION;
+}
 static PlStatus advance(Pl *p, int64_t budget) {
     if (p->halt)
         return PL_HALT;
@@ -1073,6 +1132,7 @@ static PlStatus advance(Pl *p, int64_t budget) {
     }
     Goal stop = {.op = COMMIT};
     for (;;) {
+        bool resumed = p->run.failed;
         if (p->run.closing && !p->run.finishing) {
             /* Never run the caller's continuation when dropping a cursor.
              * Account for a pause exactly on the setup or return boundary. */
@@ -1104,6 +1164,9 @@ static PlStatus advance(Pl *p, int64_t budget) {
         }
         if (!budget)
             return PL_PENDING;
+        /* What goes on after a failure still owns the place of its choice. */
+        if (pl_waiting_signals(p) && !resumed && current->op != PROPAGATE && !p->run.closing)
+            current = pl_look_at_signals(p, current);
         pl_charge_step(p, &budget);
         p->run.step_handler = current->handler;
         Goal outcome;
@@ -1114,37 +1177,21 @@ static PlStatus advance(Pl *p, int64_t budget) {
             bool sent = current->op == PROPAGATE;
             if (p->error || sent || current->op == THROW_GOAL) {
                 bool thrown = sent ? current->propagation.explicit_ball : !p->error;
-                if (!handle(p, scope, sent || thrown ? current : NULL, thrown)) {
-                    if (p->run.halting) {
-                        p->error = NULL;
-                        p->halt = true;
-                        return PL_HALT;
-                    }
-                    /* Only an explicit ball escaping every catch becomes a
-                     * system error. Preserve the ball for the host diagnostic. */
-                    /* An enclosing host catches the original ball. Only
-                     * an uncaught top-level throw gets the ISO wrapper. */
-                    if (thrown && !p->host)
-                        p->error = binary(p, "error", atom(p, "system_error"),
-                                          unary(p, "uncaught", p->error));
-                    p->run.finished = true;
-                    return PL_EXCEPTION;
-                }
+                if (!handle(p, scope, sent || thrown ? current : NULL, thrown))
+                    return uncaught(p, thrown);
             } else
                 p->run.failed = true;
         }
         if (p->run.delays.service && !p->run.failed && !p->halt)
             pl_wake(p);
         if (p->halt) {
-            if (!p->run.cleanup)
+            if (!pl_swi(p) || p->ends)
                 return PL_HALT;
+            /* What the program protects is cleaned up before it ends. */
             p->halt = false;
-            p->run.halting = true;
             p->error = unary(p, "unwind", unary(p, "halt", integer(p, p->exit_code)));
-            if (!handle(p, NULL, NULL, false)) {
-                p->halt = true;
-                return PL_HALT;
-            }
+            if (!handle(p, scope, NULL, false))
+                return uncaught(p, false);
         }
     }
 }
@@ -1198,7 +1245,7 @@ PlStatus cetta_prolog_next(Pl *p, int64_t budget) {
 /* Host cancellation commits the visible branch and drains outstanding
  * cleanup code. Dropping a scheduler handle uses this same path. */
 void pl_finish_query(Pl *p) {
-    if (!p->active || !pl_swi(p) ||
+    if (!p->active || !pl_swi(p) || p->ends ||
         (!p->run.cleanup && !p->run.finishing &&
          !(!p->run.finished && !p->error && p->run.todo && p->run.todo->op == ARM_CLEANUP)))
         return;

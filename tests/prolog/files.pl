@@ -25,6 +25,19 @@ law(directory_file_path(D, b, 'a/b'), D, [a]).
 law(relative_file_name('/a/b/c', '/a/d', R), R, ['b/c']).
 law(relative_file_name('/a/b', '/a/b', R), R, ['.']).
 law(relative_file_name(A, '/a/b', '../c'), A, ['/c']).
+law(relative_file_name(A, '/a/d/', '../b/c'), A, ['/b/c']).
+law(relative_file_name(A, '/a/d/', b), A, ['/a/b']).
+law(relative_file_name(A, '/a/b', '/c/./d'), A, ['/c/./d']).
+law((relative_file_name(A, '.', b), absolute_file_name(b, A)), x, [x]).
+law((relative_file_name(A, '..', b), absolute_file_name(b, A)), x, [x]).
+law((relative_file_name(A, 'd/', b), absolute_file_name(b, A)), x, [x]).
+law((relative_file_name(A, 'd/e', b), absolute_file_name('d/b', A)), x, [x]).
+law((relative_file_name(A, `d/e`, "b"), absolute_file_name('d/b', A)), x, [x]).
+law(relative_file_name(A, 'http://a.b/c/d', '../e'), A, ['http://a.b/e']).
+law(relative_file_name(_, _, b), x, raises(instantiation_error)).
+law(relative_file_name(_, a, _), x, raises(instantiation_error)).
+law(relative_file_name(_, f(x), b), x, raises(type_error(string, f(x)))).
+law(relative_file_name(_, a, f(x)), x, raises(type_error(string, f(x)))).
 law(file_base_name('/a/b.c', B), B, ['b.c']).
 law(file_base_name('a/', B), B, [a]).
 law(file_base_name('/', B), B, [/]).
@@ -38,6 +51,101 @@ law(file_name_extension('a.b', b, F), F, ['a.b']).
 law(file_name_extension(B, b, 'a.c'), B, []).
 law(is_absolute_file_name('/a'), x, [x]).
 law(is_absolute_file_name(a), x, []).
+law(is_absolute_file_name('res://a'), x, [x]).
+law(is_absolute_file_name('r://a'), x, []).
+law(is_absolute_file_name(f(x)), x, raises(type_error(string, f(x)))).
+law((member(F, ['', /, //, 'd/', 'd/..', './f', 'a//b//', "s/t", [a, /, b]]),
+     file_directory_name(F, D), file_base_name(F, B)), D-B,
+    [('.')-'', (/)-(/), (/)-(/), ('.')-d, d-(..), ('.')-f, a-b, s-t, a-b]).
+law(file_directory_name(_, _), x, raises(instantiation_error)).
+law(file_base_name(f(x), _), x, raises(type_error(string, f(x)))).
+law(file_name_extension(a, '', F), F, [a]).
+law(file_name_extension(B, E, '.a'), B-E, [''-a]).
+law(file_name_extension(B, E, 'a.b/c'), B-E, ['a.b/c'-'']).
+law(file_name_extension(B, '.c', 'a.c'), B, [a]).
+law(file_name_extension(_, _, _), x, raises(instantiation_error)).
+law(directory_file_path(a, 'res://b', P), P, ['res://b']).
+law(directory_file_path('.', _, 'res://b'), x, []).
+law(absolute_file_name('/a/./b//c/../d', P), P, ['/a/b/d']).
+law(absolute_file_name('/../a', P), P, ['/a']).
+law(absolute_file_name(_, _), x, raises(instantiation_error)).
+% An alias stands for the first of its places where there is something.
+user:file_search_path(either, Place) :- member(Name, [left, right]), at(Name, Place).
+:- forall(member(N, [left, right, 'right/y']), ( at(N, P), make_directory(P) )),
+   put_file('right/x', a), put_file('left/own', a), put_file(own, a), put_file(only, a),
+   put_file('left/told.pl', ':- told(x, []), told(only, [access(read)]), told(own, [access(read)]).\n').
+law((member(F, [x, y, z]), absolute_file_name(either(F), P), place(D), directory_file_path(D, Name, P)), Name,
+    ['right/x', 'right/y', 'left/z']).
+law((absolute_file_name(either(x), P, []), place(D), directory_file_path(D, Name, P)), Name, ['left/x']).
+law((at('left/x', L), absolute_file_name(either(x), L)), x, []).
+% The names that the options allow, in order and each once.
+names(File, Options, Names) :-
+    place(D), working_directory(Old, D),
+    call_cleanup(findall(Name, ( absolute_file_name(File, P, Options), atom_concat(D, Name, P) ), Names),
+                 working_directory(_, Old)).
+law((names(either(x), [extensions([pl, '', '.pl', pl]), solutions(all)], Ns), member(N, Ns)), N,
+    ['/left/x.pl', '/left/x', '/right/x.pl', '/right/x']).
+law(names('x.pl', [extensions(['', pl, txt]), solutions(all)], Ns), Ns, [['/x.pl', '/x.pl.txt']]).
+law(names(either(y), [file_type(txt), solutions(all)], Ns), Ns, [['/left/y']]).
+law(names(either(y), [solutions(all)], Ns), Ns, [['/left/y', '/right/y']]).
+law((member(T, [regular, directory]), names(either(T), [file_type(T), file_errors(fail)], Ns)), T-Ns, [regular-['/left/regular'], directory-[]]).
+law(names(either(y), [file_type(directory), solutions(all)], Ns), Ns, [['/right/y']]).
+law(names(either(x), [access(exist), solutions(all)], Ns), Ns, [['/right/x']]).
+law(names(either(y), [access(search), file_type(directory)], Ns), Ns, [['/right/y']]).
+law(names(either('.'), [file_type(directory), access(write), solutions(all)], Ns), Ns, [['/left', '/right']]).
+law((member(N, ['.', '..', 'left/.', '']), names(N, [extensions([pl])], Ns)), Ns,
+    [['/..pl'], ['/...pl'], ['/left/..pl'], ['/.pl']]).
+% Where a relative name starts. An alias is not concerned.
+law((member(P, ['/none', '/none/', '/none/b', '/tmp', "/tmp/", '/']), member(F, [a, "b", c/d]),
+     absolute_file_name(F, A, [relative_to(P)])), A,
+    ['/a', '/b', '/c/d', '/none/a', '/none/b', '/none/c/d', '/none/a', '/none/b', '/none/c/d',
+     '/tmp/a', '/tmp/b', '/tmp/c/d', '/tmp/a', '/tmp/b', '/tmp/c/d', '/a', '/b', '/c/d']).
+law(absolute_file_name('/a', A, [relative_to(_)]), A, ['/a']).
+law(absolute_file_name(a, _, [relative_to(_)]), x, raises(instantiation_error)).
+law(absolute_file_name(a, _, [relative_to(f(x))]), x, raises(type_error(string, f(x)))).
+user:file_search_path(below, left).
+law(names(below(x), [relative_to('/tmp')], Ns), Ns, [['/left/x']]).
+% Only a name that is atomic is a pattern, and the option alone says so.
+law((member(F, ['r*/x', "*/x", '*'/x, either('*')]), names(F, [expand(true), solutions(all)], Ns)), Ns,
+    [['/right/x'], ['/right/x'], ['/*/x'], ['/left/*', '/right/*']]).
+law(names('no*', [expand(true)], Ns), Ns, [[]]).
+law(names('r*', [expand(true), access(read)], _), x, raises(existence_error(source_sink, 'r*'))).
+law(names('r*', [expand(true), access(read), file_errors(fail)], Ns), Ns, [[]]).
+law(absolute_file_name(a, _, [expand(1)]), x, raises(type_error(boolean, 1))).
+% In a directive a name starts from the directory of the file being loaded. A file that
+% is not there may be in the working directory, unless a flag forbids it.
+:- dynamic found/2.
+told(File, Options) :-
+    place(D),
+    (   catch(absolute_file_name(File, P, [file_errors(fail)|Options]), error(E, _), P = E)
+    ->  ( atom(P), atom_concat(D, N, P) -> true ; N = P )
+    ;   N = none
+    ),
+    assertz(found(File, N)).
+in_directive(Setting, Founds) :-
+    retractall(found(_, _)), at('left/told.pl', Told), place(D), working_directory(Old, D),
+    call_cleanup(( set_prolog_flag(source_search_working_directory, Setting), load_files(Told, []) ),
+                 ( set_prolog_flag(source_search_working_directory, true), working_directory(_, Old) )),
+    findall(F-N, found(F, N), Founds).
+law((member(B, [true, false]), in_directive(B, Fs), member(F, Fs)), B-F,
+    [true-(x-'/left/x'), true-(only-'/only'), true-(own-'/left/own'),
+     false-(x-'/left/x'), false-(only-none), false-(own-'/left/own')]).
+% It is told once that a file was found there.
+:- dynamic told_of/1, user:message_hook/3.
+:- multifile user:message_hook/3.
+user:message_hook(deprecated(source_search_working_directory(File, _)), warning, _) :- assertz(told_of(File)).
+user:message_hook(file_search(What, Path), informational, _) :-
+    place(D), atom_concat(D, Name, Path), assertz(told_of(What-Name)).
+law((in_directive(true, _), in_directive(true, _), told_of(File)), File, [only]).
+% The flag verbose_file_search tells of each place where a file could be.
+law((retractall(told_of(_)), setup_call_cleanup(set_prolog_flag(verbose_file_search, true),
+         ( member(F, [x, z]), ignore(absolute_file_name(either(F), _, [access(read), file_errors(fail)])), fail ; true ),
+         set_prolog_flag(verbose_file_search, false)),
+     told_of(What-Name), What =.. [How, either(File), _]), How-File-Name,
+    [tried-x-'/left/x', found-x-'/right/x', tried-z-'/left/z', tried-z-'/right/z']).
+law(absolute_file_name(a, _, [access(foo)]), x, raises(domain_error(io_mode, foo))).
+law(absolute_file_name(a, _, [file_type(1)]), x, raises(type_error(atom, 1))).
+law(absolute_file_name(12, _, []), x, raises(type_error(string, 12))).
 
 law(wildcard_match("*.pl", "foo.pl"), x, [x]).
 law(wildcard_match("*.pl", "foo.plx"), x, []).
@@ -85,6 +193,53 @@ law((at(t1, P), make_directory(P), put_file('t1/a.x', a), put_file('t1/b.y', a),
     ['a.x']).
 law((put_file(s1, "abc"), at(s1, P), size_file(P, N)), N, [3]).
 law((exists_file('/no/such/file')), x, []).
+law((exists_directory('/no/such/file')), x, []).
+law((exists_file(12)), x, raises(type_error(string, 12))).
+law((exists_file(_)), x, raises(instantiation_error)).
+% A name that the system cannot take: it has a zero in it, or is too long.
+law((exists_file('a\0\b')), x, raises(representation_error(nul_terminated_string('a\0\b')))).
+law((length(L, 5000), maplist(=(0'a), L), exists_file(L)), x, raises(representation_error(max_path_length))).
+law((length(L, 300), maplist(=(0'a), L), exists_file(L)), x, []).
+law((length(L, 300), maplist(=(0'a), L), delete_file(L)), x, raises(representation_error(max_path_length))).
+law((put_file(o1, a), at(o1, P), at(o2, Q), member(G, [size_file(Q, _), time_file(Q, _), delete_file(Q),
+         rename_file(Q, P), delete_directory(Q), directory_files(Q, _), delete_directory(P),
+         directory_files(P, _), make_directory(P)]),
+     catch(G, error(E, _), true), E =.. [Kind, A|_], functor(G, N, _)), N-Kind-A,
+    [size_file-existence_error-file, time_file-existence_error-file, delete_file-existence_error-file,
+     rename_file-existence_error-file, delete_directory-existence_error-directory,
+     directory_files-existence_error-file, delete_directory-existence_error-directory,
+     directory_files-existence_error-directory, make_directory-existence_error-directory]).
+law((at(o3, D), make_directory(D), put_file('o3/f', a), catch(delete_directory(D), error(E, _), true),
+     E =.. [Kind|_]), Kind,
+    [permission_error]).
+law((put_file(o4, a), at(o4, P), catch(rename_file(P, P), error(E, _), true), E =.. [Kind, A, B|_]),
+     Kind-A-B, [permission_error-rename-file]).
+law((put_file(o5, a), at(o5, P), at(o7, L), link_file(o5, L, symbolic), read_link(L, To, Target),
+     file_base_name(Target, B), (Target == P -> R = yes ; R = no)), To-B-R, [o5-o5-yes]).
+law((put_file(o5, a), at(o5, P), read_link(P, _, _)), x, []).
+law((at(loop, P), link_file(loop, P, symbolic), catch(size_file(P, _), error(E, _), true)), E,
+    [representation_error(max_symbolic_links)]).
+law((at(e4, P), make_directory(P), at('e4/loop', L), link_file(loop, L, symbolic), at('e4/dead', K),
+     link_file(nowhere, K, symbolic), delete_directory_and_contents(P), \+ exists_directory(P)), x,
+    [x]).
+law((put_file(o8, a), at(o8, P), findall(M, (member(M, [read, write, append, execute, search, exist, none]),
+     access_file(P, M)), Ms)), Ms, [[read, write, append, exist, none]]).
+law((at(new, P), findall(M, (member(M, [read, write, append, exist, none]), access_file(P, M)), Ms)), Ms,
+    [[write, append, none]]).
+law(access_file(a, nosuch), x, raises(domain_error(io_mode, nosuch))).
+law(access_file(f(x), 1), x, raises(type_error(atom, 1))).
+law((put_file(o9, a), at(o9, P), same_file(P, P)), x, [x]).
+law(same_file(nosuch, nosuch), x, [x]).
+law((setenv(cetta_law, 'a b'), getenv(cetta_law, V), unsetenv(cetta_law),
+     (getenv(cetta_law, _) -> R = set ; R = unset)), V-R, ['a b'-unset]).
+law((setenv(cetta_law, 12), getenv(cetta_law, V)), V, ['12']).
+law((member(G, [setenv('a=b', 1), unsetenv('')]), catch(G, error(E, _), true), callable(E),
+     functor(E, N, _)), N, [system_error, system_error]).
+law((working_directory(D, D), at(wd, P), make_directory(P), chdir(P), working_directory(W, D),
+     file_base_name(W, B)), B, [wd]).
+law((tmp_file(law, A), tmp_file(law, B), A \== B, is_absolute_file_name(A), \+ exists_file(A)), x, [x]).
+law((tmp_file_stream(F, S, [extension(pl)]), write(S, "a. "), close(S), file_name_extension(_, E, F),
+     size_file(F, N), delete_file(F)), E-N, [pl-3]).
 law((open('/no/such/file', read, _)), x, raises(existence_error(source_sink, '/no/such/file'))).
 law((put_file(z1, a), at(z1, P), at(z2, Q), rename_file(P, Q), text_of(z2, T), \+ exists_file(P)), T,
      ["a"]).
@@ -122,6 +277,9 @@ law(coloured([hfg(green)], "x", [], T), T, ["\u001B[92mx\u001B[0m"]).
 law(coloured(underline, "x", [], T), T, ["\u001B[4mx\u001B[0m"]).
 law(coloured([fg('#ff000a')], "x", [], T), T, ["\u001B[38;2;255;0;10mx\u001B[0m"]).
 law(coloured([], "x", [], T), T, ["x"]).
+law(coloured(predicate(iso), "x", [], T), T, ["\u001B[3;36mx\u001B[0m"]).
+law(coloured(predicate(user), "x", [], T), T, ["\u001B[3;39mx\u001B[0m"]).
+law(coloured(predicate(library(lists)), "x", [], T), T, ["\u001B[3;32mx\u001B[0m"]).
 law(coloured([nosuch], "x", [], T), T, raises(domain_error(sgr_code, nosuch))).
 law(coloured([fg(nosuch)], "x", [], T), T, raises(domain_error(sgr_code, fg(nosuch)))).
 law(with_output_to(string(T), ansi_format([bold], "x", [])), T, ["x"]).

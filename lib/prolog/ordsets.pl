@@ -17,26 +17,53 @@ ord_memberchk(X, [Y|Ys]) :-
     compare(Order, X, Y),
     ( Order = (=) -> true ; Order = (>) -> ord_memberchk(X, Ys) ).
 
-% One merge serves all operations on two sets. Three flags say whether it keeps what is only in
-% the first, what is in both, and what is only in the second.
-ord_union(Xs, Ys, Zs) :- merge(Xs, Ys, yes, yes, yes, Zs).
-ord_intersection(Xs, Ys, Zs) :- merge(Xs, Ys, no, yes, no, Zs).
-ord_subtract(Xs, Ys, Zs) :- merge(Xs, Ys, yes, no, no, Zs).
-ord_symdiff(Xs, Ys, Zs) :- merge(Xs, Ys, yes, no, yes, Zs).
-
-merge([], Ys, _, _, Second, Zs) :- !, rest(Second, Ys, Zs).
-merge(Xs, [], First, _, _, Zs) :- !, rest(First, Xs, Zs).
-merge([X|Xs], [Y|Ys], First, Both, Second, Zs) :-
+% A first set that is no list, and for the union also a second one, has no rule.
+ord_union([], Ys, Zs) => Zs = Ys.
+ord_union([X|Xs], Ys, Zs) => union(Ys, X, Xs, Zs).
+union([], X, Xs, Zs) => Zs = [X|Xs].
+union([Y|Ys], X, Xs, Zs) =>
     compare(Order, X, Y),
-    ( Order = (<) -> keep(First, X, Zs, More), merge(Xs, [Y|Ys], First, Both, Second, More)
-    ; Order = (>) -> keep(Second, Y, Zs, More), merge([X|Xs], Ys, First, Both, Second, More)
-    ; keep(Both, X, Zs, More), merge(Xs, Ys, First, Both, Second, More) ).
-keep(yes, X, [X|Zs], Zs).
-keep(no, _, Zs, Zs).
-rest(yes, Zs, Zs).
-rest(no, _, []).
+    ( Order = (<) -> Zs = [X|More], union_after(Xs, Y, Ys, More)
+    ; Order = (>) -> Zs = [Y|More], union(Ys, X, Xs, More)
+    ; Zs = [X|More], ord_union(Xs, Ys, More) ).
+union_after([], Y, Ys, Zs) => Zs = [Y|Ys].
+union_after([X|Xs], Y, Ys, Zs) => union([Y|Ys], X, Xs, Zs).
 
-ord_subset(Xs, Ys) :- ord_subtract(Xs, Ys, []).
+ord_subtract(Xs, [], Zs) => Zs = Xs.
+ord_subtract([], _, Zs) => Zs = [].
+ord_subtract([X|Xs], Ys, Zs) => subtract(Ys, X, Xs, Zs).
+subtract([], X, Xs, [X|Xs]).
+subtract([Y|Ys], X, Xs, Zs) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> Zs = [X|More], subtract_after(Xs, Y, Ys, More)
+    ; Order = (>) -> subtract(Ys, X, Xs, Zs)
+    ; ord_subtract(Xs, Ys, Zs) ).
+subtract_after([], _, _, []).
+subtract_after([X|Xs], Y, Ys, Zs) :- subtract([Y|Ys], X, Xs, Zs).
+
+ord_intersection([], _, []).
+ord_intersection([X|Xs], Ys, Zs) :- in_both(Ys, X, Xs, Zs).
+in_both([], _, _, []).
+in_both([Y|Ys], X, Xs, Zs) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> ord_intersection(Xs, [Y|Ys], Zs)
+    ; Order = (>) -> in_both(Ys, X, Xs, Zs)
+    ; Zs = [X|More], ord_intersection(Xs, Ys, More) ).
+
+ord_symdiff([], Ys, Ys).
+ord_symdiff([X|Xs], Ys, Zs) :- in_one(Ys, X, Xs, Zs).
+in_one([], X, Xs, [X|Xs]).
+in_one([Y|Ys], X, Xs, Zs) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> Zs = [X|More], ord_symdiff(Xs, [Y|Ys], More)
+    ; Order = (>) -> Zs = [Y|More], in_one(Ys, X, Xs, More)
+    ; ord_symdiff(Xs, Ys, Zs) ).
+
+ord_subset([], _).
+ord_subset([X|Xs], [Y|Ys]) :-
+    compare(Order, X, Y),
+    ( Order = (=) -> ord_subset(Xs, Ys)
+    ; Order = (>) -> ord_subset([X|Xs], Ys) ).
 ord_disjoint(Xs, Ys) :- \+ ord_intersect(Xs, Ys).
 ord_intersect([X|Xs], [Y|Ys]) :-
     compare(Order, X, Y),
@@ -44,14 +71,46 @@ ord_intersect([X|Xs], [Y|Ys]) :-
     ; Order = (<) -> ord_intersect(Xs, [Y|Ys])
     ; ord_intersect([X|Xs], Ys) ).
 ord_intersect(Xs, Ys, Zs) :- ord_intersection(Xs, Ys, Zs).
-ord_add_element(Xs, X, Ys) :- ord_union(Xs, [X], Ys).
-ord_del_element(Xs, X, Ys) :- ord_subtract(Xs, [X], Ys).
 
-% Also what is new in the second set.
-ord_union(Xs, Ys, Zs, New) :- ord_union(Xs, Ys, Zs), ord_subtract(Ys, Xs, New).
-ord_intersection(Xs, Ys, Zs, New) :- ord_intersection(Xs, Ys, Zs), ord_subtract(Ys, Xs, New).
+ord_add_element([], X, [X]).
+ord_add_element([Y|Ys], X, Zs) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> Zs = [X, Y|Ys]
+    ; Order = (>) -> Zs = [Y|More], ord_add_element(Ys, X, More)
+    ; Zs = [Y|Ys] ).
+ord_del_element([], _, []).
+ord_del_element([Y|Ys], X, Zs) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> Zs = [Y|Ys]
+    ; Order = (>) -> Zs = [Y|More], ord_del_element(Ys, X, More)
+    ; Zs = Ys ).
 
-ord_union(Sets, Union) :- append(Sets, All), sort(All, Union).
+% Also what is only in the second set.
+ord_union([], Ys, Ys, Ys).
+ord_union([X|Xs], Ys, Zs, New) :- union_new(Ys, X, Xs, Zs, New).
+union_new([], X, Xs, [X|Xs], []).
+union_new([Y|Ys], X, Xs, Zs, New) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> Zs = [X|More], union_new_after(Xs, Y, Ys, More, New)
+    ; Order = (>) -> Zs = [Y|More], New = [Y|New1], union_new(Ys, X, Xs, More, New1)
+    ; Zs = [X|More], ord_union(Xs, Ys, More, New) ).
+union_new_after([], Y, Ys, [Y|Ys], [Y|Ys]).
+union_new_after([X|Xs], Y, Ys, Zs, New) :- union_new([Y|Ys], X, Xs, Zs, New).
+
+ord_intersection([], Ys, [], Ys).
+ord_intersection([X|Xs], Ys, Zs, New) :- in_both_new(Ys, X, Xs, Zs, New).
+in_both_new([], _, _, [], []).
+in_both_new([Y|Ys], X, Xs, Zs, New) :-
+    compare(Order, X, Y),
+    ( Order = (<) -> in_both_new_after(Xs, Y, Ys, Zs, New)
+    ; Order = (>) -> New = [Y|New1], in_both_new(Ys, X, Xs, Zs, New1)
+    ; Zs = [X|More], ord_intersection(Xs, Ys, More, New) ).
+in_both_new_after([], Y, Ys, [], [Y|Ys]).
+in_both_new_after([X|Xs], Y, Ys, Zs, New) :- in_both_new([Y|Ys], X, Xs, Zs, New).
+
+ord_union([], Union) => Union = [].
+ord_union([Set], Union) => Union = Set.
+ord_union(Sets, Union), is_list(Sets) => maplist(must_be(list), Sets), append(Sets, All), sort(All, Union).
 ord_intersection(Sets, Common) :-
     must_be(list, Sets), maplist(must_be(list), Sets),
     Sets = [Set|Others], common(Others, Set, Common).
@@ -59,13 +118,12 @@ common([], Common, Common).
 common([Set|Sets], Xs, Common) :- ord_intersection(Xs, Set, Ys), common(Sets, Ys, Common).
 
 % Takes X out of the first set or, if only the second is known, puts it in there.
-ord_selectchk(X, Xs, Ys) :-
-    ( is_list(Xs) -> ord_memberchk(X, Xs), ord_del_element(Xs, X, Ys)
-    ; \+ ord_memberchk(X, Ys), ord_add_element(Ys, X, Xs) ).
+ord_selectchk(X, [Y|Xs], [Y|Ys]) :- X @> Y, !, ord_selectchk(X, Xs, Ys).
+ord_selectchk(X, [X|Xs], Xs) :- ( Xs = [Next|_] -> X @< Next ; Xs = [] ).
 
-ord_range([], _, _, []).
-ord_range([X|Xs], Min, Max, Range) :-
+ord_range([], _, _, Range) => Range = [].
+ord_range([X|Xs], Min, Max, Range) =>
     ( X @< Min -> ord_range(Xs, Min, Max, Range) ; up_to([X|Xs], Max, Range) ).
-up_to([], _, []).
-up_to([X|Xs], Max, Range) :-
+up_to([], _, Range) => Range = [].
+up_to([X|Xs], Max, Range) =>
     ( X @> Max -> Range = [] ; Range = [X|More], up_to(Xs, Max, More) ).

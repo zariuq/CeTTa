@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "internal.h"
+#include "activation.h"
 #include <locale.h>
 #include <wchar.h>
 
@@ -81,7 +81,7 @@ static Term *value_of(Pl *p, Term *t) {
 }
 static Name exact_text(Pl *p, Term *x) {
     if (pl_exact_leaf(pl_tag(x)))
-        return pl_exact_text(p, x);
+        return pl_exact_text(p, pl_leaf_atom(x), p->heap);
     char *text = pl_raw(p->heap, 32);
     snprintf(text, 32, "%" PRId64, pl_i64(x));
     return text;
@@ -504,132 +504,147 @@ const PlLocale *pl_locale(Pl *p) {
     }
     return &p->locale;
 }
-static bool read_groups(Pl *p, Term *list, Name *grouping) {
-    PlText text = {0};
-    bool ok = true, open = false;
-    Term *rest = list;
-    for (; ok && pl_is_cell(p, rest); rest = arg(rest, 1)) {
-        Term *size = arg(rest, 0);
-        open = !has(size, "repeat", 1);
-        if (!open)
-            size = arg(size, 0);
-        ok = pl_tag(size) == VARIABLE  ? pl_instantiation(p)
-             : pl_tag(size) != INTEGER ? pl_type(p, "integer", size)
-             : pl_i64(size) < 1 || pl_i64(size) >= PL_UNGROUPED
-                 ? pl_domain(p, "digit_group_size", size)
-                 : open || pl_is_nil(p, arg(rest, 1));
-        if (ok)
-            put_code(&text, (uint32_t)pl_i64(size));
+/* Only the last size can be repeat(Size). The digits before all groups stay
+ * together without one. */
+static bool read_groups(Pl *p, Atom *list, Name *grouping) {
+    PlText sizes = {0};
+    PlListWalk walk = pl_walk_list(list);
+    PlListPart part;
+    Atom *item;
+    bool ok = true, repeats = false;
+    while ((part = pl_next_item(p, &walk, &item)) == PL_ITEM && (ok = !repeats)) {
+        int64_t size;
+        const Atom *v = pl_value(p, item);
+        if ((repeats = pl_has(v, "repeat", 1)))
+            item = pl_part(p, v, 0);
+        ok = pl_int_argument(p, item, &size) &&
+             ((size > 0 && size < PL_UNGROUPED) || pl_atom_domain(p, "digit_group_size", item));
+        if (!ok)
+            break;
+        put_code(&sizes, (uint32_t)size);
     }
-    if (ok && !pl_is_nil(p, rest))
-        ok = pl_tag(rest) == VARIABLE ? pl_instantiation(p) : pl_type(p, "list", list);
-    if (ok && open)
-        put_code(&text, PL_UNGROUPED);
-    pl_put(&text, "", 1);
-    *grouping = intern(p, text.bytes);
-    pl_drop(text.bytes);
+    if (ok && part != PL_LIST_END)
+        ok = pl_atom_type(p, "list", walk.rest);
+    if (ok && walk.count && !repeats)
+        put_code(&sizes, PL_UNGROUPED);
+    pl_put(&sizes, "", 1);
+    *grouping = intern(p, sizes.bytes);
+    pl_drop(sizes.bytes);
     return ok;
 }
-static Term *groups_term(Pl *p, Name grouping) {
-    size_t n = strlen(grouping), sizes = n;
-    if (n && grouping[n - 1] == PL_UNGROUPED)
-        sizes--;
-    Term *list = nil(p);
-    for (size_t i = sizes; i; i--) {
-        Term *size = integer(p, grouping[i - 1]);
-        list = cons(p, i == n ? unary(p, "repeat", size) : size, list);
-    }
-    return list;
+static Atom *groups(Pl *p, Name grouping) {
+    size_t n = strlen(grouping), sizes = n && grouping[n - 1] == PL_UNGROUPED ? n - 1 : n;
+    Atom **items = pl_raw(&p->scratch, (sizes + 1) * sizeof(*items));
+    for (size_t i = 0; i < sizes; ++i)
+        items[i] = pl_integer_atom(p, grouping[i]);
+    if (n && sizes == n)
+        items[n - 1] = pl_term(p, "repeat", items[n - 1]);
+    return pl_atom_list(p, items, sizes, NULL);
 }
-static Term *locale_parts(Pl *p, const PlLocale *l) {
-    Term *t = functor(p, "$locale", 3);
-    *pl_arg_slot(t, 0) = atom(p, l->point);
-    *pl_arg_slot(t, 1) = atom(p, l->separator);
-    *pl_arg_slot(t, 2) = groups_term(p, l->grouping);
-    return t;
+static Atom *parts(Pl *p, const PlLocale *l) {
+    return pl_term(p, "$locale", pl_symbol_atom(p, l->point), pl_symbol_atom(p, l->separator),
+                   groups(p, l->grouping));
 }
 /* A locale is known by its name as long as it has one. */
-Term *pl_locale_term(Pl *p, const PlLocale *l) {
+Atom *pl_locale_atom(Pl *p, const PlLocale *l) {
     const PlLocale *named = l->alias ? named_locale(p, l->alias) : NULL;
     return named && named->point == l->point && named->separator == l->separator &&
                    named->grouping == l->grouping
-               ? atom(p, l->alias)
-               : locale_parts(p, l);
+               ? pl_symbol_atom(p, l->alias) : parts(p, l);
 }
-bool pl_read_locale(Pl *p, Term *t, PlLocale *found) {
-    if (pl_tag(t) == VARIABLE)
-        return pl_instantiation(p);
+bool pl_read_locale(Pl *p, Atom *x, PlLocale *found) {
+    const Atom *v = pl_value(p, x);
     const PlLocale *current = pl_locale(p), *l;
-    if (is_atom(t)) {
-        l = named_locale(p, pl_name(t));
-        if (!l && !strcmp(pl_name(t), "current_locale"))
+    if (v->kind == ATOM_SYMBOL) {
+        l = named_locale(p, pl_symbol_spelling(p, v->sym_id));
+        if (!l && pl_has(v, "current_locale", 0))
             l = current;
         if (!l)
-            return pl_error(p, "existence_error", "locale", t);
+            return pl_atom_existence(p, "locale", x);
         *found = *l;
         return true;
     }
-    if (!has(t, "$locale", 3) || !is_atom(arg(t, 0)) || !is_atom(arg(t, 1)))
-        return pl_type(p, "locale", t);
-    *found = (PlLocale){.point = pl_name(arg(t, 0)), .separator = pl_name(arg(t, 1))};
-    return read_groups(p, arg(t, 2), &found->grouping);
+    if (!pl_has(v, "$locale", 3))
+        return pl_atom_type(p, "locale", x);
+    const Atom *point = pl_part(p, v, 0), *separator = pl_part(p, v, 1);
+    if (point->kind != ATOM_SYMBOL || separator->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "locale", x);
+    *found = (PlLocale){.point = pl_symbol_spelling(p, point->sym_id),
+                        .separator = pl_symbol_spelling(p, separator->sym_id)};
+    return read_groups(p, pl_part(p, v, 2), &found->grouping);
 }
-/* What the library builds the predicates about locales from. */
-bool pl_locale_service(Pl *p, Term *call, bool *found) {
+static bool current_locale(Pl *p, const PlCall *call) {
+    return meet(p, call->args[0], pl_locale_atom(p, pl_locale(p)));
+}
+static bool set_locale(Pl *p, const PlCall *call) {
     PlLocale locale;
-    *found = true;
-    if (has(call, "current_locale", 1))
-        return unify(p, arg(call, 0), pl_locale_term(p, pl_locale(p)));
-    if (has(call, "set_locale", 1)) {
-        if (!pl_read_locale(p, arg(call, 0), &locale))
-            return false;
-        p->locale = locale;
-        for (Stream *s = p->streams; s; s = s->next)
-            if (s->standard || s == p->in || s == p->out)
-                s->locale = locale;
-        return true;
-    }
-    if (has(call, "locale_destroy", 1)) {
-        if (!pl_read_locale(p, arg(call, 0), &locale))
-            return false;
-        PlLocale *named = locale.alias ? named_locale(p, locale.alias) : NULL;
-        if (named)
-            named->alias = NULL;
-        return true;
-    }
-    if (has(call, "locale_names", 1)) {
-        Term **names = NULL;
-        size_t n = 0, cap = 0;
-        pl_locale(p);
-        for (const PlLocale *l = p->locales; l; l = l->next)
-            if (l->alias)
-                PUSH_TEMP(names, n, cap, atom(p, l->alias));
-        Term *list = pl_list(p, names, n);
-        pl_drop(names);
-        return unify(p, arg(call, 0), list);
-    }
-    /* locale_parts(Default, Parts) */
-    if (has(call, "locale_parts", 2)) {
-        Term *t = arg(call, 0);
-        Name name = is_atom(t) || pl_tag(t) == PL_TEXT_STRING ? pl_text_of(p, t, 0, NULL) : NULL;
-        bool named = !name || (is_atom(t) && (pl_locale(p), named_locale(p, name)));
-        if (!named && system_locale(p, name, &locale))
-            return unify(p, arg(call, 1), locale_parts(p, &locale));
-        return pl_read_locale(p, t, &locale) && unify(p, arg(call, 1), locale_parts(p, &locale));
-    }
-    /* locale_create(Parts, Alias, Locale) */
-    if (has(call, "locale_create", 3)) {
-        Term *alias = arg(call, 1);
-        if (!pl_read_locale(p, arg(call, 0), &locale))
-            return false;
-        if (is_atom(alias)) {
-            locale.alias = pl_name(alias);
-            if (named_locale(p, locale.alias))
-                return pl_permission(p, "create", "locale", alias);
-            name_locale(p, locale);
-        }
-        return unify(p, arg(call, 2), pl_locale_term(p, &locale));
-    }
-    *found = false;
-    return false;
+    if (!pl_read_locale(p, call->args[0], &locale))
+        return false;
+    p->locale = locale;
+    for (Stream *s = p->streams; s; s = s->next)
+        if (s->standard || s == p->in || s == p->out)
+            s->locale = locale;
+    return true;
 }
+static bool locale_destroy(Pl *p, const PlCall *call) {
+    PlLocale locale;
+    if (!pl_read_locale(p, call->args[0], &locale))
+        return false;
+    PlLocale *named = locale.alias ? named_locale(p, locale.alias) : NULL;
+    if (named)
+        named->alias = NULL;
+    return true;
+}
+/* '$locale_names'(-Names) */
+static bool locale_names(Pl *p, const PlCall *call) {
+    Atom **names = NULL;
+    size_t n = 0, room = 0;
+    pl_locale(p);
+    for (const PlLocale *l = p->locales; l; l = l->next)
+        if (l->alias)
+            PUSH_TEMP(names, n, room, pl_symbol_atom(p, l->alias));
+    Atom *list = pl_atom_list(p, names, n, NULL);
+    pl_drop(names);
+    return meet(p, call->args[0], list);
+}
+/* '$locale_parts'(+Default, -Parts): Default is a locale, or what the system
+ * calls one. */
+static bool locale_parts(Pl *p, const PlCall *call) {
+    PlLocale locale;
+    Atom *x = call->args[0];
+    const Atom *v = pl_value(p, x);
+    pl_locale(p);
+    if (pl_is_string(v) ||
+        (v->kind == ATOM_SYMBOL && !named_locale(p, pl_symbol_spelling(p, v->sym_id)))) {
+        Name name = pl_system_text(p, x, 0, "locale");
+        if (!name)
+            return false;
+        if (system_locale(p, name, &locale))
+            return meet(p, call->args[1], parts(p, &locale));
+        if (pl_is_string(v))
+            return pl_atom_existence(p, "locale", x);
+    }
+    return pl_read_locale(p, x, &locale) && meet(p, call->args[1], parts(p, &locale));
+}
+/* '$locale_create'(+Parts, ?Alias, -Locale) */
+static bool locale_create(Pl *p, const PlCall *call) {
+    PlLocale locale;
+    if (!pl_read_locale(p, call->args[0], &locale))
+        return false;
+    const Atom *alias = pl_value(p, call->args[1]);
+    if (alias->kind == ATOM_SYMBOL) {
+        locale.alias = pl_symbol_spelling(p, alias->sym_id);
+        if (named_locale(p, locale.alias))
+            return pl_atom_permission(p, "create", "locale", call->args[1]);
+        name_locale(p, locale);
+    }
+    return meet(p, call->args[2], pl_locale_atom(p, &locale));
+}
+const PlSignature pl_locale_operations[] = {
+    {"current_locale", 1, PL_COMMAND, .holds = current_locale},
+    {"set_locale", 1, PL_COMMAND, .holds = set_locale},
+    {"locale_destroy", 1, PL_COMMAND, .holds = locale_destroy},
+    {"$locale_names", 1, PL_COMMAND, .holds = locale_names},
+    {"$locale_parts", 2, PL_COMMAND, .holds = locale_parts},
+    {"$locale_create", 3, PL_COMMAND, .holds = locale_create},
+    {0}};

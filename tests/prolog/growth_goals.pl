@@ -3,7 +3,8 @@
 % before any of them runs, and at each once. As in growth.pl, 32 times the
 % depth must take less than 32^1.5 times the time, halfway between linear and
 % quadratic. The faster of two runs counts at the smaller depth, and a run
-% that fails or raises an error fails the test.
+% that fails or raises an error fails the test. Other work on the machine can
+% slow a run down, so only what is too slow three times counts.
 :- dynamic(deep/0).
 
 around(mixed, G, (true, u:(\+ v:(\+ G)))).
@@ -25,10 +26,13 @@ seconds(W, Kind, N, S) :-
 growth(W, Kind, R) :-
     seconds(W, Kind, 10000, A), seconds(W, Kind, 10000, B), seconds(W, Kind, 320000, C),
     R is C / max(min(A, B), 0.001).
+measured(W, Kind, R) :- catch(growth(W, Kind, R), R, true), !.
+measured(_, _, failed).
+bounded(R) :- number(R), R < 32 ** 1.5.
 wrong(W-Kind-R) :-
     around(Kind, _, _), clause(work(W, _, _), _),
-    ( catch(growth(W, Kind, R), R, true) -> true ; R = failed ),
-    \+ ( number(R), R < 32 ** 1.5 ).
+    \+ ( between(1, 2, _), measured(W, Kind, Q), bounded(Q) ),
+    measured(W, Kind, R), \+ bounded(R).
 
 :- initialization((
     findall(W, wrong(W), Ws),

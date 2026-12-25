@@ -25,23 +25,25 @@ static Atom *str_refuses(CettaStrRefusal *refusal, const char *reason,
     return NULL;
 }
 
-static bool str_text(Atom *arg, const char **bytes, size_t *len) {
+static bool str_placed_text(const Atom *arg, CettaText *text) {
     if (!arg)
         return false;
-    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_STRING) {
-        *bytes = arg->ground.sval;
-        *len = arg->ground.slen;
-        return true;
-    }
-    if (arg->kind == ATOM_SYMBOL) {
-        const char *name = atom_name_cstr(arg);
-        if (!name)
-            return false;
-        *bytes = name;
-        *len = strlen(name);
-        return true;
-    }
-    return false;
+    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_STRING)
+        *text = atom_string_text(arg);
+    else if (arg->kind == ATOM_SYMBOL)
+        *text = symbol_text(g_symbols, arg->sym_id);
+    else
+        return false;
+    return true;
+}
+
+static bool str_text(const Atom *arg, const char **bytes, size_t *len) {
+    CettaText text;
+    if (!str_placed_text(arg, &text))
+        return false;
+    *bytes = text.bytes;
+    *len = text.len;
+    return true;
 }
 
 static bool str_string(Atom *arg, const char **bytes, size_t *len) {
@@ -95,15 +97,15 @@ static Atom *str_byte_slice(Arena *a, Atom *const *args, CettaStrRefusal *r) {
  * to STOP, offsets in code points (a lone surrogate of generalized UTF-8 is
  * one), each clipped to the text's end. */
 static Atom *str_codepoint_slice(Arena *a, Atom *const *args, CettaStrRefusal *r) {
-    const char *text;
-    size_t len, start, stop;
-    if (!str_text(args[0], &text, &len) || !str_offset(args[1], &start) ||
+    CettaText text;
+    size_t start, stop;
+    if (!str_placed_text(args[0], &text) || !str_offset(args[1], &start) ||
         !str_offset(args[2], &stop))
         return str_expects(r, "expected text, non-negative start, non-negative end");
     if (stop < start) stop = start;
-    size_t from = cetta_utf8_advance(text, len, 0u, start);
-    size_t at = cetta_utf8_advance(text, len, from, stop - start);
-    return atom_string_n(a, text + from, at - from);
+    size_t from = cetta_text_offset(text, start);
+    size_t at = cetta_utf8_advance(text.bytes, text.len, from, stop - start);
+    return atom_string_n(a, text.bytes + from, at - from);
 }
 
 static Atom *str_concat(Arena *a, Atom *const *args, CettaStrRefusal *r) {

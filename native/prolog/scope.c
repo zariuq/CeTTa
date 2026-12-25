@@ -21,29 +21,26 @@ static struct PlScope *locks;
 static Name scope_name(Pl *p, const Goal *marker) {
     return pl_symbol_spelling(p, marker->cleanup.scope->call->expr.elems[0]->sym_id);
 }
-/* The first argument of the call. IMAGE says which variables it holds. */
-static Term *subject(Pl *p, const Goal *marker, PlImage *image) {
-    *image = pl_image(p, marker->cleanup.scope->call->expr.elems[1]);
-    return image->goal;
+/* The first argument of the call. */
+static Atom *subject(Pl *p, const Goal *marker) {
+    return pl_value(p, marker->cleanup.scope->call->expr.elems[1]);
 }
 bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
     struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
     s->call = call;
     marker->cleanup.scope = s;
     Name name = scope_name(p, marker);
-    PlImage image;
-    Term *x = *name == 'w' ? subject(p, marker, &image) : NULL;
     if (!strcmp(name, "with_output_to"))
-        return pl_begin_output(p, x, marker, &s->output);
+        return pl_begin_output(p, subject(p, marker), marker, &s->output);
     pl_choice(p, marker);
-    if (!x) {
+    if (*name != 'w') {
         s->start = p->journal.count;
         ++p->journal.depth;
         return true;
     }
     s->owner = p;
     s->worker = p->local;
-    s->lock = pl_name(x);
+    s->lock = pl_symbol_spelling(p, subject(p, marker)->sym_id);
     pthread_mutex_lock(&registry);
     for (struct PlScope *i = locks; i; i = i->next) {
         if ((i->owner != p || i->worker != p->local) &&
@@ -62,11 +59,7 @@ bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
 /* Hand over the text that a scope has collected, if it collects any. */
 bool pl_deliver_output(Pl *p, Goal *marker) {
     struct PlScope *s = marker->cleanup.scope;
-    if (!s->output)
-        return true;
-    PlImage image = {0};
-    Term *sink = subject(p, marker, &image);
-    return pl_collected(p, s->output, sink) && pl_return_image(p, &image);
+    return !s->output || pl_collected(p, s->output, subject(p, marker));
 }
 void pl_leave_scope(Pl *p, Goal *marker, bool success) {
     struct PlScope *s = marker->cleanup.scope;
@@ -119,43 +112,74 @@ PlProtected pl_protected_by(const Goal *marker, Atom **call) {
     return s->output ? PL_OUTPUT : s->lock ? PL_MUTEX : PL_TRANSACTION;
 }
 
-/* A flag key observes the principal functor. The previous scalar must
- * remain a value in the query even after subsequent assignments. */
+/* A flag belongs to an integer, or to the name and the arity of its key. */
 typedef struct PlFlag {
-    struct PlFlag *next;
-    Tag tag;
-    Name name;
+    struct PlFlag *next; /* the one before it */
+    Tag tag; /* of the key */
+    SymbolId name;
     int64_t number;
-    Term *value;
+    Atom value; /* an atom, or a number of one machine word */
 } Flag;
-
-bool pl_update_flag(Pl *p, Term *t) {
-    Term *key = arg(t, 0);
-    Tag tag = pl_tag(key);
-    if (tag != FUNCTOR && tag != INTEGER && tag != PL_NIL)
-        return pl_type(p, "key", key);
-    Name name = tag == FUNCTOR ? pl_name(key) : NULL;
-    int64_t number = tag == INTEGER ? pl_i64(key) : pl_arity(key);
+bool pl_flag(Pl *p, const PlCall *call) {
+    Scan *s = p->run.scan;
+    Atom *key = pl_value(p, call->args[0]);
+    Flag wanted = {.tag = pl_constructor_category(s, key)};
+    if (key->kind == ATOM_EXPR && pl_is_compound(s, key)) {
+        wanted.name = key->expr.elems[0]->sym_id;
+        wanted.number = key->expr.len - 1;
+    } else if (key->kind == ATOM_SYMBOL)
+        wanted.name = key->sym_id;
+    else if (wanted.tag == INTEGER)
+        wanted.number = key->ground.ival;
+    else if (wanted.tag != PL_NIL)
+        return pl_atom_type(p, "key", key);
     Flag *entry = p->flags;
-    while (entry && (entry->tag != tag || entry->name != name || entry->number != number))
+    while (entry && (entry->tag != wanted.tag || entry->name != wanted.name || entry->number != wanted.number))
         entry = entry->next;
-    Term *old = entry ? pl_copy(p, p->heap, entry->value, false) : integer(p, 0);
-    if (!unify(p, arg(t, 1), old))
+    /* What the query has of the value remains when the flag changes. */
+    Atom *old = !entry                            ? pl_integer_atom(p, 0)
+                : entry->value.kind == ATOM_SYMBOL ? atom_symbol_canonical(entry->value.sym_id)
+                : pl_is_int64(&entry->value)       ? pl_integer_atom(p, entry->value.ground.ival)
+                                                   : atom_float(&s->terms, entry->value.ground.fval);
+    if (!old)
+        pl_exhausted();
+    if (!meet(p, call->args[1], old))
         return false;
-    Term *value = arg(t, 2);
-    if (!is_atom(value)) {
-        Term *result = variable(p);
-        if (!pl_compute(p, result, value))
+    Atom *value = pl_value(p, call->args[2]);
+    if (value->kind != ATOM_SYMBOL) {
+        value = pl_evaluated(p, value);
+        if (!value)
             return false;
-        value = deref(result);
-        if (pl_tag(value) == PL_BIGINT)
-            return pl_flag_overflow(p, value);
+        if (pl_is_bigint(value))
+            return pl_unrepresentable(p, "int64_t", value);
+        if (value->ground.gkind == GV_RATIONAL)
+            return pl_atom_type(p, "flag_value", value);
     }
     if (!entry) {
         entry = pl_alloc(&p->db, sizeof(*entry));
-        *entry = (Flag){p->flags, tag, name, number, pl_alloc(&p->db, sizeof(Term))};
+        *entry = wanted;
+        entry->next = p->flags;
         p->flags = entry;
     }
-    pl_replace_scalar(entry->value, value);
+    entry->value = *value;
     return true;
+}
+/* '$current_flag'(-Key): each key once, with variables as its arguments. */
+bool pl_flag_keys(Pl *p, const PlCall *call) {
+    PlAnswers found = {0};
+    PlMade made = {0};
+    for (const Flag *f = p->flags; f; f = f->next) {
+        Atom *key;
+        if (f->tag == INTEGER)
+            key = pl_integer_atom(p, f->number);
+        else if (f->tag == PL_NIL)
+            key = pl_atom_list(p, NULL, 0, NULL);
+        else {
+            key = pl_general(p, pl_symbol_spelling(p, f->name), (unsigned)f->number, &made);
+            if (f->tag == PL_NULLARY && !f->number)
+                key = pl_nullary_atom(&p->run.scan->terms, key);
+        }
+        pl_answer(p, call, &found, key, NULL, NULL);
+    }
+    return pl_answers(p, call, &found);
 }

@@ -36,7 +36,8 @@ usable as an operand in either mode, as in X = (+).
 In an iso file, ?- Goal. executes a query and end_of_file. stops loading.
 In an iso-strict file these are ordinary clauses for ('?-')/1 and
 end_of_file/0. At the interactive prompt both profiles accept ?- Goal.
-and exit on end_of_file.
+and exit on end_of_file. In a file of the swi profile ?- Goal. is a
+directive, as :- Goal. is.
 
 In current_op/3, iso-strict checks the operator priority and specifier
 domains directly (8.14.4.3). The priority range is 1 through 1200. In
@@ -64,8 +65,8 @@ answer followed by a semicolon, then false. on exhaustion. An interactive
 terminal accepts a semicolon for another answer or a return to leave that
 query. A piped REPL enumerates answers. halt. and end_of_file. exit.
 
-A query, whether from --query, a ?- sentence or the REPL, asks for every
-answer and shows its bindings. A directive and each initializer ask for
+A query, whether from --query, a ?- sentence of an iso file or the REPL, asks
+for every answer and shows its bindings. A directive and each initializer ask for
 the first answer and show nothing. Their output comes from the goal alone.
 When such a goal first succeeds, the machine commits as once/1 does:
 pending cleanups finish and every alternative is dropped before loading
@@ -172,52 +173,37 @@ prefer_rationals, float_overflow, float_zero_div, float_undefined and
 float_underflow, and cpu_count is the number of workers of hyperpose
 unless --num-threads gives one.
 
-The native provider handles source files in the native reader's syntax,
-assertions, retraction, references, cycle tests, basic file and list
-operations and a subset of library(heaps). The provider uses CeTTa's
-term graph matcher for =@=/2 and \=@=/2. One variable renaming must
-work across the entire pair of terms, including any cycles. For example,
-k(A,B) =@= k(B,A) succeeds and k(A,A) =@= k(B,C) fails with fresh A, B
-and C. Neither test binds its arguments.
+The native provider is a session of the SWI profile, described below. A
+name that import_prolog_function registers can be called with as many
+arguments as a predicate of that name has, the last one being the result.
+It is looked for among the predicates of the program, the built-ins, and
+what the libraries supplied with the profile define. Those are loaded at the
+first call. So heaps, processes, files and random numbers need no import of
+their library:
 
-Imported source uses CeTTa
-string values for double quotes by default. Strings remain distinct
-from atoms through unification, copying, database storage and exception
-handling. ISO profiles retain their double_quotes settings. The provider
-supports atom_to_term/3, string_length/2, sub_string/5, split_string/4
-and the joining mode of atomic_list_concat/3 on finite text. An imported
-clause reference has the shape (PettaClauseRef Runtime Slot Generation).
-Its original slot carries ownership, so constructing the numbers alone
-does not authorize erasure. The heap operations share
-CeTTa's persistent priority queue. Named CeTTa spaces already handled
-by the evaluator keep their own authority. This provider does not load
-QLF files, implement a general SWI module system or provide the full
-SWI standard library. The probe prolog:available? still describes
-foreign SWI availability.
+    !(import_prolog_function (superpose (empty_heap add_to_heap heap_size)))
+    !(heap_size (add_to_heap (empty_heap) 1 a))
+
+An operator such as + keeps its meaning in PeTTa for two arguments.
+
+The provider uses CeTTa's term graph matcher for =@=/2 and \=@=/2. One
+variable renaming must work across the entire pair of terms, including any
+cycles. For example, k(A,B) =@= k(B,A) succeeds and k(A,A) =@= k(B,C) fails
+with fresh A, B and C. Neither test binds its arguments.
+
+Imported source uses CeTTa string values for double quotes by default.
+Strings remain distinct from atoms through unification, copying, database
+storage and exception handling. ISO profiles retain their double_quotes
+settings. An imported clause reference has the shape (PettaClauseRef Runtime
+Slot Generation). Its original slot carries ownership, so constructing the
+numbers alone does not authorize erasure. Named CeTTa spaces already handled
+by the evaluator keep their own authority. The provider does not load QLF
+files. The probe prolog:available? still describes foreign SWI
+availability.
 
 The provider can resolve both evaluated paths and quoted library
 descriptors through CeTTa's library roots. A quoted consult of
 (library lib_datetime.pl) runs the Prolog definitions in that file.
-The following operations support those definitions and other imports.
-
-* get_time/1 and stamp_date_time/3 use the host clock and civil calendar.
-  format_time/3 formats into atom/1 or string/1 with the native formatter.
-  Names of days, months and day periods follow the environment's LC_TIME
-  locale, as in SWI-Prolog. A day period that the locale leaves empty
-  formats as nothing, as it does in SWI-Prolog.
-  The UTC offset in a date/9 is in seconds west of Greenwich.
-* read_file_to_string/3 reads UTF-8 with an empty options list. On Linux,
-  building with the PCRE2 header enables on-demand loading of the 8-bit
-  PCRE2 library for re_replace/4. The implemented options are g, i, m, s
-  and x. A missing library leaves the import unresolved.
-* The heaps library uses the same pairing heap for insertions, removal
-  and min_of_heap/3. Inspecting the minimum leaves all entries in place.
-* Imports such as filesex, random and process load the libraries supplied
-  with the SWI profile, described below. Operations that need no import
-  include append/3, memberchk/2, intersection/3 and forall/2.
-
-These are selected modes of the SWI interfaces. The ISO interpreter
-does not install these library predicates.
 
 Native SWI profile (experimental)
 ---------------------------------
@@ -248,6 +234,12 @@ terminator is the nullary expression ([]). In the ISO profiles the head
 is . and the terminator is the atom []. The SWI profile admits
 decimal integers beyond the machine range and promotes exact arithmetic
 using CeTTa's integer operations. Both ISO profiles remain bounded.
+term_factorized/3,4 writes a term with shared or cyclic parts as a tree and
+equations: for X = f(Y,Y) and Y = g(a) term_factorized(X,T,S) gives T = f(A,A)
+and S = [A=g(a)]. term_minimal/2 gives the smallest graph for the same term,
+term_automaton/2 its states, and partial_compare/3 compares rational terms by
+what their unknown parts may still become.
+
 Variant equality checks a consistent variable bijection, including on
 rational terms. Thus f(X,X) =@= f(Y,Y) succeeds and f(X,X) =@= f(Y,Z)
 fails with distinct Y and Z.
@@ -262,16 +254,150 @@ Source directives support module/2 and use_module/1,2 with explicit exports,
 imports and except lists. Relative files resolve beside the requesting
 file. The CLI locates lib/prolog relative to the executable, loads the
 lists module without importing it and declares lists for autoloading, as
-SWI-Prolog autoloads it. The readutil and pcre imports select the native
-file and regular expression operations. The latter requires PCRE2.
+SWI-Prolog autoloads it.
+
+Dates are shown with format_time/3,4. Names of days, months and day periods
+follow the environment's LC_TIME locale, as in SWI-Prolog. A day period that
+the locale leaves empty formats as nothing. The UTC offset in a date/9 is in
+seconds west of Greenwich.
+
+library(pcre) has re_replace/4, with the flags g, i, m, s and x. It uses the
+8-bit PCRE2 library of the machine, which is loaded at the first use. In a
+replacement $1, ${1} and $name stand for what a group matched. Without PCRE2
+the library does not exist.
+
+library(janus) calls Python in a build with Python, with the predicates and
+the conversions of SWI-Prolog. For example, py_call(math:sqrt(4),X) gives 2.0
+and py_call(dict(a=1),X) gives py{a:1}. The options are py_object,
+py_string_as and py_dict_as. py_iter/2,3 gives the values of an iterator one
+after the other, so py_iter(range(0,3),X) has the answers 0, 1 and 2.
+py_module/2 makes a module from its text:
+
+    :- py_module(shop, "def total(items): return sum(items.values())").
+    total(Items, X) :- py_call(shop:total(Items), X).
+
+total(py{tea:2,milk:1},X) then gives 3. py_add_lib_dir/1 names a directory
+with modules, as a directive beside the file. If a virtual environment is
+active its packages are used. An exception in Python is the error
+python_error(Class,Object), and the message shows the calls in Python that led
+to it. Two references to one object are not identical unless one is a copy of
+the other. Calls from Python into Prolog, py_free/1 and py_shell/0 are not
+there yet.
+
+library(process) starts other programs. A program goes on when the session
+that started it ends. process_wait/2,3 waits for programs of this session
+only. Pipes to and from a program are not there yet.
+
+library(uri) takes resource identifiers apart, builds, resolves, normalizes and
+edits them. For example, uri_edit([host(b),search([p=2])],'http://a/x?p=1',X)
+gives 'http://b/x?p=2'. uri_file_name(X,File) makes the file name absolute first.
+uri_resolve/3 and the normal forms with a base keep the name of a URN such as
+urn:isbn:0451450523, of which SWI-Prolog 10.1.21 leaves urn: only.
 
 These libraries export at least the predicates that they export in
-SWI-Prolog: aggregate, apply, assoc, date, dcg/basics, dcg/high_order,
-debug, dicts, error, fastrw, filesex, gensym, hashtable, intercept, lists,
-nb_set, occurs, option, ordsets, pairs, prolog_clause, prolog_evaluable,
-prolog_versions, pure_input, random, readutil, solution_sequences, sort,
-utf8, when and yall. The other supplied libraries, among them clpfd, heaps,
-janus, plunit, process, terms and ugraphs, export a part.
+SWI-Prolog: aggregate, apply, apply_macros, assoc, date, dcg/basics,
+dcg/high_order, debug, dicts, error, fastrw, filesex, gensym, hashtable,
+heaps, intercept, listing, lists, nb_rbtrees, nb_set, occurs, option, ordsets,
+pairs, plunit, predicate_options, process, prolog_clause, prolog_evaluable,
+prolog_source, prolog_versions, pure_input, random, rbtrees, readutil,
+solution_sequences, sort, terms, ugraphs, uri, utf8, when and yall. The other
+supplied libraries, among them ansi_term, clpfd, janus, lazy_lists, pcre, sha,
+strings and thread, export a part.
+
+Most other library files of SWI-Prolog run as they are. A program names their
+directory as one more place of the library:
+
+    :- multifile user:file_search_path/2.
+    user:file_search_path(library, '/usr/lib/swi-prolog/library').
+    :- use_module(library(csv)).
+
+A file of the same name that is supplied here comes first. Files that need
+threads, tabling control or compiled extensions do not load yet.
+
+Installed packs are found in the directories where SWI-Prolog keeps them, or in
+those that the environment variable SWIPL_PACK_PATH lists. attach_packs/1,2 and
+pack_attach/2 add others. The prolog directory of a pack is then a place for
+library(Name).
+
+open_resource/2,3 opens a file by the name that a program gives it, wherever the
+program is started:
+
+    :- multifile user:resource/2.
+    user:resource(words, data('words.txt')).
+
+open_resource(words,S) reads the file that data('words.txt') stands for, with the
+options of open/4. There are no saved states, so a resource is always a file.
+
+Unit tests are those of SWI-Prolog. The clauses between begin_tests/1,2 and
+end_tests/1 go to a module of their own, run_tests/0,1,2 runs them and says how
+each came out:
+
+    :- use_module(library(plunit)).
+    :- begin_tests(lists).
+    test(last, X == c) :- last([a, b, c], X).
+    test(none, [fail]) :- last([], _).
+    test(each, [forall(member(X, [1, 2])), true(Y =:= X+1)]) :- succ(X, Y).
+    :- end_tests(lists).
+
+    cetta --lang prolog --profile swi --query "run_tests." lists.pl
+
+run_tests succeeds only if every test did. A test that can still give another
+answer passes with a warning; the option nondet says that it may.
+
+source_file/1 and source_file_property/2 tell which texts are loaded, by whom,
+with which options, and what they include. unload_file/1 takes away what a text
+has defined. read_clause/3 reads a sentence as the loader would, and
+library(prolog_source) reads a whole text in that way: it obeys conditions,
+operator declarations and the operators of imported modules, and
+prolog_read_source_term/4 gives each sentence as it stands and as it is after
+the expansion. rule/2,3 gives the clauses of a predicate as clause/2 does, but
+those with => as Head => Body.
+
+A predicate can declare the options that it takes:
+
+    :- predicate_options(send/3, 3, [copy(atom), pass_to(system:open/4, 4)]).
+
+current_predicate_option(send/3,3,O) lists copy and all options of open/4.
+check_predicate_option(send/3,3,copy(1)) raises a type error, and
+check_predicate_options/0 goes through the loaded program and warns of options
+that no called predicate knows.
+
+wrap_predicate/4 puts a goal around every call of a predicate, and
+unwrap_predicate/2 takes it away again:
+
+    :- wrap_predicate(area(Shape, A), show, W, ( W, writeln(Shape-A) )).
+
+prolog_listen/2,3 calls a closure when a clause of a dynamic predicate comes or
+goes. After prolog_listen(price/2, changed) an assertz of price(tea,3) calls
+changed(assertz, Reference). prolog_unlisten/2 ends that.
+
+at_halt/1 names a goal that runs when the program ends. halt/1 is the ball
+unwind(halt(Status)) on its way out: cleanups run and a catch/3 can see it, but
+it goes on after the recovery.
+
+The prompt of --repl in the swi profile takes the commands of SWI-Prolog's: ; for
+the next answer, h for the others, and in a query $X for the value that X had in an
+earlier answer. On a terminal !! and !N repeat earlier queries. Answers show shared
+and cyclic parts as equations, and the goals that still wait. prolog/0 and break/0
+start a prompt within a program, and protocol/1 writes down what is said there.
+
+On a terminal messages and answers have colors, by their class. A text can choose
+others:
+
+    :- multifile prolog:console_color/2.
+    prolog:console_color(message(warning), fg(magenta)).
+
+prolog:console_color/3 has the name of a theme before the class and counts only
+if the flag theme names this theme. The flag color_term turns all colors off.
+
+push_prolog_flag/2 sets a flag for a while. pop_prolog_flag/1 gives it back the
+value that it had. with_output_to/3 can also catch what a goal writes to the
+error stream, with the option capture([user_output,user_error]).
+
+license/1,2 in a text says under which licence it stands. license/0 tells what
+follows for the program as a whole, and known_licenses/0 lists the licences
+with a known category. Both write informational messages, which are shown if
+the flag verbose is normal.
 
 The SWI reader accepts quoted operators as literal names in indicators
 such as '+'/2. Ordinary file lookup also tries the .pl suffix when a
@@ -327,8 +453,10 @@ library freshens local variables on each call and reconnects captures.
 An autoload declaration records either the selected indicators or a
 module whose exports can be read on demand. A missing call can load the
 module, run initializers and resume in the same choice context. The CLI
-predeclares selected libraries including occurs, apply and pairs. The
-package index of SWI-Prolog is not supported.
+predeclares selected libraries including occurs, apply and pairs. After
+autoload_path(Directory) the libraries of a directory are known in the same
+way by its file INDEX.pl, which make_library_index/1,2 writes.
+reload_library_index/0 reads all of these files again.
 
 SWI current_predicate/1 includes native procedures. For example,
 current_predicate(atom_concat/N) gives N = 3. The ISO profiles retain
@@ -392,6 +520,19 @@ flag/3 reads a session counter, initially zero, and replaces it with an
 atom or the result of an arithmetic expression. A compound key is indexed
 by functor and arity. forall/2 tests all generated answers without
 exporting their bindings.
+
+The Prolog flag occurs_check decides what a unification does that would
+bind a variable to a term containing it. With false, the initial value, it
+makes a cyclic term. With true it fails, and with error it raises
+occurs_check(Variable,Term). The flag holds for =/2, for the heads of clauses
+and for built-ins that unify their results. After
+
+    set_prolog_flag(occurs_check, true)
+
+X = f(X) fails, and a call same(Y,g(Y)) of the fact same(X,X) fails as well.
+dif/2 then holds for terms that only a cycle could make equal. A PeTTa program
+can set the flag with translatePredicate. The evaluator of PeTTa itself makes
+this check in any case.
 
 with_mutex/2 takes an atom and a goal. It releases the recursive lock
 on first success, failure, exception or cancellation. The owner is the
@@ -500,10 +641,9 @@ and with an exception. An asserted clause leaves it behind. Domain
 enumeration and the display of waiting goals after an answer remain
 outside this subset.
 
-The janus library uses CeTTa's Python adapter when available. It supports
-selected module and object calls, lists, scalars and retained objects.
-An unavailable Python runtime is reported on use. The imported-library
-adapter and the native Python language evaluator have separate roles.
+The janus library uses CeTTa's Python adapter when available. An unavailable
+Python runtime is reported on use. The imported-library adapter and the native
+Python language evaluator have separate roles.
 
 library(thread) runs concurrent_and and concurrent_forall cooperatively.
 The generator and outstanding tests take turns on the thread advancing
@@ -520,10 +660,37 @@ untable/1 and abolish_all_tables/0 to control reuse. This implementation
 does not provide well-founded negation or incremental maintenance. Ordinary
 untabled predicates keep their depth-first order and duplicate proofs.
 
-library(ugraphs) handles ordered adjacency lists, transpose, reachability,
-layers and topological sorting. library(sha) provides sha_hash/3 and
-hash_atom/2. SHA-256 uses CeTTa's native provider. The remaining digest
-sizes use the optional host OpenSSL 3 library on Linux.
+portray_clause/1,2,3 write a clause in the layout of SWI-Prolog. Each goal
+has a line of its own, the branches of a condition stand below each other,
+and a goal that would pass column 78 is broken at its arguments. Options are
+indent(N), variable_names(Names), module(M) and those of write_term/2.
+listing/1,2 show predicates in this layout, after their declarations. If a
+file has
+
+    :- dynamic stock/2.
+    stock(Item, N) :- order(Item), ( N > 10 -> true ; N = 0 ).
+
+then listing(stock/2) writes
+
+    :- dynamic stock/2.
+
+    stock(Item, N) :-
+        order(Item),
+        (   N>10
+        ->  true
+        ;   N=0
+        ).
+
+The variables keep their names as long as the file has the clause in that
+place. Otherwise they are A, B and so on, and _ if they occur once. With
+source(true) the text of the file is shown. listing(M:_) shows a whole
+module in the order of the names. Where SWI-Prolog stops in the middle of a
+clause, as in a :- ( b ; (c :- d) ), or never comes to its end, because the
+clause contains itself, the clause is still written to its end.
+
+library(sha) provides sha_hash/3 and hash_atom/2. SHA-256 uses CeTTa's native
+provider. The remaining digest sizes use the optional host OpenSSL 3 library on
+Linux.
 
 library(fastrw) reads and writes SWI version 3 external records with
 64-bit word counts and little-endian 32-bit wide characters. It shares
@@ -566,7 +733,9 @@ session owns a domain created with CeTTa's default collection policy.
 
 cetta_prolog_clauses returns an owned snapshot. PL_PUBLIC_CLAUSES selects
 the dynamic predicates. PL_PROGRAM_CLAUSES is for a host inspecting
-the whole program. cetta_prolog_clause_space lends its ordered Space.
+the whole program. Neither shows the clauses that a session has from the
+start, such as those of file_search_path/2 in the swi profile.
+cetta_prolog_clause_space lends its ordered Space.
 cetta_prolog_clause_ref identifies a specific occurrence. Call
 cetta_prolog_clause_instance for an independently scoped instance of a
 template in the active domain. Release with cetta_prolog_clauses_free.

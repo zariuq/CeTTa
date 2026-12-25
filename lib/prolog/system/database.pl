@@ -2,13 +2,12 @@
  * concerns predicates and clauses as a whole. */
 :- module(system_database, [recorda/2, recorda/3, recordz/2, recordz/3, recorded/2, recorded/3,
                             current_key/1, instance/2, get_flag/2, set_flag/2,
-                            abolish/2, copy_predicate_clauses/2, current_predicate/2, apply/2]).
+                            abolish/2, copy_predicate_clauses/2, current_predicate/2, apply/2, rule/2, rule/3]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(apply)).
-:- autoload(library(terms)).
 :- meta_predicate abolish(:, +), copy_predicate_clauses(:, :), current_predicate(?, :),
-                  apply(:, +).
+                  apply(:, +), rule(:, -), rule(:, -, ?).
 
 /* A record is a clause record(Key, Term, Rest). The key says of the one that
  * was given only what counts, its name and arity. Rest gives the term its
@@ -90,49 +89,102 @@ set_flag(Key, Value) :-
 
 abolish(Module:Name, Arity) :- abolish(Module:Name/Arity).
 
-/* The goals of the copies stay with the module of the original. */
+/* The goals of the copies belong to the module of the copy. */
 copy_predicate_clauses(From, To) :-
-    predicate_named(From, FromModule, FromHead), predicate_named(To, Module, Head),
-    functor(FromHead, _, Arity), functor(Head, Name, ToArity),
-    (   Arity =:= ToArity -> true
-    ;   domain_error(predicate_of_arity(Arity), Module:Name/ToArity)
+    '$indicated'(From, FromModule0, FromName, Arity, copy_predicate_clauses/2),
+    '$indicated'(To, Module, Name, ToArity, copy_predicate_clauses/2),
+    functor(FromHead, FromName, Arity), functor(Head, Name, ToArity),
+    (   predicate_property(FromModule0:FromHead, implementation_module(FromModule)) -> true
+    ;   FromModule = FromModule0
     ),
-    (   predicate_property(Module:Head, defined)
-    ->  (   predicate_property(Module:Head, dynamic) -> true
-        ;   permission_error(modify, static_procedure, Module:Name/Arity)
+    (   predicate_property(Module:Head, defined), '$home_module'(Module, Name, ToArity, Home),
+        \+ inherited(Module, Head, Home)
+    ->  (   predicate_property(Module:Head, dynamic) -> Copies = there
+        ;   memberchk(Home, [user, system]) -> Copies = static(Name/ToArity)
+        ;   Copies = static(Home:Name/ToArity)
         )
-    ;   dynamic(Module:Name/Arity)
+    ;   Copies = new
     ),
-    findall(FromHead-Body, clause(FromModule:FromHead, Body), Clauses),
+    (   Copies = static(Static) -> not_copied(permission_error(modify, static_procedure, Static))
+    ;   Arity =\= ToArity -> not_copied(domain_error(predicate_of_arity(Arity), Module:Name/ToArity))
+    ;   Copies == new -> dynamic(Module:Name/Arity)
+    ;   true
+    ),
+    catch(findall(FromHead-Body, clause(FromModule:FromHead, Body), Clauses),
+          error(Error, _),
+          not_copied(Error)),
     forall(( member(FromHead-Body, Clauses), renamed(FromHead, Name, Copy) ),
-           ( ( FromModule == Module -> Goals = Body ; Goals = FromModule:Body ),
-             assertz((Module:Copy :- Goals)) )).
+           assertz(Module:(Copy :- Body))).
+
+not_copied(Error) :- throw(error(Error, context(system:copy_predicate_clauses/2, _))).
+
+% What a module sees because user has it does not keep it from having its own.
+inherited(Module, Head, Home) :-
+    Module \== user, Home \== Module, Home \== system,
+    predicate_property(user:Head, implementation_module(Home)).
 
 renamed(Head0, Name, Head) :-
     (   atom(Head0) -> Head = Name
     ;   compound_name_arguments(Head0, _, Args), compound_name_arguments(Head, Name, Args)
     ).
 
-predicate_named(Module0:Spec0, Module, Head) :-
-    strip_module(Module0:Spec0, Module, Spec),
-    (   var(Spec) -> instantiation_error(Spec)
-    ;   Spec = Name/Arity
-    ->  must_be(callable, Name), must_be(nonneg, Arity), functor(Head, Name, Arity)
-    ;   callable(Spec) -> Head = Spec
-    ;   type_error(predicate_indicator, Spec)
-    ).
-
-/* A given head can also come from a module that this one inherits from. */
+/* A given head can also come from a module that this one inherits from, or
+ * from a library that is loaded when it is called. */
 current_predicate(Name, Module0:Spec) :-
     (   nonvar(Spec), Spec = Module:Head -> true ; Module = Module0, Head = Spec   ),
     (   nonvar(Module), nonvar(Spec), Spec = _:Inner, nonvar(Inner), Inner = _:_
     ->  current_predicate(Name, Spec)
     ;   nonvar(Head)
-    ->  callable(Head), functor(Head, Name, Arity), current_predicate(Module:Name/Arity)
+    ->  callable(Head), named(Head, Name, Arity),
+        (   var(Module) -> current_predicate(Module:Name/Arity)
+        ;   current_predicate(Module:Name/Arity) -> true
+        ;   predicate_property(Module:Head, visible)
+        )
     ;   ( var(Name) ; atom(Name) ), !,
         current_predicate(Module:Name/Arity), functor(Head, Name, Arity),
         ( Module == system -> true ; \+ predicate_property(Module:Head, built_in) )
     ).
+
+/* rule(:Head, -Rule), rule(:Head, -Rule, ?Reference): a clause as it was
+ * written: Head for a fact, Head :- Body, Head => Body or Head, Guard => Body.
+ * Without a reference Head only selects the clauses. */
+rule(Head, Rule) :- rule(Head, Rule, _, '$rule'/2).
+rule(Head, Rule, Reference) :- rule(Head, Rule, Reference, '$rule'/3).
+
+rule(Spec, Rule, Reference, Context) :-
+    strip_module(Spec, Module0, Head0),
+    (   var(Reference)
+    ->  (   var(Head0) -> refuse(instantiation_error, Context)
+        ;   Head0 == [] -> fail
+        ;   \+ callable(Head0) -> refuse(type_error(callable, Head0), Context)
+        ;   named(Head0, Name, Arity), functor(Head, Name, Arity), copy_term_nat(Head0, Selector),
+            catch(clause(Module0:Selector, _, Reference), error(Formal, _), refuse(Formal, Context))
+        ),
+        clause_property(Reference, predicate(Module:_))
+    ;   nonvar(Head0), Head0 = Module:Head, var(Module)
+    ->  catch(clause_property(Reference, predicate(Module:_)), error(Formal, _), refuse(Formal, Context))
+    ;   Module = Module0, Head = Head0
+    ),
+    catch(clause(Module:Head, Body, Reference), error(Formal, _), refuse(Formal, Context)),
+    (   predicate_property(Module:Head, ssu) -> matching(Reference, Head, Body, Rule0)
+    ;   Body == true -> Rule0 = Head
+    ;   Rule0 = (Head :- Body)
+    ),
+    Rule = Rule0.
+
+named(Head, Name, Arity) :-
+    (   atom(Head) -> Name = Head, Arity = 0 ; compound_name_arity(Head, Name, Arity)   ).
+
+refuse(Formal, Context) :- throw(error(Formal, context(system:Context, _))).
+
+/* A guard is stored as the goals before a cut. */
+matching(Reference, Head, Body, Rule) :-
+    '$clause_neck'(Reference, Neck),
+    (   Neck == (?=>), guarded(Body, Guard, Goals) -> Rule = (Head, Guard => Goals)
+    ;   Rule =.. [Neck, Head, Body]
+    ).
+guarded((Guard, !, Goals), Guard, Goals) :- !.
+guarded((Goal, Body), (Goal, Guard), Goals) :- guarded(Body, Guard, Goals).
 
 apply(Goal0, Extra) :-
     strip_module(Goal0, Module, Goal1),

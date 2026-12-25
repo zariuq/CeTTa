@@ -1819,7 +1819,7 @@ static bool library_root_has_lib_dir(const char *root) {
            stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static bool library_resolve_exec_path(const char *argv0, char resolved[PATH_MAX]) {
+bool cetta_library_resolve_exec_path(const char *argv0, char *resolved) {
     const char *search = getenv("PATH");
     if (strchr(argv0, '/') || !search)
         return realpath(argv0, resolved) != NULL;
@@ -1853,7 +1853,7 @@ bool cetta_library_root_for_exec_path(const char *argv0,
     if (!output || output_size == 0u)
         return false;
     output[0] = '\0';
-    if (!argv0 || !*argv0 || !library_resolve_exec_path(argv0, resolved))
+    if (!argv0 || !*argv0 || !cetta_library_resolve_exec_path(argv0, resolved))
         return false;
     slash = strrchr(resolved, '/');
     if (!slash)
@@ -3022,8 +3022,8 @@ static pid_t library_spawn_captured(const char *name, char *argv[],
         free(env);
         return -1;
     }
-    pid_t pid = cetta_proc_start(program, argv, env, cwd, -1,
-                                 output[1], output[1], report[1]);
+    pid_t pid = cetta_proc_start(program, argv, env, cwd, -1, output[1],
+                                 output[1], report[1], CETTA_PROC_SAME_GROUP);
     free(env);
     close(output[1]);
     close(report[1]);

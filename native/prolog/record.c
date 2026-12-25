@@ -202,7 +202,7 @@ static unsigned octet(RecordInput *r) {
         return 0;
     }
     --r->left;
-    int c = r->stream ? pl_get_code(r->stream) : *r->text ? pl_code(&r->text) : EOF;
+    int c = r->stream ? pl_get(r->stream) : *r->text ? pl_code(&r->text) : EOF;
     if (c < 0 || c > 255) {
         r->bad = true;
         return 0;
@@ -422,14 +422,8 @@ bool pl_record(Pl *p, Term *term, Term *data, Stream *stream, bool reading) {
     Bytes parts[2] = {0};
     bool ok = encode(p, term, &parts[0], &parts[1]);
     if (ok && stream) {
-        for (size_t i = 0; i < 2; ++i) {
-            size_t n = fwrite(parts[i].data, 1, parts[i].size, stream->file);
-            stream->written += n;
-            if (n != parts[i].size) {
-                ok = pl_error(p, "system_error", NULL, NULL);
-                break;
-            }
-        }
+        for (size_t i = 0; ok && i < 2; ++i)
+            ok = pl_put_raw(p, stream, parts[i].data, parts[i].size);
     } else if (ok) {
         Bytes out = {0};
         for (size_t i = 0; i < 2; ++i)

@@ -1,14 +1,18 @@
 :- module(gensym, [gensym/2, reset_gensym/0, reset_gensym/1]).
-:- dynamic sequence/2.
+
+/* The counter of a base is the flag $gs_BASE, where a program can look at it,
+ * set it and put it back. */
 
 gensym(Base, Atom) :-
-    must_be(atom, Base),
-    with_mutex(gensym, next_number(Base,Number)),
-    atomic_list_concat([Base,Number], Atom).
+    atom_concat('$gs_', Base, Counter),
+    flag(Counter, Last, Last + 1),
+    Number is Last + 1,
+    atom_concat(Base, Number, Atom).
 
-next_number(Base,Number) :-
-    ( retract(gensym:sequence(Base,Prev)) -> Number is Prev+1 ; Number = 1 ),
-    assertz(gensym:sequence(Base,Number)).
-reset_gensym :- with_mutex(gensym, retractall(gensym:sequence(_,_))).
 reset_gensym(Base) :-
-    must_be(atom, Base), with_mutex(gensym, retractall(gensym:sequence(Base,_))).
+    atom_concat('$gs_', Base, Counter),
+    flag(Counter, _, 0).
+
+reset_gensym :-
+    forall(( current_flag(Counter), atom(Counter), sub_atom(Counter, 0, _, _, '$gs_') ),
+           flag(Counter, _, 0)).

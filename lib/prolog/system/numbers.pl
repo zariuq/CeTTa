@@ -63,14 +63,14 @@ bounded_number(Low, High, X) :-
 set_random(Option) :- var(Option), !, instantiation_error(Option).
 set_random(seed(Seed)) :- !,
     ( var(Seed) -> instantiation_error(Seed)
-    ; Seed == random -> '$host_service'(new_random_state)
-    ; integer(Seed) -> State is Seed mod (1 << 63), '$host_service'(set_random_state(State))
+    ; Seed == random -> '$new_random_state'
+    ; integer(Seed) -> State is Seed mod (1 << 63), '$set_random_state'(State)
     ; type_error(seed, Seed) ).
 set_random(state(State)) :- !,
     ( var(State) -> instantiation_error(State)
-    ; integer(State) -> '$host_service'(set_random_state(State))
+    ; integer(State) -> '$set_random_state'(State)
     ; type_error(state, State) ).
 set_random(Option) :- compound(Option), !, domain_error(random_option, Option).
 set_random(Option) :- type_error(random_option, Option).
 
-random_property(state(State)) :- '$host_service'(random_state(State)).
+random_property(state(State)) :- '$random_state'(State).

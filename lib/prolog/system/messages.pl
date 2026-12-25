@@ -2,17 +2,18 @@
  * hooks of the program can take these over. Otherwise they are printed, every
  * line behind the prefix of the kind of the message. */
 :- module('$messages', [print_message/2, print_message_lines/3, message_to_string/2,
-                        translate_message//1, (version)/0, (version)/1]).
+                        translate_message//1, '$definition'//1, (version)/0, (version)/1]).
 :- autoload(library(error)).
 :- multifile prolog:message//1, prolog:error_message//1, prolog:message_context//1,
              prolog:message_location//1, prolog:message_action/2,
              prolog:message_prefix_hook/2, prolog:message_line_element/2.
 :- dynamic version_message/1.
-:- public predicate_reference//1.
+:- public predicate_reference//1, swi_location//1, prolog_message//1, term_message//1,
+          current_theme/1.
 
 print_message(Kind, Term) :-
     (   var(Kind) -> instantiation_error(Kind)
-    ;   ( atom(Kind) ; Kind = debug(_) ) -> true
+    ;   ( atom(Kind) ; Kind == [] ; Kind = debug(_) ) -> true
     ;   type_error(atom, Kind)
     ),
     phrase(translate_message(Term), Lines),
@@ -31,6 +32,7 @@ printed(Kind, Lines) :-
     flush_output(user_output),  % what the program wrote before it comes first
     (   Lines == [] -> true
     ;   property(Kind, stream(Stream)) -> print_message_lines(Stream, kind(Kind), Lines)
+    ;   Kind == query -> print_message_lines(user_output, kind(Kind), Lines)
     ;   print_message_lines(user_error, kind(Kind), Lines)
     ),
     (   property(Kind, wait(Seconds)) -> sleep(Seconds) ; true   ),
@@ -69,10 +71,14 @@ print_message_lines(Stream, Prefix, Lines) :-
     with_colors(Stream),
     elements(Lines, First, Next, Context, Elements, Rest),
     (   nonvar(Kind)
-    ->  All = [begin(Kind, Context)|Elements], Rest = [end(Context)]
+    ->  class(Kind, Class), All = [begin(Class, Context)|Elements], Rest = [end(Context)]
     ;   All = Elements, Rest = []
     ),
     put_elements(All, Stream).
+
+/* What a prompt says of an answer has the class of this answer. */
+class(query, Class) :- nb_current('$answer_class', Class), !.
+class(Kind, Kind).
 
 /* On a terminal a library gives messages their colours. */
 with_colors(Stream) :-
@@ -212,15 +218,29 @@ atomic_concat(X, Y, Z) :- atomic_list_concat([X, Y], Z).
 translate_message(Term) --> { var(Term) }, !, unknown(Term).
 translate_message(Term) --> prolog:message(Term), !.
 translate_message(Term) --> message(Term), !.
+translate_message(Term) --> '$prompt_message'(Term), !.
 translate_message(Term) --> unknown(Term).
 
 unknown(Term) --> [ 'Unknown message: ~p'-[Term] ].
+
+/* Parts of messages by the names that the libraries of SWI-Prolog use. */
+swi_location(Context) --> place(Context), caller(_, Context).
+
+prolog_message(Term) -->
+    { nonvar(Term), \+ ( Term = error(_, _) ; Term = format(_, _) ; Term = unwind(_) ) },
+    message(Term).
+
+term_message(Term) --> error_text(Term).
+
+current_theme(Theme) :- '$current_theme'(Theme).
 
 message(error(Formal, Context)) -->
     { nonvar(Formal) }, !,
     place(Context), caller(Formal, Context), error_text(Formal), remark(Context).
 message(format(Format, Args)) --> [ Format-Args ].
 message(goal_failed(What, Goal)) --> [ 'Goal (~w) failed: ~p'-[What, Goal] ].
+message(no_current_module(Module)) --> [ '~w is not a current module (created)'-[Module] ].
+message(autoload(disabled(Count))) --> [ 'Disabled autoloading (loaded ~D files)'-[Count] ].
 message(init_goal_failed(What, @(Goal, At))) -->
     [ url(At) ],
     (   { What == failed } -> [ ': ~p: false'-[Goal] ]
@@ -239,7 +259,7 @@ message(unhandled_exception(Ball)) --> { nonvar(Ball) }, !,
     [ 'Unhandled exception: ' ], translate_message(Ball).
 message(initialization_exception(Ball)) -->
     [ 'Prolog initialisation failed:', nl ], translate_message(Ball).
-message(unwind(Term)) --> { nonvar(Term) }, unwinding(Term).
+message(unwind(Term)) --> unwinding(Term).
 message(singletons(_, Names)) --> [ 'Singleton variables: ~w'-[Names] ].
 message(compiler_warnings(_, _)) --> [].
 message(discontiguous(PI, Current)) -->
@@ -247,13 +267,16 @@ message(discontiguous(PI, Current)) -->
     [ 'Current predicate: ' ], predicate_reference(Current), [ nl ],
     [ 'Use ', ansi(code, ':- discontiguous ~p.', [PI]), ' to suppress this message' ].
 message(redefined_procedure(Kind, PI)) -->
-    [ 'Redefined ~w procedure '-[Kind] ], predicate_reference(PI).
+    [ 'Redefined ~w procedure '-[Kind] ], predicate_reference(PI),
+    place_of(PI, 'Previously defined at ').
 message(import_private(Into, PI)) -->
     [ 'import/1: ' ], predicate_reference(PI),
     [ ' is not exported (still imported into ~q)'-[Into] ].
 message(ignored_weak_import(Into, From:PI)) -->
     [ 'Local definition of ', ansi(code, '~q', [Into:PI]),
       ' overrides weak import from ~q'-[From] ].
+message(no_exported_op(Module, Operator)) -->
+    [ 'Operator ~q:~q is not exported (still defined)'-[Module, Operator] ].
 message(undefined_export(Module, PI)) -->
     [ 'Exported procedure ', ansi(code, '~q', [Module:PI]), ' is not defined' ].
 message(prolog_flag_invalid_preset(Flag, Value, _, Default)) -->
@@ -265,25 +288,30 @@ message(version(cetta)) --> [ 'CeTTa Prolog, with the predicates of SWI-Prolog '
 message(version) -->
     { current_prolog_flag(version_data, swi(Major, Minor, Patch, _)) },
     [ '~w.~w.~w'-[Major, Minor, Patch] ].
+message(decl_no_effect(Declaration)) -->
+    [ 'Deprecated declaration has no effect: ~p'-[Declaration] ].
 message(halt) --> [ halt ].
 message(assertion_failed(Goal)) --> [ 'Assertion failed: ~p'-[Goal] ].
 
-unwinding(abort) --> [ 'Execution Aborted' ].
-unwinding(halt(_)) --> [].
-unwinding(thread_exit(Term)) --> [ 'Invalid thread_exit/1.  Payload: ~p'-[Term] ].
+unwinding(Term) --> { var(Term) }, !, [ 'Unknown unwind message: ~p'-[Term] ].
+unwinding(abort) --> !, [ 'Execution Aborted' ].
+unwinding(halt(_)) --> !, [].
+unwinding(thread_exit(Term)) --> !, [ 'Invalid thread_exit/1.  Payload: ~p'-[Term] ].
+unwinding(Term) --> [ 'Unknown "unwind" exception: ~p'-[Term] ].
 
 /* An error starts with the place of the text or with the predicate, and what
  * its context adds comes last. */
 place(Context) --> { var(Context) }, !.
 place(Context) --> prolog:message_location(Context), !.
 place(file(File, Line, LinePos, _)) --> !,
-    (   { LinePos >= 0 } -> { Column is LinePos+1 }, [ url(File:Line:Column) ]
+    (   { integer(LinePos), LinePos >= 0 } -> { Column is LinePos+1 }, [ url(File:Line:Column) ]
     ;   [ url(File:Line) ]
     ),
     [ ': ' ].
 place(stream(Stream, Line, LinePos, _)) --> !,
     { Column is LinePos+1 },
     [ 'Stream ~w:~d:~d '-[Stream, Line, Column] ].
+place(autoload(Place)) --> !, [ url(Place), ': ', nl, '  ' ].
 place(_) --> [].
 
 caller(_, Context) --> { nonvar(Context), Context = context(PI, _), nonvar(PI) }, !,
@@ -292,25 +320,93 @@ caller(_, _) --> [].
 
 remark(Context) --> { var(Context) }, !.
 remark(Context) --> prolog:message_context(Context), !.
-remark(context(_, Text)) --> { nonvar(Text) }, !, [ ' (~w)'-[Text] ].
+remark(context(_, Text)) --> { nonvar(Text) }, !,
+    (   { Text = already_from(Module) } -> [ ' (already imported from ~q)'-[Module] ]
+    ;   [ ' (~w)'-[Text] ]
+    ).
 remark(string(Text, At)) --> !,
     { sub_string(Text, 0, At, After, Before), sub_string(Text, At, After, 0, Rest) },
     [ nl, '~w'-[Before], nl, '** here **', nl, '~w'-[Rest] ].
+remark(file_search(Used)) --> !, [ nl, '    Used alias expansions:', nl ], expansions(Used).
 remark(_) --> [].
 
-/* A predicate is named without the module when every module sees it. */
-predicate_reference(Spec) -->
-    { plain_indicator(Spec, PI), ( ground(PI) -> Format = '~q' ; Format = '~p' ) },
-    [ ansi(code, Format, [PI]) ].
+expansions([]) --> [].
+expansions([Alias=Expansion|Used]) -->
+    [ '        file_search_path(~p, ~p)'-[Alias, Expansion], nl ], expansions(Used).
 
-plain_indicator(Spec, Spec) :- var(Spec), !.
-plain_indicator(Module:Spec, PI) :- !,
-    plain_indicator(Spec, Plain),
-    (   ( Module == user ; Module == system ) -> PI = Plain ; PI = Module:Plain   ).
-plain_indicator(Name/Arity, Name/Arity) :- !.
-plain_indicator(Name//Arity, Name//Arity) :- !.
-plain_indicator(Head, Name/Arity) :- callable(Head), !, functor(Head, Name, Arity).
-plain_indicator(Spec, Spec).
+/* A predicate is named without the module when every module sees it. The name
+ * leads to the place of its clauses. */
+predicate_reference(Spec) -->
+    { spelled(Spec, user, Module, PI, Head),
+      (   ( Module == user ; Module == system ) -> Name = PI ; Name = Module:PI   ),
+      (   ground(Name) -> Format = '~q' ; Format = '~p'   ),
+      Label = ansi(code, Format, [Name]) },
+    (   { written_at(Module, Head, Place) } -> [ url(Place, Label) ] ; [ Label ]   ).
+
+/* spelled(+Spec, +Default, -Module, -PI, -Head): what a head or an indicator
+ * says about a predicate. */
+spelled(Spec, Module, Module, Spec, _) :- var(Spec), !.
+spelled(Outer:Spec, _, Module, PI, Head) :- !, spelled(Spec, Outer, Module, PI, Head).
+spelled(Name/Arity, Module, Module, Name/Arity, Head) :- !, head_of(Name, Arity, 0, Head).
+spelled(Name//Arity, Module, Module, Name//Arity, Head) :- !, head_of(Name, Arity, 2, Head).
+spelled(Head, Module, Module, PI, Head) :- callable(Head), !,
+    functor(Head, Name, Arity),
+    (   atom(Module), predicate_property(Module:Head, non_terminal)
+    ->  Count is Arity-2, PI = Name//Count
+    ;   PI = Name/Arity
+    ).
+spelled(Spec, Module, Module, Spec, _).
+
+indicator(Spec, PI) :- nonvar(Spec), ( Spec = _:Inner -> indicator(Inner, PI) ; Spec = _/_, PI = Spec ).
+
+head_of(Name, Count, More, Head) :-
+    (   atom(Name), integer(Count), between(0, 1024, Count)
+    ->  Arity is Count+More, functor(Head, Name, Arity)
+    ;   true
+    ).
+
+written_at(Module, Head, File:Line) :-
+    atom(Module), nonvar(Head),
+    predicate_property(Module:Head, file(File)), predicate_property(Module:Head, line_count(Line)).
+
+place_of(Spec, Before) -->
+    { spelled(Spec, user, Module, _, Head), written_at(Module, Head, Place) }, !,
+    [ nl, Before, url(Place) ].
+place_of(_, _) --> [].
+
+/* '$definition'(+Head): a predicate and where it comes from. */
+'$definition'(Head) -->
+    { origin(Head, Origin, Text) },
+    predicate_reference(Head), [ ansi(predicate(Origin), ' [~w]', [Text]) ].
+
+origin(Head, iso, 'ISO') :- predicate_property(Head, iso), !.
+origin(Head, built_in, 'built-in') :- predicate_property(Head, built_in), !.
+origin(Head, library(Name), library(Name)) :-
+    predicate_property(Head, file(File)), '$library_directory'(Directory),
+    atom_concat(Directory, Rest, File), file_name_extension(Name, pl, Rest), !.
+origin(Head, module(Module), Module) :- predicate_property(Head, imported_from(Module)), !.
+origin(_, user, user).
+
+/* What helps somebody who has called a predicate that does not exist. */
+advice((^)/2, _) --> !,
+    [ nl, '  ^/2 can only appear as the 2nd argument of setof/3 and bagof/3' ].
+advice(Name/Arity, user) --> { only_in_files(Name, Arity, Text) }, !,
+    [ nl, '  ', Text, nl,
+      '  See FAQ at ', url('https://www.swi-prolog.org/FAQ/ToplevelMode.html') ].
+advice(Name/_, Module) -->
+    { atom(Name), atom(Module),
+      findall(Head, dwim_predicate(Module:Name, Head), Heads), Heads \== [] }, !,
+    [ nl, '  However, there are definitions for:', nl ], definitions(Heads).
+advice(_, _) --> [].
+
+only_in_files(Name, Arity, Text) :- nonvar(Name), integer(Arity), belongs(Name, Arity, Text).
+belongs(?-, 1, '?- is the Prolog prompt').
+belongs(:-, 1, 'Directives must be loaded from a file').
+belongs(:-, 2, 'Rules must be loaded from a file').
+belongs(=>, 2, 'Rules must be loaded from a file').
+
+definitions([]) --> [].
+definitions([Head|Heads]) --> [ '        ' ], '$definition'(Head), [ nl ], definitions(Heads).
 
 error_text(Formal) --> prolog:error_message(Formal), !.
 error_text(Formal) --> { nonvar(Formal) }, formal(Formal), !.
@@ -318,6 +414,8 @@ error_text(Formal) --> [ 'Unknown error term: ~p'-[Formal] ].
 
 formal(instantiation_error) --> [ 'Arguments are not sufficiently instantiated' ].
 formal(uninstantiation_error(X)) --> [ 'Uninstantiated argument expected, found ~p'-[X] ].
+formal(occurs_check(V, T)) -->
+    [ 'Cannot unify ~p with ~p: would create an infinite tree'-[V, T] ].
 formal(type_error(evaluable, X)) --> !, [ 'Arithmetic: `~p\' is not a function'-[X] ].
 formal(type_error(free_of_attvar, X)) --> !,
     [ 'Type error: `~W\' contains attributed variables'-
@@ -332,12 +430,9 @@ formal(domain_error(Domain, X)) -->
     ;   [ '`~w\''-[Domain] ]
     ),
     [ ' expected, found `~p\''-[X] ].
-formal(existence_error(procedure, PI)) --> !,
-    [ 'Unknown procedure: ' ], predicate_reference(PI),
-    (   { nonvar(PI), PI = _:Plain, Plain == (^)/2 ; PI == (^)/2 }
-    ->  [ nl, '  ^/2 can only appear as the 2nd argument of setof/3 and bagof/3' ]
-    ;   []
-    ).
+formal(existence_error(procedure, Spec)) -->
+    { indicator(Spec, PI), spelled(Spec, user, Module, _, _) }, !,
+    [ 'Unknown procedure: ' ], predicate_reference(Spec), advice(PI, Module).
 formal(existence_error(matching_rule, Goal)) --> !, [ 'No rule matches ~p'-[Goal] ].
 formal(existence_error(Kind, X)) --> [ '~w `~p\' does not exist'-[Kind, X] ].
 formal(existence_error(Kind, X, Among)) -->
@@ -354,6 +449,9 @@ formal(representation_error(What)) -->
           [X, [max_depth(10), max_text(100), portray(true), quoted(true), numbervars(true)], As] ]
     ;   [ 'Cannot represent due to `~w\''-[What] ]
     ).
+formal(autoload(no_file(File))) --> [ ansi(code, '~p', [File]), ': No such file' ].
+formal(loop_error(File)) -->
+    [ 'File search: too many levels of indirections on: ~p'-[File] ].
 formal(resource_error(Resource)) --> [ 'Not enough resources: ~w'-[Resource] ].
 formal(evaluation_error(What)) --> [ 'Arithmetic: evaluation error: `~p\''-[What] ].
 formal(syntax_error(What)) --> [ 'Syntax error: ' ], syntax_error(What).
@@ -378,8 +476,15 @@ formal(conditional_compilation_error(no_if, Directive)) -->
 formal(conditional_compilation_error(unterminated, At)) -->
     [ 'Unterminated conditional compilation from '-[], url(At) ].
 
+refused(procedure, assert, X) -->
+    { spelled(X, user, Module, _, Head), atom(Module), nonvar(Head),
+      predicate_property(Module:Head, ssu) },
+    predicate_reference(X),
+    [ ': an SSU (Head => Body) predicate cannot have normal Prolog clauses' ].
+refused(procedure, Action, X) --> { nonvar(Action), Action = import_into(Module) },
+    [ 'No permission to import ' ], predicate_reference(X), [ ' into ~q'-[Module] ].
 refused(static_procedure, Action, X) -->
-    [ 'No permission to ~w static procedure '-[Action] ], predicate_reference(X).
+    [ 'No permission to ~w static procedure '-[Action] ], predicate_reference(X), place_of(X, 'Defined at ').
 refused(built_in_procedure, Action, X) -->
     [ 'No permission to ~w built-in predicate '-[Action] ], predicate_reference(X),
     [ nl, 'Use :- redefine_system_predicate(+Head) if redefinition is intended' ].
@@ -432,9 +537,16 @@ sort_of(X, compound) :- compound(X).
 syntax_error(What) --> { nonvar(What), syntax_text(What, Text) }, !, [ Text ].
 syntax_error(undefined_char_escape(X)) --> !,
     [ 'Unknown character escape in quoted atom or string: `\\~w\''-[X] ].
+syntax_error(end_of_file_in_quoted(Quote)) --> { quoted_with(Quote, What) }, !,
+    [ 'End of file in quoted ~w'-[What] ].
+syntax_error(punct(Before, After)) --> !, [ 'Unexpected `~w\' before `~w\''-[Before, After] ].
 syntax_error(What) --> { compound(What), What =.. [Expected, Found] }, !,
     [ '~w expected, found '-[Expected], ansi(code, '"~w"', [Found]) ].
 syntax_error(What) --> [ '~w'-[What] ].
+
+quoted_with('\'', atom).
+quoted_with('"', string).
+quoted_with('`', codes).
 
 syntax_text(end_of_clause, 'Unexpected end of clause').
 syntax_text(end_of_clause_expected, 'End of clause expected').
@@ -448,3 +560,4 @@ syntax_text(operator_clash, 'Operator priority clash').
 syntax_text(operator_expected, 'Operator expected').
 syntax_text(list_rest, 'Unexpected comma or bar in rest of list').
 syntax_text(long_string, 'String too long (see style_check/1)').
+syntax_text(long_atom, 'Atom too long (see style_check/1)').

@@ -1,39 +1,12 @@
-:- module(terms, [term_factorized/3, term_subsumer/3, variant/2, subsumes/2, subsumes_chk/2,
-                  same_functor/2, same_functor/3, same_functor/4, mapargs/3,
-                  mapsubterms/3, mapsubterms_var/3, foldsubterms/4, foldsubterms/5]).
+:- module(terms, [term_size/2, term_hash/2, term_hash/4, term_variables/3, cyclic_term/1,
+                  term_factorized/3, term_factorized/4, term_subsumer/3, variant/2,
+                  subsumes/2, subsumes_chk/2, same_functor/2, same_functor/3,
+                  same_functor/4, mapargs/3, mapsubterms/3, mapsubterms_var/3,
+                  foldsubterms/4, foldsubterms/5]).
 :- autoload(library(apply)).
 :- autoload(library(assoc)).
 :- meta_predicate mapargs(2,?,?), mapsubterms(2,?,?), mapsubterms_var(2,?,?),
                   foldsubterms(3,?,?,?), foldsubterms(4,?,?,?,?).
-
-% Install the reference before visiting the children. A back edge then
-% counts as another occurrence. Only repeated nodes need equations.
-term_factorized(Term, Skeleton, Substitution) :-
-    visit(Term, Ref, Nodes, Nodes, []),
-    equations(Nodes, Bindings),
-    Skeleton = Ref, Substitution = Bindings.
-
-visit(T, T, _, End, End) :- \+ compound(T), !.
-visit(T, Ref, Nodes, End, End) :- known(Nodes, T, Ref), !.
-visit(T, Ref, Nodes, [node(T,Ref,Value,_)|Here], End) :-
-    T =.. [F|Args],
-    children(Args, Images, Nodes, Here, End),
-    Value =.. [F|Images].
-
-known(Nodes, T, Ref) :-
-    nonvar(Nodes), Nodes = [node(X,R,_,Used)|Rest],
-    ( T == X -> Used = repeated, Ref = R ; known(Rest, T, Ref) ).
-
-children([], [], _, End, End).
-children([X|Xs], [Y|Ys], Nodes, Here, End) :-
-    visit(X, Y, Nodes, Here, Next),
-    children(Xs, Ys, Nodes, Next, End).
-
-equations([], []).
-equations([node(_,Ref,Value,Used)|Nodes], Equations) :-
-    ( var(Used) -> Ref = Value, Rest = Equations
-    ; Equations = [Ref=Value|Rest] ),
-    equations(Nodes, Rest).
 
 variant(X, Y) :- X =@= Y.
 subsumes_chk(General, Special) :- subsumes_term(General, Special).

@@ -4197,9 +4197,8 @@ static int cetta_main(int argc, char **argv) {
             if (prolog_arg_start < argc && !strcmp(argv[prolog_arg_start], "--"))
                 ++prolog_arg_start;
         }
-        int rc = cetta_prolog_cli(argv[0], filename, inline_text, prolog_query, repl_mode,
-                                  fuel_override, profile->id, argc - prolog_arg_start,
-                                  argv + prolog_arg_start);
+        int rc = cetta_prolog_cli(argc, argv, prolog_arg_start, filename, inline_text,
+                                  prolog_query, repl_mode, fuel_override, profile->id);
         free(inline_buf);
         return rc;
     }

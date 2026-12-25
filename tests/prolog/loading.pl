@@ -162,4 +162,147 @@ law((open_string("st(1). st(2).", S), load_files(user:from_stream, [stream(S), s
 law((file('c1.pl', ["c1(1)."]), path('c1.pl', P), G = (consult(P), c1(X)), call(G)), X, [1]).
 law((file('ld.pl', ["#!/usr/bin/env swipl", "hash(1)."]), load('ld.pl'), hash(X)), X, [1]).
 
+% Where files are. An alias has places, and user:file_search_path/2 names them.
+:- multifile user:file_search_path/2, user:library_directory/1.
+:- dynamic user:file_search_path/2, user:library_directory/1.
+directory(Name) :- path(Name, P), ( exists_directory(P) -> true ; make_directory(P) ).
+module_file(Name, Module, Predicate, Value) :-
+    format(string(Header), ":- module(~q, [~q/1]).", [Module, Predicate]), format(string(Fact), "~q(~q).", [Predicate, Value]),
+    file(Name, [Header, Fact]).
+:- directory(sub), directory('sub/deep'), directory(other),
+    module_file('sub/first.pl', first_of_sub, sub1, sub), module_file('other/first.pl', first_of_other, other1, other),
+    module_file('sub/deep/second.pl', second_of_deep, deep2, deep), module_file('sub/third.pl', third_of_sub, sub3, sub),
+    module_file('sub/ordsets.pl', no_ordsets, no_ordsets, sub), module_file('sub/heaps.pl', no_heaps, no_heaps, sub),
+    module_file('sub/fourth.pl', fourth_of_sub, sub4, sub),
+    module_file('sub/fifth.pl', fifth_of_sub, sub5, sub), file('sub/plain.pl', ["plain(1)."]), file('sub/part.pl', ["part(2)."]).
+user:file_search_path(mine, D) :- path(sub, D).
+user:file_search_path(inner, mine(deep)).
+user:file_search_path(both, D) :- path(sub, D).
+user:file_search_path(both, D) :- path(other, D).
+user:file_search_path(circle, circle(x)).
+answers(Goal, Lines, X, L) :- file('ask.pl', Lines), load('ask.pl'), findall(X, user:Goal, L).
+
+law(answers(sub1(X), [":- use_module(sub/first)."], X, L), L, [[sub]]).
+law(answers(plain(X), [":- ensure_loaded(sub/'plain.pl')."], X, L), L, [[1]]).
+law(answers(sub1(X), [":- use_module(mine(first))."], X, L), L, [[sub]]).
+law(answers(deep2(X), [":- use_module(mine(deep/second))."], X, L), L, [[deep]]).
+law(answers(deep2(X), [":- use_module(inner(second))."], X, L), L, [[deep]]).
+law(answers(part(X), [":- include(mine(part))."], X, L), L, [[2]]).
+law(answers(t1(X), ["t1(1).", ":- [mine(plain), mine(nosuch)].", "t1(2)."], X, L), L, [[1, 2]]).
+% The first of the places that has the file.
+law((user:use_module(both(first), []), findall(M, ( current_module(M), memberchk(M, [first_of_sub, first_of_other]) ), Ms)), Ms, [[first_of_sub]]).
+law(use_module(mine(first), [sub1/1 as name1]), x, [x]).
+law(user:use_module(nosuch(first)), x, raises(existence_error(source_sink, nosuch(first)))).
+law(user:use_module(mine(nosuch)), x, raises(existence_error(source_sink, mine(nosuch)))).
+law(user:use_module(circle(first)), x, raises(loop_error(circle(first)))).
+law(user:use_module(mine(first, second)), x, raises(existence_error(source_sink, mine(first, second)))).
+law(user:use_module(1), x, raises(type_error(string, 1))).
+law(user:use_module('a\000\b'), x, raises(representation_error(nul_terminated_string('a\000\b')))).
+law(user:load_files(mine(nosuch), [if(exists)]), x, [x]).
+law(user:[nosuch_file], x, raises(existence_error(source_sink, nosuch_file))).
+law(user:consult(17), x, raises(existence_error(source_sink, '17'))).
+law((exists_source(mine(first)), \+ exists_source(mine(nosuch))), x, [x]).
+
+% A place that a program puts before the others hides a library, one after them does not.
+law(( path(sub, D), assertz(user:file_search_path(library, D)), answers(ord_union([a], [b], X), [":- use_module(library(ordsets))."], X, L),
+      retract(user:file_search_path(library, D)) ), L, [[[a, b]]]).
+law(( path(sub, D), asserta(user:file_search_path(library, D)), answers(no_heaps(X), [":- use_module(library(heaps))."], X, L),
+      retract(user:file_search_path(library, D)) ), L, [[sub]]).
+law(( path(sub, D), assertz(user:library_directory(D)), answers(sub3(X), [":- use_module(library(third))."], X, L),
+      retract(user:library_directory(D)) ), L, [[sub]]).
+
+% The end of a text is the first sentence that a hook sees.
+law(( retractall(user:term_expansion(_, _)), clauses(["end1(1).", "term_expansion(end1(_), end1(2))."], end1(_), L), retractall(user:term_expansion(_, _)) ),
+    L, [[end1(1)]]).
+
+% What comes with the first call, from a file that an alias names.
+law(answers(ask4(X), [":- module(ask4, [ask4/1]).", ":- autoload(mine(fourth)).", "ask4(X) :- sub4(X)."], X, L), L, [[sub]]).
+law(answers(ask5(X), [":- module(ask5, [ask5/1]).", ":- autoload(mine(fifth), [sub5/1]).", "ask5(X) :- sub5(X)."], X, L), L, [[sub]]).
+law(( Lines = [":- module(ask6, [ask6/1]).", ":- autoload(library(gensym), [gensym/2]).", "ask6(X) :- gensym(ask6, X)."],
+      answers(ask6(X), Lines, X, L), answers(ask6(X), Lines, X, M) ), L-M, [[ask61]-[ask62]]).
+law(answers(ask7(X), [":- module(ask7, [ask7/1]).", ":- autoload(library(lists), [last/2]).", ":- autoload(library(gensym), [last/2]).",
+                      "ask7(X) :- last([1, 2], X)."], X, L), L, [[2]]).
+
+% One import that clashes does not keep the others away.
+giver(both1, [":- module(both1, [p1/1, q1/1]).", "p1(1).", "q1(1)."]).
+giver(both2, [":- module(both2, [r1/1, p1/1, s1/1]).", "p1(2).", "r1(2).", "s1(2)."]).
+taken(Module, Options, [A, B, C, D]) :-
+    forall(giver(File, Lines), file(File, Lines)), path(both1, P1), path(both2, P2),
+    load_files(Module:P1, [silent(true)]), load_files(Module:P2, [silent(true)|Options]),
+    Module:p1(A), Module:q1(B), Module:r1(C), Module:s1(D).
+law(taken(taker1, [], L), L, [[1, 1, 2, 2]]).
+law(taken(taker2, [imports([r1/1, p1/1, s1/1])], L), L, [[1, 1, 2, 2]]).
+law(taken(taker3, [imports(except([p1/1]))], L), L, [[1, 1, 2, 2]]).
+law((assertz(taker4:p1(0)), taken(taker4, [], L)), L, [[0, 1, 2, 2]]).
+law((assertz(taker5:p1(0)), taken(taker5, [imports([r1/1, p1/1, s1/1])], L)), L, [[0, 1, 2, 2]]).
+
+% What a program has asserted stays with what a text adds, if the text declares
+% the predicate first.
+law((assertz(user:ad1(own)), clauses([":- dynamic ad1/1.", "ad1(text)."], ad1(X), L0), msort(L0, L)), L, [[ad1(own), ad1(text)]]).
+law((assertz(user:ad2(own)), clauses([":- discontiguous ad2/1.", "ad2(text)."], ad2(X), L0), msort(L0, L)), L, [[ad2(own), ad2(text)]]).
+law((assertz(user:ad3(own)), clauses(["ad3(text)."], ad3(X), L)), L, [[ad3(text)]]).
+law((assertz(user:ad4(own)), clauses([":- dynamic ad4/1."], ad4(X), L)), L, [[ad4(own)]]).
+law((file('one.pl', [":- dynamic ad5/1.", "ad5(one)."]), load('one.pl'),
+     clauses([":- dynamic ad5/1.", "ad5(two)."], ad5(X), L)), L, [[ad5(two)]]).
+
+% What the system asks a program exists from the start.
+law(( member(P, [exception(_, _, _), expand_query(_, _, _, _), expand_answer(_, _), prolog_load_file(_, _), resource(_, _), resource(_, _, _),
+                 message_hook(_, _, _), portray(_)]), \+ ( predicate_property(user:P, (dynamic)), predicate_property(user:P, (multifile)), \+ clause(user:P, _) ) ),
+    P, []).
+law(( member(P, [prolog_list_goal(_), message_property(_, _)]), predicate_property(user:P, (multifile)), \+ predicate_property(user:P, (dynamic)), \+ user:P ), x, [x, x]).
+law((user:prolog_file_type(X, prolog), X \== qlf), X, [pl, prolog]).
+law((user:file_search_path(app_data, X)), X, [user_app_data('.'), common_app_data('.')]).
+law(once(clause(user:file_search_path(library, X), true)), X, [app_config(lib)]).
+
+
+% A module can export what the system defines. Whoever imports it has it already,
+% and it comes before what a program says about loading.
+law(answers((lent1(X), memberchk(Y, [a]), exists_source(library(lists))),
+            [":- module(lends, [exists_source/1, memberchk/2, plus/3, lent1/1]).", "lent1(1)."], X-Y, L), L, [[1-a]]).
+law(lends:memberchk(X, [b]), X, [b]).
+giver(redefines, [":- module(redefines, [exists_source/1, plus/3, own1/1]).", ":- redefine_system_predicate(plus(_, _, _)).",
+                  "exists_source(mine).", "plus(mine, mine, mine).", "own1(X) :- exists_source(X)."]).
+law((giver(redefines, Lines), file(redefines, Lines), path(redefines, P), takes:use_module(P), takes:exists_source(X), takes:plus(_, Y, _)),
+    X-Y, [mine-mine]).
+% A declaration that names them gives them to the file, one that does not leaves
+% them to the system.
+giver(redefines2, [":- module(redefines2, [memberchk/2, upcase_atom/2, exists_source/1, own2/1]).", ":- redefine_system_predicate(upcase_atom(_, _)).",
+                   ":- initialization(note(loaded), now).", "memberchk(_, mine).", "upcase_atom(_, mine).", "exists_source(mine).", "own2(mine)."]).
+using(Name, Declaration, L, Notes) :-
+    notes(_), forall(giver(File, Lines), file(File, Lines)),
+    format(string(Header), ":- module(~w, [use/4]).", [Name]),
+    answers(use(X, Y, Z, W), [Header, Declaration, "use(X, Y, Z, W) :- memberchk(a, X), upcase_atom(a, Y), findall(S, exists_source(S), Z), own2(W)."], X/Y/Z/W, L),
+    notes(Notes).
+law(using(uses1, ":- autoload(redefines2, [memberchk/2, upcase_atom/2, exists_source/1, own2/1]).", L, N), L-N, [[mine/mine/[mine]/mine]-[loaded]]).
+law(using(uses2, ":- autoload(redefines2, [upcase_atom/2, own2/1]).\n:- multifile exists_source/1.", L, _), L, [[[a|_]/mine/[]/mine]]).
+law(answers(lent2(X, Y), [":- module(lends2, [lent2/2]).", ":- autoload(redefines2).",
+                         "lent2(X, Y) :- memberchk(a, [Y]), exists_source(library(lists)), own2(X)."], X-Y, L), L, [[mine-a]]).
+giver(lends3, [":- module(lends3, [memberchk/2, own3/1]).", "own3(1)."]).
+law(( giver(lends3, Lines), file(lends3, Lines),
+      answers(lent3(X, Y), [":- module(lends4, [lent3/2]).", ":- autoload(lends3, [memberchk/2, own3/1]).",
+                            "lent3(X, Y) :- memberchk(a, [Y]), own3(X)."], X-Y, L) ), L, [[1-a]]).
+law(answers(memberchk(a, [X]), [":- autoload(library(lists), [memberchk/2])."], X, L), L, [[a]]).
+
+% A file can export a name that it does not define. It can still be asked about.
+law(( file('halfway.pl', [":- module(halfway, [present9/1, absent9/1]).", "present9(1)."]),
+      with([":- autoload(halfway, [present9/1, absent9/1])."], _),
+      findall(P, ( member(P, [defined, visible, imported_from(_), dynamic]), predicate_property(user:absent9(_), P) ), L),
+      ( current_predicate(absent9/1) -> C = yes ; C = no ), present9(X) ), L/C/X, [[imported_from(halfway)]/no/1]).
+
+% These flags hold for the text that sets them, and for what it loads.
+flags(L) :- findall(V, ( member(F, [generate_debug_info, xref, optimise]), current_prolog_flag(F, V) ), L).
+setting(S) :- S = ":- set_prolog_flag(generate_debug_info, false), set_prolog_flag(xref, true), set_prolog_flag(optimise, true).".
+law((setting(S), with([S, ":- flags(L), note(L)."], N), flags(L)), N-L, [[[false, true, true]]-[true, false, false]]).
+law((setting(S), file('inner.pl', [":- flags(L), note(L)."]), with([S, ":- include(inner).", ":- load(inner)."], N)), N,
+    [[[false, true, true], [false, false, true]]]).
+law((setting(S), file('inner.pl', [S]), with([":- include(inner).", ":- flags(L), note(L)."], N), flags(L)), N-L,
+    [[[false, true, true]]-[true, false, false]]).
+
+% A program's hooks see the program, not the libraries that it loads.
+law(( assertz((system:term_expansion(T, _) :- nonvar(T), T = (H --> _), note(H), fail)),
+      assertz((system:goal_expansion(G, _) :- must_be(callable, G), G = seen1(_), note(G), fail)),
+      with(["seen2 --> [].", "seen3 :- seen1(_).", ":- use_module(library(heaps)), use_module(library(gensym))."], L),
+      retractall(system:term_expansion(_, _)), retractall(system:goal_expansion(_, _)), list_to_heap([1-a], H), heap_size(H, N) ),
+    L-N, [[seen2, seen1(_)]-1]).
+
 :- initialization(( check_laws(loading), place(D), delete_directory_and_contents(D), halt )).

@@ -6,7 +6,6 @@
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(apply)).
-:- autoload(library(terms)).
 
 /* '$trie'(Id) stands for a table from terms to values, in which two keys are
  * the same one if they differ only in the names of their variables. Each entry

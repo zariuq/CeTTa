@@ -1,0 +1,194 @@
+% Goals that ask for memory in many places. refusal.c runs each case with
+% every one of its requests refused: it succeeds, or raises
+% resource_error(memory), and succeeds when it is asked again. The program
+% itself says whether the cases hold.
+:- use_module(library(lists)).
+:- use_module(library(process)).
+:- use_module(library(date)).
+:- use_module(library(sha)).
+:- use_module(library(heaps)).
+:- use_module(library(listing)).
+:- discontiguous case/1.
+:- dynamic((fact/1, fact/2, kept/1, made/1, made/2, gone/1, m1:body/1, loaded/1, text_file/1, promised_file/1, heard/1)).
+
+% a list, a deep term, and one whose parts are shared
+items(N, L) :- findall(I, between(1, N, I), L).
+deep(0, X, X) :- !.
+deep(N, X, T) :- M is N-1, deep(M, f(X, N), T).
+shared(0, X, X) :- !.
+shared(N, X, T) :- M is N-1, shared(M, h(X, X), T).
+% runs without its answers
+runs(G) :- \+ \+ G.
+clean(P) :- H =.. [P, _], retractall(H).
+plain(1).
+plain(2).
+hears(_).
+hears(_, _).
+
+% rules
+len([], N) => N = 0.
+len([_|T], N) => len(T, M), N is M+1.
+twice(X, X) => true.
+twice(_, _) => fail.
+pick(X, Y), member(Y, [1,2,3]), Y > X => true.
+pick(_, Y) => Y = 0.
+part(X, Y), X = f(Z, _), Z = f(_, _) => part(Z, Y).
+part(X, Y) => Y = X.
+case(rule) :- items(12, L), len(L, N), N == 12.
+case(rule_shared) :- shared(70, a, S), shared(70, a, T), twice(S, T).
+case(rule_guard) :- pick(1, Y), Y == 2, pick(3, Z), Z == 0.
+case(rule_pattern) :- deep(8, a, T), part(T, X), X = f(a, _).
+case(rule_error) :- catch(len(a, _), error(existence_error(matching_rule, G), _), true), G = len(_, _).
+case(rule_added) :-
+    retractall(made(_, _)), assertz('?=>'(made(X, Y), (X = f(Z, [a|T]), Y = g(Z), Z > 1, !, T = []))),
+    made(f(2, [a|L]), g(2)), L == [].
+case(rule_read) :- findall(H-B, ( H = pick(5, _), clause(H, B) ), L), length(L, 2).
+case(rule_removed) :- clean(gone), assertz((gone(1) => true)), retract((gone(1) => _)), \+ clause(gone(_), _).
+case(rule_listed) :- with_output_to(string(S), listing(part/2)), sub_string(S, _, _, _, "=>").
+
+% clauses: nested conjunctions, a body from another module, closed parts
+case(body) :-
+    retractall(m1:body(_)), assertz((m1:body(X) :- ((atom(X), true), ( true ; fail, true )), \+ fail)),
+    clause(m1:body(_), B), B = user:(_, _), m1:body(a).
+case(closed) :-
+    items(40, L), clean(fact), assertz(fact(L)), runs(fact(_)), fact(M), M == L, clause(fact(K), true), K == L.
+case(open) :- items(40, L), retractall(fact(_, _)), assertz(fact(X, [X|L])), fact(1, [Y|_]), Y == 1.
+case(control) :-
+    G = ( member(X, [1,2,3]), ( X =:= 2 -> true ; fail ) ; X = 4 ), findall(X, G, L), L == [2,4].
+
+% texts
+case(codes) :- atom_codes(abc, L), atom_codes(A, L), A == abc, number_codes(N, "12.5"), N =:= 12.5.
+case(split) :- split_string("/home//jan///nice/path", "/", " ", L), length(L, 8).
+case(joined) :- atomic_list_concat([a,1,"b",2.5], '-', A), atomic_list_concat(L, '-', A), length(L, 4).
+case(pieces) :- findall(X, sub_atom(abcde, _, 2, _, X), L), L == [ab,bc,cd,de].
+long(S, 0, S) :- !.
+long(S0, N, S) :- string_concat(S0, S0, S1), M is N-1, long(S1, M, S).
+case(places) :- long("aé", 13, S), string_code(9000, S, C), C == 0'é, sub_string(S, 12000, 2, _, T), T == "aé".
+case(cases) :- upcase_atom('straße ü', A), string_upper("ab", S), string_lower(S, T), T == "ab", atom_length(A, 8).
+case(read) :- term_to_atom(T, 'f(X,Y,X,"s",[1,2|Z])'), T = f(_,_,_,_,_), term_string(U, "a+b"), U == a+b.
+case(written) :- format(string(S), "~w ~q ~a ~d ~2f ~e~t~30|~s", [f(X,Y,X), 'A b', c, 12345, 2.5, 1.0, "xyz"]), string(S), Y = 1.
+
+% terms
+case(lists) :- length(L, 20), items(20, M), L = M, msort(M, K), sort(0, @>=, K, [20|_]), length(K, 20).
+case(taken_apart) :- items(20, L), T =.. [f|L], functor(T, f, 20), T =.. [_|M], M == L.
+case(copied) :- shared(30, X, T), copy_term(T-X, U-Y), Y = 1, term_variables(U, []), T \== U.
+case(waiting) :- freeze(X, true), when(ground(Y-X), Z = 1), copy_term(X-Y, C, Gs), C = _-_, Gs = [_|_], X = 1, Y = 2, Z == 1.
+case(numbered) :- deep(6, _, T), numbervars(T, 0, 1), term_to_atom(T, A), atom(A).
+case(cells) :- deep(20, X, T), term_size(T, N), N > 0, term_singletons(T, [Y]), X == Y, term_hash(a(b), H), integer(H).
+case(sorted) :- keysort([c-1,a-2,b-3,a-4], L), L = [a-2,a-4,b-3,c-1], predsort([O,A,B]>>compare(O,A,B), [c,b,a,b], [a,b,c]).
+case(grouped) :- setof(X-Y, member(X-Y, [2-a,1-b,2-a,1-a]), L), L == [1-a,1-b,2-a], bagof(X, Y^member(X-Y, [1-a,2-b]), [1,2]).
+case(dict) :- X = _{a:1, b:"two"}, get_dict(a, X, 1), dict_pairs(X, _, [a-_,b-_]).
+case(cyclic) :- X = f(X, Y), Y = g(X), copy_term(X, Z), Z = f(_, _), cyclic_term(Z).
+case(assigned) :- atom_codes(abc, L), setarg(1, L, 0'x), atom_codes(xbc, L), T = f(L), nb_setarg(1, T, done), T == f(done).
+
+% numbers
+case(numbers) :-
+    X is 7**77 mod 10**20, Y is X rdiv 3, Z is tan(0.5) + max(1, 2.0), succ(P, 10), plus(1, Q, 5),
+    Y > 0, Z > 2, P-Q == 9-4.
+case(counted) :- findall(X, ( between(18446744073709551610, 18446744073709551615, X) ), L), length(L, 6).
+case(flag) :- flag(refused, _, 1), flag(refused, N, N+1), N == 1.
+
+% questions
+case(operators) :-
+    op(700, xfx, ===>), findall(P-T, current_op(P, T, ===>), L), L == [700-xfx], op(0, xfx, ===>), X = [op(200, xfy, ^)], op(200, xfy, ^), X = [_].
+case(flags) :-
+    create_prolog_flag(refused_flag, f(1), [type(term)]), current_prolog_flag(refused_flag, f(1)), current_prolog_flag(bounded, false).
+case(properties) :-
+    findall(P, predicate_property(len(_, _), P), L), memberchk(number_of_clauses(2), L), nth_clause(len(_, _), 2, R), clause(H, _, R), H = len(_, _).
+case(known) :- findall(N/A, ( current_predicate(N/A), memberchk(N, [len,pick]) ), L), msort(L, [len/2,pick/2]).
+case(abolished) :- assertz(short_lived(1)), abolish(short_lived/1), \+ catch(short_lived(_), _, fail).
+
+% modules and declarations
+case(modules) :-
+    m2:assertz(there(1)), add_import_module(m3, m2, start), m3:there(X), X == 1, delete_import_module(m3, m2),
+    m2:export(there/1), m4:import(m2:there/1), m4:there(1), module_property(m2, exports(L)), L == [there/1].
+case(declared) :-
+    dynamic([(declared1/1, declared2/2), declared3/0]), predicate_property(declared2(_, _), dynamic), discontiguous(declared4/1),
+    multifile((m5:declared5/0, declared6//1)).
+case(tabled) :- table(tabled_path/2), abolish(tabled_path/2).
+case(import_ended) :-
+    m6:assertz(here(1)), m6:export(here/1), m7:import(m6:here/1), findall(A, m7:current_predicate(here/A), L), L == [1],
+    abolish(m7:here/1), \+ m7:current_predicate(here/_).
+case(import_refused) :-
+    m9:assertz(two(1)), m9:export(two/1), m10:assertz(two(2)), m10:export(two/1), m11:import(m9:two/1),
+    catch(m11:import(m10:two/1), error(permission_error(_, _, _), _), true), m11:two(X), X == 1.
+case(emptied) :- m8:assertz(there(1)), m8:dynamic(kept/1), abolish_module(m8), \+ m8:current_predicate(there/1).
+case(marked) :- '$hide'(len/2), predicate_property(len(_, _), notrace), '$notransact'(m12:changed/1).
+case(wrapped) :-
+    '$wrap_predicate'(plain(_), outer, _, W, W), '$wrap_predicate'(plain(_), inner, _, V, (V, true)),
+    findall(X, plain(X), L), L == [1,2],
+    unwrap_predicate(plain/1, outer), unwrap_predicate(plain/1, inner), plain(2).
+case(watched) :-
+    prolog_listen(heard/1, hears), retractall(heard(_)), assertz(heard(1)), assertz(heard(2)), retract(heard(1)),
+    prolog_unlisten(heard/1, hears), findall(X, heard(X), L), L == [2].
+case(watched_record) :-
+    forall(recorded(watched, _, Old), erase(Old)), prolog_listen(erase, hears), recordz(watched, 1, R), erase(R), prolog_unlisten(erase, hears), \+ recorded(watched, _).
+case(grown_list) :-
+    freeze(T, T = [a, b]), length([x|T], N), N == 3, freeze(E, (E = [] ; E = [a])), findall(M, length([x|E], M), L), L == [1, 2].
+case(membership) :-
+    memberchk(k(X), [j(1), k(f(_, _)), k(2)]), nonvar(X), L = [a|_], memberchk(b(_), L), L = [_, Y|_], nonvar(Y),
+    freeze(Z, Z == c), memberchk(Z-V, [a-1, b-2, c-3]), V == 3.
+case(catcher_wakes) :-
+    freeze(X, fail), catch(catch(throw(b(f(_))), b(X), true), b(Y), true), nonvar(Y), var(X),
+    freeze(Z, true), catch(throw(b(f(_))), b(Z), true), nonvar(Z).
+case(by_reference) :- assertz(m14:kept(1), R), clause(H, true, R), H == m14:kept(1), nth_clause(P, _, R), P = m14:kept(_), erase(R).
+case(graph) :-
+    term_factorized(f(g(a), g(a)), T, L), T = f(_, _), L = [_=g(a)],
+    shared(60, a, S), term_automaton(S, A), nonvar(A).
+case(supplied) :-
+    gensym(supplied, Name), G =.. [Name, X],
+    setup_call_cleanup(asserta((user:exception(undefined_predicate, N/1, retry) :- H =.. [N, 1], assertz(H)), R), G, erase(R)), X == 1.
+case(supplied_value) :-
+    gensym(supplied, Name),
+    setup_call_cleanup(asserta((user:exception(undefined_global_variable, N, retry) :- nb_setval(N, f(_))), R),
+                       nb_getval(Name, f(_)), erase(R)).
+case(indexed) :- reload_library_index, \+ catch(nowhere_at_all, error(existence_error(_, _), _), fail).
+case(in_use) :-
+    findall(A, current_functor(pick, A), L), memberchk(2, L), flag(refused_key(1), _, 1), findall(K, current_flag(K), Ks), memberchk(refused_key(_), Ks).
+
+% files, dates, processes
+case(files) :-
+    absolute_file_name('a/../b/./c.pl', F, []), file_base_name(F, B), file_name_extension(N, E, B), N-E == c-pl,
+    file_directory_name(F, D), directory_file_path(D, x, P), atom(P), \+ exists_file(P), exists_directory('/').
+case(temporary) :-
+    tmp_file_stream(text, F, S), format(S, "kept(1).~nkept(2).~n", []), close(S), size_file(F, N), N == 18, time_file(F, T), T > 0,
+    clean(kept), load_files(user:F, [silent(true)]), findall(X, kept(X), L), delete_file(F), L = [_|_].
+case(directory) :- directory_files('/', L), memberchk(tmp, L), expand_file_name('/{t,x}mp', E), E = [_|_].
+case(dates) :-
+    stamp_date_time(0, D, 'UTC'), date_time_stamp(D, S), S =:= 0, format_time(atom(A), '%a, %d %b %Y %T GMT', D, posix), A == 'Thu, 01 Jan 1970 00:00:00 GMT',
+    parse_time('1970-01-01T00:00:10Z', T), T =:= 10.
+case(process) :- process_create('/bin/true', [a, "b", 1], [process(P), env(['A'=b]), cwd('/')]), process_wait(P, S), S == exit(0).
+case(hash) :- sha_hash(abc, H, [algorithm(sha256)]), length(H, 32), hash_atom(H, A), atom_length(A, 64).
+case(heap) :- list_to_heap([3-c,1-a,2-b], H), get_from_heap(H, 1, a, H1), heap_size(H1, 2).
+case(process_facts) :- statistics(cputime, X), number(X), statistics(process_cputime, Y), number(Y), current_prolog_flag(pid, Z), integer(Z).
+
+% texts that are loaded, also with a hook that rewrites them
+case(loaded) :-
+    clean(loaded), open_string("loaded(1). loaded(X) :- X = 2, atom(a). :- true.", S),
+    load_files(user:refused_text, [stream(S), silent(true)]), findall(X, loaded(X), L), L = [_|_].
+case(unloaded) :-
+    ( text_file(F) -> true ; tmp_file(refused, F), assertz(text_file(F)) ), open(F, write, S),
+    format(S, ":- module(refused_m, [un/1]).~nun(1).~n:- initialization(true).~n:- initialization(true, program).~n", []), close(S),
+    load_files(m13:F, [imports([un/1]), silent(true)]), findall(P, source_file_property(F, P), L), L = [_|_],
+    unload_file(F), \+ source_file(F), \+ catch(m13:un(_), _, fail), delete_file(F).
+case(promised) :-
+    ( promised_file(F) -> true ; tmp_file(refused, F0), atom_concat(F0, '.pl', F), assertz(promised_file(F)) ),
+    setup_call_cleanup(open(F, write, S), format(S, ":- module(refused_p, [memberchk/2]).~nmemberchk(_, mine).~n", []), close(S)),
+    gensym(promised, M), format(string(T), ":- autoload('~w', [memberchk/2]). used(X) :- memberchk(a, X).", [F]),
+    open_string(T, In), load_files(M:M, [stream(In), silent(true)]), M:used(X), X == mine, delete_file(F).
+case(sources) :- findall(F, source_file(F), L), L = [_|_], findall(P, ( member(F, L), source_file_property(F, P) ), Ps), Ps = [_|_].
+case(library) :- use_module(library(assoc)), list_to_assoc([a-1], A), get_assoc(a, A, 1).
+case(phrase) :- phrase(numbers(L), `1,22,333`), L == [1,22,333].
+numbers([N|Ns]) --> digits(Ds), { number_codes(N, Ds) }, ( "," -> numbers(Ns) ; { Ns = [] } ).
+digits([D|T]) --> [D], { code_type(D, digit) }, digits(T).
+digits([D]) --> [D], { code_type(D, digit) }.
+
+asked(G) :- ( clause(G, _) -> call(G) ; true ).
+:- dynamic((before/1, after/1)).
+
+wrong(N, Why) :-
+    clause(case(N), _), between(1, 2, _),
+    ( catch(( case(N) -> Why = [] ; Why = [fails] ), E, Why = [E]) ), Why \== [].
+:- initialization((
+    findall(N-W, wrong(N, W), Ws), findall(N, clause(case(N), _), Cs), length(Cs, C),
+    ( Ws == [] -> format("PASS: ~d goals that ask for memory~n", [C]) ; format("FAIL: ~q~n", [Ws]), halt(1) ), halt )).

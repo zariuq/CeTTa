@@ -19,6 +19,8 @@ case(values) :- nb_setval(v,pt(1,2)), nb_getval(v,T), b_setval(w,q(T)), late, pu
     nb_getval(v,V), V == pt(5,2), b_getval(w,W), W == q(pt(5,2)).
 case(cleanup) :- setup_call_cleanup(S = c(0),(late,put(1,S,1)),nb_setval(z,S)), nb_getval(z,Z), Z == c(1).
 case(ball) :- catch((T = b(1),late,put(1,T,2),throw(T)),b(N),true), N == 2.
+case(listed) :- findall(N,(current_op(700,xfx,N),late),L), findall(N,current_op(700,xfx,N),M), L == M.
+case(text) :- findall(B-C,(sub_atom(abc,B,1,_,C),late),L), L == [0-a,1-b,2-c].
 case(cyclic) :- T = f(T,1), late, put(2,T,2), arg(1,T,U), arg(2,U,N), N == 2.
 
 asked(before(values)) :- !, nb_setval(v,pt(0,0)).

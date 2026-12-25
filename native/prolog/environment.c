@@ -1,7 +1,10 @@
+#define _DEFAULT_SOURCE /* tm_gmtoff */
 #include <float.h>
 #include <limits.h>
+#include <time.h>
 #include <unistd.h>
-#include "internal.h"
+#include "streams.h"
+#include "src/library.h"
 
 /* Flags whose value directs the engine. A flag without a list of values
  * cannot be changed. SWI has the flags after double_quotes as well. */
@@ -19,6 +22,8 @@ enum {
     ENCODING,
     DIALECT,
     OPTIMISE,
+    DEBUG_INFO,
+    XREF,
     AUTOLOAD,
     ISO,
     PREFER_RATIONALS,
@@ -32,6 +37,7 @@ enum {
     UNICODE_ESCAPES,
     VAR_PREFIX,
     TYPE_CHECK,
+    OCCURS_CHECK,
     ENGINE_FLAGS
 };
 static const char truth_values[] = "true on false off";
@@ -52,7 +58,9 @@ static const struct {
     [ENCODING] = {"encoding", "utf8"},
     [DIALECT] = {"dialect", ""},
     [OPTIMISE] = {"optimise", truth_values},
-    [AUTOLOAD] = {"autoload", truth_values},
+    [DEBUG_INFO] = {"generate_debug_info", truth_values},
+    [XREF] = {"xref", truth_values},
+    [AUTOLOAD] = {"autoload", "true false explicit user user_or_explicit"},
     [ISO] = {"iso", truth_values},
     [PREFER_RATIONALS] = {"prefer_rationals", truth_values},
     [OVERFLOW] = {"float_overflow", "error infinity"},
@@ -65,7 +73,17 @@ static const struct {
     [UNICODE_ESCAPES] = {"character_escapes_unicode", truth_values},
     [VAR_PREFIX] = {"var_prefix", truth_values},
     [TYPE_CHECK] = {"stream_type_check", "loose true false"},
+    [OCCURS_CHECK] = {"occurs_check", "false true error"},
 };
+static const Name autoload_values[] = {
+    [0] = "false",
+    [PL_DECLARED_FILES] = "explicit",
+    [PL_USER_LIBRARIES] = "user",
+    [PL_USER_LIBRARIES | PL_DECLARED_FILES] = "user_or_explicit",
+    [PL_LIBRARIES | PL_USER_LIBRARIES | PL_DECLARED_FILES] = "true",
+};
+static const Name cycle_values[] = {
+    [CETTA_CYCLE_CLOSE] = "false", [CETTA_CYCLE_FAIL] = "true", [CETTA_CYCLE_REPORT] = "error"};
 /* The other flags of the SWI profile are a program's own. A flag has the
  * type of its first value unless it is declared with another. */
 typedef enum { ANY, BOOLEAN, ATOM, INTEGRAL, FLOATING } FlagType;
@@ -74,110 +92,219 @@ struct PlFlag {
     Name name;
     FlagType type;
     bool fixed;
-    Term *choices; /* the values of the type oneof(List) */
-    Term *value;
-    Arena store;
+    Atom *choices; /* the values of the type oneof(List) */
+    Atom *value;
+    Arena store; /* of the value, once it has been set again */
 };
+/* A value is an atom, or else a number. */
 static const struct {
-    Name name, value;
+    Name name, atom;
     bool fixed;
+    int64_t integer;
+    double real;
 } initial_flags[] = {
-    {"access_level", "user."},
-    {"address_bits", "64.", true},
-    {"color_term", "true."},
-    {"determinism_error", "error."},
-    {"emulated_dialect", "swi.", true},
-    {"float_max", "1.7976931348623157e308.", true},
-    {"float_min", "2.2250738585072014e-308.", true},
-    {"float_max_integer", "9007199254740992.0.", true},
-    {"float_min_integer", "-9007199254740992.0.", true},
-    {"generate_debug_info", "true."},
-    {"max_char_code", "0x10ffff.", true},
-    {"max_tagged_integer", "0x7fffffffffffffff.", true},
-    {"message_context", "[thread]."},
-    {"min_tagged_integer", "-0x8000000000000000.", true},
-    {"occurs_check", "false.", true},
-#if defined(__linux__)
-    {"linux", "true.", true},
+    {"access_level", "user"},
+    {"address_bits", .fixed = true, .integer = 64},
+#if defined(__x86_64__) && defined(__linux__)
+    {"arch", "x86_64-linux", true},
+#elif defined(__aarch64__) && defined(__linux__)
+    {"arch", "aarch64-linux", true},
+#elif defined(__aarch64__) && defined(__APPLE__)
+    {"arch", "arm64-darwin", true},
 #elif defined(__APPLE__)
-    {"apple", "true.", true},
+    {"arch", "x86_64-darwin", true},
 #endif
-    {"on_error", "print."},
-    {"on_warning", "print."},
-    {"path_sep", "(:).", true},
-    {"protect_static_code", "false.", true},
-    {"rationals", "true.", true},
-    {"report_error", "true."},
-    {"threads", "false.", true},
-    {"tty_control", "false."},
-    {"unix", "true.", true},
-    {"user_flags", "silent.", true},
-    {"verbose", "silent."},
-    {"verbose_load", "silent."},
-    {"version", "100121.", true},
-    {"version_data", "swi(10,1,21,[]).", true},
-    {"xref", "false."},
+    {"colon_sets_calling_context", "true", true},
+    {"debug_on_error", "true"},
+    {"determinism_error", "error"},
+    {"dir_sep", "/", true},
+    {"editor", "default"},
+    {"emulated_dialect", "swi"},
+    {"file_name_case_handling", "case_sensitive"},
+    {"file_name_variables", "false"},
+    {"fileerrors", "true"},
+    {"float_max", .fixed = true, .real = DBL_MAX},
+    {"float_min", .fixed = true, .real = DBL_MIN},
+    {"float_max_integer", .fixed = true, .real = 9007199254740992.0},
+    {"float_min_integer", .fixed = true, .real = -9007199254740992.0},
+    {"gc", "true"},
+    {"large_files", "true", true},
+    {"last_call_optimisation", "true"},
+    {"max_char_code", .fixed = true, .integer = 0x10ffff},
+    {"max_procedure_arity", .fixed = true, .integer = PL_MAX_ARITY},
+    {"max_tagged_integer", .fixed = true, .integer = INT64_MAX},
+    {"min_tagged_integer", .fixed = true, .integer = INT64_MIN},
+#if defined(__linux__)
+    {"linux", "true", true},
+#elif defined(__APPLE__)
+    {"apple", "true", true},
+#endif
+    {"on_error", "print"},
+    {"on_warning", "print"},
+    {"path_max", .fixed = true, .integer = PATH_MAX},
+    {"path_sep", ":", true},
+    {"pipe", "true", true},
+    {"posix_shell", "/bin/sh"},
+    {"prompt_alternatives_on", "determinism"},
+    {"protect_static_code", "false", true},
+    {"rationals", "true", true},
+    {"report_error", "true"},
+    {"sandboxed_load", "false"},
+    {"signals", "true", true},
+    {"source_search_working_directory", "true"},
+    {"theme", "default"},
+    {"threads", "false", true},
+    {"toplevel_extra_white_line", "true"},
+    {"toplevel_mode", "backtracking"},
+    {"toplevel_name_variables", "true"},
+    {"toplevel_print_anon", "false"},
+    {"toplevel_print_factorized", "false"},
+    {"toplevel_prompt", "~m~d~l~! ?- "},
+    {"toplevel_residue_vars", "false"},
+    {"toplevel_var_size", .integer = 1000},
+    {"traditional", "false", true},
+    {"tty_control", "false"},
+    {"unix", "true", true},
+    {"user_flags", "silent", true},
+    {"verbose", "silent"},
+    {"verbose_autoload", "false"},
+    {"verbose_file_search", "false"},
+    {"verbose_load", "silent"},
+    {"version", .fixed = true, .integer = 100121},
+    {"warn_autoload", "false"},
+    {"warn_override_implicit_import", "true"},
 };
-static int truth(Term *v) {
-    if (has(v, "true", 0) || has(v, "on", 0))
-        return 1;
-    return has(v, "false", 0) || has(v, "off", 0) ? 0 : -1;
-}
-static Term *truth_value(Pl *p, bool value) {
+static Atom *truth_value(Pl *p, bool value) {
     if (pl_swi(p))
-        return atom(p, value ? "true" : "false");
-    return atom(p, value ? "on" : "off");
+        return pl_symbol_atom(p, value ? "true" : "false");
+    return pl_symbol_atom(p, value ? "on" : "off");
 }
-static void store_flag(Pl *p, struct PlFlag *f, Term *value) {
-    Arena old = f->store;
-    arena_init(&f->store);
-    f->value = pl_copy(p, &f->store, value, false);
-    arena_free(&old);
+static Atom *made(Atom *a) {
+    if (!a)
+        pl_exhausted();
+    return a;
 }
-static struct PlFlag *new_flag(Pl *p, Name name, Term *value) {
+static FlagType type_of(const Pl *p, const Atom *v) {
+    if (v->kind == ATOM_SYMBOL || cetta_term_is_nil(v, p->lists))
+        return pl_truth(v) < 0 ? ATOM : BOOLEAN;
+    return pl_is_int64(v) || pl_is_bigint(v) ? INTEGRAL : pl_is_float(v) ? FLOATING : ANY;
+}
+/* VALUE lies in the session's own storage. */
+static struct PlFlag *new_flag(Pl *p, struct PlFlag *next, Name name, Atom *value) {
     struct PlFlag *f = pl_alloc(&p->db, sizeof(*f));
-    *f = (struct PlFlag){.next = p->flags_of_program, .name = name};
-    f->type = truth(value) >= 0           ? BOOLEAN
-              : is_atom(value)            ? ATOM
-              : pl_tag(value) == INTEGER ||
-                      pl_tag(value) == PL_BIGINT
-                  ? INTEGRAL
-              : pl_tag(value) == REAL ? FLOATING
-                                      : ANY;
+    *f = (struct PlFlag){.next = next, .name = name, .value = value};
+    f->type = type_of(p, value);
     arena_init(&f->store);
-    p->flags_of_program = f;
-    store_flag(p, f, value);
     return f;
+}
+/* A flag that takes any term, and that is there from the start. */
+static struct PlFlag *term_flag(Pl *p, struct PlFlag *next, const char *name, Atom *value, bool fixed) {
+    struct PlFlag *f = new_flag(p, next, intern(p, name), value);
+    f->type = ANY;
+    f->fixed = fixed;
+    return f;
+}
+/* A list of options NAME(VALUE), where a value that is no atom is a number. */
+typedef struct {
+    Name name, atom;
+    int64_t integer;
+} WriteOption;
+static Atom *write_options(Pl *p, const WriteOption *options, size_t n) {
+    Atom *dot = made(atom_symbol_id(&p->db, p->lists.cell)), *list = made(cetta_term_nil(&p->db, p->lists));
+    while (n--) {
+        Atom *value = options[n].atom ? pl_symbol_atom(p, options[n].atom)
+                                      : made(atom_int(&p->db, options[n].integer));
+        value = made(atom_expr2(&p->db, pl_symbol_atom(p, options[n].name), value));
+        list = made(atom_expr3(&p->db, dot, value, list));
+    }
+    return list;
+}
+static Atom *arguments(Pl *p, int first) {
+    Atom *dot = made(atom_symbol_id(&p->db, p->lists.cell)), *list = made(cetta_term_nil(&p->db, p->lists));
+    for (int i = p->argc; i > first; --i)
+        list = made(atom_expr3(&p->db, dot, pl_symbol_atom(p, p->argv[i - 1]), list));
+    return list;
+}
+static void store_flag(struct PlFlag *f, Atom *value) {
+    Arena store;
+    arena_init(&store);
+    Atom *copy = atom_deep_copy(&store, value);
+    if (!copy) {
+        arena_free(&store);
+        pl_exhausted();
+    }
+    arena_free(&f->store);
+    f->store = store;
+    f->value = copy;
 }
 static struct PlFlag *program_flags(Pl *p) {
     if (p->flags_of_program)
         return p->flags_of_program;
+    Arena *pool = &p->db;
+    struct PlFlag *flags = NULL;
     for (size_t i = 0; i < sizeof(initial_flags) / sizeof(*initial_flags); i++) {
-        Input in = {.text = initial_flags[i].value, .line = 1};
-        Term *value = pl_read(p, &in, &(Vars){0});
-        if (!value)
-            pl_exhausted();
-        new_flag(p, intern(p, initial_flags[i].name), value)->fixed = initial_flags[i].fixed;
+        Atom *value = initial_flags[i].atom        ? pl_symbol_atom(p, initial_flags[i].atom)
+                      : initial_flags[i].real != 0 ? made(atom_float(pool, initial_flags[i].real))
+                                                   : made(atom_int(pool, initial_flags[i].integer));
+        flags = new_flag(p, flags, intern(p, initial_flags[i].name), value);
+        flags->fixed = initial_flags[i].fixed;
     }
-    Term *args = nil(p);
-    for (int i = p->argc; i; --i)
-        args = cons(p, atom(p, p->argv[i - 1]), args);
-    new_flag(p, intern(p, "argv"), args);
+    Atom *dot = made(atom_symbol_id(pool, p->lists.cell)), *none = made(cetta_term_nil(pool, p->lists));
+    Atom *version[] = {pl_symbol_atom(p, "swi"), made(atom_int(pool, 10)), made(atom_int(pool, 1)),
+                       made(atom_int(pool, 21)), none};
+    flags = new_flag(p, flags, intern(p, "version_data"), made(atom_expr(pool, version, 5)));
+    flags->fixed = true;
+    flags = new_flag(p, flags, intern(p, "message_context"),
+                     made(atom_expr3(pool, dot, pl_symbol_atom(p, "thread"), none)));
+    static const WriteOption answers[] = {{"quoted", "true"}, {"portray", "true"},
+                                          {"max_depth", .integer = 10}, {"spacing", "next_argument"}},
+                             printed[] = {{"portray", "true"}, {"quoted", "true"}, {"numbervars", "true"}};
+    flags = term_flag(p, flags, "answer_write_options", write_options(p, answers, 4), false);
+    flags = term_flag(p, flags, "print_write_options", write_options(p, printed, 3), false);
+    flags = term_flag(p, flags, "toplevel_goal", pl_symbol_atom(p, p->prompts ? "default" : "halt"), false);
+    flags = term_flag(p, flags, "argv", arguments(p, p->first_arg), false);
+    flags = term_flag(p, flags, "os_argv", arguments(p, 0), false);
+    char program[PATH_MAX];
+    if (p->argc && cetta_library_resolve_exec_path(*p->argv, program)) {
+        flags = new_flag(p, flags, intern(p, "executable"), pl_symbol_atom(p, program));
+        flags->fixed = true;
+    }
+    if (p->library_root) {
+        size_t n = strlen(p->library_root) - 1;
+        char *home = pl_raw(&p->scratch, n + 1);
+        memcpy(home, p->library_root, n);
+        home[n] = '\0';
+        flags = new_flag(p, flags, intern(p, "home"), pl_symbol_atom(p, home));
+        flags->fixed = true;
+    }
+    if (p->program_file)
+        flags = new_flag(p, flags, intern(p, "associated_file"), pl_symbol_atom(p, p->program_file));
+    time_t now = time(NULL);
+    struct tm here;
+    if (localtime_r(&now, &here)) {
+        int64_t west = -(int64_t)here.tm_gmtoff + (here.tm_isdst > 0 ? 3600 : 0);
+        flags = new_flag(p, flags, intern(p, "timezone"), made(atom_int(pool, west)));
+        flags->fixed = true;
+    }
+    /* A terminal shows colors, and only there the flag exists from the start. */
+    const char *terminal = getenv("TERM");
+    bool colors = terminal && strcmp(terminal, "dumb");
+    for (int i = 0; i < PL_USUAL; i++)
+        colors = colors && p->user[i] && pl_is_terminal(p->user[i]);
+    if (colors)
+        flags = new_flag(p, flags, intern(p, "color_term"), pl_symbol_atom(p, "true"));
     const char *directory = getenv("TMPDIR");
-    new_flag(p, intern(p, "tmp_dir"), atom(p, directory && *directory ? directory : "/tmp"));
-    new_flag(p, intern(p, "pid"), integer(p, getpid()))->fixed = true;
-    new_flag(p, intern(p, "cpu_count"), integer(p, sysconf(_SC_NPROCESSORS_ONLN)));
-    return p->flags_of_program;
+    flags = new_flag(p, flags, intern(p, "tmp_dir"),
+                     pl_symbol_atom(p, directory && *directory ? directory : "/tmp"));
+    flags = new_flag(p, flags, intern(p, "pid"), made(atom_int(pool, getpid())));
+    flags->fixed = true;
+    flags = new_flag(p, flags, intern(p, "cpu_count"),
+                     made(atom_int(pool, sysconf(_SC_NPROCESSORS_ONLN))));
+    return p->flags_of_program = flags;
 }
 void pl_free_flags(Pl *p) {
     for (struct PlFlag *f = p->flags_of_program; f; f = f->next)
         arena_free(&f->store);
-}
-static struct PlFlag *program_flag(Pl *p, Name name);
-/* What the program's flag NAME is, if that is an atom. */
-Name pl_flag_atom(Pl *p, const char *name) {
-    struct PlFlag *f = program_flag(p, intern(p, name));
-    return f && is_atom(f->value) ? pl_name(f->value) : NULL;
 }
 static struct PlFlag *program_flag(Pl *p, Name name) {
     struct PlFlag *f = program_flags(p);
@@ -185,132 +312,247 @@ static struct PlFlag *program_flag(Pl *p, Name name) {
         f = f->next;
     return f;
 }
+/* What the program's flag NAME is, if that is an atom. */
+Name pl_flag_atom(Pl *p, const char *name) {
+    const struct PlFlag *f = program_flag(p, intern(p, name));
+    return f && f->value->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, f->value->sym_id) : NULL;
+}
+/* The goal that follows the program in the place of a prompt, or NULL. */
+Term *pl_toplevel_goal(Pl *p) {
+    const struct PlFlag *f = p->flags_of_program ? program_flag(p, intern(p, "toplevel_goal")) : NULL;
+    if (!f || pl_has(f->value, "default", 0) || pl_has(f->value, "prolog", 0))
+        return NULL;
+    if (pl_has(f->value, "halt", 0)) {
+        p->prompts = false;
+        return NULL;
+    }
+    pl_idle_scan(p);
+    return pl_copy(p, &p->db, pl_fault_culprit(p, f->value), false);
+}
 /* The flag cpu_count, or 0 while the program has not used its flags. */
 unsigned pl_workers(Pl *p) {
-    struct PlFlag *f = p->flags_of_program ? program_flag(p, intern(p, "cpu_count")) : NULL;
-    int64_t n = f && pl_tag(f->value) == INTEGER ? pl_i64(f->value) : 0;
+    const struct PlFlag *f = p->flags_of_program ? program_flag(p, intern(p, "cpu_count")) : NULL;
+    int64_t n = f && pl_is_int64(f->value) ? f->value->ground.ival : 0;
     return n < 1 ? 0 : n > 1024 ? 1024 : (unsigned)n;
 }
 Name pl_temporary_directory(Pl *p) {
-    struct PlFlag *f = program_flag(p, intern(p, "tmp_dir"));
-    return f && is_atom(f->value) ? pl_name(f->value) : "/tmp";
+    Name directory = pl_flag_atom(p, "tmp_dir");
+    return directory ? directory : "/tmp";
 }
-/* The value as the flag stores it. An integer can initialize a float. */
-static Term *typed(Pl *p, const struct PlFlag *f, FlagType type, Term *v) {
-    static const Name names[] = {
-        [BOOLEAN] = "bool", [ATOM] = "atom", [INTEGRAL] = "integer", [FLOATING] = "float"};
-    bool integral = pl_tag(v) == INTEGER || pl_tag(v) == PL_BIGINT;
-    if (type == BOOLEAN && truth(v) >= 0)
-        return truth_value(p, truth(v));
-    if (type == FLOATING && pl_tag(v) == INTEGER)
-        return real(p, (double)pl_i64(v));
-    if (type == ANY || (type == ATOM && is_atom(v)) || (type == INTEGRAL && integral) ||
-        (type == FLOATING && pl_tag(v) == REAL)) {
-        for (Term *c = f ? f->choices : NULL; c; c = arg(c, 1)) {
-            if (pl_is_nil(p, c)) {
-                pl_fault(p, binary(p, "domain_error", unary(p, "oneof", f->choices), v));
-                return NULL;
-            }
-            if (!pl_compare(p, arg(c, 0), v))
-                break;
-        }
-        return v;
+/* V as a value of this type, or NULL. Every number has a floating value. */
+static Atom *converted(Pl *p, FlagType type, Atom *v) {
+    switch (type) {
+    case ANY: return v;
+    case BOOLEAN: return pl_truth(v) < 0 ? NULL : truth_value(p, pl_truth(v));
+    case ATOM: return v->kind == ATOM_SYMBOL || cetta_term_is_nil(v, p->lists) ? v : NULL;
+    case INTEGRAL: return pl_is_int64(v) || pl_is_bigint(v) ? v : NULL;
+    case FLOATING: return pl_is_number(v) ? pl_evaluated(p, pl_term(p, "float", v)) : NULL;
     }
-    pl_type(p, names[type], v);
     return NULL;
 }
-static bool closed(Pl *p, Term *t) {
-    size_t n;
-    pl_drop(pl_vars(p, t, &n));
-    return !n;
+static bool among(Pl *p, Atom *choices, Atom *v) {
+    PlListWalk walk = pl_walk_list(choices);
+    for (Atom *choice; pl_next_item(p, &walk, &choice) == PL_ITEM;)
+        if (!pl_compare_active(p, choice, v))
+            return true;
+    return false;
 }
-static bool create_flag(Pl *p, Term *name, Term *value, Term *options) {
-    if (pl_tag(name) == VARIABLE || !closed(p, value))
-        return pl_instantiation(p);
-    if (!is_atom(name))
-        return pl_type(p, "atom", name);
-    struct PlFlag *f = program_flag(p, pl_name(name));
-    bool fixed = false, keep = false, typed_flag = false;
-    FlagType type = ANY;
-    Term *choices = NULL;
-    for (; pl_is_cell(p, options); options = arg(options, 1)) {
-        Term *option = arg(options, 0), *x = pl_arity(option) == 1 ? arg(option, 0) : NULL;
-        if (has(option, "access", 1)) {
-            if (!has(x, "read_only", 0) && !has(x, "read_write", 0))
-                return pl_domain(p, "prolog_flag_access", x);
-            fixed = has(x, "read_only", 0);
-        } else if (has(option, "keep", 1)) {
-            if (truth(x) < 0)
-                return pl_type(p, "bool", x);
-            keep = truth(x);
-        } else if (has(option, "type", 1)) {
-            typed_flag = true;
-            choices = has(x, "oneof", 1) ? arg(x, 0) : NULL;
-            type = choices || has(x, "atom", 0) ? ATOM
-                   : has(x, "boolean", 0)       ? BOOLEAN
-                   : has(x, "integer", 0)       ? INTEGRAL
-                                                : FLOATING;
-            if (has(x, "term", 0))
-                type = ANY;
-            else if (type == FLOATING && !has(x, "float", 0))
-                return pl_domain(p, "prolog_flag_type", x);
-        }
+/* X as the flag stores it, or NULL with an error. */
+static Atom *typed(Pl *p, FlagType type, Atom *choices, Atom *x) {
+    static const Name names[] = {
+        [BOOLEAN] = "bool", [ATOM] = "atom", [INTEGRAL] = "integer", [FLOATING] = "float"};
+    Atom *v = converted(p, type, pl_ordered_image(p, x));
+    if (!v) {
+        if (!p->error)
+            pl_atom_type(p, names[type], x);
+    } else if (choices && !among(p, choices, v)) {
+        pl_fault(p, binary(p, "domain_error", unary(p, "oneof", pl_fault_culprit(p, choices)),
+                           pl_fault_culprit(p, v)));
+        return NULL;
     }
-    if (pl_tag(options) == VARIABLE)
-        return pl_instantiation(p);
-    if (!pl_is_nil(p, options))
-        return pl_type(p, "list", options);
-    for (unsigned k = 0; k < ENGINE_FLAGS; k++)
-        if (!strcmp(pl_name(name), engine_flags[k].name))
-            return pl_permission(p, "modify", "flag", name);
-    if (f && keep)
+    return v;
+}
+/* The engine's flag of this name, or ENGINE_FLAGS. */
+static unsigned engine_flag(const Pl *p, Name name) {
+    unsigned end = pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES;
+    for (unsigned k = 0; k < end; k++)
+        if (*name == *engine_flags[k].name && !strcmp(name, engine_flags[k].name))
+            return k;
+    return ENGINE_FLAGS;
+}
+/* The name of a flag, or NULL with an error for what is none; a variable is ANY flag.
+ * In the SWI profile it can come after the MODULE that is asked. */
+static Atom *flag_name(Pl *p, Atom *x, bool any, Name *module) {
+    PlQualified q = pl_qualified(x);
+    *module = pl_source_module(p);
+    for (Atom *m; pl_swi(p) && (m = pl_next_module(p, &q)); *module = pl_module_name(p, m))
+        if (m->kind != ATOM_SYMBOL) {
+            pl_atom_type(p, "atom", q.pair);
+            return NULL;
+        }
+    Atom *flag = pl_value(p, q.value);
+    if (flag->kind == ATOM_SYMBOL || (any && flag->kind == ATOM_VAR))
+        return flag;
+    pl_atom_type(p, "atom", flag);
+    return NULL;
+}
+/* The type that an option names, and its choices if it is a oneof(List). */
+static bool declared_type(Pl *p, Atom *x, FlagType *type, Atom **choices) {
+    static const struct {
+        Name name;
+        FlagType type;
+    } types[] = {{"boolean", BOOLEAN}, {"atom", ATOM}, {"integer", INTEGRAL}, {"float", FLOATING},
+                 {"term", ANY}};
+    *choices = NULL;
+    *type = ATOM;
+    if (pl_has(x, "oneof", 1)) {
+        PlListWalk walk = pl_walk_list(x->expr.elems[1]);
+        PlListPart part;
+        for (Atom *choice; (part = pl_next_item(p, &walk, &choice)) == PL_ITEM;)
+            if (pl_scan_resolve(p, choice)->kind != ATOM_SYMBOL)
+                return pl_atom_type(p, "atom", choice);
+        if (part != PL_LIST_END)
+            return pl_atom_type(p, "list", walk.rest);
+        *choices = pl_ordered_image(p, x->expr.elems[1]);
         return true;
-    if (f && f->fixed)
-        return pl_permission(p, "modify", "flag", name);
-    struct PlFlag wanted = {.choices = choices};
-    value = typed(p, typed_flag ? &wanted : f, typed_flag ? type : f ? f->type : ANY, value);
+    }
+    for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++)
+        if (pl_has(x, types[i].name, 0)) {
+            *type = types[i].type;
+            return true;
+        }
+    return x->kind == ATOM_VAR ? pl_instantiation(p) : pl_atom_domain(p, "prolog_flag_type", x);
+}
+/* set_prolog_flag(+Name, +Value). The type of a flag stays the same. The hooks of
+ * themes learn of another theme before the flag names it, and can refuse it. */
+static bool set_flag(Pl *p, const PlCall *call, struct PlFlag *f, Atom *flag) {
+    if (f->fixed)
+        return pl_atom_permission(p, "modify", "flag", flag);
+    Atom *value = typed(p, f->type, f->choices, call->args[1]);
     if (!value)
         return false;
-    if (f)
-        store_flag(p, f, value);
-    else
-        f = new_flag(p, pl_name(name), value);
-    if (typed_flag) {
-        f->type = type;
-        f->choices = choices ? pl_copy(p, &p->db, choices, false) : NULL;
+    if (!call->goal->asked && !strcmp(f->name, "theme") && pl_compare_active(p, f->value, value))
+        return pl_run_before(p, call, pl_term(p, "$theme", value));
+    store_flag(f, value);
+    return true;
+}
+static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x);
+/* create_prolog_flag(+Name, +Value, +Options). A flag that exists is set, and
+ * of the options only keep(true) counts: its value stays, unless it does not have
+ * the type that is declared now. */
+bool pl_create_flag(Pl *p, const PlCall *call) {
+    Name module;
+    Atom *flag = flag_name(p, call->args[0], false, &module), *x = call->args[1];
+    if (!flag)
+        return false;
+    bool fixed = false, keep = false, declared = false;
+    FlagType type = ANY;
+    Atom *choices = NULL, *option;
+    PlListWalk walk = pl_walk_list(call->args[2]);
+    Name name;
+    for (Atom *v; (v = pl_next_option(p, &walk, &option, &name));) {
+        if (!strcmp(name, "access")) {
+            fixed = pl_has(v, "read_only", 0);
+            if (v->kind != ATOM_SYMBOL)
+                return pl_atom_type(p, "atom", v);
+            if (!fixed && !pl_has(v, "read_write", 0))
+                return pl_atom_domain(p, "prolog_flag_access", v);
+        } else if (!strcmp(name, "keep")) {
+            if (!pl_switch(p, v, &keep))
+                return false;
+        } else if (!strcmp(name, "type")) {
+            if (!declared_type(p, v, &type, &choices))
+                return false;
+            declared = true;
+        }
     }
+    if (p->error)
+        return false;
+    name = pl_symbol_spelling(p, flag->sym_id);
+    unsigned k = engine_flag(p, name);
+    if (k < ENGINE_FLAGS)
+        return set_engine_flag(p, k, module, flag, x);
+    struct PlFlag *f = program_flag(p, name);
+    if (f && (!keep || f->fixed))
+        return set_flag(p, call, f, flag);
+    if (f && !declared)
+        return true;
+    Atom *value = f ? converted(p, type, f->value) : NULL;
+    if (!value || (choices && !among(p, choices, value)))
+        value = p->error ? NULL : typed(p, type, choices, x);
+    if (!value)
+        return false;
+    if (atom_has_vars(value))
+        return pl_instantiation(p);
+    if (choices)
+        choices = made(atom_deep_copy(&p->db, choices));
+    if (!declared)
+        value = converted(p, type = type_of(p, value), value);
+    if (f)
+        store_flag(f, value);
+    else {
+        f = new_flag(p, p->flags_of_program, name, made(atom_deep_copy(&p->db, value)));
+        p->flags_of_program = f;
+    }
+    f->type = type;
+    f->choices = choices;
     f->fixed = fixed;
     return true;
 }
-static Term *engine_value(Pl *p, unsigned k) {
+/* '$remove_flag'(+Name): the end of a flag that a program has made. */
+bool pl_remove_flag(Pl *p, const PlCall *call) {
+    Name module;
+    Atom *flag = flag_name(p, call->args[0], false, &module);
+    if (!flag)
+        return false;
+    Name name = pl_symbol_spelling(p, flag->sym_id);
+    struct PlFlag **at = &p->flags_of_program, *f = program_flag(p, name);
+    if (engine_flag(p, name) < ENGINE_FLAGS || (f && f->fixed))
+        return pl_atom_permission(p, "modify", "flag", flag);
+    if (!f)
+        return true;
+    while (*at != f)
+        at = &(*at)->next;
+    *at = f->next;
+    arena_free(&f->store);
+    return true;
+}
+static Atom *engine_value(Pl *p, unsigned k, Name module) {
+    Name name = NULL;
     switch (k) {
-    case BOUNDED: return atom(p, pl_swi(p) ? "false" : "true");
-    case MAX_INTEGER: return integer(p, INT64_MAX);
-    case MIN_INTEGER: return integer(p, INT64_MIN);
-    case ROUNDING_FUNCTION: return atom(p, "toward_zero");
-    case MAX_ARITY: return integer(p, PL_MAX_ARITY);
+    case BOUNDED: name = pl_swi(p) ? "false" : "true"; break;
+    case MAX_INTEGER: return pl_integer_atom(p, INT64_MAX);
+    case MIN_INTEGER: return pl_integer_atom(p, INT64_MIN);
+    case ROUNDING_FUNCTION: name = "toward_zero"; break;
+    case MAX_ARITY: return pl_integer_atom(p, PL_MAX_ARITY);
     case CHAR_CONVERSION: return truth_value(p, p->conversion);
     case DEBUG: return truth_value(p, p->debug);
-    case UNKNOWN: return atom(p, p->unknown);
-    case DOUBLE_QUOTES: return atom(p, p->syntax.double_quotes);
-    case BACK_QUOTES: return atom(p, p->syntax.back_quotes);
-    case ENCODING: return atom(p, "utf8");
-    case DIALECT: return atom(p, "swi");
-    case OPTIMISE: return truth_value(p, p->optimise);
-    case AUTOLOAD: return truth_value(p, p->autoload_enabled);
+    case UNKNOWN: name = pl_unknown_flag(p, module); break;
+    case DOUBLE_QUOTES: name = p->syntax.double_quotes; break;
+    case BACK_QUOTES: name = p->syntax.back_quotes; break;
+    case ENCODING: name = "utf8"; break;
+    case DIALECT: name = "swi"; break;
+    case OPTIMISE: return truth_value(p, p->text_flags.optimise);
+    case DEBUG_INFO: return truth_value(p, !p->text_flags.no_debug_info);
+    case XREF: return truth_value(p, p->text_flags.xref);
+    case AUTOLOAD: name = autoload_values[p->autoloads]; break;
     case ISO: return truth_value(p, p->iso);
     case PREFER_RATIONALS: return truth_value(p, p->prefer_rationals);
-    case ROUNDING: return atom(p, pl_rounding_name(p->rounding));
-    case RATIONAL_SYNTAX: return atom(p, p->syntax.natural_rationals ? "natural" : "compatibility");
+    case ROUNDING: name = pl_rounding_name(p->rounding); break;
+    case RATIONAL_SYNTAX: name = p->syntax.natural_rationals ? "natural" : "compatibility"; break;
     case ESCAPES: return truth_value(p, !p->syntax.no_escapes);
     case UNICODE_ESCAPES: return truth_value(p, !p->short_escapes);
     case VAR_PREFIX: return truth_value(p, p->syntax.var_prefix);
-    case TYPE_CHECK: return atom(p, p->type_check);
+    case TYPE_CHECK: name = p->type_check; break;
+    case OCCURS_CHECK: name = cycle_values[p->cycles]; break;
     }
-    bool special = p->special_floats & 1u << (k - OVERFLOW);
-    if (k == UNDERFLOW_)
-        return atom(p, special ? "error" : "ignore");
-    return atom(p, !special ? "error" : k == UNDEFINED ? "nan" : "infinity");
+    if (!name) {
+        bool special = p->special_floats & 1u << (k - OVERFLOW);
+        name = k == UNDERFLOW_ ? special ? "error" : "ignore"
+               : !special      ? "error"
+               : k == UNDEFINED ? "nan" : "infinity";
+    }
+    return pl_symbol_atom(p, name);
 }
 bool pl_one_of(const char *values, Name name) {
     size_t n = strlen(name);
@@ -321,258 +563,308 @@ bool pl_one_of(const char *values, Name name) {
             return true;
     return false;
 }
-static bool set_engine_flag(Pl *p, unsigned k, Term *flag, Term *v) {
+static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x) {
     const char *values = engine_flags[k].values;
     if (!*values)
-        return pl_permission(p, "modify", "flag", flag);
-    bool boolean = values == truth_values;
-    if (pl_swi(p) && (boolean ? truth(v) < 0 : !is_atom(v)))
-        return pl_type(p, boolean ? "bool" : "atom", v);
-    bool ok = is_atom(v) && pl_one_of(values, pl_name(v));
+        return pl_atom_permission(p, "modify", "flag", flag);
+    Atom *v = pl_value(p, x);
+    bool boolean = values == truth_values, symbol = v->kind == ATOM_SYMBOL, on;
+    if (pl_swi(p) && (boolean ? !pl_switch(p, x, &on) : !symbol))
+        return !p->error && pl_atom_type(p, "atom", x);
+    Name name = symbol ? pl_symbol_spelling(p, v->sym_id) : NULL;
+    bool ok = name ? pl_one_of(values, name) : boolean && pl_swi(p);
     if (!pl_swi(p))
-        ok = ok && !has(v, boolean ? "true" : "string", 0) && !has(v, "false", 0);
+        ok = ok && !pl_has(v, boolean ? "true" : "string", 0) && !pl_has(v, "false", 0);
     if (!ok)
-        return pl_domain(p, (k >= OVERFLOW && k <= ROUNDING) || !pl_swi(p) ? "flag_value" : engine_flags[k].name,
-                         pl_swi(p) ? v : binary(p, "+", flag, v));
-    bool on = truth(v) == 1;
+        return pl_atom_domain(
+            p, (k >= OVERFLOW && k <= ROUNDING) || !pl_swi(p) ? "flag_value" : engine_flags[k].name,
+            pl_swi(p) ? v : pl_term(p, "+", flag, v));
+    on = pl_truth(v) == 1;
     switch (k) {
     case CHAR_CONVERSION: p->conversion = on; break;
     case DEBUG: p->debug = on; break;
-    case UNKNOWN: p->unknown = pl_name(v); break;
-    case DOUBLE_QUOTES: p->syntax.double_quotes = pl_name(v); break;
-    case BACK_QUOTES: p->syntax.back_quotes = pl_name(v); break;
-    case OPTIMISE: p->optimise = on; break;
-    case AUTOLOAD: p->autoload_enabled = on; break;
+    case UNKNOWN:
+        if (module && module == p->system)
+            return pl_atom_permission(p, "modify", "flag", flag);
+        pl_set_unknown_flag(p, module, name);
+        break;
+    case DOUBLE_QUOTES: p->syntax.double_quotes = name; break;
+    case BACK_QUOTES: p->syntax.back_quotes = name; break;
+    case OPTIMISE: p->text_flags.optimise = on; break;
+    case DEBUG_INFO: p->text_flags.no_debug_info = !on; break;
+    case XREF: p->text_flags.xref = on; break;
+    case AUTOLOAD:
+        for (uint8_t i = 0; i < sizeof(autoload_values) / sizeof(*autoload_values); i++)
+            if (autoload_values[i] && !strcmp(autoload_values[i], name))
+                p->autoloads = i;
+        break;
     case ISO: p->iso = on; break;
     case PREFER_RATIONALS: p->prefer_rationals = on; break;
-    case ROUNDING: p->rounding = pl_rounding_mode(pl_name(v)); break;
-    case RATIONAL_SYNTAX: p->syntax.natural_rationals = has(v, "natural", 0); break;
+    case ROUNDING: p->rounding = pl_rounding_mode(name); break;
+    case RATIONAL_SYNTAX: p->syntax.natural_rationals = pl_has(v, "natural", 0); break;
     case ESCAPES: p->syntax.no_escapes = !on; break;
     case UNICODE_ESCAPES: p->short_escapes = !on; break;
     case VAR_PREFIX: p->syntax.var_prefix = on; break;
-    case TYPE_CHECK: p->type_check = pl_name(v); break;
+    case TYPE_CHECK: p->type_check = name; break;
+    case OCCURS_CHECK:
+        p->cycles = pl_has(v, "error", 0) ? CETTA_CYCLE_REPORT
+                    : on                  ? CETTA_CYCLE_FAIL
+                                          : CETTA_CYCLE_CLOSE;
+        break;
     case OVERFLOW:
     case ZERO_DIV:
     case UNDEFINED:
     case UNDERFLOW_: {
         unsigned char bit = 1u << (k - OVERFLOW);
         p->special_floats &= ~bit;
-        if (has(v, "error", 0) == (k == UNDERFLOW_))
+        if (pl_has(v, "error", 0) == (k == UNDERFLOW_))
             p->special_floats |= bit;
     }
     }
     return true;
 }
-static bool set_flag(Pl *p, Term *flag, Term *value) {
-    if (pl_tag(flag) == VARIABLE || pl_tag(value) == VARIABLE)
+bool pl_set_flag(Pl *p, const PlCall *call) {
+    Atom *x = call->args[1];
+    if (!pl_swi(p) && pl_scan_resolve(p, x)->kind == ATOM_VAR)
         return pl_instantiation(p);
-    if (!is_atom(flag))
-        return pl_type(p, "atom", flag);
-    for (unsigned k = 0; k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES); k++)
-        if (!strcmp(pl_name(flag), engine_flags[k].name))
-            return set_engine_flag(p, k, flag, value);
-    if (!pl_swi(p))
-        return pl_domain(p, "prolog_flag", flag);
-    if (!closed(p, value))
-        return pl_instantiation(p);
-    struct PlFlag *f = program_flag(p, pl_name(flag));
-    if (f && f->fixed)
-        return pl_permission(p, "modify", "flag", flag);
-    if (!f)
-        new_flag(p, pl_name(flag), value);
-    else if (!(value = typed(p, f, f->type, value)))
+    Name module;
+    Atom *flag = flag_name(p, call->args[0], false, &module);
+    if (!flag)
         return false;
-    else
-        store_flag(p, f, value);
+    Name name = pl_symbol_spelling(p, flag->sym_id);
+    unsigned k = engine_flag(p, name);
+    /* The files that could load later do so now. */
+    if (k == AUTOLOAD && pl_declares_files(p)) {
+        Atom *v = pl_value(p, x);
+        if (pl_has(v, "false", 0) || pl_has(v, "user", 0))
+            return pl_run_first(p, call, "$load_declared");
+    }
+    if (k < ENGINE_FLAGS)
+        return set_engine_flag(p, k, module, flag, x);
+    if (!pl_swi(p))
+        return pl_atom_domain(p, "prolog_flag", flag);
+    struct PlFlag *f = program_flag(p, name);
+    if (f)
+        return set_flag(p, call, f, flag);
+    Atom *value = pl_ordered_image(p, x);
+    if (atom_has_vars(value))
+        return pl_instantiation(p);
+    value = made(atom_deep_copy(&p->db, converted(p, type_of(p, value), value)));
+    p->flags_of_program = new_flag(p, p->flags_of_program, name, value);
     return true;
 }
-static bool current_flag(Pl *p, Term *flag, Term *value, Rows *rows) {
-    Name name = is_atom(flag) ? pl_name(flag) : NULL;
-    if (!name && pl_tag(flag) != VARIABLE)
-        return pl_type(p, "atom", flag);
-    for (unsigned k = 0; k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES); k++) {
-        /* SWI has no largest and smallest integer. */
-        if ((name && strcmp(name, engine_flags[k].name)) ||
-            (pl_swi(p) && (k == MAX_INTEGER || k == MIN_INTEGER)))
-            continue;
-        if (name && pl_swi(p) && engine_flags[k].values == truth_values &&
-            pl_tag(value) != VARIABLE && truth(value) < 0)
-            return pl_type(p, "bool", value);
-        pl_add_row(p, rows, atom(p, engine_flags[k].name), engine_value(p, k), NULL);
-    }
-    if (!pl_swi(p))
-        return rows->first != NULL || pl_domain(p, "prolog_flag", flag);
-    if (!name || !rows->first)
-        for (struct PlFlag *f = program_flags(p); f; f = f->next)
-            if (!name || name == f->name)
-                pl_add_row(p, rows, atom(p, f->name), pl_copy(p, p->heap, f->value, false), NULL);
-    return rows->first != NULL;
+/* SWI has no largest and smallest integer. */
+static bool has_flag(const Pl *p, unsigned k) {
+    return k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES) &&
+           !(pl_swi(p) && (k == MAX_INTEGER || k == MIN_INTEGER));
 }
-static bool current_predicate(Pl *p, Term **query, Rows *rows) {
-    Name module = NULL;
-    Term *indicator = arg(*query, 0);
-    Term *given = indicator;
-    bool anywhere = false;
-    for (; pl_swi(p) && has(indicator, ":", 2); indicator = arg(indicator, 1)) {
-        Term *m = arg(indicator, 0);
-        anywhere = pl_tag(m) == VARIABLE;
-        if (!anywhere && !is_atom(m))
-            return pl_type(p, "atom", m);
-        module = anywhere || has(m, "user", 0) ? NULL : pl_name(m);
+/* current_prolog_flag(?Name, ?Value) */
+bool pl_current_flags(Pl *p, const PlCall *call) {
+    Name module;
+    Atom *flag = flag_name(p, call->args[0], true, &module), *value = call->args[1];
+    if (!flag)
+        return false;
+    /* What is asked about the engine's switches is what they say. */
+    const Atom *given = pl_scan_resolve(p, value);
+    int truth = pl_swi(p) && given->kind != ATOM_VAR ? pl_truth(given) : -1;
+    if (flag->kind == ATOM_SYMBOL) {
+        Name name = pl_symbol_spelling(p, flag->sym_id);
+        unsigned k = engine_flag(p, name);
+        if (has_flag(p, k)) {
+            Atom *is = engine_value(p, k, module);
+            if (!pl_swi(p) || given->kind == ATOM_VAR || engine_flags[k].values != truth_values)
+                return meet(p, value, is);
+            return truth < 0 ? pl_atom_type(p, "bool", value) : truth == pl_truth(is);
+        }
+        if (!pl_swi(p))
+            return pl_atom_domain(p, "prolog_flag", flag);
+        const struct PlFlag *f = program_flag(p, name);
+        return f && meet(p, value, pl_own_image(p, f->value));
     }
-    if (pl_swi(p) && has(indicator, "//", 2) && pl_tag(arg(indicator, 1)) == INTEGER)
-        /* A grammar rule has two more arguments. */
-        indicator = binary(p, "/", arg(indicator, 0), integer(p, pl_i64(arg(indicator, 1)) + 2));
-    if (pl_tag(indicator) != VARIABLE) {
-        if (!has(indicator, "/", 2))
-            return pl_type(p, "predicate_indicator", indicator);
-        Term *name = arg(indicator, 0), *arity = arg(indicator, 1);
-        if ((pl_tag(name) != VARIABLE && !is_atom(name)) ||
-            (pl_tag(arity) != VARIABLE && (pl_tag(arity) != INTEGER || pl_i64(arity) < 0)))
-            return pl_type(p, "predicate_indicator", indicator);
-        if (is_atom(name) && pl_tag(arity) == INTEGER && pl_i64(arity) > PL_MAX_ARITY)
-            return false;
-        if (is_atom(name) && pl_tag(arity) == INTEGER && !anywhere) {
-            Pred *pred = pl_lookup_procedure(p, module, pl_name(name), pl_i64(arity));
-            return (pred && pred->defined) ||
-                   (pl_swi(p) && (pl_reserved(p, pl_name(name), pl_i64(arity)) ||
-                                  pl_library_builtin(p, pl_name(name), pl_i64(arity)))) ||
-                   (p->autoload &&
-                    pl_auto_declared(p, module, pl_name(name), (unsigned)pl_i64(arity)));
+    PlCall behind = *call;
+    Atom *args[] = {flag, value};
+    behind.args = args;
+    PlAnswers found = {0};
+    for (unsigned k = 0; k < ENGINE_FLAGS; k++)
+        if (has_flag(p, k)) {
+            Atom *is = engine_value(p, k, module);
+            if (truth >= 0 && engine_flags[k].values == truth_values && truth == pl_truth(is))
+                is = NULL;
+            pl_answer(p, &behind, &found, pl_symbol_atom(p, engine_flags[k].name), is, NULL);
+        }
+    for (struct PlFlag *f = pl_swi(p) ? program_flags(p) : NULL; f; f = f->next)
+        pl_answer(p, &behind, &found, pl_symbol_atom(p, f->name), pl_own_image(p, f->value), NULL);
+    return pl_answers(p, &behind, &found);
+}
+/* The predicates that a question is about: of this name and with so many
+ * arguments, where these are known, and of these MODULES. If it asks for ANY
+ * module, that is a part of the answer. The indicators of grammar rules count
+ * EXTRA arguments less. */
+typedef struct {
+    Pl *p;
+    PlCall call;
+    Name name;
+    int64_t arity;
+    unsigned extra;
+    bool any;
+    PlModules modules;
+    PlAnswers found;
+} Indicators;
+static void add_indicator(Indicators *all, Name module, Name name, unsigned arity) {
+    Pl *p = all->p;
+    if ((all->name && all->name != name) || (all->arity >= 0 && all->arity != arity) ||
+        arity < all->extra)
+        return;
+    Atom *id = pl_term(p, all->extra ? "//" : "/", pl_symbol_atom(p, name),
+                       pl_integer_atom(p, arity - all->extra));
+    pl_answer(p, &all->call, &all->found,
+              all->any ? pl_term(p, ":", pl_module_atom(p, module), id) : id, NULL, NULL);
+}
+/* A built-in belongs to the module system, which can have an entry for it. */
+static void add_builtin(void *data, Name name, unsigned arity) {
+    Indicators *all = data;
+    Name system = all->p->system;
+    const Pred *entry = pl_pred_in(all->p, system, name, arity, false);
+    if (!(entry && entry->defined))
+        add_indicator(all, system, name, arity);
+}
+/* current_predicate(?Indicator). An indicator without a module is sought in the
+ * module that asks and in those that it inherits from. */
+bool pl_current_predicates(Pl *p, const PlCall *call) {
+    PlQualified q = pl_qualified(call->args[0]);
+    Atom *module = NULL;
+    for (Atom *m; pl_swi(p) && (m = pl_next_module(p, &q)); module = m)
+        if (m->kind != ATOM_VAR && m->kind != ATOM_SYMBOL)
+            return pl_atom_type(p, "atom", m);
+    Atom *x = pl_value(p, q.value), *whole = pl_swi(p) ? call->args[0] : x;
+    Indicators all = {.p = p, .call = *call, .arity = -1, .any = module && module->kind == ATOM_VAR};
+    Atom *subject[] = {all.any ? q.pair : x};
+    all.call.args = subject;
+    Name from = !module ? call->module : all.any ? NULL : pl_module_name(p, module);
+    if (x->kind != ATOM_VAR) {
+        if (pl_swi(p) && pl_has(x, "//", 2))
+            all.extra = 2;
+        else if (!pl_has(x, "/", 2))
+            return pl_atom_type(p, "predicate_indicator", whole);
+        Atom *name = pl_part(p, x, 0), *arity = pl_part(p, x, 1);
+        if (pl_swi(p) && pl_is_int64(arity) && arity->ground.ival < 0 &&
+            arity->ground.ival >= INT_MIN)
+            return pl_atom_domain(p, "not_less_than_zero", arity);
+        if ((name->kind != ATOM_VAR && name->kind != ATOM_SYMBOL) ||
+            (arity->kind != ATOM_VAR && (!pl_is_int64(arity) || arity->ground.ival < 0)))
+            return pl_atom_type(p, "predicate_indicator", whole);
+        if (name->kind == ATOM_SYMBOL)
+            all.name = pl_symbol_spelling(p, name->sym_id);
+        if (arity->kind != ATOM_VAR) {
+            if (arity->ground.ival > PL_MAX_ARITY - all.extra)
+                return false;
+            all.arity = arity->ground.ival + all.extra;
         }
     }
-    for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
-        for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
-            if (!pred->defined || (pred->module != module && !anywhere))
-                continue;
-            if (pl_tag(indicator) != VARIABLE) {
-                Term *name = arg(indicator, 0), *arity = arg(indicator, 1);
-                if ((is_atom(name) && pl_name(name) != pred->name) ||
-                    (pl_tag(arity) == INTEGER && pl_i64(arity) != pred->arity))
-                    continue;
-            }
-            Term *found = pl_indicator(p, pred->name, pred->arity);
-            if (anywhere)
-                found = binary(p, ":", atom(p, pred->module ? pred->module : "user"), found);
-            pl_add_row(p, rows, found, NULL, NULL);
-        }
-    if (pl_swi(p) && !anywhere && (!module || !strcmp(module, "system"))) {
-        pl_builtin_rows(p, rows, indicator);
-        pl_library_builtin_rows(p, rows, indicator);
+    unsigned arity = (unsigned)all.arity;
+    bool known = all.name && all.arity >= 0;
+    if (module && !all.any && !pl_module_exists(p, from))
+        return false;
+    if (known && !all.any) {
+        const Pred *pred = pl_lookup_procedure(p, from, all.name, arity),
+                   *entry = pl_own_pred(p, from, all.name, arity);
+        return (pred && pred->defined) ||
+               (pl_swi(p) && (pl_reserved(p, all.name, arity) ||
+                              pl_library_builtin(p, all.name, arity))) ||
+               (p->autoload && !(entry && entry->imported) &&
+                pl_auto_declared(p, from, all.name, arity));
     }
-    if (anywhere && pl_tag(indicator) != VARIABLE && is_atom(arg(indicator, 0)) &&
-             pl_tag(arg(indicator, 1)) == INTEGER &&
-             pl_reserved(p, pl_name(arg(indicator, 0)), pl_i64(arg(indicator, 1))))
-        pl_add_row(p, rows, binary(p, ":", atom(p, "system"), indicator), NULL, NULL);
-    if (anywhere)
-        while (pl_tag(arg(given, 0)) != VARIABLE)
-            given = arg(given, 1);
+    if (module)
+        PUSH_TEMP(all.modules.items, all.modules.count, all.modules.room, from);
     else
-        given = indicator;
-    *query = unary(p, "current_predicate", given);
-    return rows->first != NULL;
-}
-static bool current_op(Pl *p, Term **query, Rows *rows) {
-    Term *priority = arg(*query, 0), *spec = arg(*query, 1), *name = arg(*query, 2);
-    if (!p->strict && pl_tag(priority) != VARIABLE && pl_tag(priority) != INTEGER)
-        return pl_type(p, "integer", priority);
-    if (pl_tag(priority) != VARIABLE &&
-        (pl_tag(priority) != INTEGER || pl_i64(priority) < (p->strict ? 1 : 0) ||
-         pl_i64(priority) > 1200))
-        return pl_domain(p, "operator_priority", priority);
-    if (!p->strict && pl_tag(spec) != VARIABLE && !is_atom(spec))
-        return pl_type(p, "atom", spec);
-    if (pl_tag(spec) != VARIABLE && (!is_atom(spec) || !pl_spec(pl_name(spec))))
-        return pl_domain(p, "operator_specifier", spec);
-    name = pl_without_modules(p, name);
-    if (pl_tag(name) != VARIABLE && !is_atom(name))
-        return pl_type(p, "atom", name);
-    *query = functor(p, "current_op", 3);
-    *pl_arg_slot(*query, 0) = priority;
-    *pl_arg_slot(*query, 1) = spec;
-    *pl_arg_slot(*query, 2) = name;
-    for (Operator *op = p->ops; op; op = op->next) {
-        if (!op->priority || (is_atom(name) && op->name != pl_name(name)) ||
-            (is_atom(spec) && op->spec != pl_name(spec)) ||
-            (pl_tag(priority) == INTEGER && op->priority != pl_i64(priority)))
-            continue;
-        pl_add_row(p, rows, integer(p, op->priority), atom(p, op->spec), atom(p, op->name));
+        pl_modules_in_view(p, from, &all.modules);
+    for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
+        for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
+            if (pred->defined && (all.any || pl_among(&all.modules, pred->module)))
+                add_indicator(&all, pred->module, pred->name, pred->arity);
+    if (pl_swi(p) && (all.any || pl_among(&all.modules, p->system))) {
+        Name name;
+        for (uint32_t at = 0; pl_next_builtin(p, &at, &name, &arity);)
+            add_builtin(&all, name, arity);
+        pl_each_library_predicate(p, false, add_builtin, &all);
     }
-    return rows->first != NULL;
+    pl_drop(all.modules.items);
+    return pl_answers(p, &all.call, &all.found);
 }
-static bool convert_char(Pl *p, Term *x, Term *y, Rows *rows) {
-    bool set = !rows;
-    int a = -1, b = -1;
-    if (set || pl_tag(x) != VARIABLE) {
-        a = pl_character(p, x, false);
-        if (a < 0)
+/* current_op(?Priority, ?Type, ?Name) */
+bool pl_current_operators(Pl *p, const PlCall *call) {
+    Atom *priority = pl_value(p, call->args[0]), *type = pl_value(p, call->args[1]);
+    bool any = priority->kind == ATOM_VAR;
+    int64_t height = pl_is_int64(priority) ? priority->ground.ival : 0;
+    if (!any && !p->strict && !pl_int_argument(p, priority, &height))
+        return false;
+    if (!any && (height < (p->strict || pl_swi(p) ? 1 : 0) || height > 1200))
+        return pl_atom_domain(p, "operator_priority", priority);
+    Name spec;
+    if (p->strict && type->kind != ATOM_VAR && type->kind != ATOM_SYMBOL)
+        return pl_atom_domain(p, "operator_specifier", type);
+    if (!pl_specifier(p, type, &spec))
+        return false;
+    Name module = pl_syntax_module(p);
+    Atom *x = pl_of_module(p, call->args[2], &module);
+    if (x->kind != ATOM_VAR && x->kind != ATOM_SYMBOL)
+        return !(pl_swi(p) && cetta_term_is_nil(x, p->lists)) && pl_atom_type(p, "atom", x);
+    Name name = x->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, x->sym_id) : NULL;
+    PlCall behind = *call;
+    Atom *args[] = {priority, type, x};
+    behind.args = args;
+    PlAnswers found = {0};
+    for (Operator *op = p->ops; op; op = op->next)
+        if (op->priority > 0 && (!name || op->name == name) && (!spec || op->spec == spec) &&
+            (any || op->priority == height) && pl_operator(p, module, op->name, op->kind) == op)
+            pl_answer(p, &behind, &found, any ? pl_integer_atom(p, op->priority) : NULL,
+                      spec ? NULL : pl_symbol_atom(p, op->spec),
+                      name ? NULL : pl_symbol_atom(p, op->name));
+    return pl_answers(p, &behind, &found);
+}
+/* char_conversion(+From, +To) */
+bool pl_convert_character(Pl *p, const PlCall *call) {
+    uint32_t from, to;
+    if (!pl_given_character(p, call->args[0], &from) ||
+        !pl_given_character(p, call->args[1], &to))
+        return false;
+    Conversion **slot = &p->conversions;
+    while (*slot && (*slot)->from != (int)from)
+        slot = &(*slot)->next;
+    if (!*slot) {
+        if (from == to)
+            return true;
+        *slot = pl_alloc(&p->db, sizeof(**slot));
+        (*slot)->from = (int)from;
+    }
+    (*slot)->to = (int)to;
+    return true;
+}
+static void add_conversion(Pl *p, const PlCall *call, PlAnswers *found, const uint32_t *given,
+                           uint32_t from, uint32_t to) {
+    if ((given[0] == UINT32_MAX || given[0] == from) && (given[1] == UINT32_MAX || given[1] == to))
+        pl_answer(p, call, found, given[0] == from ? NULL : pl_character_atom(p, from),
+                  given[1] == to ? NULL : pl_character_atom(p, to), NULL);
+}
+/* current_char_conversion(?From, ?To). In the SWI profile a character that
+ * stands for itself counts, too. */
+bool pl_current_conversions(Pl *p, const PlCall *call) {
+    uint32_t given[] = {UINT32_MAX, UINT32_MAX};
+    for (int i = 0; i < 2; i++)
+        if (pl_scan_resolve(p, call->args[i])->kind != ATOM_VAR &&
+            !pl_given_character(p, call->args[i], &given[i]))
             return false;
+    PlAnswers found = {0};
+    for (const Conversion *c = p->conversions; c; c = c->next)
+        if (pl_swi(p) || c->from != c->to)
+            add_conversion(p, call, &found, given, (uint32_t)c->from, (uint32_t)c->to);
+    bool any = given[0] == UINT32_MAX;
+    for (uint32_t c = any ? 0 : given[0], end = any ? 256 : c + 1; pl_swi(p) && c < end; c++) {
+        const Conversion *other = p->conversions;
+        while (other && other->from != (int)c)
+            other = other->next;
+        if (!other)
+            add_conversion(p, call, &found, given, c, c);
     }
-    if (set || pl_tag(y) != VARIABLE) {
-        b = pl_character(p, y, false);
-        if (b < 0)
-            return false;
-    }
-    if (set) {
-        Conversion **slot = &p->conversions;
-        while (*slot && (*slot)->from != a)
-            slot = &(*slot)->next;
-        if (!*slot) {
-            if (a == b)
-                return true;
-            *slot = pl_alloc(&p->db, sizeof(**slot));
-            (*slot)->from = a;
-        }
-        (*slot)->to = b;
-        return true;
-    }
-    for (Conversion *row = p->conversions; row; row = row->next) {
-        if (row->from == row->to || (a >= 0 && row->from != a) || (b >= 0 && row->to != b))
-            continue;
-        char s[5], t[5];
-        pl_utf8(s, row->from);
-        pl_utf8(t, row->to);
-        pl_add_row(p, rows, atom(p, s), atom(p, t), NULL);
-    }
-    return rows->first != NULL;
-}
-
-PlEnvironmentQuery pl_environment_query(Name name, unsigned arity) {
-    if (*name != 'c')
-        return PL_INSPECT_NONE;
-    if (arity == 1 && !strcmp(name, "current_predicate"))
-        return PL_INSPECT_PREDICATES;
-    if (arity == 3 && !strcmp(name, "current_op"))
-        return PL_INSPECT_OPERATORS;
-    if (arity == 2 && !strcmp(name, "current_prolog_flag"))
-        return PL_INSPECT_FLAGS;
-    if (arity == 2 && !strcmp(name, "current_char_conversion"))
-        return PL_INSPECT_CONVERSIONS;
-    return PL_INSPECT_NONE;
-}
-
-/* Collect closed rows at entry. A known predicate indicator is a
- * membership test and can succeed without supplying any bindings. */
-bool pl_environment_rows(Pl *p, PlEnvironmentQuery what, Term **query, Rows *rows) {
-    Term *call = *query;
-    switch (what) {
-    case PL_INSPECT_PREDICATES: return current_predicate(p, query, rows);
-    case PL_INSPECT_OPERATORS: return current_op(p, query, rows);
-    case PL_INSPECT_FLAGS: return current_flag(p, arg(call, 0), arg(call, 1), rows);
-    case PL_INSPECT_CONVERSIONS: return convert_char(p, arg(call, 0), arg(call, 1), rows);
-    case PL_INSPECT_NONE: break;
-    }
-    abort();
-}
-
-bool pl_environment(Pl *p, Term *call, bool *found) {
-    *found = true;
-    if (has(call, "set_prolog_flag", 2))
-        return set_flag(p, arg(call, 0), arg(call, 1));
-    if (pl_swi(p) && has(call, "create_prolog_flag", 3))
-        return create_flag(p, arg(call, 0), arg(call, 1), arg(call, 2));
-    if (has(call, "char_conversion", 2))
-        return convert_char(p, arg(call, 0), arg(call, 1), NULL);
-    *found = false;
-    return false;
+    return pl_answers(p, call, &found);
 }

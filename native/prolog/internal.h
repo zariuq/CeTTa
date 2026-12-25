@@ -6,6 +6,7 @@
 #include "arena_inline.h"
 #include "term_domain.h"
 #include "term_constructors.h"
+#include "term_unify.h"
 #include "native_memory.h"
 #include "u64_index.h"
 #include <setjmp.h>
@@ -23,10 +24,6 @@ typedef struct PlRow {
 typedef struct {
     Row *first, *last;
 } Rows;
-typedef enum {
-    PL_INSPECT_NONE, PL_INSPECT_PREDICATES, PL_INSPECT_OPERATORS,
-    PL_INSPECT_FLAGS, PL_INSPECT_CONVERSIONS
-} PlEnvironmentQuery;
 /* Per-operation map of physical graph nodes. The scratch arena owns the
  * entries. A visit never outlives the bindings against which it was made. */
 typedef struct {
@@ -40,10 +37,12 @@ typedef struct PlHandler Handler;
 typedef struct PlCollector Collector;
 typedef struct PlStream Stream;
 typedef struct PlSession Pl;
+typedef struct PlSignature PlSignature;
 typedef struct PlNameSymbol {
     const char *name;
     SymbolId symbol;
     Term *constant;
+    struct PlOperator *operators;
 } PlNameSymbol;
 /* A name is interned for the life of the session: it is the spelling of
  * a symbol in the session's table, or an escaped spelling kept in the
@@ -72,28 +71,75 @@ typedef struct {
     Variable *items;
     size_t len, cap;
 } Vars;
+/* What a name is as an operator before, between or after its operands in one
+ * module. With priority 0 it is none there, whatever the module inherits. With
+ * a negative one the module says nothing about it. */
+enum { PL_PREFIX, PL_INFIX, PL_POSTFIX };
 typedef struct PlOperator {
-    Name name, spec;
-    int priority;
-    struct PlOperator *next;
+    Name name, spec, module;
+    int kind, priority;
+    struct PlOperator *next;  /* of all */
+    struct PlOperator *other; /* of the same name */
 } Operator;
 
 typedef enum { PL_UTF_8, PL_LATIN_1, PL_ASCII, PL_UTF_16BE, PL_UTF_16LE, PL_WIDE } PlEncoding;
+static inline unsigned pl_unit_width(PlEncoding e) {
+    return e == PL_WIDE ? 4 : e >= PL_UTF_16BE ? 2 : 1;
+}
+/* A code from PL_WRONG on stands for bytes that are no character of the
+ * encoding, and says why. A program of the SWI profile reads U+FFFD there. */
+enum { PL_REPLACEMENT = 0xfffd, PL_WRONG = 0x110000 };
+/* With PL_DOS a line ends in two characters, which a program sees as one. An
+ * input that is to DETECT them becomes such a stream at the first pair. */
+typedef enum { PL_POSIX, PL_DOS, PL_DETECT } PlNewline;
+/* Where the next character of a text comes from, or goes. */
+typedef struct {
+    uint64_t line, column, characters, bytes;
+    uint8_t escape; /* the part of an escape sequence that has come before */
+} PlPosition;
+/* The bytes of a file between the system and whoever reads them. */
+typedef struct {
+    char *bytes;
+    size_t held, room;
+    size_t block;    /* so many are asked for at once */
+    double patience; /* the seconds to wait for them, if it is LIMITED */
+    int failed;      /* an errno: why the system gave none */
+    bool limited, ended;
+    bool line_ended;            /* the byte before the next one ends a line */
+    struct PlSession *terminal; /* where somebody can be asked for the next line */
+    /* The program whose signals the running operation gives way to. It then starts
+     * again at the byte BEGAN, which is where the place FROM was. */
+    struct PlSession *heeding;
+    size_t began;
+    PlPosition from;
+} PlBuffer;
+/* The next characters of an input, and how many of its bytes each of them is. */
+enum { PL_LOOKAHEAD = 4 };
+typedef struct {
+    int code;
+    uint32_t bytes;
+} PlSeen;
 typedef struct {
     const char *text;
     FILE *file;
     Name origin;
-    int look[5 * 4]; /* four UTF-8 characters of lexical lookahead, and one being decoded */
-    unsigned buffered, line, column, term_line;
+    PlSeen look[PL_LOOKAHEAD];
+    unsigned buffered, term_line;
     unsigned error_line, error_column;
-    uint64_t consumed, characters;
-    char *pushed; /* text to read before the rest of the file */
-    size_t n_pushed, taken;
+    PlPosition at;
+    PlBuffer *buffer; /* of the file, if it has one */
+    Stream *copy;     /* what goes through here goes there as well */
+    size_t taken;     /* so many bytes of the buffer have been looked at */
+    uint32_t part;    /* and these belong to the character being decoded */
     uint8_t encoding; /* a PlEncoding, or 0 for UTF-8 */
-    uint8_t escape;   /* as in a PlPosition */
-    bool dos;         /* ignore the carriage returns */
+    uint8_t newline;  /* a PlNewline */
+    bool direct;      /* the file is read by blocks, and not with stdio */
+    bool decodes;     /* its bytes are not the text itself */
+    bool keeps;       /* what it has taken stays in the buffer, for another reader */
+    bool exact;       /* whoever reads wrong bytes wants to know */
     bool term_text;   /* the text of a single term, which needs no full stop */
     bool functional;  /* a term was read that takes a value from a dict */
+    bool assigns;     /* the name of an operation was read that changes terms in place */
 } Input;
 /* The flags of the syntax. Each module that is loaded has its own, and
  * what a running program reads follows those of user. */
@@ -103,11 +149,6 @@ typedef struct {
     bool var_prefix;        /* only an underscore starts a variable */
     bool natural_rationals; /* 1/3 is a fraction */
 } PlSyntax;
-/* Where the next character of an output goes. Lines count from 0. */
-typedef struct {
-    uint64_t line, column, characters;
-    uint8_t escape; /* the part of an escape sequence that has come before */
-} PlPosition;
 /* How numbers are written for people. GROUPING has a byte for the size of
  * each group of digits, from the right. The last size holds for the rest of
  * the digits as well, unless PL_UNGROUPED follows it. */
@@ -116,25 +157,40 @@ typedef struct PlLocale {
     Name alias, point, separator, grouping;
 } PlLocale;
 enum { PL_UNGROUPED = 127 };
+/* The names that always stand for some stream. */
+enum { PL_USER_INPUT, PL_USER_OUTPUT, PL_USER_ERROR, PL_USUAL };
+/* A read that finds nothing leaves the stream at its end, and the next one goes
+ * past it. */
+typedef enum { PL_GOES_ON, PL_AT_END, PL_PAST_END } PlStreamEnd;
 struct PlStream {
     Stream *next;
-    Input input;
-    FILE *file;
+    struct PlHandle *handle; /* what programs have in its place, while it is open */
+    FILE *file; /* NULL if a text is read, or output goes nowhere */
+    Input input; /* an output has a place and an encoding, too */
+    PlBuffer buffer;
+    /* The streams of a terminal have one place, which the last one that was
+     * used keeps for all. One of them stands for the group. */
+    Stream *group, *last_used;
     Name path, mode, eof_action, encoding;
-    unsigned id;
-    uint64_t written;
-    PlPosition at;
-    bool binary, reposition, standard, past, bom;
-    bool unwritten; /* a character that the encoding lacks was left out */
-    Name buffer;    /* full, line or false, where a program has said so */
-    Name tty;       /* true or false, where a program has said so */
+    uint64_t id;
+    PlStreamEnd end;
+    bool reads; /* it is an input */
+    bool binary, reposition, standard, bom;
+    bool unplaced; /* its lines and columns are not counted */
+    bool tolerant; /* no error if the system does not take the output */
+    bool remains;  /* it is not to be closed on an abort */
+    bool interactive; /* somebody types it, though not at a terminal */
+    int failed;    /* an errno: why the output is not complete */
+    int last;      /* the last character of the output */
+    Name lacking;  /* how to write what the encoding lacks: prolog, xml or unicode */
+    /* These are kept for the program, where it has said something about them. */
+    Name buffering, tty, unicode_atoms;
     unsigned buffer_size;
-    int last;       /* the last character of the output */
     PlLocale locale; /* without a decimal point, the session's one counts */
 };
 /* The newest name of a stream comes last. */
 typedef struct {
-    Name name;
+    SymbolId name;
     Stream *stream;
 } PlAlias;
 
@@ -178,8 +234,6 @@ typedef enum {
     RESTORE_ATOMS,
     RETRY_BUILTIN,
     NEXT_ROW,
-    NEXT_SLICE,
-    NEXT_SPLIT,
     FINISH_BAG,
     SAVE_SOLUTION,
     TRY_BAG,
@@ -196,14 +250,18 @@ typedef enum {
     SCOPE_BEGIN,
     SCOPE_FAIL,
     SCOPE_SUCCEED,
-    UNFREEZE
+    UNFREEZE,
+    /* Signals that had to wait are looked at from here on: behind what was done
+     * for another one, and at the end of sig_atomic/1. */
+    LOOK_AGAIN,
+    LEAVE_ATOMIC
 } Op;
 static inline bool pl_binary_term_op(Op op) {
     return op >= UNIFY && op <= COPY_TERM;
 }
 typedef enum {
-    PL_SUPPLY_NONE, PL_SUPPLY_PROCEDURE, PL_SUPPLY_QUALIFIED, PL_SUPPLY_COMMAND, PL_SUPPLY_TEST,
-    PL_SUPPLY_STANDARD, PL_SUPPLY_ORDER, PL_SUPPLY_FIELD, PL_SUPPLY_FUNCTOR,
+    PL_SUPPLY_NONE, PL_SUPPLY_PROCEDURE, PL_SUPPLY_QUALIFIED, PL_SUPPLY_COMMAND, PL_SUPPLY_ANSWERS,
+    PL_SUPPLY_TEST, PL_SUPPLY_STANDARD, PL_SUPPLY_ORDER, PL_SUPPLY_FIELD, PL_SUPPLY_FUNCTOR,
     PL_SUPPLY_PARTS, PL_SUPPLY_LEFT, PL_SUPPLY_RIGHT
 } PlSupplier;
 typedef struct Code {
@@ -213,8 +271,9 @@ typedef struct Code {
         struct { uint16_t output, pattern; };
         /* Upper bound on transitions of a read-only condition and its commit. */
         uint32_t guard_steps;
-        /* Commands still require predicate lookup. A protected term
-         * operation can supply a private slot directly. */
+        /* Commands still require predicate lookup. What is protected runs at
+         * once, in place if it has no more than one answer. A term operation
+         * can supply a private slot directly. */
         struct {
             uint16_t kind;
             union { uint16_t first, accepted; };
@@ -225,8 +284,8 @@ typedef struct Code {
         struct {
             struct Code *left, *right;
         };
-        Atom *literal[2];
         Pred *declaration;
+        const PlSignature *signature; /* of a command, or of what is protected */
     };
 } Code;
 /* A call whose procedure is declared. A qualified one names the module too. */
@@ -257,8 +316,22 @@ typedef struct {
     Name file, unit;
     unsigned line;
 } PlSourceSite;
+/* What joins the head and the body of a clause. */
+typedef enum {
+    PL_UNIFIES, /* Head :- Body, or a fact */
+    PL_MATCHES, /* Head => Body: the call has to be an instance of the head */
+    PL_GUARDED  /* Head, Guard => Body. It is kept as Head ?=> Guard, !, Body. */
+} PlNeck;
+extern const Name pl_neck_names[];
+/* How such a rule is chosen. */
+typedef struct {
+    /* What the call has to look like. It is the head, but for the arguments
+     * that the guard unifies with a term before it does anything else. */
+    Term *match;
+    /* What follows the guard, if that consists of tests on the call. */
+    Code *chosen;
+} PlRule;
 struct PlClause {
-    Atom *syntax;
     Term *head, *body;
     Code *code;
     Pred *owner;
@@ -267,16 +340,26 @@ struct PlClause {
     size_t bytes;
     uint64_t born, died;
     int64_t order;
+    /* The arguments of the pattern that have a form, and those with a form below it. */
+    uint32_t forms, parts;
     uint32_t slots, head_slots, computed_from, computed_to;
     bool datalog, distinct_variables, has_reference;
     /* An edit still held by a transaction cannot be trimmed. A hidden
-     * occurrence is omitted from the committed Space projection. */
-    bool held : 1, hidden : 1;
+     * occurrence is omitted from the committed Space projection, and so is an
+     * initial one, which the session has from the start. */
+    bool held : 1, hidden : 1, initial : 1;
     bool after_command : 1, integer_rule : 1;
-    uint16_t input, child;
-    /* A leading type test on a plain head operand. */
-    uint16_t tested_argument, accepted;
+    uint8_t neck;
+    union {
+        /* A clause that unifies can hand its output on to a structural tail
+         * call, or begin with a type test on a plain head operand. */
+        struct { uint16_t input, child, tested_argument, accepted; };
+        PlRule *rule;
+    };
 };
+static inline Term *pl_pattern(const Clause *c) {
+    return c->neck == PL_UNIFIES ? c->head : c->rule->match;
+}
 /* What a program says of a predicate that does not change how it runs. */
 enum {
     PL_PUBLIC = 1,
@@ -284,8 +367,17 @@ enum {
     PL_THREAD_LOCAL = 4,
     PL_DET = 8,
     PL_TRANSPARENT = 16,
-    PL_NOPROFILE = 32
+    PL_NOPROFILE = 32,
+    PL_HIDDEN = 64,     /* from the tracer */
+    PL_NOT_UNDONE = 128 /* changes in a transaction */
 };
+/* Calls of a predicate that is wrapped run BY in its place. NAMES are the names
+ * of its wrappers. */
+typedef struct {
+    Pred *by;
+    Atom *names;
+    Arena store;
+} PlWrapping;
 struct PlPredicate {
     Pred *next, *imported;
     Name name, module;
@@ -293,13 +385,17 @@ struct PlPredicate {
     /* A protected predicate is a built-in that no user file can define.
      * A weak import, made by use_module/1, gives way to a local definition. */
     bool dynamic, defined, multifile, sourced, protected, exported, weak, tabled;
-    bool enclosed; /* a call goes through its table or a check of its answers */
+    bool enclosed; /* a call goes through its wrapper, its table or a check of its answers */
+    bool promised; /* autoload/2 gives the name of a built-in to a file */
+    bool watched;  /* goals of the program are told of its changes */
     bool nonterminal; /* defined by the rules of a grammar */
+    bool matches; /* its clauses are rules with =>, all or none */
     bool discontiguous;
     unsigned char marks;
     /* Largest number of edges in a complete shape posting. */
     uint32_t deep_bound;
     struct PlTableJoin *join;
+    PlWrapping *wrapping;
     Chain all;
     uint64_t revision;
     /* A column of just variables cannot narrow a selection. Bits
@@ -314,7 +410,23 @@ struct PlPredicate {
 typedef struct {
     Link *exact, *wild;
     uint64_t generation;
+    /* The arguments whose outer form fits all these clauses, and the open ones. */
+    uint32_t agreed, open;
 } Cursor;
+/* Arguments share a bit from the 33rd on. So a bit may say that there is nothing to see
+ * in an argument, or that it is worth a look, but not that a clause is excluded. */
+static inline uint32_t pl_column(unsigned i) {
+    return UINT32_C(1) << (i % 32u);
+}
+/* The two rows are in the order of the clauses. One of them must have a clause left. */
+static inline Link **pl_next_link(Cursor *cur) {
+    return !cur->wild || (cur->exact && cur->exact->clause->order < cur->wild->clause->order)
+               ? &cur->exact
+               : &cur->wild;
+}
+static inline bool pl_in_view(const Cursor *cur, const Clause *c) {
+    return c->born <= cur->generation && cur->generation < c->died;
+}
 
 /* An occurrence has the same birth generation across database rebuilds.
  * A storage epoch identifies the arena a suspended call can still use. */
@@ -415,6 +527,9 @@ struct PlGoal {
     /* The goals that this one holds in its control constructs were looked at
      * with the body or the call around it. One that is a variable is called. */
     bool fixed;
+    /* The program was asked for what this call did not find, or a library was
+     * loaded that should have it. */
+    bool asked, loaded;
     /* The image of the call that a built-in reads. Or a MATCH_ATOMS goal is
      * the first call of a clause, and gives this compiled call its outputs. */
     Term *term;
@@ -448,10 +563,7 @@ struct PlGoal {
         } cleanup;
         Cursor cursor;
         struct {
-            union {
-                Row *row;
-                struct PlSlice *slice;
-            };
+            Row *row;
             Atom *const *row_inputs;
         };
         struct {
@@ -474,6 +586,7 @@ struct PlGoal {
         struct {
             uint64_t pos;
             void *data;
+            const PlSignature *signature; /* if it works on the shared store */
         } retry;
         struct {
             Collector *collector;
@@ -513,13 +626,21 @@ typedef struct {
     /* How often in a row its start after an exception was refused memory. */
     unsigned refused;
     size_t finishing;
-    bool closing, halting;
+    bool closing;
     Collector *collecting;
     struct PlProducer *producer;
     size_t work_depth;
     Vars vars;
     Delays delays;
     struct PlScan *scan;
+    /* What the current call asks to do before it is made again. */
+    Goal *asked;
+    /* It waited, and gave up what it had begun because a signal came first. It is
+     * to be made again when the program has dealt with that. */
+    bool interrupted;
+    /* The signals that wait for another one to be dealt with, and the step before
+     * which it is no use to look. */
+    uint64_t postponed, next_look;
     /* The session as the first goal of the scan found it. Below lie only the
      * cells that receive an answer. */
     Mark floor;
@@ -604,12 +725,17 @@ typedef enum { PL_SOURCE, PL_ASSERT, PL_HOST_ASSERT } PlInsertion;
 typedef struct {
     Clause *row;
     enum { PL_CHANGE_ADDED, PL_CHANGE_ERASED, PL_CHANGE_EXTERNAL, PL_CHANGE_UNDONE } kind;
+    bool matched; /* the predicate had rules with => before this one came */
 } PlChange;
 typedef struct {
     PlChange *items;
     size_t count, capacity, depth;
 } PlJournal;
 
+/* Flags that a text sets for itself. They come back at its end. */
+typedef struct {
+    bool optimise, no_debug_info, xref;
+} PlTextFlags;
 struct PlSession {
     CettaTermDomain *domain;
     CettaNativeMemory *recovery;
@@ -628,29 +754,40 @@ struct PlSession {
     bool owns_domain;
     Code fact;
     size_t live_dynamic, retired_clauses, retired_bytes;
+    Clause *added;        /* by the last call of pl_add */
+    bool watches_records; /* the program is told of records that are erased */
     uint64_t serial, generation, borrowed_epoch;
     int64_t next_snapshot;
     Pred *preds[PL_PRED_BUCKETS];
     Operator *ops;
     CettaTermConstructors lists;
-    Name unknown, list_cons, list_nil;
+    Name list_cons, list_nil;
     Name type_check; /* of bytes on text streams and characters on binary ones */
     struct PlEscapedName *escaped;
     CettaProfileId profile;
     bool conversion, strict;
+    SymbolId dict; /* the name of dicts, if there are any */
     Conversion *conversions;
-    Stream *streams, *free_streams, *in, *out, *user_in, *user_out;
+    Stream *streams, *free_streams, *in, *out;
+    Stream *user[PL_USUAL];  /* that these names stand for */
+    Stream *usual[PL_USUAL]; /* that the host gave */
+    Stream *protocol;        /* that gets a copy of what the user reads and types */
+    struct PlKeys *keys;     /* how its terminal gives what is typed */
     PlAlias *aliases;
     Name prompt, next_prompt; /* shown before a line is read from a terminal */
     size_t n_aliases, alias_cap;
-    unsigned stream_id;
+    uint64_t stream_id;
     struct PlProcess *processes;
+    uint64_t heeded; /* the signals that the program wants to know of */
+    struct PlReactions *reactions;
     /* The output operation just called has to run goals, which a library
      * predicate does. This is 1 more than the column where it stopped. */
     uint64_t handed_on;
     FILE *err, *opening;
+    FILE *nowhere; /* where errors go when user_error is a stream without a file */
     int exit_code;
     bool halt, active;
+    bool ends; /* and what is protected is not cleaned up */
     Term *error, *memory_error;
     ClauseStore *building;
     CettaU64Index reader_names;
@@ -659,6 +796,7 @@ struct PlSession {
     /* The symbol of each name converted so far, by its address. */
     struct PlNameSymbol *name_symbols;
     Term *empty_list;
+    Atom *characters[128]; /* the atoms of the ASCII characters, once used */
     size_t name_count, name_capacity;
     /* current_atom/1 shows each name that is new since the last sweep, and of
      * the others those that had a holder when a collection last looked. */
@@ -667,6 +805,11 @@ struct PlSession {
         SymbolId swept; /* the next one gives up what nobody holds, up to here */
         uint64_t *held; /* a bit for each name before SINCE */
         bool wanted;
+        /* The functors that a collection which was asked for has met, and that
+         * the program has: the symbol of the name and the arity. */
+        uint64_t *functors;
+        size_t functor_count, functor_room;
+        CettaU64Index functors_seen;
     } names;
     Mark load_mark;
     size_t collect_after;
@@ -681,58 +824,76 @@ struct PlSession {
     struct PlSource *files;
     struct PlReload *reload;
     Name source_directory, library_root;
-    int argc;
+    int argc, first_arg; /* of the program */
     char *const *argv;
-    struct Init *startup, *last_startup;
+    bool prompts; /* after the program */
+    Name program_file;
+    struct PlInit *inits, *last_init; /* the goals of initialization/1,2 */
     Term *main_goal;
-    bool optimise, autoload_enabled, catalog_read;
+    PlTextFlags text_flags;
+    uint8_t autoloads; /* PL_DECLARED_FILES and the others */
+    bool catalog_read;
+    int style; /* what a text is warned of, as the bits of '$style'/2 */
     /* A published session may acquire new executable clauses between
      * any two transitions, including while its continuation is held. */
     bool exclusive_writer;
     Name source_origin, source_unit;
     unsigned source_line;
-    struct PlAutoload *autoload, *catalog;
+    /* The declarations of the program, the system's list of its libraries, and
+     * the libraries that the indexes of other directories name. */
+    struct PlAutoload *autoload, *catalog, *indexed;
+    Arena index;
+    bool index_read;
     struct PlModule *modules;
-    bool user_inherits, limits_programs;
+    Name system; /* the module of the built-ins, which every other one sees */
+    bool user_inherits; /* maybe a definition: from system or a base it was given */
+    bool limits_programs;
     Name typein, source_module; /* of the queries, and of what no text says */
-    struct Init *waiting, *last_waiting; /* for the end of the next text */
+    struct PlInit *waiting, *last_waiting; /* for the end of the next text */
     /* What is being loaded, the count of goals that asked for loads, the
      * worst that happened (as cetta_prolog_load returns it), and the
      * predicates of user and of system that rewrite what is read. */
     struct PlLoad *loading;
-    uint64_t load_requests;
+    uint64_t load_requests, typed_texts; /* so many have been loaded from user */
     int load_status;
     bool load_ended; /* by a ball that is no error */
     bool drives_loads; /* the clauses that run the goals of a load are there */
     Pred *hooks[8];
-    unsigned libraries;
+    /* file_search_path/2 and library_directory/1 of user, and which clause of
+     * the first one has come first since the start. */
+    Pred *search_path, *library_places;
+    uint64_t first_place;
     Globals *globals;
     PlAssigned assigned;
     bool read_text; /* the running built-in has read a term */
     struct PlFlag *flags;
     struct CettaPettaRuntimeState *random_state;
-    struct PlTemporary *temporary;
+    struct PlTemporaryFile *temporary;
     unsigned temporaries;
     /* Flags of arithmetic: which special floats are answers (but whether an
      * underflow is an error), a rounding direction, whether / on integers
      * gives a fraction, and whether 1/3 is written for one. */
     unsigned char special_floats, rounding;
     bool prefer_rationals, iso, debug;
+    CettaCyclePolicy cycles; /* what unification makes of a cycle */
     bool redefines; /* a built-in that is otherwise protected */
     bool short_escapes; /* write control characters as \x1\, not \u0001 */
     PlSyntax syntax;
     struct PlFlag *flags_of_program;
-    /* What statistics/2 reports: the session's start, its collection time,
-     * and the readings each "since last" value is measured from. */
+    /* What statistics/2 reports: the session's start, its collections with the
+     * bytes that they freed and that the last one left, and the readings each
+     * "since last" value is measured from. */
     struct {
-        double started, collecting, last_wall;
-        int64_t last_runtime, last_real;
+        double started, collecting;
+        uint64_t collections, freed, left;
+        int64_t last_runtime, last_system, last_real, last_wall;
         /* Messages that were printed, and the steps of the queries before. */
         uint64_t errors, warnings, steps, last_steps;
     } statistics;
     struct PlHostLocale *host_locale; /* the C library's, made when first used */
     PlLocale locale, *locales; /* for new streams, and those with a name */
     struct CettaForeignRuntime *python;
+    Atom *python_form; /* what tells the form that an object has in Prolog */
     PlJournal journal;
     PlControl run;
     struct PlSuspension *suspended;
@@ -770,8 +931,6 @@ static inline void *pl_alloc(Arena *pool, size_t n) {
 SymbolId pl_spelling_id(SymbolTable *, Arena *, Name);
 SymbolId pl_name_symbol(Pl *, Name);
 Term *pl_shared_symbol(Pl *, Name);
-bool pl_current_atom(Pl *, Goal *);
-bool pl_arithmetic_functions(Pl *, Goal *, Term *);
 Name pl_escaped_name(Pl *, Name);
 bool pl_space_new(Pl *);
 void pl_space_free(Pl *);
@@ -788,6 +947,7 @@ bool pl_open_scan(Pl *, const Atom *, const Atom *);
 void pl_open_parsed(Pl *, Term *, Term *, bool, bool);
 void pl_scan_readout(Pl *);
 void pl_publish_variables(Pl *, Atom *);
+void pl_idle_scan(Pl *);
 void pl_close_scan(Pl *);
 size_t pl_terms_held(const Pl *);
 void pl_renew_clauses(Pl *);
@@ -837,21 +997,11 @@ Atom *pl_scan_resolve(Pl *, const Atom *);
 Atom *pl_scan_image(Pl *, VarId);
 Atom *pl_scan_answer(Pl *, Arena *);
 Atom *pl_transport_graph(Pl *, Atom *, Arena *);
-typedef enum {
-    PL_RELATION_OK,
-    PL_RELATION_FAIL,
-    PL_RELATION_TYPE,
-    PL_RELATION_MEMORY
-} PlRelationResult;
-typedef PlRelationResult (*PlRelation)(Arena *, Atom **, unsigned);
-PlRelationResult pl_petta_relation(Pl *, Arena *, Term *, PlRelation);
 struct PlClauseRef;
-Name pl_reference_text(const Atom *, char[40]);
 bool pl_is_reference(const Atom *);
 Term *pl_reference(Pl *, const Clause *);
 Atom *pl_reference_atom(Pl *, Arena *, const Clause *);
 void pl_reference_published(Pl *, Atom *);
-bool pl_clause_property(Pl *, Goal *, Term *, Term *);
 Clause *pl_dereference(Pl *, Term *);
 Clause *pl_referenced(Pl *, const Atom *reference);
 bool pl_petta_assert(Pl *, Atom *, bool, struct PlClauseRef *);
@@ -953,7 +1103,7 @@ static inline bool pl_word_byte(int c) {
     return pl_small_letter(c) || pl_variable_start(c) || (c >= '0' && c <= '9');
 }
 static inline bool pl_graphic(int c) {
-    return c > 0 && strchr("#$&*+-./:<=>?@^~\\", c);
+    return c > 0 && c < 128 && strchr("#$&*+-./:<=>?@^~\\", c);
 }
 /* What a character can be part of. ISO leaves characters beyond ASCII to the
  * system, and there all of them are letters. SWI follows Unicode, where a
@@ -974,7 +1124,6 @@ bool pl_has_property(int, const char *);
 /* The functor of a dict. Its arguments are the tag and, in the standard order
  * of the keys, every value followed by its key. Keys are atoms and small
  * integers. */
-#define PL_DICT "C'dict'"
 bool pl_dict_key(Term *);
 /* The character beyond ASCII that ends what this one opens, which is a quoted
  * text if QUOTES, or -1. */
@@ -994,15 +1143,24 @@ static inline bool pl_word_class(CharClass c) {
 }
 
 void pl_operators(Pl *);
-bool pl_op(Pl *, int, Name, Name);
+void pl_op(Pl *, Name module, int priority, Name spec, Name);
+/* Where the operators of that name begin, or NULL if it has never been one. */
+Operator **pl_operators_of(const Pl *, Name);
+/* What a name is in a module, which inherits operators as it does predicates. */
+const Operator *pl_operator(const Pl *, Name module, Name, int kind);
+bool pl_is_operator(const Pl *, Name module, Name);
 bool pl_spec(Name);
 /* What read_term/2 asks for beyond a term and its variables. */
 typedef struct {
     PlSyntax syntax;
+    Name module; /* whose operators the text has */
     bool places, comments;
+    Stream *stream;      /* that the text comes from, if it is one */
     Term *place, *found; /* where each part of the term stands, and the comments */
     uint64_t at[4];      /* characters, line, column and bytes before the term */
 } PlReading;
+/* The error is one of syntax. */
+bool pl_malformed(const Pl *);
 /* The syntax that a module starts with. */
 PlSyntax pl_plain_syntax(Pl *);
 Term *pl_read(Pl *, Input *, Vars *);
@@ -1010,8 +1168,18 @@ Term *pl_read_with(Pl *, Input *, Vars *, PlReading *);
 Term *pl_position(Pl *, const uint64_t[4]);
 int pl_get(Input *);
 int pl_peek(Input *, unsigned);
-int pl_input_code(Input *, unsigned, unsigned *);
-int pl_get_code(Input *);
+/* Get more bytes of the file into the buffer. FALSE if there are none. */
+bool pl_refill(Input *);
+void pl_note_start(Pl *, Input *);
+void pl_give_back(Input *);
+/* From now on the bytes have another meaning, those of the lookahead too. */
+void pl_reread(Input *, PlEncoding, PlNewline);
+/* What is wrong with the bytes that the code stands for, in SWI-Prolog's words. */
+Name pl_wrong_bytes(int code);
+/* The system gave no more bytes, and this was not their end. */
+static inline bool pl_input_failed(const Input *in) {
+    return in->buffer ? in->buffer->failed : in->file && ferror(in->file);
+}
 /* Text under construction, freed with pl_drop. */
 typedef struct {
     char *bytes;
@@ -1033,6 +1201,7 @@ typedef struct {
     bool full_stop, new_line;
     bool partial; /* a part of the text that the stream ends in */
     int priority;
+    Name module;   /* whose operators to write */
     int64_t depth; /* the deepest level to write, 0 for all */
     size_t longest; /* shorten names and strings, to one character less than this */
     Term *truncated; /* is unified with whether anything has been left out */
@@ -1045,14 +1214,16 @@ PlStyle pl_flagged(Pl *, PlStyle);
 /* Long text goes to the stream piece by piece, the rest stays in the text. */
 bool pl_write(Pl *, PlText *, Stream *, Term *, const PlStyle *);
 void pl_send(Stream *, PlText *);
-void pl_name_stream(Pl *, Stream *, Name);
+/* How many bytes of the text have gone out: all up to the first character that
+ * the encoding lacks. */
+size_t pl_transmit(Stream *, const char *, size_t);
+void pl_set_buffering(const Stream *);
 /* Can the stream's encoding represent the character? */
 bool pl_writable(const Stream *, uint32_t);
-void pl_decode(Input *);
-void pl_free_input(Input *);
 bool pl_contains_code(Name, int);
 void pl_advance(PlPosition *, const char *, size_t);
 uint64_t pl_next_column(uint64_t column, uint8_t *escape, uint32_t c);
+void pl_count_character(PlPosition *, uint32_t);
 bool pl_portrays(Pl *);
 bool pl_variable_name(Pl *, Name);
 bool pl_plain_name(Pl *, Name);
@@ -1063,12 +1234,10 @@ void pl_diagnostic(Pl *, Input *);
 bool pl_format(Pl *, PlText *, PlPosition, const PlLocale *, Term *, Term *, uint64_t *);
 bool pl_write_with(Pl *, PlText *, Term *, Term *, bool *);
 const PlLocale *pl_locale(Pl *);
-bool pl_read_locale(Pl *, Term *, PlLocale *);
-Term *pl_locale_term(Pl *, const PlLocale *);
-bool pl_locale_service(Pl *, Term *, bool *);
-bool pl_time_service(Pl *, Term *, bool *);
+bool pl_read_locale(Pl *, Atom *, PlLocale *);
+Atom *pl_locale_atom(Pl *, const PlLocale *);
 void pl_free_host_locale(Pl *);
-bool pl_hand_over(Pl *, Term *, PlText *, bool);
+bool pl_hand_over(Pl *, Atom *dest, PlText *, bool);
 bool pl_format_number(Pl *, PlText *, Name, Term *);
 void pl_float_string(double, int, char *);
 void pl_radix_text(Pl *, PlText *, Term *, unsigned, bool);
@@ -1081,15 +1250,26 @@ typedef struct {
     unsigned goals;
 } PlInside;
 typedef Term *PlGoalMap(Pl *, Term *, PlInside *, void *);
-Term *pl_map_goals(Pl *, Term *, PlGoalMap *, void *);
+Term *pl_map_goals(Pl *, Term *, PlGoalMap *, void *, bool flat);
 Term *pl_goal_term(Pl *, Term *);
 void pl_prepare(Pl *);
 Pred *pl_by_indicator(Pl *, Term *, bool);
 static inline Pred *pl_effective_pred(Pred *entry) {
     return entry && entry->imported ? entry->imported : entry;
 }
+/* Does this entry say what a call runs, whatever other modules have? */
+static inline bool pl_settles(const Pred *entry) {
+    return entry && (entry->defined || entry->promised);
+}
 Pred *pl_pred(Pl *, Name, unsigned, bool);
 bool pl_add(Pl *, Term *, bool, PlInsertion);
+/* A clause as it is written: BODY is NULL for a fact, and GUARD for whatever
+ * is not Head, Guard => Body. */
+typedef struct {
+    PlNeck neck;
+    Term *head, *guard, *body;
+} PlSplit;
+PlSplit pl_split(const Pl *, Term *);
 static inline bool pl_assertion(const Pl *p, Name name, unsigned arity) {
     if (*name != 'a' || (arity != 1 && (arity != 2 || !pl_swi(p))))
         return false;
@@ -1098,6 +1278,11 @@ static inline bool pl_assertion(const Pl *p, Name name, unsigned arity) {
 }
 /* The first argument designates a predicate in the caller's module.
  * The reference consumed by erase/1 already identifies its store. */
+/* A dict is a compound with a name of its own, which nothing can call. */
+static inline bool pl_is_dict(const Pl *p, const Atom *v) {
+    return v->kind == ATOM_EXPR && v->expr.len > 1 && p->dict &&
+           v->expr.elems[0]->kind == ATOM_SYMBOL && v->expr.elems[0]->sym_id == p->dict;
+}
 static inline bool pl_clause_operation(const Pl *p, Name name, unsigned arity) {
     switch (*name) {
     case 'a': return pl_assertion(p, name, arity) || (arity == 1 && !strcmp(name, "abolish"));
@@ -1109,6 +1294,7 @@ static inline bool pl_clause_operation(const Pl *p, Name name, unsigned arity) {
 void pl_begin_reload(Pl *, Name);
 void pl_finish_reload(Pl *);
 void pl_release_reload(struct PlReload *);
+void pl_unload_clauses(Pl *, Name unit);
 void pl_publish_retirement(Pl *, Clause *);
 void pl_flush_retired(Pl *);
 void pl_host_retire(Pl *, Clause *);
@@ -1123,11 +1309,9 @@ void pl_leave_scope(Pl *, Goal *, bool);
 Atom **pl_move_scope(Goal *marker, Arena *);
 void pl_scope_moved(const Goal *from, const Goal *to);
 struct PlOutput;
-bool pl_begin_output(Pl *, Term *, Goal *, struct PlOutput **);
-bool pl_collected(Pl *, struct PlOutput *, Term *dest);
+bool pl_begin_output(Pl *, Atom *dest, Goal *, struct PlOutput **);
+bool pl_collected(Pl *, struct PlOutput *, Atom *dest);
 void pl_end_output(Pl *, struct PlOutput *);
-bool pl_update_flag(Pl *, Term *);
-bool pl_python(Pl *, Term *);
 void pl_free_delays(Pl *);
 void pl_release_delays(Delays *);
 void pl_host_free(Pl *);
@@ -1150,14 +1334,12 @@ void pl_release_older(Pl *, uint64_t);
 void pl_collect_clauses(Pl *, uint64_t);
 uint64_t pl_clause_epoch(Pl *, const void *);
 void pl_release_unread(Pl *);
-Cursor pl_cursor(Pl *, Pred *, Term *);
 Pred *pl_clause_access(Pl *, Name, Name, unsigned, bool);
 Pred *pl_writable_predicate(Pl *, Name, Name, unsigned);
 Term *pl_owner_indicator(Pl *, const Pred *);
 bool pl_inspect_step(Pl *, Goal *);
 void pl_trim_retired(Chain *);
-/* Both argument presentations open the same ordered occurrence log
- * at the current revision, then refine it with their own key readers. */
+/* The clauses at the current revision, in order. */
 static inline Cursor pl_open_rows(Pl *p, Pred *pred) {
     if (pred->dynamic)
         p->borrowed_epoch = p->clauses->epoch;
@@ -1165,6 +1347,7 @@ static inline Cursor pl_open_rows(Pl *p, Pred *pred) {
         pl_trim_retired(&pred->all);
     return (Cursor){.exact = pred->all.first, .generation = p->generation};
 }
+/* Those among them that the index does not exclude for these arguments. */
 bool pl_refine_inputs(Pl *, Pred *, Atom *const *, Cursor *);
 static inline bool pl_atom_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
     p->context = pred->name;
@@ -1175,14 +1358,15 @@ static inline bool pl_atom_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor
 static inline bool pl_atom_cursor(Pl *p, Pred *pred, const Atom *goal, Cursor *cursor) {
     return pl_atom_inputs(p, pred, pred->arity ? goal->expr.elems + 1 : NULL, cursor);
 }
-Atom *pl_ground_view(Arena *, Term *);
+Atom *pl_closed_atom(Pl *, Arena *, Term *);
+void pl_keep_closed(Pl *, Arena *, Term *);
 Atom *pl_clause_head(Pl *, Clause *, Arena *);
 Clause *pl_take(Cursor *);
 bool pl_unique_constructor(Clause *);
 static inline Goal *pl_goal(Pl *p, Op op, Goal *rest, Handler *handler, size_t cut) {
     Goal *g = pl_raw(p->heap, sizeof(*g));
     g->op = op;
-    g->conditional = g->fixed = false;
+    g->conditional = g->fixed = g->asked = g->loaded = false;
     g->term = NULL;
     g->next = rest;
     g->handler = handler;
@@ -1201,20 +1385,8 @@ bool pl_rows(Goal *, Rows);
 void pl_retry(Goal *, uint64_t);
 Term *pl_list_tail(Term *, size_t *, bool);
 bool pl_items(Pl *, Term *, bool, Term ***, size_t *);
-/* The parts of a declaration that are left to read, in order. */
-typedef struct PlDeclared {
-    struct PlDeclared *next;
-    Term *part;
-    Name module; /* of the qualifiers around it */
-    bool listed;
-} PlDeclared;
-PlDeclared *pl_declared(Pl *, Term *, Name);
-bool pl_next_declared(Pl *, PlDeclared **);
-bool pl_structural(Pl *, Term *, bool *);
-bool pl_environment(Pl *, Term *, bool *);
-PlEnvironmentQuery pl_environment_query(Name, unsigned);
 void pl_free_flags(Pl *);
-bool pl_environment_rows(Pl *, PlEnvironmentQuery, Term **, Rows *);
+void pl_free_sources(Pl *);
 int pl_type_test(Name, Tag, bool);
 bool pl_type_test_name(Name);
 bool pl_builtin(Pl *, Goal *, bool *);
@@ -1224,6 +1396,8 @@ typedef enum {
     PL_NO_COMMAND,
     PL_COMMAND,
     PL_ANSWERS,
+    /* The machine has something to do after it, before the next goal. */
+    PL_PAUSES,
     /* It replaces an argument of a term. */
     PL_ASSIGNS,
     /* It reads or changes what waits for a variable. */
@@ -1231,30 +1405,113 @@ typedef enum {
     PL_SUSPENDS
 } PlCommand;
 typedef bool (*PlOperation)(Pl *, Goal *, Term *);
+/* A call of a built-in that works on the shared store. */
 typedef struct {
+    const PlSignature *signature;
+    Atom *const *args;
+    uint64_t position; /* 0, or where the answer before said to go on */
+    Atom *atom;        /* the whole call, if it is there as a term */
+    Goal *goal;        /* that calls or runs again; NULL if it has one answer at most */
+    Name module;       /* that calls, if the signature asks for its CALLER */
+} PlCall;
+/* Whether the call holds. If there can be another answer it says where to go on
+ * with pl_further, before it builds or binds anything. */
+typedef bool (*PlHolds)(Pl *, const PlCall *);
+enum { PL_CALL_ARITY = 8 };
+struct PlSignature {
     Name name;
     uint16_t arity, kind;
-    PlOperation run; /* if this alone decides what it does */
-} PlSignature;
+    PlOperation run; /* on an image, if this alone decides what it does */
+    PlHolds holds;
+    unsigned variant; /* which of the predicates that HOLDS stands for */
+    uint8_t named; /* a bit for each argument that belongs to a module */
+    bool caller;   /* what it does depends on the module that calls */
+};
+bool pl_holds(Pl *, const PlCall *);
+void pl_further(Pl *, const PlCall *, uint64_t position);
+bool pl_between(Pl *, const PlCall *);
+bool pl_plus(Pl *, const PlCall *);
+bool pl_succ(Pl *, const PlCall *);
+bool pl_flag(Pl *, const PlCall *);
+bool pl_flag_keys(Pl *, const PlCall *);
+bool pl_remove_flag(Pl *, const PlCall *);
+bool pl_length(Pl *, const PlCall *);
+bool pl_memberchk(Pl *, const PlCall *);
+bool pl_end(Pl *, const PlCall *);
+bool pl_inherits(const Pl *, Name module, Name from);
+bool pl_compound_arguments(Pl *, const PlCall *);
+bool pl_compound_arity(Pl *, const PlCall *);
+bool pl_number_variables(Pl *, const PlCall *);
+bool pl_term_hash(Pl *, const PlCall *);
+bool pl_term_cells(Pl *, const PlCall *);
+bool pl_term_graph(Pl *, const PlCall *);
+bool pl_term_singletons(Pl *, const PlCall *);
+bool pl_character_type(Pl *, const PlCall *);
+bool pl_arithmetic_functions(Pl *, const PlCall *);
+bool pl_current_atom(Pl *, const PlCall *);
+bool pl_current_functor(Pl *, const PlCall *);
+void pl_functor_in_use(Pl *, SymbolId name, uint32_t arity);
+bool pl_global_names(Pl *, const PlCall *);
+bool pl_clause_neck(Pl *, const PlCall *);
+bool pl_clause_property(Pl *, const PlCall *);
+bool pl_set_flag(Pl *, const PlCall *);
+bool pl_create_flag(Pl *, const PlCall *);
+bool pl_current_flags(Pl *, const PlCall *);
+bool pl_current_predicates(Pl *, const PlCall *);
+bool pl_current_operators(Pl *, const PlCall *);
+bool pl_convert_character(Pl *, const PlCall *);
+bool pl_current_conversions(Pl *, const PlCall *);
+/* The variants of the text built-ins. */
+enum {
+    PL_CODES = 1,    /* a list of codes, not of characters */
+    PL_NUMBERS = 2,  /* the text of a number, not of an atom */
+    PL_STRINGS = 4,  /* a string, not an atom */
+    PL_CAPITALS = 8,
+    PL_REVERSED = 16, /* the string comes first */
+    PL_JOINS = 32,    /* both parts are given */
+    PL_INSIDE = 64    /* an index outside the text is an error */
+};
+bool pl_text_length(Pl *, const PlCall *);
+bool pl_text_items(Pl *, const PlCall *);
+bool pl_text_concat(Pl *, const PlCall *);
+bool pl_text_slice(Pl *, const PlCall *);
+bool pl_text_join(Pl *, const PlCall *);
+bool pl_text_case(Pl *, const PlCall *);
+bool pl_text_place(Pl *, const PlCall *);
+bool pl_text_argument(Pl *, const PlCall *);
+bool pl_text_to_string(Pl *, const PlCall *);
+bool pl_split_string(Pl *, const PlCall *);
+bool pl_same_text(Pl *, const PlCall *);
+bool pl_char_code(Pl *, const PlCall *);
+bool pl_name_codes(Pl *, const PlCall *);
+bool pl_atom_number(Pl *, const PlCall *);
+bool pl_string_number(Pl *, const PlCall *);
+bool pl_string_code(Pl *, const PlCall *);
+const PlSignature *pl_signature(Pl *, Name, unsigned);
 PlCommand pl_command(Pl *, Name, unsigned);
 PlOperation pl_operation(Pl *, Name, unsigned);
-PlOperation pl_swi_operation(uint32_t);
-uint32_t pl_swi_number(const PlSignature *);
-const PlSignature *pl_swi_signature(Name, unsigned);
+extern const PlSignature pl_file_operations[], pl_time_operations[], pl_host_operations[],
+    pl_locale_operations[], pl_python_operations[], pl_source_operations[], pl_stream_operations[],
+    pl_text_stream_operations[], pl_reading_operations[], pl_terminal_operations[],
+    pl_signal_operations[];
+const PlSignature *pl_swi_signature(uint32_t number);
+const PlSignature *pl_swi_next(uint32_t *number);
+uint32_t pl_swi_number(Name, unsigned);
 bool pl_known(Name, unsigned);
-void pl_builtin_rows(Pl *, Rows *, Term *);
-void pl_signature_rows(Pl *, Rows *, Term *, const PlSignature *, size_t);
-void pl_swi_rows(Pl *, Rows *, Term *);
-bool pl_swi_known(const Pl *, Name, unsigned);
+bool pl_next_builtin(Pl *, uint32_t *at, Name *, unsigned *arity);
 bool pl_load_next(Pl *, Term *, Term *);
 bool pl_load_outcome(Pl *, Term *, Term *);
 bool pl_load_terms(Pl *, Term *, Term *);
 bool pl_load_end(Pl *, Term *);
+bool pl_load_from(Pl *, const PlCall *);
 bool pl_load_context(Pl *, Term *, Term *);
 bool pl_load_clauses(Pl *, Term *);
 bool pl_load_defines(Pl *, Term *, Term *, Term *);
 bool pl_load_hooks(Pl *, Term *, Term *, Term *);
 bool pl_begin_load(Pl *, Term *, Term ***, size_t *, ArenaMark *);
+/* What loads when a call needs it: the files that autoload/1,2 has named, and the
+ * libraries, for a call in user or in another module. */
+enum { PL_DECLARED_FILES = 1, PL_USER_LIBRARIES = 2, PL_LIBRARIES = 4 };
 /* Whether a missing predicate may load the library that provides it. */
 static inline bool pl_autoloads(const Pl *p) {
     return p->autoload || p->library_root;
@@ -1262,13 +1519,21 @@ static inline bool pl_autoloads(const Pl *p) {
 int pl_begin_autoload(Pl *, Name, Name, unsigned, Term ***, size_t *, ArenaMark *);
 bool pl_auto_clauses(Pl *, Name, Name, unsigned);
 Name pl_autoload_file(Pl *, Name, Name, unsigned);
+Name pl_autoload_module(Pl *, Name, Name, unsigned);
+/* Is it time to read the indexes of the directories that have libraries? */
+bool pl_looks_for_indexes(Pl *);
+bool pl_index_library(Pl *, const PlCall *);
+bool pl_forget_index(Pl *, const PlCall *);
+bool pl_declares_files(const Pl *);
+bool pl_declared_files(Pl *, const PlCall *);
+bool pl_in_library(Pl *, const PlCall *);
+bool pl_find_library(Pl *, const PlCall *);
 bool pl_library_builtin(Pl *, Name, unsigned);
-void pl_library_builtin_rows(Pl *, Rows *, Term *);
+void pl_each_library_predicate(Pl *, bool every, void (*)(void *, Name, unsigned), void *);
 void pl_end_load(Pl *, ArenaMark);
 bool pl_auto_declared(Pl *, Name, Name, unsigned);
-Term *pl_unloaded_subject(Pl *, Term *, Name *);
 static inline bool pl_reserved(const Pl *p, Name name, unsigned arity) {
-    return pl_known(name, arity) || (pl_swi(p) && pl_swi_known(p, name, arity));
+    return pl_known(name, arity) || (pl_swi(p) && pl_swi_number(name, arity));
 }
 bool pl_swi_iso(Name, unsigned);
 bool pl_redefined(Pl *, Name, unsigned);
@@ -1285,37 +1550,54 @@ static inline bool pl_protected(Pl *p, Name name, unsigned arity) {
 /* The predicate that MODULE is about to define, or NULL after an error. */
 Pred *pl_definition(Pl *, Name module, Name, unsigned);
 typedef struct PlModule PlModule;
+bool pl_module_exists(const Pl *, Name);
+size_t pl_module_count(const Pl *);
 PlModule *pl_module(Pl *, Name);
-void pl_module_text(Pl *, Name, Name, unsigned, bool, Term *);
+void pl_module_text(Pl *, Name, Name, unsigned, bool);
+void pl_module_unloaded(Pl *, Name module);
+bool pl_empty_module(Pl *, const PlCall *);
+void pl_export_operator(Pl *, Name module, Atom *);
 void pl_module_class(Pl *, Name, Name);
 /* A library module resolves built-ins in the system, never in user. */
 bool pl_library_module(const Pl *, Name);
 bool pl_system_module(const Pl *, Name);
-void pl_share_operators(Pl *, Name, Name, Term *);
+bool pl_share_operators(Pl *, Name into, Name module, Atom *selection, bool except, bool again);
 Pred *pl_inherited(Pl *, Name, Name, unsigned, Pred *);
-bool pl_program_space(Pl *, const Pred *, Term *);
+typedef struct {
+    Name *items;
+    size_t count, room;
+} PlModules;
+void pl_modules_in_view(Pl *, Name module, PlModules *);
+bool pl_among(const PlModules *, Name module);
+bool pl_program_space(Pl *, const Pred *, size_t);
 Name pl_source_module(Pl *);
+/* Whose operators op/3 defines and a term is read with, if no module is named:
+ * those of the text that is being loaded, or else of the prompt. */
+Name pl_syntax_module(Pl *);
 void pl_set_source_module(Pl *, Name);
 bool pl_import_predicate(Pl *, Name, Name, Pred *, Name, bool);
-bool pl_declare(Pl *, Goal *, Term *);
-bool pl_declare_meta(Pl *, Goal *, Term *);
+bool pl_declare(Pl *, const PlCall *);
+bool pl_declare_meta(Pl *, const PlCall *);
 bool pl_initialization(Pl *, Goal *, Term *);
-bool pl_current_module(Pl *, Goal *, Term *);
-bool pl_module_property(Pl *, Goal *, Term *);
-bool pl_set_module(Pl *, Goal *, Term *);
-bool pl_import_modules(Pl *, Goal *, Term *);
-bool pl_add_import_module(Pl *, Goal *, Term *);
-bool pl_delete_import_module(Pl *, Goal *, Term *);
-bool pl_export(Pl *, Goal *, Term *);
-bool pl_import(Pl *, Goal *, Term *);
-bool pl_context_module(Pl *, Goal *, Term *);
-bool pl_source_modules(Pl *, Goal *, Term *);
+bool pl_current_module(Pl *, const PlCall *);
+bool pl_module_property(Pl *, const PlCall *);
+bool pl_set_module(Pl *, const PlCall *);
+bool pl_import_modules(Pl *, const PlCall *);
+bool pl_add_import_module(Pl *, const PlCall *);
+bool pl_delete_import_module(Pl *, const PlCall *);
+bool pl_export_predicate(Pl *, Name module, Atom *indicator);
+bool pl_export(Pl *, const PlCall *);
+bool pl_import(Pl *, const PlCall *);
+bool pl_context_module(Pl *, const PlCall *);
+/* The module of the text or that of the prompt, and whether it changes. */
+enum { PL_TYPEIN = 1, PL_NEW_MODULE = 2 };
+bool pl_source_modules(Pl *, const PlCall *);
 /* Call a built-in directly, never a user definition of its name. */
 bool pl_builtin_call(Pl *, Goal *, bool *found);
-bool pl_define_operator(Pl *, Term *);
+bool pl_define_operators(Pl *, Name module, Atom *const *args);
+bool pl_specifier(Pl *, Atom *type, Name *);
 Op pl_name_opcode(const Pl *, Name, unsigned);
 bool pl_swi_builtin(Pl *, Goal *, bool *);
-bool pl_global_builtin(Pl *, Term *, Goal *);
 bool pl_global_name(Name, unsigned);
 /* The label of a variable that is named by its number in the store. */
 #define PL_NUMBERED (UINT64_C(1) << 63)
@@ -1334,17 +1616,17 @@ bool pl_assigned_before(const Pl *, size_t known, Name, uint64_t arity);
 void pl_note_assignments(Pl *, Term *);
 void pl_note_assigned(Pl *, Name, unsigned arity);
 void pl_note_linking(Pl *);
+/* The operations that change terms in place have such names. */
+bool pl_assigning(Name);
 bool pl_mentions_assignment(Pl *, Term *);
 typedef enum {
     PL_VALUE_FAILS,
     PL_VALUE_HOLDS,
-    PL_VALUE_IMAGE,
     PL_VALUE_NAMES,
-    PL_VALUE_AGAIN
+    PL_VALUE_AGAIN,
+    PL_VALUE_MISSING
 } PlValueUse;
 PlValueUse pl_global_operation(Pl *, Name, unsigned arity, Atom *const *args);
-bool pl_shallow_name(Name, unsigned arity);
-PlValueUse pl_shallow_operation(Pl *, Name, Atom *const *args);
 size_t pl_live_values(Globals *);
 void pl_release_values(Globals *);
 void pl_each_value(Globals *, void (*)(PlValue *, void *), void *);
@@ -1372,35 +1654,49 @@ struct ResultSet;
 typedef bool (*PlHostOperation)(Arena *, Name, Atom *, struct ResultSet *);
 bool pl_host_answers(Pl *, Goal *, Arena *, PlHostOperation);
 Pred *pl_pred_in(Pl *, Name, Name, unsigned, bool);
+Pred *pl_own_pred(Pl *, Name module, Name, unsigned arity);
 Pred *pl_lookup_procedure(Pl *, Name, Name, unsigned);
 Term *pl_strip_module(Pl *, Term *, Name *);
 Term *pl_strip_module_as(Pl *, Term *, Name *, const char *);
-Term *pl_without_modules(Pl *, Term *);
 Term *pl_module_body(Pl *, Name, Term *);
 /* What a call of a built-in from a module hands on, one bit per argument:
  * GOALS are control expressions, resolved leaf by leaf, and a NAMED
- * argument takes the module as its qualifier. */
+ * argument takes the module as its qualifier, unless it has one. What needs its
+ * CALLER keeps the module before it until it runs. */
 typedef struct {
     unsigned goals, named;
+    bool caller;
 } PlModuleUse;
+static inline bool pl_uses_module(PlModuleUse use) {
+    return use.goals || use.named || use.caller;
+}
 PlModuleUse pl_module_use(Pl *, Name, unsigned);
 bool pl_unknown(Pl *, Name module, Name, unsigned);
+Name pl_unknown_flag(const Pl *, Name module);
+void pl_set_unknown_flag(Pl *, Name module, Name);
 Term *pl_expand_dcg(Pl *, Term *);
 Term *pl_phrase_goal(Pl *, Term *);
 bool pl_nonterminal(Pl *, Name, unsigned);
 bool pl_expand_phrase(Pl *, Term *, Term *);
 bool pl_table_call(Pl *, Goal *, Pred *);
 bool pl_table_step(Pl *, Goal *);
-bool pl_table_declare(Pl *, Term *, bool);
+bool pl_table_declare(Pl *, Atom *, Name module, bool);
+bool pl_table(Pl *, const PlCall *);
 bool pl_tables_clear(Pl *);
 void pl_tables_free(Pl *);
 size_t pl_tables_bytes(const struct PlTables *);
 void pl_tables_prune(Pl *, size_t);
 void pl_table_forget(Pl *, Pred *);
 static inline void pl_enclose(Pred *pred) {
-    pred->enclosed = pred->tabled || (pred->marks & PL_DET);
+    pred->enclosed = pred->wrapping || pred->tabled || (pred->marks & PL_DET);
 }
+bool pl_redirect(Pl *, const PlCall *);
+void pl_unwrap(Pred *);
+bool pl_watch(Pl *, const PlCall *);
+bool pl_own_clauses(Pl *, const PlCall *);
+bool pl_take_out(Pl *, const PlCall *);
 Name pl_flag_atom(Pl *, const char *);
+Term *pl_toplevel_goal(Pl *);
 unsigned pl_workers(Pl *);
 bool pl_compute(Pl *, Term *result, Term *expression);
 enum {
@@ -1411,22 +1707,56 @@ enum {
 };
 int pl_rounding_mode(Name);
 Term *pl_fraction(Pl *, Name, bool);
-Name pl_exact_text(Pl *, Term *);
+Name pl_exact_text(Pl *, const Atom *, Arena *);
 Name pl_rounding_name(int);
 int pl_number_order(Pl *, Term *, Term *);
 int pl_number_image_order(Pl *, Atom *, Atom *);
 bool pl_frame_arithmetic(Pl *, Term *, PlFrame *);
 bool pl_integer_guard(Term *, Atom *const *);
-Stream *pl_select_stream(Pl *, Term *, bool, int);
+/* The stream that X stands for, or without it the current one, if it has the
+ * direction and, unless BINARY is negative, the type. */
+Stream *pl_select_stream(Pl *, Atom *x, bool input, int binary);
+bool pl_is_stream(const Atom *);
+Atom *pl_stream_atom(Pl *, Arena *, Stream *);
 Term *pl_stream_term(Pl *, Stream *);
-Stream *pl_source_stream(Pl *, FILE *, Name);
-bool pl_stream_encoding(Pl *, Stream *, Term *);
+/* Its first name, or without one its handle. */
+Term *pl_stream_label(Pl *, Stream *);
+Stream *pl_standard_stream(Pl *, FILE *, Name alias, Name mode);
+/* A program from FILE, or from TEXT if there is no file. */
+Stream *pl_source_stream(Pl *, FILE *, Name text, Name path);
+bool pl_stream_encoding(Pl *, Stream *, Atom *);
+/* The next line has to be typed. IN reads for the stream, or is a copy that only
+ * looks ahead. */
+void pl_ask(Pl *, Input *in);
+/* Nobody types keys any more. */
+void pl_lay_keys_aside(Pl *);
+/* The descriptor of its file, or -1. */
+int pl_descriptor(const Stream *);
 int pl_close_stream(Pl *, Stream *);
+void pl_end_text(Stream *);
+void pl_free_streams(Pl *);
+void pl_free_reactions(Pl *);
+/* The variants of the operations on single characters. */
+enum { PL_CHARACTER, PL_CODE, PL_BYTE, PL_LOOKS = 4 };
+bool pl_take_character(Pl *, const PlCall *);
+bool pl_give_character(Pl *, const PlCall *);
+bool pl_read_term(Pl *, const PlCall *);
+bool pl_open_file(Pl *, const PlCall *);
+bool pl_close_file(Pl *, const PlCall *);
+bool pl_stream_property(Pl *, const PlCall *);
+bool pl_set_stream_position(Pl *, const PlCall *);
+/* With a variant, this is about the current input, else about the output. */
+bool pl_current_stream(Pl *, const PlCall *);
+bool pl_set_current_stream(Pl *, const PlCall *);
+bool pl_new_line(Pl *, const PlCall *);
+/* These bytes go to the file as they are. */
+bool pl_put_raw(Pl *, Stream *, const unsigned char *, size_t);
+bool pl_flush_output(Pl *, const PlCall *);
+bool pl_at_end_of_stream(Pl *, const PlCall *);
 bool pl_io(Pl *, Goal *, bool *);
 bool pl_record(Pl *, Term *, Term *, Stream *, bool);
 /* The caller owns the pointer vector. Cells remain in the term graph. */
 Term **pl_vars(Pl *, Term *, size_t *);
-bool pl_term_singletons(Pl *, Term *, Term *);
 Term **pl_singletons(Pl *, Term *, size_t *);
 size_t pl_term_size(Pl *, Term *);
 bool pl_host_variant(Pl *, Term *, Term *);
@@ -1438,13 +1768,7 @@ void pl_prune(Pl *, size_t);
 void pl_free_collections(Pl *);
 int pl_character(Pl *, Term *, bool);
 Term *pl_read_number(Pl *, Name);
-bool pl_read_term_text(Pl *, Term *, Term *, Term *);
 void pl_number_string(Term *, char *);
-bool pl_text(Pl *, Term *, bool *);
-Goal *pl_slice_goal(Pl *, Goal *, Term *, Atom *const *, bool);
-bool pl_next_slice(Pl *, Goal *);
-bool pl_host_text(Pl *, Term *, bool *);
-bool pl_character_type(Pl *, Goal *, bool codes);
 /* What a text argument may be, besides an atom or a string. */
 enum {
     PL_TEXT_NUMBER = 1,  /* the written form of a number */
@@ -1455,25 +1779,14 @@ enum {
 };
 Name pl_text_of(Pl *, Term *, unsigned, const char *);
 Name pl_as_text(Pl *, Term *);
-Atom *pl_input_string(Pl *, Term *);
 Name pl_atomic_text(Pl *, Term *);
-bool pl_path_builtin(Pl *, Term *, bool *);
-bool pl_path_service(Pl *, Term *, bool *);
 Name pl_temporary_directory(Pl *);
 void pl_free_temporary(Pl *);
+/* In the scratch space. */
 Name pl_absolute_path(Pl *, Name, Name);
-bool pl_path_name(Name, unsigned);
 int pl_swi_libraries(Pl *, const char *);
-bool pl_heap_op(Name, unsigned *);
-unsigned pl_host_arity(Name, unsigned);
-enum {
-    PL_HEAPS = 1,
-    PL_FILESEX = 2,
-    PL_PROCESS = 4,
-    PL_RANDOM = 8,
-    PL_PCRE = 16
-};
-bool pl_host_builtin(Pl *, Term *, unsigned, bool *);
+/* Is there a library for regular expressions? */
+bool pl_has_regex(void);
 /* CPU seconds used by the calling thread. */
 double pl_thread_cputime(void);
 int64_t pl_random_between(Pl *, int64_t, int64_t);

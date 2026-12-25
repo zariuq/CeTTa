@@ -3,6 +3,7 @@
 #include "activation.h"
 #include "native/unicode_class_v1.h"
 #include "str_natives.h"
+#include "utf8.h"
 #include <pthread.h>
 
 /* The first class that has one of the character's Unicode properties. */
@@ -137,6 +138,11 @@ uint64_t pl_next_column(uint64_t column, uint8_t *escape, uint32_t c) {
     case '\t': return (column | 7) + 1;
     default: return column + width(c);
     }
+}
+void pl_count_character(PlPosition *at, uint32_t c) {
+    at->characters++;
+    at->line += c == '\n';
+    at->column = pl_next_column(at->column, &at->escape, c);
 }
 CharClass pl_unicode_class(int c) {
     static pthread_once_t found = PTHREAD_ONCE_INIT;
@@ -401,98 +407,103 @@ static int character_with(CharacterType *t, int argument) {
 }
 /* A character is given by its name or its code, or by a list or a string of
  * just this one. The end of a file counts as one where END says so. */
-static int given_character(Pl *p, Term *x, bool end) {
-    if (pl_tag(x) == INTEGER) {
-        int64_t c = pl_i64(x);
-        if ((c >= 0 && c < 0xd800) || (c > 0xdfff && c <= 0x10ffff) || (end && c == -1))
-            return (int)c;
-        pl_type(p, "character_code", x);
-        return FAULT;
-    }
-    if (end && has(x, "end_of_file", 0))
-        return -1;
-    Name s = pl_text_of(p, x, PL_TEXT_LIST, NULL);
-    int c = s && *s ? pl_code(&s) : -1;
-    if (c >= 0 && !*s)
-        return c;
-    pl_type(p, "character", x);
-    return FAULT;
+bool pl_given_character(Pl *p, Atom *x, uint32_t *c) {
+    Atom *v = pl_value(p, x);
+    if (pl_is_character(p, v, c) || (pl_swi(p) && pl_is_code(v, c)))
+        return true;
+    if (pl_swi(p) && pl_is_int64(v))
+        return pl_atom_type(p, "character_code", x);
+    CettaText t;
+    uint32_t width;
+    return (pl_swi(p) && pl_argument_text(p, v, PL_TEXT_LIST, NULL, &t) &&
+            cetta_utf8_decode_one((const uint8_t *)t.bytes, t.len, 0, c, &width) &&
+            width == t.len) ||
+           pl_atom_type(p, "character", x);
 }
-static int given_argument(Pl *p, const CharacterType *t, Term *x) {
-    if (pl_tag(x) == VARIABLE)
+static int given_character(Pl *p, Atom *x, bool end) {
+    const Atom *v = pl_scan_resolve(p, x);
+    if (end && ((pl_is_int64(v) && v->ground.ival == -1) || atom_is_symbol((Atom *)v, "end_of_file")))
+        return -1;
+    uint32_t c;
+    return pl_given_character(p, x, &c) ? (int)c : FAULT;
+}
+static int given_argument(Pl *p, const CharacterType *t, Atom *x) {
+    x = pl_scan_resolve(p, x);
+    if (x->kind == ATOM_VAR)
         return ANY;
     int c = t->argument <= WEIGHT ? given_character(p, x, false) : 0;
     if (t->argument < WEIGHT || c == FAULT)
         return c;
-    return pl_tag(x) == INTEGER && pl_i64(x) >= 0 && pl_i64(x) < 16 ? (int)pl_i64(x) : NONE;
+    return pl_is_int64(x) && x->ground.ival >= 0 && x->ground.ival < 16 ? (int)x->ground.ival : NONE;
 }
-static Term *character(Pl *p, int c, bool codes) {
-    char s[8];
-    if (codes)
-        return integer(p, c);
-    if (c == -1)
-        return atom(p, "end_of_file");
-    pl_utf8(s, (uint32_t)c);
-    return atom(p, s);
+static Atom *named(Pl *p, Name name) {
+    Atom *a = atom_symbol(&p->run.scan->terms, name);
+    if (!a)
+        pl_exhausted();
+    return a;
 }
-static Term *shown_argument(Pl *p, const CharacterType *t, int c, bool codes) {
+static Atom *character(Pl *p, int c, bool codes) {
+    return codes ? pl_integer_atom(p, c) : c == -1 ? named(p, "end_of_file") : pl_character_atom(p, (uint32_t)c);
+}
+static Atom *shown_argument(Pl *p, const CharacterType *t, int c, bool codes) {
     int value = argument_of(t, c);
-    return t->argument < WEIGHT ? character(p, value, codes) : integer(p, value);
+    return t->argument < WEIGHT ? character(p, value, codes) : pl_integer_atom(p, value);
 }
-/* char_type/2, or code_type/2 with CODES. A retry goes on with the next type
- * of the given character, or the next character of the given type. */
-bool pl_character_type(Pl *p, Goal *g, bool codes) {
-    Term *call = deref(g->term), *x = arg(call, 0), *type = arg(call, 1), *argument = NULL;
-    int at = g->op == RETRY_BUILTIN ? (int)g->retry.pos : 0;
-    bool given = pl_tag(x) != VARIABLE;
+/* char_type/2 and code_type/2. The next answer is for the next type of the
+ * given character, or for the next character of the given type. */
+bool pl_character_type(Pl *p, const PlCall *call) {
+    Atom *x = pl_value(p, call->args[0]), *type = pl_value(p, call->args[1]);
+    bool codes = call->signature->variant & PL_CODES, given = x->kind != ATOM_VAR;
     int c = given ? given_character(p, x, true) : 0, wanted = ANY;
     if (c == FAULT)
         return false;
     if (c == -1)
-        return unify(p, type, atom(p, "end_of_file"));
-    if (has(type, "end_of_file", 0))
-        return !given && unify(p, x, character(p, -1, codes));
+        return meet(p, type, character(p, c, false));
+    if (atom_is_symbol(type, "end_of_file"))
+        return !given && meet(p, x, character(p, -1, codes));
     CharacterType *t = types, *end = types + TYPES;
-    if (pl_tag(type) == VARIABLE) {
+    if (type->kind == ATOM_VAR) {
         if (!given)
             return pl_instantiation(p);
         /* Every character has another form, if only itself. */
-        for (t += at; !has_type(t, c); t++)
+        for (t += call->position; !has_type(t, c); t++)
             ;
         CharacterType *next = t + 1;
         while (next < end && !has_type(next, c))
             next++;
         if (next < end)
-            pl_retry(g, (uint64_t)(next - types));
+            pl_further(p, call, (uint64_t)(next - types));
+        Atom *name = named(p, t->name);
         if (t->argument == NOTHING)
-            return unify(p, type, atom(p, t->name));
-        return unify(p, type, unary(p, t->name, shown_argument(p, t, c, codes)));
+            return meet(p, type, name);
+        Atom *argument = shown_argument(p, t, c, codes);
+        return meet(p, type, pl_compose(p, name, &argument, 1));
     }
-    while (t < end && !has(type, t->name, t->argument != NOTHING))
+    Atom *argument = type->kind == ATOM_EXPR && type->expr.len == 2 ? type->expr.elems[1] : NULL;
+    Atom *name = argument ? type->expr.elems[0] : type;
+    while (t < end && (!atom_is_symbol(name, t->name) || (t->argument != NOTHING) != !!argument))
         t++;
     if (t == end)
-        return pl_type(p, "char_type", type);
+        return pl_atom_type(p, "char_type", type);
     if (given && !has_type(t, c))
         return false;
-    if (t->argument != NOTHING) {
-        argument = arg(type, 0);
+    if (argument)
         wanted = given_argument(p, t, argument);
-    }
     if (wanted == FAULT || wanted == NONE)
         return false;
     if (given && wanted != ANY)
         return wanted == argument_of(t, c) || (t->itself && wanted == c);
     if (!given && wanted != ANY && (t->argument <= SMALL || t->argument == WEIGHT)) {
         c = character_with(t, wanted);
-        return c != NONE && unify(p, x, character(p, c, codes));
+        return c != NONE && meet(p, x, character(p, c, codes));
     }
     if (!given) {
-        c = find_character(t, at, wanted);
+        c = find_character(t, (int)call->position, wanted);
         int next = c == NONE ? NONE : find_character(t, c + 1, wanted);
         if (next != NONE)
-            pl_retry(g, (uint64_t)next);
-        if (c == NONE || !unify(p, x, character(p, c, codes)))
+            pl_further(p, call, (uint64_t)next);
+        if (c == NONE || !meet(p, x, character(p, c, codes)))
             return false;
     }
-    return !argument || wanted != ANY || unify(p, argument, shown_argument(p, t, c, codes));
+    return !argument || wanted != ANY || meet(p, argument, shown_argument(p, t, c, codes));
 }

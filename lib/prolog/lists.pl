@@ -15,8 +15,6 @@ same_length([_|Xs], [_|Ys]) :- same_length(Xs, Ys).
 member(X, [H|T]) :- member_tail(T, X, H).
 member_tail(_, X, X).
 member_tail([H|T], X, _) :- member_tail(T, X, H).
-memberchk(X, Xs) :- ( member(X, Xs) -> true ; end_of_list(Xs) ).
-end_of_list(Xs) :- ( Xs = [_|Ys] -> end_of_list(Ys) ; Xs \== [], type_error(list, Xs) ).
 
 % Each element commits to its first unifier in the second list.
 intersection([], _, []).

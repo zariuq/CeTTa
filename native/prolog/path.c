@@ -1,6 +1,5 @@
 #define _XOPEN_SOURCE 700
-#include "internal.h"
-#include "text_source.h"
+#include "activation.h"
 #include "utf8.h"
 #include <dirent.h>
 #include <errno.h>
@@ -12,530 +11,594 @@
 #include <time.h>
 #include <unistd.h>
 
-static Name piece(Pl *p, Name first, Name end) {
-    size_t n = end - first;
-    char *text = pl_raw(p->heap, n + 1);
-    memcpy(text, first, n);
+/* The built-ins about files and the environment. A path is an atom, a string or
+ * a list of codes or characters. Its parts are told apart by the names alone.
+ * What a path leads to is for the system to say, and its words for a refusal go
+ * into the context of the error. */
+
+static bool gives(Pl *p, Atom *x, Name text) {
+    return meet(p, x, pl_text_atom(p, false, text, strlen(text)));
+}
+/* The first N bytes of LEFT, and two more texts after them. */
+static Name joined(Pl *p, Name left, size_t n, Name between, Name right) {
+    size_t gap = strlen(between), end = strlen(right);
+    char *text = pl_raw(&p->scratch, n + gap + end + 1);
+    memcpy(text, left, n);
+    memcpy(text + n, between, gap);
+    memcpy(text + n + gap, right, end + 1);
+    return text;
+}
+/* An absolute FILE is the same in every directory. */
+static Name join(Pl *p, Name dir, Name file) {
+    size_t n = strlen(dir);
+    return *file == '/' ? file : joined(p, dir, n, n && dir[n - 1] == '/' ? "" : "/", file);
+}
+/* The directory of a path is what comes before its last name. */
+static Name directory(Pl *p, Name path) {
+    Name end = path + strlen(path);
+    while (end != path && end[-1] == '/')
+        --end;
+    while (end != path && end[-1] != '/')
+        --end;
+    while (end != path && end[-1] == '/')
+        --end;
+    return end != path ? joined(p, path, (size_t)(end - path), "", "") : *path == '/' ? "/" : ".";
+}
+static Name last_name(Pl *p, Name path) {
+    Name end = path + strlen(path);
+    while (end != path && end[-1] == '/')
+        --end;
+    if (end == path)
+        return *path ? "/" : "";
+    Name start = end;
+    while (start != path && start[-1] != '/')
+        --start;
+    return joined(p, start, (size_t)(end - start), "", "");
+}
+/* A path without the parts that say nothing: an empty one, ".", and a name with
+ * the ".." after it. Asking where a symbolic link leads would change what a later
+ * relative path means. A slash at the end stays. */
+static Name tidy(Pl *p, Name path) {
+    char *text = pl_raw(&p->scratch, strlen(path) + 2);
+    bool root = *path == '/';
+    size_t n = root, fixed = n; /* no ".." takes away what is FIXED */
+    text[0] = '/';
+    while (*path) {
+        size_t count = strcspn(path, "/");
+        bool up = count == 2 && !memcmp(path, "..", 2);
+        if (up && (root || n > fixed)) {
+            while (n > fixed && text[--n] != '/')
+                ;
+        } else if (count && (count != 1 || *path != '.')) {
+            if (n && text[n - 1] != '/')
+                text[n++] = '/';
+            memcpy(text + n, path, count);
+            n += count;
+            if (up)
+                fixed = n;
+        }
+        path += count;
+        if (*path == '/' && !*++path && n && text[n - 1] != '/')
+            text[n++] = '/';
+    }
     text[n] = 0;
     return text;
 }
-
-static Name path_text(Pl *p, Term *value) {
-    Name text = pl_text_of(p, value, PL_TEXT_LIST, "string");
-    if (text && strstr(text, "\xc0\x80")) {
-        pl_domain(p, "source_sink", value);
-        return NULL;
-    }
-    return text;
+/* The length of the scheme that a path begins with, as in http://x, or 0. */
+static size_t scheme(Name path) {
+    size_t n = strspn(path, "abcdefghijklmnopqrstuvwxyz");
+    return n > 1 && !strncmp(path + n, "://", 3) ? n + 3 : 0;
+}
+static bool starts_at_root(Name path) {
+    return *path == '/' || scheme(path);
 }
 
-static Name join(Pl *p, Name dir, Name file) {
-    size_t n = strlen(dir);
-    if (*file == '/')
-        return file;
-    size_t len = n + strlen(file) + 2;
-    char *s = pl_raw(p->heap, len);
-    snprintf(s, len, "%s%s%s", dir, n && dir[n - 1] == '/' ? "" : "/", file);
-    return s;
+/* The context of the error says what it is due to. */
+bool pl_due_to(Pl *p, Term *why) {
+    if (!p->error)
+        pl_error(p, "system_error", NULL, NULL);
+    Term *context = arg(p->error, 1);
+    if (has(context, "context", 2))
+        unify(p, arg(context, 1), why);
+    return false;
 }
-
-static Name directory(Pl *p, Name file) {
-    if (!*file)
-        return ".";
-    char parent[PATH_MAX];
-    if (!cetta_text_path_parent_dir(parent, sizeof(parent), file)) {
-        pl_error(p, "representation_error", "max_path_length", NULL);
-        return NULL;
-    }
-    size_t n = strlen(parent);
-    while (n > 1 && parent[n - 1] == '/')
-        --n;
-    return piece(p, parent, parent + n);
+bool pl_because(Pl *p, Name words) {
+    return pl_due_to(p, atom(p, words));
 }
-
-static Name basename_of(Pl *p, Name file) {
-    Name end = file + strlen(file);
-    while (end != file && end[-1] == '/')
-        --end;
-    if (end == file)
-        return *file ? "/" : "";
-    Name start = end;
-    while (start != file && start[-1] != '/')
-        --start;
-    return piece(p, start, end);
-}
-
-static Name extend(Pl *p, Name stem, Name ext) {
-    if (*ext == '.')
-        ++ext;
-    if (!*ext)
-        return stem;
-    size_t len = strlen(stem) + strlen(ext) + 2;
-    char *result = pl_raw(p->heap, len);
-    snprintf(result, len, "%s.%s", stem, ext);
-    return result;
-}
-
-/* The dot before the extension of the file NAME, or NULL. */
-static Name extension_dot(Name name) {
-    Name slash = strrchr(name, '/');
-    return strrchr(slash ? slash + 1 : name, '.');
-}
-static bool extension(Pl *p, Term *stem, Term *ext, Term *file) {
-    if (pl_tag(file) == VARIABLE) {
-        Name base = pl_atomic_text(p, stem);
-        Name suffix = base ? pl_atomic_text(p, ext) : NULL;
-        if (!suffix)
-            return false;
-        /* A name that has the extension keeps it. A dot at its start only
-         * hides the file. */
-        Name dot = extension_dot(base);
-        bool extended = dot && dot != base && dot[-1] != '/' &&
-                        !strcmp(dot + 1, suffix + (*suffix == '.'));
-        return unify(p, file, atom(p, extended ? base : extend(p, base, suffix)));
-    }
-    Name name = pl_atomic_text(p, file);
-    if (!name)
-        return false;
-    Name dot = extension_dot(name), suffix = dot ? dot + 1 : "";
-    if (pl_tag(ext) == VARIABLE) {
-        if (!unify(p, ext, atom(p, suffix)))
-            return false;
-    } else {
-        Name expected = pl_atomic_text(p, ext);
-        if (!expected || strcmp(suffix, expected + (*expected == '.')))
-            return false;
-    }
-    return unify(p, stem, atom(p, dot ? piece(p, name, dot) : name));
-}
-
-/* Normalize path components without requiring the final file to exist.
- * Resolving a symlink would change the meaning of a later relative import. */
-Name pl_absolute_path(Pl *p, Name base, Name path) {
-    if (*path != '/') {
-        if (!base || *base != '/') {
-            char cwd[PATH_MAX];
-            if (!getcwd(cwd, sizeof(cwd))) {
-                pl_error(p, "system_error", NULL, NULL);
-                return NULL;
-            }
-            base = join(p, cwd, base ? base : ".");
-        }
-        path = join(p, base, path);
-    }
-    char *s = pl_raw(p->heap, strlen(path) + 2);
-    size_t n = 1;
-    s[0] = '/';
-    while (*path) {
-        while (*path == '/')
-            ++path;
-        size_t count = strcspn(path, "/");
-        if (count == 2 && !memcmp(path, "..", 2)) {
-            while (n > 1 && s[n - 1] != '/')
-                --n;
-            if (n > 1)
-                --n;
-        } else if (count && (count != 1 || *path != '.')) {
-            if (n > 1)
-                s[n++] = '/';
-            memcpy(s + n, path, count);
-            n += count;
-        }
-        path += count;
-    }
-    s[n] = 0;
-    return s;
-}
-
-static bool access_mode(Pl *p, Term *t, int *mode) {
-    if (!is_atom(t))
-        return pl_type(p, "atom", t);
-    if (has(t, "read", 0))
-        *mode = R_OK;
-    else if (has(t, "write", 0) || has(t, "append", 0))
-        *mode = W_OK;
-    else if (has(t, "execute", 0))
-        *mode = X_OK;
-    else if (has(t, "exist", 0))
-        *mode = F_OK;
-    else if (has(t, "none", 0))
-        *mode = -1;
-    else
-        return pl_domain(p, "io_mode", t);
-    return true;
-}
-
-static bool file_test(Name path, bool dir) {
-    struct stat s;
-    return !stat(path, &s) && (dir ? S_ISDIR(s.st_mode) : S_ISREG(s.st_mode));
-}
-/* A file that does not exist can be written where its directory can. */
-static bool accessible(Pl *p, Name path, int mode) {
-    if (mode < 0 || !access(path, mode))
-        return true;
-    if (mode != W_OK || errno != ENOENT)
-        return false;
-    Name dir = directory(p, path);
-    return dir && !access(dir, W_OK);
-}
-
-/* Text from the system, whose bytes need not be UTF-8. */
-static Term *system_atom(Pl *p, const char *bytes) {
-    size_t n = strlen(bytes);
-    uint32_t c, width;
-    size_t i = 0;
-    while (i < n && cetta_utf8_decode_one((const uint8_t *)bytes, n, i, &c, &width))
-        i += width;
-    if (i == n)
-        return atom(p, bytes);
-    char *text = pl_raw(p->heap, 2 * n + 1), *at = text;
-    for (const unsigned char *b = (const unsigned char *)bytes; *b; b++) {
-        if (*b >= 0x80)
-            *at++ = (char)(0xc0 | *b >> 6);
-        *at++ = (char)(*b < 0x80 ? *b : 0x80 | (*b & 0x3f));
-    }
-    *at = 0;
-    return atom(p, text);
-}
-/* Report errno for an operation on a file, with the system's own words. */
-static bool refused(Pl *p, Name operation, Name type, Term *file) {
+/* Report errno for an operation on a file. */
+static bool told(Pl *p, Name operation, Name type, Atom *file) {
     int why = errno;
     switch (why) {
     case EACCES:
     case EPERM:
     case EROFS:
-    case EBUSY:
-    case EISDIR:
     case ENOTEMPTY:
-    case ETXTBSY: pl_permission(p, operation, type, file); break;
+    case ETXTBSY: pl_atom_permission(p, operation, type, file); break;
     case EMFILE:
     case ENFILE: pl_error(p, "resource_error", "max_files", NULL); break;
-    case EINVAL:
-        if (!type) {
-            pl_error(p, "system_error", NULL, NULL);
-            break;
-        }
-        /* fall through */
-    default: pl_error(p, "existence_error", type, file);
+    case ENAMETOOLONG: pl_error(p, "representation_error", "max_path_length", NULL); break;
+    case ELOOP: pl_error(p, "representation_error", "max_symbolic_links", NULL); break;
+    default: pl_atom_existence(p, type, file);
     }
-    Term *context = arg(p->error, 1);
-    if (has(context, "context", 2))
-        unify(p, arg(context, 1), atom(p, strerror(why)));
-    return false;
+    return pl_because(p, strerror(why));
+}
+/* While the flag fileerrors is false, most operations just fail. */
+bool pl_refused(Pl *p, Name operation, Name type, Atom *file) {
+    int why = errno;
+    Name tells = pl_swi(p) ? pl_flag_atom(p, "fileerrors") : NULL;
+    errno = why;
+    return !(tells && !strcmp(tells, "false")) && told(p, operation, type, file);
+}
+/* The text of an argument that names a file. */
+static Name path_of(Pl *p, Atom *x) {
+    Name path = pl_system_text(p, x, PL_TEXT_LIST, "string");
+    if (path && strlen(path) >= PATH_MAX) {
+        pl_error(p, "representation_error", "max_path_length", NULL);
+        return NULL;
+    }
+    return path;
+}
+/* Text from the system. Each byte is a character if they are not UTF-8. */
+Atom *pl_system_atom(Pl *p, const char *bytes) {
+    size_t n = strlen(bytes), i = 0;
+    uint32_t c, width;
+    while (i < n && cetta_utf8_decode_one((const uint8_t *)bytes, n, i, &c, &width))
+        i += width;
+    if (i == n)
+        return pl_text_atom(p, false, bytes, n);
+    uint8_t *text = pl_raw(&p->scratch, 2 * n);
+    size_t len = 0;
+    for (i = 0; i < n; ++i)
+        len += cetta_utf8_encode((unsigned char)bytes[i], text + len);
+    return pl_text_atom(p, false, (const char *)text, len);
 }
 
-/* Files and directories made for temporary use go when the session ends. */
-typedef struct PlTemporary {
-    struct PlTemporary *next;
-    char name[];
-} Temporary;
-void pl_free_temporary(Pl *p) {
-    for (Temporary *t = p->temporary, *next; t; t = next) {
-        next = t->next;
-        remove(t->name);
-        free(t);
+static bool is_absolute(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    return path && starts_at_root(path);
+}
+enum { DIRECTORY = 1 };
+/* file_directory_name(Path, Directory) and file_base_name(Path, Name) */
+static bool path_part(Pl *p, const PlCall *call) {
+    Name path = pl_system_text(p, call->args[0], PL_TEXT_LIST | PL_TEXT_NUMBER, "string");
+    return path && gives(p, call->args[1],
+                         call->signature->variant == DIRECTORY ? directory(p, path)
+                                                               : last_name(p, path));
+}
+/* The dot before the extension of the file NAME, or NULL. */
+static Name extension_dot(Name name) {
+    Name slash = strrchr(name, '/');
+    return strrchr(slash ? slash + 1 : name, '.');
+}
+/* file_name_extension(Base, Extension, Name). The extension can have its dot. */
+static bool extension(Pl *p, const PlCall *call) {
+    Atom *base = call->args[0], *ext = call->args[1], *file = call->args[2];
+    unsigned allow = PL_TEXT_LIST | PL_TEXT_NUMBER;
+    if (pl_is_open(p, file)) {
+        Name stem = pl_system_text(p, base, allow, "string");
+        Name end = stem ? pl_system_text(p, ext, allow, "string") : NULL;
+        if (!end)
+            return false;
+        end += *end == '.';
+        /* A name that has the extension keeps it. A dot at its start only hides
+         * the file. */
+        Name dot = extension_dot(stem);
+        if (!*end || (dot && dot != stem && dot[-1] != '/' && !strcmp(dot + 1, end)))
+            return meet(p, file, base);
+        return gives(p, file, joined(p, stem, strlen(stem), ".", end));
     }
-    p->temporary = NULL;
-}
-static Name temporary(Pl *p, Name base, Name ending) {
-    Name dir = pl_temporary_directory(p);
-    size_t len = strlen(dir) + strlen(base) + strlen(ending) + 64;
-    Temporary *t = malloc(sizeof(*t) + len);
-    if (!t)
-        pl_exhausted();
-    int n = snprintf(t->name, len, "%s/cetta_", dir);
-    for (Name c = base; *c; c++)
-        t->name[n++] = *c == '/' ? '_' : *c;
-    snprintf(t->name + n, len - (size_t)n, "%s%d_%u%s", *base ? "_" : "", (int)getpid(),
-             ++p->temporaries, ending);
-    t->next = p->temporary;
-    p->temporary = t;
-    return t->name;
-}
-static bool temporary_file(Pl *p, Term *extension, Term *out) {
-    Name ext = path_text(p, extension);
-    if (!ext)
-        return false;
-    Name file = temporary(p, "", !*ext || *ext == '.' ? ext : extend(p, "", ext));
-    int fd = open(file, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-    if (fd < 0)
-        return refused(p, "create", "file", atom(p, file));
-    close(fd);
-    return unify(p, out, atom(p, file));
-}
-/* absolute_path(Directory, Path, Absolute): what Path means in Directory. A
- * final slash stays, and a path with a scheme (x://y) is absolute. */
-static bool absolute_path(Pl *p, Term *base, Term *path, Term *out) {
-    Name dir = path_text(p, base), name = dir ? path_text(p, path) : NULL;
+    Name name = pl_system_text(p, file, allow, "string"), dot = name ? extension_dot(name) : NULL;
     if (!name)
         return false;
-    size_t n = strlen(name), scheme = strcspn(name, ":/");
-    if (scheme > 1 && !strncmp(name + scheme, "://", 3))
-        return unify(p, out, atom(p, name));
-    Name full = pl_absolute_path(p, dir, name);
-    if (full && full[1] && (!n || name[n - 1] == '/'))
-        full = join(p, full, "");
-    return full && unify(p, out, atom(p, full));
-}
-static bool link_to(Pl *p, Term *old, Term *new, bool symbolic) {
-    Name from = path_text(p, old), to = from ? path_text(p, new) : NULL;
-    if (!to)
-        return false;
-    if (!(symbolic ? symlink(from, to) : link(from, to)))
-        return true;
-    return errno == EEXIST ? pl_permission(p, "create", "file", new)
-                           : refused(p, "create", "file", symbolic ? new : old);
-}
-/* A time to give a file: seconds, now, or another atom to leave it. */
-static bool file_time(Pl *p, Term *x, struct timespec *time) {
-    if (is_atom(x)) {
-        *time = (struct timespec){0, strcmp(pl_name(x), "now") ? UTIME_OMIT : UTIME_NOW};
-        return true;
-    }
-    Term *value = variable(p);
-    if (!pl_compute(p, value, unary(p, "float", x)))
-        return false;
-    double s = pl_f64(deref(value)), whole = floor(s);
-    if (!(fabs(s) < 1e18))
-        return pl_domain(p, "time_stamp", x);
-    *time = (struct timespec){(time_t)whole, (long)((s - whole) * 1e9)};
-    return true;
-}
-static Term *seconds(Pl *p, struct timespec time) {
-    return real(p, (double)time.tv_sec + (double)time.tv_nsec * 1e-9);
-}
-/* What library(filesex) asks about a file, and changes in it. */
-static bool file_service(Pl *p, Term *call, bool *found) {
-    bool get_mode = has(call, "file_mode", 2), set_mode = has(call, "set_file_mode", 2);
-    bool get_times = has(call, "file_times", 4), set_times = has(call, "set_file_times", 3);
-    bool resolve = has(call, "real_path", 2);
-    if (!(*found = get_mode || set_mode || get_times || set_times || resolve))
-        return false;
-    Term *x = arg(call, 0), *y = arg(call, 1);
-    Name path = path_text(p, x);
-    if (!path)
-        return false;
-    if (resolve) {
-        char full[PATH_MAX];
-        return realpath(path, full) ? unify(p, y, system_atom(p, full))
-                                    : refused(p, "access", "file", x);
-    }
-    if (set_mode)
-        return !chmod(path, (mode_t)pl_i64(y)) || refused(p, "change", "file", x);
-    struct timespec times[2];
-    if (set_times)
-        return file_time(p, y, &times[0]) && file_time(p, arg(call, 2), &times[1]) &&
-               (!utimensat(AT_FDCWD, path, times, 0) || refused(p, "change", "file", x));
-    struct stat s;
-    if (stat(path, &s))
-        return refused(p, "access", "file", x);
-    if (get_mode)
-        return unify(p, y, integer(p, s.st_mode & 07777));
-    return unify(p, y, seconds(p, s.st_atim)) && unify(p, arg(call, 2), seconds(p, s.st_mtim)) &&
-           unify(p, arg(call, 3), seconds(p, s.st_ctim));
-}
-/* What library code asks of the file system. */
-bool pl_path_service(Pl *p, Term *call, bool *found) {
-    bool done = file_service(p, call, found);
-    if (*found)
-        return done;
-    *found = true;
-    if (has(call, "link_file", 3))
-        return link_to(p, arg(call, 0), arg(call, 1), has(arg(call, 2), "symbolic", 0));
-    if (has(call, "temporary_file", 2))
-        return temporary_file(p, arg(call, 0), arg(call, 1));
-    if (has(call, "absolute_path", 3))
-        return absolute_path(p, arg(call, 0), arg(call, 1), arg(call, 2));
-    if (has(call, "library_directory", 1))
-        return p->library_root && unify(p, arg(call, 0), atom(p, p->library_root));
-    if (has(call, "home_directory", 2)) {
-        const struct passwd *entry = getpwnam(pl_name(arg(call, 0)));
-        return entry && unify(p, arg(call, 1), system_atom(p, entry->pw_dir));
-    }
-    if (has(call, "change_directory", 1)) {
-        Name path = path_text(p, arg(call, 0));
-        return path && (!*path || !chdir(path) || refused(p, "chdir", "directory", arg(call, 0)));
-    }
-    *found = false;
-    return false;
-}
-
-static bool files_in(Pl *p, Term *dir, Name path, Term *out) {
-    DIR *d = opendir(path);
-    if (!d) {
-        struct stat s;
-        bool other = errno == ENOTDIR && !stat(path, &s);
-        errno = other ? ENOTDIR : errno;
-        return refused(p, "read", other ? "directory" : "file", dir);
-    }
-    Term *list = nil(p);
-    for (struct dirent *e; (e = readdir(d));)
-        list = cons(p, system_atom(p, e->d_name), list);
-    closedir(d);
-    return unify(p, out, list);
-}
-/* The text of a symbolic link, and the file it finally leads to. */
-static bool link_of(Pl *p, Name path, Term *out, Term *target) {
-    char text[PATH_MAX], found[PATH_MAX];
-    ssize_t n = readlink(path, text, sizeof(text) - 1);
-    if (n < 0)
-        return false;
-    text[n] = 0;
-    Name dir = realpath(path, found) ? NULL : directory(p, path);
-    return unify(p, out, system_atom(p, text)) &&
-           unify(p, target, system_atom(p, dir ? join(p, dir, text) : found));
-}
-static bool wait_for(Pl *p, Term *seconds) {
-    if (!pl_number(pl_tag(seconds)))
-        return pl_type(p, "float", seconds);
-    Term *value = variable(p);
-    if (!pl_compute(p, value, unary(p, "float", seconds)))
-        return false;
-    double s = pl_f64(deref(value));
-    struct timespec left = {(time_t)s, (long)((s - (double)(time_t)s) * 1e9)};
-    while (s > 0 && nanosleep(&left, &left) && errno == EINTR)
-        ;
-    return true;
-}
-static bool environment(Pl *p, Term *call, Term *x) {
-    bool set = has(call, "setenv", 2);
-    Name name = pl_text_of(p, x, PL_TEXT_LIST | PL_TEXT_NUMBER, "string");
-    Name value = !name ? NULL
-                 : set ? pl_text_of(p, arg(call, 1), PL_TEXT_LIST | PL_TEXT_NUMBER, "string")
-                       : name;
-    if (!value)
-        return false;
-    if (has(call, "getenv", 2))
-        return (value = getenv(name)) && unify(p, arg(call, 1), system_atom(p, value));
-    return !(set ? setenv(name, value, 1) : unsetenv(name)) || refused(p, NULL, NULL, NULL);
-}
-static bool one_file(Name path, Name other) {
-    struct stat a, b;
-    return !strcmp(path, other) ||
-           (!stat(path, &a) && !stat(other, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino);
-}
-/* Operations on files that change them or look at more than their names. */
-static bool file_system(Pl *p, Term *call, Term *x, bool *found) {
-    *found = true;
-    if (has(call, "sleep", 1))
-        return wait_for(p, x);
-    if (has(call, "getenv", 2) || has(call, "setenv", 2) || has(call, "unsetenv", 1))
-        return environment(p, call, x);
-    bool directory = has(call, "tmp_directory", 2);
-    if (directory || has(call, "tmp_file", 2)) {
-        Name base = pl_text_of(p, x, PL_TEXT_LIST | PL_TEXT_NUMBER, "string");
-        if (!base)
+    if (pl_is_open(p, ext)) {
+        if (!gives(p, ext, dot ? dot + 1 : ""))
             return false;
-        Name name = temporary(p, base, "");
-        if (directory && mkdir(name, 0700))
-            return refused(p, "create", "directory", atom(p, name));
-        return unify(p, arg(call, 1), atom(p, name));
+    } else {
+        Name end = pl_system_text(p, ext, allow, NULL);
+        if (!end || (dot ? strcmp(dot + 1, end + (*end == '.')) : *end))
+            return false;
     }
-    bool rename_it = has(call, "rename_file", 2), read_it = has(call, "directory_files", 2);
-    bool two = rename_it || has(call, "same_file", 2);
-    bool size = has(call, "size_file", 2);
-    if (!two && !size && !read_it && !has(call, "time_file", 2) && !has(call, "read_link", 3) &&
-        !has(call, "delete_file", 1) && !has(call, "delete_directory", 1) &&
-        !has(call, "make_directory", 1)) {
-        *found = false;
-        return false;
-    }
-    Name path = path_text(p, x), other = path && two ? path_text(p, arg(call, 1)) : NULL;
-    if (!path || (two && !other))
-        return false;
-    if (two) {
-        bool same = one_file(path, other);
-        if (!rename_it)
-            return same;
-        if (same)
-            return pl_permission(p, "rename", "file", x);
-        return !rename(path, other) || refused(p, "rename", "file", x);
-    }
-    if (read_it)
-        return files_in(p, x, path, arg(call, 1));
-    if (has(call, "read_link", 3))
-        return link_of(p, path, arg(call, 1), arg(call, 2));
-    if (pl_arity(call) == 2) {
-        struct stat s;
-        if (stat(path, &s))
-            return refused(p, size ? "size" : "time", "file", x);
-        return unify(p, arg(call, 1), size ? integer(p, s.st_size) : seconds(p, s.st_mtim));
-    }
-    if (has(call, "make_directory", 1))
-        return !mkdir(path, 0777) || refused(p, "create", "directory", x);
-    if (has(call, "delete_directory", 1))
-        return !rmdir(path) || refused(p, "delete", "directory", x);
-    return !remove(path) || refused(p, "delete", "file", x);
+    return dot ? gives(p, base, joined(p, name, (size_t)(dot - name), "", "")) : meet(p, base, file);
 }
-
 /* Divide a path at a slash into a directory and a file, one of which can be
  * given. */
-static bool divided(Pl *p, Term *dir, Term *file, Term *whole) {
-    Name path = path_text(p, whole);
+static bool divided(Pl *p, Atom *dir, Atom *file, Atom *whole) {
+    Name start = pl_is_open(p, dir) ? "" : pl_system_text(p, dir, PL_TEXT_NUMBER, "atom");
+    Name end = !start || pl_is_open(p, file) ? "" : pl_system_text(p, file, PL_TEXT_NUMBER, "string");
+    Name path = start && end ? pl_system_text(p, whole, 0, "string") : NULL;
     if (!path)
         return false;
-    size_t n = strlen(path);
-    if (pl_tag(dir) != VARIABLE) {
-        Name start = path_text(p, dir);
-        if (!start)
-            return false;
+    if (!pl_is_open(p, dir)) {
         size_t len = strlen(start);
         if (!len || !strcmp(start, "."))
-            return *path != '/' && unify(p, file, atom(p, path));
-        if (strncmp(path, start, len) || (start[len - 1] != '/' && path[len] != '/'))
-            return false;
-        return unify(p, file, atom(p, path + len + (start[len - 1] != '/')));
+            return !starts_at_root(path) && meet(p, file, whole);
+        bool slash = start[len - 1] == '/';
+        return !strncmp(path, start, len) && (slash || path[len] == '/') &&
+               gives(p, file, path + len + !slash);
     }
-    if (pl_tag(file) != VARIABLE) {
-        Name end = path_text(p, file);
-        size_t len = end ? strlen(end) : 0;
-        if (!end || len > n || strcmp(path + n - len, end))
+    if (!pl_is_open(p, file)) {
+        size_t n = strlen(path), len = strlen(end);
+        if (len > n || strcmp(path + n - len, end))
             return false;
         size_t left = n - len;
         if (len && left && *end != '/' && path[left - 1] != '/')
             return false;
         if (left > 1 && *end != '/' && path[left - 1] == '/')
             --left;
-        return unify(p, dir, atom(p, piece(p, path, path + left)));
+        return gives(p, dir, joined(p, path, left, "", ""));
     }
-    Name parent = directory(p, path);
-    return parent && unify(p, dir, atom(p, parent)) && unify(p, file, atom(p, basename_of(p, path)));
+    return gives(p, dir, directory(p, path)) && gives(p, file, last_name(p, path));
 }
-bool pl_path_builtin(Pl *p, Term *call, bool *found) {
-    Term *x = arg(call, 0);
-    bool done = file_system(p, call, x, found);
-    if (*found)
-        return done;
-    *found = true;
-    if (pl_arity(call) == 1) {
-        Name path = path_text(p, x);
-        if (!path)
-            return false;
-        if (has(call, "is_absolute_file_name", 1))
-            return *path == '/';
-        return file_test(path, has(call, "exists_directory", 1));
+/* directory_file_path(Directory, File, Path) */
+static bool directory_file(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args;
+    if (pl_is_open(p, args[0]) || pl_is_open(p, args[1]))
+        return divided(p, args[0], args[1], args[2]);
+    Name file = pl_system_text(p, args[1], 0, "string");
+    Name dir = !file                  ? NULL
+               : starts_at_root(file) ? ""
+                                      : pl_system_text(p, args[0], PL_TEXT_NUMBER, "atom");
+    if (!dir)
+        return false;
+    return !*dir || !strcmp(dir, ".") ? meet(p, args[2], args[1])
+                                      : gives(p, args[2], join(p, dir, file));
+}
+/* What PATH means in the directory BASE, or in the working directory. */
+Name pl_absolute_path(Pl *p, Name base, Name path) {
+    if (*path != '/') {
+        if (!base || *base != '/') {
+            char here[PATH_MAX];
+            if (!getcwd(here, sizeof(here))) {
+                pl_because(p, strerror(errno));
+                return NULL;
+            }
+            base = join(p, here, base ? base : ".");
+        }
+        path = join(p, base, path);
     }
-    Term *y = arg(call, 1);
-    if (has(call, "file_name_extension", 3))
-        return extension(p, x, y, arg(call, 2));
-    if (has(call, "directory_file_path", 3)) {
-        Term *z = arg(call, 2);
-        if (pl_tag(x) == VARIABLE || pl_tag(y) == VARIABLE)
-            return divided(p, x, y, z);
-        Name dir = path_text(p, x);
-        Name name = dir ? path_text(p, y) : NULL;
-        bool here = name && (!*dir || (*dir == '.' && !dir[1]));
-        return name && unify(p, z, here || *name == '/' ? atom(p, name)
-                                                        : atom(p, join(p, dir, name)));
-    }
-    if (has(call, "access_file", 2)) {
-        Name path = path_text(p, x);
-        int mode = 0;
-        return path && access_mode(p, y, &mode) && accessible(p, path, mode);
-    }
-    Name path = pl_atomic_text(p, x);
+    return tidy(p, path);
+}
+/* $absolute_path(Directory, Path, Absolute) */
+static bool absolute_path(Pl *p, const PlCall *call) {
+    Name dir = path_of(p, call->args[0]), path = dir ? path_of(p, call->args[1]) : NULL;
     if (!path)
         return false;
-    Name result = has(call, "file_directory_name", 2) ? directory(p, path) : basename_of(p, path);
-    return result && unify(p, y, atom(p, result));
+    size_t n = scheme(path);
+    path = n ? joined(p, path, n, "", tidy(p, path + n)) : pl_absolute_path(p, dir, path);
+    return path && gives(p, call->args[2], path);
 }
+
+static bool exists(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    struct stat s;
+    return path && !stat(path, &s) &&
+           (call->signature->variant == DIRECTORY ? S_ISDIR(s.st_mode) : S_ISREG(s.st_mode));
+}
+static bool access_file(Pl *p, const PlCall *call) {
+    enum { NONE = -1 };
+    static const struct { Name name; int mode; } modes[] = {
+        {"read", R_OK},  {"write", W_OK}, {"append", W_OK}, {"execute", X_OK},
+        {"exist", F_OK}, {"none", NONE},  {"search", X_OK}};
+    Atom *given = pl_value(p, call->args[1]);
+    if (given->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", call->args[1]);
+    Name path = path_of(p, call->args[0]);
+    if (!path)
+        return false;
+    size_t i = 0, count = sizeof(modes) / sizeof(*modes);
+    while (i < count && !pl_has(given, modes[i].name, 0))
+        ++i;
+    if (i == count)
+        return pl_atom_domain(p, "io_mode", call->args[1]);
+    int mode = modes[i].mode;
+    /* A file that does not exist can be written where its directory can. */
+    return mode == NONE || !access(path, mode) ||
+           (mode == W_OK && errno == ENOENT && !access(directory(p, path), W_OK));
+}
+enum { DELETE_FILE, DELETE_DIRECTORY, MAKE_DIRECTORY, ENTER_DIRECTORY };
+static bool change_one(Pl *p, const PlCall *call) {
+    static const struct { Name operation, type; } words[] = {
+        [DELETE_FILE] = {"delete", "file"},
+        [DELETE_DIRECTORY] = {"delete", "directory"},
+        [MAKE_DIRECTORY] = {"create", "directory"},
+        [ENTER_DIRECTORY] = {"chdir", "directory"}};
+    unsigned what = call->signature->variant;
+    Name path = path_of(p, call->args[0]);
+    if (!path)
+        return false;
+    int failed = what == DELETE_FILE        ? remove(path)
+                 : what == DELETE_DIRECTORY ? rmdir(path)
+                 : what == MAKE_DIRECTORY   ? mkdir(path, 0777)
+                 : *path                    ? chdir(path)
+                                            : 0;
+    return !failed || pl_refused(p, words[what].operation, words[what].type, call->args[0]);
+}
+enum { RENAME = 1 };
+static bool two_files(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]), other = path ? path_of(p, call->args[1]) : NULL;
+    if (!other)
+        return false;
+    struct stat a, b;
+    bool same = !strcmp(path, other) || (!stat(path, &a) && !stat(other, &b) &&
+                                         a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+    if (call->signature->variant != RENAME)
+        return same;
+    if (same) {
+        pl_atom_permission(p, "rename", "file", call->args[0]);
+        return pl_because(p, "same file");
+    }
+    return !rename(path, other) || pl_refused(p, "rename", "file", call->args[0]);
+}
+Atom *pl_time_atom(Pl *p, struct timespec time) {
+    return pl_float_atom(p, (double)time.tv_sec + (double)time.tv_nsec * 1e-9);
+}
+enum { SIZE = 1 };
+static bool file_fact(Pl *p, const PlCall *call) {
+    bool size = call->signature->variant == SIZE;
+    Name path = path_of(p, call->args[0]);
+    struct stat s;
+    if (!path)
+        return false;
+    if (stat(path, &s))
+        return pl_refused(p, size ? "size" : "time", "file", call->args[0]);
+    return meet(p, call->args[1], size ? pl_integer_atom(p, s.st_size) : pl_time_atom(p, s.st_mtim));
+}
+/* directory_files(Directory, Names). Nothing asks for memory while the directory
+ * is open. If there is too little for the names, it is read again. */
+static bool directory_files(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    if (!path)
+        return false;
+    size_t room = 4096, len, count;
+    char *names;
+    do {
+        names = pl_raw(&p->scratch, room);
+        DIR *d = opendir(path);
+        if (!d) {
+            struct stat s;
+            bool other = errno == ENOTDIR && !stat(path, &s);
+            errno = other ? ENOTDIR : errno;
+            return told(p, "read", other ? "directory" : "file", call->args[0]);
+        }
+        len = count = 0;
+        for (struct dirent *e; (e = readdir(d)); ++count) {
+            size_t n = strlen(e->d_name) + 1;
+            if (len <= room && n <= room - len)
+                memcpy(names + len, e->d_name, n);
+            len += n;
+        }
+        closedir(d);
+    } while (len > room && (room = 2 * len));
+    Atom **items = pl_raw(&p->scratch, (count + 1) * sizeof(*items));
+    for (size_t i = 0; i < count; ++i, names += strlen(names) + 1)
+        items[i] = pl_system_atom(p, names);
+    return meet(p, call->args[1], pl_atom_list(p, items, count, NULL));
+}
+/* What is written in a symbolic link, or NULL. */
+static Name link_text(Pl *p, Name path) {
+    char text[PATH_MAX];
+    ssize_t n = readlink(path, text, sizeof(text));
+    return n < 0 ? NULL : joined(p, text, (size_t)n, "", "");
+}
+/* read_link(Link, Text, File): the file that the last of the links leads to. It
+ * need not exist. */
+static bool read_link(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]), before = path, text = path ? link_text(p, path) : NULL;
+    if (!text || !meet(p, call->args[1], pl_system_atom(p, text)))
+        return false;
+    for (size_t n = 1; text; ++n) {
+        if (*text != '/' && strchr(path, '/'))
+            text = tidy(p, join(p, directory(p, path), text));
+        path = *text ? text : ".";
+        if (!strcmp(path, before))
+            return pl_atom_permission(p, "dereference", "symlink", call->args[0]);
+        if (!(n & (n - 1)))
+            before = path;
+        text = link_text(p, path);
+    }
+    return meet(p, call->args[2], pl_system_atom(p, path));
+}
+/* $link_file(Old, New, Type) */
+static bool link_file(Pl *p, const PlCall *call) {
+    Atom *old = call->args[0], *new = call->args[1];
+    bool symbolic = pl_has(pl_value(p, call->args[2]), "symbolic", 0);
+    Name from = path_of(p, old), to = from ? path_of(p, new) : NULL;
+    if (!to)
+        return false;
+    if (!(symbolic ? symlink(from, to) : link(from, to)))
+        return true;
+    if (errno != EEXIST)
+        return pl_refused(p, "create", "file", symbolic ? new : old);
+    pl_atom_permission(p, "create", "file", new);
+    return pl_because(p, strerror(EEXIST));
+}
+static bool real_path(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    char full[PATH_MAX];
+    return path && (realpath(path, full) ? meet(p, call->args[1], pl_system_atom(p, full))
+                                         : pl_refused(p, "access", "file", call->args[0]));
+}
+
+/* Files and directories made for temporary use go when the session ends. */
+struct PlTemporaryFile {
+    struct PlTemporaryFile *next;
+    char name[];
+};
+static void forget_temporary(Pl *p) {
+    struct PlTemporaryFile *t = p->temporary;
+    p->temporary = t->next;
+    free(t);
+}
+void pl_free_temporary(Pl *p) {
+    for (; p->temporary; forget_temporary(p))
+        remove(p->temporary->name);
+}
+/* A name that no file has. */
+static Name temporary(Pl *p, Name base, Name ending) {
+    Name dir = pl_temporary_directory(p);
+    size_t len = strlen(dir) + strlen(base) + strlen(ending) + 64;
+    struct PlTemporaryFile *t = malloc(sizeof(*t) + len);
+    if (!t)
+        pl_exhausted();
+    size_t n = (size_t)snprintf(t->name, len, "%s/cetta_", dir);
+    for (Name c = base; *c; c++)
+        t->name[n++] = *c == '/' ? '_' : *c;
+    struct stat s;
+    do
+        snprintf(t->name + n, len - n, "%s%d_%u%s", *base ? "_" : "", (int)getpid(),
+                 ++p->temporaries, ending);
+    while (!lstat(t->name, &s));
+    t->next = p->temporary;
+    p->temporary = t;
+    return t->name;
+}
+/* The new file or directory could not be made. It is not ours to remove. */
+static bool no_temporary(Pl *p, Name type) {
+    int why = errno;
+    Atom *name = pl_system_atom(p, p->temporary->name);
+    forget_temporary(p);
+    errno = why;
+    return pl_refused(p, "create", type, name);
+}
+/* tmp_file(Base, Name) and tmp_directory(Base, Name) */
+static bool temporary_name(Pl *p, const PlCall *call) {
+    Name base = pl_system_text(p, call->args[0], PL_TEXT_LIST | PL_TEXT_NUMBER, "string");
+    if (!base)
+        return false;
+    Name name = temporary(p, base, "");
+    if (call->signature->variant == DIRECTORY && mkdir(name, 0700))
+        return no_temporary(p, "directory");
+    return gives(p, call->args[1], name);
+}
+/* $temporary_file(Extension, Name) */
+static bool temporary_file(Pl *p, const PlCall *call) {
+    Name ext = pl_system_text(p, call->args[0], PL_TEXT_LIST, "string");
+    if (!ext)
+        return false;
+    Name name = temporary(p, "", *ext && *ext != '.' ? joined(p, ".", 1, "", ext) : ext);
+    int fd = open(name, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return no_temporary(p, "file");
+    close(fd);
+    return gives(p, call->args[1], name);
+}
+
+/* What library(filesex) reads and changes besides. */
+static bool file_mode(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    struct stat s;
+    return path && (stat(path, &s) ? told(p, "access", "file", call->args[0])
+                                   : meet(p, call->args[1], pl_integer_atom(p, s.st_mode & 07777)));
+}
+static bool set_file_mode(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    int64_t mode;
+    return path && pl_int_argument(p, call->args[1], &mode) &&
+           (!chmod(path, (mode_t)mode) || told(p, "change", "file", call->args[0]));
+}
+/* $file_times(File, Accessed, Modified, Changed) */
+static bool file_times(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    struct stat s;
+    if (!path)
+        return false;
+    return stat(path, &s) ? told(p, "access", "file", call->args[0])
+                          : meet(p, call->args[1], pl_time_atom(p, s.st_atim)) &&
+                                meet(p, call->args[2], pl_time_atom(p, s.st_mtim)) &&
+                                meet(p, call->args[3], pl_time_atom(p, s.st_ctim));
+}
+/* A time to give a file: seconds, now, or another atom to leave it. */
+static bool file_time(Pl *p, Atom *x, struct timespec *time) {
+    Atom *v = pl_value(p, x);
+    if (v->kind == ATOM_SYMBOL) {
+        *time = (struct timespec){0, pl_has(v, "now", 0) ? UTIME_NOW : UTIME_OMIT};
+        return true;
+    }
+    double s;
+    if (!pl_float_argument(p, x, "float", &s))
+        return false;
+    if (!(fabs(s) < 1e18))
+        return pl_atom_domain(p, "time_stamp", x);
+    double whole = floor(s);
+    *time = (struct timespec){(time_t)whole, (long)((s - whole) * 1e9)};
+    return true;
+}
+/* $set_file_times(File, Accessed, Modified) */
+static bool set_file_times(Pl *p, const PlCall *call) {
+    Name path = path_of(p, call->args[0]);
+    struct timespec times[2];
+    return path && file_time(p, call->args[1], &times[0]) && file_time(p, call->args[2], &times[1]) &&
+           (!utimensat(AT_FDCWD, path, times, 0) || told(p, "change", "file", call->args[0]));
+}
+static bool library_directory(Pl *p, const PlCall *call) {
+    return p->library_root && gives(p, call->args[0], p->library_root);
+}
+/* $home_directory(User, Directory) */
+static bool home_directory(Pl *p, const PlCall *call) {
+    Name user = pl_system_text(p, call->args[0], 0, "string");
+    const struct passwd *known = user ? getpwnam(user) : NULL;
+    return known && meet(p, call->args[1], pl_system_atom(p, known->pw_dir));
+}
+
+static bool get_environment(Pl *p, const PlCall *call) {
+    Name name = pl_system_text(p, call->args[0], PL_TEXT_LIST | PL_TEXT_NUMBER, "string");
+    Name value = name ? getenv(name) : NULL;
+    return value && meet(p, call->args[1], pl_system_atom(p, value));
+}
+/* setenv(Name, Value) and unsetenv(Name) */
+static bool set_environment(Pl *p, const PlCall *call) {
+    unsigned allow = PL_TEXT_LIST | PL_TEXT_NUMBER;
+    bool set = call->signature->arity == 2;
+    Name name = pl_system_text(p, call->args[0], allow, "string");
+    Name value = name && set ? pl_system_text(p, call->args[1], allow, "string") : name;
+    if (!value)
+        return false;
+    return !(set ? setenv(name, value, 1) : unsetenv(name)) || pl_because(p, strerror(errno));
+}
+static bool wait_for(Pl *p, const PlCall *call) {
+    double s;
+    if (!pl_float_argument(p, call->args[0], "float", &s))
+        return false;
+    if (!(s > 0))
+        return true;
+    double end = pl_seconds() + s;
+    return pl_wait(p, NULL, 0, s) >= 0 ||
+           pl_replace_call(p, call, pl_term(p, "sleep", pl_float_atom(p, end - pl_seconds())));
+}
+
+const PlSignature pl_file_operations[] = {
+    {"is_absolute_file_name", 1, PL_COMMAND, .holds = is_absolute},
+    {"file_directory_name", 2, PL_COMMAND, .holds = path_part, .variant = DIRECTORY},
+    {"file_base_name", 2, PL_COMMAND, .holds = path_part},
+    {"file_name_extension", 3, PL_COMMAND, .holds = extension},
+    {"directory_file_path", 3, PL_COMMAND, .holds = directory_file},
+    {"exists_file", 1, PL_COMMAND, .holds = exists},
+    {"exists_directory", 1, PL_COMMAND, .holds = exists, .variant = DIRECTORY},
+    {"access_file", 2, PL_COMMAND, .holds = access_file},
+    {"delete_file", 1, PL_COMMAND, .holds = change_one, .variant = DELETE_FILE},
+    {"delete_directory", 1, PL_COMMAND, .holds = change_one, .variant = DELETE_DIRECTORY},
+    {"make_directory", 1, PL_COMMAND, .holds = change_one, .variant = MAKE_DIRECTORY},
+    {"rename_file", 2, PL_COMMAND, .holds = two_files, .variant = RENAME},
+    {"same_file", 2, PL_COMMAND, .holds = two_files},
+    {"size_file", 2, PL_COMMAND, .holds = file_fact, .variant = SIZE},
+    {"time_file", 2, PL_COMMAND, .holds = file_fact},
+    {"directory_files", 2, PL_COMMAND, .holds = directory_files},
+    {"read_link", 3, PL_COMMAND, .holds = read_link},
+    {"tmp_file", 2, PL_COMMAND, .holds = temporary_name},
+    {"tmp_directory", 2, PL_COMMAND, .holds = temporary_name, .variant = DIRECTORY},
+    {"getenv", 2, PL_COMMAND, .holds = get_environment},
+    {"setenv", 2, PL_COMMAND, .holds = set_environment},
+    {"unsetenv", 1, PL_COMMAND, .holds = set_environment},
+    {"sleep", 1, PL_PAUSES, .holds = wait_for},
+    {"$absolute_path", 3, PL_COMMAND, .holds = absolute_path},
+    {"$chdir", 1, PL_COMMAND, .holds = change_one, .variant = ENTER_DIRECTORY},
+    {"$file_mode", 2, PL_COMMAND, .holds = file_mode},
+    {"$file_times", 4, PL_COMMAND, .holds = file_times},
+    {"$home_directory", 2, PL_COMMAND, .holds = home_directory},
+    {"$library_directory", 1, PL_COMMAND, .holds = library_directory},
+    {"$link_file", 3, PL_COMMAND, .holds = link_file},
+    {"$real_path", 2, PL_COMMAND, .holds = real_path},
+    {"$set_file_mode", 2, PL_COMMAND, .holds = set_file_mode},
+    {"$set_file_times", 3, PL_COMMAND, .holds = set_file_times},
+    {"$temporary_file", 2, PL_COMMAND, .holds = temporary_file},
+    {0}};

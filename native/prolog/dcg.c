@@ -5,6 +5,7 @@
  * supplied at run time. In particular cuts belong to the grammar rule. */
 static Term *extend(Pl *p, Term *term, Term *in, Term *out) {
     Name module = NULL;
+    bool qualified = has(term, ":", 2);
     if (!(term = pl_strip_module(p, term, &module)))
         return NULL;
     if (!pl_callable(term)) {
@@ -17,7 +18,7 @@ static Term *extend(Pl *p, Term *term, Term *in, Term *out) {
         pl_error(p, "representation_error", "max_arity", NULL);
         return NULL;
     }
-    return module ? binary(p, ":", atom(p, module), result) : result;
+    return qualified ? binary(p, ":", atom(p, module ? module : "user"), result) : result;
 }
 
 typedef enum { APPLY, EMPTY_ACTION, ACTION, LOOKAHEAD, SEQUENCE, ALTERNATIVE, QUALIFY } Grammar;

@@ -155,7 +155,10 @@ static Atom *field(const Atom *a, unsigned i) {
 static bool attribution(const Atom *a) {
     return named(a, "$attribute", 3);
 }
-static bool waited_for(Pl *p, const Atom *v) {
+bool pl_waits(const Pl *p) {
+    return cetta_delay_watching(p->run.delays.service);
+}
+bool pl_is_awaited(const Pl *p, const Atom *v) {
     return v->kind == ATOM_VAR && cetta_delay_watches(p->run.delays.service, v->var_id);
 }
 static Term *culprit(Pl *p, Atom *a) {
@@ -216,12 +219,12 @@ static const CettaDelayGoal *attribute_of(Pl *p, const Atom *v, const Atom *modu
 }
 static void drop_attribute(Pl *p, const Atom *v, const Atom *module) {
     Delays *d = &p->run.delays;
-    const CettaDelayGoal *existing = waited_for(p, v) ? attribute_of(p, v, module) : NULL;
+    const CettaDelayGoal *existing = pl_is_awaited(p, v) ? attribute_of(p, v, module) : NULL;
     if (existing && !cetta_delay_revise(d->service, event(d), v->var_id, existing, NULL))
         pl_exhausted();
 }
 static void give_attribute(Pl *p, Atom *v, Atom *module, Atom *value, bool append) {
-    bool first = !waited_for(p, v);
+    bool first = !pl_is_awaited(p, v);
     const CettaDelayGoal *existing = first ? NULL : attribute_of(p, v, module);
     if (append && existing)
         value = make(p, "$and", field(held(p, existing), 2), value, NULL);
@@ -269,6 +272,8 @@ static bool note_bound(void *context, VarId v) {
     return true;
 }
 static Goal *woken(Pl *p, Atom *t, Goal *next) {
+    if (p->cycles == CETTA_CYCLE_REPORT && named(t, "dif", 2))
+        t = make(p, "$dif", field(t, 0), field(t, 1), NULL);
     if (!attribution(t))
         return pl_syntax_goal(p, t, next, p->run.depth);
     if (atom_is_symbol(field(t, 1), "freeze")) {
@@ -311,7 +316,7 @@ static void wake_atoms(Pl *p) {
             continue;
         make_locals(s);
         Atom *target = pl_scan_resolve(p, next_to);
-        bool open = target->kind == ATOM_VAR, plain = open && !waited_for(p, target);
+        bool open = target->kind == ATOM_VAR, plain = open && !pl_is_awaited(p, target);
         if (plain || (open && pl_variable_precedes(p, v, target->var_id))) {
             Atom *own = atom_var_with_literal(&s->terms, "_", v);
             if (!own || !bindings_builder_unbind(bb, v))
@@ -322,8 +327,8 @@ static void wake_atoms(Pl *p) {
             v = target->var_id;
         } else if (next_to != target) {
             Atom *own = atom_var_with_literal(&s->terms, "_", v);
-            CettaUnifyPolicy policy = {s->constructors, CETTA_CYCLE_CLOSE, s->equal,
-                                       &s->marked, PL_ORDER_PREFIX, CETTA_FRAME_IDENTITY_NONE};
+            CettaUnifyPolicy policy =
+                pl_unification(s, CETTA_CYCLE_CLOSE, CETTA_FRAME_IDENTITY_NONE);
             if (!own || (open && !bindings_builder_unbind(bb, v)))
                 pl_exhausted();
             if (open)
@@ -376,7 +381,7 @@ static Atom **waiting(Pl *p, Atom *term, Atom *known, CettaVarMap *seen, size_t 
                 for (uint32_t i = f->count; i; --i)
                     PUSH_TEMP(todo, n, cap, f->slots[i - 1]);
             }
-        } else if (waited_for(p, a) && !cetta_var_map_lookup(seen, a->var_id)) {
+        } else if (pl_is_awaited(p, a) && !cetta_var_map_lookup(seen, a->var_id)) {
             if (!cetta_var_map_add(seen, a->var_id, a))
                 pl_exhausted();
             PUSH_TEMP(vars, used, room, a);
@@ -675,7 +680,7 @@ Goal *pl_wait_in_group(Pl *p, Atom *key, Atom *const *lists, size_t n, Goal *nex
         pl_waited_variables(p, lists[i], true, &on);
         if (!pl_assigns(p))
             for (uint32_t j = 0; j < on.len; ++j)
-                if (!waited_for(p, on.items[j].mapped_var))
+                if (!pl_is_awaited(p, on.items[j].mapped_var))
                     s->frames = pl_own_place(s, s->frames, on.items[j].mapped_var);
         uint32_t joined = 0;
         for (uint32_t j = 0; j < f->count; ++j) {
@@ -778,7 +783,7 @@ bool pl_copy_waiting(Pl *p, Atom *from, Atom *to, bool duplicate) {
         copy = pl_without_waiting(p, copy, &list);
         pl_wait_again(p, list, false);
     }
-    return meet(p->run.scan, to, copy, CETTA_CYCLE_CLOSE);
+    return meet(p, to, copy);
 }
 
 /* The goals that freeze BODY on V again. A cyclic conjunction, installed by
@@ -944,12 +949,15 @@ Atom *pl_residual_goals(Pl *p, Atom *term) {
 }
 
 /* Two terms stay undecided until a variable is bound that a unification of
- * them would bind, or refer to. */
-static bool differ(Pl *p, Atom *call) {
+ * them would bind, or refer to. If only a cycle can unify them, that can be
+ * an error of the goal, but not of whatever binds a variable later. */
+static bool differ(Pl *p, Atom *call, bool again) {
     PlEquation *e;
     size_t n, used = 0;
-    if (!pl_unifier(p, field(call, 0), field(call, 1), &e, &n))
-        return true;
+    CettaCyclePolicy cycles =
+        again && p->cycles == CETTA_CYCLE_REPORT ? CETTA_CYCLE_FAIL : p->cycles;
+    if (!pl_unifier(p, field(call, 0), field(call, 1), cycles, &e, &n))
+        return !p->error;
     if (n) {
         ArenaMark before = arena_mark(&p->scratch);
         Atom *goal = difference(p, call, e, n);
@@ -964,7 +972,7 @@ static bool differ(Pl *p, Atom *call) {
             Atom *v = atom_var_with_literal(&p->run.scan->terms, "_", id);
             if (!v || !cetta_var_map_add(&seen, id, v))
                 pl_exhausted();
-            vars[used++] = (waited_for(p, v) ? v : attribute_place(p, v))->var_id;
+            vars[used++] = (pl_is_awaited(p, v) ? v : attribute_place(p, v))->var_id;
         }
         cetta_var_map_free(&seen);
         record_delay(p, goal, vars, used, NULL);
@@ -1022,7 +1030,7 @@ static bool constrain(Pl *p, Atom *call) {
     case PETTA_CLPFD_HOLDS: return true;
     case PETTA_CLPFD_FAILS: return false;
     case PETTA_CLPFD_RAISES: return pl_error(p, "evaluation_error", "int_overflow", NULL);
-    case PETTA_CLPFD_BINDS: return meet(s, decision.variable, decision.value, CETTA_CYCLE_CLOSE);
+    case PETTA_CLPFD_BINDS: return meet(p, decision.variable, decision.value);
     case PETTA_CLPFD_RESIDUAL: break;
     }
     PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, goal));
@@ -1059,10 +1067,10 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
     Scan *s = p->run.scan;
     Atom *v = (Atom *)pl_scan_resolve(p, args[0]);
     if (!strcmp(name, "attvar"))
-        return waited_for(p, v);
+        return pl_is_awaited(p, v);
     if (!strcmp(name, "del_attrs")) {
         Delays *d = &p->run.delays;
-        if (waited_for(p, v) && !cetta_delay_unwatch(d->service, event(d), v->var_id))
+        if (pl_is_awaited(p, v) && !cetta_delay_unwatch(d->service, event(d), v->var_id))
             pl_exhausted();
         return true;
     }
@@ -1074,10 +1082,10 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
         cetta_var_map_free(&seen);
         Atom *list = pl_atom_list(p, vars, n, NULL);
         pl_drop(vars);
-        return meet(s, args[1], list, CETTA_CYCLE_CLOSE);
+        return meet(p, args[1], list);
     }
     if (!strcmp(name, "$waiting"))
-        return meet(s, args[1], residual_goals(p, args[0], false, NULL), CETTA_CYCLE_CLOSE);
+        return meet(p, args[1], residual_goals(p, args[0], false, NULL));
     if (!strcmp(name, "$residue_mark")) {
         /* A goal that is never woken. What waits now is not changed in place
          * from here on. */
@@ -1099,44 +1107,47 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
         r.count = pl_sort_active(p, r.vars, r.count, sizeof(*r.vars), false, true);
         Atom *list = pl_atom_list(p, r.vars, r.count, NULL);
         pl_drop(r.vars);
-        return meet(s, args[1], list, CETTA_CYCLE_CLOSE);
+        return meet(p, args[1], list);
     }
     if (!strcmp(name, "$suspend")) {
         PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, args[1]));
         for (uint32_t i = 0; i < vars->count; ++i)
-            if (!waited_for(p, vars->slots[i]))
+            if (!pl_is_awaited(p, vars->slots[i]))
                 vars->slots[i] = attribute_place(p, vars->slots[i]);
         suspend_atom(p, args[0], vars->slots, vars->count, NULL);
         return true;
     }
     if (!strcmp(name, "copy_term_nat"))
-        return meet(s, args[1], pl_copied_term(p, args[0], false, false), CETTA_CYCLE_CLOSE);
+        return meet(p, args[1], pl_copied_term(p, args[0], false, false));
     bool put = !strcmp(name, "put_attr"), get = !strcmp(name, "get_attr");
     if (v->kind != ATOM_VAR)
         return put ? pl_uninstantiation(p, culprit(p, v)) : !get;
     Atom *module = (Atom *)pl_scan_resolve(p, args[1]);
     if (module->kind != ATOM_SYMBOL)
-        return get && !waited_for(p, v) ? false : pl_type(p, "atom", culprit(p, module));
+        return get && !pl_is_awaited(p, v) ? false : pl_type(p, "atom", culprit(p, module));
     if (put)
         give_attribute(p, v, module, args[2], false);
     else if (!get)
         drop_attribute(p, v, module);
     else {
-        const CettaDelayGoal *item = waited_for(p, v) ? attribute_of(p, v, module) : NULL;
-        return item && meet(s, args[2], field(held(p, item), 2), CETTA_CYCLE_CLOSE);
+        const CettaDelayGoal *item = pl_is_awaited(p, v) ? attribute_of(p, v, module) : NULL;
+        return item && meet(p, args[2], field(held(p, item), 2));
     }
     return true;
 }
 bool pl_waits_for(Pl *p, const Atom *v) {
-    return waited_for(p, v);
+    return pl_is_awaited(p, v);
 }
 /* An argument that V stands for gets another value. */
 bool pl_tries_unification(Name name, unsigned arity) {
     return arity == 2 && (!strcmp(name, "\\=") || !strcmp(name, "subsumes_term"));
 }
 static Atom *trial(Pl *p, Name name, Atom *x, Atom *y) {
-    Atom *equal = make(p, "=", x, y, NULL);
-    if (strcmp(name, "subsumes_term"))
+    bool subsumes = !strcmp(name, "subsumes_term");
+    /* No term subsumes another by a cycle, whatever the flag makes of one. */
+    Atom *equal = make(p, subsumes && p->cycles == CETTA_CYCLE_REPORT ? "unify_with_occurs_check"
+                                                                     : "=", x, y, NULL);
+    if (!subsumes)
         return make(p, "\\+", equal, NULL, NULL);
     /* The unification leaves the variables of Y as they are. */
     Scan *s = p->run.scan;
@@ -1178,8 +1189,8 @@ Goal *pl_suspension_goal(Pl *p, Goal *g, Atom *call) {
     } else if (pl_tries_unification(name, p->context_arity))
         next = pl_syntax_goal(p, trial(p, name, field(call, 0), field(call, 1)), next,
                               p->run.depth);
-    else if (!strcmp(name, "dif"))
-        ok = differ(p, call);
+    else if (!strcmp(name, "dif") || !strcmp(name, "$dif"))
+        ok = differ(p, call, *name == '$');
     else if (!strcmp(name, "frozen") || (!strcmp(name, "copy_term") && p->context_arity == 3)) {
         Scan *s = p->run.scan;
         bool described = false, copied = *name == 'c';
@@ -1193,10 +1204,10 @@ Goal *pl_suspension_goal(Pl *p, Goal *g, Atom *call) {
                                   next, p->run.depth);
         else if (copied) {
             goals = pl_open_term(s, pl_copied_term(p, goals, false, false));
-            ok = meet(s, args[1], field(goals, 0), CETTA_CYCLE_CLOSE) &&
-                 meet(s, args[2], field(goals, 1), CETTA_CYCLE_CLOSE);
+            ok = meet(p, args[1], field(goals, 0)) &&
+                 meet(p, args[2], field(goals, 1));
         } else
-            ok = meet(s, args[1], goals, CETTA_CYCLE_CLOSE);
+            ok = meet(p, args[1], goals);
     }
     else if (!strcmp(name, "$clpfd"))
         ok = constrain(p, call);

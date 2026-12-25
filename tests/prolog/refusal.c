@@ -56,15 +56,20 @@ static char *slurp(const char *file) {
     fclose(f);
     return s;
 }
+static bool pair(const Atom *x, const char *name) {
+    return x->kind == ATOM_EXPR && x->expr.len == 2 && atom_is_symbol(x->expr.elems[0], name);
+}
+/* Whether the session ran out of memory. A ball that the program has thrown
+ * again and nothing caught comes wrapped. */
 static bool out_of_memory(PlSession *p) {
     Arena a;
     arena_init_detached(&a);
-    Atom *x = cetta_prolog_exception_atom(p, &a);
-    bool ok = x && x->kind == ATOM_EXPR && x->expr.len == 3 && x->expr.elems[1]->kind == ATOM_EXPR &&
-              x->expr.elems[1]->expr.len == 2 &&
-              atom_is_symbol(x->expr.elems[1]->expr.elems[0], "resource_error") &&
+    Atom *whole = cetta_prolog_exception_atom(p, &a), *x = whole;
+    if (x && x->kind == ATOM_EXPR && x->expr.len == 3 && pair(x->expr.elems[2], "uncaught"))
+        x = x->expr.elems[2]->expr.elems[1];
+    bool ok = x && x->kind == ATOM_EXPR && x->expr.len == 3 && pair(x->expr.elems[1], "resource_error") &&
               atom_is_symbol(x->expr.elems[1]->expr.elems[1], "memory");
-    if (!ok && x) { atom_print(x, stderr); fputc('\n', stderr); }
+    if (!ok && whole) { atom_print(whole, stderr); fputc('\n', stderr); }
     arena_free(&a);
     return ok;
 }

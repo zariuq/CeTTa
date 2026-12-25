@@ -212,13 +212,20 @@ static int compare_wide(Number big, Number other) {
 }
 static int compare_ratio(Number x, Number y) {
     CettaDecRat a, b;
+    CettaDecInt left, right;
     cetta_decrat_init(&a);
     cetta_decrat_init(&b);
-    if (!load_ratio(&a, x) || !load_ratio(&b, y))
-        pl_exhausted();
-    int order = cetta_decrat_cmp(&a, &b);
+    cetta_decint_init(&left);
+    cetta_decint_init(&right);
+    bool made = load_ratio(&a, x) && load_ratio(&b, y) &&
+                cetta_decint_mul(&left, &a.num, &b.den) && cetta_decint_mul(&right, &b.num, &a.den);
+    int order = made ? cetta_decint_cmp(&left, &right) : 0;
     cetta_decrat_free(&a);
     cetta_decrat_free(&b);
+    cetta_decint_free(&left);
+    cetta_decint_free(&right);
+    if (!made)
+        pl_exhausted();
     return order;
 }
 static int numeric_order(Number x, Number y) {
@@ -415,12 +422,14 @@ Term *pl_fraction(Pl *p, Name text, bool negative) {
     return t;
 }
 /* A fraction is spelled 1r3 here and 1/3 in its atom. */
-Name pl_exact_text(Pl *p, Term *t) {
-    Name text = pl_big_text(t);
-    if (pl_tag(t) == PL_BIGINT)
+Name pl_exact_text(Pl *p, const Atom *number, Arena *pool) {
+    bool integer = number->ground.gkind == GV_BIGINT;
+    Name text = integer ? atom_bigint_cstr(number) : atom_rational_cstr(number);
+    if (!text)
+        pl_exhausted();
+    if (integer)
         return text;
-    char *copy = pl_raw(p->heap, strlen(text) + 1);
-    strcpy(copy, text);
+    char *copy = strcpy(pl_raw(pool, strlen(text) + 1), text);
     if (!p->syntax.natural_rationals)
         *strchr(copy, '/') = 'r';
     return copy;
@@ -1061,25 +1070,25 @@ static void scratch(Evaluation *state) {
     if (!state->scratch) {
         state->mark = arena_mark(&state->p->scratch);
         state->scratch = true;
+        if (state->p->run.scan)
+            pl_new_walk(state->p->run.scan);
     }
 }
 
-bool pl_arithmetic_functions(Pl *p, Goal *g, Term *head) {
-    if (pl_tag(head) != VARIABLE) {
-        if (pl_number(pl_tag(head)))
-            return pl_type(p, "callable", head);
-        return (pl_tag(head) == FUNCTOR || pl_tag(head) == PL_NULLARY) &&
-               function_of(p, pl_name(head), pl_arity(head));
-    }
-    Rows rows = {0};
+bool pl_arithmetic_functions(Pl *p, const PlCall *call) {
+    Atom *head = pl_value(p, call->args[0]);
+    unsigned arity = 0;
+    Name name = pl_called(p, head, &arity);
+    if (name)
+        return function_of(p, name, arity);
+    if (head->kind != ATOM_VAR)
+        return pl_is_number(head) && pl_atom_type(p, "callable", head);
+    PlAnswers found = {0};
+    PlMade made = {0};
     const PlSignature *f;
-    for (size_t i = 1; (f = function_at(p, i)); ++i) {
-        Term *t = functor(p, f->name, f->arity);
-        for (unsigned j = 0; j < f->arity; ++j)
-            *pl_arg_slot(t, j) = variable(p);
-        pl_add_row(p, &rows, t, NULL, NULL);
-    }
-    return pl_rows(g, rows);
+    for (size_t i = 1; (f = function_at(p, i)); ++i)
+        pl_answer(p, call, &found, pl_general(p, f->name, f->arity, &made), NULL, NULL);
+    return pl_answers(p, call, &found);
 }
 
 /* An operand that is read as a term, for its value or for an error. */
@@ -1093,10 +1102,13 @@ static Term *observed(Evaluation *state, Expression t) {
                      : pl_frame_atom(p, &p->run.scan->terms, t.cell, state->frame);
     return t.atom ? pl_observe_term(p, p->run.scan->projection, t.atom) : variable(p);
 }
+static bool no_character(Pl *p, Term *x) {
+    return pl_type(p, "character", x) || (pl_swi(p) && pl_because(p, "\"x\" must hold one character"));
+}
 static bool character_value(Pl *p, Name text, Term *x, Number *out) {
     const char *rest = text;
     int c = *text ? pl_code(&rest) : 0;
-    return *text && !*rest ? whole(out, c) : pl_type(p, "character", x);
+    return *text && !*rest ? whole(out, c) : no_character(p, x);
 }
 static bool constant(Pl *p, Function op, Number *out) {
     switch (op) {
@@ -1131,14 +1143,13 @@ Name pl_rounding_name(int mode) {
 /* SWI evaluates a list of one character or code to that code. */
 static bool listed_character(Evaluation *state, Expression t, Number *out) {
     Pl *p = state->p;
-    if (!pl_is_nil(p, observed(state, child(t, 1))))
-        return pl_type(p, "character", observed(state, t));
     Term *x = observed(state, child(t, 0));
-    if (pl_tag(x) == VARIABLE)
-        return pl_instantiation(p);
-    if (pl_tag(x) == INTEGER && pl_i64(x) >= 0 && pl_i64(x) <= 0x10ffff)
-        return whole(out, pl_i64(x));
-    return character_value(p, is_atom(x) ? pl_name(x) : "", x, out);
+    const char *rest = is_atom(x) ? pl_name(x) : "";
+    int64_t code = pl_tag(x) == INTEGER ? pl_i64(x) : *rest ? pl_code(&rest) : -1;
+    if (*rest || code < 0 || code > 0x10ffff)
+        return pl_type(p, "character", x);
+    return pl_is_nil(p, observed(state, child(t, 1))) ? whole(out, code)
+                                                      : no_character(p, observed(state, t));
 }
 /* An operation that waits for the values of its operands. */
 typedef struct {
@@ -1301,6 +1312,22 @@ static bool apply(Evaluation *state, Operation *o, Number *out) {
         return unary_value(p, o->op, x[0], out);
     }
 }
+/* In SWI-Prolog an error names the function that does not take its arguments. A value
+ * that cannot be told is an error of the whole. */
+static bool refuses(Pl *p, const Operation *o) {
+    Term *formal = p->error ? arg(p->error, 0) : NULL, *context = p->error ? arg(p->error, 1) : NULL;
+    if (!pl_swi(p) || !p->error || o->op == NO_FUNCTION || !has(context, "context", 2))
+        return false;
+    bool divides = has(formal, "evaluation_error", 1) && has(arg(formal, 0), "zero_divisor", 0);
+    if (divides || has(formal, "type_error", 2) || has(formal, "domain_error", 2))
+        context->args[0] = pl_indicator(p,
+                                        divides && !strcmp(o->name, "rdiv") ? "/"
+                                        : divides && !strcmp(o->name, "^")  ? "**"
+                                        : !strcmp(o->name, "getbit")        ? "bit"
+                                                                            : o->name,
+                                        o->arity);
+    return false;
+}
 static inline Number *awaited(Operation *o) {
     return &o->values[o->at < 3 ? o->at : 2];
 }
@@ -1330,7 +1357,7 @@ static bool eval(Evaluation *state, Expression t, Number *out) {
                 break;
             }
             Number *value = --n ? awaited(o - 1) : out;
-            ok = apply(state, o, value);
+            ok = apply(state, o, value) || refuses(p, o);
             if (state->operations >= FEW_OPERATIONS && ok) {
                 scratch(state);
                 Number *known = NULL;
@@ -1352,6 +1379,22 @@ static bool eval(Evaluation *state, Expression t, Number *out) {
     return ok;
 }
 
+Atom *pl_float_atom(Pl *p, double x) {
+    Atom *a = atom_float(&p->run.scan->terms, x);
+    if (!a)
+        pl_exhausted();
+    return a;
+}
+static Atom *shared_number(Pl *p, Number value) {
+    if (integral(value))
+        return pl_integer_atom(p, value.as.integer);
+    if (!is_exact(value))
+        return pl_float_atom(p, value.as.floating);
+    Atom *a = atom_deep_copy(&p->run.scan->terms, value.as.big);
+    if (!a)
+        pl_exhausted();
+    return a;
+}
 /* A null slot is a local whose first assignment precedes every
  * possible choice in this clause. A read before that assignment is
  * an instantiation error. All other targets require unification. */
@@ -1371,19 +1414,14 @@ static bool result(Pl *p, PlFrame *frame, Expression lhs, Number value) {
         dest = &frame->slots[pl_variable_id(t)];
     } else if (lhs.kind == LIVE)
         return unify(p, lhs.cell, as_cell(p, value));
-    Arena *pool = &p->run.scan->terms;
-    Atom *a = integral(value)    ? atom_int(pool, value.as.integer)
-              : is_exact(value) ? atom_deep_copy(pool, value.as.big)
-                                : atom_float(pool, value.as.floating);
-    if (!a)
-        pl_exhausted();
+    Atom *a = shared_number(p, value);
     if (dest && !*dest) {
         if (frame->delivery > 1 && dest == &frame->slots[frame->inherited - 1])
             dest = pl_result_slot(frame, p->run.todo);
         *dest = a;
         return true;
     }
-    return supply(p, dest ? *dest : lhs.atom, a, CETTA_CYCLE_CLOSE);
+    return supply(p, dest ? *dest : lhs.atom, a, p->cycles);
 }
 
 static bool relation(bool swi, Name name, Number x, Number y) {
@@ -1428,17 +1466,18 @@ static bool number_operand(Pl *p, Term *t, PlFrame *frame, Number *out) {
     *out = number_of(t);
     return true;
 }
+/* An evaluation that went OK or not gives back what it used. */
+static bool finished(Evaluation *state, bool ok) {
+    Pl *p = state->p;
+    if (state->scratch)
+        arena_reset(&p->scratch, state->mark);
+    return ok;
+}
 static bool calculate(Evaluation *state, Name name, Expression left, Expression right) {
     Pl *p = state->p;
     bool is = *name == 'i';
     Number a, b;
-    bool ok = (is || eval(state, left, &a)) && eval(state, right, &b);
-    if (state->scratch) {
-        if (p->run.scan)
-            term_graph_assumptions_free(&p->run.scan->keys);
-        arena_reset(&p->scratch, state->mark);
-    }
-    if (!ok)
+    if (!finished(state, (is || eval(state, left, &a)) && eval(state, right, &b)))
         return false;
     if (is)
         return result(p, state->frame, left, b);
@@ -1498,4 +1537,110 @@ bool pl_atom_arithmetic(Pl *p, Name name, Atom *const *args) {
     return leave_rounding(before,
                           calculate(&state, name, (Expression){.kind = SHARED, .atom = args[0]},
                                     (Expression){.kind = SHARED, .atom = args[1]}));
+}
+
+Atom *pl_evaluated(Pl *p, Atom *x) {
+    Evaluation state = {.p = p};
+    Number value;
+    int before = enter_rounding(p);
+    bool ok = finished(&state, eval(&state, (Expression){.kind = SHARED, .atom = x}, &value));
+    return leave_rounding(before, ok) ? shared_number(p, value) : NULL;
+}
+
+bool pl_float_argument(Pl *p, Atom *x, Name type, double *out) {
+    Atom *v = pl_scan_resolve(p, x);
+    if (!pl_is_number(v))
+        return pl_atom_type(p, type, x);
+    if (!pl_is_float(v) && !(v = pl_evaluated(p, pl_term(p, "float", v))))
+        return false;
+    *out = v->ground.fval;
+    return true;
+}
+static bool integer_argument(Pl *p, Atom *a, Number *out) {
+    return (number_atom(a, out) && (integral(*out) || out->kind == GV_BIGINT)) ||
+           pl_atom_type(p, "integer", a);
+}
+static Number counted_from(Pl *p, Number low, uint64_t n) {
+    Number sum;
+    int64_t near;
+    if (integral(low) && !__builtin_add_overflow(low.as.integer, (int64_t)n, &near))
+        return small(near);
+    (void)wide(p, &sum, F_ADD, low, small((int64_t)n));
+    return sum;
+}
+/* between(Low, High, X). The position counts the answers that came before. */
+bool pl_between(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args;
+    Atom *end = pl_scan_resolve(p, args[1]), *given = pl_scan_resolve(p, args[2]);
+    bool endless = atom_is_symbol(end, "inf") || atom_is_symbol(end, "infinite");
+    Number low, high, x;
+    if (!integer_argument(p, pl_scan_resolve(p, args[0]), &low) ||
+        (!endless && !integer_argument(p, end, &high)) ||
+        (given->kind != ATOM_VAR && !integer_argument(p, given, &x)))
+        return false;
+    if (given->kind != ATOM_VAR)
+        return numeric_order(low, x) <= 0 && (endless || numeric_order(x, high) <= 0);
+    uint64_t position = call->position;
+    Mark before = mark(p);
+    x = counted_from(p, low, position);
+    int left = endless ? 1 : numeric_order(high, x);
+    if (left < 0)
+        return false;
+    if (left) {
+        bool big = !integral(x);
+        if (big)
+            pl_reset(p, before);
+        pl_further(p, call, position + 1);
+        if (big)
+            x = counted_from(p, low, position);
+    }
+    return meet(p, args[2], shared_number(p, x));
+}
+/* plus(X, Y, Z): two of the integers give the third. */
+bool pl_plus(Pl *p, const PlCall *call) {
+    Number v[3], z;
+    int open = 2, missing = 0;
+    for (int i = 0; i < 3; ++i) {
+        Atom *x = pl_scan_resolve(p, call->args[i]);
+        if (x->kind == ATOM_VAR) {
+            open = i;
+            missing++;
+        } else if (!integer_argument(p, x, &v[i]))
+            return false;
+    }
+    if (missing > 1)
+        return pl_instantiation(p);
+    bool sum = open == 2;
+    return sum_product(p, sum ? '+' : '-', v[sum ? 0 : 2], v[open == 1 ? 0 : 1], &z) &&
+           meet(p, call->args[open], shared_number(p, z));
+}
+/* succ(X, Y): Y follows X. Only one of them is looked at, X if it is given. */
+bool pl_succ(Pl *p, const PlCall *call) {
+    Atom *x = pl_scan_resolve(p, call->args[0]), *y = pl_scan_resolve(p, call->args[1]);
+    bool back = x->kind == ATOM_VAR;
+    Atom *given = back ? y : x;
+    Number n, z;
+    if (!integer_argument(p, given, &n))
+        return false;
+    int sign = numeric_order(n, small(0));
+    if (sign < 0)
+        return pl_atom_domain(p, "not_less_than_zero", given);
+    return (sign || !back) && sum_product(p, back ? '-' : '+', n, small(1), &z) &&
+           meet(p, back ? x : y, shared_number(p, z));
+}
+/* The machine words that the digits of a big integer or a fraction fill. */
+size_t pl_number_words(Pl *p, Atom *x) {
+    Number number = small(0);
+    CettaBigInteger digits;
+    size_t words = 0;
+    number_atom(x, &number);
+    cetta_big_init(&digits);
+    for (int i = number.kind == GV_RATIONAL; i >= 0; --i) {
+        Number part = number;
+        if (!part_of_ratio(p, number, !i, &part) || !load_wide(&digits, part))
+            pl_exhausted();
+        words += (cetta_big_bit_length(&digits) + 63) / 64;
+    }
+    cetta_big_free(&digits);
+    return words;
 }

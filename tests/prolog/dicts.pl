@@ -103,6 +103,14 @@ law(branch(t{a:2, b:9}, V), V, [9]).
 law((sort(0, @>=, [t{a:1}, t{a:3}, t{a:2}], L)), L, [[t{a:3}, t{a:2}, t{a:1}]]).
 law(sort(a, @>=, [t{a:1}, t{a:3}, t{a:2}], L), L, [[t{a:3}, t{a:2}, t{a:1}]]).
 law(dicts_to_same_keys([t{a:1}, t{b:2}], dict_fill(null), L), L, [[t{a:1, b:null}, t{a:null, b:2}]]).
+law(dicts_to_same_keys([t{a:1}, t{b:2}], dict_no_fill, _), x, raises(existence_error(key, b, t{a:1}))).
+law(dicts_to_same_keys([t{a:1}, u{a:2}], dict_no_fill, L), L, [[t{a:1}, u{a:2}]]).
+law(dict_no_fill(a, t{a:1}, V), V, [1]).
+law(dict_no_fill(a, t{a:1}, 2), x, []).
+law(dict_no_fill(b, t{a:1}, _), x, raises(existence_error(key, b, t{a:1}))).
+law(dict_no_fill(K, t{a:1, b:2}, V), K-V, [a-1, b-2]).
+law(dict_no_fill(a, foo, _), x, raises(type_error(dict, foo))).
+law(dict_no_fill(a, _, _), x, raises(instantiation_error)).
 law(dicts_same_keys([t{a:1, b:2}, t{b:3, a:4}], K), K, [[a, b]]).
 law(dicts_same_tag([t{a:1}, t{b:3}], T), T, [t]).
 law(dict_size(t{a:1, b:2}, N), N, [2]).
@@ -116,5 +124,15 @@ law(dicts_slice([a], [t{a:1, b:2}], L), L, [[t{a:1}]]).
 law((copy_term(t{a:X, b:X}, D)), D, [t{a:Y, b:Y}]).
 law((term_variables(t{a:X, b:f(_, X)}, L), length(L, N)), N, [2]).
 law((X = t{a:1}, setof(K-V, get_dict(K, X, V), L)), L, [[a-1]]).
+
+% A dict is no goal and no clause.
+law(callable(_{a:1}), x, []).
+law(is_of_type(callable, _{a:1}), x, []).
+law(call(_{a:1}), x, raises(type_error(callable, _{a:1}))).
+law(call(_{a:1}, b), x, raises(type_error(callable, _{a:1}))).
+law(call((true, _{a:1})), x, raises(type_error(callable, (true, _{a:1})))).
+law(assertz(_{a:1}), x, raises(type_error(callable, _{a:1}))).
+law(assertz((no_such_head :- _{a:1})), x, raises(type_error(callable, _{a:1}))).
+law(clause(_{a:1}, _), x, raises(type_error(callable, _{a:1}))).
 
 :- initialization(( check_laws(dicts), halt )).

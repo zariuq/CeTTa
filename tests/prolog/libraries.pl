@@ -5,6 +5,8 @@
 :- use_module(library(hashtable)).
 :- use_module(library(random)).
 :- use_module(library(rbtrees)).
+:- use_module(library(heaps)).
+:- use_module(library(sha)).
 :- discontiguous law/3.
 
 law(intercept(send_signal(x), x, true), x, [x]).
@@ -84,5 +86,53 @@ law((list_to_rbtree([a-1, b-2], T), rb_update(T, a, V, W, U), W = f(V), rb_visit
      [[a-f(1), b-2]]).
 law((list_to_rbtree([a-1, a-2], _)), x, [x]).
 law((ord_list_to_rbtree([a-1, b-2], T), rb_size(T, N)), N, [2]).
+
+% A heap gives out the pairs with the smallest keys first, of equal keys the last
+% that came in.
+taken(Heap, Pairs) :-
+    ( get_from_heap(Heap, K, V, Rest) -> Pairs = [K-V|More], taken(Rest, More) ; Pairs = [] ).
+law((empty_heap(H), heap_size(H, N), taken(H, L)), N-L, [0-[]]).
+law((singleton_heap(H, k, v), heap_to_list(H, L)), L, [[k-v]]).
+law((list_to_heap([3-c, 1-a, 2-b, 1-d], H), heap_size(H, N), taken(H, L)), N-L, [4-[1-d, 1-a, 2-b, 3-c]]).
+law((list_to_heap([3-c, 1-a, 2-b, 1-d], H), heap_to_list(H, L)), L, [[1-d, 1-a, 2-b, 3-c]]).
+law((list_to_heap([f(X)-1, 2.0-2, 2-3, a-4, "s"-5, Y-6], H), heap_to_list(H, L)), L-X-Y,
+    [[Y-6, 2.0-2, 2-3, "s"-5, a-4, f(X)-1]-X-Y]).
+law((list_to_heap([2-b, 1-a], H), min_of_heap(H, K, V), min_of_heap(H, K1, V1, K2, V2)),
+     [K-V, K1-V1, K2-V2], [[1-a, 1-a, 2-b]]).
+law((singleton_heap(H, k, v), min_of_heap(H, _, _, _, _)), x, []).
+law((empty_heap(H), (min_of_heap(H, _, _) ; get_from_heap(H, _, _, _))), x, []).
+law((list_to_heap([2-b, 1-a], H1), list_to_heap([1-c, 3-d], H2), merge_heaps(H1, H2, H), heap_size(H, N),
+     heap_to_list(H, L)), N-L, [4-[1-c, 1-a, 2-b, 3-d]]).
+law((list_to_heap([1-a, 2-b, 3-c, 2-d], H), delete_from_heap(H, K, b, R), heap_to_list(R, L)), K-L,
+    [2-[1-a, 2-d, 3-c]]).
+law((list_to_heap([1-a, 2-b], H), delete_from_heap(H, 1, V, R), heap_size(R, N)), V-N, [a-1]).
+law((list_to_heap([1-a, 2-b], H), delete_from_heap(H, _, z, _)), x, []).
+law((member(H, [heap(nil, 0), heap(t(a, 1, []), 1), heap(t(a, 1, [t(b, 2, [])]), 2), heap(nil, 1),
+        heap(t(a, 1, [t(b, 0, [])]), 2), heap(nil, a), foo, _]), is_heap(H)), H,
+    [heap(nil, 0), heap(t(a, 1, []), 1), heap(t(a, 1, [t(b, 2, [])]), 2)]).
+law((numlist(1, 2000, L0), findall(K-x, (member(I, L0), K is I * 7919 mod 2003), L1), list_to_heap(L1, H),
+     heap_to_list(H, L2), msort(L1, L3), L2 == L3), x, [x]).
+law((member(L, [a, [a], [1-a|b]]), list_to_heap(L, _)), L, []).
+
+hex(Text, Options, Hex) :- sha_hash(Text, Hash, Options), hash_atom(Hash, Hex).
+law(hex(abc, [], H), H, [a9993e364706816aba3e25717850c26c9cd0d89d]).
+law(hex("", [], H), H, [da39a3ee5e6b4b0d3255bfef95601890afd80709]).
+law(hex(abc, [algorithm(sha224)], H), H, ['23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7']).
+law(hex(abc, [algorithm(sha256)], H), H,
+    [ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad]).
+law((hex(abc, [algorithm(sha384)], H), sub_atom(H, 0, 16, _, S), atom_length(H, N)), S-N,
+    [cb00753f45a35e8b-96]).
+law((hex(abc, [algorithm(sha512)], H), sub_atom(H, 0, 16, _, S), atom_length(H, N)), S-N,
+    [ddaf35a193617aba-128]).
+law((hex("é", [], A), hex([0xc3, 0xa9], [encoding(octet)], B), A == B), x, [x]).
+law((hex([a, b, c], [algorithm(sha1), algorithm(sha256)], A), hex("abc", [algorithm = sha256], B), A == B), x,
+    [x]).
+law(sha_hash("\x100\", _, [encoding(octet)]), x, raises(representation_error(encoding))).
+law(sha_hash(abc, _, [algorithm(md5)]), x, raises(domain_error(algorithm, md5))).
+law(sha_hash(abc, _, [encoding(1)]), x, raises(type_error(atom, 1))).
+law(sha_hash(12, _, []), x, raises(type_error(string, 12))).
+law(sha_hash(_, _, []), x, raises(instantiation_error)).
+law(hash_atom([0, 255, 16], H), H, ['00ff10']).
+law(hash_atom(_, '00ff10'), x, raises(instantiation_error)).
 
 :- initialization(( check_laws(libraries), halt )).

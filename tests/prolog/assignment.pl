@@ -81,6 +81,13 @@ law(term_in_itself_retried, (in_itself_retried(F30,_,F30,R30)),
 % The operation is known only when it is called.
 law(called_by_name, (G31 = nb_setarg, T31 = f(a), call(G31,1,T31,b)),
     T31, is(f(b))).
+% a goal keeps the arguments that it was called with, whatever becomes of its term
+law(own_call, (G32 = between(1,3,X32), findall(X32,(G32,nb_setarg(2,G32,5)),L32)),
+    L32, is([1,2,3])).
+law(own_call_text, (G33 = sub_atom(ab,B33,1,_,S33), findall(B33-S33,(G33,nb_setarg(1,G33,xyz)),L33)),
+    L33, is([0-a,1-b])).
+law(own_call_listed, (G34 = current_op(P34,_,-), findall(P34,(G34,nb_setarg(3,G34,+)),L34), msort(L34,M34)),
+    M34, is([200,500])).
 
 :- dynamic(fact/1).
 fact(1). fact(f(X,X)). fact(g(_,b)).

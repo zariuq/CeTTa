@@ -2,11 +2,18 @@
     sort/4, numbervars/1, numbervars/4, var_number/2, is_most_general_term/1, functor/4,
     term_variables/3, nonground/2,
     (?=)/2, size_abstract_term/3, term_hash/4, variant_sha1/2, blob/2, '$skip_list'/3,
-    current_atom/1
+    current_atom/1, '$open_length'/3, '$memberchk'/2
 ]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(sha)).
+
+/* memberchk/2 where something waits for a variable and can refuse an element. */
+'$memberchk'(X, Xs) :-
+    (   Xs == [] -> fail
+    ;   nonvar(Xs), \+ Xs = [_|_] -> type_error(list, Xs)
+    ;   Xs = [Y|Ys], ( X = Y -> true ; '$memberchk'(X, Ys) )
+    ).
 
 /* sort(Key, Order, List, Sorted): Key 0 is the whole term, a number one of
  * its arguments, and a list of numbers the path to a deeper one. In a dict,
@@ -182,7 +189,8 @@ variant_text(Term, Text) :-
 blob(Term, Type) :- nonvar(Term), blob_type(Term, Found), Type = Found.
 blob_type([], reserved_symbol) :- !.
 blob_type(Atom, text) :- atom(Atom), !.
-blob_type('$stream'(Id), stream) :- integer(Id), !.
+blob_type(Handle, stream) :- '$stream_handle'(Handle), !.
+blob_type(Object, py) :- '$py_is_object'(Object), !.
 blob_type(Reference, Type) :-
     atomic(Reference), \+ number(Reference), \+ string(Reference),
     (   clause_property(Reference, predicate(system_database:record/3)) -> Type = record
@@ -206,3 +214,8 @@ skip_list(List, Seen, Left, Power, N0, N, End) :-
 /* The collection before the next goal finds the names that are in use. */
 current_atom(Name) :- var(Name), !, '$hold_names', '$current_atom'(Name).
 current_atom(Name) :- atom(Name), Name \== [].
+
+/* length/2 of a list whose end something waits for. What that does decides how the
+ * list goes on, so its cells are made one by one. */
+'$open_length'([], N, N).
+'$open_length'([_|T], N, N0) :- N1 is N0+1, '$length'(T, N, N1).

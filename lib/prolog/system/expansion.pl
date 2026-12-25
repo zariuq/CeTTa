@@ -1,10 +1,11 @@
 :- module(system_expansion, [
     expand_term/2, expand_term/4, expand_goal/2, expand_goal/4, dcg_translate_rule/2,
-    dcg_translate_rule/4, compile_aux_clauses/1, var_property/2, prolog_load_context/2,
+    dcg_translate_rule/4, call_dcg/3, compile_aux_clauses/1, var_property/2, prolog_load_context/2,
     '$expand_sentence'/8, '$condition'/3
 ]).
 :- autoload(library(error)).
 :- autoload(library(sha)).
+:- meta_predicate call_dcg(//, ?, ?).
 
 /* What a text says is rewritten before it is compiled. A sentence passes the
  * hooks term_expansion/2,4 of the module that is being loaded, of user and
@@ -32,18 +33,44 @@ expand_term(Term, Place, Expanded, NewPlace) :-
 '$expand_sentence'(Load, Module, Hooks, Goals, Takes, Term, Place, Names) :-
     b_setval('$term', Term),
     b_setval('$variable_names', Names),
-    sentences(Term, Place, Terms, _, Hooks, in(Module, Goals, Takes)),
-    (   nonvar(Terms), ( Terms = [_|_] ; Terms = [] ) -> List = Terms
-    ;   List = [Terms]
+    rewritten(Hooks, Term, Place, Term1, Place1),
+    (   Goals == [], Takes == false, Term1 == Term, stands(Term) -> List = [Term]
+    ;   sentence(Term, Term1, Place1, Terms, _, in(Module, Goals, Takes)),
+        (   nonvar(Terms), ( Terms = [_|_] ; Terms = [] ) -> List = Terms
+        ;   List = [Terms]
+        )
     ),
     '$load_terms'(Load, List).
 
+/* A clause that no hook has rewritten stands as it is, where its module has
+ * no hooks for goals and no goal of it names another module. */
+stands(Term) :- var(Term), !, fail.
+stands((_:-Body)) :- !, plain(Body).
+stands((:-Goal)) :- !, plain(Goal).
+stands((_-->_)) :- !, fail.
+stands((_==>_)) :- !, fail.
+stands((_=>_)) :- !, fail.
+stands((?-_)) :- !, fail.
+stands([]) :- !, fail.
+stands([_|_]) :- !, fail.
+stands(_).
+plain(Goal) :- var(Goal), !.
+plain((A,B)) :- !, plain(A), plain(B).
+plain((A;B)) :- !, plain(A), plain(B).
+plain((A->B)) :- !, plain(A), plain(B).
+plain((A*->B)) :- !, plain(A), plain(B).
+plain(\+A) :- !, plain(A).
+plain(_:_) :- !, fail.
+plain(_).
+
 sentences(Term, Place, Terms, NewPlace, Hooks, In) :-
     rewritten(Hooks, Term, Place, Term1, Place1),
+    sentence(Term, Term1, Place1, Terms, NewPlace, In).
+sentence(Term, Term1, Place, Terms, NewPlace, In) :-
     (   Term1 == Term -> In1 = In
     ;   In = in(Module, Goals, _), In1 = in(Module, Goals, true)
     ),
-    clauses(Term1, Place1, Terms, NewPlace, In1).
+    clauses(Term1, Place, Terms, NewPlace, In1).
 
 /* What a module makes of a sentence is what the next one sees. If it is a
  * list, the next one sees its elements. */
@@ -132,6 +159,19 @@ dcg_translate_rule(Rule, Place, Clause, NewPlace) :-
     ;   throw(error(existence_error(matching_rule,
                                     dcg_translate_rule(Rule, Place, Clause, NewPlace)), _))
     ).
+
+/* As phrase/3, between any two terms. */
+call_dcg(Body, In, Out) :-
+    strip_module(Body, _, Plain),
+    (   ( callable(Plain) ; string(Plain) ; Plain == [] ) -> true
+    ;   ( var(Plain) -> Formal = instantiation_error ; Formal = type_error(callable, Plain) ),
+        throw(error(Formal, context('$dcg':call_dcg/3, _)))
+    ),
+    catch('$expand_phrase'(phrase(Body, In0, Out0), Goal), error(Formal, _),
+          ( ( Formal = type_error(list, _) -> true ; Context = context('$dcg':call_dcg/3, _) ),
+            throw(error(Formal, Context)) )),
+    In0 = In, Out0 = Out,
+    call(Goal).
 
 clause((Head0:-Body0), Place0, Clause, Place, In) :- !,
     within(Place0, [PlaceH,PlaceB0], [PlaceH,PlaceB], Place),
@@ -493,13 +533,23 @@ occurrences_in([], _, N, N).
 occurrences_in([Term|Terms], Var, N0, N) :-
     occurrences(Term, Var, N0, N1), occurrences_in(Terms, Var, N1, N).
 
-prolog_load_context(module, Module) :- '$load_context'(module, Module).
-prolog_load_context(source, File) :- '$load_context'(source, File).
-prolog_load_context(file, File) :- '$load_context'(file, File).
+/* What a text is loaded from comes before a source that is only read, but the
+ * place is that of the last term that was read. '$reading' has it as
+ * File:Line, as none if the source has no name, or as [] if none is read. */
+prolog_load_context(module, Module) :- '$current_source_module'(Module).
+prolog_load_context(source, File) :- text(source, File).
+prolog_load_context(file, File) :- text(file, File).
 prolog_load_context(stream, Stream) :- '$load_context'(stream, Stream).
-prolog_load_context(directory, Directory) :- '$load_context'(directory, Directory).
+prolog_load_context(directory, Directory) :-
+    (   '$load_context'(directory, Directory0) -> Directory = Directory0
+    ;   nb_current('$reading', File:_), file_directory_name(File, Directory)
+    ).
 prolog_load_context(dialect, swi).
-prolog_load_context(term_position, Position) :- '$load_context'(term_position, Position).
+prolog_load_context(term_position, Position) :-
+    (   nb_current('$reading', Place), Place \== []
+    ->  Place = _:Line, Position = '$stream_position'(0, Line, 0, 0)
+    ;   '$load_context'(term_position, Position)
+    ).
 prolog_load_context(script, false).
 prolog_load_context(reload, true) :- '$load_context'(reload, true).
 prolog_load_context(variable_names, Names) :-
@@ -508,3 +558,6 @@ prolog_load_context(term, Term) :-
     (   nb_current('$term', Known) -> Term = Known
     ;   '$load_context'(source, _), Term = []
     ).
+
+text(Key, File) :-
+    (   '$load_context'(Key, File0) -> File = File0 ; nb_current('$reading', File:_)   ).

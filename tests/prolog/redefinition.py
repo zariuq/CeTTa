@@ -158,11 +158,11 @@ class Runner:
 
 def profile_builtins(r):
     """Every SWI-profile built-in, as the profile's current_predicate/1
-    enumerates them in a fresh session. The dynamic ones are the hooks that
+    enumerates them in a fresh session. The multifile ones are the hooks that
     a program can define in user."""
     status, out, err = r.run("swi", r.file("enumerate.pl", ""), "--query",
                              "findall(N/A, (current_predicate(N/A), functor(H, N, A), "
-                             "\\+ predicate_property(H, dynamic)), L), writeq(L), nl, halt.",
+                             "\\+ predicate_property(H, multifile)), L), writeq(L), nl, halt.",
                              cetta=True)
     if status or err:
         raise AssertionError(("enumerate", status, err))

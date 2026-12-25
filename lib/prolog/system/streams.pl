@@ -15,7 +15,7 @@ append(File) :- redirect(File, append).
 redirect(File, _) :- var(File), !, throw(error(instantiation_error, _)).
 redirect(user, Mode) :- !, standard(Mode, Stream), use(Mode, Stream).
 redirect(File, Mode) :- is_stream(File), !, use(Mode, File).
-redirect(File, _) :- \+ atom(File), !, throw(error(type_error(atom, File), _)).
+redirect(File, _) :- \+ atom(File), File \== [], !, throw(error(type_error(atom, File), _)).
 redirect(File, Mode) :- already(File, Mode, Stream), !, use(Mode, Stream).
 redirect(File, Mode) :-
     open(File, Mode, Stream),

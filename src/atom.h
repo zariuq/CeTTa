@@ -1447,6 +1447,12 @@ Atom *atom_string(Arena *a, const char *val);
 static inline size_t atom_string_len(const Atom *atom) {
     return atom->ground.slen;
 }
+/* A string as a text to find positions in. */
+static inline CettaText atom_string_text(const Atom *atom) {
+    return (CettaText){atom->ground.sval, atom->ground.slen,
+                       atom->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE
+                           ? cetta_text_places(atom->ground.sval, atom->ground.slen) : NULL};
+}
 /* Two strings are equal when they have the same bytes; strings order
  * bytewise, a proper prefix first, which is strcmp's order when neither holds
  * NUL. */

@@ -76,7 +76,23 @@ law((format_time(atom(A), '%d %b %Y %T', date(1, 1, 1, 0, 0, 0, 0, 'UTC', -), po
     ['01 Jan 1 00:00:00']).
 law((format_time(atom(A), '%d %b %Y %T', date(9999, 12, 31, 23, 59, 59.999, 0, 'UTC', -), posix)), A,
     ['31 Dec 9999 23:59:59']).
+% Where the text goes, and a format as any kind of text.
+law((utc(D), member(To, [atom(T), string(T), codes(T), chars(T)]), format_time(To, '%y', D)), T,
+    ['24', "24", [0'2, 0'4], ['2', '4']]).
+law((utc(D), format_time(codes(T, R), "%y", D)), T-R, [[0'2, 0'4|X]-X]).
+law((utc(D), with_output_to(string(T), format_time(current_output, [0'%, 0'y], D))), T, ["24"]).
+law((utc(D), format_time(string(T), '%yé%y', D)), T, ["24é24"]).
+law((utc(D), format_time(foo(_), '%y', D)), x, raises(type_error(output, foo(_)))).
+law((utc(D), format_time(string(_), _, D)), x, raises(instantiation_error)).
 
+law((collation_key(abc, A), collation_key("abc", B), A == B, collation_key(abd, C), A @< C), x, [x]).
+law(collation_key(_, _), x, raises(instantiation_error)).
+law(collation_key(f(x), _), x, raises(type_error(string, f(x)))).
+law((setlocale(time, Old, 'C'), setlocale(time, New, Old)), New, ['C']).
+law((setlocale(time, Old, Old), catch(setlocale(time, _, 'no_such_locale'), error(_, _), true),
+     setlocale(time, Now, Now), Old == Now), x, [x]).
+law(setlocale(foo, _, 'C'), x, raises(domain_error(category, foo))).
+law(setlocale(_, _, 'C'), x, raises(instantiation_error)).
 
 law((get_time(T), float(T), T > 1700000000), x, [x]).
 

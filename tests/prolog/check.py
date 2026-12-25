@@ -797,6 +797,17 @@ def source_units():
         late = f"p(a). :- {decl}(p/1)."
         assert "late_declaration" in run(*strict, "-e", late, expected=2).stderr
         run(*strict, "-e", f":- {decl}(p/1). " + late)
+    for what, error in [
+        ("dynamic(foo/a)", "type_error(integer,a)"),
+        ("dynamic((ok/1,foo/(-1)))", "domain_error(not_less_than_zero,-1)"),
+        ("discontiguous([ok/1,3])", "type_error(predicate_indicator,3)"),
+        ("multifile([ok/1|_])", "instantiation_error"),
+        ("dynamic([ok/1|b])", "type_error(list,"),
+        ("dynamic(1/1)", "type_error(atom,1)"),
+        ("dynamic(atom_length/2)", "permission_error(modify,static_procedure,"),
+    ]:
+        for options in [(), strict]:
+            assert error in run(*options, "-e", f":- {what}. p(a).", expected=2).stderr
     for gap in ["other.", ":- op(700,xfx,t)."]:
         src = f"p(a). {gap} p(b)."
         assert "discontiguous" in run(*strict, "-e", src, expected=2).stderr

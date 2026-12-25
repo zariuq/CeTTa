@@ -74,9 +74,10 @@ called(Topic) :-
     clause(M:Head, Body),
     names_topic(Body, M, Topic).
 
+/* A topic that is known only when the goal runs is none of them. */
 names_topic(Goal, _, _) :- var(Goal), !, fail.
-names_topic(debug(Topic, _, _), _, Topic) :- !.
-names_topic(debugging(Topic), _, Topic) :- !.
+names_topic(debug(Topic, _, _), _, Found) :- !, nonvar(Topic), Topic = Found.
+names_topic(debugging(Topic), _, Found) :- !, nonvar(Topic), Topic = Found.
 names_topic(M:Goal, _, Topic) :- !, atom(M), names_topic(Goal, M, Topic).
 names_topic(Goal, M, Topic) :-
     callable(Goal),

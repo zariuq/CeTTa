@@ -41,7 +41,11 @@ test-prolog-terms: $(BIN)
 # What goals answer in SWI-Prolog, too. Some of them make errors on purpose,
 # whose messages are not shown.
 PROLOG_LAWS := determinism goals modules records terms loading grammars messages dicts \
-	tries numbers dates text files libraries
+	tries numbers dates text files libraries programs occurs_check listing questions \
+	rule_choice signals operators program_operators
+ifeq ($(ENABLE_CPYTHON),1)
+PROLOG_LAWS += python
+endif
 .PHONY: test-prolog-laws
 test-prolog: test-prolog-laws
 test-prolog-laws: $(BIN)
@@ -63,13 +67,14 @@ test-prolog: test-prolog-queries
 test-prolog-queries: $(BIN)
 	@python3 tests/prolog/queries.py ./$(BIN)
 
-# The same terms with every request for memory refused in turn.
+# The same terms, and other goals, with every request for memory refused in turn.
 PROLOG_REFUSAL_TEST := runtime/test_prolog_refusal-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 .PHONY: test-prolog-refusal
 test-all: test-prolog-refusal
 test-prolog-refusal: $(PROLOG_REFUSAL_TEST)
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment.pl .
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment_late.pl .
+	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/refused.pl .
 $(PROLOG_REFUSAL_TEST): tests/prolog/refusal.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
 		$(LDFLAGS) -rdynamic -Wl,--wrap=arena_try_reserve,--wrap=malloc,--wrap=calloc,--wrap=realloc

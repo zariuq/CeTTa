@@ -1,10 +1,11 @@
 #ifndef CETTA_PROLOG_CELLS_H
 #define CETTA_PROLOG_CELLS_H
 
-/* Immutable clause constants, including the shared fact body and
- * scalar leaves, carry PL_TEMPLATE_GROUND. Template variables use slots. */
+/* The closed parts of a clause, including the shared fact body and scalar
+ * leaves, are PL_TEMPLATE_GROUND. Template variables use slots. */
 enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED };
 #define PL_TEMPLATE_GROUND UINT64_MAX
+#define PL_TEMPLATE_KEEPS (UINT64_C(1) << 63)
 struct PlTerm {
     uint8_t tag;
     bool watched; /* something waits for the variable that this one stands for */
@@ -29,6 +30,7 @@ static inline Term *deref(Term *t) {
 /* Only immutable scalar payloads can be installed in a flag slot. */
 static inline void pl_replace_scalar(Term *slot, const Term *value) {
     *slot = *value;
+    slot->id = PL_TEMPLATE_NEW;
 }
 /* Raw children retain the lexical variable, while arg follows a binding.
  * Only constructors may borrow a writable slot in an unpublished term. */
@@ -54,10 +56,19 @@ static inline uint64_t pl_variable_id(const Term *t) {
     return t->id;
 }
 static inline uint64_t pl_template_use(const Term *t) {
-    return t->id;
+    return t->id & PL_TEMPLATE_KEEPS ? PL_TEMPLATE_GROUND : t->id;
 }
 static inline void pl_mark_template(Term *t, uint64_t usage) {
     t->id = usage;
+}
+/* A closed part of a clause can keep the atom that it stands for. The atom
+ * lives as long as the part does. */
+static inline void pl_keep_atom(Term *t, const Atom *a) {
+    t->id = PL_TEMPLATE_KEEPS | (uintptr_t)a >> 1;
+}
+static inline Atom *pl_kept_atom(const Term *t) {
+    return t->id & PL_TEMPLATE_KEEPS && t->id != PL_TEMPLATE_GROUND
+               ? (Atom *)(uintptr_t)(t->id << 1) : NULL;
 }
 /* A template compound first closes over a prefix of the clause's
  * variable inventory. For a prefix too large to record here the whole
@@ -96,10 +107,6 @@ static inline Op pl_exception_op(Name name, unsigned arity) {
     if (arity == 3 && !strcmp(name, "catch"))
         return CATCH_GOAL;
     return arity == 1 && !strcmp(name, "throw") ? THROW_GOAL : CALL;
-}
-static inline bool pl_concatenates(Pl *p, Name name, unsigned arity) {
-    return arity == 3 && (!strcmp(name, "atom_concat") ||
-                          (pl_swi(p) && !strcmp(name, "string_concat")));
 }
 static inline bool pl_collects(const Pl *p, Name name, unsigned arity) {
     return !strcmp(name, "findall")
@@ -216,8 +223,9 @@ static inline bool is_atom(Term *t) {
 static inline bool pl_compound(const Term *t) {
     return t->arity || t->tag == PL_NULLARY;
 }
+#define PL_DICT "C'dict'"
 static inline bool pl_callable(const Term *t) {
-    return t->tag == FUNCTOR || t->tag == PL_NULLARY;
+    return t->tag == PL_NULLARY || (t->tag == FUNCTOR && (!t->arity || strcmp(t->name, PL_DICT)));
 }
 static inline bool file_name(Term *t) {
     return is_atom(t) && !strstr(t->name, "\xc0\x80");

@@ -65,16 +65,26 @@ call_residue_vars(Goal, Variables) :-
     '$residue_variables'(Mark, Variables).
 
 /* A module can describe its attribute by the goals of attribute_goals//1.
- * They may bind variables or change attributes, so copy_term/3 describes
- * a term that is copied afterwards and then forgotten. */
+ * They may bind variables or change attributes, so a term is described that is
+ * copied afterwards and then forgotten. What the goals of one variable say of
+ * another, whose attribute they take away, is not said twice. */
 '$described_copy'(Term-Waiting, Copy, Goals) :-
     findall(Term-Found, described(Waiting, Found), [Result]),
     copy_term_nat(Result, Copy-Goals).
 
 '$described_goal'(Waiting, Goal) :-
-    described(Waiting, Found),
+    term_variables(Waiting, Variables),
+    '$described_copy'(Variables-Waiting, Copies, Found),
+    of_variables(Copies, Variables),
     sort(Found, Goals),
     conjunction(Goals, Goal).
+
+/* The goals speak of the variables themselves. What such a goal has bound to a
+ * value is bound in the copy only. */
+of_variables([], []).
+of_variables([Copy|Copies], [Variable|Variables]) :-
+    ( nonvar(Copy) -> true ; Copy = Variable ),
+    of_variables(Copies, Variables).
 
 conjunction([], true).
 conjunction([Goal|Goals], All) :- conjunction(Goals, Goal, All).
@@ -84,7 +94,7 @@ conjunction([Next|Goals], Goal, (Goal, All)) :- conjunction(Goals, Next, All).
 described([], []).
 described([Goal|Goals], All) :-
     (   Goal = put_attr(Variable, Module, _)
-    ->  (   nonvar(Variable) -> All = Rest
+    ->  (   \+ get_attr(Variable, Module, _) -> All = Rest
         ;   current_predicate(Module:attribute_goals/3),
             phrase(Module:attribute_goals(Variable), Found)
         ->  append(Found, Rest, All)

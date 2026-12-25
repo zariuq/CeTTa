@@ -161,6 +161,14 @@ SymbolId pl_name_symbol(Pl *p, Name name) {
     return id;
 }
 
+Operator **pl_operators_of(const Pl *p, Name name) {
+    if (!p->name_capacity)
+        return NULL;
+    PlNameSymbol *known =
+        p->name_symbols + name_slot(p->name_symbols, p->name_capacity - 1, name);
+    return known->name ? &known->operators : NULL;
+}
+
 /* A symbol has no mutable fields. Its session spelling and its constant
  * term have the same lifetime. Compounds, including f(), never enter
  * this table. */
@@ -183,19 +191,35 @@ Term *pl_shared_symbol(Pl *p, Name name) {
  * interned names are also observable until the next sweep. Never enumerate
  * another client's private names in a shared domain. */
 typedef struct {
+    Pl *p;
+    const PlCall *call;
     PlMap visited, names;
-    Rows rows;
+    PlAnswers found;
+    bool functors; /* instead of the names */
 } NameView;
 
-static void visit_name(Pl *p, NameView *v, Name name) {
-    if (!name || pl_lookup(&v->names, name))
+static void visit_name(NameView *v, Name name) {
+    if (!name || v->functors || pl_lookup(&v->names, name))
         return;
-    Term *a = pl_named(p, name, 0);
-    pl_remember(p, &v->names, name, a);
-    pl_add_row(p, &v->rows, a, NULL, NULL);
+    pl_remember(v->p, &v->names, name, v);
+    pl_answer(v->p, v->call, &v->found, pl_symbol_atom(v->p, name), NULL, NULL);
 }
 
-static void visit_term_names(Pl *p, NameView *v, Term *term) {
+void pl_functor_in_use(Pl *p, SymbolId name, uint32_t arity) {
+    uint64_t key = (uint64_t)name << 32 | arity;
+    switch (cetta_u64_index_insert(&p->names.functors_seen, key, 0)) {
+    case CETTA_GSLT_U32_INDEX_INSERTED_V1: break;
+    case CETTA_GSLT_U32_INDEX_DUPLICATE_V1: return;
+    default: pl_exhausted();
+    }
+    PUSH(p->names.functors, p->names.functor_count, p->names.functor_room, key);
+}
+static void visit_functor(NameView *v, Name name, unsigned arity) {
+    if (v->functors)
+        pl_functor_in_use(v->p, pl_name_symbol(v->p, name), arity);
+    visit_name(v, name);
+}
+static void visit_term_names(NameView *v, Term *term) {
     if (!term)
         return;
     Term *local[16], **todo = local;
@@ -205,10 +229,13 @@ static void visit_term_names(Pl *p, NameView *v, Term *term) {
         Term *t = deref(todo[--n]);
         if (pl_tag(t) != FUNCTOR && pl_tag(t) != PL_NULLARY)
             continue;
-        visit_name(p, v, pl_name(t));
+        if (pl_arity(t) || pl_tag(t) == PL_NULLARY)
+            visit_functor(v, pl_name(t), pl_arity(t));
+        else
+            visit_name(v, pl_name(t));
         if (!pl_arity(t) || pl_lookup(&v->visited, t))
             continue;
-        pl_remember(p, &v->visited, t, t);
+        pl_remember(v->p, &v->visited, t, t);
         for (unsigned i = 0; i < pl_arity(t); ++i) {
             if (n == cap)
                 todo = pl_spill(todo, local, &cap, sizeof(*todo));
@@ -219,60 +246,76 @@ static void visit_term_names(Pl *p, NameView *v, Term *term) {
         pl_drop(todo);
 }
 
-typedef struct {
-    Pl *p;
-    NameView *names;
-} ValueNames;
 static void visit_value_name(PlValue *value, void *data) {
-    ValueNames *v = data;
+    NameView *v = data;
     if (value->kind == PL_HELD_SYMBOL)
-        visit_name(v->p, v->names, pl_symbol_spelling(v->p, value->symbol));
+        visit_name(v, pl_symbol_spelling(v->p, value->symbol));
 }
 
-/* '$current_atom'(-Name): the collection before this goal has looked. */
-bool pl_current_atom(Pl *p, Goal *g) {
-    ArenaMark m = arena_mark(&p->scratch);
-    NameView v = {0};
-    Rows builtin = {0};
-    pl_builtin_rows(p, &builtin, variable(p));
-    for (Row *r = builtin.first; r; r = r->next)
-        visit_term_names(p, &v, r->values[0]);
+static void visit_program(NameView *v) {
+    Pl *p = v->p;
+    Name name;
+    unsigned arity;
+    for (uint32_t at = 0; pl_next_builtin(p, &at, &name, &arity);)
+        visit_functor(v, name, arity);
     for (Operator *op = p->ops; op; op = op->next)
-        if (op->priority)
-            visit_name(p, &v, op->name);
+        if (op->priority > 0)
+            visit_name(v, op->name);
     for (size_t i = 0; i < PL_PRED_BUCKETS; ++i) {
         for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
             if (!pred->defined) continue;
-            visit_name(p, &v, pred->name);
-            visit_name(p, &v, pred->module);
+            visit_functor(v, pred->name, pred->arity);
+            visit_name(v, pred->module);
             for (Link *link = pred->all.first; link; link = link->next) {
                 Clause *c = link->clause;
                 if (c->died == UINT64_MAX || c->held) {
                     if (c->source) {
-                        visit_name(p, &v, c->source->file);
-                        visit_name(p, &v, c->source->unit);
+                        visit_name(v, c->source->file);
+                        visit_name(v, c->source->unit);
                     }
-                    visit_term_names(p, &v, c->head);
-                    visit_term_names(p, &v, c->code->term);
+                    visit_term_names(v, c->head);
+                    visit_term_names(v, pl_pattern(c));
+                    visit_term_names(v, c->code->term);
                 }
             }
         }
     }
+}
+/* '$current_functor'(?Name, ?Arity): the same for functors. The values of global
+ * variables are among the terms that the collection has met. */
+bool pl_current_functor(Pl *p, const PlCall *call) {
+    NameView v = {.p = p, .call = call, .functors = true};
+    visit_program(&v);
+    const Atom *name = pl_scan_resolve(p, call->args[0]), *arity = pl_scan_resolve(p, call->args[1]);
+    for (size_t i = 0; i < p->names.functor_count; ++i) {
+        uint64_t key = p->names.functors[i];
+        SymbolId id = (SymbolId)(key >> 32);
+        uint32_t n = (uint32_t)key;
+        if ((name->kind == ATOM_VAR || (name->kind == ATOM_SYMBOL && name->sym_id == id)) &&
+            (arity->kind == ATOM_VAR || (pl_is_int64(arity) && arity->ground.ival == n)))
+            pl_answer(p, call, &v.found, pl_symbol_atom(p, pl_symbol_spelling(p, id)),
+                      pl_integer_atom(p, n), NULL);
+    }
+    return pl_answers(p, call, &v.found);
+}
+/* '$current_atom'(-Name): the collection before this goal has looked. */
+bool pl_current_atom(Pl *p, const PlCall *call) {
+    NameView v = {.p = p, .call = call};
+    visit_program(&v);
     if (p->globals) {
         for (Global *e = p->globals->names; e; e = e->next)
-            visit_name(p, &v, e->name);
-        pl_each_value(p->globals, visit_value_name, &(ValueNames){p, &v});
+            visit_name(&v, e->name);
+        pl_each_value(p->globals, visit_value_name, &v);
     }
     for (SymbolId i = 0; p->names.held && i < p->names.since; ++i)
         if (p->names.held[i / 64] >> i % 64 & 1)
-            visit_name(p, &v, pl_symbol_spelling(p, i));
+            visit_name(&v, pl_symbol_spelling(p, i));
     if (p->owns_domain) {
         SymbolId end = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
         for (SymbolId i = p->names.since; i < end; ++i)
-            visit_name(p, &v, pl_symbol_spelling(p, i));
+            visit_name(&v, pl_symbol_spelling(p, i));
     }
-    arena_reset(&p->scratch, m);
-    return pl_rows(g, v.rows);
+    return pl_answers(p, call, &v.found);
 }
 
 /* A constructor can be reached from several roots of the same
@@ -343,9 +386,9 @@ static Term *import_leaf(Import *scope, const Atom *a) {
     if (a->kind == ATOM_SYMBOL)
         return import_symbol(p, a->sym_id, 0);
     if (a->kind == ATOM_GROUNDED) {
-        if (pl_swi(p) &&
-            (a->ground.gkind == GV_BIGINT || a->ground.gkind == GV_RATIONAL ||
-             a->ground.gkind == GV_FOREIGN || pl_is_reference(a)))
+        if (pl_is_opaque(a) ||
+            (pl_swi(p) && (a->ground.gkind == GV_BIGINT || a->ground.gkind == GV_RATIONAL ||
+                           a->ground.gkind == GV_FOREIGN)))
             return pl_owned_leaf(p, atom_deep_copy(p->heap, (Atom *)a));
         if ((scope->petta || pl_swi(p)) && a->ground.gkind == GV_STRING &&
             cetta_scalar_trie_valid_utf8((const uint8_t *)a->ground.sval, atom_string_len(a)))
@@ -854,8 +897,27 @@ static Atom **frame_slot(Export *ctx, Term *x) {
     }
     return &ctx->frame->slots[slot];
 }
+/* A compound without arguments. ([]) is the public empty list, so one that is
+ * called '[]' needs the graph's explicit constructor to stay distinct. */
+Atom *pl_nullary_atom(Arena *pool, Atom *name) {
+    if (!atom_is_symbol(name, "[]"))
+        return atom_expr(pool, &name, 1);
+    CettaTermGraph *graph = term_graph_new();
+    if (!graph)
+        return NULL;
+    uint32_t node = term_graph_add_compound(graph, name->sym_id, 0);
+    Atom *result = node != CETTA_TERM_GRAPH_NO_NODE && term_graph_seal(graph)
+                       ? term_graph_node_value(pool, graph, node, NULL) : NULL;
+    term_graph_release(graph);
+    return result;
+}
 static Atom *scalar(Export *ctx, Term *x) {
     Arena *pool = ctx->pool;
+    if (ctx->frame && !pl_arity(x)) {
+        Atom *kept = pl_kept_atom(x);
+        if (kept)
+            return kept;
+    }
     if (ctx->frame && pl_tag(x) == VARIABLE) {
         Atom *value = *frame_slot(ctx, x);
         Pl *p = ctx->session;
@@ -886,18 +948,7 @@ static Atom *scalar(Export *ctx, Term *x) {
     }
     case PL_NULLARY: {
         Atom *name = template_symbol(ctx, pl_name(x));
-        if (!name || !atom_is_symbol(name, "[]"))
-            return name ? atom_expr(pool, &name, 1) : NULL;
-        /* ([]) is the public empty list. A nullary compound called '[]'
-         * needs the graph's explicit compound constructor to stay distinct. */
-        CettaTermGraph *graph = term_graph_new();
-        if (!graph)
-            return NULL;
-        uint32_t node = term_graph_add_compound(graph, name->sym_id, 0);
-        Atom *result = node != CETTA_TERM_GRAPH_NO_NODE && term_graph_seal(graph)
-                           ? term_graph_node_value(pool, graph, node, NULL) : NULL;
-        term_graph_release(graph);
-        return result;
+        return name ? pl_nullary_atom(pool, name) : NULL;
     }
     case INTEGER: return atom_int(pool, pl_i64(x));
     case REAL: return atom_float(pool, pl_f64(x));
@@ -913,6 +964,9 @@ static Atom *scalar(Export *ctx, Term *x) {
  * name one frame slot. A budget bounds work on a shared DAG and sends
  * larger branches to the iterative traversal. */
 static Atom *small_template(Export *ctx, Term *x, unsigned *remaining) {
+    Atom *kept = pl_kept_atom(x);
+    if (kept)
+        return kept;
     if (!*remaining)
         return NULL;
     --*remaining;
@@ -933,9 +987,81 @@ static Atom *small_template(Export *ctx, Term *x, unsigned *remaining) {
     }
     return atom_expr_builder_finish(ctx->pool, draft);
 }
-Atom *pl_ground_view(Arena *pool, Term *head) {
-    unsigned remaining = 32;
-    return small_template(&(Export){.pool = pool}, head, &remaining);
+/* The atom that a closed part of a clause stands for. It is built once, in the
+ * storage POOL of the clause, and so is every part of it. Symbols and the
+ * empty list belong to the session. */
+Atom *pl_closed_atom(Pl *p, Arena *pool, Term *root) {
+    typedef struct {
+        Term *term;
+        Atom *draft;
+        unsigned next;
+    } Part;
+    Part few[32], *open = few;
+    size_t n = 0, cap = sizeof(few) / sizeof(*few);
+    Export out = {.pool = pool, .session = p};
+    for (Term *t = root;;) {
+        Atom *whole = pl_kept_atom(t);
+        if (!whole && pl_arity(t)) {
+            if (n == cap)
+                open = pl_spill(open, few, &cap, sizeof(*open));
+            Part part = {.term = t, .draft = atom_expr_builder_begin(pool, pl_arity(t) + 1)};
+            Atom *name = atom_symbol_canonical(pl_name_symbol(p, pl_name(t)));
+            if (!part.draft || !name)
+                pl_exhausted();
+            part.draft->expr.elems[0] = name;
+            open[n++] = part;
+            t = raw_arg(t, 0);
+            continue;
+        }
+        if (!whole) {
+            whole = is_atom(t)         ? atom_symbol_canonical(pl_name_symbol(p, pl_name(t)))
+                    : t == p->empty_list ? cetta_term_nil(&p->db, p->lists)
+                                        : scalar(&out, t);
+            if (!whole)
+                pl_exhausted();
+            pl_keep_atom(t, whole);
+        }
+        while (n) {
+            Part *top = &open[n - 1];
+            top->draft->expr.elems[++top->next] = whole;
+            if (top->next < pl_arity(top->term)) {
+                t = raw_arg(top->term, top->next);
+                break;
+            }
+            if (!(whole = atom_expr_builder_finish(pool, top->draft)))
+                pl_exhausted();
+            pl_keep_atom(top->term, whole);
+            --n;
+        }
+        if (n)
+            continue;
+        if (open != few)
+            pl_drop(open);
+        return whole;
+    }
+}
+/* Do so for the closed parts of T, an argument of a goal or of a head. Terms
+ * that can change in place are built anew for each use. */
+void pl_keep_closed(Pl *p, Arena *pool, Term *t) {
+    if (pl_tag(t) == VARIABLE)
+        return;
+    ArenaMark before = arena_mark(&p->scratch);
+    PlMap shared = {0};
+    Term **todo = NULL;
+    size_t n = 0, cap = 0;
+    for (;; t = todo[--n]) {
+        if (pl_template_use(t) == PL_TEMPLATE_GROUND) {
+            if (!pl_arity(t) || !pl_assigns(p))
+                pl_closed_atom(p, pool, t);
+        } else if (pl_arity(t) && (pl_template_use(t) != PL_TEMPLATE_SHARED ||
+                                   pl_first_visit(p, &shared, t, NULL)))
+            for (unsigned i = pl_arity(t); i; --i)
+                PUSH_TEMP(todo, n, cap, raw_arg(t, i - 1));
+        if (!n)
+            break;
+    }
+    pl_drop(todo);
+    arena_reset(&p->scratch, before);
 }
 /* Build immutable expressions after their children. Reachable cycles use
  * term_graph instead, where a node can be reserved before filling edges. */
@@ -953,6 +1079,8 @@ static Atom *to_atom(Export *ctx, Term *root) {
         Frame f = todo[--n];
         Term *x = deref(f.term);
         uint32_t index;
+        if (ctx->frame && (*f.out = pl_kept_atom(x)))
+            continue;
         if (cetta_u64_index_find(&ctx->index, (uintptr_t)x, &index)) {
             *f.out = ctx->values[index];
             continue;
@@ -1200,6 +1328,9 @@ Atom *pl_frame_atom(Pl *p, Arena *arena, Term *term, PlFrame *frame) {
         Atom *value = frame->slots[pl_variable_id(term)];
         return live ? pl_settle(p, value) : value;
     }
+    Atom *kept = pl_kept_atom(term);
+    if (kept && !(live && pl_arity(term) && pl_assigns(p)))
+        return kept;
     /* The symbol table owns both list constructors for the lifetime
      * of the term domain. Neither needs interning for each activation. */
     if (pl_is_nil(p, term)) {
@@ -1318,15 +1449,15 @@ static Atom *export_value(Pl *p, Term *term, Export *ctx) {
 }
 static Atom *export_term(Pl *p, Term *term, Arena *pool) {
     Export ctx = {.pool = pool, .session = p};
-    ArenaMark heap = arena_mark(p->heap), scratch = arena_mark(&p->scratch);
+    ArenaMark scratch = arena_mark(&p->scratch);
     Atom *result = export_value(p, term, &ctx);
     if (ctx.graph)
         term_graph_release(ctx.graph);
     cetta_u64_index_free(&ctx.index);
     free(ctx.values);
     arena_reset(&p->scratch, scratch);
-    if (!term)
-        arena_reset(p->heap, heap);
+    if (!result)
+        pl_exhausted();
     return result;
 }
 /* Open a search for terms that are still cells. One pair carries both, so
@@ -1334,8 +1465,7 @@ static Atom *export_term(Pl *p, Term *term, Arena *pool) {
 static bool open_terms(Pl *p, Term *goal, Term *projection) {
     ArenaMark mark = arena_mark(p->heap);
     Atom *both = export_term(p, binary(p, "-", goal, projection), p->heap);
-    if (both)
-        both = term_graph_open_compound(p->heap, both, p->lists);
+    both = term_graph_open_compound(p->heap, both, p->lists);
     Atom *call = both ? term_graph_open_compound(p->heap, both->expr.elems[1], p->lists) : NULL;
     if (!call)
         pl_exhausted();
@@ -1347,9 +1477,12 @@ static bool open_terms(Pl *p, Term *goal, Term *projection) {
  * back edges or shared children that would need a graph inventory. */
 Atom *pl_capture_term(Pl *p, Term *term, Arena *pool) {
     Term *value = deref(term);
-    if (!pl_arity(value))
-        return scalar(&(Export){.pool = pool, .session = p}, value);
-    return export_term(p, value, pool);
+    if (pl_arity(value))
+        return export_term(p, value, pool);
+    Atom *image = scalar(&(Export){.pool = pool, .session = p}, value);
+    if (!image)
+        pl_exhausted();
+    return image;
 }
 /* Cells that an operation found become the values of atoms. They share
  * their parts and their new variables. KNOWN maps the variables and terms
@@ -1386,7 +1519,7 @@ bool pl_match_terms(Pl *p, Atom *const *dest, Term *const *terms, size_t n, PlMa
     Atom *image = open_value(p, value, known);
     arena_reset(&p->scratch, scratch);
     arena_reset(p->heap, heap);
-    return meet(s, to, image, CETTA_CYCLE_CLOSE);
+    return meet(p, to, image);
 }
 static PlImage image_of(Pl *p, Atom *call, bool text) {
     Import scope = {.p = p};
@@ -1635,56 +1768,6 @@ Atom **pl_petta_images(Pl *p, Arena *a, const PlArguments *args, Atom **delayed)
     pl_release_temporary(s, terms);
     arena_reset(p->heap, heap);
     return values;
-}
-
-/* A host relation sees one call, including its output positions. Reuse
- * the inverse variable inventory across every output, so a heap payload
- * that returns an input variable still denotes that live variable. */
-static PlRelationResult host_outputs(Import *in, Term *call, Atom *body, Atom **values) {
-    PlGuard guard;
-    Pl *p = in->p;
-    pl_enter(p, &guard);
-    if (setjmp(guard.jump)) {
-        pl_memory_fault(p, &guard);
-        pl_leave(&guard);
-        return PL_RELATION_MEMORY;
-    }
-    PlRelationResult result = PL_RELATION_OK;
-    for (unsigned i = 1; i <= pl_arity(call); i++) {
-        if (values[i] == body->expr.elems[i])
-            continue;
-        Term *t = from_atom(in, values[i]);
-        if (!t || !unify(p, raw_arg(call, i - 1), t)) {
-            result = t ? PL_RELATION_FAIL : PL_RELATION_MEMORY;
-            break;
-        }
-    }
-    pl_leave(&guard);
-    return result;
-}
-PlRelationResult pl_petta_relation(Pl *p, Arena *a, Term *call, PlRelation operation) {
-    Import in = {.p = p, .petta = true};
-    Export output = {.pool = a, .petta = true, .returning = &in, .session = p};
-    ArenaMark mark = arena_mark(&p->scratch);
-    Atom *value = export_value(p, call, &output);
-    Atom *body = NULL;
-    PlRelationResult status = PL_RELATION_MEMORY;
-    if (value && atom_petta_prolog_compound_body(value, &body)) {
-        unsigned n = pl_arity(call) + 1;
-        Atom **items = arena_alloc(a, n * sizeof(*items));
-        memcpy(items, body->expr.elems, n * sizeof(*items));
-        status = operation(a, items, n);
-        if (status == PL_RELATION_OK)
-            status = host_outputs(&in, call, body, items);
-    }
-    if (output.graph)
-        term_graph_release(output.graph);
-    cetta_u64_index_free(&output.index);
-    free(output.values);
-    release_import(&in);
-    if (!p->error)
-        arena_reset(&p->scratch, mark);
-    return status;
 }
 
 /* A host relation's answer bag is computed once. Each row is an

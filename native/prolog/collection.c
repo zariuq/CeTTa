@@ -399,15 +399,14 @@ bool pl_project_fact(Pl *p, Goal *g, Atom *const *args, Clause *clause, bool mor
             if (var_id_eq(args[i]->var_id, args[j]->var_id))
                 return false;
     }
-    if (!clause->syntax) {
+    if (!pl_kept_atom(clause->head)) {
         ArenaMark scratch = arena_mark(&p->scratch);
-        if (!pl_clause_head(p, clause, &p->scratch))
-            pl_exhausted();
+        pl_clause_head(p, clause, &p->scratch);
         arena_reset(&p->scratch, scratch);
-        if (!clause->syntax)
+        if (!pl_kept_atom(clause->head))
             return false;
     }
-    c->row = clause->syntax;
+    c->row = pl_kept_atom(clause->head);
     c->inputs = args;
     c->retry = more ? g : NULL;
     return true;
@@ -483,6 +482,8 @@ static Atom *copy_record(Pl *p, Collector *c, Atom *pattern) {
         if (flat)
             return flat;
     }
+    if (!c->key && !atom_has_vars(pattern))
+        return atom_deep_copy(pool, pattern);
     PlFrame *keys = NULL, *values = NULL;
     if (c->key) {
         Scan *s = p->run.scan;
@@ -679,8 +680,8 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
         for (size_t i = 0; i < count; i++)
             if (waiting[i])
                 pl_wait_again(p, waiting[i], false);
-        ok = (!key || meet(s, c->key, group[0], CETTA_CYCLE_CLOSE)) &&
-             meet(s, c->destination, list, CETTA_CYCLE_CLOSE);
+        ok = (!key || meet(p, c->key, group[0])) &&
+             meet(p, c->destination, list);
     }
     arena_reset(&p->scratch, before);
     return ok;

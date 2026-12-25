@@ -30,6 +30,11 @@ static inline Atom *cetta_cycle_image(const Atom *a) {
 /* Whether A holds a mark, as a term can after a substitution. */
 bool cetta_cycle_marked(const Atom *a);
 
+/* A cycle that was closed: TERM contains VARIABLE, whose value it is. */
+typedef struct {
+    Atom *variable, *term;
+} CettaUnifyCycle;
+
 typedef struct {
     CettaTermConstructors constructors;
     CettaCyclePolicy cycles;
@@ -43,6 +48,8 @@ typedef struct {
      * there is one. Of two free variables the other one refers to such a
      * variable, and of two such variables the younger to the older. */
     CettaFrameIdentity locations;
+    /* If not NULL, the last cycle that is closed. */
+    CettaUnifyCycle *closed;
 } CettaUnifyPolicy;
 
 /* The edge of a visible substitution, behind a mark what that leads to. An

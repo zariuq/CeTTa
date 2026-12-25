@@ -252,15 +252,6 @@ Term **pl_vars(Pl *p, Term *root, size_t *len) {
 Term **pl_singletons(Pl *p, Term *root, size_t *len) {
     return variables(p, root, len, NULL, true);
 }
-bool pl_term_singletons(Pl *p, Term *root, Term *out) {
-    if (!pl_acyclic(p, root))
-        return pl_error(p, "representation_error", "acyclic_term", NULL);
-    size_t n;
-    Term **vars = pl_singletons(p, root, &n);
-    bool ok = unify(p, out, pl_list(p, vars, n));
-    pl_drop(vars);
-    return ok;
-}
 size_t pl_term_size(Pl *p, Term *root) {
     size_t words = 0, n;
     pl_drop(variables(p, root, &n, &words, false));
@@ -480,6 +471,17 @@ static Term *copy_cell(Arena *pool, Term *t, bool templ) {
     return out;
 }
 
+/* Clauses share the symbols and the empty list of the session. */
+static Term *session_leaf(Pl *p, Term *t) {
+    if (t->tag == FUNCTOR && !t->arity)
+        return pl_shared_symbol(p, t->name);
+    if (t->tag != PL_NIL)
+        return NULL;
+    if (!p->empty_list)
+        p->empty_list = copy_cell(&p->db, t, true);
+    return p->empty_list;
+}
+
 static Term *copy_graph(Pl *p, Arena *pool, Term *root, bool templ) {
     PlMap seen = {0};
     Term *result = NULL;
@@ -491,16 +493,8 @@ static Term *copy_graph(Pl *p, Arena *pool, Term *root, bool templ) {
     while (n) {
         Copy work = todo[--n];
         Term *t = deref(work.from);
-        if (templ && !t->arity) {
-            if (t->tag == PL_NIL) {
-                if (!p->empty_list)
-                    p->empty_list = copy_cell(&p->db, t, true);
-                *work.to = p->empty_list;
-                continue;
-            }
-            if (t->tag == FUNCTOR && (*work.to = pl_shared_symbol(p, t->name)))
-                continue;
-        }
+        if (templ && (*work.to = session_leaf(p, t)))
+            continue;
         Entry *e = entry(p, &seen, t, NULL);
         if (e->value) {
             *work.to = e->value;
@@ -540,7 +534,7 @@ Term *pl_copy(Pl *p, Arena *pool, Term *root, bool templ) {
     Term *tuple = copy_cell(pool, root, templ);
     for (unsigned i = 0; i < root->arity; ++i) {
         Term *t = deref(root->args[i]);
-        Term *shared = templ && t->tag == FUNCTOR ? pl_shared_symbol(p, t->name) : NULL;
+        Term *shared = templ ? session_leaf(p, t) : NULL;
         tuple->args[i] = shared ? shared : copy_cell(pool, t, templ);
     }
     return tuple;
@@ -554,7 +548,7 @@ void pl_visit_slots(Pl *p, Term *term, void (*visit)(void *, uint32_t), void *co
     for (Term *t = term;; t = todo[--n]) {
         if (t->tag == VARIABLE)
             visit(context, (uint32_t)t->id);
-        else if (t->arity && t->id != PL_TEMPLATE_GROUND &&
+        else if (t->arity && pl_template_use(t) != PL_TEMPLATE_GROUND &&
                  (t->id != PL_TEMPLATE_SHARED || pl_first_visit(p, &shared, t, NULL)))
             for (unsigned i = t->arity; i > 0; --i)
                 PUSH_TEMP(todo, n, cap, t->args[i - 1]);
@@ -588,8 +582,8 @@ bool pl_fault(Pl *p, Term *formal) {
                                  ? binary(p, ":", atom(p, "system"), context)
                                  : context,
                              variable(p));
-        else if (pl_swi(p) && !p->context)
-            context = variable(p);
+        else if (pl_swi(p))
+            context = p->context ? binary(p, "context", context, variable(p)) : variable(p);
         p->error = binary(p, "error", formal, context);
     }
     return false;

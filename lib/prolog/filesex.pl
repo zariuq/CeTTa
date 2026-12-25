@@ -11,8 +11,9 @@
 :- autoload(library(nb_set)).
 
 /* relative_file_name(?Path, +File, ?Relative): Relative leads from the
- * directory of File to Path. A File that ends in a slash is a directory, and
- * so is one that Path lies in. */
+ * directory of File to Path. If Path is given, a File that ends in a slash is
+ * a directory, and so is one that Path lies in; if Relative is, the directory
+ * is what file_directory_name/2 says. */
 relative_file_name(Path, File, Relative) :-
     nonvar(Path), !,
     absolute_file_name(Path, Path1),
@@ -25,19 +26,10 @@ relative_file_name(Path, File, Relative) :-
     ( Parts == [] -> Relative0 = '.' ; atomic_list_concat(Parts, /, Relative0) ),
     Relative = Relative0.
 relative_file_name(Path, File, Relative) :-
-    must_be(nonvar, File),
-    must_be(nonvar, Relative),
-    absolute_file_name(File, File1),
-    ( sub_atom(File1, _, 1, 0, /) -> Directory = File1 ; file_directory_name(File1, Directory) ),
-    (   sub_atom(Directory, Before, _, _, '://')
-    ->  Slash is Before+2,
-        sub_atom(Directory, 0, Slash, _, Scheme),
-        sub_atom(Directory, Slash, _, 0, Place)
-    ;   Scheme = '',
-        Place = Directory
-    ),
-    '$host_service'(absolute_path(Place, Relative, Path1)),
-    ( sub_atom(Path1, 0, 1, _, /) -> atom_concat(Scheme, Path1, Path) ; Path = Path1 ).
+    file_directory_name(File, Directory),
+    (   is_absolute_file_name(Relative) -> Path = Relative
+    ;   atomic_list_concat([Directory, /, Relative], Path0), absolute_file_name(Path0, Path)
+    ).
 
 without_common([X|Xs], [X|Ys], Xs1, Ys1) :- !, without_common(Xs, Ys, Xs1, Ys1).
 without_common(Xs, Ys, Xs, Ys).
@@ -72,8 +64,8 @@ copy_file(From, To) :-
                            copy_stream_data(In, Out), close(Out)),
         close(In)),
     (   New == true
-    ->  '$host_service'(file_mode(From, Mode)),
-        '$host_service'(set_file_mode(File, Mode))
+    ->  '$file_mode'(From, Mode),
+        '$set_file_mode'(File, Mode)
     ;   true
     ).
 
@@ -92,7 +84,7 @@ copy_entry(Old, New) :- copy_file(Old, New).
 
 /* Remove a directory with all that is in it. A symbolic link goes itself,
  * not what it leads to. */
-delete_directory_and_contents(Directory) :- read_link(Directory, _, _), !, delete_file(Directory).
+delete_directory_and_contents(Directory) :- is_link(Directory), !, delete_file(Directory).
 delete_directory_and_contents(Directory) :-
     delete_directory_contents(Directory),
     delete_directory(Directory).
@@ -103,10 +95,14 @@ delete_directory_contents(Directory) :-
            ( directory_file_path(Directory, Name, Path), delete_entry(Path) )).
 
 delete_entry(Path) :-
-    (   \+ read_link(Path, _, _), exists_directory(Path)
+    (   \+ is_link(Path), exists_directory(Path)
     ->  delete_directory_and_contents(Path)
     ;   delete_file(Path)
     ).
+
+/* Links can lead in a circle. */
+is_link(Path) :-
+    catch(read_link(Path, _, _), error(permission_error(dereference, symlink, _), _), true).
 
 names_in(Directory, Names) :-
     directory_files(Directory, All),
@@ -128,7 +124,7 @@ member_of(Directory, Member, Options, Entered) :-
     ;   option(recursive(true), Options),
         exists_directory(Path),
         \+ ( option(exclude_directory(Pattern), Options), wildcard_match(Pattern, Name) ),
-        '$host_service'(real_path(Path, Real)),
+        '$real_path'(Path, Real),
         add_nb_set(Real, Entered, true),
         member_of(Path, Member, Options, Entered)
     ).
@@ -148,7 +144,7 @@ entries(Directory, Options, Names) :-
 considered(Directory, Options, Name) :-
     \+ ( option(hidden(false), Options), sub_atom(Name, 0, 1, _, '.') ),
     \+ ( option(follow_links(false), Options),
-         directory_file_path(Directory, Name, Path), read_link(Path, _, _) ).
+         directory_file_path(Directory, Name, Path), is_link(Path) ).
 
 shown(Path, Name, Options) :-
     \+ ( option(matches(Pattern), Options), \+ wildcard_match(Pattern, Name) ),
@@ -171,19 +167,19 @@ of_type(Type, Path) :-
 link_file(Old, New, Type) :-
     must_be(nonvar, Type),
     ( memberchk(Type, [hard, symbolic]) -> true ; domain_error(link_type, Type) ),
-    '$host_service'(link_file(Old, New, Type)).
+    '$link_file'(Old, New, Type).
 
 /* chmod(+File, +Mode): Mode is an integer, a name such as ugrw, suid, sgid or
  * svtx, or a list of names. +Mode adds permissions, -Mode takes them away. */
 chmod(_, Spec) :- var(Spec), !, instantiation_error(Spec).
 chmod(File, +Spec) :- !, mode_bits(Spec, Bits), changed_mode(File, Bits, 0).
 chmod(File, -Spec) :- !, mode_bits(Spec, Bits), changed_mode(File, 0, Bits).
-chmod(File, Spec) :- mode_bits(Spec, Bits), '$host_service'(set_file_mode(File, Bits)).
+chmod(File, Spec) :- mode_bits(Spec, Bits), '$set_file_mode'(File, Bits).
 
 changed_mode(File, On, Off) :-
-    '$host_service'(file_mode(File, Mode0)),
+    '$file_mode'(File, Mode0),
     Mode is (Mode0 \/ On) /\ \Off,
-    '$host_service'(set_file_mode(File, Mode)).
+    '$set_file_mode'(File, Mode).
 
 mode_bits(Spec, _) :- var(Spec), !, instantiation_error(Spec).
 mode_bits(Spec, Bits) :- integer(Spec), !, Bits is Spec /\ 0o7777.
@@ -214,14 +210,14 @@ of_letters(Chars, _, Bits, Bits, Chars).
  * that of the change. */
 set_time_file(File, Old, New) :-
     must_be(list, New),
-    '$host_service'(file_times(File, Access, Modified, Changed)),
+    '$file_times'(File, Access, Modified, Changed),
     Times = [access(Access), modified(Modified), changed(Changed)],
     ( is_list(Old) -> maplist(old_time(Times), Old) ; Old = Times ),
     new_time(access(Access1), New, Access1),
     new_time(modified(Modified1), New, Modified1),
     (   Access1 == same, Modified1 == same
     ->  true
-    ;   '$host_service'(set_file_times(File, Access1, Modified1))
+    ;   '$set_file_times'(File, Access1, Modified1)
     ).
 
 old_time(Times, Time) :- ( functor(Time, Name, 1), functor(T, Name, 1), memberchk(T, Times) -> T = Time ; true ).

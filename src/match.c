@@ -6319,7 +6319,193 @@ Atom *bindings_apply_rewrite_vars(Bindings *b, Arena *a, Atom *atom,
         b, a, binding_value_from_atom(atom), rewrite_var, rewrite_ctx, false);
 }
 
+/* Reading a term in an acyclic substitution whose values carry their own
+ * variables. A node alone determines its image then, whatever path leads to
+ * it, and a node that several paths reach is read once: from the first node
+ * on in which more than one child can have to be entered, every node entered
+ * is noted. Before that there is a single path, and it cannot come back to a
+ * node. So a list that was bound cell by cell needs no notes. */
+typedef struct {
+    Atom *atom;
+    CettaExprIndex next;
+    bool noted;
+} BindingsReadFrame;
+typedef struct {
+    Bindings *b;
+    BindingsReadFrame few[32], *frames;
+    size_t depth, room;
+    BindingApplyGraph notes; /* an image is NULL until it is known */
+    bool branched;
+    VarId known; /* the variable that was looked up last, and its value */
+    BindingValue value;
+} BindingsRead;
+typedef enum { BINDINGS_READ_DONE, BINDINGS_READ_CONTEXT, BINDINGS_READ_FAILED } BindingsReadResult;
+
+static inline BindingValue bindings_read_value(BindingsRead *r, VarId id) {
+    if (!var_id_eq(r->known, id)) {
+        r->known = id;
+        r->value = bindings_lookup_value_id(r->b, id);
+    }
+    return r->value;
+}
+/* What ATOM stands for. */
+static inline BindingsReadResult bindings_read_root(BindingsRead *r, Atom **atom) {
+    while ((*atom)->kind == ATOM_VAR) {
+        BindingValue value = bindings_read_value(r, (*atom)->var_id);
+        if (!value.skeleton)
+            break;
+        if (binding_value_is_contextual(value))
+            return BINDINGS_READ_CONTEXT;
+        *atom = value.skeleton;
+    }
+    return BINDINGS_READ_DONE;
+}
+/* Whether the image of ATOM can differ from ATOM, so that it is to be entered. */
+static inline bool bindings_read_enters(BindingsRead *r, const Atom *atom) {
+    if (atom->kind != ATOM_EXPR || !atom_has_vars(atom))
+        return false;
+    VarId only = atom_single_variable_id(atom);
+    return var_id_is_none(only) || bindings_read_value(r, only).skeleton;
+}
+/* Enter ATOM, a child of the frame on top if there is one. *IMAGE is set
+ * instead when it is known already. */
+static bool bindings_read_enter(BindingsRead *r, Atom *atom, Atom **image) {
+    if (r->depth && !r->branched) {
+        const BindingsReadFrame *top = &r->frames[r->depth - 1u];
+        for (CettaExprIndex i = top->next + 1u; i < top->atom->expr.len && !r->branched; i++)
+            r->branched = atom_has_vars(top->atom->expr.elems[i]);
+    }
+    BindingsReadFrame frame = {.atom = atom};
+    *image = NULL;
+    if (r->branched) {
+        BindingApplyGraphEntry *note = bindings_apply_graph_enter(
+            &r->notes, atom, (BindingsApplyScope){0}, &frame.noted);
+        if (!note)
+            return false;
+        if (!frame.noted)
+            return (*image = note->image) != NULL;
+    }
+    if (r->depth == r->room) {
+        size_t room = r->room * 2u;
+        BindingsReadFrame *grown = room <= SIZE_MAX / sizeof(*grown)
+            ? realloc(r->frames == r->few ? NULL : r->frames, room * sizeof(*grown)) : NULL;
+        if (!grown)
+            return false;
+        if (r->frames == r->few)
+            memcpy(grown, r->few, sizeof(r->few));
+        r->frames = grown;
+        r->room = room;
+    }
+    r->frames[r->depth++] = frame;
+    return true;
+}
+static void bindings_read_begin(BindingsRead *r, Bindings *b) {
+    r->b = b;
+    r->frames = r->few;
+    r->depth = 0u;
+    r->room = sizeof(r->few) / sizeof(*r->few);
+    r->notes = (BindingApplyGraph){0};
+    r->branched = false;
+    r->known = VAR_ID_NONE;
+    r->value = binding_value_from_atom(NULL);
+}
+static void bindings_read_end(BindingsRead *r) {
+    if (r->frames != r->few)
+        free(r->frames);
+    free(r->notes.entries);
+}
+
+/* The images of the children read so far lie on one stack. A node is built
+ * when all of them are there, unless none of them differs. */
+static BindingsReadResult bindings_read_image(Bindings *b, Arena *a, Atom *atom, Atom **out) {
+    BindingsRead r;
+    bindings_read_begin(&r, b);
+    Atom *few[96], **parts = few;
+    size_t part = 0u, room = sizeof(few) / sizeof(*few);
+    const Atom *head = NULL;
+    AtomExprHead layout;
+    BindingsReadResult result;
+    for (;;) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_BINDINGS_APPLY_REWRITE_NODE_VISIT);
+        Atom *image = atom;
+        if ((result = bindings_read_root(&r, &image)) != BINDINGS_READ_DONE)
+            goto done;
+        result = BINDINGS_READ_FAILED;
+        if (bindings_read_enters(&r, image)) {
+            Atom *node = image;
+            if (!bindings_read_enter(&r, node, &image))
+                goto done;
+            size_t len = node->expr.len;
+            if (!image && len > room - part) {
+                size_t grown_room = room;
+                while (len > grown_room - part) {
+                    if (grown_room > SIZE_MAX / 2u / sizeof(*parts))
+                        goto done;
+                    grown_room *= 2u;
+                }
+                Atom **grown = realloc(parts == few ? NULL : parts, grown_room * sizeof(*grown));
+                if (!grown)
+                    goto done;
+                if (parts == few)
+                    memcpy(grown, few, part * sizeof(*grown));
+                parts = grown;
+                room = grown_room;
+            }
+        }
+        bool descend = false;
+        while (!descend) {
+            if (image) {
+                if (!r.depth) {
+                    *out = image;
+                    result = BINDINGS_READ_DONE;
+                    goto done;
+                }
+                parts[part++] = image;
+                r.frames[r.depth - 1u].next++;
+            }
+            BindingsReadFrame *top = &r.frames[r.depth - 1u];
+            Atom **elems = top->atom->expr.elems;
+            CettaExprLen len = top->atom->expr.len;
+            CettaExprIndex next = top->next;
+            while (next < len && !atom_has_vars(elems[next]))
+                parts[part++] = elems[next++];
+            top->next = next;
+            if (next < len) {
+                atom = elems[next];
+                descend = true;
+                break;
+            }
+            Atom **images = parts + (part - len);
+            image = top->atom;
+            if (memcmp(images, elems, (size_t)len * sizeof(*images))) {
+                if (head != images[0])
+                    atom_expr_head_init(&layout, head = images[0]);
+                if (!(image = atom_expr_headed(a, &layout, images, len)))
+                    goto done;
+            }
+            part -= len;
+            if (top->noted)
+                bindings_apply_graph_slot(&r.notes, top->atom, (BindingsApplyScope){0})->image = image;
+            r.depth--;
+        }
+    }
+done:
+    if (parts != few)
+        free(parts);
+    bindings_read_end(&r);
+    return result;
+}
+
 Atom *bindings_apply_graph(Bindings *b, Arena *a, Atom *atom) {
+    if (!b || !a || !atom)
+        return NULL;
+    if (b->cycle_state == BINDINGS_CYCLE_ACYCLIC && bindings_has_bound_values(b) &&
+        match_kernel_requested() != CETTA_KERNEL_X86) {
+        Atom *image = NULL;
+        BindingsReadResult read = bindings_read_image(b, a, atom, &image);
+        if (read != BINDINGS_READ_CONTEXT)
+            return read == BINDINGS_READ_DONE ? image : NULL;
+    }
     return bindings_apply_value_rewrite_vars(
         b, a, binding_value_from_atom(atom), NULL, NULL, true);
 }

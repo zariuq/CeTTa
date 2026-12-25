@@ -1,4 +1,5 @@
-% Growth of CPU time with the size of the terms that bindings mention. As in
+% Growth of CPU time with the size of the terms that bindings mention, and of
+% the texts that are read by position. As in
 % growth.pl, 32 times the size must take less than 32^1.5 times the time,
 % halfway between linear and quadratic. The fastest of two runs counts.
 
@@ -56,17 +57,49 @@ work(cells, N) :- open(N, L), ( between(1, N, _), same(X, g(L)), none(X), fail ;
 work(fresh, N) :- length(L, N), ( between(1, N, I), T = t(I, L, _), same(X, g(T)), none(X), fail ; true ).
 work(later, N) :- M is N // 8, functor(T, t, M), ( between(1, M, _), same(X, g(T)), none(X), fail ; true ).
 work(under, N) :- length(L, N), member(_, [a,b]), copy_term(L, M), ( between(1, N, _), same(X, g(M)), none(X), fail ; true ), !.
+% a closed part of a clause costs the same at each use, however large it is:
+% a fact, one with a variable, what a body unifies or passes on, and the
+% clause that clause/2 finds
+:- dynamic fact/1, fact/2, unifies/1, passes/1.
+work(fact, N) :- uses(N, L, fact(L), fact(_)).
+work(open_fact, N) :- uses(N, L, fact(_, L), fact(_, _)).
+work(unified, N) :- uses(N, L, (unifies(X) :- X = L), unifies(_)).
+work(passed, N) :- uses(N, L, (passes(X) :- same(X, f(L))), passes(_)).
+work(clause, N) :- uses(N, L, fact(L), clause(fact(_), true)).
+uses(N, L, Clause, Goal) :-
+    build(N, L), assertz(Clause, Ref), M is N // 250,
+    ( between(1, M, _), call(Goal), fail ; erase(Ref) ).
+% rules with => that take a list apart, and one of many rules
+work(rules, N) :- build(N, L), marks(L, R), length(R, N).
+marks([X|T], R), X \== a => R = [other|R1], marks(T, R1).
+marks([X|T], R) => R = [X|R1], marks(T, R1).
+marks([], R) => R = [].
+:- dynamic chosen/1.
+work(chosen, N) :-
+    M is N // 8, forall(between(1, M, I), assertz((chosen(I) => true))),
+    forall(between(1, M, I), chosen(I)), retractall(chosen(_)).
 % the name, the arguments and the length of short terms with a big part
 work(top, N) :-
     build(N, L), T = f(L),
     ( between(1, N, _), compound_name_arity(T, _, _), compound_name_arguments(T, _, _),
       T =.. [_|As], length(As, 1), fail ; true ).
 
-seconds(W, N, S) :- statistics(cputime, A), \+ \+ work(W, N), statistics(cputime, B), S is B - A.
+% a character of a text by its position, however long the text is
+work(text, N) :-
+    D is ceiling(log(N)/log(2)) + 3, doubled(D, "aé", S), M is N // 25,
+    forall(between(1, M, I), ( P is 300 * I, string_code(P, S, 0'é), sub_string(S, P, 1, _, "a") )).
+doubled(0, S, S) :- !.
+doubled(D, S0, S) :- string_concat(S0, S0, S1), D1 is D-1, doubled(D1, S1, S).
+
+seconds(W, N, S) :-
+    statistics(cputime, A), ( \+ \+ work(W, N) -> true ; throw(fails(W, N)) ),
+    statistics(cputime, B), S is B - A.
 fastest(W, N, S) :- seconds(W, N, A), seconds(W, N, B), S is min(A, B).
+growth(W, R) :- fastest(W, 8000, A), fastest(W, 256000, B), R is B / max(A, 0.001).
+% Other work on the machine can slow a run down: what is too slow three times.
 slow(W, R) :-
-    clause(work(W, _), _), fastest(W, 8000, A), fastest(W, 256000, B),
-    R is B / max(A, 0.001), R >= 32 ** 1.5.
+    clause(work(W, _), _), \+ ( between(1, 2, _), growth(W, Q), Q < 32 ** 1.5 ),
+    growth(W, R), R >= 32 ** 1.5.
 :- initialization((
     findall(W-R, slow(W, R), Ws),
     ( Ws == [] -> write('PASS: bindings to big terms take time linear in what they mention'), nl

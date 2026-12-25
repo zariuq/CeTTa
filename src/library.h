@@ -375,6 +375,8 @@ struct CettaNikRuntimeV1 *cetta_library_context_nik_runtime(
     CettaLibraryContext *ctx,
     char *error_buf,
     size_t error_buf_size);
+/* The file of the program that was started as ARGV0. */
+bool cetta_library_resolve_exec_path(const char *argv0, char *resolved /* PATH_MAX */);
 bool cetta_library_root_for_exec_path(const char *argv0,
                                       char *output, size_t output_size);
 void cetta_library_context_set_exec_path(CettaLibraryContext *ctx, const char *argv0);

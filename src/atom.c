@@ -126,7 +126,6 @@ typedef struct {
     AtomStringStorage *storage;
 } RetainedStringAtom;
 
-enum { ATOM_STRING_RETAINED_MIN_BYTES = 4096u };
 
 static bool arena_retained_owner_set_find(const ArenaRetainedOwnerSet *set,
                                           const void *owner,
@@ -158,7 +157,7 @@ static Atom *atom_string_retain_storage(Arena *arena, const Atom *value,
      * including a restored survivor. Sharing across arenas is conservative
      * pressure accounting, not a claim of unique physical allocation. */
     if (!held)
-        arena_account_external_bytes(arena, sizeof(*storage) + storage->length + 1u);
+        arena_account_external_bytes(arena, sizeof(*storage) + cetta_text_room(storage->length));
     RetainedStringAtom *copy = arena_alloc(arena, sizeof(*copy));
     if (!copy) return NULL;
     atom_header_copy(&copy->atom, value);
@@ -6360,15 +6359,13 @@ Atom *atom_string_n(Arena *a, const char *bytes, size_t len) {
     temp.ground.sval = bytes ? bytes : "";
     Atom *shared = atom_maybe_hashcons(a, &temp);
     if (shared) return shared;
-    if (len >= ATOM_STRING_RETAINED_MIN_BYTES) {
-        if (len > SIZE_MAX - sizeof(AtomStringStorage) - 1u)
-            cetta_oom(SIZE_MAX);
-        AtomStringStorage *storage = cetta_malloc(sizeof(*storage) + len + 1u);
+    if (len >= CETTA_TEXT_LONG) {
+        AtomStringStorage *storage = cetta_malloc(sizeof(*storage) + cetta_text_room(len));
         if (!storage) return NULL;
         atomic_init(&storage->references, 1u);
         storage->length = len;
         memcpy(storage->bytes, bytes, len);
-        storage->bytes[len] = '\0';
+        cetta_text_end(storage->bytes, len);
         Atom *value = atom_string_retain_storage(a, &temp, storage);
         atom_string_storage_release(storage);
         return value;
@@ -6461,14 +6458,15 @@ static inline __attribute__((always_inline)) Atom *atom_expr_build(
     return at;
 }
 
-/* atom_expr in an arena that interns nothing and has no older generation,
- * at a constant length: the same fold, with the children's summary kept in
- * registers. */
+/* atom_expr in an arena that interns nothing, at a constant length: the same
+ * fold, with the children's summary kept in registers. GENERATIONAL, a constant
+ * too, says whether the arena has an older generation. */
 static inline __attribute__((always_inline)) Atom *atom_expr_small(
-    Arena *a, Atom **elems, CettaExprLen len) {
+    Arena *a, Atom **elems, CettaExprLen len, bool generational) {
     uint32_t structural_facts = 0u;
     uint32_t flags = atom_flags_fold(
-        a->identity, 0u, false, elems, len, &structural_facts);
+        a->identity, generational ? a->older_identity : 0u, generational,
+        elems, len, &structural_facts);
     if (atom_list_rest_parts_splice(elems, len, structural_facts))
         return atom_list_with_rest(a, elems + 1, len - 2u, elems[len - 1u]);
     VarId var_id = atom_single_variable_id_of(flags, elems, len);
@@ -6490,7 +6488,10 @@ void atom_expr_head_init(AtomExprHead *out, const Atom *head) {
  * atom_summary_add_ids of the head) and finishing it with no head to adjust
  * computes what atom_expr_small computes for a head that adjusts nothing. */
 static inline __attribute__((always_inline)) Atom *atom_expr_headed_small(
-    Arena *a, const AtomExprHead *head, Atom **elems, CettaExprLen len) {
+    Arena *a, const AtomExprHead *head, Atom **elems, CettaExprLen len,
+    bool generational) {
+    const uint32_t generation = ATOM_STRUCTURAL_FACTS_VALID |
+                                ATOM_STRUCTURAL_GENERATION_CLOSED;
     const bool open = head->open |
         ((head->arena_id != 0u) & (head->arena_id != a->identity));
     AtomChildrenSummary summary = {
@@ -6499,7 +6500,13 @@ static inline __attribute__((always_inline)) Atom *atom_expr_headed_small(
         .any_facts = head->structural_facts,
         .all_facts = head->structural_facts,
         .arena_id = a->identity,
+        .older_id = generational ? a->older_identity : 0u,
         .closed = !open,
+        .generation_closed = generational &&
+            (!open || ((head->arena_id == a->identity ||
+                        head->arena_id == a->older_identity) &&
+                       (!head->open ||
+                        (head->structural_facts & generation) == generation))),
         .owner_closed = !open ||
             ((head->arena_id == 0u || head->arena_id == a->identity) &&
              (head->structural_facts & (ATOM_STRUCTURAL_FACTS_VALID |
@@ -6507,10 +6514,10 @@ static inline __attribute__((always_inline)) Atom *atom_expr_headed_small(
                  (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_OWNER_CLOSED)),
     };
     for (CettaExprIndex i = 1u; i < len; i++)
-        atom_summary_add_ids(&summary, false, elems[i]);
+        atom_summary_add_ids(&summary, generational, elems[i]);
     uint32_t structural_facts = 0u;
     uint32_t flags = atom_summary_finish(
-        &summary, false, NULL, &structural_facts);
+        &summary, generational, NULL, &structural_facts);
     if (atom_list_rest_parts_splice(elems, len, structural_facts))
         return atom_list_with_rest(a, elems + 1, len - 2u, elems[len - 1u]);
     VarId var_id = atom_single_variable_id_of(flags, elems, len);
@@ -6522,40 +6529,50 @@ static inline __attribute__((always_inline)) Atom *atom_expr_headed_small(
 Atom *atom_expr_headed2(Arena *a, const AtomExprHead *head, Atom *head_atom,
                         Atom *first) {
     Atom *elems[2] = {head_atom, first};
-    if (!head->adjusts && !a->hashcons && a->older_identity == 0u)
-        return atom_expr_headed_small(a, head, elems, 2u);
+    if (!head->adjusts && !a->hashcons)
+        return a->older_identity == 0u
+            ? atom_expr_headed_small(a, head, elems, 2u, false)
+            : atom_expr_headed_small(a, head, elems, 2u, true);
     return atom_expr(a, elems, 2u);
 }
 
 Atom *atom_expr_headed3(Arena *a, const AtomExprHead *head, Atom *head_atom,
                         Atom *first, Atom *second) {
     Atom *elems[3] = {head_atom, first, second};
-    if (!head->adjusts && !a->hashcons && a->older_identity == 0u)
-        return atom_expr_headed_small(a, head, elems, 3u);
+    if (!head->adjusts && !a->hashcons)
+        return a->older_identity == 0u
+            ? atom_expr_headed_small(a, head, elems, 3u, false)
+            : atom_expr_headed_small(a, head, elems, 3u, true);
     return atom_expr(a, elems, 3u);
 }
 
 Atom *atom_expr_headed4(Arena *a, const AtomExprHead *head, Atom *head_atom,
                         Atom *first, Atom *second, Atom *third) {
     Atom *elems[4] = {head_atom, first, second, third};
-    if (!head->adjusts && !a->hashcons && a->older_identity == 0u)
-        return atom_expr_headed_small(a, head, elems, 4u);
+    if (!head->adjusts && !a->hashcons)
+        return a->older_identity == 0u
+            ? atom_expr_headed_small(a, head, elems, 4u, false)
+            : atom_expr_headed_small(a, head, elems, 4u, true);
     return atom_expr(a, elems, 4u);
 }
 
 Atom *atom_expr_headed(Arena *a, const AtomExprHead *head, Atom **elems,
                        CettaExprLen len) {
-    if (!head->adjusts && !a->hashcons && a->older_identity == 0u &&
-        elems) {
+    if (!head->adjusts && !a->hashcons && elems) {
+        const bool generational = a->older_identity != 0u;
         switch (len) {
         case 1u:
-            return atom_expr_headed_small(a, head, elems, 1u);
+            return generational ? atom_expr_headed_small(a, head, elems, 1u, true)
+                                : atom_expr_headed_small(a, head, elems, 1u, false);
         case 2u:
-            return atom_expr_headed_small(a, head, elems, 2u);
+            return generational ? atom_expr_headed_small(a, head, elems, 2u, true)
+                                : atom_expr_headed_small(a, head, elems, 2u, false);
         case 3u:
-            return atom_expr_headed_small(a, head, elems, 3u);
+            return generational ? atom_expr_headed_small(a, head, elems, 3u, true)
+                                : atom_expr_headed_small(a, head, elems, 3u, false);
         case 4u:
-            return atom_expr_headed_small(a, head, elems, 4u);
+            return generational ? atom_expr_headed_small(a, head, elems, 4u, true)
+                                : atom_expr_headed_small(a, head, elems, 4u, false);
         default:
             break;
         }
@@ -6604,16 +6621,21 @@ Atom *atom_expr_with_origin(Arena *a, Atom **elems, CettaExprLen len,
 }
 
 Atom *atom_expr(Arena *a, Atom **elems, CettaExprLen len) {
-    if (!a->hashcons && a->older_identity == 0u && elems) {
+    if (!a->hashcons && elems) {
+        const bool generational = a->older_identity != 0u;
         switch (len) {
         case 1u:
-            return atom_expr_small(a, elems, 1u);
+            return generational ? atom_expr_small(a, elems, 1u, true)
+                                : atom_expr_small(a, elems, 1u, false);
         case 2u:
-            return atom_expr_small(a, elems, 2u);
+            return generational ? atom_expr_small(a, elems, 2u, true)
+                                : atom_expr_small(a, elems, 2u, false);
         case 3u:
-            return atom_expr_small(a, elems, 3u);
+            return generational ? atom_expr_small(a, elems, 3u, true)
+                                : atom_expr_small(a, elems, 3u, false);
         case 4u:
-            return atom_expr_small(a, elems, 4u);
+            return generational ? atom_expr_small(a, elems, 4u, true)
+                                : atom_expr_small(a, elems, 4u, false);
         default:
             break;
         }
@@ -8712,8 +8734,9 @@ static void atom_deep_copy_memo_clear(AtomDeepCopyMemoSlot *slots,
 static void atom_deep_copy_memo_init(AtomDeepCopyMemo *memo) {
     if (!memo)
         return;
+    /* The first record opens the slots within the memo. */
     memo->slots = memo->inline_slots;
-    memo->cap = CETTA_ATOM_DEEP_COPY_MEMO_INLINE_CAP;
+    memo->cap = 0u;
     memo->used = 0;
     memo->buffers = NULL;
     memo->buffer_cap = 0u;
@@ -8722,7 +8745,6 @@ static void atom_deep_copy_memo_init(AtomDeepCopyMemo *memo) {
     memo->strip_he_marks = g_atom_deep_copy_strip_he_marks != 0u;
     memo->loan_arenas = NULL;
     memo->loan_arena_count = 0u;
-    atom_deep_copy_memo_clear(memo->slots, memo->cap);
 }
 
 static void atom_deep_copy_memo_free(AtomDeepCopyMemo *memo) {
@@ -8740,7 +8762,7 @@ static void atom_deep_copy_memo_free(AtomDeepCopyMemo *memo) {
     memo->buffer_cap = 0u;
     memo->buffer_used = 0u;
     memo->slots = memo->inline_slots;
-    memo->cap = CETTA_ATOM_DEEP_COPY_MEMO_INLINE_CAP;
+    memo->cap = 0u;
     memo->used = 0;
 }
 
@@ -8859,7 +8881,12 @@ static __attribute__((noinline)) bool atom_deep_copy_memo_grow(AtomDeepCopyMemo 
     if (!memo)
         return false;
     size_t old_cap = memo->cap;
-    size_t new_cap = old_cap ? old_cap * 2u : CETTA_ATOM_DEEP_COPY_MEMO_INLINE_CAP;
+    if (!old_cap) {
+        memo->cap = CETTA_ATOM_DEEP_COPY_MEMO_INLINE_CAP;
+        atom_deep_copy_memo_clear(memo->slots, memo->cap);
+        return true;
+    }
+    size_t new_cap = old_cap * 2u;
     AtomDeepCopyMemoSlot *old_slots = memo->slots;
     AtomDeepCopyMemoSlot *new_slots =
         cetta_malloc(sizeof(AtomDeepCopyMemoSlot) * new_cap);
@@ -9341,6 +9368,208 @@ static Atom *atom_deep_copy_impl(
     return result;
 }
 
+/* A term whose copy in DST has its summary, apart from who owns the nodes.  What
+ * can be interned consists of leaves a copy owns.  An arena that interns, one with
+ * an older generation and one whose scalars lie elsewhere have rules of their own,
+ * and so has an evaluated mark. */
+static bool atom_deep_copy_keeps_summary(const Arena *dst, const Atom *src) {
+    const uint32_t flags = ATOM_FLAG_HASH_STABLE | ATOM_FLAG_HASHCONS_ELIGIBLE;
+    const uint32_t facts = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_HE_EVALUATED;
+    return src->kind == ATOM_EXPR && (src->flags & flags) == flags &&
+        (src->structural_facts & facts) == ATOM_STRUCTURAL_FACTS_VALID &&
+        !dst->hashcons && !dst->older_identity && !dst->scalar_cache;
+}
+
+/* The one copy that MEMO has of a leaf. */
+static Atom *atom_deep_copy_leaf_once(Arena *dst, Atom *src, AtomDeepCopyMemo *memo) {
+    if (atom_petta_partial_tag_evidence(src))
+        return atom_deep_copy_impl(dst, src, false, memo, NULL, NULL, NULL, NULL, NULL, NULL);
+    if ((memo->used + 1u) * 4u >= memo->cap * 3u && !atom_deep_copy_memo_grow(memo))
+        return NULL;
+    size_t mask = memo->cap - 1u;
+    size_t pos = atom_deep_copy_memo_hash(src) & mask;
+    while (memo->slots[pos].src && memo->slots[pos].src != src)
+        pos = (pos + 1u) & mask;
+    AtomDeepCopyMemoSlot *slot = &memo->slots[pos];
+    if (slot->src)
+        return slot->dst;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_NODE);
+    Atom *copy = atom_deep_copy_leaf(dst, src, false);
+    if (!copy)
+        return NULL;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_DEEP_COPY_RECORDED_IN_TABLE);
+    *slot = (AtomDeepCopyMemoSlot){src, copy};
+    memo->used++;
+    return copy;
+}
+
+/* The last copies made of numbers and truth values, each at a place that its source
+ * gives. They are small and have no parts, so one that comes back after another has
+ * taken its place can be copied again. */
+typedef struct {
+    bool ready;
+    AtomDeepCopyMemoSlot last[64];
+} AtomDeepCopyScalars;
+static inline Atom *atom_deep_copy_scalar(Arena *dst, Atom *src, AtomDeepCopyScalars *known) {
+    if (!known->ready) {
+        atom_deep_copy_memo_clear(known->last, sizeof(known->last) / sizeof(*known->last));
+        known->ready = true;
+    }
+    const uintptr_t place = (uintptr_t)src / sizeof(Atom);
+    AtomDeepCopyMemoSlot *slot =
+        &known->last[(place ^ place >> 6) % (sizeof(known->last) / sizeof(*known->last))];
+    if (slot->src == src)
+        return slot->dst;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_NODE);
+    Atom *copy = arena_alloc(dst, sizeof(*copy));
+    if (!copy)
+        return NULL;
+    *copy = (Atom){
+        .kind = ATOM_GROUNDED,
+        .flags = src->flags,
+        .var_id = VAR_ID_NONE,
+        .sym_id = SYMBOL_ID_NONE,
+        .arena_id = dst->identity,
+        .structural_facts = src->structural_facts,
+        .ground = src->ground,
+    };
+    *slot = (AtomDeepCopyMemoSlot){src, copy};
+    return copy;
+}
+static inline bool atom_is_deep_copy_scalar(const Atom *atom) {
+    return atom->kind == ATOM_GROUNDED &&
+        (atom->ground.gkind == GV_INT || atom->ground.gkind == GV_FLOAT ||
+         atom->ground.gkind == GV_BOOL) &&
+        !(atom->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID);
+}
+
+/* An expression whose copy goes to SLOT. */
+typedef struct {
+    Atom *src;
+    Atom **slot;
+} AtomDeepCopyPending;
+
+/* The copy of an expression for which atom_deep_copy_keeps_summary holds.  Each
+ * node takes the summary of its source, so it can be written before its children.
+ * A chain then needs no stack.  A node can be met again only from an expression
+ * that waits while it is entered, or from one of those entered since, so any other
+ * goes unrecorded.  *OPEN is set and there is no copy if DST turns out not to own
+ * a leaf. */
+static Atom *atom_deep_copy_downwards(
+        Arena *dst, Atom *src, AtomDeepCopyMemo *memo, bool *open) {
+    AtomDeepCopyPending inline_pending[16];
+    AtomDeepCopyPending *pending = inline_pending;
+    size_t count = 0u, capacity = sizeof(inline_pending) / sizeof(*inline_pending);
+    const bool canonical = !dst->own_symbols && !arena_symbol_cache_is_active(dst);
+    AtomDeepCopyScalars scalars;
+    scalars.ready = false;
+    const Atom *symbol = NULL;
+    Atom *symbol_copy = NULL, *result = NULL, **slot = &result;
+    bool recorded = false;
+    for (;;) {
+        Atom *copy = recorded ? atom_deep_copy_memo_lookup(memo, src) : NULL;
+        if (!copy && (src->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK)) {
+            /* The views of one buffer share its copy. */
+            copy = atom_deep_copy_impl(dst, src, false, memo, NULL, NULL, NULL, NULL, NULL, NULL);
+            if (!copy)
+                goto refused;
+            recorded = true;
+        } else if (!copy) {
+            const CettaExprLen len = src->expr.len;
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_NODE);
+            copy = arena_alloc(dst, sizeof(*copy) + (size_t)len * sizeof(Atom *));
+            if (!copy)
+                goto refused;
+            Atom **elems = len ? (Atom **)(copy + 1) : NULL;
+            *copy = (Atom){
+                .kind = ATOM_EXPR,
+                .flags = (src->flags & ~ATOM_FLAG_STORED_ORIGIN) | ATOM_FLAG_ARENA_CLOSED,
+                .var_id = src->var_id,
+                .sym_id = SYMBOL_ID_NONE,
+                .arena_id = dst->identity,
+                .structural_facts = src->structural_facts &
+                    ~(ATOM_STRUCTURAL_GENERATION_CLOSED | ATOM_STRUCTURAL_OWNER_CLOSED),
+                .expr = {.len = len, .elems = elems},
+            };
+            if (count) {
+                if (!atom_deep_copy_record(memo, src, copy))
+                    goto refused;
+                recorded = true;
+            }
+            /* The last expression is entered last, when nothing else waits. */
+            for (CettaExprIndex i = len; i-- > 0u;) {
+                cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_EDGE_VISIT);
+                Atom *child = src->expr.elems[i];
+                if (atom_settled_in(dst, child)) {
+                    provenance_assert_settled(
+                        child, "atom_deep_copy_downwards.destination-closed-child", dst);
+                    elems[i] = child;
+                    continue;
+                }
+                if (child->kind == ATOM_EXPR) {
+                    if (count == capacity) {
+                        if (capacity > SIZE_MAX / 2u / sizeof(*pending))
+                            cetta_oom(SIZE_MAX);
+                        const size_t bytes = capacity * sizeof(*pending);
+                        AtomDeepCopyPending *grown = pending == inline_pending
+                            ? cetta_malloc(2u * bytes) : cetta_realloc(pending, 2u * bytes);
+                        if (!grown)
+                            goto refused;
+                        if (pending == inline_pending)
+                            memcpy(grown, pending, bytes);
+                        else
+                            cetta_runtime_stats_add(
+                                CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES, bytes);
+                        cetta_runtime_stats_add(
+                            CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES, 2u * bytes);
+                        pending = grown;
+                        capacity *= 2u;
+                    }
+                    pending[count++] = (AtomDeepCopyPending){child, &elems[i]};
+                    continue;
+                }
+                Atom *leaf;
+                if (atom_is_deep_copy_scalar(child)) {
+                    if (!(elems[i] = atom_deep_copy_scalar(dst, child, &scalars)))
+                        goto refused;
+                    continue;
+                }
+                if (canonical && child->kind == ATOM_SYMBOL) {
+                    if (child != symbol) {
+                        symbol = child;
+                        symbol_copy = atom_deep_copy_leaf(dst, child, false);
+                    }
+                    leaf = symbol_copy;
+                } else {
+                    leaf = atom_deep_copy_leaf_once(dst, child, memo);
+                }
+                if (!leaf)
+                    goto refused;
+                if (!atom_graph_is_closed_for_arena(dst, leaf)) {
+                    *open = true;
+                    goto refused;
+                }
+                elems[i] = leaf;
+            }
+        }
+        *slot = copy;
+        if (!count)
+            break;
+        src = pending[--count].src;
+        slot = pending[count].slot;
+    }
+    goto done;
+refused:
+    result = NULL;
+done:
+    if (pending != inline_pending) {
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES,
+                                capacity * sizeof(*pending));
+        free(pending);
+    }
+    return result;
+}
+
 Atom *atom_deep_copy_mapped(Arena *dst, Atom *src,
                            AtomDeepCopyLeafMap map, void *context) {
     AtomDeepCopyMemo memo;
@@ -9370,6 +9599,14 @@ Atom *atom_deep_copy(Arena *dst, Atom *src) {
         return atom_deep_copy_leaf(dst, src, false);
     AtomDeepCopyMemo memo;
     atom_deep_copy_memo_init(&memo);
+    if (atom_deep_copy_keeps_summary(dst, src)) {
+        bool open = false;
+        Atom *copy = atom_deep_copy_downwards(dst, src, &memo, &open);
+        atom_deep_copy_memo_free(&memo);
+        if (!open)
+            return copy;
+        atom_deep_copy_memo_init(&memo);
+    }
     Atom *out = atom_deep_copy_impl(
         dst, src, false, &memo, NULL, NULL, NULL, NULL, NULL, NULL);
     atom_deep_copy_memo_free(&memo);

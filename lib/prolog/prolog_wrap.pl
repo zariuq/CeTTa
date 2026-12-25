@@ -1,0 +1,43 @@
+/* Goals around a predicate. wrap_predicate/4 lets each call of a predicate run
+ * a body in its place, and the body can call what it has replaced:
+ *
+ *     ?- wrap_predicate(area(Shape, A), show, Wrapped, ( Wrapped, writeln(Shape-A) )).
+ */
+:- module(prolog_wrap, [wrap_predicate/4, current_predicate_wrapper/4, unwrap_predicate/2]).
+:- use_module(library(system/wrapping), [unwrap_predicate/2]).
+:- autoload(library(lists), [member/2]).
+
+:- meta_predicate
+    wrap_predicate(:, +, -, 0),
+    current_predicate_wrapper(:, -, -, -).
+
+/* wrap_predicate(:Head, +Name, -Wrapped, +Body): a second wrapper with the same
+ * name takes the place of the first, any other goes around those that are there. */
+wrap_predicate(Head, Name, Wrapped, Body) :-
+    '$wrap_predicate'(Head, Name, _, Wrapped, Body).
+
+/* current_predicate_wrapper(:Head, -Name, -Wrapped, -Body): from the outermost
+ * wrapper inwards. In Body the variable Wrapped stands for the call of what the
+ * wrapper is around. */
+current_predicate_wrapper(Qualified, Name, Wrapped, Body) :-
+    '$wrapped_predicate'(Qualified, Wrappers),
+    strip_module(Qualified, Module, Head),
+    member(Name-Clause, Wrappers),
+    '$wrapped_implementation'(Module:Head, Name, Under),
+    clause(Module:Own, Body0, Clause),
+    Head =.. [_|Arguments], Own =.. [_|Arguments],
+    replaced(Body0, call(Under), Wrapped, Body).
+
+replaced(Term0, Old, New, Term) :-
+    (   Term0 == Old -> Term = New
+    ;   compound(Term0)
+    ->  compound_name_arguments(Term0, Name, Arguments0),
+        all_replaced(Arguments0, Old, New, Arguments),
+        compound_name_arguments(Term, Name, Arguments)
+    ;   Term = Term0
+    ).
+
+all_replaced([], _, _, []).
+all_replaced([Term0|Terms0], Old, New, [Term|Terms]) :-
+    replaced(Term0, Old, New, Term),
+    all_replaced(Terms0, Old, New, Terms).

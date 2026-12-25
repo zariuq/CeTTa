@@ -462,5 +462,5 @@ bool pl_work_step(Pl *p, Goal *g, int64_t *budget) {
         wake(w, i);
     }
     p->run.todo = g->next;
-    return meet(p->run.scan, g->compiled.syntax, received(p, image), CETTA_CYCLE_CLOSE);
+    return meet(p, g->compiled.syntax, received(p, image));
 }

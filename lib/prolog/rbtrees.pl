@@ -3,7 +3,7 @@
     rb_lookup/3, rb_in/3, rb_min/3, rb_max/3, rb_next/4, rb_previous/4,
     rb_insert/4, rb_insert_new/4, rb_update/4, rb_update/5, rb_apply/4,
     rb_delete/3, rb_delete/4, rb_del_min/4, rb_del_max/4,
-    rb_visit/2, rb_keys/2, rb_size/2, rb_clone/3,
+    rb_visit/2, rb_visit_range/4, rb_keys/2, rb_size/2, rb_clone/3,
     rb_map/2, rb_map/3, rb_partial_map/4, rb_fold/4
 ]).
 :- autoload(library(error)).
@@ -59,7 +59,7 @@ valid(black(Left, _, _, Right), _, Height) :-
 ascending([]).
 ascending([Key|Keys]) :- ascending(Keys, Key).
 ascending([], _).
-ascending([Key|Keys], Last) :- Last @=< Key, ascending(Keys, Key).
+ascending([Key|Keys], Last) :- Last @< Key, ascending(Keys, Key).
 
 /* Search. */
 rb_lookup(Key, Value, Tree) :-
@@ -242,6 +242,22 @@ rb_size(Tree, Size) :- root(Tree, rb_size(Tree, Size), Node), size(Node, 0, Coun
 pairs(e, Rest, Rest).
 pairs(red(Left, Key, Value, Right), Pairs, Rest) :- pairs(Left, Pairs, [Key-Value|More]), pairs(Right, More, Rest).
 pairs(black(Left, Key, Value, Right), Pairs, Rest) :- pairs(Left, Pairs, [Key-Value|More]), pairs(Right, More, Rest).
+
+% The pairs with Min @=< Key @=< Max. Whatever lies outside is not looked at.
+rb_visit_range(Tree, Min, Max, Pairs) :-
+    root(Tree, rb_visit_range(Tree, Min, Max, Pairs), Node),
+    range(Node, Min, Max, List, []), Pairs = List.
+range(e, _, _, Rest, Rest).
+range(red(Left, Key, Value, Right), Min, Max, Pairs, Rest) :-
+    range(Left, Key, Value, Right, Min, Max, Pairs, Rest).
+range(black(Left, Key, Value, Right), Min, Max, Pairs, Rest) :-
+    range(Left, Key, Value, Right, Min, Max, Pairs, Rest).
+range(Left, Key, Value, Right, Min, Max, Pairs, Rest) :-
+    (   Key @< Min -> range(Right, Min, Max, Pairs, Rest)
+    ;   Key @> Max -> range(Left, Min, Max, Pairs, Rest)
+    ;   range(Left, Min, Max, Pairs, [Key-Value|More]),
+        range(Right, Min, Max, More, Rest)
+    ).
 
 keys(e, Rest, Rest).
 keys(red(Left, Key, _, Right), Keys, Rest) :- keys(Left, Keys, [Key|More]), keys(Right, More, Rest).

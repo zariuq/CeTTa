@@ -39,7 +39,7 @@ dict_size(Dict, Size) :- must_be(dict, Dict), functor(Dict, _, Arity), Size is A
 
 /* What dicts_to_same_keys/3 can put where a dict lacks a key. */
 dict_fill(Value, _, _, Copy) :- copy_term(Value, Copy).
-dict_no_fill(Key, Dict, _) :- existence_error(key, Key, Dict).
+dict_no_fill(Key, Dict, Dict.Key).
 
 dicts_same_tag([], _).
 dicts_same_tag([Dict|Dicts], Tag) :- is_dict(Dict, Tag), dicts_same_tag(Dicts, Tag).

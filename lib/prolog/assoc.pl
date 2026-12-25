@@ -7,96 +7,103 @@
 
 % A persistent AVL tree: t, or t(Key,Value,Lean,Left,Right), where Lean is <, - or > as the left
 % side is higher, the sides are level, or the right side is higher. An update shares the branches
-% that it doesn't touch.
+% that it doesn't touch. An unknown tree is an error: no rule matches it.
 empty_assoc(t).
 
 get_assoc(Key, Assoc, Value) :- tree(Assoc), look_up(Assoc, Key, Value).
 look_up(t(K,V,_,L,R), Key, Value) :-
-    compare(Order, Key, K),
-    ( Order = (=) -> Value = V
-    ; Order = (<) -> look_up(L, Key, Value)
-    ; look_up(R, Key, Value) ).
-tree(Assoc) :-
-    ( var(Assoc) -> instantiation_error(Assoc)
-    ; Assoc = t -> true
-    ; Assoc = t(_,_,_,_,_) -> true
-    ; type_error(btree, Assoc) ).
+    ( Key @< K -> nonvar(L), look_up(L, Key, Value)
+    ; Key == K -> Value = V
+    ; nonvar(R), look_up(R, Key, Value) ).
+tree(Assoc) :- var(Assoc), !, instantiation_error(Assoc).
+tree(t(_,_,_,_,_)) :- !.
+tree(t) :- !.
+tree(Assoc) :- type_error(btree, Assoc).
 
 % The same tree with another value at Key.
-get_assoc(Key, t(K,V,B,L,R), Value, t(K,W,B,X,Y), New) :-
-    compare(Order, Key, K),
-    ( Order = (=) -> Value = V, New = W, X = L, Y = R
-    ; Order = (<) -> V = W, Y = R, get_assoc(Key, L, Value, X, New)
-    ; V = W, X = L, get_assoc(Key, R, Value, Y, New) ).
+get_assoc(Key, t(K,V,B,L,R), Value, Changed, New) =>
+    ( Key @< K -> Changed = t(K,V,B,X,R), get_assoc(Key, L, Value, X, New)
+    ; Key == K -> Value = V, Changed = t(K,New,B,L,R)
+    ; Changed = t(K,V,B,L,X), get_assoc(Key, R, Value, X, New) ).
+get_assoc(_, t, _, _, _) => fail.
 
+% Each update also tells whether the tree is higher or lower than before.
 put_assoc(Key, Assoc, Value, New) :- put(Assoc, Key, Value, New, _).
+put(t(K0,V0,B,L,R), K, V, New, Higher) =>
+    ( K @< K0 -> put(L, K, V, X, H), left_grown(H, B, K0, V0, X, R, New, Higher)
+    ; K == K0 -> New = t(K,V,B,L,R), Higher = no
+    ; put(R, K, V, X, H), right_grown(H, B, K0, V0, L, X, New, Higher) ).
+put(t, K, V, New, Higher) => New = t(K,V,-,t,t), Higher = yes.
 
-% Each update also tells by how much the height of the tree changed.
-put(t, K, V, t(K,V,-,t,t), 1).
-put(t(K0,V0,B,L,R), K, V, New, Up) :-
-    compare(Order, K, K0),
-    ( Order = (=) -> New = t(K,V,B,L,R), Up = 0
-    ; Order = (<) -> put(L, K, V, X, D), node(D, 0, K0, V0, B, X, R, New, Up)
-    ; put(R, K, V, X, D), node(0, D, K0, V0, B, L, X, New, Up) ).
+left_grown(no, B, K, V, L, R, t(K,V,B,L,R), no).
+left_grown(yes, B, K, V, L, R, New, Higher) :- left_higher(B, K, V, L, R, New, Higher).
+left_higher(-, K, V, L, R, t(K,V,<,L,R), yes).
+left_higher(>, K, V, L, R, t(K,V,-,L,R), no).
+left_higher(<, K, V, t(P,U,B,L,M), R, New, no) :- raise_left(B, P, U, L, M, K, V, R, New, yes).
+right_grown(no, B, K, V, L, R, t(K,V,B,L,R), no).
+right_grown(yes, B, K, V, L, R, New, Higher) :- right_higher(B, K, V, L, R, New, Higher).
+right_higher(-, K, V, L, R, t(K,V,>,L,R), yes).
+right_higher(<, K, V, L, R, t(K,V,-,L,R), no).
+right_higher(>, K, V, L, t(P,U,B,M,R), New, no) :- raise_right(B, P, U, M, R, K, V, L, New, yes).
 
-% The node whose left and right sides have changed in height by DL and DR.
-node(0, 0, K, V, B, L, R, t(K,V,B,L,R), 0) :- !.
-node(DL, DR, K, V, B, L, R, New, Up) :-
-    lean(B, N), Right is N+DR, Lean is Right-DL,
-    Change is max(DL,Right)-max(0,N),
-    ( lean(C, Lean) -> New = t(K,V,C,L,R), Up = Change
-    ; Lean > 0 -> raise_right(R, K, V, L, New, D), Up is Change+D
-    ; raise_left(L, K, V, R, New, D), Up is Change+D ).
-lean(<, -1).
-lean(-, 0).
-lean(>, 1).
-
-% The side that is higher by two gives the new root, itself or its inner child.
-raise_right(t(P,U,B,M,R), K, V, L, New, D) :-
-    ( B = (>) -> New = t(P,U,-,t(K,V,-,L,M),R), D = -1
-    ; B = (-) -> New = t(P,U,<,t(K,V,>,L,M),R), D = 0
-    ; M = t(Q,W,C,ML,MR), halves(C, BL, BR),
-      New = t(Q,W,-,t(K,V,BL,L,ML),t(P,U,BR,MR,R)), D = -1 ).
-raise_left(t(P,U,B,L,M), K, V, R, New, D) :-
-    ( B = (<) -> New = t(P,U,-,L,t(K,V,-,M,R)), D = -1
-    ; B = (-) -> New = t(P,U,>,L,t(K,V,<,M,R)), D = 0
-    ; M = t(Q,W,C,ML,MR), halves(C, BL, BR),
-      New = t(Q,W,-,t(P,U,BL,L,ML),t(K,V,BR,MR,R)), D = -1 ).
+% Of a side that is higher by two the new root is its own root P, or the root Q of its inner part.
+% The last argument tells whether that makes the tree lower.
+raise_left(<, P, U, L, M, K, V, R, t(P,U,-,L,t(K,V,-,M,R)), yes).
+raise_left(-, P, U, L, M, K, V, R, t(P,U,>,L,t(K,V,<,M,R)), no).
+raise_left(>, P, U, L, t(Q,W,C,ML,MR), K, V, R, t(Q,W,-,t(P,U,BL,L,ML),t(K,V,BR,MR,R)), yes) :-
+    halves(C, BL, BR).
+raise_right(>, P, U, M, R, K, V, L, t(P,U,-,t(K,V,-,L,M),R), yes).
+raise_right(-, P, U, M, R, K, V, L, t(P,U,<,t(K,V,>,L,M),R), no).
+raise_right(<, P, U, t(Q,W,C,ML,MR), R, K, V, L, t(Q,W,-,t(K,V,BL,L,ML),t(P,U,BR,MR,R)), yes) :-
+    halves(C, BL, BR).
 halves(<, -, >).
 halves(-, -, -).
 halves(>, <, -).
 
 del_assoc(Key, Assoc, Value, New) :- del(Assoc, Key, Value, New, _).
-del(t(K0,V0,B,L,R), K, V, New, Up) :-
-    compare(Order, K, K0),
-    ( Order = (=) -> V = V0, without_root(L, R, B, New, Up)
-    ; Order = (<) -> del(L, K, V, X, D), node(D, 0, K0, V0, B, X, R, New, Up)
-    ; del(R, K, V, X, D), node(0, D, K0, V0, B, L, X, New, Up) ).
-without_root(t, R, _, R, -1) :- !.
-without_root(L, t, _, L, -1) :- !.
-without_root(L, R, B, New, Up) :-  % the higher side gives the new root
-    ( B = (>) -> del_min(R, K, V, X, D), node(0, D, K, V, B, L, X, New, Up)
-    ; del_max(L, K, V, X, D), node(D, 0, K, V, B, X, R, New, Up) ).
+del(t(K0,V0,B,L,R), K, V, New, Lower) =>
+    ( K @< K0 -> del(L, K, V, X, S), left_shrunk(S, B, K0, V0, X, R, New, Lower)
+    ; K == K0 -> V = V0, without_root(L, R, B, New, Lower)
+    ; del(R, K, V, X, S), right_shrunk(S, B, K0, V0, L, X, New, Lower) ).
+del(t, _, _, _, _) => fail.
+without_root(t, R, _, New, Lower) => New = R, Lower = yes.
+without_root(L, t, _, New, Lower) => New = L, Lower = yes.
+without_root(L, R, B, New, Lower) =>  % the higher side gives the new root
+    ( B == (>) -> del_min(R, K, V, X, S), right_shrunk(S, B, K, V, L, X, New, Lower)
+    ; del_max(L, K, V, X, S), left_shrunk(S, B, K, V, X, R, New, Lower) ).
+
+left_shrunk(no, B, K, V, L, R, t(K,V,B,L,R), no).
+left_shrunk(yes, B, K, V, L, R, New, Lower) :- left_lower(B, K, V, L, R, New, Lower).
+left_lower(-, K, V, L, R, t(K,V,>,L,R), no).
+left_lower(<, K, V, L, R, t(K,V,-,L,R), yes).
+left_lower(>, K, V, L, t(P,U,B,M,R), New, Lower) :- raise_right(B, P, U, M, R, K, V, L, New, Lower).
+right_shrunk(no, B, K, V, L, R, t(K,V,B,L,R), no).
+right_shrunk(yes, B, K, V, L, R, New, Lower) :- right_lower(B, K, V, L, R, New, Lower).
+right_lower(-, K, V, L, R, t(K,V,<,L,R), no).
+right_lower(>, K, V, L, R, t(K,V,-,L,R), yes).
+right_lower(<, K, V, t(P,U,B,L,M), R, New, Lower) :- raise_left(B, P, U, L, M, K, V, R, New, Lower).
 
 del_min_assoc(Assoc, Key, Value, New) :- del_min(Assoc, Key, Value, New, _).
 del_max_assoc(Assoc, Key, Value, New) :- del_max(Assoc, Key, Value, New, _).
-del_min(t(K,V,B,L,R), Key, Value, New, Up) :-
-    ( L == t -> Key = K, Value = V, New = R, Up = -1
-    ; del_min(L, Key, Value, X, D), node(D, 0, K, V, B, X, R, New, Up) ).
-del_max(t(K,V,B,L,R), Key, Value, New, Up) :-
-    ( R == t -> Key = K, Value = V, New = L, Up = -1
-    ; del_max(R, Key, Value, X, D), node(0, D, K, V, B, L, X, New, Up) ).
+del_min(t(K,V,_,t,R), Key, Value, New, Lower) => Key = K, Value = V, New = R, Lower = yes.
+del_min(t(K,V,B,L,R), Key, Value, New, Lower) =>
+    del_min(L, Key, Value, X, S), left_shrunk(S, B, K, V, X, R, New, Lower).
+del_min(t, _, _, _, _) => fail.
+del_max(t(K,V,_,L,t), Key, Value, New, Lower) => Key = K, Value = V, New = L, Lower = yes.
+del_max(t(K,V,B,L,R), Key, Value, New, Lower) =>
+    del_max(R, Key, Value, X, S), right_shrunk(S, B, K, V, L, X, New, Lower).
+del_max(t, _, _, _, _) => fail.
 
-min_assoc(t(K,V,_,L,_), Key, Value) :-
-    ( L == t -> Key = K, Value = V ; min_assoc(L, Key, Value) ).
-max_assoc(t(K,V,_,_,R), Key, Value) :-
-    ( R == t -> Key = K, Value = V ; max_assoc(R, Key, Value) ).
+min_assoc(t(K,V,_,L,_), Key, Value) => ( L == t -> Key = K, Value = V ; min_assoc(L, Key, Value) ).
+min_assoc(t, _, _) => fail.
+max_assoc(t(K,V,_,_,R), Key, Value) => ( R == t -> Key = K, Value = V ; max_assoc(R, Key, Value) ).
+max_assoc(t, _, _) => fail.
 
 gen_assoc(Key, Assoc, Value) :-
-    tree(Assoc),
-    ( ground(Key) -> look_up(Assoc, Key, Value) ; in_order(Assoc, Key, Value) ).
-in_order(t(K,V,_,L,R), Key, Value) :-
+    ( ground(Key) -> get_assoc(Key, Assoc, Value) ; in_order(Assoc, Key, Value) ).
+in_order(t(K,V,_,L,R), Key, Value) =>
     ( in_order(L, Key, Value) ; Key = K, Value = V ; in_order(R, Key, Value) ).
+in_order(t, _, _) => fail.
 
 assoc_to_list(Assoc, Pairs) :- given(Assoc), pairs(Assoc, Pairs, []).
 given(Assoc) :- ( var(Assoc) -> instantiation_error(Assoc) ; true ).
@@ -129,10 +136,12 @@ level_tree(N, Pairs, End, t(K,V,B,L,R)) :-
     ( N > 1, N /\ (N-1) =:= 0 -> B = (<) ; B = (-) ),
     level_tree(I, Pairs, [K-V|Rest], L), level_tree(J, Rest, End, R).
 
-map_assoc(_, t).
-map_assoc(P, t(_,V,_,L,R)) :- map_assoc(P, L), call(P, V), map_assoc(P, R).
-map_assoc(_, t, t).
-map_assoc(P, t(K,V,B,L,R), t(K,W,B,X,Y)) :- map_assoc(P, L, X), call(P, V, W), map_assoc(P, R, Y).
+map_assoc(P, Assoc) :- each(Assoc, P).
+each(t(_,V,_,L,R), P) => each(L, P), call(P, V), each(R, P).
+each(t, _) => true.
+map_assoc(P, Assoc, New) :- each(Assoc, P, New).
+each(t(K,V,B,L,R), P, New) => New = t(K,W,B,X,Y), each(L, P, X), call(P, V, W), each(R, P, Y).
+each(t, _, New) => New = t.
 
 % A tree with its keys in order and every node as level as it says.
 is_assoc(Assoc) :- nonvar(Assoc), height(Assoc, _), keys(Assoc, Keys, []), sort(Keys, Sorted), Keys == Sorted.
@@ -140,3 +149,6 @@ height(Tree, H) :- Tree == t, !, H = 0.
 height(Tree, H) :-
     nonvar(Tree), Tree = t(_,_,B,L,R), nonvar(B), lean(B, N),
     height(L, HL), height(R, HR), N =:= HR-HL, H is max(HL,HR)+1.
+lean(<, -1).
+lean(-, 0).
+lean(>, 1).

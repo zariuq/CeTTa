@@ -1,6 +1,7 @@
 :- module(lazy_lists, [lazy_list/2, lazy_list/3, lazy_list_materialize/1, lazy_list_length/2,
                        lazy_get_codes/4, lazy_read_terms/4, lazy_read_lines/4,
-                       lazy_findall/3, lazy_findall/4, lazy_engine_next/4]).
+                       lazy_findall/3, lazy_findall/4, lazy_engine_next/4,
+                       lazy_list_iterator/4]).
 :- autoload(library(error)).
 :- autoload(library(lists), [append/3]).
 :- autoload(library(option), [option/3, select_option/4]).
@@ -69,3 +70,33 @@ lazy_engine_next(Engine, N, Xs, Rest) :-
     (   engine_next(Engine, X) -> Xs = [X|Ys], N1 is N-1, lazy_engine_next(Engine, N1, Ys, Rest)
     ;   Xs = [], Rest = []
     ).
+
+/* :- lazy_list_iterator(Iterator, Next, Get, End). defines a predicate that lazy_list/2 can use. Its
+ * arguments are those of Iterator, how many elements it is to add at most, the list and the open end of
+ * the list. An element is Next after a proof of Get. The list ends where Get fails or End is true. */
+lazy_list_iterator(Iterator, Next, Get, End) :-
+    throw(error(context_error(nodirective, lazy_list_iterator(Iterator, Next, Get, End)), _)).
+
+:- multifile system:term_expansion/2.
+:- dynamic system:term_expansion/2.
+system:term_expansion((:- lazy_list_iterator(Iterator, Next, Get, End)), Clauses) :-
+    lazy_lists:iterator(Iterator, Next, Get, End, Clauses).
+
+iterator(Iterator, Next, Get, End, [(Head :- succ(Before, Count), !, Step), Last]) :-
+    added(Iterator, [Count, List, Rest], Head),
+    added(Iterator, [Before, Others, Rest], Again),
+    Step = ( Get, \+ End -> List = [Next|Others], Again ; List = [], Rest = [] ),
+    general(Iterator, General),
+    added(General, [_, Open, Open], Last).
+
+added(Iterator, _, _) :- var(Iterator), !, instantiation_error(Iterator).
+added(M:Iterator, More, M:Goal) :- !, added(Iterator, More, Goal).
+added(Iterator, More, Goal) :- atom(Iterator), !, compound_name_arguments(Goal, Iterator, More).
+added(Iterator, More, Goal) :-
+    must_be(compound, Iterator), compound_name_arguments(Iterator, Name, First),
+    append(First, More, All), compound_name_arguments(Goal, Name, All).
+
+general(M:Iterator, M:General) :- !, general(Iterator, General).
+general(Iterator, General) :- atom(Iterator), !, General = Iterator.
+general(Iterator, General) :-
+    compound_name_arity(Iterator, Name, Arity), compound_name_arity(General, Name, Arity).

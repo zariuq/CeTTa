@@ -223,8 +223,7 @@ PlValueUse pl_assign(Pl *p, Name op, Atom *const *args) {
         if (linked)
             pl_note_linked(p, NULL, place, linked);
     } else {
-        CettaUnifyPolicy policy = {s->constructors, CETTA_CYCLE_CLOSE, s->equal, &s->marked,
-                                   PL_ORDER_PREFIX, s->fields};
+        CettaUnifyPolicy policy = pl_unification(s, CETTA_CYCLE_CLOSE, s->fields);
         s->replaced += pl_scan_image(p, place->var_id) != NULL;
         if (cetta_unify_replace(&s->search, place, value, &policy) != CETTA_UNIFY_OK)
             pl_exhausted();
@@ -298,26 +297,23 @@ void pl_each_value(Globals *gs, void (*visit)(PlValue *, void *), void *data) {
         visit(&gs->history[i].previous, data);
 }
 
-/* The names are the atoms and the empty list, for which NULL stands. */
-static Term *key_term(Pl *p, Name key) {
-    return key ? atom(p, key) : nil(p);
-}
-/* The operation on the shared store. PL_VALUE_IMAGE leaves the call to an
- * image of it, which refuses the key, and PL_VALUE_NAMES asks for the call
- * for each name. After PL_VALUE_AGAIN the call runs again: the program links a
- * term, which no text had shown, and the variables get their ages first. */
+/* The names are the atoms and the empty list, for which NULL stands.
+ * PL_VALUE_NAMES asks for the call for each name. After PL_VALUE_AGAIN the call
+ * runs again: the program links a term, which no text had shown, and the
+ * variables get their ages first. */
 PlValueUse pl_global_operation(Pl *p, Name op, unsigned arity, Atom *const *args) {
     Scan *s = p->run.scan;
     const Atom *key = pl_scan_resolve(p, args[0]);
     bool write = *op == 'b' ? op[2] == 's' : op[3] == 's' || op[3] == 'l';
-    if (key->kind != ATOM_SYMBOL && !cetta_term_is_nil(key, s->constructors)) {
-        if (key->kind != ATOM_VAR || *op != 'n' || op[3] != 'c')
-            return PL_VALUE_IMAGE;
-        return PL_VALUE_NAMES;
-    }
-    Name name = key->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, key->sym_id) : NULL;
     p->context = op;
     p->context_arity = arity;
+    if (key->kind != ATOM_SYMBOL && !cetta_term_is_nil(key, s->constructors)) {
+        if (key->kind == ATOM_VAR && *op == 'n' && op[3] == 'c')
+            return PL_VALUE_NAMES;
+        pl_atom_type(p, "atom", args[0]);
+        return PL_VALUE_FAILS;
+    }
+    Name name = key->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, key->sym_id) : NULL;
     if (write && op[3] == 'l' && !pl_assigns(p)) {
         pl_note_linking(p);
         return PL_VALUE_AGAIN;
@@ -355,23 +351,20 @@ PlValueUse pl_global_operation(Pl *p, Name op, unsigned arity, Atom *const *args
             delete_value(p->globals, entry);
         return PL_VALUE_HOLDS;
     }
-    if (!entry) {
-        if (op[3] != 'c')
-            pl_error(p, "existence_error", "variable", key_term(p, name));
-        return PL_VALUE_FAILS;
-    }
-    return meet(s, args[1], value_atom(p, &entry->value), CETTA_CYCLE_CLOSE) ? PL_VALUE_HOLDS
+    if (!entry)
+        return PL_VALUE_MISSING;
+    return meet(p, args[1], value_atom(p, &entry->value)) ? PL_VALUE_HOLDS
                                                                             : PL_VALUE_FAILS;
 }
 
-/* What the operation above leaves to an image: the names in turn, and the
- * calls whose key is none. */
-bool pl_global_builtin(Pl *p, Term *call, Goal *goal) {
-    if (!has(call, "$global", 1))
-        return pl_type(p, "atom", arg(call, 0));
-    Rows names = {0};
+/* '$global'(-Name): those that have a value. */
+bool pl_global_names(Pl *p, const PlCall *call) {
+    Scan *s = p->run.scan;
+    PlAnswers found = {0};
     for (Global *g = p->globals ? p->globals->names : NULL; g; g = g->next)
         if (g->value.kind)
-            pl_add_row(p, &names, key_term(p, g->name), NULL, NULL);
-    return pl_rows(goal, names);
+            pl_answer(p, call, &found, g->name ? pl_symbol_atom(p, g->name)
+                                               : cetta_term_nil(&s->terms, s->constructors),
+                      NULL, NULL);
+    return pl_answers(p, call, &found);
 }

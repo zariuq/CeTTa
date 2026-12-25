@@ -142,53 +142,57 @@ typedef struct PlTableJoin {
 
 /* Index positions form the answer key. A single output can carry any
  * product lattice by supplying an ordinary ternary join predicate. */
-static bool output_mode(Pl *p, Term *spec, Name module, Join *join) {
-    for (unsigned i = 0; i < pl_arity(spec); ++i) {
-        Term *t = arg(spec, i);
-        if (pl_tag(t) == VARIABLE || has(t, "index", 0) || has(t, "+", 0))
+static bool output_mode(Pl *p, Atom *spec, Name module, Join *join) {
+    for (unsigned i = 0; i + 1 < spec->expr.len; ++i) {
+        Atom *t = pl_part(p, spec, i);
+        if (t->kind == ATOM_VAR || pl_has(t, "index", 0) || pl_has(t, "+", 0))
             continue;
         if (join->column)
-            return pl_domain(p, "table_mode", spec);
+            return pl_atom_domain(p, "table_mode", spec);
         join->column = i + 1;
-        if (has(t, "min", 0))
+        if (pl_has(t, "min", 0))
             join->kind = MINIMUM;
-        else if (has(t, "max", 0))
+        else if (pl_has(t, "max", 0))
             join->kind = MAXIMUM;
-        else if (has(t, "first", 0) || has(t, "-", 0))
+        else if (pl_has(t, "first", 0) || pl_has(t, "-", 0))
             join->kind = FIRST_VALUE;
-        else if (has(t, "lattice", 1)) {
+        else if (pl_has(t, "lattice", 1)) {
             join->kind = USER_JOIN;
             join->module = module;
-            Term *fn = pl_strip_module(p, arg(t, 0), &join->module);
-            if (!fn) return false;
-            if (has(fn, "/", 2)) {
-                if (pl_tag(arg(fn, 1)) != INTEGER || pl_i64(arg(fn, 1)) != 3)
-                    return pl_domain(p, "table_mode", t);
-                fn = arg(fn, 0);
+            Atom *fn = pl_unqualified(p, pl_part(p, t, 0), "atom", &join->module);
+            if (!fn)
+                return false;
+            unsigned arity = 0;
+            bool named = pl_has(fn, "/", 2);
+            if (named) {
+                Atom *n = pl_part(p, fn, 1);
+                if (!pl_is_int64(n) || n->ground.ival != 3)
+                    return pl_atom_domain(p, "table_mode", t);
+                fn = pl_part(p, fn, 0);
             }
-            if (!is_atom(fn) && !(pl_tag(fn) == FUNCTOR && pl_arity(fn) == 3))
-                return pl_domain(p, "table_mode", t);
-            join->predicate = pl_name(fn);
+            join->predicate = pl_called(p, fn, &arity);
+            if (!join->predicate || (arity && arity != 3))
+                return pl_atom_domain(p, "table_mode", t);
         } else
-            return pl_domain(p, "table_mode", t);
+            return pl_atom_domain(p, "table_mode", t);
     }
     return true;
 }
 
-static bool declare(Pl *p, Term *spec, Name module, bool enabled) {
+static bool declare(Pl *p, Atom *spec, Name module, bool enabled) {
     Join join = {0};
-    if (enabled && pl_tag(spec) == FUNCTOR && pl_arity(spec) &&
-        !has(spec, "/", 2) && !has(spec, "//", 2)) {
+    unsigned arity = 0;
+    Name name = enabled ? pl_called(p, spec, &arity) : NULL;
+    if (name && arity && !pl_has(spec, "/", 2) && !pl_has(spec, "//", 2)) {
         if (!output_mode(p, spec, module, &join))
             return false;
-        spec = pl_indicator(p, pl_name(spec), pl_arity(spec));
+        spec = pl_indicator_atom(p, name, arity);
     }
-    Term *pi = module ? binary(p, ":", atom(p, module), spec) : spec;
-    Pred *pred = pl_by_indicator(p, pi, enabled);
+    Pred *pred = pl_effective_pred(pl_indicated(p, module, spec, enabled));
     if (!pred)
         return !p->error && !enabled;
     if (p->run.producer)
-        return pl_permission(p, "modify", "active_table", pi);
+        return pl_atom_permission(p, "modify", "active_table", pl_owner_atom(p, pred));
     Join *selected = join.column ? pl_raw(&p->db, sizeof(*selected)) : NULL;
     if (selected) *selected = join;
     if (pred->tabled)
@@ -198,11 +202,11 @@ static bool declare(Pl *p, Term *spec, Name module, bool enabled) {
     pred->join = selected;
     return true;
 }
-bool pl_table_declare(Pl *p, Term *spec, bool enabled) {
-    PlDeclared *open = pl_declared(p, spec, NULL);
+bool pl_table_declare(Pl *p, Atom *spec, Name module, bool enabled) {
+    PlDeclared *open = pl_declared(p, spec, module);
     while (pl_next_declared(p, &open)) {
-        if (has(open->part, "as", 2) && has(arg(open->part, 1), "variant", 0)) {
-            open->part = arg(open->part, 0);
+        if (pl_has(open->part, "as", 2) && pl_has(pl_part(p, open->part, 1), "variant", 0)) {
+            open->part = pl_part(p, open->part, 0);
             continue;
         }
         if (!declare(p, open->part, open->module, enabled))
@@ -210,6 +214,12 @@ bool pl_table_declare(Pl *p, Term *spec, bool enabled) {
         open = open->next;
     }
     return !p->error;
+}
+
+/* table/1, untable/1 and abolish_all_tables/0 */
+bool pl_table(Pl *p, const PlCall *call) {
+    return call->signature->arity ? pl_table_declare(p, call->args[0], NULL, call->signature->variant)
+                                  : pl_tables_clear(p);
 }
 
 static Tuple *append(Arena *a, Relation *set, Atom *image, Pred *pred) {
@@ -379,7 +389,7 @@ static bool start_join(Pl *p, Goal *g, Join *join, Atom *old, Atom *image) {
     Goal *save = pl_goal(p, TABLE_JOIN, NULL, g->handler, cut);
     Goal *commit = pl_goal(p, COMMIT, save, g->handler, cut);
     Atom *packet = pl_capture_term(p, binary(p, "-", call, row), &p->run.scan->terms);
-    if (!packet || packet->kind != ATOM_EXPR)
+    if (packet->kind != ATOM_EXPR)
         return pl_error(p, "representation_error", "cyclic_term", NULL);
     packet = pl_fresh_image(p, packet);
     save->capture = packet->expr.elems[2];
@@ -474,8 +484,7 @@ static bool replay(Pl *p, Goal *g, Table *e, uint32_t i, uint32_t end) {
         next->table.end = end;
         pl_choice(p, next);
     }
-    return meet(p->run.scan, g->table.call, pl_fresh_image(p, e->answers.items[i].tuple),
-                CETTA_CYCLE_CLOSE);
+    return meet(p, g->table.call, pl_fresh_image(p, e->answers.items[i].tuple));
 }
 
 void pl_retain_table(Table *e, Arena *pool) {

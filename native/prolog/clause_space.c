@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdatomic.h>
-#include "internal.h"
+#include "activation.h"
 #include "atoms.h"
 #include "space.h"
 #include "space_marks.h"
@@ -188,6 +188,10 @@ static AtomId store_term(Pl *p, Term *root, PlMap *seen) {
             return result;
     }
 }
+static SymbolId neck_symbol(Pl *p, const Clause *c) {
+    return c->neck == PL_UNIFIES ? p->space->rule
+                                 : pl_name_symbol(p, intern(p, pl_neck_names[c->neck]));
+}
 /* Structural references have a lifetime, but no portable scalar
  * encoding. Store their whole containing expression through the
  * universe's owned-value path. Head and body still share one frame. */
@@ -206,7 +210,7 @@ static AtomId retained_syntax(Pl *p, Clause *c, bool full) {
         Atom *body = pl_frame_atom(p, a, c->body, f);
         if (!term || !body)
             pl_exhausted();
-        term = atom_expr3(a, atom_symbol_id(a, p->space->rule), term, body);
+        term = atom_expr3(a, atom_symbol_id(a, neck_symbol(p, c)), term, body);
     }
     AtomId id =
         checked(term_universe_store_atom_id(cetta_term_domain_universe(p->domain), NULL, term));
@@ -229,32 +233,29 @@ static AtomId head_id(Pl *p, Clause *c) {
         AtomId head = tu_child(u, space_get_atom_id_at64(&s->log, at), 1);
         return c->owner->module ? tu_child(u, head, 2) : head;
     }
-    if (c->syntax)
-        return checked(term_universe_store_atom_id(u, NULL, c->syntax));
     ArenaMark mark = arena_mark(&p->scratch);
     PlMap seen = {0};
     AtomId id = store_term(p, c->head, &seen);
     arena_reset(&p->scratch, mark);
     return id;
 }
+/* The head of a clause that has no variables in it. It stays with the
+ * occurrence that owns it. Never install a reference from an old epoch into a
+ * new one: there it goes to DST. */
 Atom *pl_clause_head(Pl *p, Clause *c, Arena *dst) {
-    if (c->syntax)
-        return c->syntax;
-    if (!c->slots) {
-        /* Cache a short closed expression with the occurrence that owns
-         * it. Never install a reference from an old epoch into a new one. */
-        bool active = !c->owner->dynamic || p->borrowed_epoch == p->clauses->epoch;
-        Arena *pool = !active ? dst : c->owner->dynamic ? &p->clauses->arena : &p->db;
-        ArenaMark begin = arena_mark(pool);
-        Atom *direct = pl_ground_view(pool, c->head);
-        if (direct) {
-            if (active)
-                c->syntax = direct;
-            return direct;
-        }
-        arena_reset(pool, begin);
-    }
-    return term_universe_copy_atom(cetta_term_domain_universe(p->domain), dst, head_id(p, c));
+    Atom *head = pl_kept_atom(c->head);
+    if (head)
+        return head;
+    if (c->owner->dynamic && p->borrowed_epoch != p->clauses->epoch)
+        return pl_frame_atom(p, dst, c->head, &(PlFrame){0});
+    Arena *home = c->owner->dynamic ? &p->clauses->arena : &p->db;
+    size_t before = home->live_bytes;
+    head = pl_closed_atom(p, home, c->head);
+    size_t grown = home->live_bytes - before;
+    c->bytes += grown;
+    if (c->died != UINT64_MAX)
+        p->retired_bytes += grown;
+    return head;
 }
 static AtomId syntax(Pl *p, Clause *c) {
     if (c->has_reference)
@@ -262,10 +263,8 @@ static AtomId syntax(Pl *p, Clause *c) {
     ArenaMark mark = arena_mark(&p->scratch);
     TermUniverse *u = cetta_term_domain_universe(p->domain);
     PlMap seen = {0};
-    AtomId rule[] = {checked(tu_intern_symbol(u, p->space->rule)),
-                     c->syntax ? checked(term_universe_store_atom_id(u, NULL, c->syntax))
-                               : store_term(p, c->head, &seen),
-                     store_term(p, c->body, &seen)};
+    AtomId rule[] = {checked(tu_intern_symbol(u, neck_symbol(p, c))),
+                     store_term(p, c->head, &seen), store_term(p, c->body, &seen)};
     if (c->owner->module) {
         AtomId qualified[] = {symbol(p, intern(p, ":")), symbol(p, c->owner->module), rule[1]};
         rule[1] = checked(tu_expr_from_ids(u, qualified, 3));
@@ -411,9 +410,7 @@ uint64_t pl_space_identity(Pl *p) {
  * API. Its lexical form is opaque. It can be copied into an answer
  * or another clause without keeping a clause arena or session alive. */
 typedef struct {
-    const CettaStructuralClass *type;
-    atomic_size_t holds;
-    PlClauseRef ref;
+    PlOpaque is; /* its number is the birth of the clause */
     /* Only the originating session can inspect these fields. The
      * predicate and source site live in that session's dictionary,
      * independent of the lifetime of the executable clause. */
@@ -423,25 +420,43 @@ typedef struct {
     size_t bytes;
     bool fact;
 } Reference;
-static void ref_retain(void *v) {
-    atomic_fetch_add_explicit(&((Reference *)v)->holds, 1, memory_order_relaxed);
+void pl_opaque_retain(void *v) {
+    atomic_fetch_add_explicit(&((PlOpaque *)v)->holds, 1, memory_order_relaxed);
 }
-static void ref_release(void *v) {
-    if (atomic_fetch_sub_explicit(&((Reference *)v)->holds, 1, memory_order_acq_rel) == 1)
+bool pl_opaque_let_go(void *v) {
+    return atomic_fetch_sub_explicit(&((PlOpaque *)v)->holds, 1, memory_order_acq_rel) == 1;
+}
+void pl_opaque_release(void *v) {
+    if (pl_opaque_let_go(v))
         free(v);
 }
-static int ref_compare(const void *x, const void *y) {
-    PlClauseRef a = ((const Reference *)x)->ref, b = ((const Reference *)y)->ref;
-    if (a.space != b.space)
-        return a.space < b.space ? -1 : 1;
-    return (a.birth > b.birth) - (a.birth < b.birth);
+int pl_opaque_order(const void *x, const void *y) {
+    const PlOpaque *a = x, *b = y;
+    if (a->space != b->space)
+        return a->space < b->space ? -1 : 1;
+    return (a->id > b->id) - (a->id < b->id);
 }
-static bool ref_equal(const void *x, const void *y) {
-    return ref_compare(x, y) == 0;
+bool pl_opaque_equal(const void *x, const void *y) {
+    return pl_opaque_order(x, y) == 0;
 }
-static uint64_t ref_hash(const void *x) {
-    PlClauseRef r = ((const Reference *)x)->ref;
-    return r.space * UINT64_C(0x9e3779b97f4a7c15) + r.birth;
+uint64_t pl_opaque_hash(const void *x) {
+    const PlOpaque *a = x;
+    return a->space * UINT64_C(0x9e3779b97f4a7c15) + a->id;
+}
+Atom *pl_opaque_atom(Pl *p, Arena *arena, const CettaStructuralClass *type, size_t size,
+                     uint64_t id) {
+    PlOpaque *x = calloc(1, size);
+    if (!x)
+        pl_exhausted();
+    x->type = type;
+    x->space = pl_space_identity(p);
+    x->id = id;
+    atomic_init(&x->holds, 1);
+    Atom *a = atom_structural(arena, x);
+    pl_opaque_release(x);
+    if (!a)
+        pl_exhausted();
+    return a;
 }
 /* A record is a clause of the library that keeps them. */
 static size_t ref_display(const void *x, char *out, size_t cap) {
@@ -449,7 +464,7 @@ static size_t ref_display(const void *x, char *out, size_t cap) {
     bool record = r->owner && r->owner->module && !strcmp(r->owner->module, "system_database") &&
                   !strcmp(r->owner->name, "record");
     return (size_t)snprintf(out, cap, "<%s>(0x%" PRIx64 ")", record ? "record" : "clause",
-                            r->ref.birth);
+                            r->is.id);
 }
 static Atom *ref_inspect(const void *x, Arena *arena) {
     (void)x;
@@ -460,23 +475,18 @@ static size_t ref_bytes(const void *x) {
     return sizeof(Reference);
 }
 static const CettaStructuralClass reference_type = {"PrologClauseReference",
-                                                    ref_retain,
-                                                    ref_release,
-                                                    ref_equal,
-                                                    ref_compare,
-                                                    ref_hash,
+                                                    pl_opaque_retain,
+                                                    pl_opaque_release,
+                                                    pl_opaque_equal,
+                                                    pl_opaque_order,
+                                                    pl_opaque_hash,
                                                     ref_display,
                                                     ref_inspect,
                                                     ref_bytes};
-Name pl_reference_text(const Atom *a, char text[40]) {
-    ref_display(a->ground.ptr, text, 40);
-    return text;
-}
 bool pl_is_reference(const Atom *a) {
     return atom_is_structural(a) && cetta_structural_class(a->ground.ptr) == &reference_type;
 }
 static void describe(Pl *p, Reference *ref, const Clause *c) {
-    ref->ref = (PlClauseRef){pl_space_identity(p), c->born};
     ref->owner = c->owner;
     ref->source = c->source;
     ref->context = c->context;
@@ -484,19 +494,10 @@ static void describe(Pl *p, Reference *ref, const Clause *c) {
     ref->fact = c->code == &p->fact;
 }
 Atom *pl_reference_atom(Pl *p, Arena *arena, const Clause *c) {
-    Reference *r = malloc(sizeof(*r));
-    if (!r)
-        pl_exhausted();
-    r->type = &reference_type;
-    atomic_init(&r->holds, 1);
+    Atom *a = pl_opaque_atom(p, arena, &reference_type, sizeof(Reference),
+                             c ? c->born : p->generation + 1);
     if (c)
-        describe(p, r, c);
-    else
-        r->ref = (PlClauseRef){pl_space_identity(p), p->generation + 1};
-    Atom *a = atom_structural(arena, r);
-    ref_release(r);
-    if (!a)
-        pl_exhausted();
+        describe(p, a->ground.ptr, c);
     return a;
 }
 Term *pl_reference(Pl *p, const Clause *c) {
@@ -505,7 +506,7 @@ Term *pl_reference(Pl *p, const Clause *c) {
 void pl_reference_published(Pl *p, Atom *reference) {
     Reference *ref = reference->ground.ptr;
     const Clause *c = p->space->latest;
-    assert(c && c->born == ref->ref.birth);
+    assert(c && c->born == ref->is.id);
     describe(p, ref, c);
 }
 Clause *pl_dereference(Pl *p, Term *x) {
@@ -515,57 +516,72 @@ Clause *pl_dereference(Pl *p, Term *x) {
     return NULL;
 }
 Clause *pl_referenced(Pl *p, const Atom *reference) {
-    PlClauseRef ref = ((Reference *)reference->ground.ptr)->ref;
-    if (ref.space != pl_space_identity(p))
+    const PlOpaque *ref = reference->ground.ptr;
+    if (ref->space != pl_space_identity(p))
         return NULL;
-    Clause *c = pl_live(p, ref.birth);
+    Clause *c = pl_live(p, ref->id);
     if (c && c->died != UINT64_MAX)
         return NULL;
     if (c && c->owner->dynamic)
         p->borrowed_epoch = p->clauses->epoch;
     return c;
 }
-bool pl_clause_property(Pl *p, Goal *g, Term *term, Term *property) {
-    bool any = pl_tag(property) == VARIABLE;
-    if (!any && !has(property, "line_count", 1) && !has(property, "file", 1) &&
-        !has(property, "source", 1) && !has(property, "size", 1) && !has(property, "fact", 0) &&
-        !has(property, "erased", 0) && !has(property, "predicate", 1) && !has(property, "module", 1))
-        return false;
-    if (pl_tag(term) == VARIABLE)
+/* '$clause_neck'(+Reference, -Neck) */
+bool pl_clause_neck(Pl *p, const PlCall *call) {
+    Atom *ref = pl_value(p, call->args[0]);
+    if (!pl_is_reference(ref))
+        return pl_atom_type(p, "db_reference", ref);
+    const Clause *c = pl_referenced(p, ref);
+    return c && meet(p, call->args[1], pl_symbol_atom(p, pl_neck_names[c->neck]));
+}
+/* clause_property(+Reference, ?Property) */
+bool pl_clause_property(Pl *p, const PlCall *call) {
+    enum { LINE_COUNT, SOURCE_FILE, UNIT, SIZE, FACT, ERASED, PREDICATE, MODULE, PROPERTIES };
+    static const PlSignature names[PROPERTIES] = {{"line_count", 1}, {"file", 1}, {"source", 1},
+                                                  {"size", 1}, {"fact", 0}, {"erased", 0},
+                                                  {"predicate", 1}, {"module", 1}};
+    Atom *ref = pl_value(p, call->args[0]), *wanted = pl_value(p, call->args[1]);
+    unsigned first = 0, end = PROPERTIES;
+    if (wanted->kind != ATOM_VAR) {
+        while (first < end && !pl_has(wanted, names[first].name, names[first].arity))
+            first++;
+        if (first == end)
+            return false;
+        end = first + 1;
+    }
+    if (ref->kind == ATOM_VAR)
         return pl_instantiation(p);
-    if (pl_tag(term) != PL_OPAQUE || !pl_is_reference(pl_leaf_atom(term)))
-        return pl_type(p, "db_reference", term);
-    const Reference *r = pl_leaf_atom(term)->ground.ptr;
-    if (r->ref.space != pl_space_identity(p))
+    if (!pl_is_reference(ref))
+        return pl_atom_type(p, "db_reference", ref);
+    const Reference *r = ref->ground.ptr;
+    if (r->is.space != pl_space_identity(p))
         return false;
-    Rows rows = {0};
-    if (r->source) {
-        if (any || has(property, "line_count", 1))
-            pl_add_row(p, &rows, term, unary(p, "line_count", integer(p, r->source->line)), NULL);
-        if (any || has(property, "file", 1))
-            pl_add_row(p, &rows, term, unary(p, "file", atom(p, r->source->file)), NULL);
-        if (any || has(property, "source", 1))
-            pl_add_row(p, &rows, term, unary(p, "source", atom(p, r->source->unit)), NULL);
+    PlAnswers found = {0};
+    for (unsigned i = first; i < end; i++) {
+        Atom *value = NULL;
+        switch (i) {
+        case LINE_COUNT: value = r->source ? pl_integer_atom(p, r->source->line) : NULL; break;
+        case SOURCE_FILE: value = r->source ? pl_symbol_atom(p, r->source->file) : NULL; break;
+        case UNIT: value = r->source ? pl_symbol_atom(p, r->source->unit) : NULL; break;
+        case SIZE: value = pl_integer_atom(p, (int64_t)r->bytes); break;
+        case FACT: value = r->fact ? pl_symbol_atom(p, "fact") : NULL; break;
+        case ERASED: {
+            const Clause *live = pl_live(p, r->is.id);
+            value = !live || live->died != UINT64_MAX ? pl_symbol_atom(p, "erased") : NULL;
+            break;
+        }
+        case PREDICATE:
+            value = pl_owner_atom(p, r->owner);
+            if (!r->owner->module)
+                value = pl_term(p, ":", pl_symbol_atom(p, "user"), value);
+            break;
+        case MODULE: value = pl_symbol_atom(p, r->context ? r->context : "user"); break;
+        }
+        if (value)
+            pl_answer(p, call, &found, NULL,
+                      names[i].arity ? pl_term(p, names[i].name, value) : value, NULL);
     }
-    if (any || has(property, "size", 1))
-        pl_add_row(p, &rows, term, unary(p, "size", integer(p, r->bytes)), NULL);
-    if (r->fact && (any || has(property, "fact", 0)))
-        pl_add_row(p, &rows, term, atom(p, "fact"), NULL);
-    if (any || has(property, "erased", 0)) {
-        Clause *live = pl_live(p, r->ref.birth);
-        if (!live || live->died != UINT64_MAX)
-            pl_add_row(p, &rows, term, atom(p, "erased"), NULL);
-    }
-    if (any || has(property, "predicate", 1)) {
-        Term *id = pl_owner_indicator(p, r->owner);
-        if (!r->owner->module)
-            id = binary(p, ":", atom(p, "user"), id);
-        pl_add_row(p, &rows, term, unary(p, "predicate", id), NULL);
-    }
-    if (any || has(property, "module", 1))
-        pl_add_row(p, &rows, term,
-                   unary(p, "module", atom(p, r->context ? r->context : "user")), NULL);
-    return pl_rows(g, rows);
+    return pl_answers(p, call, &found);
 }
 bool cetta_prolog_erase(Pl *p, PlClauseRef ref) {
     if (!p || p->halt || ref.space != pl_space_identity(p))
@@ -605,7 +621,7 @@ static bool synchronize(Pl *p) {
 }
 static bool visible(PlSpace *s, uint32_t slot, PlClauseAccess access) {
     Clause *c = s->positions[slot].compiled;
-    return !c->hidden && (access == PL_PROGRAM_CLAUSES || c->owner->dynamic);
+    return !c->hidden && !c->initial && (access == PL_PROGRAM_CLAUSES || c->owner->dynamic);
 }
 
 /* Order the pinned occurrences by the end requested at insertion. A

@@ -1,6 +1,4 @@
-:- module(system_locales, [
-    current_locale/1, set_locale/1, locale_create/3, locale_destroy/1, locale_property/2
-]).
+:- module(system_locales, [locale_create/3, locale_property/2]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 
@@ -8,16 +6,13 @@
  * the term '$locale'(Point, Separator, Groups): the decimal point, what goes
  * between the groups of digits before it, and the size of each group from the
  * right. The last size can be repeat(Size). */
-current_locale(Locale) :- '$host_service'(current_locale(Locale)).
-set_locale(Locale) :- '$host_service'(set_locale(Locale)).
-locale_destroy(Locale) :- '$host_service'(locale_destroy(Locale)).
 
 /* Default is a locale or what the system calls one. */
 locale_create(Locale, Default, Options) :-
-    '$host_service'(locale_parts(Default, Parts)),
+    '$locale_parts'(Default, Parts),
     must_be(list, Options),
     changed(Options, Parts, New, [], Alias),
-    '$host_service'(locale_create(New, Alias, Created)),
+    '$locale_create'(New, Alias, Created),
     Locale = Created.
 
 changed([], Parts, Parts, Alias, Alias).
@@ -36,12 +31,12 @@ change(_, _, Parts, Parts, Alias, Alias).
 
 locale_property(Locale, Property) :-
     ( var(Property) -> true ; known(Property) ),
-    '$host_service'(locale_names(Names)),
+    '$locale_names'(Names),
     (   var(Locale) -> member(Locale, Names)
     ;   Locale = '$locale'(_,_,_) -> true
     ;   memberchk(Locale, [current_locale|Names])
     ),
-    '$host_service'(locale_parts(Locale, Parts)),
+    '$locale_parts'(Locale, Parts),
     property(Property, Locale, Names, Parts).
 
 known(Property) :-

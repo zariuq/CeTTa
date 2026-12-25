@@ -52,7 +52,7 @@ randseq(K, N, List) :- randset(K, N, Set), random_permutation(Set, List).
 /* K different numbers of 1..N in their order. A few are drawn until there
  * are enough, many are chosen on the way from 1 to N. */
 randset(K, N, Set) :-
-    must_be(nonneg, K), K =< N,
+    must_be(nonneg, K), K =< N, must_be(integer, N),
     ( 4*K < N -> draw(K, N, [], Set) ; walk(K, N, 1, Set) ).
 draw(Missing, N, Set0, Set) :-
     (   Missing =:= 0 -> Set = Set0

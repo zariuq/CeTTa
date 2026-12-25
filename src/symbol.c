@@ -324,13 +324,13 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
             uint32_t chunk = id >> SYMBOL_ENTRY_CHUNK_BITS;
             bool new_chunk = st->entry_chunks[chunk] == NULL;
             if (!symbol_table_ensure_entry_chunk(st, id)) return SYMBOL_ID_NONE;
-            char *copy = symbol_spelling_alloc(st, (size_t)len + 1);
+            char *copy = symbol_spelling_alloc(st, cetta_text_room(len));
             if (!copy) {
                 if (new_chunk) { free(st->entry_chunks[chunk]); st->entry_chunks[chunk] = NULL; }
                 return SYMBOL_ID_NONE;
             }
             memcpy(copy, bytes, len);
-            copy[len] = '\0';
+            cetta_text_end(copy, len);
 
             SymbolEntry *sym = symbol_table_entry_mut(st, id);
             sym->bytes = copy;

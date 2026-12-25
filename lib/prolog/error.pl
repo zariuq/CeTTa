@@ -5,6 +5,10 @@
                   is_list_or_partial_list/1]).
 :- multifile has_type/2.
 
+/* library(sandbox) asks what it may believe of a predicate that it cannot look into. */
+:- multifile sandbox:safe_meta/2.
+sandbox:safe_meta(Goal, Called) :- '$safe_meta'(Goal, Called).
+
 instantiation_error(_) :- throw(error(instantiation_error, _)).
 uninstantiation_error(X) :- throw(error(uninstantiation_error(X), _)).
 type_error(Type, X) :- throw(error(type_error(Type, X), _)).

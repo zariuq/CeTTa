@@ -15,6 +15,12 @@ user:message_hook(T, K, _) :- hooked, assertz(seen(K, T)).
 
 lines(T, S) :-
     phrase(prolog:translate_message(T), L), with_output_to(string(S), print_message_lines(current_output, 'P ', L)).
+% The first line that says something about W.
+about(T, W, L) :-
+    lines(T, S), split_string(S, "\n", " ", Ls), member(L, Ls), sub_string(L, _, _, _, W), !.
+greeted(1).
+greeted(1, 2).
+chosen_by_rules(X) => X = 1.
 shown(L, S) :- with_output_to(string(S), print_message_lines(current_output, '', L)).
 shown(P, L, S) :- with_output_to(string(S), print_message_lines(current_output, P, L)).
 caught(G, Seen) :-
@@ -60,6 +66,52 @@ law(lines(error(timeout_error(read, s), _), S), S, ["P Timeout in read from s\n"
 law(lines(unhandled_exception(ball), S), S, ["P Unhandled exception: Unknown message: ball\n"]).
 law(lines(goal_failed(directive, user:p), S), S, ["P Goal (directive) failed: user:p\n"]).
 
+% Who calls a predicate that does not exist may have meant another one.
+law(lines(error(existence_error(procedure, not_at_all_here/1), _), S), S,
+    ["P Unknown procedure: not_at_all_here/1\n"]).
+law(lines(error(existence_error(procedure, greeted/3), _), S), S,
+    ["P Unknown procedure: greeted/3\nP   However, there are definitions for:\n\c
+     P         greeted/1 [user]\nP         greeted/2 [user]\n"]).
+law(lines(error(existence_error(procedure, greted/1), _), S), S,
+    ["P Unknown procedure: greted/1\nP   However, there are definitions for:\n\c
+     P         greeted/1 [user]\nP         greeted/2 [user]\n"]).
+law(about(error(existence_error(procedure, elsewhere:greeted/3), _), "greeted/2", L), L,
+    ["P         greeted/2 [user]"]).
+law(about(error(existence_error(procedure, atom_lenght/2), _), "atom_length", L), L,
+    ["P         atom_length/2 [ISO]"]).
+law(about(error(existence_error(procedure, nb_setvall/2), _), "nb_setval/2", L), L,
+    ["P         nb_setval/2 [built-in]"]).
+law((append([], [], _), about(error(existence_error(procedure, append/7), _), "append/3", L)), L,
+    ["P         append/3 [library(lists)]"]).
+law(about(error(existence_error(procedure, (?-)/1), _), "is the", L), L, ["P   ?- is the Prolog prompt"]).
+law(about(error(existence_error(procedure, (:-)/2), _), "must", L), L,
+    ["P   Rules must be loaded from a file"]).
+law(about(error(existence_error(procedure, m:(^)/2), _), "2nd", L), L,
+    ["P   ^/2 can only appear as the 2nd argument of setof/3 and bagof/3"]).
+law(lines(error(existence_error(procedure, greeted), _), S), S, ["P procedure `greeted' does not exist\n"]).
+law(lines(error(existence_error(procedure, greeted//1), _), S), S,
+    ["P procedure `greeted//1' does not exist\n"]).
+
+law(lines(error(permission_error(assert, procedure, chosen_by_rules/1), _), S), S,
+    ["P chosen_by_rules/1: an SSU (Head => Body) predicate cannot have normal Prolog clauses\n"]).
+law(lines(error(permission_error(assert, procedure, greeted/1), _), S), S,
+    ["P No permission to assert procedure `greeted/1'\n"]).
+law((about(error(permission_error(modify, static_procedure, greeted/1), _), "Defined at", L),
+     sub_string(L, _, _, _, "messages.pl:")), x, [x]).
+law(lines(error(permission_error(import_into(m), procedure, greeted/1), context(import/1, 'name clash')), S), S,
+    ["P import/1: No permission to import greeted/1 into m (name clash)\n"]).
+law(lines(error(permission_error(import_into(m), procedure, greeted/1), context(import/1, already_from(n))), S), S,
+    ["P import/1: No permission to import greeted/1 into m (already imported from n)\n"]).
+law(lines(error(loop_error(mine(x)), file_search([mine=mine(a), mine=mine(a)])), S), S,
+    ["P File search: too many levels of indirections on: mine(x)\nP     Used alias expansions:\n\c
+     P         file_search_path(mine, mine(a))\nP         file_search_path(mine, mine(a))\n"]).
+law(lines(unwind(abort), S), S, ["P Execution Aborted\n"]).
+law(lines(unwind(other), S), S, ["P Unknown \"unwind\" exception: other\n"]).
+law(lines(unhandled_exception(unwind(other)), S), S,
+    ["P Unhandled exception: Unknown \"unwind\" exception: other\n"]).
+law(lines(no_exported_op(m, op(700, xfx, =>>)), S), S,
+    ["P Operator m:op(700,xfx,=>>) is not exported (still defined)\n"]).
+
 law(caught(print_message(error, plain), L), L, [[error-plain]]).
 law(caught(print_message(silent, plain), L), L, [[silent-plain]]).
 law(caught(print_message(informational, format("a", [])), L), L, [[informational-format("a", [])]]).
@@ -78,5 +130,33 @@ law((assertz((user:message_property(error, prefix('>> ')))), shown(kind(error), 
 law((assertz((user:message_property(my_kind, prefix('~NM: ')))), shown(kind(my_kind), [a, nl, b, nl], S),
      retractall(user:message_property(_, _))), S,
     ["M: a\nM: b\n"]).
+
+% The parts that a program or a library builds its own messages of.
+:- multifile prolog:error_message//1, prolog:message_location//1.
+prolog:error_message(own_error(X)) --> ['Own error ~w'-[X]].
+prolog:message_location(own_place(X)) --> ['At ~w: '-[X]].
+place(X, L) :- once(phrase('$messages':swi_location(X), L)).
+formal(X, L) :- once(phrase('$messages':term_message(X), L)).
+law(place(file(f, 1, 2, 3), L), L, [[url(f:1:3), ': ']]).
+law(place(file(f, 1, -1, _), L), L, [[url(f:1), ': ']]).
+law(place(stream(s, 1, 2, 3), L), L, [['Stream ~w:~d:~d '-[s, 1, 3]]]).
+law(place(context(m:foo/1, _), L), L, [[ansi(code, '~q', [m:foo/1]), ': ']]).
+law(place(context(system:atom_length/2, _), L), L, [[ansi(code, '~q', [atom_length/2]), ': ']]).
+law(place(own_place(1), L), L, [['At ~w: '-[1]]]).
+law((member(X, [_, foo, f:1, file(f, 1), string("a", 1)]), place(X, L)), L, [[], [], [], [], []]).
+law(formal(own_error(1), L), L, [['Own error ~w'-[1]]]).
+law(formal(format("x~w", [1]), L), L, [["x~w"-[1]]]).
+law((formal(type_error(integer, a), L), shown(L, S)), S, ["Type error: `integer' expected, found `a' (an atom)\n"]).
+law((member(X, [foo, [], greeting(1), error(foo, _)]), formal(X, L)), L-X,
+    [['Unknown error term: ~p'-[foo]]-foo, ['Unknown error term: ~p'-[[]]]-[],
+     ['Unknown error term: ~p'-[greeting(1)]]-greeting(1), ['Unknown error term: ~p'-[error(foo, A)]]-error(foo, A)]).
+law(phrase('$messages':prolog_message(goal_failed(directive, user:x)), L), L, [['Goal (~w) failed: ~p'-[directive, user:x]]]).
+law((member(X, [foo, greeting(1), format(a, []), error(type_error(integer, a), _), unwind(abort)]),
+     phrase('$messages':prolog_message(X), _)), x, []).
+law(lines(decl_no_effect(hash(user:here/1)), S), S, ["P Deprecated declaration has no effect: hash(user:here/1)\n"]).
+% A message without a kind has no words in front.
+law(caught(print_message([], greeting(1)), L), L, [[[]-greeting(1)]]).
+law(print_message([a], greeting(1)), x, raises(type_error(atom, [a]))).
+law((shown(kind([]), [a, nl], S), shown([], [a, nl], T)), S-T, ["a\n"-"a\n"]).
 
 :- initialization(( check_laws(messages), halt )).

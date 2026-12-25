@@ -1,0 +1,58 @@
+% Goals that a format runs, and what they and the hook portray/1 write into the text.
+:- use_module(laws).
+:- discontiguous law/3.
+
+p(X) :- write(p(X)).
+q(X) :- X = 1, write(q(X)).
+:- multifile user:portray/1.
+:- dynamic user:portray/1.
+user:portray(hidden(X)) :- format("<~w>", [X]).
+user:portray(declines(_)) :- write(half), fail.
+user:portray(breaks(_)) :- write(half), throw(oops).
+
+text(Format, Args, Text) :- format(string(Text), Format, Args).
+% What is written before a goal fails or throws.
+before(Goal, Text) :- with_output_to(string(Text), ( catch(Goal, _, true) -> true ; true )).
+
+law(text("a~@b", [p(2)], T), T, ["ap(2)b"]).
+law(text("a~@b", p(2), T), T, ["ap(2)b"]).
+law(text("~@~@", [p(1), p(2)], T), T, ["p(1)p(2)"]).
+law(text("~@~w~@~p", [p(1), x, p(2), hidden(3)], T), T, ["p(1)xp(2)<3>"]).
+law(text("~w~t~@~t~20||", [a, p(2)], T), T, ["a       p(2)        |"]).
+law(text("abc~@", [format("~t~w~10|", [x])], T), T, ["abc      x"]).
+law(text("~@", [(member(X, [1, 2, 3]), X > 1, write(X))], T), T, ["2"]).
+law(text("~@", [(true, !, write(x) ; write(y))], T), T, ["x"]).
+law(text("~@", [lists:(append(_, [X], [1, 2]), write(X))], T), T, ["2"]).
+law((text("~@", [q(X)], _), var(X)), x, [x]).
+
+% The text that a goal has written stays when it fails or throws.
+law(text("a~@b", [fail], T), T, []).
+law(text("a~@b", [throw(y)], T), T, throws(y)).
+law(before(format("a~@b", [(write(x), fail)]), T), T, ["ax"]).
+law(before(format("a~@b", [(write(x), throw(y))]), T), T, ["ax"]).
+law(before(format("~@", [p(1), 2]), T), T, ["p(1)"]).
+law(text("~@", [p(1), 2], T), T, raises(format('too many arguments'))).
+law(text("~@~w", [p(1)], T), T, raises(format('not enough arguments'))).
+law(text("~@", [], T), T, raises(format('not enough arguments'))).
+
+% The error names the goal.
+law(text("~@", _, T), T, raises(instantiation_error)).
+law(text("~@", [_], T), T, raises(instantiation_error)).
+law(text("~@", [1], T), T, raises(type_error(callable, 1))).
+law(text("~@", ["write(a)"], T), T, raises(type_error(callable, "write(a)"))).
+law(text("~@", [user:1], T), T, raises(type_error(callable, 1))).
+
+% portray/1 writes a subterm, declines it, or breaks off.
+law(text("~p", [f(hidden(1), [hidden(2)])], T), T, ["f(<1>,[<2>])"]).
+law(text("a~pb~t~20|c", [hidden(1)], T), T, ["a<1>b               c"]).
+law(text("~p", [f(declines(1))], T), T, ["f(half declines(1))"]).
+law(text("~W", [hidden(1), [portray(true)]], T), T, ["<1>"]).
+law(text("~W", [hidden(1), []], T), T, ["hidden(1)"]).
+law(text("~p", [breaks(1)], T), T, throws(oops)).
+law(before(format("a~p", [breaks(1)]), T), T, ["ahalf"]).
+law(before(print(breaks(1)), T), T, ["half"]).
+law(before(print([hidden(1), breaks(1), hidden(2)]), T), T, ["[<1>,half"]).
+law(before(write_term('A b'(x, breaks(1)), [portray(true), quoted(true)]), T), T, ["'A b'(x,half"]).
+law(before(write_term(f(x, y), [portray_goal([X, _]>>( X == y, write(ex), throw(a) ))]), T), T, ["f(x,ex"]).
+
+:- initialization(( check_laws(goals_in_formats), halt )).

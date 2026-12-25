@@ -1,3 +1,4 @@
+#include "foreign.h"
 #include "internal.h"
 
 typedef struct {
@@ -323,9 +324,13 @@ static bool leaf(Writer *w, Term *x) {
         put_char(w, ']');
         return true;
     case PL_OPAQUE: {
+        const Atom *leaf = pl_leaf_atom(x);
         char text[40];
-        token(w, pl_is_reference(pl_leaf_atom(x)) ? pl_reference_text(pl_leaf_atom(x), text)
-                                                  : "<py_object>");
+        if (atom_is_structural(leaf))
+            atom_structural_display(leaf, text, sizeof(text));
+        else
+            snprintf(text, sizeof(text), "<py>(%p)", cetta_foreign_python_value(leaf));
+        token(w, text);
         return true;
     }
     case PL_TEXT_STRING: {
@@ -356,28 +361,24 @@ static bool leaf(Writer *w, Term *x) {
         pl_number_string(x, buf);
         token(w, buf);
         return true;
-    default: token(w, pl_exact_text(p, x)); return true;
+    default: token(w, pl_exact_text(p, pl_leaf_atom(x), p->heap)); return true;
     }
 }
-static Operator *writer_op(Writer *w, Term *x) {
-    if (w->style->ignore_ops || pl_arity(x) > 2)
+static const Operator *writer_op(Writer *w, Term *x) {
+    unsigned arity = pl_arity(x);
+    if (w->style->ignore_ops || !arity || arity > 2)
         return NULL;
-    for (Operator *o = w->p->ops; o; o = o->next)
-        if (o->name == pl_name(x) && o->priority && strlen(o->spec) == pl_arity(x) + 1)
-            return o;
-    return NULL;
+    Name module = w->style->module, name = pl_name(x);
+    const Operator *op = pl_operator(w->p, module, name, arity == 2 ? PL_INFIX : PL_PREFIX);
+    return op || arity == 2 ? op : pl_operator(w->p, module, name, PL_POSTFIX);
 }
-static bool operator_atom(Pl *p, Term *x) {
-    if (is_atom(x))
-        for (Operator *o = p->ops; o; o = o->next)
-            if (o->priority && o->name == pl_name(x))
-                return true;
-    return false;
+static bool operator_atom(Writer *w, Term *x) {
+    return is_atom(x) && !pl_is_nil(w->p, x) && pl_is_operator(w->p, w->style->module, pl_name(x));
 }
-static int operand_priority(Writer *w, Term *x, Operator *op, unsigned side) {
-    if (operator_atom(w->p, x))
+static int operand_priority(Writer *w, Term *x, const Operator *op, unsigned side) {
+    if (operator_atom(w, x))
         return -1;
-    Operator *child = pl_arity(x) ? writer_op(w, x) : NULL;
+    const Operator *child = writer_op(w, x);
     if (child && !side && op->spec[0] == 'y' && child->priority == op->priority &&
         child->spec[pl_arity(x)] == 'y')
         return op->priority - 1;
@@ -475,9 +476,11 @@ static bool write_value(Writer *w, Term *root, int max) {
             if (!strcmp(item.text, "|") && !pl_swi(w->p)) {
                 put_text(w, " | ");
                 w->last = 0;
-            } else if (!strcmp(item.text, ",") || !strcmp(item.text, "|"))
+            } else if (!strcmp(item.text, ",") || !strcmp(item.text, "|")) {
                 delimiter(w, *item.text);
-            else {
+                if (*item.text == '|' && w->style->spaced)
+                    put_char(w, ' ');
+            } else {
                 if (!strcmp(item.text, ".") && pl_swi(w->p))
                     token(w, item.text);
                 else
@@ -583,7 +586,7 @@ static bool write_value(Writer *w, Term *root, int max) {
             TERM_PUSH(raw_arg(x, 0), 1200, item.depth + 1);
             continue;
         }
-        Operator *op = writer_op(w, x);
+        const Operator *op = writer_op(w, x);
         if (op) {
             if (op->priority > item.priority) {
                 delimiter(w, '(');
@@ -784,7 +787,7 @@ bool pl_write(Pl *p, PlText *out, Stream *stream, Term *t, const PlStyle *style)
         w.last = stream->last;
         w.partial = true;
         /* An operator by itself, as an operand. */
-        if (max != 999 && max != 1200 && operator_atom(p, deref(t)))
+        if (max != 999 && max != 1200 && operator_atom(&w, deref(t)))
             max = -1;
     }
     if (!write_all(&w, t, max))
