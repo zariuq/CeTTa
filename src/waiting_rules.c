@@ -22,7 +22,8 @@ struct WaitingRule {
     bool looks;                  /* it is one of those of its list that look, */
     bool again;                  /* and it is to have another turn */
     bool shares;                 /* it looks beside others who do */
-    bool at_home;                /* where its first transform found its space */
+    bool at_home;                /* its first transform names the space of its list, or
+                                  * has, and then it goes where that name goes */
 };
 
 /* What a waiting list keeps beside its atoms: a record for each different row,
@@ -57,6 +58,8 @@ struct WaitingLine {
 
 /* The turn on this thread. */
 static _Thread_local WaitingTurn *g_turn;
+/* waiting_rules_left_at */
+static _Thread_local const Space *g_left_at;
 
 #define LINE_SECTION(name, line)                                          \
     CETTA_SCOPED_LEAF(name, &(line)->lock, CETTA_LEAF_RANK_LINE)
@@ -338,6 +341,7 @@ void space_waiting_told(Space *list, AtomId row, int64_t delta) {
         if (!rule)
             rule = rule_add(list, row);
         rule->copies += (CettaCount)delta;
+        rule->at_home = rule->at_home || list == g_left_at;
         rule_ready(rule);
     } else if (rule) {
         CettaCount gone = (CettaCount)-delta;
@@ -562,10 +566,35 @@ RuleMemory *waiting_rule_memory(WaitingRule *rule) {
 }
 
 bool waiting_rule_moves(WaitingRule *rule, const Space *at) {
+    LINE_SECTION(section, rule->line);
     bool home = space_waiting_home(rule->list) == at;
-    bool moves = rule->at_home && !home;
-    rule->at_home = home;
-    return moves;
+    /* Each of several equal ones goes in a turn of its own. */
+    rule->at_home = rule->at_home || home;
+    return rule->at_home && !home;
+}
+
+void waiting_rules_left_at(const Space *list) {
+    g_left_at = list;
+}
+
+void waiting_rule_left(Space *home, AtomId row) {
+    Space *list = atomic_load_explicit(&home->waiting, memory_order_acquire);
+    if (!list)
+        return;
+    bool known;
+    {
+        LINE_SECTION(section, list->rules->line);
+        known = rule_find(list->rules, row) != NULL;
+    }
+    if (!known)
+        list_read(list);        /* nobody has said that the row came */
+    LINE_SECTION(section, list->rules->line);
+    WaitingRule *rule = rule_find(list->rules, row);
+    if (!rule || rule->at_home)
+        return;
+    rule->at_home = true;
+    /* Its first turn may be over. */
+    rule_ready(rule);
 }
 
 void waiting_rule_wake(WaitingRule *rule) {

@@ -155,7 +155,8 @@ A firing takes its rule from the list in the same step in which it takes its ato
 So an answer and a cancellation never both win.
 
 A rule waits at the space its first transform names, and a choice is listed at the
-first space it names.  Rules can also be kept in one list, whatever space each waits
+first space it names.  When a PeTTa program gives that name to another space, the rule
+waits there from then on.  Rules can also be kept in one list, whatever space each waits
 at, and be cancelled in one step:
 
     !(bind! &team (new-space))
