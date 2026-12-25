@@ -2932,7 +2932,8 @@ struct SpaceJournal {
      * journalled. */
     SymbolId *watched;
     uint32_t watched_len, watched_cap;
-    bool watch_all;
+    /* Set by a reader that begins while others judge by it. */
+    _Atomic bool watch_all;
 };
 
 static inline uint32_t space_journal_hash(AtomId id) {
@@ -3405,7 +3406,7 @@ static bool space_entry_start(Space *s, SpaceEntry *entry, bool hold,
     struct SpaceJournal *j = space_journal_of(s);
     if (!j)
         return false;
-    if (!watching)
+    if (!watching && !j->watch_all)
         j->watch_all = true;
     if (hold)
         space_journal_hold(s);
@@ -8044,8 +8045,7 @@ static bool id_present_bits_set(SpaceNativeStorage *ns, AtomId id) {
  * moves with the storage and is rebound to the destination after transfer. */
 static inline void space_resource_hold(SpaceNativeStorage *native, AtomId id) {
     TermUniverse *universe = native->universe;
-    if (universe && universe->fallbacks &&
-        !tu_entry_has_blob_at(universe, id))
+    if (tu_has_images(universe) && !tu_entry_has_blob_at(universe, id))
         term_universe_resource_hold(universe, id,
             &native->resource_owner, (Space *)native);
 }
@@ -23348,7 +23348,7 @@ static void space_scoped_reads_close(SpaceScopedReads *reads) {
 static Atom *space_scoped_read_at(SpaceScopedReads *reads, const Space *s,
                                    CettaIndex index) {
     const TermUniverse *universe = s->native.universe;
-    if (universe && universe->fallbacks) {
+    if (tu_has_images(universe)) {
         AtomId id = space_get_atom_id_at64(s, index);
         if (id != CETTA_ATOM_ID_NONE && !tu_hdr(universe, id)) {
             if (!reads->ready) {
