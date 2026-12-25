@@ -4021,11 +4021,16 @@ static bool tf_entry_keep(TfLetWalk *walk, uint64_t hash, size_t was) {
     return tf_note_keep(&walk->notes, walk->fire->scratch, hash, last);
 }
 
+/* Whether the answers of a pattern are the rows SPACE has. */
+static bool tf_space_answers_by_rows(const Space *space) {
+    return (!space->overlay_base || space_layer_has_cursor(space)) &&
+        space->match_backend.kind == SPACE_ENGINE_NATIVE && !space_reads_type_evidence(space);
+}
+
 /* Whether what F's question asks of SPACE by PATTERN is noted as that and not as all. */
 static bool tf_notes_part(const TfFire *f, const Space *space, Atom *pattern) {
-    return pattern && !tf_is_comma(pattern) && !space->overlay_base &&
-        space->match_backend.kind == SPACE_ENGINE_NATIVE &&
-        !space_reads_type_evidence(space) && !f->host->logic;
+    return pattern && !tf_is_comma(pattern) && tf_space_answers_by_rows(space) &&
+        !f->host->logic;
 }
 
 /* A service can read a space that never appeared in a source pattern.
@@ -4179,12 +4184,6 @@ static bool tf_observe_legs(void *raw, const CettaEvalReadLeg *asked, size_t len
         noted = true;
     }
     return true;
-}
-
-/* Whether the answers of a pattern are the rows SPACE has. */
-static bool tf_space_answers_by_rows(const Space *space) {
-    return !space->overlay_base && !space_reads_type_evidence(space) &&
-        space->match_backend.kind == SPACE_ENGINE_NATIVE;
 }
 
 static bool tf_admits(const Space *space) {
@@ -4504,7 +4503,8 @@ static bool tf_observe_definitions(void *raw, Space *space) {
     if (!f->asks_again || space == f->program.theory.space)
         return true;
     /* What the code lays over a space for itself, nobody else changes. */
-    while (space->stands_for || (space->overlay_base && !space->lifetime.ops))
+    while (space->stands_for ||
+           (space->overlay_base && !space->lifetime.ops && !space->laid_by_transaction))
         space = space->stands_for ? space->stands_for : (Space *)space->overlay_base;
     return space == f->host->program || tf_goes_by(f, space, false);
 }

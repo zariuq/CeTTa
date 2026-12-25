@@ -3355,7 +3355,8 @@ static void space_journal_lose(Space *s) {
 
 /* A writable overlay can also observe a change below its own view. */
 static uint64_t space_entry_dependency_stamp(const Space *s) {
-    return s->overlay_base && !s->module_own_view ? space_revision(s->overlay_base) : 0u;
+    return s->overlay_base && !s->module_own_view && !s->laid_by_transaction
+        ? space_revision(s->overlay_base) : 0u;
 }
 
 /* One more hold of the journal of S (a mutation target with a journal):
@@ -4143,11 +4144,9 @@ static bool space_replay_steps(const struct SpaceJournal *j, uint64_t since,
         }
         leaves = leaves || atoms[i].leaves;
     }
-    /* Rows are counted where every atom is a row of its own. */
-    if (ok && leaves) {
+    /* Rows are counted where every atom is a row of its own; what is marked as gone is none. */
+    if (ok && leaves)
         space_dense_settle(original, SYMBOL_ID_NONE);
-        space_settle_marks(original);
-    }
     for (uint32_t i = 0u; ok && leaves && i < j->len; i++)
         if (atoms[i].leaves) {
             ok = space_replayed_atom_open(&atoms[i], original, j->atoms[i].id);
@@ -4361,6 +4360,17 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
 }
 
 static bool space_overlay_base_index_removed(const Space *s, CettaIndex idx);
+static CettaCount space_overlay_visible_base_count(const Space *s);
+
+/* The layer S has gone out of its way for so many occurrences more. */
+static inline void space_layer_detour(const Space *s, uint64_t occurrences) {
+    _Atomic uint64_t *detours = &((Space *)s)->layer_detours;
+    atomic_store_explicit(detours, atomic_load_explicit(detours, memory_order_relaxed) +
+                                       occurrences, memory_order_relaxed);
+}
+/* Moving so many of the positions that a layer keeps costs as much as passing over one
+ * occurrence. */
+enum { SPACE_LAYER_POSITIONS_MOVED = 128 };
 
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len) {
@@ -4403,8 +4413,10 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
             if (base && (space->module_own_view
                 ? (logical < begin || logical >= end)
                 : (logical < end && (logical >= space->overlay_base_visible_len ||
-                                      space_overlay_base_index_removed(space, logical)))))
+                                      space_overlay_base_index_removed(space, logical))))) {
+                space_layer_detour(space, 1u);
                 continue;
+            }
             int64_t added = space_entry_added(entry, id);
             if (added > 0 && space_entry_pass_over(&pass, id, added, &failed))
                 continue;
@@ -4424,7 +4436,12 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
         CettaIndex *indices = NULL;
         CettaIndex count = composed ? space_view_length64(space)
                                     : space_match_candidates64(space, pattern, &indices);
+        /* What lies beneath has been read above. */
+        CettaIndex first = composed || !space_is_transaction_layer(space)
+            ? 0u : space_overlay_visible_base_count(space);
         for (CettaIndex i = 0u; !failed && i < count; i++) {
+            if (indices && indices[i] < first)
+                continue;
             Atom *atom = composed ? space_view_get_at64(space, i)
                                   : space_match_candidate_at64(space, indices[i]);
             if (!atom)
@@ -4953,6 +4970,7 @@ static AtomId space_kept_occurrences_id(SpaceKeptOccurrences *kept, size_t i) {
     return kept->records[i];
 }
 
+/* The occurrences that S itself holds: of a layer the layer's own. */
 static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
                                               SpaceOccurrenceCursor *cursor,
                                               bool in_slot_order);
@@ -4975,6 +4993,108 @@ typedef struct SpaceOccurrenceComposition {
     CettaIndex first_base;    /* the composed index after the space's own */
     SpaceOccurrenceMember members[];
 } SpaceOccurrenceComposition;
+
+static Atom *space_local_get_at64(const Space *s, CettaIndex idx);
+
+/* What lies beneath a layer, as the layer showed it when the cursor began. */
+typedef struct SpaceOccurrencesBeneath {
+    SpaceOccurrenceCursor cursor;
+    CettaIndex end;           /* the layer shows nothing from this position on */
+    CettaIndex *gone;         /* the positions before it that the layer has taken away */
+    CettaIndex gone_len;
+    CettaIndex shown;         /* what is left: the layer's own come after so many */
+    bool done;                /* what lies beneath is read */
+} SpaceOccurrencesBeneath;
+
+/* How many of the LEN positions GONE, ascending, come before the one that has INDEX
+ * others before it which are not gone. */
+static CettaIndex space_gone_before_shown(const CettaIndex *gone, CettaIndex len,
+                                          CettaIndex index) {
+    CettaIndex lo = 0u, hi = len;
+    while (lo < hi) {
+        CettaIndex mid = lo + (hi - lo) / 2u;
+        if (gone[mid] - mid <= index)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* How many of the LEN positions GONE, ascending, come before POSITION. */
+static CettaIndex space_gone_ahead_of(const CettaIndex *gone, CettaIndex len,
+                                      CettaIndex position) {
+    CettaIndex lo = 0u, hi = len;
+    while (lo < hi) {
+        CettaIndex mid = lo + (hi - lo) / 2u;
+        if (gone[mid] < position)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+static SpaceOccurrencesBeneath *space_occurrences_beneath_new(
+        const CettaIndex *gone, CettaIndex len) {
+    SpaceOccurrencesBeneath *b = cetta_malloc(sizeof(*b));
+    if (!b)
+        return NULL;
+    memset(b, 0, sizeof(*b));
+    if (len != 0u) {
+        b->gone = cetta_malloc((size_t)len * sizeof(*b->gone));
+        if (!b->gone) {
+            free(b);
+            return NULL;
+        }
+        memcpy(b->gone, gone, (size_t)len * sizeof(*b->gone));
+        b->gone_len = len;
+    }
+    return b;
+}
+
+static void space_occurrences_beneath_free(SpaceOccurrencesBeneath *b) {
+    if (!b)
+        return;
+    space_occurrence_cursor_release(&b->cursor);
+    free(b->gone);
+    free(b);
+}
+
+bool space_layer_has_cursor(const Space *s) {
+    for (const Space *at = s; at; at = at->overlay_base)
+        if (at->kind != SPACE_KIND_ATOM || (at->overlay_base && !at->laid_by_transaction) ||
+            at->native.universe != s->native.universe || at->imported_len != 0u ||
+            (at->match_backend.kind != SPACE_ENGINE_NATIVE &&
+             at->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
+            return false;
+    return s != NULL;
+}
+
+/* The occurrences that S shows without its dependencies: for a layer those of what
+ * lies beneath and then its own. */
+static bool space_occurrence_cursor_init_shown(Space *s, Atom *pattern,
+                                               SpaceOccurrenceCursor *cursor,
+                                               bool in_slot_order) {
+    if (!space_occurrence_cursor_init_occurrences(s, pattern, cursor, in_slot_order))
+        return false;
+    if (!s->overlay_base)
+        return true;
+    SpaceOccurrencesBeneath *b = space_occurrences_beneath_new(
+        s->overlay_removed_base_indices, s->overlay_removed_base_len);
+    space_layer_detour(s, s->overlay_removed_base_len / SPACE_LAYER_POSITIONS_MOVED);
+    cursor->beneath = b;
+    if (b) {
+        Space *base = (Space *)s->overlay_base;
+        b->end = s->overlay_base_visible_len;
+        b->shown = b->end - b->gone_len;
+        if (space_prepare_proof_read(base, pattern) &&
+            space_occurrence_cursor_init_shown(base, pattern, &b->cursor, in_slot_order))
+            return true;
+    }
+    space_occurrence_cursor_release(cursor);
+    return false;
+}
 
 static SpaceOccurrenceComposition *space_occurrence_composition_new(
         uint32_t members) {
@@ -5031,7 +5151,8 @@ static bool space_occurrence_composition_open(Space *s, Atom *pattern,
     if (!c)
         return false;
     cursor->composition = c;
-    CettaIndex base = cursor->ceiling + space_dense_facts(s);
+    CettaIndex base = cursor->ceiling + space_dense_facts(s) +
+        (cursor->beneath ? cursor->beneath->shown : 0u);
     c->first_base = base;
     for (uint32_t d = 0u; d < dependencies; d++) {
         Space *dependency = space_dependency_at(s, d);
@@ -5073,8 +5194,11 @@ static bool space_occurrence_cursor_open(Space *s, Atom *pattern,
         in_slot_order ? NULL : space_dense_occurrences(s, pattern);
     bool ok;
     if (!kept) {
-        ok = space_occurrence_cursor_init_occurrences(s, pattern, cursor,
-                                               in_slot_order);
+        ok = s && s->overlay_base
+            ? space_layer_has_cursor(s) &&
+              space_occurrence_cursor_init_shown(s, pattern, cursor, in_slot_order)
+            : space_occurrence_cursor_init_occurrences(s, pattern, cursor,
+                                                       in_slot_order);
     } else {
         space_dense_reading_begin();
         ok = space_occurrence_cursor_init_occurrences(s, pattern, cursor, false);
@@ -5296,7 +5420,7 @@ static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
     /* Registrations of readers are the space's derived state. */
     SPACE_MAINTAIN(registration, s);
     space_occurrence_cursor_init_empty(cursor);
-    if (!s || !pattern || !cursor || s->overlay_base ||
+    if (!s || !pattern || !cursor ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
@@ -5515,6 +5639,7 @@ static bool space_occurrence_cursor_copy_own(
     dst->occurrences = NULL;
     dst->pinned = false;
     dst->composition = NULL;
+    dst->beneath = NULL;
     if (dst->kept)
         dst->kept->references++;
     dst->order_gone = NULL;
@@ -5622,6 +5747,21 @@ static bool space_occurrence_cursor_copy(
         bool rewind) {
     if (!space_occurrence_cursor_copy_own(src, dst, rewind))
         return false;
+    if (src->beneath) {
+        const SpaceOccurrencesBeneath *from = src->beneath;
+        SpaceOccurrencesBeneath *b =
+            space_occurrences_beneath_new(from->gone, from->gone_len);
+        dst->beneath = b;
+        if (b) {
+            b->end = from->end;
+            b->shown = from->shown;
+            b->done = !rewind && from->done;
+        }
+        if (!b || !space_occurrence_cursor_copy(&from->cursor, &b->cursor, rewind)) {
+            space_occurrence_cursor_release(dst);
+            return false;
+        }
+    }
     /* Each member registers its own pin. The owner's maintenance lock
      * must not surround a member at the same leaf rank. */
     if (src->composition &&
@@ -6017,14 +6157,47 @@ static SpaceOccurrenceCursorStep space_occurrence_composition_next(
     return SPACE_OCCURRENCE_CURSOR_END;
 }
 
+/* The next occurrence that a layer shows: of what lies beneath it, then its own. */
+static __attribute__((noinline)) SpaceOccurrenceCursorStep
+space_occurrence_cursor_next_shown(SpaceOccurrenceCursor *cursor,
+                                   CettaIndex *logical_index_out) {
+    SpaceOccurrencesBeneath *b = cursor->beneath;
+    CettaIndex index = 0u;
+    while (!b->done) {
+        SpaceOccurrenceCursorStep step = b->cursor.beneath
+            ? space_occurrence_cursor_next_shown(&b->cursor, &index)
+            : space_occurrence_cursor_next_own(&b->cursor, &index);
+        if (step == SPACE_OCCURRENCE_CURSOR_END) {
+            b->done = true;
+            break;
+        }
+        if (step != SPACE_OCCURRENCE_CURSOR_ITEM)
+            return step;
+        CettaIndex gone = space_gone_ahead_of(b->gone, b->gone_len, index);
+        if (index >= b->end || (gone < b->gone_len && b->gone[gone] == index)) {
+            if (cursor->occurrences && cursor->occurrences->space)
+                space_layer_detour(cursor->occurrences->space, 1u);
+            continue;
+        }
+        if (logical_index_out)
+            *logical_index_out = index - gone;
+        return step;
+    }
+    SpaceOccurrenceCursorStep step = space_occurrence_cursor_next_own(cursor, &index);
+    if (step == SPACE_OCCURRENCE_CURSOR_ITEM && logical_index_out)
+        *logical_index_out = b->shown + index;
+    return step;
+}
+
 static inline __attribute__((always_inline)) SpaceOccurrenceCursorStep
 space_occurrence_cursor_next_locked(
     SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out) {
     SpaceOccurrenceComposition *c = cursor ? cursor->composition : NULL;
     if (c && c->owner_done)
         return space_occurrence_composition_next(cursor, logical_index_out);
-    SpaceOccurrenceCursorStep step =
-        space_occurrence_cursor_next_own(cursor, logical_index_out);
+    SpaceOccurrenceCursorStep step = __builtin_expect(cursor && cursor->beneath, 0)
+        ? space_occurrence_cursor_next_shown(cursor, logical_index_out)
+        : space_occurrence_cursor_next_own(cursor, logical_index_out);
     if (!c || step != SPACE_OCCURRENCE_CURSOR_END)
         return step;
     c->owner_done = true;
@@ -6032,12 +6205,30 @@ space_occurrence_cursor_next_locked(
     return space_occurrence_composition_next(cursor, logical_index_out);
 }
 
-/* The member that lent the item last, when it came from a dependency. */
+/* The member that lent the item last, when it came from a dependency or from what
+ * lies beneath a layer. */
 static inline const SpaceOccurrenceCursor *space_occurrence_cursor_lender(
     const SpaceOccurrenceCursor *cursor) {
     const SpaceOccurrenceComposition *c = cursor->composition;
-    return c && c->owner_done && c->member_turn && c->next < c->len
-        ? &c->members[c->next].cursor : NULL;
+    if (c && c->owner_done)
+        return c->member_turn && c->next < c->len ? &c->members[c->next].cursor : NULL;
+    if (__builtin_expect(!cursor->beneath || cursor->beneath->done, 1))
+        return NULL;
+    do
+        cursor = &cursor->beneath->cursor;
+    while (cursor->beneath && !cursor->beneath->done);
+    return cursor;
+}
+
+/* INDEX of a layer's cursor among what lies beneath, true, or among the layer's own. */
+static inline bool space_occurrences_beneath_index(const SpaceOccurrencesBeneath *b,
+                                                   CettaIndex *index) {
+    if (*index >= b->shown) {
+        *index -= b->shown;
+        return false;
+    }
+    *index += space_gone_before_shown(b->gone, b->gone_len, *index);
+    return true;
 }
 
 SpaceOccurrenceCursorStep space_occurrence_cursor_next(
@@ -6161,6 +6352,12 @@ CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor) {
         offer += cursor->nodes[i] ? cursor->nodes[i]->leaf_count : 0u;
     if (cursor->kept)
         offer += cursor->kept->len;
+    if (cursor->beneath) {
+        CettaCount beneath = space_occurrence_cursor_offer(&cursor->beneath->cursor);
+        if (beneath > UINT64_MAX - offer)
+            return UINT64_MAX;
+        offer += beneath;
+    }
     const SpaceOccurrenceComposition *c = cursor->composition;
     for (uint32_t d = 0u; c && d < c->len; d++) {
         CettaCount member = space_occurrence_cursor_offer(&c->members[d].cursor);
@@ -6204,6 +6401,13 @@ Atom *space_occurrence_cursor_decorated_copy(
     if (cursor->kept && index >= cursor->ceiling)
         return NULL;
     const Space *space = cursor->space;
+    if (cursor->beneath) {
+        CettaIndex whole = index;
+        if (space_occurrences_beneath_index(cursor->beneath, &index))
+            return space_occurrence_cursor_decorated_copy(&cursor->beneath->cursor,
+                                                          index, id, dst);
+        index = whole;
+    }
     return space && space->native.decorations
         ? space_decorated_copy(space, index, id, dst) : NULL;
 }
@@ -6237,6 +6441,8 @@ Atom *space_occurrence_cursor_atom(const SpaceOccurrenceCursor *cursor,
         }
         return NULL;
     }
+    if (cursor->beneath && space_occurrences_beneath_index(cursor->beneath, &index))
+        return space_occurrence_cursor_atom(&cursor->beneath->cursor, index);
     /* Past the ceiling are the facts the relation kept. */
     if (cursor->kept && index >= cursor->ceiling) {
         size_t i = (size_t)(index - cursor->ceiling);
@@ -6248,7 +6454,8 @@ Atom *space_occurrence_cursor_atom(const SpaceOccurrenceCursor *cursor,
     if (cursor->has_last && cursor->last_logical == index)
         return space_pinned_occurrences_atom_at_slot(occurrences, cursor->last_occurrence);
     if (occurrences->space && !occurrences->frozen)
-        return space_get_at64(occurrences->space, index);
+        return cursor->beneath ? space_local_get_at64(occurrences->space, index)
+                               : space_get_at64(occurrences->space, index);
     /* The detached copy holds the occurrences themselves, marked ones too. */
     SpaceViewMarks marks = space_view_marks(occurrences);
     return space_pinned_occurrences_atom_at_slot(
@@ -6297,6 +6504,11 @@ size_t space_occurrence_cursor_accounted_bytes(
     if (cursor->order_ranges)
         bytes += 2u * (size_t)cursor->order_range_len *
             sizeof(*cursor->order_ranges);
+    if (cursor->beneath)
+        bytes += sizeof(*cursor->beneath) +
+            (size_t)cursor->beneath->gone_len * sizeof(*cursor->beneath->gone) +
+            space_occurrence_cursor_accounted_bytes(&cursor->beneath->cursor,
+                                                    include_view);
     if (cursor->composition) {
         const SpaceOccurrenceComposition *c = cursor->composition;
         bytes += sizeof(*c) + (size_t)c->len * sizeof(c->members[0]);
@@ -6351,6 +6563,8 @@ void space_occurrence_cursor_release(SpaceOccurrenceCursor *cursor) {
      * maintenance lock. Close members before taking the owner's lock. */
     space_occurrence_composition_free(cursor->composition);
     cursor->composition = NULL;
+    space_occurrences_beneath_free(cursor->beneath);
+    cursor->beneath = NULL;
     /* The guard lives inside the owner. Drop the owner's final reference
      * only after the guard and its maintenance section have been closed. */
     __attribute__((cleanup(space_read_view_release)))
@@ -8994,21 +9208,6 @@ static CettaIndex space_overlay_removed_lower_bound(const Space *s,
     return lo;
 }
 
-static CettaIndex space_overlay_removed_upper_bound(const Space *s,
-                                                    CettaIndex idx) {
-    CettaIndex lo = 0;
-    CettaIndex hi = space_has_overlay_base(s)
-        ? s->overlay_removed_base_len : 0;
-    while (lo < hi) {
-        CettaIndex mid = lo + (hi - lo) / 2u;
-        if (s->overlay_removed_base_indices[mid] <= idx)
-            lo = mid + 1u;
-        else
-            hi = mid;
-    }
-    return lo;
-}
-
 static bool space_overlay_base_index_removed(const Space *s, CettaIndex idx) {
     if (!space_has_overlay_base(s))
         return false;
@@ -9060,6 +9259,8 @@ static bool space_overlay_mark_base_removed(Space *s, CettaIndex idx) {
         s->overlay_removed_base_indices = next;
         s->overlay_removed_base_cap = next_cap;
     }
+    /* Pinned readers read on what they began with. */
+    space_pinned_occurrences_part(s);
     /* IDX is a logical position in the base, which can itself have
      * removal marks or be another overlay. Publish only after reserve. */
     if (space_journal_followed(s))
@@ -9069,6 +9270,8 @@ static bool space_overlay_mark_base_removed(Space *s, CettaIndex idx) {
                 &s->overlay_removed_base_indices[slot],
                 (size_t)(s->overlay_removed_base_len - slot) *
                     sizeof(CettaIndex));
+        space_layer_detour(s, (s->overlay_removed_base_len - slot) /
+                                  SPACE_LAYER_POSITIONS_MOVED);
     }
     s->overlay_removed_base_indices[slot] = idx;
     s->overlay_removed_base_len++;
@@ -9087,6 +9290,25 @@ static CettaCount space_overlay_visible_base_count(const Space *s) {
     return s->overlay_base_visible_len - s->overlay_removed_base_len;
 }
 
+CettaIndex space_layer_positions(const Space *s, CettaIndex *positions,
+                                 CettaIndex count) {
+    CettaIndex from = s->module_own_view ? space_imported_length(s->overlay_base) : 0u;
+    CettaIndex end = s->module_own_view ? space_length64(s->overlay_base)
+                                        : s->overlay_base_visible_len;
+    CettaIndex kept = 0u;
+    for (CettaIndex i = 0u; i < count; i++) {
+        CettaIndex at = positions[i];
+        if (at < from || at >= end)
+            continue;
+        CettaIndex gone = space_overlay_removed_lower_bound(s, at);
+        if (gone < s->overlay_removed_base_len && s->overlay_removed_base_indices[gone] == at)
+            continue;
+        positions[kept++] = at - from - gone;
+    }
+    space_layer_detour(s, count - kept);
+    return kept;
+}
+
 static bool space_overlay_visible_base_raw_index(const Space *s,
                                                  CettaCount visible_index,
                                                  CettaIndex *out_raw) {
@@ -9099,25 +9321,8 @@ static bool space_overlay_visible_base_raw_index(const Space *s,
         *out_raw = space_imported_length(s->overlay_base) + visible_index;
         return true;
     }
-    CettaCount target = visible_index + 1u;
-    CettaIndex lo = 0;
-    CettaIndex hi = s->overlay_base_visible_len;
-    while (lo < hi) {
-        CettaIndex mid = lo + (hi - lo) / 2u;
-        CettaIndex removed_through =
-            space_overlay_removed_upper_bound(s, mid);
-        CettaCount visible_through =
-            (CettaCount)(mid + 1u - removed_through);
-        if (visible_through >= target)
-            hi = mid;
-        else
-            lo = mid + 1u;
-    }
-    if (lo >= s->overlay_base_visible_len ||
-        space_overlay_base_index_removed(s, lo)) {
-        return false;
-    }
-    *out_raw = lo;
+    *out_raw = visible_index + space_gone_before_shown(
+        s->overlay_removed_base_indices, s->overlay_removed_base_len, visible_index);
     return true;
 }
 
@@ -12319,6 +12524,109 @@ static bool space_log_admits_marks(Space *s) {
     return space_marks_admit(s);
 }
 
+/* How many of the ascending POSITIONS of the layer S name what lies beneath it; the
+ * others name its own. */
+static CettaCount space_positions_beneath(const Space *s, const CettaIndex *positions,
+                                          CettaCount count) {
+    if (!space_has_overlay_base(s))
+        return 0u;
+    CettaIndex shown = space_overlay_visible_base_count(s);
+    CettaCount beneath = 0u;
+    while (beneath < count && positions[beneath] < shown)
+        beneath++;
+    return beneath;
+}
+
+/* The same in the layer S, whose positions are those of what lies beneath and then
+ * its own: the former are retained as positions there. */
+static bool space_layer_positions_prepare(
+        Space *s, const CettaIndex *positions, CettaCount count,
+        CettaIndex **occurrences_out) {
+    if (!stable_occurrence_transport_enabled() || !space_layer_has_cursor(s))
+        return false;
+    space_linearize(s);
+    /* A relation that gave its facts back later would shift them. */
+    for (Space *at = (Space *)s->overlay_base; at; at = (Space *)at->overlay_base)
+        space_dense_settle(at, SYMBOL_ID_NONE);
+    CettaCount live = space_length64(s);
+    CettaIndex shown = space_overlay_visible_base_count(s);
+    CettaIndex *slots = cetta_fallible_malloc((size_t)count * sizeof(*slots));
+    bool ok = slots != NULL;
+    for (CettaCount i = 0u; ok && i < count; i++) {
+        ok = positions[i] < live && (!i || positions[i] > positions[i - 1u]);
+        if (!ok)
+            break;
+        AtomId atom_id = space_get_atom_id_at64(s, positions[i]);
+        if (positions[i] >= shown)
+            slots[i] = space_marks_select(s, positions[i] - shown);
+        else
+            ok = space_overlay_visible_base_raw_index(s, positions[i], &slots[i]);
+        ok = ok && atom_id != CETTA_ATOM_ID_NONE &&
+            space_atom_equation_projection(s, atom_id, NULL) ==
+                SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY;
+    }
+    if (!ok) {
+        free(slots);
+        return false;
+    }
+    *occurrences_out = slots;
+    return true;
+}
+
+static bool space_overlay_reserve_removed(Space *s, CettaCount more) {
+    CettaIndex need = s->overlay_removed_base_len + more;
+    if (need <= s->overlay_removed_base_cap)
+        return true;
+    CettaIndex cap = s->overlay_removed_base_cap ? s->overlay_removed_base_cap : 8u;
+    while (cap < need)
+        cap *= 2u;
+    CettaIndex *grown = cetta_fallible_realloc(s->overlay_removed_base_indices,
+                                               (size_t)cap * sizeof(*grown));
+    if (!grown)
+        return false;
+    s->overlay_removed_base_indices = grown;
+    s->overlay_removed_base_cap = cap;
+    return true;
+}
+
+/* Room for taking away what was prepared, before anything is. */
+static bool space_logical_positions_reserve(Space *s, const CettaIndex *positions,
+                                            const CettaIndex *slots, CettaCount count) {
+    CettaCount beneath = space_positions_beneath(s, positions, count);
+    return (beneath == 0u || space_overlay_reserve_removed(s, beneath)) &&
+           (beneath == count || space_marks_reserve(s, slots[count - 1u] + 1u));
+}
+
+/* The layer S shows the occurrences at the ascending positions GONE of what lies
+ * beneath it no more. */
+static void space_layer_take_beneath(Space *s, const CettaIndex *gone, CettaCount count) {
+    space_pinned_occurrences_part(s);
+    bool heads = space_theory_any_head_clocks_active();
+    bool told = space_journal_followed(s);
+    for (CettaCount i = 0u; (heads || told) && i < count; i++) {
+        AtomId atom_id = space_get_atom_id_at64(s->overlay_base, gone[i]);
+        if (heads)
+            space_head_clocks_note_atom_and_importers_slow(
+                s, s->overlay_base, atom_id, NULL, CETTA_ATOM_ID_NONE,
+                SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY);
+        if (told)
+            space_journal_note(s, atom_id, -1);
+    }
+    CettaIndex *all = s->overlay_removed_base_indices;
+    CettaIndex have = s->overlay_removed_base_len, moved = 0u;
+    s->overlay_removed_base_len = have + count;
+    /* From the last on, each behind those that come before it. */
+    for (CettaCount left = count; left > 0u; left--) {
+        CettaIndex at = space_gone_ahead_of(all, have, gone[left - 1u]);
+        memmove(&all[at + left], &all[at], (size_t)(have - at) * sizeof(*all));
+        all[at + left - 1u] = gone[left - 1u];
+        moved += have - at;
+        have = at;
+    }
+    space_layer_detour(s, moved / SPACE_LAYER_POSITIONS_MOVED);
+    space_overlay_trim_base_tail(s);
+}
+
 /* Validate logical positions and retain their physical slots before any write.
  * Appends preserve those occurrences; a prefix rewrite stales the enclosing prepared
  * effect.  Splitting this from publication lets a dense relation selection and
@@ -12332,6 +12640,8 @@ static bool space_logical_positions_prepare(
         return false;
     if (count == 0u)
         return true;
+    if (space_has_overlay_base(s))
+        return space_layer_positions_prepare(s, positions, count, occurrences_out);
     /* A queue whose pops moved its front holds no marks: its occurrences
      * move back to the start first, where marks count from. */
     if (s->native.start != 0u && !space_has_marks(s))
@@ -12395,6 +12705,13 @@ static void space_logical_positions_publish(
         CettaCount count) {
     if (count == 0u)
         return;
+    CettaCount beneath = space_positions_beneath(s, positions, count);
+    if (beneath != 0u) {
+        space_layer_take_beneath(s, slots, beneath);
+        positions += beneath;
+        slots += beneath;
+        count -= beneath;
+    }
     /* Pinned readers keep the occurrences and marks they began with: a view of
      * occurrences alone is frozen where it is, and the occurrences marked while one is are
      * stamped for it. */
@@ -12407,7 +12724,7 @@ static void space_logical_positions_publish(
      * synced prefix loses the occurrences it held; once two do, the bits are
      * recomputed (SetPresenceChurn). */
     bool presence_follows = !s->native.id_present_dirty &&
-        !s->native.id_present_shared;
+        !s->native.id_present_shared && !space_has_overlay_base(s);
     CettaCount presence_removed = 0u;
     for (CettaCount i = 0u; presence_follows && i < count &&
              positions[i] < s->native.id_present_synced_len; i++) {
@@ -12477,7 +12794,7 @@ bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
     CettaIndex *slots = NULL;
     if (!space_logical_positions_prepare(s, positions, count, &slots))
         return false;
-    if (count && !space_marks_reserve(s, slots[count - 1u] + 1u)) {
+    if (count && !space_logical_positions_reserve(s, positions, slots, count)) {
         free(slots);
         return false;
     }
@@ -15252,6 +15569,27 @@ static inline void ensure_ty_ann_index(Space *s) {
         ensure_ty_ann_index_rebuild(s);
 }
 
+/* No row that S holds itself defines anything: none is an equation, a rule or a
+ * declaration, nor has an open shape that could meet one. */
+static bool space_rows_define_nothing(Space *s) {
+    ensure_eq_index(s);
+    ensure_ty_ann_index(s);
+    const EqIndex *equations = &s->native.eq_idx;
+    const TypeAnnIndex *types = &s->native.ty_idx;
+    return !s->native.eq_idx_dirty && !s->native.ty_idx_dirty &&
+        !equations->buckets && equations->wildcard.len == 0u &&
+        equations->head_occurrences.len == 0u && !equations->directional_present &&
+        types->chains.len == 0u && !types->has_open_occurrences;
+}
+
+/* What S would be asked as a program (its equations and types, a call at a time) it
+ * answers through indexes of its own, which a layer over it does without. */
+bool space_can_lie_beneath(Space *s) {
+    return s && s->native.universe && space_layer_has_cursor(s) &&
+        !s->renamed_view && space_dependency_count(s) == 0u && !space_proof_present(s) &&
+        space_rows_define_nothing(s);
+}
+
 /* Whether a declaration `s` reads, its own, an overlay base's or a
  * dependency's, holds an identity-carrying value; yes where the index
  * cannot be brought up to date. */
@@ -15382,6 +15720,7 @@ static void space_native_storage_init_empty(Space *s, TermUniverse *universe) {
     s->overlay_removed_base_indices = NULL;
     s->overlay_removed_base_len = 0;
     s->overlay_removed_base_cap = 0;
+    atomic_init(&s->layer_detours, 0u);
 }
 
 static void space_set_overlay_base(Space *space, const Space *base) {
@@ -15538,6 +15877,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->links_import_as_views = false;
     s->stands_for = NULL;
     s->inner = false;
+    s->laid_by_transaction = false;
     atomic_init(&s->waiting, NULL);
     s->rules = NULL;
     s->copies = NULL;
@@ -15773,6 +16113,10 @@ bool space_add_dependency(Space *importer, Space *dependency) {
         return false;
     }
     if (!space_proof_prepare_mutation(importer)) return false;
+    /* A layer reads the modules of what lies beneath it: a transaction's that links one of
+     * its own becomes a whole space first. */
+    if (importer && importer->laid_by_transaction && !space_layer_fill(importer))
+        return false;
     if (importer && dependency &&
         !space_join_store(importer, dependency->native.universe))
         return false;
@@ -17030,6 +17374,9 @@ static uint64_t space_projection_dependency_epoch(const Space *s,
             return UINT64_MAX;
     }
 
+    /* Nobody changes what a transaction has laid a layer over. */
+    if (s && space_is_transaction_layer(s))
+        return 0u;
     uint64_t latest = 0u;
     for (const Space *dependency = s ? space_base(s) : NULL;
          dependency; dependency = space_base(dependency)) {
@@ -18898,7 +19245,7 @@ static bool exact_index_rebuild(Space *s) {
         return false;
     }
     for (CettaIndex i = 0; i < s->native.len; i++) {
-        if (!exact_index_note_occurrence(s, space_get_atom_id_at64(s, i), i)) {
+        if (!exact_index_note_occurrence(s, space_local_get_atom_id_at64(s, i), i)) {
             exact_index_give_up(s);
             return false;
         }
@@ -18916,7 +19263,7 @@ static void recompute_has_non_exact_atoms(Space *s) {
     if (!s) return;
     s->native.has_non_exact_atoms = space_proof_present(s) && space_proof_non_exact(s);
     for (CettaIndex i = 0; i < s->native.len; i++) {
-        AtomId atom_id = space_get_atom_id_at64(s, i);
+        AtomId atom_id = space_local_get_atom_id_at64(s, i);
         if (!atom_id_is_exact_indexable(s, atom_id)) {
             s->native.has_non_exact_atoms = true;
             break;
@@ -21112,6 +21459,41 @@ Space *space_heap_clone_shallow(Space *src) {
     if (g_space_contents_moved_hook && src->instance_id != clone->instance_id)
         g_space_contents_moved_hook(src->instance_id, clone->instance_id);
     return clone;
+}
+
+bool space_layer_fill(Space *s) {
+    if (!s || !s->overlay_base || s->module_own_view)
+        return true;
+    Space *whole = space_heap_clone_shallow(s);
+    if (!whole)
+        return false;
+    const uint64_t revision = space_revision(s);
+    bool ok = space_replace_contents_classified(
+        s, whole, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY);
+    /* What was read of it stands: only where its rows lie has changed. */
+    if (ok)
+        atomic_store_explicit(&s->revision, revision, memory_order_relaxed);
+    space_free(whole);
+    free(whole);
+    return ok;
+}
+
+/* So many detours for each occurrence that S shows cost a good quarter of a copy of it.
+ * CETTA_LAYER_DETOURS=N: N altogether; the differential tests fill layers early by it. */
+static bool space_layer_is_dear(const Space *s) {
+    static _Thread_local int64_t given = -2;
+    if (given == -2) {
+        const char *text = getenv("CETTA_LAYER_DETOURS");
+        given = text ? strtoll(text, NULL, 10) : -1;
+    }
+    uint64_t detours = atomic_load_explicit(&s->layer_detours, memory_order_relaxed);
+    return detours > (given >= 0 ? (uint64_t)given : 1024u + 4u * space_length64(s));
+}
+
+void space_layer_settle(Space *s) {
+    for (; s && s->overlay_base; s = (Space *)s->overlay_base)
+        if (s->laid_by_transaction && space_layer_is_dear(s) && space_layer_fill(s))
+            return;
 }
 
 void space_set_contents_moved_hook(SpaceContentsMovedHook hook) {
@@ -23942,7 +24324,8 @@ static CettaMatchCompletion space_remove_local_index(Space *s, CettaIndex index)
 }
 
 bool space_removal_search_init(Space *space, SpaceRemovalSearch *search) {
-    if (!space || !search || space_has_overlay_base(space)) return false;
+    if (!space || !search ||
+        (space_has_overlay_base(space) && !space_is_transaction_layer(space))) return false;
     *search=(SpaceRemovalSearch){.read=space_read_token(space),
         .first=space_imported_length(space),.end=space_length64(space)};
     search->next=search->first;
@@ -24741,6 +25124,27 @@ bool space_remove_atom_ids_batch(Space *s, const AtomId *atom_ids,
     return true;
 }
 
+/* The layer S shows the occurrence at its logical POSITION no more: one of its own
+ * leaves it, one of those beneath is hidden.  No relation beneath holds a fact. */
+static bool space_layer_remove_at(Space *s, CettaIndex position) {
+    CettaCount shown = space_overlay_visible_base_count(s);
+    if (position >= shown)
+        return space_overlay_remove_local_raw_index(s, position - shown);
+    CettaIndex raw = 0u;
+    if (!space_overlay_visible_base_raw_index(s, position, &raw))
+        return false;
+    AtomId atom_id = space_get_atom_id_at64(s->overlay_base, raw);
+    SpaceMutationEquationProjection projection = space_atom_equation_projection(
+        s->overlay_base, atom_id, space_get_at64(s->overlay_base, raw));
+    if (!space_overlay_mark_base_removed(s, raw))
+        return false;
+    if (space_theory_any_head_clocks_active())
+        space_head_clocks_note_atom_and_importers_slow(
+            s, s->overlay_base, atom_id, NULL, CETTA_ATOM_ID_NONE, projection);
+    space_publish_mutation_noted(s, projection, SPACE_MUTATION_PREFIX_REWRITTEN, true);
+    return true;
+}
+
 /* A stable contraction.  Settling marks contracts occurrences the logical view
  * already omits: it carries the indexes and publishes nothing. */
 static bool space_contract_occurrence_mask(
@@ -24755,7 +25159,8 @@ static bool space_contract_occurrence_mask(
         return false;
     if (s->match_backend.kind == SPACE_ENGINE_SOURCE) return false;
 
-    CettaCount logical_len = space_length64(s);
+    /* Settling closes the gaps among the occurrences that the space holds itself. */
+    CettaCount logical_len = settling ? space_local_length64(s) : space_length64(s);
     /* Facts kept in relations follow the occurrences.  Settling marks covers the
      * occurrences alone; a mask over the whole sequence gives the relations to the
      * occurrences first, at the positions their facts had. */
@@ -24786,7 +25191,7 @@ static bool space_contract_occurrence_mask(
         free(owner_mask);
         return ok;
     }
-    CettaIndex imported = space_imported_length(s);
+    CettaIndex imported = settling ? 0u : space_imported_length(s);
     for (CettaIndex index = 0u; index < imported && index < mask_len; index++) {
         if (remove_mask[index] != 0u)
             return false;
@@ -24823,6 +25228,18 @@ static bool space_contract_occurrence_mask(
 
     if (!space_has_overlay_base(s))
         space_pinned_occurrences_detach(s);
+
+    /* From the last to the first, so that the positions before each stay. */
+    if (!settling && space_has_overlay_base(s) && space_layer_has_cursor(s)) {
+        for (Space *at = (Space *)s->overlay_base; at; at = (Space *)at->overlay_base)
+            space_dense_settle(at, SYMBOL_ID_NONE);
+        for (CettaIndex index = logical_len; index-- > 0u;)
+            if (remove_mask[index] != 0u && !space_layer_remove_at(s, index))
+                return false;
+        if (out_removed)
+            *out_removed = removed;
+        return true;
+    }
 
     /* A complete contraction has no surviving occurrence coordinates to
      * transport. Replace the owned storage instead of retaining its old occurrence
@@ -24865,7 +25282,8 @@ static bool space_contract_occurrence_mask(
         }
     }
 
-    if (stable_occurrence_transport_enabled() && !space_has_overlay_base(s) &&
+    if (stable_occurrence_transport_enabled() &&
+        (settling || !space_has_overlay_base(s)) &&
         logical_len <= SIZE_MAX / sizeof(CettaIndex) &&
         space_match_backend_materialize_native_storage(s, NULL) &&
         s->native.len == logical_len &&
@@ -26026,6 +26444,82 @@ CettaIndex space_exact_match_indices64(Space *s, Atom *atom, CettaIndex **out) {
     return space_exact_match_indices_filed64(s, atom, out);
 }
 
+/* Whether equal atoms are looked up in the layer S, not sought among all that it
+ * shows. */
+static bool space_layer_finds_equal(const Space *s) {
+    return space_has_overlay_base(s) && space_layer_has_cursor(s);
+}
+
+/* The positions of the occurrences equal to ATOM, which the exact index files, among
+ * those that S holds itself: a layer's own are numbered from its first own one. */
+static CettaIndex space_own_equal_positions(Space *s, Atom *atom, CettaIndex **out) {
+    *out = NULL;
+    /* Marked occurrences have left a current exact index: it answers around
+     * them, renumbered below.  Any other answer reads the occurrences. */
+    bool around_marks = space_has_marks(s) &&
+        !s->native.exact_idx_dirty && space_keeps_exact_index(s);
+    if (!around_marks)
+        space_settle_marks(s);
+    if (!space_sync_exact_membership_from_backend(s))
+        return 0;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASH_SPACE_EXACT_LOOKUP);
+    if (!s->native.universe)
+        return 0;
+    AtomId query_id = term_universe_lookup_atom_id(s->native.universe, atom);
+    /* Freshly decoded spellings can equal stored occurrences even when
+     * the query itself has no id. Both lookup paths compare those by value. */
+    bool canonical = query_id != CETTA_ATOM_ID_NONE &&
+        tu_hdr(s->native.universe, query_id) != NULL;
+    CettaIndex *matches = NULL;
+    CettaIndex n = 0u;
+    if (space_keeps_exact_index(s) && ensure_exact_index(s)) {
+        n = exact_index_rows_equal(s->native.universe, &s->native.exact_idx,
+            query_id, canonical, atom, &matches);
+        if (around_marks)
+            n = space_marks_physical_to_logical(s, matches, n);
+    } else if (s->native.len != 0u) {
+        /* A strict space keeps no exact index: its occurrences answer, read in
+         * turn, as they answer its every general match. */
+        space_linearize(s);
+        matches = cetta_malloc(sizeof(CettaIndex) * (size_t)s->native.len);
+        for (CettaIndex i = 0u; matches && i < s->native.len; i++) {
+            if (exact_row_equal(s->native.universe, space_local_get_atom_id_at64(s, i),
+                                query_id, canonical, atom))
+                matches[n++] = i;
+        }
+    }
+    if (n == 0u) {
+        free(matches);
+        return 0u;
+    }
+    *out = matches;
+    return n;
+}
+
+/* The same in the layer S: what lies beneath answers, and the layer shows of it what it
+ * hasn't taken away; then its own. */
+static CettaIndex space_layer_equal_positions(Space *s, Atom *atom, CettaIndex **out) {
+    CettaIndex *found = NULL, *own = NULL;
+    CettaIndex count = space_exact_match_indices_filed64((Space *)s->overlay_base,
+                                                         atom, &found);
+    count = space_layer_positions(s, found, count);
+    CettaIndex more = space_local_length64(s) != 0u
+        ? space_own_equal_positions(s, atom, &own) : 0u;
+    if (more != 0u) {
+        CettaIndex shown = space_overlay_visible_base_count(s);
+        found = cetta_realloc(found, (size_t)(count + more) * sizeof(*found));
+        for (CettaIndex i = 0u; i < more; i++)
+            found[count++] = shown + own[i];
+        free(own);
+    }
+    if (count == 0u) {
+        free(found);
+        found = NULL;
+    }
+    *out = found;
+    return count;
+}
+
 CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
                                              CettaIndex **out) {
     if (!space_prepare_proof_read(s, atom)) { if (out) *out = NULL; return 0u; }
@@ -26054,59 +26548,21 @@ CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
      * equal to it. */
     if (!s || !atom || atom_has_variables(atom) || !atom_is_exact_indexable(atom))
         return 0;
-    /* Marked occurrences have left a current exact index: it answers around
-     * them, renumbered below.  Any other answer reads the occurrences. */
-    bool around_marks = space_has_marks(s) && !space_has_overlay_base(s) &&
-        !s->native.exact_idx_dirty && space_keeps_exact_index(s);
-    if (!around_marks)
+    CettaIndex *matches = NULL;
+    CettaIndex n = 0u;
+    if (space_layer_finds_equal(s)) {
+        n = space_layer_equal_positions(s, atom, &matches);
+    } else if (space_has_overlay_base(s)) {
         space_settle_marks(s);
-    if (space_has_overlay_base(s)) {
         CettaCount logical_len = space_length64(s);
-        CettaIndex *matches = cetta_malloc(sizeof(CettaIndex) * (size_t)logical_len);
-        CettaIndex n = 0;
+        matches = cetta_malloc(sizeof(CettaIndex) * (size_t)logical_len);
         for (CettaIndex i = 0; i < logical_len; i++) {
             Atom *candidate = space_get_at64(s, i);
             if (candidate && atom_eq(candidate, atom))
                 matches[n++] = i;
         }
-        if (n == 0) {
-            free(matches);
-            return 0;
-        }
-        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_HASH_SPACE_EXACT_HIT, n);
-        if (out)
-            *out = matches;
-        else
-            free(matches);
-        return n;
-    }
-    if (!space_sync_exact_membership_from_backend(s))
-        return 0;
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_HASH_SPACE_EXACT_LOOKUP);
-    if (!s->native.universe)
-        return 0;
-    AtomId query_id = term_universe_lookup_atom_id(s->native.universe, atom);
-    /* Freshly decoded spellings can equal stored occurrences even when
-     * the query itself has no id. Both lookup paths compare those by value. */
-    bool canonical = query_id != CETTA_ATOM_ID_NONE &&
-        tu_hdr(s->native.universe, query_id) != NULL;
-    CettaIndex *matches = NULL;
-    CettaIndex n = 0u;
-    if (space_keeps_exact_index(s) && ensure_exact_index(s)) {
-        n = exact_index_rows_equal(s->native.universe, &s->native.exact_idx,
-            query_id, canonical, atom, &matches);
-        if (around_marks)
-            n = space_marks_physical_to_logical(s, matches, n);
-    } else if (s->native.len != 0u) {
-        /* A strict space keeps no exact index: its occurrences answer, read in
-         * turn, as they answer its every general match. */
-        space_linearize(s);
-        matches = cetta_malloc(sizeof(CettaIndex) * (size_t)s->native.len);
-        for (CettaIndex i = 0u; matches && i < s->native.len; i++) {
-            if (exact_row_equal(s->native.universe, space_get_atom_id_at64(s, i),
-                                query_id, canonical, atom))
-                matches[n++] = i;
-        }
+    } else {
+        n = space_own_equal_positions(s, atom, &matches);
     }
     if (n == 0) {
         free(matches);
@@ -26171,7 +26627,7 @@ bool space_contains_exact(Space *s, Atom *atom) {
        var/non-indexable atoms fall through to
        the exact-match path (id_present mirrors exact_idx, so this is equivalent
        to n>0, only cheaper). */
-    if (native_membership_authoritative && atom &&
+    if (native_membership_authoritative && atom && !space_layer_finds_equal(s) &&
         !(s->native.universe && s->native.universe->snapshot_entries) &&
         atom_is_exact_indexable(atom)) {
         /* A removal leaves the presence bitset to a full resync; the exact
@@ -26736,7 +27192,8 @@ static bool space_exact_removal_publish(Space *s,
     /* No dense erasure may become visible until all the marked
      * occurrences in the same publication have storage. */
     if (selection->slot_len &&
-        !space_marks_reserve(s, selection->slots[selection->slot_len - 1u] + 1u))
+        !space_logical_positions_reserve(s, selection->positions, selection->slots,
+                                         selection->slot_len))
         return false;
     if (selection->dense_selected &&
         space_dense_remove_ground(s, selection->dense_atom) != 1u) {

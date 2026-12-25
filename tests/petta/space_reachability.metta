@@ -37,9 +37,9 @@
 ;; unreached: the bindings of the form still running,
 !(let $s (new-space) (running-binding-unreached (spaces)))
 ;; and, inside a transaction, the registry outside it. The transaction's own
-;; registry binds working copies, and named state stays outside, so there
-;; every space reads as unreached except one a working copy's row holds,
-;; though a rollback returns to them all.
+;; registry binds working spaces, and named state stays outside, so there a
+;; space is reached only where a working space lies over it or a row of one
+;; holds it, though a rollback returns to them all.
 !(bind! &outer (new-space))
 !(let $s (new-space) (add-atom &outer (holds $s)))
 !(transaction

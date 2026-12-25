@@ -16903,7 +16903,8 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
                                 Arena *a, Atom *head, Atom **args,
                                 uint32_t nargs, CettaCallOutcome *out) {
     Atom **visible = library_native_arguments(a, args, nargs);
-    if (nargs && !visible) {
+    if (nargs && (!visible ||
+                  (eval_operand_spaces_fill && !eval_operand_spaces_fill(visible, nargs)))) {
         eval_native_interrupt(CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
         *out = cetta_call_interrupted();
         return true;

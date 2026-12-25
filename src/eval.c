@@ -268,6 +268,9 @@ static __thread Registry *g_registry = NULL;
 
 static Space *petta_eval_private_space_image(Space *space);
 static Space *petta_eval_private_space_target(Space *space);
+/* The takes that this thread has prepared and not yet made: each names its atoms by their
+ * places, so a transaction's layer stays one meanwhile. */
+static _Thread_local uint32_t g_prepared_takes;
 static Space *petta_eval_written_space(Space *space);
 struct PettaEvalTransaction;
 static struct PettaEvalTransaction *petta_eval_undecided_step(void);
@@ -6431,7 +6434,8 @@ static bool petta_space_remove_pattern_bounded(
      * occurrence positions consumed by the removal mask. Other stores keep
      * the full logical scan until they supply that coordinate contract. */
     bool indexed = pattern->kind == ATOM_EXPR && pattern->expr.len != 0u &&
-        !space->overlay_base && !space_has_dependencies(space) &&
+        (!space->overlay_base || space_layer_has_cursor(space)) &&
+        !space_has_dependencies(space) &&
         !space_match_reads_occurrences(space, logical_len) &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT);
@@ -41275,10 +41279,21 @@ static bool eval_transform_prepare_take(void *context, Atom *space_ref,
         free(prepared);
         return false;
     }
+    g_prepared_takes++;
     *prepared_out = prepared;
     *stored_out = (size_t)stored;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TAKE_PREPARED);
     return true;
+}
+
+static void eval_transform_discard_take(void *context, void *opaque) {
+    (void)context;
+    EvalPreparedTransformTake *prepared = opaque;
+    if (!prepared)
+        return;
+    g_prepared_takes--;
+    petta_space_prepared_removal_dispose(&prepared->removal);
+    free(prepared);
 }
 
 static Atom *eval_transform_commit_take(void *context, void *opaque) {
@@ -41292,20 +41307,8 @@ static Atom *eval_transform_commit_take(void *context, void *opaque) {
     Atom *error = ok ? NULL : atom_error(
         host->arena, prepared ? prepared->call : NULL,
         atom_symbol(host->arena, "PeTTaSpacePatternRemovalFailed"));
-    if (prepared) {
-        petta_space_prepared_removal_dispose(&prepared->removal);
-        free(prepared);
-    }
+    eval_transform_discard_take(context, prepared);
     return error;
-}
-
-static void eval_transform_discard_take(void *context, void *opaque) {
-    (void)context;
-    EvalPreparedTransformTake *prepared = opaque;
-    if (!prepared)
-        return;
-    petta_space_prepared_removal_dispose(&prepared->removal);
-    free(prepared);
 }
 
 static Atom *eval_transform_remove(void *context, Atom *space_ref, Atom *atom) {
@@ -80914,13 +80917,15 @@ static const void *eval_read_transaction(void) {
 
 /* The space that SPACE is for those who began before the code laid it over that one,
  * or began to load a file into that one by way of it: SPACE ends with that code, and
- * who asks it asks the space beneath.  NULL where SPACE is no such thing. */
+ * who asks it asks the space beneath.  NULL where SPACE is no such thing.  What a
+ * transaction has laid is that transaction's to tell (petta_eval_transaction_read_until). */
 static Space *eval_space_beneath(const CettaEvalReadScope *scope, const Space *space) {
     Space *beneath = NULL;
     for (const Space *at = space; at; at = beneath) {
         const bool since = space_instance_id(at) >= scope->next_space;
         Space *next = at->overlay_base && (at->inner ||
-                (since && !at->module_own_view && !at->lifetime.ops && !at->arena_hold))
+                (since && !at->module_own_view && !at->laid_by_transaction &&
+                 !at->lifetime.ops && !at->arena_hold))
             ? (Space *)at->overlay_base
             : since ? cetta_library_loaded_into(g_library_context, at) : NULL;
         if (!next) break;
@@ -81042,6 +81047,15 @@ static Space *petta_eval_transaction_clone_space(
 static StateCell *petta_eval_transaction_clone_state(
     PettaEvalTransaction *transaction, StateCell *state);
 
+/* CETTA_TRANSACTION_COPY_REFERENCE: every space that a transaction writes is copied;
+ * the differential tests compare the two. */
+static bool petta_eval_transaction_copies(void) {
+    static _Thread_local int reference = -1;
+    if (reference < 0)
+        reference = getenv("CETTA_TRANSACTION_COPY_REFERENCE") != NULL;
+    return reference != 0;
+}
+
 static Space *petta_eval_transaction_clone_local_space(
     PettaEvalTransaction *transaction, Space *space, Space *identity) {
     if (!transaction || !space)
@@ -81079,7 +81093,21 @@ static Space *petta_eval_transaction_clone_local_space(
             sizeof(*transaction->spaces))) {
         return NULL;
     }
-    Space *working = space_heap_clone_shallow(space);
+    /* A transaction that has the program to itself lays its changes of a space of data
+     * over it; a step, beside which others write, copies. */
+    const bool laid = !transaction->step && !petta_eval_transaction_copies();
+    Space *working = NULL;
+    if (laid && space_can_lie_beneath(space)) {
+        working = cetta_malloc(sizeof(*working));
+        if (space_init_overlay_local(working, space)) {
+            working->laid_by_transaction = true;
+        } else {
+            free(working);
+            working = NULL;
+        }
+    }
+    if (!working)
+        working = space_heap_clone_shallow(space);
     if (!working)
         return NULL;
     if (transaction->step) {
@@ -81109,7 +81137,7 @@ static Space *petta_eval_transaction_clone_local_space(
         .original_read = space_read_token(space),
         .working_base_revision = space_revision(working),
         .first_link = space_dependency_count(working),
-        .follows = (follows || !transaction->step) && cetta_shared_transition_scope_active(),
+        .follows = laid || ((follows || !transaction->step) && cetta_shared_transition_scope_active()),
     };
     if ((entry.follows || transaction->step) && !space_entry_open(working, &entry.changes)) {
         space_lifetime_unpin(entry.identity_hold);
@@ -81150,8 +81178,11 @@ static Space *petta_eval_transaction_clone_space(
         petta_eval_transaction_space_by_working(transaction, space);
     if (!current)
         current = petta_eval_transaction_space_by_original(transaction, space);
-    if (current)
+    if (current) {
+        if (!g_prepared_takes)
+            space_layer_settle(current->working);
         return petta_eval_loading_space(current->working);
+    }
     Space *identity = space;
     for (PettaEvalTransaction *at = transaction; at; at = at->parent) {
         PettaEvalTransactionSpace *entry =
@@ -81466,16 +81497,36 @@ Space *eval_original_space(Space *space) {
     return petta_eval_original_space(space);
 }
 
+/* SPACE, no longer a layer where it was a transaction's: what a native library does with a
+ * space it does with rows that are all its own. */
+static Space *petta_eval_space_filled(Space *space) {
+    for (PettaEvalTransaction *at = petta_eval_active_transaction(); at && space;
+         at = at->parent)
+        if (petta_eval_transaction_space_by_working(at, space))
+            return space_layer_fill(space) ? space : NULL;
+    return space;
+}
+
+bool eval_operand_spaces_fill(Atom **args, uint32_t nargs) {
+    if (!petta_eval_active_transaction())
+        return true;
+    for (uint32_t i = 0u; i < nargs; i++)
+        if (args[i] && args[i]->kind == ATOM_GROUNDED && args[i]->ground.gkind == GV_SPACE &&
+            args[i]->ground.ptr && !petta_eval_space_filled(args[i]->ground.ptr))
+            return false;
+    return true;
+}
+
 Space *eval_transaction_space(Space *space, bool writes) {
-    return writes ? petta_eval_private_space_target(space)
-                  : petta_eval_private_space_image(space);
+    return petta_eval_space_filled(writes ? petta_eval_private_space_target(space)
+                                          : petta_eval_private_space_image(space));
 }
 
 Space *eval_named_space(const Atom *atom, bool writes) {
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return NULL;
     Space *space = resolve_registry_space_payload(eval_current_registry(), (Atom *)atom);
-    return writes ? payload_resolve_space_write(space) : space;
+    return petta_eval_space_filled(writes ? payload_resolve_space_write(space) : space);
 }
 
 /* A copy got a definition.  The program runs on the space itself while a step
@@ -82244,7 +82295,7 @@ static void petta_eval_transaction_tell_changes(PettaEvalTransaction *transactio
         space_replay_free(&entry->replay);
         entry->merges = entry->follows &&
             petta_eval_transaction_space_dirty(entry) &&
-            space_copy_follows(entry->working) &&
+            (space_copy_follows(entry->working) || space_has_base(entry->working)) &&
             !space_has_write_seals_beyond(entry->working, entry->original) &&
             space_entry_replay(&entry->changes, entry->first_link,
                                entry->original, &entry->replay);
@@ -82338,6 +82389,9 @@ static bool petta_eval_transaction_stage_rows(PettaEvalTransaction *transaction,
             petta_eval_transaction_space_merges(entry) ||
             entry->working->match_backend.kind == SPACE_ENGINE_SOURCE)
             continue;
+        /* What takes the place of a space holds all of its rows itself. */
+        if (!space_layer_fill(entry->working))
+            return false;
         CettaCount length = space_length64(entry->working);
         bool resources = false;
         for (CettaIndex row = 0u; row < length; row++) {
@@ -84325,7 +84379,7 @@ static bool petta_token_space_admit_clause(
         return eval_admit_atom(
             target, source_arena, storage_arena, stored);
     }
-    if (target->overlay_base)
+    if (target->overlay_base && !space_layer_fill(target))
         return false;
 
     /* The clause goes before the rows the space has now: no other addition

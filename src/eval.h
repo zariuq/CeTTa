@@ -724,6 +724,9 @@ bool eval_put_off(EvalDeed *deed, const void *context, uint64_t subject,
 /* What SPACE is to the transaction that the caller is in: the copy that it
  * has written, which is made now if it WRITES, or SPACE itself. */
 Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));
+/* Every space among ARGS is one whose rows are all its own: a transaction's that lies over
+ * another becomes a copy.  False: there was no memory for it. */
+bool eval_operand_spaces_fill(Atom **args, uint32_t nargs) __attribute__((weak));
 /* The space that ATOM names where a name is a value of its own, as in PeTTa. */
 Space *eval_named_space(const Atom *atom, bool writes) __attribute__((weak));
 /* The space that SPACE is a transaction's own copy of, or SPACE itself. */

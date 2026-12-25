@@ -480,6 +480,9 @@ typedef struct Space {
     CettaIndex *overlay_removed_base_indices;
     CettaIndex overlay_removed_base_len;
     CettaIndex overlay_removed_base_cap;
+    /* What being a layer has cost: the occurrences beneath that were passed over because
+     * it shows them no more, and what else that took, in these terms. */
+    _Atomic uint64_t layer_detours;
     uint64_t payload_owner_epoch;
     uint64_t payload_export_owner_epoch;
     /* The first imported_len logical atoms belong to modules this space
@@ -564,6 +567,9 @@ typedef struct Space {
      * it is nobody's act, and what is read there is nobody's condition; where it is
      * laid over another space, it is read of that one. */
     bool inner;
+    /* A transaction's, laid over the space that it stands for there: who is in the
+     * transaction asks it for itself, and who is outside hears of that space. */
+    bool laid_by_transaction;
     /* A step's copy, which nobody else sees, of this space: what is asked of
      * the copy is asked of the space (space_look_follow). */
     struct Space *stands_for;
@@ -2047,6 +2053,11 @@ typedef struct {
      * each cursor over one state of the store names an occurrence alike, whatever
      * its pattern.  NULL without dependencies. */
     struct SpaceOccurrenceComposition *composition;
+    /* A layer is read as what lies beneath it, less what the layer has taken away,
+     * and then as its own occurrences, by the positions that its view gives them.
+     * What lies beneath has a cursor of its own, opened and pinned with this one.
+     * NULL in a space that is no layer. */
+    struct SpaceOccurrencesBeneath *beneath;
 } SpaceOccurrenceCursor;
 
 /* The copy CURSOR lent at INDEX, of the term ID, copied into DST with the
@@ -2284,6 +2295,24 @@ bool space_entry_lost(const SpaceEntry *entry);
 /* Whether a step may read a copy of S while others write S, each atom for
  * itself, and write what it changed into S afterwards. */
 bool space_copy_follows(const Space *s);
+/* Whether a transaction may lay its changes over S, which nobody then changes as long
+ * as the layer is there. */
+bool space_can_lie_beneath(Space *s);
+/* Whether a cursor reads S, a layer: its own occurrences and all that lies beneath. */
+bool space_layer_has_cursor(const Space *s);
+/* Give a layer rows of its own, all that it shows, in their order: it says the
+ * same as before, to who has read it already too, and needs what lies beneath no more. */
+bool space_layer_fill(Space *s);
+/* A transaction's layer that has cost as much by now as a whole copy becomes one, and so
+ * do those that it lies over: a transaction never costs much more for its layers. */
+void space_layer_settle(Space *s);
+static inline bool space_has_base(const Space *s) { return s->overlay_base != NULL; }
+/* Whether S is a layer that a transaction has laid: it is asked as the copy that it stands
+ * for would be.  The candidates of any other layer are its own atoms alone, and who asks
+ * for them reads what lies beneath by itself. */
+static inline bool space_is_transaction_layer(const Space *s) {
+    return s->laid_by_transaction && s->overlay_base != NULL;
+}
 
 /* The steps of the journal GENERATION (serial >> 32) that a reader has made itself. */
 typedef struct {
@@ -3282,6 +3311,10 @@ SpaceStorePublishResult space_store_effect_publish(
    For small spaces (< MATCH_TRIE_THRESHOLD), returns all indices.
    Caller must free(*out). Returns count. */
 CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out);
+/* POSITIONS in what lies beneath the layer S, turned into the layer's own; those
+ * that S doesn't show are left out.  Returns how many are left. */
+CettaIndex space_layer_positions(const Space *s, CettaIndex *positions,
+                                 CettaIndex count);
 /* Candidates for a flat pattern given by ids of UNIVERSE, the space's own:
  * COLUMNS[0] the head, a symbol, and each later column a value's id, or
  * CETTA_ATOM_ID_NONE where the pattern holds a variable.  True when the
