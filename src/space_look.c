@@ -1179,7 +1179,7 @@ struct CettaClaim {
 static struct {
     CettaLeafLock lock;
     CettaClaim *first, *last;
-    uint32_t len;
+    _Atomic uint32_t len;       /* asked for without the lock, too */
 } g_claims;
 
 #define CLAIMS_SECTION(name) \
@@ -1192,7 +1192,8 @@ bool space_claimed(const Space *s) {
 }
 
 bool space_claims_any(void) {
-    return CETTA_COORDINATION_ACTIVE() && __atomic_load_n(&g_claims.first, __ATOMIC_ACQUIRE);
+    return CETTA_COORDINATION_ACTIVE() &&
+        atomic_load_explicit(&g_claims.len, memory_order_acquire) != 0u;
 }
 
 /* Everything from here to space_claim_again needs the lock. */
@@ -1393,11 +1394,15 @@ bool space_claim_again(CettaClaim **claim, CettaLook *look) {
     if (!CETTA_COORDINATION_ACTIVE() || !look->began)
         return false;
     CettaClaim *mine = claim_of(claim);
-    mine->lost += look_clock() - look->began;
+    uint64_t lost = mine->lost + (look_clock() - look->began);
     look->began = 0u;
-    if (!mine->stands && mine->lost < CLAIM_WORTH)
+    if (!mine->stands && lost < CLAIM_WORTH) {
+        /* Nobody else sees it yet. */
+        mine->lost = lost;
         return false;
+    }
     CLAIMS_SECTION(section);
+    mine->lost = lost;
     claim_clear(mine);
     claim_join(mine, look);
     mine->granted = mine->granted ? look_clock() : 0u;
