@@ -2899,6 +2899,9 @@ struct SpaceJournal {
     /* The dependency stamp of the space when the journal last read it: a
      * change is a write the journal cannot itemize. */
     uint64_t dependency_epoch;
+    /* Of a step's copy: the serial of the space it stands for, when it was
+     * copied; 0 where nobody read there at a point. */
+    uint64_t copied;
     TermUniverse *universe;
     SpaceJournalAtom *atoms;
     uint32_t len, cap;
@@ -3334,6 +3337,8 @@ static struct SpaceJournal *space_journal_of(Space *s) {
     }
     j->generation = ++generations;
     j->serial = j->lost = j->generation << 32;
+    if (s->stands_for && s->stands_for->journal)
+        j->copied = s->stands_for->journal->serial;
     j->dependency_epoch = space_entry_dependency_stamp(s);
     s->journal = j;
     return j;
@@ -3437,6 +3442,22 @@ bool space_entry_needs_occurrences(const Space *s) {
     return false;
 }
 
+/* The point SERIAL of a space that a step has copied since, for S, its copy: the
+ * beginning, where S held what that did, or 0 for none.  Whoever changed there in
+ * between what the step had asked has told it. */
+static uint64_t space_copy_point(const Space *s, uint64_t serial) {
+    const struct SpaceJournal *j = s->journal;
+    const uint64_t begins = j ? j->generation << 32 : 0u;
+    for (; j && s->stands_for; s = s->stands_for, j = s->journal) {
+        if ((serial >> 32) == (j->copied >> 32))
+            return serial <= j->copied ? begins : 0u;
+        /* The same holds of what S was copied from, if nothing was written there. */
+        if ((uint32_t)j->copied != 0u)
+            return 0u;
+    }
+    return 0u;
+}
+
 bool space_entry_reacquire(Space *s, SpaceEntry *entry) {
     if (!s || !entry)
         return false;
@@ -3446,6 +3467,8 @@ bool space_entry_reacquire(Space *s, SpaceEntry *entry) {
     struct SpaceJournal *j = s->journal;
     if (j)
         space_journal_note_dependencies(s, j);
+    if (s->stands_for && !space_journal_keeps(j, entry->serial))
+        entry->serial = space_copy_point(s, entry->serial);
     if (!space_journal_keeps(j, entry->serial)) {
         entry->space = NULL;
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_ENTRY_LOST);
@@ -5968,6 +5991,7 @@ CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor) {
 
 TermUniverse *space_occurrence_cursor_universe(
         const SpaceOccurrenceCursor *cursor) {
+    CETTA_LOOK_COVER(asked_when_opened);
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor ? cursor->space : NULL);
     return cursor && cursor->occurrences
         ? space_pinned_occurrences_universe(cursor->occurrences) : NULL;
@@ -6070,6 +6094,7 @@ Atom *space_occurrence_cursor_identity(const SpaceOccurrenceCursor *cursor,
 
 size_t space_occurrence_cursor_accounted_bytes(
         const SpaceOccurrenceCursor *cursor, bool include_view) {
+    CETTA_LOOK_COVER(asked_when_opened);
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor ? cursor->space : NULL);
     if (!cursor)
         return 0u;

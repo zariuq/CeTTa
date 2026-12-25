@@ -2236,7 +2236,8 @@ void space_entry_watch(Space *s, const Atom *pattern);
 void space_entry_watch_head(Space *s, SymbolId head);
 /* Hold the point ENTRY began at again, for a read of S, the space its
  * pattern names: false, counted as lost, when S is not the space it began
- * on or its journal no longer keeps every write since. */
+ * on or its journal no longer keeps every write since.  In a copy of that space
+ * that a step has made since, the point is where the copy begins. */
 bool space_entry_reacquire(Space *s, SpaceEntry *entry);
 /* Let go of a hold of the space S (an entry's `space`), which holds one
  * more of the same while a copy of a continuation does. */

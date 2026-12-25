@@ -57,6 +57,14 @@ RELATIONS = TOKENS + f"""
 (= (looked-up $value) (let $r (system:getenv-or-default "NO_SUCH_NAME" (set $x)) (let $x $value $r)))"""
 
 
+PAIRS = "((1 1) (1 2) (2 1) (2 2))"
+
+
+def pairs(then, patterns="(tok $x) (tok $y)"):
+    """All pairs of tokens, where THEN writes to their space after each."""
+    return f"(collapse (let $p (match &s (, {patterns}) ($x $y)) (let $_ {then} $p)))"
+
+
 def answers(asked, right):
     """The transaction reads all tokens, $all of them, and asks a relation that writes a line."""
     return RELATIONS, f"(let $all (collapse (match &s (tok $x) $x)) ($all {asked}))", \
@@ -108,6 +116,33 @@ STEPS = {
     "it removes one and counts the others, another kind comes": (
         TOKENS, "(let $_ (remove-atom &s (tok 1)) (length (collapse (match &s (tok $x) $x))))",
         "(add-atom &s (cap 9))", False, "1"),
+    # What a match of several patterns finds is what was there when it began, also once
+    # the transaction has written there itself.
+    "it notes each pair, another kind comes": (
+        TOKENS, pairs("(add-atom &s (seen $x $y))"), "(add-atom &s (cap 9))", False, PAIRS),
+    "each pair is another token, another kind comes": (
+        TOKENS, pairs("(add-atom &s (tok 7))"), "(add-atom &s (cap 9))", False, PAIRS),
+    "it takes a token at the first pair, another kind comes": (
+        TOKENS, pairs("(if (== ($x $y) (1 1)) (remove-atom &s (tok 2)) ())"), "(add-atom &s (cap 9))", False, PAIRS),
+    "it notes each pair, and one comes": (
+        TOKENS, pairs("(add-atom &s (seen $x $y))"), "(add-atom &s (tok 9))", True,
+        "((1 1) (1 2) (1 9) (2 1) (2 2) (2 9) (9 1) (9 2) (9 9))"),
+    "it notes the first of three, and another kind comes before the last": (
+        TOKENS, pairs("(progn (add-atom &s (seen $x $y)) (if (== ($x $y) (1 1)) (progn WAIT) ()))",
+                      "(one $o) (tok $x) (tok $y)"), "(add-atom &s (cap 9))", False, PAIRS),
+    "a token goes between its first pair and what it notes of it": (
+        TOKENS, pairs("(progn (if (== ($x $y) (1 1)) (progn WAIT) ()) (add-atom &s (seen $x $y)))"),
+        "(remove-atom &s (tok 2))", True, "((1 1))"),
+    "a transaction within it notes each pair": (
+        TOKENS, pairs("(transaction (add-atom &s (seen $x $y)))"), "(add-atom &s (cap 9))", False, PAIRS),
+    "a transaction within it fails after each pair": (
+        TOKENS, pairs("(collapse (transaction (let $_ (add-atom &s (seen $x $y)) (empty))))"),
+        "(add-atom &s (cap 9))", False, PAIRS),
+    "all of it in a transaction within": (
+        TOKENS, f"(transaction {pairs('(add-atom &s (seen $x $y))')})", "(add-atom &s (cap 9))", False, PAIRS),
+    "all of it in a transaction within, after a write": (
+        TOKENS, f"(let $_ (add-atom &s (tok 3)) (transaction {pairs('(add-atom &s (seen $x $y))')}))",
+        "(add-atom &s (cap 9))", False, "((1 1) (1 2) (1 3) (2 1) (2 2) (2 3) (3 1) (3 2) (3 3))"),
     # The match itself, that there is none, and what comes after it, are used.
     "the match goes": (TOKENS, "(once (match &s (tok $x) $x))", "(remove-atom &s (tok 1))", True, "2"),
     "there was none": (TOKENS, "(case (once (match &s (none $x) $x)) (($x some) (Empty none)))",
