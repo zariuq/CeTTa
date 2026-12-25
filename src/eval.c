@@ -11658,6 +11658,13 @@ void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) {
     };
 }
 
+void eval_current_question_authority(CettaPettaPlanAuthority *out) {
+    eval_current_petta_plan_authority(out);
+    if (out && g_library_context && g_library_context->lib_prolog)
+        out->foreign_capability_revision =
+            petta_libpl_namespace_revision(g_library_context->lib_prolog);
+}
+
 /* Native additions fill undefined PeTTa names.  An exact authored or
  * imported equation owns such a call; it is not a second intrinsic clause.
  * if-equal is also a compatibility fallback for lib_he's ordinary relation.

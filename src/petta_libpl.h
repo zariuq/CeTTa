@@ -69,6 +69,11 @@ uint64_t petta_libpl_capability_revision(
     const CettaLibPrologRuntime *runtime);
 CettaLibPrologReadToken petta_libpl_capability_token(
     const CettaLibPrologRuntime *runtime);
+/* The same identity as one number wherever it is asked.  Whoever holds a space may read
+ * only what the engine has published, and petta_libpl_capability_revision counts that
+ * then: such a number says nothing beside one that was taken before.  This one is for what
+ * is asked first, and compared while spaces are held. */
+uint64_t petta_libpl_namespace_revision(const CettaLibPrologRuntime *runtime);
 
 /* A native continuation can move between an observer under a space guard
  * and the thread running the engine. Pin both clocks across that move.

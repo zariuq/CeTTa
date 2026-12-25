@@ -673,6 +673,9 @@ static inline bool petta_program_plan_authority_eq(
         left->profile_identity == right->profile_identity;
 }
 void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
+/* The same for what a question goes by: it is asked while no space is held, and
+ * whether it still goes by the same is asked while some are. */
+void eval_current_question_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
 bool eval_current_pattern_module_enabled(void) __attribute__((weak));
 uint32_t eval_current_pattern_control_arity(SymbolId head) __attribute__((weak));
 uint32_t eval_current_pattern_operation_arity(SymbolId head) __attribute__((weak));

@@ -892,16 +892,16 @@ typedef struct {
 
 static TfKnowledge tf_knowledge(Space *program) {
     TfKnowledge k = {.theory = space_theory_token(program)};
-    if (eval_current_petta_plan_authority)
-        eval_current_petta_plan_authority(&k.authority);
+    if (eval_current_question_authority)
+        eval_current_question_authority(&k.authority);
     k.modules = eval_current_module_mask ? eval_current_module_mask() : 0u;
     return k;
 }
 
 static bool tf_authority_current(const TfKnowledge *saved) {
     CettaPettaPlanAuthority now = {0};
-    if (eval_current_petta_plan_authority)
-        eval_current_petta_plan_authority(&now);
+    if (eval_current_question_authority)
+        eval_current_question_authority(&now);
     return petta_program_plan_authority_eq(&saved->authority, &now) &&
         (!eval_current_module_mask || saved->modules == eval_current_module_mask());
 }

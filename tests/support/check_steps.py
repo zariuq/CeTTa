@@ -218,7 +218,7 @@ STEPS = {
         '(collapse (let $r (either NOTES $y) (let $y (superpose (one two)) ($y $r))))',
         "((one (open one)) (two (open two)) (two other))"),
     "answers to a value with a condition": answers(
-        '(let $_ (callPredicate (dif $y two)) (collapse (let $r (rolls NOTES $y) $r)))', "(1 3)"),
+        '(let $_ (callPredicate (Predicate (dif $y two))) (collapse (let $r (rolls NOTES $y) $r)))', "(1 3)"),
     "no answer": answers('(collapse (nobody NOTES))', "()"),
     "answers of a name like a library's": answers('(collapse (list_note NOTES))', "(a b)"),
     "an error": answers('(catch (collapse (raises NOTES)))', "(Error late control)"),
@@ -230,7 +230,7 @@ STEPS = {
         f'(let* (($file (if (== (length $all) 2) "{FIXTURE}" none)) ($file (exists_file))) there)',
         r'OutsideEffectRemains \(\(exists_file\) \("\S+"\)\)'),
     "another condition": answers(
-        '(let $not (if (== (length $all) 2) one two) (let $_ (callPredicate (dif $y $not)) (collapse (rolls NOTES $y))))',
+        '(let $not (if (== (length $all) 2) one two) (let $_ (callPredicate (Predicate (dif $y $not))) (collapse (rolls NOTES $y))))',
         r'OutsideEffectRemains \(\(rolls "\S+" \$\S+\) \(2 3\)\)'),
 }
 
