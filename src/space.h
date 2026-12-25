@@ -3003,6 +3003,8 @@ Space *resolve_space(Registry *r, Atom *ref);
 
 /* Remove an atom from a space (by structural equality). Returns true if found. */
 bool space_remove(Space *s, Atom *atom);
+/* Of several that differ in the names of their variables only, the first goes. */
+bool space_remove_one_alike(Space *s, Atom *atom);
 CettaMatchCompletion space_remove_checked(Space *s, Atom *atom);
 /* Interpret comparisons while retaining the original mutable occurrence and
  * the ordinary exact-then-unique-alpha removal policy. Comparisons borrow

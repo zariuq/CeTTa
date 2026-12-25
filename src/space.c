@@ -23680,7 +23680,9 @@ static bool space_first_equal(Space *s, CettaIndex begin, CettaIndex end,
     return false;
 }
 
-bool space_remove(Space *s, Atom *atom) {
+/* An atom equal to ATOM goes, or else one that differs from it in the names of its
+ * variables: the first, or where FIRST is false the only one. */
+static bool space_remove_one(Space *s, Atom *atom, bool first) {
     if (s && s->match_backend.kind == SPACE_ENGINE_SOURCE)
         return space_remove_checked(s, atom) == CETTA_MATCH_MATCHED;
     if (!space_proof_prepare_storage(space_mutation_target(s))) return false;
@@ -23758,11 +23760,12 @@ bool space_remove(Space *s, Atom *atom) {
             if (candidate && atom_alpha_eq(candidate, atom)) {
                 alpha_index = raw;
                 alpha_in_base = true;
-                if (++alpha_count > 1u)
+                if (++alpha_count > 1u || first)
                     break;
             }
         }
-        for (CettaIndex i = 0; alpha_count <= 1u && i < space_local_length64(s); i++) {
+        for (CettaIndex i = 0; alpha_count <= (first ? 0u : 1u) &&
+                 i < space_local_length64(s); i++) {
             Atom *candidate = space_local_get_at64(s, i);
             if (candidate && atom_alpha_eq(candidate, atom)) {
                 alpha_index = i;
@@ -23850,7 +23853,7 @@ bool space_remove(Space *s, Atom *atom) {
                 continue;
             if (atom_alpha_eq(candidate, atom)) {
                 alpha_idx = i;
-                if (++alpha_count > 1u)
+                if (++alpha_count > 1u || first)
                     break;
             }
         }
@@ -23876,6 +23879,14 @@ bool space_remove(Space *s, Atom *atom) {
     space_pinned_occurrences_detach(s);
     space_occurrences_erase_noted(s, remove_idx, equation_projection, retained);
     return true;
+}
+
+bool space_remove(Space *s, Atom *atom) {
+    return space_remove_one(s, atom, false);
+}
+
+bool space_remove_one_alike(Space *s, Atom *atom) {
+    return space_remove_one(s, atom, true);
 }
 
 static CettaMatchCompletion space_remove_local_index(Space *s, CettaIndex index) {
