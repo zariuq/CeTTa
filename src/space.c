@@ -12277,6 +12277,29 @@ static bool space_logical_positions_prepare(
     return true;
 }
 
+/* Whether the marks are to settle now: when marked occurrences reach the live ones,
+ * since a pass then reads at most twice the occurrences it removes.
+ *
+ * A frozen view reads the occurrences where they are, and takes its own copy when
+ * they move.  The pass waits until the marks pay for the copies too: what the views
+ * would copy, less what each has listed as gone already, against the occurrences
+ * marked.  It does not wait for the views to go, for where somebody reads the space
+ * at every removal, as a rule does that takes what it waits for, they never do. */
+static bool space_marks_due(const Space *s) {
+    enum { LEAST = 64u, COPIED_PER_MARK = 16u };
+    CettaIndex len = s->native.len, marked = s->native.marked;
+    const SpacePinnedOccurrences *view = s->match_backend.native.frozen;
+    if (marked < len - marked || (view && marked < LEAST))
+        return false;
+    CettaIndex copied = 0u;
+    for (; view; view = view->frozen_next) {
+        copied += len - view->gone_len;
+        if (copied / COPIED_PER_MARK > marked)
+            return false;
+    }
+    return true;
+}
+
 /* Publish occurrences whose admission and allocation completed above.  No route
  * refusal remains in this section. */
 static void space_logical_positions_publish(
@@ -12357,11 +12380,7 @@ static void space_logical_positions_publish(
     space_order_adopt(s, order_follows);
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_SPACE_MARKED_OCCURRENCE, count);
     space_note_released(s, count);
-    /* Settle when marked occurrences reach the live ones: a pass then reads at most
-     * twice the occurrences it removes.  A frozen view reads the occurrences where they
-     * are: the pass waits for it. */
-    if (s->native.marked >= s->native.len - s->native.marked &&
-        !s->match_backend.native.frozen)
+    if (space_marks_due(s))
         space_settle_marks(s);
 }
 
