@@ -85473,6 +85473,13 @@ static bool petta_eval_extension_acts(PettaEvalMachineContext *context,
     CettaExprLen supplied = expression->expr.len - 1u;
     if (head == g_builtin_syms.git_import_bang || head == petta_static_import_symbol())
         return cetta_library_petta_lib_import_enabled(library);
+    /* What the engine answers itself, as petta_eval_extension_call does before it asks
+     * Prolog, which may know a predicate of the same name. */
+    PeTTaLibraryReference reference;
+    if (cetta_petta_runtime_named_arity(library, head, supplied).known ||
+        cetta_library_petta_memo_control_named_arity(library, head, supplied).known ||
+        petta_semantics_library_reference(expression, &reference))
+        return false;
     return petta_libpl_named_arity(library->lib_prolog, head, supplied).known &&
         !petta_libpl_effect_free_named_arity(library->lib_prolog, head, supplied).known;
 }
