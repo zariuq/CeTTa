@@ -16163,6 +16163,7 @@ typedef struct {
     const Space **spaces;
     CettaGuardMode *modes;
     size_t len, cap;
+    size_t taken;           /* so many of them are held, as MODES says */
     const Space *local_spaces[8];
     CettaGuardMode local_modes[8];
 } SpaceGuardFootprint;
@@ -16174,8 +16175,12 @@ static void space_guard_footprint_add(SpaceGuardFootprint *footprint,
         return;
     for (size_t i = 0u; i < footprint->len; i++) {
         if (footprint->spaces[i] == s) {
-            if (mode > footprint->modes[i])
+            if (mode > footprint->modes[i]) {
                 footprint->modes[i] = mode;
+                /* It is held for less: the whole set is taken once more. */
+                if (i < footprint->taken)
+                    footprint->taken = 0u;
+            }
             return;
         }
     }
@@ -16216,8 +16221,8 @@ static bool space_occurrences_need_writer(const Space *s);
  * had to take its set again, until a round discovers nothing. */
 static void space_guard_footprint_take(CettaGuardSection *section,
                                        SpaceGuardFootprint *footprint) {
-    size_t taken = 0u;
     for (;;) {
+        size_t taken = footprint->taken;
         CettaGuardRequest local[8];
         size_t pending = footprint->len - taken;
         CettaGuardRequest *requests = pending <= 8u
@@ -16248,12 +16253,11 @@ static void space_guard_footprint_take(CettaGuardSection *section,
             }
         }
         if (rewriting) {
-            taken = 0u;
+            footprint->taken = 0u;
             continue;
         }
         size_t scan_from = acquired == CETTA_GUARD_REACQUIRED ? 0u : taken;
-        taken = footprint->len;
-        size_t before = footprint->len;
+        size_t before = footprint->taken = footprint->len;
         for (size_t i = scan_from; i < before; i++) {
             const Space *member = footprint->spaces[i];
             if (!space_guard_has_links(member))
@@ -16279,7 +16283,7 @@ static void space_guard_footprint_take(CettaGuardSection *section,
                 space_guard_footprint_add(footprint, member->deps[d],
                                           CETTA_GUARD_READ);
         }
-        if (footprint->len == taken)
+        if (footprint->len == footprint->taken)
             return;
     }
 }
