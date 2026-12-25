@@ -3312,6 +3312,8 @@ static SpaceHold *g_space_hold_queue = NULL;
 typedef struct {
     TermUniverse *universe;
     TempSpaceSet listed;        /* under g_space_hold_mutex */
+    TempSpaceSet *program;      /* what the program's own thread lists */
+    bool alone;                 /* that thread rests, and so do the others */
 } EvalTurnSpaces;
 static _Thread_local EvalTurnSpaces *g_turn_spaces;
 static _Atomic uint64_t g_space_release_epoch = 0u;
@@ -4115,10 +4117,51 @@ static __attribute__((unused)) bool eval_inline_quantum_spent(void) {
  * evaluator step of work. */
 #define EVAL_PREPARED_PURE_POLL_STEPS UINT64_C(1)
 
+/* What the outermost step of this thread's machine works at, while others wait for
+ * the thread to let go of what it shares with them (CettaRest): a compiled program,
+ * which can at any poll, or a native call, which can while it waits for something
+ * outside.  ROOTS are the evaluator's frames that were open when that began.  Until
+ * another is, there are atoms below it and no ids, as between two steps. */
+typedef enum { EVAL_STEP_RUNS, EVAL_STEP_CALLS } EvalStepKind;
+typedef struct {
+    const EvalGcRootFrame *roots;
+    EvalStepKind kind;
+} EvalStepWork;
+static _Thread_local EvalStepWork g_step_work;
+
+static inline EvalStepWork eval_step_work_begin(EvalStepKind kind) {
+    EvalStepWork before = g_step_work;
+    if (__builtin_expect(cetta_rest != NULL, 0))
+        g_step_work = (EvalStepWork){
+            petta_machine_steps_open() == 1u ? g_eval_gc.roots : NULL, kind};
+    return before;
+}
+
+static inline void eval_step_work_end(const EvalStepWork *before) {
+    g_step_work = *before;
+}
+
+#define EVAL_STEP_WORK(name, kind)                                            \
+    __attribute__((cleanup(eval_step_work_end)))                              \
+    const EvalStepWork name = eval_step_work_begin(kind)
+
+static bool eval_step_works(EvalStepKind kind) {
+    return g_step_work.roots && g_step_work.kind == kind &&
+        g_step_work.roots == g_eval_gc.roots && petta_machine_steps_open() == 1u;
+}
+
+static __attribute__((noinline)) void eval_rest_at_poll(CettaRest *rest) {
+    if ((rest->often == 1u || atomic_load_explicit(rest->asked, memory_order_relaxed)) &&
+        eval_step_works(EVAL_STEP_RUNS))
+        rest->rest(rest);
+}
+
 static bool eval_prepared_pure_interrupt_poll(void *context) {
     (void)context;
     if (eval_unwinding() || eval_cancel_check())
         return true;
+    if (__builtin_expect(cetta_rest != NULL, 0))
+        eval_rest_at_poll(cetta_rest);
     /* Inside an inline observation quantum the prepared machine's steps
      * count against the quantum, as the evaluator's do; when it runs out the
      * machine stops at its next boundary and the attempt is dropped. */
@@ -28565,10 +28608,24 @@ static TempSpaceSet *held_space_home(const SpaceHold *hold) {
                                                  : &g_listed_spaces;
 }
 
-/* Whether this thread may end the space of HOLD. */
+/* The sets whose spaces this thread may end, at most three of them. */
+static size_t held_space_sets(TempSpaceSet *sets[3]) {
+    size_t len = 0u;
+    sets[len++] = &g_listed_spaces;
+    if (g_turn_spaces)
+        sets[len++] = &g_turn_spaces->listed;
+    if (g_turn_spaces && g_turn_spaces->alone &&
+        g_turn_spaces->program != &g_listed_spaces)
+        sets[len++] = g_turn_spaces->program;
+    return len;
+}
+
 static bool held_space_mine(const SpaceHold *hold) {
-    return hold->home && (hold->home == &g_listed_spaces ||
-        (g_turn_spaces && hold->home == &g_turn_spaces->listed));
+    TempSpaceSet *sets[3];
+    for (size_t i = held_space_sets(sets); i-- > 0u;)
+        if (hold->home == sets[i])
+            return true;
+    return false;
 }
 
 /* A space nobody holds ends.  Other threads may be in spaces of the program. */
@@ -85096,6 +85153,7 @@ static bool petta_eval_machine_extension_call(
         return eval_context && arena && expression && expected &&
                environment && outcomes && recognized;
     }
+    EVAL_STEP_WORK(work, EVAL_STEP_CALLS);
     __attribute__((cleanup(petta_eval_host_scope_leave)))
     PettaEvalHostScope scope = {0};
     if (eval_context->transaction)
@@ -85416,6 +85474,7 @@ static bool petta_eval_open_invoke_native(
         return false;
     EvalNativeCallPlan plan = {
         head, (uint32_t)arity, EVAL_NATIVE_CLOSED_READY_ARGUMENTS};
+    EVAL_STEP_WORK(work, EVAL_STEP_CALLS);
     if (!eval_native_invocation_on(space, arena, &plan, invocation, NULL,
             NULL, eval_context->fuel, outcome))
         return false;
@@ -85474,6 +85533,7 @@ static bool petta_eval_machine_execute_prepared_pure_call(
         cetta_invocation_arity(invocation, &dispatch_arity) &&
         he_dispatch_keeps_call(space, atom_symbol_current_id(dispatch_head), dispatch_arity))
         return false;
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     return prepared_pure_closed_invocation_try(
         space, result_arena, invocation, source_call, -1, true, true,
         petta_eval_machine_prepared_pure_cache(context),
@@ -85488,6 +85548,7 @@ static bool petta_eval_machine_execute_prepared_pure_region(
         expression->kind != ATOM_EXPR || expression->expr.len == 0u ||
         expression->expr.elems[0]->kind != ATOM_SYMBOL)
         return false;
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     return prepared_pure_closed_call_try(
         space, result_arena, expression, -1, false, true,
         petta_eval_machine_prepared_pure_cache(context), outcome);
@@ -92169,6 +92230,7 @@ static bool petta_eval_machine_apply_ready_values(
     }
     CettaCallOutcome native_outcome;
     CettaEvalEpisode invocation_episode;
+    EVAL_STEP_WORK(work, EVAL_STEP_CALLS);
     eval_completion_child_begin(&invocation_episode);
     bool entered = !invocation_episode.interrupted &&
         eval_native_invocation_on(space, arena, &plan, invocation, NULL,
@@ -92904,6 +92966,7 @@ static PettaMachineFoldResult petta_eval_machine_foldl_single_result(
         return scalar;
     __attribute__((cleanup(petta_source_plan_scope_leave))) PettaSourcePlanScope source_scope = {0};
     petta_source_plan_scope_enter(&source_scope, step_plan, step_expression);
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     PreparedFoldResult result = prepared_foldl_single_result(
         space, arena, items, initial,
         accumulator_binder, item_binder, step_expression,
@@ -92939,6 +93002,7 @@ static PettaMachineFoldResult petta_eval_machine_map_single_result(
         return PETTA_MACHINE_FOLD_NOT_APPLICABLE;
     __attribute__((cleanup(petta_source_plan_scope_leave))) PettaSourcePlanScope source_scope = {0};
     petta_source_plan_scope_enter(&source_scope, body_plan, body_expression);
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     PreparedFoldResult result = prepared_map_single_result(
         space, arena, items, item_binder, body_expression,
         environment, eval_context->fuel, true, NULL, result_out);
@@ -92962,6 +93026,7 @@ static PettaMachineFoldResult petta_eval_machine_filter_single_result(
         return PETTA_MACHINE_FOLD_NOT_APPLICABLE;
     __attribute__((cleanup(petta_source_plan_scope_leave))) PettaSourcePlanScope source_scope = {0};
     petta_source_plan_scope_enter(&source_scope, body_plan, predicate_expression);
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     PreparedFoldResult result = prepared_filter_single_result(
         space, arena, items, item_binder, predicate_expression,
         environment, eval_context->fuel, result_out);
@@ -92988,10 +93053,12 @@ petta_eval_machine_pull_collection_single_result(
     PreparedFoldResult result = eval_owned_collapsed_consume(
         space, producer, environment, eval_context->fuel,
         consume_item, consumer_context);
-    if (result == PREPARED_FOLD_NOT_APPLICABLE)
+    if (result == PREPARED_FOLD_NOT_APPLICABLE) {
+        EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
         result = prepared_collection_pull_single_result(
             space, producer, environment, eval_context->fuel,
             consume_item, consumer_context);
+    }
     switch (result) {
     case PREPARED_FOLD_VALUE:
         return PETTA_MACHINE_FOLD_VALUE;
@@ -109327,6 +109394,7 @@ static bool petta_eval_open_execute_pure_callable(
         return false;
     ArenaMark mark = arena_mark(arena);
     CettaCallOutcome returned = {0};
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     bool executed = cetta_prepared_pure_program_execute_arguments(
         program, arena, arguments, arity,
         eval_prepared_pure_interrupt_poll, NULL, &returned, NULL);
@@ -109375,6 +109443,7 @@ static bool petta_eval_open_execute_pure_relation(
     CettaInvocation invocation = {.head = binding_value_from_atom(&head_value),
         .supplied = {.atoms = arguments, .count = arity}};
     CettaCallOutcome returned;
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
     if (!prepared_pure_closed_invocation_try(space, arena, &invocation, NULL, -1,
             true, true, petta_eval_machine_prepared_pure_cache(context), PREPARED_PURE_PROGRAM_SINGLE_VALUE, &returned)) {
         arena_reset(arena, mark);
@@ -109440,6 +109509,12 @@ static bool petta_eval_open_admit_atom(
                                                 result_out);
 }
 
+/* A cursor polls between two alternatives, where it holds atoms alone. */
+static bool petta_eval_open_poll(void *context) {
+    EVAL_STEP_WORK(work, EVAL_STEP_RUNS);
+    return eval_prepared_pure_interrupt_poll(context);
+}
+
 /* The runtime a cursor of the compiled open tier runs under: one for a
  * relation's call and for a query's body alike. */
 static CettaOpenEquationRuntime petta_eval_open_runtime(
@@ -109449,7 +109524,7 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
     return (CettaOpenEquationRuntime){
         .context = eval_context,
         .invoke_native = he ? NULL : petta_eval_open_invoke_native,
-        .interrupt = eval_prepared_pure_interrupt_poll,
+        .interrupt = he ? eval_prepared_pure_interrupt_poll : petta_eval_open_poll,
         .current = petta_eval_open_current_program,
         .current_ready = petta_eval_open_current_ready_call,
         .prepare_pure_callable = petta_eval_open_prepare_pure_callable,

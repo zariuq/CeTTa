@@ -246,6 +246,26 @@ void cetta_shared_transition_scope_leave(void) {
     g_changes_len = g_changes_cap = 0u;
 }
 
+static _Thread_local CettaGuardStats g_stats_suspended;
+
+unsigned cetta_shared_transition_scope_suspend(void) {
+    unsigned depth = cetta_shared_transition_scope_depth;
+    if (depth != 0u) {
+        g_stats_suspended = g_stats;
+        cetta_shared_transition_scope_depth = 1u;
+        cetta_shared_transition_scope_leave();
+    }
+    return depth;
+}
+
+void cetta_shared_transition_scope_resume(unsigned depth) {
+    if (depth != 0u) {
+        cetta_shared_transition_scope_enter();
+        cetta_shared_transition_scope_depth = depth;
+        g_stats = g_stats_suspended;
+    }
+}
+
 bool cetta_shared_transition_scope_active(void) {
     return cetta_shared_transition_scope_depth != 0u;
 }
@@ -1017,23 +1037,37 @@ void cetta_turn_take(CettaTurn *turn) {
         operation_turns_take(operation);
 }
 
+_Thread_local CettaRest *cetta_rest;
+
+static CettaOutsideOperation *outside_turns_give(void) {
+    if (!g_operation || !g_operation->turn_count || g_operation->waiting)
+        return NULL;
+    operation_turns_give(g_operation);
+    return g_operation;
+}
+
 CettaOutsideWait cetta_outside_wait_begin(void) {
-    CettaOutsideWait wait = {NULL};
-    if (g_operation && g_operation->turn_count && !g_operation->waiting) {
-        wait.operation = g_operation;
-        operation_turns_give(g_operation);
+    CettaOutsideWait wait = {.operation = outside_turns_give()};
+    CettaRest *rest = cetta_rest;
+    if (rest && rest->leave(rest)) {
+        wait.rest = rest;
+        cetta_rest = NULL;
     }
     return wait;
 }
 
 void cetta_outside_wait_end(CettaOutsideWait *wait) {
+    if (wait->rest) {
+        cetta_rest = wait->rest;
+        wait->rest->come_back(wait->rest);
+    }
     if (wait->operation)
         operation_turns_take(wait->operation);
-    wait->operation = NULL;
+    *wait = (CettaOutsideWait){0};
 }
 
 int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout) {
-    CettaOutsideWait wait = {NULL};
+    CettaOutsideWait wait = {0};
     if (timeout)
         wait = cetta_outside_wait_begin();
     int ready = poll(fds, (nfds_t)count, timeout);
@@ -1044,13 +1078,18 @@ int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout) {
 }
 
 void cetta_outside_sleep(_Atomic uint32_t *word, uint32_t value, int timeout) {
-    CettaOutsideWait wait = cetta_outside_wait_begin();
+    CettaOutsideOperation *operation = outside_turns_give();
     word_wait_for(word, value, timeout);
-    cetta_outside_wait_end(&wait);
+    if (operation)
+        operation_turns_take(operation);
 }
 
 void cetta_outside_rest(_Atomic uint32_t *word, uint32_t value) {
     word_wait(word, value);
+}
+
+void cetta_outside_rest_for(_Atomic uint32_t *word, uint32_t value, int timeout) {
+    word_wait_for(word, value, timeout);
 }
 
 void cetta_outside_wake(_Atomic uint32_t *word) {

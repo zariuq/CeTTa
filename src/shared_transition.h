@@ -56,6 +56,10 @@
 
 void cetta_shared_transition_scope_enter(void);
 void cetta_shared_transition_scope_leave(void);
+/* For a thread that knows all others of its scope at rest: it is outside the scope
+ * from suspend, which gives its depth, to resume. */
+unsigned cetta_shared_transition_scope_suspend(void);
+void cetta_shared_transition_scope_resume(unsigned depth);
 bool cetta_shared_transition_scope_active(void);
 /* Whether any thread of the process is inside a concurrent scope.  Storage
  * that readers of other threads may hold (a grown table's old copy) is kept
@@ -315,8 +319,22 @@ CettaOutsideHold *cetta_outside_operation_holds(void);
  * thing is read once all turns are taken. */
 void cetta_turn_take(CettaTurn *turn);
 
+/* A thread that reads what others change for a long time, as one that has a rule's
+ * turn (eval_turns.inc), can let go of it now and then: between the steps of its
+ * machine, once it is ASKED or has made as many as OFTEN says; at the polls of a
+ * compiled program, once it is asked; and while it waits for something outside. */
+typedef struct CettaRest {
+    const _Atomic uint32_t *asked;
+    uint32_t often;                             /* a power of two */
+    void (*rest)(struct CettaRest *rest);
+    bool (*leave)(struct CettaRest *rest);      /* false where it cannot now */
+    void (*come_back)(struct CettaRest *rest);
+} CettaRest;
+extern _Thread_local CettaRest *cetta_rest;
+
 typedef struct {
     CettaOutsideOperation *operation;
+    CettaRest *rest;
 } CettaOutsideWait;
 
 CettaOutsideWait cetta_outside_wait_begin(void);
@@ -326,11 +344,12 @@ void cetta_outside_wait_end(CettaOutsideWait *wait);
 struct pollfd;
 int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout);
 /* Sleep until WORD is no longer VALUE and its bell rang, a signal came, or
- * TIMEOUT milliseconds passed, waiting as above. */
+ * TIMEOUT milliseconds passed.  The turns are given away as above. */
 void cetta_outside_sleep(_Atomic uint32_t *word, uint32_t value, int timeout);
 /* The same for a wait that another operation soon ends without needing any of
  * this one's turns, which it keeps. */
 void cetta_outside_rest(_Atomic uint32_t *word, uint32_t value);
+void cetta_outside_rest_for(_Atomic uint32_t *word, uint32_t value, int timeout);
 /* Wake whoever sleeps on WORD, which has changed; or change it first. */
 void cetta_outside_wake(_Atomic uint32_t *word);
 void cetta_outside_ring(_Atomic uint32_t *word);

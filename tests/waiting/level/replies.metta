@@ -1,4 +1,4 @@
-; rounds 1500 in petta he on 1 worker
+; rounds 1500 in petta on 1 4 workers, in he on 1 worker
 ; Every question brings the space to which its answer goes.  Once the answer has been
 ; read nothing is left of it: not the space, nor the rule that waited there, nor what the
 ; turns that made and served it have read.

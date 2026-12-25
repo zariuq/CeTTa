@@ -1310,6 +1310,9 @@ bool petta_machine_observe_host_read(SpaceReadToken read);
  * here is neutral metadata, not a certificate that the machine exhausted. */
 CettaEvalCompletion petta_machine_entered_completion(const PettaMachine *machine);
 
+/* How many steps of machines are under way on this thread, one inside another. */
+uint32_t petta_machine_steps_open(void);
+
 /* Work of a table store since a root machine leased it.  Forwarding: a
  * table whose generator ends in a call of a complete table delivers that
  * table's answers through an edge.  Membership index work of answer merges:

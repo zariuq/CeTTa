@@ -908,7 +908,7 @@ static JobTurn job_wait(CettaLibraryContext *ctx, uint64_t id, ProcJob *job,
     if (turn.tv_nsec >= 1000000000L) { turn.tv_sec++; turn.tv_nsec -= 1000000000L; }
     CettaOutsideWait outside = cetta_outside_wait_begin();
     int error = pthread_cond_timedwait(&job->changed, &job->lock, &turn);
-    if (outside.operation) {
+    if (outside.operation || outside.rest) {
         pthread_mutex_unlock(&job->lock);
         cetta_outside_wait_end(&outside);
         pthread_mutex_lock(&job->lock);

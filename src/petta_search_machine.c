@@ -50107,6 +50107,19 @@ static __attribute__((noinline)) void petta_machine_collect_offered(
         (void)term_universe_collect_at_safe_point(universe, NULL);
 }
 
+uint32_t petta_machine_steps_open(void) {
+    return g_petta_machine_steps_open;
+}
+
+/* A thread that shares the program's universe with others lets go of it when one of
+ * them asks, and now and then to ask itself. */
+static __attribute__((noinline)) void petta_machine_offer_rest(CettaRest *rest) {
+    static _Thread_local uint32_t steps;
+    if (atomic_load_explicit(rest->asked, memory_order_relaxed) ||
+        (++steps & (rest->often - 1u)) == 0u)
+        rest->rest(rest);
+}
+
 /* Offer at every safe step. A thread-wide cadence can indefinitely miss
  * one universe when callers interleave. The actual collection stays out
  * of the step loop and still requires a quiescent transition boundary. */
@@ -50120,6 +50133,8 @@ static inline __attribute__((always_inline)) void petta_machine_offer_collection
     if (g_petta_machine_steps_open != steps_open)
         return;
     bool private_offer = impl->host.allocation_universe != NULL;
+    if (private_offer && cetta_rest)
+        petta_machine_offer_rest(cetta_rest);
     TermUniverse *universe = private_offer
         ? impl->host.allocation_universe : impl->space->native.universe;
     if (universe && term_universe_collection_due(universe)) {

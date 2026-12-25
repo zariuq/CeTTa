@@ -1,4 +1,4 @@
-; rounds 5000 in petta he on 1 worker
+; rounds 5000 in petta on 1 4 workers, in he on 1 worker
 ; One rule that stays, and one message for it in each of its turns: what a turn has read
 ; goes with the turn.
 !(import! &self waiting)

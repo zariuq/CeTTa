@@ -1,0 +1,21 @@
+; rounds 2000 in petta on 4 workers
+; One turn computes and one is away outside for as long as the others go on, one after
+; the other.  What those have let go of is freed in the meantime.
+!(import! &self waiting)
+!(import! &self io)
+!(bind! &rounds (new-space))
+!(bind! &long (new-space))
+!(bind! &over (new-space))
+(= (count $n) (if (== $n 0) () (let $m (- $n 1) (count $m))))
+(= (fib $n) (if (< $n 2) $n (+ (fib (- $n 1)) (fib (- $n 2)))))
+(= (going-on) (== (collapse (match &over over over)) ()))
+(= (compute) (let* (($_ (count 100000)) ($f (fib 24))) (if (going-on) (compute) ())))
+(= (be-away) (let $_ (io:sleep 1000) (if (going-on) (be-away) ())))
+!(whenever (transform &long (take computes) (compute)))
+!(whenever (transform &long (take waits) (be-away)))
+!(whenever (transform &rounds (take (round $n))
+   (if (== $n 0) (let $_ (add-atom &over over) (println! done))
+       (let* (($reply (new-space)) ($m (- $n 1))
+              ($_ (await (transform $reply (take answer) (add-atom &rounds (round $m))))))
+         (add-atom $reply answer)))))
+!(let* (($_ (add-atom &long computes)) ($_ (add-atom &long waits))) (add-atom &rounds (round ROUNDS)))

@@ -121,6 +121,10 @@ typedef struct {
     Space *space;
     Registry *states;            /* the program's named states */
     _Atomic bool given;
+    _Atomic uint32_t busy;       /* turns that read the program's store */
+    _Atomic uint32_t alone;      /* somebody has it to himself, or asks for it */
+    _Atomic uint64_t next;       /* not before then does anybody ask again */
+    bool clears;                 /* there the store can be cleared */
     /* One failure is told after another, and none once one has ended the program. */
     pthread_mutex_t telling;
     bool ended;
@@ -144,12 +148,111 @@ static void eval_turns_tell(EvalTurns *turns, EvalOutcome *outcome) {
     pthread_mutex_unlock(&turns->telling);
 }
 
-/* Somebody was announced; who has waited longest is seen now. */
-static void eval_turns_give(EvalTask *task) {
-    EvalTurns *turns = (EvalTurns *)task;
-    WaitingTurn turn;
-    if (atomic_load_explicit(&turns->rests, memory_order_acquire))
+static void eval_turns_announce(void *context) {
+    EvalTurns *turns = context;
+    (void)eval_team_push(&turns->team, &turns->task);
+}
+
+/* What the turns leave behind in the program's store can go once nobody reads it.  A
+ * turn does, but it lets go of the store between the outermost steps of its machine
+ * (petta_machine_offer_collection), at the polls of a compiled program that such a
+ * step runs (eval_rest_at_poll), and for as long as the step waits for something
+ * outside.  So when it is time, one thread asks for the store, the others let go of
+ * it as soon as they can, and it is cleared.  One that cannot let go for more than a
+ * moment makes that vain: the others then go on, and the next asks when that moment
+ * is a small part of the time since. */
+#define EVAL_TURNS_MOMENT_NS UINT64_C(20000000)
+#define EVAL_TURNS_MOMENTS_APART 32u
+
+static void eval_turns_let_go(EvalTurns *turns) {
+    atomic_fetch_sub(&turns->busy, 1u);
+    if (atomic_load(&turns->alone))
+        cetta_outside_wake(&turns->busy);
+}
+
+static void eval_turns_take(EvalTurns *turns) {
+    for (;;) {
+        atomic_fetch_add(&turns->busy, 1u);
+        if (!atomic_load(&turns->alone))
+            return;
+        eval_turns_let_go(turns);
+        while (atomic_load(&turns->alone))
+            cetta_outside_rest(&turns->alone, 1u);
+    }
+}
+
+/* The calling thread has let go of the store. */
+static void eval_turns_clear(EvalTurns *turns) {
+    uint32_t nobody = 0u, busy;
+    uint64_t now;
+    if (!turns->clears || atomic_load(&turns->alone) ||
+        !term_universe_clearing_due(turns->universe) ||
+        (now = eval_monotonic_ns()) < atomic_load(&turns->next) ||
+        !atomic_compare_exchange_strong(&turns->alone, &nobody, 1u))
         return;
+    uint64_t end = now + EVAL_TURNS_MOMENT_NS;
+    while ((busy = atomic_load(&turns->busy)) && now < end) {
+        cetta_outside_rest_for(&turns->busy, busy, (int)((end - now) / 1000000u) + 1);
+        now = eval_monotonic_ns();
+    }
+    bool cleared = false;
+    if (!busy) {
+        /* As the program's own thread does it between two forms. */
+        EvalTurnSpaces *spaces = g_turn_spaces;
+        void *resource_scope = arena_set_resource_scope(NULL);
+        unsigned scope = cetta_shared_transition_scope_suspend();
+        g_turn_spaces = &turns->spaces;
+        turns->spaces.alone = true;
+        (void)eval_release_unheld_spaces();
+        cleared = term_universe_clear(turns->universe);
+        turns->spaces.alone = false;
+        g_turn_spaces = spaces;
+        cetta_shared_transition_scope_resume(scope);
+        (void)arena_set_resource_scope(resource_scope);
+    }
+    if (!cleared)
+        atomic_store(&turns->next, eval_monotonic_ns() +
+                                       EVAL_TURNS_MOMENT_NS * EVAL_TURNS_MOMENTS_APART);
+    atomic_store(&turns->alone, 0u);
+    cetta_outside_wake(&turns->alone);
+}
+
+/* What the turn on this thread does when it is asked for the store, or waits. */
+typedef struct {
+    CettaRest rest;
+    EvalTurns *turns;
+} EvalTurnRest;
+
+/* A rule that looks knows by their ids what its questions have changed. */
+static bool eval_turn_can_rest(void) {
+    return !cetta_guard_any_held() && !(cetta_look && cetta_look->rule);
+}
+
+static void eval_turn_rest(CettaRest *rest) {
+    EvalTurns *turns = ((EvalTurnRest *)rest)->turns;
+    if (!eval_turn_can_rest())
+        return;
+    eval_turns_let_go(turns);
+    /* A transaction may be undone, and what it asks others wait for. */
+    if (!petta_eval_active_transaction())
+        eval_turns_clear(turns);
+    eval_turns_take(turns);
+}
+
+static bool eval_turn_leave(CettaRest *rest) {
+    if (!eval_step_works(EVAL_STEP_CALLS) || !eval_turn_can_rest())
+        return false;
+    eval_turns_let_go(((EvalTurnRest *)rest)->turns);
+    return true;
+}
+
+static void eval_turn_come_back(CettaRest *rest) {
+    eval_turns_take(((EvalTurnRest *)rest)->turns);
+}
+
+/* Who is first in line has its turn. */
+static void eval_turns_give_one(EvalTurns *turns) {
+    WaitingTurn turn;
     eval_outside_look();
     if (!waiting_turn_begin(&turn, turns->universe))
         return;
@@ -165,8 +268,15 @@ static void eval_turns_give(EvalTask *task) {
         EvalStorageScope scope;
         eval_storage_enter(&scope, storage);
         g_turn_spaces = &turns->spaces;
+        EvalTurnRest rest = {.turns = turns, .rest = {
+            .asked = &turns->alone,
+            .often = turns->universe->collection_eager ? 1u : 1024u,
+            .rest = eval_turn_rest, .leave = eval_turn_leave,
+            .come_back = eval_turn_come_back}};
+        cetta_rest = &rest.rest;
         eval_turn_evaluate(&turn, turns->universe, turns->space, names,
                            &storage->eval_arena, &storage->persistent_arena, &outcome);
+        cetta_rest = NULL;
         if (!g_team.worker.own)
             petta_eval_raise_storage_free();
         if (!hyperpose_adopt_tracked_spaces(storage))
@@ -189,9 +299,15 @@ static void eval_turns_give(EvalTask *task) {
     g_petta_worker_named_state = states;
 }
 
-static void eval_turns_announce(void *context) {
-    EvalTurns *turns = context;
-    (void)eval_team_push(&turns->team, &turns->task);
+/* Somebody was announced; who has waited longest is seen now. */
+static void eval_turns_give(EvalTask *task) {
+    EvalTurns *turns = (EvalTurns *)task;
+    if (atomic_load_explicit(&turns->rests, memory_order_acquire))
+        return;
+    eval_turns_clear(turns);
+    eval_turns_take(turns);
+    eval_turns_give_one(turns);
+    eval_turns_let_go(turns);
 }
 
 /* On how many threads the program's rules may have their turns at once.  Prepared
@@ -215,7 +331,8 @@ static EvalTurnGiven eval_give_turns(uint32_t count, TermUniverse *universe,
         .space = space,
         .states = petta_named_state_registry(registry),
         .telling = PTHREAD_MUTEX_INITIALIZER,
-        .spaces = {.universe = universe},
+        .clears = petta_machine_steps_open() == 0u,
+        .spaces = {.universe = universe, .program = &g_listed_spaces},
         .keep = keep,
         .observe = observe,
         .context = context,

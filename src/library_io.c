@@ -4932,7 +4932,9 @@ static const char *io_sleep(CettaIoRuntime *runtime, CettaIoSleeper *sleeper,
             if (r->provider == IO_TIMER && !r->ready && r->timer_due < due &&
                 io_selected(sleeper, r)) due = r->timer_due;
         uint64_t left = due > now ? due - now : 0;
-        cetta_outside_sleep(&sleeper->bell, bell, left > INT_MAX ? INT_MAX : (int)left);
+        CettaOutsideWait outside = cetta_outside_wait_begin();
+        cetta_outside_rest_for(&sleeper->bell, bell, left > INT_MAX ? INT_MAX : (int)left);
+        cetta_outside_wait_end(&outside);
         return NULL;
     }
     size_t capacity = 1;

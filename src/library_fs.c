@@ -233,7 +233,7 @@ static int open_owned_at(int directory, const char *path, int flags, mode_t mode
         flockfile(stderr);
     }
     int own = directory < 0 ? -1 : fd_for_wait(directory);
-    CettaOutsideWait outside = {NULL};
+    CettaOutsideWait outside = {0};
     if (own >= 0) outside = cetta_outside_wait_begin();
     int fd;
     /* A signal resumes the open, as os.open does, unless it interrupted the
@@ -242,7 +242,6 @@ static int open_owned_at(int directory, const char *path, int flags, mode_t mode
     while (fd < 0 && errno == EINTR && !eval_native_interrupted());
     if (own >= 0) {
         int refused = errno;
-        cetta_outside_wait_end(&outside);
         (void)close(own);
         errno = refused;
     }
@@ -258,6 +257,7 @@ static int open_owned_at(int directory, const char *path, int flags, mode_t mode
         funlockfile(stderr);
         funlockfile(stdout);
     }
+    cetta_outside_wait_end(&outside);
     errno = saved;
     return fd;
 }
@@ -961,7 +961,7 @@ static int file_lock(FsFdCell *cell, int operation) {
     int own = operation == LOCK_UN || (operation & LOCK_NB) ? -1 : fd_for_wait(cell->fd);
     int status = own < 0 ? -1 : flock(own, operation | LOCK_NB);
     if (own < 0 || (status < 0 && errno == EWOULDBLOCK)) {
-        CettaOutsideWait outside = {NULL};
+        CettaOutsideWait outside = {0};
         if (own >= 0) outside = cetta_outside_wait_begin();
         do status = flock(own >= 0 ? own : cell->fd, operation);
         while (status < 0 && errno == EINTR && !eval_native_interrupted());
