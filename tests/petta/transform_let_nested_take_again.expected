@@ -1,0 +1,12 @@
+true
+()
+(stale-after-take1 ((done 1)) ((item 2)))
+()
+(equal-copies-take1 ((done 1)) ((item 1)))
+()
+(three-copies ((done 1) (done 1)) ())
+()
+(four-copies ((done 1) (done 1) (done 1)) ())
+()
+true
+(sibling-takes ((done 2)) ((item 2)) ())

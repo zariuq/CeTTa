@@ -731,7 +731,7 @@ def build_baseline(root, revision, work):
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
     archive.unlink()
     jobs = int(os.environ.get("CETTA_SUITE_BUILD_JOBS", "3"))
-    subprocess.run(["make", "-s", *(configuration or ["BUILD=python"]), "ENABLE_RUNTIME_STATS=0",
+    subprocess.run(["make", "-s", *(configuration or ["BUILD=cpython"]), "ENABLE_RUNTIME_STATS=0",
                     "BIN=cetta", f"-j{jobs}"], cwd=directory, check=True,
                    env=own_make_environment())
     stamp.write_text(key)

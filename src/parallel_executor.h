@@ -53,6 +53,10 @@ typedef struct {
     uint32_t thread_count;
     size_t stack_size_bytes;
     bool prefer_persistent_workers;
+    /* The first task that succeeds ends the run.  A task that never returns
+       must not keep the others waiting, so a race may have workers of its
+       own even inside a worker (cetta_parallel_race_admitted). */
+    bool race;
     void *user;
     CettaParallelTaskFn task_fn;
     CettaParallelWorkerHookFn worker_enter;
@@ -103,16 +107,26 @@ struct CettaParallelExecutor {
     uint32_t thread_count;
     uint32_t completed_workers;
     bool run_started;
+    /* A race made inside a worker: its workers count against the bound on
+       such workers until the executor is freed. */
+    bool nested;
 };
 
 /* Make an executor on the calling thread, its coordinator, whose name
    supply it forks for the tasks the thread pushes.  Executors one thread
    makes are freed in the reverse order. Only coordinators outside a
-   worker episode may initialize or run executors. A worker can enqueue
-   work on its current executor or evaluate a nested operation locally.
+   worker episode may initialize or run executors, and a worker a race.
+   Any other work a worker enqueues on its current executor, or evaluates
+   as a nested operation locally.
    Refused initialization acquires no resources and needs no free. */
 bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
                                   const CettaParallelExecutorConfig *config);
+/* Whether a race of THREAD_COUNT workers may be made on this thread now:
+   outside a worker always; inside one while the workers of all such races
+   in the process stay within a fixed bound.  A caller asks before it copies
+   what the tasks need; making the executor decides. */
+bool cetta_parallel_race_admitted(uint32_t thread_count);
+
 /* Free an executor on the thread that made it: queued tasks that never ran
    are discarded, and the coordinator's supply gets its place back, at the
    latest clocks its tasks reached. */

@@ -158,6 +158,25 @@
      (chain (eval (__cetta_lib_syntax_gslt_inspect_checked_v1 $value))
        $parts (return $parts)){$parts}))
 
+; SYNTAX in which every word of the grammar is also a name: a name wherever the
+; grammar cannot go on with the word, and the word wherever it can. What is no
+; syntax, such as a refusal, is returned as it is.
+(: langdef:words-as-names (-> Atom Atom))
+(= (langdef:words-as-names $syntax)
+   (function
+     (chain (eval (langdef:inspect-syntax-gslt $syntax)) $parts
+       (unify $parts
+         (SyntaxGSLTInspectionV1 $language
+           (GSLTParserProfileLayerV2 $name $root $classes $states
+             (ParserTokenLayerV1 $base $tokens $comments $metadata $entries)) $policy $origins)
+         (chain (eval (langdef:syntax-gslt $language
+                        (GSLTParserProfileLayerV2 $name $root $classes $states
+                          (ParserTokenLayerV1 $base $tokens
+                            (LCons (ParserSoftKeywordV1 "every keyword" "all" "parser" (SyntaxOriginV1 "words-as-names" 0)) $comments)
+                            $metadata $entries)) $policy $origins))
+           $changed (return $changed))
+         (return $syntax))){$parts $language $name $root $classes $states $base $tokens $comments $metadata $entries $policy $origins $changed}))
+
 ; Origin-view join refines the existing Lean module algebra: identical full
 ; origin/label/body entries share their first position; renamed views at one
 ; origin remain distinct; unequal entries at one exposed label conflict.

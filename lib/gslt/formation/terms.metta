@@ -50,13 +50,40 @@
       ((gslt:bad $why $where) (gslt:bad $why $where))
       ($outer (tarrow (if (== $mode multi) (tmulti $domain) $domain) $outer)))))
 
-(= (gslt:abstraction-sort $lang $context $bound $mode $arity $body)
-   (let* (($domain (gslt:choose-formation (gslt:domain-sorts $lang $context $bound)))
+; The binder of an applied abstraction has the sort of its argument. Each
+; offer lists the sorts of one argument, and an empty one says nothing.
+(= (gslt:abstraction-sort $lang $context $bound $mode $arity $body $offers)
+   (let* (($known (case $offers (((LCons $sorts $_) $sorts) (LNil LNil))))
+          ($domain (gslt:choose-formation (if (== $known LNil) (gslt:domain-sorts $lang $context $bound) $known)))
           ($local (gslt:extend-domains $arity $domain $bound))
-          ($bodies (gslt:formation-candidates $lang $context $local $body))
+          ($bodies (gslt:function-candidates $lang $context $local $body (gslt:later-offers $offers)))
           ($result (gslt:choose-formation (if (== $bodies LNil)
                         (gslt:domain-sorts $lang $context $local) $bodies))))
      (gslt:close-abstraction-sort $mode $arity $domain $result)))
+
+(= (gslt:later-offers LNil) LNil)
+(= (gslt:later-offers (LCons $_ $offers)) (gslt:lift-offers $offers))
+(= (gslt:lift-offers LNil) LNil)
+(= (gslt:lift-offers (LCons $sorts $offers)) (LCons (gslt:lift-sorts $sorts) (gslt:lift-offers $offers)))
+(= (gslt:lift-sorts LNil) LNil)
+(= (gslt:lift-sorts (LCons $sort $sorts)) (LCons (gslt:lift-type 0 1 $sort) (gslt:lift-sorts $sorts)))
+(= (gslt:offered-sorts $lang $context $bound LNil) LNil)
+(= (gslt:offered-sorts $lang $context $bound (LCons $argument $arguments))
+   (LCons (gslt:formation-candidates $lang $context $bound $argument)
+     (gslt:offered-sorts $lang $context $bound $arguments)))
+
+; The sorts of a function that is applied to arguments of these sorts.
+(= (gslt:function-candidates $lang $context $bound $function $offers)
+   (gslt:dedup
+     (case $function
+       (((lambda $hint $body)
+         (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound (single $hint) 1 $body $offers))))
+        ((apply invoke (LCons $inner $given))
+         (gslt:application-result-sorts
+           (gslt:function-candidates $lang $context $bound $inner
+             (gslt:append (gslt:offered-sorts $lang $context $bound $given) $offers))
+           $given))
+        ($_ (gslt:formation-candidates $lang $context $bound $function))))))
 
 (= (gslt:collection-domains $kind LNil) LNil)
 (= (gslt:collection-domains $kind (LCons $type $more))
@@ -66,16 +93,14 @@
 (= (gslt:formation-candidates $lang $context $bound $pattern)
    (case $pattern
      (((bvar $index) (gslt:option-list (gslt:bound-type $bound $index)))
-      ((lambda $hint $body)
-       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound (single $hint) 1 $body))))
+      ((lit-symbol (place:level $level $_)) (gslt:option-list (gslt:bound-type $bound (place:level-index $level $bound))))
+      ((lambda $_ $_2) (gslt:function-candidates $lang $context $bound $pattern LNil))
       ((mlambda $arity $hints $body)
-       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound multi $arity $body))))
-      ((apply invoke (LCons $function $arguments))
-       (gslt:application-result-sorts (gslt:formation-candidates $lang $context $bound $function)
-                                     $arguments))
+       (gslt:tuple-list (collapse (gslt:abstraction-sort $lang $context $bound multi $arity $body LNil))))
+      ((apply invoke $_3) (gslt:function-candidates $lang $context $bound $pattern LNil))
       ((subst $body $value)
-       (gslt:substitution-results $lang $context $bound $body $value
-         (gslt:formation-candidates $lang $context $bound $value)))
+       (gslt:dedup (gslt:substitution-results $lang $context $bound $body $value
+         (gslt:formation-candidates $lang $context $bound $value))))
       ((coll $kind $elements $rest)
        (let* (($terms (gslt:language-term-index $lang))
               ($known (gslt:get-or (gslt:root-sorts $terms $context $pattern) LNil))
@@ -120,8 +145,8 @@
 (= (gslt:application-formation $lang $context $bound $path $expected $args)
    (case $args
      (((LCons $function $arguments)
-       (let* (($type (gslt:choose-formation
-                      (gslt:formation-candidates $lang $context $bound $function)))
+       (let* (($type (gslt:choose-formation (gslt:function-candidates $lang $context $bound $function
+                       (gslt:offered-sorts $lang $context $bound $arguments))))
               ((some (ApplicationTypes $ports $result)) (gslt:application-ports $type $arguments)))
          (if (gslt:same-type $result $expected)
              (gslt:formation-arguments $lang $context $bound $path 0 $args (LCons $type $ports))
@@ -188,6 +213,8 @@
                      (empty)))
                 (LNil (empty)))))))
       ((bvar $index) (if (gslt:bound-has-type $bound $index $type) LNil (empty)))
+      ((lit-symbol (place:level $level $_))
+       (if (gslt:bound-has-type $bound (place:level-index $level $bound) $type) LNil (empty)))
       ((fvar $name) (let (some $actual) (gslt:lookup-type $context $name)
                        (if (gslt:same-type $actual $type)
                            (LCons ($path (FreeSort $type $bound)) LNil) (empty))))

@@ -13,10 +13,14 @@ typedef struct {
     char *canonical;
 } RSNFAV1CanonicalAtom;
 
+/* Distinct atoms. The index is open addressing from their hashes to their
+ * places + 1, at most half full: an atom is written out once. */
 typedef struct {
     RSNFAV1CanonicalAtom *data;
     uint32_t len;
     uint32_t cap;
+    uint32_t *index;
+    uint32_t slots;
 } RSNFAV1CanonicalVec;
 
 static void rsnfa_v1_set_error(char *buf,
@@ -74,10 +78,44 @@ static char *rsnfa_v1_canonical(Atom *term) {
     return (char *)bytes;
 }
 
+static uint32_t *rsnfa_v1_slot(const RSNFAV1CanonicalVec *vec, Atom *atom) {
+    uint32_t slot = atom_hash(atom) & (vec->slots - 1u);
+
+    while (vec->index[slot] &&
+           !atom_eq(vec->data[vec->index[slot] - 1u].atom, atom))
+        slot = (slot + 1u) & (vec->slots - 1u);
+    return &vec->index[slot];
+}
+
+static bool rsnfa_v1_reindex(RSNFAV1CanonicalVec *vec) {
+    uint32_t slots = vec->slots ? vec->slots : 64u;
+    uint32_t index;
+
+    while (slots / 2u <= vec->len) {
+        if (slots > UINT32_MAX / 2u)
+            return false;
+        slots *= 2u;
+    }
+    free(vec->index);
+    vec->index = calloc(slots, sizeof(*vec->index));
+    vec->slots = vec->index ? slots : 0u;
+    if (!vec->index)
+        return false;
+    for (index = 0u; index < vec->len; index++)
+        *rsnfa_v1_slot(vec, vec->data[index].atom) = index + 1u;
+    return true;
+}
+
 static bool rsnfa_v1_canonical_push(RSNFAV1CanonicalVec *vec,
                                     Atom *atom) {
     char *canonical;
+    uint32_t *slot;
 
+    if (vec->slots / 2u <= vec->len && !rsnfa_v1_reindex(vec))
+        return false;
+    slot = rsnfa_v1_slot(vec, atom);
+    if (*slot)
+        return true;
     if (!rsnfa_v1_grow(
             (void **)&vec->data, &vec->cap,
             vec->len + 1u, sizeof(*vec->data))) {
@@ -90,6 +128,7 @@ static bool rsnfa_v1_canonical_push(RSNFAV1CanonicalVec *vec,
         .atom = atom,
         .canonical = canonical,
     };
+    *slot = vec->len;
     return true;
 }
 
@@ -100,34 +139,29 @@ static int rsnfa_v1_canonical_compare(const void *left,
     return strcmp(lhs->canonical, rhs->canonical);
 }
 
+/* The identities in the order of their written forms, which must differ. */
 static bool rsnfa_v1_canonicalize(RSNFAV1CanonicalVec *vec,
                                   char *error_buf,
                                   size_t error_buf_size) {
-    uint32_t read;
-    uint32_t write = 0u;
+    uint32_t index;
 
     if (vec->len > 1u) {
         qsort(vec->data, vec->len,
               sizeof(*vec->data), rsnfa_v1_canonical_compare);
     }
-    for (read = 0u; read < vec->len; read++) {
-        if (write > 0u &&
-            strcmp(vec->data[read].canonical,
-                   vec->data[write - 1u].canonical) == 0) {
-            if (!atom_eq(vec->data[read].atom,
-                         vec->data[write - 1u].atom)) {
-                rsnfa_v1_set_error(error_buf, error_buf_size,
-                                   "canonical regular-span term collision");
-                return false;
-            }
-            free(vec->data[read].canonical);
-            continue;
+    for (index = 1u; index < vec->len; index++) {
+        if (strcmp(vec->data[index].canonical,
+                   vec->data[index - 1u].canonical) == 0) {
+            rsnfa_v1_set_error(error_buf, error_buf_size,
+                               "canonical regular-span term collision");
+            return false;
         }
-        if (write != read)
-            vec->data[write] = vec->data[read];
-        write++;
     }
-    vec->len = write;
+    if (!rsnfa_v1_reindex(vec)) {
+        rsnfa_v1_set_error(error_buf, error_buf_size,
+                           "failed to index regular-span identities");
+        return false;
+    }
     return true;
 }
 
@@ -136,33 +170,13 @@ static void rsnfa_v1_canonical_vec_free(RSNFAV1CanonicalVec *vec) {
     for (index = 0u; index < vec->len; index++)
         free(vec->data[index].canonical);
     free(vec->data);
+    free(vec->index);
     memset(vec, 0, sizeof(*vec));
 }
 
 static int32_t rsnfa_v1_canonical_find(const RSNFAV1CanonicalVec *vec,
                                        Atom *atom) {
-    char *canonical = rsnfa_v1_canonical(atom);
-    uint32_t low = 0u;
-    uint32_t high = vec->len;
-    int32_t result = -1;
-
-    if (!canonical)
-        return -1;
-    while (low < high) {
-        uint32_t middle = low + (high - low) / 2u;
-        int comparison = strcmp(canonical, vec->data[middle].canonical);
-        if (comparison < 0) {
-            high = middle;
-        } else if (comparison > 0) {
-            low = middle + 1u;
-        } else {
-            if (atom_eq(atom, vec->data[middle].atom))
-                result = (int32_t)middle;
-            break;
-        }
-    }
-    free(canonical);
-    return result;
+    return (int32_t)*rsnfa_v1_slot(vec, atom) - 1;
 }
 
 static bool rsnfa_v1_codepoint(Atom *term, uint32_t *codepoint) {
@@ -436,6 +450,27 @@ allocation_error:
     return false;
 }
 
+/* Whether an answer occurs twice, by hash. */
+static bool rsnfa_v1_answers_repeat(Atom *const *answers, size_t len,
+                                    bool *repeat) {
+    size_t slots = 16u;
+
+    while (slots / 2u < len)
+        slots *= 2u;
+    uint32_t *index = calloc(slots, sizeof(*index));
+    if (!index)
+        return false;
+    *repeat = false;
+    for (size_t i = 0u; i < len && !*repeat; i++) {
+        size_t slot = atom_hash(answers[i]) & (slots - 1u);
+        for (; index[slot] && !*repeat; slot = (slot + 1u) & (slots - 1u))
+            *repeat = atom_eq(answers[i], answers[index[slot] - 1u]);
+        index[slot] = (uint32_t)i + 1u;
+    }
+    free(index);
+    return true;
+}
+
 bool rsnfa_v1_plan_load(const PPABIV1Pack *class_pack,
                         Atom *const *answer_terms,
                         size_t answer_len,
@@ -464,19 +499,19 @@ bool rsnfa_v1_plan_load(const PPABIV1Pack *class_pack,
         return false;
     }
     for (index = 0u; index < answer_len; index++) {
-        size_t previous;
         if (!answer_terms[index]) {
             rsnfa_v1_set_error(error_buf, error_buf_size,
                                "null regular-span NFA answer");
             goto done;
         }
-        for (previous = 0u; previous < index; previous++) {
-            if (atom_eq(answer_terms[index], answer_terms[previous])) {
-                rsnfa_v1_set_error(error_buf, error_buf_size,
-                                   "duplicate regular-span NFA answer");
-                goto done;
-            }
-        }
+    }
+    bool repeat;
+    if (!rsnfa_v1_answers_repeat(answer_terms, answer_len, &repeat) || repeat) {
+        rsnfa_v1_set_error(error_buf, error_buf_size,
+                           "duplicate regular-span NFA answer");
+        goto done;
+    }
+    for (index = 0u; index < answer_len; index++) {
         if (!rsnfa_v1_collect_term_shape(
                 answer_terms[index], &states, &tags,
                 &start_len, &edge_len, &accept_len,

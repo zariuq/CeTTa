@@ -1,0 +1,11 @@
+true
+(cp-count 2)
+(codepoints ["x" "í³¿"])
+(spelled false)
+(cp-values [120 56575])
+(siphash 7033472612776869552)
+(case-map "Xí³¿")
+(props-all false)
+(trim-text "í³¿")
+(trim-chars "x")
+(split-props ["a" "í³¿" "b"])

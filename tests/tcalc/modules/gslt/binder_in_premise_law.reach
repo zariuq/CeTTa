@@ -1,0 +1,6 @@
+-- The same in an equation: the body steps to pair(var(w), ok).
+module BinderInPremise.module
+sort Term
+depth 1
+start "Lam"(^."Twist"("Pair"("Var"(#0), "Ok"())))
+target "Lam"(^."Ok"())

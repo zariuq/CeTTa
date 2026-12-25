@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from engine_features import languages
+
 IMPORTS = {"petta": "!(import! &self (library system))\n", "he": "!(import! &self system)\n",
            "prime": "!(import! &self system)\n"}
 
@@ -18,8 +20,10 @@ def main():
                         help="also compare the selected interpreter's tempfile retry policy")
     arguments = parser.parse_args()
     failures = []
+    dialects = languages(arguments.binary.resolve())
     with tempfile.TemporaryDirectory() as directory:
-        for dialect, imports in IMPORTS.items():
+        for dialect in dialects:
+            imports = IMPORTS[dialect]
             program = Path(directory) / ("tmp-max-%s.metta" % dialect)
             program.write_text(imports + "!(println! (RESULT (system:tmp-max)))\n", encoding="utf-8")
             result = subprocess.run([str(arguments.binary.resolve()), "--lang", dialect, str(program)],
@@ -35,7 +39,7 @@ def main():
     for failure in failures:
         print("FAIL " + failure)
     print("tmp-max: %d cases, %d failures (os.TMP_MAX %d; tempfile policy %d)" %
-          (len(IMPORTS), len(failures),getattr(os,"TMP_MAX",10000),tempfile.TMP_MAX))
+          (len(dialects), len(failures),getattr(os,"TMP_MAX",10000),tempfile.TMP_MAX))
     return 1 if failures else 0
 
 

@@ -181,14 +181,27 @@ static ArenaMark eval_gc_region_enter(EvalGcRegionGuard *guard,
     return local;
 }
 
+/* Whether an arena's older generation is this collector's to set: it has
+ * none, or it has the survivors. */
+static inline bool eval_gc_owns_generation(const Arena *arena) {
+    return arena->older_identity == 0u ||
+           arena->older_identity == g_eval_gc.survivor.identity;
+}
+
 static void eval_gc_region_leave(EvalGcRegionGuard *guard) {
     if (!guard || !guard->joined)
         return;
     assert(g_eval_gc.region_arena == guard->arena);
     assert(g_eval_gc.region_depth > 0u);
     g_eval_gc.region_depth--;
-    if (g_eval_gc.region_depth == 0u)
+    if (g_eval_gc.region_depth == 0u) {
         g_eval_gc.region_arena = NULL;
+        /* What is copied after the region stands without the survivors: the
+         * collections of a later region release them. */
+        if (guard->arena->older_identity != 0u &&
+            eval_gc_owns_generation(guard->arena))
+            arena_set_older_generation(guard->arena, NULL);
+    }
     guard->arena = NULL;
     guard->joined = false;
 }
@@ -1382,6 +1395,7 @@ static inline void eval_gc_commit_evacuated(
         eval_gc_init_once();
 
     size_t before = arena_accounted_live_bytes(eval_arena);
+    bool owns_generation = eval_gc_owns_generation(eval_arena);
     eval_gc_note_survivor_usage();
     arena_reset(eval_arena, anchor);
 
@@ -1395,6 +1409,18 @@ static inline void eval_gc_commit_evacuated(
     arena_set_runtime_kind(
         &g_eval_gc.survivor,
         CETTA_ARENA_RUNTIME_KIND_SURVIVOR);
+    /* The survivors are the older generation of the arena they left, as the
+     * tenured atoms are the nursery's in PeTTa's machine: a copy into the
+     * arena shares them. The next collection releases them only after it has
+     * evacuated everything the evaluation still reaches. That holds in HE,
+     * whose collections all empty a region down to its own anchor; Prime's
+     * controls raise theirs above copies that have to stand alone. */
+    if (owns_generation)
+        arena_set_older_generation(
+            eval_arena,
+            eval_current_language_id() == CETTA_LANGUAGE_HE &&
+                    arena_accounted_live_bytes(&g_eval_gc.survivor) != 0u
+                ? &g_eval_gc.survivor : NULL);
     eval_gc_note_survivor_usage();
 
     size_t after = arena_accounted_live_bytes(eval_arena);

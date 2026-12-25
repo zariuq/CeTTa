@@ -320,7 +320,13 @@ static void lin_clear(Lin *lin) {
 }
 
 static bool lin_is_constant(const Lin *lin) {
-    return !lin->nonlinear && !lin->undefined && lin->len == 0u;
+    if (lin->nonlinear || lin->undefined)
+        return false;
+    for (uint32_t k = 0u; k < lin->len; k++) {
+        if (pic_sgn(&lin->terms[k].coefficient) != 0)
+            return false;
+    }
+    return true;
 }
 
 /* lin += scale * variable. */
@@ -432,7 +438,9 @@ static bool lin_of(ClpContext *cx, Atom *side, Lin *out) {
         ok = lin_of(cx, body->expr.elems[1], &a) &&
              lin_of(cx, body->expr.elems[2], &b);
         if (ok && strcmp(op, "*") == 0) {
-            if (lin_is_constant(&a))
+            if (a.undefined || b.undefined)
+                out->undefined = true;
+            else if (lin_is_constant(&a))
                 ok = lin_add_scaled_lin(cx, out, &b, &a.constant);
             else if (lin_is_constant(&b))
                 ok = lin_add_scaled_lin(cx, out, &a, &b.constant);
@@ -441,20 +449,22 @@ static bool lin_of(ClpContext *cx, Atom *side, Lin *out) {
         } else if (ok && (strcmp(op, "div") == 0 || strcmp(op, "//") == 0 ||
                           strcmp(op, "mod") == 0 || strcmp(op, "min") == 0 ||
                           strcmp(op, "max") == 0)) {
-            if (a.undefined || b.undefined) {
+            bool is_min = op[0] == 'm' && op[1] == 'i';
+            bool is_max = op[0] == 'm' && op[1] == 'a';
+            if (a.undefined || b.undefined ||
+                (!is_min && !is_max && lin_is_constant(&b) &&
+                 pic_sgn(&b.constant) == 0)) {
                 out->undefined = true;
             } else if (!lin_is_constant(&a) || !lin_is_constant(&b)) {
                 out->nonlinear = true;
-            } else if (op[0] == 'm' && op[1] == 'i') {
+            } else if (is_min) {
                 pic_add(cx, &out->constant, &out->constant,
                         pic_cmp(&a.constant, &b.constant) <= 0
                             ? &a.constant : &b.constant);
-            } else if (op[0] == 'm' && op[1] == 'a') {
+            } else if (is_max) {
                 pic_add(cx, &out->constant, &out->constant,
                         pic_cmp(&a.constant, &b.constant) >= 0
                             ? &a.constant : &b.constant);
-            } else if (pic_sgn(&b.constant) == 0) {
-                out->undefined = true;
             } else {
                 Pic value;
                 pic_init(&value);

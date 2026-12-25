@@ -1,0 +1,264 @@
+-- Positive and negative cover-hop growth matrix checking parity between
+-- bs:validate-cover-hop and Lean's Growth.grows across rigid, collection,
+-- higher-order binder, freshness, and unit-algebra extensions.
+Module CoverHopNeedsNewMatrix {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T;
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : T;
+      Seq . xs:Vec(T) |- "[" xs sep(",") "]" : T;
+    }
+    Rewrites {
+      DropB . x:T, xs:HashBag(T) |- "Bag"({x, ...xs}) ~> "Bag"({...xs});
+      DropS . x:T, xs:HashSet(T) |- "Set"(#{x, ...xs}) ~> "Set"(#{...xs});
+      DropV . x:T, xs:Vec(T) |- "Seq"([x, ...xs]) ~> "Seq"([...xs]);
+    }
+  }
+  Theory Shared() {
+    Base()
+    Terms { Also . xs:HashBag(T) |- "also(" xs sep(",") ")" : T; }
+  }
+  Theory SharedWithAlsoRule() {
+    Shared()
+    Rewrites { DropAlso . x:T, xs:HashBag(T) |- "Also"({x, ...xs}) ~> "Also"({...xs}); }
+  }
+  Theory MultiNewRules() {
+    Shared()
+    Terms { New . |- "new" : T; }
+    Rewrites {
+      DropAlso . x:T, xs:HashBag(T) |- "Also"({x, ...xs}) ~> "Also"({...xs});
+      NewToA . |- "New"() ~> "A"();
+      DropNewFromBag . xs:HashBag(T) |- "Bag"({"New"(), ...xs}) ~> "Bag"({...xs});
+    }
+  }
+  Theory SharedRuleUnboundOneHop() {
+    Shared()
+    Rewrites { GrowAlso . x:T, xs:HashBag(T) |- "Also"({...xs}) ~> "Also"({x, ...xs}); }
+  }
+  Theory Loose() {
+    Base()
+    Rewrites { Choose . x:T, xs:HashBag(T) |- "Bag"({...xs}) ~> "Bag"({x, ...xs}); }
+  }
+  Theory LooseIdle() { Loose() Terms { New . |- "new" : T; } }
+  Theory SharedBagRule() {
+    Shared()
+    Rewrites { ClearBag . xs:HashBag(T) |- "Bag"({...xs}) ~> "A"(); }
+  }
+  Theory SharedEq() {
+    Shared()
+    Equations { EqBagA . |- "Bag"({}) = "A"(); }
+  }
+
+  Theory BaseRigid() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Wrap . x:T |- "w" x : T;
+    }
+    Rewrites {
+      Step . |- "A"() ~> "B"();
+    }
+  }
+  Theory RigidNewCtorRule() {
+    BaseRigid()
+    Terms {
+      New . |- "new" : T;
+      NewWrap . x:T |- "nw" x : T;
+    }
+    Rewrites {
+      NewStep . |- "New"() ~> "B"();
+      NewWrapStep . x:T |- "NewWrap"(x) ~> "Wrap"(x);
+      NewWrapCong . x:T, y:T | x ~> y |- "NewWrap"(x) ~> "NewWrap"(y);
+    }
+  }
+  Theory RigidNestedNewInOld() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { WrapNew . |- "Wrap"("New"()) ~> "A"(); }
+  }
+  Theory RigidPremStepNew() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { PremStep . x:T | x ~> "New"() |- "Wrap"(x) ~> "A"(); }
+  }
+  Theory RigidPremPathNew() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { PremPath . x:T | x ~>* "New"() |- "Wrap"(x) ~> "A"(); }
+  }
+  Theory RigidChainPremNew() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { ChainPrem . x:T, y:T | x ~> y, y ~> "New"() |- "Wrap"(x) ~> "A"(); }
+  }
+  Theory RigidNewSortVarRule() {
+    BaseRigid()
+    Types { U; }
+    Rewrites { IdU . u:U |- u ~> u; }
+  }
+  Theory RigidNewSortCtorRule() {
+    BaseRigid()
+    Types { U; }
+    Terms { C . |- "c" : U; D . |- "d" : U; }
+    Rewrites { StepU . |- "C"() ~> "D"(); }
+  }
+  Theory RigidShorthandPremNew() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { ShortPrem : if x ~> "New"() then "Wrap"(x) ~> "A"(); }
+  }
+
+  Theory BaseLam() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Wrap . x:T |- "w" x : T;
+      Lam . ^x.body:[T -> T] |- "lam" body : T;
+      Call . f:T, v:T |- "call" f v : T;
+    }
+    Rewrites {
+      Step . |- "A"() ~> "B"();
+      BetaStep . body:T -> T, v:T |- "Call"("Lam"(^u. ?body[u]), v) ~> ?body[v];
+      IdLam . body:T -> T |- "Lam"(^u. ?body[u]) ~> "Lam"(^u. ?body[u]);
+    }
+  }
+  Theory LamNewUnderBinder() {
+    BaseLam()
+    Terms { New . |- "new" : T; }
+    Rewrites { UnderLam . |- "Lam"(^u. "New"()) ~> "A"(); }
+  }
+  Theory LamNewCtorWithBinder() {
+    BaseLam()
+    Terms { NewLam . ^x.body:[T -> T] |- "nlam" body : T; }
+    Rewrites { DropNewLam . body:T -> T |- "NewLam"(^u. ?body[u]) ~> "A"(); }
+  }
+  Theory SneakyBeta() {
+    BaseLam()
+    Terms { New . |- "new" : T; }
+    Rewrites { SneakyBeta . f:T -> T |- "Wrap"(?f["New"()]) ~> "B"(); }
+  }
+
+  Theory BaseNullary() {
+    Types { T; }
+    Terms { A . |- "a" : T; B . |- "b" : T; }
+    Rewrites { Step . |- "A"() ~> "B"(); }
+  }
+  Theory NullaryPlusBagAndRule() {
+    BaseNullary()
+    Terms { Also . xs:HashBag(T) |- "also(" xs sep(",") ")" : T; }
+    Rewrites { DropAlso . x:T, xs:HashBag(T) |- "Also"({x, ...xs}) ~> "Also"({...xs}); }
+  }
+  Theory BadNullaryPlusAlg() {
+    BaseNullary()
+    Terms { FlatBag . xs:HashBag(T) |- "fb(" xs sep(",") ")" : T ![bare, flatten, unit "A"]; }
+  }
+
+  Theory BadRhsOnly() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { BadRhs . x:T |- "Wrap"(x) ~> "New"(); }
+  }
+  Theory BadOldCong() {
+    BaseRigid()
+    Rewrites { WrapCong . x:T, y:T | x ~> y |- "Wrap"(x) ~> "Wrap"(y); }
+  }
+  Theory BadPremUnboundStart() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { BadPremU . x:T, y:T | y ~> "New"() |- "Wrap"(x) ~> "A"(); }
+  }
+  Theory BadPremNewStart() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { BadPremS . x:T | "New"() ~> x |- "Wrap"(x) ~> "A"(); }
+  }
+  Theory BadPremNewStartAndEnd() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites { BadPremSE . x:T | "New"() ~> "New"() |- "Wrap"(x) ~> "A"(); }
+  }
+  Theory BadOneOfTwo() {
+    BaseRigid()
+    Terms { New . |- "new" : T; }
+    Rewrites {
+      GoodFirst . |- "New"() ~> "A"();
+      BadSecond . |- "B"() ~> "A"();
+    }
+  }
+  Theory RigidPlusUnitAlg() {
+    BaseRigid()
+    Terms { FlatBag . xs:HashBag(T) |- "fb(" xs sep(",") ")" : T ![bare, flatten, unit "A"]; }
+  }
+  Theory RigidPlusUnitAlgAndRule() {
+    RigidPlusUnitAlg()
+    Rewrites { DropFlat . xs:HashBag(T) |- "FlatBag"({...xs}) ~> "B"(); }
+  }
+  Theory BaseEq() {
+    BaseRigid()
+    Equations { EqLoop . |- "A"() = "A"(); }
+  }
+  Theory BaseEqPlusNewRule() {
+    BaseEq()
+    Terms { New . |- "new" : T; }
+    Rewrites { NewStep . |- "New"() ~> "B"(); }
+  }
+  Theory SneakyBarePremise() {
+    BaseRigid()
+    Terms { NewBag . xs:HashBag(T) |- "{" xs sep(",") "}" : T ![bare]; }
+    Rewrites {
+      FillNewBag . |- "NewBag"({}) ~> "NewBag"({"A"()});
+      SneakyBare . x:T | "Wrap"({}) ~> "Wrap"("NewBag"({"A"()})) |- "Wrap"(x) ~> "A"();
+    }
+  }
+  Theory SneakyEmptyCollPremise() {
+    BaseRigid()
+    Types { U; }
+    Terms { NewU . |- "newu" : U; }
+    Rewrites {
+      SneakyEmpty . x:T | {} ~> {"NewU"()} |- "Wrap"(x) ~> "A"();
+    }
+  }
+  Theory BaseFresh() {
+    Types { Name; T; }
+    Terms {
+      A . |- "a" : T;
+      Pair . a:Name, x:T |- "pair" a x : T;
+    }
+  }
+  Theory BadPremFreshBeforeNew() {
+    BaseFresh()
+    Terms { New . |- "new" : T; }
+    Rewrites { FreshPrem . a:Name, x:T | a # x, x ~> "New"() |- "Pair"(a, x) ~> "A"(); }
+  }
+  Theory BadPremFreshAfterNew() {
+    BaseFresh()
+    Terms { New . |- "new" : T; }
+    Rewrites { FreshAfter . a:Name, x:T | x ~> "New"(), a # x |- "Pair"(a, x) ~> "A"(); }
+  }
+  Theory RenameTarget() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      Wrap . x:T |- "w" x : T;
+    }
+    Rewrites {
+      Step . |- "A"() ~> "A"();
+    }
+  }
+
+  Family DropAlsoFam {
+    a = stage("Base");
+    b = stage("SharedWithAlsoRule");
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(a,to(b,id)),arrow(b,to(b,id)));
+    graph = refinements(diagram(stages(a,b),edges));
+    x = free("T","p");
+    ask bag = graph, «modal-question»(declared,at(a,"T","Bag"(x)),yes,box(is(point("T","Bag"()))));
+    ask bag_comp = graph, «modal-question»(compatible,at(a,"T","Bag"(x)),yes,box(is(point("T","Bag"()))));
+  }
+  theory Base()
+}

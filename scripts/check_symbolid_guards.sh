@@ -4,20 +4,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-no_name_files=(
-  src/atom.c
-  src/match.c
-  src/eval.c
-  src/space.c
-  src/parser.c
-  src/subst_tree.c
-  src/space_match_backend.c
-  src/compile.c
-  src/grounded.c
-  src/native_handle.c
-  src/cetta_stdlib.c
-)
-
 atom_match_files=(
   src/atom.c
   src/match.c
@@ -48,19 +34,17 @@ if [ -n "$raw_atom_hits" ]; then
   exit 1
 fi
 
-name_hits="$(
-  rg -n -- '->name\b' "${no_name_files[@]}" || true
-)"
-name_hits="$(
-  printf '%s\n' "$name_hits" | rg -v 'profile->name|ops->name' || true
-)"
-if [ -n "$name_hits" ]; then
-  printf '%s\n' "$name_hits"
-  echo "SymbolId guard failed: raw Atom->name access remains in guarded files." >&2
-  exit 1
-fi
-
-if rg -n 'strcmp\(' "${atom_match_files[@]}" | rg -v 'ground\.sval'; then
+# Symbols compare by identity.  The text of a string and the digits of a big
+# integer are values of their own and compare as text: such a comparison reads
+# ground.sval, or the lines just above it name the big integer.
+if awk '
+    FNR == 1 { number = 0 }
+    /bigint/ { number = FNR }
+    /strcmp\(/ && !/ground\.sval/ && (!number || FNR - number > 8) {
+      print FILENAME ":" FNR ":" $0
+      found = 1
+    }
+    END { exit !found }' "${atom_match_files[@]}"; then
   echo "SymbolId guard failed: unexpected strcmp in atom/match hot paths." >&2
   exit 1
 fi

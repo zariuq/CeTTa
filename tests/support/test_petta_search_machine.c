@@ -1409,6 +1409,13 @@ typedef struct {
     pthread_barrier_t *ready;
 } SessionDecisionProbe;
 
+/* Outside a session the engine's language is HE; these tests are PeTTa's. */
+static void leave_test_session(CettaLibraryContext *previous) {
+    eval_set_library_context(previous);
+    if (!previous)
+        eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
+}
+
 static void run_session_decision_probe(SessionDecisionProbe *probe) {
     Arena answers;
     arena_init(&answers);
@@ -1433,7 +1440,7 @@ static void run_session_decision_probe(SessionDecisionProbe *probe) {
     }
     result_set_free(&results);
     eval_release_temporary_spaces();
-    eval_set_library_context(previous);
+    leave_test_session(previous);
     eval_match_decision_cache_free_for_current_thread();
     eval_profiled_type_cache_free_for_current_thread();
     space_execution_analysis_cache_free_for_current_thread();
@@ -2013,6 +2020,7 @@ static const PettaSemanticFormCase petta_semantic_form_cases[] = {
 static void *test_semantic_form_thread(void *context) {
     CettaNameContext previous = cetta_name_context_current();
     if (context) cetta_name_context_install(context);
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     for (size_t index = 0u;
          index < sizeof(petta_semantic_form_cases) /
                      sizeof(petta_semantic_form_cases[0]); index++) {
@@ -2034,6 +2042,12 @@ static void test_semantic_form_facts(void) {
     SymbolId lookalike = symbol_intern_cstr(
         g_symbols, "process_metta_string-almost");
     assert(petta_semantics_form(lookalike) == PETTA_FORM_NONE);
+    /* In HE the name of a form that is PeTTa's alone is an ordinary word. */
+    SymbolId lambda = symbol_intern_cstr(g_symbols, "|->");
+    eval_set_active_language_id(CETTA_LANGUAGE_HE);
+    assert(petta_semantics_form(lambda) == PETTA_FORM_NONE &&
+           petta_semantics_table_form(lambda) == PETTA_FORM_LAMBDA);
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
 
     CettaNameContext names = cetta_name_context_current();
     pthread_t readers[3];
@@ -2372,7 +2386,7 @@ static void test_deep_source_rewrites(
                universe, normalized_branches, 1u) ==
            plain_branch);
 
-    eval_set_library_context(previous);
+    leave_test_session(previous);
 }
 
 static void test_native_argument_observation(void) {
@@ -4979,6 +4993,7 @@ typedef struct {
 static void *test_safety_catalog_reader(void *raw) {
     SafetyCatalogConcurrent *test = raw;
     cetta_name_context_install(&test->names);
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     Arena arena;
     arena_init_detached(&arena);
     cetta_shared_transition_scope_enter();
@@ -5010,6 +5025,7 @@ static void *test_safety_catalog_reader(void *raw) {
 static void *test_safety_catalog_writer(void *raw) {
     SafetyCatalogConcurrent *test = raw;
     cetta_name_context_install(&test->names);
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     cetta_shared_transition_scope_enter();
     pthread_barrier_wait(&test->barrier);
     test->writer_ok = true;
@@ -16020,6 +16036,8 @@ int main(int argc, char **argv) {
     var_intern_init(&variables);
     g_symbols = &symbols;
     g_var_intern = &variables;
+    /* This is PeTTa's machine: its tests run in PeTTa. */
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     test_native_argument_observation();
     if (collection_only || argc == 1) {
         test_interleaved_collection_offers();
@@ -16133,7 +16151,10 @@ int main(int argc, char **argv) {
 
     test_library_context_initialization();
     test_worker_session_decisions(&answers);
+    /* The operations every language shares; numeric-eq is not PeTTa's. */
+    eval_set_active_language_id(CETTA_LANGUAGE_HE);
     test_plain_scalar_truth_dispatch(&answers);
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     test_typing_operator_identity();
     test_direct_authority_identity_contract();
     test_sequence_projection_views(&persistent);

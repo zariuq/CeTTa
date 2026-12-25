@@ -784,7 +784,7 @@ def run_current(
                 row["id"], controller, controller_samples
             ))
     for row in rows:
-        if row["availability"] != "runnable" or row["prime"] == "-":
+        if row["availability"] != "runnable" or row["prime"] == "-" or not prime_built:
             continue
         prime_samples = [_run_prime(binary, row, timeout_seconds)
                          for _ in range(runs)]

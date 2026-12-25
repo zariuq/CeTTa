@@ -1,0 +1,82 @@
+-- Which binders a name can use, from its places on both sides and in the
+-- premises.
+Module Places {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "B" . |- "b" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Check" . p:Term |- "check" p : Term;
+      "Test" . p:Term |- "test" p : Term;
+    }
+  }
+  Theory OpenReply() {
+    Words()
+    Rewrites { "Go" . p:Term | related("Lam"(^a.q)) |- "Check"(p) ~> "Ok"(); }
+  }
+  Theory OpenReplyDeclared() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | related("Lam"(^a.q)) |- "Check"(p) ~> "Ok"(); }
+  }
+  Theory StepReply() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | "Check"(p) ~> "Lam"(^a.q) |- "Test"(p) ~> "Ok"(); }
+  }
+  Theory StepReplyUsed() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | "Check"(p) ~> "Lam"(^a.q) |- "Test"(p) ~> "Lam"(^a.q); }
+  }
+  Theory StepReplyRoot() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | "Check"(p) ~> "Lam"(^a.q) |- "Test"(p) ~> q; }
+  }
+  Theory Request() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term, r:Term | "Lam"(^a.q) ~> r |- "Check"(p) ~> "Ok"(); }
+  }
+  Theory RequestUsed() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term, r:Term | "Lam"(^a.q) ~> r |- "Check"(p) ~> "Lam"(^a.q); }
+  }
+  Theory StepOut() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> q, w # q |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+  }
+  Theory StepIn() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | w # p, p ~> q |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+  }
+  Theory StepBoth() { Words() Rewrites { "Go" . p:Term, q:Term | p ~> q |- "Lam"(^w.p) ~> "Lam"(^w.q); } }
+  Theory StepLast() { Words() Rewrites { "Go" . p:Term, q:Term | p ~> q |- "Lam"(^w.p) ~> "Ok"(); } }
+  Theory Later() { Words() Rewrites { "Go" . z:Term | w # z |- "Pair"(z,"Lam"(^w.z)) ~> z; } }
+  Theory LaterBelow() {
+    Words()
+    Rewrites { "Go" . z:Term | w # z |- "Pair"("Lam"(^u.z),"Lam"(^w.z)) ~> "Ok"(); }
+  }
+  Theory LaterRight() { Words() Rewrites { "Go" . z:Term | w # z |- "Lam"(^u.z) ~> "Lam"(^w.z); } }
+  Theory Exchange() { Words() Rewrites { "Go" . z:Term | x # z |- "Two"(^x.^y.z) ~> "Two"(^y.^x.z); } }
+  Theory Renamed() { Words() Rewrites { "Go" . z:Term | x # z |- "Two"(^x.^y.z) ~> "Two"(^u.^v.z); } }
+  Theory Keeps() { Words() Rewrites { "Go" . z:Term | x # z |- "Two"(^x.^y.z) ~> "Lam"(^y.z); } }
+  Theory Other() { Words() Rewrites { "Go" . z:Term | x # z |- "Two"(^x.^y.z) ~> "Lam"(^x.z); } }
+  Theory Lost() { Words() Rewrites { "Go" . z:Term | x # z |- "Two"(^x.^y.z) ~> "Lam"(^c.z); } }
+  Theory Short() {
+    Words()
+    Rewrites { "Go" . z:Term | x # z |- "Two"(^x.^y.z) ~> "Pair"("Lam"(^y.z),z); }
+  }
+  Theory OutputOnly() { Words() Rewrites { "Go" . p:Term | a # p |- "Check"(p) ~> "Lam"(^a.p); } }
+  Theory OutputOnlyLaw() { Words() Equations { "Go" . p:Term | a # p |- "Check"(p) = "Lam"(^a.p); } }
+  Theory Unrelated() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term, r:Term | a # q, related("Lam"(^b.r)) |- "Lam"(^a.q) ~> "Ok"(); }
+  }
+  Theory InTest() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | "Lam"(^a.p) ~> "Lam"(^a.q), a # q |- "Check"(p) ~> q; }
+  }
+  theory Words()
+}

@@ -63,6 +63,7 @@ typedef struct {
     bool demand_present;
     CettaObservationDemand demand;
 } HeCanonicalDynamic;
+
 typedef struct HeCanonicalFrame {
     CettaOwnedFrameLink link;
     HeCanonicalKind kind;
@@ -78,6 +79,10 @@ typedef struct HeCanonicalFrame {
     uint64_t dtt_since;
     Bindings env;
     OutcomeSet *target;
+    /* What was read since this frame began, and where a match goes on
+     * reading its space (read_log.h). */
+    EvalAlternatives alternatives;
+    CettaReadPath scan_reads, scan_asked;
     int fuel;
     bool preserve_bindings;
     bool tuple_branch;
@@ -121,11 +126,14 @@ typedef struct HeCanonicalFrame {
     CettaEvaluatorOptions *saved_options;
     /* A bounded run (see the notes on bounded observation): the frame whose
      * answer set this frame's target is, or the run's own answers; whether
-     * each answer this frame publishes becomes one answer of the run; how
-     * many of this frame's answers have gone, and whether a success has. */
+     * each answer this frame publishes becomes one answer of the run;
+     * whether each is passed on before the frame computes the next, to the
+     * run's answers or to a control; how many of this frame's answers have
+     * gone, and whether a success has. */
     struct HeCanonicalFrame *stream_owner;
     bool stream_to_root;
     bool stream_spine;
+    bool stream_stepwise;
     bool stream_control_paths;
     bool stream_passed_success;
     CettaCount streamed;
@@ -205,7 +213,6 @@ typedef struct {
     size_t gc_fast_threshold;
     bool gc_threshold_ready;
     bool retained;
-    bool observe_replies;
 } HeCanonicalDriver;
 
 static __thread HeCanonicalDriver *g_he_canonical_driver;
@@ -215,12 +222,9 @@ static bool he_retained_execution_active(void) {
         eval_current_language_id() == CETTA_LANGUAGE_HE;
 }
 
-/* A Transform guard still evaluates its complete frontier before any
- * continuation runs. Expose completed replies to the read observer as
- * they become stable, so later probes cannot invalidate them. */
+/* A retained run passes each reply on as soon as it is stable. */
 static bool he_forwards_replies(void) {
-    return g_he_canonical_driver &&
-        (g_he_canonical_driver->retained || g_he_canonical_driver->observe_replies);
+    return g_he_canonical_driver && g_he_canonical_driver->retained;
 }
 
 #include "eval_he_value_index.inc"
@@ -346,6 +350,7 @@ static __attribute__((noinline)) void he_canonical_stream_attach(
     if (target == driver->root_target) {
         frame->stream_to_root = true;
         frame->stream_spine = true;
+        frame->stream_stepwise = true;
         return;
     }
     HeCanonicalFrame *parent = (HeCanonicalFrame *)driver->stack.top;
@@ -353,6 +358,7 @@ static __attribute__((noinline)) void he_canonical_stream_attach(
         frame->stream_owner = parent->stream_owner;
         frame->stream_to_root = parent->stream_to_root;
         frame->stream_spine = parent->stream_spine;
+        frame->stream_stepwise = parent->stream_stepwise;
         return;
     }
     unsigned scanned = 0u;
@@ -363,8 +369,10 @@ static __attribute__((noinline)) void he_canonical_stream_attach(
             continue;
         HeStreamRule rule;
         frame->stream_owner = owner;
-        frame->stream_spine = owner->stream_spine &&
-            he_canonical_stream_set(owner, &rule) == target;
+        bool passes_on = he_canonical_stream_set(owner, &rule) == target;
+        frame->stream_spine = owner->stream_spine && passes_on;
+        frame->stream_stepwise = (owner->stream_stepwise && passes_on) ||
+            (owner->stream_control_paths && target == &owner->child);
         return;
     }
 }
@@ -412,6 +420,8 @@ static HeCanonicalFrame *he_canonical_push(HeCanonicalKind kind,
     frame->type = type;
     frame->fuel = fuel;
     frame->target = target;
+    if (__builtin_expect(g_eval_reads != NULL, 0) && target)
+        frame->alternatives = eval_alternatives_begin(target);
     frame->preserve_bindings = preserve;
     if (kind == HE_CANONICAL_EVALUATE) {
         frame->evaluation_depth.entered = true;
@@ -584,6 +594,7 @@ static void he_canonical_pop(void) {
     HeCanonicalDriver *driver = g_he_canonical_driver;
     HeCanonicalFrame *frame = (HeCanonicalFrame *)cetta_owned_frame_pop(
         &driver->stack);
+    eval_alternatives_end(&frame->alternatives);
     if (driver->answer_limit)
         he_canonical_pop_bounded(driver, frame);
     else
@@ -688,9 +699,11 @@ static void he_canonical_publish_raw_return(HeCanonicalFrame *frame, Outcome *ou
                                              NULL, out))
         eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
     Atom *value = outcome_atom_materialize(frame->arena, out);
+    CettaCount before = frame->target->len;
     outcome_set_add_prefixed(frame->arena, frame->target,
         he_call_return_atom(frame->atom, value), &out->env,
         NULL, frame->preserve_bindings);
+    eval_answer_stands_for(frame->target, before, out);
 }
 
 /* Retire only input roots whose consumer has finished. CALL phase one is a
@@ -709,12 +722,25 @@ static void he_canonical_retire_input_roots(HeCanonicalFrame *frame) {
 static void he_canonical_frontier_publish(HeCanonicalFrame *frame,
     OutcomeSet *source, bool invocation, bool normalize, bool complete);
 
+/* The alternatives of a frame are over, and their answers, which waited in
+ * SOURCE, are now passed on: each keeps the path it was found on. */
+static inline void he_canonical_alternatives_end(HeCanonicalFrame *frame,
+                                                 OutcomeSet *source) {
+    if (__builtin_expect(frame->alternatives.mark.first == 0u, 1))
+        return;
+    EvalAlternatives these = frame->alternatives;
+    these.answers = source;
+    these.first = 0u;
+    eval_alternatives_end(&these);
+}
+
 static void he_canonical_publish(HeCanonicalFrame *frame,
     OutcomeSet *source, bool invocation) {
     if (he_forwards_replies() && (source == &frame->child || source == &frame->paths)) {
         he_canonical_frontier_publish(frame, source, invocation, false, true);
         return;
     }
+    he_canonical_alternatives_end(frame, source);
     for (CettaCount i = 0u; i < source->len; i++)
         he_canonical_publish_one(frame, &source->items[i], invocation);
 }
@@ -751,6 +777,7 @@ he_canonical_publish_evaluated(HeCanonicalFrame *frame, Outcome *out) {
     outcome_set_add(frame->target,
         he_canonical_evaluated_answer(frame,value),
         frame->preserve_bindings ? &out->env : &empty);
+    eval_answer_stands_for(frame->target, before, out);
     if (frame->target->len > before) {
         if (eval_failure_values())
             frame->target->items[frame->target->len - 1u].result_form = out->result_form;
@@ -767,6 +794,7 @@ static bool he_canonical_stream_success(Arena *a, Outcome *out) {
  * one it has not passed on yet. */
 static __attribute__((noinline)) void he_canonical_publish_rest(
     HeCanonicalFrame *frame, OutcomeSet *source, bool invocation) {
+    he_canonical_alternatives_end(frame, source);
     for (CettaCount i = frame->streamed; i < source->len; i++)
         he_canonical_publish_one(frame, &source->items[i], invocation);
 }
@@ -802,6 +830,7 @@ static void he_canonical_evaluate_publish_range(HeCanonicalFrame *frame,
 
 static void he_canonical_finish_visible(HeCanonicalFrame *frame,
                                         bool evaluated) {
+    he_canonical_alternatives_end(frame, &frame->child);
     if (frame->stream_passed_success) {
         he_canonical_finish_passed(frame, evaluated);
         return;
@@ -827,6 +856,7 @@ static void he_canonical_evaluate_publish_range(HeCanonicalFrame *frame,
         CettaCount before = frame->target->len;
         outcome_set_add(frame->target, answer,
             frame->preserve_bindings ? &frame->child.items[i].env : &empty);
+        eval_answer_stands_for(frame->target, before, &frame->child.items[i]);
         if (frame->target->len > before) {
             if (eval_failure_values())
                 frame->target->items[frame->target->len - 1u].result_form = frame->child.items[i].result_form;
@@ -846,6 +876,8 @@ static void he_canonical_frontier_publish(HeCanonicalFrame *frame, OutcomeSet *s
     assert(frontier && frontier->seen <= source->len);
     assert(source != frame->target);
     if (frontier->finished) return;
+    if (complete)
+        he_canonical_alternatives_end(frame, source);
     if (invocation && frame->answers_as_expression && source == &frame->paths &&
         frontier->seen < source->len)
         he_answers_as_expression(frame->space, frame->arena, source, frontier->seen);
@@ -861,6 +893,7 @@ static void he_canonical_frontier_publish(HeCanonicalFrame *frame, OutcomeSet *s
     }
     frontier->seen = source->len;
     if (complete && normalize && !frontier->success) {
+        eval_answers_rest_on_all(source);
         for (CettaCount i = 0; i < source->len; ++i) {
             if (frontier->nonempty && outcome_atom_is_empty_result(frame->arena, &source->items[i])) continue;
             if (frame->kind == HE_CANONICAL_EVALUATE)
@@ -1304,10 +1337,11 @@ static void he_canonical_resume_arguments(HeCanonicalFrame *frame) {
         frame->registers->source, frame->registers->types,
         frame->registers->len, frame->registers->prefix, frame->fuel,
         frame->target, argument, &child_env, NULL, true);
-    if (action == INTERPRET_FUNCTION_ARGS_POP)
+    if (action == INTERPRET_FUNCTION_ARGS_POP) {
         he_canonical_pop();
-    else if (action == INTERPRET_FUNCTION_ARGS_PUSH)
+    } else if (action == INTERPRET_FUNCTION_ARGS_PUSH) {
         he_canonical_argument_next(frame, argument->idx + 1u, child_env, NULL);
+    }
 }
 
 static void he_canonical_resume_tuple(HeCanonicalFrame *frame) {
@@ -1357,6 +1391,7 @@ static void he_canonical_resume_tuple(HeCanonicalFrame *frame) {
             item->env.len == 0u && item->env.eq_len == 0u &&
             !item->env.frame_index && !item->env.prime_ext &&
             !item->env.owners) {
+            eval_take_answer(item);
             registers->prefix[tuple->idx] = value;
             if (frame->owns_registers)
                 registers->source[tuple->idx] = NULL;
@@ -1390,6 +1425,7 @@ static void he_canonical_resume_tuple(HeCanonicalFrame *frame) {
     }
     while (tuple->sub_index < tuple->sub.len) {
         Outcome *item = &tuple->sub.items[tuple->sub_index++];
+        eval_take_answer(item);
         Atom *value = item->atom;
         if (eval_failure_values() && ai_forward_failure(a, frame->target,
                 item, tuple->ctx, true))
@@ -1821,7 +1857,7 @@ static bool he_canonical_control_schedule(Space *s, Arena *a, Atom *atom,
             &frame->control, &g_builtin_syms);
         if (eval_failure_values() && frame->control.operation == CETTA_CONTROL_NONE)
             frame->control = petta_semantics_elaborate_computation(
-                atom_head_symbol_id(atom), petta_semantics_form(atom_head_symbol_id(atom)),
+                atom_head_symbol_id(atom), petta_semantics_table_form(atom_head_symbol_id(atom)),
                 expr_nargs(atom)).control;
         frame->live[0] = source;
         frame->query_closed = query_closed;
@@ -1830,13 +1866,14 @@ static bool he_canonical_control_schedule(Space *s, Arena *a, Atom *atom,
     return true;
 }
 
-/* Admit the experiment's occurrence handler by its catalog operation.
+/* Admit the experiment's occurrence handler by its catalog operation, which
+ * is no operation of HE's own.
  * Source definitions retain ownership of their name on every route. */
 static __attribute__((noinline)) bool he_ai_handle_try(
     Space *space, Arena *arena, Atom *call, Atom *type, int fuel,
     const Bindings *environment, bool preserve, OutcomeSet *target) {
     CettaControlOperationPlan control = petta_semantics_elaborate_computation(
-        atom_head_symbol_id(call), petta_semantics_form(atom_head_symbol_id(call)),
+        atom_head_symbol_id(call), petta_semantics_table_form(atom_head_symbol_id(call)),
         expr_nargs(call)).control;
     if (control.operation != CETTA_CONTROL_HANDLE ||
         eval_space_has_equations(space, atom_head_symbol_id(call)) ||
@@ -1897,6 +1934,7 @@ static void he_canonical_resume_state(HeCanonicalFrame *frame) {
         Outcome *reference = &frame->child.items[frame->index];
         if (frame->path_index < frame->work.len) {
             Outcome *value = &frame->work.items[frame->path_index++];
+            eval_take_answer(value);
             Atom *materialized=outcome_atom_materialize(a,value);
             if (!materialized) {
                 if (eval_unwinding()) he_canonical_pop();
@@ -1930,6 +1968,7 @@ static void he_canonical_resume_state(HeCanonicalFrame *frame) {
         return;
     }
     Outcome *reference = &frame->child.items[frame->index];
+    eval_take_answer(reference);
     if (eval_failure_values() && ai_forward_failure(a, frame->target,
             reference, &frame->env, frame->preserve_bindings)) {
         frame->index++;
@@ -2134,7 +2173,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         bool observation = eval_is_reify_head(head);
         if (observation)
             frame->observation = eval_observation_demand_enter(
-                (CettaObservationDemand){ .completion = CETTA_OBSERVATION_COMPLETE_BAG }, frame->atom);
+                (CettaObservationDemand){ .completion = CETTA_OBSERVATION_COMPLETE_BAG },
+                frame->live[0]);
         else if (head == g_builtin_syms.let || head == g_builtin_syms.let_star ||
                  head == g_builtin_syms.if_text || head == g_builtin_syms.case_text ||
                  head == g_builtin_syms.switch_text)
@@ -2187,6 +2227,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     }
     eval_observation_demand_leave(&frame->observation);
     if (eval_is_reify_head(head)) {
+        eval_reads_taken_together(&frame->alternatives.mark);
         if (eval_failure_values()) {
             Atom *value = ai_collect_observation(a, frame->live[0], &frame->child);
             if (value)
@@ -2208,13 +2249,15 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         }
         Bindings empty;
         bindings_init(&empty);
-        outcome_set_add(frame->target, atom_expr(a, items, len), &empty);
+        outcome_set_add_prefixed(a, frame->target, atom_expr(a, items, len),
+            &empty, &frame->env, frame->preserve_bindings);
         he_canonical_pop();
         return;
     }
     if (head == g_builtin_syms.bind_bang) {
         if (eval_uses_fork_he_laws() && !eval_failure_values()) {
             for (CettaCount index = 0u; index < frame->child.len; index++) {
+                eval_take_answer(&frame->child.items[index]);
                 Atom *value = outcome_atom_materialize(a, &frame->child.items[index]);
                 if (!value) {
                     eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
@@ -2248,6 +2291,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
     if (head == g_builtin_syms.nop) {
         for (CettaCount i = 0u; i < frame->child.len; i++) {
             Outcome *out = &frame->child.items[i];
+            eval_take_answer(out);
             Atom *value = outcome_atom_materialize(a, out);
             if (atom_is_legacy_empty_sentinel(value))
                 continue;
@@ -2290,6 +2334,7 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
             }
             result = atom_expr(a, pairs, count);
         }
+        eval_reads_taken_together(&frame->alternatives.mark);
         outcome_set_add_prefixed(a, frame->target, result, &empty,
             &frame->env, frame->preserve_bindings);
         he_canonical_pop();
@@ -2300,6 +2345,8 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         frame->phase = 2u;
     }
     if (head == g_builtin_syms.case_text && !source_open && !frame->child.len) {
+        /* That nothing answered rests on all that was tried. */
+        eval_reads_taken_together(&frame->alternatives.mark);
         Bindings empty;
         bindings_init(&empty);
         outcome_set_add(&frame->child, atom_empty(a), &empty);
@@ -2310,12 +2357,22 @@ static void he_canonical_resume_control_in(HeCanonicalFrame *frame,
         return;
     }
     Outcome *source = &frame->child.items[frame->index];
+    eval_take_answer(source);
     __attribute__((cleanup(he_canonical_consumed_source_release)))
     HeCanonicalConsumedSource consumed = {.set = &frame->child,
         .position = &frame->index, .index = frame->index};
     Atom *value = outcome_atom_materialize(a, source);
     if (head == g_builtin_syms.case_text && source_open &&
         atom_is_legacy_empty_sentinel(value)) {
+        frame->index++;
+        return;
+    }
+    /* switch takes its key as an evaluated argument: a key that evaluates to
+     * Empty has no answer, and the switch then has none.  Empty as it is
+     * written passes, as it passes to any function. */
+    if (head == g_builtin_syms.switch_text &&
+        atom_is_legacy_empty_sentinel(value) &&
+        !atom_is_legacy_empty_sentinel(frame->live[0])) {
         frame->index++;
         return;
     }
@@ -2954,26 +3011,14 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         return;
     }
     /* An equation whose body is NotReducible leaves this call unreduced:
-     * that alternative's value is the call, as when no equation applies,
-     * and the marker never runs as a body. */
-    CettaCount reducing = 0u;
-    for (CettaCount i = 0u; i < pending.len; i++) {
-        if (he_not_reducible(outcome_preview_atom(&pending.items[i]))) {
-            Atom *value = he_compat_stuck_value(a,
-                he_stuck_call_value(a, source), frame->atom);
-            const Bindings *bindings = &pending.items[i].env;
-            if (frame->selected || !he_cast_tuple_value(
-                    frame->space, a, return_type, value, bindings, sink))
-                outcome_set_add(sink, value, bindings);
-        } else {
-            reducing++;
-        }
-    }
-    if (!reducing) {
-        outcome_set_free(&pending);
-        return;
-    }
-    if (frame->typed && pending.len == 1u) {
+     * the return sequencer answers that alternative with the call, as
+     * when no equation applies, and the marker never runs as a body. */
+    if (frame->typed && pending.len == 1u &&
+        !(eval_failure_values() &&
+          (ai_outcome_raised(&pending.items[0]) ||
+           pending.items[0].result_form == CETTA_CALL_RESULT_PRESERVED_VALUE)) &&
+        !he_call_result_needs_invocation(
+            outcome_atom_materialize(a, &pending.items[0]))) {
         SearchContext context;
         if (search_context_init(&context, env, NULL)) {
             Atom *body = NULL, *type = NULL;
@@ -2995,22 +3040,15 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         return;
     }
     /* Save this complete producer frontier in a child return sequencer. */
-    HeCanonicalFrame *result = he_canonical_push(HE_CANONICAL_RESULT,
-        frame->space, a, source, return_type, frame->fuel, NULL,
-        frame->preserve_bindings, sink);
-    if (result) {
-        result->answers_as_expression = frame->answers_as_expression;
-        for (CettaCount i = 0u; i < pending.len; i++) {
-            Outcome *seed = &pending.items[i];
-            Atom *body = outcome_preview_atom(seed);
-            if (!he_not_reducible(body) &&
-                (variant_instance_present(&seed->variant) ||
-                 he_canonical_body_environment(frame, source, body,
-                     return_type, &seed->env)))
-                outcome_set_add_existing_move(&result->work, seed);
-        }
-        result->phase = 2u;
+    for (CettaCount i = 0u; i < pending.len; i++) {
+        Outcome *seed = &pending.items[i];
+        if (!variant_instance_present(&seed->variant))
+            he_canonical_body_environment(frame, source,
+                outcome_preview_atom(seed), return_type, &seed->env);
     }
+    he_canonical_results_schedule(frame->space, a, source, frame->atom,
+        return_type, frame->fuel, frame->preserve_bindings, !frame->selected,
+        frame->answers_as_expression, &pending, sink);
     outcome_set_free(&pending);
 }
 
@@ -3042,8 +3080,8 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
          * unfinished by the errors that stopped it. */
         if (unfinished_count) {
             for (uint32_t i = 0u; i < unfinished_count; i++)
-                outcome_set_add(frame->target,
-                    unfinished[i], &frame->env);
+                ai_publish_error(a, frame->target,
+                    ai_type_diagnostic(a, unfinished[i]), &frame->env);
             he_canonical_pop();
             return;
         }
@@ -3118,7 +3156,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
                 frame->selected = true;
                 /* The head is evaluated at its function type with the
                  * unknowns the check made open, as its result is. */
-                if (g_he_dtt_opened_signature &&
+                if (g_he_dtt_opened_signature && !curried_rank &&
                     frame->work.len == 1u)
                     fresh = g_he_dtt_opened_signature;
                 g_he_dtt_opened_signature = NULL;
@@ -3139,7 +3177,8 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             /* A tuple interpretation competes with the refused applications.
              * Keep the diagnostics until a successful answer exists. */
             for (uint32_t i = 0u; i < all_errors.len; i++)
-                outcome_set_add(frame->target, all_errors.items[i], &frame->env);
+                ai_publish_error(a, frame->target,
+                    ai_type_diagnostic(a, all_errors.items[i]), &frame->env);
             if (!frame->has_non_functions) {
                 applicability_errors_free(&all_errors);
                 he_canonical_pop();
@@ -3161,6 +3200,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             he_canonical_pop();
             return;
         }
+        eval_take_answer(&frame->work.items[frame->path_index]);
         Atom *codomain = outcome_atom_materialize(a,
             &frame->work.items[frame->path_index]);
         Atom *declared = frame->live[0] && is_function_type(frame->live[0])
@@ -3183,6 +3223,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             return;
         }
         Outcome *head = &frame->child.items[frame->head_index];
+        eval_take_answer(head);
         Atom *op = outcome_atom_materialize(a, head);
         if (atom_is_legacy_empty_or_error(op) && !atom_eq(op, frame->atom->expr.elems[0])) {
             /* A closed publication keeps only what the error reaches. */
@@ -3245,6 +3286,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             return;
         }
         Outcome *call = &frame->paths.items[frame->index++];
+        eval_take_answer(call);
         /* The call frontier and return frontier must be different owners. */
         HeCanonicalFrame *delivery = he_canonical_push(HE_CANONICAL_DISPATCH,
             frame->space, a, frame->atom, frame->live[1], frame->fuel,
@@ -3287,6 +3329,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
         }
         frame->typed = frame->child.len == 1u;
         CettaCount consumed = frame->index++;
+        eval_take_answer(&frame->child.items[consumed]);
         he_canonical_dispatch_call(frame, &frame->child.items[consumed]);
         outcome_free_fields(&frame->child.items[consumed]);
         return;
@@ -3491,11 +3534,13 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
     if (!frame->sourced_match && registers->len == 1u &&
         !match_pattern_is_connective(registers->source[0])) {
         MatchScanState *state = cetta_malloc(sizeof(*state));
+        frame->scan_asked = eval_reads_place();
         eval_observe_match_read(frame->match_spaces[0], registers->source[0]);
         if (state && match_scan_open(frame->match_spaces[0], a,
                                      registers->source[0], NULL,
                                      &state->scan, &state->reader)) {
             frame->match_scan = state;
+            frame->scan_reads = eval_reads_place();
             frame->phase = 3u;
             frame->index = 0u;
             return;
@@ -3542,16 +3587,13 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
         OutcomeSet next;
         outcome_set_init(&next);
         for (CettaCount i = 0u; i < frame->work.len; i++) {
-            BindingSet solutions;
-            if (!match_query_bindings(frame->match_spaces[leg], a,
-                    registers->source[leg], &frame->work.items[i].env, &solutions)) {
+            eval_take_answer(&frame->work.items[i]);
+            if (!match_query_outcomes(frame->match_spaces[leg], a,
+                    registers->source[leg], &frame->work.items[i].env, &next)) {
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
                 outcome_set_free(&next);
                 return;
             }
-            for (CettaIndex j = 0u; j < solutions.len; j++)
-                outcome_set_add(&next, atom_unit(a), &solutions.items[j]);
-            binding_set_free(&solutions);
         }
         outcome_set_free(&frame->work);
         outcome_set_init(&frame->work);
@@ -3703,8 +3745,10 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
         state->reader.pattern = registers->source[0];
         state->reader.arena = a;
         Bindings solution;
+        eval_reads_go(frame->scan_reads);
         SpaceMatchScanStep step =
             match_scan_next(&state->scan, &state->reader, &solution);
+        frame->scan_reads = eval_reads_place();
         if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             he_canonical_match_scan_close(frame);
             if (step == SPACE_MATCH_SCAN_END) {
@@ -3717,6 +3761,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
             }
             return;
         }
+        eval_reads_choose(frame->scan_asked, state->reader.occurrence.id);
         outcome_set_add(&frame->child, atom_unit(a), &solution);
         bindings_free(&solution);
         frame->head_index = 0u;
@@ -3728,19 +3773,16 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
             return;
         }
         Outcome *prefix = &frame->work.items[frame->index++];
+        eval_take_answer(prefix);
         if (!frame->sourced_match && registers->len > 1u) {
             CettaExprIndex last = registers->len - 1u;
-            BindingSet solutions;
-            bool ok = match_query_bindings(frame->match_spaces[last], a,
-                    registers->source[last], &prefix->env, &solutions);
+            bool ok = match_query_outcomes(frame->match_spaces[last], a,
+                    registers->source[last], &prefix->env, &frame->child);
             outcome_free_fields(prefix);
             if (!ok) {
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
                 return;
             }
-            for (CettaIndex i = 0u; i < solutions.len; i++)
-                outcome_set_add(&frame->child, atom_unit(a), &solutions.items[i]);
-            binding_set_free(&solutions);
         } else
             outcome_set_add_existing_move(&frame->child, prefix);
         frame->head_index = 0u;
@@ -3754,6 +3796,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
             return;
         }
         Outcome *solution = &frame->child.items[frame->head_index++];
+        eval_take_answer(solution);
         MatchVisibleVarSet visible;
         match_visible_var_set_init(&visible);
         bool valid = true;
@@ -3761,7 +3804,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
             valid = collect_match_visible_vars_for_policy(registers->source[i], &visible);
         Bindings projected;
         bindings_init(&projected);
-        valid = valid && project_match_visible_bindings(a, &visible, &solution->env, &projected);
+        valid = valid && he_project_match_data(a, &visible, &solution->env, &projected);
         match_visible_var_set_free(&visible);
         if (!valid) {
             bindings_free(&projected);
@@ -3770,6 +3813,12 @@ static inline __attribute__((always_inline)) void he_canonical_resume_match_kern
         if (diagnostic && registers->len > 1u)
             match_chain_note_progress((uint32_t)registers->len, "canonical");
         Atom *body = bindings_apply_if_vars(&projected, a, frame->live[0]);
+        /* The bindings of the call hold for its answers too. */
+        if (frame->preserve_bindings && !he_environment_vacant(&frame->env) &&
+            !bindings_try_merge_live(&projected, &frame->env)) {
+            bindings_free(&projected);
+            return;
+        }
         if (frame->match_certifying &&
             !match_body_shown_pure(frame->space, body)) {
             bindings_free(&projected);
@@ -3853,6 +3902,7 @@ static bool he_canonical_complete_instruction_return(HeCanonicalFrame *frame) {
     HeCanonicalConsumedSource consumed = {.set = &frame->work,
         .position = &frame->path_index, .index = frame->path_index, .discard_drained = true};
     Outcome *source = &frame->work.items[frame->path_index++];
+    eval_take_answer(source);
     if (eval_failure_values() && ai_forward_failure(frame->arena, &frame->paths,
             source, NULL, frame->preserve_bindings))
         return true;
@@ -3956,6 +4006,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
             frame->index = 0u;
         } else {
             Outcome *source = &frame->child.items[frame->index++];
+            eval_take_answer(source);
             if (eval_failure_values() && ai_forward_failure(a, &frame->work,
                     source, NULL, true))
                 return;
@@ -4005,6 +4056,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
         if (!raw_function_result && frame->typed && frame->selected &&
             frame->work.len == 1u && !eval_unwinding()) {
             Outcome *source = &frame->work.items[0];
+            eval_take_answer(source);
             Atom *value = outcome_atom_materialize(a, source);
             if (he_instruction_completion(a, value, frame->type, control.operation,
                                           true, true) ==
@@ -4023,6 +4075,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
             frame->phase = 5u;
         } else {
             Outcome *source = &frame->work.items[frame->index++];
+            eval_take_answer(source);
             if (eval_failure_values() && ai_forward_failure(a, &frame->paths,
                     source, NULL, frame->preserve_bindings))
                 return;
@@ -4095,6 +4148,25 @@ static __attribute__((noinline)) void he_canonical_call_bounded(
     eval_observation_demand_leave(&frame->observation);
 }
 
+/* A call whose answers a control takes one at a time: how many it will take
+ * is not known, so the call has no bound, and its effects still follow the
+ * answers taken. */
+static __attribute__((noinline)) void he_canonical_call_stepwise(
+    HeCanonicalFrame *frame) {
+    HeAnswerBound enclosing = g_he_answer_bound;
+    EvalGcRootFrame enclosing_root = {0};
+    EvalGcRootFrame bound_root = {0};
+    eval_gc_root_frame_enter_evaluation_retry(&enclosing_root,
+                                              &enclosing.root);
+    g_he_answer_bound = (HeAnswerBound){.root = frame->atom};
+    eval_gc_root_frame_enter_evaluation_retry(&bound_root,
+                                              &g_he_answer_bound.root);
+    he_canonical_call_run(frame, &frame->child);
+    eval_gc_root_frame_leave(&bound_root);
+    g_he_answer_bound = enclosing;
+    eval_gc_root_frame_leave(&enclosing_root);
+}
+
 /* A call of a program's own symbol: one that a compiled realization of the
  * program may answer. */
 static bool he_canonical_call_compilable(Atom *atom) {
@@ -4106,11 +4178,15 @@ static bool he_canonical_call_compilable(Atom *atom) {
 }
 
 static void he_canonical_call(HeCanonicalFrame *frame) {
-    if (g_he_canonical_driver->answer_limit && frame->stream_spine &&
-        he_canonical_call_compilable(frame->atom))
-        he_canonical_call_bounded(frame);
-    else
+    if (g_he_canonical_driver->answer_limit && frame->stream_stepwise &&
+        he_canonical_call_compilable(frame->atom)) {
+        if (frame->stream_spine)
+            he_canonical_call_bounded(frame);
+        else
+            he_canonical_call_stepwise(frame);
+    } else {
         he_canonical_call_run(frame, he_relay_sink(frame, &frame->child));
+    }
 }
 
 static void he_canonical_resume_match_plain(HeCanonicalFrame *frame) {
@@ -4233,6 +4309,7 @@ static inline __attribute__((always_inline)) void he_canonical_resume(
                 he_canonical_pop();
             else {
                 Outcome *seed = &frame->work.items[frame->index++];
+                eval_take_answer(seed);
                 he_canonical_result_push(frame,
                     result_eval_type_hint(frame->type, outcome_preview_atom(seed)),
                     seed, frame->target);
@@ -4369,7 +4446,7 @@ static CettaHeAdvance he_canonical_advance(HeCanonicalDriver *driver) {
     if (!driver->answer_limit) {
         he_canonical_resume(top);
         /* A retained run passes each completed return on to its callers. */
-        if (driver->retained || driver->observe_replies) {
+        if (driver->retained) {
             he_canonical_forward_callers(top);
             he_canonical_forward_callers(owner);
         } else {
@@ -4983,6 +5060,7 @@ static void he_last_call_splice(HeCanonicalDriver *driver,
     x->owns_delivery = b->owns_delivery;
     x->env_settled_above = b->env_settled_above;
     x->publish_closed |= closed;
+    x->alternatives = b->alternatives;
     eval_gc_root_frame_update_outcome_parent(&x->child_root,
         b->child_root.payload.outcome_continuation.parent_outcomes);
     b->owns_delivery = false;
@@ -5035,10 +5113,9 @@ static void he_canonical_run(HeCanonicalKind kind, Space *s, Arena *a,
         .arena = a,
         .gc_anchor = eval_gc_region_enter(&region, a),
         .answer_limit = answer_limit,
-        .observe_replies = !answer_limit && g_eval_read_scopes &&
-            g_eval_read_scopes->delivered == target,
         .root_seen = target->len,
     };
+    const EvalAlternatives sought = eval_alternatives_begin(target);
     HeCanonicalDriver *enclosing = g_he_canonical_driver;
     g_he_canonical_driver = &driver;
     if (!enclosing)
@@ -5062,6 +5139,9 @@ static void he_canonical_run(HeCanonicalKind kind, Space *s, Arena *a,
     while (driver.stack.top)
         he_canonical_pop();
     he_canonical_free_frames(&driver);
+    /* That these are the first answers rests on all that was tried. */
+    if (answer_limit)
+        eval_alternatives_gathered(&sought);
     g_he_canonical_driver = enclosing;
     if (!enclosing)
         he_value_index_close();

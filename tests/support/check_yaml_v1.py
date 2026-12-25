@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 
 from cetta_atoms import atoms, boolean, canonical_float
+from engine_features import languages
 
-DIALECTS = ("he", "petta", "prime")
 
 
 # ── the values PyYAML gives, in the same form ────────────────────────────────
@@ -267,6 +267,7 @@ def main() -> int:
         print("yaml: ERROR, the oracle interpreter needs PyYAML 6 with libyaml", file=sys.stderr)
         return 2
     binary = Path(sys.argv[1]).resolve()
+    dialects = languages(binary)
     texts = list(cases())
     values = []
     for text in texts:
@@ -288,7 +289,7 @@ def main() -> int:
             failures += 1
             print(f"FAIL {label}: {detail}", file=sys.stderr)
 
-    for dialect in DIALECTS:
+    for dialect in dialects:
         p = run_cetta(binary, dialect, code)
         check(f"{dialect} rc==0", p.returncode == 0, p.stderr[-400:])
         got = {atom[1]: settled(atom[2]) for atom in atoms(p.stdout)
@@ -306,7 +307,7 @@ def main() -> int:
         check(f"{dialect} no documents", got.get("Word:none") == ["Word:YamlDocumentsV1", []], got.get("Word:none"))
         symbol = got.get("Word:symbol")
         check(f"{dialect} a symbol is not text", isinstance(symbol, list) and symbol[1] == "Word:yaml:invalid-argument", symbol)
-    print(f"yaml: {checks} checks ({', '.join(DIALECTS)}; {loaded} documents loaded, "
+    print(f"yaml: {checks} checks ({', '.join(dialects)}; {loaded} documents loaded, "
           f"{len(texts) - loaded} refused by PyYAML), {failures} failures")
     return 1 if failures else 0
 

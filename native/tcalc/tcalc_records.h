@@ -99,6 +99,9 @@ struct TcTerms {
     /* The solver of scoped requests, kept with the terms it has read. */
     void *solver;
     void (*free_solver)(void *);
+    /* The workspace of substitutions while none of them uses it. */
+    void *binder;
+    void (*free_binder)(void *);
 };
 
 /* Equal tuples choose the same child. Its first parent can be indexed in
@@ -140,6 +143,36 @@ typedef struct {
     uint32_t products;    /* display labels indexed by make position */
 } TcStoredRule;
 
+/* What is known of one term: that it is its own normal form under the value
+ * laws, that nothing in it could be a collection or a binder, and a sort that
+ * it has by the declarations. */
+typedef struct {
+    TcTerm sort;          /* zero while none is established */
+    uint32_t checking;    /* the work of checking the value at that sort */
+    uint32_t assembling;  /* the work of assembling the term alone, zero while not measured */
+    uint32_t walk;        /* the last walk that paid for its parts */
+    TcTerm next;          /* the parts which that walk has still to open */
+    uint8_t normal;       /* the laws under which it is its own normal form */
+    uint8_t syntax;       /* zero while it was not looked at */
+    bool carrier;         /* a collection: its members are visited and then placed */
+    bool reduces;         /* an applied abstraction occurs in it */
+} TcTermFact;
+
+enum { TC_FACTS_PAGE = 256 };
+typedef struct {
+    uint32_t number;      /* it serves the terms from this multiple of its size */
+    TcTermFact fact[TC_FACTS_PAGE];
+} TcFactsPage;
+
+/* The facts a program has found out so far (tcalc_term_facts.h). */
+typedef struct {
+    uint32_t *place; size_t places;  /* where the page of a number is, if it is in use */
+    TcFactsPage *page; size_t pages, page_cap;
+    uint64_t collection;  /* a collection of the table gives the numbers to other terms */
+    size_t declarations;  /* a declaration added later can change an answer */
+    uint32_t walk;
+} TcTermFacts;
+
 /* A borrowed view of the declarations, separate from the term table they
  * are interpreted in. */
 typedef struct {
@@ -172,7 +205,8 @@ typedef struct {
     size_t proof_rank;         /* zero leaves internal proof exploration unbounded */
     const struct TcReplayIndex *replay_index;
     const struct TcFormationTable *formed; /* closed formation facts of one proof replay */
-    const uint8_t *carrier_free; size_t carrier_free_count; /* closed syntax without a built-in collection */
+    size_t items_before;       /* in a replay: the items of the terms made before it */
+    const TcTermFacts *facts;  /* what the program has found out about single terms */
 } ProgramView;
 
 ProgramView tc_program_view(const TcProgram *program);

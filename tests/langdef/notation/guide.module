@@ -1,0 +1,25 @@
+-- The example of docs/tcalc.md, "A language's own notation".
+Module Guide {
+  Theory Calculus() {
+    Types { Term; }
+    Terms {
+      One . |- "1" : Term;
+      Add . a:Term, b:Term |- a "+" b : Term;
+      Mul . a:Term, b:Term |- a "*" b : Term;
+      Call . f:Term, a:Term |- f "(" a ")" : Term;
+      Fun . ^x.b:[Term -> Term] |- "fun" x "=>" b : Term;
+      priorities left Call > left Mul > left Add > Fun;
+    }
+    Rewrites { Beta . b:Term -> Term, a:Term |- (fun x => ?b[x])(a) ~> ?b[a]; }
+  }
+  -- The same without an order for + and *
+  Theory Unordered() {
+    Types { Term; }
+    Terms {
+      One . |- "1" : Term;
+      Add . a:Term, b:Term |- a "+" b : Term;
+      Mul . a:Term, b:Term |- a "*" b : Term;
+    }
+  }
+  theory Calculus()
+}

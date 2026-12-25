@@ -28,7 +28,8 @@ import tempfile
 import threading
 import urllib.parse
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import io_providers, languages
+
 TOKEN = "123456:secret-token"
 CREDENTIAL = "fixture-credential-7"
 BINARY = bytes((i * 131 + (i >> 8) * 7) % 256 for i in range(300_000))  # holds NULs
@@ -153,9 +154,8 @@ def leftovers(directory, name):
 
 def main():
     binary = os.path.abspath(sys.argv[1])
-    probe = subprocess.run([binary, "--lang", "he", "-e", "!(import! &self io)",
-                            "-e", "!(io:capabilities)"], capture_output=True, text=True, timeout=60)
-    if "http" not in probe.stdout.replace("(", " ").replace(")", " ").split():
+    dialects = languages(binary)
+    if "http" not in io_providers(binary):
         print("SKIP: io-http-files needs the native HTTP provider")
         return 0
     peer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Peer)
@@ -179,7 +179,7 @@ def main():
                 f'{follow} {extra}(http:save "{target}")))')
 
     try:
-        for dialect in DIALECTS:
+        for dialect in dialects:
             with tempfile.TemporaryDirectory(prefix="io-http-files-") as work:
                 downloads = Path(work) / "downloads"
                 downloads.mkdir()
@@ -343,7 +343,7 @@ def main():
         peer.server_close()
     for dialect, name, detail in failures[:12]:
         print(f"MISMATCH {dialect} {name}\n  {str(detail)[:900]}")
-    print(f"io-http-files: {checked} cases in {len(DIALECTS)} dialects, {len(failures)} mismatches")
+    print(f"io-http-files: {checked} cases in {len(dialects)} dialects, {len(failures)} mismatches")
     return 1 if failures else 0
 
 

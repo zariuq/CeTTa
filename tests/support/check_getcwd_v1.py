@@ -14,6 +14,7 @@ start-up cannot run without a readable working directory, so it must leave
 the engine unstarted there, not end the process.
 """
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+from engine_features import languages
 
 IMPORTS = {"petta": "!(import! &self (library system))\n!(import! &self (library str))\n",
            "he": "!(import! &self system)\n!(import! &self str)\n",
@@ -54,19 +57,30 @@ class Cases:
 
     def directory(self, label, components):
         """Create the components below ROOT/label one level at a time, relative
-        to the previous level, since the whole path may exceed PATH_MAX."""
+        to the previous level, since the whole path may exceed PATH_MAX. A host
+        can bound the whole path all the same (AppArmor: 8192 bytes); beyond
+        PATH_MAX the directory then ends at the last level it allows."""
         base = self.root / label
         base.mkdir()
+        made = [os.fsencode(base)]
         parent = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
         try:
             for name in components:
-                os.mkdir(name, dir_fd=parent)
+                try:
+                    os.mkdir(name, dir_fd=parent)
+                except OSError as error:
+                    if error.errno != errno.ENAMETOOLONG or \
+                            len(b"/".join(made)) <= os.pathconf(base, "PC_PATH_MAX"):
+                        raise
+                    print("%s: this host ends a path at %d bytes" % (label, len(b"/".join(made))))
+                    break
+                made.append(name)
                 child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
                 os.close(parent)
                 parent = child
         finally:
             os.close(parent)
-        return [os.fsencode(base)] + list(components)
+        return made
 
     def all(self):
         cases = {}
@@ -169,7 +183,7 @@ def main():
         os.chmod(cases.locked, stat.S_IXUSR | stat.S_IWUSR)   # search, no read
         for case, enter in enters.items():
             want = run_python(enter)
-            for dialect in (["petta", "he", "prime"] if case in ("short", "removed") else ["petta"]):
+            for dialect in (languages(binary) if case in ("short", "removed") else ["petta"]):
                 total += 1
                 failures += compare(case, dialect, run_engine(binary, dialect, enter, root), want)
             if not arguments.without_prolog and case in ("removed", "longer-than-path-max", "much-longer", "short"):

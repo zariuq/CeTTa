@@ -31,6 +31,8 @@ struct RSDFAV1PlanImpl {
     uint32_t state_cap;
     uint32_t subset_word_len;
     uint32_t start_state;
+    uint32_t *slots; /* open addressing from subsets to states + 1 */
+    uint32_t slot_len;
 };
 
 typedef struct {
@@ -212,24 +214,61 @@ static bool rsdfa_v1_bits_empty(const uint64_t *bits, uint32_t word_len) {
     return true;
 }
 
-static void rsdfa_v1_zero_closure(const RSDFAV1Nfa *nfa,
-                                  uint64_t *bits,
-                                  bool include_eof) {
-    bool changed = true;
+/* Zero-width edges grouped by the state they leave: those of state q are
+ * to[first[q]] up to to[first[q + 1]]. */
+typedef struct {
+    uint32_t *first;
+    uint32_t *to;
+    uint32_t *pending; /* states reached whose edges are still to follow */
+} RSDFAV1ZeroEdges;
 
-    while (changed) {
-        uint32_t index;
-        changed = false;
+static bool rsdfa_v1_zero_edges_init(RSDFAV1ZeroEdges *zero,
+                                     const RSDFAV1Nfa *nfa,
+                                     bool include_eof) {
+    uint32_t index;
+
+    zero->first = calloc((size_t)nfa->state_len + 2u, sizeof(*zero->first));
+    zero->to = calloc((size_t)nfa->edge_len + 1u, sizeof(*zero->to));
+    zero->pending = calloc(nfa->state_len, sizeof(*zero->pending));
+    if (!zero->first || !zero->to || !zero->pending)
+        return false;
+    /* Count two places ahead: filling then moves each start to its place. */
+    for (int fill = 0; fill < 2; fill++) {
         for (index = 0u; index < nfa->edge_len; index++) {
             const RSDFAV1NfaEdge *edge = &nfa->edges[index];
             if (edge->kind != RSDFA_V1_NFA_EPSILON &&
-                !(include_eof && edge->kind == RSDFA_V1_NFA_EOF)) {
+                !(include_eof && edge->kind == RSDFA_V1_NFA_EOF))
                 continue;
-            }
-            if (rsdfa_v1_bit_test(bits, edge->from) &&
-                rsdfa_v1_bit_set(bits, edge->to)) {
-                changed = true;
-            }
+            if (fill)
+                zero->to[zero->first[edge->from + 1u]++] = edge->to;
+            else
+                zero->first[edge->from + 2u]++;
+        }
+        for (index = 0u; !fill && index < nfa->state_len; index++)
+            zero->first[index + 2u] += zero->first[index + 1u];
+    }
+    return true;
+}
+
+static void rsdfa_v1_zero_edges_free(RSDFAV1ZeroEdges *zero) {
+    free(zero->first);
+    free(zero->to);
+    free(zero->pending);
+}
+
+/* Add `state` and every state that zero-width edges reach from it. */
+static void rsdfa_v1_reach(const RSDFAV1ZeroEdges *zero,
+                           uint64_t *bits,
+                           uint32_t state) {
+    uint32_t pending_len = 0u;
+
+    if (rsdfa_v1_bit_set(bits, state))
+        zero->pending[pending_len++] = state;
+    while (pending_len > 0u) {
+        uint32_t from = zero->pending[--pending_len];
+        for (uint32_t i = zero->first[from]; i < zero->first[from + 1u]; i++) {
+            if (rsdfa_v1_bit_set(bits, zero->to[i]))
+                zero->pending[pending_len++] = zero->to[i];
         }
     }
 }
@@ -286,6 +325,7 @@ static void rsdfa_v1_impl_free(RSDFAV1PlanImpl *impl) {
         free(impl->states[index].eof_accept_tags);
     }
     free(impl->states);
+    free(impl->slots);
     free(impl);
 }
 
@@ -2441,27 +2481,60 @@ done:
     return ok;
 }
 
-static int32_t rsdfa_v1_state_find(const RSDFAV1PlanImpl *plan,
-                                   const uint64_t *bits) {
-    uint32_t index;
+static uint32_t *rsdfa_v1_state_slot(const RSDFAV1PlanImpl *plan,
+                                     const uint64_t *bits) {
     size_t bytes = (size_t)plan->subset_word_len * sizeof(*bits);
+    uint64_t hash = 0u;
+    uint32_t slot;
 
-    for (index = 0u; index < plan->state_len; index++) {
-        if (memcmp(plan->states[index].subset, bits, bytes) == 0)
-            return (int32_t)index;
+    for (uint32_t word = 0u; word < plan->subset_word_len; word++)
+        hash = (hash ^ bits[word]) * UINT64_C(0x9e3779b97f4a7c15) + word;
+    slot = (uint32_t)(hash >> 32) & (plan->slot_len - 1u);
+    while (plan->slots[slot] &&
+           memcmp(plan->states[plan->slots[slot] - 1u].subset, bits, bytes) != 0)
+        slot = (slot + 1u) & (plan->slot_len - 1u);
+    return &plan->slots[slot];
+}
+
+/* At most half of the slots are used once the next state is added. */
+static bool rsdfa_v1_slots_reserve(RSDFAV1PlanImpl *plan) {
+    uint32_t len = plan->slot_len ? plan->slot_len : 64u;
+    uint32_t *slots;
+
+    if (plan->slot_len / 2u > plan->state_len)
+        return true;
+    while (len / 2u <= plan->state_len) {
+        if (len > UINT32_MAX / 2u)
+            return false;
+        len *= 2u;
     }
-    return -1;
+    slots = calloc(len, sizeof(*slots));
+    if (!slots)
+        return false;
+    free(plan->slots);
+    plan->slots = slots;
+    plan->slot_len = len;
+    for (uint32_t index = 0u; index < plan->state_len; index++)
+        *rsdfa_v1_state_slot(plan, plan->states[index].subset) = index + 1u;
+    return true;
 }
 
 static uint32_t rsdfa_v1_state_get(RSDFAV1Build *build,
                                    const uint64_t *bits) {
     RSDFAV1PlanImpl *plan = build->plan;
-    int32_t existing = rsdfa_v1_state_find(plan, bits);
+    uint32_t *slot;
     RSDFAV1State *state;
     size_t bytes;
 
-    if (existing >= 0)
-        return (uint32_t)existing;
+    if (!rsdfa_v1_slots_reserve(plan)) {
+        build->failed = true;
+        rsdfa_v1_set_error(build->error_buf, build->error_buf_size,
+                           "failed to index DFA states");
+        return RSDFA_V1_NO_STATE;
+    }
+    slot = rsdfa_v1_state_slot(plan, bits);
+    if (*slot)
+        return *slot - 1u;
     if (plan->state_len >= build->state_limit) {
         build->state_limit_hit = true;
         return RSDFA_V1_NO_STATE;
@@ -2490,7 +2563,8 @@ static uint32_t rsdfa_v1_state_get(RSDFAV1Build *build,
         return RSDFA_V1_NO_STATE;
     }
     memcpy(state->subset, bits, bytes);
-    return plan->state_len++;
+    *slot = ++plan->state_len;
+    return plan->state_len - 1u;
 }
 
 static bool rsdfa_v1_segment_push(RSDFAV1SegmentVec *segments,
@@ -2640,6 +2714,9 @@ static bool rsdfa_v1_plan_build_impl(
     RSDFAV1Build build;
     uint64_t *initial = NULL;
     uint64_t *next = NULL;
+    uint32_t *leaving = NULL; /* the consuming edges of one DFA state */
+    RSDFAV1ZeroEdges inside = {0}; /* zero-width edges before the end */
+    RSDFAV1ZeroEdges at_end = {0}; /* and at the end of the input */
     uint32_t state_index;
     bool ok = false;
 
@@ -2680,26 +2757,33 @@ static bool rsdfa_v1_plan_build_impl(
     build.error_buf_size = error_buf_size;
     initial = calloc(plan->subset_word_len, sizeof(*initial));
     next = calloc(plan->subset_word_len, sizeof(*next));
-    if (!initial || !next ||
-        !rsdfa_v1_build_segments(
-            nfa, &segments, error_buf, error_buf_size)) {
-        if ((!initial || !next) && error_buf && error_buf_size > 0u)
-            rsdfa_v1_set_error(error_buf, error_buf_size,
-                               "failed to allocate DFA subset");
+    leaving = calloc((size_t)nfa->edge_len + 1u, sizeof(*leaving));
+    if (!initial || !next || !leaving ||
+        !rsdfa_v1_zero_edges_init(&inside, nfa, false) ||
+        !rsdfa_v1_zero_edges_init(&at_end, nfa, true)) {
+        rsdfa_v1_set_error(error_buf, error_buf_size,
+                           "failed to allocate DFA subset");
         goto done;
     }
+    if (!rsdfa_v1_build_segments(nfa, &segments, error_buf, error_buf_size))
+        goto done;
     for (state_index = 0u; state_index < nfa->start_len; state_index++)
-        (void)rsdfa_v1_bit_set(initial, nfa->start_states[state_index]);
-    rsdfa_v1_zero_closure(nfa, initial, false);
+        rsdfa_v1_reach(&inside, initial, nfa->start_states[state_index]);
     plan->start_state = rsdfa_v1_state_get(&build, initial);
     if (plan->start_state == RSDFA_V1_NO_STATE)
         goto resource_or_error;
 
     for (state_index = 0u; state_index < plan->state_len; state_index++) {
         uint32_t segment_index;
+        uint32_t leaving_len = 0u;
+        for (uint32_t edge_index = 0u; edge_index < nfa->edge_len; edge_index++) {
+            if (nfa->edges[edge_index].kind == RSDFA_V1_NFA_RANGES &&
+                rsdfa_v1_bit_test(plan->states[state_index].subset,
+                                  nfa->edges[edge_index].from))
+                leaving[leaving_len++] = edge_index;
+        }
         for (segment_index = 0u;
              segment_index < segments.len; segment_index++) {
-            uint32_t edge_index;
             uint32_t target;
             uint32_t annotation = no_annotation;
             uint32_t annotation_edge_index = UINT32_MAX;
@@ -2708,12 +2792,10 @@ static bool rsdfa_v1_plan_build_impl(
 
             memset(next, 0,
                    (size_t)plan->subset_word_len * sizeof(*next));
-            for (edge_index = 0u; edge_index < nfa->edge_len; edge_index++) {
+            for (uint32_t i = 0u; i < leaving_len; i++) {
+                uint32_t edge_index = leaving[i];
                 const RSDFAV1NfaEdge *edge = &nfa->edges[edge_index];
-                if (edge->kind == RSDFA_V1_NFA_RANGES &&
-                    rsdfa_v1_bit_test(
-                        plan->states[state_index].subset, edge->from) &&
-                    rsdfa_v1_edge_matches(
+                if (rsdfa_v1_edge_matches(
                         edge, segments.data[segment_index].low)) {
                     uint32_t edge_annotation = edge_annotations
                         ? edge_annotations[edge_index] : no_annotation;
@@ -2732,12 +2814,11 @@ static bool rsdfa_v1_plan_build_impl(
                     annotation = edge_annotation;
                     annotation_edge_index = edge_index;
                     have_annotation = true;
-                    (void)rsdfa_v1_bit_set(next, edge->to);
+                    rsdfa_v1_reach(&inside, next, edge->to);
                 }
             }
             if (rsdfa_v1_bits_empty(next, plan->subset_word_len))
                 continue;
-            rsdfa_v1_zero_closure(nfa, next, false);
             target = rsdfa_v1_state_get(&build, next);
             if (target == RSDFA_V1_NO_STATE)
                 goto resource_or_error;
@@ -2754,9 +2835,11 @@ static bool rsdfa_v1_plan_build_impl(
 
     for (state_index = 0u; state_index < plan->state_len; state_index++) {
         RSDFAV1State *state = &plan->states[state_index];
-        memcpy(next, state->subset,
-               (size_t)plan->subset_word_len * sizeof(*next));
-        rsdfa_v1_zero_closure(nfa, next, true);
+        memset(next, 0, (size_t)plan->subset_word_len * sizeof(*next));
+        for (uint32_t from = 0u; from < nfa->state_len; from++) {
+            if (rsdfa_v1_bit_test(state->subset, from))
+                rsdfa_v1_reach(&at_end, next, from);
+        }
         if (!rsdfa_v1_collect_accepts(
                 nfa, next,
                 &state->eof_accept_tags,
@@ -2799,6 +2882,9 @@ resource_or_error:
 done:
     free(initial);
     free(next);
+    free(leaving);
+    rsdfa_v1_zero_edges_free(&inside);
+    rsdfa_v1_zero_edges_free(&at_end);
     free(segments.data);
     rsdfa_v1_impl_free(plan);
     return ok;

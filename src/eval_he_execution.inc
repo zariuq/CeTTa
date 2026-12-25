@@ -435,7 +435,7 @@ static bool he_native_state_write_admitted(Space *space, Arena *arena,
         (value->kind == ATOM_SYMBOL &&
          (eval_space_has_equations(space, atom_symbol_current_id(value)) ||
           is_grounded_op(atom_symbol_current_id(value)) ||
-          (symbol_id_is_builtin(atom_symbol_current_id(value)) &&
+          (symbol_id_is_builtin_for(atom_symbol_current_id(value), eval_current_language_id()) &&
            !he_execution_type_name(value, "True") &&
            !he_execution_type_name(value, "False")))))
         return false;
@@ -1243,7 +1243,7 @@ static bool he_read_head_types(Space *space, Arena *arena, SymbolId head,
 static Atom *he_dispatch_signature(Space *space, SymbolId head,
                                    CettaExprLen arity) {
     if (!space || head == SYMBOL_ID_NONE || is_grounded_op(head) ||
-        symbol_id_is_builtin(head) || arity == 0u ||
+        symbol_id_is_builtin_for(head, eval_current_language_id()) || arity == 0u ||
         !space_head_declares_type(space, head) ||
         !eval_space_has_equations(space, head))
         return NULL;
@@ -1421,7 +1421,7 @@ static PettaMachineHostMode he_dispatch_host_mode(Space *space,
             continue;
         SymbolId head = atom_head_symbol_id(argument);
         if (head != SYMBOL_ID_NONE && !is_grounded_op(head) &&
-            !symbol_id_is_builtin(head) &&
+            !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
             cetta_call_untyped(
                 space, CETTA_LANGUAGE_HE, head, argument->expr.len - 1u)) {
             HeExpectedCast cast = he_expected_cast(space, argument, formal);
@@ -2060,7 +2060,8 @@ static bool he_execution_source_admitted(HeExecutionAdmission *admission,
             !library_stream &&
             (petta_semantics_form(head) != PETTA_FORM_NONE ||
              (petta_program_head_is_intrinsic(head) &&
-              !is_grounded_op(head) && !symbol_id_is_builtin(head))))
+              !is_grounded_op(head) &&
+              !symbol_id_is_builtin_for(head, eval_current_language_id()))))
             return false;
         if ((head == g_builtin_syms.if_text ||
              head == g_builtin_syms.empty_form) &&
@@ -2896,7 +2897,7 @@ static Atom *he_complete_literal_entry(Space *space, Arena *arena, Atom *call) {
 static bool he_projection_refused(const Atom *a, void *context) {
     Space *space = context;
     if (a->kind == ATOM_SYMBOL)
-        return symbol_id_is_builtin(atom_symbol_current_id(a)) ||
+        return symbol_id_is_builtin_for(atom_symbol_current_id(a), eval_current_language_id()) ||
             is_grounded_op(atom_symbol_current_id(a)) || space_head_declares_type(space, atom_symbol_current_id(a)) ||
             !space_type_atoms_type_no_expression_of(space, atom_symbol_current_id(a)) ||
             eval_space_has_equations(space, atom_symbol_current_id(a));
@@ -3169,7 +3170,7 @@ static HeReturnProvenance he_return_function(HeReturnAnalysis *analysis,
             } else if (he_return_grounded_step(analysis, call, env)) {
                 grounded = true;
             } else if (call_head == SYMBOL_ID_NONE ||
-                       symbol_id_is_builtin(call_head) ||
+                       symbol_id_is_builtin_for(call_head, eval_current_language_id()) ||
                        is_grounded_op(call_head) ||
                        he_return_fold_step(analysis, env, call, arena,
                                            &step) != HE_MINIMAL_FOLD_STATIC) {
@@ -3632,7 +3633,7 @@ static bool he_follows_comparison(Space *space, const Atom *key, size_t *steps) 
             return false;
         if (he_execution_condition_head(head))
             return key->expr.len == 3u && !eval_space_has_equations(space, head);
-        if (symbol_id_is_builtin(head) || is_grounded_op(head) ||
+        if (symbol_id_is_builtin_for(head, eval_current_language_id()) || is_grounded_op(head) ||
             !space_type_atoms_type_no_expression_of(space, head) ||
             (space_head_declares_type(space, head) &&
              !cetta_prepared_pure_he_predicate(space, head, key->expr.len - 1u)))
@@ -3976,7 +3977,8 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
         result = he_return_call(analysis, head, arguments, arity, depth + 1u);
     else if (he_return_native_answers_as_is(analysis, body, arguments, arity))
         result = (HeReturnProvenance)(HE_RETURN_RAW | HE_RETURN_SCALAR);
-    else if ((head != SYMBOL_ID_NONE && !symbol_id_is_builtin(head) && !is_grounded_op(head) &&
+    else if ((head != SYMBOL_ID_NONE && !is_grounded_op(head) &&
+               !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
                (!space_head_declares_type(
                     analysis->space, head) ||
                 cetta_prepared_pure_he_checked_constructor(analysis->space,
@@ -4000,6 +4002,60 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
     else result = HE_RETURN_UNKNOWN;
     if (arguments != local) free(arguments);
     return result;
+}
+
+/* Whether he_return_body fails for `term` by what the term itself holds,
+ * whatever its calls answer: a completed value where it reads one, or a term
+ * past its bounds. The positions and the bounds are he_return_body's, but a
+ * let's body counts as read even where its producer has no answer. It stops
+ * at a completed value, however large that is. */
+static bool he_return_declines_source(Space *space, const Atom *term,
+                                      uint32_t depth, size_t *steps) {
+    if (!term || depth >= 256u || ++*steps > 32768u || atom_is_he_evaluated(term))
+        return true;
+    if (term->kind != ATOM_EXPR || !term->expr.len)
+        return false;
+    SymbolId head = atom_head_symbol_id(term);
+    Atom *const *fields = term->expr.elems;
+    CettaExprLen length = term->expr.len;
+    CettaExprIndex first = 1u;
+    if (head == g_builtin_syms.new_state || head == g_builtin_syms.new_space ||
+        head == g_builtin_syms.change_state_bang || head == g_builtin_syms.add_atom ||
+        head == g_builtin_syms.remove_atom || head == g_builtin_syms.empty_form)
+        return false;
+    if (head == g_builtin_syms.let && length == 4u) {
+        first = he_literal_split(space, fields[1], fields[2]) ? 3u : 2u;
+    } else if (head == g_builtin_syms.match && length == 4u) {
+        first = 3u;
+    } else if (head == g_builtin_syms.superpose && length == 2u &&
+               fields[1]->kind == ATOM_EXPR) {
+        length = fields[1]->expr.len;
+        fields = fields[1]->expr.elems;
+        first = 0u;
+    } else if (length == 3u && fields[1]->kind == ATOM_EXPR &&
+               head == g_builtin_syms.let_star) {
+        for (CettaExprIndex i = 0u; i < fields[1]->expr.len; i++) {
+            const Atom *pair = fields[1]->expr.elems[i];
+            if (pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
+                (!he_literal_split(space, pair->expr.elems[0], pair->expr.elems[1]) &&
+                 he_return_declines_source(space, pair->expr.elems[1], depth + 1u, steps)))
+                return true;
+        }
+        first = 2u;
+    } else if (length == 3u && fields[2]->kind == ATOM_EXPR &&
+               head == g_builtin_syms.case_text) {
+        for (CettaExprIndex i = 0u; i < fields[2]->expr.len; i++) {
+            const Atom *branch = fields[2]->expr.elems[i];
+            if (branch->kind != ATOM_EXPR || branch->expr.len != 2u ||
+                he_return_declines_source(space, branch->expr.elems[1], depth + 1u, steps))
+                return true;
+        }
+        length = 2u;
+    }
+    for (CettaExprIndex i = first; i < length; i++)
+        if (he_return_declines_source(space, fields[i], depth + 1u, steps))
+            return true;
+    return false;
 }
 
 /* Whether every expression node of `value` with fields carries HE's
@@ -4350,7 +4406,8 @@ static HeExpectedCast he_cast_reading(HeCastAnalysis *analysis,
     /* A program's function no type declares (the indexed check first: the
      * type query below is the expensive one). */
     HeHeadFacts facts = he_head_facts(analysis->space, head);
-    bool untyped_function = !is_grounded_op(head) && !symbol_id_is_builtin(head) &&
+    bool untyped_function = !is_grounded_op(head) &&
+        !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
         !facts.declares_type && facts.has_equations;
     /* Its call is read through its equations at E: the outermost reading
      * by the memo kept per head and E, one within a reading under that
@@ -4460,7 +4517,7 @@ static Atom *he_known_state_reference(Space *space, Atom *ref) {
     if (ref->kind == ATOM_EXPR && ref->expr.len == 1u) {
         SymbolId head = atom_head_symbol_id(ref);
         if (head == SYMBOL_ID_NONE || atom_is_he_evaluated(ref) ||
-            symbol_id_is_builtin(head) || is_grounded_op(head) ||
+            symbol_id_is_builtin_for(head, eval_current_language_id()) || is_grounded_op(head) ||
             ((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
              space_directional_rules_may_match_known_head(space, head)))
             return NULL;
@@ -4490,7 +4547,8 @@ static Atom *he_state_reference_formal(Space *s, Arena *a, Atom *call) {
         return NULL;
     Atom *formal = cetta_instantiate_frame_syntax(a, signature->expr.elems[1]);
     SymbolId head = atom_head_symbol_id(ref);
-    if (head != SYMBOL_ID_NONE && !is_grounded_op(head) && !symbol_id_is_builtin(head) &&
+    if (head != SYMBOL_ID_NONE && !is_grounded_op(head) &&
+        !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
         formal && formal->kind == ATOM_EXPR && formal->expr.len == 2u &&
         he_execution_type_name(formal->expr.elems[0], "StateMonad") &&
         formal->expr.elems[1]->kind == ATOM_VAR) {
@@ -5281,7 +5339,7 @@ static bool he_library_signatures_refused(Space *space, Arena *arena,
     }
     free(types);
     for (uint32_t i = 0u; !applies && i < errors.len; i++)
-        outcome_set_add(os, errors.items[i], env);
+        ai_publish_error(arena, os, ai_type_diagnostic(arena, errors.items[i]), env);
     bool refused = !applies && errors.len;
     applicability_errors_free(&errors);
     return refused;
@@ -5565,7 +5623,7 @@ static HeWrittenType he_written_type(Space *space, Atom *argument,
             return HE_WRITTEN_UNDEFINED;
         Atom *signature = NULL;
         if ((facts.several_functions &&
-             !symbol_id_is_builtin(head)) ||
+             !symbol_id_is_builtin_for(head, eval_current_language_id())) ||
             he_head_arity_signatures(space, head, argument->expr.len - 1u,
                                      &signature) != 1u || !signature)
             return HE_WRITTEN_UNKNOWN;
@@ -5660,7 +5718,7 @@ static bool he_call_arguments_refused(Space *space, Arena *arena, Atom *call,
                                       const Bindings *env, OutcomeSet *os) {
     SymbolId head = atom_head_symbol_id(call);
     if (head == SYMBOL_ID_NONE || call->expr.len < 2u ||
-        !symbol_id_is_builtin(head))
+        !symbol_id_is_builtin_for(head, eval_current_language_id()))
         return false;
     Atom *signature = NULL;
     uint32_t count = he_head_arity_signatures(space, head, expr_nargs(call), &signature);
@@ -5919,7 +5977,7 @@ static inline bool he_library_call_fits(Space *space, SymbolId head,
         return (cetta_he_prelude_shapes(space) & both) == both;
     }
     /* Only builtins have a written-argument or space pass here. */
-    return !symbol_id_is_builtin(head);
+    return !symbol_id_is_builtin_for(head, eval_current_language_id());
 }
 
 /* HE's check of a library operation's call before it runs: its written
@@ -6015,7 +6073,7 @@ static bool he_term_reaches_rows_in(Space *space, const Atom *term,
         he_cast_binds_into(term->expr.elems[2], term->expr.elems[3], 0u))
         return true;
     if (head != SYMBOL_ID_NONE && !is_grounded_op(head) &&
-        !symbol_id_is_builtin(head) &&
+        !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
         he_head_facts(space, head).has_equations &&
         he_head_reaches_rows(space, head, reach, depth + 1u))
         return true;
@@ -6357,12 +6415,53 @@ static bool he_symbol_callable(Space *space, SymbolId symbol) {
     return callable;
 }
 
+/* The parts of values found inert (he_stream_value_inert), by address: a
+ * recursion that hands on the rest of a value then asks about each part once
+ * and not once per call. What is inert follows from the program, whose change
+ * takes a new number, and from the part; a part whose arena has released
+ * storage since is not known. Each slot keeps the last part met there. */
+#define HE_INERT_PARTS 8192u
+typedef struct {
+    const Atom *part;
+    uint64_t epoch;
+    uint32_t arena;
+    uint32_t program;
+} HeInertPart;
+typedef struct {
+    SpaceTheoryToken token;
+    uint64_t authority;
+    uint32_t program;
+    HeInertPart parts[HE_INERT_PARTS];
+} HeInertParts;
+
+typedef struct {
+    Space *space;
+    const Arena *heap, *older;
+    HeInertParts *known;
+    AtomVisitSet seen;
+    bool fault;
+} HeInertWalk;
+
+static HeInertPart *he_inert_part(const HeInertWalk *walk, const Atom *part,
+                                  uint64_t *epoch) {
+    if (!walk->known || part->expr.len < 2u || !(part->flags & ATOM_FLAG_TERM_STABLE))
+        return NULL;
+    uint32_t arena = part->arena_id;
+    if (walk->heap && arena == walk->heap->identity)
+        *epoch = walk->heap->reset_epoch;
+    else if (walk->older && arena == walk->older->identity)
+        *epoch = walk->older->reset_epoch;
+    else if (!eval_type_stamp_atom_epoch(walk->space, part, &arena, epoch))
+        return NULL;
+    return &walk->known->parts[
+        (uint32_t)(((uintptr_t)part >> 4) * 2654435761u) % HE_INERT_PARTS];
+}
+
 /* A value HE would not evaluate further: no variable, and no symbol or
  * expression head with equations, a grounded operation or a builtin. */
 /* A subexpression met again was inert where it was first met: the walk
  * stops at the first part that is not. */
-static bool he_stream_value_inert_in(Space *space, const Atom *value,
-                                     AtomVisitSet *seen, bool *fault) {
+static bool he_stream_value_inert_in(HeInertWalk *walk, const Atom *value) {
     if (!value)
         return false;
     switch (value->kind) {
@@ -6371,24 +6470,118 @@ static bool he_stream_value_inert_in(Space *space, const Atom *value,
     case ATOM_GROUNDED:
         return true;
     case ATOM_SYMBOL:
-        return !he_symbol_callable(space, atom_symbol_current_id(value));
+        return !he_symbol_callable(walk->space, atom_symbol_current_id(value));
+    case ATOM_EXPR: {
+        uint64_t epoch = 0u;
+        HeInertPart *known = he_inert_part(walk, value, &epoch);
+        if (known && known->part == value && known->arena == value->arena_id &&
+            known->epoch == epoch && known->program == walk->known->program)
+            return true;
+        if (value->expr.len > 1u && !walk->fault &&
+            !atom_visit_set_add(&walk->seen, value, &walk->fault) && !walk->fault)
+            return true;
+        for (CettaExprIndex i = 0u; i < value->expr.len; i++)
+            if (!he_stream_value_inert_in(walk, value->expr.elems[i]))
+                return false;
+        if (known)
+            *known = (HeInertPart){.part = value, .epoch = epoch,
+                .arena = value->arena_id, .program = walk->known->program};
+        return true;
+    }
+    }
+    return false;
+}
+
+/* The thread's table, its number that of `space`'s present program. */
+static HeInertParts *he_inert_parts(Space *space) {
+    uint64_t authority = he_execution_authority_generation();
+    if (!authority)
+        return NULL;
+    HeInertParts *known = he_admission_cache(
+        &g_he_admission_caches.inert_parts, sizeof(HeInertParts));
+    if (known->authority != authority || known->token.space != space ||
+        !space_theory_token_is_current(known->token)) {
+        if (++known->program == 0u) {
+            memset(known->parts, 0, sizeof(known->parts));
+            known->program = 1u;
+        }
+        known->token = space_theory_token(space);
+        known->authority = authority;
+    }
+    return known;
+}
+
+/* `heap` is the arena the caller builds in, or NULL. */
+static bool he_stream_value_inert(Space *space, const Arena *heap, const Atom *value) {
+    HeInertWalk walk = {.space = space, .heap = heap};
+    if (value && value->kind == ATOM_EXPR) {
+        walk.older = arena_older_generation(heap);
+        walk.known = he_inert_parts(space);
+    }
+    bool inert = he_stream_value_inert_in(&walk, value);
+    atom_visit_set_free(&walk.seen);
+    return inert;
+}
+
+/* Whether a rule rewrites the symbol standing alone: one whose left side is
+ * the symbol or a variable. A function of that name leaves it as it is. */
+static bool eval_symbol_has_own_rule(Space *space, SymbolId symbol) {
+    if (!eval_space_has_equations(space, symbol))
+        return false;
+    SpaceEquationCursor cursor;
+    if (!space_rule_cursor_init_view(space, symbol, eval_admitted_rule_forms(), true, &cursor))
+        return true;
+    for (;;) {
+        SpaceEquationOccurrence rule = {0};
+        SpaceEquationCursorStep step = space_rule_cursor_read(&cursor, &rule);
+        if (step == SPACE_EQUATION_CURSOR_END)
+            return false;
+        if (step != SPACE_EQUATION_CURSOR_ITEM || !rule.lhs || rule.lhs->kind == ATOM_VAR ||
+            (rule.lhs->kind == ATOM_SYMBOL && atom_symbol_current_id(rule.lhs) == symbol))
+            return true;
+    }
+}
+
+/* No part of the value is a call: no expression is headed by an operation or
+ * by a symbol with equations, and no symbol has equations of its own. PeTTa
+ * runs no symbol by itself. At a head a grounded atom may be a callable
+ * object unless it is a number, a string or a truth value, and a variable may
+ * be bound to an operation later. */
+static bool eval_value_inert_in(Space *space, const Atom *value, bool head,
+                                AtomVisitSet *seen, bool *fault) {
+    if (!value)
+        return false;
+    switch (value->kind) {
+    case ATOM_VAR:
+        return !head;
+    case ATOM_GROUNDED:
+        return !head || atom_is_number(value) ||
+               value->ground.gkind == GV_STRING || value->ground.gkind == GV_BOOL;
+    case ATOM_SYMBOL: {
+        SymbolId symbol = atom_symbol_current_id(value);
+        bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+        if (!head)
+            return petta || !eval_symbol_has_own_rule(space, symbol);
+        return !he_symbol_callable(space, symbol) &&
+               !(petta && petta_program_head_is_intrinsic(symbol));
+    }
     case ATOM_EXPR:
         if (value->expr.len > 1u && !*fault &&
             !atom_visit_set_add(seen, value, fault) && !*fault)
             return true;
         for (CettaExprIndex i = 0u; i < value->expr.len; i++)
-            if (!he_stream_value_inert_in(space, value->expr.elems[i],
-                                          seen, fault))
+            if (!eval_value_inert_in(space, value->expr.elems[i], i == 0u,
+                                     seen, fault))
                 return false;
         return true;
     }
     return false;
 }
 
-static bool he_stream_value_inert(Space *space, const Atom *value) {
+bool eval_value_is_inert(Space *space, const Atom *value) {
     AtomVisitSet seen = {0};
     bool fault = false;
-    bool inert = he_stream_value_inert_in(space, value, &seen, &fault);
+    bool inert = eval_value_inert_in(space, value, false, &seen, &fault);
     atom_visit_set_free(&seen);
     return inert;
 }
@@ -6440,7 +6633,7 @@ static bool he_stream_call_admitted(Space *space, Arena *arena, Atom *call) {
                                  call->expr.len - 1u))
         return false;
     for (CettaExprIndex i = 1u; i < call->expr.len; i++)
-        if (!he_stream_value_inert(space, call->expr.elems[i]))
+        if (!he_stream_value_inert(space, arena, call->expr.elems[i]))
             return false;
     return true;
 }
@@ -6543,7 +6736,8 @@ static bool he_live_enabled(void) {
 static bool he_live_entry(const Atom *source, SymbolId head) {
     if (!source || source->kind != ATOM_EXPR || !source->expr.len ||
         source->expr.len - 1u > HE_LIVE_ARGUMENTS || source->expr.elems[0]->kind != ATOM_SYMBOL ||
-        head == SYMBOL_ID_NONE || symbol_id_is_builtin(head) || atom_is_he_evaluated(source))
+        head == SYMBOL_ID_NONE || symbol_id_is_builtin_for(head, eval_current_language_id()) ||
+        atom_is_he_evaluated(source))
         return false;
     for (CettaExprIndex i = 1u; i < source->expr.len; ++i) {
         const Atom *arg = source->expr.elems[i];
@@ -6685,7 +6879,7 @@ static bool he_compiled_call_admitted(Space *space, Arena *arena, Atom *call,
                               raises))
         return false;
     for (CettaExprIndex i = 1u; i < call->expr.len; i++)
-        if (!he_stream_value_inert(space, call->expr.elems[i]))
+        if (!he_stream_value_inert(space, arena, call->expr.elems[i]))
             return false;
     return true;
 }
@@ -7002,7 +7196,7 @@ static void he_raw_flow_walk(HeRawFlow *flow, const Atom *term, bool tail,
         for (CettaExprIndex index = 1u; index < len; index++) {
             const Atom *argument = term->expr.elems[index];
             if (argument->kind != ATOM_VAR &&
-                !he_stream_value_inert(flow->space, argument))
+                !he_stream_value_inert(flow->space, NULL, argument))
                 flow->flags.raw_literal = true;
         }
         return;
@@ -7462,7 +7656,9 @@ static bool he_case_row_key(Space *space, const Atom *pattern, const Atom *key) 
     /* Only the uniform value mode uses the shared entry. Other contexts
      * need their own substitution and are analyzed locally. */
     CettaExprLen arity = key->expr.len - 1u;
-    bool uniform = !symbol_id_is_builtin(head) && !is_grounded_op(head);
+    bool uniform =
+        !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
+        !is_grounded_op(head);
     for (CettaExprIndex i = 1u; uniform && i < key->expr.len; ++i) {
         Atom *arg = key->expr.elems[i];
         uniform = arg->kind == ATOM_VAR && !atom_is_he_evaluated(arg) &&
@@ -7814,7 +8010,8 @@ static bool he_shared_execution_admit_environment(Space *space, Arena *arena,
         (preserve_bindings || he_execution_has_free_variable(source));
     HeExecutionAdmission admission = {.space = space, .arena = arena,
         .open_root = open_root};
-    if (source_head != SYMBOL_ID_NONE && !symbol_id_is_builtin(source_head)) {
+    if (source_head != SYMBOL_ID_NONE &&
+        !symbol_id_is_builtin_for(source_head, eval_current_language_id())) {
         const HeClosureDecision *known =
             he_closure_decision_find(space, source_head, open_root, false);
         if (known && !known->admitted)
@@ -7827,6 +8024,13 @@ static bool he_shared_execution_admit_environment(Space *space, Arena *arena,
         live.count = 0;
         admission.live_checks = &live;
     }
+    /* The walks below visit every part of the source, the values in it
+     * included. A source that its own operands keep with the canonical owner
+     * is not walked: a recursion that hands on a large value would walk it
+     * at every call. */
+    size_t steps = 0u;
+    if (he_return_declines_source(space, source, 0u, &steps))
+        return false;
     /* The source is a body too: a match's bindings it reads past the
      * match, and a variable it shares across collected alternatives, keep
      * the canonical owner, as they do in an equation of the closure. */
@@ -7888,7 +8092,7 @@ static bool he_shared_execution_admit_environment(Space *space, Arena *arena,
                                        admission.open_root, false, true,
                                        &admission);
     } else if (!source_admitted && source_head != SYMBOL_ID_NONE &&
-               !symbol_id_is_builtin(source_head) &&
+               !symbol_id_is_builtin_for(source_head, eval_current_language_id()) &&
                (admission.body_requires_canonical || he_execution_plain_arguments(source)) &&
                eval_space_has_equations(space, source_head)) {
         he_closure_decision_record(space, source_head, admission.open_root,
@@ -7989,9 +8193,13 @@ static inline __attribute__((always_inline)) bool he_shared_execution_try_kernel
     if (!he_shared_execution_admit_environment(space, arena, source, preserve_bindings,
                                                environment, &plan))
         return false;
-    /* A bounded call (see he_canonical_call_bounded) asks for the successes
-     * its selection still needs. The machine completes an effectful closure
-     * before it delivers an answer, so it would perform the effects of the
+    /* The machine performs a closure's effects itself. Where effects are
+     * refused, the canonical owner refuses each at its call. */
+    if (plan.effects && eval_speculative_active())
+        return false;
+    /* A call of a bounded run (see he_canonical_call) whose answers are taken
+     * one at a time. The machine completes an effectful closure before it
+     * delivers an answer, so it would perform the effects of the
      * alternatives the selection skips: the canonical owner runs it. */
     if (plan.effects && g_he_answer_bound.root &&
         source == g_he_answer_bound.root)

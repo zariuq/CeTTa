@@ -410,12 +410,12 @@ static bool prime_native_region_prepare_programs(PrimeNativeRegionCapture *captu
      * compiler's work or peak allocation. Known authored plans remain owned
      * by the source program; only unseen equations are prepared there. */
     bool okay = prime_native_region_tick(capture) &&
-        petta_program_synchronize_space(origin->petta_program, source);
+        petta_program_prepare_space(origin->petta_program, source);
     g_registry = saved_registry;
     PrimeNativeRegionScope scope = {0};
     if (okay) okay = prime_native_region_scope_select(region, &scope);
     if (okay) okay = prime_native_region_tick(capture) &&
-        petta_program_synchronize_space(region->library->petta_program, &region->world);
+        petta_program_prepare_space(region->library->petta_program, &region->world);
     prime_native_region_scope_leave(&scope);
     if (!okay || !prime_native_region_measure(capture, copy))
         return false;

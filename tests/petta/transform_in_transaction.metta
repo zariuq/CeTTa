@@ -21,8 +21,8 @@
 ; control: outside a transaction the same firing answers alike
 !(outside (collapse (transform &r (take (m 2)) (out 2) &r)))
 !(r-final (sort-atom (collapse (get-atoms &r))))
-; Source code runs in both the proposal and firing phases. A collected
-; authored implementation must carry values across the copied program too.
+; A premise runs once for its candidate, so what it writes is written once.
+; A collected authored implementation must carry its value into the firing.
 !(bind! &let-rule (new-space))
 !(bind! &let-log (new-space))
 !(add-atom &let-rule (token 7))

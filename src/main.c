@@ -1998,6 +1998,8 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
     fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0\n", out);
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
+    fputs("       cetta --lang lean <--emit-mmb|--check-mmb> <receipt.mmb> <export.ndjson> # write the check's evidence as an MM0 proof, or check the export against one\n", out);
+    fputs("       cetta --lang <lean|hol-light|mm0|megalodon> --engine <auto|native|metta|derived> <file> # the proof checker that answers (default: auto)\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
     fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
@@ -2016,6 +2018,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1|frame-cache-diagnostic-v1> <file>\n", out);
 #else
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1> <file>\n", out);
+    fputs("       cetta --lang <langdef> --stage <name> <file> # print what one stage of a pipeline language gives, without running the program\n", out);
 #endif
     fputs("       note: repeated --lang under --translate means source then target endpoint\n", out);
     fputs("       note: --lang petta consumes consecutive .metta files in order\n", out);
@@ -2236,7 +2239,7 @@ typedef struct {
     bool parser_universal_names_old;
     bool parser_list_syntax_set;
     bool parser_list_syntax_old;
-    ParserRawSourceScanner parser_raw_source_old;
+    const CettaRawSourceReader *parser_raw_source_old;
     bool parser_raw_source_set;
     bool parser_namespace_sugar_set;
     bool parser_namespace_sugar_old;
@@ -2326,7 +2329,7 @@ static bool cetta_main_cleanup(CettaMainCleanup *cleanup) {
         cleanup->parser_list_syntax_set = false;
     }
     if (cleanup->parser_raw_source_set) {
-        parser_set_raw_source_scanner(cleanup->parser_raw_source_old);
+        parser_set_raw_source_reader(cleanup->parser_raw_source_old);
         cleanup->parser_raw_source_set = false;
     }
     if (cleanup->parser_namespace_sugar_set) {
@@ -4273,7 +4276,7 @@ static int cetta_main(int argc, char **argv) {
         engine_selected = true;
     }
     if (lang->id == CETTA_LANGUAGE_TCALC) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
             gslt_realization_requested || langdef_proof_execution_requested ||
@@ -4325,7 +4328,7 @@ static int cetta_main(int argc, char **argv) {
     }
 
     if (lang->id == CETTA_LANGUAGE_MM0 || lang->id == CETTA_LANGUAGE_MEGALODON) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
             gslt_realization_requested || langdef_proof_execution_requested || lean_verified_tcalc ||
@@ -4358,7 +4361,7 @@ static int cetta_main(int argc, char **argv) {
 
     if (lang->id == CETTA_LANGUAGE_HOL_LIGHT) {
         if (filename_arg_index < 0 || argc != filename_arg_index + 1 ||
-            inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
             lean_root_name || lean_explain || lean_verified_tcalc || lean_allow_unsafe || lean_allow_partial ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
@@ -4378,7 +4381,7 @@ static int cetta_main(int argc, char **argv) {
     }
 
     if (lang->id == CETTA_LANGUAGE_LEAN) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
             gslt_realization_requested || langdef_proof_execution_requested) {
@@ -4773,8 +4776,8 @@ static int cetta_main(int argc, char **argv) {
     cleanup.parser_list_syntax_old =
         parser_set_list_syntax_enabled(list_syntax);
     cleanup.parser_list_syntax_set = true;
-    cleanup.parser_raw_source_old = parser_set_raw_source_scanner(
-        cetta_language_reads_raw_source(lang->id, profile) ? cetta_raw_source_scan : NULL);
+    cleanup.parser_raw_source_old = parser_set_raw_source_reader(
+        cetta_language_reads_raw_source(lang->id, profile) ? &cetta_raw_source_reader : NULL);
     cleanup.parser_raw_source_set = true;
     cleanup.parser_namespace_sugar_old =
         parser_set_namespace_sugar_enabled(lang->id != CETTA_LANGUAGE_HE &&
@@ -5616,7 +5619,18 @@ petta_next_slice:
                 cetta_library_context_universe(&runtime.libraries), atom_ids, n, i,
                 &payload_id, &exec_width)) {
             if (!run_cli_query_begin(run_cli)) { rc=1; goto cleanup; }
+            CettaRegionReader regions = {
+                .registry = &runtime.registry, .space = &runtime.space, .persistent = arena};
             if (lang->id == CETTA_LANGUAGE_PETTA) {
+                AtomId *body = &atom_ids[i + exec_width - 1];
+                *body = eval_read_registry_words_id(NULL, &regions,
+                    cetta_library_context_universe(&runtime.libraries), &eval_arena,
+                    arena, *body);
+                if (regions.refused) {
+                    eval_print_refused_region(stderr, &regions);
+                    rc = 1;
+                    goto cleanup;
+                }
                 cetta_petta_prepare_document_forms(
                     &runtime.space, cetta_library_context_universe(&runtime.libraries), atom_ids + i,
                     exec_width);
@@ -5648,7 +5662,7 @@ petta_next_slice:
             }
             /* HE reads a form with the tokens bound before it. */
             Atom *expr = lang->id == CETTA_LANGUAGE_HE
-                ? eval_copy_read_registry_form(&runtime.registry,
+                ? eval_copy_read_registry_form(&runtime.registry, &regions,
                       cetta_library_context_universe(&runtime.libraries), arena, payload_id)
                 : term_universe_copy_atom(cetta_library_context_universe(&runtime.libraries), arena,
                                            payload_id);
@@ -5660,7 +5674,10 @@ petta_next_slice:
             bool detailed_initialized = false;
             PrimeNeedTracePrinter trace = {0};
             if (!expr) {
-                fprintf(stderr, "error: could not decode top-level eval form\n");
+                if (regions.refused)
+                    eval_print_refused_region(stderr, &regions);
+                else
+                    fprintf(stderr, "error: could not decode top-level eval form\n");
                 rc = 1;
                 goto cleanup;
             }
@@ -5864,8 +5881,12 @@ petta_next_slice:
                          * under the heading of a PeTTa type error. */
                         fprintf(stderr, "PeTTa type error: %s\n", message);
                     } else {
+                        /* also in a run that prints no results */
                         fputs("error: uncaught PeTTa error: ", stderr);
-                        write_results(stderr, results, lang->id, profile);
+                        for (uint32_t i = 0u; i < results->len; i++) {
+                            atom_print_petta(results->items[i], stderr);
+                            fputc('\n', stderr);
+                        }
                     }
                     for (uint32_t i = 0u; i < results->len; i++) {
                         char *report = cetta_foreign_python_error_report(
@@ -5942,6 +5963,8 @@ petta_next_slice:
             continue;
         }
 
+        CettaRegionReader regions = {
+            .registry = &runtime.registry, .space = &runtime.space, .persistent = arena};
         if (lang->id == CETTA_LANGUAGE_PETTA) {
             int block_end = i + 1;
             while (block_end < n &&
@@ -5949,6 +5972,15 @@ petta_next_slice:
                        cetta_library_context_universe(&runtime.libraries), atom_ids,
                        n, block_end, NULL, NULL)) {
                 block_end++;
+            }
+            for (int form = i; form < block_end && !regions.refused; form++)
+                atom_ids[form] = eval_read_registry_words_id(NULL, &regions,
+                    cetta_library_context_universe(&runtime.libraries), &eval_arena,
+                    arena, atom_ids[form]);
+            if (regions.refused) {
+                eval_print_refused_region(stderr, &regions);
+                rc = 1;
+                goto cleanup;
             }
             MainPettaBlockLoadResult loaded =
                 main_petta_load_declaration_block(
@@ -5996,10 +6028,15 @@ petta_next_slice:
         }
         if (lang->id == CETTA_LANGUAGE_HE) {
             /* HE reads a form with the tokens bound before it. */
-            for (int form = i; form < block_end; form++)
+            for (int form = i; form < block_end && !regions.refused; form++)
                 atom_ids[form] = eval_read_registry_words_id(
-                    &runtime.registry, cetta_library_context_universe(&runtime.libraries), &eval_arena, arena,
+                    &runtime.registry, &regions, cetta_library_context_universe(&runtime.libraries), &eval_arena, arena,
                     atom_ids[form]);
+            if (regions.refused) {
+                eval_print_refused_region(stderr, &regions);
+                rc = 1;
+                goto cleanup;
+            }
         }
         /* Prime and HE also read each declaration into the program their
          * compiled relations come from. */

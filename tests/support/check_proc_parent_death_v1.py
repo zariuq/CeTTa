@@ -14,7 +14,8 @@ import sys
 import tempfile
 import time
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import languages
+
 
 
 def children(pid):
@@ -82,9 +83,10 @@ def trial(binary, dialect, entry, number, work):
 
 def main():
     binary = os.path.abspath(sys.argv[1])
+    dialects = languages(binary)
     failures, checked = [], 0
     with tempfile.TemporaryDirectory(prefix="proc-parent-death-") as work:
-        for dialect in DIALECTS:
+        for dialect in dialects:
             for entry in ("proc:run", "proc:request"):
                 for number in (signal.SIGTERM, signal.SIGKILL):
                     checked += 1
@@ -93,7 +95,7 @@ def main():
                         failures.append(f"{dialect} {entry} {signal.Signals(number).name}: {problem}")
     for failure in failures[:12]:
         print("MISMATCH " + failure)
-    print(f"proc-parent-death: {checked} cases in {len(DIALECTS)} dialects, {len(failures)} mismatches")
+    print(f"proc-parent-death: {checked} cases in {len(dialects)} dialects, {len(failures)} mismatches")
     return 1 if failures else 0
 
 

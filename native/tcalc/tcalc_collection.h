@@ -53,10 +53,6 @@ TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollecti
                                 TcTerm selection, uint32_t spelling, TcCollectionCut *cut,
                                   uint64_t *remaining);
 
-/* A conservative structural fact over an immutable graph of proof operands.
- * The caller owns the returned array, indexed by term id. */
-uint8_t *tc_carrier_free_terms(const TcTerms *terms);
-
 /* Apply the presentation's value laws throughout a term. In a made term a
  * rest splices a value of the same carrier. Sort sets only after their
  * members have been instantiated. */
@@ -68,8 +64,9 @@ TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,
 /* The same decomposition supplies assembly and the image of a match. */
 typedef struct { uint32_t count; bool splice; } TcMemberSpan;
 TcMemberSpan tc_member_span(const TcTerms *terms, const TcCollectionLaw *law, TcTerm child);
-/* The field's possible alignments before considering the residual width. */
-typedef enum { TC_FIXED_MEMBER, TC_MEMBER_GROUP, TC_NESTED_MEMBER } TcMemberMode;
+/* The field's possible alignments before considering the residual width.
+ * An optional field takes one member, or none where it is the unit. */
+typedef enum { TC_FIXED_MEMBER, TC_OPTIONAL_MEMBER, TC_MEMBER_GROUP, TC_NESTED_MEMBER } TcMemberMode;
 TcMemberMode tc_member_mode(const TcTerms *terms, const ProgramView *program,
                             TcTerm field, const TcCollectionLaw *law);
 

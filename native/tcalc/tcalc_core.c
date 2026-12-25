@@ -355,6 +355,7 @@ TcTerms *tc_terms_new(void) {
 /* Releases the table and every pool it owns. */
 static void terms_release(TcTerms *t) {
     if (t->free_solver) t->free_solver(t->solver);
+    if (t->free_binder) t->free_binder(t->binder);
     free(t->node); free(t->item); free(t->byte); free(t->slot);
     free(t->seen); free(t->seen_value); free(t->decided);
     free(t->spelling); free(t->labels); free(t);

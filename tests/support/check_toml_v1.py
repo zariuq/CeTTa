@@ -27,6 +27,7 @@ import tempfile
 import tomllib
 
 from cetta_atoms import atoms, boolean, canonical_float
+from engine_features import languages
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "tests/support/fixtures/toml-test"
@@ -107,7 +108,7 @@ def check_values(binary, names):
         except (tomllib.TOMLDecodeError, UnicodeDecodeError):
             pass
     failures = []
-    for dialect in ("petta", "he", "prime"):
+    for dialect in languages(binary.resolve()):
         program = IMPORTS[dialect] + "(= (emit $id $value) (println! (CASE $id $value)))\n" + "".join(
             '!(emit %d (case (fs:read-text-result %s 0 "raw") (((ok $text) (toml:parse-value $text)) '
             '(("ok" $text) (toml:parse-value $text)) ($other $other))))\n' % (i, literal(str(CORPUS / name)))
@@ -198,7 +199,7 @@ def main():
 
     sample = ['title = "TOML"\n[owner]\nname = "Tom"\ndob = 1979-05-27T07:32:00-08:00\n',
               'a = [1, 2.5, true]\n"quoted key" = { x = "é" }\n', "x = = 1\n"]
-    for dialect in ("petta", "he", "prime"):
+    for dialect in languages(arguments.binary.resolve()):
         got = run(arguments.binary, dialect, ["(toml:to-json %s)" % literal(document) for document in sample])
         for document, text in zip(sample, got):
             try:

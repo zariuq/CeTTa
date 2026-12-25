@@ -130,7 +130,8 @@ static bool petta_result_order_free(const Atom *a, unsigned depth, unsigned *roo
          * absent from the source vocabulary. Require a known surrounding
          * operation even though it is outside the saved call itself. */
         if (h != SYMBOL_ID_NONE && !petta_result_observer_head(h, a->expr.len - 1u) &&
-            (petta_program_head_is_intrinsic(h) || petta_semantics_registered_builtin(h)))
+            (petta_program_head_is_intrinsic(h) ||
+             (petta_semantics_registered_builtin(h) && petta_program_language_has_word(h))))
             return false;
         for (CettaExprIndex i = 0u; i < a->expr.len; ++i)
             if (!petta_result_order_free(a->expr.elems[i], depth - 1u, room))
@@ -342,7 +343,8 @@ static void petta_result_support(Atom *a, Atom **support, size_t *count) {
     if (!atom_has_vars(a)) return;
     if (a->kind == ATOM_VAR) {
         size_t i = 0u;
-        while (i < *count && var_id_lt(support[i]->var_id, a->var_id)) ++i;
+        while (i < *count &&
+               petta_variable_order(support[i]->var_id, a->var_id) < 0) ++i;
         if (i < *count && var_id_eq(support[i]->var_id, a->var_id)) return;
         memmove(support + i + 1u, support + i, (*count - i) * sizeof(*support));
         support[i] = a;

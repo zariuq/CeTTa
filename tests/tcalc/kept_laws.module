@@ -1,0 +1,192 @@
+-- What a map between two languages has to keep. A proof can use the laws
+-- of a collection between any two of its steps, so the receiver needs them
+-- too. An arrow of a family carries every proof of its source. It also has
+-- to keep two values different if a rule of the source tells them apart.
+Module KeptLaws {
+  Theory Items() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      D . |- "d" : Item;
+      U . |- "u" : Item;
+      F . x:Item |- "f" x : Item;
+    }
+  }
+  Theory Plain() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare]; }
+    Rewrites {
+      Wrap . x:Item |- "F"(x) ~> "C"({x,"B"()});
+      Three . |- "C"({"A"(),"B"(),"B"()}) ~> "D"();
+      One . |- "C"({"B"()}) ~> "D"();
+    }
+  }
+  Theory Flat() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare, flatten]; }
+    Rewrites {
+      Wrap . x:Item |- "F"(x) ~> "C"({x,"B"()});
+      Three . |- "C"({"A"(),"B"(),"B"()}) ~> "D"();
+    }
+  }
+  Theory Unital() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare, unit "U"]; }
+    Rewrites {
+      Wrap . x:Item |- "F"(x) ~> "C"({x,"B"()});
+      Three . |- "C"({"A"(),"B"(),"B"()}) ~> "D"();
+      One . |- "C"({"B"()}) ~> "D"();
+    }
+  }
+  Theory Soup() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare, flatten, unit "U"]; }
+    Rewrites {
+      Vanish . |- "A"() ~> "U"();
+      Inside : if X ~> Y then {X, ...rest} ~> {Y, ...rest};
+    }
+  }
+  Theory Broth() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare, flatten, unit "U"]; }
+    Rewrites {
+      Vanish . |- "A"() ~> "U"();
+      Inside : if X ~> Y then {X, ...rest} ~> {Y, ...rest};
+    }
+  }
+  -- Go needs two different values.
+  Theory Told() {
+    Items()
+    Terms { P . x:Item, y:Item |- "p" x y : Item; }
+    Judgments { differ(Item,Item); }
+    Rewrites { Go . x:Item, y:Item | differ(x,y) |- "P"(x,y) ~> "D"(); }
+    Inferences { Distinct . x:Item, y:Item | [Item] x /= y |- differ(x,y); }
+  }
+  Theory Heard() {
+    Items()
+    Terms { P . x:Item, y:Item |- "p" x y : Item; G . x:Item |- "g" x : Item; }
+    Judgments { differ(Item,Item); }
+    Rewrites { Go . x:Item, y:Item | differ(x,y) |- "P"(x,y) ~> "D"(); }
+    Inferences { Distinct . x:Item, y:Item | [Item] x /= y |- differ(x,y); }
+  }
+  -- Keys of two sorts.
+  Theory TwoKeys() {
+    Types { S; T; Item; }
+    Terms { A . |- "a" : Item; K . x:S |- "k" x : Item; L . y:T |- "l" y : Item; }
+    Judgments { other(Item); }
+    Inferences { NotA . x:Item | [Item] x /= "A"() |- other(x); }
+  }
+  Theory OneKey() {
+    Types { S; Item; }
+    Terms { A . |- "a" : Item; K . x:S |- "k" x : Item; L . y:S |- "l" y : Item; }
+    Judgments { other(Item); }
+    Inferences { NotA . x:Item | [Item] x /= "A"() |- other(x); }
+  }
+  Theory TwoKeysApart() {
+    TwoKeys()
+    Judgments { unlike(S -> Item, S, T -> Item, T); }
+    Inferences {
+      Unlike . f:S -> Item, x:S, g:T -> Item, y:T | [Item] ?f[x] /= ?g[y] |- unlike(f,x,g,y);
+    }
+  }
+  Theory OneKeyApart() {
+    OneKey()
+    Judgments { unlike(S -> Item, S, S -> Item, S); }
+    Inferences {
+      Unlike . f:S -> Item, x:S, g:S -> Item, y:S | [Item] ?f[x] /= ?g[y] |- unlike(f,x,g,y);
+    }
+  }
+
+  -- The path of the source splices F(C(A,B)) ~> C(C(A,B),B) before its
+  -- second step.
+  Family Splicing {
+    s = stage("Flat"); t = stage("Plain");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),operators(),judgments())))),
+                cone(t,routes(word(0),word())));
+    alone = diagram(stages(s),arrows(),cone(s,routes(word())));
+    x = at(s,"Item","F"("C"("A"(),"B"())));
+    y = at(s,"Item","D"());
+    ask source = fixed(alone), between(x,y);
+    ask along = fixed(d), between(x,y);
+  }
+  -- Here it drops the unit of C(U,B).
+  Family Unit {
+    s = stage("Unital"); t = stage("Plain");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),operators(),judgments())))),
+                cone(t,routes(word(0),word())));
+    alone = diagram(stages(s),arrows(),cone(s,routes(word())));
+    x = at(s,"Item","F"("U"()));
+    y = at(s,"Item","D"());
+    ask source = fixed(alone), between(x,y);
+    ask along = fixed(d), between(x,y);
+  }
+  -- A receiver can have a law that the source does not have.
+  Family Gained {
+    s = stage("Plain"); t = stage("Unital");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),operators(),judgments())))),
+                cone(t,routes(word(0),word())));
+    ask along = fixed(d), between(at(s,"Item","C"("B"())),at(s,"Item","D"()));
+  }
+  -- The step of A to the unit leaves B alone. If every collection goes to
+  -- the constant U, no path leads from there to B.
+  Family Constant {
+    s = stage("Soup"); t = stage("Broth");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),
+          operators(["C","\"U\"()"]),judgments())))),
+                cone(t,routes(word(0),word())));
+    alone = diagram(stages(s),arrows(),cone(s,routes(word())));
+    x = at(s,"Item","C"("A"(),"B"()));
+    y = at(s,"Item","B"());
+    ask source = fixed(alone), between(x,y);
+    ask along = fixed(d), between(x,y);
+  }
+  -- The images are terms. No two of them can be equal.
+  Family Apart {
+    s = stage("Told"); t = stage("Heard");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),
+          operators(["F","\"G\"(\"F\"(x))"],["B","\"G\"(\"B\"())"]),judgments())))),
+                cone(t,routes(word(0),word())));
+    ask along = fixed(d), between(at(s,"Item","P"("F"("B"()),"B"())),at(s,"Item","D"()));
+  }
+  -- A and B become equal, so P(A,B) stops at the receiver. The proof about
+  -- A and D would survive, but the arrow has to carry both.
+  Family Merged {
+    s = stage("Told"); t = stage("Heard");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),
+          operators(["B","\"A\"()"]),judgments())))),
+                cone(t,routes(word(0),word())));
+    alone = diagram(stages(s),arrows(),cone(s,routes(word())));
+    ask source = fixed(alone), between(at(s,"Item","P"("A"(),"B"())),at(s,"Item","D"()));
+    ask along = fixed(d), between(at(s,"Item","P"("A"(),"B"())),at(s,"Item","D"()));
+    ask others = fixed(d), between(at(s,"Item","P"("A"(),"D"())),at(s,"Item","D"()));
+  }
+  -- F(A) and F(B) become equal.
+  Family Dropped {
+    s = stage("Told"); t = stage("Heard");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(),
+          operators(["F","\"G\"(\"A\"())"]),judgments())))),
+                cone(t,routes(word(0),word())));
+    ask along = fixed(d), between(at(s,"Item","P"("A"(),"B"())),at(s,"Item","D"()));
+  }
+  -- S and T become one sort, and with them the names f:[S -> Item] and
+  -- f:[T -> Item], x:S and x:T. The two applications f(x) become equal.
+  Family Joined {
+    s = stage("TwoKeysApart"); t = stage("OneKeyApart");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(["T","S"]),operators(),judgments())))),
+                cone(t,routes(word(0),word())));
+    alone = diagram(stages(s),arrows(),cone(s,routes(word())));
+    q = «judgment-at»(at(s,claim("unlike",
+          [free(Arrow("S","Item"),"f"),free("S","x"),free(Arrow("T","Item"),"f"),free("T","x")])));
+    ask source = fixed(alone), q;
+    ask along = fixed(d), q;
+  }
+  -- A value that differs from the constant A still does.
+  Family OneSided {
+    s = stage("TwoKeys"); t = stage("OneKey");
+    d = diagram(stages(s,t),arrows(arrow(s,to(t,interpret(sorts(["T","S"]),operators(),judgments())))),
+                cone(t,routes(word(0),word())));
+    ask along = fixed(d), «judgment-at»(at(s,claim("other",["L"(free("T","x"))])));
+  }
+  theory Plain()
+}

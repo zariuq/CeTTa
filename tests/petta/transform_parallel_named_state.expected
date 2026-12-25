@@ -1,0 +1,9 @@
+true
+()
+(local-named-out ((seen 7 1) (seen 7 2)) ())
+true
+()
+(shared-rmw-out ((done 10 1 99) (done 10 2 99)) ())
+true
+()
+(shared-read-out ((done 10 1 99)) ((job 2)))

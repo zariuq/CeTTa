@@ -1,0 +1,34 @@
+-- Corner cases for disequality /= interacting with user Equations,
+-- alpha-equivalence, beta-reduction under binders, fresh names, and partial eta.
+Module ApartEquationsBindersCorners {
+  Theory T() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      Tag . x:Item |- "tag" x : Item;
+      Pair . x:Item, y:Item |- "pair" x y : Item;
+      Wrap . ^x.p:[Item -> Item] |- "wrap" p : Item;
+    }
+    Equations {
+      EqAB . |- "A"() = "B"();
+    }
+    Judgments {
+      eqApart(); lamDiff(); lamAlpha();
+      betaCheck(Item, Item, Item); lamBetaSame(); lamBetaDiff();
+      freshVsConst(); partialEta();
+    }
+    Inferences {
+      EqApart . | [Item] "A"() /= "B"() |- eqApart();
+      LamDiff . | [Item -> Item] ^x."A"() /= ^x."B"() |- lamDiff();
+      LamAlpha . | [Item -> Item] ^x.x /= ^y.y |- lamAlpha();
+      BetaCheck . p:Item -> Item, q:Item -> Item, x:Item | [Item] ?p[x] /= ?q[x]
+        |- betaCheck("Wrap"(^z.?p[z]), "Wrap"(^z.?q[z]), x);
+      LamBetaSame . | betaCheck("Wrap"(^z.z), "Wrap"(^z."A"()), "A"()) |- lamBetaSame();
+      LamBetaDiff . | betaCheck("Wrap"(^z.z), "Wrap"(^z."B"()), "A"()) |- lamBetaDiff();
+      FreshVsConst . | fresh a:Item in {[Item] a /= "A"()} |- freshVsConst();
+      PartialEta . | [Item -> Item] ^x."Pair"("A"(), x) /= ^x."Pair"("B"(), x) |- partialEta();
+    }
+  }
+  theory T()
+}

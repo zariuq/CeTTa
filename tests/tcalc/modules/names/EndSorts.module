@@ -1,0 +1,84 @@
+-- Sorts of names at the ends of steps: written in the premise, fixed by
+-- another place of the name, or open.
+Module EndSorts {
+  Theory Words() {
+    Types { Coin; Side; Request; }
+    Terms {
+      "Toss" . |- "toss" : Coin;
+      "Spare" . |- "spare" : Coin;
+      "Heads" . |- "heads" : Side;
+      "Ask" . c:Coin |- "ask" c : Request;
+      "Keep" . s:Side |- "keep" s : Request;
+      "Read" . c:Coin |- "read" c : Request;
+      "Yes" . |- "yes" : Request;
+      "Box" . xs:HashBag(Coin) |- "box" "{" xs sep("|") "}" : Request;
+    }
+  }
+  Theory Annotated() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | scopedPath([], [Coin, Side], c, y) |- "Ask"(c) ~> "Yes"(); }
+  }
+  Theory AnnotatedUsed() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | scopedPath([], [Coin, Side], c, y) |- "Ask"(c) ~> "Keep"(y); }
+  }
+  Theory AnnotatedSame() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | scopedStep([], Coin, c, y) |- "Ask"(c) ~> "Yes"(); }
+  }
+  Theory AnnotatedAll() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . | scopedPath([], [Coin, Side], c, y) |- "Ask"(c) ~> "Keep"(y); }
+  }
+  Theory Path() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | c ~>* y |- "Ask"(c) ~> "Keep"(y); }
+  }
+  Theory Chain() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | c ~> y, y ~> z |- "Ask"(c) ~> "Yes"(); }
+  }
+  Theory ChainUsed() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | c ~> y, y ~> z |- "Ask"(c) ~> "Ask"(z); }
+  }
+  Theory Both() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . | x ~> y |- "Ask"("Toss"()) ~> "Yes"(); }
+  }
+  Theory OtherOpen() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . | c ~> y |- "Ask"(c) ~> x; }
+  }
+  Theory DeclaredEnds() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin, s:Side | c ~> s |- "Ask"(c) ~> "Ask"(d); }
+  }
+  Theory Quoted() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . c:Coin | c ~> y |- "Ask"(c) ~> "Yes"(); }
+    Equations { "Eq" . c:Coin | c ~> y |- "Read"(c) = "Keep"(y); }
+  }
+  Theory Members() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . cs:HashBag(Coin) | forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Keep"(s); }
+  }
+  Theory MembersOpen() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); }
+    Rewrites { "Go" . cs:HashBag(Coin) | forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Yes"(); }
+  }
+  theory Words()
+}

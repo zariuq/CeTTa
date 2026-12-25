@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def main():
@@ -84,6 +84,11 @@ def main():
     assert frozen.startswith('(gslt:refused "the receipt belongs to different endpoints"'), frozen
     assert all(x.startswith('(gslt:refused "the probe is absent from the supplied listing"')
                for x in (missing, earlier)), (missing, earlier)
+    for name, question, record in (
+            ("sequence", "gslt:check-transform-sequence advance (early) (first) (second)", sequence),
+            ("diagram", "gslt:check-transform-diagram arrows (from-left) (from-right)", diagram)):
+        refuses_calls(binary, work / f"{name}-call.metta", prefix, f"({question} $record LNil 4000)",
+                      record, '("Middle" ^0)')
     check_observation(binary, work, prefix)
     check_providers(binary, work, library, location)
     check_authored_families(binary, work)
@@ -106,19 +111,84 @@ def check_authored_families(binary, work):
     # Under a set split the selected member may also occur in the
     # remainder. A bag with one member has only the empty remainder.
     # The vector must have exactly the suffix following its first slot.
-    def covering(a, b):
-        return (f'(bs:validate-cover-hop (stage {flat} "{a}") (to (stage {flat} "{b}") '
+    def covering(a, b, mod=flat):
+        return (f'(bs:validate-cover-hop (stage {mod} "{a}") (to (stage {mod} "{b}") '
                 '(interpret (sorts) (operators) (judgments))) LNil '
                 '(gslt:stage-allowance 30000 presentation))')
+
+    flat_extra = work / "FlatGrowthExtra.module"
+    flat_text = (root / "examples/FlatGrowth.module").read_text()
+    assert "  Family Drop {" in flat_text and "  theory Base()" in flat_text
+    extra_theories = '''  Theory SharedIdle() { Shared() Terms { New . |- "new" : T; } }
+  Theory SharedBare() { Base() Terms { Also . xs:HashBag(T) |- "also(" xs sep(",") ")" : T ![bare]; } }
+  Theory SharedRuleBound() {
+    Shared()
+    Rewrites { DropAlso . x:T, xs:HashBag(T) |- "Also"({x, ...xs}) ~> "Also"({...xs}); }
+  }
+  Theory SharedRuleBoundIdle() { SharedRuleBound() Terms { New . |- "new" : T; } }
+  Theory SharedRuleUnbound() {
+    Shared()
+    Rewrites { GrowAlso . x:T, xs:HashBag(T) |- "Also"({...xs}) ~> "Also"({x, ...xs}); }
+  }
+  Theory SharedRuleUnboundIdle() { SharedRuleUnbound() Terms { New . |- "new" : T; } }
+  Theory SharedBagRule() { Shared() Rewrites { ClearBag . xs:HashBag(T) |- "Bag"({...xs}) ~> "A"(); } }
+  Theory SharedEq() { Shared() Equations { EqBagA . |- "Bag"({}) = "A"(); } }
+  Theory SharedChoose() { Shared() Rewrites { Choose . x:T, xs:HashBag(T) |- "Bag"({...xs}) ~> "Bag"({x, ...xs}); } }
+  Theory SharedChooseIdle() { SharedChoose() Terms { New . |- "new" : T; } }
+  Theory TargetFlatAlg() { Base() Terms { FlatBag . xs:HashBag(T) |- "fb(" xs sep(",") ")" : T ![bare, flatten]; } }
+  Theory BaseRigid() {
+    Types { T; }
+    Terms { A . |- "a" : T; B . |- "b" : T; Wrap . x:T |- "w" x : T; }
+    Rewrites { Step . |- "A"() ~> "B"(); }
+  }
+  Theory RigidPlusUnitAlg() {
+    BaseRigid()
+    Terms { FlatBag . xs:HashBag(T) |- "fb(" xs sep(",") ")" : T ![bare, flatten, unit "A"]; }
+  }
+  Family Drop {'''
+    extra_family = '''  Family DropShared {
+    a = stage("Base");
+    b = stage("Shared");
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(a,to(b,id)),arrow(b,to(b,id)));
+    graph = refinements(diagram(stages(a,b),edges));
+    x = free("T","p");
+    ask bag = graph, «modal-question»(declared,at(a,"T","Bag"(x)),yes,box(is(point("T","Bag"()))));
+  }
+  theory Base()'''
+    flat_extra.write_text(
+        flat_text.replace("  Family Drop {", extra_theories, 1)
+                 .replace("  theory Base()", extra_family, 1)
+    )
+    extra = json.dumps(str(flat_extra))
 
     answers = batch("flat-growth", [
         *(f'(gslt:run-family {flat} "Drop" "{name}" LNil (rounds 0 1 30000))'
           for name in ("bag", "set", "vector")),
-        covering("Loose", "LooseIdle"), covering("Base", "Shared")])
+        f'(gslt:run-family {extra} "DropShared" "bag" LNil (rounds 0 1 30000))',
+        covering("Base", "Shared"),
+        covering("Shared", "SharedIdle", extra),
+        covering("Base", "SharedBare", extra),
+        covering("SharedRuleBound", "SharedRuleBoundIdle", extra),
+        covering("Loose", "LooseIdle"),
+        covering("Base", "Loose"),
+        covering("SharedRuleUnbound", "SharedRuleUnboundIdle", extra),
+        covering("Base", "SharedBagRule", extra),
+        covering("Base", "SharedEq", extra),
+        covering("SharedChoose", "SharedChooseIdle", extra),
+        covering("Base", "TargetFlatAlg", extra),
+        covering("BaseRigid", "RigidPlusUnitAlg", extra)])
     for answer, name, size in zip(answers[:3], ("DropB", "DropS", "DropV"), (1, 2, 1), strict=True):
         assert answer.startswith("(Ok (modal yes ") and '"Idle"' in answer, answer
         assert answer.count("(at-edge ") == size and answer.count(f'(rewrite "{name}"') == size, answer
-    assert all(v.startswith("(gslt:refused ") for v in answers[3:]), answers
+    shared_drop, ok_shared, ok_shared_idle, ok_shared_bare, ok_bound_also, *refused = answers[3:]
+    assert shared_drop.startswith("(Ok (modal yes ") and '"Shared"' in shared_drop, shared_drop
+    assert shared_drop.count("(at-edge ") == 1 and shared_drop.count('(rewrite "DropB"') == 1, shared_drop
+    assert ok_shared == f'(Ok (stage {flat} "Shared"))', ok_shared
+    assert ok_shared_idle == f'(Ok (stage {extra} "SharedIdle"))', ok_shared_idle
+    assert ok_shared_bare == f'(Ok (stage {extra} "SharedBare"))', ok_shared_bare
+    assert ok_bound_also == f'(Ok (stage {extra} "SharedRuleBoundIdle"))', ok_bound_also
+    assert len(refused) == 8 and all(v.startswith("(gslt:refused ") for v in refused), refused
 
     def ask(name, first, last):
         return (f'(gslt:run-family {vault} "GrowingVault" "{name}" LNil '

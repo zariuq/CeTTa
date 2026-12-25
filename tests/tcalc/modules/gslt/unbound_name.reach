@@ -1,5 +1,5 @@
--- The call reading refuses next-any (its right side's w is bound by no read); a GSLT step reads a name
--- nothing binds as itself, so next(a) steps to the name w.
+-- The call reading refuses next-any (its right side's w is bound by no read). In a GSLT step w stands for
+-- every value of Node, so next(a) steps to the free name w.
 module ../refused_unbound.module
 sort Node
 depth 1

@@ -11,6 +11,7 @@
 !(atom_concat n_ 100000000000000000000)
 !(atom_concat x_ 3.5)
 !(atom_concat &self _tag)
+!(atom_concat tag_ &self)
 !(atom_concat "a—" "ř⋄")
 !(atom_concat "" "")
 !(let $e (atom_concat "" "") (atom_concat $e ok))
@@ -29,6 +30,10 @@
 !(atom_chars False)
 !(atom_chars "a—ř⋄")
 !(size-atom (atom_chars "a—ř⋄"))
+; a space's handle has the text it prints as, also one made by new-space
+!(atom_chars &self)
+!(let $s (new-space) (is-member (atom_concat "(" "") (atom_chars $s)))
+!(let $s (new-space) (== (atom_concat $s "") (atom_concat "" $s)))
 
 ; inside functions (compiled tiers and reference routes)
 (= (join-pair $a $b) (atom_concat $a $b))

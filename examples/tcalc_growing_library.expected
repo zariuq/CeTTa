@@ -1,0 +1,4 @@
+true
+true
+true
+(growing-library (stage1-proof (proved "S 0 + S 0" ~>* "S S 0")) (stage1-transported-to-stage3 (proved "S 0 + S 0" ~>* "S S 0")) (stage3-def-at-stage3 (proved "quad S 0" ~>* "S S S S 0")) (wrong-stage3-def-at-stage1 (refused "the stage has no such constructor" ((stage "examples/GrowingLibrary.module" "Stage1") "Quad"))) (wrong-broken-stage-cone (refused "the target cannot derive a path for the rewrite" "AddSucc")))

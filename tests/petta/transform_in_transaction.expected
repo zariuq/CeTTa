@@ -16,4 +16,4 @@ true
 true
 (take-with-let (1))
 (let-rule-left ((taken 7)))
-(let-effects ((logged 7) (logged 7)))
+(let-effects ((logged 7)))

@@ -120,6 +120,8 @@
        (case $edit
          (((CheckNotation $formals $items)
            (if (== $rest none) $p (gslt:bad "a notation body uses terms for collection members" $rest)))
+          ((gslt:drop-rests $names)
+           (case $rest (((some $name) (if (gslt:member $name $names) (coll $kind $elems none) $p)) (none $p))))
           ($other $p))))
       ($other $other))))
 
@@ -262,7 +264,11 @@
 ; position expects (CollectionLiteralKinds.rekind)
 (= (gslt:rekind $mode $terms $expected $p)
    (case $p
-     (((apply $label $args) (apply $label (gslt:rekind-args $mode $terms $args (gslt:params-of $label $terms))))
+     ; what the expected sort says about a function with its arguments
+     (((apply invoke (LCons $function $args))
+       (apply invoke (LCons (gslt:rekind $mode $terms (gslt:function-sort $args $expected) $function)
+                       (gslt:rekind-args $mode $terms $args LNil))))
+      ((apply $label $args) (apply $label (gslt:rekind-args $mode $terms $args (gslt:params-of $label $terms))))
       ((lambda $o $body) (lambda $o (gslt:rekind $mode $terms (gslt:codomain $expected) $body)))
       ((mlambda $k $ns $body)
        (let $depth (case $expected (((some $type) (gslt:telescope-depth $type)) (none 0)))
@@ -279,6 +285,10 @@
               ($items (gslt:rekind-list $mode $terms (gslt:role-element $role) $elems)))
          (gslt:at-role $role (coll $kind $items $rest))))
       ($other $other))))
+(= (gslt:function-sort LNil $expected) $expected)
+(= (gslt:function-sort (LCons $_ $args) $expected)
+   (case (gslt:function-sort $args $expected)
+     (((some $sort) (some (tarrow unsorted $sort))) (none none))))
 (= (gslt:codomain $expected)
    (case $expected
      (((some (tarrow $d $c)) (some (gslt:lift-type 0 1 $c)))

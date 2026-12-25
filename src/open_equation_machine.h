@@ -45,6 +45,7 @@
 #include "atom.h"
 #include "call_outcome.h"
 #include "owned_execution.h"
+#include "read_log.h"
 #include "space.h"
 #include "native_query.h"
 
@@ -388,8 +389,13 @@ typedef struct {
     Space *(*resolve_space)(void *context, Space *root, Arena *arena,
                             Atom *reference);
     /* Register the actual lookup before reading an indexed or streamed match,
-     * including lookups with no results. Resolution also serves writes. */
-    void (*observe_space_read)(Space *space, Atom *pattern);
+     * including lookups with no results. Resolution also serves writes. A
+     * later leg of a joint match reads the space as it stood AT the point
+     * where that began, NULL while nothing was written since. */
+    void (*observe_space_read)(Space *space, Atom *pattern, const SpaceEntry *at);
+    /* Where the run's observer keeps what each answer rests on; NULL when
+     * no answer is asked for it. */
+    CettaReadLog *reads;
     /* The host's truth value, in `arena`, as a grounded operation's truth
      * result becomes when the search machine runs the operation. */
     Atom *(*boolean_value)(void *context, Arena *arena, bool value);

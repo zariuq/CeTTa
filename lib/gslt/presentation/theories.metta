@@ -1,5 +1,5 @@
 ; ---- values ----
-(= (gslt:empty-value) (gvalue LNil LNil LNil LNil (Notation LNil LNil)))
+(= (gslt:empty-value) (gvalue LNil LNil LNil LNil (Notation LNil LNil LNil LNil)))
 (= (gslt:new-item $inst $kind $name $body) (item (origin $inst $kind $name) (lbl $kind $name) $body))
 
 (= (gslt:item-origin (item $o $l $b)) $o)
@@ -32,7 +32,7 @@
 (= (gslt:dedup-append $xs $ys) (gslt:dedup (gslt:append $xs $ys)))
 (= (gslt:join-values (gvalue $i1 $e1 $o1 $b1 $d1) (gvalue $i2 $e2 $o2 $b2 $d2))
    (case (gslt:join-items $i1 $i2)
-     (((Ok $items) (Ok (gvalue $items (gslt:dedup-append $e1 $e2) (gslt:dedup-append $o1 $o2) (gslt:dedup-append $b1 $b2)
+     (((Ok $items) (gslt:check-order (gvalue $items (gslt:dedup-append $e1 $e2) (gslt:dedup-append $o1 $o2) (gslt:dedup-append $b1 $b2)
                          (literal:join $d1 $d2))))
       ($bad $bad))))
 ; A repeated occurrence in a join has one origin. A new sort,
@@ -123,10 +123,53 @@
 
 ; Declarations see the collection notation available at their own site.
 ; Keys are introduction origins. Labels can change under a replacement.
-(= (literal:extend (Notation $explicit $sites) $bare)
-   (Notation (gslt:append $explicit $bare) $sites))
-(= (literal:join (Notation $a $left) (Notation $b $right))
-   (Notation (gslt:dedup-append $a $b) (gslt:dedup-append $left $right)))
+; WRITTEN pairs an introduced constructor with its notation, ORDER holds the
+; groups of every priorities line, a constructor again by its introduction.
+(= (literal:extend (Notation $explicit $sites $written $order) $bare)
+   (Notation (gslt:append $explicit $bare) $sites $written $order))
+(= (literal:join (Notation $a $left $w1 $o1) (Notation $b $right $w2 $o2))
+   (Notation (gslt:dedup-append $a $b) (gslt:dedup-append $left $right)
+     (gslt:distinct-append $w1 $w2) (gslt:distinct-append $o1 $o2)))
+(= (gslt:distinct-append $xs $ys)
+   (if (== $ys LNil) $xs
+       (if (== $xs LNil) $ys
+           (gslt:tuple-list (gslt:distinct (gslt:list-to-tuple (gslt:append $xs $ys)))))))
+
+(= (gslt:written-items $inst LNil $written) $written)
+(= (gslt:written-items $inst (LCons ($label $items) $new) $written)
+   (LCons ((origin $inst term $label) $items) (gslt:written-items $inst $new $written)))
+(= (gslt:introduced $items LNil) LNil)
+(= (gslt:introduced $items (LCons $label $labels))
+   (LCons (case (gslt:find-term-item $label $items)
+            (((some (item $origin $_ $_2)) $origin)
+             (none (gslt:bad "priorities name a constructor that the theory does not have" $label))))
+     (gslt:introduced $items $labels)))
+(= (gslt:ordered-groups $items LNil) LNil)
+(= (gslt:ordered-groups $items (LCons (note:group $side $labels) $groups))
+   (LCons (note:group $side (gslt:introduced $items $labels)) (gslt:ordered-groups $items $groups)))
+(= (gslt:ordered-lines $items LNil $order) $order)
+(= (gslt:ordered-lines $items (LCons $groups $lines) $order)
+   (LCons (gslt:ordered-groups $items $groups) (gslt:ordered-lines $items $lines $order)))
+(= (gslt:add-notation $inst (gvalue $i $e $o $b (Notation $marked $sites $written $order)) $new $lines)
+   (let $ordered (gslt:ordered-lines $i $lines $order)
+     (case (if (== $lines LNil) none (gslt:bad-in $ordered))
+       (((some $bad) $bad)
+        (none (gslt:check-order
+          (gvalue $i $e $o $b (Notation $marked $sites (gslt:written-items $inst $new $written) $ordered))))))))
+(= (gslt:labels-introduced $items LNil) LNil)
+(= (gslt:labels-introduced $items (LCons $origin $origins))
+   (let $more (gslt:labels-introduced $items $origins)
+     (case (gslt:item-introduced $items $origin)
+       (((some (item $_ (lbl $_2 $label) $_3)) (LCons $label $more)) ($_4 $more)))))
+(= (gslt:item-introduced LNil $origin) none)
+(= (gslt:item-introduced (LCons (item $o $l $b) $items) $origin)
+   (if (== $o $origin) (some (item $o $l $b)) (gslt:item-introduced $items $origin)))
+(= (gslt:check-order (gvalue $i $e $o $b (Notation $marked $sites $written $order)))
+   (let $value (gvalue $i $e $o $b (Notation $marked $sites $written $order))
+     (if (== $order LNil) (Ok $value)
+         (case (order:levels $order)
+           (((note:order $_) (Ok $value))
+            ((gslt:bad $why $origins) (gslt:bad $why (gslt:labels-introduced $i $origins))))))))
 
 (= (literal:carriers $marked LNil) LNil)
 (= (literal:carriers $marked (LCons (item $origin $_key $body) $items))
@@ -190,10 +233,10 @@
    (let $tail (literal:remember $owners $rest $sites)
      (if (literal:contains $body) (LCons ($key (literal:owners $body $owners $owners)) $tail) $tail)))
 
-(= (literal:declare (gvalue $items $exports $inst $binary (Notation $marked $sites)) $rows)
+(= (literal:declare (gvalue $items $exports $inst $binary (Notation $marked $sites $written $order)) $rows)
    (let* (($owners (literal:carriers $marked $items))
           ($next (literal:remember $owners $rows $sites)))
-     (gslt:add-items (gvalue $items $exports $inst $binary (Notation $marked $next)) $rows)))
+     (gslt:add-items (gvalue $items $exports $inst $binary (Notation $marked $next $written $order)) $rows)))
 
 (= (gslt:apply-block $inst (gvalue $i $e $o $b $d) $block)
    (case (gslt:bad-in $block)
@@ -201,12 +244,17 @@
       (none
         (case $block
           (((btypes $sorts) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:sort-items $inst $sorts)))
-           ((bterms $rules $bare $grammar)
+           ((bterms $rules $bare $grammar $written $order)
             (case (gslt:add-items (gvalue $i $e $o $b $d) (gslt:append (gslt:term-items $inst $rules) (gslt:grammar-items $inst 0 $grammar)))
-              (((Ok (gvalue $i2 $e2 $o2 $b2 $d2)) (Ok (gvalue $i2 $e2 $o2 $b2 (literal:extend $d2 $bare))))
+              (((Ok (gvalue $i2 $e2 $o2 $b2 $d2))
+                (gslt:add-notation $inst (gvalue $i2 $e2 $o2 $b2 (literal:extend $d2 $bare)) $written $order))
                ($bad $bad))))
            ((bequations $equations) (literal:declare (gvalue $i $e $o $b $d) (gslt:equation-items $inst (gslt:value-nullaries $i) $equations)))
            ((brewrites $rewrites) (literal:declare (gvalue $i $e $o $b $d) (gslt:rewrite-items $inst (gslt:value-nullaries $i) $rewrites)))
+           ((note:btext $label $owner $n $rows)
+            (case (written:read-block (gvalue $i $e $o $b $d) $label $owner $n $rows)
+              (((Ok $read) (gslt:apply-block $inst (gvalue $i $e $o $b $d) $read))
+               ($bad $bad))))
            ((bjudgments $judgments) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:judgment-items $inst $judgments)))
            ((binferences $inferences) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:inference-items $inst $inferences)))
            ((bformation $formation) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:formation-items $inst $formation)))

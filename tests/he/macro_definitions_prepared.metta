@@ -27,3 +27,18 @@
 !(collapse (shadow 1))
 !(my-let $q (+ 1 1) (my-let $r (+ $q 1) ($q $r)))
 !(countdown 3)
+; A value evaluated before its head was a definition is still that value
+; where a function receives it, and so is one whose definition has gone
+; since; the same call written afterwards is read as it then is.
+(: late (-> Atom Atom))
+(: later (-> %Undefined% Atom Atom))
+(: gone (-> Atom Atom))
+(= (gone $y) (got $y))
+(= (second $a $b) (pair $a $b))
+(= (below $a $b) (second (+ $a 1) $b))
+!(collapse (let $v (late x) (let $u (add-atom &self (= (late $y) (got $y))) (second (- 3 1) $v))))
+!(collapse (let $v (later 1 x) (let $u (add-atom &self (= (later $n $y) (function (return (got $y))))) (below (- 3 1) $v))))
+!(collapse (let $v (gone x) (let $u (remove-atom &self (= (gone $y) (got $y))) (second (- 3 1) $v))))
+!(collapse (second (- 3 1) (late x)))
+!(collapse (below (- 3 1) (later 1 x)))
+!(collapse (second (- 3 1) (gone x)))

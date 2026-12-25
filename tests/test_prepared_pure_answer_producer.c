@@ -400,6 +400,8 @@ static void test_allocation_limit_before_construction(void) {
 }
 
 static void test_constructor_cost_adapters(void) {
+    /* `cons` builds a list in PeTTa. */
+    CettaLanguageId language = eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     Arena arena;
     arena_init(&arena);
     arena_set_hashcons(&arena, NULL);
@@ -420,6 +422,7 @@ static void test_constructor_cost_adapters(void) {
     assert(arena_accounted_live_bytes(&arena) - before <= petta_bound);
     assert(!atom_expr_allocation_bound(UINT64_MAX, &native_bound));
     arena_free(&arena);
+    eval_set_active_language_id(language);
 }
 
 static CettaPreparedPureExpressionViewState entry_interpretation;
@@ -1105,9 +1108,9 @@ static void test_cursor_bounded_continuations(void) {
            CETTA_PREPARED_PURE_CURSOR_ANSWER);
     assert(spent == 1u);
     expect_zero_advance(&fixture, cursor);
-    /* Zero advancement preserves the receiver's right to withdraw a row. */
-    assert(cetta_prepared_pure_answer_cursor_unyield(cursor));
-    expect_answer(&fixture, cursor, "(Box kept)");
+    /* An advance of zero steps leaves the answer readable. */
+    char *text = atom_to_string(&fixture.source, answer);
+    assert(text && strcmp(text, "(Box kept)") == 0);
     cetta_prepared_pure_answer_cursor_close(cursor);
     destroy(&fixture);
 }

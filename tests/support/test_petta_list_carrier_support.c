@@ -56,6 +56,8 @@ int main(void) {
     symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols, &g_builtin_syms);
     g_symbols = &symbols;
+    /* `cons` builds a list in PeTTa. */
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     Arena source;
     arena_init_detached(&source);
     PettaMachineImpl machine = {0};

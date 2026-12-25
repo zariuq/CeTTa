@@ -38,6 +38,12 @@ static inline unsigned cetta_rule_forms(CettaLanguageId language,
             ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u);
 }
 
+/* Whether a rule's left side is an application of a symbol. */
+static inline bool cetta_rule_head_is_named(const Atom *head) {
+    return head && head->kind == ATOM_EXPR && head->expr.len > 0u &&
+        head->expr.elems[0]->kind == ATOM_SYMBOL;
+}
+
 /* Admitted rule syntax: at least one form, and only known bits. */
 static inline bool cetta_rule_syntax_valid(unsigned admitted_forms) {
     return (admitted_forms & CETTA_RULE_SYNTAX_FORMS) &&
@@ -74,8 +80,7 @@ static inline bool cetta_rule_view(Atom *source, unsigned admitted_forms,
         return false;
     Atom *head = source->expr.elems[1];
     if ((admitted_forms & CETTA_RULE_SYNTAX_NAMED_HEAD) &&
-        !(head && head->kind == ATOM_EXPR && head->expr.len > 0u &&
-          head->expr.elems[0]->kind == ATOM_SYMBOL))
+        !cetta_rule_head_is_named(head))
         return false;
     *out = (CettaRuleDescriptor){source, head, source->expr.elems[2], binding};
     return true;

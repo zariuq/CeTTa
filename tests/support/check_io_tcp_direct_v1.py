@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from engine_features import languages
+
 POLLIN = select.POLLIN        # 1
 POLLOUT = select.POLLOUT      # 4
 POLLERR = select.POLLERR      # 8
@@ -527,7 +529,7 @@ def check_dialects_and_ipv6(binary: Path) -> int:
     assert rv6["host"] == "::1" and rv6["got"] == "IPV6", rv6
 
     # Multi-dialect sanity (HE, PeTTa, Prime)
-    for dialect in ("he", "petta", "prime"):
+    for dialect in languages(binary):
         dcode = """
 !(import! &self (library io))
 !(let (io:pending $id) (io:submit (tcp:listen "127.0.0.1" 0 8 ((error-detail structured) (family ipv4))))

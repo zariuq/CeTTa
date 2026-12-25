@@ -102,16 +102,29 @@
 (= (classes:locals (LCons (token $name) $rest))
    (gslt:prepend-field (str:string->symbol $name) (classes:locals $rest)))
 
+; The parameters of a rule come from its context. A variable of one
+; member stands only in the premises.
+(= (classes:variables LNil) LNil)
+(= (classes:variables (LCons $part $rest))
+   (gslt:append
+     (case $part
+       (((token $text) (if (str:starts-with $text "$") (LCons $part LNil) LNil))
+        ((form $parts) (classes:variables $parts))
+        ($_ LNil)))
+     (classes:variables $rest)))
 (= (classes:operands $mode (OpenRule $sort $lhs $rhs $goals
       (rewrite $label $context $premises $left $right $binding)))
    (let* (($schema (rewrite $label $context $premises $left $right $binding))
-          ((Pair $args $objects) (gslt:rigid-formals $schema (gslt:rigid-environment $context) $context))
+          ((Pair $parameters $objects) (gslt:rigid-formals $schema (gslt:rigid-environment $context) $context))
+          ($own (gslt:undeclared (gslt:dedup (classes:variables $goals)) $parameters))
+          ($args (gslt:append $parameters $own))
           ($values (if (== $mode local) "" (gslt:transform-join $objects)))
           ($text (gslt:format "(({}) ({}) (premises {}) {} {} {})"
                    (gslt:transform-join $args) $values
                    (gslt:transform-join $goals) $sort (gslt:transform-text $lhs) (gslt:transform-text $rhs)))
           (($formals $params $conditions $type $a $b) (parse $text))
-          ($actual (if (== $mode local) (classes:locals $args) $params)))
+          ($actual (if (== $mode local) (classes:locals $args)
+                       (gslt:list-to-tuple (gslt:append (gslt:tuple-list $params) (gslt:tuple-list (classes:locals $own)))))))
      (let $formals $actual
        (if (== $mode local) (Row (gslt:tuple-list $actual) (Operands $conditions $type $a $b))
            (Operands $conditions $type $a $b)))))
@@ -119,6 +132,8 @@
 (= (classes:condition $map $goal)
    (case $goal
      (((inhabited $sort) (inhabited (gslt:stage-sort $map $sort)))
+      ((inhabited $domain $value)
+       (inhabited (gslt:stage-sort $map $domain) (gslt:stage-written-term $map $value)))
       ((scope $sorts $body)
        (scope (gslt:stage-sort $map $sorts) (classes:condition $map $body)))
       ((each $sort $collection $body)
@@ -126,7 +141,8 @@
              (classes:condition $map $body)))
       ($_ (let ($head $args) (decons-atom $goal)
             (case $head
-              ((relation
+              ((when (gslt:prepend-field when (map-atom $args $item (classes:condition $map $item))))
+               (relation
                 (let* ((($name $more) (decons-atom $args))
                        (($sorts $terms) (decons-atom $more)))
                   (gslt:query-image $map $name $sorts $terms)))
@@ -228,7 +244,7 @@
                      (str:concat $text (str:join "" (gslt:list-to-tuple
                        (gslt:append (classes:lines $profile $prefix dequation $map $source $equations)
                                     (classes:lines $profile $prefix drewrite $map $source $rules))))))))
-     (Comparison $prefix $same (classes:index $prefix $program) $profile)))
+     (Comparison $prefix $same (classes:index $prefix $program) $profile none)))
 
 ; A named image must cover every class of the mapped source rule.
 ; In particular equality of the endpoints of one example cannot
@@ -246,9 +262,10 @@
 ; Failed batch comparisons and widened premises both go through the
 ; same source instances. Reinterpreting an unqualified literal in the
 ; receiver could silently remove one of the obligations.
-(= (classes:find (Comparison $prefix $same $index $profile) $mode $map $source $program
+(= (classes:find (Comparison $prefix $same $index $profile $_receivers) $mode $map $source $program
       ($tag ($kind $label $types $premises $lhs $rhs $scope)))
    (let* (($guards (if (== $mode paths) (gslt:as-path-premises $premises) $premises))
+          ($grades (gslt:grades (gslt:rule-calls $kind $types $guards $lhs $rhs)))
           ($cached (and (not (== $index none)) (== $guards $premises)))
           ($candidate (if (and $cached $same) $label (classes:key $prefix $tag $label)))
           ($actual (if $cached $index
@@ -258,8 +275,8 @@
      (case $actual
        ((none none)
         ($table (case (classes:matching (classes:requested $map $tag $label) $table $label $candidate $tag)
-           (((some (ByReading $sites)) (some (ReadingImages $label (classes:direct $label (gslt:grades $guards) $sites))))
-            ((some $selected) (some (GuardedImage $label $selected (gslt:grades $guards) (LCons LNil LNil))))
+           (((some (ByReading $sites)) (some (ReadingImages $label (classes:direct $label $grades $sites))))
+            ((some $selected) (some (GuardedImage $label $selected $grades (LCons LNil LNil))))
             (none none))))))))
 
 ; A contextual image or a change of premise requires comparing
@@ -277,9 +294,11 @@
    (let $guards (if (== $mode paths) (gslt:as-path-premises $premises) $premises)
      (case (classes:isolated $target $program $candidate $label
               ($tag ($kind $label $types $guards $lhs $rhs $scope)))
-       (((some $chosen) (some (GuardedImage $label $chosen (gslt:grades $guards) (LCons LNil LNil))))
+       (((some $chosen)
+         (some (GuardedImage $label $chosen (gslt:grades (gslt:rule-calls $kind $types $guards $lhs $rhs)) (LCons LNil LNil))))
         (none none)))))
 
+; One grade for each compiled premise, in the order of the citations.
 (= (gslt:grades LNil) LNil)
 (= (gslt:grades (LCons $premise $rest)) (LCons (gslt:premise-grade $premise) (gslt:grades $rest)))
 
@@ -314,87 +333,169 @@
      (case (classes:source-rows $source (drewrite (rewrite $label $ctx $conditions $src $dst $binding)))
        ((LNil (gslt:bad "the selected rule has no direct contraction image" ($label $chosen)))
         ($rows (case (classes:verify $map $program $chosen $profile $rows)
-                 (((Ok) (some (GuardedImage $label $chosen (gslt:grades $conditions) (LCons LNil LNil))))
+                 (((Ok) (some (GuardedImage $label $chosen
+                          (gslt:grades (gslt:rule-calls rewrite $ctx $conditions $src $dst)) (LCons LNil LNil))))
                   ($bad $bad))))))))
 
-; Only the final inhabitation premises are structural. A receiving
-; declaration may use fewer, use them in another order, or reuse one.
-; Compare the entire resulting declaration with the receiver. The
-; authored calls and their citations stay in order.
-(= (classes:domains LNil) LNil)
-(= (classes:domains (LCons $p $ps))
-   (case $p (((inhabited $_) (LCons $p $ps)) ($_2 (classes:domains $ps)))))
+; A receiving declaration may use fewer premises, use them in another
+; order, or cite one twice. Each of its parameters stands for one name of
+; the source. Line up the sides first. Then find a source premise for
+; each of its premises. The declaration with the chosen premises is
+; compared with the receivers again.
+(= (classes:local $term)
+   (if (== (get-metatype $term) Symbol) (str:starts-with (repr $term) "$") False))
+(= (classes:unpaired $x LNil) True)
+(= (classes:unpaired $x (LCons (Pair $a $b) $rest))
+   (if (gslt:same $x $a) False (classes:unpaired $x $rest)))
+(= (classes:rename $x $y $names)
+   (if (or (classes:local $x) (classes:local $y))
+       (if (gslt:member (Pair $x $y) $names) (some $names)
+           (if (and (and (classes:local $x) (classes:local $y)) (classes:unpaired $x $names))
+               (some (LCons (Pair $x $y) $names))
+               none))
+       (if (and (== (get-metatype $x) Expression) (== (get-metatype $y) Expression))
+           (classes:rename-all (gslt:tuple-list $x) (gslt:tuple-list $y) $names)
+           (if (gslt:same $x $y) (some $names) none))))
+(= (classes:rename-all $xs $ys $names)
+   (case (Pair $xs $ys)
+     (((Pair LNil LNil) (some $names))
+      ((Pair (LCons $x $more) (LCons $y $rest))
+       (case (classes:rename $x $y $names)
+         (((some $next) (classes:rename-all $more $rest $next)) (none none))))
+      ($_ none))))
 
-(= (classes:requirements $target $tag $decls)
+; A needed premise that agrees with no given one ends the search before
+; any choices are combined.
+(= (classes:supplied LNil $given $names) True)
+(= (classes:supplied (LCons $need $needs) $given $names)
+   (if (classes:supplies $need $given $names) (classes:supplied $needs $given $names) False))
+(= (classes:supplies $need LNil $names) False)
+(= (classes:supplies $need (LCons (Pair $slot $premise) $rest) $names)
+   (if (== (classes:rename $need $premise $names) none) (classes:supplies $need $rest $names) True))
+
+; Matching premises are used in declaration order, and the first one
+; again only when no unused one fits.
+(= (classes:cite LNil $given $free $names) (some LNil))
+(= (classes:cite (LCons $need $needs) $given $free $names)
+   (classes:cite-one $need $needs $given $free $names (gslt:append $free (gslt:undeclared $given $free))))
+(= (classes:cite-one $need $needs $given $free $names LNil) none)
+(= (classes:cite-one $need $needs $given $free $names (LCons (Pair $slot $premise) $others))
+   (case (classes:rename $need $premise $names)
+     (((some $next)
+       (case (classes:cite $needs $given (classes:without $slot $free) $next)
+         (((some $slots) (some (LCons $slot $slots)))
+          (none (classes:cite-one $need $needs $given $free $names $others)))))
+      (none (classes:cite-one $need $needs $given $free $names $others)))))
+(= (classes:without $slot LNil) LNil)
+(= (classes:without $slot (LCons (Pair $here $premise) $rest))
+   (if (== $slot $here) $rest (LCons (Pair $here $premise) (classes:without $slot $rest))))
+
+(= (classes:receiving-rows $target $tag $decls)
    (let* (($rule (gslt:choose-formation $decls))
-          (($_ $_2 $types $ps $x $y $_3) $rule))
-     (if (== (gslt:missing-domains $types $ps $x $y) LNil) (empty)
-         (let* (($rows (classes:source-rows (SourceReading $target LNil) ($tag $rule)))
-                ($reading (gslt:guarded-open-rule (gslt:choose-formation $rows)))
-                ((Row $_4 (Operands $conditions $_5 $_6 $_7)) (classes:operands local $reading)))
-           (classes:domains (gslt:receipt-fields premises $conditions))))))
+          (($kind $_2 $types $ps $x $y $_3) $rule))
+     (if (and (== $ps LNil) (== (gslt:missing-domains $kind $types $ps $x $y) LNil)) (empty)
+         (let (Row $_4 (Operands $conditions $sort $a $b))
+              (classes:operands local (gslt:guarded-open-rule
+                (gslt:choose-formation (classes:source-rows (SourceReading $target LNil) ($tag $rule)))))
+           (gslt:alpha-canon LNil ($sort $a $b $conditions))))))
 
-; Use matching occurrences in declaration order. Reuse an earlier
-; witness only when the receiving row asks for an additional copy.
-(= (classes:slots $given $available LNil $offset) LNil)
-(= (classes:slots $given $available (LCons $x $xs) $offset)
-   (let* (($pos (gslt:get-or (gslt:index-of $x $available 0)
-                   (gslt:get-or (gslt:index-of $x $given 0) none)))
-          ($rest (gslt:replace-equation-port $pos used $available)))
-     (LCons (+ $offset $pos) (classes:slots $given $rest $xs $offset))))
+; Read these declarations once for all rules of the source, and only if
+; a rule has no direct match. A premise that becomes a path has none in
+; the index.
+(= (classes:with-receivers $mode (Comparison $prefix $same $index $profile $_receivers) $map
+      (language $_ $_2 $_3 $equations $rules) (language $name $types $terms $laws $steps))
+   (let* (($comparison (Comparison $prefix $same $index $profile none))
+          ($target (language $name $types $terms $laws $steps)))
+     (Comparison $prefix $same $index $profile
+       (gslt:receiver-lists (classes:receivers-for $mode $comparison $map $target dequation $equations $laws)
+                  (classes:receivers-for $mode $comparison $map $target drewrite $rules $steps)))))
+(= (classes:receivers-for $mode $comparison $map $target $tag $sources $decls)
+   (if (and (or (== $mode steps) (not (classes:would-widen $sources)))
+            (classes:all-direct $comparison $map $tag $sources))
+       LNil
+       (gslt:tuple-list (collapse (classes:receiving-rows $target $tag $decls)))))
+(= (classes:all-direct $comparison $map $tag LNil) True)
+(= (classes:all-direct (Comparison $prefix $same $index $profile $receivers) $map $tag
+      (LCons ($_ $label $_2 $_3 $_4 $_5 $_6) $rest))
+   (if (classes:has-direct $index $map $tag $label (if $same $label (classes:key $prefix $tag $label)))
+       (classes:all-direct (Comparison $prefix $same $index $profile $receivers) $map $tag $rest)
+       False))
+; A declaration of a context alone is not in the index.
+(= (classes:has-direct $index $map $tag $label $key)
+   (case $index
+     (((ClassIndex $labels $receiving)
+       (or (== (gslt:str-map-get $labels $key) LNil)
+           (not (== (classes:matching (classes:requested $map $tag $label) $index $label $key $tag) none))))
+      ($_ False))))
 
-(= (classes:select-row $job $base $given LNil) none)
-(= (classes:select-row $job $base $given (LCons $need $rest))
-   (let* (((DomainSearch $map $tag $label $grades $key $program $_ $_2) $job)
-          ((Operands $sort $a $b $conditions) $base)
-          ($arity (gslt:length $grades))
-          ($goals (gslt:append (gslt:take $arity $conditions) $need))
+(= (classes:selections $sides $given LNil) LNil)
+(= (classes:selections $sides $given (LCons ($sort $a $b $conditions) $rows))
+   (let $tail (classes:selections $sides $given $rows)
+     (case (classes:rename ($sort $a $b) $sides LNil)
+       (((some $names)
+         (let $needs (gslt:receipt-fields premises $conditions)
+           (case (if (classes:supplied $needs $given $names) (classes:cite $needs $given $given $names) none)
+             (((some $slots) (LCons $slots $tail)) (none $tail)))))
+        (none $tail)))))
+
+(= (classes:number LNil $i) LNil)
+(= (classes:number (LCons $x $xs) $i) (LCons (Pair $i $x) (classes:number $xs (+ $i 1))))
+
+(= (classes:select-row $job $base LNil) none)
+(= (classes:select-row $job $base (LCons $slots $rest))
+   (let* (((gslt:premise-search $map $tag $label $grades $key $program $_ $_2) $job)
+          ((Operands $sort $a $b $given) $base)
           ($op (if (== $tag drewrite) "~>" "="))
           ($text (gslt:format "({} {}{})\n"
                    (if (== $tag drewrite) "rewrite" "equation")
-                 (repr $key) (classes:write-row $op (Operands $sort $a $b $goals))))
-          ($match (if (gslt:all-member $need $given)
-                   (case (classes:index $key (str:concat $program $text))
-                     ((none none)
-                      ($index (classes:matching (classes:requested $map $tag $label) $index $label $key $tag))))
-                   none)))
-     (case $match
+                 (repr $key) (classes:write-row $op (Operands $sort $a $b (gslt:select-ports $slots $given))))))
+     (case (case (classes:index $key (str:concat $program $text))
+             ((none none)
+              ($index (classes:matching (classes:requested $map $tag $label) $index $label $key $tag))))
        (((some $chosen)
-         (let $plan (if (== $need $given) $grades
-                     (DomainSelection $grades (gslt:length $conditions) (classes:slots $given $given $need $arity)))
-           (some (GuardedImage $label $chosen $plan (LCons LNil LNil)))))
-        (none (classes:select-row $job $base $given $rest))))))
+         (some (GuardedImage $label $chosen (classes:plan $grades (gslt:length $given) $slots) (LCons LNil LNil))))
+        (none (classes:select-row $job $base $rest))))))
+
+; The premises after the calls ask for values.
+(= (classes:plan $grades $count $slots)
+   (if (== $slots (gslt:range-from 0 $count)) $grades
+       (gslt:premise-selection
+         (gslt:select-ports $slots (gslt:append $grades (gslt:replicate (- $count (gslt:length $grades)) exact LNil)))
+         $count $slots)))
 
 (= (classes:select-rows $job LNil) (some LNil))
 (= (classes:select-rows $job (LCons $row $rest))
-   (let* (((DomainSearch $map $_ $_2 $grades $_3 $_4 $profile $variants) $job)
+   (let* (((gslt:premise-search $map $_ $_2 $grades $_3 $_4 $profile $receivers) $job)
           ($base (classes:operands-in $map $row $profile))
-          ((Operands $_5 $_6 $_7 $ps) $base)
-          ($given (classes:domains $ps))
-          ($same (== (gslt:length $ps) (+ (gslt:length $grades) (gslt:length $given)))))
-     (case (if $same (classes:select-row $job $base $given (gslt:dedup (LCons $given $variants))) none)
+          ((Operands $sort $a $b $given) $base)
+          (($sort1 $a1 $b1 $given1) (gslt:alpha-canon LNil ($sort $a $b (gslt:tagged premises $given))))
+          ($options (LCons (gslt:range-from 0 (gslt:length $given))
+                      (LCons LNil
+                        (classes:selections ($sort1 $a1 $b1)
+                          (classes:number (gslt:receipt-fields premises $given1) 0) $receivers)))))
+     (case (classes:select-row $job $base (gslt:dedup $options))
        (((some $image)
          (case (classes:select-rows $job $rest)
            (((some $tail) (some (LCons $image $tail))) (none none))))
         (none none)))))
 
-(= (classes:project $mode $map $source $target $program $key $profile
+(= (classes:project $receivers $mode $map $source $program $key $profile
     ($tag ($kind $name $types $ps $x $y $scope)))
-   (if (== (gslt:missing-domains $types $ps $x $y) LNil) none
+   (if (and (== $ps LNil) (== (gslt:missing-domains $kind $types $ps $x $y) LNil)) none
        (let* (($guards (if (== $mode paths) (gslt:as-path-premises $ps) $ps))
               ($rows (classes:source-rows $source ($tag ($kind $name $types $guards $x $y $scope))))
-              ((language $_ $_2 $_3 $eqs $rules) $target)
-              ($options (collapse (classes:requirements $target $tag (if (== $tag drewrite) $rules $eqs))))
-              ($job (DomainSearch $map $tag $name (gslt:grades $guards) $key $program $profile
-                      (LCons LNil (gslt:tuple-list $options)))))
+              ($job (gslt:premise-search $map $tag $name (gslt:grades (gslt:rule-calls $kind $types $guards $x $y)) $key $program $profile
+                      (case $receivers
+                        (((gslt:receiver-lists $laws $steps) (if (== $tag drewrite) $steps $laws)) ($_ LNil))))))
          (case (classes:select-rows $job $rows)
            (((some (LCons $one LNil)) (some $one))
             ((some (LCons $one $rest)) (some (ReadingImages $name (LCons $one $rest))))
-            ($_4 none))))))
+            ($_2 none))))))
 
-(= (classes:direct-image $comparison $mode $map $source $target $program $key $profile $declaration)
+(= (classes:direct-image $comparison $mode $map $source $program $key $profile $declaration)
    (case (classes:find $comparison $mode $map $source $program $declaration)
-     ((none (classes:project $mode $map $source $target $program $key $profile $declaration))
+     ((none (let (Comparison $_ $_2 $_3 $_4 $receivers) $comparison
+              (classes:project $receivers $mode $map $source $program $key $profile $declaration)))
       ($found $found))))
 
 (= (gslt:guarded-declaration-image $mode $map $source $target $program $comparison $phase $profile $label $declaration)
@@ -406,17 +507,17 @@
 
 (= (classes:choose $mode $map $source (language $name $types $terms $equations $rules) $program $comparison $phase $profile $label $declaration)
    (let* (($target (language $name $types $terms $equations $rules))
-          ((Comparison $prefix $_ $_2 $_3) $comparison)
+          ((Comparison $prefix $_ $_2 $_3 $_receivers) $comparison)
           ($candidate (str:concat $prefix "Guard"))
           ($mapped (gslt:edit-declaration $map $declaration))
-          ($match (classes:direct-image $comparison $mode $map $source $target $program $candidate $profile $declaration))
+          ($match (classes:direct-image $comparison $mode $map $source $program $candidate $profile $declaration))
           ; A certified single step is also a path of length one.
           ; Weakening at a consumer leaves the producer's grade intact.
           ($aligned (case (Pair $match $mapped)
                       (((Pair none ($_4 ($_5 $_6 $_7 $ps $_8 $_9 $_10)))
                         (if (or (== $mode paths) (== $ps (gslt:as-path-premises $ps))) none
-                            (classes:direct-image $comparison paths $map $source $target $program $candidate $profile $declaration)))
-                       ($other $match))))
+                            (classes:direct-image $comparison paths $map $source $program $candidate $profile $declaration)))
+                       ($_19 $match))))
           ($image (case (Pair (classes:requested $map (car-atom $declaration) $label) $aligned)
                     (((Pair (some $chosen) none) (classes:explicit $mode $map $program $chosen $profile $source $declaration))
                      ((Pair none none) (case $declaration
@@ -435,12 +536,12 @@
 ; both ends. A one-step interpretation still owes a proper firing.
 (= (gslt:open-declaration-image $mode $map (SourceReading $source $formations) $target $program $phase $profile $raw $image)
    (let* (($reading (SourceReading (literal:at $source (literal:label $raw)) $formations))
-          (($_ ($_2 $_3 $ctx $ps $x $y $_4)) $raw)
+          (($_ ($kind $_3 $ctx $ps $x $y $_4)) $raw)
           ; Residual domains are real hypotheses of the emitted rule.
           ; Even with no written premises, a receiver can discharge
           ; some of them and cite the others at their original indices.
           ($uses (if (and (== $ps LNil)
-                       (not (== (gslt:missing-domains $ctx $ps $x $y) LNil)))
+                       (not (== (gslt:missing-domains $kind $ctx $ps $x $y) LNil)))
                     (gslt:derive-conditional-image $mode $map $reading $program $raw $profile)
                     none)))
      (case $uses
@@ -456,9 +557,11 @@
               ($declaration ($tag ($kind $label $types $premises $lhs $rhs $binding)))
               ($direction (if $eq = (if (== $mode steps) ~> ~>*)))
               ($forms (gslt:dedup (gslt:tuple-list (collapse
-                 (gslt:structural-formation $formations
-                   (gslt:rule-formation (if $eq homogeneous rewrite) directional $source
-                     $types $premises LNil $lhs $rhs)))))))
+                 (let (gslt:plan $_calls $_mask $_seen $read)
+                      (gslt:reading-plan $kind $source $types $lhs $rhs $premises)
+                   (gslt:structural-formation $formations
+                     (gslt:rule-formation (if $eq homogeneous rewrite) directional $source
+                       $types $read LNil $lhs $rhs))))))))
          (if (== $forms LNil) (TransportPending $phase $label)
              (gslt:object-images $map $source $target $program $declaration $forms $direction $profile)))
        (case (gslt:derive-conditional-image $mode $map (SourceReading $source $formations) $program
@@ -477,14 +580,14 @@
 ; In particular an implicit occurrence under two binders can stand for a
 ; binary function. The order of its arguments may differ at each use.
 (= (gslt:rule-schema $language (drewrite (rewrite $label $types $premises $lhs $rhs $binding)) $form)
-   (let* (((Conditions $calls $mask) (gslt:conditions $types ($lhs none $premises) $premises))
+   (let* (($plan (gslt:reading-plan rewrite $language $types $lhs $rhs $premises))
           ((Instance $_ $_2 $_3 $_4 $schema) (gslt:form-rewrite $language
-             (rewrite $label $types $premises $lhs $rhs $binding) $calls $mask $form)))
+             (rewrite $label $types $premises $lhs $rhs $binding) $plan $form)))
      $schema))
 (= (gslt:rule-schema $language (dequation (equation $label $types $premises $lhs $rhs $binding)) $form)
-   (let* (((Conditions $calls $mask) (gslt:conditions $types ($lhs (some $rhs) $premises) $premises))
-          ((EquationInstance $_ $_2 $_3 $_4 $_5 $schema)
-           (gslt:form-equation-at $language $label $lhs $rhs $binding $calls $mask $form)))
+   (let* (($plan (gslt:reading-plan equation $language $types $lhs $rhs $premises))
+          ((EquationInstance $_ $_2 $_3 $_4 $_5 $schema) (gslt:form-equation-at $language
+             (equation $label $types $premises $lhs $rhs $binding) $plan $form)))
      $schema))
 
 (= (gslt:object-images $map $source $target $program $declaration LNil $direction $profile) (Ok LNil))
@@ -662,7 +765,7 @@
    (if (== $depth $ambient)
        (if (and (gslt:alpha-eq $actual-left $actual-right) (== $witness (witness)))
            (Ok (witness))
-           (case (gslt:instantiate-rule-witness $label $formals $a $b $witness
+           (case (gslt:instantiate-rule-witness $map $label $formals $a $b $witness
                     $actual-left $actual-right $ambient $profile)
              (((Ok $body)
                (case (gslt:rule-sorts $map $frames)
@@ -710,7 +813,8 @@
    (let $tail (gslt:present-formals $rest $terms)
      (if (gslt:formal-use $name $terms) (LCons $name $tail) $tail)))
 
-(= (gslt:rule-operands $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
+; The rest of a collection is found where the program declares the collection.
+(= (gslt:rule-operands $map $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
    (let* (($formals (gslt:present-formals $declared ($a $b $witness)))
           ($variables (gslt:equation-variables $formals 0))
           ($patterns (gslt:equation-pattern (gslt:scope-zip $formals $variables) $ambient 0 (pair $a $b)))
@@ -718,16 +822,17 @@
           ($actual (gslt:proof-lambdas (pair $actual-left $actual-right) $ambient))
           ($ports (form (LCons (token "out") $variables)))
           ($conclusion (form (LCons (token "operands") (LCons $pattern $variables))))
-          ($matcher (gslt:format "(native-binder lam)\n(mode operands (in $pair) {})\n(infer Boundary --- {})\n"
-                      (gslt:transform-text $ports) (gslt:transform-text $conclusion))))
+          ($collections (gslt:get-or (gslt:lookup-type (gslt:interp-collections $map) receiving-collections) ""))
+          ($matcher (gslt:format "(native-binder lam)\n{}(mode operands (in $pair) {})\n(infer Boundary --- {})\n"
+                      $collections (gslt:transform-text $ports) (gslt:transform-text $conclusion))))
      (case (gslt:tuple-list (gslt:run-stage-goal $matcher (query operands $actual) $profile))
        (((LCons (answer operands $tuple $evidence) $rest)
          (Ok (Operands $formals (gslt:receipt-fields arguments $tuple))))
         ((LCons (queried operands refused) $rest) (gslt:bad "the receiving operands do not instantiate the rule image" $label))
         ($other (TransportPending rule-image-operands $label))))))
 
-(= (gslt:instantiate-rule-witness $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
-   (case (gslt:rule-operands $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
+(= (gslt:instantiate-rule-witness $map $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
+   (case (gslt:rule-operands $map $label $declared $a $b $witness $actual-left $actual-right $ambient $profile)
      (((Ok (Operands $formals $values))
        ; Reduce object applications in their own scopes. An
        ; ordinary judgment can read a singleton tuple such as
@@ -743,7 +848,7 @@
      (RuleChain (RuleImage $label $formals (prove $sort $a $op $b $witness)) $ends $child $depth)
      $actual-left $actual-right $ambient $profile)
    (if (== $depth $ambient)
-       (case (gslt:rule-operands $label $formals $a $b $witness $actual-left $actual-right $ambient $profile)
+       (case (gslt:rule-operands $map $label $formals $a $b $witness $actual-left $actual-right $ambient $profile)
          (((Ok (Operands $present $values))
            (case (gslt:rule-sorts $map $frames)
              (((some $sorts)

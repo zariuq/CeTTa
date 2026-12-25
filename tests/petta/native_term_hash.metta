@@ -1,6 +1,22 @@
-; PeTTa's term_hash/1 (SWI term_hash/2) and term_hash/3 (SWI term_hash/4):
-; deterministic portable structural hash, independent of libswipl, process
-; memory layout, and internal symbol IDs.
+; PeTTa's term_hash/1 (SWI term_hash/2) and term_hash/3 (SWI term_hash/4) give
+; SWI-Prolog's values, natively: an expression is hashed as the list it
+; denotes.  The numbers below are SWI-Prolog's.
+!(term_hash foo)
+!(term_hash &self)
+!(term_hash "foo")
+!(term_hash "a€")
+!(term_hash 1)
+!(term_hash -1)
+!(term_hash 1.5)
+!(term_hash ())
+!(term_hash (a b))
+!(term_hash (cons a b))
+!(term_hash (f 1))
+!(term_hash (a (b (c (d))) "x" 2.5 -7))
+!(term_hash (a (b (c (d))) "x" 2.5 -7) -1 1000000)
+!(term_hash (a (b c)) 1 1000)
+!(term_hash (a $x) 1 1000)
+
 !(== (term_hash (a 1)) (term_hash (a 1)))
 !(== (term_hash True) (term_hash true))
 !(== (term_hash False) (term_hash false))
@@ -14,7 +30,9 @@
 !(== (term_hash (a 1) -1 1000) (term_hash (a 1) 10 1000))
 
 ; Nonground terms return a fresh unbound variable when a variable is reached
-; within the inspected depth; depth 0 stops before inspecting the root.
+; within the inspected depth; depth 0 stops before inspecting the root.  The
+; depth counts the cells of the lists that expressions denote: the root's is 1,
+; its second element's 2, and that element's value 3.
 !(is-var (term_hash $x))
 !(is-var (term_hash (a $x)))
 !(is-var (term_hash (cons a $t)))
@@ -23,8 +41,11 @@
 !(is-var (term_hash $x -1 100))
 !(is-var (term_hash (a $x) 1 100))
 !(is-var (term_hash (a $x) 2 100))
+!(is-var (term_hash (a $x) 3 100))
 !(is-var (term_hash (a (b $x)) 2 100))
 !(is-var (term_hash (a (b $x)) 3 100))
+!(is-var (term_hash (a (b $x)) 4 100))
+!(is-var (term_hash (a (b $x)) 5 100))
 !(is-var (term_hash (a (b $x)) -1 100))
 ; Freshness: the returned variable is independent of the input variable.
 !(let $h (term_hash $x) (let $x 42 (is-var $h)))

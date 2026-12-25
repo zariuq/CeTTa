@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from check_contextual_gslt import refuses_calls
+
 
 ROOT = Path(__file__).resolve().parents[2]
 VISITS = "examples/TwoVisits.module"
@@ -17,6 +19,7 @@ SPARSE = "tests/tcalc/sparse_offers.module"
 COMPOSED = "examples/ComposedVisits.module"
 FRAMES = "tests/tcalc/observation_frames.module"
 CONDITIONS = "tests/tcalc/family_conditions.module"
+KEPT = "tests/tcalc/kept_laws.module"
 IMPORT = '!(import! &self "lib/tcalc_gslt_family.metta")'
 IDENTITY = '(Ok (prove "Nat" ("Zero") ~>* ("Zero") (witness)))'
 
@@ -107,6 +110,31 @@ def argument_positions(binary, work):
     assert stayed == "(not-yet 1)", stayed
 
 
+def kept_laws(binary, work):
+    """An arrow keeps the laws of collections, and the values its source tells apart."""
+    carried = ("Gained", "Apart", "OneSided")
+    lost = ("Splicing", "Unit", "Constant", "Merged", "Joined", "Dropped")
+    # The first five have a proof of the same question before the map.
+    cases = [*((name, "source") for name in lost[:5]), ("Merged", "others"),
+             *((name, "along") for name in carried + lost)]
+    answers = {}
+    for dialect, chosen in (("petta", cases), ("he", [(name, "along") for name in ("Splicing", "Merged", "Apart")])):
+        text = "\n".join([IMPORT, *(f'!(gslt:run-family "{KEPT}" "{family}" "{name}" LNil (rounds 0 0 60000))'
+                                    for family, name in chosen), ""])
+        (work / f"kept-laws-{dialect}.metta").write_text(text)
+        proc = subprocess.run([binary, "--lang", dialect, "-e", text], cwd=ROOT,
+                              capture_output=True, text=True, check=True)
+        (work / f"kept-laws-{dialect}.out").write_text(proc.stdout)
+        _, *rows = proc.stdout.splitlines()
+        if dialect == "he":
+            rows = [row[1:-1] for row in rows]
+        for case, row in zip(chosen, rows, strict=True):
+            assert answers.setdefault(case, row) == row, (dialect, case, row)
+    for (family, name), row in answers.items():
+        found = name == "source" or family in carried
+        assert row.startswith("(Ok ") if found else row == "(not-yet 1)", (family, name, row)
+
+
 def observation_frames(binary, work):
     """Opening a place for an observation cannot license a rule premise."""
     names = ("mixed", "closed", "isolated", "sameBehavior", "differentBehavior",
@@ -125,11 +153,35 @@ def observation_frames(binary, work):
     assert closed == isolated == different == short == "(not-yet 1)", rows
 
 
+def unreadable_files(binary, work):
+    """A file that cannot be read gives a refusal, also where the reader answers with an Error."""
+    encoded = work / "latin.module"
+    encoded.write_bytes("Module { theory Größe }".encode("latin-1"))
+    files = {work: "cannot read", encoded: "invalid UTF-8"}
+    forms = [form for path in map(json.dumps, map(str, files)) for form in (
+        f'!(gslt:compile-transform {path} "" LNil)',
+        f'!(gslt:compile-transform-route {path} "A" "B" LNil)',
+        f'!(gslt:run-family {path} "Family" "question" LNil (rounds 0 0 100))')]
+    reasons = ("the module does not parse", "a module that does not parse", "expected one module reading")
+    text = "\n".join([IMPORT, *forms, ""])
+    (work / "unreadable-files.metta").write_text(text)
+    for dialect in ("petta", "he"):
+        proc = subprocess.run([binary, "--lang", dialect, "-e", text], cwd=ROOT,
+                              capture_output=True, text=True, check=True)
+        (work / f"unreadable-files-{dialect}.out").write_text(proc.stdout)
+        _, *rows = proc.stdout.splitlines()
+        wanted = [(reason, cause) for cause in files.values() for reason in reasons]
+        for (reason, cause), row in zip(wanted, rows, strict=True):
+            assert row.lstrip("[").startswith(f'(gslt:refused "{reason}" ') and cause in row, (dialect, row)
+
+
 def run(binary, work):
     guest_judgments(binary, work)
+    unreadable_files(binary, work)
     observation_frames(binary, work)
     argument_positions(binary, work)
     equivalent_routes(binary, work)
+    kept_laws(binary, work)
 
     def queries(label, forms, prelude=IMPORT):
         text = prelude + "\n" + "\n".join("!" + form for form in forms) + "\n"
@@ -144,6 +196,17 @@ def run(binary, work):
     def ask(path, family, name, rank=0, unit=12000):
         return (f'(gslt:run-family {json.dumps(str(path))} "{family}" "{name}" '
                 f'LNil (rounds {rank} {rank} {unit}))')
+
+    def submit(label, request, record, part):
+        library = json.dumps(str(ROOT / "lib/tcalc_gslt_family.metta"))
+        refuses_calls(binary, work / f"{label}-call.metta", f"!(import! &self {library})", request, record, part)
+
+    program = json.dumps('(mode reaches (in $x $y) (out))\n(infer Once --- (reaches ("A") ("B")))\n')
+    claim = '(gslt:claim-application "reaches" (("A") ("B")))'
+    [proof] = queries("claim-proof", [
+        f'(let $events (gslt:run-stage-goal {program} (derive {claim}) "budget=12000") '
+        '(let (some $proof) (gslt:find-derivation $events) $proof))'])
+    submit("claim", f'(gslt:replay-claim {program} {claim} $record "budget=12000")', proof, '("A")')
 
     # Checking the entire map does not inherit the permission of one path.
     [unqualified] = queries("unqualified", [
@@ -239,6 +302,8 @@ def run(binary, work):
     [receipt] = queries("table-offer", [
         f'(gslt:search-family "{ROWS}" "Permissions" "before" LNil (rounds 0 0 18000))'])
     assert receipt.startswith("(found "), receipt
+    submit("table", f'(gslt:check-family {json.dumps(str(ROOT / ROWS))} "Permissions" "before" $record LNil 18000)',
+           receipt.replace(json.dumps(ROWS), json.dumps(str(ROOT / ROWS))), '("A")')
     valid, stale = queries("table-replay", [
         f'(gslt:check-family "{ROWS}" "Permissions" "{what}" {receipt} LNil 18000)'
         for what in ("before", "after")])
@@ -335,6 +400,14 @@ def run(binary, work):
          r'arrows(e,arrow(a,to(b,interpret(sorts(),operators(["Alias","\"Zero\"()"]),judgments()))))',
          "Pair", "open", "the two routes give different syntax actions"),
     ]
+    controls.extend((KEPT, f"kept-{fam}", "Module KeptLaws", "Module KeptLaws", fam, "along", why)
+                    for fam, why in (
+                        ("Splicing", 'loses a law of its collection" "C"'),
+                        ("Unit", 'loses a law of its collection" "C"'),
+                        ("Constant", 'loses a law of its collection" "C"'),
+                        ("Merged", '(TransportPending apartness-map ("Distinct" "B"))'),
+                        ("Joined", '(TransportPending apartness-map ("Unlike" (lbl sort "T")))'),
+                        ("Dropped", '(TransportPending apartness-map ("Distinct" "F"))')))
     questions = []
     for path, name, old, new, fam, q, _ in controls:
         changed = change(path, name, old, new)

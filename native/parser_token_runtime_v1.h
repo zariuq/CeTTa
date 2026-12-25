@@ -25,6 +25,10 @@ typedef struct {
     uint32_t *terminal_ids;
     Atom **witness_values;
     uint32_t witness_len;
+    /* For a grammar with soft keywords: which edges are the other reading
+       of such a word, and what the recognizer decides for each position. */
+    bool *otherwise;
+    uint8_t *decided;
     CettaParserTokenScanOutcomeV1 outcome;
     uint32_t failure_scalar;
     uint32_t failure_byte;
@@ -95,6 +99,35 @@ bool cetta_parser_token_runtime_v1_parse_values_selected(
     const CettaParserTokenScanV1 *scan, bool use_glr,
     uint32_t work_limit, uint32_t replay_depth, uint32_t result_limit,
     const PPNativeV1FamilySelection *selection,
+    PPNativeV1Result *out, char *error, size_t error_size);
+/* A text can have very many trees, but they share their parts. A part is a
+ * piece of the text with several trees and a category, no list, that begins
+ * with one of NAMES. Where it stands in a tree there is the token
+ *   (ParserTokenV1 ParserPartV1 K K LEFT RIGHT BYTE BYTE),
+ * and the values of the parse are the trees of the text, part 0, and then
+ * those of part 1, of part 2 and so on, each up to its END. What stands in a
+ * part has a larger number. At most MOST trees of each part are made, and MORE
+ * tells whether others are left out. Without PARTS all values are trees of the
+ * text. So the work grows with the text and with MOST, not with the number of
+ * all trees. */
+typedef struct {
+    const char *category; /* of the pack; NULL for part 0 */
+    uint32_t end;
+} CettaParserPartV1;
+typedef struct {
+    const char *const *names;
+    uint32_t name_len;
+    uint32_t most;
+    bool more;
+    CettaParserPartV1 *parts;
+    uint32_t part_len;
+} CettaParserSharingV1;
+void cetta_parser_sharing_v1_free(CettaParserSharingV1 *sharing);
+bool cetta_parser_token_runtime_v1_parse_values_shared(
+    const CettaParserTokenRuntimeV1 *runtime,
+    const CettaParserTokenScanV1 *scan,
+    uint32_t work_limit, uint32_t replay_depth, uint32_t result_limit,
+    CettaParserSharingV1 *sharing,
     PPNativeV1Result *out, char *error, size_t error_size);
 bool cetta_parser_token_runtime_v1_build_predictive(
     const CettaParserTokenRuntimeV1 *runtime,

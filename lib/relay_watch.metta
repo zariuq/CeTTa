@@ -43,11 +43,11 @@
         (method:prepare (fn n (+ $b (* $a n)))))
        ($other NoMethod))))
 
-(= (watch:roundtrip $doc $surface)
-    (let $text (source:write $surface $doc)
+(= (watch:roundtrip $doc $syntax)
+    (let $text (source:write $syntax $doc)
       (case $text
         (((Unreadable $why) (Unreadable $why))
-         ($ok (== (image:pack $doc) (image:pack (source:read $surface $text))))))))
+         ($ok (== (image:pack $doc) (image:pack (source:read $syntax $text))))))))
 
 (= (watch:offers $terms $machine (Stable $depth $proof))
    (Unresolved (Indistinguishable $depth $proof)))

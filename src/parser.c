@@ -93,7 +93,7 @@ static __thread uint8_t g_he_numbers = 0u;
 static __thread bool g_runtime_data_symbols = false;
 static __thread bool g_universal_name_syntax_enabled = false;
 static __thread bool g_list_syntax_enabled = false;
-static __thread ParserRawSourceScanner g_raw_source_scanner = NULL;
+static __thread const CettaRawSourceReader *g_raw_source_reader = NULL;
 static __thread bool g_namespace_sugar_enabled = true;
 static _Thread_local bool g_petta_scalar_policy;
 #pragma weak cetta_petta_number_parse_atom
@@ -229,14 +229,14 @@ bool parser_list_syntax_enabled(void) {
     return g_list_syntax_enabled;
 }
 
-ParserRawSourceScanner parser_set_raw_source_scanner(ParserRawSourceScanner scanner) {
-    ParserRawSourceScanner old = g_raw_source_scanner;
-    g_raw_source_scanner = scanner;
+const CettaRawSourceReader *parser_set_raw_source_reader(const CettaRawSourceReader *reader) {
+    const CettaRawSourceReader *old = g_raw_source_reader;
+    g_raw_source_reader = reader;
     return old;
 }
 
 bool parser_raw_source_regions_enabled(void) {
-    return g_raw_source_scanner != NULL;
+    return g_raw_source_reader != NULL;
 }
 
 ParserBareDollarMode parser_set_bare_dollar_mode(
@@ -453,12 +453,11 @@ static size_t parser_decode_string_body(const char *text, size_t start,
 bool parser_text_well_formed_n(const char *text, size_t text_len) {
     size_t depth = 0u;
     bool token_boundary = true;
-    size_t bounded_length = text_len == PARSER_TEXT_NUL_TERMINATED ? strlen(text) : text_len;
     for (size_t i = 0; parser_more(text, text_len, i); i++) {
-        if (g_raw_source_scanner && token_boundary && text[i] == 'r') {
+        if (g_raw_source_reader && token_boundary) {
             CettaRawSourceRegion region;
-            CettaRawSourceStatus status = g_raw_source_scanner(
-                (const uint8_t *)text, bounded_length, i, &region);
+            CettaRawSourceStatus status = g_raw_source_reader->scan(
+                (const uint8_t *)text, text_len, i, &region);
             if (status == CETTA_RAW_COMPLETE) { i = region.end - 1u; token_boundary = true; continue; }
             if (status != CETTA_RAW_NOT_PRESENT) return false;
         }
@@ -1054,6 +1053,7 @@ static inline ParserWordValue parser_word_exact(Arena *a, TermUniverse *universe
                                             : atom_bigint(a, tok)};
 }
 
+__attribute__((always_inline))
 static inline ParserWordValue parser_word_symbol(Arena *a, TermUniverse *universe,
         const char *token, bool namespace_sugar) {
     const char *canonical = namespace_sugar ? parser_namespace_token(a, token) : token;
@@ -1765,6 +1765,94 @@ static ParserReadValue parser_read_id_prefix(ParserReadContext *ctx, ParserReadK
  * takes a direct path in the same grammar. */
 static const ParserReadBackend g_parser_atom_backend = {.ids = false};
 
+static ParserReadValue parser_read_region_word(ParserReadContext *ctx,
+    const ParserReadBackend *backend, const char *prefix, const char *text, size_t length) {
+    size_t lead = strlen(prefix);
+    ParserReadValue none;
+    if (backend->ids) none.id = CETTA_ATOM_ID_NONE;
+    else none.atom = NULL;
+    char *word = arena_alloc(ctx->arena, lead + length + 1u);
+    if (!word) return none;
+    memcpy(word, prefix, lead);
+    memcpy(word + lead, text, length);
+    word[lead + length] = '\0';
+    return backend->ids ? backend->word(ctx, word, lead + length)
+        : (ParserReadValue){.atom = parser_read_word_atom(ctx->arena, word, lead + length, ctx->scope)};
+}
+
+/* (NAME# "BODY" $x ...), as raw_source_region.h describes it. */
+static ParserReadValue parser_read_named_region(ParserReadContext *ctx,
+    const ParserReadBackend *backend, const char *text, const CettaRawSourceRegion *region) {
+    const char *body = text + region->body_start;
+    size_t length = region->body_end - region->body_start;
+    ParserReadFrame frame = {.kind = PARSER_READ_EXPRESSION, .backend = backend};
+    ParserReadValue result;
+    if (backend->ids) result.id = CETTA_ATOM_ID_NONE;
+    else result.atom = NULL;
+    ParserReadValue part = parser_read_region_word(ctx, backend, "", text + region->start,
+        region->name_end - region->start + region->fence_depth);
+    bool made = parser_read_append(&frame, part);
+    part = backend->ids ? backend->string(ctx, body, length)
+        : (ParserReadValue){.atom = atom_string_n(ctx->arena, body, length)};
+    made = made && parser_read_append(&frame, part);
+    CettaRawSourceName *names = NULL;
+    size_t count = 0u;
+    made = made && g_raw_source_reader->variables((const uint8_t *)body, length, &names, &count);
+    for (size_t i = 0u; made && i < count; ++i)
+        made = parser_read_append(&frame, parser_read_region_word(
+            ctx, backend, "$", body + names[i].at, names[i].length));
+    free(names);
+    for (uint32_t i = 0u; i < frame.len; ++i)
+        made = made && (backend->ids ? ((AtomId *)frame.children)[i] != CETTA_ATOM_ID_NONE
+                                     : ((Atom **)frame.children)[i] != NULL);
+    if (made)
+        result = backend->ids
+            ? backend->container(ctx, &frame, (ParserReadValue){.id = CETTA_ATOM_ID_NONE})
+            : (ParserReadValue){.atom = atom_expr(ctx->arena, frame.children, frame.len)};
+    free(frame.children);
+    return result;
+}
+
+bool atom_is_named_region(const Atom *atom, bool source_names) {
+    if (!g_raw_source_reader || atom->expr.len < 2u ||
+        atom->expr.elems[0]->kind != ATOM_SYMBOL ||
+        atom->expr.elems[1]->kind != ATOM_GROUNDED ||
+        atom->expr.elems[1]->ground.gkind != GV_STRING)
+        return false;
+    const char *name = atom_name_cstr(atom->expr.elems[0]);
+    size_t named = strlen(name), length = atom_string_len(atom->expr.elems[1]);
+    if (!named || name[named - 1u] != '#') return false;
+    size_t depth = named - strcspn(name, "#"), size = named + length + depth + 2u;
+    char *text = cetta_malloc(size);
+    memcpy(text, name, named);
+    text[named] = '"';
+    memcpy(text + named + 1u, atom->expr.elems[1]->ground.sval, length);
+    text[named + 1u + length] = '"';
+    memcpy(text + size - depth, name + named - depth, depth);
+    const uint8_t *body = (const uint8_t *)text + named + 1u;
+    CettaRawSourceRegion region;
+    bool same = g_raw_source_reader->scan((const uint8_t *)text, size, 0u, &region) == CETTA_RAW_COMPLETE &&
+        region.end == size && region.fence_depth == depth &&
+        !g_raw_source_reader->is_text((const uint8_t *)text, &region);
+    CettaRawSourceName *names = NULL;
+    size_t count = 0u;
+    CettaExprIndex shown = 2u;
+    same = same && g_raw_source_reader->variables(body, length, &names, &count);
+    for (size_t i = 0u; same && i < count; ++i) {
+        const uint8_t *own = body + names[i].at;
+        /* a reader for which $_ is a new variable at each place lists none */
+        if (names[i].length == 1u && *own == '_' && atom->expr.len - 2u < count) continue;
+        Atom *variable = shown < atom->expr.len ? atom->expr.elems[shown++] : NULL;
+        same = source_names && variable && variable->kind == ATOM_VAR && !variable->name_key &&
+            cetta_frame_identity_is_none(var_epoch_suffix(variable->var_id)) &&
+            strlen(atom_name_cstr(variable)) == names[i].length &&
+            !memcmp(atom_name_cstr(variable), own, names[i].length);
+    }
+    free(names);
+    free(text);
+    return same && shown == atom->expr.len;
+}
+
 /* One grammar driver serves borrowed atoms and persistent IDs. Prefix forms
  * retain the original atom-valued name interpretation before publication to
  * the requesting backend. An optional caller depth allowance is
@@ -1853,17 +1941,20 @@ read_trimmed_node:
             (*pos)++;
             goto read_container;
         }
-        if (g_raw_source_scanner && token == 'r') {
-            size_t bounded_length = text_len == PARSER_TEXT_NUL_TERMINATED ? strlen(text) : text_len;
+        if (g_raw_source_reader) {
             CettaRawSourceRegion region;
-            CettaRawSourceStatus status = g_raw_source_scanner(
-                (const uint8_t *)text, bounded_length, *pos, &region);
+            CettaRawSourceStatus status = g_raw_source_reader->scan(
+                (const uint8_t *)text, text_len, *pos, &region);
             if (status != CETTA_RAW_NOT_PRESENT) {
                 if (status != CETTA_RAW_COMPLETE) goto fail;
-                size_t length = region.body_end - region.body_start;
-                const char *body = text + region.body_start;
-                result = backend->ids ? backend->string(&context, body, length)
-                    : (ParserReadValue){.atom = atom_string_n(arena, body, length)};
+                if (g_raw_source_reader->is_text((const uint8_t *)text, &region)) {
+                    size_t length = region.body_end - region.body_start;
+                    const char *body = text + region.body_start;
+                    result = backend->ids ? backend->string(&context, body, length)
+                        : (ParserReadValue){.atom = atom_string_n(arena, body, length)};
+                } else {
+                    result = parser_read_named_region(&context, backend, text, &region);
+                }
                 *pos = region.end;
                 goto term_delivered;
             }

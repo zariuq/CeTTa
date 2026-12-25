@@ -9,7 +9,7 @@ true
 ()
 done
 1000
-((Triple left right first))
+((Triple left right first) (Triple left right second))
 ()
 (Record done done 1729 "leased literal")
 true

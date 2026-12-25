@@ -1879,7 +1879,7 @@ static bool native_query_heads_inert(NativeQueryRun *run,
         if (run->inert_seen[seen] != value) {
             run->inert_seen[seen] = value;
             run->inert_ok[seen] = run->query->head_inert(
-                run->query->head_inert_context, run->universe, value);
+                run->query->head_space, run->universe, value);
         }
         if (!run->inert_ok[seen])
             return false;
@@ -2671,6 +2671,48 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
     return true;
 }
 
+/* A run reads its sources and its guard, asks which heads can be applied,
+ * and makes its effects while it enumerates: the guards of every space it
+ * touches are taken at one instant, before any is read. */
+static void native_query_spaces_open(CettaGuardSection *section,
+                                     const CettaNativeQuery *query) {
+    if (!cetta_shared_transition_scope_active())
+        return;
+    const Space *local[12];
+    CettaGuardMode modes_local[12];
+    size_t most = 3u + query->effect_count +
+        (query->sources ? query->pattern_count : 0u);
+    const Space **spaces = most <= 12u ? local
+                                       : malloc(most * sizeof(*spaces));
+    CettaGuardMode *modes = most <= 12u ? modes_local
+                                        : malloc(most * sizeof(*modes));
+    if (!spaces || !modes) {
+        fputs("fatal: CeTTa space guard set exhausted memory\n", stderr);
+        abort();
+    }
+    size_t count = 0u;
+    spaces[count++] = query->source;
+    spaces[count++] = query->guard_space;
+    spaces[count++] = query->head_space;
+    for (size_t i = 0u; query->sources && i < query->pattern_count; i++)
+        spaces[count++] = query->sources[i];
+    if (query->effect_count == 0u) {
+        space_guard_section_observe_spaces(section, spaces, count);
+    } else {
+        for (size_t i = 0u; i < count; i++)
+            modes[i] = space_observation_mode(spaces[i]);
+        for (size_t i = 0u; i < query->effect_count; i++) {
+            spaces[count] = query->effects[i].target;
+            modes[count++] = CETTA_GUARD_WRITE;
+        }
+        space_guard_section_enter_spaces(section, spaces, modes, count);
+    }
+    if (spaces != local)
+        free(spaces);
+    if (modes != modes_local)
+        free(modes);
+}
+
 CettaNativeQueryStatus cetta_native_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result) {
@@ -2689,6 +2731,9 @@ CettaNativeQueryStatus cetta_native_query_run(
         (query->consumer == CETTA_NATIVE_QUERY_EFFECTS &&
          (query->effect_count == 0u || !query->effects || !query->apply)))
         return CETTA_NATIVE_QUERY_DECLINED;
+    __attribute__((cleanup(cetta_guard_section_close)))
+    CettaGuardSection touched = {0};
+    native_query_spaces_open(&touched, query);
     TermUniverse *universe = query->source->native.universe;
     if (!universe)
         return CETTA_NATIVE_QUERY_DECLINED;

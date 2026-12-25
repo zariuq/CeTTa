@@ -8,14 +8,104 @@
 !(import! &self (library fs))
 !(import! &self (library str))
 !(import! &self (library json))
+!(import! &self (library tcalc_gslt_transform))
 (: LangComponentsV1 (-> Atom Atom Atom Atom Atom Atom))
 (: LangDefinitionV1 (-> Atom Atom))
 (: LangDefinitionUnadmittedV1 (-> Atom Atom Atom))
 (: lang:def (-> %Undefined% %Undefined%))
 (: lang:module (-> %Undefined% %Undefined%))
+(: LangPageV1 (-> Atom Atom Atom Atom Atom Atom))
+(: LangTermV1 (-> Atom Atom))
+(: LangTextRefusedV1 (-> Atom Atom))
+(: LangTermRefusedV1 (-> Atom Atom))
+(: lang:use (-> Atom %Undefined% %Undefined%))
+(: lang:use (-> Atom %Undefined% %Undefined% %Undefined%))
+(: lang:use (-> Atom %Undefined% %Undefined% %Undefined% %Undefined%))
+(: lang:read-region (-> Atom Atom Atom %Undefined%))
 (= (lang-internal:export $module $name) (case (module:portable-export $module $name) (((ModuleValueFoundV1 $value) $value) ($other (LangDefinitionUnadmittedV1 $module (MissingExport $name $other))))))
 (= (lang-internal:field $record $name) (case (module:portable-field $record $name) (((ModuleValueFoundV1 $value) $value) ($other (LangDefinitionUnadmittedV1 $record (MissingField $name $other))))))
-(= (lang:load $reference) (case $reference ((Datalog (let $root (system:runtime-root) (lang:load (str:concat $root "/langdef/lang/Datalog.module")))) (CHR (let $root (system:runtime-root) (lang:load (str:concat $root "/langdef/lang/CHR.module")))) ($path (if (== (get-metatype $path) Grounded) (let $module (module:read-file ModulePortableV1 $path $path) (lang:def $module)) (LangDefinitionUnadmittedV1 $path UnknownPreset))))))
+(= (lang:load $reference) (case $reference ((Datalog (let $root (system:runtime-root) (lang:load (str:concat $root "/langdef/lang/Datalog.module")))) (CHR (let $root (system:runtime-root) (lang:load (str:concat $root "/langdef/lang/CHR.module")))) ($path (if (== (get-metatype $path) Grounded) (if (lang-internal:is-page $path) (lang:load $path "") (let $module (module:read-file ModulePortableV1 $path $path) (lang:def $module))) (LangDefinitionUnadmittedV1 $path UnknownPreset))))))
+; A page (a .module file with theories) is a language too: the terms of a
+; theory, by default the one that the page stands for, in the notation that
+; the page gives its constructors. lang:use gives a language a name in the
+; program, so that a text in the language, NAME#"TEXT"#, is the term it stands
+; for, a pattern or a template with $x where TEXT has it.
+(= (lang:load $path $theory) (lang:load $path $theory LNil))
+(= (lang:load $path $theory $library)
+   (case (quasi:language $path $theory $library)
+     (((LangPageV1 $n $name $file $of $sort) (LangDefinitionV1 (LangPageV1 $n $name $file $of $sort)))
+      ($refused (LangDefinitionUnadmittedV1 $path $refused)))))
+; A portable package is one MeTTa form; a page is not.
+(= (lang-internal:is-page $path)
+   (case (fs:read-text-result $path 0 "raw")
+     ((("ok" $text)
+        (case (str:char-slice (str:trim $text) 0 1) (("(" False) (";" False) ($other True))))
+      ($missing True))))
+
+(= (lang:use $name $language)
+   (lang-internal:use $name
+     (case (lang-internal:language $language)
+       (((LangDefinitionV1 $value) (LangDefinitionV1 $value))
+        ((LangDefinitionUnadmittedV1 $what $why) (LangDefinitionUnadmittedV1 $what $why))
+        ($reference (lang:load $reference))))))
+(= (lang:use $name $path $theory) (lang-internal:use $name (lang:load $path $theory)))
+(= (lang:use $name $path $theory $library) (lang-internal:use $name (lang:load $path $theory $library)))
+; A name keeps the reason when its language could not be loaded: its first
+; text reports it.
+(= (lang-internal:use $name $language)
+   (case $language
+     (((LangDefinitionV1 (LangPageV1 $n $called $path $theory $sort))
+        (let $word (repr $name)
+          (bind! $name (new-state (LangDefinitionV1 (LangPageV1 $n $word $path $theory $sort))))))
+      ((LangDefinitionV1 $value) (bind! $name (new-state (LangDefinitionV1 $value))))
+      ($refused (let $bound (bind! $name (new-state $refused)) $refused)))))
+; A language is given by its value, by its name in the program, which holds
+; the value, or, to load it, by its preset or its path.
+(= (lang-internal:language $language)
+   (case $language
+     ((Datalog Datalog)
+      (CHR CHR)
+      ($other
+        (if (== (get-metatype $other) Expression) $other
+          (if (== (get-type $other) String) $other (get-state $other)))))))
+
+; The same language with its texts read as terms of one sort. A name alone does
+; not show its sort.
+(= (lang:at $language $sort)
+   (case (lang-internal:language $language)
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $old))
+        (LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort)))
+      ($other $other))))
+
+; What the reader of the program asks for a text in a named language, with the
+; number of # in its fence.
+(= (lang:read-region $language $text $depth)
+   (case $language
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort))
+        (quasi:region (LangPageV1 $n $name $path $theory $sort) $depth $text))
+      ((LangDefinitionUnadmittedV1 $what $why)
+        (let* (($reason (quasi:reason $why))
+               ($message (str:concat "its language was not loaded: " $reason)))
+          (LangTextRefusedV1 $message)))
+      ($other LangNoNotationV1))))
+
+; TEXT as a term, with a new variable for each hole, and TERM as a text
+(= (lang:parse $language $text)
+   (case (lang-internal:language $language)
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort))
+        (quasi:term-of (LangPageV1 $n $name $path $theory $sort) $text))
+      ($other LangNoNotationV1))))
+(= (lang:repr $language $term)
+   (case (lang-internal:language $language)
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort))
+        (quasi:text-of (LangPageV1 $n $name $path $theory $sort) $term))
+      ($other LangNoNotationV1))))
+; Any data, such as an answer or its evidence, with its terms as texts
+(= (lang:show $language $data)
+   (case (lang-internal:language $language)
+     (((LangDefinitionV1 (LangPageV1 $n $name $path $theory $sort))
+        (quasi:show (LangPageV1 $n $name $path $theory $sort) $data))
+      ($other LangNoNotationV1))))
 (= (lang:def $module) (case (module:close-package $module) (((ModuleClosureV1 $root $members) (lang-internal:package (ModuleClosureV1 $root $members))) ($other (LangDefinitionUnadmittedV1 $module $other)))))
 (= (lang-internal:package $package) (case ((module:package-export $package "syntax") (module:package-export $package "core") (module:package-export $package "parserPlan") (module:package-export $package "compiler") (module:package-export $package "execution")) ((((ModuleExportV1 $syntax-origin $source) (ModuleExportV1 $core-origin $core) (ModuleExportV1 $plan-origin $plan-data) (ModuleExportV1 $compiler-origin $compiler-data) (ModuleExportV1 $execution-origin $execution)) (case ((lang-internal:field $execution "profile") (lang-internal:field $execution "language") (lang-internal:field $execution "observation")) ((("scoped-snapshot-closure-v1" "petta" "declared-output-fact-set") (lang-internal:define-plan $package $source $core $plan-data $compiler-origin $compiler-data $execution)) (("prepared-port-v1" "petta" $observation) (lang-internal:define-plan $package $source $core $plan-data $compiler-origin $compiler-data $execution)) ($other (LangDefinitionUnadmittedV1 $package (ExecutionProfile $other)))))) ($other (LangDefinitionUnadmittedV1 $package (RequiredExports $other))))))
 (= (lang-internal:define-plan $package $source $core $plan-data $compiler-origin $compiler-data $execution) (case (module:portable-field $compiler-data "kind") (((ModuleValueFoundV1 "metta-v1") (lang-internal:define-metta $package $plan-data $compiler-origin $compiler-data $execution)) ($native (lang-internal:define-native $package $source $core $plan-data $compiler-origin $compiler-data $execution)))))

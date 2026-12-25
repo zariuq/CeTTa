@@ -74,6 +74,10 @@
               ($_2 (gslt:ref-remove-all $terms)))
          ok))
       ($_ ok))))
+; Whether every opened index is closed: the store holds only its counter.
+(= (gslt:term-indexes-closed)
+   (let $kept (collapse (get-atoms &gslt-term-index-store))
+     (case $kept ((((ref-next $n)) True) ($other False)))))
 (= (gslt:finish-term-index $idx $results)
    (let $_ (gslt:close-term-index $idx)
      (if (== $results ()) (empty) (superpose $results))))

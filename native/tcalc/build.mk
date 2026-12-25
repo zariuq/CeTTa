@@ -78,7 +78,7 @@ ifeq ($(ENABLE_JSON_GSLT),0)
 SRC += native/json_direct_v1.c
 endif
 
-TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
+TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_term_facts.h tcalc_syntax.h tcalc_notation.h \
 	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_frontier.h tcalc_judgments.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
@@ -173,7 +173,7 @@ $(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(T
 $(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_LINK) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_set_history: $(TCALC_TEST_DIR)/%: tests/tcalc/%.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
+$(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_set_history $(TCALC_TEST_DIR)/tcalc_random_questions: $(TCALC_TEST_DIR)/%: tests/tcalc/%.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_LINK) -o $@
 
 $(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK) | $(TCALC_TEST_DIR)
@@ -245,6 +245,15 @@ test-tcalc-growth: $(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test
 test-tcalc-growth-step-one: $(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one
+
+# Random theories (tests/tcalc/random_theories.py): what a long session answers,
+# with the numbers of its terms given out again and declarations added half way,
+# is what is answered alone, with the same amount of work.
+.PHONY: test-tcalc-random-questions
+SUITE_CORRECTNESS_GATES += test-tcalc-random-questions
+test-tcalc-random-questions: $(TCALC_TEST_DIR)/tcalc_random_questions tests/tcalc/check_random_questions.py tests/tcalc/random_theories.py
+	python3 -B tests/tcalc/check_random_questions.py $< 1 60 $(TCALC_TEST_DIR)/random-questions
+	python3 -B tests/tcalc/check_random_questions.py $< 1 60 $(TCALC_TEST_DIR)/random-questions --values
 
 TCALC_CETTA = tests/tcalc/run_cetta.sh $(abspath $(BIN))
 test-tcalc: $(BIN)
@@ -457,12 +466,83 @@ test-tcalc-control-schemas: $(BIN)
 	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
 	@diff -u tests/tcalc/control_publication.expected "$(TCALC_TEST_DIR)/control-publication.out"
 
+# A question about a collection with an unknown rest against the answers for every small value of it.
+.PHONY: test-tcalc-unknown-rests
+test-tcalc-modules: test-tcalc-unknown-rests
+test-tcalc-unknown-rests: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/unknown_rests.metta > "$(TCALC_TEST_DIR)/unknown-rests.out"
+	@diff -u tests/tcalc/unknown_rests.expected "$(TCALC_TEST_DIR)/unknown-rests.out"
+	@python3 -B tests/tcalc/check_unknown_rests.py "$(abspath $(BIN))" petta 1 20 "$(TCALC_TEST_DIR)/unknown-rests"
+
+# A carrier with a unit but without flattening: its answers, and the maps from and to it.
+.PHONY: test-tcalc-carrier-units
+test-tcalc-modules: test-tcalc-carrier-units
+test-tcalc-carrier-units: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/carrier_units.metta > "$(TCALC_TEST_DIR)/carrier-units.out"
+	@diff -u tests/tcalc/carrier_units.expected "$(TCALC_TEST_DIR)/carrier-units.out"
+
+# A value that only the result of a rule names: a claim about one step settles it.
+.PHONY: test-tcalc-asked-results
+test-tcalc-modules: test-tcalc-asked-results
+test-tcalc-asked-results: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/asked_results.metta > "$(TCALC_TEST_DIR)/asked-results.out"
+	@diff -u tests/tcalc/asked_results.expected "$(TCALC_TEST_DIR)/asked-results.out"
+
+# Maps between rules that leave the rest of a collection open.
+.PHONY: test-tcalc-rest-maps
+test-tcalc-modules: test-tcalc-rest-maps
+test-tcalc-rest-maps: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/rest_maps.metta > "$(TCALC_TEST_DIR)/rest-maps.out"
+	@diff -u tests/tcalc/rest_maps.expected "$(TCALC_TEST_DIR)/rest-maps.out"
+
+# An inequality between collections with an open rest, in a rule.
+.PHONY: test-tcalc-apart-open-rest
+test-tcalc-modules: test-tcalc-apart-open-rest
+test-tcalc-apart-open-rest: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta tests/petta/tcalc_apart_open_rest_rewrite.metta > "$(TCALC_TEST_DIR)/apart-open-rest.out"
+	@diff -u tests/petta/tcalc_apart_open_rest_rewrite.expected "$(TCALC_TEST_DIR)/apart-open-rest.out"
+
+# Four small uses: a vote, a check for double votes, a library that grows, and
+# secrets. Each has a wrong variant that has to be noticed.
+TCALC_USES = voting double_votes growing_library secrets
+.PHONY: test-tcalc-uses
+test-tcalc-modules: test-tcalc-uses
+test-tcalc-uses: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@set -e; for use in $(TCALC_USES); do \
+		$(abspath $(BIN)) --lang petta examples/tcalc_$$use.metta > "$(TCALC_TEST_DIR)/use-$$use.out"; \
+		diff -u examples/tcalc_$$use.expected "$(TCALC_TEST_DIR)/use-$$use.out"; \
+	done
+
+# Several premises about each member of a collection, and the proofs of them.
+.PHONY: test-tcalc-member-premises
+test-tcalc-modules: test-tcalc-member-premises
+test-tcalc-member-premises: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/member_premises.metta > "$(TCALC_TEST_DIR)/member-premises.out"
+	@diff -u tests/tcalc/member_premises.expected "$(TCALC_TEST_DIR)/member-premises.out"
+
 .PHONY: test-tcalc-compiler-layers
 test-tcalc-modules: test-tcalc-compiler-layers
 test-tcalc-compiler-layers: $(BIN)
 	@python3 tools/library_spelling.py lib/lib_ast.metta lib/petta/lib_ast.metta --check
 	@python3 tests/ast/test_lib_ast.py --cetta $(abspath $(BIN)) --skip-bench
 	@python3 tests/tcalc/check_compiler_layers.py $(abspath $(BIN))
+
+.PHONY: test-tcalc-replacement-in-extended
+test-tcalc-modules: test-tcalc-replacement-in-extended
+test-tcalc-replacement-in-extended: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@set -e; for language in petta he; do for profile in "" "--profile extended"; do \
+		$(abspath $(BIN)) --lang $$language $$profile --no-results tests/tcalc/replacement_in_extended.metta \
+			> "$(TCALC_TEST_DIR)/replacement-in-extended.out"; \
+		diff -u tests/tcalc/replacement_in_extended.expected "$(TCALC_TEST_DIR)/replacement-in-extended.out"; \
+	done; done
 
 .PHONY: test-tcalc-judgments-with-proofs
 test-tcalc-modules: test-tcalc-judgments-with-proofs

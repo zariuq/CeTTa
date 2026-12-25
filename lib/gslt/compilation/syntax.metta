@@ -67,12 +67,12 @@
 (= (gslt:transform-mode object) object)
 (= (gslt:transform-mode inference) inference)
 (= (gslt:transform-mode (schema $rule)) (schema $rule))
-(= (gslt:transform-mode (lexical $parameter $name $locals $parent)) (lexical $parameter $name $locals $parent))
+(= (gslt:transform-mode (lexical $parameter $name $depth $locals $parent)) (lexical $parameter $name $depth $locals $parent))
 
 (= (gslt:lexical-names object) LNil)
 (= (gslt:lexical-names inference) LNil)
 (= (gslt:lexical-names (schema $rule)) LNil)
-(= (gslt:lexical-names (lexical $parameter $name $locals $parent)) (LCons $name (gslt:lexical-names $parent)))
+(= (gslt:lexical-names (lexical $parameter $name $depth $locals $parent)) (LCons $name (gslt:lexical-names $parent)))
 (= (gslt:scope-name $schema $hint $scope)
    (gslt:transform-name $hint (gslt:append $scope (gslt:lexical-names (gslt:transform-mode $schema)))))
 
@@ -135,11 +135,10 @@
       ((bvar $index)
        (case (gslt:nth $scope $index)
          (((some $name) (token $name)) (none (gslt:bad "unbound variable in rewrite" $index)))))
-      ((fvar $name)
-       (case $side
-         (((use $port $bindings)
-           (gslt:transform-use $schema $port $scope $path $name $bindings))
-          ($other (gslt:transform-variable $schema $side $scope $path $name)))))
+      ((lit-symbol (place:level $level $_))
+       (case (gslt:nth $scope (place:level-index $level $scope))
+         (((some $binder) (token $binder)) (none (gslt:bad "unbound variable in rewrite" $level)))))
+      ((fvar $name) (gslt:transform-variable $schema $side $scope $path $name))
       ((lambda $hint $body)
        (gslt:transform-binder $schema $side $scope (gslt:append $path (LCons 0 LNil)) $hint $body))
       ((mlambda $arity $names $body)
@@ -165,7 +164,7 @@
       ((coll $kind $elements $rest)
        (form (LCons (gslt:transform-collection-head $schema $path $kind)
          (gslt:append (gslt:transform-arguments $schema $side $scope $path 0 $elements)
-           (gslt:transform-rest (gslt:transform-mode $schema) (gslt:use-port $side) $scope
+           (gslt:transform-rest $schema $side $scope
                                 (gslt:append $path (LCons (gslt:length $elements) LNil)) $rest)))))
       ($other (gslt:bad "scoped pattern form" $other)))))
 
@@ -192,11 +191,14 @@
 (= (gslt:transform-rest inference $side $scope $path (some $name))
    (LCons (gslt:bad "a collection remainder in an inference needs a collection premise" $name) LNil))
 (= (gslt:transform-rest (schema $rule) $side $scope $path (some $name))
-   (LCons (form (LCons (token "@rest")
-                       (LCons (gslt:transform-variable (schema $rule) $side $scope $path $name) LNil))) LNil))
-(= (gslt:transform-rest (lexical $parameter $binder $locals $parent) $side $scope $path (some $name))
-   (LCons (form (LCons (token "@rest")
-     (LCons (gslt:transform-variable (lexical $parameter $binder $locals $parent) $side $scope $path $name) LNil))) LNil))
+   (gslt:rest-form (gslt:transform-variable (schema $rule) $side $scope $path $name)))
+(= (gslt:transform-rest (lexical $parameter $binder $depth $locals $parent) $side $scope $path (some $name))
+   (gslt:rest-form (gslt:transform-variable (lexical $parameter $binder $depth $locals $parent) $side $scope $path $name)))
+; The sorts of a formed pattern hold at a rest as at any variable.
+(= (gslt:transform-rest (formed $mode $annotations) $side $scope $path (some $name))
+   (if (or (== $mode object) (== $mode inference)) (gslt:transform-rest $mode $side $scope $path (some $name))
+       (gslt:rest-form (gslt:transform-variable (formed $mode $annotations) $side $scope $path $name))))
+(= (gslt:rest-form $variable) (LCons (form (LCons (token "@rest") (LCons $variable LNil))) LNil))
 
 (= (gslt:spine-at $depth none) none)
 (= (gslt:spine-at $depth (some $arity))

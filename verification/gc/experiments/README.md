@@ -59,7 +59,7 @@ results, not a universal performance guarantee.
 Actual implementation mutants are separate from the standalone mutants:
 
 ```sh
-make -j1 ENABLE_PYTHON=1 ENABLE_RUNTIME_STATS=1 ENABLE_MANAGED_SYMBOLS=1 \
+make -j1 ENABLE_CPYTHON=1 ENABLE_RUNTIME_STATS=1 ENABLE_MANAGED_SYMBOLS=1 \
   test-managed-symbol-mutants
 ```
 
@@ -96,7 +96,7 @@ passes ASan/UBSan with leak detection. No evaluator SymbolId is recycled by it.
 ## Leased archive-generation experiment
 
 ```sh
-make -j1 ENABLE_PYTHON=1 ENABLE_RUNTIME_STATS=1 ENABLE_MANAGED_SYMBOLS=1 \
+make -j1 ENABLE_CPYTHON=1 ENABLE_RUNTIME_STATS=1 ENABLE_MANAGED_SYMBOLS=1 \
   gc-symbol-archive-regions
 ```
 

@@ -222,7 +222,17 @@ typedef struct {
      * cannot continue, so accepted forests are unchanged. */
     bool layout_lookahead;
     uint32_t layout_terminal_id;
+    /* Words that may be names.  `otherwise[e]` marks an edge that counts
+     * only where nothing in front of it can continue with the other edge at
+     * its position: a keyword stands wherever the grammar can take it and
+     * is a name elsewhere.  A recognizer with the whole left context, the
+     * predictive or the general one, writes what it found for each position
+     * into `decided`, zeroed by the caller; the others read it there. */
+    const bool *otherwise;
+    uint8_t *decided;
 } CettaLpNativeUtf8Lattice;
+
+enum { CETTA_LP_NATIVE_WORD_OPEN = 0, CETTA_LP_NATIVE_WORD_KEYWORD, CETTA_LP_NATIVE_WORD_NAME };
 
 /* Validate the complete public lattice contract without running a parser. */
 bool cetta_lp_native_utf8_lattice_validate(
@@ -458,7 +468,10 @@ bool cetta_lp_native_gll_prepared_check_prediction(
  * ineligible grammar has a retained conflict/cycle witness and uses the
  * general engine unless predictive execution was explicitly requested.
  * Token-chain input means one selected token per position, with positive
- * width except for the declared EOF token. It is not a general lattice. */
+ * width except for the declared EOF token. It is not a general lattice.
+ * LAYOUT_TERMINAL_ID names the layout between the tokens of a chain, or is
+ * UINT32_MAX. If the grammar makes that layout optional everywhere, the next
+ * other token decides a choice, and the program keeps the id. */
 typedef enum {
     CETTA_LP_NATIVE_PREDICTIVE_ELIGIBLE = 0,
     CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT,
@@ -469,6 +482,7 @@ typedef struct {
     CettaLpNativePredictiveStatus status;
     bool token_chain;
     uint32_t eof_terminal_id;
+    uint32_t layout_terminal_id;
     uint32_t nonterminal_len;
     uint32_t terminal_len;
     uint32_t production_len;
@@ -489,7 +503,7 @@ void cetta_lp_native_predictive_program_free(CettaLpNativePredictiveProgram *pro
 bool cetta_lp_native_predictive_build(
     const CettaLpNativeGllPrepared *prepared,
     const CettaLpNativeUtf8Terminal *terminals, uint32_t terminal_len,
-    bool token_chain, uint32_t eof_terminal_id,
+    bool token_chain, uint32_t eof_terminal_id, uint32_t layout_terminal_id,
     CettaLpNativePredictiveProgram *out, char *error, size_t error_size);
 Atom *cetta_lp_native_predictive_export_storage(
     Arena *arena, const CettaLpNativePredictiveProgram *program);

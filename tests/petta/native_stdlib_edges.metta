@@ -44,7 +44,8 @@
 !(cat-in-fn ab cd)
 (= (chars-in-fn $a) (atom_chars $a))
 !(chars-in-fn xyz)
-; term_hash depth is counted over MeTTa expression nesting, not Prolog cons cells (tests/petta/swi_differences.metta entry 20). Expected lines come from swipl 10.1.9 run on compound terms foo(a,b) and foo(a,c) (evidence godel-compound-hash-run-EL18st/swi-compound.txt).
+; term_hash's depth counts the cells of the list that an expression denotes: in
+; (foo a b) the cell of b is the third, and b itself is the fourth level.
 !(== (term_hash (foo a b) 1 1000) (term_hash (foo a c) 1 1000))
 !(== (term_hash (foo a b) 2 1000) (term_hash (foo a c) 2 1000))
 !(== (term_hash (foo a b) 3 1000) (term_hash (foo a c) 3 1000))

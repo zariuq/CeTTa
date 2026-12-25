@@ -11,6 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from engine_features import languages
+
 IMPORTS = {
     "petta": (
         "!(import! &self (library crypto))\n"
@@ -389,7 +391,7 @@ def main() -> int:
         big_file.write_bytes(big_payload)
 
         code, expected = build_program(bin_file, raw_sample, big_file)
-        for dialect in args.dialect or ["petta", "he", "prime"]:
+        for dialect in args.dialect or languages(args.binary.resolve()):
             got_list = run_metta(args.binary, dialect, code, work, "stream")
             if len(got_list) != len(expected):
                 raise SystemExit(

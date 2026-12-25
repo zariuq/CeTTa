@@ -14,7 +14,8 @@ import subprocess
 import sys
 import tempfile
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import languages
+
 SHOW = '(printf %s "$E1_A|$E1_B|$E1_KEEP")'
 
 
@@ -40,6 +41,7 @@ def stdout_of(call):
 
 def main():
     binary = os.path.abspath(sys.argv[1])
+    dialects = languages(binary)
     overrides = '(inherit (("E1_A" "one") ("E1_B" "two words") ("E1_R" "child")))'
     shown = '"one|two words|kept"'
     failures, checked = [], 0
@@ -78,7 +80,7 @@ def main():
         cases.append(("proc:request refuses a name given twice",
                       f'(io:submit (proc:request ("true") "." {refusals["a name given twice"]} 5000 {log} {log}))',
                       "inherit takes"))
-        for dialect in DIALECTS:
+        for dialect in dialects:
             for what, line, want in cases:
                 if os.path.exists(json.loads(log)):
                     os.unlink(json.loads(log))
@@ -93,7 +95,7 @@ def main():
                     failures.append((dialect, what, got, want))
     for dialect, what, got, want in failures[:20]:
         print(f"MISMATCH {dialect} {what}\n  got    {got!r}\n  wanted {want!r}")
-    print(f"proc-env: {checked} cases in {len(DIALECTS)} dialects, {len(failures)} mismatches")
+    print(f"proc-env: {checked} cases in {len(dialects)} dialects, {len(failures)} mismatches")
     return 1 if failures else 0
 
 

@@ -377,7 +377,7 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
     if (target) {
         const char *tag = kind == TC_SET ? "set" : kind == TC_BAG ? "bag" : "vector";
         const char *shape = changed ? "split" : (total && rank + 1 != total) ? "merged" : "stable";
-        if (operands) shape = law && law->flatten ? "flat" : "fixed";
+        if (fields) shape = law && law->flatten ? "flat" : law && law->unit ? "optional" : "fixed";
         if (match || fields) {
             /* A supplied pattern selects each member once. Individual
              * supplied fields may have a remainder or flexible siblings,
@@ -392,7 +392,8 @@ static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *err
                 TcMemberMode mode = tc_member_mode(terms, &view, value, law);
                 bool group = mode == TC_MEMBER_GROUP ||
                              (mode == TC_NESTED_MEMBER && kind == TC_VECTOR && !rigid_tail);
-                const char *tag_name = fields && mode == TC_NESTED_MEMBER ? "nested" : group ? "group" : "member";
+                const char *tag_name = fields && mode == TC_NESTED_MEMBER ? "nested" : group ? "group" :
+                                       mode == TC_OPTIONAL_MEMBER ? "optional" : "member";
                 modes[--next] = atom_symbol(arena, tag_name);
                 rigid_tail &= mode == TC_FIXED_MEMBER;
             }
@@ -870,7 +871,7 @@ static bool tcalc_space_head_is_reserved_op(SymbolId sym,
                                             CettaLanguageId language_id) {
     if (sym == SYMBOL_ID_NONE) return true;
     if (is_grounded_op(sym)) return true;
-    if (symbol_id_is_builtin(sym)) return true;
+    if (symbol_id_is_builtin_for(sym, language_id)) return true;
     const char *name = g_symbols ? symbol_bytes(g_symbols, sym) : NULL;
     if (name && name[0] == '_' && name[1] == '_' &&
         strncmp(name, "__cetta_", 8u) == 0)
@@ -1602,7 +1603,7 @@ static bool tcalc_atom_contains_call(TcalcEqLower *L, const Atom *atom,
         Atom *const *types = NULL;
         if (tcalc_sym_set_contains(L->defined_heads, L->defined_len, s) ||
             space_equations_may_match_known_head(L->space, s) ||
-            symbol_id_is_builtin(s) ||
+            symbol_id_is_builtin_for(s, L->language_id) ||
             he_grounded_symbol_types(s, HE_GROUNDED_TIER_EXTENDED_PROFILE, &types) > 0u ||
             he_library_names_subject(head))
             return true;

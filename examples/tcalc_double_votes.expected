@@ -1,0 +1,4 @@
+true
+true
+true
+(double-votes (same-bag (slash refused) (clear (proved checked))) (diff-bag (slash (proved checked)) (clear refused)) (same-set (slash refused) (clear (proved checked))) (same-unit (slash refused) (clear (proved checked))) (same-alpha (slash refused) (clear (proved checked))) (modal-no-slash-good (modal-checked yes)) (wrong-unguarded-slash (proved checked)) (wrong-modal-no-slash-bad (modal-checked no)) (wrong-ordered-vec-slash (proved checked)) (wrong-merging-map (TransportPending apartness-map ("ByValue" "PayBob"))))

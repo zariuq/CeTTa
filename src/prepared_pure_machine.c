@@ -194,6 +194,9 @@ typedef enum {
 typedef struct {
     Atom **heads;
     size_t length;
+    /* The root's first instruction calls a head whose structural parameters
+     * the image takes as given: the entry checks that call's arguments. */
+    bool entry_call;
 } PreparedPureNativeGuards;
 
 typedef struct {
@@ -3859,7 +3862,7 @@ static bool prepared_pure_he_scalar_signature(
         enabled = !ref || !*ref || strcmp(ref, "0") == 0;
     }
     if (!enabled || arity > 64u || space_declares_subtypes(space) ||
-        symbol_id_is_builtin(head) || is_grounded_op(head))
+        prepared_pure_builtin_syntax(head) || is_grounded_op(head))
         return false;
     const Atom *type = space_single_symbol_declaration(space, head);
     if (!type || type->kind != ATOM_EXPR || type->expr.len != arity + 2u ||
@@ -11692,8 +11695,8 @@ static PreparedPureDecisionState prepared_pure_decision_candidates(
         *candidate_count_out = 0u;
     if (demanded_argument_out)
         *demanded_argument_out = 0u;
-    if (!program || !head || !arguments || !candidate_refs_out ||
-        !candidate_count_out || !demanded_argument_out)
+    if (!program || !head || (!arguments && arity > 0u) ||
+        !candidate_refs_out || !candidate_count_out || !demanded_argument_out)
         return PREPARED_PURE_DECISION_ERROR;
 
     /* Selection may look inside an argument it can observe. */
@@ -11802,7 +11805,7 @@ prepared_pure_consider_equation(
     const PreparedPureEquation **selected,
     bool *needs_argument,
     uint32_t *first_demanded_argument) {
-    if (!program || !equation || !arguments || !selected ||
+    if (!program || !equation || (!arguments && arity > 0u) || !selected ||
         !needs_argument || !first_demanded_argument)
         return PREPARED_PURE_SELECT_ERROR;
     cetta_runtime_stats_inc(
@@ -19290,11 +19293,6 @@ struct CettaPreparedPureAnswerCursor {
     /* Owned arena: the storage of the last answer, dead once consumed. */
     bool answer_pending;
     ArenaMark answer_mark;
-    /* The step that produced the last answer, for unyield. */
-    bool undo_valid;
-    size_t undo_frame;
-    uint32_t undo_next_equation;
-    bool undo_matched_equation;
     uint8_t *head_seen;
     SymbolId *seen_heads;
     /* An idle body cursor has no program reference, but retains these arrays. */
@@ -19591,9 +19589,9 @@ static bool prepared_pure_answer_cursor_copy_continuation(
     return true;
 }
 
-/* Collection runs between transitions, after the previous answer's loan and
- * unyield window have expired. Arguments, pending alternatives and complete
- * saved continuations are copied before the old arena is retired. All copied
+/* Collection runs between transitions, after the previous answer's loan has
+ * expired. Arguments, pending alternatives and complete saved continuations
+ * are copied before the old arena is retired. All copied
  * roots lie below the rebased marks; later alternative/pop resets cannot free
  * a sibling's roots. Equation ordinals and the residual stack stay unchanged. */
 static bool prepared_pure_answer_cursor_relocate(
@@ -21150,7 +21148,6 @@ prepared_pure_answer_cursor_next_kernel(
         return cursor->frame_len == 0u
             ? CETTA_PREPARED_PURE_CURSOR_EXHAUSTED
             : CETTA_PREPARED_PURE_CURSOR_PAUSED;
-    cursor->undo_valid = false;
     cursor->last_return = (CettaCallOutcome){0};
     if (cursor->raised_return) {
         for (size_t index = 0u; index < cursor->frame_len; index++)
@@ -21823,7 +21820,6 @@ void cetta_prepared_pure_answer_cursor_suspend(
     CettaPreparedPureAnswerCursor *cursor) {
     if (!cursor)
         return;
-    cursor->undo_valid = false;
     if (cursor->answer_pending) {
         arena_reset(cursor->arena, cursor->answer_mark);
         cursor->answer_pending = false;
@@ -21835,24 +21831,6 @@ void cetta_prepared_pure_answer_cursor_suspend(
     prepared_pure_shrink((void **)&cursor->arguments,
                          sizeof(*cursor->arguments), &cursor->argument_cap,
                          cursor->argument_len);
-}
-
-bool cetta_prepared_pure_answer_cursor_unyield(
-    CettaPreparedPureAnswerCursor *cursor) {
-    if (cursor && cursor->program->execution) return false;
-    if (!cursor || !cursor->undo_valid ||
-        cursor->undo_frame >= cursor->frame_len)
-        return false;
-    PreparedPureAnswerFrame *frame = &cursor->frames[cursor->undo_frame];
-    frame->next_equation = cursor->undo_next_equation;
-    frame->matched_equation = cursor->undo_matched_equation;
-    cursor->undo_valid = false;
-    if (cursor->answer_pending) {
-        arena_reset(cursor->arena, cursor->answer_mark);
-        cursor->answer_pending = false;
-    }
-    cursor->answers--;
-    return true;
 }
 
 CettaPreparedPureHandoffReason cetta_prepared_pure_answer_cursor_handoff_reason(
@@ -24333,8 +24311,7 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
         const PreparedPureHead *head = &program->heads[h];
         /* A recognized fold is the register code's faster reading of its
          * two equations, which the native code runs as they are. */
-        if (!head->compiled || head->he_structural || head->self_trusted ||
-            head->equation_count == 0u)
+        if (!head->compiled || head->he_structural || head->equation_count == 0u)
             PPN_REFUSE("a head whose equations check structure");
         PpnHead *out = &view->heads[h];
         *out = (PpnHead){
@@ -24353,10 +24330,13 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
         for (uint32_t i = 0u; head->checks_arguments && i < out->arity; i++) {
             switch (classes[i]) {
             case PREPARED_PURE_VALUE_UNDEFINED: break;
+            /* PeTTa: checked by the call that enters the head from outside,
+             * and kept by the head's calls of itself. */
+            case PREPARED_PURE_VALUE_STRUCTURAL: break;
             case PREPARED_PURE_VALUE_NUMBER: out->classes[i] = PPN_CLASS_NUMBER; break;
             case PREPARED_PURE_VALUE_BOOL: out->classes[i] = PPN_CLASS_BOOL; break;
             case PREPARED_PURE_VALUE_PARAMETER: out->classes[i] = PPN_CLASS_KNOWN; break;
-            default: PPN_REFUSE("a typed head with a String or structural parameter");
+            default: PPN_REFUSE("a typed head with a String parameter");
             }
         }
         if (head->checks_return) {
@@ -24496,6 +24476,12 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
             if (code->auxiliary >= program->head_len ||
                 code->operand_count != view->heads[code->auxiliary].arity)
                 PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
+            if (program->heads[code->auxiliary].self_trusted &&
+                !code->structural_arguments_known) {
+                if (c != program->body.first_code)
+                    PPN_REFUSE("a call that checks a structural argument");
+                guards->entry_call = true;
+            }
             out->callee = code->auxiliary;
             out->first_arg = (uint32_t)view->arg_len;
             out->argc = code->operand_count;
@@ -24708,6 +24694,22 @@ static PreparedPureNativeOutcome prepared_pure_run_rulec(
 }
 #endif
 
+/* Whether the arguments of the root's first call meet the callee's
+ * structural parameters, which the register code checks at that call. */
+static bool prepared_pure_native_entry_accepted(
+    CettaPreparedPureProgram *program, Arena *arena) {
+    const PreparedPureCode *call = &program->code[program->body.first_code];
+    const uint32_t *operands = &program->code_operands[call->first_operand];
+    Atom *arguments[PPN_MAX_ARITY];
+    if (call->operand_count > PPN_MAX_ARITY)
+        return false;
+    for (uint32_t i = 0u; i < call->operand_count; i++)
+        arguments[i] = prepared_pure_code_value(program, program->slots, operands[i]);
+    return prepared_pure_structural_arguments_accepted(
+        program, arena, call->auxiliary, arguments, call->operand_count,
+        false, call->discharged);
+}
+
 /* Both the root and a reached tail call enter the same typed image. The
  * input vector belongs to the caller until the result is read back. */
 static PreparedPureNativeOutcome prepared_pure_run_image(
@@ -24726,6 +24728,9 @@ static PreparedPureNativeOutcome prepared_pure_run_image(
                     program->native_guards.heads[i], pair, 2u, &truth))
                 return PREPARED_PURE_NATIVE_NOT_RUN;
     }
+    if (head == PPN_ROOT_ENTRY && program->native_guards.entry_call &&
+        !prepared_pure_native_entry_accepted(program, arena))
+        return PREPARED_PURE_NATIVE_NOT_RUN;
 #ifdef CETTA_PREPARED_RULEC
     /* A prepared RuleC worker implements the original root entry. Reached
      * tails have their own argument vector and typed x86 entry. */

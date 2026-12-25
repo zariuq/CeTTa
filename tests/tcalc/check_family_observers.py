@@ -79,6 +79,7 @@ def modal_questions(evaluate):
     for answer, name in zip(errors, ["NoSuch", "NoSuch", "UnknownSort", "maybe", "dia",
                                      "NoSuch", "NoSuch", "NoSuch"], strict=True):
         assert answer.startswith("(gslt:refused ") and name in answer, answer
+    evaluate.submit("formula", search(maps, f"(modal-at declared {here} yes $record)"), f"(dia {ready})", '("Seed")')
     unreachable, starved = evaluate("modal-open-valid", search(maps, f'(between {here} {unseen})'),
         f'(gslt:search-transform-family {maps} {witness} LNil (rounds 0 0 1))')
     assert unreachable == starved == "(not-yet 1)", (unreachable, starved)
@@ -102,6 +103,12 @@ def modal_questions(evaluate):
     assert "(from-right (negated (from-right bot)))" in current[-1], current[-1]
     [right] = evaluate("modal-other-proof", check(supplier, choice, current[-1]))
     assert right.startswith("(Ok (modal yes "), right
+
+    # The question can be asked again with another name for a bound variable.
+    named = f'(modal-at declared {here} yes (not (is (point "Term" ("Box" (x. ("Ready" x)))))))'
+    [answer] = evaluate("modal-named", search(maps, named))
+    [again] = evaluate("modal-renamed", check(maps, named.replace('(x. ("Ready" x))', '(y. ("Ready" y))'), answer))
+    assert again.startswith("(Ok (modal yes "), again
 
     # Change one citation, sign, comparison point or coverage row.
     full = fixed[2]

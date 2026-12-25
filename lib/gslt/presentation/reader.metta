@@ -67,7 +67,7 @@
 (= (gslt:call-telescopes (LCons (djudgment $name $fields $_arity $_observation) $rest))
    (LCons ($name $fields) (gslt:call-telescopes $rest)))
 
-(= (gslt:declared-types $types (gvalue $items $_exports $_origins $_collections (Notation $marked $sites)) $eqs $rules)
+(= (gslt:declared-types $types (gvalue $items $_exports $_origins $_collections (Notation $marked $sites $_written $_order)) $eqs $rules)
    (let $calls (if (or (gslt:any-decl-calls $eqs) (gslt:any-decl-calls $rules))
                    (gslt:call-telescopes (gslt:items-of-kind judgment $items)) LNil)
      (if (and (== $sites LNil) (== $calls LNil)) $types
@@ -211,11 +211,18 @@
    (let $read (lbnf:read-file $path)
      (case (lbnf:finish-read $read)
        (((LbnfReadValueV1 $binding $origin $document)
-         (let $syntax (gslt:module-syntax $document $category)
+         (let* (((Entry $grammar $start) (gslt:grammar-entry $category $document))
+                ($syntax (gslt:module-syntax $grammar $start)))
            (case $syntax
              (((SyntaxGSLTAdmittedV1 $entry) (Ok $syntax (langdef:load-syntax-gslt-parser $syntax)))
               ($refused (gslt:refused $reason (if (== $tag parser) $refused ($category $refused))))))))
         ($failed (gslt:refused "the module grammar does not read" $failed))))))
+
+; The entry of a category, and rule-texts for a page with its rules as texts
+(= (gslt:grammar-entry $category $document)
+   (if (== (Key $category) (Key rule-texts))
+       (let $grammar (written:text-grammar $document) (Entry $grammar "ModuleFile"))
+       (Entry $document $category)))
 
 (= (gslt:grammar-evict $category)
    (let $_ (collapse
@@ -250,6 +257,21 @@
 (= (gslt:grammar-cached $category $tag $reason)
    (gslt:grammar-cached-at (gslt:grammar-path) $category $tag $reason))
 
+; The grammar itself, (Ok DOCUMENT), kept as long as its file does not change: rules in the notation of a page are read
+; with what it says of rules (written:notation).
+(= (gslt:grammar-document)
+   (let* (($path (gslt:grammar-path)) ($text (fs:read-text $path)))
+     (case (collapse (match &gslt-grammar-cache (note:module-grammar $path $text $kept) $kept))
+       ((($document) (Ok $document))
+        ($none
+          (let $read (lbnf:read-file $path)
+            (case (lbnf:finish-read $read)
+              (((LbnfReadValueV1 $binding $origin $document2)
+                (let* (($_1 (collapse (match &gslt-grammar-cache (note:module-grammar $p $t $d) (remove-atom &gslt-grammar-cache (note:module-grammar $p $t $d)))))
+                       ($_2 (add-atom &gslt-grammar-cache (note:module-grammar $path $text $document2))))
+                  (Ok $document2)))
+               ($failed (gslt:bad "the module grammar does not read" $failed))))))))))
+
 ; the parser of the module format: (gslt:parser PARSER) or the refusal
 (= (gslt:module-parser)
    (case (gslt:grammar-cached "ModuleFile" parser "the module grammar is refused")
@@ -282,11 +304,19 @@
 (= (gslt:readings $reader $lang $type $text)
    (gslt:dedup (gslt:tuple-list (collapse (gslt:read-at $reader $lang $type $text)))))
 
-; a module file parsed and decoded: (gslt:parsed MODULE) or the refusal
-(= (gslt:parse-document-file $parser $path)
+; The tree of a module file, (Ok TREE) or the refusal. If the format does not read it, its rules
+; may be in the notation of the page (written:page).
+; A file that cannot be read gives an Error atom. HE ends every call that
+; holds a bare Error, so quote it inside the refusal.
+(= (gslt:page-tree $parser $path)
    (case (langdef:parse-authored-file $parser $path)
-     (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (gslt:decode-document $tree))
-      ($rejected (gslt:bad "a module that does not parse" ($path $rejected))))))
+     (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (Ok $tree))
+      ((Error $operation $why)
+       (gslt:bad "a module that does not parse" ($path (quote (Error $operation $why)))))
+      ($rejected (written:page $path $rejected)))))
+; a module file parsed and decoded: (gslt:parsed MODULE) or the refusal.
+(= (gslt:parse-document-file $parser $path)
+   (case (gslt:page-tree $parser $path) (((Ok $tree) (gslt:decode-document $tree)) ($bad $bad))))
 (= (gslt:parse-module-file $parser $path)
    (case (gslt:parse-document-file $parser $path)
      (((gslt:parsed-document $module $blocks) (gslt:parsed $module)) ($bad $bad))))
@@ -387,7 +417,7 @@
      (((gvalue (LCons $type (LCons (item $o $label (dterm (grule $message $sort LNil none bare)))
         (LCons (item (origin $i rewrite $rule) $l (drewrite
           (rewrite $rule LNil LNil (apply $message LNil) (apply $root $args) none))) LNil)))
-        $exports $inst $bin (Notation LNil LNil))
+        $exports $inst $bin (Notation LNil LNil $written $order))
        (if (profile:data-message $sort $message $root)
            (case (profile:tree (apply $root $args))
              (((Data $reply $all)
@@ -399,7 +429,7 @@
                  (if (gslt:member $message $names)
                      (gslt:bad "a profile reply contains its request" $message)
                      (gvalue (LCons $type (LCons $get (gslt:append $decls (LCons $send LNil))))
-                       $exports $inst $bin (Notation $names LNil)))))
+                       $exports $inst $bin (Notation $names LNil $written $order)))))
               ($bad $bad)))
            $value))
       ($_ $value))))

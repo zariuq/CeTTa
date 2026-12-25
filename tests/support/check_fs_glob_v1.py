@@ -13,6 +13,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from engine_features import languages
+
 IMPORTS = {
     "petta": "!(import! &self (library fs))\n!(import! &self (library binary))\n",
     "he": "!(import! &self fs)\n!(import! &self binary)\n",
@@ -328,7 +330,7 @@ def main() -> int:
             # Symlink cycle safety check (must terminate cleanly and match CPython)
             py_cycle = glob.glob(str(cycle / "**/leaf"), recursive=True)
 
-            for dialect in args.dialect or ["petta", "he", "prime"]:
+            for dialect in args.dialect or languages(args.binary.resolve()):
                 exprs_abs = (
                     [f"(fs:glob {lit(p)})" for p in default_patterns]
                     + [

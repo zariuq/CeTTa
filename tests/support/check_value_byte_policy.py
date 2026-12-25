@@ -10,6 +10,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools"))
 from value_worker_client import Worker
 from space_service_client import E,MAX_BYTES
+from engine_features import languages
 
 
 def main():
@@ -21,7 +22,8 @@ def main():
     args=p.parse_args();results=[]
     with tempfile.TemporaryDirectory(prefix="value-policy-") as directory:
         root=Path(directory)
-        for language,spelling in [("petta","(library store)"),("prime","store")]:
+        for language in languages(args.cli.resolve(),("petta","prime")):
+            spelling="(library store)" if language=="petta" else "store"
             module=root/(language+".metta")
             module.write_text('!(import! &self '+spelling+')\n(= (policy:run $request) (store:value-byte-limit))\n')
             small=Worker(args.worker.resolve(),module,"policy:run",language=language)

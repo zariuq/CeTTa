@@ -1,0 +1,17 @@
+; Builtins called with too few arguments inside hyperpose, once, let, and
+; control forms yield partial/PeTTa results instead of raising arity errors.
+!(println! (super (collapse (superpose ((pow-math 7) (atom_concat &self _t))))))
+!(println! (once-1 (once (pow-math 7))))
+!(println! (once-2 (once (atom_concat &self _t))))
+!(println! (letted (let $x (pow-math 7) $x)))
+!(println! (letted-2 (let $x (atom_concat &self _t) $x)))
+!(println! (cased (case (pow-math 7) (($y $y)))))
+!(println! (iffed (if (== 1 1) (pow-math 7) no)))
+!(println! (iffed-2 (if (== 1 1) (atom_concat &self _t) no)))
+!(println! (hyper (msort (collapse (hyperpose ((pow-math 7) (atom_concat &self _t)))))))
+!(println! (hyper-once (once (hyperpose ((pow-math 7))))))
+!(println! (hyper-once-2 (once (hyperpose ((atom_concat &self _t))))))
+!(println! (hyper-let (let $x (hyperpose ((atom_concat &self _t))) (got $x))))
+(= (body) (hyperpose ((pow-math 7) (atom_concat &self _t))))
+!(println! (hyper-body (msort (collapse (body)))))
+!(println! (mapped (map-atom (1 2) $x (pow-math $x))))

@@ -1,0 +1,108 @@
+-- Lists that no word closes, and operators that use the separator of a list.
+Module Lists {
+  -- A statement ends in a list, and other operators follow it.
+  Theory Program() {
+    Types { Statement; Expr; Rule; Program; }
+    Terms {
+      One . |- "1" : Expr;
+      Add . a:Expr, b:Expr |- a "+" b : Expr;
+      Pair . a:Expr, b:Expr |- a "," b : Expr;
+      Print . es:Vec(Expr) |- "print" es sep(",") : Statement;
+      Then . a:Statement, b:Statement |- a "then" b : Statement;
+      Entails . as:Vec(Expr), bs:Vec(Expr) |- as sep(",") "|-" bs sep(",") : Rule;
+      Both . a:Rule, b:Rule |- a "&" b : Rule;
+      Program . ss:Vec(Statement) |- ss sep(";") : Program;
+      Later . a:Expr, b:Expr |- a ";" b : Expr;
+      priorities left Add > right Later > right Pair;
+      priorities right Then; priorities right Both;
+    }
+  }
+  -- Every statement can hold others, each with a list of its own.
+  Theory Nested() {
+    Types { Statement; }
+    Terms {
+      Skip . |- "skip" : Statement;
+      Do . ss:Vec(Statement) |- "do" ss sep(",") : Statement;
+      Block . ss:Vec(Statement) |- "{" ss sep(",") "}" : Statement;
+      Then . a:Statement, b:Statement |- a "then" b : Statement;
+      priorities right Then > Do;
+    }
+  }
+  -- The operator begins with a term of its own sort and goes on with the separator of its list.
+  Theory Repeated() {
+    Types { Base; Item; }
+    Terms { Item . |- "i" : Item; Base . |- "b" : Base; With . b:Base, es:HashSet(Item) |- b "," es sep(",") : Base; }
+  }
+  -- An operator that begins with a comma, beside operands with no word between them.
+  Theory Commas() {
+    Types { Term; }
+    Terms {
+      X . |- "x" : Term;
+      Apply . f:Term, a:Term |- f a : Term;
+      Comma . a:Term |- "," a : Term;
+      Pair . a:Term, b:Term |- "pair" a "to" b : Term;
+      priorities left Apply;
+    }
+  }
+  -- One operator ends where the other one goes on, and only one of them does so before a word.
+  Theory Conditions() {
+    Types { Expr; }
+    Terms {
+      X . |- "x" : Expr;
+      Pair . a:Expr, b:Expr |- a "," b : Expr;
+      If . a:Expr, b:Expr |- "if" a "then" b : Expr;
+      IfElse . a:Expr, b:Expr, c:Expr |- "if" a "then" b "else" c : Expr;
+      Call . es:Vec(Expr) |- "f" "(" es sep(",") ")" : Expr;
+      priorities right Pair > If, IfElse;
+    }
+  }
+  -- A list of functions: the separator ends the body of one.
+  Theory Functions() {
+    Types { Expr; Statement; }
+    Terms {
+      Fun . ^x.b:[Expr -> Expr] |- b : Expr;
+      Pair . a:Expr, b:Expr |- a "," b : Expr;
+      Each . fs:Vec(Expr) |- "each" fs sep(",") : Statement;
+      Then . a:Statement, b:Statement |- a "then" b : Statement;
+      priorities right Then;
+    }
+  }
+  -- A list that is written without any word
+  Theory Arguments() {
+    Functions()
+    Types { Arguments; }
+    Terms { Arguments . es:Vec(Expr) |- es sep(",") : Arguments; }
+  }
+  -- A clause begins with the separator of the list that can stand before it.
+  Theory Clauses() {
+    Types { Term; Clause; Statement; }
+    Terms {
+      X . |- "x" : Term;
+      Do . ts:Vec(Term) |- "do" ts sep(",") : Statement;
+      Clause . t:Term |- "," t : Clause;
+      With . s:Statement, c:Clause |- s c : Statement;
+    }
+  }
+  -- The list has no word of its own, so its only member needs brackets if it goes on with the separator.
+  Theory Blocks() {
+    Clauses()
+    Types { Block; }
+    Terms {
+      Skip . |- "skip" : Statement;
+      Block . ss:Vec(Statement) |- ss sep(",") : Block;
+    }
+  }
+  -- Two lists side by side: the members of the first one are closed pieces.
+  Theory Beside() {
+    Types { Expr; Item; Row; }
+    Terms {
+      One . |- "1" : Expr;
+      Not . a:Expr |- "-" a : Expr;
+      Item . |- "i" : Item;
+      Row . as:Vec(Expr), bs:Vec(Expr) |- "row" as sep(",") bs sep(",") : Row;
+      Line . as:Vec(Expr), bs:Vec(Item) |- "line" as sep(",") bs sep(",") : Row;
+      Rows . rs:Vec(Row) |- "[" rs sep(",") "]" : Row;
+    }
+  }
+  theory Program()
+}

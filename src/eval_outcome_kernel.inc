@@ -271,11 +271,11 @@ bool cetta_eval_outcome_kernel_call(CettaLibraryContext *context, Space *space,
     SymbolId id = atom_symbol_current_id(head);
     if (id < g_builtin_syms.lib_outcome_capture || id > g_builtin_syms.lib_outcome_pack) return false;
     if (!(context->session.experiments & CETTA_EXPERIMENT_OUTCOME_KERNEL) ||
-        context->session.speculative) {
+        eval_speculative_active()) {
         /* Admission has not installed an outcome owner. Refuse through the
          * existing native channel without mutating the handle registry. */
         *out = cetta_call_raised(outcome_kernel_diagnostic(arena, head, "Forbidden",
-            context->session.speculative ? "SpeculativeOutcomeBoundary" : "OutcomeKernelNotDeclared"));
+            eval_speculative_active() ? "SpeculativeOutcomeBoundary" : "OutcomeKernelNotDeclared"));
         return true;
     }
     if (id == g_builtin_syms.lib_outcome_capture)

@@ -1,0 +1,81 @@
+true
+ready
+(first-item-now ())
+ready
+(second-item-now ())
+ready
+(neither-item ((done 7)))
+ready
+(first-passes-now ())
+ready
+(another-passes-now ((done 2)))
+ready
+(one-of-them-goes ((done 2)))
+ready
+(others-read-in-vain ((done 1) (done 5)))
+ready
+(branch-without ((done 1) (done 2)))
+ready
+(branch-with ((done 1)))
+ready
+(before-the-second ())
+ready
+(dropped-by-the-first ((done 1)))
+ready
+(in-the-caller ())
+ready
+(in-the-caller-elsewhere ((done 7)))
+ready
+(no-cut-in-the-caller ((done 7)))
+ready
+(after-it-returned ((done 7)))
+ready
+(called-from-another ())
+ready
+(called-from-another-elsewhere ((done (7 8))))
+ready
+(beside-the-call ((done 1)))
+ready
+(written-by-it ((done 1)))
+ready
+(written-by-another ())
+ready
+(no-error-yet ())
+ready
+(no-error-elsewhere ((done 7)))
+ready
+(no-catch ((done 7)))
+ready
+(the-error-itself ())
+ready
+(the-error-elsewhere ((done error)))
+ready
+(failed-by-itself ((done 2)))
+ready
+(an-item-now ())
+ready
+(no-item ((done (7 7))))
+ready
+(a-branch-now ())
+ready
+(no-branch ((done 7)))
+ready
+(first-firing ((done 1)) ((item 2) (item 9)))
+ready
+(first-would-do-now () ((ok 1) (ok 2)))
+ready
+(second-firing ((done 2)) ((item 9) (ok 2)))
+ready
+(refused-then ())
+ready
+(not-listed-then ())
+ready
+(refused-anyway ((done 7)))
+ready
+(first-part-now ())
+ready
+(second-part ((done 2)))
+ready
+(first-answer-now ())
+ready
+(second-answer ((done 2)))

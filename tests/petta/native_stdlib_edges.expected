@@ -35,11 +35,11 @@ true
 abcd
 (x y z)
 true
+true
+true
+false
+true
 false
 false
-false
-false
-false
-false
-false
+true
 (Error (representation_error int) (context (: system (/ term_hash 4)) $V0))

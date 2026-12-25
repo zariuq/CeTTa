@@ -76,7 +76,7 @@ HOL_LIGHT_BRIDGE_SRC = native/hol_light/hol_cetta_module.c native/hol_light/hol_
 $(HOL_LIGHT_BRIDGE_TEST_BIN): tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER) $(TCALC_LINK)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_HOOKS -I. -Inative/hol_light -I$(TCALC_REF_DIR) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=hol_EQ_MP \
-		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(LDFLAGS)
+		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(TCALC_LINK) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-hol-light-bridge
 test-hol-light-bridge: $(HOL_LIGHT_BRIDGE_TEST_BIN)
@@ -86,7 +86,7 @@ $(HOL_LIGHT_BRIDGE_TEST_BIN)-sanitized: tests/hol_light/test_bridge.c tests/hol_
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -DCETTA_TEST_HOOKS -I. -Inative/hol_light -I$(TCALC_REF_DIR) \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=hol_EQ_MP \
 		-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(LDFLAGS)
+		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(TCALC_LINK) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-hol-light-bridge-sanitized
 test-hol-light-bridge-sanitized: $(HOL_LIGHT_BRIDGE_TEST_BIN)-sanitized

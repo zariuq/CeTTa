@@ -31,7 +31,7 @@ def main():
     fragment += ''.join('$(info HelperArtifact ' + name + '=$(' + name + '))\n'
                         '$(info HelperOrigin ' + name + '=$(origin ' + name + '))\n'
                         for name in names)
-    base = dict(BUILD='python', CETTA_TEST_ISOLATED='1', GSLT_SOURCE_LEAN_ONLY_V1='1', ENABLE_SANITIZERS='0',
+    base = dict(BUILD='cpython', CETTA_TEST_ISOLATED='1', GSLT_SOURCE_LEAN_ONLY_V1='1', ENABLE_SANITIZERS='0',
                 SANITIZERS='address,undefined', ENABLE_RUNTIME_STATS='0',
                 ENABLE_PRIME_CAUSAL_RECEIPTS='0', ENABLE_PRIME_NEED_CLOSURE_CAPTURE='0',
                 ENABLE_MANAGED_SYMBOLS='0', ENABLE_SYMBOL_READ_COVERAGE='0')
@@ -83,7 +83,7 @@ def main():
             artifacts = dict(re.findall(r'^HelperArtifact ([A-Z0-9_]+)=(.*)$', result.stdout, re.M))
             origins = dict(re.findall(r'^HelperOrigin ([A-Z0-9_]+)=(.*)$', result.stdout, re.M))
             public = dict(re.findall(r'^PublicArtifact ([A-Z0-9_]+)=(.*)$', result.stdout, re.M))
-            expected_public = 'runtime/cetta-python-runtime-stats' if values['ENABLE_RUNTIME_STATS'] == '1' else 'cetta'
+            expected_public = 'runtime/cetta-cpython-runtime-stats' if values['ENABLE_RUNTIME_STATS'] == '1' else 'cetta'
             if public.get('PUBLIC_BIN') != expected_public:
                 failures.append(lane + '/' + profile + ': public runtime alias changed')
             record = dict(lane=lane, profile=profile, command=command, exit=result.returncode, public=public,

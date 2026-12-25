@@ -707,7 +707,7 @@ static bool cursor_wait_pending(Cursor *c, SpaceReadToken read) {
     SpaceSourceWait wait = {0};
     if (!c->owner->ops->pending_wait ||
             !c->owner->ops->pending_wait(c->base, &wait)) return false;
-    unsigned parked = cetta_shared_transition_park();
+    CettaParkedTransition parked = cetta_shared_transition_park();
     if (wait.wait) wait.wait(wait.context);
     space_source_wait_clear(&wait);
     cetta_shared_transition_resume(parked);

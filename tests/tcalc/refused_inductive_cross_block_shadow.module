@@ -1,0 +1,23 @@
+-- Cross-block inductive shadowing regression control:
+-- splitting Nat and Vec across Nats() and Vecs() must still refuse Cons (Zero : Nat, ...)
+-- consistently with same-block inductive shadowing.
+Module CrossBlockShadow {
+  Theory Nats() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (previous : Nat) : Nat;
+      }
+    }
+  }
+  Theory Vecs() {
+    Nats()
+    Inductives {
+      Vec parameters (A : Type) indices (length : Nat) : Type {
+        Nil () : Vec A Zero;
+        Cons (Zero : Nat, a : A, xs : Vec A Zero) : Vec A (Succ Zero);
+      }
+    }
+  }
+  theory Vecs()
+}

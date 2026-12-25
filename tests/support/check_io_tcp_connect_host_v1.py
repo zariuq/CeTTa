@@ -15,6 +15,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from engine_features import languages
+
 IMPORTS = {
     "petta": (
         "!(import! &self (library io))\n"
@@ -363,7 +365,7 @@ def main() -> int:
         total = 0
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            for dialect in args.dialect or ["petta", "he", "prime"]:
+            for dialect in args.dialect or languages(args.binary.resolve()):
                 got_list = run_dialect(args.binary, dialect, helpers_by_dialect[dialect] + body_stmts, work)
                 if len(got_list) != len(expected):
                     raise SystemExit(

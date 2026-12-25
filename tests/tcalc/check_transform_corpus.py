@@ -8,11 +8,13 @@ from contextlib import nullcontext
 import csv
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 from threading import Lock
+import time
 
 from direct_cases import CASES, GAPS, REFUSALS, TYPED_ENTRIES, Case, composed_numeral
 
@@ -326,8 +328,15 @@ def check_case(options, program, reading, declarations, index, selected):
     reading.result = "replay"
 
 
+# The clients that commit a choice import it.
+CONTROL = "lib_tcalc_control, which only PeTTa has"
+
+
 def compare_logic(options, source, work, reading):
     """Ask the separate logic client the same ground question as the step probe."""
+    if options.language == "he":
+        reading.detail = f"Not compared with the logic client, which imports {CONTROL}."
+        return
     implementation = COMPILER.with_name("tcalc_gslt_logic.metta")
     declaration = '(logic (holds "Yes") (mode "Edge" (in out)) (mode "Path" (in out)) (universal "Forall") (fuel 200))'
     target = json.dumps('"Path"("A", "C")')
@@ -421,18 +430,28 @@ def check_module(options, entry):
     return [classify(reading) for reading in results]
 
 
+# Suites that HE cannot run, and why.
+PETTA_ONLY = dict.fromkeys(
+    ("modules_cek", "modules_choice_point", "modules_dispatch", "modules_logic", "modules_profile", "modules_resolve"),
+    f"its programs import {CONTROL}")
+# Suites that HE runs without some parts: the arguments that leave them out, and why.
+IN_PART = {"outside_oracles": (["--only", "^(?!CallByValue$|ErlangMatch$)"],
+                               f"without CallByValue and ErlangMatch, which import {CONTROL}")}
+
 # Checks that another test or a build target runs.
 ELSEWHERE = {
     "argument_partitions": "check_collection_replacement.py", "family_observers": "check_ind_maps.py",
+    "family_rewriting": "../../Makefile",
     "formation_alternatives": "check_sort_parameters.py", "formation_profiles": "check_logical_framework.py",
     "judgment_collections": "check_computed_judgments.py",
     "judgments_with_proofs": "../../native/tcalc/build.mk", "lean_mmb": "../lean/check_authored.py",
     "micromath_history": "../../native/tcalc/build.mk", "module_inventory": "check_transform_corpus.py",
     "nested_observatory": "../../Makefile", "path_lifting": "check_guarded_images.py",
+    "random_growth": "../../Makefile", "random_questions": "../../native/tcalc/build.mk",
     "reading_images": "check_guarded_images.py", "relation_scopes": "../../native/tcalc/build.mk",
     "schema_transport": "check_sort_parameters.py", "scope_replay": "higher_order/run.sh",
     "signature_transfers": "check_presented_diagrams.py", "sort_formers": "check_argument_maps.py",
-    "transform_corpus": "../../native/tcalc/build.mk",
+    "transform_corpus": "../../native/tcalc/build.mk", "unknown_rests": "../../native/tcalc/build.mk",
 }
 
 
@@ -475,7 +494,7 @@ def authored_commands(options, oslf):
                  "indexed_transitions", "routed_audit", "context_permissions",
                  "non_table_providers", "grouped_dispatch",
                  "proof_schedules", "placements", "silent_schedules",
-                 "layer_laws", "family_laws", "outside_oracles"):
+                 "layer_laws", "family_laws", "outside_oracles", "rule_names", "name_readings"):
         scripts[name] = []
     extras = {name: ["--gslt-source", source]
               for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
@@ -534,25 +553,42 @@ def authored_checks(options, oslf):
     # The reference calculator runs only in the complete mode.
     check_registered({"calculator", *(name for name, cmd, _ in scripts if cmd[0] == sys.executable)})
     # Each suite owns its directory and log. Keep clients of the same
-    # Lean build tree serial, and write the ledger in declaration order.
-    lean = Lock()
+    # Lean build tree serial. The ledger names every suite from the start.
+    lean, writing = Lock(), Lock()
+    he = options.language == "he"
+    rows = {name: [name, "", "", "", "not finished"] for name, _, _ in scripts}
+    limit = [] if options.suite_timeout is None else ["timeout", "-k", "5", str(options.suite_timeout)]
+
+    def write_ledger():
+        with writing, (work / "verdicts.tsv").open("w", newline="") as ledger:
+            record = csv.writer(ledger, delimiter="\t", lineterminator="\n")
+            record.writerow(("suite", "exit_code", "seconds", "calls_in_he", "note"))
+            record.writerows(rows.values())
 
     def run_suite(suite):
         name, cmd, shared = suite
+        if he and name in PETTA_ONLY:
+            rows[name][4] = "not run in HE: " + PETTA_ONLY[name]
+            return write_ledger()
+        extra, part = IN_PART.get(name, ([], "")) if he else ([], "")
+        calls = work / f"{name}.calls"
+        calls.write_text("")
         with lean if shared else nullcontext(), (work / f"{name}.log").open("w") as log:
-            return name, subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+            began = time.monotonic()
+            code = subprocess.run([*limit, *cmd, *extra], stdout=log, stderr=subprocess.STDOUT,
+                                  env={**os.environ, "HE_CALLS": str(calls)}).returncode
+        asked = len(calls.read_text().splitlines()) if he else ""
+        note = (f"stopped after {options.suite_timeout:g} s" if limit and code in (124, 137) else
+                "failed" if code else "asks nothing in HE" if asked == 0 else part)
+        rows[name][1:] = [code, round(time.monotonic() - began), asked, note]
+        write_ledger()
 
-    failed = []
-    with (work / "verdicts.tsv").open("w", newline="") as ledger, ThreadPoolExecutor(options.suite_jobs) as pool:
-        record = csv.writer(ledger, delimiter="\t", lineterminator="\n")
-        record.writerow(("suite", "exit_code"))
-        for name, code in pool.map(run_suite, scripts):
-            record.writerow((name, code))
-            ledger.flush()
-            if code:
-                failed.append(name)
-    print(f"Authored suites {len(scripts) - len(failed)}/{len(scripts)}", *failed)
-    return not failed
+    write_ledger()
+    with ThreadPoolExecutor(options.suite_jobs) as pool:
+        list(pool.map(run_suite, scripts))
+    missing = [f"{name}: {note}" for name, code, _, _, note in rows.values() if code != 0]
+    print(f"Authored suites {len(rows) - len(missing)}/{len(rows)}", *missing, sep="\n")
+    return all(code == 0 or he and name in PETTA_ONLY for name, code, *_ in rows.values())
 
 
 def main():
@@ -570,15 +606,21 @@ def main():
     parser.add_argument("--suite-jobs", type=int, default=1,
                         help="independent authored suites to run concurrently (default 1)")
     parser.add_argument("--timeout", type=float)
+    parser.add_argument("--suite-timeout", type=float, help="stop an authored suite after so many seconds")
+    parser.add_argument("--language", choices=("petta", "he"), default="petta",
+                        help="the dialect that runs the programs (default petta)")
     parser.add_argument("--budget", type=int, default=20000000, help="work allowance per Transform query")
     options = parser.parse_args()
     if options.suite_jobs < 1:
         parser.error("--suite-jobs must be positive")
     options.cetta = options.cetta.resolve(strict=True)
+    if options.language == "he":
+        os.environ["CETTA_ENGINE"], options.cetta = str(options.cetta), FIXTURES / "he_engine.py"
     root = options.gslt_source.resolve(strict=True)
     options.gslt_source = root
     options.work = options.work.resolve()
     options.work.mkdir(exist_ok=True, parents=True)
+    os.environ["HE_CALLS"] = str(options.work / "corpus.calls")
     libraries = [path.resolve(strict=True) for path in options.library]
     if options.authored:
         oslf = next((p for p in libraries if (p / "RegexCore.module").is_file()), None)
@@ -590,7 +632,7 @@ def main():
              for path in sorted(folder.rglob("*.module"))]
     if options.only:
         files = [entry for entry in files if re.search(options.only, entry[0])]
-    if not files:
+    if not files and not options.authored:
         parser.error("no modules selected")
     counts = Counter()
     totals = Counter()

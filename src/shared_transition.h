@@ -21,20 +21,29 @@
  *     every guard it needs before it reads anything, so it observes them at
  *     one instant: pairwise cuts do not suffice once three spaces are read
  *     (MarkedReadCuts).
+ *   - one isolation guard for transactions.  A transaction finds the spaces
+ *     it reads and writes as it runs, so no set of space guards can be taken
+ *     for it in advance: it holds this guard alone from begin to commit, and
+ *     every section that changes a space shares it.  A section that only
+ *     reads never takes it: what a transaction writes stays private until it
+ *     commits.
  *   - leaf locks (CettaLeafLock) for process-global structures that are
  *     monotone or keyed caches: interning, decode caches, program caches.
  *     Presence-only updates need no semantic coordination (CALM); a leaf lock
  *     only makes one physical update indivisible.
  *
  * Lock order, checked on every acquisition inside a concurrent scope:
- *   1. space guards, in ascending key order (keys are unique and never
+ *   1. the world channel, then the isolation guard;
+ *   2. space guards, in ascending key order (keys are unique and never
  *      reused; a space takes its key when initialized);
- *   2. leaf locks, in ascending rank, one per rank at a time; while any leaf
+ *   3. leaf locks, in ascending rank, one per rank at a time; while any leaf
  *      lock is held no space guard may be taken, and a leaf holder never
  *      calls out, evaluates, or enters a foreign runtime;
- *   3. the embedded Prolog engine and every other foreign lock are entered
- *      only while this thread holds no guard and no leaf lock
- *      (cetta_guard_any_held is false).
+ *   4. the embedded Prolog engine and every other foreign lock are entered
+ *      only while this thread holds no space guard and no leaf lock
+ *      (cetta_guard_resource_held is false).  What Prolog calls back may
+ *      need the world channel, so entering the engine takes it first: an
+ *      import or a transaction, which holds it already, may call Prolog.
  *
  * A section whose guard set is found by reading (a space handle read out of
  * a space, an overlay base, module dependencies) takes the guards it knows
@@ -107,6 +116,8 @@ typedef struct {
     bool world;
     /* The section pushed space guards onto the thread's held stack. */
     bool spaces;
+    /* The section holds the isolation guard, counted per thread as well. */
+    bool isolation;
 } CettaGuardSection;
 
 typedef enum {
@@ -132,8 +143,13 @@ void cetta_guard_section_end(CettaGuardSection *section);
 
 /* Whether the calling thread holds `guard` in `mode` or stronger. */
 bool cetta_guard_held(const CettaGuard *guard, CettaGuardMode mode);
-/* Whether the calling thread holds any guard or leaf lock: the condition
- * under which no foreign runtime may be entered. */
+/* Whether `section` itself took `guard`, not a section around it. */
+bool cetta_guard_section_took(const CettaGuardSection *section,
+                              const CettaGuard *guard);
+/* Whether the calling thread holds a space guard or a leaf lock: no foreign
+ * runtime may be entered then. */
+bool cetta_guard_resource_held(void);
+/* Whether it holds any guard at all, the world channel included. */
 bool cetta_guard_any_held(void);
 
 static inline void cetta_guard_section_close(CettaGuardSection *section) {
@@ -142,16 +158,28 @@ static inline void cetta_guard_section_close(CettaGuardSection *section) {
 }
 
 /* The world channel: effects on nothing a space holds (the module registry,
- * files and processes, foreign runtimes, state cells) and the isolation of
- * a transaction's whole run.  Its key precedes every space's, so a section
- * takes it before any space guard.  It serializes world operations among
- * themselves and never a space section. */
+ * files and processes, foreign runtimes, state cells), which a transaction
+ * keeps to itself for its whole run.  Its key precedes every space's, so a
+ * section takes it before any space guard.  It serializes world operations
+ * among themselves and never a space section. */
 extern CettaGuard cetta_world_guard;
 void cetta_world_section_enter(CettaGuardSection *section);
 
 static inline void cetta_world_section_open(CettaGuardSection *section) {
     if (CETTA_COORDINATION_ACTIVE())
         cetta_world_section_enter(section);
+}
+
+/* The isolation guard: CETTA_GUARD_WRITE for a transaction's whole run,
+ * CETTA_GUARD_READ for a section that changes a space.  A section inside one
+ * that holds it only counts. */
+void cetta_isolation_section_enter(CettaGuardSection *section,
+                                   CettaGuardMode mode);
+
+static inline void cetta_isolation_section_open(CettaGuardSection *section,
+                                                CettaGuardMode mode) {
+    if (CETTA_COORDINATION_ACTIVE())
+        cetta_isolation_section_enter(section, mode);
 }
 
 #define CETTA_SCOPED_WORLD(name)                                          \
@@ -181,8 +209,16 @@ static inline void cetta_shared_transition_guard_leave(CettaSharedTransitionGuar
 
 #define CETTA_SCOPED_SHARED_TRANSITION(name) CETTA_SCOPED_WORLD(name)
 
-unsigned cetta_shared_transition_park(void);
-void cetta_shared_transition_resume(unsigned depth);
+/* What a thread gave up to wait: the world channel, and the isolation a
+ * transaction holds with it. */
+typedef struct {
+    unsigned world;
+    unsigned isolation;
+    CettaGuardMode isolation_mode;
+} CettaParkedTransition;
+
+CettaParkedTransition cetta_shared_transition_park(void);
+void cetta_shared_transition_resume(CettaParkedTransition parked);
 
 /* ── Leaf locks ─────────────────────────────────────────────────────────── */
 
@@ -286,6 +322,10 @@ typedef struct {
     uint64_t world_acquisitions;
     uint64_t world_contended;
     uint64_t world_wait_ns;
+    /* The isolation guard's: how often a change waited for a transaction or
+     * a transaction for a change. */
+    uint64_t isolation_contended;
+    uint64_t isolation_wait_ns;
 } CettaGuardStats;
 
 CettaGuardStats cetta_guard_stats_current_thread(void);

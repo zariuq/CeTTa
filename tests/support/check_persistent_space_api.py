@@ -78,7 +78,7 @@ reader = '''
  ($_ (assertEqual (size-atom (collapse (match $s (, (edge alice $x) (edge alice $y)) ($x $y)))) 4))
  ($_ (assertEqual (let (Error $add_call ReadOnlySpace) (catch (add-atom $s (edge alice carol))) refused) refused))
  ($_ (assertEqual (let (Error $remove_call ReadOnlySpace) (catch (remove-atom $s (edge alice bob))) refused) refused)))
- (collapse (let (pat:hit ((pat:row (pat:occurrence $instance $revision $identity) $original $instantiated)) $w)
+ (collapse (let (pat:hit ((pat:atom (pat:occurrence $instance $revision $identity) $original $instantiated)) $w)
                  (pat:query $s match% (edge alice $who))
                  (println! (IDENTITY $identity)))))
 !(println! PUBLIC_SPACE_REOPEN_OK)
@@ -90,7 +90,11 @@ with tempfile.TemporaryDirectory(prefix="cetta-persistent-space-", dir=os.enviro
     assert negative.returncode != 0 and "Assertion failed" in negative.stdout, negative
     refused = root / "language-refusal.metta"
     refused.write_text('!(import! &self store)\n!(store:space-view not-a-live-view "metadata")\n')
-    for language in ("he", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([binary, "--lang", "prime", "-e", "!(+ 1 2)"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    prime_built = "Prime is not built into this binary" not in prime.stderr
+    for language in ("he",) + (("prime",) if prime_built else ()):
         result = subprocess.run([binary, "--lang", language, str(refused)],
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "(StoreRefused space-language)" in result.stdout, result

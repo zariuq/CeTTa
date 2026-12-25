@@ -1,0 +1,22 @@
+true
+true
+(true true true true true)
+(added (3 8 5 plain (pair 1 2)))
+(answered (3 1 2))
+(kept (3 1 2))
+(counted 4)
+(count (1 2 1 2))
+(none (true))
+(some (2))
+(apart (2 4))
+(taken ((1 2) (3 4)))
+true
+true
+true
+(joined (a b c))
+true
+true
+(values ((+ 1 2) (twice 4)))
+(value ((+ 1 2) (twice 4)))
+(true true)
+(stored (7 6))

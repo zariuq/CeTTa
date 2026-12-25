@@ -17,6 +17,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from engine_features import languages
+
 IMPORTS = {
     "petta": (
         "!(import! &self (library fs))\n"
@@ -290,7 +292,7 @@ def main() -> int:
     parser.add_argument("binary", type=Path)
     parser.add_argument("--dialect", action="append", choices=sorted(IMPORTS))
     args = parser.parse_args()
-    dialects = args.dialect or ["petta", "he", "prime"]
+    dialects = args.dialect or languages(args.binary.resolve())
 
     failures = []
     total = 0
@@ -574,8 +576,14 @@ def main() -> int:
             blocks.append(let_chain(dialect, x_bindings, "()"))
             expected.extend(x_expected)
 
-            # Non-root fchown EPERM check (when not running as root)
-            if uid != 0:
+            # A file given away without the right to do so: EPERM, or EINVAL
+            # in a user namespace that has no uid 0; CPython meets the same.
+            try:
+                os.chown(d / "reg.txt", 0, 0)
+                give_away_errno = 0
+            except OSError as exc:
+                give_away_errno = exc.errno
+            if give_away_errno:
                 blocks.append(
                     let_chain(
                         dialect,
@@ -587,7 +595,8 @@ def main() -> int:
                         "()",
                     )
                 )
-                expected.append(("set-owner (0, 0) as non-root -> EPERM", ("fail-errno", "set-owner", errno.EPERM)))
+                expected.append(("set-owner (0, 0) as non-root matches host errno",
+                                 ("fail-errno", "set-owner", give_away_errno)))
 
             got_list = run_prog(binary=args.binary, dialect=dialect, code="".join(blocks), cwd=d, work=root, tag="all")
             if len(got_list) != len(expected):

@@ -131,8 +131,10 @@ EXPECTED = {
  # HE switches a case whose key has no answers on Empty, which $other meets
  # (Rust HE 0.2.10); PeTTa's case takes only a written Empty arm.
  'key-binding': {'petta': '((Pair hit a))\n()\n', 'he': '[((Pair hit a))]\n[(wrong)]\n'},
+ # A list pattern in PeTTa; in HE cons is a symbol like any other, so the
+ # pattern meets only an expression that begins with it.
  'cons': {'petta': '((Pair 1 $V0))\n((Pair 1 (2 3)))\n((Pair 1 ()) (Pair 1 (2 3)))\n',
-          'he': '[((Pair 1 $V0))]\n[((Pair 1 (2 3)))]\n[((Pair 1 ()) (Pair 1 (2 3)))]\n'},
+          'he': '[((Pair 1 $V0))]\n[(no)]\n[((Pair 1 ()) (Pair 1 (2 3)))]\n'},
  'opaque-argument': {'petta': '(Pair 7 (cons first $V0))\n'},
  'opaque-wide': {'petta': 'right\n'}}
 

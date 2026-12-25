@@ -24,6 +24,8 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
 void state_cell_image_retain(StateCellImage *image);
 void state_cell_image_release(StateCellImage *image);
 size_t state_cell_image_bytes(const StateCellImage *image);
+/* No other image ever has this number; 0 of no image. */
+uint64_t state_cell_image_number(const StateCellImage *image);
 /* Only while the caller owns an image snapshot/lease. This does not retain
  * the image or turn its Arena's name into a storage ownership reference. */
 const Arena *state_cell_image_syntax(const StateCellImage *image);

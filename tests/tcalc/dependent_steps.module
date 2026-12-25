@@ -1,0 +1,25 @@
+-- A step below the binder of an operation. In Close the sort of the body
+-- depends on the bound number.
+Module DependentSteps {
+  Theory Base() {
+    Types { Term; }
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      Vector parameters () indices (n : Nat) : Type {
+        Nil () : Vector Zero;
+        Make (n : Nat) : Vector n;
+        Made (n : Nat) : Vector n;
+      }
+    }
+    Operations {
+      Close (body : [n : Nat] Vector n) : Nat;
+      Shut (body : [n : Nat] Nat) : Nat;
+    }
+    Rewrites {
+      Next . |- "Zero" ~> "Succ"("Zero");
+      Finish . n:Nat |- "Make"(n) ~> "Made"(n);
+    }
+  }
+  Theory Simple() { Base() Rewrites { Go . | p ~> q |- "Shut"(^n.p) ~> "Shut"(^n.q); } }
+  Theory Dependent() { Base() Rewrites { Go . | p ~> q |- "Close"(^n.p) ~> "Close"(^n.q); } }
+}

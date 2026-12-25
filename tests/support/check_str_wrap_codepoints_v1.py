@@ -30,6 +30,8 @@ import textwrap
 import time
 from pathlib import Path
 
+from engine_features import languages
+
 IMPORTS = {
     "petta": (
         "!(import! &self (library str))\n"
@@ -351,10 +353,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="cetta_wrap_check_") as td:
         work = Path(td)
 
-        # 1. Fixture + corner cases across all 3 dialects (petta, he, prime)
+        # 1. Fixture and corner cases in every language the engine has
         fixture_cases = [(t, w, 8) for t in FIXTURE_TEXTS for w in (1, 4, 8)]
         core_cases = fixture_cases + CORNER_CASES
-        for dialect in ("petta", "he", "prime"):
+        for dialect in languages(binary):
             got_list, ms = run_batch_in_cetta(binary, dialect, core_cases, work, "core")
             for (t, w, ts), got in zip(core_cases, got_list):
                 checks += 1

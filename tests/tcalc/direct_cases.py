@@ -583,8 +583,8 @@ CASES = {
     "fixtures/modules/cek/NonDescendingRequest": Case(
         "Again", '(prove "Term" ("Wrap" ("Ok")) ~> ("Ok"))', negative_only=True),
     "fixtures/modules/refused_unbound": Case(
-        "next-any", '(prove "Node" ("n:next" ("n:a")) ~> ((Free "Node") "w"))',
-        refused='(prove "Node" ("n:next" ("n:a")) ~> ((Free "Node") "z"))'),
+        "next-any", '(prove "Node" ("n:next" ("n:a")) ~> ("n:next" ((Free "Node") "z")))',
+        refused='(prove "Node" ("n:a") ~> ((Free "Node") "w"))'),
     "fixtures/internal_conversion": Case(
         "Plain", '(prove "Term" ("Literal") ~> ("Done"))',
         refused='(prove "Term" ("Ask") ~> ("Done"))', citations=("Plain", "Fire")),

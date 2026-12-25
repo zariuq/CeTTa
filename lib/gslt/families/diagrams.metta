@@ -1,7 +1,7 @@
 (= (ind:fields $tag $term)
    (if (and (== (get-metatype $term) Expression) (not (== $term ())))
        (let ($head $tail) (decons-atom $term)
-         (if (gslt:same $tag $head) (Ok (gslt:tuple-list $tail))
+         (if (gslt:same $tag $head) (Ok (ast:tuple->list $tail))
              (gslt:refused "unexpected diagram field" ($tag $term))))
        (gslt:refused "expected a diagram field" ($tag $term))))
 
@@ -550,7 +550,7 @@
 
 (: gslt:check-transform-cone (-> %Undefined% %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-cone $input $library $work)
-   (case (ind:prepare $input $library $work)
+   (case (ind:prepare (gslt:given-data $input) $library $work)
      (((Cocone (proved-index $scope) $tip $objects $edges $legs) (Ok (index-cone $scope $tip)))
       ((Cocone $scope $tip $objects $edges $legs) (Ok (syntax-action $scope $tip)))
       ($bad $bad))))
@@ -759,7 +759,7 @@
 (= (ind:local $map $question $stage $probe $proof $library $work)
    (case (gslt:at-probe $probe $work)
      (((Ok $budget $mode)
-       (ind:send $map $question $stage $probe $proof $library $work (gslt:stage-profile $budget $mode)))
+       (ind:send $map $question $stage $probe (gslt:given-data $proof) $library $work (gslt:stage-profile $budget $mode)))
       ($bad $bad))))
 
 ; Source and destination can choose different internal readings.
@@ -779,7 +779,7 @@
 ; Its recorded probe must be the one selected by the source diagram.
 (: gslt:transport-transform-image (-> %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:transport-transform-image $map $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((found (probe-at 0 $used) $question $probe $proof)
        (case $question
          (((between $x $y) (ind:from-image $map $question $used $probe $proof $library $work))
@@ -990,7 +990,7 @@
       ((judgment-at (at $a $j)) True)
       ((sequent-at $given $claim) (seq:question $given $claim))
       ((modal-question $frames (at $_ $_2 $_3) $sign $formula)
-       (and (view:frames $frames) (and (or (== $sign yes) (== $sign no)) (gslt:closed-data $formula))))
+       (and (view:frames $frames) (and (or (== $sign yes) (== $sign no)) (modal:closed-formula $formula))))
       ((observe $frames $mode (at $a $t $x) (at $b $u $y)) (and (view:frames $frames) (view:mode $mode)))
       ((cover $frames $reading $stage $points) (and (view:frames $frames) (gslt:stage-reading $reading)))
       ($other False))))
@@ -1376,7 +1376,7 @@
 
 (: gslt:check-transform-family (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-family $input $question $receipt $library $work)
-   (case (ind:problem $input $question $library)
+   (case (ind:problem (gslt:given-data $input) $question $library)
      (((Ok $listing $producer (Needs $step $beh $cov))
        (case (ind:certify-family $listing (Needs $step $beh $cov) $library $work)
          (((Ok $checks) (ind:check-family $producer $checks $question $receipt $library $work))
@@ -1422,9 +1422,39 @@
           ($bad $bad))))
       ($bad $bad))))
 
+; Whether an answer repeats the question, up to names of bound variables. A
+; formula can hold and, or and not, which are operations of HE. A part that
+; holds one is taken apart and compared, not evaluated.
+(: ind:repeats (-> Atom Atom Bool))
+(= (ind:repeats $a $b)
+   (case (gslt:given-data ("both" $a $b))
+     (((gslt:refused $_ $_2)
+       (if (and (== (get-metatype $a) Expression) (== (get-metatype $b) Expression))
+           (if (== (size-atom $a) (size-atom $b)) (ind:repeats-fields $a $b) False)
+           False))
+      ($_3 (gslt:alpha-eq $a $b)))))
+(: ind:repeats-fields (-> Atom Atom Bool))
+(= (ind:repeats-fields $a $b)
+   (if (== (size-atom $a) 0) True
+       (let* ((($x $xs) (decons-atom $a))
+              (($y $ys) (decons-atom $b)))
+         (if (ind:repeats $x $y) (ind:repeats-fields $xs $ys) False))))
+
+; A family answer before its first use, with the question that was asked in
+; the place of the one that it repeats.
+(: ind:given-answer (-> Atom Atom %Undefined%))
+(= (ind:given-answer $question $receipt)
+   (case (gslt:as-data $receipt)
+     (((found $at $asked $instance $records)
+       (case (gslt:given-data ("parts" $at $instance $records))
+         (((gslt:refused $why $where) (gslt:refused $why $where))
+          ($_ (let $repeated (if (ind:repeats $asked $question) $question (gslt:given-data $asked))
+                (found $at $repeated $instance $records))))))
+      ($_2 (gslt:given-data $receipt)))))
+
 (: ind:check-family (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (ind:check-family $listing (FamilyChecks $check-steps $known) $question $receipt $library $work)
-   (case $receipt
+   (case (ind:given-answer $question $receipt)
      (((found (probe-at $rank $used) $asked (instance $i $depth $map) $records)
        (if (gslt:alpha-eq $asked $question)
            (case (gslt:listed-probe (with-argument ind:sample $listing) $rank (instance $i $depth $map))
@@ -1960,6 +1990,6 @@
 ; Replay receives the shape independently of the proposed routes.
 (: gslt:check-transform-cone (-> %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-cone $shape $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((found $cone) (gslt:check-transform-cone (ind:attach $shape $cone) $library $work))
       ($bad (gslt:refused "expected a cone witness" $bad)))))

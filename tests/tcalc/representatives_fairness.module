@@ -1,0 +1,20 @@
+-- Minimal three-stage progression for testing search fairness of (representatives ...).
+Module RepresentativesFairness {
+  Theory Quiet() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+    }
+  }
+  Theory Mid() {
+    Quiet()
+    Rewrites { Step1 . |- "A"() ~> "B"(); }
+  }
+  Theory Goal() {
+    Mid()
+    Rewrites { Step2 . |- "B"() ~> "C"(); }
+  }
+  theory Quiet()
+}

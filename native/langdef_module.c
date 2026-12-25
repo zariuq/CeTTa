@@ -83,6 +83,8 @@
 #define DETERMINISTIC_EQUATION_HANDLE_KIND \
     "cetta.deterministic-equations.v1"
 #define LANGDEF_MINIMUM_WORK_LIMIT UINT64_C(4000000)
+/* The nodes of a grammar that may be decoded, checked and compiled. */
+#define LANGDEF_GRAMMAR_WORK_LIMIT UINT32_C(16000000)
 #define LANGDEF_WORK_PER_SOURCE_BYTE UINT64_C(64)
 #define LANGDEF_DEFAULT_REPLAY_DEPTH 4096u
 #define LANGDEF_DEFAULT_RESULT_LIMIT 65536u
@@ -322,6 +324,33 @@ static bool authored_parser_instance_predictive(const CettaParserInstanceV1 *ins
         instance->owner->predictive.status == CETTA_LP_NATIVE_PREDICTIVE_ELIGIBLE;
 }
 
+/* The names a grammar gives its states, productions and terminals. The tokens of
+ * a tokenized grammar extend the pack; what has no name keeps its number. */
+static Atom *authored_parser_state_name(Arena *arena, const CettaAuthoredParserV1 *owner, uint32_t id) {
+    const PPNativeV1ForestExtension *tokens = &owner->compiled.token_bindings.extension;
+    if (id < owner->compiled.pack.state_len) return atom_deep_copy(arena, owner->compiled.pack.states[id].identity);
+    for (uint32_t i = 0u; i < tokens->state_len; ++i)
+        if (tokens->states[i].state_id == id) return atom_deep_copy(arena, tokens->states[i].identity);
+    return atom_int(arena, id);
+}
+
+static Atom *authored_parser_production_name(Arena *arena, const CettaAuthoredParserV1 *owner, uint32_t id) {
+    const PPNativeV1ForestExtension *tokens = &owner->compiled.token_bindings.extension;
+    if (id < owner->compiled.pack.production_len)
+        return atom_deep_copy(arena, owner->compiled.pack.productions[id].identity);
+    for (uint32_t i = 0u; i < tokens->production_len; ++i)
+        if (tokens->productions[i].production_id == id) return atom_deep_copy(arena, tokens->productions[i].identity);
+    return atom_int(arena, id);
+}
+
+static Atom *authored_parser_terminal_name(Arena *arena, const CettaAuthoredParserV1 *owner, uint32_t id) {
+    const PPNativeV1ForestExtension *tokens = &owner->compiled.token_bindings.extension;
+    if (id < owner->compiled.pack.terminal_len) return atom_deep_copy(arena, owner->compiled.pack.terminals[id].identity);
+    for (uint32_t i = 0u; i < tokens->terminal_len; ++i)
+        if (tokens->terminals[i].terminal_id == id) return atom_deep_copy(arena, tokens->terminals[i].identity);
+    return atom_int(arena, id);
+}
+
 static Atom *authored_parser_predictive_witness(Arena *arena, const CettaAuthoredParserV1 *owner) {
     if (!owner->predictive_ready) return atom_symbol(arena, "ParserLegacyGeneralProgramV1");
     const CettaLpNativePredictiveProgram *program = &owner->predictive;
@@ -331,14 +360,16 @@ static Atom *authored_parser_predictive_witness(Arena *arena, const CettaAuthore
         Atom **items = arena_alloc(arena, (size_t)program->cycle_len * sizeof(*items));
         if (!items) return NULL;
         for (uint32_t i = 0u; i < program->cycle_len; ++i)
-            items[i] = atom_int(arena, program->cycle_productions[i]);
-        Atom *args[] = {atom_int(arena, program->conflict_nonterminal),
+            items[i] = authored_parser_production_name(arena, owner, program->cycle_productions[i]);
+        Atom *args[] = {authored_parser_state_name(arena, owner, program->conflict_nonterminal),
             atom_expr(arena, items, program->cycle_len)};
         return langdef_expr(arena, "ParserZeroProgressCycleV1", args, 2u);
     }
-    Atom *args[] = {atom_int(arena, program->conflict_nonterminal),
-        atom_int(arena, program->conflict_productions[0]), atom_int(arena, program->conflict_productions[1]),
-        atom_int(arena, program->conflict_terminals[0]), atom_int(arena, program->conflict_terminals[1]),
+    Atom *args[] = {authored_parser_state_name(arena, owner, program->conflict_nonterminal),
+        authored_parser_production_name(arena, owner, program->conflict_productions[0]),
+        authored_parser_production_name(arena, owner, program->conflict_productions[1]),
+        authored_parser_terminal_name(arena, owner, program->conflict_terminals[0]),
+        authored_parser_terminal_name(arena, owner, program->conflict_terminals[1]),
         atom_int(arena, program->conflict_scalar)};
     return langdef_expr(arena, "ParserSelectConflictV1", args, 6u);
 }
@@ -546,7 +577,7 @@ static bool authored_parser_resource_decode(
     if (error && error_size > 0u)
         error[0] = '\0';
     if (!cetta_language_def_core_v1_decode(
-            &resource->language, &resource->wire, 500000u,
+            &resource->language, &resource->wire, LANGDEF_GRAMMAR_WORK_LIMIT,
             &core_status, error, error_size) ||
         core_status != CETTA_LD_CORE_V1_OK) {
         if (error && error_size > 0u && error[0] == '\0') {
@@ -559,7 +590,7 @@ static bool authored_parser_resource_decode(
     if (error && error_size > 0u)
         error[0] = '\0';
     if (!cetta_ld_parser_profile_v1_decode(
-            &resource->profile, &resource->profile_document, 100000u,
+            &resource->profile, &resource->profile_document, LANGDEF_GRAMMAR_WORK_LIMIT,
             &parser_status, error, error_size) ||
         parser_status != CETTA_LD_PARSER_PACK_V1_OK) {
         if (error && error_size > 0u && error[0] == '\0') {
@@ -582,7 +613,7 @@ static bool authored_parser_build_predictive(
         PPNativeV1PreparedView view;
         ok = ppnative_v1_prepared_immutable_view(&resource->prepared, &view) &&
             cetta_lp_native_predictive_build(view.gll, view.terminal_plan->terminals,
-                view.terminal_plan->len, false, UINT32_MAX, &resource->predictive, error, error_size);
+                view.terminal_plan->len, false, UINT32_MAX, UINT32_MAX, &resource->predictive, error, error_size);
     }
     resource->predictive_ready = ok;
     return ok;
@@ -597,7 +628,7 @@ static bool authored_parser_resource_finish(
     if (!cetta_language_def_parser_pack_v1_compile(
             &resource->compiled, &resource->language,
             resource->wire.authority_sha256, &resource->profile,
-            2000000u, &parser_status, error, error_size) ||
+            LANGDEF_GRAMMAR_WORK_LIMIT, &parser_status, error, error_size) ||
         parser_status != CETTA_LD_PARSER_PACK_V1_OK) {
         if (error && error_size > 0u && error[0] == '\0') {
             (void)snprintf(
@@ -610,7 +641,7 @@ static bool authored_parser_resource_finish(
         error[0] = '\0';
     if (!(resource->compiled.tokenized ?
         cetta_parser_token_runtime_v1_prepare(&resource->token_runtime,
-            &resource->compiled, resource->profile.tokens, 2000000u, error, error_size)
+            &resource->compiled, resource->profile.tokens, LANGDEF_GRAMMAR_WORK_LIMIT, error, error_size)
         : ppnative_v1_prepare(
             &resource->prepared, &resource->compiled.pack,
             resource->compiled.start_state, error, error_size))) {
@@ -1013,7 +1044,7 @@ static bool authored_parser_structured_value_decode_language(
     CettaOperationalLanguageDefV1 *out, Atom *value,
     char *error, size_t error_size) {
     AuthoredParserStructuredValueContext context = {
-        .remaining_work = 500000u,
+        .remaining_work = LANGDEF_GRAMMAR_WORK_LIMIT,
         .error = error,
         .error_size = error_size,
     };
@@ -1042,7 +1073,7 @@ static bool authored_parser_structured_value_decode_document(
     CettaOpLangV1Document *out, Atom *value,
     char *error, size_t error_size) {
     AuthoredParserStructuredValueContext context = {
-        .remaining_work = 200000u,
+        .remaining_work = LANGDEF_GRAMMAR_WORK_LIMIT,
         .error = error,
         .error_size = error_size,
     };
@@ -1129,7 +1160,7 @@ static bool syntax_gslt_admission_v1(
             &resource->profile_document, profile, error, error_size) &&
         authored_parser_resource_decode(resource, error, error_size) &&
         cetta_language_def_parser_pack_v1_validate_structure(
-            &resource->language, &resource->profile, 2000000u, &status, error, error_size);
+            &resource->language, &resource->profile, LANGDEF_GRAMMAR_WORK_LIMIT, &status, error, error_size);
     authored_parser_resource_free(resource);
     return ok;
 }
@@ -1379,7 +1410,7 @@ static CettaAuthoredParserV1 *authored_parser_restore_bytes(
         if (!ppabi_v1_pack_check_storage(&resource->compiled.pack, error, error_size) ||
             !authored_parser_stored_grammar_matches(&resource->compiled, &snapshot.gll, error, error_size) ||
             !cetta_language_def_parser_pack_v1_validate_structure(&resource->language, &resource->profile,
-                2000000u, &parser_status, error, error_size) ||
+                LANGDEF_GRAMMAR_WORK_LIMIT, &parser_status, error, error_size) ||
             !cetta_lp_native_slr_program_validate(&snapshot.slr, error, error_size) ||
             (resource->compiled.tokenized && !rsdfa_v1_program_validate(&snapshot.dfa, error, error_size))) goto failed;
         if (resource->syntax_value) {
@@ -4090,16 +4121,19 @@ static bool authored_parser_selection_build(
 
 /* A consumer observes the parse while the replayed values are still owned
  * by the parse result. Its own result is published in place of the
- * observation, so a native composition never copies the borrowed values. */
+ * observation, so a native composition never copies the borrowed values.
+ * With SHARING the result is (ParserSharedV1 RESULT PARTS MORE), where
+ * RESULT has the trees of the text and PARTS those of each part. */
 static Atom *authored_parser_parse_values(
     const CettaAuthoredParserV1 *resource,
     bool predictive,
     const uint8_t *bytes, size_t len, uint32_t forest_item_limit,
-    bool include_forest, Atom *selection_descriptor, Arena *arena,
+    bool include_forest, Atom *selection_descriptor, CettaParserSharingV1 *sharing, Arena *arena,
     CettaLangdefParseConsumerV1 consume, void *consume_context) {
     PPNativeV1Result parsed;
     CettaParserTokenScanV1 scan;
     Atom *result = NULL;
+    Atom *parts = NULL;
     char error[512] = {0};
     AuthoredParserFamilySelection selection_plan = {0};
     PPNativeV1FamilySelection selection = {
@@ -4190,6 +4224,9 @@ static Atom *authored_parser_parse_values(
             executed = ppnative_v1_finish_values_selected(&parsed, &resource->compiled.pack, NULL,
                 replay_depth, result_limit, selected, error, sizeof(error));
         }
+    } else if (sharing && resource->compiled.tokenized) {
+        executed = cetta_parser_token_runtime_v1_parse_values_shared(&resource->token_runtime,
+            &scan, work_limit, replay_depth, result_limit, sharing, &parsed, error, sizeof(error));
     } else {
         executed = resource->compiled.tokenized
           ? cetta_parser_token_runtime_v1_parse_values_selected(&resource->token_runtime,
@@ -4224,16 +4261,25 @@ static Atom *authored_parser_parse_values(
                         atom_string(arena, selection_plan.detail)};
         result = langdef_expr(arena, "ParserSelectionObligationV1", args, 2u);
     } else {
-        Atom **values = parsed.semantic_result_len
-            ? arena_alloc(arena, sizeof(*values) * parsed.semantic_result_len) : NULL;
-        if (parsed.semantic_result_len && !values) goto failed;
-        for (uint32_t i = 0u; i < parsed.semantic_result_len; ++i) {
+        uint32_t value_len = parsed.semantic_result_len, part = 0u;
+        uint32_t part_len = sharing ? sharing->part_len : 0u;
+        if (sharing && !part_len && value_len > sharing->most) {
+            value_len = sharing->most;
+            sharing->more = true;
+        }
+        Atom **values = value_len ? arena_alloc(arena, sizeof(*values) * value_len) : NULL;
+        if (value_len && !values) goto failed;
+        for (uint32_t i = 0u; i < value_len; ++i) {
             Atom *value = NULL;
             if (!langdef_result_value(parsed.semantic_results[i], &value)) goto failed;
+            while (part_len && i >= sharing->parts[part].end) ++part;
             if (resource->compiled.tokenized) {
                 CettaParserTokenAstOutcomeV1 outcome;
+                CettaLdTextV1 category = resource->profile.start_sort;
+                if (part) category = (CettaLdTextV1){.bytes = (uint8_t *)sharing->parts[part].category,
+                                                     .len = (uint32_t)strlen(sharing->parts[part].category)};
                 if (!cetta_parser_token_ast_v1_project_owned_outcome(arena, resource->profile.tokens,
-                        &resource->profile.start_sort, &scan.source.view, value,
+                        &category, &scan.source.view, value,
                         replay_depth, work_limit, &values[i], &outcome, error, sizeof(error))) {
                     if (outcome == CETTA_PARSER_TOKEN_AST_INCOMPLETE_V1) {
                         Atom *args[] = {atom_int(arena, parsed.forest.farthest_scalar),
@@ -4246,9 +4292,19 @@ static Atom *authored_parser_parse_values(
             } else values[i] = consume ? value : atom_deep_copy(arena, value);
             if (!values[i]) goto failed;
         }
+        if (part_len) {
+            Atom **shared = part_len > 1u ? arena_alloc(arena, sizeof(*shared) * (part_len - 1u)) : NULL;
+            if (part_len > 1u && !shared) goto failed;
+            for (uint32_t i = 1u; i < part_len; ++i) {
+                uint32_t begin = sharing->parts[i - 1u].end;
+                shared[i - 1u] = atom_expr(arena, values + begin, sharing->parts[i].end - begin);
+            }
+            parts = atom_expr(arena, shared, part_len - 1u);
+            value_len = sharing->parts[0].end;
+        }
         Atom *span_args[] = {atom_int(arena, 0), atom_int(arena, len),
             atom_int(arena, 0), atom_int(arena, parsed.forest.scalar_len)};
-        Atom *args[] = {atom_expr(arena, values, parsed.semantic_result_len),
+        Atom *args[] = {atom_expr(arena, values, value_len),
             langdef_expr(arena, "ParserSpanV1", span_args, 4u)};
         result = langdef_expr(arena, "ParserAcceptedV1", args, 2u);
     }
@@ -4280,6 +4336,10 @@ failed:
 done:
     if (consume && result)
         result = consume(consume_context, arena, result);
+    if (sharing && result) {
+        Atom *args[] = {result, parts ? parts : atom_expr(arena, NULL, 0u), atom_bool(arena, sharing->more)};
+        result = langdef_expr(arena, "ParserSharedV1", args, 3u);
+    }
     authored_parser_selection_free(&selection_plan);
     cetta_parser_token_scan_v1_free(&scan);
     ppnative_v1_result_free(&parsed);
@@ -4347,7 +4407,7 @@ Atom *cetta_langdef_baked_parse_consume_v1(
     CettaParserInstanceV1 *instance = authored_parser_library_instance(ctx, name, error, error_size);
     if (!instance) return NULL;
     return authored_parser_parse_values(instance->owner, authored_parser_instance_predictive(instance),
-        bytes, len, UINT32_MAX, include_forest, selection, arena, consume, consume_context);
+        bytes, len, UINT32_MAX, include_forest, selection, NULL, arena, consume, consume_context);
 }
 
 static Atom *authored_parser_parse_bytes(
@@ -7940,6 +8000,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         atom_is_symbol(head, "__cetta_lib_parser_parse_text_selected") ||
         atom_is_symbol(head, "__cetta_lib_parser_parse_text_forest") ||
         atom_is_symbol(head, "__cetta_lib_parser_parse_text_forest_selected") ||
+        atom_is_symbol(head, "__cetta_lib_parser_parse_text_shared") ||
         atom_is_symbol(head, "__cetta_lib_parser_parse_file")) {
         uint64_t id;
         CettaAuthoredParserV1 *resource;
@@ -7951,8 +8012,10 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         bool selected = selected_view || atom_is_symbol(head, "__cetta_lib_parser_parse_text_forest_selected");
         bool with_forest = !selected_view && (selected || atom_is_symbol(head, "__cetta_lib_parser_parse_text_forest"));
         bool file = atom_is_symbol(head, "__cetta_lib_parser_parse_file");
+        bool shared = atom_is_symbol(head, "__cetta_lib_parser_parse_text_shared");
         uint32_t forest_limit = selected_view ? UINT32_MAX : 0u;
-        if (nargs != (selected_view ? 3u : selected ? 4u : with_forest ? 3u : 2u) ||
+        CettaParserSharingV1 sharing = {0};
+        if (nargs != (selected_view ? 3u : selected || shared ? 4u : with_forest ? 3u : 2u) ||
             !cetta_native_handle_arg(args[0], AUTHORED_PARSER_HANDLE_KIND, &id) ||
             !(resource = authored_parser_resource_get(ctx, id)) ||
             !(file ? cetta_langdef_text_arg(args[1], &input) :
@@ -7970,6 +8033,23 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
             }
             forest_limit = allowance->ground.ival ? (uint32_t)allowance->ground.ival : UINT32_MAX;
         }
+        if (shared) {
+            Atom *names = args[2], *most = args[3];
+            bool good = names && names->kind == ATOM_EXPR && most && most->kind == ATOM_GROUNDED &&
+                most->ground.gkind == GV_INT && most->ground.ival >= 0 && (uint64_t)most->ground.ival <= UINT32_MAX;
+            const char **texts = good ? arena_alloc(arena, ((size_t)names->expr.len + 1u) * sizeof(*texts)) : NULL;
+            for (uint32_t i = 0u; texts && good && i < names->expr.len; ++i) {
+                Atom *name = names->expr.elems[i];
+                good = name->kind == ATOM_GROUNDED && name->ground.gkind == GV_STRING;
+                if (good) texts[i] = name->ground.sval;
+            }
+            if (!good || !texts) {
+                Atom *args[] = {atom_string(arena, "expected the names of the categories to share and how many trees of each part")};
+                return langdef_expr(arena, "ParserFailureV1", args, 1u);
+            }
+            sharing = (CettaParserSharingV1){.names = texts, .name_len = (uint32_t)names->expr.len,
+                                             .most = (uint32_t)most->ground.ival};
+        }
         bytes = (const uint8_t *)input;
         len = !file && args[1]->kind == ATOM_GROUNDED ? atom_string_len(args[1]) : strlen(input);
         if (file) {
@@ -7982,7 +8062,8 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         CettaParserInstanceV1 *instance = cetta_native_handle_get(ctx, AUTHORED_PARSER_HANDLE_KIND, id);
         Atom *result = authored_parser_parse_values(resource,
             authored_parser_instance_predictive(instance), bytes, len, forest_limit,
-            with_forest, selected ? args[2] : NULL, arena, NULL, NULL);
+            with_forest, selected ? args[2] : NULL, shared ? &sharing : NULL, arena, NULL, NULL);
+        cetta_parser_sharing_v1_free(&sharing);
         free(owned_bytes);
         return result;
     }

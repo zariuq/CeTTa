@@ -28,6 +28,8 @@ import sys
 import tempfile
 import time
 
+from engine_features import languages
+
 LANES = (("he", "extended"), ("he", "he-compat"), ("he", "he-dtt"),
          ("petta", "extended"), ("prime", None))
 
@@ -232,8 +234,9 @@ def check_he_arguments(binary, work, failures):
 def main():
     binary = os.path.abspath(sys.argv[1])
     failures, checked = [], 0
+    lanes = [lane for lane in LANES if lane[0] in languages(binary)]
     with tempfile.TemporaryDirectory(prefix="system-host-") as work:
-        for lane in LANES:
+        for lane in lanes:
             try:
                 checked += check(binary, lane, work, failures)
             except (AssertionError, subprocess.TimeoutExpired) as error:
@@ -245,7 +248,7 @@ def main():
             failures.append(("he", "arguments", str(error)[:300], "an answer"))
     for dialect, what, got, wanted in failures[:20]:
         print(f"MISMATCH {dialect} {what}\n  got    {got!r}\n  wanted {wanted!r}")
-    print(f"system-host: {checked} cases in {len(LANES)} profile and dialect lanes, {len(failures)} mismatches")
+    print(f"system-host: {checked} cases in {len(lanes)} profile and dialect lanes, {len(failures)} mismatches")
     return 1 if failures else 0
 
 

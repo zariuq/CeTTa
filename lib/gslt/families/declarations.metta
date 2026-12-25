@@ -426,11 +426,10 @@
 (= (fam:read $file $name $query)
    (case (gslt:module-parser)
      (((gslt:parser $parser)
-       (let* (($parsed (langdef:parse-authored-file $parser $file))
-              ($_ (langdef:close-authored-parser $parser)))
+       (let* (($parsed (gslt:page-tree $parser $file)) ($_ (langdef:close-authored-parser $parser)))
          (case $parsed
-           (((LangDef:AuthoredParseAccepted $_2 $_3 $_4 ($tree)) (fam:select $file $tree $name $query))
-            ($bad (gslt:bad "expected one module reading" $bad))))))
+           (((Ok $tree) (fam:select $file $tree $name $query))
+            ((gslt:bad $why $where) (gslt:bad "expected one module reading" $where))))))
       ($bad $bad))))
 
 (= (gslt:read-family $file $name $query)

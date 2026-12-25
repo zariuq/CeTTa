@@ -19,6 +19,8 @@ import sys
 import tempfile
 import unicodedata
 
+from engine_features import languages
+
 VERSION = "15.0.0"
 IMPORTS = {"petta": "!(import! &self (library str))\n!(import! &self (library fs))\n",
            "he": "!(import! &self str)\n!(import! &self fs)\n",
@@ -87,7 +89,7 @@ def main():
         texts += ["A" + ("Σ" + "'" * 700 + ("x" if k else "­")) * 300 for k in range(2)]
         texts += ["".join(chr(generator.choice(POOL)) for _ in range(5000)) for _ in range(40)]
         (work / "sigma.txt").write_bytes(encoded("\n".join(texts)))
-        for dialect in ("petta", "he", "prime"):
+        for dialect in languages(binary):
             if dialect != "petta":
                 texts_here = texts[:2000] + texts[30000:]
                 (work / "sigma.txt").write_bytes(encoded("\n".join(texts_here)))

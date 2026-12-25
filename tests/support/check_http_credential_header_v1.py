@@ -18,6 +18,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from engine_features import io_providers, languages
+
 FIXTURE_TOKEN = "fixture-secret-fixture-999001-AaBbCcDdEeFf001122334455"
 FIXTURE_DOTENV_TOKEN = "fixture-secret-dotenv-999002-ZzYyXxWwVv998877665544"
 FIXTURE_ACCESS_KEY = "fixture-secret-key-777888999000"
@@ -191,7 +193,10 @@ def main() -> int:
     parser.add_argument("binary", type=Path)
     parser.add_argument("--dialect", action="append", choices=sorted(IMPORTS))
     args = parser.parse_args()
-    dialects = args.dialect or ["petta", "he", "prime"]
+    dialects = args.dialect or languages(args.binary.resolve())
+    if "http" not in io_providers(args.binary.resolve()):
+        print("SKIP: http-credential-header needs the native HTTP provider")
+        return 0
 
     seen: list[dict[str, object]] = []
     servers = {}

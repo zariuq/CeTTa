@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tcalc_core.h"
 #include "tcalc_syntax.h"
+#include "tcalc_collection.h"
+#include "tcalc_formation.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -191,8 +193,112 @@ static size_t check_failures(TcStep step, TcStore store, const char *rules) {
     return failures;
 }
 
+/* Answers to questions about terms, one after the other in one program. A refused request is
+ * reported or changes no answer. A table that got no memory for a term makes no more terms.
+ * Otherwise the refusal leaves nothing behind: asked again, each question has the answer and
+ * takes the work that it has where no request was refused. */
+enum { QUESTIONS = 11 };
+typedef struct { TcDecision status; uint64_t work; char *value; } Reply;
+
+static void ask_all(TcTerms *terms, const TcProgram *program, Reply *reply) {
+    size_t count;
+    const TcTerm *question = tc_program_atoms(program, &count);
+    ProgramView view = tc_program_view(program);
+    for (size_t i = 0; i < QUESTIONS; ++i) {
+        uint64_t remaining = 10000;
+        TcTerm term = tc_item(terms, question[i], 1), value = 0;
+        reply[i].status = tc_length(terms, question[i]) == 3 ?
+            tc_formed_at(terms, &view, term, tc_item(terms, question[i], 2), &remaining) :
+            tc_normalize_value(terms, term, false, &view, &value, &remaining);
+        reply[i].work = 10000 - remaining;
+        size_t length;
+        FILE *out = open_memstream(&reply[i].value, &length);
+        assert(out);
+        if (value) tc_print(terms, value, out);
+        fclose(out);
+    }
+}
+
+static bool same_answer(Reply a, Reply b) { return a.status == b.status && !strcmp(a.value, b.value); }
+
+static void free_replies(Reply *reply) {
+    for (size_t i = 0; i < QUESTIONS; ++i) free(reply[i].value);
+}
+
+static size_t check_questions(void) {
+    size_t failures = 0, recovered = 0;
+    /* The atoms after the questions move the numbers of the terms that answering makes. */
+    for (unsigned spare = 0; spare < 256; spare += 5) {
+        char text[8192];
+        int length = snprintf(text, sizeof text,
+            "(native-binder lam)\n"
+            "(collection \"Bag\" bag (rest (HashBag \"S\")) (sort \"S\") flatten (unit (\"Nil\")))\n"
+            "(result-sort \"Bag\" \"S\") (congruence \"Bag\" each \"S\") (result-sort \"Nil\" \"S\")\n"
+            "(result-sort \"A\" \"S\") (result-sort \"B\" \"S\") (result-sort \"T\" \"T\")\n"
+            "(result-sort \"Up\" \"S\") (congruence \"Up\" 0 \"S\")\n"
+            "(result-sort \"Lam\" \"S\") (congruence \"Lam\" 0 (Arrow \"S\" \"S\") (body \"S\"))\n"
+            "(result-sort \"Pair\" \"S\") (congruence \"Pair\" each \"S\")\n"
+            "(equation \"Cancel\" (\"Up\" (\"Up\" $x)) = $x) (object-signature (String \"S\"))\n"
+            "(normal (\"Pair\" (\"Bag\" \"p\" \"q\") (\"Up\" \"r\")))\n"
+            "(normal (\"Pair\" (\"Up\" \"r\") (\"Pair\" (\"Bag\" \"p\" \"q\") (\"Up\" \"r\"))))\n"
+            "(normal (\"Pair\" (\"A\") (\"A\")))\n"
+            "(normal (\"Up\" (\"Bag\" (\"B\") (\"Up\" (\"Bag\" (\"B\") (\"A\"))))))\n"
+            "(normal (\"Up\" (\"Bag\" (\"Up\" (\"Bag\" (\"A\") (\"B\"))) (\"Bag\" (\"Nil\") (\"B\")))))\n"
+            "(normal (\"Lam\" (x. (\"Up\" (\"Up\" (\"Bag\" x (\"Bag\" (\"B\") (\"A\"))))))))\n"
+            "(sort (\"Up\" (\"Bag\" (\"B\") (\"Up\" (\"Bag\" (\"B\") (\"A\"))))) \"S\")\n"
+            "(sort (\"Lam\" (x. (\"Up\" (\"Bag\" x (\"A\"))))) \"S\")\n"
+            "(sort (\"Up\" (\"T\")) \"S\")\n"
+            "(sort (@apply (x. (\"Up\" x)) (\"Bag\" (\"B\") (\"A\"))) \"S\")\n"
+            "(sort (\"Up\" (\"Up\" (\"Bag\" (\"B\") (\"A\")))) \"S\")\n");
+        for (unsigned i = 0; i < spare; ++i)
+            length += snprintf(text + length, sizeof text - (size_t)length, " p%u", i);
+        assert(length > 0 && (size_t)length < sizeof text);
+        Reply expected[QUESTIONS];
+        size_t baseline = 0;
+        for (size_t failure = 0; failure <= baseline; ++failure) {
+            TcTerms *terms = tc_terms_new();
+            TcDeclarations declarations;
+            TcSyntaxError error = {0};
+            fail_at = SIZE_MAX;
+            TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+            assert(program);
+            free(declarations.region);
+            Reply first[QUESTIONS], again[QUESTIONS];
+            allocation_calls = 0;
+            failure_hit = false;
+            fail_at = failure ? failure : SIZE_MAX;
+            ask_all(terms, program, first);
+            fail_at = SIZE_MAX;
+            if (!failure) {
+                baseline = allocation_calls;
+                memcpy(expected, first, sizeof first);
+            } else assert(failure_hit);
+            ask_all(terms, program, again);
+            bool all = true;
+            for (size_t i = 0; i < QUESTIONS; ++i) {
+                assert(first[i].status == TC_DECIDED_NO_MEMORY || same_answer(first[i], expected[i]));
+                if (again[i].status == TC_DECIDED_NO_MEMORY) all = false;
+                else assert(same_answer(again[i], expected[i]) && again[i].work == expected[i].work);
+            }
+            recovered += all;
+            if (failure) free_replies(first);
+            free_replies(again);
+            tc_program_free(program);
+            tc_terms_free(terms);
+        }
+        /* The fourth and the fifth are equal under the laws. All have the sort but the one with "T". */
+        assert(!strcmp(expected[3].value, expected[4].value) && strcmp(expected[3].value, expected[5].value));
+        for (size_t i = 0; i < QUESTIONS; ++i)
+            assert(expected[i].status == (i == 8 ? TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED));
+        free_replies(expected);
+        failures += baseline;
+    }
+    assert(2 * recovered > failures);
+    return failures;
+}
+
 int main(void) {
-    size_t failures = check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
+    size_t failures = check_questions() + check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
         "(token 1) (token 2) "
         "(rule move-one (take (token 1)) (make (got 1))) "
         "(rule move-two (take (token 2)) (make (got 2)))");

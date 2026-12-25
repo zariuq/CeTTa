@@ -2259,6 +2259,12 @@ void arena_set_older_generation(Arena *young, const Arena *older) {
         young->frame_identities->older_owner = NULL;
 }
 
+const Arena *arena_older_generation(const Arena *young) {
+    const Arena *older = young && young->older_identity != 0u &&
+        young->frame_identities ? young->frame_identities->older_owner : NULL;
+    return older && older->identity == young->older_identity ? older : NULL;
+}
+
 extern inline size_t arena_accounted_live_bytes(const Arena *a);
 extern inline size_t arena_mark_accounted_live_bytes(ArenaMark mark);
 
@@ -4802,9 +4808,12 @@ bool atom_graph_is_owner_closed_for_arena(const Arena *arena,
  * arena is initialized, so its identity is not zero. */
 static inline bool atom_settled_in(const Arena *arena, const Atom *atom) {
     uint32_t id = atom->arena_id;
-    if (id == arena->identity)
-        return atom_generation_closed(atom);
-    return arena->older_identity != 0u && id == arena->older_identity &&
+    /* Without an older generation only what is closed in the arena itself is
+     * settled: an atom built while the arena had one may reach into it. */
+    if (arena->older_identity == 0u)
+        return id == arena->identity &&
+               (atom->flags & ATOM_FLAG_ARENA_CLOSED) != 0u;
+    return (id == arena->identity || id == arena->older_identity) &&
            atom_generation_closed(atom);
 }
 
@@ -13059,6 +13068,16 @@ static void atom_print_mode(
                     &stack, compound_body);
                 break;
             }
+        }
+        /* A text for another program (a C string) keeps the expression. */
+        if (!g_atom_print_c_text && atom_is_named_region &&
+            atom_is_named_region(a, !(petta && variables))) {
+            const char *name = atom_name_cstr(a->expr.elems[0]);
+            const Atom *body = a->expr.elems[1];
+            fprintf(out, "%s\"", name);
+            fwrite(body->ground.sval, 1u, atom_string_len(body), out);
+            fprintf(out, "\"%s", strchr(name, '#'));
+            break;
         }
         fputc('(', out);
         atom_print_stack_push_char(&stack, ')');

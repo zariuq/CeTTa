@@ -1,0 +1,18 @@
+-- A name gets its value from the left side, from a call or from a step.
+-- A name that nothing gives a value stands for every value of its sort.
+Module Assignments {
+  Theory Rules() {
+    Types { Node; }
+    Terms { A . |- "a" : Node; Next . x:Node |- "next" x : Node; }
+    Judgments { select(Node, Node); }
+    Rewrites {
+      Fact . x:Node, y:Node | select(x, y) |- "Next"(x) ~> y;
+      Request . x:Node, y:Node | y ~> x |- "Next"(x) ~> y;
+      Answer . x:Node, y:Node | x ~> y |- "Next"(x) ~> y;
+      Unused . x:Node, y:Node |- "Next"(x) ~> x;
+      Open . x:Node, y:Node |- "Next"(x) ~> y;
+    }
+    Equations { Backwards . x:Node, y:Node |- "Next"(x) = y; }
+  }
+  theory Rules()
+}

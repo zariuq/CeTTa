@@ -1,0 +1,37 @@
+-- A step between two sorts whose sides are bare names.
+Module LoneCross {
+  Theory Words() {
+    Types { P; N; }
+    Terms {
+      "Zero" . |- "0" : P;
+      "Hold" . p:P |- "hold" p : P;
+      "Get" . p:P |- "get" p : N;
+      "Me" . |- "me" : N;
+      "Send" . n:N |- "send" n : P;
+      "Fun" . ^x.b:[P -> P] |- "fun" b : P;
+    }
+  }
+  Theory Lift() { Words() Rewrites { "Go" . |- "Get"(p) ~> p; } }
+  Theory LiftDeclared() { Words() Rewrites { "Go" . p:P |- "Get"(p) ~> p; } }
+  Theory Wrapped() { Words() Rewrites { "Go" . |- "Get"(p) ~> "Hold"(p); } }
+  Theory Lower() { Words() Rewrites { "Go" . |- "Hold"(p) ~> "Get"(p); } }
+  Theory NewName() { Words() Rewrites { "Go" . |- "Get"(p) ~> "Send"(n); } }
+  Theory LoneLeft() { Words() Rewrites { "Go" . |- x ~> "Zero"(); } }
+  Theory LoneRight() { Words() Rewrites { "Go" . |- "Zero"() ~> x; } }
+  Theory LoneLeftUsed() { Words() Rewrites { "Go" . |- x ~> "Send"(x); } }
+  Theory LoneRightUsed() { Words() Rewrites { "Go" . |- "Send"(x) ~> x; } }
+  Theory LoneLeftPremise() {
+    Words()
+    Rewrites { "Step" . |- "Me"() ~> "Me"(); "Go" . | x ~> "Me"() |- x ~> "Zero"(); }
+  }
+  Theory LoneRightPremise() {
+    Words()
+    Rewrites { "Step" . |- "Me"() ~> "Me"(); "Go" . | "Me"() ~> x |- "Zero"() ~> x; }
+  }
+  Theory LoneSame() { Words() Rewrites { "Go" . |- x ~> x; } }
+  Theory LoneTwo() { Words() Rewrites { "Go" . |- x ~> y; } }
+  Theory Projection() { Words() Rewrites { "Go" . |- ^x.x ~> ^y.y; } }
+  Theory ProjectionLaw() { Words() Equations { "Go" . |- ^x.x = ^y.y; } }
+  Theory LoneFun() { Words() Rewrites { "Go" . |- ^x.x ~> f; } }
+  theory Words()
+}

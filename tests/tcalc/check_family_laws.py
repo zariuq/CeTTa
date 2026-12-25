@@ -182,6 +182,7 @@ class BaseSpec:
     ok_name: str
     interpret: str
     is_path_only: bool = False
+    merged: str | None = None  # an operator that gets the image of "A"
 
 
 S_BASE = """    Types { Term; }
@@ -261,7 +262,7 @@ LAW1_BASES = (
     BaseSpec("Derived", S_BASE, T_DER, ("steps", "paths"), (), "Val", '"P"()', '"Q"()', '"R"()', '"Fin"()', '"Wrap"("Box"(x))', "good",
              '(interpret (sorts ("Term" "Val")) (operators ("A" "\\"P\\"()") ("B" "\\"Q\\"()") ("C" "\\"R\\"()") ("Done" "\\"Fin\\"()") ("Tag" "\\"Wrap\\"(\\"Box\\"(x))")) (judgments ("ok" "good")))'),
     BaseSpec("NonInj", S_BASE, T_NONINJ, ("steps", "paths"), (), "Term", '"Q"()', '"Q"()', '"P"()', '"Done"()', '"Tag"(x)', "ok",
-             '(interpret (sorts) (operators ("A" "\\"Q\\"()") ("B" "\\"Q\\"()") ("C" "\\"P\\"()")) (judgments))'),
+             '(interpret (sorts) (operators ("A" "\\"Q\\"()") ("B" "\\"Q\\"()") ("C" "\\"P\\"()")) (judgments))', merged="B"),
     BaseSpec("StepToPath", S_BASE, T_PATH, ("paths",), ("steps",), "Term", '"A"()', '"B"()', '"C"()', '"Done"()', '"Tag"(x)', "ok",
              "(interpret (sorts) (operators) (judgments))", is_path_only=True),
     BaseSpec("ScopedHyp", S_HYP, T_HYP, ("steps", "paths"), (), "Term", '"A"()', '"B"()', '"C"()', '"Done"()', '"Tag"(x)', "ok",
@@ -427,7 +428,16 @@ def run_law1_growth_base(binary: Path, work: Path, bm: BaseSpec, exts: tuple[str
             else:
                 res.failures.append(f"law1 {bm.name}+{ext} ({mode}): expected REFUSED, got APPROVED")
         cv = got.get(f"{ext}:cone", "<MISSING>")
-        if is_cone_ok(cv):
+        # An arrow of a diagram carries every proof of its source. Mark
+        # asks for x /= A, which no longer holds of the merged operator.
+        # The map can still carry the proofs that compare other values.
+        if bm.merged and ext == "K5_FreshApart":
+            expected = f'(TransportPending apartness-map ("Mark" "{bm.merged}"))'
+            if cv.strip() == expected:
+                res.pending += 1
+            else:
+                res.failures.append(f"law1 {bm.name}+{ext} (cone): expected {expected}, got {cv[:180]}")
+        elif is_cone_ok(cv):
             res.carried += 1
         else:
             res.failures.append(f"law1 {bm.name}+{ext} (cone): expected cone-ok, got {cv[:180]}")
@@ -822,7 +832,7 @@ def run_law1_persort_and_gaps(binary: Path, work: Path, full: bool, strict_xfail
         '(= (id:m) (interpret (sorts) (operators) (judgments)))',
         f'(= (cond:proves $n) (let (Ok (StageProgram $_ $_ $q)) (gslt:compile-probe-stage (stage {cf} $n) LNil) '
         f'(let $r (gslt:run-stage-goal $q (prove "Ans" ("Check" ("B")) ~>* ("Done")) "internal=equational,budget=60000") '
-        f'(if (== (car-atom (car-atom $r)) proof) (car-atom $r) proved))))',
+        f'(let $first (car-atom $r) (if (== (car-atom $first) proof) $first proved)))))',
     ]
     for ename, _, _ in psg_exts:
         st, dt = ("S", "D") if ename == "Base" else (f"S_{ename}", f"D_{ename}")

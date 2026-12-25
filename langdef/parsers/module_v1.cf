@@ -177,6 +177,16 @@ TCoercions . TermDecl ::= "coercions" Ident Integer ";" ;
 TLayout . TermDecl ::= "layout" [String] ";" ;
 TLayoutStop . TermDecl ::= "layout" "stop" [String] ";" ;
 TLayoutTop . TermDecl ::= "layout" "toplevel" ";" ;
+-- The order of the operators of a notation, the tightest first. A group says from which side it repeats:
+--   priorities left Mul, Div > left Add, Sub > right Arrow;
+-- The words are read in their places only, so a page can use them as names.
+TPriorities . TermDecl ::= Ident [PriorityGroup] ";" ;
+PGroup . PriorityGroup ::= [PriorityName] ;
+PSided . PriorityGroup ::= Ident [PriorityName] ;
+separator nonempty PriorityGroup ">" ;
+PName . PriorityName ::= StrategyName ;
+PCore . PriorityName ::= String ;
+separator nonempty PriorityName "," ;
 MNonempty . MinimumSize ::= "nonempty" ;
 MEmpty . MinimumSize ::= ;
 separator nonempty String "," ;
@@ -267,6 +277,13 @@ JEquivalent . JudgmentSign ::= "≡" ;
 JApprox . JudgmentSign ::= "≈" ;
 JMember . JudgmentSign ::= "∈" ;
 JLiteral . JudgmentSign ::= String ;
+-- Any other way to write a judgment, its arguments as _ in their order. It is read on a page whose
+-- rules are in its own notation. Example: typed ::= _ "⊢" _ ":" _;
+INotation . JudgmentNotation ::= Ident "::=" [JudgmentItem] ";" ;
+JPlace . JudgmentItem ::= "_" ;
+JColon . JudgmentItem ::= ":" ;
+JWord . JudgmentItem ::= JudgmentSign ;
+terminator nonempty JudgmentItem "" ;
 IConclusion . InferenceRow ::= Ident "." [Binding] "|-" JudgmentCall ";" ;
 IConclusionPoly . InferenceRow ::= Ident "[" [Ident] "]" "." [Binding] "|-" JudgmentCall ";" ;
 IConditional . InferenceRow ::= Ident "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;

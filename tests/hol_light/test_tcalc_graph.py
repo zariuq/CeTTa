@@ -5,8 +5,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 from test_host import Checks, truth_spelled
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from engine_features import languages
 
 
 def let(bindings, body):
@@ -225,7 +229,8 @@ def main():
     else:
         os.environ["TCALC_HOL_BIN"]=str(args.cetta.resolve().parent / "absent-hol-tcalc-for-test")
     checks = Checks(args.cetta.resolve())
-    for language in args.language or ["petta","he","prime"]:
+    tested = args.language or languages(args.cetta.resolve())
+    for language in tested:
         print(language,run_graph(checks,language),flush=True)
         example = checks.run(["--lang", language, "examples/hol_graph_tactics.metta"])
         checks.check(example.returncode == 0, f"{language} graph tactics example exits", example)
@@ -257,7 +262,7 @@ def main():
     if args.compare_worker:
         if not worker:
             parser.error("--compare-worker requires a built hol_tcalc")
-        for language in args.language or ["petta","he","prime"]:
+        for language in tested:
             os.environ["TCALC_HOL_TRANSPORT"]="native"
             os.environ["TCALC_HOL_BIN"]=str(args.cetta.resolve().parent / "absent-hol-tcalc-for-test")
             direct=observed_history(checks,language)

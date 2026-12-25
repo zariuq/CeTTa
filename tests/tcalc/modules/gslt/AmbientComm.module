@@ -24,6 +24,7 @@ Module MobileAmbientsComm {
       "AOutName" . n:Name |- "<" n ">" : Proc;
       "AInCap" . ^body:[Cap -> Proc] |- "(" "cap" ")" body : Proc;
       "AOutCap" . m:Cap |- "<<" m ">>" : Proc;
+      priorities right CapPath;
     }
     Equations {
       "RestrictionNil" .  |- "ANu"(^."AZero") = "AZero";

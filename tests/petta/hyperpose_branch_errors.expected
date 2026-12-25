@@ -1,0 +1,26 @@
+(caught (type_error evaluable (/ a 0)))
+(body-raise (type_error evaluable (/ a 0)))
+(once-raise (type_error evaluable (/ a 0)))
+(nested-raise (type_error evaluable (/ a 0)))
+(length-raise (type_error evaluable (/ a 0)))
+(foldall-raise (type_error evaluable (/ a 0)))
+(builtin-raise (type_error evaluable (/ a 0)))
+(inner-caught (1 3 (type_error evaluable (/ a 0))))
+(hyper-value (1 3 (Error made-up here)))
+(super-value (1 3 (Error made-up here)))
+(once-value (Error made-up here))
+(hyper-count 3)
+after-ok
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

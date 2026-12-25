@@ -529,7 +529,7 @@ static bool module_source_image_contract(void) {
         contexts[0]->active_mask == mask);
     SOURCE_CHECK(cetta_library_import_module(contexts[0], "str", &spaces[0], false,
         &scratch, &persistent, &registries[0], -1, NULL, &error) && contexts[0]->active_mask != mask);
-    SOURCE_CHECK(source_image_capture(contexts[0], CETTA_MODULE_SPEC_MODULE_NAME, "math", &scratch, &words, &error));
+    SOURCE_CHECK(source_image_capture(contexts[0], CETTA_MODULE_SPEC_STDLIB, "math", &scratch, &words, &error));
     SOURCE_CHECK(cetta_library_source_catalogue_freeze(contexts[0]));
     SOURCE_CHECK(cetta_library_import_module(contexts[0], "math", &spaces[0], false,
         &scratch, &persistent, &registries[0], -1, NULL, &error));
@@ -1702,7 +1702,7 @@ static bool registry_read_id_contract(void) {
             Atom *source = module_atom(&scratch, cases[i].source);
             Atom *expected = module_atom(&scratch, cases[i].expected);
             AtomId written = term_universe_store_atom_id(&universe, NULL, source);
-            AtomId read = eval_read_registry_words_id(&registry, &universe,
+            AtomId read = eval_read_registry_words_id(&registry, NULL, &universe,
                 &scratch, &persistent, written);
             Atom *actual = term_universe_get_atom(&universe, read);
             ok = ok && actual && atom_alpha_eq(expected, actual);
@@ -1715,7 +1715,7 @@ static bool registry_read_id_contract(void) {
             "(reader-holder &reader-value reader-word)");
         Atom *expected = module_atom(&scratch, "(reader-holder reader-word 9)");
         AtomId written = term_universe_store_atom_id(&universe, NULL, source);
-        AtomId read = eval_read_registry_words_id(&registry, &universe,
+        AtomId read = eval_read_registry_words_id(&registry, NULL, &universe,
             &scratch, &persistent, written);
         Atom *actual = term_universe_get_atom(&universe, read);
         ok = ok && actual && atom_alpha_eq(expected, actual);

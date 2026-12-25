@@ -63,7 +63,7 @@ def direct(directory, rows, reader, engine):
 
 
 def quotients(directory, rows, engine, binary):
-    # Reuse the snapshot's checker on its own PeTTa surface. Match all
+    # Run the snapshot's checker in its own language, PeTTa. Match all
     # queries against one immutable certificate, not a second solver run.
     libraries = "\n".join((directory / (name + ".metta")).read_text() for name in
                           ("trs_model", "ordered_completion_cert", "quotient_cardinality", "stamp_joint"))

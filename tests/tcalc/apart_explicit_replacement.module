@@ -1,0 +1,28 @@
+-- Explicit collection replacement carrying ![bare, flatten, unit "US"]:
+-- idempotence and unit-drop must stay respected by disequality after renaming Set => Union.
+Module ApartExplicitReplacement {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      US . |- "us" : T;
+      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : T ![bare, flatten, unit "US"];
+    }
+  }
+  Theory Rename(m:Base) {
+    m Replacements {
+      Set => Union . xs:HashSet(T) |- "u{" xs sep(",") "}" : T ![bare, flatten, unit "US"];
+    }
+  }
+  Theory Renamed() {
+    Rename(Base())
+    Judgments { ab(); idem(); unitDrop(); }
+    Inferences {
+      AB . | [T] "A"() /= "B"() |- ab();
+      Idem . | [T] "Union"(#{"A"(),"A"()}) /= "A"() |- idem();
+      UnitDrop . | [T] "Union"(#{"A"(),"US"()}) /= "A"() |- unitDrop();
+    }
+  }
+  theory Renamed()
+}

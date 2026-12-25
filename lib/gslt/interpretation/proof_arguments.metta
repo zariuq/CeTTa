@@ -58,7 +58,7 @@
            (let (Pair $new $after) (gslt:walk-claim $state $body)
              (Pair (gslt:rebind $head $new) $after)))
           (none (if (and (== (get-metatype $proof) Expression) (not (== $proof ())))
-                    (if (== (car-atom $proof) each-proof)
+                    (if (gslt:member (car-atom $proof) (LCons each-proof (LCons premises LNil)))
                         (gslt:walk-tuple gslt:walk-port $state $proof) (Pair $proof $state))
                     (Pair $proof $state)))))))))
 

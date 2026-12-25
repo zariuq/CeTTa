@@ -1,0 +1,131 @@
+-- Notations with and without an order of their operators, and constructors
+-- that are written alike.
+Module Orders {
+  Theory Plain() {
+    Types { Nat; }
+    Terms {
+      One . |- "1" : Nat;
+      Add . a:Nat, b:Nat |- a "+" b : Nat;
+      Mul . a:Nat, b:Nat |- a "*" b : Nat;
+      Pow . a:Nat, b:Nat |- a "^" b : Nat;
+    }
+  }
+  Theory Ordered() { Plain() Terms { priorities right Pow > left Mul > left Add; } }
+  Theory Turned() { Ordered() Terms { priorities Add > Mul; } }
+  -- An operator that does not repeat.
+  Theory Compared() {
+    Ordered() Terms { Less . a:Nat, b:Nat |- a "<" b : Nat; priorities Add > Less; }
+  }
+  Theory Alike() {
+    Types { Nat; Str; Pair; }
+    Terms {
+      One . |- "one" : Nat;
+      Word . |- "word" : Str;
+      Add . a:Nat, b:Nat |- a "+" b : Nat;
+      Join . a:Str, b:Str |- a "+" b : Str;
+      Twin . a:Nat, b:Nat |- a "&" b : Pair;
+      Copy . a:Nat, b:Nat |- a "&" b : Pair;
+    }
+  }
+
+  -- Operators that stand before, behind and between their operands, and one
+  -- that binds a name behind the term it is bound in.
+  Theory Signed() {
+    Ordered()
+    Terms {
+      Neg . a:Nat |- "-" a : Nat;
+      Fact . a:Nat |- a "!" : Nat;
+      If . c:Nat, a:Nat, b:Nat |- "if" c "then" a "else" b : Nat;
+      Where . ^x.b:[Nat -> Nat], a:Nat |- b "where" x "=" a : Nat;
+    }
+  }
+  Theory Safe() {
+    Signed() Terms { priorities Fact > Pow > Neg > Mul; priorities Add > If > left Where; }
+  }
+
+  -- One sign for two sorts that repeat from opposite sides.
+  Theory Signs() {
+    Alike()
+    Terms {
+      Size . a:Str |- "#" a : Nat;
+      priorities right Join > Size > left Add;
+    }
+  }
+
+  -- A program is a row of parts with no word between them. The order of its
+  -- constructors is given where the theories are joined.
+  Theory Parts() { Types { Process; Processes; Program; } }
+  Theory Processes(s: Parts) {
+    s Terms {
+      Nil . |- "nil" : Process;
+      Par . ps:Processes |- "par" ps : Process;
+      End . |- "end" : Processes;
+      More . p:Process, ps:Processes |- p ps : Processes;
+    }
+  }
+  Theory Programs(s: Parts) {
+    s Terms {
+      Stop . |- "stop" : Program;
+      Then . p:Process, rest:Program |- p rest : Program;
+    }
+  }
+  Theory Joined() { let s = Parts() in (Processes(s) \/ Programs(s)) }
+  Theory Sequence() { Joined() Terms { priorities right More > Par > right Then; } }
+
+  -- The last part of a row closes the bracket that stands before the row.
+  Theory Steps() {
+    Types { Step; Steps; }
+    Terms {
+      Go . |- "go" : Step;
+      Do . ss:Steps |- "(" "do" ss : Step;
+      Last . |- ")" : Steps;
+      Next . s:Step, ss:Steps |- s ss : Steps;
+      priorities right Next > Do;
+    }
+  }
+
+  -- A point that separates the members of a list belongs to no binder there.
+  Theory Paths() {
+    Types { Term; }
+    Terms {
+      One . |- "one" : Term;
+      Fun . ^x.f:[Term -> Term] |- "fun" f : Term;
+      Path . ts:Vec(Term) |- "<" ts sep(".") ">" : Term;
+    }
+  }
+
+  -- Operands side by side with no word between them have very many trees. An
+  -- order leaves one reading, and the sorts of bound names do their part.
+  Theory Calls() {
+    Types { Test; Term; }
+    Terms {
+      Call . f:Term, a:Term |- f a : Term;
+      Choose . c:Test, d:Test, a:Term |- c d a : Term;
+      Each . ^x.f:[Term -> Term] |- "each" x "=>" f : Term;
+      When . ^c.f:[Test -> Term] |- "when" c "=>" f : Term;
+    }
+  }
+  Theory OrderedCalls() { Calls() Terms { priorities left Call > Choose > Each, When; } }
+
+  -- Theories that are joined add their orders.
+  Theory Products(p: Plain) { p Terms { priorities Mul > Add; } }
+  Theory Sums(p: Plain) { p Terms { priorities Add > Mul; } }
+  Theory FromLeft(p: Plain) { p Terms { priorities left Add; } }
+  Theory FromRight(p: Plain) { p Terms { priorities right Add; } }
+  Theory Agreeing() { let p = Plain() in (Products(p) \/ FromLeft(p)) }
+  Theory Circular() { let p = Plain() in (Products(p) \/ Sums(p)) }
+  Theory TwoSided() { let p = Plain() in (FromLeft(p) \/ FromRight(p)) }
+
+  -- Two constructors are written like a collection, and a box holds a term of
+  -- any sort, or a collection.
+  Theory Boxes() {
+    Types { Item; Box(X); }
+    Terms {
+      One . |- "one" : Item;
+      Bag . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item;
+      Copy . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item;
+      Box[X] . x:X |- "box" x : Box(X);
+    }
+  }
+  theory Plain()
+}

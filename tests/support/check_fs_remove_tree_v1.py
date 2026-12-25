@@ -16,6 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from engine_features import languages
+
 IMPORTS = {
     "petta": (
         "!(import! &self (library fs))\n"
@@ -213,7 +215,7 @@ def main() -> int:
     parser.add_argument("binary", type=Path)
     parser.add_argument("--dialect", action="append", choices=sorted(IMPORTS))
     args = parser.parse_args()
-    dialects = args.dialect or ["petta", "he", "prime"]
+    dialects = args.dialect or languages(args.binary.resolve())
 
     failures = []
     total = 0

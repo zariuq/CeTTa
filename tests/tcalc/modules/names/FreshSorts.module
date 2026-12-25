@@ -1,0 +1,47 @@
+-- The sort of an excluded binder, and exclusions beside steps between sorts.
+Module FreshSorts {
+  Theory Words() {
+    Types {
+      T;
+      F;
+      Coin;
+      Side;
+      V;
+    }
+    Terms {
+      "A" . |- "a" : T;
+      "B" . |- "b" : T;
+      "Lam" . ^x.b:[T -> T] |- "lam" b : T;
+      "Fn" . ^x.b:[T -> T] |- "fn" b : F;
+      "App" . f:T, a:T |- "app" f a : T;
+      "Pair" . a:T, b:T |- "pair" a b : T;
+      "Toss" . |- "toss" : Coin;
+      "Heads" . |- "heads" : Side;
+      "Ask" . c:Coin, t:T |- "ask" c t : T;
+      "Tag" . v:V |- "tag" v : T;
+    }
+  }
+  Theory Unlift() { Words() Rewrites { "Go" . z:T | w # z |- "Fn"(^w.z) ~> z; } }
+  Theory UnliftBare() { Words() Rewrites { "Go" . | w # z |- "Fn"(^w.z) ~> z; } }
+  Theory UnliftApp() { Words() Rewrites { "Go" . z:T | w # z |- "Fn"(^w."App"(z,w)) ~> z; } }
+  Theory UnliftLam() { Words() Rewrites { "Go" . z:T | w # z |- "Lam"(^w."App"(z,w)) ~> z; } }
+  Theory AskEta() {
+    Words()
+    Rewrites {
+      "Toss1" . |- "Toss"() ~> "Heads"();
+      "Go" . z:T, c:Coin, s:Side | w # z, c ~> s |- "Ask"(c,"Lam"(^w.z)) ~> z;
+    }
+  }
+  Theory AskEtaBare() {
+    Words()
+    Rewrites {
+      "Toss1" . |- "Toss"() ~> "Heads"();
+      "Go" . z:T, c:Coin | w # z, c ~> s |- "Ask"(c,"Lam"(^w.z)) ~> z;
+    }
+  }
+  Theory EtaEmpty() {
+    Words()
+    Rewrites { "Go" . z:T | w # z |- "Lam"(^w."App"(z,w)) ~> z; "Never" . v:V |- "B"() ~> "Tag"(v); }
+  }
+  theory Words()
+}

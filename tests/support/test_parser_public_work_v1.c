@@ -35,12 +35,12 @@ void __wrap_cetta_native_sha256_hex(const uint8_t *bytes, size_t length, char ou
 WRAP_TABLE(cetta_lp_native_gll_prepare, CettaLpNativeGllPrepared)
 WRAP_TABLE(cetta_lp_native_glr_prepare, CettaLpNativeGlrPrepared)
 bool __real_cetta_lp_native_predictive_build(const CettaLpNativeGllPrepared *,
-    const CettaLpNativeUtf8Terminal *, uint32_t, bool, uint32_t, CettaLpNativePredictiveProgram *, char *, size_t);
+    const CettaLpNativeUtf8Terminal *, uint32_t, bool, uint32_t, uint32_t, CettaLpNativePredictiveProgram *, char *, size_t);
 bool __wrap_cetta_lp_native_predictive_build(const CettaLpNativeGllPrepared *prepared,
     const CettaLpNativeUtf8Terminal *terminals, uint32_t count, bool chain, uint32_t eof,
-    CettaLpNativePredictiveProgram *out, char *error, size_t size) {
+    uint32_t layout, CettaLpNativePredictiveProgram *out, char *error, size_t size) {
     ++constructions;
-    return __real_cetta_lp_native_predictive_build(prepared, terminals, count, chain, eof, out, error, size);
+    return __real_cetta_lp_native_predictive_build(prepared, terminals, count, chain, eof, layout, out, error, size);
 }
 bool __real_rsdfa_v1_plan_build(const RSDFAV1Nfa *, uint32_t, uint32_t, RSDFAV1Plan *, RSDFAV1BuildOutcome *, char *, size_t);
 bool __wrap_rsdfa_v1_plan_build(const RSDFAV1Nfa *nfa, uint32_t states, uint32_t edges,

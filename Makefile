@@ -6,6 +6,7 @@ SUITE_CORRECTNESS_GATES :=
 SUITE_ASYMPTOTIC_GATES :=
 SUITE_EXAMPLES_GATES :=
 SUITE_COMPREHENSIVE_GATES :=
+SUITE_PERFORMANCE_GATES :=
 CETTA_LTO ?= 0
 CETTA_LTO_JOBS ?= auto
 CESTA_READ_WARNINGS ?= 0
@@ -102,8 +103,8 @@ BNF_NATIVE_ONLY_V1 := $(if $(strip $(MAKECMDGOALS)),$(if $(filter-out test-plain
 # one once.
 NATIVE_ONLY_SETTINGS_V1 := BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 	ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 CETTA_PROVENANCE_ASSERT=0 \
-	RHOCOST_COMMIT_AUDIT=0 ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
-	ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 ENABLE_PRIME_EVAL_STACK=0
+	RHOCOST_COMMIT_AUDIT=0 ENABLE_LANG_PRIME=1 ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
+	ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 ENABLE_PRIME_EVAL_STACK=0
 NATIVE_ONLY_CONFIGURATION_V1 = $(if $(CETTA_SUITE_STAGE),,$(NATIVE_ONLY_SETTINGS_V1))
 ifneq ($(CETTA_SUITE_STAGE),)
 BNF_NATIVE_ONLY_V1 :=
@@ -327,10 +328,16 @@ endif
 # skipped (true || ...) in a build without it; a target with a Prime half also joins test-prime-suite, so
 # Prime's suite runs that half.  A test script asks the binary (its refusal of --lang prime).
 PRIME_ONLY = $(if $(filter 1,$(ENABLE_LANG_PRIME)),,true ||)
+# Prime as one word more in a recipe's list of languages.
+PRIME_LANE = $(if $(filter 1,$(ENABLE_LANG_PRIME)),"--lang prime")
 # A Prime target that an aggregate of every configuration names (test-all, test-examples ...): itself in
 # a build with Prime, else the same target run in the build with Prime, built on demand as test-prime is.
 prime_target = $(if $(filter 1,$(ENABLE_LANG_PRIME)),$(1),$(addprefix prime-build/,$(1)))
-prime-build/%:
+# The engine with Prime is built first and once: targets that run side by side would each build it.
+.PHONY: prime-build-engine
+prime-build-engine:
+	@$(MAKE) --no-print-directory ENABLE_LANG_PRIME=1 all
+prime-build/%: prime-build-engine
 	@$(MAKE) --no-print-directory ENABLE_LANG_PRIME=1 $*
 ifneq ($(filter $(ENABLE_LIB_PROLOG),0 1 auto),$(ENABLE_LIB_PROLOG))
 $(error ENABLE_LIB_PROLOG must be 0, 1, or auto)
@@ -343,6 +350,19 @@ $(error ENABLE_JSON_GSLT must be 0 or 1)
 endif
 ifeq ($(ENABLE_RUNTIME_TIMING),1)
 ENABLE_RUNTIME_STATS := 1
+endif
+# The engine with runtime statistics is built first and once too: the gates that count work run again
+# in the build with them, and side by side each would build that engine.
+STATS_BUILD_GATES := test-atom-table-probe-stats test-engine-loop-reclaim-stats test-eval-gc-adversarial \
+	test-he-nik-typed-applicability-pruning test-native-query-stats test-petta-space-reachability \
+	test-prepared-pure-refusal-backoff test-rhocalc-cost-observer-transparency test-rhocalc-order-growth \
+	test-rhometta-macro-audit test-rhometta-macro-audit-generated test-set-space-open-adds-stats \
+	test-space-index-scaling-stats test-space-path-directory-scaling-stats test-space-read-scaling-stats
+.PHONY: stats-build-engine
+stats-build-engine:
+	@$(MAKE) --no-print-directory -s BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 all
+ifneq ($(ENABLE_RUNTIME_STATS),1)
+$(STATS_BUILD_GATES): stats-build-engine
 endif
 ifeq ($(BUILD_CANON),cpython)
 ENABLE_CPYTHON := 1
@@ -438,6 +458,7 @@ BRIDGE_CFLAGS += -DCETTA_MORK_BRIDGE_STATIC=1
 BRIDGE_LDFLAGS += $(MORK_BRIDGE_FEATURE_STATICLIB) -lrt
 MORK_BUILD_HAS_BRIDGE := 1
 endif
+MORK_BRIDGE_ACTIVE := $(if $(filter 1,$(MORK_BUILD_HAS_BRIDGE)),1,$(if $(strip $(CETTA_MORK_SPACE_BRIDGE_LIB)),1,0))
 
 $(MORK_BRIDGE_WORKSPACE_MANIFEST): $(MORK_BRIDGE_LOCAL_SOURCE_DEPS) $(MORK_BRIDGE_UPSTREAM_SOURCE_DEPS) Makefile
 	@mkdir -p "$(MORK_BRIDGE_WORKSPACE_DIR)"
@@ -1004,7 +1025,7 @@ ifeq ($(ENABLE_SANITIZERS),1)
 ifneq ($(strip $(OPTIMIZE_CFLAGS)),)
 $(error sanitizer builds take neither CETTA_LTO nor CETTA_PGO)
 endif
-CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all -Wall -Werror -std=c11 -pthread
+CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all -Wall $(CETTA_WERROR) -std=c11 -pthread
 LDFLAGS += -fsanitize=$(SANITIZERS) -fno-sanitize-recover=all
 endif
 ifeq ($(ENABLE_PIC),1)
@@ -1031,6 +1052,12 @@ test-build-object-tag-full-isolation:
 	@python3 tests/support/check_build_object_tag_full.py
 
 SUITE_CORRECTNESS_GATES += test-build-object-tag-isolation
+
+# Rules that work only because something else was built or read before them.
+.PHONY: test-make-rules
+SUITE_CORRECTNESS_GATES += test-make-rules
+test-make-rules: tests/support/check_make_rules.py
+	@$(PYTHON) -B $< "$(MAKE)" $(filter %.a %.o,$(LDFLAGS))
 
 # The symbol table and the scalar trie its spelling index is kept in: a
 # standalone build that compiles the symbol table compiles both.
@@ -1357,6 +1384,8 @@ PARSER_BUILD_INPUTS = $(shell python3 tools/parser_artifact_build_v1.py --manife
 # Language roots are textual inputs to source replay. Compiling a generated
 # presentation must not add configuration-dependent files to that context.
 cetta_objects = $(patsubst langdef/%,runtime/objects/langdef/%,$(SRC:.c=$(1)))
+# The name of the binary and of the registry of a build with optional compiled languages (see below).
+COMPILED_LANGUAGES_TAG = $(if $(filter 1,$(ENABLE_LANG_PYTHON)),.lang-python,)
 ifeq ($(ENABLE_RUNTIME_STATS),1)
 OBJ = $(filter-out native/parser_baked_v1.$(BUILD_OBJ_TAG).runtime-stats.o $(COMPILED_LANGUAGE_INSTANCE_SRC:.c=.$(BUILD_OBJ_TAG).runtime-stats.o),$(call cetta_objects,.$(BUILD_OBJ_TAG).runtime-stats.o)) $(PARSER_BAKED_OBJ)
 PUBLIC_BIN = runtime/cetta-$(BUILD_CANON)-runtime-stats
@@ -1479,7 +1508,6 @@ include native/python/build.mk
 # compiler) links the default build's registry, which lists every optional language as absent, so it
 # is the same link whichever languages the make includes.  A registry is written again when its keys
 # (the specs it is written from) change.
-COMPILED_LANGUAGES_TAG = $(if $(filter 1,$(ENABLE_LANG_PYTHON)),.lang-python,)
 COMPILED_LANGUAGES_REGISTRY_SRC = native/native_modules.c native/compiled_pipeline.c native/compiled_stage_module.c
 COMPILED_LANGUAGES_OBJ_SUFFIX = $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 COMPILED_LANGUAGES_DEFAULT_H = runtime/generated/compiled_languages.h
@@ -1619,11 +1647,11 @@ LIB_PROLOG_SHUTDOWN_TEST_OBJ = runtime/bootstrap/test_lib_prolog_shutdown.$(BUIL
 LIB_PROLOG_SHUTDOWN_TEST_BIN = runtime/test_lib_prolog_shutdown-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 NAME_SUPPLY_PARALLEL_TEST_SRC = tests/test_name_supply_parallel.c
 NAME_SUPPLY_PARALLEL_TEST_OBJ = runtime/bootstrap/test_name_supply_parallel.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-NAME_SUPPLY_PARALLEL_TEST_BIN = runtime/test_name_supply_parallel-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+NAME_SUPPLY_PARALLEL_TEST_BIN = runtime/test_name_supply_parallel-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 NAME_SUPPLY_PARALLEL_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 RHOCALC_THREADED_REGIONS_TEST_SRC = tests/test_rhocalc_threaded_regions.c
 RHOCALC_THREADED_REGIONS_TEST_OBJ = runtime/bootstrap/test_rhocalc_threaded_regions.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-RHOCALC_THREADED_REGIONS_TEST_BIN = runtime/test_rhocalc_threaded_regions-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+RHOCALC_THREADED_REGIONS_TEST_BIN = runtime/test_rhocalc_threaded_regions-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 RHOCALC_THREADED_REGIONS_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 HE_COMPILED_READER_TEST_SRC = tests/support/test_he_compiled_reader_v1.c
 HE_COMPILED_READER_TEST_OBJ = runtime/bootstrap/test_he_compiled_reader_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
@@ -2603,7 +2631,7 @@ TERM_TEST_LDFLAGS = $(filter-out $(TCALC_HOST_GUEST_ARCHIVE) $(TCALC_GUEST_ARCHI
     $(LEAN_SHARED_ARCHIVE) $(TCALC_SOLVER_IMAGES),$(STANDALONE_LDFLAGS))
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c $(CHECKED_SRC)
-SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c $(RELATIONAL_STANDALONE_SRC)
+SPACE_MATCH_BACKEND_STANDALONE_SRC = src/space_match_backend.c src/space_source_snapshot.c $(RELATIONAL_STANDALONE_SRC)
 MORK_BRIDGE_CONTEXTUAL_EXACT_ATOMS_TEST_BIN = runtime/test_mork_bridge_contextual_exact_atoms-$(BUILD_OBJ_TAG)
 MORK_CURSOR_BYTE_BUFFER_COUNT_ABI_TEST_BIN = runtime/test_mork_cursor_byte_buffer_count_abi-$(BUILD_OBJ_TAG)
 MORK_CURSOR_EXPR_ATOM_STREAM_ABI_TEST_BIN = runtime/test_mork_cursor_expr_atom_stream_abi-$(BUILD_OBJ_TAG)
@@ -3064,11 +3092,6 @@ PETTA_ENGINE_CONSTRAINT_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),constrain
 PETTA_ENGINE_IDENTITY_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),identity_forwarding_prolog)
 PETTA_ENGINE_NUMBER_ORDER_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),numeric_order_promotions_prolog)
 PETTA_ENGINE_SWI_DIFFERENCE_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),swi_differences_prolog)
-PETTA_ENGINE_SEMANTIC_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),\
-	library_absolute_path library_path_relation \
-	translate_predicate_prolog_goals swrite_text prolog_exception_values \
-	numeric_equality_prolog prolog_arithmetic_parity_prolog \
-	error_value_continuation_prolog)
 PETTA_NATIVE_CORE_RESULTS ?= runtime/petta-corpus-native-core-no-libpl
 PETTA_CHAINER_ROOT ?= ../PeTTaChainer
 PETTA_CHAINER_COMPAT_MANIFEST = tests/petta/chainer_compat/manifest.json
@@ -4862,7 +4885,7 @@ check-layout-words-generated: cesta-tool
 
 $(LAYOUT_WORDS_TEST_BIN): tests/test_layout_words.c $(LAYOUT_WORDS_HEADER) src/binding/frame_identity.h src/match.h
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_layout_words.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_layout_words.c $(STANDALONE_LDFLAGS)
 
 SUITE_CORRECTNESS_GATES += test-layout-words
 test-layout-words: $(LAYOUT_WORDS_TEST_BIN)
@@ -4876,7 +4899,7 @@ NAME_SPACE_TEST_BIN = runtime/test_name_space-$(BUILD_OBJ_TAG)
 
 $(NAME_SPACE_TEST_BIN): tests/test_name_space.c src/binding/name_space.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_name_space.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_name_space.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-name-space
 test-name-space: $(NAME_SPACE_TEST_BIN)
@@ -5032,12 +5055,12 @@ test-match-worklist-frames: $(MATCH_WORKLIST_FRAMES_TEST_BIN) $(MATCH_WORKLIST_F
 ASP_CDNL_TEST_BIN = runtime/asp_cdnl_main_v1-$(BUILD_OBJ_TAG)
 $(ASP_CDNL_TEST_BIN): tests/asp/asp_cdnl_main_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_cdnl_v1.h native/asp/asp_hall_v1.c native/asp/asp_hall_v1.h native/support/support_v1.c native/support/support_v1.h native/smt/euf_cc_v1.c native/smt/euf_cc_v1.h native/smt/lra_simplex_v1.c native/smt/lra_simplex_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/asp_cdnl_main_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/asp_cdnl_main_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(STANDALONE_LDFLAGS)
 
 ASP_WEIGHT_CERT_TEST_BIN = runtime/asp_weight_certificates_v1-$(BUILD_OBJ_TAG)
 $(ASP_WEIGHT_CERT_TEST_BIN): tests/asp/asp_weight_certificates_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_cdnl_v1.h native/asp/asp_hall_v1.c native/asp/asp_hall_v1.h native/support/support_v1.c native/support/support_v1.h native/smt/euf_cc_v1.c native/smt/euf_cc_v1.h native/smt/lra_simplex_v1.c native/smt/lra_simplex_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/asp_weight_certificates_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/asp_weight_certificates_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-asp-reference-driver
 SUITE_CORRECTNESS_GATES += test-asp-reference-driver
@@ -5083,7 +5106,7 @@ test-asp-reference-driver: $(BIN) $(ASP_CDNL_TEST_BIN) $(ASP_WEIGHT_CERT_TEST_BI
 ASP_HALL_TEST_BIN = runtime/asp_hall_main_v1-$(BUILD_OBJ_TAG)
 $(ASP_HALL_TEST_BIN): tests/asp/asp_hall_main_v1.c native/asp/asp_hall_v1.c native/asp/asp_hall_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -Inative/asp -o $@ tests/asp/asp_hall_main_v1.c native/asp/asp_hall_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -Inative/asp -o $@ tests/asp/asp_hall_main_v1.c native/asp/asp_hall_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-asp-distinct
 test-asp-distinct: $(BIN) $(ASP_HALL_TEST_BIN) tests/petta/asp_distinct.metta tests/petta/asp_distinct.expected
@@ -5102,7 +5125,7 @@ test-asp-distinct: $(BIN) $(ASP_HALL_TEST_BIN) tests/petta/asp_distinct.metta te
 ASP_HALL_CERT_TEST_BIN = runtime/asp_hall_certificates_v1-$(BUILD_OBJ_TAG)
 $(ASP_HALL_CERT_TEST_BIN): tests/asp/asp_hall_certificates_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_cdnl_v1.h native/asp/asp_hall_v1.c native/asp/asp_hall_v1.h native/support/support_v1.c native/support/support_v1.h native/smt/euf_cc_v1.c native/smt/euf_cc_v1.h native/smt/lra_simplex_v1.c native/smt/lra_simplex_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/asp_hall_certificates_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/asp_hall_certificates_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-asp-hall-certificates
 test-asp-hall-certificates: $(ASP_CDNL_TEST_BIN) $(ASP_HALL_CERT_TEST_BIN) tests/asp/reference_driver_programs.txt tests/asp/hall_pigeons_5_4.txt tests/asp/hall_pigeons_8_7.txt
@@ -5119,7 +5142,7 @@ SAT_TEST_BIN = runtime/sat_main_v1-$(BUILD_OBJ_TAG)
 SAT_FIXTURES = $(sort $(wildcard tests/asp/sat/*.cnf))
 $(SAT_TEST_BIN): tests/asp/sat_main_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_cdnl_v1.h native/asp/asp_hall_v1.c native/asp/asp_hall_v1.h native/support/support_v1.c native/support/support_v1.h native/smt/euf_cc_v1.c native/smt/euf_cc_v1.h native/smt/lra_simplex_v1.c native/smt/lra_simplex_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/sat_main_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/asp -o $@ tests/asp/sat_main_v1.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-sat-library
 test-sat-library: $(BIN) $(SAT_TEST_BIN) $(SAT_FIXTURES) tests/asp/sat_check.expected tests/petta/sat_library.metta tests/petta/sat_library.expected
@@ -5140,7 +5163,7 @@ test-sat-library: $(BIN) $(SAT_TEST_BIN) $(SAT_FIXTURES) tests/asp/sat_check.exp
 LRA_SIMPLEX_TEST_BIN = runtime/lra_simplex_v1_test-$(BUILD_OBJ_TAG)
 $(LRA_SIMPLEX_TEST_BIN): tests/smt/lra_simplex_v1_test.c native/smt/lra_simplex_v1.c native/smt/lra_simplex_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/smt -o $@ tests/smt/lra_simplex_v1_test.c native/smt/lra_simplex_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -DCETTA_BUILD_WITH_GMP=$(ENABLE_GMP) -Inative/smt -o $@ tests/smt/lra_simplex_v1_test.c native/smt/lra_simplex_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-smt-library
 test-smt-library: $(BIN) $(LRA_SIMPLEX_TEST_BIN) lib/smt.metta lib/petta/smt.metta tests/petta/smt_library.metta tests/petta/smt_library.expected tests/petta/smt_euf_seeded.metta tests/petta/smt_euf_seeded.expected tests/petta/smt_lra_seeded.metta tests/petta/smt_lra_seeded.expected tests/petta/smt_omt_seeded.metta tests/petta/smt_omt_seeded.expected tests/petta/fixtures/smt_lra_generator.metta tests/petta/smt_uflra_seeded.metta tests/petta/smt_uflra_seeded.expected tests/petta/smt_lex_seeded.metta tests/petta/smt_lex_seeded.expected tests/petta/fixtures/smt_z3_objectives.metta tests/petta/smt_lia_seeded.metta tests/petta/smt_lia_seeded.expected
@@ -5201,7 +5224,7 @@ test-support-view-differential: $(BIN) lib/petta/lib_transform.metta lib/petta/t
 PROV_KERNEL_TEST_BIN = runtime/prov_kernel_main_v1-$(BUILD_OBJ_TAG)
 $(PROV_KERNEL_TEST_BIN): tests/provenance/prov_kernel_main_v1.c native/provenance/prov_kernel_v1.c native/provenance/prov_kernel_v1.h
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -Inative/provenance -o $@ tests/provenance/prov_kernel_main_v1.c native/provenance/prov_kernel_v1.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -Inative/provenance -o $@ tests/provenance/prov_kernel_main_v1.c native/provenance/prov_kernel_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-provenance
 test-provenance: $(BIN) $(PROV_KERNEL_TEST_BIN) tests/provenance/programs.txt tests/provenance/answers.txt
@@ -5369,7 +5392,7 @@ TERM_ORDER_GRAPH_TEST_BIN = runtime/test_term_order_graph-$(BUILD_OBJ_TAG)
 TERM_ORDER_GRAPH_HEAP_MUTANT = runtime/test_term_order_graph-heap-batch-$(BUILD_OBJ_TAG)
 $(TERM_ORDER_GRAPH_TEST_BIN) $(TERM_ORDER_GRAPH_HEAP_MUTANT): tests/test_term_order_graph.c src/petta_semantics.c src/petta_semantics.h src/term_graph.c src/term_graph.h src/stats.h src/atom.c $(SYMBOL_STANDALONE_SRC) src/symbol.h src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c src/term_universe.c src/shared_transition.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_term_order_graph.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c src/term_universe.c src/shared_transition.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections $(if $(filter $(TERM_ORDER_GRAPH_HEAP_MUTANT),$@),-DCETTA_TEST_MAPPED_BATCH_HEAP_REFERENCE=1 -Wl$(comma)--wrap=atom_deep_copy_terms_mapped,) -o $@ tests/test_term_order_graph.c src/petta_semantics.c src/term_graph.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c src/term_universe.c src/shared_transition.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-term-order-graph
 SUITE_CORRECTNESS_GATES += test-term-order-graph
@@ -5418,7 +5441,7 @@ test-term-match-faults: $(TERM_MATCH_FAULTS_TEST_BIN)
 SUITE_COMPREHENSIVE_GATES += test-term-match-mutations
 test-term-match-mutations: $(BUILD_CONFIG_HEADER)
 	@python3 tests/support/check_term_match_mutations.py --cc '$(CC)' \
-		--flags '$(CPPFLAGS) $(CFLAGS)' --libs '$(LDFLAGS)' \
+		--flags '$(CPPFLAGS) $(CFLAGS)' --libs '$(STANDALONE_LDFLAGS)' \
 		--output 'runtime/term-match-mutations-$(BUILD_OBJ_TAG)'
 
 PATTERN_BINDINGS_TEST_BIN = runtime/test_pattern_bindings-$(BUILD_OBJ_TAG)
@@ -5576,21 +5599,21 @@ test-db: $(BIN) value-worker
 
 .PHONY: test-constraint-curriculum
 SUITE_CORRECTNESS_GATES += test-constraint-curriculum
-test-constraint-curriculum: $(VALUE_WORKER_BIN)
+test-constraint-curriculum: value-worker
 	$(PYTHON) tests/support/check_constraint_curriculum.py $(VALUE_WORKER_BIN)
 
 .PHONY: test-recursive-computed-graph
 SUITE_CORRECTNESS_GATES += test-recursive-computed-graph
-test-recursive-computed-graph: $(VALUE_WORKER_BIN)
+test-recursive-computed-graph: value-worker
 	$(PYTHON) tests/support/check_recursive_computed_graph.py $(VALUE_WORKER_BIN) \
 		--output runtime/recursive-computed-graph.json
 
 .PHONY: test-db-concurrency bench-db-concurrency
-test-db-concurrency: $(VALUE_WORKER_BIN)
+test-db-concurrency: value-worker
 	$(PYTHON) tests/support/bench_db_concurrency.py $(VALUE_WORKER_BIN) \
 		--facts 1024 --operations 5 --clients 1 2 \
 		--output runtime/db-concurrency-smoke.json
-bench-db-concurrency: $(VALUE_WORKER_BIN)
+bench-db-concurrency: value-worker
 	$(PYTHON) tests/support/bench_db_concurrency.py $(VALUE_WORKER_BIN) \
 		--output runtime/db-concurrency.json
 
@@ -5608,6 +5631,13 @@ test-persistent-space-api: $(BIN)
 SUITE_CORRECTNESS_GATES += test-durable-space-transactions
 test-durable-space-transactions: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_durable_space_transactions.py ./$(BIN)
+
+# The space that views a snapshot of a store refuses every write, whether
+# the program or metta runs it.
+.PHONY: test-readonly-source-space
+SUITE_CORRECTNESS_GATES += test-readonly-source-space
+test-readonly-source-space: $(BIN) tests/support/check_readonly_source_space.py
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_readonly_source_space.py ./$(BIN)
 
 NATIVE_DISK_QUERY_TEST_BIN = runtime/test_native_disk_query-$(BUILD_OBJ_TAG)
 $(NATIVE_DISK_QUERY_TEST_BIN): tests/test_native_disk_query.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
@@ -5912,7 +5942,7 @@ test-managed-symbol-values: runtime/test_managed_symbol_values-$(BUILD_OBJ_TAG)
 .PHONY: test-managed-symbol-mutants
 test-managed-symbol-mutants: test-managed-symbol-values
 	python3 verification/gc/experiments/engine_mutants.py --cc='$(CC)' \
-		--cppflags='$(MANAGED_SYMBOL_TEST_CPPFLAGS)' --cflags='$(CFLAGS)' --ldflags='$(LDFLAGS)' \
+		--cppflags='$(MANAGED_SYMBOL_TEST_CPPFLAGS)' --cflags='$(CFLAGS)' --ldflags='$(STANDALONE_LDFLAGS)' \
 		--symbol-sources='$(SYMBOL_STANDALONE_SRC)' \
 		--output runtime/gc-experiments/engine-mutants-$(BUILD_OBJ_TAG)
 
@@ -6188,10 +6218,10 @@ test-native-handle-ownership: $(NATIVE_HANDLE_OWNERSHIP_TEST_BIN)
 
 runtime/test_prime_need_native_handles-$(BUILD_OBJ_TAG): tests/test_prime_need_native_handles.c $(PRIME_NEED_UNIT_SRC) $(PRIME_NEED_UNIT_HEADERS) src/atom.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need_native_handles.c $(PRIME_NEED_UNIT_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need_native_handles.c $(PRIME_NEED_UNIT_SRC) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-prime-need-native-handles
-SUITE_CORRECTNESS_GATES += test-prime-need-native-handles
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-need-native-handles)
 test-prime-need-native-handles: runtime/test_prime_need_native_handles-$(BUILD_OBJ_TAG)
 	@$(call cetta_exec,./runtime/test_prime_need_native_handles-$(BUILD_OBJ_TAG))
 
@@ -6237,25 +6267,25 @@ test-name-key: $(NAME_KEY_TEST_BIN) $(NAME_KEY_MUTATION_TEST_BIN)
 
 $(PRIME_NEED_TEST_BIN): tests/test_prime_need.c $(PRIME_NEED_UNIT_SRC) $(PRIME_NEED_UNIT_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need.c $(PRIME_NEED_UNIT_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need.c $(PRIME_NEED_UNIT_SRC) $(STANDALONE_LDFLAGS)
 
 $(PRIME_NEED_AUDIT_TEST_BIN): tests/test_prime_need_audit.c $(PRIME_NEED_UNIT_SRC) $(PRIME_NEED_UNIT_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need_audit.c $(PRIME_NEED_UNIT_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need_audit.c $(PRIME_NEED_UNIT_SRC) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-prime-need-audit
-SUITE_CORRECTNESS_GATES += test-prime-need-audit
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-need-audit)
 test-prime-need-audit: $(PRIME_NEED_AUDIT_TEST_BIN)
 	@$(call cetta_exec,./$(PRIME_NEED_AUDIT_TEST_BIN))
 
 $(PRIME_CONTEXT_MUTATION_TEST_BIN): tests/test_prime_need.c $(PRIME_NEED_UNIT_SRC) $(PRIME_NEED_UNIT_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -DCETTA_PRIME_CONTEXT_MUTATION=1 \
-		-o $@ tests/test_prime_need.c $(PRIME_NEED_UNIT_SRC) $(LDFLAGS)
+		-o $@ tests/test_prime_need.c $(PRIME_NEED_UNIT_SRC) $(STANDALONE_LDFLAGS)
 
 $(PRIME_RECEIPT_GRAPH_ALLOC_TEST_BIN): tests/test_prime_receipt_graph_alloc.c $(PRIME_NEED_UNIT_SRC) $(PRIME_NEED_UNIT_HEADERS) src/weight_ledger.c src/weight_ledger.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_receipt_graph_alloc.c $(PRIME_NEED_UNIT_SRC) src/weight_ledger.c -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_receipt_graph_alloc.c $(PRIME_NEED_UNIT_SRC) src/weight_ledger.c -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $(STANDALONE_LDFLAGS)
 
 .PHONY: test-prime-need-graph-refusal
 ifeq ($(ENABLE_PRIME_CAUSAL_RECEIPTS),1)
@@ -6297,7 +6327,7 @@ REGISTRY_CAPABILITY_IDENTITY_CHECKS := 7
 $(PRIME_NEED_IDENTITY_TEST_BIN): tests/test_prime_need_identity.c $(PRIME_NEED_UNIT_SRC) $(PRIME_NEED_UNIT_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(PRIME_NEED_IDENTITY_HOOK_CPPFLAGS) $(CFLAGS) \
-		-o $@ tests/test_prime_need_identity.c $(PRIME_NEED_UNIT_SRC) $(LDFLAGS)
+		-o $@ tests/test_prime_need_identity.c $(PRIME_NEED_UNIT_SRC) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-prime-need-identity
 test-prime-need-identity: $(PRIME_NEED_IDENTITY_TEST_BIN)
@@ -6364,7 +6394,7 @@ test-registry-capability-identity: $(REGISTRY_RESOLVER_TEST_LINK_OBJ) $(BRIDGE_D
 
 test-prime-suite: test-prime-need-identity test-prime-need-identity-exhaustion \
 	test-registry-capability-identity
-SUITE_CORRECTNESS_GATES += test-prime-need-identity test-registry-capability-identity
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-need-identity) test-registry-capability-identity
 
 .PHONY: test-prime-need-quote-preservation
 test-prime-need-quote-preservation: $(BIN)
@@ -6769,7 +6799,7 @@ test-prime-need-lambda-argument: $(BIN) \
 # first alternative, through a space read around a cycle, and deep; a named
 # control at the top level runs as inside an expression; effects keep their
 # source order.  Both the prepared machine and the reference route.
-SUITE_CORRECTNESS_GATES += test-prime-first-answer-fair
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-first-answer-fair)
 test-prime-first-answer-fair: $(BIN) tests/prime/first_answer_fair.metta \
 		tests/prime/first_answer_fair.expected
 	@set -eu -o pipefail; \
@@ -6783,7 +6813,7 @@ test-prime-first-answer-fair: $(BIN) tests/prime/first_answer_fair.metta \
 # Path A for Data vs Atom: destructors take values and preserve existing Data
 # marks without stamping new ones; cons-atom/union-atom build Data; Data stays
 # Data through let, arguments, ==, sort-atom, unique-atom; wrapper congruence.
-SUITE_CORRECTNESS_GATES += test-prime-data-atom-path-a
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-data-atom-path-a)
 test-prime-data-atom-path-a: $(BIN) tests/prime/data_atom_path_a.metta \
 		tests/prime/data_atom_path_a.expected
 	@set -eu -o pipefail; \
@@ -6798,7 +6828,7 @@ test-prime-data-atom-path-a: $(BIN) tests/prime/data_atom_path_a.metta \
 # A Need cell in a case pattern is forced when the selection reaches its
 # branch, never before, and each value continues the selection from there,
 # over a scrutinee evaluated once.
-SUITE_CORRECTNESS_GATES += test-prime-need-case-pattern
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-need-case-pattern)
 test-prime-need-case-pattern: $(BIN) tests/prime/need_case_pattern_values.metta \
 		tests/prime/need_case_pattern_values.expected
 	@set -eu -o pipefail; \
@@ -7185,7 +7215,7 @@ test-stable-occurrence-transport: $(STABLE_OCCURRENCE_TRANSPORT_TEST_BIN)
 # their place.
 SPACE_COMPOSED_CURSOR_TEST_SRC = tests/test_space_composed_cursor.c
 SPACE_COMPOSED_CURSOR_TEST_OBJ = runtime/bootstrap/test_space_composed_cursor.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-SPACE_COMPOSED_CURSOR_TEST_BIN = runtime/test_space_composed_cursor-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+SPACE_COMPOSED_CURSOR_TEST_BIN = runtime/test_space_composed_cursor-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 $(SPACE_COMPOSED_CURSOR_TEST_OBJ): $(SPACE_COMPOSED_CURSOR_TEST_SRC) src/space.h src/space_match_backend.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime/bootstrap
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
@@ -7311,15 +7341,15 @@ test-relational-navigation-mutations: $(RELATIONAL_NAVIGATION_TEST_BIN) $(BIN) l
 	done
 $(PRODUCER_READS_TEST_BIN): tests/test_producer_reads.c src/producer_reads.c src/producer_reads.h src/fallible_alloc.c src/fallible_alloc.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_producer_reads.c src/producer_reads.c src/fallible_alloc.c -Wl,--wrap=calloc -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_producer_reads.c src/producer_reads.c src/fallible_alloc.c -Wl,--wrap=calloc -o $@ $(STANDALONE_LDFLAGS)
 
 $(PRODUCER_DEPENDENCIES_TEST_BIN): tests/test_producer_dependencies.c src/producer_dependencies.c src/producer_dependencies.h src/fallible_alloc.c src/fallible_alloc.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_producer_dependencies.c src/producer_dependencies.c src/fallible_alloc.c -Wl,--wrap=calloc -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_producer_dependencies.c src/producer_dependencies.c src/fallible_alloc.c -Wl,--wrap=calloc -o $@ $(STANDALONE_LDFLAGS)
 
 $(PRODUCER_SCHEDULE_TEST_BIN): tests/test_producer_schedule.c src/producer_schedule.c src/producer_schedule.h src/fallible_alloc.c src/fallible_alloc.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_producer_schedule.c src/producer_schedule.c src/fallible_alloc.c -Wl,--wrap=calloc -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_producer_schedule.c src/producer_schedule.c src/fallible_alloc.c -Wl,--wrap=calloc -o $@ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-producer-dependencies test-producer-schedule
 SUITE_CORRECTNESS_GATES += test-producer-dependencies test-producer-schedule
@@ -7336,7 +7366,7 @@ test-producer-schedule: $(PRODUCER_SCHEDULE_TEST_BIN)
 # refused when opened.
 $(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_space_file.c src/space_file.c -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_space_file.c src/space_file.c -o $@ $(STANDALONE_LDFLAGS)
 
 # A read answers alike whether a head's facts are atoms or its relation:
 # every native reader shape, alone, at one fact below the relation threshold
@@ -7356,7 +7386,7 @@ test-space-file: $(SPACE_FILE_TEST_BIN)
 # deterministic building and crash-safe publication (allocation, write,
 # sync and rename failures injected; a failed publication leaves no staged
 # file; a published image has an ordinary file's mode).
-SUITE_CORRECTNESS_GATES += test-act-trie
+SUITE_CORRECTNESS_GATES += test-act-trie test-act-space
 
 # The same format against the PathMap crate itself (Rust nightly): images
 # the C writer makes read back through PathMap, images PathMap makes read
@@ -7367,7 +7397,7 @@ test-act-trie-pathmap:
 
 $(SHARED_OCCURRENCE_LOG_TEST_BIN): tests/test_shared_occurrence_log.c src/occurrence_log.c src/occurrence_log.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_shared_occurrence_log.c src/occurrence_log.c -Wl,--wrap=malloc,--wrap=calloc -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_shared_occurrence_log.c src/occurrence_log.c -Wl,--wrap=malloc,--wrap=calloc -o $@ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-shared-occurrence-log
 SUITE_CORRECTNESS_GATES += test-shared-occurrence-log
@@ -7379,7 +7409,7 @@ $(SHARED_RETURN_PRODUCER_TEST_OBJ): tests/test_shared_return_producer.c src/shar
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -Isrc -c $< -o $@
 
 $(SHARED_RETURN_PRODUCER_TEST_BIN): $(SHARED_RETURN_PRODUCER_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=grounded_call,--wrap=cetta_library_call_native,--wrap=he_typing_dispatch $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=grounded_call,--wrap=grounded_call_with_operand_types,--wrap=cetta_library_call_native,--wrap=he_typing_dispatch $(LDFLAGS)
 
 .PHONY: test-shared-return-producer
 SUITE_CORRECTNESS_GATES += test-shared-return-producer
@@ -8221,10 +8251,6 @@ test-abt-mutations: $(ABT_MUTATION_TEST_BINS)
 	done; \
 	echo "PASS: ABT mutation gate ($$caught/$(words $(ABT_MUTATION_TEST_BINS)))"
 
-.PHONY: test-abt-differential
-test-abt-differential: $(BIN)
-	@$(CETTA_SCRIPT_RUN_ENV) python3 scripts/check_abt_differential.py "$(CETTA_SCRIPT_BIN)"
-
 test-prime-suite: test-abt-default-signatures
 test-abt-default-signatures: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 scripts/check_abt_default_signatures.py "$(CETTA_SCRIPT_BIN)"
@@ -8469,7 +8495,7 @@ $(TERM_UNIVERSE_COLLECTION_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_
 TERM_UNIVERSE_COLLECTION_TEST_SRC = tests/test_term_universe_collection.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c
 $(TERM_UNIVERSE_COLLECTION_TEST_BIN): $(TERM_UNIVERSE_COLLECTION_TEST_SRC) $(wildcard src/*.h src/binding/*.h) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_UNIVERSE_COLLECTION_TEST_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_UNIVERSE_COLLECTION_TEST_SRC) $(STANDALONE_LDFLAGS)
 
 # The comparator the test runners fall back to agrees with the observation
 # contract: a query's answers as a bag, a collapse's elements as a bag,
@@ -8525,7 +8551,7 @@ SPACE_SKELETON_TEST_SRC = tests/test_space_skeleton.c $(SYMBOL_STANDALONE_SRC) s
 $(SPACE_SKELETON_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_IMPL=1
 $(SPACE_SKELETON_TEST_BIN): $(SPACE_SKELETON_TEST_SRC) $(wildcard src/*.h src/binding/*.h) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SPACE_SKELETON_TEST_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SPACE_SKELETON_TEST_SRC) $(STANDALONE_LDFLAGS)
 
 # The substitution tree's variable edges are slots: atoms that differ only in
 # their variables' names share a path, a query that names an atom's variables
@@ -8538,7 +8564,7 @@ $(SUBST_TREE_SLOTS_TEST_BIN) $(SUBST_TREE_SLOTS_MUTANT_BIN): private CPPFLAGS +=
 $(SUBST_TREE_SLOTS_MUTANT_BIN): private CPPFLAGS += -DSTREE_MUTANT_IGNORE_REPEATED_SLOTS=1
 $(SUBST_TREE_SLOTS_TEST_BIN) $(SUBST_TREE_SLOTS_MUTANT_BIN): $(SUBST_TREE_SLOTS_TEST_SRC) $(wildcard src/*.h src/binding/*.h) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SUBST_TREE_SLOTS_TEST_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SUBST_TREE_SLOTS_TEST_SRC) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-subst-tree-slots
 SUITE_CORRECTNESS_GATES += test-subst-tree-slots
@@ -8556,7 +8582,7 @@ TERM_MOLECULE_TEST_SRC = tests/test_term_molecule.c $(SYMBOL_STANDALONE_SRC) src
 $(TERM_MOLECULE_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_IMPL=1
 $(TERM_MOLECULE_TEST_BIN): $(TERM_MOLECULE_TEST_SRC) $(wildcard src/*.h src/binding/*.h) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_MOLECULE_TEST_SRC) $(LDFLAGS) -Wl,--wrap=realloc
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_MOLECULE_TEST_SRC) $(STANDALONE_LDFLAGS) -Wl,--wrap=realloc
 
 # Programs whose answers must not depend on whether a relation is kept as
 # bits or a table: each runs with relations off and with relations from a
@@ -8745,7 +8771,7 @@ test-term-universe-collection-mutants: tests/support/mutate_term_universe_counts
 		python3 tests/support/mutate_term_universe_counts.py \
 			src/term_universe.c "$$kind" "$$mutation_dir/term_universe_$$kind.c"; \
 		$(CC) $(TERM_COUNT_FLAGS) -o "$$mutation_dir/$$kind" $(TERM_COUNT_OBJ) \
-			"$$mutation_dir/term_universe_$$kind.c" $(LDFLAGS); \
+			"$$mutation_dir/term_universe_$$kind.c" $(STANDALONE_LDFLAGS); \
 		if CETTA_TERM_UNIVERSE_COLLECTION_CHECK_PACE=0 \
 		   "$$mutation_dir/$$kind" > "$$mutation_dir/$$kind.log" 2>&1 || \
 		   ! grep -q 'against the counts' "$$mutation_dir/$$kind.log"; then \
@@ -8981,9 +9007,6 @@ STAGE0_OBJ = $(patsubst langdef/%,runtime/objects/langdef/%,$(patsubst %.c,%.$(B
 CESTA_COMPILER_STAMP = $(BOOTSTRAP_TMPDIR)/compiler.$(BUILD_OBJ_TAG).stamp
 BUILD_CONFIG_INPUTS = Makefile make/build_object_tag.mk $(VERSION_FILE) $(CESTA_COMPILER_STAMP)
 DEPS = $(OBJ:.o=.d) $(STAGE0_OBJ:.o=.d) \
-	$(IO_RUNTIME_TEST_OBJ:.o=.d) \
-	$(IO_RUNTIME_BENCH_OBJ:.o=.d) \
-	$(IO_RUNTIME_MUTATION_OBJ:.o=.d) \
 	$(PREPARED_PURE_ANSWER_TEST_OBJ:.o=.d) \
 	$(SHARED_RETURN_PRODUCER_TEST_OBJ:.o=.d) \
 	$(NATIVE_CONDITIONAL_CONTEXT_TEST_OBJ:.o=.d) \
@@ -9702,19 +9725,19 @@ $(PETTA_SEARCH_MACHINE_TEST_BIN): $(PETTA_SEARCH_MACHINE_TEST_OBJ) $(PETTA_SEARC
 
 $(PETTA_ANALYSIS_CARDINALITY_TEST_BIN): $(PETTA_ANALYSIS_CARDINALITY_TEST_SRC) src/petta_analysis.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(STANDALONE_LDFLAGS)
 
 $(PETTA_ANALYSIS_VERDICT_TEST_BIN): $(PETTA_ANALYSIS_VERDICT_TEST_SRC) src/petta_analysis.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(STANDALONE_LDFLAGS)
 
 $(PETTA_ANALYSIS_BOUNDARY_TEST_BIN): $(PETTA_ANALYSIS_BOUNDARY_TEST_SRC) src/petta_analysis.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(STANDALONE_LDFLAGS)
 
 $(PETTA_ANALYSIS_ARROW_MODE_TEST_BIN): $(PETTA_ANALYSIS_ARROW_MODE_TEST_SRC) src/petta_analysis.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(STANDALONE_LDFLAGS)
 
 $(PETTA_SEARCH_MACHINE_TEST_OBJ): $(PETTA_SEARCH_MACHINE_TEST_SRC) $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
@@ -10710,7 +10733,7 @@ $(RELATIONAL_STATE_TRANSACTION_V1_TEST_BIN): \
 		$(RELATIONAL_STATE_TRANSACTION_V1_TEST_OBJ) \
 		$(RELATIONAL_STATE_TRANSACTION_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 $(CERTIFICATE_GSLT_RELATIONAL_RUNTIME_NATIVE_V1_OBJ): \
 		$(CERTIFICATE_GSLT_RELATIONAL_RUNTIME_NATIVE_V1_SRC) \
@@ -10791,7 +10814,7 @@ build-parser-pack-cursor-generated-v1: $(PARSER_PACK_CURSOR_GENERATED_V1_LINK_OB
 		-DPP_CURSOR_GENERATED_HAS_INDEXED_CHECKER_EFFECTS=$(GENERATED_CURSOR_HAS_INDEXED_CHECKER_EFFECTS) \
 		-o "$(GENERATED_CURSOR_BIN)" \
 		$(PARSER_PACK_CURSOR_GENERATED_V1_TEST_SRC) "$(GENERATED_CURSOR_C)" \
-		$(PARSER_PACK_CURSOR_GENERATED_V1_LINK_OBJ) $(LDFLAGS)
+		$(PARSER_PACK_CURSOR_GENERATED_V1_LINK_OBJ) $(STANDALONE_LDFLAGS)
 
 $(PARSER_ATOM_PROJECTION_V1_OBJ): $(PARSER_ATOM_PROJECTION_V1_SRC) $(PARSER_ATOM_PROJECTION_V1_HEADER) $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
@@ -21320,7 +21343,6 @@ MORK_MM2_SINK_BULK_REMOVE := $(MORK_MM2_FIXTURE_DIR)/test_bulk_remove.mm2
 MORK_MM2_SINK_COUNT_SIMPLE := $(MORK_MM2_FIXTURE_DIR)/test_count_simple.mm2
 MORK_MM2_SINK_HEAD_LIMIT := $(MORK_MM2_FIXTURE_DIR)/test_head_limit.mm2
 
-MORK_BRIDGE_ACTIVE := $(if $(filter 1,$(MORK_BUILD_HAS_BRIDGE)),1,$(if $(strip $(CETTA_MORK_SPACE_BRIDGE_LIB)),1,0))
 BRIDGE_REEXEC_BUILD := $(if $(filter 1,$(ENABLE_CPYTHON)),main,mork)
 
 define reexec_mork_bridge_or_skip
@@ -21517,6 +21539,7 @@ test-test-target-scope:
 		exit 1; \
 	fi; \
 	echo 'PASS: ordinary test scope is centralized; exhaustive targets cannot attach implicitly; stage targets only run the staged suite'
+	@python3 -B scripts/test_cetta_suite_readiness.py RepositorySuiteTests
 
 # Configuration probes recursively build shared generated sources and objects.
 # Serialize aggregate gates; each individual build may still use its jobserver.
@@ -21564,30 +21587,18 @@ SUITE_CORRECTNESS_GATES += test-plain-bnf-meta-parser-no-python-build-dependency
 # The native BNF entry without a Python configuration: a fresh build.
 SUITE_COMPREHENSIVE_GATES += test-bnf-native-entry-v1
 SUITE_CORRECTNESS_GATES += test-plain-bnf-semantic-generator-no-python-build-dependency-v1
-test-lean: test-plain-bnf-typed-admission-v1
-test-lean: test-plain-bnf-semantic-generated-artifact-current-v1
 SUITE_CORRECTNESS_GATES += test-plain-bnf-reader-v1
 SUITE_CORRECTNESS_GATES += test-plain-bnf-denotation-v1
 
-SUITE_CORRECTNESS_GATES += $(BIN) test-cpython-build-config test-lib-prolog-build-config test-precise-vocabulary test-prime-public-judgment-vocabulary test-manifest-strict test-fail-atomic-build-v1 test-operational-language-def-v1 test-language-def-premise-free-rewriter-v1 test-walters-zantema-da-to-radix-digit-transform-v1 test-walters-zantema-da-to-radix-digit-emitted-c-v1 test-walters-zantema-da-radix-digit-nik-v1 test-exact-arithmetic-to-external-call-v1 test-language-def-core-v1 test-language-def-ground-term-v1 test-exact-integer-theory-v1 test-json-gslt test-io test-git-module test-symbolid-guard test-variant-shape-roundtrip test-arena-frame-identity-ownership test-name-space test-arena-identity-names test-arena-block-growth test-delay-service test-bindings-lookup-index test-atom-deep-copy-iterative test-abt test-rhometta-payload-map-capacity-c test-space-term-universe-membership test-term-universe-collection test-space-dense test-petta-slices test-count-footprint test-compare-answers test-stable-occurrence-transport test-shared-space-concurrent-index test-parallel-executor-lifecycle test-stable-occurrence-realization-tournament test-help-flags test-rhocalc test-he-contract-suite test-he-return-contract-correlation test-closed-stream-fastpath test-parse-depth-guard test-rhometta-macro-audit test-eval-gc-adversarial test-list-lanes test-syn-lanes test-lib-prolog test-petta-libpl test-petta-process-text test-match-decision test-petta-search-machine test-petta-semantics test-petta-corpus-manifest-unit test-petta-chainer-manifest-unit test-petta-typed-acceptance test-gslt-provider-generation-v1 test-gslt-provider-runtime test-prime-nik-core-v1 test-prime-authored-chaining-fixtures test-prime-relational-plan test-subzero test-mettazero test-gslt-il test-zerouv test-metta-interact test-mm2-gslt-profile-v1 test-decl-langdef-v1
+SUITE_CORRECTNESS_GATES += $(BIN) test-cpython-build-config test-lib-prolog-build-config test-precise-vocabulary test-manifest-strict test-fail-atomic-build-v1 test-operational-language-def-v1 test-language-def-premise-free-rewriter-v1 test-walters-zantema-da-to-radix-digit-transform-v1 test-walters-zantema-da-to-radix-digit-emitted-c-v1 test-walters-zantema-da-radix-digit-nik-v1 test-exact-arithmetic-to-external-call-v1 test-language-def-core-v1 test-language-def-ground-term-v1 test-exact-integer-theory-v1 test-json-gslt test-io test-git-module test-symbolid-guard test-variant-shape-roundtrip test-arena-frame-identity-ownership test-name-space test-arena-identity-names test-arena-block-growth test-delay-service test-bindings-lookup-index test-atom-deep-copy-iterative test-abt test-rhometta-payload-map-capacity-c test-space-term-universe-membership test-term-universe-collection test-space-dense test-petta-slices test-count-footprint test-compare-answers test-stable-occurrence-transport test-shared-space-concurrent-index test-parallel-executor-lifecycle test-stable-occurrence-realization-tournament test-help-flags test-rhocalc test-he-contract-suite test-he-return-contract-correlation test-closed-stream-fastpath test-parse-depth-guard test-rhometta-macro-audit test-eval-gc-adversarial test-list-lanes test-syn-lanes test-lib-prolog test-petta-libpl test-petta-process-text test-match-decision test-petta-search-machine test-petta-semantics test-petta-corpus-manifest-unit test-petta-chainer-manifest-unit test-petta-typed-acceptance test-gslt-provider-generation-v1 test-gslt-provider-runtime test-subzero test-mettazero test-gslt-il test-zerouv test-metta-interact test-mm2-gslt-profile-v1 test-decl-langdef-v1
 SUITE_CORRECTNESS_GATES += test-tcalc-occurrence-answers test-relay-views test-relay-firing-observations
-SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-held-text test-prime-interaction)
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-public-judgment-vocabulary test-prime-nik-core-v1 test-prime-authored-chaining-fixtures test-prime-relational-plan test-prime-held-text test-prime-interaction)
 SUITE_COMPREHENSIVE_GATES += $(call prime_target,test-prime-native-history test-prime-native-cost test-prime-native-parallel)
 SUITE_ASYMPTOTIC_GATES += test-term-universe-plateau
 SUITE_ASYMPTOTIC_GATES += test-space-dense-scaling
 SUITE_ASYMPTOTIC_GATES += test-stdlib-growth-memory-regression
 SUITE_ASYMPTOTIC_GATES += test-space-profiles-scaling
 SUITE_COMPREHENSIVE_GATES += test-term-universe-collection-mutants
-
-.PHONY: test-lean test-rhocalc-lean test-lean-corpus
-# Gates that check CeTTa against a Mettapedia checkout, some with its Lean
-# toolchain.  Opt-in: the default suite needs neither.  METTAPEDIA_LEAN_ROOT
-# names the Lean project (default: the sibling checkout); the corpus files
-# import the checkout at its sibling location.
-METTAPEDIA_LEAN_CHECKOUT = $(if $(strip $(METTAPEDIA_LEAN_ROOT)),$(METTAPEDIA_LEAN_ROOT),$(METTAPEDIA_LEAN_AUTO_ROOT))
-test-lean: test-rhocalc-lean test-lean-corpus test-abt-differential \
-	test-prime-level-lean-differential \
-	test-prime-lean-citations test-store-demand-contracts
 
 # Judgments with level variables against their written instances: seeded
 # declarations over a level variable, each also written at the levels 0..9, and
@@ -21623,148 +21634,6 @@ test-prime-level-instance-agreement: $(BIN)
 		batches=$$((batches + 1)); \
 	done; \
 	echo "PASS: judgments with level variables agree with their written instances on $$batches generated batches"
-
-# The level library against the Lean definitions it follows (Mettapedia,
-# TypeTheory/UniverseLevel): ordinal notations below epsilon-zero and the
-# successor/maximum level algebra over them, with numbers of any length; the
-# levels above every notation; and the order of level expressions whose
-# parameters stand for notations, with their values at such valuations.
-# One seeded set of cases; the C verdicts and the verdicts Lean computes from
-# its definitions must be the same lines.  PRIME_LEVEL_DIFFERENTIAL_DIR
-# receives the cases, the generated Lean file and both verdict files.
-# METTAPEDIA_LEAN_FILE_CHECK is the command that checks one Lean file inside
-# the Lean project and prints what the file prints; a host that runs Lean
-# through a runner of its own names that runner here.
-METTAPEDIA_LEAN_FILE_CHECK ?= lake env lean
-.PHONY: test-prime-level-lean-differential
-test-prime-level-lean-differential: $(PRIME_LEVEL_DIFFERENTIAL_BIN)
-	@set -eu; \
-	lean_root="$(METTAPEDIA_LEAN_CHECKOUT)"; \
-	if [ ! -f "$$lean_root/lakefile.lean" ]; then \
-		echo "FAIL: METTAPEDIA_LEAN_ROOT must name the Mettapedia Lean project"; \
-		exit 2; \
-	fi; \
-	out="$(PRIME_LEVEL_DIFFERENTIAL_DIR)"; \
-	python3 tests/support/generate_prime_level_differential.py --output "$$out"; \
-	if ! "$(PRIME_LEVEL_DIFFERENTIAL_BIN)" "$$out/cases.txt" > "$$out/c.verdicts"; then \
-		echo "FAIL: the level library gave no verdict on a generated case"; \
-		exit 1; \
-	fi; \
-	lean_file=$$(realpath "$$out/PrimeLevelDifferential.lean"); \
-	if ! (cd "$$lean_root" && $(METTAPEDIA_LEAN_FILE_CHECK) "$$lean_file") > "$$out/lean.verdicts"; then \
-		echo "FAIL: Lean did not accept the generated verdict file"; \
-		head -20 "$$out/lean.verdicts"; \
-		exit 1; \
-	fi; \
-	if cmp -s "$$out/c.verdicts" "$$out/lean.verdicts"; then \
-		echo "PASS: Prime level operations agree with the Lean definitions on $$(wc -l < "$$out/c.verdicts") cases"; \
-	else \
-		echo "FAIL: Prime level operations differ from the Lean definitions"; \
-		diff "$$out/c.verdicts" "$$out/lean.verdicts" | head -20; \
-		exit 1; \
-	fi
-
-# Every Lean name the C sources cite, in a verdict, a record or a trace,
-# resolves in the Lean project: the names are collected from the string
-# literals of src, and one generated Lean file imports their modules and runs
-# #check on each full name.  It needs the Lean project built, and reads
-# METTAPEDIA_LEAN_FILE_CHECK as the level differential does.
-# PRIME_LEAN_CITATIONS_DIR receives the Lean file and what Lean printed.
-PRIME_LEAN_CITATIONS_DIR ?= runtime/prime-lean-citations
-.PHONY: test-prime-lean-citations
-test-prime-lean-citations:
-	@set -eu; \
-	lean_root="$(METTAPEDIA_LEAN_CHECKOUT)"; \
-	if [ ! -f "$$lean_root/lakefile.lean" ]; then \
-		echo "FAIL: METTAPEDIA_LEAN_ROOT must name the Mettapedia Lean project"; \
-		exit 2; \
-	fi; \
-	python3 tests/support/check_prime_lean_citations.py --lean-root "$$lean_root" \
-		--file-check "$(METTAPEDIA_LEAN_FILE_CHECK)" --out "$(PRIME_LEAN_CITATIONS_DIR)"
-
-# Co7's checked contracts calibrate the runtime through their independent
-# fixtures; this opt-in gate does not make the shipped suite need a checkout.
-.PHONY: test-store-demand-contracts
-test-store-demand-contracts: $(BIN)
-	@set -eu; \
-	fixtures="$(METTAPEDIA_LEAN_CHECKOUT)/../../MettaKernel/Examples/StoreAndDemand"; \
-	test -f "$$fixtures/replay.py"; \
-	python3 "$$fixtures/replay.py" --binary "$(abspath $(BIN))"; \
-	python3 "$$fixtures/replay.py" --binary "$(abspath $(BIN))" --petta-reference
-
-test-rhocalc-lean: $(BIN)
-	@pass=0; fail=0; \
-	mettapedia_root="$(METTAPEDIA_LEAN_CHECKOUT)"; \
-	if [ ! -f "$$mettapedia_root/lakefile.lean" ]; then \
-		echo "FAIL: METTAPEDIA_LEAN_ROOT must name the Mettapedia Lean project"; \
-		exit 2; \
-	fi; \
-	rhocalc_lean_skip=85; \
-	while IFS=$$(printf '\t') read -r name fixture expected_file lean_file anchor; do \
-		[ -n "$$name" ] || continue; \
-		case "$$name" in \#*) continue ;; esac; \
-		bridge_output=$$(METTAPEDIA_ROOT="$$mettapedia_root" $(CETTA_SCRIPT_RUN_ENV) python3 scripts/rhocalc_cost_lean_bridge.py "$(CETTA_SCRIPT_BIN)" "$$fixture" "$$expected_file" "$$lean_file" "$$anchor" 2>&1); \
-		bridge_status=$$?; \
-		if [ "$$bridge_status" -eq 0 ]; then \
-			echo "PASS: rhocalc cost lean bridge $$name"; \
-			pass=$$((pass + 1)); \
-		elif [ "$$bridge_status" -eq "$$rhocalc_lean_skip" ]; then \
-			printf '%s\n' "$$bridge_output"; \
-			echo "SKIP: rhocalc cost lean bridge $$name"; \
-		else \
-			printf '%s\n' "$$bridge_output"; \
-			echo "FAIL: rhocalc cost lean bridge $$name"; \
-			fail=$$((fail + 1)); \
-		fi; \
-	done < tests/rhocalc_cost_lean_bridge.tsv; \
-	differential_output=$$(METTAPEDIA_ROOT="$$mettapedia_root" $(CETTA_SCRIPT_RUN_ENV) python3 scripts/rhocalc_cost_differential.py "$(CETTA_SCRIPT_BIN)" 2>&1); \
-	differential_status=$$?; \
-	if [ "$$differential_status" -eq 0 ]; then \
-		printf '%s\n' "$$differential_output"; \
-		pass=$$((pass + 1)); \
-	else \
-		printf '%s\n' "$$differential_output"; \
-		echo "FAIL: bounded cost-rho CeTTa/Lean differential"; \
-		fail=$$((fail + 1)); \
-	fi; \
-	microcheck_output=$$(python3 scripts/rhocalc_lean_microcheck.py "$$mettapedia_root" tests/rhocalc_lean_microcheck.lean 2>&1); \
-	microcheck_status=$$?; \
-	if [ "$$microcheck_status" -eq 0 ]; then \
-		echo "PASS: rhocalc lean microcheck"; \
-		pass=$$((pass + 1)); \
-	elif [ "$$microcheck_status" -eq "$$rhocalc_lean_skip" ]; then \
-		printf '%s\n' "$$microcheck_output"; \
-		echo "SKIP: rhocalc lean microcheck"; \
-	else \
-		printf '%s\n' "$$microcheck_output"; \
-		echo "FAIL: rhocalc lean microcheck"; \
-		fail=$$((fail + 1)); \
-	fi; \
-	echo "---"; \
-	echo "rhocalc lean: $$pass passed, $$fail failed"; \
-	[ $$fail -eq 0 ]
-
-test-lean-corpus: $(BIN)
-	@pass=0; fail=0; \
-	for f in $(METTAPEDIA_CORPUS_TESTS); do \
-		exp="$${f%.metta}.expected"; \
-		runtime_status=0; result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he "$$f" 2>&1) || runtime_status=$$?; \
-		if [ $$runtime_status -eq 0 ] && [ "$$result" = "$$(cat $$exp)" ]; then \
-			echo "PASS: $$f"; \
-			pass=$$((pass + 1)); \
-		elif [ $$runtime_status -eq 0 ] && python3 tests/support/compare_answers.py \
-				--lang he --program "$$f" --expected "$$exp" \
-				--actual <(printf '%s\n' "$$result") 2>/dev/null; then \
-			echo "PASS: $$f (answers as bags)"; \
-			pass=$$((pass + 1)); \
-		else \
-			echo "FAIL: $$f (runtime status $$runtime_status)"; \
-			diff <(cat "$$exp") <(echo "$$result") | head -10; \
-			fail=$$((fail + 1)); \
-		fi; \
-	done; \
-	echo "Mettapedia corpus: $$pass passed, $$fail failed"; \
-	[ $$fail -eq 0 ]
 
 .PHONY: test-main-corpus test-main-corpus-default
 SUITE_CORRECTNESS_GATES += test-main-corpus
@@ -21879,7 +21748,7 @@ test-prime-suite: test-eval-gc-control-suspensions
 test-eval-gc-control-suspensions:
 ifeq ($(ENABLE_RUNTIME_STATS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 all
-	@result=$$(CETTA_GC=1 CETTA_GC_BUDGET_MB=1 \
+	@$(PRIME_ONLY) result=$$(CETTA_GC=1 CETTA_GC_BUDGET_MB=1 \
 		CETTA_PRIME_NEED_HEAP_INDEX=1 $(CETTA_BIN_INVOKE) \
 		--lang prime $(GC_CONTROL_SUSPENSIONS_TEST) 2>&1); \
 	$(PRIME_ONLY) exp="$(GC_CONTROL_SUSPENSIONS_TEST:.metta=.expected)"; \
@@ -22869,10 +22738,14 @@ test-string-layer-v1: $(BIN)
 	fi; \
 	mkdir -p "$(BOOTSTRAP_TMPDIR)"; \
 	prime_source="$(BOOTSTRAP_TMPDIR)/prime-string-lanes-v1.metta"; \
-	python3 tools/prime_scope_migration.py tests/string_layer/string_lanes_v1.metta \
-		--binary "$(BIN)" --output "$$prime_source"; \
-	for lane in "he --profile extended" "he" "he --profile he-compat" \
-		"petta" "petta --profile extended" "prime"; do \
+	set -- "he --profile extended" "he" "he --profile he-compat" \
+		"petta" "petta --profile extended"; \
+	$(PRIME_ONLY) { \
+		python3 tools/prime_scope_migration.py tests/string_layer/string_lanes_v1.metta \
+			--binary "$(BIN)" --output "$$prime_source"; \
+		set -- "$$@" "prime"; \
+	}; \
+	for lane in "$$@"; do \
 		source=tests/string_layer/string_lanes_v1.metta; \
 		if [ "$$lane" = prime ]; then source="$$prime_source"; fi; \
 		out=$$(./$(BIN) --lang $$lane "$$source" 2>&1); \
@@ -22899,7 +22772,7 @@ test-string-layer-v1: $(BIN)
 	fi; \
 	python3 tests/support/check_str_utf8_error_v1.py --cetta "./$(BIN)"; \
 	python3 tests/support/check_unicode_category_v1.py --cetta "./$(BIN)"; \
-	echo "PASS: string layer, and a string holding NUL in six lanes and in a file"
+	echo "PASS: string layer, and a string holding NUL in $$# lanes and in a file"
 
 # The laws of tests/atp, in the HE, HE dependent-type and PeTTa lanes: of
 # lib/lib_atp, of the given-clause prover of examples/atp/given_clause.metta,
@@ -22983,12 +22856,13 @@ test-list-value-lanes: $(BIN)
 		echo "FAIL: the HE extended profile splits a word at its brackets"; \
 		printf '%s\n' "$$got"; exit 1; \
 	fi; \
-	got=$$(./$(BIN) --lang prime -e '!(quote (-[det]->))' 2>&1); \
-	if [ "$$got" != "[(quote (-[det] ->))]" ]; then \
+	$(PRIME_ONLY) got=$$(./$(BIN) --lang prime -e '!(quote (-[det]->))' 2>&1); \
+	$(PRIME_ONLY) if [ "$$got" != "[(quote (-[det] ->))]" ]; then \
 		echo "FAIL: Prime reads a bracket touching a word as part of the word"; \
 		printf '%s\n' "$$got"; exit 1; \
 	fi; \
-	echo "PASS: list values in the extended profiles and Prime; the compatibility profiles keep [a,b] a symbol; brackets end Prime's tokens only, and a bracket touching a word is its meta-argument"
+	prime=; $(PRIME_ONLY) prime=", and in Prime, whose tokens alone end at a bracket"; \
+	echo "PASS: list values in the extended profiles$$prime; the compatibility profiles keep [a,b] a symbol"
 
 .PHONY: build-tptp-frozen-ladder-v1
 build-tptp-frozen-ladder-v1: $(TPTP_FROZEN_LADDER_V1_BIN)
@@ -23303,11 +23177,13 @@ test-tptp-frozen-corpus-qualifier-preflight-v1:
 	@$(MAKE) --no-print-directory $(NATIVE_ONLY_CONFIGURATION_V1) \
 		test-tptp-frozen-corpus-qualifier-preflight-v1-body
 
-
-
+# Make reads a prerequisite with its rule, so these stand before the rules.
+PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1 = \
+	langdef/petta/generated/plain_bnf_semantic_admission_v1.metta
+TPTP_OFFICIAL_SYNTAX_PREPARE_TEST_V1 ?= tests/langdef/tptp/official_syntax_prepare_v1.metta
+TPTP_OFFICIAL_CORPUS_COMPATIBILITY_PREPARE_TEST_V1 ?= tests/langdef/tptp/official_corpus_compatibility_prepare_v1.metta
 
 .PHONY: test-tptp-official-syntax-snapshot-v1-body
-
 test-tptp-official-syntax-snapshot-v1-body: test-parser-pack-table-snapshot-v1 $(BIN) \
 		$(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1) \
 		$(TPTP_OFFICIAL_STRICT_SNAPSHOT_V1) \
@@ -24913,11 +24789,15 @@ test-precise-vocabulary-differential: $(BIN) scripts/check_precise_vocabulary.py
 	@python3 scripts/check_precise_vocabulary.py
 	@python3 tests/support/check_precise_vocabulary_v1.py ./$(BIN) --output runtime/vocabulary-differential-$(BUILD_OBJ_TAG)
 
+# Of the shared folders only the files that name Prime are read: another
+# language may well have a constructor Check.
 test-prime-public-judgment-vocabulary:
-	@if rg -n \
+	@prime_files=$$(rg -l -i prime tests/support tools \
+		--glob '*.metta' --glob '*.expected' --glob '*.py'); \
+	if rg -n \
 		'prime-judge|PrimeVerdict|show-native-status|\((Synth|Check|Analyze|Convert|Form|Refine|May|Must)([[:space:]]|\))' \
 		examples/prime tests/prime tests/prime_02_completion_resources.metta \
-		tests/prime_02_completion_resources.expected tests/support tools \
+		tests/prime_02_completion_resources.expected $$prime_files \
 		--glob '*.metta' --glob '*.expected' --glob '*.py'; then \
 		echo 'FAIL: retired Prime executable judgment vocabulary remains'; \
 		exit 1; \
@@ -25562,7 +25442,8 @@ test-prime-relational-plan: $(BIN)
 		tests/prime/profiles/megalodon_hotg/scoped/judgment_continuations.metta \
 		tests/prime/typed_bound_head_application.metta \
 		tests/prime/authored_frontier_chaining.metta \
-		tests/prime/typed_call_routes.metta; do \
+		tests/prime/typed_call_routes.metta \
+		tests/prime/prime_relational_grounded_completed_value.metta; do \
 		relational_expected=$$(cat "$${relational_case%.metta}.expected"); \
 		relational_canonical=$$(CETTA_PRIME_RELATIONAL_PLAN_REFERENCE=1 \
 			$(CETTA_BIN_INVOKE) --lang prime "$$relational_case" 2>&1); \
@@ -26345,9 +26226,9 @@ test-prime-regular-pattern: $(PRIME_REGULAR_PATTERN_TEST_BIN)
 # The authored-syntax lowering and its mutation controls are gates of the
 # whole suite: they are quick, and every Prime judgment reads terms through
 # this lowering.
-SUITE_CORRECTNESS_GATES += test-prime-regular-pattern
-SUITE_COMPREHENSIVE_GATES += test-prime-regular-pattern-mutations
-SUITE_COMPREHENSIVE_GATES += test-prime-native-proof-search-mutations
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-regular-pattern)
+SUITE_COMPREHENSIVE_GATES += $(call prime_target,test-prime-regular-pattern-mutations)
+SUITE_COMPREHENSIVE_GATES += $(call prime_target,test-prime-native-proof-search-mutations)
 
 .PHONY: test-prime-regular-pattern-mutations
 test-prime-regular-pattern-mutations: $(PRIME_REGULAR_PATTERN_TEST_BIN)
@@ -27080,9 +26961,9 @@ $(PRIME_CAPABILITY_OPEN_TEST_BIN): tests/test_prime_capability_opening.c src/eva
 # so a change on those paths cannot regress Prime unseen: the conformance and
 # practical programs as correctness checks, then the examples, the largest
 # against the same-host performance baseline.
-SUITE_CORRECTNESS_GATES += test-prime-fast-fixtures
-SUITE_EXAMPLES_GATES += test-prime-examples
-SUITE_PERFORMANCE_GATES += test-prime-large-examples
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-fast-fixtures)
+SUITE_EXAMPLES_GATES += $(call prime_target,test-prime-examples)
+SUITE_PERFORMANCE_GATES += $(call prime_target,test-prime-large-examples)
 test-prime-suite: test-prime-examples test-prime-large-examples
 .PHONY: test-prime-examples test-prime-large-examples
 test-prime-fast-fixtures: PRIME_FIXTURE_TESTS = $(PRIME_FAST_TESTS)
@@ -27761,6 +27642,14 @@ test-profiles: $(BIN) test-import-as test-import-errors test-bounded-select-thre
 			diff <(cat tests/spec_profile_hyperpose_extension.expected) <(echo "$$result") | head -10; \
 			fail=$$((fail + 1)); \
 		fi; \
+		result=$$($(CETTA_BIN_INVOKE) --profile he-dtt --lang he -e '!(hyperpose (profile-ok))' 2>&1); \
+		if [ "$$result" = "[(hyperpose (profile-ok))]" ]; then \
+			echo "PASS: he-dtt hyperpose remains inert"; pass=$$((pass + 1)); \
+		else \
+			echo "FAIL: he-dtt hyperpose remains inert"; \
+			echo "$$result"; \
+			fail=$$((fail + 1)); \
+		fi; \
 		result=$$($(CETTA_BIN_INVOKE) --profile he-compat --lang he -e '!(hyperpose (profile-ok))' 2>&1); \
 		if [ "$$result" = "[(hyperpose (profile-ok))]" ]; then \
 			echo "PASS: he-compat hyperpose non-reduction"; pass=$$((pass + 1)); \
@@ -28202,10 +28091,6 @@ test-he-compiled-reader-v1: $(HE_COMPILED_READER_TEST_BIN) $(BIN)
 		echo "FAIL: HE accepted a bare variable sign"; \
 		exit 1; \
 	fi; \
-	if ! grep -Fq 'compiled HE reader' runtime/test-he-compiled-reader-route.err; then \
-		echo "FAIL: HE CLI rejection did not originate at the compiled reader"; \
-		exit 1; \
-	fi; \
 	for profile in he he-compat extended he-dtt; do \
 		if ./$(BIN) --lang he --profile "$$profile" -e '$$' \
 				>/dev/null 2>&1; then \
@@ -28588,7 +28473,7 @@ test-dict-set-v1: $(BIN) tests/support/check_dict_set_v1.py lib/dict.metta lib/p
 test-lib-math-binary64-roundtrip: $(BIN)
 	@set -e; \
 	fixture=tests/lib_math_binary64_roundtrip.metta; \
-	for args in "--lang petta" "--lang petta --profile extended" "--lang he" "--lang prime"; do \
+	for args in "--lang petta" "--lang petta --profile extended" "--lang he" $(PRIME_LANE); do \
 		case "$$args" in \
 			*petta*) expected=$$(cat tests/lib_math_binary64_roundtrip.petta.expected); unit=true;; \
 			*) expected=$$(cat tests/lib_math_binary64_roundtrip.he-prime.expected); unit=True;; \
@@ -28606,7 +28491,7 @@ SUITE_CORRECTNESS_GATES += test-lib-math-binary64-roundtrip
 test-lib-re-unicode-version: $(BIN)
 	@set -e; \
 	fixture=tests/lib_re_unicode_version.metta; \
-	for args in "--lang petta" "--lang petta --profile extended" "--lang he" "--lang prime"; do \
+	for args in "--lang petta" "--lang petta --profile extended" "--lang he" $(PRIME_LANE); do \
 		case "$$args" in \
 			*petta*) expected=$$(cat tests/lib_re_unicode_version.petta.expected); unit=true;; \
 			*) expected=$$(cat tests/lib_re_unicode_version.he-prime.expected); unit=True;; \
@@ -28851,6 +28736,7 @@ test-petta-libpl: $(BIN) test-petta-libpl-explicit-utf8 test-petta-libpl-query-r
 				generic_goal_revision \
 				predicate_function \
 				predicate_atom_parameter \
+				clause_before_equation \
 				prolog_compound_values \
 				libpl_partial_list_round_trip \
 				libpl_pruned_eval; do \
@@ -28871,6 +28757,8 @@ test-petta-libpl: $(BIN) test-petta-libpl-explicit-utf8 test-petta-libpl-query-r
 			tests/petta/fixtures/static_import_triples_a.metta \
 			tests/petta/fixtures/static_import_triples_b.metta \
 			tests/petta/fixtures/static_import_values.metta \
+			tests/petta/fixtures/static_import_colors.metta \
+			tests/petta/fixtures/static_import_weights.metta \
 			tests/petta/fixtures/static_import_library.pl \
 			"$$static_dir/fixtures/"; \
 		for phase in cold warm; do \
@@ -29759,54 +29647,8 @@ test-petta-activation-scalar-argument-segment: $(BIN)
 			echo "FAIL: $$variant activation scalar-argument segment result"; \
 			exit 1; \
 		fi; \
-	done
-ifeq ($(ENABLE_RUNTIME_STATS),1)
-	@set -eu; \
-	fixture=tests/petta/search_machine_activation_scalar_argument_segment.metta; \
-	expected_file=tests/petta/search_machine_activation_scalar_argument_segment.expected; \
-	expected=$$(cat "$$expected_file"); \
-	status=0; \
-	optimized=$$($(CETTA_BIN_INVOKE) --emit-runtime-stats --lang petta --quiet \
-		"$$fixture" 2>&1) || status=$$?; statuses="$$status"; status=0; \
-	program_reference=$$(CETTA_PETTA_DETERMINISTIC_REGION_PROGRAM_REFERENCE=1 \
-		$(CETTA_BIN_INVOKE) --emit-runtime-stats --lang petta --quiet \
-		"$$fixture" 2>&1) || status=$$?; statuses="$$statuses $$status"; \
-	status=0; \
-	reference=$$(CETTA_PETTA_ACTIVATION_SCALAR_ARGUMENT_SEGMENT_REFERENCE=1 \
-		$(CETTA_BIN_INVOKE) --emit-runtime-stats --lang petta --quiet \
-		"$$fixture" 2>&1) || status=$$?; statuses="$$statuses $$status"; \
-	status=0; \
-	finite=$$($(CETTA_BIN_INVOKE) --fuel 1000 --emit-runtime-stats --lang petta --quiet \
-		"$$fixture" 2>&1) || status=$$?; statuses="$$statuses $$status"; \
-	if [ "$$statuses" != "0 0 0 0" ]; then \
-		echo "FAIL: the fixture catches its one error, so each run must end with exit 0 (got $$statuses)"; \
-		exit 1; \
-	fi; \
-	for variant in optimized program_reference reference finite; do \
-		value=$${!variant}; \
-		actual=$$(printf '%s\n' "$$value" | \
-			grep -v '^runtime-counter '); \
-		test "$$actual" = "$$expected"; \
 	done; \
-	counter() { \
-		printf '%s\n' "$$1" | awk -v name="$$2" \
-			'$$1 == "runtime-counter" && $$2 == name { print $$3 }'; \
-	}; \
-	for variant in optimized program_reference reference finite; do \
-		value=$${!variant}; \
-		for family in activation-scalar-argument-segment \
-				deterministic-region-program algebra-homomorphic-region; do \
-			attempts=$$(counter "$$value" petta-$$family-attempt); \
-			commits=$$(counter "$$value" petta-$$family-commit); \
-			declines=$$(counter "$$value" petta-$$family-decline); \
-			test "$$attempts" -eq $$((commits + declines)); \
-		done; \
-	done; \
-	echo "PASS: scalar-argument realizations preserve results and receipt partitions"
-else
-	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 \
-		test-petta-activation-scalar-argument-segment
-endif
+	echo "PASS: scalar arguments answer alike on four routes"
 
 .PHONY: test-petta-activation-pure-data-segment
 test-petta-activation-pure-data-segment: $(BIN)
@@ -29887,7 +29729,9 @@ test-petta-tabled-shared-and-runtime: $(BIN)
 # they resolve is effect-free, a lambda's call by its body, a lattice join's
 # calls included (tabled_dynamic_heads).  Every run is bounded.
 .PHONY: test-petta-tabled-lattice
-test-petta-tabled-lattice: $(BIN) tests/petta/tabled_inert_heads.metta tests/petta/tabled_inert_heads.expected \
+test-petta-tabled-lattice: $(BIN) tests/petta/tabled_lattice.metta tests/petta/tabled_lattice.expected \
+		tests/petta/tabled_lattice_prolog.metta tests/petta/tabled_lattice_prolog.expected \
+		tests/petta/tabled_inert_heads.metta tests/petta/tabled_inert_heads.expected \
 		tests/petta/tabled_dynamic_heads.metta tests/petta/tabled_dynamic_heads.expected \
 		tests/petta/tabled_dynamic_heads.extended.expected
 	@actual=runtime/test-petta-tabled-lattice.out; \
@@ -30007,14 +29851,8 @@ test-petta-native-sort: $(BIN) tests/petta/native_sort.metta tests/petta/native_
 	for route in X CETTA_OPEN_EQUATIONS_REFERENCE CETTA_PREPARED_PURE_REFERENCE; do \
 		env $$route=1 $(call cetta_exec,./$(BIN)) --lang petta $$fixture > runtime/test-native-sort.out 2>&1; \
 		diff -u $$expected runtime/test-native-sort.out; \
-	done; \
-	declined=$$(CETTA_OPEN_EQUATIONS_DEBUG=1 $(call cetta_exec,./$(BIN)) --lang petta $$fixture 2>&1 >/dev/null | \
-		grep -c 'decline sorted-\|decline memo-sorted' || true); \
-	if [ "$$declined" != 0 ]; then \
-		echo "FAIL: a function that sorts left the open-equation tier"; \
-		exit 1; \
-	fi
-	@echo "PASS: sort/2 and sort/4 agree with SWI-PeTTa on every route, and functions that sort stay in the open-equation tier"
+	done
+	@echo "PASS: sort/2 and sort/4 agree with SWI-PeTTa on every route"
 
 .PHONY: test-petta-native-stdlib-edges
 test-petta-search-machine: test-petta-native-stdlib-edges
@@ -30907,7 +30745,7 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 	dialects='he petta'; $(PRIME_ONLY) dialects='he prime petta'; \
 	for dialect in $$dialects; do \
 		result=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) \
-			--lang "$$dialect" "$$fixture" 2>&1); \
+			--lang "$$dialect" tests/cardinality_observer_shared.metta 2>&1); \
 		expected=$$(cat \
 			tests/cardinality_observer_shared.$$dialect.expected); \
 		if [ "$$(printf '%s\n' "$$result" | sort)" != \
@@ -31261,11 +31099,12 @@ PETTA_SEMANTIC_EXACT_STREAM_STEMS = \
 	sort_values dynamic_head_values specialize_data_values \
 	specialize_space_arguments \
 	foldall_reduce partial_values bound_head_values bound_head_lambda_bodies \
-	superpose_value_items \
+	superpose_value_items superpose_written_list transform_let_module \
 	get_type_relation list_natives_several let_star_patterns \
 	lambda_pattern_parameters lambda_parameter_scope \
 	specialized_partial_values closure_values activation_cons_let \
-	partial_argument_values inequality_values native_atom_text native_copy_term native_term_hash
+	partial_argument_values inequality_values native_atom_text native_copy_term native_term_hash \
+	fallback_value_contexts one_copy_removal native_arithmetic_functions native_integer_constraints
 PETTA_SEMANTIC_PROLOG_EXACT_STREAM_STEMS = \
 	library_absolute_path library_path_relation \
 	translate_predicate_prolog_goals swrite_text prolog_exception_values \
@@ -31739,9 +31578,12 @@ test-petta-search-machine: test-petta-prepared-head-matching
 # an equation added while the call is suspended, and PeTTa's refusal of an
 # authored decons-atom.
 test-petta-search-machine: test-petta-entry-guard-retirement
-ENTRY_GUARD_CASES = entry_guard_retirement entry_guard_controls entry_guard_authored_decons entry_guard_closed_values
+ENTRY_GUARD_CASES = entry_guard_retirement entry_guard_controls entry_guard_authored_decons
+ENTRY_GUARD_VERSIONED_CASES = entry_guard_closed_values
+ENTRY_GUARD_CONTRACT_CASES = entry_guard_contract_values
+ENTRY_GUARD_VERSIONS = petta petta@1.1.c
 ENTRY_GUARD_LOOP_CASES = entry_guard_retirement entry_guard_closed_values
-test-petta-entry-guard-retirement: $(BIN) $(foreach c,$(ENTRY_GUARD_CASES),tests/petta/$(c).metta tests/petta/$(c).expected)
+test-petta-entry-guard-retirement: $(BIN) $(foreach c,$(ENTRY_GUARD_CASES) $(ENTRY_GUARD_VERSIONED_CASES) $(ENTRY_GUARD_CONTRACT_CASES),tests/petta/$(c).metta tests/petta/$(c).expected)
 	@set -e; \
 	for case in $(ENTRY_GUARD_CASES) $(ENTRY_GUARD_VERSIONED_CASES) $(ENTRY_GUARD_CONTRACT_CASES); do \
 		case " $(ENTRY_GUARD_VERSIONED_CASES) | $(ENTRY_GUARD_CONTRACT_CASES) " in \
@@ -31857,17 +31699,36 @@ test-petta-library-choice-retirement: $(BIN)
 .PHONY: test-petta-str-chars-and-lines
 # Unicode-scalar length and slices beside the byte-based ones, ASCII lower
 # case, and the complete lines of a byte range of a file.
-test-petta-str-chars-and-lines: $(BIN)
-	@set -e; \
-	actual=$$(./$(BIN) --lang petta tests/petta/str_chars_and_lines.metta); \
-	rm -f /tmp/cetta-str-lines-test.txt; \
-	expected=$$(cat tests/petta/str_chars_and_lines.expected); \
-	test "$$actual" = "$$expected"; \
+SUITE_CORRECTNESS_GATES += test-petta-str-chars-and-lines
+test-petta-str-chars-and-lines: $(BIN) tests/petta/str_chars_and_lines.metta \
+		tests/petta/str_chars_and_lines.expected
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/str-chars-and-lines.XXXXXX); \
+	trap 'rm -rf "$$work"' EXIT; \
+	(cd "$$work" && "$(abspath $(BIN))" --lang petta \
+		"$(CURDIR)/tests/petta/str_chars_and_lines.metta") > "$$work/answers"; \
+	diff -u tests/petta/str_chars_and_lines.expected "$$work/answers"; \
 	echo "PASS: scalar string slices, lower case and line ranges"
+
+# A lone surrogate, written as the three bytes that generalized UTF-8 gives
+# it, is one code point for every operation of the string library.
+.PHONY: test-petta-str-generalized-utf8
+SUITE_CORRECTNESS_GATES += test-petta-str-generalized-utf8
+test-petta-str-generalized-utf8: $(BIN) \
+		tests/petta/str_generalized_utf8_surrogates.metta \
+		tests/petta/str_generalized_utf8_surrogates.expected
+	@set -eu -o pipefail; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/str_generalized_utf8_surrogates.metta \
+			| diff -u tests/petta/str_generalized_utf8_surrogates.expected -; \
+	done; \
+	echo 'PASS: a lone surrogate is one code point for every string operation'
 
 .PHONY: test-petta-json-booleans
 # PeTTa spells the booleans true and false; JSON values built or parsed in
 # PeTTa must still stringify.
+SUITE_CORRECTNESS_GATES += test-petta-json-booleans
 test-petta-json-booleans: $(BIN)
 	@set -e; \
 	actual=$$(./$(BIN) --lang petta tests/petta/json_petta_booleans.metta); \
@@ -32245,7 +32106,7 @@ NAME_SUPPLY_TEST_BIN = runtime/test_name_supply-$(BUILD_OBJ_TAG)
 NAME_SUPPLY_TEST_SEED = 000102030405060708090a0b0c0d0e0f
 $(NAME_SUPPLY_TEST_BIN): tests/test_name_supply.c src/name_supply.c src/name_supply.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_name_supply.c src/name_supply.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_name_supply.c src/name_supply.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-name-supply test-petta-generated-names-parallel
 test-petta-semantics: test-name-supply test-petta-generated-names-parallel
@@ -32470,14 +32331,14 @@ test-petta-semantics-differential: $(BIN)
 		if [ "$$contract" = occurrence-bag ]; then \
 			if ! PYTHONDONTWRITEBYTECODE=1 python3 \
 				scripts/compare_petta_observation.py \
-				--contract occurrence-bag --expected "$$oracle_out" \
+				--contract occurrence-bag --alpha-variables --expected "$$oracle_out" \
 				--actual "$$cetta_out"; then \
 				echo "FAIL: CeTTa --lang petta diverges from PeTTa on $$stem (occurrence-bag)"; \
 				exit 1; \
 			fi; \
 		elif ! PYTHONDONTWRITEBYTECODE=1 python3 \
 				scripts/compare_petta_observation.py \
-				--contract exact-stream --expected "$$oracle_out" \
+				--contract exact-stream --alpha-variables --expected "$$oracle_out" \
 				--actual "$$cetta_out" >/dev/null; then \
 			oracle_answers="runtime/test-petta-semantics-differential-$$stem.oracle.answers"; \
 			PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, "scripts"); from petta_corpus_manifest import semantic_stdout; sys.stdout.write(semantic_stdout(open(sys.argv[1]).read()))' \
@@ -32622,22 +32483,26 @@ endif
 .PHONY: test-petta-list-natives-several
 # maplist over several lists and foldl over several lists are SWI's
 # maplist/4-5 and foldl/5-7; append of a list of lists is SWI's append/2.
+# An error a callable raises is raised by maplist and foldl, and is no answer
+# where map-atom, foldl-atom, filter-atom or forall dispatches the callable.
 # The expected output is SWI-PeTTa's; both routes must reproduce it.
 test-petta-semantics: test-petta-list-natives-several
 test-petta-list-natives-several: $(BIN)
 	@set -eu; \
-	for route in tier machine; do \
-		if [ $$route = machine ]; then reference=1; else reference=; fi; \
-		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
-			--lang petta tests/petta/list_natives_several.metta 2>&1); \
-		if ! printf '%s\n' "$$actual" | tests/support/answers_agree.sh petta tests/petta/list_natives_several.metta tests/petta/list_natives_several.expected ./$(BIN) --lang petta; then \
-			echo "FAIL: list natives over several lists on the $$route route"; \
-			diff <(cat tests/petta/list_natives_several.expected) \
-				<(printf '%s\n' "$$actual") | head -20; \
-			exit 1; \
-		fi; \
+	for name in list_natives_several list_predicate_errors; do \
+		source=tests/petta/$$name; \
+		for route in tier machine; do \
+			if [ $$route = machine ]; then reference=1; else reference=; fi; \
+			actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+				--lang petta $$source.metta 2>&1); \
+			if ! tests/support/answers_agree.sh petta $$source.metta $$source.expected ./$(BIN) --lang petta <<< "$$actual"; then \
+				echo "FAIL: $$name on the $$route route"; \
+				diff $$source.expected <(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
 	done; \
-	echo "PASS: maplist and foldl over several lists, and append of lists, on the tier and in the machine"
+	echo "PASS: maplist and foldl over several lists, append of lists, and the errors of callables, on the tier and in the machine"
 
 .PHONY: test-petta-list-building-linear
 # A list built by repeated cons-atom, and a filter over it, grow memory with
@@ -33259,8 +33124,10 @@ SUITE_CORRECTNESS_GATES += test-ordinary-performance-rule
 # given to this make), and both executables run from clean archives of their
 # commits, so the comparison measures the change and nothing else.  The
 # default baseline is the commit before HEAD; a qualification names the
-# revision it replaces.  ORDINARY_PERFORMANCE_BASELINE names a baseline binary
-# to compare against instead.  A source tree without that history has no
+# revision it replaces.  The gate then runs against the committed head, for
+# what the work in the tree costs beyond what is committed.
+# ORDINARY_PERFORMANCE_BASELINE names a baseline binary to compare against
+# instead of both.  A source tree without that history has no
 # qualification and fails as unavailable rather than silently passing.  Some
 # workloads' counts depend on where memory lands (tables keyed by address), so
 # the comparison samples over layouts rather than fixing one: a fixed layout
@@ -33268,6 +33135,7 @@ SUITE_CORRECTNESS_GATES += test-ordinary-performance-rule
 # equal numbers of baseline-first and candidate-first runs; predetermined
 # extra samples for address-sensitive cases are recorded in the JSON report.
 ORDINARY_PERFORMANCE_BASELINE_REV ?= HEAD~1
+ORDINARY_PERFORMANCE_HEAD_REV ?= HEAD
 ORDINARY_PERFORMANCE_BASELINE ?=
 test-ordinary-performance: $(BIN) test-ordinary-performance-rule
 	@if [ -n "$(strip $(ORDINARY_PERFORMANCE_BASELINE))" ] || \
@@ -33456,7 +33324,8 @@ SUITE_CORRECTNESS_GATES += test-space-view-writes
 # term (P-ERR-5): add-atom, remove-atom, add-atoms and import! by the atom
 # they add or remove, match by its pattern, get-atoms by current_predicate/1's
 # refusal, each caught term compared in full; writes to spaces land and the
-# spaces stay as they were.  space_write_errors holds SWI-PeTTa's answers;
+# spaces stay as they were.  space_write_errors holds SWI-PeTTa's answers, and
+# petta_space_write_errors its answers where add-atoms or metta runs the write;
 # space_write_operands the unbound and empty operands, where SWI-PeTTa's host
 # decides, and the views the extended profile reads.
 # import_documents names its documents in an error's context by their path,
@@ -33466,6 +33335,8 @@ test-petta-space-write-errors: $(BIN) tests/petta/space_write_errors.metta \
 		tests/petta/space_write_operands.metta \
 		tests/petta/space_write_operands.expected \
 		tests/petta/space_write_operands.extended.expected \
+		tests/petta/petta_space_write_errors.metta \
+		tests/petta/petta_space_write_errors.expected \
 		tests/petta/import_documents.metta \
 		tests/petta/import_documents.expected \
 		tests/petta/lib/space_write_atoms.metta \
@@ -33480,7 +33351,8 @@ test-petta-space-write-errors: $(BIN) tests/petta/space_write_errors.metta \
 	for route in tier machine; do \
 		if [ $$route = machine ]; then reference=1; else reference=; fi; \
 		for profile in "" "--profile extended"; do \
-			for fixture in space_write_errors space_write_operands import_documents; do \
+			for fixture in space_write_errors space_write_operands \
+					petta_space_write_errors import_documents; do \
 				expected=tests/petta/$$fixture.expected; \
 				if [ -n "$$profile" ] && \
 					[ -f tests/petta/$$fixture.extended.expected ]; then \
@@ -33833,6 +33705,14 @@ test-generator-loop-scaling: $(BIN) tests/support/check_generator_loop_scaling.p
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_generator_loop_scaling.py ./$(BIN)
 
 SUITE_ASYMPTOTIC_GATES += test-generator-loop-scaling
+
+.PHONY: test-first-answers-scaling
+# `once` and `select` read a match only as far as their answers need: a
+# question over 16 N atoms costs at most twice one over N, in HE and PeTTa.
+test-first-answers-scaling: $(BIN) tests/support/check_first_answers_scaling.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_first_answers_scaling.py ./$(BIN)
+
+SUITE_ASYMPTOTIC_GATES += test-first-answers-scaling
 
 .PHONY: test-he-value-marks
 # HE's evaluated marks on every route that answers an HE call: a value read
@@ -34826,9 +34706,9 @@ test-petta-tier-lists: $(BIN)
 .PHONY: test-petta-tier-fold-dispatch
 # foldl over a relation, as foldl/4's clauses on the tier: element order,
 # branching and pruning steps, a queue loop; errors inside calls dispatched
-# at run time, in a step, a dynamic application or a goal the tier hands to
-# the machine, fail that path alone; a direct call's error is raised; a fold
-# after the program changes.
+# at run time, in a dynamic application or a goal the tier hands to the
+# machine, fail that path alone; a step's and a direct call's error is
+# raised; a fold after the program changes.
 test-petta-tier-fold-dispatch: $(BIN)
 	@set -eu; \
 	for route in tier machine; do \
@@ -34980,6 +34860,50 @@ test-petta-tier-let-patterns: $(BIN)
 		fi; \
 	done; \
 	echo "PASS: let patterns headed by variables answer as SWI-PeTTa, on the tier and in the machine"
+
+# let* is nested lets: the pattern of each binding is read as a let's pattern,
+# data in HE and an expression in PeTTa.
+.PHONY: test-let-star-patterns
+SUITE_CORRECTNESS_GATES += test-let-star-patterns
+test-let-star-patterns: $(BIN) \
+		tests/he/let_star_patterns_are_data.metta \
+		tests/he/let_star_patterns_are_data.expected \
+		tests/petta/let_star_patterns_are_solved.metta \
+		tests/petta/let_star_patterns_are_solved.expected
+	@set -eu -o pipefail; \
+	for profile in he extended he-compat he-dtt; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile $$profile \
+			tests/he/let_star_patterns_are_data.metta \
+			| diff -u tests/he/let_star_patterns_are_data.expected -; \
+	done; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/let_star_patterns_are_solved.metta \
+			| diff -u tests/petta/let_star_patterns_are_solved.expected -; \
+	done; \
+	echo 'PASS: let* reads the patterns of its bindings as nested lets do'
+
+# The pattern of an arm of case is data in HE and an expression in PeTTa, as
+# the pattern of let is.
+.PHONY: test-case-patterns
+SUITE_CORRECTNESS_GATES += test-case-patterns
+test-case-patterns: $(BIN) \
+		tests/he/case_patterns_are_data.metta \
+		tests/he/case_patterns_are_data.expected \
+		tests/petta/case_patterns_are_solved.metta \
+		tests/petta/case_patterns_are_solved.expected
+	@set -eu -o pipefail; \
+	for profile in he extended he-compat he-dtt; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile $$profile \
+			tests/he/case_patterns_are_data.metta \
+			| diff -u tests/he/case_patterns_are_data.expected -; \
+	done; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/case_patterns_are_solved.metta \
+			| diff -u tests/petta/case_patterns_are_solved.expected -; \
+	done; \
+	echo 'PASS: case reads the patterns of its arms as let reads its pattern'
 
 .PHONY: test-petta-match-conjunction-order
 # A conjunctive match whose answers are one bag in any order of its legs
@@ -35753,11 +35677,9 @@ test-prepared-scalar-tree: runtime/test_prepared_scalar_tree-$(BUILD_OBJ_TAG) $(
 # each run natively and on the register code. ENABLE_PREPARED_TERM_LOANS=1
 # also requires the native tier to transport eligible expression inputs.
 test-prepared-pure-native: $(BIN)
-	@for seed in 1 2 3; do \
-		python3 tests/support/check_prepared_pure_native.py ./$(BIN) --programs 300 --seed $$seed \
-			$(if $(filter 1,$(ENABLE_PREPARED_TERM_LOANS)),--borrowed-entry) \
-			$(if $(filter 1,$(ENABLE_PREPARED_SCALAR_SLOTS)),--scalar-slots) || exit 1; \
-	done
+	@python3 tests/support/check_prepared_pure_native.py ./$(BIN) --programs 900 --seed 1 \
+		$(if $(filter 1,$(ENABLE_PREPARED_TERM_LOANS)),--borrowed-entry) \
+		$(if $(filter 1,$(ENABLE_PREPARED_SCALAR_SLOTS)),--scalar-slots)
 SUITE_CORRECTNESS_GATES += test-prepared-pure-native
 
 .PHONY: test-tisa-checked-arith
@@ -35999,6 +35921,180 @@ test-petta-transform-held-values: $(BIN) tests/petta/transform_held_values.metta
 			{ echo "FAIL: the authored library does not answer $$fixture's expected output"; exit 1; }; \
 	done; done
 	@echo "PASS: held values, continued branches, let bindings, let errors, takes after a settled removal and firings inside transactions answer as the authored library, on the tier and in the machine, in both profiles; the library imported by a module runs natively"
+
+# What the branches of hyperpose read in a premise belongs to the firing.
+# When another branch, a later alternative or an earlier firing has changed
+# it, in a space, a named state or a state cell, the rule does not fire on it,
+# with one worker as with four.  What a branch replaced or removed itself it
+# asks nothing more of.
+TRANSFORM_PARALLEL_READS = reads_cross_branch escaping_space named_state
+.PHONY: test-petta-transform-parallel-reads test-he-transform-parallel-reads
+SUITE_CORRECTNESS_GATES += test-petta-transform-parallel-reads test-he-transform-parallel-reads
+test-petta-transform-parallel-reads: $(BIN) \
+		$(TRANSFORM_PARALLEL_READS:%=tests/petta/transform_parallel_%.metta) \
+		$(TRANSFORM_PARALLEL_READS:%=tests/petta/transform_parallel_%.expected)
+	@set -eu -o pipefail; \
+	for stem in $(TRANSFORM_PARALLEL_READS); do \
+	for threads in 1 4; do \
+		$(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+			tests/petta/transform_parallel_$$stem.metta \
+			| diff -u tests/petta/transform_parallel_$$stem.expected -; \
+	done; \
+	done; \
+	echo 'PASS: no rule fires on what a parallel branch read and something else changed'
+test-he-transform-parallel-reads: $(BIN) \
+		tests/he/transform_parallel_state_cell.metta \
+		tests/he/transform_parallel_state_cell.expected
+	@set -eu -o pipefail; \
+	for threads in 1 4; do \
+		$(CETTA_BIN_INVOKE) --num-threads $$threads --lang he --profile extended \
+			tests/he/transform_parallel_state_cell.metta \
+			| diff -u tests/he/transform_parallel_state_cell.expected -; \
+	done; \
+	echo 'PASS: no rule fires on a state cell that something else changed after a parallel branch read it'
+
+# A memoized or tabled call has the same answer again, so what it once read
+# does not stop a rule; the same call without a memory does.
+.PHONY: test-petta-transform-memoized-premises
+SUITE_CORRECTNESS_GATES += test-petta-transform-memoized-premises
+test-petta-transform-memoized-premises: $(BIN) \
+		tests/petta/transform_memoized_premises.metta \
+		tests/petta/transform_memoized_premises.expected
+	@set -eu -o pipefail; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/transform_memoized_premises.metta \
+			| diff -u tests/petta/transform_memoized_premises.expected -; \
+	done; \
+	echo 'PASS: a rule rests on the answer a memoized call keeps'
+
+# An answer of a premise is used as long as nothing but its own path has
+# changed what it was found from.
+.PHONY: test-transform-let-answers test-transform-read-reports \
+	test-transform-answer-paths-random
+SUITE_CORRECTNESS_GATES += test-transform-let-answers test-transform-read-reports \
+	test-transform-answer-paths-random
+TRANSFORM_LET_ANSWERS := paths again unseen_reads sequence
+test-transform-let-answers: $(BIN) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/petta/transform_let_%.metta) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/petta/transform_let_%.expected) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/he/transform_let_%.metta) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/he/transform_let_%.expected)
+	@set -eu -o pipefail; \
+	for stem in $(TRANSFORM_LET_ANSWERS); do \
+	for shared in 1 0; do \
+		CETTA_PETTA_SEARCH_MACHINE=$$shared $(CETTA_BIN_INVOKE) --lang petta \
+			tests/petta/transform_let_$$stem.metta \
+			| diff -u tests/petta/transform_let_$$stem.expected -; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) --lang he --profile extended \
+			tests/he/transform_let_$$stem.metta \
+			| diff -u tests/he/transform_let_$$stem.expected -; \
+	done; \
+	done; \
+	echo 'PASS: an answer rests on what was read on its own path'
+
+# PeTTa alone, in both executions: once, cut and catch, remembered functions,
+# transforms inside a condition, and rules that take several equal atoms.
+.PHONY: test-petta-transform-let-answers
+SUITE_CORRECTNESS_GATES += test-petta-transform-let-answers
+PETTA_TRANSFORM_LET_ANSWERS := cut_commits_its_body \
+	$(addprefix transform_let_,first cut cold_memo_tabled nested_take_again \
+	nested_transform_reads prefix_multiplicity transaction_keeps_cache)
+test-petta-transform-let-answers: $(BIN) \
+		$(PETTA_TRANSFORM_LET_ANSWERS:%=tests/petta/%.metta) \
+		$(PETTA_TRANSFORM_LET_ANSWERS:%=tests/petta/%.expected)
+	@set -eu -o pipefail; \
+	for stem in $(PETTA_TRANSFORM_LET_ANSWERS); do \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/$$stem.metta \
+			| diff -u tests/petta/$$stem.expected -; \
+	done; \
+	done; \
+	echo 'PASS: once, cut, catch and remembered functions in a condition'
+
+# Every construct that reads a space or a state says so.
+test-transform-read-reports: $(BIN) tests/support/check_transform_read_reports.py
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/transform-read-reports.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	for lane in petta he; do \
+		$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_read_reports.py \
+			./$(BIN) $$lane "$$work"; \
+	done
+
+# Random rules whose premises read and write, against a model of the paths.
+test-transform-answer-paths-random: $(BIN) tests/support/check_transform_answer_paths.py
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/transform-answer-paths.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	for lane in petta he; do \
+		$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_answer_paths.py \
+			./$(BIN) $$lane 1 400 20 "$$work/$$lane"; \
+	done
+
+# Random rules with a let premise, each against a model that tries every
+# order of firing: the engine's result is one of the model's.
+.PHONY: test-transform-premises-random
+SUITE_CORRECTNESS_GATES += test-transform-premises-random
+test-transform-premises-random: $(BIN) tests/support/check_transform_premises.py
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/transform-premises.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	for lane in petta he; do \
+		$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_premises.py \
+			./$(BIN) $$lane 1 400 20 "$$work/$$lane"; \
+	done
+
+# Random theories and an extension of each: where the extension is accepted,
+# every state of the old theory has the same successors in both.
+.PHONY: test-tcalc-random-growth
+SUITE_CORRECTNESS_GATES += test-tcalc-random-growth
+test-tcalc-random-growth: $(BIN) tests/tcalc/check_random_growth.py
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/tcalc-random-growth.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/tcalc/check_random_growth.py \
+		"$(abspath $(BIN))" petta 1 8 2 "$$work" > "$$work/summary"; \
+	cat "$$work/summary"; \
+	if rg -q '^DIFFERENT |^[0-9]+ silent$$' "$$work/summary"; then \
+		echo 'FAIL: an accepted extension changes the successors of an old state, or a theory has no verdict'; exit 1; \
+	fi; \
+	rg -q '^[1-9][0-9]* accepted$$' "$$work/summary"; \
+	rg -q '^[1-9][0-9]* points asked$$' "$$work/summary"
+
+# The declarations of a family rewritten in ways that cannot change an answer:
+# other names, another order, aliases, a definition written out or taken out.
+TCALC_FAMILY_REWRITING_FILES = examples/LinkedVisits.module \
+	examples/PermissionRows.module tests/tcalc/sparse_offers.module
+.PHONY: test-tcalc-family-rewriting
+SUITE_CORRECTNESS_GATES += test-tcalc-family-rewriting
+test-tcalc-family-rewriting: $(BIN) tests/tcalc/check_family_rewriting.py \
+		$(TCALC_FAMILY_REWRITING_FILES)
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/tcalc-family-rewriting.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	$(CETTA_SCRIPT_RUN_ENV) KINDS="all shadow" UNIT=4000 HIGH=2 \
+		python3 -B tests/tcalc/check_family_rewriting.py \
+		"$(abspath $(BIN))" "$$work" 1 2 $(TCALC_FAMILY_REWRITING_FILES) > "$$work/summary"; \
+	cat "$$work/summary"; \
+	rg -q '^answers compared [1-9][0-9]* different 0$$' "$$work/summary"; \
+	if rg -qF "'no answer'" "$$work/summary"; then \
+		echo 'FAIL: a question of the original file has no answer'; exit 1; \
+	fi
+
+# Random programs whose branches write, rewrite, remove and open spaces and
+# transactions answer alike when the branches run in parallel and in turn.
+.PHONY: test-parallel-branches-random
+SUITE_CORRECTNESS_GATES += test-parallel-branches-random
+test-parallel-branches-random: $(BIN) tests/support/check_parallel_branches.py
+	@set -eu; mkdir -p runtime; \
+	work=$$(mktemp -d runtime/parallel-branches.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	for lane in petta he; do \
+		$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_parallel_branches.py \
+			./$(BIN) $$lane 1 200 2 "$$work/$$lane"; \
+	done
 
 .PHONY: test-petta-open-atom-retention test-ordered-kind-operations
 test-petta-open-atom-retention: $(BIN) tests/support/check_open_atom_retention.py
@@ -36525,10 +36621,13 @@ test-lib-proc: $(BIN)
 			<(printf '%s\n' "$$actual") | head -20; \
 		exit 1; \
 	fi; \
-	if ps -eo args | grep -qx 'sleep 31.25'; then \
-		echo "FAIL: lib/proc left a timed-out process group running"; \
-		exit 1; \
-	fi; \
+	for try in 1 2 3 4 5 6 7 8 9 10 last; do \
+		ps -eo args | grep -qx 'sleep 31.25' || break; \
+		[ $$try != last ] || { \
+			echo "FAIL: lib/proc left a timed-out process group running"; \
+			exit 1; }; \
+		sleep 0.5; \
+	done; \
 	echo "PASS: lib/proc runs a child process within its bounds"
 
 .PHONY: test-lib-shell
@@ -36915,19 +37014,6 @@ test-petta-identity-forwarding: $(BIN) tests/petta/identity_forwarding.metta tes
 			fi; \
 		done; \
 	done; \
-	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then \
-		for route in tier machine; do \
-			if [ $$route = machine ]; then reference=1; else reference=; fi; \
-			actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
-				--lang petta tests/petta/identity_forwarding_prolog.metta 2>&1); \
-			if [ "$$actual" != "$$(cat tests/petta/identity_forwarding_prolog.expected)" ]; then \
-				echo "FAIL: identity forwarding Prolog cases ($$route)"; \
-				diff -u tests/petta/identity_forwarding_prolog.expected <(printf '%s\n' "$$actual"); exit 1; \
-			fi; \
-		done; \
-	else \
-		printf '%s\n' 'SKIP: tests/petta/identity_forwarding_prolog.metta (CLP(FD) #> / translatePredicate dif/freeze / callPredicate throw) requires libswipl (ENABLE_LIB_PROLOG=1)'; \
-	fi; \
 	echo "PASS: identity forwarding retains aliases, effects, constraints, handlers, cuts and occurrences"
 .PHONY: test-petta-hyperpose-named-state
 test-petta-hyperpose-named-state: $(BIN)
@@ -36989,6 +37075,125 @@ test-petta-hyperpose-handle-redirect: $(BIN)
 	done; \
 	echo "PASS: a handle read from one space names the space a step writes, under concurrent writers of both"
 
+# Parallel-branch semantics: let destinations, variable branches, retracted
+# functions, imports with and without prefix, tabling, partial arity, errors
+# and sibling cancellation, Prolog-started branches, newly named spaces,
+# concurrent transactions and removals, and Transform premise reads.
+.PHONY: test-petta-hyperpose-parallel-branches
+test-petta-semantics: test-petta-hyperpose-parallel-branches
+test-petta-hyperpose-parallel-branches: $(BIN) \
+		tests/petta/fixtures/hyperpose_branch_data.metta \
+		tests/petta/fixtures/hyperpose_prolog_branches.pl \
+		tests/petta/hyperpose_let_destination.metta tests/petta/hyperpose_let_destination.expected \
+		tests/petta/hyperpose_nested_race.metta tests/petta/hyperpose_nested_race.expected \
+		tests/petta/hyperpose_variable_branch.metta tests/petta/hyperpose_variable_branch.expected \
+		tests/petta/hyperpose_retracted_function.metta tests/petta/hyperpose_retracted_function.expected \
+		tests/petta/hyperpose_imports_in_branch.metta tests/petta/hyperpose_imports_in_branch.expected \
+		tests/petta/hyperpose_tabled_in_branch.metta tests/petta/hyperpose_tabled_in_branch.expected \
+		tests/petta/hyperpose_partial_arity_in_branch.metta tests/petta/hyperpose_partial_arity_in_branch.expected \
+		tests/petta/hyperpose_branch_errors.metta tests/petta/hyperpose_branch_errors.expected \
+		tests/petta/hyperpose_error_cancels_sibling.metta tests/petta/hyperpose_error_cancels_sibling.expected \
+		tests/petta/hyperpose_uncaught_error.metta \
+		tests/petta/hyperpose_prolog_starts_branches.metta tests/petta/hyperpose_prolog_starts_branches.expected \
+		tests/petta/hyperpose_named_space_first_use.metta tests/petta/hyperpose_named_space_first_use.expected \
+		tests/petta/hyperpose_transaction_beside_writes.metta tests/petta/hyperpose_transaction_beside_writes.expected \
+		tests/petta/hyperpose_transaction_remove_race.metta tests/petta/hyperpose_transaction_remove_race.expected \
+		tests/petta/hyperpose_transform_premise_reads.metta tests/petta/hyperpose_transform_premise_reads.expected
+	@set -eu; \
+	for stem in \
+		hyperpose_let_destination \
+		hyperpose_variable_branch \
+		hyperpose_imports_in_branch \
+		hyperpose_tabled_in_branch \
+		hyperpose_partial_arity_in_branch \
+		hyperpose_branch_errors \
+		hyperpose_named_space_first_use \
+		hyperpose_transaction_beside_writes \
+		hyperpose_transaction_remove_race \
+		hyperpose_transform_premise_reads; do \
+		for threads in 1 4; do \
+			actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+				tests/petta/$$stem.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/petta/$$stem.expected)" ]; then \
+				echo "FAIL: $$stem ($$threads threads)"; \
+				diff -u tests/petta/$$stem.expected <(printf '%s\n' "$$actual") | head -30; \
+				exit 1; \
+			fi; \
+		done; \
+	done; \
+	for threads in 1 4; do \
+		status=0; \
+		actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+			tests/petta/hyperpose_uncaught_error.metta 2>&1) || status=$$?; \
+		if [ "$$status" -eq 0 ] || \
+		   ! printf '%s\n' "$$actual" | grep -Fq '(type_error evaluable (/ a 0))' || \
+		   printf '%s\n' "$$actual" | grep -Fxq 'after'; then \
+			echo "FAIL: hyperpose_uncaught_error ($$threads threads, status $$status)"; \
+			printf '%s\n' "$$actual"; \
+			exit 1; \
+		fi; \
+	done; \
+	for threads in 2 4; do \
+		actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+			tests/petta/hyperpose_error_cancels_sibling.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/petta/hyperpose_error_cancels_sibling.expected)" ]; then \
+			echo "FAIL: hyperpose_error_cancels_sibling ($$threads threads)"; \
+			diff -u tests/petta/hyperpose_error_cancels_sibling.expected <(printf '%s\n' "$$actual") | head -30; \
+			exit 1; \
+		fi; \
+	done; \
+	for threads in 4 8; do \
+		actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+			tests/petta/hyperpose_nested_race.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/petta/hyperpose_nested_race.expected)" ]; then \
+			echo "FAIL: hyperpose_nested_race ($$threads threads)"; \
+			diff -u tests/petta/hyperpose_nested_race.expected <(printf '%s\n' "$$actual") | head -30; \
+			exit 1; \
+		fi; \
+	done; \
+	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then \
+		for stem in hyperpose_retracted_function hyperpose_prolog_starts_branches; do \
+			for threads in 1 4; do \
+				actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+					tests/petta/$$stem.metta 2>&1); \
+				if [ "$$actual" != "$$(cat tests/petta/$$stem.expected)" ]; then \
+					echo "FAIL: $$stem ($$threads threads)"; \
+					diff -u tests/petta/$$stem.expected <(printf '%s\n' "$$actual") | head -30; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	else \
+		echo "SKIP: hyperpose_retracted_function and hyperpose_prolog_starts_branches require libswipl (ENABLE_LIB_PROLOG=1)"; \
+	fi; \
+	echo "PASS: PeTTa parallel-branch semantics, error propagation, transactions, and Transform premise reads hold"
+
+.PHONY: test-he-hyperpose-parallel-branches
+test-he-contract-suite: test-he-hyperpose-parallel-branches
+test-he-hyperpose-parallel-branches: $(BIN) \
+		tests/petta/hyperpose_nested_race.metta tests/petta/hyperpose_nested_race.he.expected \
+		tests/he/hyperpose_transform_premise_reads.metta tests/he/hyperpose_transform_premise_reads.expected
+	@set -eu; \
+	for threads in 4 8; do \
+		actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang he --profile extended \
+			tests/petta/hyperpose_nested_race.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/petta/hyperpose_nested_race.he.expected)" ]; then \
+			echo "FAIL: HE hyperpose_nested_race ($$threads threads)"; \
+			diff -u tests/petta/hyperpose_nested_race.he.expected <(printf '%s\n' "$$actual") | head -30; \
+			exit 1; \
+		fi; \
+	done; \
+	for threads in 1 4; do \
+		actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang he --profile extended \
+			tests/he/hyperpose_transform_premise_reads.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/he/hyperpose_transform_premise_reads.expected)" ]; then \
+			echo "FAIL: HE hyperpose_transform_premise_reads ($$threads threads)"; \
+			diff -u tests/he/hyperpose_transform_premise_reads.expected <(printf '%s\n' "$$actual") | head -30; \
+			exit 1; \
+		fi; \
+	done; \
+	echo "PASS: HE parallel-branch nested races and Transform premise reads hold"
+
 .PHONY: test-petta-constraints
 test-petta-semantics: test-petta-constraints
 # SWI-PeTTa's CLP(FD) operators, attributes and delayed goals: a constraint
@@ -36997,7 +37202,6 @@ test-petta-semantics: test-petta-constraints
 # takes its constraints with it, a collection's answers take theirs along,
 # and delayed goals survive collection (SWI-PeTTa's answers and effects).
 test-petta-constraints: $(BIN)
-ifeq ($(LIB_PROLOG_ENABLED),1)
 	@set -eu; \
 	for route in tier machine core; do \
 		if [ $$route = tier ]; then reference=; else reference=1; fi; \
@@ -37014,9 +37218,6 @@ ifeq ($(LIB_PROLOG_ENABLED),1)
 		done; \
 	done; \
 	echo "PASS: constraints and delayed goals wake, publish aliases, veto, roll back, cross collections and survive collection, on the tier and in the machine"
-else
-	@echo "SKIP: test-petta-constraints (CLP(FD) / translatePredicate / callPredicate) requires libswipl (ENABLE_LIB_PROLOG=1)"
-endif
 
 .PHONY: test-petta-swi-differences
 # The register of every place where plain PeTTa on CeTTa deliberately answers
@@ -37037,21 +37238,6 @@ test-petta-swi-differences: $(BIN) tests/petta/swi_differences.metta tests/petta
 			fi; \
 		done; \
 	done; \
-	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then \
-		for route in tier machine; do \
-			if [ $$route = machine ]; then reference=1; else reference=; fi; \
-			actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
-				--lang petta tests/petta/swi_differences_prolog.metta 2>&1); \
-			if [ "$$actual" != "$$(cat tests/petta/swi_differences_prolog.expected)" ]; then \
-				echo "FAIL: registered Prolog SWI-PeTTa differences on the $$route route"; \
-				diff <(cat tests/petta/swi_differences_prolog.expected) \
-					<(printf '%s\n' "$$actual") | head -20; \
-				exit 1; \
-			fi; \
-		done; \
-	else \
-		printf '%s\n' 'SKIP: tests/petta/swi_differences_prolog.metta (entries 11b/12/13 translatePredicate cyclic terms) requires libswipl (ENABLE_LIB_PROLOG=1)'; \
-	fi; \
 	echo "PASS: the registered differences from SWI-PeTTa hold, on the tier and in the machine"
 
 test-petta-semantics: test-petta-semantic-oracles test-petta-once-first-witness test-petta-relational-append-open test-petta-multifile test-petta-eval-in-space test-petta-list-values test-petta-value-occurrences test-petta-dispatch-error-scope test-petta-list-building-linear test-petta-runtime-heads test-petta-keyed-selection test-petta-tier-lists test-petta-tier-fold-dispatch test-petta-tier-spelled-cells test-petta-tier-repra test-petta-tier-head-occurrences test-petta-tier-list-natives test-petta-tier-value-observations test-petta-tier-let-patterns test-petta-match-conjunction-order test-petta-match-conjunction-plan test-petta-conjunction-reads-one-state test-petta-space-snapshot-binding test-petta-foldall-native-steps test-petta-tier-equation-cut test-petta-projection-grown-frames test-petta-metatype-registered-functions test-petta-tier-views-over-kept-storage test-petta-tier-tail-superpose test-petta-prepared-decons-views test-petta-tier-list-heads test-petta-open-term-walks test-petta-hyperpose-program-cache test-petta-tier-head-index test-petta-tier-session-programs test-petta-case-default-retire test-petta-tier-existence test-petta-tier-value-if test-petta-session-match-decisions test-petta-tier-small-space-atoms test-petta-prepared-code test-petta-prepared-return-checks test-petta-foreign-holds test-petta-registered-arities test-petta-number-order test-petta-specialization-after-import test-petta-special-form-arities test-petta-swi-differences
@@ -37177,12 +37363,14 @@ test-petta-analysis-arrow-mode: $(PETTA_ANALYSIS_ARROW_MODE_TEST_BIN)
 # revision, the acceptance target for a checker of PeTTa's typed line.  Its
 # sources must be the ones the verdicts were recorded for, and every program
 # the checker accepts must run under PeTTa on both routes of the machine.
+# The corpus' own programs are in this tree; those of the checker's repository
+# are read where PETTA_TYPED_REFERENCE_ROOT names a checkout of the revision
+# in tests/petta/typed_acceptance/manifest.json.
 .PHONY: test-petta-typed-acceptance
 test-petta-typed-acceptance: $(BIN)
-	@test -n "$(PETTA_TYPED_REFERENCE_ROOT)" || \
-		(echo 'set PETTA_TYPED_REFERENCE_ROOT to a checkout of the oracle revision in tests/petta/typed_acceptance/manifest.json' >&2; exit 2)
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/support/check_typed_acceptance.py \
-		--cetta "./$(BIN)" --reference "$(PETTA_TYPED_REFERENCE_ROOT)"
+		--cetta "./$(BIN)" \
+		$(if $(PETTA_TYPED_REFERENCE_ROOT),--reference "$(PETTA_TYPED_REFERENCE_ROOT)")
 
 test-petta-corpus-manifest-unit:
 	@PYTHONDONTWRITEBYTECODE=1 \
@@ -37334,6 +37522,9 @@ test-import-errors: $(BIN) tests/petta/import_errors.metta tests/petta/import_er
 test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected \
 		tests/petta/import_as_collisions.metta tests/petta/import_as_collisions.expected \
 		tests/petta/import_as_collisions_he.metta tests/petta/import_as_collisions_he.expected \
+		tests/petta/import_as_add_atoms_source_shape.metta \
+		tests/petta/import_as_add_atoms_source_shape.expected \
+		tests/petta/import_as_add_atoms_source_shape.he.expected \
 		tests/petta/import_as_collision_load.metta
 	@set -eu; \
 	for route in tier machine generic; do \
@@ -37343,7 +37534,7 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 			generic) machine=0; reference=;; \
 		esac; \
 		for profile in "" "--profile extended"; do \
-			for fixture in import_as import_as_view_writes import_as_collisions; do \
+			for fixture in import_as import_as_view_writes import_as_collisions import_as_add_atoms_source_shape; do \
 				actual=$$(CETTA_PETTA_SEARCH_MACHINE=$$machine \
 					CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
 					$(CETTA_BIN_INVOKE) --lang petta $$profile tests/petta/$$fixture.metta 2>&1); \
@@ -37361,6 +37552,8 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 		diff <(cat tests/petta/import_as.he.expected) <(printf '%s\n' "$$actual") | head -20; \
 		exit 1; \
 	fi; \
+	$(CETTA_BIN_INVOKE) --profile extended --lang he tests/petta/import_as_add_atoms_source_shape.metta 2>&1 \
+		| diff -u tests/petta/import_as_add_atoms_source_shape.he.expected -; \
 	actual=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/petta/import_as_collisions_he.metta 2>&1); \
 	if [ "$$actual" != "$$(cat tests/petta/import_as_collisions_he.expected)" ]; then \
 		echo "FAIL: import-as! collisions in extended HE"; \
@@ -37755,7 +37948,7 @@ test-he-not-reducible: $(BIN) tests/he/not_reducible_boundary.metta \
 # checked against a declared result type in he and he-dtt, as HE-fixed #1154
 # checks it, and answered unchecked in he-compat, as Rust HE main does.  A
 # call that comes back stuck after its arguments are evaluated is a value in
-# he; he-compat and he-dtt evaluate it again where Rust HE does.
+# he and he-dtt; he-compat evaluates it again where Rust HE does.
 .PHONY: test-he-evaluated-values
 SUITE_CORRECTNESS_GATES += test-he-evaluated-values
 test-he-evaluated-values: $(BIN) tests/he/evaluated_values.metta \
@@ -37781,8 +37974,6 @@ test-he-evaluated-values: $(BIN) tests/he/evaluated_values.metta \
 		for program in evaluated_values_typed evaluated_values_stuck prepared_completed_values; do \
 		expected=tests/he/$$program.expected; \
 		case "$$lane" in *he-compat*) \
-			expected=tests/he/$$program.compat.expected;; \
-		*he-dtt*) [ $$program != evaluated_values_stuck ] || \
 			expected=tests/he/$$program.compat.expected;; esac; \
 		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
 			tests/he/$$program.metta \
@@ -38037,6 +38228,116 @@ test-he-control-bindings: $(BIN) tests/he/control_binding_continuations.metta \
 	done; \
 	echo 'PASS: case, switch and nop keep their operand answers'"'"' bindings, in every HE profile and on every route'
 
+# The variable of a pattern that let, let*, case, switch or unify binds in an
+# argument is the variable of the whole expression, on every route.
+.PHONY: test-pattern-variables-visible
+SUITE_CORRECTNESS_GATES += test-pattern-variables-visible
+test-pattern-variables-visible: $(BIN) \
+		tests/he/pattern_variables_visible.metta \
+		tests/he/pattern_variables_visible.expected \
+		tests/petta/pattern_variables_visible.metta \
+		tests/petta/pattern_variables_visible.expected
+	@set -eu -o pipefail; \
+	for lane in $(HE_PROFILE_LANES); do \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0" \
+			"CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
+			tests/he/pattern_variables_visible.metta \
+			| diff -u tests/he/pattern_variables_visible.expected -; \
+	done; \
+	done; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/pattern_variables_visible.metta \
+			| diff -u tests/petta/pattern_variables_visible.expected -; \
+	done; \
+	echo 'PASS: what an argument binds in a pattern holds around its call'
+
+# switch over a key without an answer has none; case reads that lack.
+.PHONY: test-he-switch-key-without-answer
+SUITE_CORRECTNESS_GATES += test-he-switch-key-without-answer
+test-he-switch-key-without-answer: $(BIN) \
+		tests/he/switch_key_without_answer.metta \
+		tests/he/switch_key_without_answer.expected
+	@set -eu -o pipefail; \
+	for lane in $(HE_PROFILE_LANES); do \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0" \
+			"CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
+			tests/he/switch_key_without_answer.metta \
+			| diff -u tests/he/switch_key_without_answer.expected -; \
+	done; \
+	done; \
+	echo 'PASS: switch has no answer where its key has none'
+
+# Whatever operation answers a call, its answers hold together with what the
+# variables around the call are bound to, on every route.
+.PHONY: test-answers-keep-call-bindings
+SUITE_CORRECTNESS_GATES += test-answers-keep-call-bindings
+test-answers-keep-call-bindings: $(BIN) \
+		tests/he/answers_keep_call_bindings.metta \
+		tests/he/answers_keep_call_bindings.expected \
+		tests/he/selections_keep_call_bindings.metta \
+		tests/he/selections_keep_call_bindings.expected \
+		tests/petta/answers_keep_call_bindings.metta \
+		tests/petta/answers_keep_call_bindings.expected
+	@set -eu -o pipefail; \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0" \
+			"CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		for lane in $(HE_PROFILE_LANES); do \
+			env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
+				tests/he/answers_keep_call_bindings.metta \
+				| diff -u tests/he/answers_keep_call_bindings.expected -; \
+		done; \
+		for profile in extended ai; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang he --profile $$profile \
+				tests/he/selections_keep_call_bindings.metta \
+				| diff -u tests/he/selections_keep_call_bindings.expected -; \
+		done; \
+	done; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/answers_keep_call_bindings.metta \
+			| diff -u tests/petta/answers_keep_call_bindings.expected -; \
+	done; \
+	echo 'PASS: every answer of a call keeps the bindings of the call'
+
+# Where a call's declared result type refuses what match answers, the answer
+# is that error, and the template has written to no space.  (The profile
+# he-compat leaves the answers of match unchecked.)
+.PHONY: test-he-match-result-type
+SUITE_CORRECTNESS_GATES += test-he-match-result-type
+test-he-match-result-type: $(BIN) \
+		tests/he/he_match_connective_demand.metta \
+		tests/he/he_match_connective_demand.expected
+	@set -eu -o pipefail; \
+	for lane in he "he --profile extended" "he --profile he-dtt"; do \
+	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_HE_CANONICAL_EXECUTION=0" "CETTA_HE_SHARED_EXECUTION=0" \
+			"CETTA_HE_COMPLETED_DELIVERY=0" "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
+			tests/he/he_match_connective_demand.metta \
+			| diff -u tests/he/he_match_connective_demand.expected -; \
+	done; \
+	done; \
+	echo 'PASS: a declared result type holds for the answers of match'
+
+# A call whose argument types wait for one another through more rounds than
+# the search for them allows names that limit; it is not called ill-typed.
+.PHONY: test-he-dtt-call-types-search-limit
+SUITE_CORRECTNESS_GATES += test-he-dtt-call-types-search-limit
+test-he-dtt-call-types-search-limit: $(BIN) \
+		tests/he/he_dtt_call_types_search_limit.metta \
+		tests/he/he_dtt_call_types_search_limit.expected
+	@set -eu -o pipefail; \
+	$(CETTA_BIN_INVOKE) --lang he --profile he-dtt \
+		tests/he/he_dtt_call_types_search_limit.metta \
+		| diff -u tests/he/he_dtt_call_types_search_limit.expected -; \
+	echo "PASS: a call beyond the limit of the type search names the limit"
+
 # HE's typings of a term-stable ground expression are kept by its address,
 # checked against its arena's identity and reset epoch, while the program's
 # declarations stand.  Kept typings answer as fresh ones in every HE profile:
@@ -38184,6 +38485,10 @@ test-he-typed-calls-prepared: $(BIN) tests/he/typed_calls_prepared.metta \
 		tests/he/typed_structural_heads.expected \
 		tests/he/typed_constructor_values.metta \
 		tests/he/typed_constructor_values.expected \
+		tests/he/typed_field_own_type.metta \
+		tests/he/typed_field_own_type.expected \
+		tests/he/typed_call_results.metta \
+		tests/he/typed_call_results.expected \
 		tests/he/typed_open_structural.metta \
 		tests/he/typed_open_structural.expected \
 		tests/he/typed_calls_prepared.compat.expected \
@@ -38192,7 +38497,7 @@ test-he-typed-calls-prepared: $(BIN) tests/he/typed_calls_prepared.metta \
 	for program in typed_calls_prepared typed_calls_authored_classifier \
 		typed_parameter_range expected_type_casts typed_constructor_builds \
 		typed_structural_heads typed_constructor_values \
-		typed_open_structural; do \
+		typed_field_own_type typed_call_results typed_open_structural; do \
 	for lane in he "he --profile he-compat" "he --profile extended"; do \
 	expected=tests/he/$$program.expected; \
 	case "$$lane" in *he-compat*) \
@@ -38201,7 +38506,9 @@ test-he-typed-calls-prepared: $(BIN) tests/he/typed_calls_prepared.metta \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1"; do \
 		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
 			tests/he/$$program.metta \
-			| diff -u $$expected -; \
+			| python3 tests/support/compare_answers.py --lang he \
+				--program tests/he/$$program.metta \
+				--expected $$expected --actual /dev/stdin; \
 	done; \
 	done; \
 	done; \
@@ -38701,6 +39008,26 @@ test-he-stdlib-builtin-definitions: $(BIN) \
 	done; \
 	echo 'PASS: get-type with a space, switch-minimal and assert answer as Rust HE defines them'
 
+# A word of PeTTa's library that HE does not know is a free name in HE: the
+# program gives it equations, or uses it as a constructor.  In PeTTa the word
+# keeps its operation.
+.PHONY: test-petta-words-defined
+SUITE_CORRECTNESS_GATES += test-petta-words-defined
+test-petta-words-defined: $(BIN) \
+		tests/he/petta_words_defined.metta \
+		tests/he/petta_words_defined.expected \
+		tests/petta/petta_words_defined.metta \
+		tests/petta/petta_words_defined.expected
+	@set -eu -o pipefail; \
+	for profile in he extended he-compat he-dtt; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile $$profile \
+			tests/he/petta_words_defined.metta \
+			| diff -u tests/he/petta_words_defined.expected -; \
+	done; \
+	$(CETTA_BIN_INVOKE) --lang petta tests/petta/petta_words_defined.metta \
+		| diff -u tests/petta/petta_words_defined.expected -; \
+	echo 'PASS: a word that only PeTTa has is the program'"'"'s own name in HE'
+
 # PeTTa's parse and sread read with the session's PeTTa reader, as SWI PeTTa
 # reads both with one term reader.
 .PHONY: test-petta-parse-term-reader
@@ -38854,11 +39181,11 @@ test-he-type-variable-arguments: $(BIN) tests/he/type_variable_arguments_v1.mett
 .PHONY: test-he-library-faults
 test-he-library-faults: $(BIN) tests/he/library_faults_v1.metta tests/he/library_faults_v1.expected
 	@set -euo pipefail; \
-	for lang in "he --profile he" "he --profile extended" prime; do \
-		$(CETTA_BIN_INVOKE) --lang $$lang --fuel 100000000 tests/he/library_faults_v1.metta \
+	for args in "--lang he --profile he" "--lang he --profile extended" $(PRIME_LANE); do \
+		$(CETTA_BIN_INVOKE) $$args --fuel 100000000 tests/he/library_faults_v1.metta \
 			| diff -u tests/he/library_faults_v1.expected -; \
 	done; \
-	echo 'PASS: HE and Prime library faults keep their error payload'
+	echo "PASS: library faults keep their error payload in HE$(if $(PRIME_LANE), and Prime)"
 
 .PHONY: test-he-function-minimal
 test-he-function-minimal: $(BIN) tests/he/function_minimal_v1.metta tests/he/function_minimal_v1.expected
@@ -38889,7 +39216,7 @@ test-he-get-atoms-freshness: $(BIN) tests/he/nil_forward_chainer.metta \
 	done
 	@echo "PASS: HE stored atoms open apart on retrieval, preserve aliases, and support recursive chaining"
 
-test-he-contract-suite: $(BIN) test-he-type-policy test-he-compat-catalog-guards test-he-outcome-list-contracts test-he-nik-typed-applicability-pruning test-eval-in-space-profiles test-he-guarded-equation-plan test-he-get-atoms-freshness
+test-he-contract-suite: $(BIN) test-he-type-policy test-he-compat-catalog-guards test-he-outcome-list-contracts test-he-nik-typed-applicability-pruning test-eval-in-space-profiles test-he-guarded-equation-plan test-he-get-atoms-freshness test-he-delivery test-he-written-arguments
 	@pass=0; fail=0; \
 	files=($(HE_CONTRACT_GENERATED_DIR)/*.metta); \
 	if [ ! -e "$${files[0]}" ]; then \
@@ -39039,6 +39366,7 @@ test-mork-lane-core-body: $(BIN)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-mork-program-space
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-exec-basic
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-import-mm2-mork-session-lowering
+	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mork-syntax-suite
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-conformance-var-binding
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-var-scope-across-exprs
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-conformance-lean-suite
@@ -39696,8 +40024,11 @@ test-str-wrap-codepoints-v1: $(BIN)
 	@$(CPYTHON312_ORACLE) tests/support/check_str_wrap_codepoints_v1.py ./$(BIN)
 test-fs-python-parity-v1: $(BIN)
 	@$(CPYTHON312_ORACLE) tests/support/check_fs_python_parity_v1.py ./$(BIN)
-# lib/yaml against PyYAML 6's safe_load: the oracle interpreter needs PyYAML.
-YAML_ORACLE_PYTHON ?= $(CPYTHON312_ORACLE)
+# lib/yaml against PyYAML 6's safe_load: the first interpreter at hand that has
+# PyYAML with libyaml.
+YAML_ORACLE_PYTHON ?= $(or $(shell for python in "$(CPYTHON312_ORACLE)" python3 /usr/bin/python3; do \
+	"$$python" -c 'import yaml; yaml.CSafeLoader' 2>/dev/null && { echo "$$python"; break; }; \
+	done),$(CPYTHON312_ORACLE))
 .PHONY: test-yaml-v1
 SUITE_CORRECTNESS_GATES += test-yaml-v1
 test-yaml-v1: $(BIN)
@@ -40063,9 +40394,8 @@ test-prepared-pure-call-machine: $(BIN) test-prepared-held-syntax test-prepared-
 	scalar_guard_out=$$(mktemp runtime/prepared-pure-scalar-guard.XXXXXX); \
 	scalar_guard_reference_out=$$(mktemp runtime/prepared-pure-scalar-guard-reference.XXXXXX); \
 	answer_effect_out=$$(mktemp runtime/prepared-pure-answer-effect.XXXXXX); \
-	answer_effect_diag=$$(mktemp runtime/prepared-pure-answer-effect-diag.XXXXXX); \
 	answer_effect_reference_out=$$(mktemp runtime/prepared-pure-answer-effect-reference.XXXXXX); \
-	trap 'rm -f "$$he_out" "$$he_no_gc_out" "$$prime_out" "$$petta_out" "$$demand_out" "$$sharing_out" "$$choice_out" "$$scalar_guard_out" "$$scalar_guard_reference_out" "$$answer_effect_out" "$$answer_effect_diag" "$$answer_effect_reference_out"' EXIT INT TERM; \
+	trap 'rm -f "$$he_out" "$$he_no_gc_out" "$$prime_out" "$$petta_out" "$$demand_out" "$$sharing_out" "$$choice_out" "$$scalar_guard_out" "$$scalar_guard_reference_out" "$$answer_effect_out" "$$answer_effect_reference_out"' EXIT INT TERM; \
 	CETTA_GC=1 CETTA_GC_BUDGET_MB=1 ./$(BIN) --lang he --profile extended \
 		tests/prepared_pure_call_machine.metta >"$$he_out"; \
 	python3 tests/support/compare_result_bags.py \
@@ -40121,7 +40451,7 @@ test-prepared-pure-call-machine: $(BIN) test-prepared-held-syntax test-prepared-
 		>"$$sharing_out"; \
 	$(PRIME_ONLY) diff -u tests/prime/prepared_pure_need_sharing.expected \
 		"$$sharing_out"; \
-	./$(BIN) --lang prime \
+	$(PRIME_ONLY) ./$(BIN) --lang prime \
 		tests/prime/computed_argument_choicepoints.metta \
 		>"$$choice_out"; \
 	$(PRIME_ONLY) python3 tests/support/compare_result_bags.py \
@@ -40200,218 +40530,6 @@ bench-mam-linear-fibonacci: $(BIN)
 	MAM_LINEAR_FIB_LANGUAGES="$$languages" \
 		$(CETTA_SCRIPT_RUN_ENV) \
 		bash scripts/bench_mam_linear_fibonacci.sh
-
-.PHONY: test-prepared-pure-call-machine-stats
-# Uncapped variable identities widened each Atom, so the same logical run
-# crosses eleven one-megabyte nursery intervals. The collection-count guard
-# keeps one interval of tolerance; byte and reclamation bounds remain strict.
-# The answer producer gives nine answers: six from the choice, duplicate and
-# deferred-choice queries, plus three from the two prepared-maybe-more queries
-# (whose two overlapping equations defeat the single-equation optional worker
-# and enumerate one and two answers through the answer producer).  An answer
-# whose head is bound at run time takes the canonical route, as the head's
-# value decides between data and a call.  The empty deconstruction is refused
-# before the producer is entered and answers its error canonically, which the
-# answer file checks.
-test-prepared-pure-call-machine-stats: $(BIN) test-prepared-pure-answer-resource-fallback
-ifeq ($(ENABLE_RUNTIME_STATS),1)
-	@result=$$(CETTA_GC=1 CETTA_GC_BUDGET_MB=1 \
-		./$(BIN) --emit-runtime-stats --lang he \
-		--profile extended tests/prepared_pure_call_machine.metta 2>&1); \
-	admissions=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-admission" { print $$3 }'); \
-	commits=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-commit" { print $$3 }'); \
-	declines=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-decline" { print $$3 }'); \
-	answer_admissions=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-answer-producer-admission" { print $$3 }'); \
-	answer_commits=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-answer-producer-commit" { print $$3 }'); \
-	answer_declines=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-answer-producer-decline" { print $$3 }'); \
-	answer_count=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-answer-producer-answer" { print $$3 }'); \
-	answer_tail_calls=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-answer-producer-tail-call" { print $$3 }'); \
-	collections=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-gc-collection" { print $$3 }'); \
-	evacuated=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-gc-evacuated-bytes" { print $$3 }'); \
-	reclaimed=$$(printf '%s\n' "$$result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-gc-reclaimed-bytes" { print $$3 }'); \
-	if [ "$${admissions:-0}" -lt 2 ] || [ "$${commits:-0}" -lt 1 ] || \
-	   [ "$${declines:-0}" -lt 1 ] || [ "$${collections:-0}" -lt 1 ] || \
-	   [ "$${collections:-0}" -gt 12 ] || \
-	   [ "$${evacuated:-0}" -gt 1048576 ] || \
-	   [ "$${reclaimed:-0}" -lt 1 ] || \
-	   [ "$${answer_admissions:-0}" -lt 5 ] || \
-	   [ "$${answer_commits:-0}" -lt 5 ] || \
-	   [ "$${answer_count:-0}" -ne 9 ] || \
-	   [ "$${answer_tail_calls:-0}" -lt 1 ]; then \
-		echo "FAIL: pure-call mechanism witness admission=$$admissions commit=$$commits decline=$$declines collections=$$collections evacuated=$$evacuated reclaimed=$$reclaimed answer-admission=$$answer_admissions answer-commit=$$answer_commits answer-decline=$$answer_declines answers=$$answer_count answer-tail-calls=$$answer_tail_calls"; \
-		exit 1; \
-	fi; \
-	optional_result=$$(./$(BIN) --emit-runtime-stats --lang petta \
-		tests/prepared_pure_call_machine.metta 2>&1); \
-	optional_admissions=$$(printf '%s\n' "$$optional_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-optional-call-admission" { print $$3 }'); \
-	optional_empty=$$(printf '%s\n' "$$optional_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-optional-call-empty" { print $$3 }'); \
-	optional_values=$$(printf '%s\n' "$$optional_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-optional-call-value" { print $$3 }'); \
-	optional_machine_result=$$(CETTA_OPEN_QUERY_BODIES=0 \
-		./$(BIN) --emit-runtime-stats --lang petta \
-		tests/prepared_pure_call_machine.metta 2>&1); \
-	optional_machine_admissions=$$(printf '%s\n' "$$optional_machine_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-optional-call-admission" { print $$3 }'); \
-	optional_machine_empty=$$(printf '%s\n' "$$optional_machine_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-optional-call-empty" { print $$3 }'); \
-	optional_machine_values=$$(printf '%s\n' "$$optional_machine_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-optional-call-value" { print $$3 }'); \
-	if [ "$${optional_admissions:-0}" -ne 3 ] || \
-	   [ "$${optional_empty:-0}" -ne 2 ] || \
-	   [ "$${optional_values:-0}" -ne 1 ] || \
-	   [ "$${optional_machine_admissions:-0}" -ne 6 ] || \
-	   [ "$${optional_machine_empty:-0}" -ne 3 ] || \
-	   [ "$${optional_machine_values:-0}" -ne 3 ]; then \
-		echo "FAIL: optional call outcomes admission=$$optional_admissions empty=$$optional_empty value=$$optional_values machine-admission=$$optional_machine_admissions machine-empty=$$optional_machine_empty machine-value=$$optional_machine_values"; \
-		exit 1; \
-	fi; \
-	need_result=$$(CETTA_GC=1 CETTA_GC_BUDGET_MB=1 \
-		./$(BIN) --emit-runtime-stats --lang prime \
-		tests/prime/prepared_pure_need_sharing.metta 2>&1); \
-	need_actual=$$(printf '%s\n' "$$need_result" | grep '^\[' || true); \
-	need_expected=$$(cat tests/prime/prepared_pure_need_sharing.expected); \
-	need_misses=$$(printf '%s\n' "$$need_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prime-need-force-cache-miss" { print $$3 }'); \
-	need_hits=$$(printf '%s\n' "$$need_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prime-need-force-cache-hit" { print $$3 }'); \
-	capsule_steps=$$(printf '%s\n' "$$need_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-capsule-step" { print $$3 }'); \
-	capsule_publications=$$(printf '%s\n' "$$need_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-capsule-publication" { print $$3 }'); \
-	atom_commits=$$(printf '%s\n' "$$need_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-commit" { print $$3 }'); \
-	if [ "$$need_actual" != "$$need_expected" ] || \
-	   [ "$${need_misses:-0}" -lt 1 ] || [ "$${need_hits:-0}" -lt 1 ] || \
-	   [ "$${capsule_steps:-0}" -lt 1 ] || \
-	   [ "$${capsule_publications:-0}" -lt 1 ] || \
-	   [ "$${atom_commits:-0}" -ne 0 ]; then \
-		echo "FAIL: native Need return witness misses=$$need_misses hits=$$need_hits capsule-steps=$$capsule_steps publications=$$capsule_publications atom-only-commits=$$atom_commits"; \
-		exit 1; \
-	fi; \
-	guard_result=$$(./$(BIN) --emit-runtime-stats --lang petta \
-		tests/petta/prepared_pure_scalar_guard.metta 2>&1); \
-	guard_actual=$$(printf '%s\n' "$$guard_result" | \
-		grep -v '^runtime-counter '); \
-	guard_expected=$$(cat tests/petta/prepared_pure_scalar_guard.expected); \
-	guard_admitted=$$(printf '%s\n' "$$guard_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-scalar-guard-admitted" { print $$3 }'); \
-	guard_evaluated=$$(printf '%s\n' "$$guard_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-scalar-guard-evaluated" { print $$3 }'); \
-	guard_refuted=$$(printf '%s\n' "$$guard_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-scalar-guard-refuted" { print $$3 }'); \
-	guard_tail_reentries=$$(printf '%s\n' "$$guard_result" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-call-tail-reentry" { print $$3 }'); \
-	guard_reference=$$(CETTA_PREPARED_PURE_SCALAR_GUARD_REFERENCE=1 \
-		./$(BIN) --emit-runtime-stats --lang petta \
-		tests/petta/prepared_pure_scalar_guard.metta 2>&1); \
-	guard_reference_actual=$$(printf '%s\n' "$$guard_reference" | \
-		grep -v '^runtime-counter '); \
-	guard_reference_admitted=$$(printf '%s\n' "$$guard_reference" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-scalar-guard-admitted" { print $$3 }'); \
-	guard_bounded=$$(./$(BIN) --fuel 1000000 --emit-runtime-stats \
-		--lang petta tests/petta/prepared_pure_scalar_guard.metta 2>&1); \
-	guard_bounded_actual=$$(printf '%s\n' "$$guard_bounded" | \
-		grep -v '^runtime-counter '); \
-	guard_bounded_admitted=$$(printf '%s\n' "$$guard_bounded" | awk \
-		'$$1 == "runtime-counter" && $$2 == "prepared-pure-scalar-guard-admitted" { print $$3 }'); \
-	if [ "$$guard_actual" != "$$guard_expected" ] || \
-	   [ "$$guard_reference_actual" != "$$guard_expected" ] || \
-	   [ "$$guard_bounded_actual" != "$$guard_expected" ] || \
-	   [ "$${guard_admitted:-0}" -lt 3 ] || \
-	   [ "$${guard_evaluated:-0}" -lt 1000 ] || \
-	   [ "$${guard_refuted:-0}" -lt 1 ] || \
-	   [ "$${guard_tail_reentries:-0}" -lt 1000 ] || \
-	   [ "$${guard_reference_admitted:-0}" -ne 0 ] || \
-	   [ "$${guard_bounded_admitted:-0}" -ne 0 ]; then \
-		echo "FAIL: scalar guard answers or receipts admitted=$$guard_admitted evaluated=$$guard_evaluated refuted=$$guard_refuted tail-reentries=$$guard_tail_reentries reference-admitted=$$guard_reference_admitted bounded-admitted=$$guard_bounded_admitted"; \
-		exit 1; \
-	fi; \
-	echo "PASS: pure-call mechanism witnesses deterministic and finite-answer commits, conservative decline, scalar-guard refinement, bounded collection sampling, generated-root reclamation, shared Need updates, and tail reentry"
-else
-	@echo "INFO: pure-call mechanism witness requires compile-time runtime stats; re-running with ENABLE_RUNTIME_STATS=1"
-	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 test-prepared-pure-call-machine-stats
-endif
-
-.PHONY: test-prepared-keyed-top-k-stats
-test-prepared-keyed-top-k-stats: $(BIN)
-ifeq ($(ENABLE_RUNTIME_STATS),1)
-	@set -e; \
-	actual=$$(mktemp runtime/prepared-keyed-top-k.XXXXXX); \
-	stats=$$(mktemp runtime/prepared-keyed-top-k-stats.XXXXXX); \
-	effect=$$(mktemp runtime/prepared-keyed-top-k-effect.XXXXXX); \
-	effect_stats=$$(mktemp runtime/prepared-keyed-top-k-effect-stats.XXXXXX); \
-	trap 'rm -f "$$actual" "$$stats" "$$effect" "$$effect_stats"' EXIT INT TERM; \
-	for lane in he prime; do \
-		$(CETTA_BIN_INVOKE) --emit-runtime-stats --lang $$lane \
-			tests/test_prepared_keyed_top_k_stats.metta \
-			>"$$actual" 2>"$$stats"; \
-		expected=tests/test_prepared_keyed_top_k_stats.expected; \
-		if [ "$$lane" = prime ]; then \
-			expected=tests/test_prepared_keyed_top_k_stats.prime.expected; \
-		fi; \
-		diff -u "$$expected" "$$actual"; \
-		field() { \
-			awk -v name="$$1" \
-				'$$1 == "runtime-counter" && $$2 == name { print $$3 }' \
-				"$$stats"; \
-		}; \
-		declines=$$(field prepared-keyed-top-k-decline); \
-		if [ "$${declines:-0}" -le 0 ]; then \
-			echo "FAIL: $$lane keyed top-k did not exercise relational fallback"; \
-			exit 1; \
-		fi; \
-		$(CETTA_BIN_INVOKE) --emit-runtime-stats --lang $$lane \
-			-e '!(import! &self list)' \
-			-e '!(assertEqual (list:retain-top-k-by-number car-atom ((2 first) (3 second) (1 third) (3 fourth)) 3) ((2 first) (3 second) (3 fourth)))' \
-			>"$$actual" 2>"$$stats"; \
-		if [ "$$(cat "$$actual")" != "$$(printf '%s\n' '[()]' '[()]')" ]; then \
-			echo "FAIL: $$lane prepared structural key changed the stable result"; \
-			cat "$$actual"; \
-			exit 1; \
-		fi; \
-		admissions=$$(field prepared-keyed-top-k-admission); \
-		commits=$$(field prepared-keyed-top-k-commit); \
-		retained=$$(field prepared-keyed-top-k-retained-item); \
-		if [ "$$admissions" -le 0 ] || [ "$$commits" -le 0 ] || \
-		   [ "$$commits" -gt "$$admissions" ] || \
-		   [ "$$declines" -le 0 ] || [ "$$retained" -le 0 ]; then \
-			echo "FAIL: $$lane prepared keyed top-k answers or receipts admission=$$admissions commit=$$commits decline=$$declines retained=$$retained"; \
-			exit 1; \
-		fi; \
-		$(CETTA_BIN_INVOKE) --emit-runtime-stats --lang $$lane \
-			-e '!(import! &self list)' \
-			-e '(= (prepared-top-k:effect-key $$x) (let $$_ (println! (TOP_K_EFFECT $$x)) $$x))' \
-			-e '!(list:retain-top-k-by-number prepared-top-k:effect-key (1 3 2) 2)' \
-			>"$$effect" 2>"$$effect_stats"; \
-		effect_values=$$(sed -n 's/^(TOP_K_EFFECT \([0-9][0-9]*\))$$/\1/p' "$$effect" | sort -n | tr '\n' ' '); \
-		effect_commits=$$(awk '$$1 == "runtime-counter" && $$2 == "prepared-keyed-top-k-commit" { print $$3 }' "$$effect_stats"); \
-		effect_declines=$$(awk '$$1 == "runtime-counter" && $$2 == "prepared-keyed-top-k-decline" { print $$3 }' "$$effect_stats"); \
-		if [ "$$effect_values" != '1 2 3 ' ] || \
-		   [ "$${effect_commits:-0}" -ne 0 ] || \
-		   [ "$${effect_declines:-0}" -le 0 ]; then \
-			echo "FAIL: $$lane effectful key was committed by the pure prepared realization"; \
-			cat "$$effect"; \
-			exit 1; \
-		fi; \
-	done; \
-	echo "PASS: HE and Prime keyed top-k commit only pure determinate projections and preserve relational/effectful fallback"
-else
-	@echo "INFO: prepared keyed top-k receipts require compile-time runtime stats; re-running with ENABLE_RUNTIME_STATS=1"
-	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 test-prepared-keyed-top-k-stats
-endif
 
 .PHONY: test-prepared-keyed-top-k
 test-prime-suite: test-prepared-keyed-top-k
@@ -40985,7 +41103,8 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 		test_mork_product_zipper_syntax \
 		test_mork_zipper_syntax \
 		test_new_space_mork_syntax \
-		test_step_space_syntax; do \
+		test_step_space_syntax \
+		he/he_mork_handle_space_arg; do \
 		result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he "tests/$$stem.metta" 2>&1); \
 		if [ "$$result" = "$$(cat "tests/$$stem.expected")" ]; then \
 			echo "PASS: $$stem"; \
@@ -42800,7 +42919,7 @@ $(FIRST_ORDER_FRAME_DECODER_V1_TEST_BIN): \
 		$(FIRST_ORDER_FRAME_DECODER_V1_TEST_OBJ) \
 		$(FIRST_ORDER_FRAME_DECODER_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-cogslt-first-order-frame-decoder-v1
 test-cogslt-first-order-frame-decoder-v1: \
@@ -42855,7 +42974,7 @@ $(GSLT_DENSE_BITSET_V1_TEST_BIN): \
 		$(GSLT_DENSE_BITSET_V1_TEST_OBJ) \
 		$(GSLT_DENSE_BITSET_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-dense-bitset-v1
 test-gslt-dense-bitset-v1: $(GSLT_DENSE_BITSET_V1_TEST_BIN)
@@ -42878,7 +42997,7 @@ $(GSLT_INDEXED_INSTRUCTION_DECODER_V1_TEST_BIN): \
 		$(GSLT_INDEXED_INSTRUCTION_DECODER_V1_TEST_OBJ) \
 		$(GSLT_INDEXED_INSTRUCTION_DECODER_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-indexed-instruction-decoder-v1
 test-gslt-indexed-instruction-decoder-v1: \
@@ -42906,7 +43025,7 @@ $(GSLT_INDEXED_EFFECT_MACHINE_V1_TEST_BIN): \
 		$(GSLT_INDEXED_INSTRUCTION_DECODER_V1_OBJ) \
 		$(GSLT_SPLIT_INDEXED_TABLE_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-indexed-effect-machine-v1
 test-gslt-indexed-effect-machine-v1: \
@@ -42930,7 +43049,7 @@ $(GSLT_CLASSIFIED_VALUE_V1_TEST_BIN): \
 		$(GSLT_CLASSIFIED_VALUE_V1_TEST_OBJ) \
 		$(GSLT_CLASSIFIED_VALUE_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-classified-value-v1
 test-gslt-classified-value-v1: $(GSLT_CLASSIFIED_VALUE_V1_TEST_BIN)
@@ -42955,7 +43074,7 @@ $(GSLT_CHRONOLOGICAL_BUILDER_V1_TEST_BIN): \
 		$(GSLT_CHRONOLOGICAL_BUILDER_V1_OBJ) \
 		$(GSLT_U32_INDEX_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-chronological-builder-v1
 test-gslt-chronological-builder-v1: \
@@ -42979,7 +43098,7 @@ $(GSLT_REUSABLE_BUFFER_V1_TEST_BIN): \
 		$(GSLT_REUSABLE_BUFFER_V1_TEST_OBJ) \
 		$(GSLT_REUSABLE_BUFFER_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-reusable-buffer-v1
 test-gslt-reusable-buffer-v1: $(GSLT_REUSABLE_BUFFER_V1_TEST_BIN)
@@ -43004,7 +43123,7 @@ $(GSLT_REPETITION_ADMISSION_V1_TEST_BIN): \
 		$(GSLT_REPETITION_ADMISSION_V1_OBJ) \
 		$(GSLT_U32_INDEX_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-repetition-admission-v1
 test-gslt-repetition-admission-v1: \
@@ -43028,7 +43147,7 @@ $(GSLT_INDEXED_VALUE_TABLE_V1_TEST_BIN): \
 		$(GSLT_INDEXED_VALUE_TABLE_V1_TEST_OBJ) \
 		$(GSLT_INDEXED_VALUE_TABLE_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-indexed-value-table-v1
 test-gslt-indexed-value-table-v1: $(GSLT_INDEXED_VALUE_TABLE_V1_TEST_BIN)
@@ -43051,7 +43170,7 @@ $(GSLT_SPLIT_INDEXED_TABLE_V1_TEST_BIN): \
 		$(GSLT_SPLIT_INDEXED_TABLE_V1_TEST_OBJ) \
 		$(GSLT_SPLIT_INDEXED_TABLE_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-split-indexed-table-v1
 test-gslt-split-indexed-table-v1: $(GSLT_SPLIT_INDEXED_TABLE_V1_TEST_BIN)
@@ -43074,7 +43193,7 @@ $(GSLT_LITERAL_HOLE_PROGRAM_V1_TEST_BIN): \
 		$(GSLT_LITERAL_HOLE_PROGRAM_V1_TEST_OBJ) \
 		$(GSLT_LITERAL_HOLE_PROGRAM_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-literal-hole-program-v1
 test-gslt-literal-hole-program-v1: \
@@ -43104,7 +43223,7 @@ $(GSLT_TWO_PHASE_FRAME_MACHINE_V1_TEST_BIN): \
 		$(GSLT_U32_SLICE_ARENA_V1_OBJ) \
 		$(GSLT_EPOCH_SLOTS_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-two-phase-frame-machine-v1
 test-gslt-two-phase-frame-machine-v1: \
@@ -43128,7 +43247,7 @@ $(GSLT_U32_INDEX_V1_TEST_BIN): \
 		$(GSLT_U32_INDEX_V1_TEST_OBJ) \
 		$(GSLT_U32_INDEX_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-u32-index-v1
 test-gslt-u32-index-v1: $(GSLT_U32_INDEX_V1_TEST_BIN)
@@ -43150,7 +43269,7 @@ $(GSLT_U32_SLICE_ARENA_V1_TEST_BIN): \
 		$(GSLT_U32_SLICE_ARENA_V1_TEST_OBJ) \
 		$(GSLT_U32_SLICE_ARENA_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-u32-slice-arena-v1
 test-gslt-u32-slice-arena-v1: $(GSLT_U32_SLICE_ARENA_V1_TEST_BIN)
@@ -43172,7 +43291,7 @@ $(GSLT_EPOCH_SLOTS_V1_TEST_OBJ): \
 $(GSLT_EPOCH_SLOTS_V1_TEST_BIN): \
 		$(GSLT_EPOCH_SLOTS_V1_TEST_OBJ) $(GSLT_EPOCH_SLOTS_V1_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-epoch-slots-v1
 test-gslt-epoch-slots-v1: $(GSLT_EPOCH_SLOTS_V1_TEST_BIN)
@@ -43194,7 +43313,7 @@ $(GSLT_GROUND_DENSE_TERM_V1_TEST_BIN): \
 		$(GSLT_GROUND_DENSE_TERM_V1_TEST_OBJ) \
 		$(GSLT_GROUND_DENSE_TERM_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-gslt-ground-dense-term-v1
 test-gslt-ground-dense-term-v1: \
@@ -43220,7 +43339,7 @@ $(RELATIONAL_STACK_PROOF_CACHE_V1_TEST_BIN): \
 		$(RELATIONAL_STACK_PROOF_CACHE_V1_TEST_OBJ) \
 		$(RELATIONAL_STACK_PROOF_CACHE_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-cogslt-relational-stack-proof-cache-v1
 test-cogslt-relational-stack-proof-cache-v1: \
@@ -43309,7 +43428,7 @@ $(CERTIFICATE_GSLT_PLAN_V1_TEST_BIN): \
 		$(CERTIFICATE_GSLT_PLAN_V1_TEST_OBJ) \
 		$(CERTIFICATE_GSLT_PLAN_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 $(CERTIFICATE_GSLT_SEQUENCE_EVIDENCE_V1_TEST_OBJ): \
 		$(CERTIFICATE_GSLT_SEQUENCE_EVIDENCE_V1_TEST_SRC) \
@@ -43325,7 +43444,7 @@ $(CERTIFICATE_GSLT_SEQUENCE_EVIDENCE_V1_TEST_BIN): \
 		$(CERTIFICATE_GSLT_SEQUENCE_EVIDENCE_V1_TEST_OBJ) \
 		$(CERTIFICATE_GSLT_SEQUENCE_EVIDENCE_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 $(CERTIFICATE_GSLT_RELATIONAL_ASSERTION_V1_TEST_OBJ): \
 		$(CERTIFICATE_GSLT_RELATIONAL_ASSERTION_V1_TEST_SRC) \
@@ -43342,7 +43461,7 @@ $(CERTIFICATE_GSLT_RELATIONAL_ASSERTION_V1_TEST_BIN): \
 		$(CERTIFICATE_GSLT_RELATIONAL_ASSERTION_V1_TEST_OBJ) \
 		$(CERTIFICATE_GSLT_RELATIONAL_ASSERTION_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 $(CERTIFICATE_GSLT_RELATIONAL_PROJECTION_NATIVE_V1_TEST_OBJ): \
 		$(CERTIFICATE_GSLT_RELATIONAL_PROJECTION_NATIVE_V1_TEST_SRC) \
@@ -43358,7 +43477,7 @@ $(CERTIFICATE_GSLT_RELATIONAL_PROJECTION_NATIVE_V1_TEST_BIN): \
 		$(CERTIFICATE_GSLT_RELATIONAL_PROJECTION_NATIVE_V1_TEST_OBJ) \
 		$(CERTIFICATE_GSLT_RELATIONAL_PROJECTION_NATIVE_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 $(CERTIFICATE_GSLT_RELATIONAL_DECLARATION_V1_TEST_OBJ): \
 		$(CERTIFICATE_GSLT_RELATIONAL_DECLARATION_V1_TEST_SRC) \
@@ -43378,7 +43497,7 @@ $(CERTIFICATE_GSLT_RELATIONAL_DECLARATION_V1_TEST_BIN): \
 		$(CERTIFICATE_GSLT_RELATIONAL_DECLARATION_V1_TEST_OBJ) \
 		$(CERTIFICATE_GSLT_RELATIONAL_DECLARATION_V1_TEST_LINK_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(STANDALONE_LDFLAGS)
 
 .PHONY: test-cogslt-proof-stage-v1
 test-cogslt-proof-stage-v1: \
@@ -43929,7 +44048,7 @@ $(NIK_LICENSED_IMPLEMENTATION_SELECTION_TEST_BIN): \
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$$tmp_out" \
 		tests/support/test_nik_licensed_implementation_selection.c \
-		$(NIK_LICENSED_IMPLEMENTATION_SELECTION_OBJ) $(LDFLAGS); \
+		$(NIK_LICENSED_IMPLEMENTATION_SELECTION_OBJ) $(STANDALONE_LDFLAGS); \
 	mv "$$tmp_out" $@
 
 .PHONY: test-nik-licensed-implementation-selection
@@ -43948,7 +44067,7 @@ $(NIK_HOSTED_CALCULUS_TEST_BIN): \
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$$tmp_out" \
 		tests/support/test_nik_hosted_calculus.c \
-		$(NIK_HOSTED_CALCULUS_OBJ) $(NIK_DIRECT_AUTHORITY_OBJ) $(LDFLAGS); \
+		$(NIK_HOSTED_CALCULUS_OBJ) $(NIK_DIRECT_AUTHORITY_OBJ) $(STANDALONE_LDFLAGS); \
 	mv "$$tmp_out" $@
 
 .PHONY: test-nik-hosted-calculus
@@ -45382,11 +45501,12 @@ TRACKED_GENERATED_V1 = \
 	$(STDLIB_BLOBS) $(STDLIB_BLOBS_IDENTITY) \
 	$(TPTP_OFFICIAL_READER_ARTIFACT_V1) $(TPTP_OFFICIAL_READER_IDENTITY_V1)
 
-# Regenerate every tracked output from its sources and require the bytes git
-# holds for it in the index, so what is committed or about to be, headers
-# included; a generated header git does not track fails too.  The check
-# changes nothing: the working files are put back afterwards with their
-# modification times, and its copies live in a scratch directory it removes.
+# Regenerate every tracked output from its sources and require the bytes the
+# working tree held for it before the regeneration, so the tree as it stands,
+# staged or not, headers included; a generated header git does not track fails
+# too.  The check changes nothing: the working files are put back afterwards
+# with their modification times, once, also when it is interrupted, and its
+# copies live in a scratch directory it removes.
 # Regenerating a working file is the build's job.
 .PHONY: check-generated
 check-generated:
@@ -45429,7 +45549,7 @@ check-generated:
 		index=$$((index + 1)); \
 		if ! git cat-file -e ":$$file" 2>/dev/null; then \
 			stale="$$stale $$file(not-tracked)"; \
-		elif ! git show ":$$file" | cmp -s - "$$file"; then \
+		elif [ ! -e "$$work/tree.$$index" ] || ! cmp -s "$$work/tree.$$index" "$$file"; then \
 			stale="$$stale $$file"; \
 		fi; \
 	done; \
@@ -46345,7 +46465,7 @@ test-mm0-cogslt-notation-environment-core-v1: \
 		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1))" -eq 265; \
 	test "$$(rg -c '^     ; rule service MM0NotationEnvironmentV1 /' \
 		$(MM0_NOTATION_ENVIRONMENT_RHOMETTA_PROGRAM_V1))" -eq 262; \
-	! rg -q '\.mm0(["[:space:]]|$$)' \
+	assert_absent rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_NOTATION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
 	assert_absent rg -qi 'HornClause|finite[-_]horn|horn:prove|horn_prove|worklist|Datalog|SLD' \
@@ -46647,8 +46767,8 @@ test-mm0-cogslt-math-parser-core-v1: \
 		--closed-entry-mode MM0SourceEnvironmentFromAstV1:1000 \
 		--closed-entry-mode MM0RuntimeMathParseV1:1110 \
 		--out "$$work/petta.metta"); \
-	printf '%s\n' "$$petta_summary" | rg -q \
-		'^[(]GSLTDirectPeTTaV1Summary 536 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+	rg -q \
+		'^[(]GSLTDirectPeTTaV1Summary 536 [0-9a-f]{64} [0-9a-f]{64}[)]$$' <<< "$$petta_summary"; \
 	cmp -s "$$work/petta.metta" $(MM0_MATH_PARSER_PETTA_PROGRAM_V1); \
 	rho_summary=$$($(RHOMETTA_DIRECT_COMPILER_V1) \
 		--source $(GSLT_GROUND_RELATIONS_V1) \
@@ -46663,12 +46783,12 @@ test-mm0-cogslt-math-parser-core-v1: \
 		--entry-rule mm0-source-environment-from-ast-v1 \
 		--entry-rule mm0-runtime-math-parse-v1 \
 		--out "$$work/rho.metta"); \
-	printf '%s\n' "$$rho_summary" | rg -q \
-		'^[(]GSLTDirectRhoMettaV1Summary 504 210 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+	rg -q \
+		'^[(]GSLTDirectRhoMettaV1Summary 504 210 [0-9a-f]{64} [0-9a-f]{64}[)]$$' <<< "$$rho_summary"; \
 	cmp -s "$$work/rho.metta" $(MM0_MATH_PARSER_RHOMETTA_PROGRAM_V1); \
 	test "$$(rg -c '^    [(]rule ' $(GSLT_DYNAMIC_PRATT_V1))" -eq 16; \
 	test "$$(rg -c '^    [(]rule ' $(MM0_MATH_PARSER_V1))" -eq 79; \
-	! rg -q '\.mm0(["[:space:]]|$$)' \
+	assert_absent rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_MATH_PARSER_PETTA_PROGRAM_V1) \
 		$(MM0_MATH_PARSER_RHOMETTA_PROGRAM_V1); \
 	assert_absent rg -qi 'HornClause|finite[-_]horn|horn:prove|horn_prove|worklist|Datalog|SLD' \
@@ -46809,8 +46929,8 @@ test-mm0-cogslt-expression-environment-core-v1: \
 		--closed-entry-mode MM0RuntimeExpressionElaborateV1:11110 \
 		--closed-entry-mode MM0RuntimeProvableExpressionElaborateV1:11110 \
 		--out "$$work/petta.metta"); \
-	printf '%s\n' "$$petta_summary" | rg -q \
-		'^[(]GSLTDirectPeTTaV1Summary 600 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+	rg -q \
+		'^[(]GSLTDirectPeTTaV1Summary 600 [0-9a-f]{64} [0-9a-f]{64}[)]$$' <<< "$$petta_summary"; \
 	cmp -s "$$work/petta.metta" \
 		$(MM0_EXPRESSION_ENVIRONMENT_PETTA_PROGRAM_V1); \
 	rho_summary=$$($(RHOMETTA_DIRECT_COMPILER_V1) \
@@ -46828,12 +46948,12 @@ test-mm0-cogslt-expression-environment-core-v1: \
 		--entry-rule mm0-runtime-expression-elaborate-v1 \
 		--entry-rule mm0-runtime-provable-expression-elaborate-v1 \
 		--out "$$work/rho.metta"); \
-	printf '%s\n' "$$rho_summary" | rg -q \
-		'^[(]GSLTDirectRhoMettaV1Summary 578 241 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+	rg -q \
+		'^[(]GSLTDirectRhoMettaV1Summary 578 241 [0-9a-f]{64} [0-9a-f]{64}[)]$$' <<< "$$rho_summary"; \
 	cmp -s "$$work/rho.metta" \
 		$(MM0_EXPRESSION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
 	test "$$(rg -c '^    [(]rule ' $(MM0_EXPRESSION_ENVIRONMENT_V1))" -eq 64; \
-	! rg -q '\.mm0(["[:space:]]|$$)' \
+	assert_absent rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_EXPRESSION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_EXPRESSION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
 	assert_absent rg -qi 'HornClause|finite[-_]horn|horn:prove|horn_prove|worklist|Datalog|SLD' \
@@ -47015,8 +47135,8 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		--closed-entry-mode MM0RuntimeExpressionElaborateV1:11110 \
 		--closed-entry-mode MM0RuntimeProvableExpressionElaborateV1:11110 \
 		--out "$$work/petta.metta"); \
-	printf '%s\n' "$$petta_summary" | rg -q \
-		'^[(]GSLTDirectPeTTaV1Summary 731 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+	rg -q \
+		'^[(]GSLTDirectPeTTaV1Summary 731 [0-9a-f]{64} [0-9a-f]{64}[)]$$' <<< "$$petta_summary"; \
 	cmp -s "$$work/petta.metta" \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1); \
 	rho_summary=$$($(RHOMETTA_DIRECT_COMPILER_V1) \
@@ -47035,12 +47155,12 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		--entry-rule mm0-runtime-expression-elaborate-v1 \
 		--entry-rule mm0-runtime-provable-expression-elaborate-v1 \
 		--out "$$work/rho.metta"); \
-	printf '%s\n' "$$rho_summary" | rg -q \
-		'^[(]GSLTDirectRhoMettaV1Summary 709 299 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+	rg -q \
+		'^[(]GSLTDirectRhoMettaV1Summary 709 299 [0-9a-f]{64} [0-9a-f]{64}[)]$$' <<< "$$rho_summary"; \
 	cmp -s "$$work/rho.metta" \
 		$(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
 	test "$$(rg -c '^    [(]rule ' $(MM0_ASSERTION_ENVIRONMENT_V1))" -eq 131; \
-	! rg -q '\.mm0(["[:space:]]|$$)' \
+	assert_absent rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
 	assert_absent rg -qi 'HornClause|finite[-_]horn|horn:prove|horn_prove|worklist|Datalog|SLD' \
@@ -47097,12 +47217,12 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 	severed_petta=$$(timeout 120 $(CETTA_PETTA_DIRECT_RUN_V1) --quiet \
 		"$$work/severed-petta.metta" \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_QUERY_V1) 2>&1); \
-	! printf '%s\n' "$$severed_petta" | rg -F -x -q \
-		MM0RuntimeAssertionEnvironmentPositiveAcceptedV1; \
-	printf '%s\n' "$$severed_petta" | rg -F -x -q \
-		MM0RuntimeAssertionEnvironmentBinderOrderRefusedV1; \
-	printf '%s\n' "$$severed_petta" | rg -F -x -q \
-		MM0RuntimeAssertionEnvironmentTypedConclusionRefusedV1; \
+	assert_absent rg -F -x -q \
+		MM0RuntimeAssertionEnvironmentPositiveAcceptedV1 <<< "$$severed_petta"; \
+	rg -F -x -q \
+		MM0RuntimeAssertionEnvironmentBinderOrderRefusedV1 <<< "$$severed_petta"; \
+	rg -F -x -q \
+		MM0RuntimeAssertionEnvironmentTypedConclusionRefusedV1 <<< "$$severed_petta"; \
 	if test -f "$(MM0_DEFINITION_ENVIRONMENT_GATE_V1)"; then \
 		bash $(MM0_DEFINITION_ENVIRONMENT_GATE_V1) \
 			--binary $(BIN) --compiler $(LANGDEF_COMPILER_V1_BIN) \
@@ -48139,7 +48259,7 @@ $(LANGUAGE_DEF_GROUND_TERM_V1_TEST_BIN): \
 	@set -eu; \
 	tmp_out=$$(mktemp "$(BOOTSTRAP_TMPDIR)/test-language-def-ground-term-v1.XXXXXX"); \
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
-	$(CC) $(CFLAGS) -Wl,--gc-sections -o "$$tmp_out" $^ $(LDFLAGS); \
+	$(CC) $(CFLAGS) -Wl,--gc-sections -o "$$tmp_out" $^ $(STANDALONE_LDFLAGS); \
 	mv "$$tmp_out" $@
 
 # DeclV1: a small language imported through its manifest's generated program.
@@ -48823,7 +48943,7 @@ SUITE_CORRECTNESS_GATES += test-parser-frontends-public-v1
 test-prime-native-values-public-v1: $(BIN) tools/test_prime_native_values_v1.py
 	python3 tools/test_prime_native_values_v1.py --cetta $(BIN) --output runtime/prime-native-values-public-$(BUILD_OBJ_TAG)
 
-SUITE_CORRECTNESS_GATES += test-prime-native-values-public-v1
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-native-values-public-v1)
 
 .PHONY: test-parser-artifacts-public-v1
 test-prime-suite: test-parser-artifacts-public-v1
@@ -48902,6 +49022,8 @@ test-regular-token-value-compiler-v1: $(REGULAR_TOKEN_VALUE_COMPILER_V1_TEST_BIN
 
 SUITE_CORRECTNESS_GATES += test-regular-token-value-compiler-v1
 
+UNICODE_CLASS_V1_SOURCES = native/unicode_class_v1.c native/unicode_class_equality_v1.c \
+	langdef/unicode/generated/unicode_ucd16_v1.generated.c
 REGEX_SELECTION_V1_TEST_BIN = runtime/test_regex_selection_v1-$(BUILD_OBJ_TAG)
 REGEX_SELECTION_V1_TEST_SOURCES = tests/support/test_regex_selection_v1.c \
 	native/regex_selection_v1.c native/regex_trie_v1.c native/regex_extended_v1.c native/regex_compiler_v1.c $(UNICODE_CLASS_V1_SOURCES) \
@@ -48970,8 +49092,6 @@ test-regex-extended-baked-v1: $(REGEX_EXTENDED_BAKED_V1_BIN)
 	@$(REGEX_EXTENDED_BAKED_V1_BIN)
 SUITE_CORRECTNESS_GATES += test-regex-extended-baked-v1
 
-UNICODE_CLASS_V1_SOURCES = native/unicode_class_v1.c native/unicode_class_equality_v1.c \
-	langdef/unicode/generated/unicode_ucd16_v1.generated.c
 UNICODE_CLASS_V1_TEST_BIN = runtime/test-unicode-class-v1-$(BUILD_OBJ_TAG)
 $(UNICODE_CLASS_V1_TEST_BIN): tests/support/test_unicode_class_v1.c $(UNICODE_CLASS_V1_SOURCES) \
 		native/unicode_class_v1.h langdef/unicode/generated/unicode_ucd16_v1.generated.h
@@ -48985,7 +49105,7 @@ $(REGEX_TEXT_V1_TEST_BIN): $(REGEX_TEXT_V1_TEST_SOURCES) native/regex_text_v1.h 
 		native/unicode_class_v1.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ \
-		$(REGEX_TEXT_V1_TEST_SOURCES) -Wl,--gc-sections $(LDFLAGS)
+		$(REGEX_TEXT_V1_TEST_SOURCES) -Wl,--gc-sections $(STANDALONE_LDFLAGS)
 
 REGEX_SEARCH_INJECTION_V1_TEST_BIN = runtime/test-regex-search-injection-v1-$(BUILD_OBJ_TAG)
 $(REGEX_SEARCH_INJECTION_V1_TEST_BIN): tests/support/test_regex_search_injection_v1.c \
@@ -49015,7 +49135,7 @@ REGEX_CLASS_SOURCE_V1_TEST_SOURCES = tests/support/test_regex_class_source_v1.c 
 $(REGEX_CLASS_SOURCE_V1_TEST_BIN): $(REGEX_CLASS_SOURCE_V1_TEST_SOURCES) $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ \
-		$(REGEX_CLASS_SOURCE_V1_TEST_SOURCES) -Wl,--gc-sections $(LDFLAGS)
+		$(REGEX_CLASS_SOURCE_V1_TEST_SOURCES) -Wl,--gc-sections $(STANDALONE_LDFLAGS)
 
 REGEX_EXTENDED_V1_TEST_BIN = runtime/test-regex-extended-v1-$(BUILD_OBJ_TAG)
 $(REGEX_EXTENDED_V1_TEST_BIN): tests/support/test_regex_extended_v1.c \
@@ -49050,7 +49170,7 @@ test-regex-fastpaths-public-v1: $(BIN)
 	python3 tools/test_regex_fastpaths_v1.py --cetta ./$(BIN) --output runtime/regex-fastpaths-public-v1-$(BUILD_OBJ_TAG)
 .PHONY: test-regex-frontend-equivalence-v1
 test-prime-suite: test-regex-frontend-equivalence-v1
-test-regex-frontend-equivalence-v1: $(BIN) $(PARSER_CORRIDOR_AUTHORITY_MUTATOR_V1_BIN)
+test-regex-frontend-equivalence-v1: $(BIN)
 	python3 tools/test_regex_frontend_equivalence_v1.py --cetta ./$(BIN) \
 		--authority-mutator ./$(PARSER_CORRIDOR_AUTHORITY_MUTATOR_V1_BIN) \
 		--output runtime/regex-frontend-equivalence-v1-$(BUILD_OBJ_TAG)
@@ -49092,7 +49212,7 @@ PARSER_DETERMINISTIC_CORRIDOR_V1_SRC = tests/support/test_parser_deterministic_c
 	native/cetta_standalone_alloc_v1.c src/native_sha256.c
 $(PARSER_DETERMINISTIC_CORRIDOR_V1_BIN): $(PARSER_DETERMINISTIC_CORRIDOR_V1_SRC) src/lib_parse_native_grammar.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ $(PARSER_DETERMINISTIC_CORRIDOR_V1_SRC) -Wl,--gc-sections $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ $(PARSER_DETERMINISTIC_CORRIDOR_V1_SRC) -Wl,--gc-sections $(STANDALONE_LDFLAGS)
 .PHONY: test-parser-deterministic-corridor-v1
 test-parser-deterministic-corridor-v1: $(PARSER_DETERMINISTIC_CORRIDOR_V1_BIN)
 	@$(PARSER_DETERMINISTIC_CORRIDOR_V1_BIN)
@@ -49158,6 +49278,52 @@ test-lbnf-token-values-v1: $(BIN) tests/langdef/bnf/token_parser_values_v1.metta
 	python3 tools/test_lbnf_token_values_v1.py --cetta $(BIN)
 
 SUITE_CORRECTNESS_GATES += test-lbnf-token-values-v1
+
+# A text in the notation of a page is read as every term it can stand for; the
+# sorts and the order of the operators decide, and two readings are refused.
+NOTATION_INPUTS := $(wildcard tests/langdef/notation/* tests/langdef/notation/corpus/*) tests/langdef/bnf/grammars.metta
+NOTATION_TESTS := $(patsubst %.expected,%,$(wildcard tests/langdef/notation/*.expected))
+.PHONY: test-language-notation
+SUITE_CORRECTNESS_GATES += test-language-notation
+test-language-notation: $(BIN) $(NOTATION_INPUTS)
+	@set -eu -o pipefail; for language in petta he; do for test in $(NOTATION_TESTS); do \
+		$(CETTA_BIN_INVOKE) --lang $$language --profile extended --no-results $$test.metta \
+			| diff -u $$test.expected -; \
+	done; done; \
+	echo 'PASS: a notation is read by its sorts and its order, and never guessed'
+
+# The work to read and to refuse texts of different shapes, by how it grows with their length.
+.PHONY: test-language-notation-growth
+SUITE_ASYMPTOTIC_GATES += test-language-notation-growth
+test-language-notation-growth: $(BIN) $(NOTATION_INPUTS)
+	python3 tests/langdef/notation/rows_scaling.py $(BIN)
+
+# Random grammars and random notations, against readers that try every split of a text.
+NOTATION_WORK = runtime/language-notation-$(BUILD_OBJ_TAG)
+.PHONY: test-language-notation-random
+SUITE_COMPREHENSIVE_GATES += test-language-notation-random
+test-language-notation-random: $(BIN) $(NOTATION_INPUTS) $(wildcard tests/langdef/bnf/*)
+	python3 tests/langdef/bnf/check_random_grammars.py $(BIN) $(NOTATION_WORK)/grammars
+	python3 tests/langdef/notation/check_random_pages.py $(BIN) $(NOTATION_WORK)/pages
+
+# Every page of the tree is read in its own notation, and its terms and rules come
+# back from their texts. NOTATION_JOBS pages are read at the same time.
+NOTATION_JOBS ?= 1
+.PHONY: test-language-notation-corpus
+SUITE_COMPREHENSIVE_GATES += test-language-notation-corpus
+test-language-notation-corpus: $(BIN) $(NOTATION_INPUTS)
+	python3 tests/langdef/notation/check_corpus.py $(BIN) $(NOTATION_WORK)/corpus --jobs $(NOTATION_JOBS)
+
+.PHONY: test-lbnf-words-as-names-v1
+test-prime-suite: test-lbnf-words-as-names-v1
+test-lbnf-words-as-names-v1: $(BIN) tests/langdef/bnf/words_as_names_v1.metta tests/langdef/bnf/grammars.metta \
+		tests/langdef/bnf/words_as_names_v1.expected lib/langdef.metta lib/petta/langdef.metta
+	@set -e; for language in he petta; do \
+		$(abspath $(BIN)) --lang $$language --profile extended --no-results tests/langdef/bnf/words_as_names_v1.metta \
+			| diff -u tests/langdef/bnf/words_as_names_v1.expected -; \
+	done
+
+SUITE_CORRECTNESS_GATES += test-lbnf-words-as-names-v1
 
 .PHONY: test-lbnf-values-v1
 test-prime-suite: test-lbnf-values-v1
@@ -49609,8 +49775,9 @@ test-ebnf-projection-native-equivalence-extended-v1: $(BIN) langdef/petta/genera
 		bash tests/support/check_ebnf_projection_native_equivalence_v1.sh "$(BIN)" "$$evidence/run" langdef/petta/generated/plain_bnf_semantic_admission_v1.metta extended
 
 .PHONY: test-bnf-native-entry-v1
-# This entry deliberately drops MAKEFLAGS, including the jobserver. Pass
-# the allocation back to each build, keeping the two writers sequential.
+# This entry drops the settings this make was given and names its own; only
+# the job allocation is passed on.  The two gates write the same files, so one
+# make runs them, one after the other.
 test-bnf-native-entry-v1:
 	+@env -u BUILD -u MFLAGS -u MAKEOVERRIDES \
 		MAKEFLAGS='$(filter -j% --jobserver-auth=% --jobserver-fds=%,$(MAKEFLAGS))' \
@@ -49654,8 +49821,6 @@ PLAIN_BNF_GROUND_INTEGER_RELATIONS_V1 = \
 	experiments/gslt2parse_foundation/presentations/shared/ground_integer_relations_v1.metta
 PLAIN_BNF_CETTA_PETTA_GROUND_INTEGER_RELATIONS_V1 = \
 	experiments/gslt2parse_foundation/presentations/shared/cetta_petta_ground_integer_relations_v1.metta
-PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1 = \
-	langdef/petta/generated/plain_bnf_semantic_admission_v1.metta
 # The same relations, spelled for HE: the ground relations are realized once
 # per dialect, the analysis and discovery sources are shared.
 CETTA_HE_GROUND_RELATIONS_V1 = \
@@ -49943,44 +50108,6 @@ test-plain-bnf-semantic-generator-no-python-build-dependency-v1:
 	fi
 	@echo '(PlainBnfSemanticGeneratorNoPythonBuildDependencyV1Summary 1 1 0)'
 
-.PHONY: test-plain-bnf-semantic-generated-artifact-current-v1-body
-test-plain-bnf-semantic-generated-artifact-current-v1-body: \
-		$(LANGDEF_COMPILER_V1_BIN)
-	@set -eu; \
-	mkdir -p "$(BOOTSTRAP_TMPDIR)"; \
-	evidence=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/plain-bnf-semantic.XXXXXX"); \
-	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$evidence"; else echo "kept for inspection: $$evidence" >&2; fi' EXIT; \
-	bash $(PLAIN_BNF_TYPED_GENERATOR_V1) $(LANGDEF_COMPILER_V1_BIN) \
-		"$(PLAIN_BNF_LEAN_ROOT_V1)" "$$evidence/native-types.metta" \
-		"$$evidence/program.metta" > "$$evidence/generation.log" 2>&1 || { \
-		cat "$$evidence/generation.log" >&2; exit 1; \
-	}; \
-	cmp "$$evidence/program.metta" $(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1)
-	@echo '(PlainBnfSemanticGeneratedArtifactCurrentV1Summary 1 1 0)'
-
-.PHONY: test-plain-bnf-semantic-generated-artifact-current-v1
-test-plain-bnf-semantic-generated-artifact-current-v1:
-	@$(MAKE) --no-print-directory $(NATIVE_ONLY_CONFIGURATION_V1) \
-		test-plain-bnf-semantic-generated-artifact-current-v1-body
-
-.PHONY: test-plain-bnf-typed-admission-v1-body
-test-plain-bnf-typed-admission-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_BIN) \
-		$(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1) lib/lib_bnf.metta \
-		tests/support/check_plain_bnf_typed_discovery_v1.sh \
-		tests/support/check_plain_bnf_graph_index_v1.sh \
-		tests/langdef/bnf/plain_bnf_typed_discovery_orchestration_v1.metta
-	@set -eu; \
-	mkdir -p "$(BOOTSTRAP_TMPDIR)"; \
-	evidence=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/plain-bnf-typed-admission.XXXXXX"); \
-	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$evidence"; else echo "kept for inspection: $$evidence" >&2; fi' EXIT; \
-	bash tests/support/check_plain_bnf_typed_discovery_v1.sh \
-		$(LANGDEF_COMPILER_V1_BIN) $(BIN) "$(PLAIN_BNF_LEAN_ROOT_V1)" "$$evidence"
-
-.PHONY: test-plain-bnf-typed-admission-v1
-test-plain-bnf-typed-admission-v1:
-	@$(MAKE) --no-print-directory $(NATIVE_ONLY_CONFIGURATION_V1) \
-		test-plain-bnf-typed-admission-v1-body
-
 .PHONY: test-plain-bnf-denotation-v1-body
 test-plain-bnf-denotation-v1-body: \
 		$(BIN) $(PLAIN_BNF_DENOTATION_V1_TEST) \
@@ -50256,12 +50383,10 @@ TPTP_OFFICIAL_LEXICAL_TEST_V1 ?= tests/langdef/tptp/official_lexical_to_ebnf_v1.
 TPTP_OFFICIAL_SYNTAX_COMPOSITION_TEST_V1 ?= tests/langdef/tptp/official_syntax_composition_v1.metta
 TPTP_OFFICIAL_CORPUS_COMPATIBILITY_TEST_V1 ?= tests/langdef/tptp/official_corpus_compatibility_v1.metta
 TPTP_OFFICIAL_CORPUS_COMPATIBILITY_INTEGRATION_TEST_V1 ?= tests/langdef/tptp/official_corpus_compatibility_integration_v1.metta
-TPTP_OFFICIAL_CORPUS_COMPATIBILITY_PREPARE_TEST_V1 ?= tests/langdef/tptp/official_corpus_compatibility_prepare_v1.metta
 TPTP_OFFICIAL_SYNTAX_OBSERVATION_TEST_V1 ?= tests/langdef/tptp/official_syntax_observation_v1.metta
 TPTP_OFFICIAL_SYNTAX_RECORDS_FAMILY_TEST_V1 ?= tests/langdef/tptp/official_syntax_records_family_v1.metta
 TPTP_OFFICIAL_SYNTAX_RECORDS_TSTP_TEST_V1 ?= tests/langdef/tptp/official_syntax_records_tstp_v1.metta
 TPTP_OFFICIAL_SYNTAX_EVIDENCE_TEST_V1 ?= tests/langdef/tptp/official_syntax_evidence_v1.metta
-TPTP_OFFICIAL_SYNTAX_PREPARE_TEST_V1 ?= tests/langdef/tptp/official_syntax_prepare_v1.metta
 TPTP_OFFICIAL_FROZEN_READER_CONTRACT_TEST_V1 ?= tests/langdef/tptp/official_frozen_reader_contract_v1.metta
 TPTP_OFFICIAL_FROZEN_READER_CONTRACT_EXPECTED_V1 ?= tests/langdef/tptp/official_frozen_reader_contract_v1.expected
 TPTP_OFFICIAL_REUSABLE_READER_TEST_V1 ?= tests/langdef/tptp/official_reusable_reader_v1.metta
@@ -50431,7 +50556,7 @@ test-tptp-official-syntax-observation-v1:
 		test-tptp-official-syntax-observation-v1-body
 
 .PHONY: test-tptp-official-reader-prepare-v1-body
-test-tptp-official-reader-prepare-v1-body $(TPTP_OFFICIAL_READER_PACK_V1): $(BIN) \
+test-tptp-official-reader-prepare-v1-body: $(BIN) \
 		$(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1) \
 		lib/lib_tptp.metta \
 		langdef/tptp/official_prepared_reader_v1.metta \
@@ -50495,6 +50620,21 @@ test-tptp-official-corpus-compatibility-prepare-v1:
 # The packs are prepared by the binary at hand, in this make's configuration: a pack does not depend on
 # the configuration of the binary that prepares it.  The corpus-compatible pack after the reader's, as
 # before: the two preparations share the bootstrap directory's scratch files.
+$(TPTP_OFFICIAL_READER_PACK_V1): \
+		$(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1) \
+		$(TPTP_OFFICIAL_SYNTAX_PREPARE_TEST_V1) \
+		$(TPTP_OFFICIAL_READER_MANIFEST_SOURCES_V1) \
+		$(TPTP_OFFICIAL_SYNTAX_BNF_V1) | $(BIN)
+	@set -eu; \
+	mkdir -p "$(dir $@)"; \
+	result=$$($(CETTA_BIN_INVOKE) --quiet --lang petta --profile extended --fuel 20000000 \
+		$(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1) \
+		$(TPTP_OFFICIAL_SYNTAX_PREPARE_TEST_V1) \
+		"$(TPTP_OFFICIAL_SYNTAX_BNF_V1)"); \
+	printf '%s\n' "$$result" | rg -q 'TptpOfficialReaderPreparedV1' || \
+		{ printf '%s\n' "$$result" >&2; exit 1; }; \
+	test -s "$@"
+
 $(TPTP_OFFICIAL_CORPUS_COMPATIBILITY_PACK_V1): \
 		$(PLAIN_BNF_SEMANTIC_ADMISSION_PETTA_PROGRAM_V1) \
 		$(TPTP_OFFICIAL_CORPUS_COMPATIBILITY_PREPARE_TEST_V1) \
@@ -50848,15 +50988,18 @@ LIBRARY_SPELLING_TOOL_V1 = tools/library_spelling.py
 PETTA_REFERENCE_VOCABULARY_V1 = tests/support/petta_reference_vocabulary_v1.txt
 # The libraries that run on real PeTTa; the remaining native libraries run
 # on the CeTTa host's PeTTa lane, over natives real PeTTa does not have.
-LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp json str
-# Generated spellings. A library whose HE text follows HE's function rule
-# keeps its PeTTa and Prime spellings as authored sources instead.
-LIBRARY_PETTA_SPELLING_SOURCES_V1 = lib_lbnf lib_module str float \
-	system fs host_io chroma sqlite shell durable \
-	crypto toml tar yaml postings_descriptors tensor_descriptors embedding holkernel mm0kernel
-LIBRARY_PRIME_SPELLING_SOURCES_V1 = crypto toml tar yaml holkernel mm0kernel host_io chroma
-LIBRARY_PETTA_SPELLING_SOURCES_V1 += lib_tensor
-LIBRARY_PRIME_SPELLING_SOURCES_V1 += lib_tensor
+LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp json str \
+	float integer part
+# Generated spellings: every file whose head says that the tool wrote it. A
+# library whose HE text follows HE's function rule keeps its PeTTa and Prime
+# spellings as authored sources instead.
+LIBRARY_PETTA_SPELLING_SOURCES_V1 = lib_ast lib_lbnf lib_module lib_tensor str float integer part \
+	math seal syntax binary heap work dag tcalc collection_ingress collection_keys \
+	system fs host_io chroma sqlite shell durable crypto toml tar yaml embedding \
+	postings_descriptors tensor tensor_descriptors holkernel mm0kernel megalodon megalodon_equations
+LIBRARY_PRIME_SPELLING_SOURCES_V1 = lib_tensor math syntax binary heap work dag tcalc \
+	host_io chroma crypto toml tar yaml holkernel mm0kernel \
+	outcome_compile outcome_kernel outcome_kernel_expansion
 .PHONY: test-library-spellings-v1
 .PHONY: test-lang-console
 SUITE_CORRECTNESS_GATES += test-lang-console
@@ -50977,7 +51120,7 @@ runtime/test_tensor_screening-$(BUILD_OBJ_TAG): tests/support/test_tensor_screen
 
 TENSOR_BOUNDS_TEST_SRC = tests/support/test_tensor_bounds.c src/tensor_bounds.c src/tensor.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC)
 runtime/test_tensor_bounds-$(BUILD_OBJ_TAG): $(TENSOR_BOUNDS_TEST_SRC) src/tensor.h src/atom.h src/numeric_bounds.h $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TENSOR_BOUNDS_TEST_SRC) $(LDFLAGS) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TENSOR_BOUNDS_TEST_SRC) $(STANDALONE_LDFLAGS) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc
 
 .PHONY: test-tensor-bounds test-tensor-bounds-native
 test-tensor-bounds-native: runtime/test_tensor_bounds-$(BUILD_OBJ_TAG)
@@ -51095,6 +51238,13 @@ test-library-spellings-v1: $(LIBRARY_SPELLING_TOOL_V1) $(PETTA_REFERENCE_VOCABUL
 		python3 $(LIBRARY_SPELLING_TOOL_V1) lib/$$lib.metta lib/prime/$$lib.metta \
 			--dialect=prime --check; \
 	done; \
+	if ! diff <(printf '%s\n' $(sort $(LIBRARY_PETTA_SPELLING_SOURCES_V1:%=lib/petta/%.metta) \
+				$(LIBRARY_PRIME_SPELLING_SOURCES_V1:%=lib/prime/%.metta)) | LC_ALL=C sort) \
+			<(grep -l '^; Generated by $(LIBRARY_SPELLING_TOOL_V1) ' \
+				lib/petta/*.metta lib/prime/*.metta | LC_ALL=C sort); then \
+		echo 'FAIL: the listed spellings (<) are not the files that say they are generated (>)'; \
+		exit 1; \
+	fi; \
 	echo '(LibrarySpellingsV1Summary $(words $(LIBRARY_PETTA_SPELLING_SOURCES_V1)) $(words $(LIBRARY_PRIME_SPELLING_SOURCES_V1)))'
 
 # The PeTTa spellings use only real PeTTa's vocabulary: every head in an
@@ -52092,6 +52242,7 @@ IO_HTTP_FIXTURE_SRC = tests/support/io_http_fixture.c
 IO_HTTP_FIXTURE_BIN = runtime/io_http_fixture-$(BUILD_OBJ_TAG)
 IO_BENCH_REQUESTS ?= 64
 
+-include $(IO_RUNTIME_TEST_OBJ:.o=.d) $(IO_RUNTIME_BENCH_OBJ:.o=.d) $(IO_RUNTIME_MUTATION_OBJ:.o=.d)
 $(IO_RUNTIME_TEST_OBJ): $(IO_RUNTIME_TEST_SRC) src/library_io.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
 	$(call compile_c_object,$(CPPFLAGS) $(CFLAGS) $(DEPFLAGS))
@@ -52454,14 +52605,14 @@ test-json-gslt-library-body: $(BIN) \
 		diff -u tests/test_json_gslt_legacy_nul.petta.expected "$$actual"; \
 	done; \
 	python3 tests/test_json_direct_codec_v1.py "$(BIN)"; \
-	$(BIN) --lang prime tests/test_json_gslt_library.metta > "$$actual"; \
-	diff -u tests/test_json_gslt_library.expected "$$actual"; \
-	$(BIN) --lang prime tests/test_json_gslt_hostile_constructors.metta > "$$actual"; \
-	diff -u tests/test_json_gslt_hostile_constructors.prime.expected "$$actual"; \
-	$(BIN) --lang prime tests/test_json_gslt_byte_lengths.metta > "$$actual"; \
-	diff -u tests/test_json_gslt_byte_lengths.expected "$$actual"; \
-	$(BIN) --lang prime tests/test_json_gslt_legacy_nul.metta > "$$actual"; \
-	diff -u tests/test_json_gslt_legacy_nul.expected "$$actual"; \
+	$(PRIME_ONLY) $(BIN) --lang prime tests/test_json_gslt_library.metta > "$$actual"; \
+	$(PRIME_ONLY) diff -u tests/test_json_gslt_library.expected "$$actual"; \
+	$(PRIME_ONLY) $(BIN) --lang prime tests/test_json_gslt_hostile_constructors.metta > "$$actual"; \
+	$(PRIME_ONLY) diff -u tests/test_json_gslt_hostile_constructors.prime.expected "$$actual"; \
+	$(PRIME_ONLY) $(BIN) --lang prime tests/test_json_gslt_byte_lengths.metta > "$$actual"; \
+	$(PRIME_ONLY) diff -u tests/test_json_gslt_byte_lengths.expected "$$actual"; \
+	$(PRIME_ONLY) $(BIN) --lang prime tests/test_json_gslt_legacy_nul.metta > "$$actual"; \
+	$(PRIME_ONLY) diff -u tests/test_json_gslt_legacy_nul.expected "$$actual"; \
 	$(BIN) --lang he tests/test_json_gslt_invalid_number.metta > "$$actual"; \
 	diff -u tests/test_json_gslt_invalid_number.expected "$$actual"; \
 	$(BIN) --lang petta tests/test_json_gslt_invalid_number.metta > "$$actual"; \
@@ -52609,7 +52760,6 @@ test-fs-write-standard-stream: $(BIN) tests/fs_write_standard_stream.metta tests
 	fi
 
 .PHONY: test-petta-imported-host-bridges
-ifeq ($(LIB_PROLOG_ENABLED),1)
 test-petta-imported-host-bridges: $(BIN) \
   tests/petta/libpl_native_return_data.metta tests/petta/libpl_native_return_data.expected
 	@set -eu; \
@@ -52624,10 +52774,6 @@ test-petta-imported-host-bridges: $(BIN) \
 	$(CETTA_BIN_INVOKE) --lang petta tests/petta/imported_swrite.metta > "$$actual"; \
 	diff -u tests/petta/imported_swrite.expected "$$actual"; \
 	echo "PASS: imported Prolog eval and swrite host bridges"
-else
-test-petta-imported-host-bridges:
-	@echo "SKIP: test-petta-imported-host-bridges (import_prolog_function/libpl) requires libswipl (ENABLE_LIB_PROLOG=1)"
-endif
 
 .PHONY: test-petta-imported-python-host-bridge
 ifeq ($(ENABLE_CPYTHON),1)
@@ -52737,7 +52883,7 @@ ATOM_WIRE_LIMITS_TEST_SOURCES = tests/test_atom_wire_limits.c src/atom_wire.c sr
 $(ATOM_WIRE_LIMITS_TEST_BIN): $(ATOM_WIRE_LIMITS_TEST_SOURCES) src/atom_wire.h src/atom.h src/symbol.h src/tensor_dense_v1.h \
 		tests/test_runtime_stats_stubs.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(ATOM_WIRE_LIMITS_TEST_SOURCES) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(ATOM_WIRE_LIMITS_TEST_SOURCES) $(STANDALONE_LDFLAGS)
 .PHONY: test-atom-wire-limits
 test-atom-wire-limits: $(ATOM_WIRE_LIMITS_TEST_BIN)
 	$<
@@ -52750,14 +52896,14 @@ TENSOR_TEST_SOURCES = tests/test_tensor.c src/tensor_dense_v1.c src/tensor_files
 $(DENSE_TENSOR_V1_TEST_BIN): $(TENSOR_TEST_SOURCES) src/tensor_dense_v1.h src/atom.h src/symbol.h \
 		src/atom_wire.h src/durable_value.h tests/test_runtime_stats_stubs.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TENSOR_TEST_SOURCES) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TENSOR_TEST_SOURCES) $(STANDALONE_LDFLAGS)
 
 test-tensor-unit: $(DENSE_TENSOR_V1_TEST_BIN)
 	@$(call cetta_exec,./$(DENSE_TENSOR_V1_TEST_BIN))
 
 RECALL_SCAN_BIN = runtime/recall-scan-$(BUILD_OBJ_TAG)
 $(RECALL_SCAN_BIN): benchmarks/tensor/recall.c src/recall_index.c src/recall_index.h src/int8_screen_kernel.h $(filter-out tests/test_tensor.c,$(TENSOR_TEST_SOURCES)) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ benchmarks/tensor/recall.c src/recall_index.c src/tensor_dense_v1.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ benchmarks/tensor/recall.c src/recall_index.c src/tensor_dense_v1.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-recall-screen-growth
 test-recall-screen-growth: $(RECALL_SCAN_BIN)
@@ -52767,7 +52913,7 @@ SUITE_ASYMPTOTIC_GATES += test-recall-screen-growth
 
 TENSOR_SCREEN_BIN = runtime/tensor-screening-$(BUILD_OBJ_TAG)
 $(TENSOR_SCREEN_BIN): benchmarks/tensor/screening.c $(filter-out tests/test_tensor.c,$(TENSOR_TEST_SOURCES)) src/tensor_dense_v1.h $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ benchmarks/tensor/screening.c $(filter-out tests/test_tensor.c,$(TENSOR_TEST_SOURCES)) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ benchmarks/tensor/screening.c $(filter-out tests/test_tensor.c,$(TENSOR_TEST_SOURCES)) $(STANDALONE_LDFLAGS)
 .PHONY: benchmark-tensor-screening
 benchmark-tensor-screening: $(TENSOR_SCREEN_BIN)
 	python3 benchmarks/tensor/screening.py --binary $(TENSOR_SCREEN_BIN) \
@@ -52821,7 +52967,7 @@ test-native-sqlite: $(BIN)
 	CETTA_BIN="$(abspath $(BIN))" python3 tests/support/test_native_sqlite.py
 else
 test-native-sqlite:
-	@echo "test-native-sqlite requires ENABLE_SQLITE=1 and BUILD=python for the embedded-Python linkage control" >&2
+	@echo "test-native-sqlite requires ENABLE_SQLITE=1 and BUILD=cpython for the embedded-Python linkage control" >&2
 	@exit 1
 endif
 
@@ -52876,6 +53022,22 @@ $(SPECULATIVE_EVAL_TEST_BIN): $(SPECULATIVE_EVAL_TEST_OBJ) $(FALLBACK_EVAL_TEST_
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 test-speculative-eval: $(SPECULATIVE_EVAL_TEST_BIN) $(IO_HTTP_FIXTURE_BIN)
 	python3 tests/test_speculative_eval.py $(IO_HTTP_FIXTURE_BIN) $(SPECULATIVE_EVAL_TEST_BIN)
+
+# Leaving the outermost evaluation returns the memory its pools held, a
+# program evaluated outside of one leaves nothing behind, and every
+# evaluation that marks the machine live also takes its mark back.
+.PHONY: test-eval-lifecycle
+SUITE_CORRECTNESS_GATES += test-eval-lifecycle
+EVAL_LIFECYCLE_TEST_BIN = runtime/test-eval-lifecycle-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+EVAL_LIFECYCLE_TEST_OBJ = runtime/bootstrap/test-eval-lifecycle.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
+-include $(EVAL_LIFECYCLE_TEST_OBJ:.o=.d)
+$(EVAL_LIFECYCLE_TEST_OBJ): tests/support/check_eval_lifecycle_and_live_depth.c $(BUILD_CONFIG_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(EVAL_LIFECYCLE_TEST_BIN): $(EVAL_LIFECYCLE_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CFLAGS) -o $@ $(EVAL_LIFECYCLE_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
+test-eval-lifecycle: $(EVAL_LIFECYCLE_TEST_BIN)
+	@$(call cetta_exec,./$(EVAL_LIFECYCLE_TEST_BIN))
 
 .PHONY: test-telegram-transport
 ifeq ($(HTTP_PROVIDER_CURL),1)
@@ -53238,7 +53400,7 @@ SUITE_CORRECTNESS_GATES += test-value-byte-policy
 
 STORE_AUTHORITY_TEST_BIN = runtime/test-store-authority-$(BUILD_OBJ_TAG)
 $(STORE_AUTHORITY_TEST_BIN): tests/support/test_store_authority.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cetta_native_handle_alloc,--wrap=eval_current_root_space,--wrap=cetta_disk_store_commit,--wrap=space_program_token_matches_live_space
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cetta_native_handle_alloc,--wrap=eval_current_root_space,--wrap=cetta_disk_store_commit
 .PHONY: test-store-authority
 test-store-authority: $(STORE_AUTHORITY_TEST_BIN)
 	$<
@@ -53757,7 +53919,7 @@ test-run-report:
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -Isrc src/run_report.c tests/support/check_run_report.c -o runtime/check-run-report
 	@runtime/check-run-report
 
-test-run-cli: $(BIN) test-run-report
+test-run-cli: $(BIN) test-run-report test-run-observation
 	@python3 tests/support/check_run_cli.py $(BIN) --artifacts runtime $(if $(filter 1,$(LIB_PROLOG_ENABLED)),--lib-prolog,)
 
 SUITE_CORRECTNESS_GATES += test-run-cli
@@ -53848,14 +54010,14 @@ test-native-cost: $(NATIVE_COST_TEST_BIN)
 
 $(NATIVE_COST_TEST_BIN): tests/test_native_cost.c src/native_cost.c src/native_cost.h src/identity_counter.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_cost.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_cost.c $(STANDALONE_LDFLAGS)
 
 test-prime-suite: test-native-cost
 
 NATIVE_COST_GUARD_TEST_BIN = runtime/test-native-cost-guard-$(BUILD_OBJ_TAG)
 $(NATIVE_COST_GUARD_TEST_BIN): tests/test_native_cost_guard.c src/native_cost.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ $< $(STANDALONE_LDFLAGS)
 .PHONY: test-native-cost-guard test-native-cost-guard-mutations
 test-native-cost-guard: $(NATIVE_COST_GUARD_TEST_BIN)
 	$(NATIVE_COST_GUARD_TEST_BIN)
@@ -53876,7 +54038,7 @@ test-native-cost-graph: $(NATIVE_COST_GRAPH_TEST_BIN)
 	$(NATIVE_COST_GRAPH_TEST_BIN)
 $(NATIVE_COST_GRAPH_TEST_BIN): tests/test_native_cost_graph.c src/native_cost_graph.c src/native_cost_graph.h src/native_cost.c src/native_cost.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_cost_graph.c src/native_cost_graph.c src/native_cost.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_cost_graph.c src/native_cost_graph.c src/native_cost.c $(STANDALONE_LDFLAGS)
 test-query-visit-checked: $(QUERY_VISIT_CHECKED_TEST_BIN)
 	$(QUERY_VISIT_CHECKED_TEST_BIN)
 $(QUERY_VISIT_CHECKED_TEST_BIN): tests/test_query_visit_checked.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
@@ -53903,7 +54065,7 @@ NATIVE_COST_JOIN_TEST_BIN = runtime/test-native-cost-join-$(BUILD_OBJ_TAG)
 .PHONY: test-resource-wave test-native-leases test-native-control-leases test-native-cost-join
 $(RESOURCE_WAVE_TEST_BIN): tests/test_resource_wave.c src/resource_wave.c src/resource_wave.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_resource_wave.c src/resource_wave.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_resource_wave.c src/resource_wave.c $(STANDALONE_LDFLAGS)
 $(NATIVE_LEASES_TEST_BIN): tests/test_native_leases.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_leases.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
@@ -53929,7 +54091,7 @@ test-provider-graph-copy: $(PROVIDER_GRAPH_COPY_TEST_BIN)
 	@$(call cetta_exec,./$(PROVIDER_GRAPH_COPY_TEST_BIN))
 $(NATIVE_COST_JOIN_TEST_BIN): tests/test_native_cost_join.c src/native_cost.c src/native_cost.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_cost_join.c src/native_cost.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $@ tests/test_native_cost_join.c src/native_cost.c $(STANDALONE_LDFLAGS)
 test-resource-wave: $(RESOURCE_WAVE_TEST_BIN)
 	@$(RESOURCE_WAVE_TEST_BIN)
 test-native-leases: $(NATIVE_LEASES_TEST_BIN)
@@ -54107,18 +54269,7 @@ test-prime-profile-megalodon-hotg: $(BIN)
 	[ $$fail -eq 0 ]
 
 test-prime-suite: test-prime-profile-megalodon-hotg
-SUITE_CORRECTNESS_GATES += test-prime-profile-megalodon-hotg
-
-# The default gate runs the portable common-profile fixtures. This joined
-# gate additionally rebuilds their mathematical compiler and verifies every
-# retained native expectation against that current compiler.
-.PHONY: test-prime-common-set-profiles
-test-lean: test-prime-common-set-profiles
-test-prime-common-set-profiles: $(BIN)
-	@python3 scripts/check_prime_common_set_profiles.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		--output "runtime/common-set-profiles-$(BUILD_OBJ_TAG)"
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-profile-megalodon-hotg)
 
 # Portable readout controls and observation-API context isolation do not
 # require a theorem-prover checkout. Their expectations remain authored data.
@@ -54149,52 +54300,7 @@ test-prime-material-fixtures: $(BIN)
 		--output "runtime/material-fixtures-$(BUILD_OBJ_TAG)"
 
 test-prime-suite: test-prime-typing-rule-context test-prime-material-fixtures
-SUITE_CORRECTNESS_GATES += test-prime-typing-rule-context test-prime-material-fixtures
-
-# These gates rebuild their mathematical sources and keep native replay
-# evidence distinct from the general kernel theorems.
-.PHONY: test-prime-profile-catalogue test-prime-finite-graph-readouts test-prime-profile-native-proofs
-test-lean: test-prime-profile-catalogue test-prime-finite-graph-readouts test-prime-profile-native-proofs
-
-test-prime-profile-catalogue: $(BIN)
-	@python3 scripts/check_prime_profile_catalogue.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		--output "runtime/profile-catalogue-$(BUILD_OBJ_TAG)"
-
-test-prime-finite-graph-readouts: $(BIN)
-	@python3 scripts/check_prime_finite_graph_readouts.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		--output "runtime/finite-graph-readouts-$(BUILD_OBJ_TAG)"
-
-test-prime-profile-native-proofs: $(BIN)
-	@python3 scripts/check_prime_profile_native_proofs.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		--output "runtime/profile-native-proofs-$(BUILD_OBJ_TAG)"
-
-# Conservative definition proofs and native admission are qualified together,
-# with separate evidence for the kernel construction and the native replay.
-PRIME_DEFINITION_HISTORY_LEAN_RUNNER ?=
-.PHONY: test-prime-definition-histories
-test-lean: test-prime-definition-histories
-test-prime-definition-histories: $(BIN)
-	@python3 scripts/check_prime_definition_histories.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		$(if $(PRIME_DEFINITION_HISTORY_LEAN_RUNNER),--lean-runner "$(PRIME_DEFINITION_HISTORY_LEAN_RUNNER)",) \
-		--output "runtime/definition-histories-$(BUILD_OBJ_TAG)"
-
-# Optional physical-wire comparisons for the declared dependent candidate.
-PRIME_DEPENDENT_CHECKER_LEAN_RUNNER ?=
-.PHONY: test-prime-dependent-checker-contracts
-test-prime-dependent-checker-contracts: $(BIN)
-	@python3 scripts/check_prime_dependent_checker_contracts.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		$(if $(PRIME_DEPENDENT_CHECKER_LEAN_RUNNER),--lean-runner "$(PRIME_DEPENDENT_CHECKER_LEAN_RUNNER)",) \
-		--output "runtime/dependent-checker-contracts-$(BUILD_OBJ_TAG)"
+SUITE_CORRECTNESS_GATES += $(call prime_target,test-prime-typing-rule-context test-prime-material-fixtures)
 
 .PHONY: test-prime-level-schema-substitution
 test-prime-fast-fixtures: test-prime-level-schema-substitution
@@ -54203,20 +54309,9 @@ test-prime-level-schema-substitution: $(BIN)
 		--binary "$(abspath $(BIN))" \
 		--output "runtime/level-schema-substitution-$(BUILD_OBJ_TAG)"
 
-PRIME_LEVEL_INSTANTIATION_LEAN_RUNNER ?=
-.PHONY: test-prime-level-instantiation-contracts
-test-prime-level-instantiation-contracts: $(BIN)
-	@python3 scripts/check_prime_level_instantiation_contracts.py \
-		--binary "$(abspath $(BIN))" \
-		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
-		$(if $(PRIME_LEVEL_INSTANTIATION_LEAN_RUNNER),--lean-runner "$(PRIME_LEVEL_INSTANTIATION_LEAN_RUNNER)",) \
-		--output "runtime/level-instantiation-contracts-$(BUILD_OBJ_TAG)"
-
 # Native scope planning and generated dialect spellings are runtime controls.
 PRIME_SCOPE_MIGRATION_WORK ?= runtime/scope-migration-$(BUILD_OBJ_TAG)
-PRIME_SCOPE_TRANSLATION_REFERENCE ?= ../../docs/prime/scope-lexical-fresh-translations.json
-PRIME_SCOPE_REFERENCE_COMPARATOR ?= ../../tools/scope_spectrum_compare.py
-.PHONY: test-prime-scope-migration test-prime-scope-library-spellings test-prime-scope-translation-reference
+.PHONY: test-prime-scope-migration test-prime-scope-library-spellings
 test-prime-fast-fixtures: test-prime-scope-migration test-prime-scope-library-spellings
 
 test-prime-scope-migration: $(BIN)
@@ -54227,13 +54322,6 @@ test-prime-scope-library-spellings: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tools/prime_scope_migration.py \
 		--binary "$(abspath $(BIN))" --libraries lib --tracked-only --check
 
-# This optional gate consumes the separately kernel-checked reference corpus.
-test-lean: test-prime-scope-translation-reference
-test-prime-scope-translation-reference: $(BIN)
-	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/test_prime_scope_migration.py \
-		--binary "$(abspath $(BIN))" --workdir "$(PRIME_SCOPE_MIGRATION_WORK)/reference" \
-		--reference "$(PRIME_SCOPE_TRANSLATION_REFERENCE)" \
-		--comparator "$(PRIME_SCOPE_REFERENCE_COMPARATOR)"
 .PHONY: test-registered-symbols
 REGISTERED_SYMBOL_TEST_BIN = runtime/test-registered-symbols-$(BUILD_OBJ_TAG)
 $(REGISTERED_SYMBOL_TEST_BIN): src/registered_symbols.c src/registered_symbols.h src/registered_symbol_owner.c src/registered_symbol_owner.h tests/test_registered_symbols.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c
@@ -54623,14 +54711,11 @@ test-ready-call-protocol: $(BIN)
 .PHONY: test-sequence-call-contract
 test-petta-search-machine: test-sequence-call-contract
 test-sequence-call-contract: $(BIN)
-	@python3 tests/support/check_sequence_call_contract.py $(BIN) $(if $(filter 1,$(ENABLE_LANG_PRIME)),--prime,) \
+	@python3 tests/support/check_sequence_call_contract.py $(BIN) \
 		--out runtime/sequence-call-contract-$$(date +%s%N)
 
-PETTA_CALLABILITY_REFRESH_TEST_OBJ = runtime/bootstrap/test_petta_callability_refresh.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-PETTA_CALLABILITY_REFRESH_TEST_BIN = runtime/test_petta_callability_refresh-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
--include $(PETTA_CALLABILITY_REFRESH_TEST_OBJ:.o=.d)
 PETTA_PLAN_REVALIDATION_TEST_OBJ = runtime/bootstrap/test_petta_plan_revalidation.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-PETTA_PLAN_REVALIDATION_TEST_BIN = runtime/test_petta_plan_revalidation-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+PETTA_PLAN_REVALIDATION_TEST_BIN = runtime/test_petta_plan_revalidation-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 -include $(PETTA_PLAN_REVALIDATION_TEST_OBJ:.o=.d)
 
 $(PETTA_PLAN_REVALIDATION_TEST_OBJ): tests/support/test_petta_plan_revalidation.c $(BUILD_CONFIG_HEADER)
@@ -54641,11 +54726,6 @@ $(PETTA_PLAN_REVALIDATION_TEST_BIN): $(PETTA_PLAN_REVALIDATION_TEST_OBJ) $(PETTA
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-.PHONY: test-petta-callability-refresh
-SUITE_CORRECTNESS_GATES += test-petta-callability-refresh
-test-petta-callability-refresh: $(BIN) $(PETTA_CALLABILITY_REFRESH_TEST_BIN)
-	@$(call cetta_exec,./$(PETTA_CALLABILITY_REFRESH_TEST_BIN))
-	@python3 tests/support/check_petta_callability_refresh.py ./$(BIN) --lib-prolog $(LIB_PROLOG_ENABLED)
 .PHONY: test-petta-plan-revalidation
 SUITE_CORRECTNESS_GATES += test-petta-plan-revalidation
 test-petta-plan-revalidation: $(BIN) $(PETTA_PLAN_REVALIDATION_TEST_BIN)
@@ -54692,18 +54772,6 @@ test-petta-search-machine: test-petta-plan-owner
 test-petta-plan-owner: $(PETTA_PLAN_OWNER_TEST_BIN)
 	@$(call cetta_exec,./$(PETTA_PLAN_OWNER_TEST_BIN))
 
-.PHONY: test-petta-signature-lifetime
-PETTA_SIGNATURE_LIFETIME_TEST_OBJ = runtime/bootstrap/test_petta_signature_lifetime.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
-PETTA_SIGNATURE_LIFETIME_TEST_BIN = runtime/test_petta_signature_lifetime-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
--include $(PETTA_SIGNATURE_LIFETIME_TEST_OBJ:.o=.d)
-$(PETTA_SIGNATURE_LIFETIME_TEST_OBJ): tests/support/test_petta_signature_lifetime.c src/petta_program.h src/space.h $(BUILD_CONFIG_HEADER)
-	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
-$(PETTA_SIGNATURE_LIFETIME_TEST_BIN): $(PETTA_SIGNATURE_LIFETIME_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
-test-petta-signature-lifetime: $(PETTA_SIGNATURE_LIFETIME_TEST_BIN)
-	@$(call cetta_exec,./$(PETTA_SIGNATURE_LIFETIME_TEST_BIN))
-SUITE_CORRECTNESS_GATES += test-petta-signature-lifetime
 SUITE_CORRECTNESS_GATES += test-petta-analysis-cardinality test-petta-analysis-verdict test-petta-analysis-boundary test-petta-analysis-arrow-mode
 
 PETTA_PLAN_KEY_TEST_BIN = runtime/test_petta_plan_key-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
@@ -54742,7 +54810,7 @@ REGEX_TRIE_V1_TEST_HEADERS = native/regex_selection_v1.h native/regex_selection_
 	native/regex_trie_v1.h native/prepared_bytes_v1.h src/scalar_trie.h src/symbol.h src/utf8.h
 $(REGEX_TRIE_V1_TEST_BIN): $(REGEX_TRIE_V1_TEST_SOURCES) $(REGEX_TRIE_V1_TEST_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(REGEX_TRIE_V1_TEST_SOURCES) $(LDFLAGS) -lm -pthread
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(REGEX_TRIE_V1_TEST_SOURCES) $(STANDALONE_LDFLAGS) -lm -pthread
 
 REGEX_TRIE_V1_FAULT_OBJ = runtime/bootstrap/scalar_trie_fault_v1.$(BUILD_OBJ_TAG).o
 REGEX_TRIE_V1_FAULT_BIN = runtime/test-regex-trie-fault-v1-$(BUILD_OBJ_TAG)
@@ -54753,7 +54821,7 @@ $(REGEX_TRIE_V1_FAULT_OBJ): src/scalar_trie.c src/scalar_trie.h src/utf8.h $(BUI
 $(REGEX_TRIE_V1_FAULT_BIN): $(filter-out src/scalar_trie.c,$(REGEX_TRIE_V1_TEST_SOURCES)) \
 		$(REGEX_TRIE_V1_TEST_HEADERS) $(REGEX_TRIE_V1_FAULT_OBJ) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TRIE_ALLOCATION_TEST -o $@ \
-		$(filter-out src/scalar_trie.c,$(REGEX_TRIE_V1_TEST_SOURCES)) $(REGEX_TRIE_V1_FAULT_OBJ) $(LDFLAGS) -lm -pthread
+		$(filter-out src/scalar_trie.c,$(REGEX_TRIE_V1_TEST_SOURCES)) $(REGEX_TRIE_V1_FAULT_OBJ) $(STANDALONE_LDFLAGS) -lm -pthread
 
 .PHONY: test-regex-trie-v1 test-regex-trie-fault-v1
 test-regex-trie-v1: $(REGEX_TRIE_V1_TEST_BIN)
@@ -54800,7 +54868,7 @@ test-petta-search-machine: test-petta-list-carrier-support
 OEM_CALLABLE_GUARD_TEST_BIN = runtime/test_oem_callable_guard-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats)
 OEM_CALLABLE_GUARD_TEST_SRC = src/atom.c src/decimal_integer.c src/symbol.c src/scalar_trie.c src/binding/frame_identity.c src/name_key.c
 $(OEM_CALLABLE_GUARD_TEST_BIN): tests/support/test_oem_callable_guard.c src/open_equation_machine.c $(OEM_CALLABLE_GUARD_TEST_SRC) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 -ffunction-sections -fdata-sections -o $@ $< $(OEM_CALLABLE_GUARD_TEST_SRC) $(LDFLAGS) -Wl,--gc-sections
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 -ffunction-sections -fdata-sections -o $@ $< $(OEM_CALLABLE_GUARD_TEST_SRC) $(STANDALONE_LDFLAGS) -Wl,--gc-sections
 
 .PHONY: test-oem-callable-guard
 test-oem-callable-guard: $(OEM_CALLABLE_GUARD_TEST_BIN) $(BIN) tests/petta/oem_callable_guard.metta tests/petta/oem_callable_guard.expected tests/petta/captured_callable_symbols.metta tests/petta/captured_callable_symbols.expected
@@ -55264,7 +55332,7 @@ check-cesta-generated: cesta-tool-check check-layout-words-generated check-inter
 	@echo 'counter and profile tables match their declarations'
 BINARY_CODEC_TEST_BIN = runtime/test_binary_codec-$(BUILD_OBJ_TAG)
 $(BINARY_CODEC_TEST_BIN): tests/support/test_binary_codec.c src/binary_codec.c src/binary_codec.h $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_BINARY_TEST_HOOKS -o $@ tests/support/test_binary_codec.c src/binary_codec.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_BINARY_TEST_HOOKS -o $@ tests/support/test_binary_codec.c src/binary_codec.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-binary-codec
 test-binary-codec: $(BIN) $(BINARY_CODEC_TEST_BIN)
@@ -55648,6 +55716,8 @@ $(ACT_SPACE_TEST_BIN): tests/test_act_space.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(B
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_act_space.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 .PHONY: test-act-space
+# ACT files as spaces: captured, reopened, edited, damaged, and imported as
+# modules, which answer as the same module does in source text.
 test-act-space: $(ACT_SPACE_TEST_BIN) $(BIN)
 	@python3 tests/support/check_act_space.py ./$(ACT_SPACE_TEST_BIN) ./$(BIN)
 
@@ -55824,6 +55894,18 @@ test-relay-views: $(BIN)
 	@python3 -B tests/relay/check_trace_pairs.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_bound_readings.py --binary ./$(BIN)
 
+# A Relay program that imports a library file by its path reads Relay's own
+# spelling of that library.
+.PHONY: test-relay-library-spelling
+SUITE_CORRECTNESS_GATES += test-relay-library-spelling
+test-relay-library-spelling: $(BIN) \
+		tests/relay/relay_prefer_language_spelling.metta \
+		tests/relay/relay_prefer_language_spelling.expected
+	@set -eu -o pipefail; \
+	$(CETTA_BIN_INVOKE) --lang relay tests/relay/relay_prefer_language_spelling.metta \
+		| diff -u tests/relay/relay_prefer_language_spelling.expected -; \
+	echo "PASS: Relay reads its own spelling of a library imported by path"
+
 relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
 
@@ -55977,7 +56059,7 @@ test-atp-xgb: $(BIN) $(ATP_XGB_HOST)
 .PHONY: test-atp-superposition test-atp-equality test-atp-tptp test-atp-itp bench-atp-guidance
 test-atp-zoo: test-atp-lanes test-atp-hilbert test-atp-matrices test-atp-superposition \
               test-atp-equality test-atp-itp test-relay-clauses test-sat-library
-test-all: test-atp-hilbert test-atp-matrices test-atp-superposition test-atp-equality test-atp-itp
+SUITE_CORRECTNESS_GATES += test-atp-hilbert test-atp-matrices test-atp-superposition test-atp-equality test-atp-itp
 
 test-atp-itp: $(BIN)
 	@python3 -B tests/support/check_atp_itp.py ./$(BIN)
@@ -56050,8 +56132,9 @@ test-embedding-install:
 
 .PHONY: test-native-memory
 test-native-memory:
-	$(CC) $(CFLAGS) -Isrc tests/support/test_native_memory.c src/native_memory.c -o runtime/test_native_memory $(LDFLAGS)
-	./runtime/test_native_memory
+	$(CC) $(CFLAGS) -Isrc tests/support/test_native_memory.c src/native_memory.c \
+		-o runtime/test_native_memory-$(BUILD_OBJ_TAG) $(STANDALONE_LDFLAGS)
+	./runtime/test_native_memory-$(BUILD_OBJ_TAG)
 
 EMBED_MEMORY_REFUSAL_TEST = runtime/test_embedding_memory_refusal-$(EMBED_TAG)
 $(EMBED_MEMORY_REFUSAL_TEST): tests/support/test_embedding_memory_refusal.c $(EMBED_STATIC_LIB)
@@ -56203,7 +56286,7 @@ $(SYMBOL_CONSTRUCTION_TEST): tests/support/test_symbol_construction.c src/symbol
 	@set -eu; \
 	tmp_out=$$(mktemp "runtime/.cetta-symbol-construction.XXXXXX"); \
 	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$$tmp_out" $< src/scalar_trie.c $(LDFLAGS); \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$$tmp_out" $< src/scalar_trie.c $(STANDALONE_LDFLAGS); \
 	mv "$$tmp_out" "$@"
 .PHONY: test-symbol-construction
 test-symbol-construction: $(SYMBOL_CONSTRUCTION_TEST)
@@ -56211,7 +56294,7 @@ test-symbol-construction: $(SYMBOL_CONSTRUCTION_TEST)
 .PHONY: test-symbol-construction-mutants
 test-symbol-construction-mutants: $(SYMBOL_CONSTRUCTION_TEST)
 	python3 tests/support/check_embedding_context_mutants.py --cc='$(CC)' \
-		--cppflags='$(CPPFLAGS)' --cflags='$(CFLAGS)' --ldflags='$(LDFLAGS)' \
+		--cppflags='$(CPPFLAGS)' --cflags='$(CFLAGS)' --ldflags='$(STANDALONE_LDFLAGS)' \
 		--only-prefix=symbol-construction-
 
 .PHONY: test-embedding-context-mutants

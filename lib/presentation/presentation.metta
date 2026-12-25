@@ -22,7 +22,8 @@
           ($th (module:assemble $module $theory LNil LNil OriginViewV1 "presentation"))
           ($language (module:language $th "Presentation" $entry (SyntaxLexicalPolicyV1 bnfc-documented)))
           ($syntax (module:language-syntax $language))
-          ($parser (langdef:compile-parser $syntax auto))
+          ($soft (langdef:words-as-names $syntax))
+          ($parser (langdef:compile-parser $soft auto))
           ($insp (langdef:inspect-syntax-gslt $syntax))
           ($n (pres:install $name $insp))
           ($forms (pres:forms-of $name))
@@ -45,7 +46,8 @@
           ($th (module:assemble $module $theory LNil $entries OriginViewV1 "program"))
           ($language (module:language $th "Program" $entry (SyntaxLexicalPolicyV1 bnfc-documented)))
           ($syntax (module:language-syntax $language))
-          ($parser (langdef:compile-parser $syntax auto))
+          ($soft (langdef:words-as-names $syntax))
+          ($parser (langdef:compile-parser $soft auto))
           ($insp (langdef:inspect-syntax-gslt $syntax))
           ($n (pres:install $name $insp))
           ($baseforms (pres:forms-of $base))
@@ -187,69 +189,12 @@
 
 ; ---------------------------------------------------------------- reading
 ; Keywords are soft, as the compiled readers read them: a keyword is a name
-; wherever the grammar cannot take the keyword.  The run-time parser reserves
-; its keywords, so where it rejects the text at a keyword, that word is read
-; again as the name `word`, until the text reads or is rejected elsewhere.
-; The parser rejects at the start of the first token no reading can take (a
-; grammar with layout too: its rejection is reported in the source text),
-; which is where the compiled reader, taking a keyword wherever the grammar
-; can, finds that the keyword cannot be taken; so both routes read one
-; language.
+; wherever the grammar cannot take the keyword.
 (= (pres:read $name $text)
-   (let $r (langdef:parser-parse-text (pres:get-parser $name) $text)
-     (case $r
-       (((ParserAcceptedV1 ($cst) $span) (pres:tree $name $cst))
-        ((ParserAcceptedV1 $many $span) (pres:ambiguous (size-atom $many)))
-        ((ParserRejectedV1 $scalar $at $expected)
-          (case (pres:soft-keyword $name $text $at)
-            ((pres:none (pres:rejected $r))
-             ($again (pres:read $name $again)))))
-        ($other (pres:rejected $other))))))
-
-; TEXT with the keyword that begins at byte AT written `quoted`, or pres:none
-; when no keyword is a whole word there (the longest one).
-(= (pres:soft-keyword $name $text $at)
-   (let* (($after-name (if (> $at 0) (pres:name-char? (str:byte-slice $text (- $at 1) $at)) False))
-          ($rest (str:byte-slice $text $at (str:byte-length $text)))
-          ($k (if (or $after-name (pres:joins-before? $text $at)) ""
-                  (pres:longest-keyword $rest (pres:keywords-of $name) ""))))
-     (if (== $k "") pres:none (pres:quote-word $text $at $k))))
-(= (pres:quote-word $text $at $k)
-   (str:concat (str:byte-slice $text 0 $at)
-     (str:concat "`" (str:concat $k (str:concat "`"
-       (str:byte-slice $text (+ $at (str:byte-length $k)) (str:byte-length $text)))))))
-; the character before START joins a longer name: $a, `a, &a, x-a, x:a
-(= (pres:joins-before? $text $start)
-   (if (== $start 0) False
-     (let $c (str:byte-slice $text (- $start 1) $start)
-       (if (or (== $c "$") (or (== $c "`") (== $c "&"))) True
-         (if (or (== $c "-") (== $c ":"))
-             (if (> $start 1) (pres:name-char? (str:byte-slice $text (- $start 2) (- $start 1))) False)
-             False)))))
-; a character that continues a name (an operator such as * or - does not)
-(= (pres:name-char? $c)
-   (or (str:is-all-in alpha $c) (or (str:is-all-in digit $c) (or (== $c "_") (== $c "'")))))
-(= (pres:longest-keyword $rest $ks $best)
-   (if (== $ks ()) $best
-     (let ($k $more) (decons-atom $ks)
-       (pres:longest-keyword $rest $more
-         (if (pres:word-at? $rest $k)
-             (if (> (str:byte-length $k) (str:byte-length $best)) $k $best)
-             $best)))))
-; K begins REST as a whole word: what follows cannot continue a name
-(= (pres:word-at? $rest $k)
-   (if (str:starts-with $rest $k)
-       (not (pres:name-continues? (str:byte-slice $rest (str:byte-length $k) (str:byte-length $rest))))
-       False))
-(= (pres:name-continues? $after)
-   (if (== $after "") False
-     (let $c (str:byte-slice $after 0 1)
-       (if (str:is-all-in alpha $c) True
-         (if (str:is-all-in digit $c) True
-           (if (or (== $c "_") (or (== $c "'") (or (== $c "!") (== $c "?")))) True
-             (if (or (== $c "-") (== $c ":"))
-                 (if (> (str:byte-length $after) 1) (str:is-all-in alpha (str:byte-slice $after 1 2)) False)
-                 False)))))))
+   (case (langdef:parser-parse-text (pres:get-parser $name) $text)
+     (((ParserAcceptedV1 ($cst) $span) (pres:tree $name $cst))
+      ((ParserAcceptedV1 $many $span) (pres:ambiguous (size-atom $many)))
+      ($other (pres:rejected $other)))))
 
 (= (pres:tree $name (LbnfAstNodeV1 $cat $label $span $kids))
    (if (== $label "_")

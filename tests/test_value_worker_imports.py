@@ -9,6 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests/support"))
+from engine_features import languages
 from space_service_client import E, S, encode
 from value_worker_client import Worker
 
@@ -32,7 +34,8 @@ def main():
         driver = directory / "cli.metta"
         driver.write_text('!(import! &self ' + json.dumps(str(entry)) + ')\n'
                           '!(println! (RESULT (worker-imports:run 41)))\n')
-        for language in ("petta", "prime"):
+        tested = languages(args.binary.resolve(), ("petta", "prime"))
+        for language in tested:
             for mode in ("relative", "ancestor-walk"):
                 worker = Worker(args.worker.resolve(), entry, "worker-imports:run",
                                 language=language, import_mode=mode)
@@ -99,8 +102,7 @@ def main():
         if relative_cli_fail.returncode == 0:
             raise AssertionError("petta relative CLI silently ignored missing parent-dir leaf")
         checks += 1
-        cases = (("petta", "ancestor-walk", 42, "(RESULT 42)"),
-                 ("prime", "ancestor-walk", 42, "(RESULT 42)"))
+        cases = [(language, "ancestor-walk", 42, "(RESULT 42)") for language in tested]
         for language, mode, expected, printed in cases:
             worker = Worker(args.worker.resolve(), entry, "worker-imports:run",
                             language=language, import_mode=mode)

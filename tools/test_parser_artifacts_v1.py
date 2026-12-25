@@ -5,6 +5,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 from test_composable_syntax_v1 import form, lets, operand, origin, parts, prime_built, rule, text
@@ -39,6 +40,63 @@ def run_file(binary, language, output, name, source):
     return output_values(result.stdout)
 
 
+def signed(content):
+    """The file with the identity that belongs to its bytes."""
+    content = bytearray(content)
+    content[72:136] = b"0" * 64
+    content[72:136] = hashlib.sha256(b"cetta-general-parser-artifact-v1" + content).hexdigest().encode()
+    return bytes(content)
+
+
+def rewritten(content, pattern, replacement):
+    """The file with one change in its metadata, the last and length-prefixed part."""
+    at = content.index(b"(ParserArtifactStoredV1 ")
+    metadata, changes = re.subn(pattern, replacement, content[at:])
+    if changes != 1:
+        raise AssertionError((pattern, "stored metadata have an unexpected shape", changes))
+    return signed(content[:at - 4] + struct.pack("<I", len(metadata)) + metadata)
+
+
+def format_versions(binary, language, output, plain, spaced):
+    """A file names the versions of its format: the older one is read as it was
+    meant, every other one is refused. PLAIN has no layout, SPACED skips it."""
+    program = rb"\(PredictiveProgramStoredV1 2 (.*) ([0-9]+)\)( [0-9]+\))$"
+    files = {
+        # The older program has no field for the layout and decides at it.
+        "older": (rewritten(plain, program, rb"(PredictiveProgramStoredV1 1 \1)\3"), "read", "read"),
+        # Decisions made for the token after the layout are no decisions at it.
+        "older-spaced": (rewritten(spaced, program, rb"(PredictiveProgramStoredV1 1 \1)\3"), "read", "refused"),
+        "older-with-newer-fields": (rewritten(plain, rb"(PredictiveProgramStoredV1) 2 ", rb"\1 1 "), "refused", "refused"),
+        "newer-with-older-fields": (rewritten(plain, program, rb"(PredictiveProgramStoredV1 2 \1)\3"), "refused", "refused"),
+        "unknown-program": (rewritten(plain, rb"(PredictiveProgramStoredV1) 2 ", rb"\1 3 "), "refused", "refused"),
+        "unknown-metadata": (rewritten(plain, rb"(ParserArtifactStoredV1) 2 ", rb"\1 3 "), "refused", "refused"),
+        "unknown-file": (signed(plain[:4] + struct.pack("<I", 6) + plain[8:]), "refused", "refused"),
+    }
+    rows = []
+    for name, (content, _, _) in files.items():
+        path = output / f"{language}-version-{name}.tpp"
+        path.write_bytes(content)
+        rows += [("$" + name, form("langdef:load-parser-artifact", text(str(path)))),
+                 ("$" + name + "-info", form("langdef:parser-info", "$" + name)),
+                 ("$" + name + "-checked", form("langdef:load-parser-artifact-checked", text(str(path))))]
+    source = "!(import! &self langdef)\n!" + lets(rows + [
+        ("$answers", form("langdef:parser-parse-text", "$older-checked", text("b"))),
+        ("$wrong", form("langdef:parser-parse-text", "$older-checked", text("ab")))],
+        "(function (return (FormatVersionsV1 $answers $wrong " + " ".join(
+            f"${name}-info ${name}-checked" for name in files) + ")))") + "\n"
+    found = [value for value in run(binary, language, output, "format-versions", source)
+             if headed(value, "FormatVersionsV1", 2 + 2 * len(files))]
+    if len(found) != 1 or not headed(found[0][1], "ParserAcceptedV1", 2) or \
+            not headed(found[0][2], "ParserRejectedV1", 3):
+        raise AssertionError((language, "a file of the older format version", found))
+    for i, (name, (_, trusted, checked)) in enumerate(files.items()):
+        info, audited = found[0][3 + 2 * i:5 + 2 * i]
+        if headed(info, "ParserInfoV1", 6) != (trusted == "read") or \
+                headed(audited, "ParserFailureV1", 1) != (checked == "refused"):
+            raise AssertionError((language, name, info, audited))
+    return 2 + 2 * len(files)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cetta", type=Path, required=True)
@@ -59,6 +117,14 @@ def main():
         ("c-flex", lets([("$stored-syntax", lower_read('Quoted. S ::= String;',
             name="StoredCFlex", start=text("S"), policy=CFLEX))],
             form("langdef:load-syntax-gslt-parser", "$stored-syntax")), '"line\\n"'),
+        ("layout", lets([("$stored-syntax", lower_read(
+            'Block. E ::= "of" "{" [E] "}"; Name. E ::= Ident; separator E ";"; layout "of";',
+            name="StoredLayout", start=text("E")))],
+            form("langdef:load-syntax-gslt-parser", "$stored-syntax")), "of\n  a\n  b\n"),
+        ("words-as-names", lets([("$plain-syntax", lower_read(
+            'Let. E ::= "let" Ident "=" E "in" E; Name. E ::= Ident;', name="StoredWords", start=text("E"))),
+            ("$stored-syntax", form("langdef:words-as-names", "$plain-syntax"))],
+            form("langdef:load-syntax-gslt-parser", "$stored-syntax")), "let let = in in x"),
     ]
     count = 0
     for language in (("prime",) if prime_built(binary) else ()) + ("he", "petta"):
@@ -218,7 +284,10 @@ def main():
                 [info[4] for info in identities[0][1:]] != [1, 2, 2]:
             raise AssertionError((language, "different saved decisions must not alias by source identity", identities))
         count += 3
-        print(f"PASS: {language} restored parser values, multiplicity, evidence, handles, origins and integrity")
+        count += format_versions(binary, language, output, original_path.read_bytes(),
+                                 (output / f"{language}-latin1.tpp").read_bytes())
+        print(f"PASS: {language} restored parser values, multiplicity, evidence, handles, origins, "
+              "integrity and format versions")
     print(f"(ParserArtifactsPublicV1Summary {count} 0)")
 
 

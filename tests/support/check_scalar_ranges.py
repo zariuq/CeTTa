@@ -27,7 +27,10 @@ def number(value):
     if isinstance(value, FloatBits):
         f = struct.unpack("<d", struct.pack("<Q", value.bits))[0]
         if math.isnan(f):
-            return (0, Fraction(0), 0)
+            # Below every number, and among themselves in the order of their
+            # payloads: the value the bits have with the exponent of one.
+            bits = value.bits & 0x800fffffffffffff | 0x3ff << 52
+            return (0, Fraction.from_float(struct.unpack("<d", struct.pack("<Q", bits))[0]), 0)
         if math.isinf(f):
             return (1 if f < 0 else 3, Fraction(0), 0)
         return (2, Fraction.from_float(f), -2 if f == 0 and math.copysign(1, f) < 0 else -1)

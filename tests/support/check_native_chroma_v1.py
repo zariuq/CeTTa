@@ -15,6 +15,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from engine_features import languages, prime_built
+
 
 def mstr(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
@@ -278,12 +280,14 @@ def main() -> None:
         work = Path(td)
 
         if args.expect_disabled:
-            for pname, flags in [("he", ["--lang", "he"]), ("petta", ["--lang", "petta"]), ("prime", ["--lang", "prime"])]:
+            tested = languages(args.cetta, ("he", "petta", "prime"))
+            for pname in tested:
+                flags = ["--lang", pname]
                 code = '!(import! &self chroma)\n!(let $i (chroma:info) (let $o (chroma:open "{}") (println! (DISABLED $i $o))))\n'
                 out = run_cetta(args.cetta, flags, code, work, f"disabled_{pname}")
                 assert '(ChromaInfoV1 False "disabled" "chroma-c-abi-v1")' in out, (pname, out)
                 assert "(ChromaErrorV1 chroma:unavailable 0" in out, (pname, out)
-            print("(ChromaNativeDisabledSummary 3 0)")
+            print(f"(ChromaNativeDisabledSummary {len(tested)} 0)")
             return
 
         # 1. Cross-dialect & profile checks: inert data, owner aliases, space retention, refusals, close lifecycle
@@ -293,8 +297,9 @@ def main() -> None:
             ("extended", ["--lang", "he", "--profile", "extended"]),
             ("he-prime", ["--lang", "he", "--profile", "he-prime"]),
             ("petta", ["--lang", "petta"]),
-            ("prime", ["--lang", "prime"]),
         ]
+        if prime_built(args.cetta):
+            profiles.append(("prime", ["--lang", "prime"]))
         profile_status = {}
         for pname, flags in profiles:
             pdir = work / f"db_{pname}"

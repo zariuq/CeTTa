@@ -1,0 +1,6 @@
+-- The body of the start steps to var(w), and w is the binder of the start itself.
+module BinderInPremise.module
+sort Term
+depth 1
+start "Lam"(^."Twist"("Var"(#0)))
+target "Ok"()

@@ -1,0 +1,131 @@
+-- The order in which premises are written means nothing. Each group of
+-- theories states one rule in several orders.
+Module PremiseOrder {
+  Theory Words() {
+    Types { T; Name; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      D . |- "d" : T;
+      Ok . |- "ok" : T;
+      Box . x:T |- "box" x : T;
+      Var . n:Name |- "var" n : T;
+      Out . n:Name |- "out" n : T;
+      Lam . ^x.p:[Name -> T] |- "lam" x "." p : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+      Names . ns:HashBag(Name) |- "names" "{" ns sep(",") "}" : T;
+    }
+    Rewrites {
+      AB . |- "A"() ~> "B"();
+      BC . |- "B"() ~> "C"();
+      CD . |- "C"() ~> "D"();
+    }
+  }
+
+  -- Each step needs the value that another one gives.
+  Theory Chain() { Words() Rewrites { Go . | a ~> b, b ~> c, c ~> d |- "Box"(a) ~> d; } }
+  Theory ChainBack() { Words() Rewrites { Go . | c ~> d, b ~> c, a ~> b |- "Box"(a) ~> d; } }
+  Theory ChainMixed() { Words() Rewrites { Go . | b ~> c, a ~> b, c ~> d |- "Box"(a) ~> d; } }
+  -- The letters of a name mean nothing for the order either.
+  Theory Primed() {
+    Words()
+    Rewrites { Go . | b' ~> c', a' ~> b' |- "Lam"(^x.a') ~> "Pair"(a',"Pair"(b',c')); }
+  }
+  Theory PrimedPlain() {
+    Words()
+    Rewrites { Go . | b ~> c, a ~> b |- "Lam"(^x.a) ~> "Pair"(a,"Pair"(b,c)); }
+  }
+
+  -- Without a known start, each step of a long chain could be any rule.
+  Theory Long() { Words() Rewrites { DA . |- "D"() ~> "A"();
+    Go . b:T, c:T, d:T, e:T, f:T, g:T, h:T, i:T
+      | a ~> b, b ~> c, c ~> d, d ~> e, e ~> f, f ~> g, g ~> h, h ~> i |- "Box"(a) ~> i; } }
+  Theory LongBack() { Words() Rewrites { DA . |- "D"() ~> "A"();
+    Go . b:T, c:T, d:T, e:T, f:T, g:T, h:T, i:T
+      | h ~> i, g ~> h, f ~> g, e ~> f, d ~> e, c ~> d, b ~> c, a ~> b |- "Box"(a) ~> i; } }
+
+  -- A premise about the members needs the collection that a step gives.
+  Theory Members() { Words() Rewrites {
+    Equal . |- "Ok"() ~> "Bag"({"A"(), "A"()});
+    Mixed . |- "D"() ~> "Bag"({"A"(), "B"()});
+    Go . | a ~> "Bag"({...cs}), forAll(cs, c, c ~> y) |- "Pair"(a, y) ~> "Bag"({...cs}); } }
+  Theory MembersFirst() { Words() Rewrites {
+    Equal . |- "Ok"() ~> "Bag"({"A"(), "A"()});
+    Mixed . |- "D"() ~> "Bag"({"A"(), "B"()});
+    Go . | forAll(cs, c, c ~> y), a ~> "Bag"({...cs}) |- "Pair"(a, y) ~> "Bag"({...cs}); } }
+  Theory MembersDeclared() { Words() Rewrites {
+    Equal . |- "Ok"() ~> "Bag"({"A"(), "A"()});
+    Mixed . |- "D"() ~> "Bag"({"A"(), "B"()});
+    Go . a:T, cs:HashBag(T), y:T | forAll(cs, c, c ~> y), a ~> "Bag"({...cs}) |- "Pair"(a, y) ~> "Bag"({...cs}); } }
+
+  -- The inner members come from a later step.
+  Theory Nested() { Words() Rewrites {
+    Give . |- "D"() ~> "Bag"({"B"()});
+    Meet . |- "Pair"("C"(), "B"()) ~> "Ok"();
+    Go . | a ~> "Bag"({...ds}), forAll(cs, c, forAll(ds, d, "Pair"(c, d) ~> y)) |- "Pair"("Bag"({...cs}), "Box"(a)) ~> "Ok"(); } }
+  Theory NestedFirst() { Words() Rewrites {
+    Give . |- "D"() ~> "Bag"({"B"()});
+    Meet . |- "Pair"("C"(), "B"()) ~> "Ok"();
+    Go . | forAll(cs, c, forAll(ds, d, "Pair"(c, d) ~> y)), a ~> "Bag"({...ds}) |- "Pair"("Bag"({...cs}), "Box"(a)) ~> "Ok"(); } }
+
+  -- Each member steps to one common collection, and its members step too.
+  Theory Hops() { Words() Rewrites {
+    Give . |- "D"() ~> "Bag"({"Ok"()});
+    Next . |- "Ok"() ~> "Bag"({"C"()});
+    Go . | a ~> "Bag"({...cs}), forAll(cs, c, c ~> "Bag"({...ds})), forAll(ds, d, d ~> y) |- "Pair"(a, "Bag"({...ds})) ~> "Ok"(); } }
+  Theory HopsBack() { Words() Rewrites {
+    Give . |- "D"() ~> "Bag"({"Ok"()});
+    Next . |- "Ok"() ~> "Bag"({"C"()});
+    Go . | forAll(ds, d, d ~> y), forAll(cs, c, c ~> "Bag"({...ds})), a ~> "Bag"({...cs}) |- "Pair"(a, "Bag"({...ds})) ~> "Ok"(); } }
+
+  -- A free name of the declaration, the same in both tests.
+  Theory FreeName() { Words() Rewrites {
+    Go . | forAll(xs, x, n # x), forAll(ys, y, n # y) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+
+  -- A term is no collection.
+  Theory Term() { Words() Rewrites { Go . | forAll(cs, c, c ~> y) |- "Box"(cs) ~> "Ok"(); } }
+
+  -- Nothing gives the collections, or each needs the other one. A
+  -- declaration says which kind of collection it is.
+  Theory Unknown() { Words() Rewrites { Go . | forAll(cs, c, c ~> y) |- "Ok"() ~> "A"(); } }
+  Theory Known() { Words() Rewrites { Go . cs:HashBag(T) | forAll(cs, c, c ~> y) |- "Ok"() ~> "A"(); } }
+  Theory Circular() { Words() Rewrites {
+    Go . | forAll(cs, c, c ~> "Bag"({...ds})), forAll(ds, d, d ~> "Bag"({...cs})) |- "Ok"() ~> "A"(); } }
+  Theory CircularKnown() { Words() Rewrites {
+    Go . cs:HashBag(T) | forAll(cs, c, c ~> "Bag"({...ds})), forAll(ds, d, d ~> "Bag"({...cs})) |- "Ok"() ~> "A"(); } }
+
+  -- All members and the freshness test share one name.
+  Theory Shared() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . | forAll(ns, n, n ~> y), y # "Var"(a) |- "Pair"("Names"({...ns}), "Out"(a)) ~> "Ok"(); } }
+  Theory SharedTestFirst() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . | y # "Var"(a), forAll(ns, n, n ~> y) |- "Pair"("Names"({...ns}), "Out"(a)) ~> "Ok"(); } }
+  Theory SharedDeclared() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . y:Name | forAll(ns, n, n ~> y), y # "Var"(a) |- "Pair"("Names"({...ns}), "Out"(a)) ~> "Ok"(); } }
+  -- The declared y is the parameter, also below a binder of that name.
+  Theory SharedBinder() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . y:Name | forAll(ns, n, n ~> y), y # p |- "Pair"("Names"({...ns}), "Lam"(^y.p)) ~> "Ok"(); } }
+  Theory SharedNested() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . | forAll(ns, n, forAll(xs, x, n ~> y)), y # "Var"(a)
+      |- "Pair"("Pair"("Names"({...ns}), "Bag"({...xs})), "Out"(a)) ~> "Ok"(); } }
+  Theory SharedRight() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . | forAll(ns, n, n ~> y), y # "Var"(a) |- "Pair"("Names"({...ns}), "Out"(a)) ~> "Out"(y); } }
+  Theory SharedEqual() { Words() Rewrites { Same . n:Name |- n ~> n; }
+    Equations { Go . | forAll(ns, n, n ~> y), y # "Var"(a)
+      |- "Pair"("Names"({...ns}), "Out"(a)) = "Pair"("Names"({...ns}), "Box"("Out"(a))); } }
+  Theory SharedInTests() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . | forAll(xs, x, y # x), forAll(ns, n, n ~> y) |- "Pair"("Names"({...ns}), "Bag"({...xs})) ~> "Ok"(); } }
+  Theory SharedInTestsLast() { Words() Rewrites {
+    Same . n:Name |- n ~> n;
+    Go . | forAll(ns, n, n ~> y), forAll(xs, x, y # x) |- "Pair"("Names"({...ns}), "Bag"({...xs})) ~> "Ok"(); } }
+
+  theory Words()
+}

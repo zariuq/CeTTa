@@ -16,7 +16,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import languages
+
 ACL = "system.posix_acl_access"
 
 
@@ -91,6 +92,7 @@ def main() -> int:
         print(f"fs python parity: ERROR, oracle must be Python 3.12 (got {sys.version.split()[0]})", file=sys.stderr)
         return 2
     binary = Path(sys.argv[1]).resolve()
+    dialects = languages(binary)
     checks = failures = 0
 
     def check(label: str, cond: bool, detail: object = "") -> None:
@@ -147,7 +149,7 @@ def main() -> int:
             subprocess.run(["setfacl", "-b", str(d / "plain-src")], check=True)
             subprocess.run(["setfacl", "-m", f"u:{os.getuid()}:r", str(d / "inherited-dst")], check=True)
 
-        for dialect in DIALECTS:
+        for dialect in dialects:
             if acl_ok:
                 for name, mode in (("acl-dst", 0o640), ("inherited-dst", 0o644)):
                     subprocess.run(["setfacl", "-b", str(d / name)], check=True)
@@ -205,7 +207,7 @@ def main() -> int:
                 check(f"{dialect} an ACL the source lacks is removed", acl(d / "inherited-dst") is None,
                       acl(d / "inherited-dst"))
 
-    print(f"fs python parity: {checks} checks ({', '.join(DIALECTS)}), {failures} failures")
+    print(f"fs python parity: {checks} checks ({', '.join(dialects)}), {failures} failures")
     return 1 if failures else 0
 
 

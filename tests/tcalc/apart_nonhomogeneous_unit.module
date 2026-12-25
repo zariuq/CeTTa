@@ -1,0 +1,19 @@
+-- Non-homogeneous collection unit control: Mark(HashBag(Place)) : Marking ![unit "EmptyM"].
+-- EmptyMark must remain equal to EmptyM under disequality checking.
+Module ApartNonhomogeneousUnit {
+  Theory T() {
+    Types { Place; Marking; }
+    Terms {
+      A . |- "a" : Place;
+      B . |- "b" : Place;
+      EmptyM . |- "empty" : Marking;
+      Mark . xs:HashBag(Place) |- "{" xs sep(",") "}" : Marking ![unit "EmptyM"];
+    }
+    Judgments { ab(); emptyEq(); }
+    Inferences {
+      AB . | [Place] "A"() /= "B"() |- ab();
+      EmptyEq . | [Marking] "Mark"({}) /= "EmptyM"() |- emptyEq();
+    }
+  }
+  theory T()
+}

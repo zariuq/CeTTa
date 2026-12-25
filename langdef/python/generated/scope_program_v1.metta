@@ -3775,12 +3775,12 @@
    (let $top (pyhost:name (st:n-top))
    (let $z (pyhost:const (py:zero))
    (let $mb (pyhost:mark-imports $body)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $a0 ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SStmts $mb (st:ctx (st:module) (py:None) (py:None) (py:False) $fu (py:False) (py:False) (py:module)) (st:acc (LNil) (LNil) (LNil))))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $a0 ())) (gslt:fn:python-scope:rewrite:10 (quote (SStmts $mb (st:ctx (st:module) (py:None) (py:None) (py:False) $fu (py:False) (py:False) (py:module)) (st:acc (LNil) (LNil) (LNil)))))
    (let $ca (pyhost:any-annotation $body)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons (cons st:acc (cons $ev (cons $ch (cons $es ())))) ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SCondAnn $ca (st:ctx (st:module) (py:None) (py:None) (py:False) $fu (py:False) (py:False) (py:module)) $a0))))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons (cons st:abs (cons $ev2 (cons $up ()))) ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SAbsorb $es (py:mod) $ev (LNil)))))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $chs ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SRevOpen $ch (LNil)))))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SModResult $fe $up (st:block (st:module) $top (st:pos $z $z) (st:props (py:False) (py:False) (py:False)) $ev2 $chs)))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons (cons st:acc (cons $ev (cons $ch (cons $es ())))) ())) (gslt:fn:python-scope:rewrite:10 (quote (SCondAnn $ca (st:ctx (st:module) (py:None) (py:None) (py:False) $fu (py:False) (py:False) (py:module)) $a0)))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons (cons st:abs (cons $ev2 (cons $up ()))) ())) (gslt:fn:python-scope:rewrite:10 (quote (SAbsorb $es (py:mod) $ev (LNil))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $chs ())) (gslt:fn:python-scope:rewrite:10 (quote (SRevOpen $ch (LNil))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (SModResult $fe $up (st:block (st:module) $top (st:pos $z $z) (st:props (py:False) (py:False) (py:False)) $ev2 $chs))))
    (quote (python-scope:rewrite (SMod (py:Module $body $ti)) $r)))))))))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=Tables source-rule=EXPRESSION target=relation
@@ -5388,7 +5388,7 @@
    (let $u (pyhost:has $f (st:use))
    (let $a (pyhost:has $f (st:annot))
    (let $lo (pyhost:has $f (st:local))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $w ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SDeclWhich $p $u $a $lo))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $w ())) (gslt:fn:python-scope:rewrite:10 (quote (SDeclWhich $p $u $a $lo)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (SDeclErr $w $d $n $at $acc) $r))
    (quote (python-scope:rewrite (SDeclCheck $d $f $n $at $acc) $r))))))))))
 
@@ -5468,7 +5468,7 @@
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (SFlagsNow $n $x $acc) $f))
    (let $g (pyhost:has $f (st:global))
    (let $nl (pyhost:has $f (st:nonlocal))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $w ())) (once (gslt:fn:python-scope:rewrite:10 (quote (SAnnWhich $g $nl))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $w ())) (gslt:fn:python-scope:rewrite:10 (quote (SAnnWhich $g $nl)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (SAnnErr $w $n $at $acc) $r))
    (quote (python-scope:rewrite (SAnnCheckFlags $n $at $x $acc) $r)))))))))
 
@@ -5610,7 +5610,7 @@
    (let $m (pyhost:maybe-mangle $pv $mg $n)
    (let $a (pyhost:has $f (st:comp-iter))
    (let $b (pyhost:has $o $m)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $ab ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $a $b))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $ab ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $a $b)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (SErrIf $ab (st:m-walrus-conflict) $n (py:None) $at $acc) $r))
    (quote (python-scope:rewrite (SWalrusConflict $f $o $n $at (st:ctx $k $pv $mg $ct $fu $ic $cs $wt) $acc) $r)))))))))
 
@@ -5685,7 +5685,7 @@
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (SFlagsNow $n $x $acc) $f))
    (let $w (pyhost:has $f (st:walrus))
    (let $g (pyhost:has $f (st:global))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $b ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $w $g))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $b ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $w $g)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (SErrIf $b (st:m-inner-loop) $n (py:None) $at $acc) $r))
    (quote (python-scope:rewrite (SIterTargetIf (py:True) $n $at $x $acc) $r)))))))))
 
@@ -5901,7 +5901,7 @@
    (let (cons python-scope:rewrite (cons (cons AWalrusFlag (cons $m (cons $ws ()))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $f (pyhost:lookup $ws $m)
    (let $z (pyhost:is-none $f)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AWalrusFlag1 $z $f))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (AWalrusFlag1 $z $f)))
    (quote (python-scope:rewrite (AWalrusFlag $m $ws) $r)))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=331 source-presentation=Tables source-rule=WALRUS-FLAG-ABSENT target=relation
@@ -5913,7 +5913,7 @@
 (= (gslt:python-scope:rewrite $__gslt_input_v1_0_0)
    (let (cons python-scope:rewrite (cons (cons AWalrusFlag1 (cons (cons py:False ()) (cons $f ()))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $g (pyhost:has $f (st:global))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AWalrusFlag2 $g))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (AWalrusFlag2 $g)))
    (quote (python-scope:rewrite (AWalrusFlag1 (py:False) $f) $r))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=333 source-presentation=Tables source-rule=WALRUS-FLAG-GLOBAL target=relation
@@ -5949,7 +5949,7 @@
 (= (gslt:python-scope:rewrite $__gslt_input_v1_0_0)
    (let (cons python-scope:rewrite (cons (cons AName1 (cons (cons py:True ()) (cons $n (cons $f (cons $bd (cons $gl (cons $tp (cons $ce ())))))))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $nl (pyhost:has $f (st:nonlocal))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AGlobalName $nl))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (AGlobalName $nl)))
    (quote (python-scope:rewrite (AName1 (py:True) $n $f $bd $gl $tp $ce) $r))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=339 source-presentation=Tables source-rule=GLOBAL-NAME target=relation
@@ -5997,7 +5997,7 @@
 (= (gslt:python-scope:rewrite $__gslt_input_v1_0_0)
    (let (cons python-scope:rewrite (cons (cons ANonlocalBound (cons (cons py:True ()) (cons $n (cons $tp ())))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $t (pyhost:has $tp $n)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (ANonlocalTp $t))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (ANonlocalTp $t)))
    (quote (python-scope:rewrite (ANonlocalBound (py:True) $n $tp) $r))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=347 source-presentation=Tables source-rule=NONLOCAL-TYPE-PARAM target=relation
@@ -6066,7 +6066,7 @@
    (let (cons python-scope:rewrite (cons (cons AClassName1 (cons (cons py:False ()) (cons $cf (cons $n (cons $bd ()))))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (ABound $cf) $b))
    (let $nl (pyhost:has $cf (st:nonlocal))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $nn ())) (once (gslt:fn:python-scope:rewrite:10 (quote (ANot $nl))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $nn ())) (gslt:fn:python-scope:rewrite:10 (quote (ANot $nl)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AAnd $b $nn) $bb))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AClassName2 $bb $n $bd) $r))
    (quote (python-scope:rewrite (AClassName1 (py:False) $cf $n $bd) $r)))))))))
@@ -6098,7 +6098,7 @@
 (= (gslt:python-scope:rewrite $__gslt_input_v1_0_0)
    (let (cons python-scope:rewrite (cons (cons AName6 (cons (cons py:False ()) (cons $n (cons $bd ())))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $h (pyhost:has $bd $n)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AName7 $h))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (AName7 $h)))
    (quote (python-scope:rewrite (AName6 (py:False) $n $bd) $r))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=363 source-presentation=Tables source-rule=NAME7-FREE target=relation
@@ -6117,8 +6117,8 @@
    (let $a (pyhost:has $f (st:local))
    (let $b (pyhost:has $f (st:param))
    (let $c (pyhost:has $f (st:import))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $ab ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $a $b))))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $ab $c))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $ab ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $a $b)))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $r ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $ab $c)))
    (quote (python-scope:rewrite (ABound $f) $r)))))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=366 source-presentation=Tables source-rule=OR-TRUE target=relation
@@ -6502,8 +6502,8 @@
    (let $d1 (pyhost:name-is $n (st:n-class))
    (let $d2 (pyhost:name-is $n (st:n-classdict))
    (let $d3 (pyhost:name-is $n (st:n-cond-annotations))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $d12 ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $d1 $d2))))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $d ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $d12 $d3))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $d12 ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $d1 $d2)))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $d ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $d12 $d3)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AAnd $fr $ic) $fi))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AAnd $fi $d) $r))
    (quote (python-scope:rewrite (AClassDunder $sc $k $n) $r)))))))))))))
@@ -6536,7 +6536,7 @@
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (ANot $ic) $nc))
    (let $cu (pyhost:has $f (st:use))
    (let $eu (pyhost:has $ex (st:use))
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $neu ())) (once (gslt:fn:python-scope:rewrite:10 (quote (ANot $eu))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $neu ())) (gslt:fn:python-scope:rewrite:10 (quote (ANot $eu)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AAnd $fr $nc) $c1))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AAnd $c1 $cu) $c2))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AAnd $c2 $neu) $c3))
@@ -6596,7 +6596,7 @@
 (= (gslt:python-scope:rewrite $__gslt_input_v1_0_0)
    (let (cons python-scope:rewrite (cons (cons AFreeInChildren (cons (cons LCons (cons (cons st:table (cons $ck (cons $cn (cons $cl (cons $cs (cons $cc ())))))) (cons $rest ()))) (cons $n ()))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $s (pyhost:lookup-scope $cs $n)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $f ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AFreeOpt $s))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $f ())) (gslt:fn:python-scope:rewrite:10 (quote (AFreeOpt $s)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (AFreeInChildrenIf $f $rest $n) $r))
    (quote (python-scope:rewrite (AFreeInChildren (LCons (st:table $ck $cn $cl $cs $cc) $rest) $n) $r)))))))
 
@@ -6678,7 +6678,7 @@
    (let (cons python-scope:rewrite (cons (cons ACell (cons (cons st:scope-local ()) (cons $n (cons $nf (cons $cells ()))))) (cons $r ()))) $__gslt_input_v1_0_0
    (let $a (pyhost:has $nf $n)
    (let $b (pyhost:has $cells $n)
-   (let (cons gslt:result:python-scope:rewrite:10 (cons $c ())) (once (gslt:fn:python-scope:rewrite:10 (quote (AOr $a $b))))
+   (let (cons gslt:result:python-scope:rewrite:10 (cons $c ())) (gslt:fn:python-scope:rewrite:10 (quote (AOr $a $b)))
    (let $_ (gslt:python-scope:rewrite (python-scope:rewrite (ACellIf $c $n $nf) $r))
    (quote (python-scope:rewrite (ACell (st:scope-local) $n $nf $cells) $r))))))))
 

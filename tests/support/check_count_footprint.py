@@ -11,7 +11,12 @@ bought once its reads would cost more than building it; one count only
 rents a scan.  From one size to the other, the peak memory of the run that
 counts once may grow by at most a third of what the bought index adds over
 the run that does not count, which must be 8 MiB or more, or the test
-measures nothing.  The binary is $CETTA_BIN."""
+measures nothing.  The binary is $CETTA_BIN.
+
+The peak is the resident one, which falls short of what a run touched where
+the machine pages.  Peaks that fail the comparison are measured again, up to
+three times in all, and each program keeps its largest: an index that one
+count builds is there in every run."""
 import os
 import resource
 import subprocess
@@ -19,6 +24,7 @@ import sys
 import tempfile
 
 FLOOR_KIB = 8 * 1024
+RUNS = 3
 TAILS = {
     'none': '',
     'once': '!(size-atom (collapse (match &self (rel 77 $b $c) t)))\n',
@@ -55,27 +61,30 @@ def main():
     answers_only = sys.argv[2:] == ['--answers-only']
     if sys.argv[2:] and not answers_only:
         sys.exit('expected optional --answers-only')
-    growth = {}
-    with tempfile.TemporaryDirectory() as directory:
-        for observation, tail in TAILS.items():
-            peaks = []
-            for size in (facts, 4 * facts):
-                path = os.path.join(directory, f'{observation}_{size}.metta')
-                document(path, size, tail)
-                peak, answer = peak_kib(path)
-                os.unlink(path)
-                if ANSWERS[observation] is not None and answer != ANSWERS[observation]:
-                    print(f"FAIL: counting {observation} over {size} facts answered "
-                          f"{answer!r}, expected {ANSWERS[observation]}")
-                    return 1
-                peaks.append(peak)
-            growth[observation] = peaks[1] - peaks[0]
-    if answers_only:
-        print('PASS: one-shot and repeated counts preserve answers at both '
-              'sizes; RSS is qualified separately on the native executable')
-        return 0
-    bought = growth['repeated'] - growth['none']
-    once = growth['once'] - growth['none']
+    peaks = {}
+    for run in range(RUNS):
+        with tempfile.TemporaryDirectory() as directory:
+            for observation, tail in TAILS.items():
+                for size in (facts, 4 * facts):
+                    path = os.path.join(directory, f'{observation}_{size}.metta')
+                    document(path, size, tail)
+                    peak, answer = peak_kib(path)
+                    os.unlink(path)
+                    if ANSWERS[observation] is not None and answer != ANSWERS[observation]:
+                        print(f"FAIL: counting {observation} over {size} facts answered "
+                              f"{answer!r}, expected {ANSWERS[observation]}")
+                        return 1
+                    peaks[observation, size] = max(peak, peaks.get((observation, size), 0))
+        if answers_only:
+            print('PASS: one-shot and repeated counts preserve answers at both '
+                  'sizes; RSS is qualified separately on the native executable')
+            return 0
+        growth = {observation: peaks[observation, 4 * facts] - peaks[observation, facts]
+                  for observation in TAILS}
+        bought = growth['repeated'] - growth['none']
+        once = growth['once'] - growth['none']
+        if bought >= FLOOR_KIB and 3 * once <= bought:
+            break
     if bought < FLOOR_KIB:
         print(f"FAIL: counts that keep coming added only {bought} KiB: "
               f"the test measures nothing")

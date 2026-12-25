@@ -33,6 +33,7 @@ typedef struct {
     bool c_flex;
     Values rules, metadata, origins, types, type_origins, declarations, comments, entries;
     Values defined, referenced, custom_tokens, macro_categories, macro_indices, rule_sites;
+    Values constructors; /* open addressing by the hash of the label: its projection, or NULL */
     CettaDeterministicEquationPlanV1 *lexical;
 } Lower;
 
@@ -118,7 +119,7 @@ static void close_lower(Lower *l) {
     clear(&l->rules); clear(&l->metadata); clear(&l->origins);
     clear(&l->types); clear(&l->type_origins); clear(&l->declarations);
     clear(&l->comments); clear(&l->entries); clear(&l->defined);
-    clear(&l->referenced); clear(&l->custom_tokens);
+    clear(&l->referenced); clear(&l->custom_tokens); clear(&l->constructors);
     clear(&l->macro_categories); clear(&l->macro_indices);
     clear(&l->rule_sites);
     cetta_deterministic_equation_plan_v1_free(l->lexical);
@@ -537,6 +538,29 @@ done:
     clear(&points); return ok;
 }
 
+/* The place of a constructor label: its projection, or NULL when the label is new. */
+static Atom **constructor_place(Lower *l, Atom *label) {
+    Values *table = &l->constructors;
+    if (2u * table->len >= table->capacity) {
+        size_t capacity = table->capacity ? 2u * table->capacity : 64u;
+        Atom **items = capacity < table->capacity || capacity > SIZE_MAX / sizeof(*items) ?
+            NULL : calloc(capacity, sizeof(*items));
+        if (!items) {
+            fail(l, "allocation-failure", "LBNF declaration allocation failed"); return NULL;
+        }
+        for (size_t i = 0u; i < table->capacity; ++i) if (table->items[i]) {
+            size_t j = atom_hash(table->items[i]->expr.elems[1]) & (capacity - 1u);
+            while (items[j]) j = (j + 1u) & (capacity - 1u);
+            items[j] = table->items[i];
+        }
+        free(table->items); table->items = items; table->capacity = capacity;
+    }
+    size_t i = atom_hash(label) & (table->capacity - 1u);
+    while (table->items[i] && !atom_eq(table->items[i]->expr.elems[1], label))
+        i = (i + 1u) & (table->capacity - 1u);
+    return &table->items[i];
+}
+
 static bool add_rule(Lower *l, Atom *label, Atom *category, Atom *items, bool internal) {
     Values parameters = {0}, syntax = {0}, signature = {0};
     bool ok = false;
@@ -547,6 +571,10 @@ static bool add_rule(Lower *l, Atom *label, Atom *category, Atom *items, bool in
         Atom *item = rows->expr.elems[1];
         if (form(item, "LbnfTerminalV1", 1u)) {
             if (!terminal_items(l, &syntax, item->expr.elems[1])) goto done;
+        } else if (form(item, "LbnfWordV1", 1u) && string(item->expr.elems[1]) &&
+                   item->expr.elems[1]->ground.sval[0]) {
+            /* One word as it stands; a terminal of a source is split at its blanks. */
+            if (!push(l, &syntax, make(l->arena, "SyntaxTerminal", &item->expr.elems[1], 1u))) goto done;
         } else if (form(item, "LbnfNonTerminalV1", 1u) && string(item->expr.elems[1])) {
             Atom *sort = item->expr.elems[1];
             char name[64]; snprintf(name, sizeof(name), "argument:%zu", parameters.len);
@@ -598,14 +626,12 @@ static bool add_rule(Lower *l, Atom *label, Atom *category, Atom *items, bool in
     else {
         Atom *values[] = {label, norm, list(l->arena, &signature)};
         projection = make(l->arena, "BnfcConstructorV1", values, 3u);
-        for (size_t i = 0u; i < l->metadata.len; ++i) {
-            Atom *previous = l->metadata.items[i]->expr.elems[3];
-            if (!spend(l)) goto done;
-            if (form(previous, "BnfcConstructorV1", 3u) &&
-                atom_eq(previous->expr.elems[1], label) && !atom_eq(previous, projection)) {
-                fail(l, "constructor-signature-conflict", "Repeated constructor labels require the same category skeleton."); goto done;
-            }
+        Atom **place = spend(l) ? constructor_place(l, label) : NULL;
+        if (!place) goto done;
+        if (*place && !atom_eq(*place, projection)) {
+            fail(l, "constructor-signature-conflict", "Repeated constructor labels require the same category skeleton."); goto done;
         }
+        if (!*place) { *place = projection; ++l->constructors.len; }
     }
     Atom *values[] = {label, category, list(l->arena, &parameters),
         list(l->arena, &syntax), atom_symbol(l->arena, "EvalNone")};
@@ -1164,9 +1190,14 @@ done:
     close_lower(&l); return ok;
 }
 
-static bool validate_grammar(Lower *l) {
+static bool validate_populated_grammar(Lower *l, Values *populated) {
     bool consumes_token = false;
     Atom *empty_site = NULL;
+    for (size_t j = 0u; j < l->metadata.len; ++j) {
+        Atom *projection = l->metadata.items[j]->expr.elems[3];
+        if (form(projection, "BnfcConstructorV1", 3u) &&
+            !unique(l, populated, projection->expr.elems[2])) return false;
+    }
     for (size_t i = 0u; i < l->rules.len; ++i) {
         Atom *rule = l->rules.items[i], *metadata = l->metadata.items[i];
         l->site = l->rule_sites.items[i];
@@ -1192,16 +1223,8 @@ static bool validate_grammar(Lower *l) {
         }
         Atom *norm = normalized(l, rule->expr.elems[2]);
         if (!norm) return fail(l, "bad-category-name", "Invalid normalized category name.");
-        if (norm->ground.sval[0] != '[' && !builtin(norm->ground.sval)) {
-            bool populated = false;
-            for (size_t j = 0u; j < l->metadata.len; ++j) {
-                Atom *projection = l->metadata.items[j]->expr.elems[3];
-                if (!spend(l)) return false;
-                if (form(projection, "BnfcConstructorV1", 3u) &&
-                    atom_eq(projection->expr.elems[2], norm)) populated = true;
-            }
-            if (!populated && !empty_site) empty_site = l->site;
-        }
+        if (norm->ground.sval[0] != '[' && !builtin(norm->ground.sval) &&
+            !has(populated, norm) && !empty_site) empty_site = l->site;
     }
     if (!consumes_token) return fail(l, "no-terminals", "The grammar mentions no used tokens or terminals.");
     if (empty_site) {
@@ -1216,6 +1239,13 @@ static bool validate_grammar(Lower *l) {
         }
     }
     return true;
+}
+
+static bool validate_grammar(Lower *l) {
+    Values populated = {0}; /* the categories that have a constructor */
+    bool ok = validate_populated_grammar(l, &populated);
+    clear(&populated);
+    return ok;
 }
 
 bool cetta_lbnf_document_v1_lower(

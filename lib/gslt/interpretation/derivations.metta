@@ -9,7 +9,7 @@
      (((some (grule $label $sort (LCons (psimple $name (tcoll $kind $type)) LNil) $laws $representation))
        (let $shape (if (== $representation bare) bare
                        (wrapped (gslt:type-atom (tcoll $kind $type))))
-         (if (== $source members) (members $shape) (collect $kind $shape))))
+         (if (== $source members) (members $shape) (gathered $kind $shape))))
       ($other (gslt:bad "a collection image needs its elaborated carrier" $other)))))
 
 (= (gslt:carrier-change $source $target)
@@ -26,7 +26,7 @@
      (if (gslt:uses-bare-collection $original)
          (gslt:stage-packing members $image)
          (case (gslt:argument-map $old $new)
-           (((collect $kind) (gslt:stage-packing binary $image))
+           (((gathered $kind) (gslt:stage-packing binary $image))
             ($map
              (case (Pair $original $image)
                (((Pair (grule $_ $_2 (LCons (psimple $_3 (tcoll $_4 $_5)) LNil) $_6 wrapped) (some $dest))
@@ -193,7 +193,7 @@
      (((rewrite $name $_ (LCons (step (fvar $x) (fvar $y)) LNil)
                 (apply $head $xs) (apply $head $ys) none)
        (case (gslt:stage-constructor $map $head)
-         (((some (Ctor $_2 (collect $_3 $_4)))
+         (((some (Ctor $_2 (gathered $_3 $_4)))
            (case (gslt:transform-slot $x $y 0 (LCons $x (LCons $y LNil)) none $xs $ys)
              (((some ($i term))
                (case (gslt:frame-places $source $rule)
@@ -448,8 +448,8 @@
            (gslt:tagged $new (if (gslt:same $before $after) $args
              (gslt:map-arguments (byname $before $after) $args)))
            (gslt:bad "a transported constructor occurrence has the wrong arity" $head)))
-      ((some (Ctor $new (collect $kind $shape)))
-       (if (gslt:fits-arguments (collect $kind $shape) $args)
+      ((some (Ctor $new (gathered $kind $shape)))
+       (if (gslt:fits-arguments (gathered $kind $shape) $args)
            (gslt:stage-pack $new $shape $args)
            (gslt:bad "a transported binary constructor needs two operands" $head)))
       ((some (Ctor $new (members $shape))) (gslt:stage-pack $new $shape $args))
@@ -517,7 +517,7 @@
            (gslt:get-or (gslt:index-of $name $next 0)
              (gslt:bad "the target constructor lost a proof port" ($head $port))))
           (none (gslt:bad "the source constructor has no such proof port" ($head $port))))))
-      ((some (Ctor $new (collect $kind $shape)))
+      ((some (Ctor $new (gathered $kind $shape)))
        (if (or (== $port 0) (== $port 1)) $port
            (gslt:bad "the source binary constructor has no such proof port" ($head $port))))
       ((some (Ctor $new (members $shape))) $port)
@@ -609,7 +609,7 @@
 (= (gslt:stage-packs LNil) False)
 (= (gslt:stage-packs (LCons ($name $action) $rest))
    (case $action
-     (((Ctor $_ (collect $_2 $_3)) True)
+     (((Ctor $_ (gathered $_2 $_3)) True)
       ((Ctor $_4 (members (wrapped $_5))) True)
       ((Ctor $_6 (members (splice $_7))) True)
       ((OpTemplate $_8 $_9 (Ctor $_10 (members $_11))) True)
@@ -617,7 +617,7 @@
 
 (= (gslt:stage-inner-ports $map $head $ports)
    (case (gslt:stage-constructor $map $head)
-     (((some (Ctor $new (collect $_ (wrapped $type)))) (LCons 0 $ports))
+     (((some (Ctor $new (gathered $_ (wrapped $type)))) (LCons 0 $ports))
       ((some (Ctor $new (members (wrapped $type)))) (LCons 0 $ports))
       ((some (Ctor $new (members (splice $type)))) (case $ports (((LCons 0 $inside) $inside) ($_2 $ports))))
       ($other $ports))))
@@ -682,7 +682,7 @@
 (= (gslt:packed-heads (LCons ($name $action) $rest))
    (let $tail (gslt:packed-heads $rest)
      (case (gslt:selection-action $action)
-       (((Ctor $_ (collect $_2 $_3)) (LCons $name $tail))
+       (((Ctor $_ (gathered $_2 $_3)) (LCons $name $tail))
         ($_4 $tail)))))
 
 (= (gslt:selection-request $map)
@@ -700,12 +700,18 @@
             ((Ctor $head (members bare)) (if (gslt:same $name $head) $tail reindex))
             ((Ctor $_ (members (wrapped $_2))) reindex)
             ((Ctor $_3 (members (splice $_4))) reindex)
-            ((Ctor $_5 (collect $_6 $_7)) reindex)
+            ((Ctor $_5 (gathered $_6 $_7)) reindex)
             ((DerivedTemplate $_8 $_9) reindex)
             ($other changed))))))
 
 (= (gslt:for-replay (Interpretation $s $h $j $r $e $c) $target)
-   (Interpretation $s $h $j $r $e (LCons (receiving-program $target) $c)))
+   (Interpretation $s $h $j $r $e
+     (LCons (receiving-program $target)
+       (LCons (receiving-collections (gslt:collection-lines (gslt:tuple-list (str:split "\n" $target)))) $c))))
+(= (gslt:collection-lines LNil) "")
+(= (gslt:collection-lines (LCons $line $lines))
+   (let $rest (gslt:collection-lines $lines)
+     (if (str:starts-with $line "(collection ") (gslt:format "{}\n{}" $line $rest) $rest)))
 
 ; A derived operation is applied by its template: the image of an
 ; occurrence with operands is the redex (@apply F a ...), which the
@@ -871,14 +877,15 @@
                     (case (gslt:selection-action $op)
                       (((Ctor $name (members bare)) $name)
                        ((Ctor $_ (members (wrapped $type))) $type)
-                       ((Ctor $name (collect $_2 bare)) $name)
-                       ((Ctor $_3 (collect $_4 (wrapped $type))) $type)
+                       ((Ctor $name (gathered $_2 bare)) $name)
+                       ((Ctor $_3 (gathered $_4 (wrapped $type))) $type)
                        ($_5 (gslt:bad choice-order $head)))))
                    (none (if (== (get-metatype $head) Expression) (gslt:stage-sort $map $head) $head))
                    ($_6 (gslt:bad choice-order $head)))))
           ($new (case $owner
                   ((none $mapped)
-                   ((some $type $name) (if (gslt:same $mapped $type) $name (gslt:bad choice-order $head)))))))
+                   ((some $carrier $receiver)
+                    (if (gslt:same $mapped $carrier) $receiver (gslt:bad choice-order $head)))))))
      (case (gslt:lookup-type (gslt:interp-collections $map) receiving-program)
        (((some $program)
          (case (gslt:bad-in ($new $closed))
@@ -892,17 +899,24 @@
             ((some $bad) $bad))))
         (none (gslt:bad choice-order $head))))))
 
-; In a literal carrier the declaration fixes field order. An earlier
-; answer can supply one of its fields. A singleton image then uses the
-; receiving member's mode, and an empty or plural image uses a group.
+; The laws of the receiving carrier say what a field of the rule can take:
+; one member, one member or none, or any group of them. A field that is no
+; variable takes one member in every carrier.
+(= (gslt:field-mode $shape $role)
+   (if (== $shape fixed) member
+       (if (== $shape optional) (if (== $role member) member optional)
+           (if (== $role optional) group $role))))
 (= (gslt:field-ranks LNil $uses) LNil)
 (= (gslt:field-ranks (LCons (Slot $i $key) $tail) $uses)
    (let $ranks (gslt:field-ranks $tail $uses)
      (case (gslt:lookup-type $uses $i)
        ((none $ranks) ((some $_) (LCons $key $ranks))))))
 
-(= (gslt:receiving-fields $modes $slots LNil) LNil)
-(= (gslt:receiving-fields $modes $slots (LCons $step $tail))
+; In a literal carrier the declaration fixes field order. An earlier
+; answer can supply one of its fields. A singleton image then uses the
+; receiving member's mode, and an empty or plural image uses a group.
+(= (gslt:receiving-fields $shape $modes $slots LNil) LNil)
+(= (gslt:receiving-fields $shape $modes $slots (LCons $step $tail))
    (let* ((($role $uses) (decons-atom $step))
           ($field (case $role
             (((supplied $_ $rest)
@@ -910,9 +924,9 @@
                 (((LCons $rank LNil)
                   (let (some $mode) (gslt:nth $modes $rank)
                     (if (== $mode nested) (nested $rest) $mode)))
-                 ($_2 group))))
-             ($_3 $role)))))
-     (LCons (cons-atom $field $uses) (gslt:receiving-fields $modes $slots $tail))))
+                 ($_2 (gslt:field-mode $shape group)))))
+             ($_3 (gslt:field-mode $shape $role))))))
+     (LCons (cons-atom $field $uses) (gslt:receiving-fields $shape $modes $slots $tail))))
 
 (= (gslt:fixed-tail LNil) True)
 (= (gslt:fixed-tail (LCons $field $tail))
@@ -961,13 +975,18 @@
      (if (== $kind vector)
          (if (== $field group)
              (if (> $count 0) (LCons (gslt:length $hits) LNil) LNil)
-             (case $hits (((LCons (Selected 0 1) LNil) LNil) ($_ $miss))))
+             (case $hits
+               (((LCons (Selected 0 1) LNil) (if (== $field optional) (LCons 0 LNil) LNil))
+                (LNil (if (== $field optional) (if (> $count 0) (LCons 1 LNil) LNil) $miss))
+                ($_ $miss))))
          (let $width (if (== $kind set) (* 2 $count) $count)
            (if (== $field group) $mask
                (case $hits
                  (((LCons (Selected $i $action) LNil)
-                   (if (== $width 1) LNil
+                   (if (and (== $width 1) (not (== $field optional))) LNil
                        (LCons (if (== $kind set) (+ (* 2 $i) (- $action 1)) $i) LNil)))
+                  (LNil (if (== $field optional) (if (> $width 0) (LCons $width LNil) LNil)
+                            (if (== $field nested) (LCons $width $mask) $miss)))
                   ($_2 (if (== $field nested) (LCons $width $mask) $miss)))))))))
 
 (= (gslt:selection-fields $kind $slots LNil) LNil)
@@ -997,7 +1016,7 @@
        (((Plan $received $shape $modes $slots)
          (if (or (gslt:same $kind $received) (== $kind ordered))
              (let $source (if (== $kind ordered) (gslt:operand-fields $shape $sequence) $sequence)
-               (gslt:selection-fields $received $slots (gslt:receiving-fields $modes $slots $source)))
+               (gslt:selection-fields $received $slots (gslt:receiving-fields $shape $modes $slots $source)))
              (LCons (gslt:bad choice-order $value) LNil)))
         ($bad (LCons $bad LNil))))))
 

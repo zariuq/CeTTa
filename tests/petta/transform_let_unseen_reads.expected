@@ -1,0 +1,9 @@
+true
+()
+(one-only 1 2 1)
+()
+(writes-once 3 0 ((asked 1) (asked 2) (asked 3)))
+()
+(rests-on-all ((done 1)) ((job 2) (job 3)) 4)
+(still-empty ((found 0)))
+(no-longer-empty ())

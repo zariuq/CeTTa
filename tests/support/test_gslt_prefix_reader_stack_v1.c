@@ -9,6 +9,12 @@
 
 typedef struct { uint32_t next; uint32_t fail_at; uint32_t patterns; } Projection;
 
+void *cetta_malloc(size_t size) {
+    void *result = malloc(size);
+    if (!result && size) abort();
+    return result;
+}
+
 void *cetta_realloc(void *pointer, size_t size) {
     void *result = realloc(pointer, size);
     if (!result && size) abort();

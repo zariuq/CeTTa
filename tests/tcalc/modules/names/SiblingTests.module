@@ -1,0 +1,68 @@
+-- Two tests of members can use the same name for their members. Each of
+-- them still has its own values, and the order of the tests says nothing.
+Module SiblingTests {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "B" . |- "b" : Term;
+      "C" . |- "c" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+    Rewrites { "AB" . |- "A"() ~> "B"(); "BC" . |- "B"() ~> "C"(); }
+  }
+  Theory Same() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, c ~> y), forAll(ys, c, c ~> z) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Turned() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(ys, d, d ~> z), forAll(xs, c, c ~> y) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Shared() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, c ~> y), forAll(ys, c, c ~> y) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory SharedTurned() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(ys, d, d ~> w), forAll(xs, c, c ~> w) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Nested() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, forAll(ys, c, c ~> y)) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory NestedApart() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, forAll(ys, d, d ~> y)) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Three() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, c ~> y), forAll(ys, c, forAll(xs, c, c ~> z)), forAll(xs, c, "Pair"(c, w) ~> v)
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory ThreeTurned() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, a, "Pair"(a, w) ~> v), forAll(xs, b, b ~> y), forAll(ys, c, forAll(xs, d, d ~> z))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  theory Words()
+}

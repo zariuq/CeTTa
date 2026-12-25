@@ -1,0 +1,80 @@
+-- A name that has to be absent from each member of a collection has a
+-- value for each member. The value is closed, so the binders around the
+-- test are absent from it. A constant is no name and passes no test. It
+-- is a value where nothing has to be tested.
+Module AbsentBelow {
+  Theory Words() {
+    Types { Name; Term; Void; Own; }
+    Terms {
+      "A" . |- "a" : Term;
+      "Ok" . |- "ok" : Term;
+      "Zero" . |- "zero" : Name;
+      "Me" . |- "me" : Own;
+      "Var" . n:Name |- "var" n : Term;
+      "Use" . o:Own |- "use" o : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.b:[Name -> Term] |- "lam" x "." b : Term;
+      "Hide" . ^x.b:[Own -> Term] |- "hide" x "." b : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory Void() {
+    Words()
+    Rewrites { "Go" . v:Void | forAll(xs, c, v # c) |- "Lam"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory Named() {
+    Words()
+    Rewrites { "Go" . m:Name | forAll(xs, c, m # c) |- "Lam"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory Bound() {
+    Words()
+    Rewrites { "Go" . o:Own | forAll(xs, c, o # c) |- "Hide"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory Excluded() {
+    Words()
+    Rewrites { "Go" . o:Own | forAll(xs, c, o # c), x # o |- "Hide"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory Nested() {
+    Words()
+    Rewrites {
+      "Go" . v:Void | forAll(xs, c, forAll(ys, d, v # "Pair"(c, d))) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Inside() {
+    Words()
+    Rewrites { "Go" . m:Name | forAll(xs, c, m # "Pair"(c, "Var"(m))) |- "Bag"({...xs}) ~> "Ok"(); }
+  }
+  Theory Law() {
+    Words()
+    Equations { "Go" . v:Void | forAll(xs, c, v # c) |- "Bag"({...xs}) = "Ok"(); }
+  }
+  Theory BelowTwo() {
+    Words()
+    Rewrites {
+      "Go" . m:Name | forAll(xs, c, m # c), forAll(ys, d, m # d)
+        |- "Lam"(^x."Pair"("Bag"({...xs}), "Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  -- One value for two collections, and a value for each member of both.
+  Theory Both() {
+    Words()
+    Rewrites {
+      "Go" . m:Name | forAll(xs, c, m # c), forAll(ys, d, m # d) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Apart() {
+    Words()
+    Rewrites {
+      "Go" . m:Name, n:Name | forAll(xs, c, m # c), forAll(ys, d, n # d)
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory ApartTurned() {
+    Words()
+    Rewrites {
+      "Go" . k:Name, l:Name | forAll(ys, c, l # c), forAll(xs, c, k # c)
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  theory Words()
+}

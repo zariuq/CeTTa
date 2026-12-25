@@ -27,6 +27,15 @@
 ;    a value passes the test.
 !(once (let $x (gen test) (if (> $x 2) $x (empty))))
 !(collapse (match &self (made test $x) $x))
+;    Also where the body takes the value as it is, in the other controls that
+;    read a source, and in a let inside the body of a let.
+!(once (let $x (gen plain) $x))
+!(collapse (match &self (made plain $x) $x))
+!(once (case (gen cases) (($x $x))))
+!(collapse (match &self (made cases $x) $x))
+!(select 2 (let $x (gen outer) (let $y (gen inside) ($x $y))))
+!(collapse (match &self (made outer $x) $x))
+!(collapse (match &self (made inside $x) $x))
 
 ; 5. A match evaluates its template row by row.
 (row a)

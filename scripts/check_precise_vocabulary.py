@@ -36,6 +36,7 @@ SCAN_ROOTS = (
     ROOT / ".github",
     ROOT / "benchmarks",
     ROOT / "bin",
+    ROOT / "deploy",
     ROOT / "docs",
     ROOT / "examples",
     ROOT / "experiments",
@@ -43,6 +44,7 @@ SCAN_ROOTS = (
     ROOT / "include",
     ROOT / "langdef",
     ROOT / "lib",
+    ROOT / "make",
     ROOT / "mk",
     ROOT / "native",
     ROOT / "python",
@@ -53,6 +55,7 @@ SCAN_ROOTS = (
     ROOT / "src",
     ROOT / "tests",
     ROOT / "tools",
+    ROOT / "verification",
 )
 
 # Top-level entries not authored here, which are not read.
@@ -66,6 +69,7 @@ NOT_SCANNED = {
     "parity_logs": "recorded program output",
     "reorg_path_mapping.tsv": "a record of earlier paths",
     "repos": "what git-import! clones, and its test library",
+    "vendor": "upstream libraries",
 }
 
 # No current exemptions.  A future exemption must name a genuinely

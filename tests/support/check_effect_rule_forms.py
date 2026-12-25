@@ -10,6 +10,7 @@ import tempfile
 
 SETUP = """
 !(bind! &events (new-space))
+(= (events) &events)
 (= (touch one) plain)
 (= (wrapper $key) (touch $key))
 !(collapse (wrapper one))
@@ -19,9 +20,12 @@ CALL = """
 !(collapse (match &events saw saw))
 """
 DIRECTED = "(=% (touch one) (let $_ (add-atom &events saw) extra))"
+# These rules stand in an imported file.  A file's names for spaces are its
+# own, so its rule asks the program for the space it writes to.
 ALIAS_RULES = """
 (=e touch imported)
-(=% (imported one) (let $_ (add-atom &events saw) imported-answer))
+(=% (imported one)
+    (let $space (events) (let $_ (add-atom $space saw) imported-answer)))
 """
 
 

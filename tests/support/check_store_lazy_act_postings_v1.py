@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from engine_features import languages
+
 
 def write_kv01(path: Path, pairs):
     with path.open("wb") as fp:
@@ -365,7 +367,7 @@ def run_suite(binary: Path):
         check("ro-ver-ok", "(RO-VER StoreVerified)" in res.stdout, res.stdout)
 
         # 3. Delta-varint pack/count/unpack + BM25 search across petta, he, and prime on readonly store1.
-        for dialect in ("petta", "he", "prime"):
+        for dialect in languages(binary):
             imp = "!(import! &self (library store))\n" if dialect == "petta" else "!(import! &self store)\n"
             qprog = imp + f"""
 !(let* (((StoreOpened $ro) (store:open "{store_dir}" "readonly"))

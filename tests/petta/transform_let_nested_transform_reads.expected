@@ -1,0 +1,9 @@
+true
+()
+(nested-take-each ((done 1) (done 2) (done 3)) ())
+true
+(nested-once-take-then-add ((done 1)) ((item 3)))
+true
+(nested-read-then-add ((done 2)) ((item 1) (item 2)))
+()
+(nested-take-own-space ((done 1 1) (done 1 2)) ())

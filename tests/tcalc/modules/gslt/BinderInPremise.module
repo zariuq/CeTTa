@@ -1,0 +1,25 @@
+-- A name of a binder in a premise about its body means that binder.
+Module BinderInPremise {
+  Theory Steps() {
+    Types { Term; Name; }
+    Terms {
+      Ok . |- "ok" : Term;
+      A . |- "a" : Name;
+      Var . n:Name |- "var" "(" n ")" : Term;
+      Pair . l:Term, r:Term |- "pair" "(" l "," r ")" : Term;
+      Lam . ^x.t:[Name -> Term] |- "lam" x "." t : Term;
+      Twist . t:Term |- "twist" "(" t ")" : Term;
+    }
+    Rewrites {
+      Drop . t:Term |- "Twist"(t) ~> t;
+      Go . p:Term | p ~> "Var"(w) |- "Lam"(^w.p) ~> "Ok"();
+    }
+  }
+  Theory Laws() {
+    Steps()
+    Equations {
+      Under . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) = "Lam"(^w.q);
+    }
+  }
+  theory Laws()
+}

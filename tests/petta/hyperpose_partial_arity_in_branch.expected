@@ -1,0 +1,28 @@
+(super ((partial pow-math (7)) &self_t))
+(once-1 (partial pow-math (7)))
+(once-2 &self_t)
+(letted (partial pow-math (7)))
+(letted-2 &self_t)
+(cased (partial pow-math (7)))
+(iffed (partial pow-math (7)))
+(iffed-2 &self_t)
+(hyper (&self_t (partial pow-math (7))))
+(hyper-once (partial pow-math (7)))
+(hyper-once-2 &self_t)
+(hyper-let (got &self_t))
+(hyper-body (&self_t (partial pow-math (7))))
+(mapped ((partial pow-math (1)) (partial pow-math (2))))
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

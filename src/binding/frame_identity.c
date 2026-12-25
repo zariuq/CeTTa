@@ -21,6 +21,8 @@ typedef struct {
     /* Generation and reference count change atomically together.  Testing a
      * generation separately from retaining would itself admit an ABA race. */
     _Atomic uint64_t state;
+    /* The place of this incarnation in the order of minting. */
+    _Atomic uint64_t age;
     _Atomic uint32_t next_slot;
     uint32_t next_free;
     /* Charged to the resource ledger's live gauge by its acquisition; the
@@ -143,6 +145,22 @@ static FrameIdentityLocalHandles *frame_identity_local_handles(void) {
     return &g_local_handles;
 }
 
+/* Ages are drawn from one count, by each thread a block at a time, so that
+ * minting shares no cache line between threads.  Zero is no age. */
+enum { FRAME_IDENTITY_AGE_BLOCK = 1u << 16u };
+static _Atomic uint64_t g_frame_identity_ages = 1u;
+static _Thread_local uint64_t g_thread_age_next, g_thread_age_end;
+
+static inline uint64_t frame_identity_next_age(void) {
+    if (g_thread_age_next == g_thread_age_end) {
+        g_thread_age_next = atomic_fetch_add_explicit(
+            &g_frame_identity_ages, FRAME_IDENTITY_AGE_BLOCK,
+            memory_order_relaxed);
+        g_thread_age_end = g_thread_age_next + FRAME_IDENTITY_AGE_BLOCK;
+    }
+    return g_thread_age_next++;
+}
+
 static bool frame_identity_acquire(CettaFrameIdentity *identity_out,
                                    bool count_refusal) {
     if (!identity_out)
@@ -190,6 +208,8 @@ static bool frame_identity_acquire(CettaFrameIdentity *identity_out,
         abort();
     uint32_t generation = spent + 1u;
     atomic_store_explicit(&cell->next_slot, 0u, memory_order_relaxed);
+    atomic_store_explicit(&cell->age, frame_identity_next_age(),
+                          memory_order_relaxed);
     cell->ledger_counted = cetta_runtime_stats_is_enabled();
     if (cell->ledger_counted) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_FRAME_IDENTITY_MINT);
@@ -316,6 +336,16 @@ bool cetta_frame_identity_retain(CettaFrameIdentity identity) {
                 memory_order_acquire, memory_order_relaxed))
             return true;
     }
+}
+
+uint64_t cetta_frame_identity_age(CettaFrameIdentity identity) {
+    uint32_t generation = 0u;
+    FrameIdentityCell *cell = frame_identity_cell_of(identity, &generation);
+    if (!cell)
+        return 0u;
+    uint64_t state = atomic_load_explicit(&cell->state, memory_order_acquire);
+    return (uint32_t)(state >> 32u) == generation && (uint32_t)state
+        ? atomic_load_explicit(&cell->age, memory_order_relaxed) : 0u;
 }
 
 bool cetta_frame_identity_new_slot(CettaFrameIdentity identity,

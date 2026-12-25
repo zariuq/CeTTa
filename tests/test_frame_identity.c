@@ -111,6 +111,28 @@ static void check_bounded_refusal(void) {
           "spending it, and serves a released handle again");
 }
 
+/* The age tells which of two identities was minted first.  Here the older
+ * one uses a released handle again and so has the larger word.  Both stay
+ * held, so that the next check starts from its own fresh handle. */
+static void check_ages(void) {
+    CettaFrameIdentity first = CETTA_FRAME_IDENTITY_NONE;
+    CettaFrameIdentity older = CETTA_FRAME_IDENTITY_NONE;
+    CettaFrameIdentity younger = CETTA_FRAME_IDENTITY_NONE;
+    check(cetta_frame_identity_acquire(&first), "an identity is issued");
+    uint64_t first_age = cetta_frame_identity_age(first);
+    cetta_frame_identity_release(first);
+    check(cetta_frame_identity_age(first) == 0u,
+          "a released identity has no age");
+    check(cetta_frame_identity_acquire(&older) &&
+          cetta_frame_identity_acquire(&younger), "two identities are issued");
+    check(older.word > younger.word, "the released handle was used again");
+    check(first_age && cetta_frame_identity_age(older) > first_age &&
+          cetta_frame_identity_age(younger) > cetta_frame_identity_age(older),
+          "ages follow the order of minting");
+    check(cetta_frame_identity_age(CETTA_FRAME_IDENTITY_NONE) == 0u,
+          "no identity has no age");
+}
+
 static bool census_is(uint32_t limit, uint32_t issued, uint32_t free_count,
                       uint32_t retired, uint32_t in_use, uint32_t headroom) {
     CettaFrameIdentityCensus census;
@@ -156,6 +178,7 @@ int main(void) {
     check_bounded_refusal();
     check_census();
     check_handle(1u, "the first handle");
+    check_ages();
     check_handle(UINT32_C(1) << 20, "a handle at 2^20");
     check_handle(UINT32_C(1) << 31, "a handle at 2^31");
     check_handle(CETTA_FRAME_HANDLE_LIMIT - 1u, "the last handle");
@@ -185,6 +208,7 @@ int main(void) {
         return 1;
     printf("PASS: frame identities round-trip, go stale and retire across the "
            "handle range; foreign words do not decode; a bounded table refuses "
-           "and serves again; the census counts them\n");
+           "and serves again; the census counts them; ages follow the order of "
+           "minting\n");
     return 0;
 }

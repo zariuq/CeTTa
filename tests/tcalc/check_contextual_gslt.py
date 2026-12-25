@@ -12,6 +12,26 @@ def run(binary, *arguments):
     return subprocess.run([binary, *arguments], check=True, text=True, capture_output=True).stdout
 
 
+def refuses_calls(binary, script, setup, request, record, part, call=None):
+    """REQUEST asks about a submitted $record. HE evaluates an argument again, so a
+    call left inside a record would run and could add equations for the checker.
+    With a call in the place of PART the record is refused, and the call does not run.
+    A request that reads its record, (parse $record), gets the text."""
+    assert part in record, (part, record)
+    record = record.replace(part, call or f"(if (== () (add-atom &self (called))) {part} {part})", 1)
+    if "(parse $record)" in request:
+        record = json.dumps(record, ensure_ascii=False)
+    script.write_text(f"""{setup}
+(: submit (-> Atom %Undefined%))
+(= (submit $record) (case {request} (((gslt:refused $why $where) refused) ($answer $answer))))
+!(submit {record})
+!(collapse (match &self (called) yes))
+""")
+    for language in ("petta", "he"):
+        answers = run(binary, "--lang", language, script).splitlines()[-2:]
+        assert [answer.strip("[]") for answer in answers] == ["refused", "()"], (language, answers)
+
+
 @dataclass(frozen=True)
 class Case:
     module: str

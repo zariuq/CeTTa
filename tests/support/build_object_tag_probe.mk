@@ -3,7 +3,7 @@ CFLAGS = -O2
 PROBE_VALUE ?= 1
 CPPFLAGS = -Isrc -DPROBE_VALUE=$(PROBE_VALUE) -include $(BUILD_CONFIG_HEADER)
 LDFLAGS = -lm
-ENABLE_PYTHON = 0
+ENABLE_CPYTHON = 0
 ENABLE_MORK_STATIC = 0
 ENABLE_PATHMAP_SPACE = 0
 ENABLE_RUNTIME_STATS = 0
@@ -31,7 +31,7 @@ matrix: probe
 	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) CFLAGS='-O0 -DVALUE="a b"' PROBE_LABEL=cflags probe
 	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) CPPFLAGS='-DVALUE=2' PROBE_LABEL=cppflags probe
 	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) LDFLAGS=-ldl PROBE_LABEL=ldflags probe
-	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) ENABLE_PYTHON=1 PROBE_LABEL=python probe
+	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) ENABLE_CPYTHON=1 PROBE_LABEL=python probe
 	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) ENABLE_MORK_STATIC=1 PROBE_LABEL=mork probe
 	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) ENABLE_PATHMAP_SPACE=1 PROBE_LABEL=pathmap probe
 	@$(MAKE) --no-print-directory -s -f $(firstword $(MAKEFILE_LIST)) PROBE_CONFIG=nogmp PROBE_LABEL=nested return-leg

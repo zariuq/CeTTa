@@ -57,6 +57,21 @@
 (= (langdef:inspect-syntax-gslt-checked $value) (__cetta_lib_syntax_gslt_inspect_checked_v1 $value))
 (= (langdef:join-syntax-gslts $name $start $first $second) (__cetta_lib_syntax_gslt_join_v1 $name $start $first $second))
 (= (langdef:join-coherent-syntax-gslts $name $start $first $second) (__cetta_lib_syntax_gslt_join_coherent_v1 $name $start $first $second))
+; SYNTAX in which every word of the grammar is also a name: a name wherever the
+; grammar cannot go on with the word, and the word wherever it can. What is no
+; syntax, such as a refusal, is returned as it is.
+(: langdef:words-as-names (-> Atom %Undefined%))
+(= (langdef:words-as-names $syntax)
+   (case (langdef:inspect-syntax-gslt $syntax)
+     (((SyntaxGSLTInspectionV1 $language
+        (GSLTParserProfileLayerV2 $name $root $classes $states
+          (ParserTokenLayerV1 $base $tokens $comments $metadata $entries)) $policy $origins)
+       (langdef:syntax-gslt $language
+         (GSLTParserProfileLayerV2 $name $root $classes $states
+           (ParserTokenLayerV1 $base $tokens
+             (LCons (ParserSoftKeywordV1 "every keyword" "all" "parser" (SyntaxOriginV1 "words-as-names" 0)) $comments)
+             $metadata $entries)) $policy $origins))
+      ($refused $syntax))))
 (: langdef:compile-parser (-> Atom Atom %Undefined%))
 (= (langdef:compile-parser $syntax $strategy) (case (__cetta_lib_parser_compile $syntax $strategy) (((return $handle) $handle) ($result $result))))
 (= (langdef:load-syntax-gslt-parser $value) (case (__cetta_lib_authored_parser_load_syntax $value) (((return $handle) $handle) ($result $result))))
@@ -82,7 +97,9 @@
 (: ParserSelectionObligationV1 (-> Atom Atom Atom))
 (: langdef:parser-parse-text-forest-selected (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
 (: langdef:parser-parse-text-selected (-> %Undefined% %Undefined% Atom %Undefined%))
+(: ParserSharedV1 (-> Atom Atom Atom Atom))
 (= (langdef:parser-parse-text $handle $text) (__cetta_lib_parser_parse_text $handle $text))
+(= (langdef:parser-parse-text-shared $handle $text $names $count) (__cetta_lib_parser_parse_text_shared $handle $text $names $count))
 (= (langdef:parser-parse-text-forest $handle $text $item-limit) (__cetta_lib_parser_parse_text_forest $handle $text $item-limit))
 (= (langdef:parser-parse-text-forest-selected $handle $text $selection $item-limit) (__cetta_lib_parser_parse_text_forest_selected $handle $text $selection $item-limit))
 (= (langdef:parser-parse-text-selected $handle $text $selection) (__cetta_lib_parser_parse_text_selected $handle $text $selection))

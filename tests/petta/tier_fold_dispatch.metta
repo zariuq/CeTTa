@@ -35,11 +35,11 @@
 (= (start-churn $k) (churn (enqueue 0 (queue () () 0)) $k 0))
 !(start-churn 200)
 
-; An error raised in a step fails that step's path: here every path.
+; foldl calls the step itself, so an error the step raises is raised.
 (= (divide $item $acc) (/ $acc $item))
 (= (fold-divide $l) (foldl divide $l 60))
 !(collapse (fold-divide (2 3)))
-!(collapse (fold-divide (2 0 3)))
+!(catch (collapse (fold-divide (2 0 3))))
 
 ; A dynamic application the tier enters recovers its callee's error.
 (= (bad $x) (/ $x 0))

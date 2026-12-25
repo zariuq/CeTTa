@@ -32,6 +32,8 @@ SERVICE = str(Path(sys.argv[1]).resolve())
 CETTA = str(Path(sys.argv[2]).resolve()) if len(sys.argv) > 2 else None
 WORKER = str(Path(sys.argv[3]).resolve()) if len(sys.argv) > 3 else None
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests/support"))
+from engine_features import languages, prime_built
 from value_worker_client import Worker, WorkerUnavailable
 TRACE = []
 BACKENDS = tuple(os.environ.get("CETTA_SPACE_TEST_BACKENDS", "native,pathmap,mork").split(","))
@@ -900,7 +902,7 @@ class ServiceTests(unittest.TestCase):
     @unittest.skipUnless(CETTA, "provide CeTTa binary for native client qualification")
     def test_cetta_processes_in_he_petta_and_prime(self):
         space = self.space()
-        for mode in ("he", "petta", "prime"):
+        for mode in languages(CETTA, ("he", "petta", "prime")):
             path = self.fixture.root / (mode + ".metta")
             path.write_text(f'''!(import! &self space_service)
 !(space:call "{self.fixture.socket}" (request "native-{mode}" batch "{space.uuid}" {space.id} {space.revision} (ops (add (from-{mode} 7)))) 5000)
@@ -914,7 +916,7 @@ class ServiceTests(unittest.TestCase):
 
     @unittest.skipUnless(CETTA, "provide CeTTa binary for native client qualification")
     def test_metta_helpers_and_stale_descriptor(self):
-        for mode in ("he","petta","prime"):
+        for mode in languages(CETTA, ("he", "petta", "prime")):
             space = self.client.open("helper-"+mode)
             descriptor = f'(space "{space.uuid}" {space.id} "{space.name}" native bag 0 0)'
             path = self.fixture.root / ("helper-"+mode+".metta")
@@ -1897,7 +1899,8 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(worker.call(E("watch-cancel", self.fixture.socket, waiting)), ())
             self.assertEqual(worker.call(E("poll", waiting[2])), E("io:unknown", waiting[2]))
 
-    @unittest.skipUnless(WORKER, "provide value worker for snapshot publication qualification")
+    @unittest.skipUnless(WORKER and prime_built(CETTA),
+                         "provide value worker with Prime for snapshot publication qualification")
     def test_prime_worker_publishes_only_against_its_captured_snapshot(self):
         old = self.space()
         current = self.client.open(old.name)
@@ -1945,7 +1948,7 @@ class ServiceTests(unittest.TestCase):
         module.write_text("(= (identity $value) $value)\n")
         values = [E("+", 1, 2), E("Data", "literal text", E("same", 7, 7)),
                   csp.Tensor.vector([1., -0., .5])]
-        for mode in (None, "petta", "prime"):
+        for mode in (None, *languages(CETTA, ("petta", "prime"))):
             with self.subTest(language=mode):
                 worker = Worker(WORKER, module, "identity", language=mode, num_threads=2)
                 try:
@@ -1954,7 +1957,8 @@ class ServiceTests(unittest.TestCase):
                 finally:
                     self.assertEqual(worker.close(), 0)
 
-    @unittest.skipUnless(WORKER, "provide value worker for cancellation qualification")
+    @unittest.skipUnless(WORKER and prime_built(CETTA),
+                         "provide value worker with Prime for cancellation qualification")
     def test_lost_prime_worker_publishes_nothing_and_can_restart(self):
         module = self.fixture.root / "waiting.metta"
         module.write_text("(= (wait $n) (if (== $n 0) Ready (wait $n)))\n")
@@ -2036,7 +2040,7 @@ class ServiceTests(unittest.TestCase):
         env=os.environ.copy()
         env["CETTA_SPACE_SOCKET"]=self.fixture.socket
         env.pop("CETTA_LIBRARY_ROOT",None)
-        for mode in ("he","petta","prime"):
+        for mode in languages(CETTA, ("he", "petta", "prime")):
             result=subprocess.run([str(prefix / "bin/cetta-space-client"),"--lang",mode,"--quiet",
                                    str(ROOT / "examples/space-service/client.metta")],cwd=self.fixture.root,
                                   env=env,text=True,capture_output=True,timeout=30)

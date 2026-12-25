@@ -2022,7 +2022,7 @@ static void test_overlay_query_control_handoff(void) {
         ResultSet first;result_set_init(&first);
         Atom *query=query_authority_parse(&persistent,source);
         if(hosts[host].language==CETTA_LANGUAGE_HE)
-            query=eval_read_registry_words(&registry,&persistent,query);
+            query=eval_read_registry_words(&registry,NULL,&persistent,query);
         eval_top_with_registry(&main_space,&arena,&persistent,&registry,
             query,&first);
         assert(first.len==1u);
@@ -4122,8 +4122,11 @@ static void assert_declarations_match_atoms(Space *space, Arena *scratch,
         uint32_t rebuilt_count = space_declared_types(
             &rebuilt, SPACE_TYPES_SCHEMATIC_IN_ORDER, scratch, subjects[subject], &reference);
         uint32_t found = 0u;
-        /* Independently scan the authored declarations in current atom order. */
-        for (CettaIndex i = 0u; i < space_length64(space); i++) {
+        /* Independently scan the authored declarations in current atom order,
+         * the space's own before the ones it imported. */
+        for (unsigned pass = 0u; pass < (imported ? 2u : 1u); pass++)
+        for (CettaIndex i = pass ? 0u : imported;
+             i < (pass ? imported : space_length64(space)); i++) {
             Atom *atom = space_get_at64(space, i);
             if (!atom_has_form(atom, g_builtin_syms.colon) ||
                 !atom_eq(atom->expr.elems[1], subjects[subject]))
@@ -4145,6 +4148,12 @@ static void assert_declarations_match_atoms(Space *space, Arena *scratch,
         assert(found == count && count == rebuilt_count);
         free(reference);
         free(types);
+    }
+    /* A local index belongs to local storage. The view's independent scan
+     * above, rather than a flattened index, specifies inherited answers. */
+    if (space->overlay_base) {
+        space_free(&rebuilt);
+        return;
     }
     assert(space->native.ty_idx.has_open_occurrences == rebuilt.native.ty_idx.has_open_occurrences);
     assert(space->native.ty_idx.has_non_symbol_subjects == rebuilt.native.ty_idx.has_non_symbol_subjects);

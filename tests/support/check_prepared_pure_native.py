@@ -28,12 +28,17 @@ recursion is, and each answers as its register code does.
 
 usage: check_prepared_pure_native.py CETTA [--programs N] [--seed S] [--borrowed-entry] [--scalar-slots]"""
 import argparse
+import concurrent.futures
 import os
 import random
 import subprocess
 import sys
 import tempfile
 
+# Random programs are run side by side; each is its own two processes.
+WORKERS = min(6, os.cpu_count() or 1)
+# Seconds after which a run counts as hanging; the answers decide the test.
+HANGS = 600
 EDGES = ["0", "1", "-1", "2", "7", "-13", "100",
          "3037000499", "3037000500", "-3037000500",
          "4611686018427387903", "4611686018427387904",
@@ -187,6 +192,37 @@ TIERED = [
      STEP + "!(foldl fold-step (" + " ".join(str(i) for i in range(1, 3001)) + ") 0)\n", False),
 ]
 
+# PeTTa heads whose parameters have a structure or a function for their type:
+# the call that enters such a head is checked, and its loop runs in the image.
+# The same image is entered with arguments that meet the type and that miss it.
+TYPED = [
+    ("typed-function", """(: inc (-> Number Number))
+(: flip (-> Bool Bool))
+(: app (-> Number (-> Number Number) Number Number))
+(= (inc $x) (+ $x 1))
+(= (flip $x) (not $x))
+(= (app $n $f $acc) (if (== $n 0) $acc (app (- $n 1) $f ($f $acc))))
+!(app 10000 inc 0)
+!(app 3 flip 0)
+!(app 5 inc 9223372036854775805)
+""", "10000\n9223372036854775810\n"),
+    ("typed-structure", """(: Box (-> Type Type))
+(: MkBox (-> $t (Box $t)))
+(: carry (-> Number (Box Number) (Box Number)))
+(= (carry $n $value) (if (<= $n 0) $value (carry (- $n 1) $value)))
+(: twice (-> Number (Box Number) (Box Number)))
+(= (twice $n $value) (carry $n (carry $n $value)))
+!(carry 1800 (MkBox 4))
+!(carry 1800 (MkBox True))
+!(carry 1800 (MkBox 5))
+!(carry 1800 7)
+!(carry 2 (MkBox 6))
+!(collapse (carry 3 (MkBox "text")))
+!(twice 1500 (MkBox 8))
+!(collapse (twice 1500 (MkBox False)))
+""", "(MkBox 4)\n(MkBox 5)\n(MkBox 6)\n()\n(MkBox 8)\n()\n"),
+]
+
 PICK = """(= (pick $a $b $n) (if (<= $n 0) $a (pick $b $a (- $n 1))))
 !(pick (Left (Payload A)) (Right (Payload B)) 0)
 !(pick (Left (Payload A)) (Right (Payload B)) 1)
@@ -298,12 +334,33 @@ def run(cetta, path, lang, native, extra=(), scalar_slots=None):
     if scalar_slots is not None:
         env["CETTA_PREPARED_SCALAR_SLOTS"] = str(int(scalar_slots))
     result = subprocess.run([cetta, "--lang", lang, *extra, path], env=env,
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True, timeout=HANGS)
     lowered = result.stderr.count("register code lowered to native code")
     borrowed = result.stderr.count("native: borrowed entry term")
     unboxed = sum(int(line.rsplit(" ", 1)[1]) for line in result.stderr.splitlines()
                   if line.startswith("prepared-pure register: unboxed tail steps "))
     return result.returncode, result.stdout, lowered, borrowed, unboxed
+
+
+def compare(args, work, index, lang, source):
+    """One random program natively and on its register code: a report of the
+    difference or None, and the number of native images."""
+    path = os.path.join(work, "p%d.metta" % index)
+    with open(path, "w") as handle:
+        handle.write(source)
+    native = run(args.cetta, path, lang, True)
+    reference = run(args.cetta, path, lang, False)
+    if native[:2] != reference[:2]:
+        return ("FAIL: program %d (--lang %s): the native image and the register "
+                "code differ\n%s\n--- register code\n%s--- native\n%s"
+                % (index, lang, source, reference[1], native[1])), native[2]
+    if args.scalar_slots:
+        boxed = run(args.cetta, path, lang, False, scalar_slots=False)
+        if boxed[:2] != reference[:2]:
+            return ("FAIL: program %d (--lang %s): scalar slot readback differs\n%s\n"
+                    "--- boxed\n%s--- unboxed\n%s"
+                    % (index, lang, source, boxed[1], reference[1])), native[2]
+    return None, native[2]
 
 
 def main():
@@ -319,29 +376,20 @@ def main():
     rng = random.Random(args.seed)
     lowered = {"he": 0, "petta": 0, "terms": 0}
     with tempfile.TemporaryDirectory() as work:
+        programs = []
         for index in range(args.programs):
             terms = index % 2 == 1
             source = term_program(rng) if terms else program(rng)
             lang = "petta" if not terms and index % 8 == 6 else "he"
-            path = os.path.join(work, "p%d.metta" % index)
-            with open(path, "w") as handle:
-                handle.write(source)
-            native = run(args.cetta, path, lang, True)
-            reference = run(args.cetta, path, lang, False)
-            if native[:2] != reference[:2]:
-                print("FAIL: program %d (--lang %s): the native image and the register "
-                      "code differ" % (index, lang))
-                print(source)
-                print("--- register code\n%s--- native\n%s" % (reference[1], native[1]))
-                return 1
-            if args.scalar_slots:
-                boxed = run(args.cetta, path, lang, False, scalar_slots=False)
-                if boxed[:2] != reference[:2]:
-                    print(f"FAIL: program {index} (--lang {lang}): scalar slot readback differs")
-                    print(source)
-                    print(f"--- boxed\n{boxed[1]}--- unboxed\n{reference[1]}")
+            programs.append((index, lang, source))
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            outcomes = pool.map(lambda case: compare(args, work, *case), programs)
+            for (index, lang, _), (difference, images) in zip(programs, outcomes):
+                if difference:
+                    pool.shutdown(cancel_futures=True)
+                    print(difference)
                     return 1
-            lowered["terms" if terms else lang] += native[2]
+                lowered["terms" if index % 2 == 1 else lang] += images
         for index, source in enumerate(ANSWERED):
             path = os.path.join(work, "answered%d.metta" % index)
             with open(path, "w") as handle:
@@ -349,7 +397,7 @@ def main():
             env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
                        CETTA_PREPARED_PURE_NATIVE="eager")
             result = subprocess.run([args.cetta, "--lang", "he", path], env=env,
-                                    capture_output=True, text=True, timeout=120)
+                                    capture_output=True, text=True, timeout=HANGS)
             reference = run(args.cetta, path, "he", False)
             if (result.returncode, result.stdout) != reference[:2] or \
                     "run declined" in result.stderr or \
@@ -379,13 +427,23 @@ def main():
             env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
                        CETTA_PREPARED_PURE_NATIVE="eager")
             result = subprocess.run([args.cetta, "--lang", lang, overflow_path], env=env,
-                                    capture_output=True, text=True, timeout=60)
+                                    capture_output=True, text=True, timeout=HANGS)
             if (result.returncode != 0 or result.stdout != expected_out or
                     result.stderr.count("register code lowered to native code") != 1 or
                     result.stderr.count("run declined: signed arithmetic overflowed 64-bit word") != 1 or
                     result.stderr.count("run declined") != 1):
                 print(f"FAIL: overflow per-call decline (--lang {lang})")
                 print(f"--- stdout\n{result.stdout}--- stderr\n{result.stderr}")
+                return 1
+        for name, source, answers in TYPED:
+            path = os.path.join(work, name + ".metta")
+            with open(path, "w") as handle:
+                handle.write(source)
+            native = run(args.cetta, path, "petta", True)
+            reference = run(args.cetta, path, "petta", False)
+            if native[:2] != (0, answers) or reference[:2] != (0, answers) or native[2] == 0:
+                print(f"FAIL: {name}: {native[2]} native images; expected\n{answers}"
+                      f"--- register code\n{reference[1]}--- native\n{native[1]}")
                 return 1
         for name, lang, source, expected in BORROWING:
             if not args.borrowed_entry:
@@ -441,7 +499,7 @@ def main():
                                CETTA_PREPARED_PURE_NATIVE="by-work",
                                CETTA_PREPARED_SCALAR_SLOTS="1")
                     auto = subprocess.run([args.cetta, "--lang", lang, path], env=env,
-                                          capture_output=True, text=True, timeout=120)
+                                          capture_output=True, text=True, timeout=HANGS)
                     expected = ("native: reached tail entry" if answered
                                 else "native: run declined")
                     if ((auto.returncode, auto.stdout) != reference[:2]
@@ -454,7 +512,7 @@ def main():
                         return 1
                     reference = run(args.cetta, path, lang, False, ("--fuel", "24"), False)
                     auto = subprocess.run([args.cetta, "--lang", lang, "--fuel", "24", path],
-                                          env=env, capture_output=True, text=True, timeout=120)
+                                          env=env, capture_output=True, text=True, timeout=HANGS)
                     if ((auto.returncode, auto.stdout) != reference[:2]
                             or "reached tail entry" in auto.stderr
                             or "register code lowered to native code" in auto.stderr):
@@ -472,7 +530,7 @@ def main():
             env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1")
             env.pop("CETTA_PREPARED_PURE_NATIVE", None)
             result = subprocess.run([args.cetta, "--lang", lang, path],
-                                    env=env, capture_output=True, text=True, timeout=120)
+                                    env=env, capture_output=True, text=True, timeout=HANGS)
             reference = run(args.cetta, path, lang, False)
             lowered_here = "register code lowered to native code" in result.stderr
             if (result.returncode, result.stdout) != reference[:2] or lowered_here != compiled:

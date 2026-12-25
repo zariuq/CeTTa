@@ -10,7 +10,8 @@ import subprocess
 import sys
 import tempfile
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import languages
+
 
 
 def answers(binary, dialect, work, paths):
@@ -27,6 +28,7 @@ def answers(binary, dialect, work, paths):
 
 def main():
     binary = os.path.abspath(sys.argv[1])
+    dialects = languages(binary)
     failures, checked = [], 0
     with tempfile.TemporaryDirectory(prefix="fs-size-") as work:
         with open(os.path.join(work, "empty"), "wb"):
@@ -46,7 +48,7 @@ def main():
         cases += [('"missing"', "(fs:failed fs:missing metadata"),
                   ('"dangling"', "(fs:failed fs:missing metadata"),
                   ("5", "(fs:failed fs:invalid-argument metadata")]
-        for dialect in DIALECTS:
+        for dialect in dialects:
             got = answers(binary, dialect, work, [path for path, _ in cases])
             for index, (path, want) in enumerate(cases):
                 checked += 1
@@ -56,7 +58,7 @@ def main():
                     failures.append((dialect, path, value, want))
     for dialect, path, value, want in failures[:12]:
         print(f"MISMATCH {dialect} (fs:size {path})\n  got    {value!r}\n  wanted {want!r}")
-    print(f"fs-size: {checked} cases in {len(DIALECTS)} dialects, {len(failures)} mismatches")
+    print(f"fs-size: {checked} cases in {len(dialects)} dialects, {len(failures)} mismatches")
     return 1 if failures else 0
 
 

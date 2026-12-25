@@ -1,0 +1,7 @@
+(questions 5 as-expected 5)
+(questions 17 as-expected 17)
+(questions 6 as-expected 6)
+(written-proofs true false false false false false)
+(refused nothing "error: 22:55: when needs a premise about the member")
+(refused too-early "error: 22:55: freshness reads an available name and subject at a declared sort")
+(refused no-member "error: 22:55: expected a step, path, scope, each, freshness, inhabitance, or relation premise")

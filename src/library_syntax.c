@@ -563,7 +563,6 @@ Atom *cetta_syntax_read_presented(Arena *arena, const char *name, const char *te
 
 bool cetta_syntax_module_call(CettaLibraryContext *context, struct Space *space,
         Arena *arena, Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *out) {
-    (void)space;
     if (!context || !head || head->kind != ATOM_SYMBOL) return false;
     const char *name = atom_name_cstr(head);
     Atom *value;
@@ -592,6 +591,11 @@ bool cetta_syntax_module_call(CettaLibraryContext *context, struct Space *space,
             petta_program_head_is_intrinsic(atom_symbol_current_id(arguments[0]));
         value = eval_current_language_id() == CETTA_LANGUAGE_PETTA
             ? petta_semantics_boolean_value(arena, intrinsic) : atom_bool(arena, intrinsic);
+    }
+    else if (!strcmp(name, "syntax:inert?")) {
+        bool inert = eval_value_is_inert(space, arguments[0]);
+        value = eval_current_language_id() == CETTA_LANGUAGE_PETTA
+            ? petta_semantics_boolean_value(arena, inert) : atom_bool(arena, inert);
     }
     else return false;
     *out = eval_native_interrupted() ? cetta_call_interrupted() : cetta_call_completed_value(value);

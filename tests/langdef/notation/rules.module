@@ -1,0 +1,171 @@
+-- One calculus with its rules written in its own notation, and once more with
+-- the names of its constructors.
+Module Rules {
+  Theory Calculus() {
+    Types { Expr; }
+    Terms {
+      Type . |- "Type" : Expr;
+      Pi . a:Expr, ^x.b:[Expr -> Expr] |- "(" x ":" a ")" "->" b : Expr;
+      Lam . a:Expr, ^x.b:[Expr -> Expr] |- "fun" x ":" a "=>" b : Expr;
+      App . f:Expr, a:Expr |- f a : Expr;
+      priorities left App > Pi;
+    }
+    Judgments { typed(Expr, Expr); equal(Expr, Expr); }
+  }
+  Theory Written() {
+    Calculus()
+    Rewrites {
+      Beta . A:Expr, b:Expr -> Expr, a:Expr |- (fun x : A => ?b[x]) a ~> ?b[a];
+      InHead . f:Expr, g:Expr, a:Expr | f ~> g |- f a ~> g a;
+    }
+    Inferences {
+      typed ::= _ "in" _;
+      equal ::= _ ≡ _;
+      Same . a:Expr |- a ≡ a;
+      Product . A:Expr, B:Expr -> Expr |
+        A in Type, fresh x:Expr with x in A in { ?B[x] in Type }
+        |- (x : A) -> ?B[x] in Type;
+      Function . A:Expr, B:Expr -> Expr, b:Expr -> Expr |
+        A in Type, fresh x:Expr with x in A in { ?b[x] in ?B[x] }
+        |- fun x : A => ?b[x] in (x : A) -> ?B[x];
+      Call . A:Expr, B:Expr -> Expr, f:Expr, a:Expr |
+        f in (x : A) -> ?B[x], a in A |- f a in ?B[a];
+      Converted . a:Expr, A:Expr, B:Expr | a in A, A ≡ B |- a in B;
+    }
+  }
+  Theory Spelled() {
+    Calculus()
+    Rewrites {
+      Beta . A:Expr, b:Expr -> Expr, a:Expr |- "App"("Lam"(A, ^x.?b[x]), a) ~> ?b[a];
+      InHead . f:Expr, g:Expr, a:Expr | f ~> g |- "App"(f, a) ~> "App"(g, a);
+    }
+    Inferences {
+      Same . a:Expr |- equal(a, a);
+      Product . A:Expr, B:Expr -> Expr |
+        typed(A, "Type"), fresh x:Expr with typed(x, A) in { typed(?B[x], "Type") }
+        |- typed("Pi"(A, ^x.?B[x]), "Type");
+      Function . A:Expr, B:Expr -> Expr, b:Expr -> Expr |
+        typed(A, "Type"), fresh x:Expr with typed(x, A) in { typed(?b[x], ?B[x]) }
+        |- typed("Lam"(A, ^x.?b[x]), "Pi"(A, ^x.?B[x]));
+      Call . A:Expr, B:Expr -> Expr, f:Expr, a:Expr |
+        typed(f, "Pi"(A, ^x.?B[x])), typed(a, A) |- typed("App"(f, a), ?B[a]);
+      Converted . a:Expr, A:Expr, B:Expr | typed(a, A), equal(A, B) |- typed(a, B);
+    }
+  }
+  -- Nothing says which of the two operators of this rule is the outer one.
+  Theory Negated() {
+    Calculus()
+    Terms { Not . a:Expr |- "not" a : Expr; }
+    Rewrites { Through . f:Expr, a:Expr |- not f a ~> f (not a); }
+  }
+  -- The function has no body.
+  Theory Unfinished() {
+    Calculus()
+    Rewrites { NoBody . A:Expr |- fun x : A ~> A; }
+  }
+  -- A variable that has the sort of a body is this body, its binder is left out.
+  Theory Bodies() {
+    Types { Name; Term; }
+    Terms {
+      Var . n:Name |- "$" n : Term;
+      Lam . ^x.p:[Name -> Term] |- "lam" p : Term;
+      App . f:Term, n:Name |- f "@" n : Term;
+      priorities left Lam > left App;
+    }
+    Rewrites {
+      Beta . p:Term, n:Name |- lam p @ n ~> (subst p n);
+      Named . p:Name -> Term, n:Name |- lam (x. ?p[x]) @ n ~> ?p[n];
+    }
+  }
+  Theory NoBodies() { Bodies() Rewrites { Wrong . m:Name, n:Name |- lam m @ n ~> $ n; } }
+  Theory WrongSort() {
+    Types { Number; Text; }
+    Terms {
+      One . |- "one" : Number;
+      Word . |- "word" : Text;
+      Size . a:Text |- "#" a : Number;
+    }
+    Rewrites {
+      -- This rule is right.
+      Short . |- # word ~> one;
+      -- A number is no text.
+      Wrong . n:Number |- # n ~> one;
+    }
+  }
+  -- What the notation has no words for is written as the format writes it.
+  Theory Formal() {
+    Types { Number; Text; }
+    Terms {
+      One . |- "one" : Number;
+      Word . |- "word" : Text;
+      Size . a:Text |- "#" a : Number;
+      Twice . a:Number |- "two" a : Number;
+    }
+    Rewrites {
+      -- Variables without names: the first of the two sorts is that of #0.
+      Under . n:Number | scopedStep([Text, Number], Number, "Size"(#0), #1) |- "Twice"(n) ~> n;
+      -- A constructor that another theory will have
+      Later . n:Number |- "Twice"(n) ~> "Third"(n, "Word");
+      -- Here the notation has words for every term.
+      Above . n:Number, m:Number | scopedStep([Text], Number, "Twice"(n), m) |- "Twice"(n) ~> m;
+      -- A name that is no word, before a rule without variables
+      "to-none" . |- "Twice"("None"()) ~> "None"();
+    }
+  }
+  -- Each rule of a block is in the notation or in the format, not in both at once.
+  Theory Mixed() {
+    Formal()
+    Rewrites {
+      Half . n:Number |- two n ~> n;
+      Third . n:Number |- "Twice"(n) ~> "Third"(n, "Word");
+    }
+  }
+  Theory MixedUp() {
+    Formal()
+    Rewrites { Third . n:Number |- two n ~> "Third"(n, "Word"); }
+  }
+  -- A sort can depend on a variable, and ^[i, v].p binds v in the scope of i.
+  Theory Families() {
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      Tagged parameters () indices (n : Nat) : Type { Tag (n : Nat) : Tagged n; }
+    }
+    Judgments { nested[f : [i : Nat, v : Tagged i] Tagged i]; }
+    Inferences {
+      Both . |- nested(^[i, v].v);
+      Second[n : Nat, t : Tagged n] | nested(^i.^v."Tag"(i)) |- nested(^i.^v.v);
+    }
+  }
+  -- A bare collection in a rule stands for a constructor that its own theory has.
+  Theory Boxes() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      Box . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item;
+    }
+    Rewrites { Change . r:HashBag(Item) |- {"A", ...r} ~> {"B", ...r}; }
+  }
+  Theory MoreBoxes() {
+    Boxes()
+    Terms { Crate . xs:HashBag(Item) |- "<<" xs sep(",") ">>" : Item ![bare]; }
+    Rewrites { Merge . r:HashBag(Item) |- {"A", "A", ...r} ~> {"B", ...r}; }
+  }
+  -- On both sides it stands for the one that is marked, not for one of another sort.
+  Theory Pools() {
+    Types { Item; Choices; }
+    Terms {
+      A . |- "a" : Item;
+      Pool . xs:HashSet(Item) |- "<" xs sep(",") ">" : Item ![bare];
+      Data . xs:HashSet(Item) |- "choices" "{" xs sep(",") "}" : Choices;
+    }
+    Rewrites { Part : if P ~> Q then #{P, ...rest} ~> #{Q, ...rest}; }
+  }
+  -- With two that are marked it stands for both, and stays a collection.
+  Theory TwoPools() {
+    Pools()
+    Terms { Lake . xs:HashSet(Item) |- "<<" xs sep(",") ">>" : Item ![bare]; }
+    Rewrites { Fill . |- "A" ~> #{"A"}; }
+  }
+  theory Calculus()
+}

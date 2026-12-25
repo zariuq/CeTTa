@@ -10,8 +10,8 @@ typedef struct { TcSortEntry *entry; size_t count, capacity; } TcInferredScope;
 
 /* A value has a checked sort only after every field checked in this replay. */
 typedef struct TcFormationTable {
-    TcTerm *sort;
-    size_t count;
+    struct TcTermMemo *sort;
+    size_t count; /* a term made later is checked at each occurrence */
     const ProgramView *question;
     TcTerm *atoms;
 } TcFormationTable;
@@ -71,8 +71,11 @@ TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTer
 TcDecision tc_goal_scope(TcTerms *terms, const ProgramView *program, TcGoal goal,
                          TcInferredScope *opened, uint64_t *remaining);
 TcTerm tc_free_name(const TcTerms *terms, TcTerm value);
-TcDecision tc_open_reflexivity(TcTerms *terms, const ProgramView *program, TcGoal goal,
-                               TcOpenScope scope, uint64_t *remaining);
+/* A parameter of a schematic question, a free name of a collection sort,
+ * or an application of one. */
+bool tc_unknown_value(const TcTerms *terms, const ProgramView *program, TcTerm value);
+/* The sort of such a value, and zero for any other one. */
+TcTerm tc_unknown_sort(TcTerms *terms, const ProgramView *program, TcTerm value);
 TcDecision tc_fresh_in(TcTerms *terms, const ProgramView *program, TcTerm name, bool literal, TcTerm value,
                         TcTerm sort, TcOpenScope scope, uint64_t *remaining);
 TcDecision tc_check_contextual_templates(TcTerms *terms, const ProgramView *program, uint32_t *bad_rule);

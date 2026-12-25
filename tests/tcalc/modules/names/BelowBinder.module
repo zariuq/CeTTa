@@ -1,0 +1,21 @@
+-- A bare name below a binder of a side can use that binder, also when the
+-- other side does not use the name.
+Module BelowBinder {
+  Theory Words() {
+    Types { T; }
+    Terms { "A" . |- "a" : T; "Lam" . ^x.b:[T -> T] |- "lam" b : T; }
+  }
+  Theory StepUndeclared() { Words() Rewrites { "Go" . |- "A"() ~> "Lam"(^x.y); } }
+  Theory StepDeclared() { Words() Rewrites { "Go" . y:T |- "A"() ~> "Lam"(^x.y); } }
+  Theory StepFunction() { Words() Rewrites { "Go" . f:T -> T |- "A"() ~> "Lam"(^x.?f[x]); } }
+  Theory StepRootToo() {
+    Words()
+    Terms { "Pair" . x:T, y:T |- "pair" x y : T; }
+    Rewrites { "Go" . y:T |- "A"() ~> "Pair"(y,"Lam"(^x.y)); }
+  }
+  Theory LawUndeclared() { Words() Equations { "Go" . |- "A"() = "Lam"(^x.y); } }
+  Theory LawDeclared() { Words() Equations { "Go" . y:T |- "A"() = "Lam"(^x.y); } }
+  Theory LawBack() { Words() Equations { "Go" . y:T |- "Lam"(^x.y) = "A"(); } }
+  Theory StepBack() { Words() Rewrites { "Go" . y:T |- "Lam"(^x.y) ~> "A"(); } }
+  theory Words()
+}

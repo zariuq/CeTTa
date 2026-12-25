@@ -16,6 +16,12 @@ sha256sum "$source" "$compiler" "$runtime" \
     tests/langdef/bnf/plain_bnf_graph_discovery_v1.metta \
     tests/langdef/bnf/plain_bnf_graph_discovery_v1.expected \
     tests/support/check_plain_bnf_discovery_mutations_v1.sh > "$evidence/inputs.sha256"
+# The command answers no: a match, or an error, ends the script.
+assert_absent() {
+    status=0
+    "$@" || status=$?
+    test "$status" -eq 1
+}
 # Mutate authored source and regenerate. Never patch emitted MeTTa.
 sed 's/BNFDiscoveryProductiveV1 ?ranked ?reverse ?lexicals ?productiveIndex/BNFDiscoveryProductiveV1 ?ranked BNFGraphTrieEmptyV1 ?lexicals ?productiveIndex/' \
     "$source" > "$evidence/missing-reverse.source.metta"
@@ -34,7 +40,7 @@ for input in experiments/gslt2parse_foundation/presentations/shared/ground_relat
     sha256sum "$input" >> "$evidence/inputs.sha256"
 done
 for mutation in missing-reverse wrong-round lost-siblings; do
-    ! cmp -s "$source" "$evidence/$mutation.source.metta"
+    assert_absent cmp -s "$source" "$evidence/$mutation.source.metta"
     "$compiler" petta-direct "$@" --source "$evidence/$mutation.source.metta" \
         --closed-entry-mode BNFValidateGrammarV1:10 \
         --closed-entry-mode BNFAnalyzeDocumentV1:1110 \
@@ -46,9 +52,9 @@ for mutation in missing-reverse wrong-round lost-siblings; do
         "$evidence/$mutation.program.metta" tests/langdef/bnf/plain_bnf_graph_discovery_v1.metta \
         > "$evidence/$mutation.out" 2> "$evidence/$mutation.stderr"
     test ! -s "$evidence/$mutation.stderr"
-    ! cmp -s tests/langdef/bnf/plain_bnf_graph_discovery_v1.expected "$evidence/$mutation.out"
+    assert_absent cmp -s tests/langdef/bnf/plain_bnf_graph_discovery_v1.expected "$evidence/$mutation.out"
     rg -q '^[(]GraphDiscoveryDifference ' "$evidence/$mutation.out"
-    ! rg -q '^[(](Error|GraphDiscoveryReadRefused|GraphDiscoveryInputRefused|GraphDiscoveryDeclarationRefused)' "$evidence/$mutation.out"
+    assert_absent rg -q '^[(](Error|GraphDiscoveryReadRefused|GraphDiscoveryInputRefused|GraphDiscoveryDeclarationRefused)' "$evidence/$mutation.out"
 done
 sha256sum -c "$evidence/inputs.sha256" > "$evidence/inputs-after.txt"
 printf '(PlainBnfDiscoveryMutationsV1Summary 3 0)\n'

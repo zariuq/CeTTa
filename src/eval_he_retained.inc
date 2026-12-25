@@ -8,6 +8,7 @@ typedef struct {
     EvalGcRegionGuard region;
     OutcomeSet output;
     CettaCount consumed;
+    CettaReadPath reads; /* what it had read when it last paused */
     Space *space;
     Atom *source;
     int fuel;
@@ -103,6 +104,8 @@ static CettaOwnedExecutionStep he_retained_next(HeRetainedExecution *work,
     HeRetainedScope scope;
     he_retained_enter(work, &scope);
     uint64_t count = 0u;
+    if (work->started)
+        eval_reads_go(work->reads);
     if (!work->started && allowance) {
         work->driver.gc_anchor = eval_gc_region_enter(&work->region, &work->heap);
         he_value_index_open(&work->heap);
@@ -115,6 +118,7 @@ static CettaOwnedExecutionStep he_retained_next(HeRetainedExecution *work,
         he_canonical_advance(&work->driver);
         count++;
     }
+    work->reads = eval_reads_place();
     CettaOwnedExecutionStep step;
     Atom *raised = petta_eval_take_raise();
     if (raised) {
@@ -130,6 +134,7 @@ static CettaOwnedExecutionStep he_retained_next(HeRetainedExecution *work,
         step = CETTA_OWNED_EXECUTION_INTERRUPTED;
     } else if (work->consumed < work->output.len) {
         Outcome *item = &work->output.items[work->consumed++];
+        eval_take_answer(item);
         Atom *value = outcome_atom_materialize(&work->heap, item);
         value = value ? atom_deep_copy(arena, value) : NULL;
         if (!value) {

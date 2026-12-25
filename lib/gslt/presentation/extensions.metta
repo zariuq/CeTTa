@@ -67,21 +67,21 @@
 (= (gslt:base-params-of $element LNil) True)
 (= (gslt:base-params-of $element (LCons $p $ps))
    (case $p (((psimple $n (tbase $s)) (if (== $s $element) (gslt:base-params-of $element $ps) False)) ($o False))))
-; how the old constructor's arguments become the new one's: (byname OLD NEW), (collect KIND) or none
+; how the old constructor's arguments become the new one's: (byname OLD NEW), (gathered KIND) or none
 (= (gslt:argument-map (grule $l1 $c1 $p1 $a1 $r1) (grule $l2 $c2 $p2 $a2 $r2))
    (if (gslt:named-arguments (grule $l1 $c1 $p1 $a1 $r1) (grule $l2 $c2 $p2 $a2 $r2))
        (byname (gslt:param-names $p1) (gslt:param-names $p2))
        (case $p2
          (((LCons (psimple $n (tcoll $kind (tbase $element))) LNil)
-           (if (gslt:base-params-of $element $p1) (collect $kind) none))
+           (if (gslt:base-params-of $element $p1) (gathered $kind) none))
           ($o none)))))
 ; A permutation consumes the full source tuple. Packing applies to a
 ; binary operation whose two operands become collection members.
 (= (gslt:fits-arguments (byname $before $after) $args) (== (gslt:length $args) (gslt:length $before)))
-(= (gslt:fits-arguments (collect $kind) $args) (== (gslt:length $args) 2))
+(= (gslt:fits-arguments (gathered $kind) $args) (== (gslt:length $args) 2))
 ; A compiled route also records how the receiving program prints the
 ; collection. Declaration images retain the algebra regardless of notation.
-(= (gslt:fits-arguments (collect $kind $shape) $args) (gslt:fits-arguments (collect $kind) $args))
+(= (gslt:fits-arguments (gathered $kind $shape) $args) (gslt:fits-arguments (gathered $kind) $args))
 ; At a declaration site the sequence of members is one collection field.
 (= (gslt:fits-arguments (members $shape) $args) (== (gslt:length $args) 1))
 (= (gslt:arguments-by-name $old $args LNil) LNil)
@@ -93,8 +93,8 @@
    (case $map
      (((byname $old $new) (gslt:arguments-by-name $old $args $new))
       ((members $shape) $args)
-      ((collect $kind $shape) (gslt:map-arguments (collect $kind) $args))
-      ((collect $kind) (LCons (coll $kind $args none) LNil)))))
+      ((gathered $kind $shape) (gslt:map-arguments (gathered $kind) $args))
+      ((gathered $kind) (LCons (coll $kind $args none) LNil)))))
 (= (gslt:bare-params (grule $l $c $p $a bare)) $p)
 (= (gslt:bare-params (grule $l $c $p $a wrapped)) LNil)
 (= (gslt:uses-bare-collection $rule)
@@ -348,7 +348,16 @@
    (case (gslt:bad-in $items)
      (((some $bad) $bad)
       (none (gslt:check-items $items)))))
-(= (gslt:apply-replacement (gvalue $i $e $o $b $d) (replacement $old $new))
+; A re-spelled constructor keeps its introduction, and with it its place in
+; the order of operators. Its notation is that of the new spelling.
+(= (gslt:rewrite-notation $origin $notation LNil)
+   (case $notation (((some $items) (LCons ($origin $items) LNil)) (none LNil))))
+(= (gslt:rewrite-notation $origin $notation (LCons ($o $items) $rest))
+   (if (== $o $origin) (gslt:rewrite-notation $origin $notation $rest)
+       (LCons ($o $items) (gslt:rewrite-notation $origin $notation $rest))))
+(= (gslt:respell (Notation $marked $sites $written $order) $origin $notation)
+   (Notation $marked $sites (gslt:rewrite-notation $origin $notation $written) $order))
+(= (gslt:apply-replacement (gvalue $i $e $o $b $d) (replacement $old $new $notation))
    (case (gslt:find-term-item $old $i)
      (((some (item $origin $lab (dterm $oldRule)))
        (case (gslt:argument-map $oldRule $new)
@@ -364,7 +373,7 @@
                               (if (and (== (gslt:length (gslt:rule-params $oldRule)) 2)
                                        (not (gslt:is-none (gslt:collection-parameter-kind $new))))
                                   (LCons $origin $b) $b)
-                              $d)))
+                              (gslt:respell $d $origin $notation))))
                        ($bad $bad))))
                    ($bad $bad))))))))
       ($none (gslt:bad "a replacement of a constructor the theory does not declare" $old)))))

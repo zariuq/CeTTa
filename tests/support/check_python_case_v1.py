@@ -13,6 +13,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from engine_features import languages
+
 VERSION = "15.0.0"
 METHODS = {"str:python-casefold": str.casefold, "str:python-upper": str.upper, "str:python-repr": repr}
 IMPORTS = "!(import! &self (library str))\n!(import! &self (library fs))\n"
@@ -65,7 +67,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         source, target = Path(directory, "source"), Path(directory, "target")
         for native, method in METHODS.items():
-            for dialect, text in [("petta", every)] + [(d, "\n".join(texts)) for d in ("petta", "he", "prime")]:
+            for dialect, text in [("petta", every)] + [(d, "\n".join(texts)) for d in languages(binary)]:
                 source.write_bytes(text.encode("utf-8", "surrogatepass"))
                 got, want = mapped_file(binary, dialect, native, source, target), method(text)
                 checks += 1

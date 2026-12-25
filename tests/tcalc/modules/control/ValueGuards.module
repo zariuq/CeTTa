@@ -8,6 +8,7 @@ Module ValueGuards {
       "ValueOf_Exp" . |- "reserved" : Exp;
       "ValueHolds" . |- "reserved-holds" : ValueJudgment;
       "Three" . x:Exp, y:Exp, z:Exp |- x y z : Exp;
+      priorities left Three;
     }
     Rewrites { Pulse : "Tick" ~> "A"; }
   }

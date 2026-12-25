@@ -185,7 +185,9 @@ scoped substitution.
 that a singleton is its member and that `Zero` is the empty bag. A selected
 member can then be a sub-bag. With `(context bag each)` these sub-bags are
 also places for rewriting. The same declarations on `vec` keep the order of
-its members and use contiguous sub-vectors as places.
+its members and use contiguous sub-vectors as places. A unit without
+`flatten` is still no member, so a variable of the pattern can take one
+member, or no member and be the unit.
 
 Two flattening operations can share a sort. If `D` erases its singleton
 wrapper, `D(C(A,B))` can match the part `C(A,B)` of `C(A,B,K)`.
@@ -283,6 +285,14 @@ name. The same premise suffices under an ordinary constructor such as
 Parameters leave the one-based numbering of premises unchanged. Supply
 the same parameter list and premises when replaying the proof.
 The result is a `conditional-proof-reading` at that premise context.
+
+A parameter can also stand for a collection, as a whole field
+`((Free (HashBag "T")) "xs")` or as the rest of a written one,
+`((HashBag "T") ("A") (@rest ((Free (HashBag "T")) "xs")))`. The question
+asks for every value of it. `proved` means that the claim holds for each
+value, `refused` that it fails for some value. Otherwise the answer is
+`unfinished`. A free name of a collection sort is read in the same way in
+a question without parameters.
 
 `(check-proof CLAIM)` returns the replay verdict. The witness of a claim
 can be a native application `(@apply (p. WITNESS) ARGUMENT)` with several
@@ -736,15 +746,38 @@ records `(inhabitant TERM)` in the same scope as the premise. A binder
 can supply a value under its body. A proof cannot declare a new free
 name by mentioning it in an intermediate term.
 
+A parameter that only the result of a rewrite names stands for every
+value of its sort. In the following theory `Next(x)` steps to each term
+of sort `T`, and to a free name if the question contains it.
+
+```text
+Rewrites { Choose . x:T, w:T |- (Next x) ~> w; }
+```
+
+The compiler emits `(inhabited SORT TERM)` with the variable `w` as its
+term, and the proof cites the value as `(inhabitant TERM)`. If `T` has no
+values, the rule never fires. A claim about one step says what the step
+makes, and the search compares this with the result of the rule first. So
+a rule `Go ~> Wrap(w)` proves `Go ~> Wrap(Ok)` with `Ok` for `w`, refuses
+`Go ~> Ok`, and asks each further premise with the value already known.
+This also holds for a step inside a term or below a binder. Where the
+comparison does not settle the value, the search first proposes the parts
+of a requested result, then the terms of the grammar in rounds. This is so
+if the rule puts `w` into a collection, or applies a function it asks for
+to anything but a bound name, and also in a path of several steps and in a
+theory with equations. The search does not claim to have tried every value
+there, so the absence of a path through such a rule and a statement about
+all successors of `Next(x)` remain undecided.
+
 A theory map carries each remaining obligation with its sort. For example,
 if a rewrite requires values of `V` and `H`, a later declaration of a
 constant of sort `V` leaves only the proof for `H`. Its citation still
 refers to the second premise of the source. A source proof cannot use a
 constant introduced in the receiving language.
 
-To produce alternatives for a result variable, bind it in a premise.
+To allow only some values of a result variable, bind it in a premise.
 For example, the following declarations allow both `A` and `B` as results
-of `Next(x)`.
+of `Next(x)`, and nothing else.
 
 ```text
 Judgments { value() -> (T); }
@@ -754,8 +787,7 @@ Rewrites { Choose . x:T, w:T | value(w) |- (Next x) ~> w; }
 
 All occurrences of `w` in one result share that answer. Returning
 `Both(w,w)` produces the two equal pairs. Under a binder, the supplied
-value keeps its original scope. Writing just `w:T` in the rule context
-does not request the enumeration of `T`.
+value keeps its original scope.
 
 A quoted constructor label such as `"Ready"` names an operation. Its
 nullary term is `("Ready")`. Search enumerates that application once.
@@ -920,7 +952,21 @@ endpoint sorts. An authored inference can ask for reachability with
 bound to each member. The carrier may also be `(HashSet T)` or `(Vec T)`.
 Each member starts from the same assignment. Its proof stays in the
 ordered `(each-proof ...)` witness and its new bindings stay local.
-The source spelling is `forAll(items, x, PREMISE)`.
+`(each (HashBag T) $items (x. (when PREMISE ...)))` asks several things
+about each member. A value that one premise finds is known to the ones
+after it, and the evidence of a member is `(premises PROOF ...)`.
+The source spelling is `forAll(items, x, PREMISE)`. A name that stands
+only in the premise of one such test has a value for each member. A name
+that also stands in a side of the rule or in another premise has one
+value for all members. For example, `forAll(xs, x, x ~> y)` lets each
+member step to a term of its own. If the result of the rule contains `y`
+too, all members step to the same term. A declaration of `y` changes
+neither reading, and both hold under binders. If nothing but the members
+could supply a common value, the compiled rule asks for one before it
+tests them. A search that finds none then ends as unfinished, because it
+cannot have tried every value. A name that stands only in the test
+`n # x` of each member has a value for each member too, and the compiled
+test of the member asks for it.
 
 `(fresh T NAME TERM)` checks whether `TERM` is independent of `NAME`.
 A name may be a `((Free S) NAME)` value or a variable in the current
@@ -928,6 +974,64 @@ scope. Opened variables are distinguished by their binders, so a second
 binder with the same spelling cannot cause a clash. To fix a free name in
 the declaration, write `(literal-name NAME)`. The source notation is
 `name # term`. Replay checks freshness after instantiation.
+
+A module can write `n # "Pair"(x, y)` where nothing else in the rule uses
+`y`. The premise then says that `n` is absent from `x` and from some
+value of `y`. Names can be changed, so a sort with any value has one
+without `n`. The compiled test therefore reads the pair with an arbitrary
+new name in place of `y`, and a last premise asks for a value of its
+sort. On the left of `#`, a name that is neither declared nor used
+elsewhere in the rule is the free name with that spelling. The name of a
+binder around a variable of the term takes this binder away from the
+variable. So the rule `Eta . | x # f |- "Lam"(^x."App"(f, x)) ~> f;`
+only applies if `f` does not contain `x`. Any other name there ranges
+over the names of its sort. If nothing else supplies its value, a premise
+in front of the test asks for one.
+
+A name that stands below binders is a function of them. Premises give it
+places as well as the sides: the answer of a step on a body stands below
+the binders of that body, and so do the names in a test of the members of
+a body. The place with the fewest binders decides on which of them the
+name depends, without those that a freshness test takes away. For
+example, the premise `p ~> q` of `"Lam"(^x.p) ~> "Lam"(^x.q)` can lead to
+a `q` that contains `x`. With `x # q` as a second premise it cannot. At
+the other places the binders with the same names supply the arguments, and
+a field without a name for its binder takes the one at the same distance
+from the root of the rule. If they do not supply every argument, the rule
+is refused. A name with a value for each member of a body cannot leave
+out a binder of that body.
+
+In a premise about a body the name of a binder means that binder. So the
+rule `Go . p:Term | p ~> "Var"(w) |- "Lam"(^w.p) ~> "Ok"();` asks for a
+step to the variable of the body itself. A name that the rule declares is
+always the parameter, and outside of the binder `w` is another name.
+
+`(subst ^x.p a)` is `p` with `a` for `x`, and the name `x` tells which
+argument of `p` that is. So the result
+`"Two"(^a.^b.(subst (subst ^y.^x.p a) b))` of `"Two"(^x.^y.p)` exchanges
+the two arguments of `p`. A freshness test cannot take away a binder that
+gets a value in this way.
+
+The premises of a rule in a module hold together, so the order in which
+they are written has no meaning. The compiler puts each premise after
+those that supply the values it reads, and it starts a step from a known
+term if there is one. Premises that do not depend on each other keep
+their written order. A witness lists the proofs in the compiled order.
+
+A rule of a module can use a name without declaring it. The name takes
+its sort from the field of a constructor or the argument of a call where
+it stands, in a side or in a premise. The end of a step and the whole
+subject of a freshness test give no sort. If only ends of steps contain
+the name, as `s` in `forAll(cs, c, c ~> s)`, the rule has a reading at
+each sort. A name that is a whole side of a rewrite and stands in no such
+step takes the sort of the other side. If both sides are such names, the
+rewrite has a reading at each sort. An equation `x = x` has one at each
+sort too, while `x = y` needs a declaration or a position that gives a
+sort. A collection that only the tests of its members contain needs a
+declaration as well, because it could be a bag, a set or a vector. The
+rest of a collection can stand in one side of an equation, as in
+`"Zero"() = "Sum"({"Zero"(), ...us})`. The result of a rewrite cannot
+name a rest that nothing else supplies.
 
 For a fixed telescope such as `^[x,y].body:[Key -> Key -> Expr]`,
 the binder names belong to the two successive arrows. For a variadic
@@ -2825,13 +2929,17 @@ image for the structural bag and another for a named collection.
 Transport uses the instance selected by source replay. The endpoints
 alone can coincide even when the premise uses a different collection.
 
-For each reading, a map can also select the witnesses for its final
-`inhabited` premises. The map keeps the authored calls in their original
-order. It compares the resulting declaration with the receiver, including
+The receiving declaration can use other names, one for one, and it can
+have fewer premises, another order of them, or one of them twice. For
+each of its premises the map selects a premise of the source and takes
+the proof of that premise from the checked source step. It compares the
+declaration with the selected premises with the receiver, including
 the sort at each position. For instance, source domains `V, V, H` with
 values `a, b, c` supply `a, c, b, a` for `V, H, V, V`. The two available
-values of `V` are used in order before the first is reused. A demand for
-a different domain needs its own justification.
+values of `V` are used in order before the first is reused. A premise
+that the source does not have needs its own justification. For example,
+a rule in which all members step to one common term is no image of the
+rule in which each member steps to a term of its own.
 
 Each premise carries its checked witness to the corresponding receiving
 port. Suppose a map sends `A → B` to `A → Mid → B`. A rule with the
@@ -4255,6 +4363,110 @@ under them determine their own, and a variable that only an operation holds has 
 reads no rule's sorts, so the program of such a module is that of its rules, and a language with
 equations would read them through the typing below. A sort no constructor forms (a family the block
 does not declare, `List`, `Vector`, `Answer`) has atoms.
+
+### A language's own notation
+
+The `Terms` of a page say how its constructors are written, and a program can
+read and write the terms of the language that way. `guide.module` in
+`tests/langdef/notation/` has this theory, and a second one, `Unordered`,
+with `+` and `*` and no order between them:
+
+```text
+Theory Calculus() {
+  Types { Term; }
+  Terms {
+    One . |- "1" : Term;
+    Add . a:Term, b:Term |- a "+" b : Term;
+    Mul . a:Term, b:Term |- a "*" b : Term;
+    Call . f:Term, a:Term |- f "(" a ")" : Term;
+    Fun . ^x.b:[Term -> Term] |- "fun" x "=>" b : Term;
+    priorities left Call > left Mul > left Add > Fun;
+  }
+  Rewrites { Beta . b:Term -> Term, a:Term |- (fun x => ?b[x])(a) ~> ?b[a]; }
+}
+```
+
+The program `guide.metta` beside it, which `make test-language-notation` runs,
+reads, prints and matches texts of both:
+
+```lisp
+!(import! &self (library lang))
+!(lang:use calc "tests/langdef/notation/guide.module" "Calculus")
+
+; A text as a term, and a term as a text
+!(println! (a-term (lang:parse calc "1 + 1 * 1")))
+!(println! (a-text (lang:repr calc ("Mul" ("Add" ("One") ("One")) ("One")))))
+
+; Texts as patterns and templates: $a is a variable of the program, and $b[x] is the whole abstraction x. b.
+(= (twice calc#"$a"#) calc#"$a + $a"#)
+(= (called calc#"fun x => $b[x]"# $a) calc#"(fun x => $b[x])($a)"#)
+!(println! (a-sum (lang:repr calc (twice calc#"1 * 1"#))))
+!(println! (a-call (lang:repr calc (called calc#"fun y => y * y"# calc#"1 + 1"#))))
+
+; What cannot be read, or can be read in two ways, is refused.
+!(println! (no-term (lang:parse calc "1 + * 1")))
+!(lang:use loose "tests/langdef/notation/guide.module" "Unordered")
+!(println! (without-an-order (lang:parse loose "1 + 1 * 1")))
+!(println! (with-brackets (lang:parse loose "1 + (1 * 1)")))
+```
+
+It prints:
+
+```text
+(a-term ("Add" ("One") ("Mul" ("One") ("One"))))
+(a-text "(1 + 1) * 1")
+(a-sum "1 * 1 + 1 * 1")
+(a-call "(fun y => y * y)(1 + 1)")
+(no-term (LangTextRefusedV1 "line 1, column 5: \"*\" stands where a name, \"(\", \"fun\", \"?\", \"...\" or \"1\" can follow"))
+(without-an-order (LangTextRefusedV1 "the text has two readings, (1 + 1) * 1 and 1 + (1 * 1)"))
+(with-brackets ("Add" ("One") ("Mul" ("One") ("One"))))
+```
+
+**Reading.** An operator takes an operand only where a term of its sort can
+stand. If two operators could take the same operand, the `priorities` line
+decides: `>` goes from the tightest to the loosest, and `left` or `right`
+says from which side operators of one group are taken together. Without an
+order for the two, both ways count, and a text with two readings is refused.
+Several lines add up, a theory can order the constructors of the theories it
+joins, and lines that contradict each other are refused. An operator limits
+an operand only on a side where this one is open, so `1 + fun x => x` needs
+no brackets. The body of a binder goes on to the end of its row.
+
+**Lists.** `xs sep(",")` is a list of any length. At the end of an operator
+no word closes it: it goes on wherever its separator follows, until an outer
+operator takes its operator, and of several such lists the one that began
+last goes on. An operator that is itself written with the separator of a list
+around it stands in brackets there.
+
+**Names.** A name that is bound or declared is this variable, even where a
+constructor without arguments is written like it. Any other word of the
+notation stands for itself wherever the text can go on with it, and is a name
+elsewhere. `«fun»` is always a name, and a name that is no identifier, such as
+`«x-1»`, is written so. `"Add"(1, x)`, a constructor with its arguments, is a
+text in every notation. The printer uses it where the notation has no text of
+its own for a term, for instance if two constructors are written alike.
+
+**Texts in a program.** `calc#"..."#` is its term where it stands, in a fact,
+a pattern or a template. `$a` in it is a variable of the program, `#$a` if the
+notation writes a `$` itself, and stands for a term in which no variable
+bound around it occurs. `$b[x]` may use `x`; right behind the binder,
+`x => $b[x]`, it is the whole abstraction. `...$rest` are the other members of
+a collection. These texts are read in the `extended` profile; `lang:parse` and
+`lang:repr`, which take strings, work in every profile. `lang:show` writes the
+terms in any other data as texts.
+
+**Rules.** Equations, rewrites and inferences can be written in the notation,
+as `Beta` is, or with the names of the constructors,
+`"Call"("Fun"(^x.?b[x]), a) ~> ?b[a]`, each rule in one of the two ways. In the
+second one a name that nothing declares is a variable, unless a constructor
+without arguments has this name. In an `Inferences` block a line
+`typed ::= _ "in" _;` gives a judgment its notation.
+
+**Refusals.** A text that is no term is refused with its line and column and
+with what can stand there, a text with two readings with both of them.
+`lang:repr` reads back what it writes, so a printed text is a text of this
+term, up to the names of its bound variables. A term without a text, such as
+one with a free name that contains `»`, is refused too.
 
 ### The clauses
 

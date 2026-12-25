@@ -1,0 +1,23 @@
+# What the corpus has to refuse: page, theory, rule, reason. Without a rule it is the whole theory, and the theory has no
+# name if its page has one entry. A rule is refused if a constructor of its page is written like a bare collection of it,
+# or if the collection stands for several constructors, which no notation says.
+gslt/module/MeTTaToMegalodon.module	ComposeOver		a theory applied to another number of arguments than it takes
+tests/langdef/notation/mixed_names.module	Undeclared		a rule has two readings
+tests/langdef/notation/unclosed.module			the module does not parse
+tests/tcalc/collection_alternatives.module	Choices	Remainder	a collection that stands for several constructors
+tests/tcalc/collection_alternatives.module	Choices	Select	a collection that stands for several constructors
+tests/tcalc/collection_alternatives.module	Choices	Under	a collection that stands for several constructors
+tests/tcalc/indexed_carriers.module	Syntax	Give	a collection that stands for several constructors
+tests/tcalc/indexed_carriers.module	Syntax	Grow	a collection that stands for several constructors
+tests/tcalc/indexed_carriers.module	Syntax	Trim	a constructor is written like this collection
+tests/tcalc/indexed_carriers.module	Syntax	Under	a collection that stands for several constructors
+tests/tcalc/modules/gslt/ScopedCollectionJudgments.module	Later	Second	a collection that stands for several constructors
+tests/tcalc/modules/gslt/refused_collection_equation.module	Choice	Move	the text reads as another rule
+tests/tcalc/modules/gslt/refused_collection_rewrite.module	Choice	Move	the text reads as another rule
+tests/tcalc/modules/gslt/refused_import.module			an import of a module file that is not available
+tests/tcalc/modules/gslt/refused_inductive_shadowing.module			the telescope repeats a name or shadows a family or constructor
+tests/tcalc/modules/gslt/refused_inductives.module			the telescope repeats a name or shadows a family or constructor
+tests/tcalc/modules/gslt/refused_not_instance.module			an argument that is not an instance of its parameter's theory
+tests/tcalc/modules/gslt/refused_premise_shape.module	Premise	Open	a collection where the notation has none
+tests/tcalc/modules/gslt/refused_two_instances.module			a join of declarations that collide
+tests/tcalc/refused_inductive_cross_block_shadow.module			the telescope repeats a name or shadows a family or constructor

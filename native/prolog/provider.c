@@ -39,7 +39,7 @@ static _Thread_local Provider *serving;
 /* A callback can read its own engine. A reader holding another
  * observation must use published signatures without taking the lock. */
 static bool observing(Provider *r) {
-    return cetta_shared_transition_scope_depth && serving != r && cetta_guard_any_held();
+    return cetta_shared_transition_scope_depth && serving != r && cetta_guard_resource_held();
 }
 
 /* An inactive capability needs only its read token. Allocate and publish
@@ -616,7 +616,7 @@ static bool dispatch(Provider *r, Arena *a, Atom *expr, Atom *expected, OutcomeS
     Atom **v = expr->expr.elems;
     size_t n = expr->expr.len - 1;
     SymbolId id = atom_symbol_current_id(v[0]);
-    PeTTaForm form = petta_semantics_form(id);
+    PeTTaForm form = petta_semantics_table_form(id);
     if (n == 1 && form == PETTA_FORM_IMPORT_PROLOG_FUNCTION) {
         if (!register_name(r, v[1]))
             return true;
@@ -690,7 +690,7 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
         !cetta_library_petta_lib_import_enabled(eval_current_library_context()))
         return true;
     SymbolId id = atom_symbol_current_id(expression->expr.elems[0]);
-    PeTTaForm form = petta_semantics_form(id);
+    PeTTaForm form = petta_semantics_table_form(id);
     if (form != PETTA_FORM_CALL_PREDICATE && form != PETTA_FORM_ASSERTA_PREDICATE &&
         form != PETTA_FORM_ASSERTZ_PREDICATE && form != PETTA_FORM_RETRACT_PREDICATE &&
         form != PETTA_FORM_TRANSLATE_PREDICATE && form != PETTA_FORM_IMPORT_PROLOG_FUNCTION &&
@@ -704,6 +704,7 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
     PettaLibplDelay input = {.service = delay ? delay->service : NULL};
     if (input.service && !petta_libpl_delay_collect(&input, a, environment, expr))
         return false;
+    CETTA_SCOPED_WORLD(world); /* what Prolog calls back may need it */
     pthread_mutex_lock(&r->lock);
     const PettaLibplDelay *prev = r->delay;
     Arena *outer = r->answers;

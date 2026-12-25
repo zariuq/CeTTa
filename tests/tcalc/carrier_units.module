@@ -1,0 +1,76 @@
+-- A collection with a unit, but without flattening. One of its members can
+-- be the unit, and then the written collection does not show it: C(A) is
+-- also the collection of A and U.
+Module CarrierUnits {
+  Theory Items() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      U . |- "u" : Item;
+      W . x:Item |- "w" x : Item;
+      P . x:Item, y:Item |- "p" x y : Item;
+    }
+  }
+  Theory Bags() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare, unit "U"]; }
+    Rewrites {
+      First . x:Item |- "C"({x, ...xs}) ~> "W"(x);
+      Both . x:Item, y:Item, z:Item |- "P"("C"({x,y}),z) ~> "P"(x,y);
+    }
+  }
+  Theory Sets() {
+    Items()
+    Terms { C . xs:HashSet(Item) |- "<" xs sep(",") ">" : Item ![bare, unit "U"]; }
+    Rewrites {
+      First . x:Item |- "C"(#{x, ...xs}) ~> "W"(x);
+      Both . x:Item, y:Item, z:Item |- "P"("C"(#{x,y}),z) ~> "P"(x,y);
+    }
+  }
+  Theory Lists() {
+    Items()
+    Terms { C . xs:Vec(Item) |- "<" xs sep(",") ">" : Item ![bare, unit "U"]; }
+    Rewrites {
+      First . x:Item |- "C"([x, ...xs]) ~> "W"(x);
+      Both . x:Item, y:Item, z:Item |- "P"("C"([x,y]),z) ~> "P"(x,y);
+    }
+  }
+  -- Without a unit every member is written.
+  Theory Plain() {
+    Items()
+    Terms { C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare]; }
+    Rewrites {
+      First . x:Item |- "C"({x, ...xs}) ~> "W"(x);
+      Both . x:Item, y:Item, z:Item |- "P"("C"({x,y}),z) ~> "P"(x,y);
+    }
+  }
+  -- Two fields that go to two members.
+  Theory Fields() {
+    Items()
+    Terms { K . x:Item, y:Item |- "k" x y : Item; }
+    Rewrites {
+      First . x:Item, y:Item |- "K"(x,y) ~> "W"(x);
+      Both . x:Item, y:Item, z:Item |- "P"("K"(x,y),z) ~> "P"(x,y);
+    }
+  }
+  -- The second member is the first one of a list only if the first field is
+  -- the unit. That is not so for every value.
+  Theory Second() {
+    Items()
+    Terms { K . x:Item, y:Item |- "k" x y : Item; }
+    Rewrites { First . x:Item, y:Item |- "K"(x,y) ~> "W"(y); }
+  }
+  -- The source has the unit as well, and the members keep their places.
+  Theory More() {
+    Items()
+    Terms {
+      C . xs:HashBag(Item) |- "<" xs sep(",") ">" : Item ![bare, unit "U"];
+      V . x:Item |- "v" x : Item;
+    }
+    Rewrites {
+      First . x:Item |- "C"({x, ...xs}) ~> "W"(x);
+      Both . x:Item, y:Item, z:Item |- "P"("C"({x,y}),z) ~> "P"(x,y);
+    }
+  }
+}

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = os.environ.get("CETTA_BIN", str(ROOT / "cetta"))
 sys.path.insert(0, str(ROOT / "tools"))
 from library_spelling import spelling
+from engine_features import languages
 
 
 def quoted(value):
@@ -65,11 +66,10 @@ class CodecFixtures(unittest.TestCase):
         return f'(llm:v1:decode {quoted(protocol)} {quoted(text)})'
 
     def each_dialect(self, expressions):
-        he = self.run_forms("he", expressions)
-        petta = self.run_forms("petta", expressions)
-        prime = self.run_forms("prime", expressions)
-        self.assertEqual(he, petta)
-        self.assertEqual(he, prime)
+        he, *others = (self.run_forms(lang, expressions)
+                       for lang in languages(BIN, ("he", "petta", "prime")))
+        for other in others:
+            self.assertEqual(he, other)
         return he
 
     def request(self):
@@ -131,12 +131,12 @@ class CodecFixtures(unittest.TestCase):
 
     def project_each(self, decoded):
         expression = f'(llm:v1:project-chat {quoted(json.dumps(decoded))} 0)'
-        outputs = [self.run_forms(lang, [expression],
-                                  ROOT / "lib" / (lang if lang in ("petta", "prime") else "") / "llm/compat.metta")[0]
-                   for lang in ("he", "petta", "prime")]
-        self.assertEqual(outputs[0], outputs[1])
-        self.assertEqual(outputs[0], outputs[2])
-        return outputs[0]
+        he, *others = (self.run_forms(lang, [expression],
+                                      ROOT / "lib" / (lang if lang in ("petta", "prime") else "") / "llm/compat.metta")[0]
+                       for lang in languages(BIN, ("he", "petta", "prime")))
+        for other in others:
+            self.assertEqual(he, other)
+        return he
 
     def test_phase_travels_with_a_replayed_assistant_message(self):
         # Newer Responses models mark an assistant message as commentary (an

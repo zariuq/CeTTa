@@ -1,0 +1,90 @@
+-- A growing arithmetic library expressed as a 3-stage Family.
+-- Stage1 defines natural numbers and addition (0, S n, a + b).
+-- Stage2 extends Stage1 with double n ~> n + n.
+-- Stage3 extends Stage2 with quad n ~> double (double n).
+-- A proof established at Stage1 still holds when transported to Stage3.
+-- A claim using Stage3's definition (quad) holds at Stage3 and is refused at Stage1.
+-- BrokenStage omits AddSucc, so the growth arrow from Stage1 to BrokenStage is refused.
+Module GrowingLibrary {
+  Theory CoreTerms() {
+    Types { Nat; }
+    Terms {
+      Zero . |- "0" : Nat;
+      Succ . n:Nat |- "S" n : Nat;
+      Add . a:Nat, b:Nat |- a "+" b : Nat;
+      priorities Succ > left Add;
+    }
+  }
+  Theory Stage1() {
+    CoreTerms()
+    Rewrites {
+      AddZero . n:Nat |- "Add"("Zero"(), n) ~> n;
+      AddSucc . m:Nat, n:Nat |- "Add"("Succ"(m), n) ~> "Succ"("Add"(m, n));
+      InSucc : if P ~> Q then "Succ"(P) ~> "Succ"(Q);
+      InAddL : if P ~> Q then "Add"(P, y) ~> "Add"(Q, y);
+      InAddR : if P ~> Q then "Add"(x, P) ~> "Add"(x, Q);
+    }
+  }
+  Theory Stage2() {
+    Stage1()
+    Terms {
+      Double . n:Nat |- "double" n : Nat;
+      priorities Double > left Add;
+    }
+    Rewrites {
+      DefDouble . n:Nat |- "Double"(n) ~> "Add"(n, n);
+      InDouble : if P ~> Q then "Double"(P) ~> "Double"(Q);
+    }
+  }
+  Theory Stage3() {
+    Stage2()
+    Terms {
+      Quad . n:Nat |- "quad" n : Nat;
+      priorities Quad > left Add;
+    }
+    Rewrites {
+      DefQuad . n:Nat |- "Quad"(n) ~> "Double"("Double"(n));
+      InQuad : if P ~> Q then "Quad"(P) ~> "Quad"(Q);
+    }
+  }
+  -- Wrong variant: drops AddSucc so Stage1 proofs no longer carry forward.
+  Theory BrokenStage() {
+    CoreTerms()
+    Rewrites {
+      AddZero . n:Nat |- "Add"("Zero"(), n) ~> n;
+      InSucc : if P ~> Q then "Succ"(P) ~> "Succ"(Q);
+    }
+  }
+
+  Family Library {
+    s1 = stage("Stage1");
+    s2 = stage("Stage2");
+    s3 = stage("Stage3");
+    broken = stage("BrokenStage");
+    id = interpret(sorts(),operators(),judgments());
+
+    only1 = diagram(stages(s1),arrows(),cone(s1,routes(word())));
+    only3 = diagram(stages(s3),arrows(),cone(s3,routes(word())));
+    chain1to3 = diagram(stages(s1,s2,s3),
+                  arrows(arrow(s1,to(s2,id)), arrow(s2,to(s3,id))),
+                  cone(s3,routes(word(0,1),word(1),word())));
+    badChain = diagram(stages(s1,broken),
+                 arrows(arrow(s1,to(broken,id))),
+                 cone(broken,routes(word(0),word())));
+
+    zero = "Zero"();
+    one = "Succ"(zero);
+    two = "Succ"(one);
+    three = "Succ"(two);
+    four = "Succ"(three);
+    onePlusOne = "Add"(one,one);
+    quadOne = "Quad"(one);
+
+    ask stage1Proof = fixed(only1), between(at(s1,"Nat",onePlusOne), at(s1,"Nat",two));
+    ask carriedToStage3 = fixed(chain1to3), between(at(s1,"Nat",onePlusOne), at(s1,"Nat",two));
+    ask stage3DefAtStage3 = fixed(only3), between(at(s3,"Nat",quadOne), at(s3,"Nat",four));
+    ask stage3DefAtStage1 = fixed(only1), between(at(s1,"Nat",quadOne), at(s1,"Nat",four));
+    ask brokenStageMap = fixed(badChain), between(at(s1,"Nat",onePlusOne), at(s1,"Nat",two));
+  }
+  theory Stage3()
+}

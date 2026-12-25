@@ -1,0 +1,14 @@
+-- A page that nobody can read: a bracket of the first rule is not closed.
+Module Sums {
+  Theory Adding() {
+    Types { Number; }
+    Terms { Zero . |- "0" : Number; Add . n:Number, m:Number |- n "+" m : Number; }
+    Rewrites { None . m:Number |- (0 + m ~> m; }
+  }
+  Family Steps {
+    into = stage("Adding");
+    zero = at(into,"Number","Zero"());
+    ask step = fixed(diagram(stages(into),arrows())), between(zero,zero);
+  }
+  theory Adding()
+}

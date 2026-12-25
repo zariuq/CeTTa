@@ -101,12 +101,12 @@
       ((some (OpTemplate $_ $_2 $_3))
        (let* (($params (gslt:params-of $f $terms))
               ($args (gslt:formal-values (gslt:param-names $params))))
-         (case (gslt:edit-pattern $map 0 (apply $f $args))
-           (((apply $g $ys)
-             (let $b (heads:key $g $ys)
-               (case (bs:head-images $terms $map $rest)
-                 (((Ok $images $targets) (Ok (LCons ((head $f $arity) $b) $images) (LCons $b $targets)))
-                  ($bad $bad)))))
+         (case (heads:fixed (gslt:edit-pattern $map 0 (apply $f $args)))
+           (((head $g $n)
+             (case (bs:head-images $terms $map $rest)
+               (((Ok $images $targets)
+                 (Ok (LCons ((head $f $arity) (head $g $n)) $images) (LCons (head $g $n) $targets)))
+                ($bad $bad))))
             ($other (gslt:refused "the image head depends on the payload" $f))))))
       ($other (gslt:refused "expected an explicit behavior interpretation for replaced constructors" $f)))))
 
@@ -441,26 +441,29 @@
       ((tcoll $k (tbase $e)) (and (bs:flat-kind $k) (== (get-type $e) String)))
       ($_ False))))
 
-; No other operation may give the same structural value a second
-; interpretation or change the carrier associated with this result sort.
-(= (bs:isolated $f $sort $type LNil) True)
-(= (bs:isolated $f $sort (tcoll $k $e)
-     (LCons (grule $g $s $ps $_ $_2) $rest))
-   (let $whole (tcoll $k $e)
-     (if (or (gslt:same $g $f)
-             (not (or (gslt:params-mention-kind $whole $ps)
-                      (and (gslt:same $s $sort) (gslt:params-mention-kind $k $ps)))))
-         (bs:isolated $f $sort $whole $rest)
-         False)))
+(= (bs:flat-inputs LNil) True)
+(= (bs:flat-inputs (LCons $p $ps))
+   (case $p
+     (((psimple $_ $ty) (and (bs:flat-type $ty) (bs:flat-inputs $ps)))
+      ($_2 False))))
 
-(= (bs:flat-constructors LNil $_) True)
-(= (bs:flat-constructors (LCons (grule $f $s $ps $alg $repr) $rest) $target)
-   (if (and (== (get-type $s) String) (== $alg none))
-       (let $ok (case (gslt:bare-carrier (grule $f $s $ps $alg $repr))
-                   ((none (bs:rigid-inputs $ps))
-                    ((some ($k $e))
-                     (and (bs:flat-type (tcoll $k $e)) (bs:isolated $f $s (tcoll $k $e) $target)))))
-         (if $ok (bs:flat-constructors $rest $target) False))
+; Target constructors outside the source signature must keep a plain
+; algebra and a fresh constructor label so no source carrier or head
+; acquires a new interpretation or collection law.
+(= (bs:plain-target-ctors LNil $_) True)
+(= (bs:plain-target-ctors (LCons (grule $g $s $ps $alg $repr) $rest) $source)
+   (if (gslt:member (grule $g $s $ps $alg $repr) $source)
+       (bs:plain-target-ctors $rest $source)
+       (if (== $alg none)
+           (case (gslt:rule-of $g $source)
+             ((none (bs:plain-target-ctors $rest $source))
+              ($_ False)))
+           False)))
+
+(= (bs:flat-constructors LNil) True)
+(= (bs:flat-constructors (LCons (grule $f $s $ps $alg $repr) $rest))
+   (if (and (== (get-type $s) String) (and (== $alg none) (bs:flat-inputs $ps)))
+       (bs:flat-constructors $rest)
        False))
 
 (= (bs:support-name $v)
@@ -468,25 +471,35 @@
 (= (bs:tail-support none) (Ok LNil))
 (= (bs:tail-support (some $v)) (bs:support-name $v))
 
+(= (bs:flat-arg-support $terms $param $arg)
+   (case $param
+     (((psimple $_ (tbase $s))
+       (if (== (get-type $s) String) (bs:pattern-fvars (flat $terms) $arg) none))
+      ((psimple $_2 (tcoll $k (tbase $e)))
+       (if (and (bs:flat-kind $k) (== (get-type $e) String))
+           (case $arg
+             (((coll $actual $xs $tail)
+               (if (== $k $actual)
+                   (bs:append-ok (bs:pattern-list-fvars (flat $terms) $xs)
+                                 (bs:tail-support $tail)) none))
+              ((fvar $v) (bs:support-name $v))
+              ($_3 none)))
+           none))
+      ($_4 none))))
+
+(= (bs:flat-args-support $terms LNil LNil) (Ok LNil))
+(= (bs:flat-args-support $terms (LCons $p $ps) (LCons $a $as))
+   (bs:append-ok (bs:flat-arg-support $terms $p $a)
+                 (bs:flat-args-support $terms $ps $as)))
+(= (bs:flat-args-support $terms LNil (LCons $_ $_2)) none)
+(= (bs:flat-args-support $terms (LCons $_ $_2) LNil) none)
+
 (= (bs:input-support rigid $head $args) (bs:pattern-list-fvars rigid $args))
 (= (bs:input-support (flat $terms) $head $args)
    (case (gslt:rule-of $head $terms)
      (((some (grule $form $sort $params none $repr))
-       (case (gslt:bare-carrier (grule $form $sort $params none $repr))
-         ((none (if (and (bs:rigid-inputs $params)
-                         (== (gslt:length $args) (gslt:length $params)))
-                    (bs:pattern-list-fvars (flat $terms) $args) none))
-          ((some ($k $_3))
-           (if (bs:flat-kind $k)
-               (case $args
-                 (((LCons (coll $actual $xs $tail) LNil)
-                   (if (== $k $actual)
-                       (bs:append-ok (bs:pattern-list-fvars (flat $terms) $xs)
-                                     (bs:tail-support $tail)) none))
-                  ((LCons (fvar $v) LNil) (bs:support-name $v))
-                  ($_4 none)))
-               none)))))
-      ($_5 none))))
+       (bs:flat-args-support $terms $params $args))
+      ($_ none))))
 
 (= (bs:pattern-fvars $shape $pat)
    (case $pat
@@ -579,11 +592,12 @@
                    (gslt:all-member $src-terms $dst-terms))
               (or (bs:disjoint-new-ctors $dst-terms $src-terms $src-sorts)
                   (and (not (bs:has-judgments $sitems))
-                       (if (bs:rigid-constructors $src-terms)
-                           (and (bs:rules-closed-rhs rigid $srules)
-                                (bs:eqs-closed-sides $seqs))
-                           (bs:flat-cover $stypes $ttypes $sitems $src-terms
-                                          $dst-terms $seqs $srules))))))
+                       (and (bs:plain-target-ctors $dst-terms $src-terms)
+                            (if (bs:rigid-constructors $src-terms)
+                                (and (bs:rules-closed-rhs rigid $srules)
+                                     (bs:eqs-closed-sides $seqs))
+                                (bs:flat-cover $stypes $ttypes $sitems $src-terms
+                                               $seqs $srules)))))))
        False))
 
 ; Probing all nullary constructors is exhaustive only when other
@@ -605,11 +619,11 @@
             (bs:headed $rest)))
       ($_13 False))))
 
-(= (bs:flat-cover $before $after $items $source $target $equations $rules)
+(= (bs:flat-cover $before $after $items $source $equations $rules)
    (if (and (== $equations LNil)
             (and (bs:plain-sorts (bs:sort-bodies $items))
                  (gslt:same (literal:scopes $before) (literal:scopes $after))))
-       (if (and (bs:flat-constructors $source $target) (bs:headed $rules))
+       (if (and (bs:flat-constructors $source) (bs:headed $rules))
            (bs:rules-closed-rhs (flat $source) $rules) False)
        False))
 
@@ -951,14 +965,14 @@
 (= (gslt:check-transform-behavior $probes $left $right $receipt $library $work)
    (case (bs:query $probes $left $right $library)
      (((Ok $choices $x $y)
-       (case (bs:validate-source $probes $left $right (bs:receipt-index $receipt) $library $work)
+       (case (bs:validate-source $probes $left $right (bs:receipt-index (gslt:given-data $receipt)) $library $work)
          (((Ok) (bs:check-receipt $choices $x $y $receipt $library $work))
           ($bad $bad))))
       ($bad $bad))))
 
 (: bs:check-receipt (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (bs:check-receipt $probes $left $right $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((found (probe-at $index $original) (behavior $a $b) $probe $certificate)
        (if (gslt:alpha-eq ($a $b) ($left $right))
            (case (gslt:listed-probe $probes $index $probe)

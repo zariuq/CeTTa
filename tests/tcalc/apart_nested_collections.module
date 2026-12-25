@@ -1,0 +1,29 @@
+-- Nested collection disequality across all four mixed carrier combinations:
+-- HashBag(HashBag), HashSet(HashBag), Vec(HashSet), and HashBag(Vec).
+Module ApartNestedCollections {
+  Theory Nested() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      BB . xs:HashBag(HashBag(T)) |- "bb" xs : T;
+      SB . xs:HashSet(HashBag(T)) |- "sb" xs : T;
+      VS . xs:Vec(HashSet(T)) |- "vs" xs : T;
+      BV . xs:HashBag(Vec(T)) |- "bv" xs : T;
+    }
+    Judgments {
+      bbPerm(); bbMult(); sbPerm(); vsOrder(); vsSet(); bvOrder(); bvPerm();
+    }
+    Inferences {
+      BBPerm . | [T] "BB"({{"A"(),"B"()},{"C"()}}) /= "BB"({{"C"()},{"B"(),"A"()}}) |- bbPerm();
+      BBMult . | [T] "BB"({{"A"(),"B"()},{"B"(),"A"()}}) /= "BB"({{"A"(),"B"()}}) |- bbMult();
+      SBPerm . | [T] "SB"(#{{"A"(),"B"()},{"B"(),"A"()}}) /= "SB"(#{{"A"(),"B"()}}) |- sbPerm();
+      VSOrder . | [T] "VS"([#{"A"()},#{"B"()}]) /= "VS"([#{"B"()},#{"A"()}]) |- vsOrder();
+      VSSet . | [T] "VS"([#{"A"(),"B"()},#{"C"(),"C"()}]) /= "VS"([#{"B"(),"A"()},#{"C"()}]) |- vsSet();
+      BVOrder . | [T] "BV"({["A"(),"B"()]}) /= "BV"({["B"(),"A"()]}) |- bvOrder();
+      BVPerm . | [T] "BV"({["A"(),"B"()],["B"(),"A"()]}) /= "BV"({["B"(),"A"()],["A"(),"B"()]}) |- bvPerm();
+    }
+  }
+  theory Nested()
+}

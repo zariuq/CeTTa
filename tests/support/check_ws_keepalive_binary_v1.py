@@ -18,6 +18,8 @@ import threading
 import time
 from pathlib import Path
 
+from engine_features import io_providers, languages
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VMEM_LIMIT = 4 * 1024 * 1024 * 1024
 
@@ -268,6 +270,9 @@ def main() -> int:
     ap.add_argument("binary", type=Path)
     args = ap.parse_args()
     binary = args.binary.resolve()
+    if "ws" not in io_providers(binary):
+        print("SKIP: ws-keepalive-binary needs the WebSocket client")
+        return 0
 
     checks = 0
     failures = 0
@@ -288,7 +293,7 @@ def main() -> int:
         in_file = Path(td) / "send_bin.dat"
         in_file.write_bytes(raw_send_payload)
 
-        for dialect in ("he", "petta", "prime"):
+        for dialect in languages(binary):
             hdr = "(scope:profile lexical-fresh per-call reference)\n" if dialect == "prime" else ""
             preamble = hdr + """
 !(import! &self (library io))

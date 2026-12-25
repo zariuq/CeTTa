@@ -37,6 +37,14 @@ def expected(path: str) -> str:
     return (ROOT / path).read_text().rstrip("\n")
 
 
+def numbered(output: str) -> str:
+    """The output with its renamed variables numbered as they first occur: the
+    identity printed after a name tells variables apart and is no answer."""
+    names: dict[str, str] = {}
+    return re.sub(r"(\$[^\s()#]+)#\d+",
+                  lambda m: names.setdefault(m[0], f"{m[1]}#{len(names) + 1}"), output)
+
+
 def show_difference(lane: str, golden: str, actual: str) -> None:
     print(f"  {lane} output differs from its golden")
     lines = list(difflib.unified_diff(
@@ -75,10 +83,10 @@ def main() -> int:
             continue
 
         try:
-            he = run(binary, "--profile", "he-dtt", "--lang", "he", source) if has_he else None
-            prime = run(binary, "--lang", "prime", prime_source)
-            he_golden = expected(he_expected_path) if has_he else None
-            prime_golden = expected(prime_expected_path)
+            he = numbered(run(binary, "--profile", "he-dtt", "--lang", "he", source)) if has_he else None
+            prime = numbered(run(binary, "--lang", "prime", prime_source))
+            he_golden = numbered(expected(he_expected_path)) if has_he else None
+            prime_golden = numbered(expected(prime_expected_path))
         except (OSError, RuntimeError) as error:
             print(f"FAIL: {row['id']}: {error}")
             failures += 1

@@ -1,0 +1,51 @@
+-- Binders with the same name, and results that keep some of the binders.
+Module Slots {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bind" . ^x.p:[Term -> Term] |- "bind" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Three" . ^[x,y,v].p:[Name -> Name -> Name -> Term] |- "three" p : Term;
+      "Mix" . ^[x,y].p:[Name -> Term -> Term] |- "mix" p : Term;
+      "Check" . p:Term |- "check" p : Term;
+    }
+  }
+  Theory Shadow() { Words() Rewrites { "Go" . p:Term |- "Two"(^a.^a.p) ~> "Lam"(^a.p); } }
+  Theory ShadowLaw() { Words() Equations { "Go" . p:Term |- "Two"(^a.^a.p) = "Lam"(^a.p); } }
+  Theory ShadowBack() { Words() Rewrites { "Go" . p:Term |- "Lam"(^a.p) ~> "Two"(^a.^a.p); } }
+  Theory ShadowBackLaw() { Words() Equations { "Go" . p:Term |- "Lam"(^a.p) = "Two"(^a.^a.p); } }
+  Theory ShadowSame() { Words() Rewrites { "Go" . p:Term |- "Two"(^a.^a.p) ~> "Two"(^a.^a.p); } }
+  Theory ShadowSameOther() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^a.^a.p) ~> "Pair"("Two"(^a.^a.p),"Ok"()); }
+  }
+  Theory Middle() { Words() Rewrites { "Go" . p:Term |- "Three"(^x.^y.^v.p) ~> "Two"(^x.^v.p); } }
+  Theory MiddleLaw() { Words() Equations { "Go" . p:Term |- "Three"(^x.^y.^v.p) = "Two"(^x.^v.p); } }
+  Theory Cross() { Words() Rewrites { "Go" . p:Term |- "Three"(^x.^y.^v.p) ~> "Two"(^v.^x.p); } }
+  Theory CrossLaw() { Words() Equations { "Go" . p:Term |- "Three"(^x.^y.^v.p) = "Two"(^v.^x.p); } }
+  Theory Partly() { Words() Rewrites { "Go" . p:Term |- "Three"(^x.^y.^v.p) ~> "Two"(^x.^c.p); } }
+  Theory PartlyLaw() { Words() Equations { "Go" . p:Term |- "Three"(^x.^y.^v.p) = "Two"(^x.^c.p); } }
+  Theory PartlyInner() { Words() Rewrites { "Go" . p:Term |- "Three"(^x.^y.^v.p) ~> "Two"(^c.^v.p); } }
+  Theory PartlyInnerLaw() { Words() Equations { "Go" . p:Term |- "Three"(^x.^y.^v.p) = "Two"(^c.^v.p); } }
+  Theory BothShort() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Pair"("Lam"(^x.p),"Lam"(^y.p)); }
+  }
+  Theory BothShortLaw() {
+    Words()
+    Equations { "Go" . p:Term |- "Two"(^x.^y.p) = "Pair"("Lam"(^x.p),"Lam"(^y.p)); }
+  }
+  Theory MixInner() { Words() Rewrites { "Go" . p:Term |- "Mix"(^x.^y.p) ~> "Bind"(^y.p); } }
+  Theory MixInnerLaw() { Words() Equations { "Go" . p:Term |- "Mix"(^x.^y.p) = "Bind"(^y.p); } }
+  Theory MixOuter() { Words() Rewrites { "Go" . p:Term |- "Mix"(^x.^y.p) ~> "Lam"(^x.p); } }
+  Theory MixOuterLaw() { Words() Equations { "Go" . p:Term |- "Mix"(^x.^y.p) = "Lam"(^x.p); } }
+  Theory MixOther() { Words() Rewrites { "Go" . p:Term |- "Mix"(^x.^y.p) ~> "Bind"(^c.p); } }
+  Theory MixOtherLaw() { Words() Equations { "Go" . p:Term |- "Mix"(^x.^y.p) = "Bind"(^c.p); } }
+  Theory Swapped() { Words() Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Two"(^y.^x.p); } }
+  Theory SwappedPartly() { Words() Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Two"(^y.^c.p); } }
+  theory Words()
+}

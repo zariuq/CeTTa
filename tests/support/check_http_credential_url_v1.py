@@ -16,6 +16,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from engine_features import io_providers, languages
+
 FIXTURE_ID = "999001"
 FIXTURE_TAIL = "AAFixtureSecretTail9876543210"
 FIXTURE_TOKEN = f"{FIXTURE_ID}:{FIXTURE_TAIL}"
@@ -225,7 +227,10 @@ def main() -> int:
     parser.add_argument("binary", type=Path)
     parser.add_argument("--dialect", action="append", choices=sorted(IMPORTS))
     args = parser.parse_args()
-    dialects = args.dialect or ["petta", "he", "prime"]
+    dialects = args.dialect or languages(args.binary.resolve())
+    if "http" not in io_providers(args.binary.resolve()):
+        print("SKIP: http-credential-url needs the native HTTP provider")
+        return 0
 
     httpd = _ReusableTCPServer(("127.0.0.1", 0), _LoopbackHandler)
     port = httpd.server_address[1]

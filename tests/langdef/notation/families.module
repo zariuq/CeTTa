@@ -1,0 +1,24 @@
+-- A family of theories on a page whose rules are in its own notation.
+Module Sums {
+  Theory Numbers() {
+    Types { Number; }
+    Terms { Zero . |- "0" : Number; Next . n:Number |- "s" n : Number; Add . n:Number, m:Number |- n "+" m : Number; }
+  }
+  Theory Adding() {
+    Numbers()
+    Rewrites {
+      None . m:Number |- 0 + m ~> m;
+      One . n:Number, m:Number |- (s n) + m ~> s (n + m);
+    }
+  }
+  Family Steps {
+    from = stage("Numbers");
+    into = stage("Adding");
+    same = interpret(sorts(),operators(),judgments());
+    adding = diagram(stages(from,into),arrows(arrow(from,to(into,same))),cone(into,routes(word(0),word())));
+    start = at(from,"Number","Add"("Zero"(),"Next"("Zero"())));
+    end = at(from,"Number","Next"("Zero"()));
+    ask step = fixed(adding), between(start,end);
+  }
+  theory Adding()
+}

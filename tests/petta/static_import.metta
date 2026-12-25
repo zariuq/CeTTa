@@ -64,3 +64,18 @@
    (((Error (type_error $kind $value) $context) operand-refused)
     ((Error $formal $context) file-missing)))
 !(sort-atom (collapse (match facts (edge $x $y) ($x $y))))
+
+; A seal holds against a load: a file that would drop an atom of a sealed
+; head, or add one, is refused, and nothing of it is loaded.
+!(import! &self seal)
+!(add-atom &self (kept y))
+!(seal:seal-head &self kept mine)
+!(case (catch (static-import! &self fixtures/static_import_colors))
+   (((Error $call (SealFault $why)) (colors $why)) ($answer (loaded $answer))))
+!(seal:seal-head &self weight mine)
+!(case (catch (static-import! &self fixtures/static_import_weights))
+   (((Error $call (SealFault $why)) (weights $why)) ($answer (loaded $answer))))
+!(collapse (match &self (kept $x) $x))
+!(collapse (match &self (weight $x $y) ($x $y)))
+!(catch (add-atom &self (color blue)))
+!(collapse (match &self (color $x) $x))

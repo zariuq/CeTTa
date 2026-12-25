@@ -111,7 +111,9 @@ KERNEL_MATCH_SUITES = frames patterns numeric lookup
 KERNEL_MATCH_TESTS = $(addprefix $(KERNEL_BUILD)/test_match_,$(KERNEL_MATCH_SUITES))
 KERNEL_MATCH_SRC = src/symbol.c src/scalar_trie.c src/atom.c src/binding/frame_identity.c src/match.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/prime_need.c src/petta_semantics.c src/term_graph.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c src/native_cost.c src/weight_ledger.c
 $(KERNEL_BUILD)/test_match_%: tests/kernel_match_%.c tests/native_kernel_matching_runner.h $(wildcard tests/test_match*.c tests/test_pattern_bindings.c tests/test_bindings_lookup_index.c) $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(LDFLAGS) -pthread
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(STANDALONE_LDFLAGS) -pthread
+# The lookup suite refuses chosen allocations through its own malloc.
+$(KERNEL_BUILD)/test_match_lookup: LDFLAGS += -Wl,--wrap=malloc
 .PHONY: test-native-kernel-matching
 test-native-kernel-matching: $(KERNEL_MATCH_TESTS)
 	@set -e; for test in $(KERNEL_MATCH_TESTS); do for mode in c x86 hybrid; do "$$test" "$$mode"; done; done
@@ -131,7 +133,7 @@ test-native-kernel-reference: $(KERNEL_BUILD)/test_reference
 $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE): | check-native-kernel-components
 
 $(KERNEL_BUILD)/test_transform_errors: tests/test_kernel_transform_errors.c src/transform_core.c $(CHECKED_SRC) $(KERNEL_MATCH_SRC) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/transform_core.c $(CHECKED_SRC) $(KERNEL_MATCH_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/transform_core.c $(CHECKED_SRC) $(KERNEL_MATCH_SRC) $(STANDALONE_LDFLAGS)
 .PHONY: test-kernel-transform-errors
 test-kernel-transform-errors: $(KERNEL_BUILD)/test_transform_errors
 	@$<
@@ -143,7 +145,7 @@ test-native-kernel-failures: $(KERNEL_BUILD)/test_failures
 	@$<
 
 $(KERNEL_BUILD)/test_dag: tests/test_native_kernel_dag.c $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/reference.c native/kernel/pair.c native/kernel/observe.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/reference.c native/kernel/pair.c native/kernel/observe.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(LDFLAGS) -pthread
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/reference.c native/kernel/pair.c native/kernel/observe.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(STANDALONE_LDFLAGS) -pthread
 .PHONY: test-native-kernel-dag benchmark-native-kernel-dag
 test-native-kernel-dag: $(KERNEL_BUILD)/test_dag
 	@$<
@@ -167,7 +169,7 @@ $(KERNEL_BUILD)/matcher_reference_leak.c: src/match.c tools/plant_kernel_mutant.
 $(KERNEL_BUILD)/scope_layout_mutant.h: native/kernel/pair_layout.generated.h tools/plant_kernel_mutant.py
 	python3 tools/plant_kernel_mutant.py scope $< $@
 $(KERNEL_BUILD)/test_matcher_leak: tests/kernel_match_frames.c tests/native_kernel_matching_runner.h $(KERNEL_BUILD)/matcher_reference_leak.c $(KERNEL_MATCH_SRC) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/reference.c native/kernel/pair.c native/kernel/observe.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(filter-out src/match.c,$(KERNEL_MATCH_SRC)) $(KERNEL_BUILD)/matcher_reference_leak.c native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/reference.c native/kernel/pair.c native/kernel/observe.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(LDFLAGS) -pthread
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(filter-out src/match.c,$(KERNEL_MATCH_SRC)) $(KERNEL_BUILD)/matcher_reference_leak.c native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/reference.c native/kernel/pair.c native/kernel/observe.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) $(STANDALONE_LDFLAGS) -pthread
 $(KERNEL_BUILD)/test_scope_layout_mutant: tests/test_native_kernel_pair.c $(KERNEL_BUILD)/scope_layout_mutant.h native/kernel/pair.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_LIBRARY)
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -include $(KERNEL_BUILD)/scope_layout_mutant.h native/kernel/pair.c $< $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_LIBRARY) -pthread -o $@
 .PHONY: test-native-kernel-mutations

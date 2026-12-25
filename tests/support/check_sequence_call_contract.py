@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from engine_features import prime_built
+
 
 EFFECTS = '''(: mark (-> Number %Undefined%))
 (= (mark $value)
@@ -114,16 +116,15 @@ def space_operand_cases(profile):
     for op, args in [('add-atom', ' bar'), ('remove-atom', ' foo'),
                      ('get-atoms', ''), ('match', ' foo ok'),
                      ('space-len', ''), ('count-atoms', ''), ('size', ''), ('step!', '')]:
-        # Stable PeTTa leaves these extension calls as data.
-        extension = op in ('space-len', 'count-atoms', 'size', 'step!')
-        effect = '()' if profile == 'petta' and extension else '(hit)'
+        # Stable PeTTa leaves a call of an extension as data, whose
+        # arguments it evaluates as those of any other expression.
         source = f"""!(bind! &s (new-space))
 !(add-atom &s foo)
 (= (src) (let $_ (add-atom &self ran) &s))
 !(let $_ (collapse ({op} (src){args})) done)
 !(collapse (match &self ran hit))
 """
-        output = 'done\n' + effect + '\n' if petta else f'[done]\n[{effect}]\n'
+        output = 'done\n(hit)\n' if petta else '[done]\n[(hit)]\n'
         yield 'computed-' + op, source, (0, prefix + output, '')
 
 
@@ -172,10 +173,12 @@ def main():
     profiles = [('prime', ['--lang', 'prime'], False, False),
                 ('petta', ['--lang', 'petta'], True, False),
                 ('petta-extended', ['--lang', 'petta', '--profile', 'extended'], True, False),
-                ('petta11', ['--lang', 'petta@1.1'], True, True),
+                ('petta11', ['--lang', 'petta@1.1.c'], True, True),
                 ('he', ['--lang', 'he'], False, False),
                 ('he-compat', ['--lang', 'he', '--profile', 'he-compat'], False, False),
                 ('he-extended', ['--lang', 'he', '--profile', 'extended'], False, False)]
+    if not prime_built(binary):
+        profiles = [each for each in profiles if each[0] != 'prime']
     rows = []
     for profile, options, petta, modern in profiles:
         entries = [] if profile == 'prime' else cases(petta, modern)

@@ -8,10 +8,13 @@ for a checker of PeTTa's typed line.  This check keeps the corpus whole:
 
 - the manifest is well formed and its counts are its cases';
 - every source is the one the verdict was recorded for, by SHA-256: the
-  suite's own repros in this tree, and the reference cases in a checkout of
-  the pinned revision;
+  suite's own repros in this tree, and, given --reference, the reference
+  cases in a checkout of the pinned revision;
 - every program the checker accepts runs under PeTTa to completion, with no
   crash and within the time limit, by each route of the machine.
+
+Without --reference the reference cases are only counted, and the last line
+says how many.
 """
 
 from __future__ import annotations
@@ -102,7 +105,7 @@ def run(binary: pathlib.Path, path: pathlib.Path, cwd: pathlib.Path,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cetta", type=pathlib.Path, required=True)
-    parser.add_argument("--reference", type=pathlib.Path, required=True,
+    parser.add_argument("--reference", type=pathlib.Path,
                         help="checkout of the oracle's pinned revision")
     parser.add_argument("--manifest", type=pathlib.Path,
                         default=ROOT / "tests/petta/typed_acceptance/manifest.json")
@@ -110,11 +113,14 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=60.0)
     arguments = parser.parse_args()
     binary = arguments.cetta.resolve()
-    reference = arguments.reference.resolve()
+    reference = arguments.reference.resolve() if arguments.reference else None
     manifest = json.loads(arguments.manifest.read_text(encoding="utf-8"))
     try:
-        cases = check_manifest(manifest)
-        check_reference_revision(reference, manifest["oracle"]["revision"])
+        recorded = check_manifest(manifest)
+        if reference:
+            check_reference_revision(reference, manifest["oracle"]["revision"])
+        cases = [case for case in recorded
+                 if reference or case["source_root"] != "reference"]
         for case in cases:
             path = source(case, reference)
             if not path.is_file():
@@ -130,7 +136,7 @@ def main() -> int:
     outcomes = collections.Counter()
     failures = []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
-        futures = {pool.submit(run, binary, path, reference, machine,
+        futures = {pool.submit(run, binary, path, reference or ROOT, machine,
                                arguments.timeout): (path, machine)
                    for path, machine in jobs}
         for future in concurrent.futures.as_completed(futures):
@@ -144,10 +150,13 @@ def main() -> int:
     if failures:
         return 1
     summary = ", ".join(f"{name} {count}" for name, count in sorted(outcomes.items()))
+    verdicts = collections.Counter(case["expected"]["verdict"] for case in cases)
     print(f"PASS: typed acceptance suite: {len(cases)} cases "
-          f"({manifest['counts']['accept']} accept, "
-          f"{manifest['counts']['reject']} reject) match their sources; "
-          f"{len(accepted)} accepted programs run on both routes ({summary})")
+          f"({verdicts['accept']} accept, {verdicts['reject']} reject) match their "
+          f"sources; {len(accepted)} accepted programs run on both routes ({summary})")
+    if not reference:
+        print(f"SKIP: {len(recorded) - len(cases)} cases of the reference: "
+              "--reference names no checkout of it")
     return 0
 
 

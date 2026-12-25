@@ -162,7 +162,14 @@ static inline bool petta_semantics_facts_is_cons_constraint(
             atom_symbol_current_id(atom->expr.elems[0]) == facts->cons);
 }
 
+/* The form of a word of PeTTa, whatever language runs. */
+PeTTaForm petta_semantics_table_form(SymbolId head);
+/* The form of a word in the running language: in HE a word of PeTTa's that HE
+ * does not have is the program's own and has none. */
 PeTTaForm petta_semantics_form(SymbolId head);
+/* Whether a cut may be written in CODE: an expression headed by one stands
+ * in it, or it has more than LIMIT expressions to look through. */
+bool petta_semantics_may_cut(const Atom *code, uint32_t limit);
 /* Whether an application of head to nargs arguments is read as its special
  * form: a special form is syntax only at the arities SWI-PeTTa's translator
  * reads (translate_expr), and at any other it is an ordinary application of
@@ -469,12 +476,13 @@ Atom *petta_semantics_atom_chars(Arena *arena, Atom *value, Atom **error_out);
  * distinct unbound variable with a fresh variable while preserving internal
  * sharing; ground terms return unchanged. */
 Atom *petta_semantics_copy_term(Arena *arena, Atom *value);
-/* PeTTa's `term_hash/1` (SWI term_hash/2) and `term_hash/3` (SWI term_hash/4):
- * deterministic portable structural hash (independent of memory addresses and
- * SymbolId numbering).  Returns an integer in [0, 2^32 - 1] (when depth_atom
- * and range_atom are NULL) or [0, Range - 1], a fresh unbound variable when
- * `term` contains a variable within the inspected depth, or NULL with
- * `*error_out` set on invalid depth/range arguments. */
+/* PeTTa's `term_hash/1` (SWI term_hash/2) and `term_hash/3` (SWI term_hash/4)
+ * with SWI's values, which depend on nothing but the term.  Returns an
+ * integer in [0, 2^32 - 1] (when depth_atom and range_atom are NULL) or
+ * [0, Range - 1], a fresh unbound variable when `term` contains a variable
+ * within the inspected depth, or NULL with `*error_out` set on invalid
+ * depth/range arguments.  Depth counts as in Prolog, where each element of a
+ * list stands one level below the one before it. */
 Atom *petta_semantics_term_hash(Arena *arena, Atom *term, Atom *depth_atom,
                                 Atom *range_atom, Atom **error_out);
 /* PeTTa's `sort` of three values, SWI's sort/4: (sort Key Order List).
@@ -800,6 +808,7 @@ bool petta_semantics_is_value_chain(SymbolId head);
  * vocabulary.  A NULL result means that the form is not a syntax-local
  * lowering (or has the wrong arity), not that evaluation failed.
  */
+Atom *petta_semantics_forall_generator(Arena *a, Atom *generator);
 Atom *petta_semantics_lower(
     Arena *arena, Atom *form, PeTTaForm kind, SymbolId reify_head);
 
@@ -814,6 +823,9 @@ Atom *petta_semantics_lower(
  */
 bool petta_semantics_term_compare(
     const Atom *left, const Atom *right, int *ordering);
+/* The standard order of two unbound variables: the one made first comes
+ * first, whatever was collected since.  Negative, zero or positive. */
+int petta_variable_order(VarId left, VarId right);
 typedef enum {
     PETTA_ORDER_ITEM = 0,
     PETTA_ORDER_END,

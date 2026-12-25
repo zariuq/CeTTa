@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from check_contextual_gslt import refuses_calls
+
 HERE = Path(__file__).resolve().parent
 LIBRARY = HERE.parents[1] / "lib/tcalc_gslt_every_proof.metta"
 MODULE = HERE / "stage_search.module"
@@ -19,7 +21,7 @@ MODULE = HERE / "stage_search.module"
 
 def run(binary, path, *options):
     """Run one interpreter process."""
-    done = subprocess.run([binary, *options, path], text=True, capture_output=True, timeout=60, check=True)
+    done = subprocess.run([binary, *options, path], text=True, capture_output=True, check=True)
     return done.stdout
 
 
@@ -63,6 +65,11 @@ def metta(binary, work, name, body):
     results = atoms(run(binary, path))
     assert results and results[0] == "true", results
     return results[1:]
+
+
+def submit(binary, work, name, setup, request, record, part):
+    refuses_calls(binary, work / f"{name}.metta", f"!(import! &self {json.dumps(str(LIBRARY))})\n{setup}",
+                  request, record, part)
 
 
 def tcalc(binary, work, name, program, goal):
@@ -587,6 +594,8 @@ def check_stage_judgment(binary, work):
     assert early == "()", early
     found = receipts(later)
     assert found and all(r.startswith("(found (probe-at 1 ") for r in found), later
+    submit(binary, work, "derivation-call", setup,
+           "(gslt:check-transform-derivation (successive) (ask-next) $record LNil 10000)", found[0], '("Nil")')
     for receipt in found:
         [checked] = metta(binary, work, "stage-judgment-replay", setup +
                           f"!(gslt:check-transform-derivation (successive) (ask-next) {receipt} LNil 10000)")
@@ -703,6 +712,8 @@ def check_coalescence(binary, work):
     # The second proof table contains the now unused seed. Both tables
     # are checked in full. Only the reachable tree determines agreement.
     assert found.count("(derivation ") == 2 and found.count("(inference ") == 3, found
+    submit(binary, work, "meeting-call", setup, f"(every:check-meeting {pairs} (shape) $record 20000)",
+           found, "(word 0)")
     altered = found.replace("(context)) 0 (fresh", "(context)) 1 (fresh")
     assert altered != found
     replayed, rejected = metta(binary, work, "replay-root", setup + f"""

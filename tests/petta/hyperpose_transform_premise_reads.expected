@@ -1,0 +1,38 @@
+(stale-count-par ((was 3)) ((tok 2) (tok 3)))
+(one-holder-par 1 1)
+(every-job-par ((done 1) (done 2) (done 3) (done 4) (done 5)) ())
+(every-job-turn ((done 1) (done 2) (done 3) (done 4) (done 5)) ())
+(pure-match ((d 1) (d 2) (d 3)) ())
+(pure-hyperpose ((d 1) (d 2) (d 3)) ())
+(pure-if ((d 1) (d 2) (d 3)) ())
+(pure-case ((d 1) (d 2) (d 3)) ())
+(first-writes-out 3 1)
+(second-writes-out 3 1)
+true
+()
+true
+()
+true
+()
+true
+()
+true
+true
+true
+()
+true
+true
+()
+true
+true
+()
+true
+true
+()
+()
+true
+true
+()
+(true)
+true
+true

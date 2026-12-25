@@ -1,0 +1,16 @@
+(collapse-ends (type_error evaluable (/ a 0)))
+(collapse-ends-2 (type_error evaluable (/ a 0)))
+(once-ends (type_error evaluable (/ a 0)))
+(stream-ends (type_error evaluable (/ a 0)))
+(nested-ends (type_error evaluable (/ a 0)))
+(length-ends (type_error evaluable (/ a 0)))
+(body-ends (type_error evaluable (/ a 0)))
+(after (done done))
+true
+true
+true
+true
+true
+true
+true
+true

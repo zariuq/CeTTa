@@ -16,6 +16,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from engine_features import io_providers
+
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 PROGRAM_HEAD = "!(import! &self (library io))\n!(import! &self (library str))\n"
 
@@ -484,6 +486,9 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if "ws" not in io_providers(args.binary.resolve()):
+        print("SKIP: io-websocket-headers needs the WebSocket client")
+        return 0
     return qualify(args.binary, out_path=args.out)
 
 

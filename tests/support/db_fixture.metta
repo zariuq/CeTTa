@@ -252,6 +252,24 @@
          ($_ (assertEqual (collapse (match $view (local-read $v) $v)) ((yes))))
          ($_ (db:close $view)) ($_ (db:close $db))) DB_LOCAL_READ_OK))
 
+; Whether a match has no answer is asked of the stored atoms: by the edit
+; that adds them, by a later edit and in a snapshot.
+(= (db-fixture:absent $space $pattern)
+  (== (collapse (match $space $pattern yes)) ()))
+(= (db-fixture:absences $space)
+  ((db-fixture:absent $space (asked-for here))
+   (db-fixture:absent $space (asked-for nowhere))))
+
+(= (db-fixture:run (Emptiness $path))
+  (let* (($db (db:open $path))
+         ($first (db:transaction $db (|-> ($space)
+           (let $_ (add-atom $space (asked-for here)) (db-fixture:absences $space)))))
+         ($later (db:transaction $db (|-> ($space) (db-fixture:absences $space))))
+         ($view (db:snapshot $db))
+         ($_ (assertEqual ($first $later (db-fixture:absences $view))
+                          ((False True) (False True) (False True))))
+         ($_ (db:close $view)) ($_ (db:close $db))) DB_EMPTINESS_OK))
+
 (= (db-fixture:run (CloseBody $path))
   (let* (($db (db:open $path))
          ($result (catch (db:transaction-result $db data body-close close-body (|-> ($space)

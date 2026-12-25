@@ -808,11 +808,11 @@ static int read_forms(cetta_engine_t *engine, const char *text, Arena *owner, At
     for (int i = 0; i < count && ok; ++i) {
         /* HE reads a form with the tokens bound before it. */
         if (engine->language == CETTA_LANGUAGE_HE)
-            ids[i] = eval_read_registry_words_id(&engine->session.registry,
+            ids[i] = eval_read_registry_words_id(&engine->session.registry, NULL,
                 &engine->session.libraries.term_universe, owner, &engine->persistent, ids[i]);
         Atom *atom = term_universe_get_atom(&engine->session.libraries.term_universe, ids[i]);
         if (atom && engine->language == CETTA_LANGUAGE_HE)
-            atom = eval_read_registry_words(&engine->session.registry, owner, atom);
+            atom = eval_read_registry_words(&engine->session.registry, NULL, owner, atom);
         values[i] = atom ? atom_deep_copy_session_copy(copy, atom) : NULL;
         ok = values[i] != NULL;
     }

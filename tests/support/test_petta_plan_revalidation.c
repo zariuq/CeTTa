@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "eval.h"
 #include "parser.h"
 #include "petta_program.h"
 #include "symbol.h"
@@ -251,7 +252,7 @@ static PettaProgram *snapshot_program(Space *space, bool live) {
     petta_program_enable_graded_equations(program);
     if (live)
         assert(petta_program_enable_plan_revalidation(program));
-    assert(petta_program_synchronize_space(program, space));
+    assert(petta_program_prepare_space(program, space));
     return program;
 }
 
@@ -265,7 +266,7 @@ static void check_snapshot_observation(void) {
     add(left, &space, &arena, "(=w (graded $x) (future $x) 2)");
     add(left, &space, &arena, "(=w (guarded $x) (future $x) 2 (admit allow))");
     add(left, &space, &arena, "(= (where-graded $x) (future $x) (where 2 (admit allow)))");
-    assert(petta_program_synchronize_space(left, &space));
+    assert(petta_program_prepare_space(left, &space));
     PettaProgram *right = snapshot_program(&space, true);
     SnapshotRead read = {0};
     assert(compare_programs(left, &space, right, &space, &read) == 1);
@@ -412,6 +413,7 @@ int main(void) {
     var_intern_init(&variables);
     g_symbols = &symbols;
     g_var_intern = &variables;
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     check(false, "(= (caller $x) (future $x))", false);
     check(true, "(= (caller $x) (future $x))", false);
     check(false, "(=w (caller $x) (future $x) 2)", true);

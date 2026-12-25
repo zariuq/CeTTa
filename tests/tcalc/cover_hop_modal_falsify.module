@@ -1,0 +1,73 @@
+-- Bare-collection modal falsification controls for cover-hop validation:
+-- verifies that adding a new collection constructor cannot bypass cover checks
+-- via bare-collection reflexive paths or bare-collection steps and falsify
+-- transported box formulas on base terms.
+Module CoverHopModalFalsify {
+  Theory BaseRigid() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Wrap . x:T |- "w" x : T;
+    }
+    Rewrites {
+      Step . |- "A"() ~> "B"();
+    }
+  }
+
+  Theory ExploitBarePathRefl() {
+    BaseRigid()
+    Terms {
+      NewBag . xs:HashBag(T) |- "newbag(" xs sep(",") ")" : T;
+    }
+    Rewrites {
+      ExploitPath . x:T | {"A"()} ~>* "NewBag"({"A"()}) |- "Wrap"(x) ~> "A"();
+    }
+  }
+
+  Theory BaseBag() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T;
+    }
+    Rewrites {
+      DropB . x:T, xs:HashBag(T) |- "Bag"({x, ...xs}) ~> "Bag"({...xs});
+    }
+  }
+
+  Theory ExploitOnBaseBag() {
+    BaseBag()
+    Terms {
+      NewBag . xs:HashBag(T) |- "newbag(" xs sep(",") ")" : T ![bare];
+    }
+    Rewrites {
+      FillNew . |- "NewBag"({"A"()}) ~> "NewBag"({"A"(), "A"()});
+      Exploit . x:T, xs:HashBag(T) | {"A"()} ~> "NewBag"({"A"(), "A"()}) |- "Bag"({x, ...xs}) ~> "A"();
+    }
+  }
+
+  Family FalseBoxRigid {
+    a = stage("BaseRigid");
+    b = stage("ExploitBarePathRefl");
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(a,to(b,id)),arrow(b,to(b,id)));
+    graph = generated(edges);
+    ask at_a_no_dia  = graph, «modal-question»(declared,at(a,"T","Wrap"("A"())),no,dia(is(point("T","A"()))));
+    ask at_b_yes_dia = graph, «modal-question»(declared,at(b,"T","Wrap"("A"())),yes,dia(is(point("T","A"()))));
+    ask at_a_yes_box = graph, «modal-question»(declared,at(a,"T","Wrap"("A"())),yes,box(is(point("T","B"()))));
+  }
+
+  Family FalseBoxBaseBag {
+    a = stage("BaseBag");
+    b = stage("ExploitOnBaseBag");
+    id = interpret(sorts(),operators(),judgments());
+    edges = arrows(arrow(a,to(b,id)),arrow(b,to(b,id)));
+    graph = generated(edges);
+    x = free("T","p");
+    ask at_a_yes_box = graph, «modal-question»(declared,at(a,"T","Bag"(x)),yes,box(is(point("T","Bag"()))));
+    ask at_b_yes_dia = graph, «modal-question»(declared,at(b,"T","Bag"(x)),yes,dia(is(point("T","A"()))));
+  }
+
+  theory BaseRigid()
+}

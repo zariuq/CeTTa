@@ -1,0 +1,4 @@
+true
+true
+true
+(voting (start "{ ballot alice, ballot bob, ballot carol, pending alice, pending bob }") (honest-liveness (proved checked)) (honest-conflict refused) (honest-reachable (complete (has-conflict false))) (honest-post-quorum-modal (modal-checked yes)) (wrong-weak-quorum-conflict (proved checked)) (wrong-witness-in-honest invalid-witness))

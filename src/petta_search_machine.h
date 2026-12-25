@@ -11,6 +11,7 @@
 #include "petta_semantics.h"
 #include "petta_specializer.h"
 #include "prepared_pure_machine.h"
+#include "read_log.h"
 #include "search_machine.h"
 
 /*
@@ -159,6 +160,31 @@ void petta_match_decision_repository_free(
 bool petta_match_decision_repository_leased(
     const PettaMatchDecisionRepository *repository);
 void petta_machine_table_reset(PettaMachineTable *table);
+/* A number that changes when memoized and program-guarded answers of TABLE
+ * are given up: a program changed, or the table was reset. */
+uint64_t petta_machine_table_memory(const PettaMachineTable *table);
+
+/* The number the next entry of any store takes. */
+uint64_t petta_machine_tables_clock(void);
+
+/* How a transaction ends for the tables: BEGAN is petta_machine_tables_clock
+ * at its start.  ORIGIN turns a reading of one of its private copies into one
+ * of the space that was copied and says whether it was one.  FAILED takes
+ * back the answers functions first gave inside it, and OBSERVE, unless NULL,
+ * is told what those had read: whoever learned that the transaction failed
+ * learned it from them. */
+typedef struct {
+    uint64_t began;
+    bool failed;
+    bool (*origin)(void *context, SpaceReadToken *read);
+    void (*observe)(void *context, SpaceReadToken read);
+    void *context;
+} PettaTransactionEnd;
+
+/* For SESSION, the evaluation's shared table, and for the tables of every
+ * machine that waits for this one.  Called before the private copies go. */
+void petta_machine_tables_end_transaction(
+    PettaMachineTable *session, const PettaTransactionEnd *end);
 typedef struct {
     size_t control_bytes;
     size_t answer_vector_bytes;
@@ -354,6 +380,10 @@ typedef struct {
     bool structural_equation_heads;
     bool exact_equation_arity;
     bool literal_binding_patterns;
+    /* HE: the variables of a binding pattern belong to the expression around
+     * it, so an answer reports what it bound in them, as it reports its
+     * other variables. */
+    bool pattern_variables_visible;
     /* A completed call with no applicable equation may remain syntax. A
      * matched equation with no returns still completes with no returns. */
     bool unmatched_call_is_value;
@@ -394,6 +424,9 @@ typedef struct {
      * reached at run time is a value, applied to evaluated arguments
      * (petta_semantics_runtime_head). */
     bool forms_are_written_syntax;
+    /* A `hyperpose` runs its branches in turn, each only when an answer of
+     * it is asked for: PeTTa under an observer of what an answer read. */
+    bool branches_in_turn;
     /* Optional query union uses the ordinary ordered choice trail.  A pipe
      * in a base-profile pattern remains literal atom syntax. */
     bool additive_match_queries;
@@ -520,6 +553,10 @@ typedef struct {
      * atom order. False declines without effect; the atoms are then taken. */
     bool (*match_instances)(void *context, Space *space, Arena *arena,
         Atom *pattern, Atom *template, Atom ***instances, CettaIndex *count);
+    /* The same instances where the run's reads are observed, each on the path
+     * of the atoms it comes from. */
+    bool (*match_answers)(void *context, Space *space, Arena *arena,
+        Atom *pattern, Atom *template, OutcomeSet *instances);
     /* Optional: a language that completes every producer before its caller
      * consumes it may let an admitted relation stream its answers instead. */
     bool (*stream_head_admitted)(void *context, Space *space, Arena *arena,
@@ -565,8 +602,21 @@ typedef struct {
     void (*observe_space_read)(void *context, SpaceReadToken read);
     /* A caller retaining individual query dependencies may also need
      * the pattern after applying the caller's bindings. An unresolved
-     * location is supplied by name until it has storage. */
-    void (*observe_match)(void *context, SpaceReadToken read, Atom *pattern, Atom *location);
+     * location is supplied by name until it has storage. AT, when not NULL,
+     * is the earlier point at which the space was read instead. */
+    void (*observe_match)(void *context, SpaceReadToken read, Atom *pattern,
+                          Atom *location, const SpaceEntry *at);
+    /* Where that observer keeps what each answer rests on (read_log.h);
+     * NULL when no answer is asked for it. */
+    CettaReadLog *reads;
+    /* A call has an answer that the shared table keeps: it has the same one
+     * again until the table goes (petta_machine_table_memory), whatever has
+     * become of the READS the answer was once made of. */
+    void (*observe_remembered)(void *context, const SpaceReadToken *reads, size_t len);
+    /* READ as a reading of the space that lasts: one of a transaction's
+     * private copy as one of the space it was copied from, as that stood
+     * then.  NULL when the host has no transactions. */
+    SpaceReadToken (*lasting_read)(void *context, SpaceReadToken read);
     /* A copy of SPACE as it stands, as a space atom in ARENA: what
      * with-space-snapshot binds.  NULL when it cannot be made. */
     Atom *(*snapshot_space)(void *context, Space *space, Arena *arena);

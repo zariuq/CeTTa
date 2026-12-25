@@ -193,6 +193,9 @@ struct PettaPlanNode {
     CettaExprIndex output_child;
     bool contains_cardinality_call;
     bool contains_call;
+    /* A cut that commits the body this occurrence stands in may run in it.
+     * What once, collapse, catch and eval evaluate is a body of its own. */
+    bool may_cut;
     /* This subtree contains an operator which transports authored child
      * occurrences across an evaluation stage.  Its positional plan must
      * therefore remain available until those deferred occurrences run. */
@@ -534,7 +537,13 @@ bool petta_program_observe_addition(
 bool petta_program_synchronize_space(
     PettaProgram *program, Space *space);
 
-/* Compare complete synchronized native occurrence catalogs while both
+/* Synchronize SPACE and plan every equation of its catalog that still waits
+ * for its first entry, so that the catalog is complete: a comparison of two
+ * catalogs reads every plan. */
+bool petta_program_prepare_space(PettaProgram *program, Space *space);
+
+/* Compare complete native occurrence catalogs, synchronized and with every
+ * equation planned (petta_program_prepare_space), while both
  * programs, Spaces, term universes and backing owners are held and quiescent.
  * The Atom callback supplies the completed source/image relation for every
  * ordered row. Plans retain every semantic key field and ordered child; only
@@ -571,6 +580,10 @@ bool petta_program_native_eager_equations(
 /* True when PeTTa's relational machine, rather than an ordinary user
  * equation or inert constructor, owns the head's execution semantics. */
 bool petta_program_head_is_intrinsic(SymbolId head);
+/* Whether the running language has the word HEAD of PeTTa's vocabulary.
+ * PeTTa has all its own words; another language has those that its own table
+ * gives it, and every other name is the program's to define. */
+bool petta_program_language_has_word(SymbolId head);
 /* A name the engine provides and this session offers is applied at any
  * arity, whether the application is written or reached at run time: a call
  * at one of its arities, otherwise a partial application or an
@@ -975,6 +988,11 @@ PettaResolvedCallClass petta_program_classify_resolved_call(
  * time, and every relation it calls is free of effects but those of the
  * calls its heads resolve to, which a guard reads where they stand. */
 bool petta_program_unplanned_term_effect_free(
+    PettaProgram *program, Space *space, Atom *term);
+/* Whether running TERM changes nothing, though it may read a state, where no
+ * guard reads the calls its relations resolve at run time: those relations
+ * change nothing whatever such a call would be. */
+bool petta_program_term_changes_nothing(
     PettaProgram *program, Space *space, Atom *term);
 
 static inline const PettaPlanNode *petta_plan_child(

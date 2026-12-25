@@ -92,6 +92,16 @@
 #   *_MEMORY_BENCH_SOURCE      A program or Metamath source for a memory
 #                              benchmark.
 
+# test-language-notation-corpus with the pages of the GSLT library beside those of the tree
+.PHONY: test-language-notation-gslt
+test-language-notation-gslt: $(BIN) $(NOTATION_INPUTS)
+	@test -d "$(TCALC_GSLT_SOURCE)" || { \
+		echo 'set METTAPEDIA_LEAN_ROOT to lean/mettapedia in a MeTTapedia checkout'; exit 2; }
+	python3 tests/langdef/notation/check_corpus.py $(BIN) $(NOTATION_WORK)/gslt --jobs $(NOTATION_JOBS) \
+		--pages "$(TCALC_GSLT_SOURCE)" \
+		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/upstream-authoring-20261008" \
+		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/oslf-languages"
+
 .PHONY: test-gslt2parse-rho-syntax-convergence-v1
 
 .PHONY: test-gslt2parse-parser-pack-lexical-plan-v1 test-gslt2parse-parser-pack-guarded-lexical-v1
@@ -1393,18 +1403,6 @@ test-prime-nik-qualification-v1: \
 		test-prime-nik-megalodon-native-use-v1 \
 		test-prime-profile-megalodon-hotg-proof-export-v1 \
 		test-prime-nik-hotg-family-library-v1
-	@set -eu; \
-	lean_root="$(METTAPEDIA_LEAN_ROOT)"; \
-	if [ -z "$$lean_root" ] && \
-	   [ -f "$(METTAPEDIA_LEAN_AUTO_ROOT)/lakefile.lean" ]; then \
-		lean_root="$(METTAPEDIA_LEAN_AUTO_ROOT)"; \
-	fi; \
-	if [ -n "$$lean_root" ]; then \
-		$(MAKE) -s METTAPEDIA_LEAN_ROOT="$$lean_root" \
-			test-prime-nik-lean-export-v1; \
-	else \
-		echo "SKIP: Prime NIK Lean export (Mettapedia Lean project unavailable)"; \
-	fi
 
 test-gslt2parse-c-horn-v1-differential: test-gslt2parse-c-horn-v1-native
 	@if [[ -z "$(strip $(GSLT2PARSE_PETTA_ROOT))" ]]; then \

@@ -1,0 +1,40 @@
+(one (a b))
+(shelf (1 2))
+(shelf-later (1 2 3))
+(nested (true (true true)))
+(desk (1 2 3))
+(won-first won)
+(box (1))
+(gone (true true))
+(tray (2))
+(many 6)
+(rack (1 2 3 11 12 13))
+(made-up (true))
+(made-up-after (5))
+(read-first (()))
+(then (1))
+(branch-import (ok))
+(late (red (dark blue)))
+(branch-amp (ok))
+(later (red (dark blue)))
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

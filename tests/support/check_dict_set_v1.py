@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from engine_features import prime_built
+
 
 def run_metta(binary, dialect_args, source, timeout=60):
     with tempfile.NamedTemporaryFile("w", suffix=".metta", encoding="utf-8", delete=False) as handle:
@@ -205,16 +207,17 @@ def run_suite(binary, dict_import="(library dict)"):
 !(dict:keys &d)
 !(dict:entries &d)
 """
-        check_eq(
-            "in-place-update",
-            ["--lang", "prime"],
-            prime_src,
-            [
-                '[("b" "a" "c")]',
-                '[(("b" 1) ("a" 9) ("c" 3))]',
-            ],
-            ignore=("[()]",),
-        )
+        if prime_built(binary):
+            check_eq(
+                "in-place-update",
+                ["--lang", "prime"],
+                prime_src,
+                [
+                    '[("b" "a" "c")]',
+                    '[(("b" 1) ("a" 9) ("c" 3))]',
+                ],
+                ignore=("[()]",),
+            )
         he_ext_src = """
 !(import! &self dict)
 !(bind! &d (dict:new))

@@ -2,6 +2,9 @@
 ; variables below quote with the same value: lexical let and let*, the
 ; matcher-driven chain, unify and match, and equation rewriting.  What the
 ; quote keeps is the syntax around them, unevaluated.
+;
+; Prime seals a quotation against every binder: there the variable below quote
+; stays the variable.  Its profile quote-as-written binds as described above.
 
 !(let $x a (quote $x))
 !(let* (($x a)) (quote $x))

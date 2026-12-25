@@ -18,3 +18,4 @@
 !(import! &self "gslt/compilation/rule_clauses.metta")
 !(import! &self "gslt/compilation/equation_sorts.metta")
 !(import! &self "gslt/compilation/declarations.metta")
+!(import! &self "gslt/compilation/rule_plans.metta")

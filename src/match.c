@@ -13950,7 +13950,7 @@ static Atom *match_list_remainder_unowned(const Atom *list,
                                           CettaExprLen count, Atom *rest) {
     pthread_mutex_lock(&g_match_list_unowned_lock);
     if (!g_match_list_unowned_ready) {
-        arena_init(&g_match_list_unowned_arena);
+        arena_init_detached(&g_match_list_unowned_arena);
         g_match_list_unowned_ready = true;
     }
     Atom *const *elems = list->expr.elems + from;
@@ -14598,7 +14598,7 @@ typedef struct {
  * requested at its original point, rather than interned as an equivalence. */
 typedef BindingValue (*MatchNativeLookup)(void *,bool,BindingValue);
 typedef struct {
-    bool wildcard,self_variable,allow_eval_heap,allow_finite,allow_closed,prefer_right,one_way;
+    bool wildcard,self_variable,allow_eval_heap,allow_finite,allow_closed,prefer_right,one_way,no_reflexivity;
 } MatchNativePolicy;
 typedef struct {
     CettaKernelPairPlan plan;
@@ -14643,7 +14643,7 @@ static bool match_native_decide(CettaKernelPairScope *scope,Bindings *current,
     if (out->plan.action!=NP_A_ASK_CLOSED) return true;
     if (cetta_kernel_note_host) cetta_kernel_note_host();
     bool equal=false,known=false;
-    if (!policy.one_way && left==right && match_shared_ground_reflexivity_try(left,right,policy.allow_eval_heap,
+    if (!policy.one_way && !policy.no_reflexivity && left==right && match_shared_ground_reflexivity_try(left,right,policy.allow_eval_heap,
             match_shared_occurrence_same_environment(binding_value_is_contextual(lv),binding_value_is_contextual(rv),
                 binding_value_epoch(lv),binding_value_epoch(rv)),current)) known=equal=true;
     else if (policy.allow_closed && match_closed_expression_decision_try(left,right,&equal)) known=true;
@@ -14742,7 +14742,7 @@ static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bi
             }
             switch (decision.plan.action) {
             case NP_A_SKIP:goto native_pair_children;
-            case NP_A_REJECT:goto done;
+            case NP_A_REJECT:goto pair_mismatch;
             case NP_A_BIND_LEFT:
                 if (cetta_kernel_note_host) cetta_kernel_note_host();
                 if (!(builder ? bindings_builder_add_var_fresh(builder,left,right) : bindings_add_var(bindings,left,right))) goto done;
@@ -14905,6 +14905,8 @@ done:
 typedef enum {
     DECODED_MATCH_PAIR = 0,
     DECODED_MATCH_EXIT = 1,
+    DECODED_MATCH_MEMO_EXIT = 2,
+    DECODED_MATCH_PATH_AND_MEMO_EXIT = 3,
 } DecodedMatchFrameKind;
 
 typedef struct {
@@ -14951,11 +14953,126 @@ static inline __attribute__((always_inline)) bool decoded_match_push(DecodedMatc
     return true;
 }
 
+static bool decoded_match_push_exit_kind(DecodedMatchWorklist *work,
+                                         MatchTerm left, MatchTerm right,
+                                         DecodedMatchFrameKind kind) {
+    if (!decoded_match_push(work, left, right)) return false;
+    work->items[work->len - 1u].kind = kind;
+    return true;
+}
+
 static bool decoded_match_push_exit(DecodedMatchWorklist *work,
                                     MatchTerm left, MatchTerm right) {
-    if (!decoded_match_push(work, left, right)) return false;
-    work->items[work->len - 1u].kind = DECODED_MATCH_EXIT;
-    return true;
+    return decoded_match_push_exit_kind(work, left, right, DECODED_MATCH_EXIT);
+}
+
+typedef struct {
+    const Atom *left;
+    uint64_t left_context;
+    const Atom *right;
+    uint64_t right_context;
+} DecodedMatchMemoPair;
+
+/* Scoped to one synchronous comparison. Only completed expression pairs are
+ * recorded (on exit), so an active cycle can never enter the memo; bindings
+ * grow monotonically, so a second occurrence of a completed pair under the
+ * same two contexts adds nothing. */
+typedef struct {
+    DecodedMatchMemoPair local[64];
+    DecodedMatchMemoPair *slots;
+    size_t capacity, used;
+    unsigned warmup;
+} DecodedMatchPairs;
+
+static size_t decoded_match_pair_hash(const Atom *left, uint64_t left_context,
+                                      const Atom *right, uint64_t right_context) {
+    uint64_t x = ((uint64_t)(uintptr_t)left >> 4u) ^
+                 (left_context * UINT64_C(0xc2b2ae3d27d4eb4f)) ^
+                 (((uint64_t)(uintptr_t)right >> 4u) * UINT64_C(0x9e3779b97f4a7c15)) ^
+                 (right_context * UINT64_C(0x165667b19e3779f9));
+    x ^= x >> 33u;
+    x *= UINT64_C(0xff51afd7ed558ccd);
+    return (size_t)(x ^ (x >> 33u));
+}
+
+static bool decoded_match_pair_seen(DecodedMatchPairs *memo,
+                                    BindingValue left, BindingValue right) {
+    if (memo->warmup < 32u) {
+        memo->warmup++;
+        return false;
+    }
+    if (!memo->slots)
+        return false;
+    size_t at = decoded_match_pair_hash(left.skeleton, left.context,
+                                        right.skeleton, right.context) &
+                (memo->capacity - 1u);
+    while (memo->slots[at].left) {
+        if (memo->slots[at].left == left.skeleton &&
+            memo->slots[at].left_context == left.context &&
+            memo->slots[at].right == right.skeleton &&
+            memo->slots[at].right_context == right.context)
+            return true;
+        at = (at + 1u) & (memo->capacity - 1u);
+    }
+    return false;
+}
+
+static void decoded_match_pair_record(DecodedMatchPairs *memo,
+                                      BindingValue left, BindingValue right) {
+    if (!left.skeleton || !right.skeleton)
+        return;
+    if (!memo->slots) {
+        memset(memo->local, 0, sizeof(memo->local));
+        memo->slots = memo->local;
+        memo->capacity = 64u;
+    }
+    if (memo->used >= memo->capacity / 2u) {
+        if (memo->capacity > SIZE_MAX / (2u * sizeof(*memo->slots)))
+            goto insert;
+        size_t capacity = memo->capacity * 2u;
+        DecodedMatchMemoPair *slots = cetta_malloc(capacity * sizeof(*slots));
+        if (!slots)
+            goto insert;
+        memset(slots, 0, capacity * sizeof(*slots));
+        for (size_t i = 0u; i < memo->capacity; i++) {
+            DecodedMatchMemoPair pair = memo->slots[i];
+            if (!pair.left)
+                continue;
+            size_t at = decoded_match_pair_hash(pair.left, pair.left_context,
+                                                pair.right, pair.right_context) &
+                        (capacity - 1u);
+            while (slots[at].left)
+                at = (at + 1u) & (capacity - 1u);
+            slots[at] = pair;
+        }
+        if (memo->slots != memo->local)
+            free(memo->slots);
+        memo->slots = slots;
+        memo->capacity = capacity;
+    }
+insert:;
+    size_t at = decoded_match_pair_hash(left.skeleton, left.context,
+                                        right.skeleton, right.context) &
+                (memo->capacity - 1u);
+    while (memo->slots[at].left) {
+        if (memo->slots[at].left == left.skeleton &&
+            memo->slots[at].left_context == left.context &&
+            memo->slots[at].right == right.skeleton &&
+            memo->slots[at].right_context == right.context)
+            return;
+        at = (at + 1u) & (memo->capacity - 1u);
+    }
+    /* A table that could not grow is still read, but not filled further. */
+    if (memo->used >= memo->capacity / 2u)
+        return;
+    memo->slots[at] = (DecodedMatchMemoPair){
+        left.skeleton, left.context, right.skeleton, right.context};
+    memo->used++;
+}
+
+static void decoded_match_pairs_free(DecodedMatchPairs *memo) {
+    if (memo->slots && memo->slots != memo->local)
+        free(memo->slots);
 }
 
 static bool binding_value_may_contain_unbound_var(Bindings *b, BindingValue value) {
@@ -15313,6 +15430,11 @@ static inline __attribute__((always_inline)) bool match_decoded_atoms_worklist_m
     Atom *left, *right;
     DecodedMatchWorklist work;
     MatchPathSet path;
+    DecodedMatchPairs memo;
+    memo.slots = NULL;
+    memo.capacity = 0u;
+    memo.used = 0u;
+    memo.warmup = 0u;
     CettaKernelPairScope *native_scope=NULL;
     bool measure=cetta_kernel_stats_active();
     Bindings *initial = builder ? &builder->current : bindings;
@@ -15341,8 +15463,11 @@ static inline __attribute__((always_inline)) bool match_decoded_atoms_worklist_m
         if (meter_cost)
             cetta_native_cost_charge_observed(CETTA_COST_MATCH_NODE, 1u);
         DecodedMatchPair pair = work.items[--work.len];
-        if (pair.kind == DECODED_MATCH_EXIT) {
-            match_path_leave(&path, pair.left, pair.right);
+        if (pair.kind != DECODED_MATCH_PAIR) {
+            if ((pair.kind & DECODED_MATCH_EXIT) != 0)
+                match_path_leave(&path, pair.left, pair.right);
+            if ((pair.kind & DECODED_MATCH_MEMO_EXIT) != 0)
+                decoded_match_pair_record(&memo, pair.left.value, pair.right.value);
             continue;
         }
         left_value = pair.left.value;
@@ -15370,7 +15495,7 @@ retry_pair:
             case NP_A_SKIP:continue;
             case NP_A_REJECT:
                 if (attempt_resolving_bound && left->kind==right->kind) attempt_repeated_var=true;
-                goto fail;
+                goto pair_mismatch;
             case NP_A_DEREFERENCE_LEFT:
             case NP_A_DEREFERENCE_RIGHT:
                 if (!bindings_dereference_step(&dereferences,&dereference_limit,current,0u)) goto fail;
@@ -15384,8 +15509,8 @@ retry_pair:
                 BindingValue value=decision.plan.action==NP_A_BIND_LEFT ? right_value : left_value;
                 Atom *source=variable.skeleton;
                 if (cetta_kernel_note_host) cetta_kernel_note_host();
-                bool added=builder ? bindings_builder_add_id_internal(builder,binding_value_variable_id(variable),
-                    atom_symbol_current_id(source),source->name_key,value) : bindings_add_internal(bindings,binding_value_variable_id(variable),
+                bool added=builder ? bindings_builder_add_id_internal_checked(builder,binding_value_variable_id(variable),
+                    atom_symbol_current_id(source),source->name_key,value,failure) : bindings_add_internal(bindings,binding_value_variable_id(variable),
                     atom_symbol_current_id(source),source->name_key,value,true);
                 if (!added) goto fail;
                 continue;
@@ -15559,14 +15684,27 @@ retry_pair:
             goto pair_mismatch;
         }
 native_decompose_ready:
+        if (!spaces_custom && !undefined_is_wildcard &&
+            list_outcome == MATCH_LIST_EXPRESSIONS &&
+            decoded_match_pair_seen(&memo, left_value, right_value))
+            continue;
+        bool record_memo = !spaces_custom && !undefined_is_wildcard &&
+            list_outcome == MATCH_LIST_EXPRESSIONS &&
+            memo.warmup >= 32u;
         if (!track_path &&
             ++untracked_pairs > MATCH_UNTRACKED_PAIR_LIMIT)
             track_path = true;
         if (track_path &&
-            (!match_path_enter(&path, (MatchTerm){.value = left_value},
-                               (MatchTerm){.value = right_value}) ||
-             !decoded_match_push_exit(&work, (MatchTerm){.value = left_value},
-                                      (MatchTerm){.value = right_value})))
+            !match_path_enter(&path, (MatchTerm){.value = left_value},
+                              (MatchTerm){.value = right_value}))
+            goto fail;
+        DecodedMatchFrameKind exit_kind = (DecodedMatchFrameKind)(
+            (track_path ? DECODED_MATCH_EXIT : 0) |
+            (record_memo ? DECODED_MATCH_MEMO_EXIT : 0));
+        if (exit_kind != DECODED_MATCH_PAIR &&
+            !decoded_match_push_exit_kind(&work, (MatchTerm){.value = left_value},
+                                          (MatchTerm){.value = right_value},
+                                          exit_kind))
             goto fail;
         if (list_outcome == MATCH_LIST_ELEMENTS) {
             /* The rest meets last, after the elements, left to right. */
@@ -15642,6 +15780,7 @@ pair_mismatch:
         goto mismatch;
     }
     if (native_scope) cetta_kernel_pair_end(native_scope);
+    decoded_match_pairs_free(&memo);
     decoded_match_worklist_free(&work);
     match_path_free(&path);
     match_note_unification_attempt(
@@ -15656,6 +15795,7 @@ mismatch:
     if (failure) *failure = CETTA_MATCH_REFUTED;
 fail:
     if (native_scope) cetta_kernel_pair_end(native_scope);
+    decoded_match_pairs_free(&memo);
     decoded_match_worklist_free(&work);
     match_path_free(&path);
     match_note_unification_attempt(
@@ -17544,7 +17684,8 @@ static bool match_atoms_epoch_views_worklist_checked(
     work.cap = sizeof work.inline_items / sizeof work.inline_items[0];
     match_path_init(&path);
     CettaKernelMode kernel=match_kernel_requested();
-    if (!decision && kernel == CETTA_KERNEL_X86) {
+    bool use_native = kernel == CETTA_KERNEL_X86;
+    if (use_native && !decision) {
         if (!cetta_kernel_pair_begin || !(native_scope=cetta_kernel_pair_begin(kernel))) { match_native_failure();goto fail; }
     }
     EpochMatchPair unresolved = {0};
@@ -17590,6 +17731,7 @@ continue_work:
         resume_retry = false;
         if (!retained_pair && decision && !pair_budget) {
             if (suspension) {
+                if (native_scope) cetta_kernel_pair_end(native_scope);
                 epoch_match_suspend(suspension, &work, &path, transport,
                     attempt_start, attempt_repeated_var, track_path,
                     untracked_pairs, NULL, true, reach);
@@ -17666,6 +17808,7 @@ retry_pair_with_budget:
                 };
                 pending.left.value.skeleton = left;
                 pending.right.value.skeleton = right;
+                if (native_scope) cetta_kernel_pair_end(native_scope);
                 epoch_match_suspend(suspension, &work, &path, transport,
                     attempt_start, attempt_repeated_var, track_path,
                     untracked_pairs, &pending, true, reach);
@@ -17686,9 +17829,26 @@ retry_pair:
         MatchNativeDecision native_decision={0};
         bool native_list=false;
         MatchListMeeting native_meet={0};
+        if (decision && left == right) {
+            bool same_environment = match_shared_occurrence_same_environment(
+                left_original, right_original, left_epoch, right_epoch);
+            bool identical = false;
+            if (!epoch_match_identity_evidence(&reach, current,
+                    left, right, right_plan == NULL, same_environment,
+                    &pair_budget, &identical, &primitive_pending))
+                goto pause_primitive;
+            if (identical) continue;
+        }
+        if (use_native && !native_scope) {
+            if (!cetta_kernel_pair_begin || !(native_scope=cetta_kernel_pair_begin(kernel))) {
+                match_native_failure();goto fail;
+            }
+        }
         if (native_scope) {
             MatchNativeEpochRead read={current,left_frame,left_first_entry,right_plan,right_frame_region};
-            MatchNativePolicy policy={.allow_eval_heap=right_plan==NULL,.allow_finite=right_plan==NULL,.allow_closed=true,
+            MatchNativePolicy policy={.allow_eval_heap=!decision && right_plan==NULL,
+                .allow_finite=!decision && right_plan==NULL,.allow_closed=!decision,
+                .no_reflexivity=decision!=NULL,
                 .prefer_right=prefer_right_rule_slot && right_original && cetta_frame_identity_eq(right_epoch,rule_epoch)};
             if (!match_native_decide(native_scope,current,left_value,right_value,policy,match_native_epoch_lookup,&read,&native_decision)) {
                 match_native_failure();goto fail;
@@ -17697,7 +17857,7 @@ retry_pair:
             case NP_A_SKIP:continue;
             case NP_A_REJECT:
                 if (attempt_resolving_bound && left->kind==right->kind) attempt_repeated_var=true;
-                goto fail;
+                goto pair_mismatch;
             case NP_A_EXPRESSION:goto native_epoch_decompose;
             case NP_A_LIST:
                 if (!match_native_list(a,left,right,&native_decision.plan,&native_meet)) { match_native_failure();goto fail; }
@@ -17707,17 +17867,10 @@ retry_pair:
             }
         } else {
             if (measure && cetta_kernel_note_c) cetta_kernel_note_c();
-        if (left == right) {
+        if (!decision && left == right) {
             bool same_environment = match_shared_occurrence_same_environment(
                 left_original, right_original, left_epoch, right_epoch);
-            if (decision) {
-                bool identical = false;
-                if (!epoch_match_identity_evidence(&reach, current,
-                        left, right, right_plan == NULL, same_environment,
-                        &pair_budget, &identical, &primitive_pending))
-                    goto pause_primitive;
-                if (identical) continue;
-            } else if (match_shared_ground_reflexivity_try(
+            if (match_shared_ground_reflexivity_try(
                     left, right, right_plan == NULL, same_environment, current))
                 continue;
         }
@@ -18200,6 +18353,7 @@ pause_primitive:
             };
             pending.left.value.skeleton = left;
             pending.right.value.skeleton = right;
+            if (native_scope) cetta_kernel_pair_end(native_scope);
             epoch_match_suspend(suspension, &work, &path, transport,
                 attempt_start, attempt_repeated_var, track_path,
                 untracked_pairs, &pending, true, reach);

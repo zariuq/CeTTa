@@ -42,7 +42,7 @@ static void fixture_add_source(Fixture *f, const char *source) {
     size_t position = 0u;
     Atom *form;
     while ((form = parse_sexpr(&f->source, source, &position))) {
-        form = eval_read_registry_words(&f->registry, &f->source, form);
+        form = eval_read_registry_words(&f->registry, NULL, &f->source, form);
         check(form != NULL, "capture source words at read time");
         space_add(&f->space, form);
     }
@@ -85,7 +85,7 @@ static void fixture_end(Fixture *f) {
 
 static CettaHeExecution *begin(Fixture *f, const char *query, CettaHeEntry entry) {
     Atom *input = eval_read_registry_words(
-        &f->registry, &f->scratch, parse(&f->scratch, query));
+        &f->registry, NULL, &f->scratch, parse(&f->scratch, query));
     CettaHeExecution *owner = eval_he_owned_begin(&f->space, &f->registry,
         entry, input, NULL, eval_get_default_fuel(), NULL, true, false);
     check(owner != NULL, "begin owned execution");
@@ -336,7 +336,7 @@ static void fixture_eval(Fixture *f, const char *text) {
     ResultSet out;
     result_set_init(&out);
     eval_top_with_registry(&f->space, &f->scratch, &f->source, &f->registry,
-        eval_read_registry_words(&f->registry, &f->scratch,
+        eval_read_registry_words(&f->registry, NULL, &f->scratch,
             parse(&f->scratch, text)), &out);
     result_set_free(&out);
 }
@@ -879,7 +879,7 @@ static void transactional_ordered_space_write(void) {
     ResultSet peek;
     result_set_init(&peek);
     eval_top_with_registry(&f.space, &f.scratch, &f.source, &f.registry,
-        eval_read_registry_words(&f.registry, &f.scratch,
+        eval_read_registry_words(&f.registry, NULL, &f.scratch,
             parse(&f.scratch, "(space-peek &queue)")), &peek);
     check(peek.len == 1u &&
         atom_eq(peek.items[0], atom_symbol(&f.scratch, "first")) &&

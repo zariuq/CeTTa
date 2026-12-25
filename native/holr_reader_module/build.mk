@@ -23,7 +23,7 @@ test-holr-views: $(HOLR_VIEW_CONTROL)
 
 $(HOLR_VIEW_CONTROL): tests/rulec/views/holr_views.c native/holr_reader_module/hrm_instance.$(BUILD_OBJ_TAG).o
 	@mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I. $^ $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. $^ $(STANDALONE_LDFLAGS) -o $@
 
 # the instance's objects are compiled after its generated files
 $(foreach variant,o stage0.o runtime-stats.o,native/holr_reader_module/hrm_instance.$(BUILD_OBJ_TAG).$(variant)): $(HOLR_GEN)/holr_reader_instance_names.h $(HOLR_RULEC_OUTPUTS)

@@ -84,6 +84,8 @@ static bool same_metadata(const PettaPlanNode *left, const PettaPlanNode *right)
         SAME(relation_head_admitted) && SAME(open_template_admitted) &&
         SAME(has_equation_variable_slot) && SAME(dispatch_handler) &&
         SAME(literal_case_default) && SAME(binding_local) && SAME(value_variables) &&
+        SAME(comparison[0]) && SAME(comparison[1]) && SAME(structural_binding) &&
+        SAME(extension_offered) && SAME(may_cut) &&
         SAME(plain_scalar_tree_operations) &&
         SAME(equation_variable_slot) && SAME(deterministic_region) &&
         SAME(region_hole_program) && SAME(child_count) &&
@@ -152,6 +154,11 @@ int main(void) {
     VARY(relation_head_admitted, true); VARY(open_template_admitted, true);
     VARY(has_equation_variable_slot, true); VARY(dispatch_handler, true);
     VARY(literal_case_default, true); VARY(binding_local, true);
+    VARY(structural_binding, true); VARY(extension_offered, true);
+    VARY(may_cut, true);
+    for (uint8_t read = 1u; read < 4u; read++) {
+        VARY(comparison[0], read); VARY(comparison[1], read);
+    }
     Arena owners;
     arena_init(&owners);
     VARY(deterministic_region, arena_alloc(&owners, 64u));

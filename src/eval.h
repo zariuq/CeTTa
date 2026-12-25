@@ -6,6 +6,7 @@
 #include "atom.h"
 #include "eval_completion.h"
 #include "native_handle.h"
+#include "read_log.h"
 #include "search_machine.h"
 #include "space.h"
 #include "term_canon.h"
@@ -14,6 +15,9 @@ typedef struct CettaLibraryContext CettaLibraryContext;
 /* Cooperatively poll the active execution's interruption at a blocking
  * native boundary. A true result must release owned host work and unwind. */
 bool eval_native_interrupted(void);
+/* No part of the value is a call where it is asked: evaluating it in `space`,
+ * or any part of it, runs nothing. Variables are not looked into. */
+bool eval_value_is_inert(Space *space, const Atom *value);
 /* Stop a synchronous native call with its incomplete cause in the current
  * borrowed episode. No episode pointer, retry licence or ownership escapes;
  * an adapter retaining the outcome must also retain its completion owner. */
@@ -82,10 +86,12 @@ typedef struct {
 } OutcomeAnswerRef;
 
 typedef struct Outcome {
-    CettaOutcomeKind kind;
+    CettaOutcomeKind kind : 8;
     /* The producer's return demand, independent of Atom spelling. A failed
      * interpretation returns EXPRESSION; an earned value stays completed. */
-    CettaCallResultForm result_form;
+    CettaCallResultForm result_form : 8;
+    /* In an observed evaluation, what the answer rests on (read_log.h). */
+    CettaReadPath reads;
     Atom *atom;
     Atom *materialized_atom;
     Bindings env;
@@ -628,6 +634,10 @@ Space *eval_observe_space_read(Space *space) __attribute__((weak));
  * active evaluation incomplete; it never denotes an empty result. Resource
  * owners outlive the observation and any retained validation of its tokens. */
 struct StateCellImage;
+typedef struct {
+    CettaReadPath *items;
+    size_t len, cap;
+} CettaEvalAnswerPaths;
 typedef struct CettaEvalReadScope {
     bool (*observe)(void *context, SpaceReadToken read);
     void *context;
@@ -635,20 +645,45 @@ typedef struct CettaEvalReadScope {
     bool incomplete;
     /* A symbolic location may have no backing Space yet. */
     bool (*location)(void *context, Atom *name, Atom *pattern, SpaceReadToken created);
-    /* A null image marks a write by this invocation. */
-    bool (*state)(void *context, StateCell *cell, struct StateCellImage *image);
-    bool (*named)(void *context, Registry *registry, const Atom *name, bool written);
-    /* An explicit query can depend on only part of an append-only prefix. */
-    bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
+    /* IMAGE was read, or this invocation replaced it by WRITTEN. */
+    bool (*state)(void *context, StateCell *cell, struct StateCellImage *image,
+                  struct StateCellImage *written);
+    /* REVISION was read, or this invocation replaced it. */
+    bool (*named)(void *context, Registry *registry, const Atom *name,
+                  uint64_t revision, bool written);
+    /* An explicit query can depend on only part of an append-only prefix.
+     * It read the space as it stood at AT, when not NULL, and not as READ
+     * names it (a later leg of a conjunction). */
+    bool (*match)(void *context, SpaceReadToken read, Atom *pattern,
+                  const SpaceEntry *at);
+    /* Evaluation in a space consults its equations and declarations, and no
+     * other atom of it.  Without this hook it has read the whole space. */
+    bool (*program)(void *context, SpaceReadToken read);
+    /* A memoized or tabled function gave an answer it keeps while what
+     * functions remember stands at MEMORY.  Without this hook the observer
+     * is told what the answer was once made of. */
+    bool (*remembered)(void *context, uint64_t memory);
     /* A synchronous mutation during the question. Its old revision
      * distinguishes a write to the observed state from a later write
      * following an intervening change by another evaluator. */
     bool (*written)(void *context, Space *space, uint64_t before);
     const void *transaction;
-    /* The outer delivery only. A read while looking for a later answer does
-     * not justify an answer already in this bag. Both pointers are borrowed. */
+    /* An observer that asks what each answer rests on sets ANSWERS. Its
+     * callbacks put their reports on LOG's present path (read_log.h), and
+     * answers->items[i] is then the path of the i-th value received; a
+     * value received past them rests on the path when it is. The evaluation
+     * asked for them takes ANSWERS away while it runs, since what it
+     * evaluates on its way has answers of its own. ENTERED is where the
+     * observation began. */
+    CettaEvalAnswerPaths *answers;
+    CettaReadLog *log;
+    CettaReadMark entered;
+    /* Set before the scope is left when an answer handed on to an enclosing
+     * observer names a path in it. */
+    bool keeps_paths;
+    /* The value set the answers are received in, and their paths; borrowed. */
     const ResultSet *destination;
-    const OutcomeSet *delivered;
+    CettaEvalAnswerPaths *received;
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
@@ -922,10 +957,31 @@ Space *eval_space_snapshot_clone(Space *src, Arena *a);
    module's own `&self` and the tokens its code has bound so far.  `atom`
    itself when nothing is bound. */
 Atom *eval_capture_registry_tokens(Registry *registry, Arena *a, Atom *atom);
-/* Put the HE whole-word tokens, including &-names, into a newly read form.
- * Inserted values are not traversed or interpreted as further source text.
- * Returns `atom` itself when nothing in it is bound. */
-Atom *eval_read_registry_words(Registry *registry, Arena *a, Atom *atom)
+/* How the texts in named languages are read, (NAME# "TEXT" $x ...) in the
+ * data raw_source_region.h describes.  The value REGISTRY binds NAME to is
+ * the language, and (lang:read-region LANGUAGE TEXT DEPTH), evaluated in
+ * SPACE (NULL: the space of the running evaluation), says what TEXT is, for
+ * a fence of DEPTH #.  (LangTermV1 TERM) is the term that takes the text's
+ * place, with the program's $x where TERM has (LangHoleV1 "x").
+ * (LangTextRefusedV1 MESSAGE) is a mistake in the program's text: the form
+ * is not read, and REFUSED holds the name with its fence, the text and the
+ * message.  After any other answer, and for a name bound to nothing, the
+ * form keeps its data. */
+typedef struct {
+    Registry *registry;
+    Space *space;
+    Arena *persistent;
+    Atom *refused;
+} CettaRegionReader;
+/* The words "error: NAME#: MESSAGE" of a refused text. */
+void eval_print_refused_region(FILE *out, const CettaRegionReader *regions);
+/* Put the HE whole-word tokens, including &-names, into a newly read form,
+ * and read its texts in named languages; a NULL registry has no words, NULL
+ * regions leave the texts.  What is put in is not traversed or interpreted
+ * as further source text.  Returns `atom` itself when nothing in it changes,
+ * NULL when a text is refused. */
+Atom *eval_read_registry_words(Registry *registry, CettaRegionReader *regions,
+                               Arena *a, Atom *atom)
     __attribute__((weak));
 
 /* Nonexecuting Prime judgment view in the active owned world. Inspection
@@ -936,13 +992,14 @@ Atom *eval_read_registry_words(Registry *registry, Arena *a, Atom *atom)
 Atom *prime_public_operand_syntax(Arena *arena, Atom *atom);
 /* Copy a top-level HE form into its evaluation arena while reading its names.
  * Inserted values are copied without applying the reader to their contents. */
-Atom *eval_copy_read_registry_form(Registry *registry, TermUniverse *universe,
-                                    Arena *a, AtomId form);
+Atom *eval_copy_read_registry_form(Registry *registry, CettaRegionReader *regions,
+                                    TermUniverse *universe, Arena *a, AtomId form);
 /* The same for a stored form: the id of the form as read, which is `form`
  * itself when nothing in it is bound, without decoding unchanged forms.
  * Changed forms use the existing value ownership/admission path through
  * `storage`. Admission failure returns NONE. */
-AtomId eval_read_registry_words_id(Registry *registry, TermUniverse *universe,
+AtomId eval_read_registry_words_id(Registry *registry, CettaRegionReader *regions,
+                                   TermUniverse *universe,
                                    Arena *scratch, Arena *storage, AtomId form);
 
 /* Visit each distinct free variable of an executable expression in lexical

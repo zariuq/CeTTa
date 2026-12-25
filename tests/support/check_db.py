@@ -45,7 +45,7 @@ if __name__ == '__main__':
         cases = [('Basic', 'DB_BASIC_OK'), ('Read', 'DB_REOPEN_OK'), ('Rollback', 'DB_ROLLBACK_OK'),
                  ('Replay', 'DB_REPLAY_OK'), ('ReplayRead', 'DB_RESTART_REPLAY_OK'),
                  ('Named', 'DB_NAMED_OK'), ('Invalidate', 'DB_INVALIDATION_OK'),
-                 ('Escape', 'DB_ESCAPE_CLOSED_OK'), ('SpaceRemove', 'DB_REMOVE_OK'), ('Page', 'DB_PAGE_OK'), ('QueryData', 'DB_QUERY_DATA_OK'), ('Resolve', 'DB_RESOLVE_OK'), ('Convenience', 'DB_CONVENIENCE_OK'), ('LocalRead', 'DB_LOCAL_READ_OK'), ('CloseBody', 'DB_CLOSED_BODY_REFUSED_OK'), ('Nested', 'DB_NESTED_REFUSED_OK'), ('RawNested', 'DB_RAW_NESTED_REFUSED_OK'), ('OtherDomain', 'DB_OTHER_DOMAIN_OK'), ('RaisedError', 'DB_RAISED_ERROR_OK'), ('Cycle', 'DB_CYCLE_OK')]
+                 ('Escape', 'DB_ESCAPE_CLOSED_OK'), ('SpaceRemove', 'DB_REMOVE_OK'), ('Page', 'DB_PAGE_OK'), ('QueryData', 'DB_QUERY_DATA_OK'), ('Resolve', 'DB_RESOLVE_OK'), ('Convenience', 'DB_CONVENIENCE_OK'), ('LocalRead', 'DB_LOCAL_READ_OK'), ('Emptiness', 'DB_EMPTINESS_OK'), ('CloseBody', 'DB_CLOSED_BODY_REFUSED_OK'), ('Nested', 'DB_NESTED_REFUSED_OK'), ('RawNested', 'DB_RAW_NESTED_REFUSED_OK'), ('OtherDomain', 'DB_OTHER_DOMAIN_OK'), ('RaisedError', 'DB_RAISED_ERROR_OK'), ('Cycle', 'DB_CYCLE_OK')]
         results = [check_case(args.binary.resolve(), directory, case, expected) for case, expected in cases]
         results.append(check_case(args.binary.resolve(), directory, 'ActTransfer', 'DB_ACT_TRANSFER_OK'))
         results.append(check_case(args.binary.resolve(), directory, 'ActMaintenance', 'DB_ACT_MAINTENANCE_OK'))

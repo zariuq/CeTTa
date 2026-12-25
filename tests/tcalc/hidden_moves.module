@@ -1,0 +1,190 @@
+-- Every theory here has a path, or a difference between two terms, that the
+-- outer constructors of its rules do not show.
+Module HiddenMoves {
+  Theory Words() {
+    Types { Proc; Name; Void; Tree; }
+    Terms {
+      Zero . |- "0" : Proc;
+      One . |- "1" : Proc;
+      Two . |- "2" : Proc;
+      N . |- "n" : Name;
+      M . |- "m" : Name;
+      Hold . p:Proc |- "hold" p : Proc;
+      Run . p:Proc |- "run" p : Proc;
+      Both . p:Proc, q:Proc |- "both" p q : Proc;
+      Send . n:Name |- "send" n : Proc;
+      Open . ^y.p:[Name -> Proc], n:Name |- "open" p n : Proc;
+      Leaf . p:Proc |- "leaf" p : Tree;
+    }
+  }
+  -- An applied parameter alone on the left, reached through an equation.
+  Theory Left() {
+    Words()
+    Equations { Back . p:Name -> Proc, n:Name |- ?p[n] = "Open"(^y.?p[y],n); }
+    Rewrites { Go . n:Name |- "Open"(^y."Zero"(),n) ~> "One"(); }
+  }
+  -- A plain parameter as a side of an equation.
+  Theory Plain() {
+    Words()
+    Equations { Same . p:Proc |- "Hold"(p) = p; }
+    Rewrites { Go . |- "Zero"() ~> "One"(); }
+  }
+  -- The rule moves every term, whatever its constructor.
+  Theory Any() { Words() Rewrites { Go . p:Proc |- p ~> "One"(); } }
+  Theory AnyApplied() { Words() Rewrites { Go . p:Name -> Proc |- ?p["N"()] ~> "One"(); } }
+  -- Two equations in a chain, the parameter only in the second.
+  Theory Chain() {
+    Words()
+    Equations { First . |- "Zero"() = "Hold"("Two"()); Second . p:Proc |- "Hold"(p) = p; }
+    Rewrites { Go . |- "Two"() ~> "One"(); }
+  }
+  -- The equation has a premise.
+  Theory Guarded() {
+    Words()
+    Equations { Same . p:Proc, q:Proc | "Run"(p) ~> q |- "Hold"(p) = q; }
+    Rewrites { Go . p:Proc |- "Run"(p) ~> p; }
+  }
+  -- Rules inside terms.
+  Theory Inside() {
+    Words()
+    Rewrites {
+      Go . |- "Zero"() ~> "One"();
+      Body : if p ~> q then "Hold"(p) ~> "Hold"(q);
+      Done . |- "Hold"("One"()) ~> "Two"();
+    }
+  }
+  -- An equation inside a term makes the rule fit.
+  Theory Below() {
+    Words()
+    Equations { Same . |- "Two"() = "Zero"(); }
+    Rewrites { Go . |- "Hold"("Zero"()) ~> "One"(); }
+  }
+  -- Judgments that observe steps, and a step rule whose premise is a judgment.
+  Theory Judged() {
+    Words()
+    Judgments { go(Proc) ~> (Proc); ready(Proc); }
+    Inferences { Ready . |- ready("Zero"()); }
+    Rewrites { Go . p:Proc | ready(p) |- "Hold"(p) ~> "One"(); }
+  }
+  -- A judgment read as a step or as an equation has moves of its own.
+  Theory Steps() {
+    Words()
+    Judgments { go(Proc) ~> (Proc); }
+    Inferences { Jump . |- go("Zero"(),"One"()); }
+  }
+  Theory StepsMore() { Steps() Rewrites { Go . |- "Two"() ~> "One"(); } }
+  Theory Classes() {
+    Words()
+    Judgments { same(Proc) == (Proc); }
+    Inferences { Join . |- same("Zero"(),"One"()); }
+    Rewrites { Go . |- "One"() ~> "Two"(); }
+  }
+  -- The operator has been replaced and exchanged its arguments.
+  Theory Opens() { Words() Rewrites { Go . p:Name -> Proc, n:Name |- "Open"(^y.?p[y],n) ~> ?p[n]; } }
+  Theory Exchanged(m:Opens) {
+    m Replacements { Open => Shut . n:Name, ^y.p:[Name -> Proc] |- "shut" n p : Proc; }
+  }
+  Theory ExchangedNow() { Exchanged(Opens()) }
+  -- Every use of one name equals the same use of the other.
+  Theory Swapped() {
+    Words()
+    Equations { Swap . p:Name -> Proc |- ?p["N"()] = ?p["M"()]; }
+    Rewrites { Go . |- "Send"("M"()) ~> "One"(); }
+  }
+  Theory Loops() {
+    Words()
+    Rewrites {
+      Loop . p:Proc |- "Hold"(p) ~> "Hold"(p);
+      Body : if p ~> q then "Hold"(p) ~> "Hold"(q);
+      Go . |- "Zero"() ~> "One"();
+    }
+  }
+  -- One constructor, and only some of its terms can move.
+  Theory Named() {
+    Words()
+    Rewrites {
+      Go . n:Name | "Hold"("Send"(n)) ~> "One"() |- "Send"(n) ~> "One"();
+      Start . |- "Hold"("Send"("N"())) ~> "One"();
+    }
+  }
+  Theory Twice() {
+    Words()
+    Rewrites { Go . p:Proc |- "Hold"("Hold"(p)) ~> "One"(); Come . p:Proc |- "Run"(p) ~> "One"(); }
+  }
+  Theory Same() {
+    Words()
+    Rewrites { Go . p:Proc |- "Both"(p,p) ~> "One"(); Come . p:Proc |- "Run"(p) ~> "One"(); }
+  }
+  Theory SameByEquation() {
+    Words()
+    Equations { Join . |- "Hold"("Zero"()) = "Hold"("Two"()); }
+    Rewrites { Go . p:Proc |- "Both"(p,p) ~> "One"(); }
+  }
+  -- An equation adds a part that one side does not name.
+  Theory Erasing() {
+    Words()
+    Equations { Erase . p:Proc |- "Zero"() = "Both"(p,"Zero"()); }
+    Rewrites { Go . |- "Both"("Two"(),"Zero"()) ~> "One"(); }
+  }
+  Theory ErasingStep() {
+    Words()
+    Equations { Erase . p:Proc |- "Zero"() = "Both"(p,"Zero"()); }
+    Rewrites { Go . p:Proc |- "Both"(p,"Zero"()) ~> p; }
+  }
+  -- A parameter that no term of the rule names needs a value.
+  Theory Filled() {
+    Words()
+    Rewrites { Never . p:Proc, v:Tree |- "Hold"(p) ~> "One"(); Always . p:Proc |- "Run"(p) ~> "One"(); }
+  }
+  Theory FilledFunction() {
+    Words()
+    Rewrites { Never . p:Proc, f:Void -> Void |- "Hold"(p) ~> "One"(); Always . p:Proc |- "Run"(p) ~> "One"(); }
+  }
+  -- A judgment chooses the value that only the result names.
+  Theory Chosen() {
+    Words()
+    Judgments { at(Name); }
+    Inferences { AtN . |- at("N"()); }
+    Rewrites { Pick . p:Proc, n:Name | at(n) |- "Hold"(p) ~> "Send"(n); Fire . |- "Send"("M"()) ~> "One"(); }
+  }
+  -- The outputs of a judgment, and the same judgment without outputs.
+  Theory Outputs() {
+    Words()
+    Judgments { value() -> (Proc); any(Proc); }
+    Inferences { Value . p:Proc |- value(p); All . p:Proc |- any(p); }
+    Rewrites {
+      Choose . p:Proc, q:Proc | value(q) |- "Hold"(p) ~> q;
+      Free . p:Proc, q:Proc | any(q) |- "Both"(p,"Two"()) ~> q;
+    }
+  }
+  -- Steps as premises of inferences. fresh v:Void has a value inside its scope.
+  Theory Asked() {
+    Words()
+    Rewrites {
+      Guess . p:Proc, n:Name |- "Hold"(p) ~> "Send"(n);
+      Only . p:Proc |- "Run"(p) ~> "Send"("N"());
+      Never . p:Proc, v:Void |- "Both"(p,p) ~> "One"();
+      Choose . q:Proc |- "Two"() ~> q;
+    }
+    Judgments { toM(); toN(); pathToM(); runs(); runsToM(); never(); given(); givenPath(); toNew(); }
+    Inferences {
+      ToM . | [Proc] "Hold"("Zero"()) ~> "Send"("M"()) |- toM();
+      ToN . | [Proc] "Hold"("Zero"()) ~> "Send"("N"()) |- toN();
+      PathToM . | [Proc] "Hold"("Zero"()) ~>* "Send"("M"()) |- pathToM();
+      Runs . | [Proc] "Run"("Zero"()) ~> "Send"("N"()) |- runs();
+      RunsToM . | [Proc] "Run"("Zero"()) ~> "Send"("M"()) |- runsToM();
+      NeverOne . | [Proc] "Both"("Zero"(),"Zero"()) ~> "One"() |- never();
+      Given . | fresh v:Void in { [Proc] "Both"("Zero"(),"Zero"()) ~> "One"() } |- given();
+      GivenPath . | fresh v:Void in { [Proc] "Both"("Zero"(),"Zero"()) ~>* "One"() } |- givenPath();
+      ToNew . | fresh q:Proc in { [Proc] "Two"() ~> q } |- toNew();
+    }
+  }
+  -- Maps into these theories bring moves that their source does not have.
+  Theory Target() { Words() Rewrites { Go . |- "Zero"() ~> "One"(); } }
+  Theory Through() {
+    Words()
+    Equations { Back . p:Name -> Proc, n:Name |- "Open"(^y.?p[y],n) = ?p[n]; }
+    Rewrites { Go . |- "Zero"() ~> "One"(); }
+  }
+  theory Words()
+}

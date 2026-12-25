@@ -1,0 +1,78 @@
+-- Sides with fewer, more or other binders around the same name, and
+-- functions below binders.
+Module PlacesMore {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Wrap" . ^x.p:[Name -> Term] |- "wrap" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Three" . ^[x,y,v].p:[Name -> Name -> Name -> Term] |- "three" p : Term;
+      "Check" . p:Term |- "check" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep(",") "}" : Term;
+    }
+  }
+  Theory Narrow() { Words() Rewrites { "Go" . p:Term |- "Two"(^y.^v.p) ~> "Lam"(^v.p); } }
+  Theory NarrowLaw() { Words() Equations { "Go" . p:Term |- "Two"(^y.^v.p) = "Lam"(^v.p); } }
+  Theory NarrowOuter() { Words() Rewrites { "Go" . p:Term |- "Two"(^y.^v.p) ~> "Lam"(^y.p); } }
+  Theory NarrowOuterLaw() { Words() Equations { "Go" . p:Term |- "Two"(^y.^v.p) = "Lam"(^y.p); } }
+  Theory NarrowOther() { Words() Rewrites { "Go" . p:Term |- "Two"(^y.^v.p) ~> "Lam"(^c.p); } }
+  Theory NarrowOtherLaw() { Words() Equations { "Go" . p:Term |- "Two"(^y.^v.p) = "Lam"(^c.p); } }
+  Theory NarrowRoot() { Words() Rewrites { "Go" . p:Term |- "Two"(^y.^v.p) ~> p; } }
+  Theory Widen() { Words() Rewrites { "Go" . p:Term |- "Lam"(^v.p) ~> "Two"(^y.^v.p); } }
+  Theory WidenOther() { Words() Rewrites { "Go" . p:Term |- "Lam"(^c.p) ~> "Two"(^y.^v.p); } }
+  Theory FunBelow() { Words() Rewrites { "Go" . f:Name -> Term |- "Lam"(^a."Wrap"(f)) ~> "Wrap"(f); } }
+  Theory FunBelowRight() { Words() Rewrites { "Go" . f:Name -> Term |- "Ok"() ~> "Lam"(^a."Wrap"(f)); } }
+  Theory FunRight() { Words() Rewrites { "Go" . f:Name -> Term |- "Ok"() ~> "Wrap"(f); } }
+  Theory FunInCall() {
+    Words()
+    Rewrites { "Go" . f:Name -> Term | related("Wrap"(f)) |- "Ok"() ~> "A"(); }
+  }
+  Theory FunBelowInCall() {
+    Words()
+    Rewrites { "Go" . f:Name -> Term | related("Lam"(^a."Wrap"(f))) |- "Ok"() ~> "A"(); }
+  }
+  Theory BareArgument() { Words() Rewrites { "Go" . q:Term | related(^a.q) |- "Ok"() ~> "A"(); } }
+  Theory BareArgumentUsed() {
+    Words()
+    Rewrites { "Go" . q:Term | related(^a.q) |- "Lam"(^a.q) ~> "A"(); }
+  }
+  Theory StepScope() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+  }
+  Theory StepNew() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Lam"(^a.q) |- "Lam"(^w.p) ~> "Ok"(); }
+  }
+  Theory EachBody() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> y) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory EachReply() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> "Lam"(^a.y)) |- "Bag"({...xs}) ~> "Ok"();
+    }
+  }
+  Theory EachTest() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | forAll(xs, x, a # x) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory RestTest() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | a # "Bag"({...xs}) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory Applied() { Words() Rewrites { "Go" . f:Name -> Term | a # f |- "Lam"(^a.?f[a]) ~> "Wrap"(f); } }
+  Theory AppliedBody() {
+    Words()
+    Rewrites { "Go" . n:Name, f:Name -> Term | a # ?f[n] |- "Pair"("Lam"(^a.?f[a]),"Var"(n)) ~> "Ok"(); }
+  }
+  theory Words()
+}

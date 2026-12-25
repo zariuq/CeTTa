@@ -869,7 +869,7 @@ bool is_grounded_op(SymbolId id) {
     }
     /* PeTTa's prelude defines repra, exp and the functions over SWI's
      * predicates in petta_prelude.h; other dialects do not. */
-    if (petta_semantics_form(id) == PETTA_FORM_REPRA ||
+    if (petta_semantics_table_form(id) == PETTA_FORM_REPRA ||
         id == g_builtin_syms.petta_exp ||
         id == g_builtin_syms.petta_unifiable ||
         id == g_builtin_syms.petta_atom_concat ||
@@ -3172,7 +3172,15 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
         }
         parser_set_rational_literals_enabled(old_rational_literals);
     }
-    if (!parsed) {
+    CettaRegionReader regions = {
+        .registry = eval_current_registry ? eval_current_registry() : NULL};
+    if (parsed && regions.registry && eval_read_registry_words)
+        parsed = eval_read_registry_words(NULL, &regions, a, parsed);
+    if (regions.refused) {
+        Atom *const *part = regions.refused->expr.elems;
+        g_grounded_raised = true;
+        parsed = atom_error(a, atom_expr2(a, part[0], part[1]), part[2]);
+    } else if (!parsed) {
         g_grounded_raised = true;
         parsed = petta_semantics_syntax_error(a, text);
     }
@@ -3258,8 +3266,12 @@ static Atom *grounded_parse_text(Arena *a, Atom *head, Atom **args,
      * program's forms. */
     if (eval_current_language_id && eval_current_registry &&
         eval_read_registry_words &&
-        eval_current_language_id() == CETTA_LANGUAGE_HE)
-        parsed = eval_read_registry_words(eval_current_registry(), a, parsed);
+        eval_current_language_id() == CETTA_LANGUAGE_HE) {
+        CettaRegionReader regions = {.registry = eval_current_registry()};
+        parsed = eval_read_registry_words(eval_current_registry(), &regions, a, parsed);
+        if (regions.refused)
+            return grounded_raise(a, head, args, nargs, regions.refused->expr.elems[2]);
+    }
     return parsed;
 }
 

@@ -1,0 +1,6 @@
+[((Error (h S) (BadType T4 T2)) (Error (h S) (BadArgType 1 T1 T5)))]
+[((other S))]
+[((h S) (other S))]
+[((other 1))]
+[((Error (h S) (BadType T3 T2)) (Error (h S) (BadArgType 1 T1 T5)))]
+[((Error (h S) (BadType T3 T2)) (Error (h S) (BadArgType 1 T1 T5)) (Error (h S) (BadType T3 T2)) (Error (h S) (BadArgType 1 T1 T5)))]

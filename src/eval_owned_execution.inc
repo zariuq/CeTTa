@@ -303,6 +303,9 @@ static bool eval_owned_answers_authority_current(const void *context) {
 }
 
 static void eval_owned_answers_capture_authority(EvalOwnedAnswers *answers) {
+    /* Read as the check reads it: under an observation Prolog's revisions
+     * are the published ones. */
+    CETTA_SCOPED_SPACE_OBSERVE(owned_answers_capture, answers->space);
     answers->library = g_library_context;
     if (answers->library) {
         answers->active_mask = answers->library->active_mask;
@@ -530,6 +533,7 @@ static CettaEvalCompletion eval_owned_residual_evaluate(
 static inline CettaOwnedExecutionStep eval_owned_residual_project(
         EvalOwnedResidual *residual, Outcome *outcome,
         CettaOwnedReturn *returned, CettaEvalCompletion *completion) {
+    eval_take_answer(outcome);
     Atom *value = outcome_atom_materialize(residual->arena, outcome);
     if (!value) {
         cetta_eval_completion_record(completion, CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
@@ -800,6 +804,7 @@ static bool eval_owned_answers_finish_residual(EvalOwnedAnswers *answers,
     CettaPreparedPureAnswerCursor *cursor = answers->cursor;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OWNED_EXECUTION_RESIDUAL);
     size_t count = cetta_prepared_pure_answer_cursor_frame_count(cursor);
+    CettaReadPath reads = eval_reads_place();
     for (size_t index = count; index-- > 0u;) {
         CettaPreparedPureAnswerFrame frame;
         if (!cetta_prepared_pure_answer_cursor_frame(cursor, index, &frame))
@@ -843,6 +848,7 @@ static bool eval_owned_answers_finish_residual(EvalOwnedAnswers *answers,
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_INVALIDATED);
                 break;
             }
+            eval_reads_go(reads);
             (void)query_equation_visit(equation, query, &arena,
                 eval_owned_residual_body, &residual);
             if (eval_unwinding()) residual.ok = false;

@@ -84,7 +84,7 @@ implementation, and a program is written for one of them.
 
 | `--lang` | Language | Profiles (`--profile`) |
 |---|---|---|
-| `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `ai` adds sealed sorts; `petta@1.1.c` is the typed line where declarations govern each call |
+| `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `ai` adds sealed sorts to those extensions; `petta@1.1.c` is the typed line where declarations govern each call |
 | `he` | CeTTa's fork of Hyperon Experimental MeTTa 0.2.10 | `he` is the default. `he-compat` targets the Rust release. `extended` adds CeTTa extensions. `he-dtt` checks dependent types using the values or syntax each argument receives. |
 | `prime` | Experimental local Prime adapter with refinement checks and proof search | Enabled by default. `prime@0.0.1` selects this revision’s Prime runtime. |
 | [`tcalc`](docs/tcalc.md) | Higher-order Transform programs, queries and evidence | `--profile` selects the step, store and matching rules. The output identifies the interpretation. |

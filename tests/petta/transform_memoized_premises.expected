@@ -1,0 +1,33 @@
+(space-first 0)
+(space ((was 0 1 1) (was 0 2 2)) ())
+(location-first 0)
+(location ((was 0 1 1) (was 0 2 2)) ())
+(state-first 10)
+(state ((was 10 1 99) (was 10 2 99)) ())
+(state-later 10 99)
+(table-first 0)
+(table ((was 0 1 1) (was 0 2 2)) ())
+(plain ((was 0 1)) ((job 2)))
+true
+true
+true
+()
+true
+true
+true
+()
+true
+true
+true
+true
+()
+true
+true
+true
+true
+()
+true
+true
+true
+()
+true

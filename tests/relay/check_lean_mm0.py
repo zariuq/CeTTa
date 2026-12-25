@@ -144,7 +144,7 @@ def check(binary, work):
                                   "[(LeanLive (Theories 0) (Theorems 0))]"] or
                 any(not re.fullmatch(r"\[\(mm0:verified \d+ \d+ \d+\)\]", row) for row in result[15:17])):
             raise AssertionError(result[10:])
-    # All three public library surfaces must ask for the same replay.
+    # The library must ask for the same replay in all three languages.
     for flags in (["--lang", "he"], ["--lang", "he", "--profile", "he-dtt"], ["--lang", "petta"]):
         def ask(path):
             return f"!(lean:check-receipt {json.dumps(str(path))} {json.dumps(str(mmb))})"

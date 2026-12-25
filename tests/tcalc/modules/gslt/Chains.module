@@ -11,6 +11,7 @@ Module Chains {
       "Lam2" . ^f:[Term -> Term -> Term] |- "\\" f : Term;
       "App2" . g:Term, x:Term, y:Term |- g x y : Term;
       "App" . g:Term, x:Term |- g x : Term;
+      priorities left App, App2;
     }
     Rewrites {
       "Beta2" . a:Term, b:Term |- "App2"("Lam2"(f), a, b) ~> (subst (subst f a) b);

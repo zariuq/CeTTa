@@ -14,6 +14,21 @@ void cetta_u64_index_free(CettaU64Index *index) {
     cetta_u64_index_init(index);
 }
 
+bool cetta_u64_index_copy(CettaU64Index *to, const CettaU64Index *from) {
+    cetta_u64_index_init(to);
+    if (!from->length) return true;
+    to->branches = malloc((size_t)from->length * sizeof(*to->branches));
+    bool ready = to->branches && cetta_gslt_u32_index_copy_v1(&to->prefixes, &from->prefixes);
+    if (ready) to->capacity = from->length;
+    while (ready && to->length < from->length) {
+        ready = cetta_gslt_u32_index_copy_v1(&to->branches[to->length],
+                                            &from->branches[to->length]);
+        if (ready) to->length++;
+    }
+    if (!ready) cetta_u64_index_free(to);
+    return ready;
+}
+
 bool cetta_u64_index_find(const CettaU64Index *index, uint64_t key, uint32_t *value) {
     uint32_t branch;
     return index && cetta_gslt_u32_index_find_v1(&index->prefixes, (uint32_t)(key >> 32), &branch) &&

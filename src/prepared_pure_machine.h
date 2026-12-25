@@ -956,12 +956,6 @@ bool cetta_prepared_pure_answer_cursor_own_execution_bounded(
 CettaOwnedExecutionStep cetta_prepared_pure_answer_cursor_return(
     void *cursor, CettaOwnedReturn *returned, CettaEvalCompletion *completion);
 
-/* Withdraw the answer just produced: restore the frontier to the state
- * before the step that produced it.  A consumer calls this when the answer
- * needs a treatment the producer does not own. */
-bool cetta_prepared_pure_answer_cursor_unyield(
-    CettaPreparedPureAnswerCursor *cursor);
-
 /* Execution storage, separately from any borrowed input graph. A containing
  * owner must detach this cursor before relocating that storage. */
 bool cetta_prepared_pure_answer_cursor_uses_arena(

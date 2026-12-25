@@ -73,50 +73,6 @@
 (= (gslt:decode-list (cell $h $t)) (LCons (gslt:decode $h) (gslt:decode-list $t)))
 (= (gslt:decode-names nil) LNil)
 (= (gslt:decode-names (cell $x $xs)) (LCons $x (gslt:decode-names $xs)))
-; An index can be printed by name exactly when re-reading that name
-; selects the same binder. Keep the index across shadowing.
-(= (gslt:show-index $scope $i)
-   (let $literal (format-args "#{}" ($i))
-     (case (gslt:nth $scope $i)
-       (((some $x) (if (and (not (== $x "")) (== (gslt:name-at $scope $x) (bvar $i))) $x $literal))
-        (none $literal)))))
-(= (gslt:print-binders LNil $free) LNil)
-(= (gslt:print-binders (LCons $x $xs) $free)
-   (LCons (gslt:unused-binder-name $x $free) (gslt:print-binders $xs $free)))
-(= (gslt:show $p) (gslt:show-at LNil $p))
-(= (gslt:show-at $scope $p)
-   (case $p
-     (((bvar $i) (gslt:show-index $scope $i))
-      ((fvar $x) $x)
-      ((apply $l LNil) (repr $l))
-      ((apply invoke (LCons $f $args))
-       (gslt:formatted "?{}[{}]" ((gslt:show-at $scope $f) (gslt:show-list $scope $args))))
-      ((apply $l $args) (gslt:formatted "{}({})" ((repr $l) (gslt:show-list $scope $args))))
-      ((lambda none $b) (gslt:formatted "^.{}" ((gslt:show-at (LCons "" $scope) $b))))
-      ((lambda (some $x) $b)
-       (let $name (gslt:unused-binder-name $x (gslt:names $b))
-         (gslt:formatted "^{}.{}" ($name (gslt:show-at (LCons $name $scope) $b)))))
-      ((mlambda $k LNil $b)
-       (gslt:formatted "^[{}].{}" ($k (gslt:show-at (gslt:replicate $k "" $scope) $b))))
-      ((mlambda $k $ns $b)
-       (let $names (gslt:print-binders $ns (gslt:names $b))
-         (gslt:formatted "^[{}].{}" ((gslt:show-list $scope (gslt:fvars $names))
-                 (gslt:show-at (gslt:append (gslt:reverse $names) $scope) $b)))))
-      ((subst $b $v) (gslt:formatted "[{}/#0]{}" ((gslt:show-at $scope $v) (gslt:show-at (LCons "" $scope) $b))))
-      ((coll $k $l $rest)
-       (let* (($items (gslt:show-list $scope $l))
-              ($text (case $rest
-                      ((none $items)
-                       ((some $r) (gslt:formatted "{}...{}" ((if (== $l LNil) "" (str:concat $items ", ")) $r)))))))
-         (case $k
-           ((bag (str:concat "{" (str:concat $text "}")))
-            (set (str:concat "#{" (str:concat $text "}")))
-            (vec (str:concat "[" (str:concat $text "]"))))))))))
-(= (gslt:show-list $scope LNil) "")
-(= (gslt:show-list $scope (LCons $p LNil)) (gslt:show-at $scope $p))
-(= (gslt:show-list $scope (LCons $p (LCons $q $qs)))
-   (gslt:formatted "{}, {}" ((gslt:show-at $scope $p) (gslt:show-list $scope (LCons $q $qs)))))
-
 ; ---- programs with their atoms: a run, or the terms within N moves of a start ----
 ; A relation tuple is data supplied by the caller. Use the same
 ; field sort at every read. In particular a uniquely determined

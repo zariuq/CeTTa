@@ -297,7 +297,7 @@ static Atom *str_codepoint_count(Arena *a, Atom *const *args, CettaStrRefusal *r
     size_t len, count = 0u, bad = 0u;
     if (!str_text(args[0], &text, &len))
         return str_expects(r, "expected text argument");
-    if (!cetta_utf8_count(text, len, &count, &bad))
+    if (!cetta_utf8_count_in(text, len, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     return atom_int(a, (int64_t)count);
 }
@@ -713,7 +713,7 @@ static Atom *str_codepoints(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     CettaUtf8Unit *units = NULL;
     if (!str_text(args[0], &text, &len))
         return str_expects(r, "expected text argument");
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     Atom **items = arena_alloc(a, sizeof(Atom *) * (count ? count : 1u));
     for (size_t k = 0u; k < count; k++)
@@ -762,7 +762,7 @@ static Atom *str_spelled(Arena *a, Atom *text_arg, const CettaCharClass *initial
     bool holds = false;
     if (!str_text(text_arg, &text, &len))
         return str_expects(r, "expected text argument");
-    if (!cetta_utf8_spelled(text, len, initial, rest, &holds, &bad))
+    if (!cetta_utf8_spelled_in(text, len, initial, rest, &holds, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     return holds ? atom_true(a) : atom_false(a);
 }
@@ -1322,7 +1322,7 @@ static Atom *str_codepoint_values(Arena *a, Atom *const *args, CettaStrRefusal *
     CettaUtf8Unit *units = NULL;
     if (!str_text(args[0], &text, &len))
         return str_expects(r, "expected text argument");
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     Atom **items = arena_alloc(a, sizeof(Atom *) * (count ? count : 1u));
     for (size_t k = 0u; k < count; k++)
@@ -1421,7 +1421,7 @@ static Atom *str_siphash13(Arena *a, Atom *const *args, CettaStrRefusal *r) {
         return str_expects(r, "expected two keys from 0 to 2^64 - 1 and a text");
     if (!str_text(args[2], &text, &len))
         return str_expects(r, "expected two keys from 0 to 2^64 - 1 and a text");
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     if (count == 0u) {
         free(units);
@@ -1591,7 +1591,7 @@ static Atom *str_case_map(Arena *a, Atom *const *args, CettaStrRefusal *r) {
         return str_expects(r, "expected lower, upper, title or fold");
     }
     CettaUtf8Unit *units = NULL;
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     CettaByteBuffer out;
     cetta_byte_buffer_init(&out);
@@ -1621,7 +1621,7 @@ static Atom *str_props_test(Arena *a, Atom *const *args, CettaStrRefusal *r, boo
         return str_expects(r, "expected a property mask and a text");
     uint64_t mask = (uint64_t)args[0]->ground.ival;
     CettaUtf8Unit *units = NULL;
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     bool result = all;
     for (size_t k = 0u; k < count; k++) {
@@ -1752,9 +1752,9 @@ static Atom *str_trim_by(Arena *a, Atom *const *args, CettaStrRefusal *r, bool p
         return str_expects(r, props ? "expected a property mask, a side and a text"
                                     : "expected characters, a side and a text");
     CettaUtf8Unit *units = NULL, *set = NULL;
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
-    if (!props && !cetta_utf8_units(chars, chars_len, &set, &n_set, &bad)) {
+    if (!props && !cetta_utf8_units_in(chars, chars_len, &set, &n_set, &bad, true)) {
         free(units);
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     }
@@ -1792,7 +1792,7 @@ static Atom *str_split_props_by(Arena *a, Atom *const *args, CettaStrRefusal *r,
     uint64_t mask = (uint64_t)args[0]->ground.ival;
     int64_t limit = args[1]->ground.ival;
     CettaUtf8Unit *units = NULL;
-    if (!cetta_utf8_units(text, len, &units, &count, &bad))
+    if (!cetta_utf8_units_in(text, len, &units, &count, &bad, true))
         return str_refuses(r, "StrMalformedUtf8V1", bad);
     Atom **items = arena_alloc(a, sizeof(Atom *) * (count + 1u));
     size_t n = 0u;

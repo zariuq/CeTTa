@@ -1,0 +1,113 @@
+-- Tests of all members inside one another, and binders without a name.
+Module NestedTests {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory Both() {
+    Words()
+    Rewrites {
+      "Stay" . n:Name |- "Var"(n) ~> "Var"(n);
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, a ~> b)) |- "Lam"(^x."Pair"("Bag"({...xs}),"Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory OuterBinder() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, a ~> b)) |- "Lam"(^x."Pair"("Bag"({...ys}),"Lam"(^y."Bag"({...xs})))) ~> "Ok"();
+    }
+  }
+  Theory InnerDeeper() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, a ~> b)) |- "Lam"(^x."Pair"("Bag"({...xs}),"Lam"(^y."Bag"({...ys})))) ~> "Ok"();
+    }
+  }
+  Theory OtherNames() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, a ~> b)) |- "Pair"("Lam"(^x."Bag"({...xs})),"Lam"(^y."Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory OuterAtRoot() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, a ~> b)) |- "Pair"("Bag"({...xs}),"Lam"(^x."Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory InnerAtRoot() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, a ~> b)) |- "Pair"("Lam"(^x."Bag"({...xs})),"Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory OwnReply() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, "Pair"(a,b) ~> c)) |- "Lam"(^x."Pair"("Bag"({...xs}),"Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory SharedReply() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term), c:Term | forAll(xs, a, forAll(ys, b, "Pair"(a,b) ~> c)) |- "Lam"(^x."Pair"("Bag"({...xs}),"Bag"({...ys}))) ~> "Lam"(^x.c);
+    }
+  }
+  Theory NamesBinder() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, "Pair"(a,b) ~> "Var"(x))) |- "Lam"(^x."Pair"("Bag"({...xs}),"Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory Excluded() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | x # ys, forAll(xs, a, forAll(ys, b, a ~> b)) |- "Lam"(^x."Pair"("Bag"({...xs}),"Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory TestInside() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term) | forAll(xs, a, forAll(ys, b, x # b)) |- "Lam"(^x."Pair"("Bag"({...xs}),"Bag"({...ys}))) ~> "Ok"();
+    }
+  }
+  Theory StepInside() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), ys:HashBag(Term), p:Term | forAll(xs, a, p ~> a) |- "Lam"(^x."Pair"("Bag"({...xs}),p)) ~> "Ok"();
+    }
+  }
+  Theory BetweenNameless() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Lam"(^."Lam"(^x."Lam"(^.p))) ~> "Lam"(^."Lam"(^.p)); }
+  }
+  Theory OneNameless() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Lam"(^x."Lam"(^.p)) ~> "Lam"(^.p); }
+  }
+  Theory NamelessNamed() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Lam"(^x."Lam"(^.p)) ~> "Lam"(^y.p); }
+  }
+  Theory NamedNameless() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Lam"(^x."Lam"(^y.p)) ~> "Lam"(^.p); }
+  }
+  Theory TwoForOne() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Lam"(^."Lam"(^x."Lam"(^.p))) ~> "Lam"(^.p); }
+  }
+  Theory LongChain() {
+    Words()
+    Rewrites {
+      "Go" . p0:Term, p7:Term | p6 ~> p7, p5 ~> p6, p4 ~> p5, p3 ~> p4, p2 ~> p3, p1 ~> p2, p0 ~> p1 |- "Lam"(^y.p0) ~> "Lam"(^z.p7);
+    }
+  }
+  theory Words()
+}

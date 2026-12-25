@@ -13,6 +13,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests/support"))
+from engine_features import languages
 from gslt2parse_schema_v1 import StringLiteral
 from test_lbnf_values_v1 import output_values
 
@@ -50,7 +52,7 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="json-direct-", dir=ROOT / "runtime") as directory:
         source = Path(directory) / "codec.metta"
-        for language in ("he", "petta", "prime"):
+        for language in languages(binary):
             for wire in [json.dumps(value) for value in TEXTS] + [
                     '{"a":1,"a":2}', '{"a":1,"\\u0061":2}',
                     '{"x":{"y":1,"y":2}}',
@@ -116,12 +118,9 @@ def check_native_scalars():
         {'empty_object': {}, 'empty_array': [], 'nested': {'e': {}}},
         {'long': 'λ mixed ascii and "quotes" \n ' * 1000},
     ]
-    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
-    prime = subprocess.run([str(binary), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
-    prime_built = b'Prime is not built into this binary' not in prime.stderr
     with tempfile.TemporaryDirectory(prefix='json-direct-', dir=ROOT / 'runtime') as directory:
         source = Path(directory) / 'codec.metta'
-        for language in ('he', 'petta') + (('prime',) if prime_built else ()):
+        for language in languages(binary):
             for wire in [json.dumps(value) for value in fixtures] + [
                 '{"a":1,"a":2}', '{"a":1,"\\u0061":2}',
                 '{"x":{"y":1,"y":2}}', '{"n":123456789012345678901234567890,"f":-0.0,"e":1E+2}',

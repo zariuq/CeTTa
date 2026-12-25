@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from check_authored_judgments import compile_theory, query
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def main():
@@ -78,6 +78,8 @@ def main():
     commands.append(
         f'!(gslt:check-transform-map ({module} "Source") ({module} "First") LNil (interpretation) "")'
     )
+    refuses_calls(binary, work / "computation-call.metta", reading,
+                  '(gslt:transport-theory-computation (checked) $record "")', copy, '"Term"')
     driver.write_text(reading + "\n".join(commands) + "\n")
     outputs = run(binary, driver).splitlines()[1:]
     assert len(outputs) == len(cases) + 2, outputs

@@ -1,8 +1,7 @@
-; Builds without Prolog have no CLP(FD) solver: a call whose arguments are
-; not all bound cannot post its constraint, so it raises instantiation_error
-; naming the reference predicate, instead of coming back as its own call.
-; (The Prolog build posts the constraint.) A bound non-integer is still a
-; domain error, and a bound zero divisor still has no answer.
+; A CLP(FD) call with an argument still open posts its constraint, with
+; Prolog and without: a function answers a value still open, a relation
+; answers true. A non-integer is a domain error, and a zero divisor has no
+; answer whatever the other argument is.
 (= (row $q $v) ($q $v))
 !(row "(#+ $x 2)" (catch (#+ $x 2)))
 !(row "(#- 7 $y)" (catch (#- 7 $y)))

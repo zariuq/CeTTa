@@ -1,0 +1,6 @@
+-- With var(a) in the place of the binder the equation does not apply.
+module BinderInPremise.module
+sort Term
+depth 1
+start "Lam"(^."Twist"("Pair"("Var"("A"()), "Ok"())))
+target "Lam"(^."Ok"())

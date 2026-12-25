@@ -21,6 +21,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +69,9 @@ static CettaPersistentWorkerPool g_persistent_worker_pool = {
 static pthread_once_t g_persistent_worker_pool_atexit_once =
     PTHREAD_ONCE_INIT;
 static _Thread_local uint32_t g_parallel_worker_depth = 0u;
+/* The workers of races made inside workers. */
+#define PARALLEL_NESTED_WORKER_LIMIT 256u
+static _Atomic uint32_t g_parallel_nested_workers;
 static pthread_mutex_t g_parallel_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_parallel_live_episodes;
 static bool g_parallel_admission_closed;
@@ -287,19 +291,43 @@ static void parallel_executor_coordinator_give_back(
     executor->coordinator_held = false;
 }
 
+static bool parallel_nested_workers_take(uint32_t count) {
+    uint32_t held = atomic_load_explicit(&g_parallel_nested_workers,
+                                         memory_order_relaxed);
+    do {
+        if (count > PARALLEL_NESTED_WORKER_LIMIT - held)
+            return false;
+    } while (!atomic_compare_exchange_weak_explicit(
+        &g_parallel_nested_workers, &held, held + count,
+        memory_order_relaxed, memory_order_relaxed));
+    return true;
+}
+
+bool cetta_parallel_race_admitted(uint32_t thread_count) {
+    return !cetta_parallel_worker_active() ||
+        thread_count <= PARALLEL_NESTED_WORKER_LIMIT -
+            atomic_load_explicit(&g_parallel_nested_workers,
+                                 memory_order_relaxed);
+}
+
 bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
                                   const CettaParallelExecutorConfig *config) {
     if (!executor || !config || !config->task_fn || !config->thread_count)
         return false;
     /* A worker owns one running task. It may push further tasks onto
-       its queue, but cannot turn that grant into another set of workers. */
-    if (cetta_parallel_worker_active()) {
+       its queue, but cannot turn that grant into another set of workers.
+       A race is the exception: run in turn, a first task that never
+       returns would hide the answer of a later one. */
+    bool nested = cetta_parallel_worker_active();
+    if (nested && !(config->race &&
+                    parallel_nested_workers_take(config->thread_count))) {
         if (config->prefer_persistent_workers)
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_PARALLEL_PERSISTENT_NESTED_DECLINE);
         return false;
     }
     memset(executor, 0, sizeof(*executor));
+    executor->nested = nested;
     parallel_executor_coordinator_hold(executor);
     executor->memory = cetta_native_memory_current ? cetta_native_memory_current() : NULL;
     executor->names = cetta_name_context_current();
@@ -347,6 +375,12 @@ void cetta_parallel_executor_free(CettaParallelExecutor *executor) {
     }
     free(executor->workers);
     free(executor->threads);
+    if (executor->nested) {
+        atomic_fetch_sub_explicit(&g_parallel_nested_workers,
+                                  executor->config.thread_count,
+                                  memory_order_relaxed);
+        executor->nested = false;
+    }
     pthread_cond_destroy(&executor->completion_cond);
     pthread_mutex_destroy(&executor->completion_mutex);
     pthread_mutex_destroy(&executor->error_mutex);
@@ -786,6 +820,9 @@ static bool parallel_executor_run_one_shot(
         if (pthread_create(&executor->threads[i], attrp,
                            parallel_one_shot_worker_main,
                            &executor->workers[i]) != 0) {
+            /* The workers that started take every task from the queue. */
+            if (started > 0u)
+                break;
             cetta_parallel_executor_fail(executor,
                                          "could not start parallel worker thread");
             ok = false;
@@ -817,7 +854,7 @@ bool cetta_parallel_executor_run(CettaParallelExecutor *executor) {
 
     if (!executor || !executor->threads || !executor->workers ||
         executor->thread_count == 0u || executor->run_started ||
-        cetta_parallel_worker_active()) {
+        (cetta_parallel_worker_active() && !executor->nested)) {
         return false;
     }
     if (!parallel_episode_enter()) return false;
@@ -826,7 +863,7 @@ bool cetta_parallel_executor_run(CettaParallelExecutor *executor) {
     executor->run_started = true;
     parallel_ready_queue_close_if_idle(&executor->queue);
 
-    if (executor->config.prefer_persistent_workers) {
+    if (executor->config.prefer_persistent_workers && !executor->nested) {
         if (executor->config.stack_size_bytes <=
                    (size_t)PERSISTENT_WORKER_STACK_BYTES) {
             persistent_result = persistent_worker_pool_run(executor);

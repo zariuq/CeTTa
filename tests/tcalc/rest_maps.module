@@ -1,0 +1,59 @@
+-- Rules and equations about a collection with an unknown rest, for maps
+-- between theories: the image of a rule has to hold for every rest.
+Module RestMaps {
+  Theory Words() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Ok . |- "ok" : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+      Mid . xs:HashBag(T) |- "mid" "{" xs sep(",") "}" : T;
+      Far . xs:HashBag(T) |- "far" "{" xs sep(",") "}" : T;
+      List . xs:Vec(T) |- "list" "[" xs sep(",") "]" : T;
+      Rev . xs:Vec(T) |- "rev" "[" xs sep(",") "]" : T;
+      Set . xs:HashSet(T) |- "set" "#{" xs sep(",") "}" : T;
+      Some . xs:HashSet(T) |- "some" "#{" xs sep(",") "}" : T;
+    }
+  }
+
+  Theory One() { Words() Rewrites { Go . |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Two() {
+    Words()
+    Rewrites { ToMid . |- "Bag"({...xs}) ~> "Mid"({...xs}); End . |- "Mid"({...xs}) ~> "Ok"(); }
+  }
+  Theory NoEnd() { Words() Rewrites { ToMid . |- "Bag"({...xs}) ~> "Mid"({...xs}); } }
+  Theory OnlyWithA() { Words() Rewrites { Go . |- "Bag"({"A"(), ...xs}) ~> "Ok"(); } }
+
+  Theory Member() { Words() Rewrites { Go . |- "Bag"({"A"(), ...xs}) ~> "Bag"({"B"(), ...xs}); } }
+  Theory MemberTwo() {
+    Words()
+    Rewrites { ToMid . |- "Bag"({"A"(), ...xs}) ~> "Mid"({"B"(), ...xs}); End . |- "Mid"({...xs}) ~> "Bag"({...xs}); }
+  }
+  -- The new member B is lost on the way back.
+  Theory MemberLost() {
+    Words()
+    Rewrites { ToMid . |- "Bag"({"A"(), ...xs}) ~> "Mid"({"B"(), ...xs}); End . |- "Mid"({"B"(), ...xs}) ~> "Bag"({...xs}); }
+  }
+
+  Theory Direct() { Words() Equations { E . |- "Bag"({...xs}) = "Far"({...xs}); } }
+  Theory Around() {
+    Words()
+    Equations { E1 . |- "Bag"({...xs}) = "Mid"({...xs}); E2 . |- "Mid"({...xs}) = "Far"({...xs}); }
+  }
+  Theory Half() { Words() Equations { E1 . |- "Bag"({...xs}) = "Mid"({...xs}); } }
+  Theory DirectA() { Words() Equations { E . |- "Bag"({"A"(), ...xs}) = "Far"({"A"(), ...xs}); } }
+  Theory AroundA() {
+    Words()
+    Equations { E1 . |- "Bag"({"A"(), ...xs}) = "Mid"({...xs}); E2 . |- "Mid"({...xs}) = "Far"({"A"(), ...xs}); }
+  }
+  Theory TwiceA() { Words() Equations { E . |- "Bag"({"A"(), "A"(), ...xs}) = "Far"({"A"(), "A"(), ...xs}); } }
+  Theory DirectL() { Words() Equations { E . |- "List"(["A"(), ...xs]) = "Rev"([...xs]); } }
+  Theory AroundL() {
+    Words()
+    Equations { E1 . |- "List"(["A"(), ...xs]) = "List"(["B"(), ...xs]); E2 . |- "List"(["B"(), ...xs]) = "Rev"([...xs]); }
+  }
+  Theory DirectS() { Words() Equations { E . |- "Set"(#{"A"(), ...xs}) = "Some"(#{"A"(), ...xs}); } }
+  Theory AroundS() { Words() Equations { E1 . |- "Set"(#{...xs}) = "Some"(#{...xs}); } }
+  theory One()
+}

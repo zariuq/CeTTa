@@ -208,7 +208,8 @@ static bool exec_saturation_refuses_node(const Atom *atom, void *context) {
             return true;
         return atom->expr.len &&
             (atom->expr.elems[0]->kind != ATOM_SYMBOL ||
-             symbol_id_is_builtin(atom_symbol_current_id(atom->expr.elems[0])));
+             symbol_id_is_builtin_for(atom_symbol_current_id(atom->expr.elems[0]),
+                                      eval_current_language_id()));
     }
     if (atom->kind == ATOM_GROUNDED)
         return atom->ground.gkind != GV_INT && atom->ground.gkind != GV_BOOL &&

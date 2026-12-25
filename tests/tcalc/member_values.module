@@ -1,0 +1,99 @@
+-- In forAll(xs, x, PREMISE) a name that stands nowhere else in the rule
+-- has its own value for each member. Any other name has one value for
+-- all of them.
+Module MemberValues {
+  Theory Words() {
+    Types { T; Name; Void; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Ok . |- "ok" : T;
+      Var . n:Name |- "var" n : T;
+      Get . n:Name |- "get" n : T;
+      Lam . ^x.p:[Name -> T] |- "lam" x "." p : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+      Of . v:Void |- "of" v : T;
+    }
+    Rewrites {
+      AB . |- "A"() ~> "B"();
+      Const . n:Name |- "Get"(n) ~> "Lam"(^z."Var"(n));
+      Id . |- "B"() ~> "Lam"(^z."Var"(z));
+      Keep . |- "C"() ~> "Lam"(^z."C"());
+    }
+  }
+
+  -- One value for each member, or one for all.
+  Theory Own() { Words() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Common() { Words() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Pair"("Bag"({...xs}), y) ~> "Ok"(); } }
+
+  -- The value may use the binder around it. An exclusion forbids that
+  -- for each member, whatever the binder is called.
+  Theory Below() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory BelowRenamed() { Words() Rewrites { Go . | forAll(ys, d, d ~> "Lam"(^w.q)) |- "Bag"({...ys}) ~> "Ok"(); } }
+  Theory Without() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory WithoutRenamed() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^w.p)), w # p |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory WithoutFirst() { Words() Rewrites { Go . | x # p, forAll(xs, c, c ~> "Lam"(^x.p)) |- "Bag"({...xs}) ~> "Ok"(); } }
+
+  Theory WithoutNested() { Words() Rewrites { Go . | forAll(xs, a, forAll(ys, c, c ~> "Lam"(^x.p))), x # p
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory WithoutRight() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p |- "Bag"({...xs}) ~> p; } }
+  Theory WithoutRightRenamed() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^w.p)), w # p |- "Bag"({...xs}) ~> p; } }
+
+  -- No binder x stands around q, so x is a free name there.
+  Theory Other() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # q |- "Pair"("Bag"({...xs}), q) ~> "Ok"(); } }
+  Theory OtherToo() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p, x # q |- "Pair"("Bag"({...xs}), q) ~> "Ok"(); } }
+
+  -- The collection stands below a binder. The value can contain that
+  -- binder. A binder of the answer is another one. If both have one name,
+  -- the rule cannot say which of them the value contains.
+  Theory Open() { Words() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Lam"(^z."Bag"({...xs})) ~> "Ok"(); } }
+  Theory OpenTwice() { Words() Rewrites { Go . | forAll(xs, x, forAll(xs, w, x ~> y)) |- "Lam"(^z."Bag"({...xs})) ~> "Ok"(); } }
+  Theory OpenBelow() { Words() Rewrites { Go . | forAll(xs, x, x ~> "Lam"(^w.p)) |- "Lam"(^z."Bag"({...xs})) ~> "Ok"(); } }
+  Theory OpenBelowSame() { Words() Rewrites { Go . | forAll(xs, x, x ~> "Lam"(^z.p)) |- "Lam"(^z."Bag"({...xs})) ~> "Ok"(); } }
+
+  -- The member c is not the c of the left side. The exclusion speaks
+  -- about the latter and stays a test.
+  Theory Shadowed() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.c)), x # c |- "Pair"("Bag"({...xs}), c) ~> "Ok"(); } }
+  Theory ShadowedRenamed() { Words() Rewrites { Go . | forAll(xs, d, d ~> "Lam"(^x.d)), x # c |- "Pair"("Bag"({...xs}), c) ~> "Ok"(); } }
+
+  -- The name of an excluded binder can also be the name of a value.
+  Theory Label() { Words() Rewrites { Go . | a ~> y, c ~> "Lam"(^y.p), y # p |- "Pair"(a, c) ~> "Ok"(); } }
+  Theory LabelRenamed() { Words() Rewrites { Go . | a ~> y, c ~> "Lam"(^w.p), w # p |- "Pair"(a, c) ~> "Ok"(); } }
+  Theory LabelEach() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), forAll(ys, c, c ~> "Lam"(^y.p)), y # p
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory LabelRight() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), y # p |- "Bag"({...xs}) ~> "Lam"(^y.p); } }
+  Theory LabelRightRenamed() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), w # p |- "Bag"({...xs}) ~> "Lam"(^w.p); } }
+
+  Theory LabelLeft() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), y # p |- "Pair"("Bag"({...xs}), "Lam"(^y.p)) ~> "Ok"(); } }
+  Theory LabelLeftRenamed() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), w # p |- "Pair"("Bag"({...xs}), "Lam"(^w.p)) ~> "Ok"(); } }
+  Theory LabelInside() { Words() Rewrites { Go . | forAll(xs, x, x ~> "Lam"(^y."Var"(y))), y # "Var"(a)
+    |- "Pair"("Bag"({...xs}), "Var"(a)) ~> "Ok"(); } }
+
+  -- An exclusion restricts the answers of the premises of an equation too.
+  Theory Equal() { Words() Equations { Eq . | c ~> "Lam"(^x.p), x # p |- "Pair"(c, "Ok"()) = "Pair"("Ok"(), c); } }
+  Theory EqualEach() { Words() Equations { Eq . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p
+    |- "Pair"("Bag"({...xs}), "Ok"()) = "Pair"("Ok"(), "Bag"({...xs})); } }
+
+  -- A freshness test names a value that nothing else gives. The rest of
+  -- the term decides.
+  Theory Tested() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"(x, "Var"(m))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory TestedTwice() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"("Pair"(x, y), "Pair"("Var"(m), y))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory TestedRest() { Words() Rewrites { Go . | forAll(xs, x, n # "Bag"({x, ...ys})) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory TestedBelow() { Words() Rewrites { Go . | forAll(xs, x, n # "Lam"(^z."Pair"(x, y))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory TestedFunction() { Words() Rewrites { Go . f:T -> T | forAll(xs, x, n # ?f[x]) |- "Bag"({...xs}) ~> "Ok"(); } }
+
+  -- The same outside a collection, with one test or two.
+  Theory Alone() { Words() Rewrites { Go . | n # "Pair"(x, "Var"(m)) |- "Pair"(x, "A"()) ~> "Ok"(); } }
+  Theory AloneTwice() { Words() Rewrites { Go . | n # "Pair"(x, "Var"(m)), k # "Var"(m) |- "Pair"(x, "A"()) ~> "Ok"(); } }
+
+  -- The sort of the value is empty. Only the empty collection passes.
+  Theory TestedVoid() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"(x, "Of"(v))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory StepVoid() { Words() Rewrites { Go . | forAll(xs, x, x ~> "Of"(v)) |- "Bag"({...xs}) ~> "Ok"(); } }
+
+  -- The tested name is a parameter that the left side gives.
+  Theory TestedParameter() { Words() Rewrites { Go . | forAll(xs, x, a # x) |- "Pair"("Var"(a), "Bag"({...xs})) ~> "Ok"(); } }
+
+  theory Words()
+}

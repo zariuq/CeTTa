@@ -448,6 +448,10 @@ typedef struct Space {
        equation and declaration projections together and nothing else, so
        caches of those facts key on this pair rather than on `revision`. */
     _Atomic uint64_t declaration_revision;
+    /* How often what the equations and declarations say has changed.  The two
+       revisions above also advance when an equation only takes the place of a
+       removed atom, or is derived from the others (space_theory_keep_begin). */
+    _Atomic uint64_t theory_revision;
     /* A `(:< sub super)` occurrence, or a mutation that could not be classified, has
        been published here. Never cleared: a read that finds it false knows
        the space has no subtype occurrences. */
@@ -500,6 +504,10 @@ typedef struct Space {
     _Atomic uint64_t module_dependency_epoch;
     /* Charged to the resource ledger's space gauges at initialization. */
     bool ledger_counted;
+    /* A view import-as! made is among its dependencies: a write here that
+     * spells a name the view gives is refused
+     * (cetta_library_import_as_collision). */
+    bool links_import_as_views;
     SpaceOwner lifetime;
     /* Set when the space lives only while an arena holds an atom of it: the
        evaluator's record of those holds.  NULL for a space its owner frees. */
@@ -551,10 +559,6 @@ typedef struct Space {
     /* Which occurrences reach a term through their parts (space_parts.h);
      * NULL until first asked, and no write of the space tends it. */
     struct SpaceContainment *containment;
-    /* A view import-as! made is among its dependencies: a write here that
-     * spells a name the view gives is refused
-     * (cetta_library_import_as_collision). */
-    bool links_import_as_views;
 } Space;
 
 /* NativeFlatWorldV1. Source headers, their TermUniverse generation and the
@@ -612,15 +616,26 @@ void space_exact_index_test_refuse(size_t allocations);
  * discovered by reading the space under its guard and taken in key order
  * (shared_transition.h); a section that had to take its set again reads
  * those links again before it returns.  Inside a concurrent scope only;
- * elsewhere a section is one thread-local load and a branch. */
+ * elsewhere a section is one thread-local load and a branch.
+ *
+ * A section that changes a space also shares the isolation of transactions
+ * (shared_transition.h).  An observation may need its guard exclusively
+ * (space_observation_mode) and is still no change. */
 void space_guard_section_enter(CettaGuardSection *section, const Space *s,
                                CettaGuardMode mode);
+void space_guard_section_enter_change(CettaGuardSection *section,
+                                      const Space *s);
 /* Several spaces at one instant: every guard is taken before anything is
- * read, so the section observes one joint cut. */
+ * read, so the section observes one joint cut.  CETTA_GUARD_WRITE says that
+ * the section changes the space. */
 void space_guard_section_enter_spaces(CettaGuardSection *section,
                                       const Space *const *spaces,
                                       const CettaGuardMode *modes,
                                       size_t count);
+/* The same for spaces that are only observed. */
+void space_guard_section_observe_spaces(CettaGuardSection *section,
+                                        const Space *const *spaces,
+                                        size_t count);
 /* Add a space found by reading (a handle read out of a held space) to a
  * section already open.  CETTA_GUARD_REACQUIRED: the section let its guards
  * go to take the set in key order; the caller revalidates what it read
@@ -654,6 +669,13 @@ static inline void space_guard_section_open(CettaGuardSection *section,
         space_guard_section_enter(section, s, mode);
 }
 
+static inline void space_guard_section_open_change(CettaGuardSection *section,
+                                                   const Space *s) {
+    section->held = false;
+    if (CETTA_COORDINATION_ACTIVE())
+        space_guard_section_enter_change(section, s);
+}
+
 static inline void space_guard_section_open2(CettaGuardSection *section,
                                              const Space *first,
                                              CettaGuardMode first_mode,
@@ -674,6 +696,14 @@ static inline void space_guard_section_open2(CettaGuardSection *section,
     CettaGuardSection name;                                               \
     space_guard_section_open(&(name), (space), CETTA_GUARD_READ)
 #define CETTA_SCOPED_SPACE_WRITE(name, space)                             \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_change(&(name), (space))
+
+/* The same atoms in another arrangement, or an index built on demand: the
+ * guard is held exclusively, but the space holds what it held, so a
+ * transaction need not be waited for.  A reader may do it. */
+#define CETTA_SCOPED_SPACE_SETTLE(name, space)                            \
     __attribute__((cleanup(cetta_guard_section_close)))                   \
     CettaGuardSection name;                                               \
     space_guard_section_open(&(name), (space), CETTA_GUARD_WRITE)
@@ -701,6 +731,20 @@ static inline void space_guard_section_open_observe(CettaGuardSection *section,
     __attribute__((cleanup(cetta_guard_section_close)))                   \
     CettaGuardSection name;                                               \
     space_guard_section_open_observe(&(name), (space))
+
+static inline void space_guard_section_open_observe2(
+        CettaGuardSection *section, const Space *first, const Space *second) {
+    section->held = false;
+    if (CETTA_COORDINATION_ACTIVE()) {
+        const Space *spaces[2] = {first, second};
+        space_guard_section_observe_spaces(section, spaces, 2u);
+    }
+}
+
+#define CETTA_SCOPED_SPACES2_OBSERVE(name, first, second)                 \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_observe2(&(name), (first), (second))
 
 /* Two spaces at one instant (a copy reads one and writes the other). */
 #define CETTA_SCOPED_SPACES2(name, first, first_mode, second, second_mode) \
@@ -1484,6 +1528,9 @@ static inline uint64_t space_prefix_epoch(const Space *s) {
  * change will be given.  Appends issue none.  A space whose prefix epoch is
  * below a value read earlier from this clock has lost no atom since. */
 uint64_t space_prefix_epoch_clock(void);
+/* The identity the next new space takes: every space made since a value read
+ * earlier from this clock has at least that one. */
+uint64_t space_instance_id_clock(void);
 static inline uint64_t space_module_dependency_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->module_dependency_epoch,
                                     memory_order_relaxed)
@@ -1496,6 +1543,11 @@ static inline uint64_t space_equation_revision(const Space *s) {
 }
 static inline uint64_t space_declaration_revision(const Space *s) {
     return s ? atomic_load_explicit(&s->declaration_revision,
+                                    memory_order_relaxed)
+             : 0u;
+}
+static inline uint64_t space_theory_revision(const Space *s) {
+    return s ? atomic_load_explicit(&s->theory_revision,
                                     memory_order_relaxed)
              : 0u;
 }
@@ -1540,6 +1592,31 @@ static inline uint64_t space_global_program_epoch(void) {
     return atomic_load_explicit(&cetta_space_global_program_epoch,
                                 memory_order_acquire);
 }
+/* The clock of what programs say.  It advances with the program clock, but
+ * not where every program says what it said before: an equation only moved or
+ * was derived from the others, a private copy of a space was made or ended, a
+ * space joined a program's list or left it.  What a function has answered
+ * stands while this clock does (petta_machine_table_memory). */
+extern _Atomic uint64_t cetta_space_global_theory_epoch;
+static inline uint64_t space_global_theory_epoch(void) {
+    return atomic_load_explicit(&cetta_space_global_theory_epoch,
+                                memory_order_acquire);
+}
+/* A space joined a program's list of spaces, or left it: the clocks above
+ * advance, but for that of what programs say. */
+void space_global_membership_epoch_advance(void);
+/* Between the two, what the calling thread writes leaves what the equations
+ * and declarations of every space say as it was: equations derived from the
+ * others come or go, or a copy no program reads yet is filled. */
+void space_theory_keep_begin(void);
+void space_theory_keep_end(void);
+static inline void space_theory_keep_leave(const bool *kept) {
+    (void)kept;
+    space_theory_keep_end();
+}
+#define CETTA_SCOPED_THEORY_KEPT(name)                                       \
+    __attribute__((cleanup(space_theory_keep_leave), unused))               \
+    const bool name = (space_theory_keep_begin(), true)
 
 /* An in-process read token for one live Space revision.  The token carries a
    process-local lifetime identity as well as the address and revision, so a
@@ -2112,11 +2189,28 @@ bool space_entry_written_at(Space *s, const SpaceEntry *entry);
 /* An unitemized rewrite, a changed overlay base or an allocation failure
  * can make the original observation unavailable. */
 bool space_entry_lost(const SpaceEntry *entry);
-/* Has any journalled edit affected the pattern? With rank zero every
- * matching change counts. For a selected ground copy an ordered bag may
- * have consumed the earlier copies. An addition cannot restore a removal. */
-bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t rank,
+/* Writes a reader made itself: the journal's steps (AFTER, LAST]. */
+typedef struct {
+    uint64_t after, last;
+} SpaceEntrySteps;
+/* The number of the journal's last step, 0 while the space keeps none. */
+uint64_t space_entry_serial(Space *s);
+/* Whether no one but the reader changed, since it began, an atom that
+ * PATTERN could match.  OWN are its own writes, the latest first. */
+bool space_entry_pattern_current(const SpaceEntry *entry, Atom *pattern,
+                                 const SpaceEntrySteps *own, size_t own_len,
                                  bool (*disjoint)(Atom *pattern, Atom *changed));
+/* Whether the NEEDED copies of the atom ID that had BEFORE equal ones before
+ * them when the reader began were the reader's to use: no one else removed
+ * one of them, or not before the reader had removed them itself.  A removal
+ * takes the first copy, and an addition brings none back. */
+bool space_entry_copies_current(const SpaceEntry *entry, AtomId id, size_t before,
+                                size_t needed,
+                              const SpaceEntrySteps *own, size_t own_len);
+/* Whether the last write of the atom ID before the reader began added it and
+ * is one of OWN.  *SINCE is how many copies the space gained afterwards. */
+bool space_entry_copy_added(const SpaceEntry *entry, AtomId id,
+                            const SpaceEntrySteps *own, size_t own_len, int64_t *since);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);
@@ -2374,6 +2468,10 @@ static inline bool space_directional_rules_may_match_known_head(Space *s, Symbol
  * directional rule only when the index files it under `head`. */
 bool space_rules_may_match_known_head(Space *s, SymbolId head,
                                       unsigned admitted_forms);
+/* The same with the space's graded equations, which are rules too where
+ * answers are graded. */
+bool space_rules_may_match_known_head_view(Space *space, SymbolId head,
+                                           unsigned admitted_forms);
 bool space_extended_rule_head_arity_bounds(Space *s, SymbolId head,
     CettaExprLen *minimum, CettaExprLen *maximum, bool *has_exact,
     CettaExprLen query_arity, unsigned admitted_forms);

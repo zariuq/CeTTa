@@ -178,15 +178,17 @@
 (: gslt:transport-schedule-in
    (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom %Undefined% %Undefined% %Undefined% %Undefined%))
 (= (gslt:transport-schedule-in $view ($src $s) ($dst $t) $library $written $claim $sr $tr $profile)
-   (schedule:dispatch produce $view $src $s $dst $t $library $written $claim $sr $tr $profile))
+   (schedule:dispatch produce $view $src $s $dst $t $library
+     (gslt:given-data $written) (gslt:computation-input $claim) $sr $tr $profile))
 
 (: gslt:check-schedule-in
    (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom Atom %Undefined% %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-schedule-in $view ($src $s) ($dst $t) $library $written $claim $receipt $sr $tr $profile)
-   (if (gslt:closed-data $receipt)
-       (schedule:dispatch (verify (gslt:computation-input $receipt))
-         $view $src $s $dst $t $library $written $claim $sr $tr $profile)
-       (gslt:refused "the submitted record must be ground" $receipt)))
+   (let $record (gslt:computation-input $receipt)
+     (if (gslt:closed-data $record)
+         (schedule:dispatch (verify $record) $view $src $s $dst $t $library
+           (gslt:given-data $written) (gslt:computation-input $claim) $sr $tr $profile)
+         (gslt:refused "the submitted record must be ground" $record))))
 
 (= (schedule:dispatch $request $view $src $s $dst $t $library $written $claim $sr $tr $profile)
    (if (and (or (== $view rows) (== $view native))

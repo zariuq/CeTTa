@@ -47,7 +47,7 @@ already-borrowed pointer's lifetime. Embedded NULs require the recorded length.
 Run the actual owner, language, mutation and ordinary PeTTa gates:
 
 ```sh
-make -j1 ENABLE_PYTHON=1 ENABLE_RUNTIME_STATS=1 ENABLE_MANAGED_SYMBOLS=1 \
+make -j1 ENABLE_CPYTHON=1 ENABLE_RUNTIME_STATS=1 ENABLE_MANAGED_SYMBOLS=1 \
   test-managed-symbol-values test-runtime-symbol-births \
   test-managed-symbol-owners test-managed-symbol-mutants test-petta-semantics
 ```
@@ -469,7 +469,7 @@ an absent numeric ID.
 Run the collector and integrated owner gates:
 
 ```sh
-make -j1 BUILD=python ENABLE_LIB_PROLOG=1 ENABLE_RUNTIME_STATS=1 \
+make -j1 BUILD=cpython ENABLE_LIB_PROLOG=1 ENABLE_RUNTIME_STATS=1 \
   ENABLE_MANAGED_SYMBOLS=1 test-registered-symbols test-registered-registry \
   test-registered-symbol-names test-registry-resolver \
   test-managed-symbol-owners test-petta-semantics

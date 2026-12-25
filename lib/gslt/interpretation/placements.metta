@@ -76,7 +76,9 @@
       ((prove $_7 $_8 $_9 $_10 $_11) (gslt:close-premise $sorts $proof))
       ($_12 (if (gslt:map-section each-proof $proof)
               (placement:conditions each-proof $sorts $proof)
-              $proof)))))
+              (if (gslt:map-section premises $proof)
+                  (placement:conditions premises $sorts $proof)
+                  $proof))))))
 
 (= (placement:conditions $kind $sorts $claims)
    (let $fields (cdr-atom $claims)

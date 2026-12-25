@@ -1,0 +1,85 @@
+-- A name at a field with a binder can stand for the body or for the whole
+-- abstraction. Each place of the rule can show which one it is. A field
+-- inside a substitution gives a name its sort, like any other field.
+Module FieldNames {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "B" . |- "b" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bind" . ^x.p:[Term -> Term] |- "bind" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+    Judgments { related(Term); }
+    Inferences { Same . u:Term |- related(u); }
+  }
+  Theory InLeft() { Words() Rewrites { "Go" . p:Term, n:Name |- "Pair"("Lam"(p), "Var"(n)) ~> (subst p n); } }
+  Theory InCall() { Words() Rewrites { "Go" . p:Term, n:Name | related("Lam"(p)) |- "Var"(n) ~> (subst p n); } }
+  Theory InCallNamed() { Words() Rewrites { "Go" . p:Term, n:Name | related("Lam"(^x.p)) |- "Var"(n) ~> (subst ^x.p n); } }
+  Theory InStep() {
+    Words()
+    Rewrites { "Look" . n:Name |- "Var"(n) ~> "Lam"(^x."Pair"("Var"(x), "Var"(n)));
+               "Go" . p:Term, q:Term, n:Name | q ~> "Lam"(p) |- "Pair"(q, "Var"(n)) ~> (subst p n); }
+  }
+  Theory InStepNamed() {
+    Words()
+    Rewrites { "Look" . n:Name |- "Var"(n) ~> "Lam"(^x."Pair"("Var"(x), "Var"(n)));
+               "Go" . p:Term, q:Term, n:Name | q ~> "Lam"(^x.p) |- "Pair"(q, "Var"(n)) ~> (subst ^x.p n); }
+  }
+  Theory InResult() { Words() Rewrites { "Go" . p:Term, n:Name |- "Var"(n) ~> "Pair"("Lam"(p), (subst p n)); } }
+  Theory InResultNamed() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name |- "Var"(n) ~> "Pair"("Lam"(^x.p), (subst ^x.p n)); }
+  }
+  Theory InTest() { Words() Rewrites { "Go" . p:Term, n:Name | k # "Lam"(p) |- "Var"(n) ~> (subst p n); } }
+  Theory InTestNamed() { Words() Rewrites { "Go" . p:Term, n:Name | k # "Lam"(^x.p) |- "Var"(n) ~> (subst ^x.p n); } }
+  Theory InEach() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name | forAll(xs, c, c ~> "Lam"(p)) |- "Pair"("Bag"({...xs}), "Var"(n)) ~> (subst p n); }
+  }
+  Theory InEachNamed() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name | forAll(xs, c, c ~> "Lam"(^x.p)) |- "Pair"("Bag"({...xs}), "Var"(n)) ~> (subst ^x.p n);
+    }
+  }
+  Theory Constant() { Words() Rewrites { "Go" . p:Term, n:Name | related("Lam"(p)) |- "Pair"(p, "Var"(n)) ~> (subst p n); } }
+  Theory OnlyScoped() { Words() Rewrites { "Go" . p:Term | scopedStep([Name], Term, "Lam"(p), "Ok"()) |- "A"() ~> "B"(); } }
+  Theory OnlyScopedNamed() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name], Term, "Lam"(^x.p), "Ok"()) |- "A"() ~> "B"(); }
+  }
+  Theory Scoped() { Words() Rewrites { "Go" . p:Term | scopedStep([], Term, "Lam"(p), "Ok"()) |- "Lam"(p) ~> "B"(); } }
+  Theory ScopedPlain() { Words() Rewrites { "Go" . p:Term | "Lam"(p) ~> "Ok"() |- "Lam"(p) ~> "B"(); } }
+  Theory OnlyStep() { Words() Rewrites { "Go" . p:Term | "Lam"(p) ~> "Ok"() |- "A"() ~> "B"(); } }
+  Theory OnlyStepNamed() { Words() Rewrites { "Go" . p:Term | "Lam"(^x.p) ~> "Ok"() |- "A"() ~> "B"(); } }
+  Theory BelowValue() {
+    Words()
+    Rewrites { "Go" . |- "Pair"("Lam"(^x.p), "Pair"("Var"(n), "Var"(m))) ~> (subst ^x."Pair"(p, "Var"(m)) n); }
+  }
+  Theory OnlyBelowValue() {
+    Words()
+    Rewrites { "Go" . |- "Pair"("Lam"(^x.p), q) ~> (subst ^x."Pair"(p, "Var"(m)) n); }
+  }
+  Theory OnlyBelowValueDeclared() {
+    Words()
+    Rewrites { "Go" . m:Name, n:Name |- "Pair"("Lam"(^x.p), q) ~> (subst ^x."Pair"(p, "Var"(m)) n); }
+  }
+  Theory InValue() {
+    Words()
+    Rewrites { "Go" . |- "Bind"(^x.p) ~> (subst ^x."Pair"(p, x) "Var"(m)); }
+  }
+  Theory AtBinder() {
+    Words()
+    Rewrites { "Go" . |- "A"() ~> (subst ^x."Lam"(^y."Pair"("Var"(x), "Var"(y))) n); }
+  }
+  Theory AtBinderDeclared() {
+    Words()
+    Rewrites { "Go" . n:Name |- "A"() ~> (subst ^x."Lam"(^y."Pair"("Var"(x), "Var"(y))) n); }
+  }
+  theory Words()
+}

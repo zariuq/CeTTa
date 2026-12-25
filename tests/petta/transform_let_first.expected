@@ -1,0 +1,41 @@
+true
+ready
+(then-one-more ((done 1)))
+ready
+(then-another-goes ((done 1)))
+ready
+(then-it-goes ())
+ready
+(first-of-all ((done (item 1))))
+ready
+(first-that-passes ((done 2)))
+ready
+(nothing-looked-at ((done 0)))
+ready
+(looked-in-vain ())
+ready
+(looked-elsewhere ((done 7)))
+ready
+(asked-and-refused ())
+ready
+(wrote-and-failed ((done 5)) ((known 5)))
+ready
+(first-firing ((done 1)) ((item 2) (item 9)))
+ready
+(no-firing ())
+ready
+(no-firing-elsewhere ((done 7)))
+ready
+(cut-then-one-more ((done 1)))
+ready
+(cut-then-it-goes ())
+ready
+(cut-looked-in-vain ())
+ready
+(cut-looked-elsewhere ((done 7)))
+ready
+(cut-not-reached ())
+ready
+(cut-not-reached-elsewhere ((done 7)))
+ready
+(cut-reached ((done 4)))

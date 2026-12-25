@@ -946,6 +946,7 @@ struct TcProgram {
     bool contextual;
     bool equations;
     bool plan_binding_free;
+    TcTermFacts facts;                               /* found out by its questions    */
     FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
     uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
                                                          made when first explored     */
@@ -966,6 +967,8 @@ static void program_release(TcProgram *p) {
     free(p->collection);
     free(p->constructor);
     free(p->relation);
+    free(p->facts.place);
+    free(p->facts.page);
     free(p);
 }
 
@@ -1408,7 +1411,7 @@ static ProgramView program_view(const TcProgram *p) {
                          .port = p->port, .ports = p->ports, .collection = p->collection,
                          .collections = p->collections, .constructor = p->constructor, .constructors = p->constructors,
                          .cancellation = p->cancellation, .contextual = p->contextual, .equations = p->equations,
-                         .relation = p->relation, .relations = p->relations};
+                         .relation = p->relation, .relations = p->relations, .facts = &p->facts};
 }
 
 ProgramView tc_program_view(const TcProgram *p) { return program_view(p); }

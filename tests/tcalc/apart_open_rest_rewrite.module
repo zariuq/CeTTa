@@ -1,0 +1,33 @@
+-- Open-tail disequality inside rewrite rules over a bare, flattened, unital HashBag.
+-- Neither permutation nor unit absorption across an open rest tail may satisfy /= .
+Module ApartOpenRestRewrite {
+  Theory T() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      U . |- "u" : Item;
+      C . xs:HashBag(Item) |- "{" xs sep(",") "}" : Item ![bare, flatten, unit "U"];
+      GoSwap . x:Item |- "go-swap" x : Item;
+      GoUnit . x:Item |- "go-unit" x : Item;
+      GoDiff . x:Item |- "go-diff" x : Item;
+      Bad . |- "bad" : Item;
+      Ok . |- "ok" : Item;
+    }
+    Judgments {
+      distinct(Item, Item);
+    }
+    Inferences {
+      Distinct . x:Item, y:Item | [Item] x /= y |- distinct(x, y);
+    }
+    Rewrites {
+      Swap . r:HashBag(Item) | distinct("C"({"A"(), "B"(), ...r}), "C"({"B"(), "A"(), ...r}))
+        |- "GoSwap"("C"({...r})) ~> "Bad"();
+      Unit . r:HashBag(Item) | distinct("C"({"A"(), "U"(), ...r}), "C"({"A"(), ...r}))
+        |- "GoUnit"("C"({...r})) ~> "Bad"();
+      Diff . r:HashBag(Item) | distinct("C"({"A"(), ...r}), "C"({"B"(), ...r}))
+        |- "GoDiff"("C"({...r})) ~> "Ok"();
+    }
+  }
+  theory T()
+}

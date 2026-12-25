@@ -6,6 +6,7 @@ Module RefusedEvalHasStep {
     Terms {
       "Ok" .  |- "ok" : Term;
       "App" . f:Term, a:Term |- f a : Term;
+      priorities left App;
     }
     Equations {
     }

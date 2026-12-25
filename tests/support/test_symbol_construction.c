@@ -53,7 +53,8 @@ static void clean(void) {
 static SymbolId try_name(SymbolTable *table, const char *name, uint32_t length) {
     pthread_mutex_lock(&table->write_mutex);
     SymbolId result = symbol_intern_span_hashed_unlocked(table,
-        (const uint8_t *)name, length, symbol_hash_bytes((const uint8_t *)name, length));
+        (const uint8_t *)name, length, symbol_hash_bytes((const uint8_t *)name, length),
+        false);
     pthread_mutex_unlock(&table->write_mutex);
     return result;
 }

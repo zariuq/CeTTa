@@ -16,7 +16,7 @@ OpenSSL development headers, then run:
 make BUILD=core ENABLE_HTTP=1 ENABLE_SIWC=1
 ```
 
-`BUILD=python` enables the existing Python embedding as well; godelclaw currently
+`BUILD=cpython` enables the existing Python embedding as well; godelclaw currently
 uses that build for its remaining host callbacks. Authentication itself stays
 native. `ENABLE_LIB_PROLOG=0` can independently disable Prolog.
 

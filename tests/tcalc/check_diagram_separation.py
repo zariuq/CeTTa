@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def check_garden(binary, work, here):
@@ -118,6 +118,9 @@ def main():
     dropped = renaming.replace(lost, "")
     changed = extension.replace('(head "Ready" 1)', '(head "Begin" 1)')
     assert changed != extension
+    refuses_calls(binary, work / "regions-call.metta", base,
+                  "(gslt:check-transform-diagram-separation (arrows) (begin) (ready) $record LNil 1000)",
+                  local, '(head "Start" 1)')
     widened = local.replace(") (to ", f' (at (stage {module} "Growing") (head "Seed" 0))) (to ')
     checks = ask(f'''
 !(gslt:check-transform-diagram-separation (arrows) (begin) (ready) {widened} LNil 1000)

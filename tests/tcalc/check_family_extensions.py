@@ -72,6 +72,10 @@ SOURCE = r'''Module Observations {
       Par . ps:HashBag(T) |- "{" ps sep("|") "}" : T ![flatten, unit "Zero"];
     }
   }
+  Theory Wrapped() {
+    Bag()
+    Rewrites { Only . rest:HashBag(T) |- "Par"({"A"(), ...rest}) ~> "Par"({"B"(), ...rest}); }
+  }
   Theory Change() {
     Bag()
     Rewrites { Move . rest:HashBag(T) |- {"A"(), ...rest} ~> {"B"(), ...rest}; }
@@ -113,8 +117,9 @@ PRELUDE = r'''
 (= (ext:many) (by ~>* (witness (prove "T" ("A") ~> ("M") (witness (rewrite "First" (at) ("M"))))
                                (prove "T" ("M") ~> ("B") (witness (rewrite "Last" (at) ("B")))))))
 (= (ext:bag $ops)
-   (let* (($src (ext:s "Change")) ($dst (ext:s "Bag"))
-          ($map (interpret (sorts) $ops (judgments) (rewrites ("Move" (by ~>* (witness))))))
+   (ext:change "Bag" (interpret (sorts) $ops (judgments) (rewrites ("Move" (by ~>* (witness)))))))
+(= (ext:change $name $map)
+   (let* (($src (ext:s "Change")) ($dst (ext:s $name))
           ($d (diagram (stages $src $dst) (arrows (arrow $src (to $dst $map)))
                 (cone $dst (routes (word 0) (word))))))
      (gslt:check-transform-cone $d LNil 24000)))
@@ -159,9 +164,13 @@ def cases():
               ($g (ext:split $m (ext:s "End") (ext:second (ext:{u})) (ext:second (ext:{v})))))
               (ext:push $s (then-map $f $g) (observe declared step (at $s "T" ("A")) (at $s "T" ("B")))))''', (
                   "(Ok " if j == 2 else '(TransportPending proper-step-image (("A") ("B") 2))')
-    yield "wrapped-only", r'(ext:bag (operators ("Par" "\"Zero\"()")))', (
-        '(gslt:refused "the target does not replay the image of the rule"')
-    yield "both-carriers", r'(ext:bag (operators ("A" "\"B\"()") ("Par" "\"Zero\"()")))', "(Ok "
+    # A step inside a collection has two readings, one on T and one on bare
+    # collections. Both need an image.
+    yield "wrapped-only", '(ext:change "Wrapped" (ext:id))', '(TransportPending rewrite-premises "Move")'
+    yield "both-carriers", r'(ext:bag (operators ("A" "\"B\"()")))', "(Ok "
+    # Par with one member is that member, so it cannot always be Zero.
+    yield "lost-law", r'(ext:bag (operators ("A" "\"B\"()") ("Par" "\"Zero\"()")))', (
+        '(gslt:refused "an operation image loses a law of its collection" "Par")')
 
 
 def check_splices(binary):

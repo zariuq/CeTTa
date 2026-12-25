@@ -186,7 +186,8 @@
       (((judgment-proof undecided)) (TransportPending source $goal))
       ($other (gslt:derivation-failure "the source derivation does not replay" $other)))))
 
-(= (gslt:transport-transform-proof (CompiledRoute $map $source $target) $goal $profile)
-   (if (or (== (car-atom $goal) derivation) (== (car-atom $goal) with-lemmas))
-       (gslt:transport-derivation $map $source $target $goal $profile)
-       (gslt:transport-computation $map $source $target $goal $profile)))
+(= (gslt:transport-transform-proof (CompiledRoute $map $source $target) $written $profile)
+   (let $goal (gslt:given-data $written)
+     (if (or (== (car-atom $goal) derivation) (== (car-atom $goal) with-lemmas))
+         (gslt:transport-derivation $map $source $target $goal $profile)
+         (gslt:transport-computation $map $source $target $goal $profile))))

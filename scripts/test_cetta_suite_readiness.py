@@ -98,6 +98,38 @@ class SuiteReadinessTests(unittest.TestCase):
         for gate in ("test-same", "test-dry", "test-kept", "test-a"):
             self.assertEqual(runner.stats_runs(database, stats, gate), [], gate)
 
+    def test_prime_gates_of_a_build_without_prime(self):
+        import cetta_suite_scope as scope
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+ENABLE_LANG_PRIME = 0
+SUITE_CORRECTNESS_GATES += prime-build/test-prime-one prime-build/test-prime-two
+prime-build/%: ; @$(MAKE) -s ENABLE_LANG_PRIME=1 $*
+test-prime-one: test-prime-inner ; @test '$(ENABLE_LANG_PRIME)' = 1
+test-prime-inner: tests/prime/inner.metta ; @echo inner
+tests/prime/inner.metta: ;
+test-prime-two: ; @exit 1
+.PHONY: test-prime-one test-prime-two test-prime-inner
+""")
+        database = runner.make_database(self.root)
+        stages = runner.stage_gates(database)
+        named = ["prime-build/test-prime-one", "prime-build/test-prime-two"]
+        self.assertEqual(stages["correctness"][-2:], named)
+        # such a gate builds another configuration
+        for gate in named:
+            self.assertIsNone(runner.stats_runs(database, lambda: database, gate), gate)
+        # a changed file selects it by the rules of the gate it runs
+        with patch.object(scope, "AREAS", ((("tests/prime/*",), ("test-prime-inner",)),)):
+            plan, reason = scope.affected(["tests/prime/inner.expected"], stages, database, {})
+        self.assertIsNone(reason)
+        self.assertEqual(plan["correctness"], named[:1])
+        # it runs with Prime, and its log is one file
+        status, output = self.run_suite(stage="correctness", target=named)
+        self.assertEqual(status, 1, output)
+        self.assertEqual(self.recorded(), [
+            [named[0], "correctness", "pass"], [named[1], "correctness", "fail"]])
+        self.assertTrue((self.state / "logs/prime-build-test-prime-two.log").is_file())
+
     def test_stage_targets_gather_nothing(self):
         (self.root / "Makefile").write_text(MAKEFILE + "test-all: test-a\n")
         with self.assertRaises(SystemExit) as stop:

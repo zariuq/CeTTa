@@ -121,12 +121,10 @@ for language in ("he", "petta"):
                 ("\n!" + images("(let $code (late-query) (eval $code))", "ready")
                  if language == "petta" else "") +
                 "\n(= (fresh-query) " + call + ")\n!" + images("(fresh-query)", "ready"))
-        # PeTTa keeps the authored occurrence's translation-time Data role.
-        # Explicit eval and a definition written after import see the new
-        # native operation; HE interprets the original equation live too.
-        retained = "(ready)" if language == "he" else "()"
+        # An equation written before the import calls the operation once it
+        # exists, as an explicit eval and an equation written after it do.
         check(language, late,
-              [inert, "()" if language == "he" else "true", retained,
+              [inert, "()" if language == "he" else "true", "(ready)",
                *(["(ready)"] if language == "petta" else []), "(ready)"],
               imported=False, reference=reference)
     if language == 'petta':

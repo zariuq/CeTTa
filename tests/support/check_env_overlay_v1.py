@@ -17,6 +17,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from engine_features import io_providers, languages
+
 FIXTURE_DOTENV = "sk-fixture-dotenv-99182736"
 FIXTURE_PROC = "sk-fixture-proc-44556677"
 FIXTURE_RELOAD = "sk-fixture-reload-77889900"
@@ -182,25 +184,26 @@ def main() -> int:
 
         # 2. Live loopback scoped HTTP auth (dotenv, proc override, dotenv override,
         #    interpolated credential, empty refusal, out-of-scope, reflection guard)
-        _Handler.seen = []
-        httpd = socketserver.TCPServer(("127.0.0.1", 0), _Handler)
-        port = httpd.server_address[1]
-        t = threading.Thread(target=httpd.serve_forever, daemon=True)
-        t.start()
-        try:
-            scope = {
-                "CETTA_IO_AUTH_OPENAI_URL_PREFIX": f"http://127.0.0.1:{port}/v1/",
-                "CETTA_IO_AUTH_OPENAI_HEADER": "Authorization",
-                "CETTA_IO_AUTH_OPENAI_ENV": "OPENAI_API_KEY",
-                "CETTA_IO_AUTH_OPENAI_PREFIX": "Bearer ",
-                "CETTA_IO_AUTH_DERIVED_URL_PREFIX": f"http://127.0.0.1:{port}/v1/",
-                "CETTA_IO_AUTH_DERIVED_HEADER": "X-Derived",
-                "CETTA_IO_AUTH_DERIVED_ENV": "DERIVED",
-                "CETTA_IO_AUTH_DERIVED_PREFIX": "",
-            }
+        if "http" in io_providers(binary):
+            _Handler.seen = []
+            httpd = socketserver.TCPServer(("127.0.0.1", 0), _Handler)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                scope = {
+                    "CETTA_IO_AUTH_OPENAI_URL_PREFIX": f"http://127.0.0.1:{port}/v1/",
+                    "CETTA_IO_AUTH_OPENAI_HEADER": "Authorization",
+                    "CETTA_IO_AUTH_OPENAI_ENV": "OPENAI_API_KEY",
+                    "CETTA_IO_AUTH_OPENAI_PREFIX": "Bearer ",
+                    "CETTA_IO_AUTH_DERIVED_URL_PREFIX": f"http://127.0.0.1:{port}/v1/",
+                    "CETTA_IO_AUTH_DERIVED_HEADER": "X-Derived",
+                    "CETTA_IO_AUTH_DERIVED_ENV": "DERIVED",
+                    "CETTA_IO_AUTH_DERIVED_PREFIX": "",
+                }
 
-            def do_http(override: bool, url: str, alias: str, extra_env: dict[str, str]) -> str:
-                hcode = f"""
+                def do_http(override: bool, url: str, alias: str, extra_env: dict[str, str]) -> str:
+                    hcode = f"""
 !(import! &self (library system))
 !(import! &self (library io))
 !(import! &self (library json))
@@ -209,41 +212,41 @@ def main() -> int:
         ($res (go (http:request "POST" {mstr(url)} ((http:credential {mstr(alias)})) "{{}}" 5000 65536 False))))
    (println! (json:stringify (JsonObject ((JsonPair "res" (JsonString (repr $res))))))))
 """
-                rc2, out2, err2 = run_cetta(binary, hcode, env_extra=dict(scope, **extra_env))
-                assert rc2 == 0, err2
-                return parse_json_last(out2)["res"]
+                    rc2, out2, err2 = run_cetta(binary, hcode, env_extra=dict(scope, **extra_env))
+                    assert rc2 == 0, err2
+                    return parse_json_last(out2)["res"]
 
-            url_ok = f"http://127.0.0.1:{port}/v1/emb"
-            assert "(http:response 200 " in do_http(False, url_ok, "OPENAI", {})
-            assert _Handler.seen[-1]["auth"] == f"Bearer {FIXTURE_DOTENV}"
-            checks += 1
+                url_ok = f"http://127.0.0.1:{port}/v1/emb"
+                assert "(http:response 200 " in do_http(False, url_ok, "OPENAI", {})
+                assert _Handler.seen[-1]["auth"] == f"Bearer {FIXTURE_DOTENV}"
+                checks += 1
 
-            assert "(http:response 200 " in do_http(False, url_ok, "OPENAI", {"OPENAI_API_KEY": FIXTURE_PROC})
-            assert _Handler.seen[-1]["auth"] == f"Bearer {FIXTURE_PROC}"
-            checks += 1
+                assert "(http:response 200 " in do_http(False, url_ok, "OPENAI", {"OPENAI_API_KEY": FIXTURE_PROC})
+                assert _Handler.seen[-1]["auth"] == f"Bearer {FIXTURE_PROC}"
+                checks += 1
 
-            assert "(http:response 200 " in do_http(True, url_ok, "OPENAI", {"OPENAI_API_KEY": FIXTURE_PROC})
-            assert _Handler.seen[-1]["auth"] == f"Bearer {FIXTURE_DOTENV}"
-            checks += 1
+                assert "(http:response 200 " in do_http(True, url_ok, "OPENAI", {"OPENAI_API_KEY": FIXTURE_PROC})
+                assert _Handler.seen[-1]["auth"] == f"Bearer {FIXTURE_DOTENV}"
+                checks += 1
 
-            assert "(http:response 200 " in do_http(False, url_ok, "DERIVED", {"OPENAI_API_KEY": FIXTURE_PROC})
-            assert _Handler.seen[-1]["derived"] == f"tok-{FIXTURE_PROC}"
-            checks += 1
+                assert "(http:response 200 " in do_http(False, url_ok, "DERIVED", {"OPENAI_API_KEY": FIXTURE_PROC})
+                assert _Handler.seen[-1]["derived"] == f"tok-{FIXTURE_PROC}"
+                checks += 1
 
-            _Handler.seen.clear()
-            assert "http:response" not in do_http(False, url_ok, "OPENAI", {"OPENAI_API_KEY": ""})
-            assert len(_Handler.seen) == 0
-            checks += 1
+                _Handler.seen.clear()
+                assert "http:response" not in do_http(False, url_ok, "OPENAI", {"OPENAI_API_KEY": ""})
+                assert len(_Handler.seen) == 0
+                checks += 1
 
-            assert "http:response" not in do_http(False, f"http://127.0.0.1:{port}/oob", "OPENAI", {})
-            assert len(_Handler.seen) == 0
-            checks += 1
+                assert "http:response" not in do_http(False, f"http://127.0.0.1:{port}/oob", "OPENAI", {})
+                assert len(_Handler.seen) == 0
+                checks += 1
 
-            assert "(http:response 200 " not in do_http(False, f"http://127.0.0.1:{port}/v1/reflect", "OPENAI", {})
-            checks += 1
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
+                assert "(http:response 200 " not in do_http(False, f"http://127.0.0.1:{port}/v1/reflect", "OPENAI", {})
+                checks += 1
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
         # 3. stream-isatty? (pipe vs PTY) + HE / PeTTa / Prime dialects
         mfd, sfd = pty.openpty()
@@ -268,7 +271,7 @@ def main() -> int:
             os.close(mfd)
             os.close(sfd)
 
-        for dialect in ("he", "petta", "prime"):
+        for dialect in languages(binary):
             dcode = f"""
 !(import! &self (library system))
 !(system:dotenv-load {mstr(str(f1))} False True "utf-8" ())

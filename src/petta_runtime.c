@@ -65,6 +65,8 @@ static bool petta_runtime_symbol_facts_current(
 
 static PettaRuntimeOp petta_runtime_op(
     const CettaLibraryContext *context, SymbolId head) {
+    if (!petta_program_language_has_word(head))
+        return PETTA_RUNTIME_OP_NONE;
     const struct CettaPettaRuntimeState *state =
         context ? context->petta_runtime : NULL;
     if (!petta_runtime_symbol_facts_current(state))

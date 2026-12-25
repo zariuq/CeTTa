@@ -1,7 +1,15 @@
 #ifndef CETTA_BINDING_FRAME_IDENTITY_CENSUS_H
 #define CETTA_BINDING_FRAME_IDENTITY_CENSUS_H
 
+#include "frame_identity.h"
+
 #include <stdint.h>
+
+/* The age of a live identity: of two minted by one thread, the later one
+ * has the larger age.  Handles and generations are used again, so the words
+ * of two identities do not tell which is older.  No two identities share an
+ * age; zero is the answer for a word that names no live identity. */
+uint64_t cetta_frame_identity_age(CettaFrameIdentity identity);
 
 /* The handle census of the frame identity facility, read without a lock.
  * Counts change on the slow paths only (issuing a handle, the shared free

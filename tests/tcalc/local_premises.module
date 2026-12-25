@@ -9,6 +9,7 @@ Module LocalPremises {
       Use . n:Name, t:Term |- "use" n t : Term;
       Gate . |- "gate" : Term;
       Ready . |- "ready" : Term;
+      priorities left App > Use;
     }
     Rewrites {
       Beta : "App"("Lam"(^.body), arg) ~> [arg/#0]body;

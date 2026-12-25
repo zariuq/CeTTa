@@ -1,0 +1,15 @@
+; An error raised in one hyperpose branch cancels a diverging sibling
+; branch across collapse, once, stream evaluation, length, and nesting.
+(= (endless) (endless))
+(= (bad $x) (+ a $x))
+(= (slow $n) (if (== $n 0) done (slow (- $n 1))))
+(= (err-tag $e) (case $e (((Error $kind $_) $kind) ($other $other))))
+(= (body) (collapse (hyperpose ((bad 2) (endless)))))
+!(println! (collapse-ends (err-tag (catch (collapse (hyperpose ((bad 2) (endless))))))))
+!(println! (collapse-ends-2 (err-tag (catch (collapse (hyperpose ((endless) (bad 2))))))))
+!(println! (once-ends (err-tag (catch (once (hyperpose ((bad 2) (endless))))))))
+!(println! (stream-ends (err-tag (catch (hyperpose ((bad 2) (endless)))))))
+!(println! (nested-ends (err-tag (catch (collapse (hyperpose ((collapse (hyperpose ((bad 2) (endless)))) (endless))))))))
+!(println! (length-ends (err-tag (catch (length (collapse (hyperpose ((slow 500) (bad 2) (endless)))))))))
+!(println! (body-ends (err-tag (catch (body)))))
+!(println! (after (collapse (hyperpose ((slow 10) (slow 20))))))

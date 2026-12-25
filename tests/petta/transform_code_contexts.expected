@@ -8,7 +8,7 @@ true
 (quoted-value ((inc 1)))
 (bare-source ((inc 1)))
 (explicit-code (2))
-(stored-code ((call (inc 1)) (left (inc 1)) (right (inc 1)) (seen (inc 1)) (seen (inc 1))))
+(stored-code ((call (inc 1)) (left (inc 1)) (right (inc 1)) (seen (inc 1))))
 (once-code ((tag (inc 1))))
 (destructure ((swap 1 inc)))
 true

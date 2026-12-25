@@ -6,14 +6,17 @@ from pathlib import Path
 import subprocess
 import sys
 
+from engine_features import languages
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
     binary = Path(os.environ.get("CETTA_BIN", ROOT / "cetta")).resolve()
     outputs = 0
+    tested = languages(binary)
     for dialect, name in (("petta", "tensor_native"), ("petta", "tensor_retrieval"), ("petta", "row_index"),
-                          ("he", "tensor_native"), ("prime", "tensor_native")):
+                          *((d, "tensor_native") for d in tested if d != "petta")):
         source = ROOT / "tests" / dialect / f"{name}.metta"
         expected = source.with_suffix(".expected").read_text()
         result = subprocess.run([str(binary), "--lang", dialect, str(source)],
@@ -37,7 +40,7 @@ def main():
                     sys.stderr.write(parallel.stderr + parallel.stdout)
                     return 1
                 print(f"PASS: tensor alternatives and hyperpose ({threads} threads)")
-    for dialect, name in ((d, n) for n in ("tensor_screening", "tensor_files") for d in ("petta", "he", "prime")):
+    for dialect, name in ((d, n) for n in ("tensor_screening", "tensor_files") for d in tested):
         source = ROOT / "tests" / dialect / f"{name}.metta"
         expected = source.with_suffix(".expected").read_text()
         result = subprocess.run([str(binary), "--lang", dialect, str(source)],

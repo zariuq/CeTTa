@@ -1,0 +1,11 @@
+true
+true
+(two-takes-self-add () ((job 1)))
+true
+(read-take-self-add () ((job 1)))
+()
+true
+(read-take-tick ((1 1)) 1 ((job 1)))
+()
+true
+(three-copies-two-takes ((done 1)) 1 ((job 1)))

@@ -323,9 +323,17 @@
        (gslt:probe-image $map $kind $term $target $profile))
       ($bad $bad))))
 
-(= (gslt:checked-arrow $stage $dest $written $library $profile)
-   (case (gslt:checked-probe-action $stage $dest $written $library $profile)
-     (((Ok $map $target $_) (Ok $map $target)) ($bad $bad))))
+; An arrow of a family carries every proof of its source.
+(= (gslt:checked-arrow (StageProgram $stage (Presented $source $lang (gvalue $items $e $o $b $d)) $program)
+                       $dest $written $library $profile)
+   (case (gslt:checked-probe-action
+           (StageProgram $stage (Presented $source $lang (gvalue $items $e $o $b $d)) $program)
+           $dest $written $library $profile)
+     (((Ok $map (StageProgram $name (Presented $target $new $value) $text) $_)
+       (case (gslt:check-values-kept $map $lang $items $new)
+         (((Ok) (Ok $map (StageProgram $name (Presented $target $new $value) $text)))
+          ($bad $bad))))
+      ($bad $bad))))
 
 (= (gslt:checked-probe-action $source $dest $written $library $profile)
    (gslt:checked-probe-action-in paths $source $dest $written $library $profile))
@@ -574,7 +582,7 @@
 (: gslt:check-at-probe (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-at-probe $left $right $probe $claim $library $profile)
    (case (gslt:prepare-stage-probe $left $right $probe $library $profile)
-     (((Ok $lang $goal) (gslt:check-probe-witness $goal $claim $profile)) ($bad $bad))))
+     (((Ok $lang $goal) (gslt:check-probe-witness $goal (gslt:given-data $claim) $profile)) ($bad $bad))))
 
 (= (gslt:stage-replay-work $probe $original $work)
    (case (Pair (gslt:stage-work $original) (gslt:at-probe $probe $work))
@@ -587,9 +595,11 @@
 
 (= (gslt:check-transform-stage-path (found (probe-at $index $original) (between $left $right) $probe $claim)
                                     $library $work)
-   (case (gslt:stage-replay-work $probe $original $work)
-     (((Ok $budget $profile) (gslt:check-at-probe $left $right $probe $claim $library $profile))
-      ($bad $bad))))
+   (case (gslt:given-data (found (probe-at $index $original) (between $left $right) $probe $claim))
+     (((gslt:refused $why $where) (gslt:refused $why $where))
+      ($_ (case (gslt:stage-replay-work $probe $original $work)
+            (((Ok $budget $profile) (gslt:check-at-probe $left $right $probe $claim $library $profile))
+             ($bad $bad)))))))
 
 ; Judgment queries can also have a producer of extra arguments.
 (= (gslt:language-candidates $lang $extra $args)
@@ -636,7 +646,7 @@
      (((Ok $n $reading)
        (case (gslt:prepare-stage-probe $left $right $probe $library (gslt:stage-profile $n $reading))
          (((Ok $lang (StageGoal $program (prove $type $a ~>* $b)))
-           (case $operation
+           (case (gslt:given-data $operation)
              ((discover (heads:separate $lang $a $b))
               ((verify (closed $keys))
                (if (heads:check $lang $a $b (gslt:tuple-list $keys))
@@ -668,7 +678,7 @@
 (: gslt:check-transform-stages
    (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-stages $probes $left $right $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((found (probe-at $index $original) (between $a $b) $probe $claim)
        (if (gslt:same ($a $b) ($left $right))
            (case (gslt:listed-probe $probes $index $probe)
@@ -797,7 +807,7 @@
 (: gslt:check-transform-observation
    (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-observation $visits $point $observer $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((found (probe-at $index $original) (from $input) (visit $stage $via)
               (prove $types $x ~>* $y $witness))
        (if (gslt:same $point $input)
@@ -907,11 +917,14 @@
 
 ; Pin the conclusion in the reader, including every inferred port.
 (: gslt:replay-claim (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
-(= (gslt:replay-claim $program $claim $proof $profile)
-   (case (gslt:run-stage-goal $program (read-judgment $proof (conclusion $claim)) $profile)
-     ((((judgment-proof checked $root)) (Ok (gslt:claim-result $claim $root)))
-      (((judgment-proof invalid)) (gslt:refused "the derivation does not establish this judgment" $claim))
-      ($other (TransportPending judgment-proof $claim)))))
+(= (gslt:replay-claim $program $claim $submitted $profile)
+   (case (gslt:given-data $submitted)
+     (((gslt:refused $why $where) (gslt:refused $why $where))
+      ($proof
+       (case (gslt:run-stage-goal $program (read-judgment $proof (conclusion $claim)) $profile)
+         ((((judgment-proof checked $root)) (Ok (gslt:claim-result $claim $root)))
+          (((judgment-proof invalid)) (gslt:refused "the derivation does not establish this judgment" $claim))
+          ($other (TransportPending judgment-proof $claim))))))))
 
 ; Skip administrative events without interpreting their labels.
 (: gslt:find-derivation (-> Atom %Undefined%))
@@ -998,7 +1011,7 @@
 (: gslt:check-transform-derivation
    (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-derivation $visits $point $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((found (probe-at $index $original) (judgment-at $input) $visit $proof)
        (if (gslt:same $point $input)
            (case (gslt:listed-probe $visits $index $visit)

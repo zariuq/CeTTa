@@ -43,7 +43,8 @@ Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanc
     action.sa_handler=cancel_submission;sigemptyset(&action.sa_mask);
     submission_cancelled=0;
     bool installed=sigaction(SIGINT,&action,&previous)==0;
-    char *source=NULL,*line=NULL;size_t length=0,line_capacity=0;bool tty=isatty(STDIN_FILENO);
+    char *source=NULL,*line=NULL;size_t length=0,capacity=0,line_capacity=0;bool tty=isatty(STDIN_FILENO);
+    CettaSourceDocument document={0};
     Atom *result=NULL;
     bool block=false;
     for(;;) {
@@ -68,20 +69,24 @@ Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanc
             result=app(a,"SourceSubmissionV1",v,2u);
             break;
         }
-        if((size_t)n>SIZE_MAX-length-1u)break;
-        char *grown=realloc(source,length+(size_t)n+1u);if(!grown)break;
-        source=grown;memcpy(source+length,line,(size_t)n);length+=(size_t)n;source[length]=0;
+        if((size_t)n>=SIZE_MAX/2u-length)break;
+        if(length+(size_t)n>=capacity) {
+            size_t next=(length+(size_t)n+1u)*2u;
+            char *grown=realloc(source,next);if(!grown)break;
+            source=grown;capacity=next;
+        }
+        memcpy(source+length,line,(size_t)n);length+=(size_t)n;source[length]=0;
         size_t offset=0;
         if(block)continue;
         CettaSourceDocumentStatus status=balanced?
-            cetta_source_document_scan((const uint8_t *)source,length,raw_enabled,NULL,NULL,&offset):
+            cetta_source_document_read(&document,(const uint8_t *)source,length,raw_enabled,NULL,NULL,&offset):
             CETTA_SOURCE_DOCUMENT_COMPLETE;
         if(status==CETTA_SOURCE_DOCUMENT_INCOMPLETE)continue;
         Atom *v[]={atom_string_n(a,source,length),atom_int(a,offset)};
         result=app(a,status==CETTA_SOURCE_DOCUMENT_COMPLETE?"SourceSubmissionV1":"SourceInputInvalidV1",v,2u);
         break;
     }
-    free(source);free(line);
+    free(source);free(line);cetta_source_document_close(&document);
     if(installed)sigaction(SIGINT,&previous,NULL);
     pthread_mutex_unlock(&submission_lock);
     return result?result:atom_error(a,atom_symbol(a,"read-submission"),atom_string(a,"source allocation failed"));
@@ -96,6 +101,14 @@ Atom *cetta_source_region_dispatch_v1(CettaLibraryContext *ctx,Arena *a,Atom *he
         static const char *names[]={"SourceLexicallyCompleteV1","SourceLexicallyIncompleteV1","SourceLexicallyInvalidV1","SourceAllocationFailureV1"};
         Atom *v[]={atom_symbol(a,names[status]),atom_int(a,offset),app(a,"RawSourceRegionsV1",rs.items,rs.count)};
         free(rs.items);return app(a,"SourceRegionsV1",v,3u);
+    }
+    if(atom_is_symbol(head,"__cetta_lib_source_variables_v1")&&nargs==1u&&text(args[0])) {
+        const char *body=args[0]->ground.sval;CettaRawSourceName *names;size_t count;
+        Atom **all=cetta_raw_source_variables((const uint8_t *)body,atom_string_len(args[0]),&names,&count)&&count<UINT32_MAX?
+            arena_alloc(a,(count+1u)*sizeof(*all)):NULL;
+        for(size_t i=0;all&&i<count;i++)all[i]=atom_string_n(a,body+names[i].at,names[i].length);
+        free(names);
+        return all?atom_expr(a,all,(CettaExprLen)count):atom_error(a,head,atom_string(a,"source allocation failed"));
     }
     if(atom_is_symbol(head,"__cetta_lib_source_region_text_v1")&&nargs==2u&&text(args[0])&&
         args[1]&&args[1]->kind==ATOM_GROUNDED&&args[1]->ground.gkind==GV_INT&&args[1]->ground.ival>=0) {

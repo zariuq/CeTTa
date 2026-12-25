@@ -11,6 +11,8 @@ import subprocess
 import sys
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 
+from engine_features import languages
+
 BASE = "http://a/b/c/d;p?q"
 JOINS = {"g:h": "g:h", "g": "http://a/b/c/g", "./g": "http://a/b/c/g", "g/": "http://a/b/c/g/", "/g": "http://a/g", "//g": "http://g",
          "?y": "http://a/b/c/d;p?y", "g?y": "http://a/b/c/g?y", "#s": "http://a/b/c/d;p?q#s", "g#s": "http://a/b/c/g#s", "g?y#s": "http://a/b/c/g?y#s",
@@ -62,7 +64,8 @@ def cases():
 def main():
     binary, checks, failures = sys.argv[1], list(cases()), []
     program = "!(import! &self (library uri))\n!(import! &self (library str))\n" + "".join("!(println! (RESULT %s))\n" % call for call, _ in checks)
-    for dialect in ("he", "petta", "prime"):
+    dialects = languages(binary)
+    for dialect in dialects:
         source = ("(scope:profile lexical-fresh per-call reference)\n" if dialect == "prime" else "") + program
         command = [binary, "--lang", dialect] + (["--profile", "extended"] if dialect == "petta" else [])
         run = subprocess.run(command + ["--quiet", "/dev/stdin"], input=source, capture_output=True, text=True, timeout=600)
@@ -71,7 +74,7 @@ def main():
             raise SystemExit("%s: %d answers of %d: %s" % (dialect, len(answers), len(checks), run.stderr[-800:]))
         failures += ["%s %s: %s, not %s" % (dialect, call, got, want) for (call, want), got in zip(checks, answers) if got != want]
     print("\n".join(failures[:20]))
-    print("uri: %d checks, %d failures" % (3 * len(checks), len(failures)))
+    print("uri: %d checks, %d failures" % (len(dialects) * len(checks), len(failures)))
     return 1 if failures else 0
 
 

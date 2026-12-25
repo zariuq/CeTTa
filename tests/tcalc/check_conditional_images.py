@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from check_authored_judgments import compile_theory
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def selected_rewrite(binary, work):
@@ -366,6 +366,12 @@ def main():
     assert changed != original
     malformed.write_text(changed)
     location = json.dumps(str(module))
+    for name, claim in (("path", source_step), ("computation", source_eq)):
+        refuses_calls(binary, work / f"{name}-call.metta", f'''{opening}
+(= (checked) (gslt:check-transform-path-map ({location} "Source") ({location} "Target") LNil
+   (interpret (sorts) (operators) (judgments)) "budget=6000"))''',
+                      f'(gslt:transport-theory-{name}-in (checked) $record (relations {allowed}) (relations {allowed}) '
+                      '"budget=6000")', claim, '("A")')
     driver = work / "interpret.metta"
     driver.write_text(f'''{opening}
 (= (mapping $target)

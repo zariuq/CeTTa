@@ -1,0 +1,119 @@
+-- Steps below binders that the premise writes itself, and binders without
+-- a name.
+Module ScopedSources {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Check" . p:Term |- "check" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory SourceOnly() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name], Term, p, "Ok"()) |- "Ok"() ~> "Check"("Ok"()); }
+  }
+  Theory SourceInner() {
+    Words()
+    Rewrites {
+      "Go" . p:Term | scopedStep([Name], Term, "Pair"(p,"Var"(#0)), "Ok"()) |- "Ok"() ~> "Check"("Ok"());
+    }
+  }
+  Theory SourceBinder() {
+    Words()
+    Rewrites {
+      "Go" . p:Term | scopedStep([Name], Term, "Lam"(^x.p), "Ok"()) |- "Ok"() ~> "Check"("Ok"());
+    }
+  }
+  Theory SourceRest() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term) | scopedStep([Name], Term, "Bag"({"Ok"(),...xs}), "Ok"()) |- "Ok"() ~> "Check"("Ok"());
+    }
+  }
+  Theory SourcePath() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedPath([Name], Term, p, "Ok"()) |- "Ok"() ~> "Check"("Ok"()); }
+  }
+  Theory SourceDeep() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name], Term, p, "Ok"()) |- "Two"(^[x,y].p) ~> "Ok"(); }
+  }
+  Theory SourceDeepRight() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name], Term, p, "Ok"()) |- "Ok"() ~> "Two"(^[x,y].p); }
+  }
+  Theory SourceWide() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name,Name], Term, p, "Ok"()) |- "Lam"(^x.p) ~> "Ok"(); }
+  }
+  Theory SourceRoot() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name], Term, p, "Ok"()) |- "Check"(p) ~> "Ok"(); }
+  }
+  Theory AnswerOnly() {
+    Words()
+    Rewrites { "Go" . q:Term | scopedStep([Name], Term, "Var"(#0), q) |- "Ok"() ~> "Check"("Ok"()); }
+  }
+  Theory AnswerInner() {
+    Words()
+    Rewrites {
+      "Go" . q:Term | scopedStep([Name], Term, "Var"(#0), "Check"(q)) |- "Ok"() ~> "Check"("Ok"());
+    }
+  }
+  Theory AnswerBinder() {
+    Words()
+    Rewrites {
+      "Go" . q:Term | scopedStep([Name], Term, "Var"(#0), "Lam"(^x.q)) |- "Ok"() ~> "Check"("Ok"());
+    }
+  }
+  Theory AnswerSource() {
+    Words()
+    Rewrites {
+      "Go" . q:Term, r:Term | scopedStep([Name], Term, "Var"(#0), q), scopedStep([Name], Term, q, r) |- "Ok"() ~> "Lam"(^x.r);
+    }
+  }
+  Theory AnswerSourceBack() {
+    Words()
+    Rewrites {
+      "Go" . q:Term, r:Term | scopedStep([Name], Term, q, r), scopedStep([Name], Term, "Var"(#0), q) |- "Ok"() ~> "Lam"(^x.r);
+    }
+  }
+  Theory BothEnds() {
+    Words()
+    Rewrites { "Go" . p:Term | scopedStep([Name], Term, p, p) |- "Ok"() ~> "Check"("Ok"()); }
+  }
+  Theory AnswerShadowed() {
+    Words()
+    Rewrites {
+      "Go" . q:Term | scopedStep([Name], Term, "Var"(#0), q) |- "Ok"() ~> "Lam"(^a."Lam"(^a.q));
+    }
+  }
+  Theory AnswerNamed() {
+    Words()
+    Rewrites {
+      "Go" . q:Term | scopedStep([Name], Term, "Var"(#0), q) |- "Ok"() ~> "Lam"(^a."Lam"(^b.q));
+    }
+  }
+  Theory AnswerNameless() {
+    Words()
+    Rewrites { "Go" . q:Term | scopedStep([Name], Term, "Var"(#0), q) |- "Ok"() ~> "Lam"(^."Lam"(^.q)); }
+  }
+  Theory AnswerTwo() {
+    Words()
+    Rewrites {
+      "Go" . q:Term | scopedStep([Name,Name], Term, "Pair"("Var"(#0),"Var"(#1)), q) |- "Ok"() ~> "Two"(^[x,y].q);
+    }
+  }
+  Theory NamelessSides() { Words() Rewrites { "Go" . p:Term |- "Lam"(^.p) ~> "Lam"(^."Lam"(^.p)); } }
+  Theory NamelessDeep() { Words() Rewrites { "Go" . p:Term |- "Lam"(^."Lam"(^.p)) ~> "Lam"(^.p); } }
+  Theory MixedSlots() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Lam"(^a."Lam"(^.p)) ~> "Lam"(^."Lam"(^a.p)); }
+  }
+  theory Words()
+}

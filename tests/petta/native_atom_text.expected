@@ -8,6 +8,7 @@ false_flag
 n_100000000000000000000
 x_3.5
 &self_tag
+tag_&self
 a—ř⋄
 
 ok
@@ -25,6 +26,9 @@ false
 (f a l s e)
 (a — ř ⋄)
 4
+(& s e l f)
+true
+true
 hello_world
 (a — b)
 (txn_ok)

@@ -6,6 +6,7 @@
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_lists.generated.h"
+#include "tcalc_term_facts.h"
 #include "tcalc_term_memo.h"
 
 #include <locale.h>
@@ -49,6 +50,22 @@ TcTerm tc_free_name(const TcTerms *terms, TcTerm value) {
     return free_sort(terms, value, head) ? tc_item(terms, value, 1) : 0;
 }
 
+/* A parameter of a schematic question stands for any value. A free name
+ * of a collection sort does so in every question: nothing tells which
+ * members it has, or how many. */
+bool tc_unknown_value(const TcTerms *terms, const ProgramView *program, TcTerm value) {
+    while (tc_binder_tag(terms, value) == TC_BINDER_APPLY && arity(terms, value) > 1) value = tc_item(terms, value, 1);
+    TcTerm name = tc_free_name(terms, value);
+    if (!name) return false;
+    TcTerm parameters = program->proof_assumptions ? tc_item(terms, program->proof_assumptions, 0) : 0;
+    if (!tc_form_head(terms, parameters, "parameters")) parameters = 0;
+    for (uint32_t i = 1; i < tc_length(terms, parameters); ++i)
+        if (tc_item(terms, parameters, i) == name) return true;
+    TcTerm sort = tc_item(terms, tc_item(terms, value, 0), 1);
+    while (arity(terms, sort) == 3 && head_is(terms, sort, "Arrow")) sort = tc_item(terms, sort, 2);
+    return tc_builtin_collection_kind(terms, sort) != TC_NOT_COLLECTION;
+}
+
 /* A question's free atoms are typed constants of its local signature.
  * The proof and search suggestions are never a source of constants.
  * Visit shared subterms once and keep each sort with its name. Only
@@ -86,7 +103,11 @@ TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigne
             continue;
         }
         /* A sort annotation is not a literal suggestion. */
-        if (literals && tc_form_head(terms, term, "inhabited") && tc_length(terms, term) == 2) continue;
+        if (literals && tc_form_head(terms, term, "inhabited") && tc_length(terms, term) <= 3) {
+            if (tc_length(terms, term) == 3 && !tc_push_u32(realloc, &stack, &size, &cap, tc_item(terms, term, 2)))
+                goto done;
+            continue;
+        }
         if (tc_free_name(terms, term)) {
             TcDecision closed = tc_locally_closed(terms, term);
             if (closed == TC_DECIDED_NO_MEMORY) goto done;
@@ -622,6 +643,23 @@ static TcTerm weaken_sort(TcTerms *terms, TcBinder **binder, TcTerm sort, uint32
     return *binder ? tc_binder_shift(*binder, sort, amount) : 0;
 }
 
+static TcTerm applied_sort(TcTerms *terms, TcBinder **binder, TcTerm value) {
+    if (tc_binder_tag(terms, value) != TC_BINDER_APPLY) return free_sort(terms, value, tc_item(terms, value, 0));
+    TcTerm sort = applied_sort(terms, binder, tc_item(terms, value, 1)), domain;
+    for (uint32_t i = 2; sort && i < tc_length(terms, value); ++i)
+        if (tc_function_scope(terms, binder, sort, tc_item(terms, value, i), &domain, &sort) != TC_DECIDED_ADMITTED)
+            sort = 0;
+    return sort;
+}
+
+TcTerm tc_unknown_sort(TcTerms *terms, const ProgramView *program, TcTerm value) {
+    if (!tc_unknown_value(terms, program, value)) return 0;
+    TcBinder *binder = NULL;
+    TcTerm sort = applied_sort(terms, &binder, value);
+    tc_binder_free(binder);
+    return sort;
+}
+
 TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcTerm argument,
                              TcTerm *domain, TcTerm *range) {
     TcTerm abstraction;
@@ -643,15 +681,40 @@ typedef struct {
     TcTerm value, sort, element, binder, head, telescope;
     uint32_t next, length;
     bool application, redex, reusable, covered, delayed;
+    bool scoped;        /* a part has its sort from the question */
+    bool reduces;       /* a part is an applied abstraction */
+    TcTerm asked;       /* the sort in the question, zero if it is to be found */
+    uint64_t allowance; /* the work left before this value */
 } Formation;
+
+/* What the parts owe to the question holds for every value around them. */
+static void tell_parent(Formation *stack, size_t depth) {
+    if (depth < 2) return;
+    stack[depth - 2].scoped |= stack[depth - 1].scoped;
+    stack[depth - 2].reduces |= stack[depth - 1].reduces;
+}
 
 /* A closed subtree is independent of its position in a proof. Propagate
  * dependence upward, including indices encoded by integer-headed forms.
- * A different requested sort always has to be checked afresh. */
-static TcTerm finish_field(Formation *stack, size_t *depth, TcTerm *formed) {
+ * A different requested sort always has to be checked afresh. The program
+ * keeps the closed values that have their sort by the declarations alone. */
+static TcTerm finish_field(TcTerms *terms, Formation *stack, size_t *depth, TcTermMemo *formed,
+                           TcTermFacts *facts, uint64_t remaining) {
+    tell_parent(stack, *depth);
     Formation *field = &stack[--*depth];
-    if (field->reusable) formed[field->value] = field->sort;
+    if (field->reusable) tc_memo_put(formed, field->value, field->sort);
     else if (*depth) stack[*depth - 1].reusable = false;
+    uint64_t work = field->allowance - remaining;
+    if (facts && !field->scoped && field->asked == field->sort && work <= UINT32_MAX &&
+        tc_locally_closed(terms, field->value) == TC_DECIDED_ADMITTED &&
+        tc_locally_closed(terms, field->sort) == TC_DECIDED_ADMITTED) {
+        TcTermFact *fact = tc_new_term_fact(facts, field->value);
+        if (fact) {
+            fact->sort = field->sort;
+            fact->checking = (uint32_t)work;
+            fact->reduces = field->reduces;
+        }
+    }
     return field->sort;
 }
 
@@ -693,9 +756,9 @@ static bool formed_sort(const TcTerms *terms, Formation *frame, TcTerm found) {
  * object-language atom, compared by its spelling across symbol kinds. */
 typedef struct {
     TcTerm local, atom;
-    TcTerm parameters, name, tails;
+    TcTerm parameters, name;
     bool literal, schematic_name, closed;
-    bool *reduces, *tail_seen;
+    bool *reduces;
 } Absent;
 
 /* The surrounding proof specifies which Free objects stand for arbitrary
@@ -734,6 +797,15 @@ static TcDecision assumed_fresh(const TcTerms *terms, TcTerm premises, Absent ab
 static TcDecision operand_domain(TcTerms *terms, const ProgramView *program, TcBinder *binder,
                                  TcTerm spine, TcTerm target, TcTerm *domain);
 
+/* No declaration mentions a name that was made for one question. A closed
+ * value therefore keeps its sort in the scope of such names. */
+static bool private_names(const TcTerms *terms, TcOpenScope scope) {
+    for (size_t i = 0; i < scope.count; ++i)
+        if (tc_binder_tag(terms, scope.name[i].name) != TC_BINDER_NAME &&
+            !tc_is_private_name(terms, scope.name[i].name)) return false;
+    return true;
+}
+
 static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
                                     TcTerm sort, TcOpenScope scope, TcInferredScope *infer,
                                     Absent absent, uint64_t *remaining) {
@@ -755,17 +827,34 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     TcTerm *shared = program->formed && program->formed->question == program ?
         program->formed->atoms : NULL;
     TcTerm constants = shared ? *shared : 0;
-    TcTerm *formed = !scope.count && !infer && !absent.local && !absent.atom && !absent.tails && program->formed ?
-        program->formed->sort : NULL;
+    bool general = !absent.local && !absent.atom;
+    TcTermMemo *formed = general && !scope.count && !infer && program->formed ? program->formed->sort : NULL;
+    /* A replay counts its own repetitions. Integer marks hide the binders
+     * of a value from its record. */
+    TcTermFacts *facts = general && !formed && !terms->integer_marks && private_names(terms, scope) ?
+        tc_term_facts(terms, program) : NULL;
     while (depth) {
         Formation *frame = &stack[depth - 1];
         if (!frame->next) {
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
-            --*remaining;
+            frame->asked = frame->sort;
+            frame->allowance = (*remaining)--;
+            const TcTermFact *fact = frame->sort ? tc_term_fact(facts, frame->value) : NULL;
+            if (fact && fact->sort == frame->sort) {
+                uint64_t parts = fact->checking - 1;
+                if (parts > *remaining) { *remaining = 0; status = TC_DECIDED_INTERRUPTED; break; }
+                *remaining -= parts;
+                if (fact->reduces && absent.reduces) *absent.reduces = true;
+                frame->reduces = fact->reduces;
+                tell_parent(stack, depth);
+                result = frame->sort;
+                --depth;
+                continue;
+            }
             if (formed && frame->value < program->formed->count && frame->sort &&
                 (tc_kind(terms, frame->sort) == TC_SYMBOL || tc_kind(terms, frame->sort) == TC_STRING) &&
                 !tc_has_binding(terms, frame->value) && tc_binder_tag(terms, frame->value) == TC_SYNTAX) {
-                if (formed[frame->value] == frame->sort) {
+                if (tc_memo_get(formed, frame->value) == frame->sort) {
                     result = frame->sort;
                     --depth;
                     continue;
@@ -797,7 +886,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     status = TC_DECIDED_DECLINED;
                     break;
                 }
-                result = finish_field(stack, &depth, formed);
+                result = finish_field(terms, stack, &depth, formed, facts, *remaining);
                 continue;
             }
             if (binding == TC_BINDER_INDEX) {
@@ -820,7 +909,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     if (!known) { status = TC_DECIDED_NO_MEMORY; break; }
                 }
                 if (!formed_sort(terms, frame, known)) { status = TC_DECIDED_DECLINED; break; }
-                result = finish_field(stack, &depth, formed);
+                result = finish_field(terms, stack, &depth, formed, facts, *remaining);
                 continue;
             }
             if (tc_form_head(terms, frame->value, "@bind")) {
@@ -843,12 +932,13 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     if (!substitute) substitute = tc_binder_new(terms);
                     TcTerm flat = substitute ? tc_binder_append(substitute, function, frame->value, 2) : 0;
                     if (!flat) { status = TC_DECIDED_NO_MEMORY; break; }
+                    tell_parent(stack, depth);
                     *frame = (Formation){.value = flat, .sort = frame->sort, .covered = frame->covered};
                     continue;
                 }
                 if (frame->length > 2 && tc_binder_tag(terms, function) == TC_BINDER_LAMBDA) {
                     if (tc_length(terms, function) != 2) { status = TC_DECIDED_DECLINED; break; }
-                    frame->redex = true;
+                    frame->redex = frame->reduces = true;
                     frame->next = 2;
                     if (absent.reduces) *absent.reduces = true;
                 } else frame->application = true;
@@ -862,7 +952,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     }
                     if (literal) {
                         frame->sort = literal;
-                        result = finish_field(stack, &depth, formed);
+                        result = finish_field(terms, stack, &depth, formed, facts, *remaining);
                         continue;
                     }
                 }
@@ -886,6 +976,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                         visible_telescope(terms, frame->telescope, frame->value, constructor->fields);
                 } else {
                     TcTerm known = tc_formation_sort(terms, program, frame->value, scope.name, scope.count);
+                    if (scope.count && opened_sort(scope.name, scope.count, frame->value)) frame->scoped = true;
                     if (!known) {
                         /* A closed signature settles undeclared rigid heads.
                          * An unknown or an ambiguous literal still needs context. */
@@ -908,6 +999,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                             if (!n) { status = TC_DECIDED_DECLINED; break; }
                         }
                         frame->reusable = false;
+                        frame->scoped = true;
                         if (absent.atom && !frame->covered) {
                             /* A parameter can acquire the tested atom, and
                              * a parameter name can acquire this free atom. */
@@ -926,7 +1018,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                                 break;
                             }
                         }
-                        result = finish_field(stack, &depth, formed);
+                        result = finish_field(terms, stack, &depth, formed, facts, *remaining);
                         continue;
                     }
                     frame->element = tc_element_sort(terms, program, frame->head);
@@ -950,6 +1042,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 tc_binder_substitute(substitute, tc_item(terms, function, 1), operand) : 0;
             if (body) body = tc_binder_append(substitute, body, frame->value, 3);
             if (!body) { status = TC_DECIDED_NO_MEMORY; break; }
+            tell_parent(stack, depth);
             *frame = (Formation){.value = body, .sort = frame->sort, .covered = frame->covered};
             continue;
         }
@@ -966,16 +1059,16 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 status = TC_DECIDED_DECLINED;
                 break;
             }
-            result = finish_field(stack, &depth, formed);
+            result = finish_field(terms, stack, &depth, formed, facts, *remaining);
             continue;
         }
         uint32_t item = frame->next++;
         TcTerm child = tc_item(terms, frame->value, item), child_sort = frame->element;
-        /* In a schematic reflexivity judgment a splice is syntax for
-         * every instantiation of a collection parameter. Its domain
-         * is the entire residual carrier, never the element type. */
-        if (absent.tails && child_sort && !frame->application && !frame->telescope &&
-            tc_form_head(terms, child, "@rest") && arity(terms, child) == 2) {
+        /* The rest of a collection can be unknown. Its sort is that of
+         * the residual carrier, never that of a member. */
+        if (child_sort && !frame->application && !frame->telescope &&
+            arity(terms, child) == 2 && tc_form_head(terms, child, "@rest") &&
+            tc_unknown_value(terms, program, tc_item(terms, child, 1))) {
             const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections,
                                                            frame->head);
             if (!law && !tc_builtin_collection_kind(terms, frame->head)) {
@@ -983,11 +1076,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 break;
             }
             child = tc_item(terms, child, 1);
-            TcTerm name = tc_free_name(terms, child);
-            status = name ? support_parameter(terms, absent.tails, name, remaining) : TC_DECIDED_DECLINED;
-            if (status != TC_DECIDED_ADMITTED) break;
             child_sort = law ? law->rest : frame->head;
-            *absent.tail_seen = true;
         }
         bool scalar = frame->redex && program->object_signature && tc_literal_class(terms, child);
         if (frame->redex && (scalar || tc_binder_tag(terms, child) == TC_BINDER_LAMBDA)) {
@@ -1055,21 +1144,6 @@ TcDecision tc_endpoint_formation(TcTerms *terms, const ProgramView *program, TcT
     return inspect_formation(terms, program, value, sort, scope, NULL, (Absent){.reduces = reduces, .closed = program->reading_witness}, remaining);
 }
 
-TcDecision tc_open_reflexivity(TcTerms *terms, const ProgramView *program, TcGoal goal,
-                               TcOpenScope scope, uint64_t *remaining) {
-    if (!program->proof_assumptions || !goal.target || goal.source != goal.target ||
-        !tc_same_sort(terms, goal.sort, goal.target_sort) || (goal.step && !goal.path) || tc_goal_listing(goal))
-        return TC_DECIDED_DECLINED;
-    if (goal.witness && (!tc_form_head(terms, goal.witness, "witness") ||
-                         tc_length(terms, goal.witness) != 1)) return TC_DECIDED_DECLINED;
-    TcTerm parameters = tc_item(terms, program->proof_assumptions, 0);
-    if (!tc_form_head(terms, parameters, "parameters") || tc_length(terms, parameters) < 2)
-        return TC_DECIDED_DECLINED;
-    bool seen = false;
-    TcDecision status = inspect_formation(terms, program, goal.source, goal.sort, scope, NULL,
-        (Absent){.tails = parameters, .tail_seen = &seen, .closed = program->reading_witness}, remaining);
-    return status == TC_DECIDED_ADMITTED && !seen ? TC_DECIDED_DECLINED : status;
-}
 
 TcDecision tc_formed_in(TcTerms *terms, const ProgramView *program, TcTerm value,
                         TcTerm sort, TcOpenScope scope, uint64_t *remaining) {
@@ -1490,6 +1564,8 @@ static void check_premise_template(TemplateCheck *check, TcTerm goal, const Temp
         check_template(check, tc_item(terms, goal, 2), annotation, scope);
         TemplateScope member = {.outer = scope, .sort = tc_item(terms, annotation, 1)};
         check_premise_template(check, tc_item(terms, tc_item(terms, goal, 3), 1), &member);
+    } else if (tc_form_head(terms, goal, "when")) {
+        for (uint32_t i = 1; i < arity(terms, goal); ++i) check_premise_template(check, tc_item(terms, goal, i), scope);
     } else if (tc_transition_premise(terms, goal, NULL)) {
         TcTerm source, target;
         if (tc_decode_endpoint_sorts(terms, annotation, &source, &target)) {
@@ -1502,6 +1578,8 @@ static void check_premise_template(TemplateCheck *check, TcTerm goal, const Temp
             check_template(check, tc_item(terms, goal, i), tc_item(terms, sorts, i - 2), scope);
     } else if (tc_form_head(terms, goal, "fresh") || tc_form_head(terms, goal, "fresh-literal")) {
         check_template(check, tc_item(terms, goal, 3), annotation, scope);
+    } else if (tc_form_head(terms, goal, "inhabited") && arity(terms, goal) == 3) {
+        check_template(check, tc_item(terms, goal, 2), annotation, scope);
     }
 }
 

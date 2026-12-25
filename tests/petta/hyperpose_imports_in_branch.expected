@@ -1,0 +1,20 @@
+true
+42
+true
+(2)
+(2)
+true
+10
+12
+12
+true
+(once)
+(once)
+0
+true
+(red (dark blue))
+red
+true
+(red (dark blue))
+(red (dark blue))
+((color red) (color (dark blue)) (mine 1))

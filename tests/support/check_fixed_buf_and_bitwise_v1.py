@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from engine_features import prime_built
+
 POLLIN = select.POLLIN
 POLLOUT = select.POLLOUT
 POLLERR = select.POLLERR
@@ -137,13 +139,14 @@ def check_bitwise_math(binary: Path) -> int:
     rc_he, out_he, err_he, _ = run_cetta(binary, he_code, lang="he")
     assert rc_he == 0 and "8193" in out_he and "\n0\n" in out_he, (rc_he, out_he, err_he)
 
-    prime_code = f"""
+    if prime_built(binary):
+        prime_code = f"""
 !(import! &self math)
 !(println! (math:bit-xor {big_a} {big_a}))
 !(println! (math:bit-or 8192 1))
 """
-    rc_pr, out_pr, err_pr, _ = run_cetta(binary, prime_code, lang="prime")
-    assert rc_pr == 0 and "0" in out_pr and "8193" in out_pr, (rc_pr, out_pr, err_pr)
+        rc_pr, out_pr, err_pr, _ = run_cetta(binary, prime_code, lang="prime")
+        assert rc_pr == 0 and "0" in out_pr and "8193" in out_pr, (rc_pr, out_pr, err_pr)
     return len(cases) + 2
 
 

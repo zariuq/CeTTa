@@ -172,8 +172,11 @@ struct TcBinder {
     IndexTerm indices[INDEX_COUNT];
 };
 
+/* The table keeps one workspace for the next use. A use that begins inside another one has its own. */
 TcBinder *tc_binder_new(TcTerms *terms) {
-    TcBinder *binder = calloc(1, sizeof *binder);
+    TcBinder *binder = terms->binder;
+    terms->binder = NULL;
+    if (!binder) binder = calloc(1, sizeof *binder);
     if (binder) binder->terms = terms;
     return binder;
 }
@@ -205,10 +208,26 @@ static void release_work(TcBinder *binder) {
     free(binder->products.arguments);
 }
 
-void tc_binder_free(TcBinder *binder) {
+static void discard(void *binder) {
     if (!binder) return;
     release_work(binder);
     free(binder);
+}
+
+/* What a long use collected in the large tables would slow down short ones. */
+static bool large(const TcBinder *binder) {
+    return binder->tuples || binder->plans || binder->wide || binder->openings || binder->sparse ||
+           binder->origins || binder->lifts || binder->instances || binder->spines ||
+           binder->substitutions || binder->shifts;
+}
+
+void tc_binder_free(TcBinder *binder) {
+    if (!binder) return;
+    TcTerms *terms = binder->terms;
+    if (terms->binder || large(binder)) { discard(binder); return; }
+    binder->tuple_requests = binder->plan_requests = 0;
+    terms->binder = binder;
+    terms->free_binder = discard;
 }
 
 void tc_binder_forget_recycled(TcBinder *binder) {
@@ -1267,14 +1286,15 @@ static bool project_heads(TcTerms *t, TcTerm left, TcTerm right, uint32_t unknow
         if (!target) return false;
         inverse[i] = (TcBinderImage){from->index[i], target};
     }
-    TcBinder binder = {.terms = t};
+    TcBinder *binder = tc_binder_new(t);
+    if (!binder) return false;
     TcTerm closure = 0;
-    bool ok = tc_binder_substitute_scope(&binder, body, inverse, from->width, &closure)
+    bool ok = tc_binder_substitute_scope(binder, body, inverse, from->width, &closure)
               == TC_DECIDED_ADMITTED;
     for (uint32_t i = 0; ok && i < from->width; ++i)
         ok = (closure = tc_binding_form(t, TC_BINDER_LAMBDA, &closure, 1)) != 0;
-    ok = ok && reopen(&binder, from, call, closure, body);
-    release_work(&binder);
+    ok = ok && reopen(binder, from, call, closure, body);
+    tc_binder_free(binder);
     if (!ok) return false;
     for (uint32_t i = 0; i < unknowns; ++i)
         if (!tc_unknown(t, i)) return false;
@@ -1296,7 +1316,7 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
     PatternAnswer small[8] = {0};
     PatternAnswer *answers = unknowns <= 8 ? small : calloc(unknowns, sizeof *answers);
     if (!answers) return false;
-    TcBinder binder = {.terms = t};
+    TcBinder *binder = NULL;
     PatternEquation local[8], *pending = local;
     size_t capacity = sizeof local / sizeof *local, used = 0;
     uint64_t left = *fuel;
@@ -1328,7 +1348,8 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
                 answer->closure = capture(t, NULL, spine.index, spine.width, value);
                 if (!answer->closure) goto done;
             }
-            if (!reopen(&binder, &spine, pattern, answer->closure, value)) goto done;
+            if ((!binder && !(binder = tc_binder_new(t))) ||
+                !reopen(binder, &spine, pattern, answer->closure, value)) goto done;
         } else {
             if (tc_length(t, value) != node.length || tc_kind(t, tc_item(t, value, 0)) == TC_BINDING ||
                 node.length > left || used > SIZE_MAX - node.length) goto done;
@@ -1362,7 +1383,7 @@ bool tc_binder_solve_pattern(TcTerms *t, TcTerm pattern, TcTerm value,
     *fuel = left;
     ok = true;
 done:
-    release_work(&binder);
+    tc_binder_free(binder);
     if (pending != local) free(pending);
     if (answers != small) free(answers);
     return ok;

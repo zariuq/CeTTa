@@ -2538,15 +2538,18 @@ static void native_query_atoms(Space *s, Arena *a, Atom *query,
     }
     /* The substitution tree indexes every atom. Until it exists, a query's
      * candidates come from the space's candidate service (cold scans, then
-     * the maintained match trie) and are named as atoms for the consumer to
-     * match; the tree is built only once the trie's candidates have cost as
-     * many matches as it would atoms: its build is paid by the queries that
-     * would use it. A cold scan is a one-shot read and charges nothing. */
+     * the maintained head index or match trie) and are named as atoms for
+     * the consumer to match; the tree is built only once those candidates
+     * have cost as many matches as it would atoms: its build is paid by the
+     * queries that would use it. A cold scan is a one-shot read and charges
+     * nothing. */
     if (!st->stree && st->stree_rent < s->native.len) {
         CettaIndex *positions = NULL;
         CettaIndex count = native_candidates(s, query, &positions);
-        if (st->match_trie)
-            st->stree_rent += count + 1u;
+        if (st->match_trie || (st->head_index && space_head_index_admits(query))) {
+            CettaCount left = s->native.len - st->stree_rent;
+            st->stree_rent = count >= left ? s->native.len : st->stree_rent + count + 1u;
+        }
         /* The trie lends its nodes' atoms one node after another: a match
          * reads them in slot order, as the tree that follows answers them. */
         count = sort_unique_cetta_index(positions, count);
@@ -12598,11 +12601,12 @@ static inline __attribute__((always_inline)) void space_subst_query_member(
     }
     bool use_exact_shortcut =
         !s || s->match_backend.kind != SPACE_ENGINE_PATHMAP;
-    if (use_exact_shortcut &&
+    /* Only a closed query the exact index files can be answered by its
+     * literal occurrences alone. A call's query leaves its result open, and
+     * each imported module answers it, so its operands are not walked here. */
+    if (use_exact_shortcut && query && !atom_has_vars(query) &&
         !he_number_query_needs_promoted_candidates(query)) {
         CettaIndex *exact = NULL;
-        /* Only a ground query the exact index files can be answered by
-         * its literal occurrences alone. */
         CettaIndex nexact = space_exact_match_indices_filed64(s, query, &exact);
         bool exact_frontier = false;
         if (nexact > 0) {

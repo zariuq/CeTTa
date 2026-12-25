@@ -157,7 +157,7 @@ enumeration is not evidence that a proposition is false.
 $variables are schematic. A named object variable in (fn x body) or
 (fn x Domain body) has lexical scope. In (Pi x A B) and (Sigma x A B),
 x is bound in B, not A. Internal Lam and idx forms are scoped terms,
-not names to invent in source. The named surface and the scoped term
+not names to invent in source. The named notation and the scoped term
 can have different observers. Inspect a declaration before lowering to
 retain its original spelling.
 
@@ -1143,7 +1143,7 @@ The first returns syntax; the second explicitly runs the expression.
 source:write encodes a Source and checks the round trip. Use atoms for
 canonical source with explicit leaf kinds, variable ordinals and Ask
 markers. It does not contain native identities. Some machine terms have
-no faithful spelling on another surface. A source conversion must not
+no faithful spelling in another notation. A source conversion must not
 turn a symbol into a number or two variables into one.
 
 image:named (in relay_image) makes a separate, alpha-equivalent source

@@ -28,6 +28,8 @@ import threading
 import time
 from pathlib import Path
 
+from engine_features import io_providers, languages
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 VMEM_LIMIT = 4 * 1024 * 1024 * 1024
 
@@ -84,7 +86,7 @@ def test_crypto_primitives(binary: Path) -> tuple[int, int]:
 
     sentinel_secret = "CANARY_SECRET_NEVER_LEAK_918273645"
 
-    for dialect in ("he", "petta", "prime"):
+    for dialect in languages(binary):
         t_lit = bool_str(dialect, True)
         f_lit = bool_str(dialect, False)
         imp = "!(import! &self (library crypto))\n!(import! &self (library str))\n"
@@ -235,7 +237,7 @@ def test_http_binary(binary: Path) -> tuple[int, int]:
                 "CETTA_IO_AUTH_TESTBIN_PREFIX": "Bearer ",
                 "TEST_BIN_CRED_VAL": cred_secret,
             }
-            for dialect in ("he", "petta", "prime"):
+            for dialect in languages(binary):
                 if out_bin.exists():
                     out_bin.unlink()
                 hdr = "(scope:profile lexical-fresh per-call reference)\n" if dialect == "prime" else ""
@@ -445,7 +447,7 @@ def test_ws_ping(binary: Path) -> tuple[int, int]:
     try:
         url = f"ws://127.0.0.1:{port}/ws"
         too_long = "x" * 126
-        for dialect in ("he", "petta", "prime"):
+        for dialect in languages(binary):
             with lock:
                 pings_seen.clear()
                 texts_seen.clear()
@@ -570,7 +572,7 @@ def test_ws_ping(binary: Path) -> tuple[int, int]:
 
 def test_sleep(binary: Path) -> tuple[int, int]:
     failures = 0
-    for dialect in ("he", "petta", "prime"):
+    for dialect in languages(binary):
         imp = "!(import! &self (library io))\n"
         if dialect == "prime":
             imp = "(scope:profile lexical-fresh per-call reference)\n" + imp
@@ -586,7 +588,7 @@ def test_sleep(binary: Path) -> tuple[int, int]:
         if spent[1] < 0.4:
             failures += 1
             print(f"FAIL io:sleep 400 in {dialect} took {spent[1]:.3f} s", file=sys.stderr)
-    return 9, failures
+    return 3 * len(languages(binary)), failures
 
 
 def test_empty_header(binary: Path) -> tuple[int, int]:
@@ -605,7 +607,7 @@ def test_empty_header(binary: Path) -> tuple[int, int]:
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     failures = 0
     try:
-        for dialect in ("he", "petta", "prime"):
+        for dialect in languages(binary):
             imp = "!(import! &self (library io))\n"
             if dialect == "prime":
                 imp = "(scope:profile lexical-fresh per-call reference)\n" + imp
@@ -639,7 +641,7 @@ def test_wait_on_ids(binary: Path) -> tuple[int, int]:
     program = ("!(let (io:pending $one) %s (let (io:pending $two) %s (let $first (io:wait-ready $one 5000)\n"
                "   (case (io:wait-ready (io:ids $two) 5000) (((io:ready ($id)) (== $id $two)) ($other $other))))))\n" % (get % "first", get % "later"))
     try:
-        for dialect in ("he", "petta", "prime"):
+        for dialect in languages(binary):
             imp = "!(import! &self (library io))\n"
             if dialect == "prime":
                 imp = "(scope:profile lexical-fresh per-call reference)\n" + imp
@@ -660,7 +662,12 @@ def main() -> int:
     binary = args.binary.resolve()
     total_c = 0
     total_f = 0
-    for fn in (test_crypto_primitives, test_http_binary, test_ws_ping, test_sleep, test_empty_header, test_wait_on_ids):
+    for fn, provider in ((test_crypto_primitives, None), (test_http_binary, "http"),
+                         (test_ws_ping, "ws"), (test_sleep, None),
+                         (test_empty_header, "http"), (test_wait_on_ids, "http")):
+        if provider and provider not in io_providers(binary):
+            print(f"SKIP: {fn.__name__} needs the provider {provider}")
+            continue
         c, f = fn(binary)
         total_c += c
         total_f += f

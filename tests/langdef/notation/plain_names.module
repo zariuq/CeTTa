@@ -1,0 +1,57 @@
+-- Every rule of this file is written in the format. Its names are spelled like
+-- constants of the page: a declared or bound name is a variable all the same,
+-- and so is a name that nothing declares.
+Module PlainNames {
+  Theory Calculus() {
+    Types { Name; Proc; }
+    Terms {
+      N . |- "n" : Name;
+      M . |- "m" : Name;
+      Stop . |- "stop" : Proc;
+      Hold . p:Proc |- "hold" p : Proc;
+      Send . a:Name |- "send" a : Proc;
+      Meet . a:Name, b:Name |- a "meets" b : Proc;
+      New . ^a.p:[Name -> Proc] |- "new" p : Proc;
+    }
+    Judgments { sent(Name, Proc); }
+  }
+  Theory Declared() {
+    Calculus()
+    Equations { Turned . n:Name, m:Name |- "Meet"(n, m) = "Meet"(m, n); }
+    Rewrites {
+      Release . n:Name, stop:Proc |- "Hold"(stop) ~> "Send"(n);
+      Constant . n:Name |- "Meet"(n, N) ~> "Meet"(M, n);
+      Bound . m:Name |- "New"(^n."Meet"(n, m)) ~> "New"(^n."Meet"(n, N));
+      Applied . m:Name, p:Name -> Proc |- "New"(^n.?p[n]) ~> ?p[m];
+      Inside . n:Name, p:Proc, q:Proc | p ~> q |- "Hold"(p) ~> q;
+    }
+    Inferences {
+      Sent . n:Name |- sent(n, "Send"(n));
+      Held . n:Name, stop:Proc | sent(n, stop) |- sent(n, "Hold"(stop));
+    }
+  }
+  Theory Undeclared() { Calculus() Rewrites { Free . |- "Hold"(stop) ~> stop; } }
+
+  -- No name of the format has a ! or a ? in it: such a name stands between
+  -- guillemets or quotes. A name can have a '.
+  Theory Marks() {
+    Types { Term; }
+    Terms {
+      «put!» . a:Term |- : Term;
+      «ask?» . a:Term, b:Term |- : Term;
+      twice' . a:Term |- : Term;
+      "none!" . |- : Term;
+      Now . a:Term |- a "!" : Term;
+      Maybe . a:Term |- a "?" : Term;
+      Both . a:Term, b:Term |- a "+" b : Term;
+      Fun . ^x.b:[Term -> Term] |- "fun" b : Term;
+      priorities Now, Maybe > left Both > Fun;
+    }
+    Equations {
+      Put . a:Term |- "put!"(a) = "Now"(a);
+      Ask . |- "ask?"(?"x!", ?"x?") = "Maybe"("Both"(?"x!", x'));
+      "none?" . |- "Fun"(^x'."Both"(x', ?"put!")) = "Both"("none!"(), "put!"(?"put!"));
+      Twice' . twice':Term |- "twice'"(twice') = "Both"(twice', twice');
+    }
+  }
+}

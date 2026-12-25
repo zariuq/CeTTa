@@ -1,0 +1,20 @@
+; Nested first-answer races cancel diverging sibling branches cleanly.
+(= (never) (never))
+(= (race) (once (hyperpose ((never) found))))
+(= (deep $n)
+   (if (== $n 0)
+       bottom
+       (once (hyperpose ((never) (deep (- $n 1)))))))
+(= (wide $n)
+   (if (== $n 0)
+       leaf
+       (once (hyperpose ((never) (wide (- $n 1)) (wide (- $n 1)))))))
+!(let $xs (collapse (hyperpose ((race) (race)))) (sort-atom $xs))
+!(deep 4)
+!(let $xs (collapse (hyperpose ((deep 2) (deep 3)))) (sort-atom $xs))
+!(once (hyperpose ((never) (once (hyperpose ((never) (never)))) outer)))
+!(let $xs (collapse (hyperpose ((once (hyperpose ((never) a)))
+                                (once (hyperpose (b (never))))
+                                c)))
+   (sort-atom $xs))
+!(wide 3)

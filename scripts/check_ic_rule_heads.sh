@@ -8,7 +8,9 @@ mkdir -p "$OUT"
 "$BIN" --lang petta tests/petta/ic_rule_heads.metta > "$OUT/controls.stdout" 2> "$OUT/controls.stderr"
 test ! -s "$OUT/controls.stderr"
 test "$(grep -c '^[(]RuleCheck .* true)$' "$OUT/controls.stdout")" -eq 18
-! grep -q '^ConstructorBodyMustNotRun$' "$OUT/controls.stdout"
+if grep -q '^ConstructorBodyMustNotRun$' "$OUT/controls.stdout"; then
+    echo 'FAIL: a constructor pattern ran its body' >&2; exit 1
+fi
 
 queries=(
  '(rule-a (stv 1.0 0.1) (stv 2.0 0.2) (stv 3.0 0.3))'
@@ -35,7 +37,9 @@ for variant in original rewritten; do
     "$BIN" --lang petta "$OUT/$variant-execution.metta" > "$OUT/$variant.stdout" 2> "$OUT/$variant.stderr"
     test ! -s "$OUT/$variant.stderr"
     test "$(grep -c '^[(]RuleAnswer ' "$OUT/$variant.stdout")" -eq "${#queries[@]}"
-    ! grep -q '^QuotedEffectMustNotRun$' "$OUT/$variant.stdout"
+    if grep -q '^QuotedEffectMustNotRun$' "$OUT/$variant.stdout"; then
+        echo "FAIL: $variant ran a quoted effect" >&2; exit 1
+    fi
 done
 cmp "$OUT/original.stdout" "$OUT/rewritten.stdout"
 for variant in original rewritten; do

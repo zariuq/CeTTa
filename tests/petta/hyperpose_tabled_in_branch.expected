@@ -1,0 +1,10 @@
+true
+true
+true
+((Pair left left) (Pair right right))
+(left right)
+(d d)
+((P 1) (Q left) (Q right))
+((P left) (P right))
+((got (P left)) (got (P right)))
+((a b) (a b))

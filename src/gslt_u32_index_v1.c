@@ -220,6 +220,31 @@ static bool u32_index_tree_copy(const Node *node, CettaGsltU32IndexV1 *destinati
         u32_index_tree_copy(node->right, destination));
 }
 
+bool cetta_gslt_u32_index_copy_v1(CettaGsltU32IndexV1 *to,
+                                 const CettaGsltU32IndexV1 *from) {
+    cetta_gslt_u32_index_init_v1(to);
+    if (!cetta_gslt_u32_index_shape_valid_v1(from))
+        return false;
+    if (!from->cap)
+        return true;
+    to->keys = malloc((size_t)from->cap * sizeof(*to->keys));
+    to->values = malloc((size_t)from->cap * sizeof(*to->values));
+    to->occupied = malloc((size_t)from->cap * sizeof(*to->occupied));
+    if (to->keys && to->values && to->occupied) {
+        memcpy(to->keys, from->keys, (size_t)from->cap * sizeof(*to->keys));
+        memcpy(to->values, from->values, (size_t)from->cap * sizeof(*to->values));
+        memcpy(to->occupied, from->occupied, (size_t)from->cap * sizeof(*to->occupied));
+        to->cap = from->cap;
+        to->placement_salt = from->placement_salt;
+        /* The same places are taken, so each overflowed key overflows again. */
+        to->len = from->len - from->overflow_len;
+        if (u32_index_tree_copy(from->overflow, to))
+            return true;
+    }
+    cetta_gslt_u32_index_free_v1(to);
+    return false;
+}
+
 /* Prepare the entire resized map and the requested binding privately. A
  * refused allocation preserves the old bindings and storage descriptor. */
 static bool u32_index_rebuild_insert(CettaGsltU32IndexV1 *index, uint32_t capacity,

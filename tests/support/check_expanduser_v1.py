@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 
+from engine_features import languages
+
 ME = pwd.getpwuid(os.getuid()).pw_name
 HOMES = [None, "", "/", "//", "/mock/test", "/mock/test/", "/mock/test//", "relative/dir", "relative/",
          "/mock/tëst ü", "~", "/a b/c"]
@@ -74,7 +76,8 @@ def main():
     parser.add_argument("binary", type=Path)
     arguments = parser.parse_args()
     failures, total = [], 0
-    runs = [("petta", home) for home in HOMES] + [("he", None), ("prime", None), ("he", "/mock/test/")]
+    runs = [("petta", home) for home in HOMES] + [("he", "/mock/test/")]
+    runs += [(dialect, None) for dialect in languages(arguments.binary.resolve(), ("he", "prime"))]
     for dialect, home in runs:
         for path, got in zip(PATHS, run(arguments.binary, dialect, home)):
             total += 1

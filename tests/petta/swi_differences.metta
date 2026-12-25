@@ -438,3 +438,8 @@
 (= (diff29-h $x) 7)
 !(add-atom &diff29-more (= (diff29-h $x) 8))
 !(sort-atom (collapse (diff29-h 1)))
+; 30. When the Range of term_hash/3 is below one, the error names the Range,
+;     the operand at fault.  SWI-Prolog names the Depth in its place.
+;     Decided 2026-11-22, with the native term_hash.
+; SWI-PeTTa: (Error (domain_error not_less_than_one 7) (context (: system (/ term_hash 4)) $V0))
+!(catch (term_hash foo 7 0))

@@ -1,0 +1,37 @@
+-- An exclusion takes a binder away from a name on either side of a rule.
+-- An excluded name that is no binder of the rule is a free name.
+Module FreshMirror {
+  Theory Words() {
+    Types { T; }
+    Terms {
+      "A" . |- "a" : T;
+      "B" . |- "b" : T;
+      "Box" . p:T |- "box" p : T;
+      "Lam" . ^x.b:[T -> T] |- "lam" b : T;
+      "App" . f:T, a:T |- "app" f a : T;
+      "Pair" . a:T, b:T |- "pair" a b : T;
+      "Out" . a:T |- "out" a : T;
+    }
+  }
+  Theory EtaBack() { Words() Rewrites { "Go" . f:T | x # f |- f ~> "Lam"(^x."App"(f,x)); } }
+  Theory EtaBackUndeclared() { Words() Rewrites { "Go" . | x # f |- f ~> "Lam"(^x."App"(f,x)); } }
+  Theory EtaLaw() { Words() Equations { "Go" . f:T | x # f |- f = "Lam"(^x."App"(f,x)); } }
+  Theory Eta() { Words() Rewrites { "Go" . f:T | x # f |- "Lam"(^x."App"(f,x)) ~> f; } }
+  Theory Wrap() { Words() Rewrites { "Go" . p:T | w # p |- "Box"(p) ~> "Lam"(^w.p); } }
+  Theory WrapPlain() { Words() Rewrites { "Go" . p:T |- "Box"(p) ~> "Lam"(^w.p); } }
+  Theory Mixed() { Words() Rewrites { "Go" . p:T, z:T | w # z |- "Box"(p) ~> "Lam"(^w."App"(p,z)); } }
+  Theory MixedLaw() { Words() Equations { "Go" . p:T, z:T | w # z |- "Box"(p) = "Lam"(^w."App"(p,z)); } }
+  Theory MixedOther() {
+    Words()
+    Rewrites { "Go" . p:T, z:T | w # p |- "Box"(p) ~> "Lam"(^w."App"(p,z)); }
+  }
+  Theory KeepsLeft() { Words() Rewrites { "Go" . z:T, q:T | w # z |- "Lam"(^w.z) ~> "Pair"(q,"A"()); } }
+  Theory KeepsLeftBelow() {
+    Words()
+    Rewrites { "Go" . z:T, q:T | w # z |- "Lam"(^w.z) ~> "Lam"(^v."Pair"(q,z)); }
+  }
+  Theory LiteralTest() { Words() Rewrites { "Go" . p:T | n # p |- "Box"(p) ~> "Lam"(^w.p); } }
+  Theory TwoBinders() { Words() Rewrites { "Go" . z:T | w # z |- "A"() ~> "Lam"(^w."Lam"(^v.z)); } }
+  Theory TwoBindersPlain() { Words() Rewrites { "Go" . z:T |- "A"() ~> "Lam"(^w."Lam"(^v.z)); } }
+  theory Words()
+}

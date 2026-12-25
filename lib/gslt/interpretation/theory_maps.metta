@@ -113,15 +113,49 @@
 (= (gslt:operator-codomain $sort $algebra)
    (case $algebra (((indexed $ns $ts $r) (gslt:indexed-type $r)) ($plain (tbase $sort)))))
 
+; An operator on collections can splice nested collections and drop a
+; unit. These are equations of its theory. A proof can use them between
+; any two of its steps. The image of the operator has to be one operator
+; that declares them too.
+(= (gslt:collection-law $algebra)
+   (case $algebra (((algebra $flatten $unit) (Law $flatten $unit)) ($_ (Law False none)))))
+
+(= (gslt:law-of $name $target)
+   (case (gslt:rule-of $name (gslt:language-terms $target))
+     (((some (grule $name $_ $_2 $algebra $_3)) (gslt:collection-law $algebra))
+      ($_4 (Law False none)))))
+
+(= (gslt:unit-image $map $unit)
+   (case $unit
+     (((some $name)
+       (case (gslt:edit-pattern $map 0 (apply $name LNil))
+         (((apply $image LNil) (some $image)) ($other (note:derived-image $other)))))
+      ($_ none))))
+
+(= (gslt:keeps-law $map $target $term $algebra)
+   (let (Law $flatten $unit) (gslt:collection-law $algebra)
+     (if (and (not $flatten) (== $unit none)) True
+         (case $term
+           (((apply $name (LCons (fvar $_) LNil))
+             (let (Law $spliced $dropped) (gslt:law-of $name $target)
+               (and (or (not $flatten) $spliced)
+                    (or (== $unit none) (== $dropped (gslt:unit-image $map $unit))))))
+            ($_2 False))))))
+
+(= (gslt:operator-image $map $head $params)
+   (gslt:edit-pattern $map 0 (apply $head (gslt:formal-values (gslt:param-names $params)))))
+
 (= (gslt:check-operations $map $target LNil) ok)
 (= (gslt:check-operations $map $target (LCons (grule $head $sort $params $algebra $repr) $rest))
    (let* (($context (gslt:edit-context $map (gslt:map-formals $params)))
           ($result (gslt:operator-codomain $sort $algebra))
           ($type (gslt:edit-annotation $map $result))
-          ($term (gslt:edit-pattern $map 0 (apply $head (gslt:formal-values (gslt:param-names $params)))))
+          ($term (gslt:operator-image $map $head $params))
           ($formed (gslt:formed-inference-value $target $context LNil $type $term)))
      (case (gslt:bad-in $formed)
-       ((none (gslt:check-operations $map $target $rest))
+       ((none (if (gslt:keeps-law $map $target $term $algebra)
+                  (gslt:check-operations $map $target $rest)
+                  (gslt:bad "an operation image loses a law of its collection" $head)))
         ((some $bad) (gslt:bad "an operation image has the wrong type" ($head $bad)))))))
 
 (= (gslt:map-port-variables LNil $next) LNil)
@@ -173,7 +207,7 @@
                 (if (== (car-atom $ports) ports) (PortChoice $from $to $ports)
                     (gslt:bad "expected ports in a judgment image" $entry))
                 (gslt:bad "expected ports in a judgment image" $entry)))
-           ($bad (gslt:bad "expected a judgment image" $bad))))
+           ($other (gslt:bad "expected a judgment image" $other))))
      (case $parts
        (((PortChoice $name $target $written)
          (if (gslt:is-none (gslt:lookup-type $images $name))
@@ -272,6 +306,135 @@
               ($program (gslt:format "(native-binder lam)\n(mode distinctValues {})\n(infer Check {} --- {})\n(mode distinctFormals (in))\n(infer Formal {} --- (distinctFormals))\n"
                           (gslt:image-call "in" $args) $conditions $goal (gslt:image-fresh $context $goal))))
          (ImageTest $program))))
+
+; A family asks for more than one carried proof. All proofs of a stage
+; have to arrive, so the images of two values that an inference tells
+; apart have to differ too. Nothing is left to check if the images of
+; its two sides clash. Otherwise the map has to keep all values apart.
+; It does if every image starts with an operator without laws, contains
+; each argument below such operators only, and clashes with the image of
+; any other operator. An operator with laws goes to one operator with
+; the same argument and exactly the same laws. Other maps can still
+; carry a single proof, whose comparisons run again.
+(= (gslt:open-comparisons $map $target LNil) LNil)
+(= (gslt:open-comparisons $map $target (LCons (dinference $name $context $premises $goal) $rest))
+   (gslt:append
+     (gslt:unclashed $target $name (gslt:image-apartness (gslt:edit-judgment-premises $map $premises)))
+     (gslt:open-comparisons $map $target $rest)))
+
+(= (gslt:unclashed $target $name LNil) LNil)
+(= (gslt:unclashed $target $name (LCons $check $rest))
+   (let $tail (gslt:unclashed $target $name $rest)
+     (case $check
+       (((opening $_ $_2 $body) (gslt:append (gslt:unclashed $target $name $body) $tail))
+        ((proving $_ $_2 $_3 $left $right)
+         (if (gslt:terms-clash $target $left $right) $tail
+             (LCons (gslt:compared $name $left $right) $tail)))))))
+
+(= (gslt:plain-operator $target $name)
+   (case (gslt:rule-of $name (gslt:language-terms $target))
+     (((some (grule $name $_ $_2 $algebra $_3)) (== (gslt:collection-law $algebra) (Law False none)))
+      ($_4 False))))
+
+; The arguments that can be read back from an image.
+(= (gslt:fixed-arguments $target $term)
+   (case $term
+     (((fvar $name) (LCons $name LNil))
+      ((apply $name $parts)
+       (if (gslt:plain-operator $target $name) (gslt:fixed-arguments-in $target $parts) LNil))
+      ((lambda $_ $body) (gslt:fixed-arguments $target $body))
+      ((mlambda $_ $_2 $body) (gslt:fixed-arguments $target $body))
+      ($_3 LNil))))
+(= (gslt:fixed-arguments-in $target LNil) LNil)
+(= (gslt:fixed-arguments-in $target (LCons $term $rest))
+   (gslt:append (gslt:fixed-arguments $target $term) (gslt:fixed-arguments-in $target $rest)))
+
+; Two terms clash if different operators without laws stand at the same
+; place. No choice of the arguments makes them equal.
+(= (gslt:terms-clash $target $left $right)
+   (case (Pair $left $right)
+     (((Pair (apply $f $xs) (apply $g $ys))
+       (if (gslt:plain-operator $target $f)
+           (if (gslt:plain-operator $target $g)
+               (if (== $f $g) (gslt:some-clash $target $xs $ys) True)
+               False)
+           False))
+      ((Pair (lambda $_ $x) (lambda $_2 $y)) (gslt:terms-clash $target $x $y))
+      ((Pair (mlambda $_ $_2 $x) (mlambda $_3 $_4 $y)) (gslt:terms-clash $target $x $y))
+      ($_5 False))))
+(= (gslt:some-clash $target LNil $ys) False)
+(= (gslt:some-clash $target (LCons $x $xs) LNil) False)
+(= (gslt:some-clash $target (LCons $x $xs) (LCons $y $ys))
+   (if (gslt:terms-clash $target $x $y) True (gslt:some-clash $target $xs $ys)))
+
+(= (gslt:keeps-arguments $map $target $names $algebra $image)
+   (let* (((Law $flatten $unit) (gslt:collection-law $algebra)) ($formals (gslt:formal-values $names)))
+     (case $image
+       (((apply $name $parts)
+         (if (and (not $flatten) (== $unit none))
+             (if (gslt:plain-operator $target $name)
+                 (gslt:all-member $names (gslt:fixed-arguments-in $target $parts))
+                 False)
+             (if (== $parts $formals)
+                 (== (gslt:law-of $name $target) (Law $flatten (gslt:unit-image $map $unit)))
+                 False)))
+        ($_ False)))))
+
+(= (gslt:apart-from $target $name $parts LNil) True)
+(= (gslt:apart-from $target $name $parts (LCons (apply $other $others) $rest))
+   (if (if (== $name $other) (gslt:some-clash $target $parts $others) True)
+       (gslt:apart-from $target $name $parts $rest)
+       False))
+
+; The first operator whose values could meet those of another one, or
+; lose an argument.
+(= (gslt:merging-operator $map $target LNil $seen) none)
+(= (gslt:merging-operator $map $target (LCons (grule $head $sort $params $algebra $repr) $rest) $seen)
+   (let $image (gslt:operator-image $map $head $params)
+     (if (gslt:keeps-arguments $map $target (gslt:param-names $params) $algebra $image)
+         (let (apply $name $parts) $image
+           (if (gslt:apart-from $target $name $parts $seen)
+               (gslt:merging-operator $map $target $rest (LCons $image $seen))
+               (some $head)))
+         (some $head))))
+
+; A free name keeps its spelling and takes the image of its sort. Where
+; S and T have one image, f:[S -> U] and f:[T -> U] become one name, and
+; so can two values of sort U that contain them. A side without formals
+; contains no such name.
+(= (gslt:has-formal $term)
+   (case $term
+     (((fvar $_) True)
+      ($_2 (if (and (== (get-metatype $term) Expression) (not (== $term ())))
+               (gslt:some-formal (gslt:tuple-list $term))
+               False)))))
+(= (gslt:some-formal LNil) False)
+(= (gslt:some-formal (LCons $term $rest))
+   (if (gslt:has-formal $term) True (gslt:some-formal $rest)))
+
+(= (gslt:merging-sort $map LNil $seen) none)
+(= (gslt:merging-sort $map (LCons $sort $rest) $seen)
+   (let $image (gslt:stage-lookup (gslt:interp-sorts $map) $sort)
+     (if (gslt:member $image $seen) (some $sort)
+         (gslt:merging-sort $map $rest (LCons $image $seen)))))
+
+(= (gslt:check-sorts-kept $map $sorts LNil) (Ok))
+(= (gslt:check-sorts-kept $map $sorts (LCons (gslt:compared $rule $left $right) $rest))
+   (if (and (gslt:has-formal $left) (gslt:has-formal $right))
+       (case (gslt:merging-sort $map $sorts LNil)
+         (((some $sort) (TransportPending apartness-map ($rule (lbl sort $sort))))
+          (none (Ok))))
+       (gslt:check-sorts-kept $map $sorts $rest)))
+
+(= (gslt:check-values-kept $map $source $items $target)
+   (case (gslt:open-comparisons $map $target
+           (gslt:declaration-bodies (gslt:declarations-of-kind inference $items)))
+     (((LCons (gslt:compared $rule $left $right) $rest)
+       (case (gslt:merging-operator $map $target (gslt:language-terms $source) LNil)
+         (((some $head) (TransportPending apartness-map ($rule $head)))
+          (none (gslt:check-sorts-kept $map (gslt:language-types $source)
+                  (LCons (gslt:compared $rule $left $right) $rest))))))
+      ($none (Ok)))))
 
 ; A check owns its fresh names. Opening them in the image rule itself
 ; would give the resulting proof function spurious extra arguments.
@@ -776,7 +939,8 @@
           ($observers (gslt:image-observers (ObserverEnv $mode $map $language $readings $prefix $targets) 0 $source)))
      (case $observers
        (((Ok $plans)
-         (let* (($first (gslt:length $targets))
+         (let* (($compared (classes:with-receivers $mode $comparison $map $structural $language))
+                ($first (gslt:length $targets))
                 ($sites (apart:sites $target-lang $readings 0 (gslt:append $target-rules $target-laws)))
                 ($table (GuardTable (gslt:language-terms $target-lang) $sites))
                 ($declarations (gslt:image-family-declarations (gslt:image-families $plans)))
@@ -787,9 +951,9 @@
                             ($operands $operands $operands $declarations $observer-text))))
                 ($program (str:concat $text $suffix))
                 ($fallback (if (== $suffix "") none (gslt:observer-search $language $target $map $readings $suffix))))
-           (case (gslt:equation-images $mode $map $structural $source-formations $language $text $comparison $profile)
+           (case (gslt:equation-images $mode $map $structural $source-formations $language $text $compared $profile)
              (((Ok $laws)
-               (case (gslt:rewrite-images $strength $map $source-language $language $text $comparison $profile)
+               (case (gslt:rewrite-images $strength $map $source-language $language $text $compared $profile)
                  (((Ok $rewrites)
                    (case (gslt:replay-image-observers $program $fallback $table $plans (gslt:length $families) $profile)
                      (((Ok $proofs)
@@ -928,9 +1092,9 @@
    (LCons (gslt:get-or (gslt:lookup-type $map $sort) $sort) (gslt:map-sort-names $map $rest)))
 
 (= (gslt:check-transform-map $from $to $library $written $profile)
-   (gslt:check-transform-map-in steps $from $to $library $written $profile))
+   (gslt:check-transform-map-in steps $from $to $library (gslt:given-data $written) $profile))
 (= (gslt:check-transform-path-map $from $to $library $written $profile)
-   (gslt:check-transform-map-in paths $from $to $library $written $profile))
+   (gslt:check-transform-map-in paths $from $to $library (gslt:given-data $written) $profile))
 
 (= (gslt:check-transform-map-in $mode ($from-file $from) ($to-file $to) $library $written $profile)
    (let* (($source (gslt:map-reading $from-file $from $library))
@@ -939,7 +1103,7 @@
                        (gslt:map-theory $to-file $to $library)))
           ($result (case (Pair $source $target)
             (((Pair (MapReading $presentation $_2) (MapTheory $b $bv))
-              (case (gslt:read-interpretation $source $target $written)
+              (case (gslt:read-interpretation $source $target (gslt:given-data $written))
                 (((Ok $map $readings) (gslt:check-map-interpretation $mode $map $presentation $target $readings $profile))
                  ($bad $bad))))
              ((Pair (gslt:refused $reason $detail) $other) (gslt:refused $reason $detail))
@@ -1243,7 +1407,7 @@
       ($other $other))))
 
 (= (gslt:transport-theory-proof $action $derivation $profile)
-   (gslt:concrete-image (gslt:proof-image $action $derivation $profile)))
+   (gslt:concrete-image (gslt:proof-image $action (gslt:given-data $derivation) $profile)))
 
 (= (gslt:proof-image (TheoryMapWitnesses (MapSource $map $source $rules $boundary $images)
                                        $target $observer $proofs)

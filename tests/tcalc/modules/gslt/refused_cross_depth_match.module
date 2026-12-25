@@ -4,6 +4,7 @@ Module CrossDepth {
     Terms {
       "F" . a:Term, b:Term |- a "f" b : Term;
       "L" . ^body:[Term] |- "lam" body : Term;
+      priorities left F;
     }
     Rewrites {
       "Across" . x:Term |- "F"(x, "L"(^.x)) ~> x;

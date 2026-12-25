@@ -301,14 +301,14 @@ The run-time route
 
 --syntax cstyle-gll and pystyle-gll read the same modules at run time with
 CeTTa's GLL machinery (lib/presentation/read_presentation.metta), the route a
-program's own notation takes. The run-time parser reserves its keywords; it
-rejects a text at the start of the first token no reading can take (a grammar
-with layout is parsed from its text with the layout written out, and its
-rejection is reported at the position in the source). Where that token is a
-keyword, the route reads the text again with the word written `quoted`, so a
-keyword is a name exactly where the grammar cannot take the keyword, which is
-the compiled reader's rule: the two routes read one language, soft keywords
-included. Its MeTTa printer does not know roles.
+program's own notation takes. A parser made by langdef:compile-parser reserves
+its keywords. langdef:words-as-names gives a syntax whose keywords are soft:
+the parser reads a keyword as a name exactly where the grammar cannot take the
+keyword, which is the compiled reader's rule, so the two routes read one
+language. A text is rejected at the start of the first token no reading can
+take (a grammar with layout is parsed from its text with the layout written
+out, and its rejection is reported at the position in the source). The MeTTa
+printer of this route does not know roles.
 
 Spoken and machine input for MeTTa Relay
 ----------------------------------------

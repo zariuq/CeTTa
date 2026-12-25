@@ -1,0 +1,3 @@
+(add-atoms-err (Error (type_error atom 123) (context (: system (/ =.. 2)) $V0)))
+(metta-add-err (Error (type_error atom 123) (context (: system (/ =.. 2)) $V0)))
+(metta-rem-err (Error (type_error atom 123) (context (: system (/ =.. 2)) $V0)))

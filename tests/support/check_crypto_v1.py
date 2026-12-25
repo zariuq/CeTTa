@@ -24,6 +24,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from engine_features import languages
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/support/fixtures/nostr"
 IMPORTS = {
@@ -166,7 +168,7 @@ def main():
     failures, total = [], 0
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        for dialect in arguments.dialect or ["petta", "he", "prime"]:
+        for dialect in arguments.dialect or languages(arguments.binary.resolve()):
             for name, got, want in run(arguments.binary, dialect, cases, work):
                 total += 1
                 if got != want:

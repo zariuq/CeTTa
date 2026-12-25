@@ -23,6 +23,11 @@ Verifies that:
      token bound to it, never by an address.
   8. PeTTa's transaction writes to a copy of the space first: the copy is
      sealed as the space is, and unsealed heads take the write.
+  9. A refused write answers its error on every way the program can reach it,
+     under `eval` and in the value of a `chain` too, and changes nothing.
+ 10. Writes of several atoms, transfers between spaces and what an ordered
+     space takes in or gives out meet the seal as `add-atom` and
+     `remove-atom` do; one sealed atom refuses the whole write.
 """
 
 import shutil
@@ -371,6 +376,86 @@ def test_transaction_respects_seals(cetta: Path, work: Path, label: str,
     )
 
 
+def test_refused_write_answers_error(cetta: Path, work: Path, label: str,
+                                     flags: list, is_he: bool):
+    writes = {
+        "add": "(add-atom &self (rate 2))",
+        "add-eval": "(eval (add-atom &self (rate 3)))",
+        "add-chain": "(chain (eval (add-atom &self (rate 4))) $v (Chain $v))",
+        "add-let": "(let $x (rate 5) (add-atom &self $x))",
+        "remove": "(remove-atom &self (rate 1))",
+        "remove-eval": "(eval (remove-atom &self (rate 1)))",
+        "remove-chain": "(chain (eval (remove-atom &self (rate 1))) $v (Chain $v))",
+    }
+    program = (
+        "!(import! &self seal)\n"
+        "!(add-atom &self (rate 1))\n"
+        "!(seal:seal-head &self rate mine)\n"
+    )
+    for name, write in writes.items():
+        tried = write if is_he else f"(catch {write})"
+        program += (f"!(case {tried} (((Error $c (SealFault $why)) ({name} $why))"
+                    f" ($r ({name} answered $r))))\n")
+    program += "!(collapse (match &self (rate $x) $x))\n"
+    rc, lines, err = run_case(cetta, work, {"main.metta": program}, flags)
+    check_eq(f"{label} refused write rc", (rc, err), (0, ""))
+    check_eq(
+        f"{label} refused write results",
+        [strip_brackets(ln, is_he) for ln in lines[-len(writes) - 1:]],
+        [f"({name} head-sealed)" for name in writes] + ["(1)"],
+    )
+
+
+def test_every_write_meets_the_seal(cetta: Path, work: Path, label: str,
+                                    flags: list, is_he: bool):
+    writes = {
+        "written": "(add-atoms &self ((other 3) (rate 2)))",
+        "equation": "(add-atoms &self ((other 3) (= (rate $x) $x)))",
+        "declaration": "(add-atoms &self ((other 3) (: rate Number)))",
+        "collected": "(add-atoms &self (collapse (get-atoms &from)))",
+        "held": "(let $held (collapse (get-atoms &from)) (add-atoms &self $held))",
+        "mapped": "(let $made (map-atom (2 3) $x (rate $x)) (add-atoms &self $made))",
+        "next": "(space:queue:pop &line)",
+        "rest": "(space:queue:truncate &line 0)",
+    }
+    if is_he:
+        writes["reduct"] = "(add-reduct &self (rate 2))"
+        writes["push"] = "(space-push &line (rate 2))"
+    program = (
+        "!(import! &self seal)\n"
+        "!(bind! &from (new-space))\n"
+        "!(add-atom &from (other 3))\n"
+        "!(add-atom &from (rate 2))\n"
+        "!(bind! &line (new-space queue))\n"
+        "!(add-atom &line (rate 1))\n"
+        "!(add-atom &line (other 4))\n"
+        "!(add-atom &self (rate 1))\n"
+        "!(seal:seal-head &self rate mine)\n"
+        "!(seal:seal-head &line rate mine)\n"
+    )
+    for name, write in writes.items():
+        tried = write if is_he else f"(catch {write})"
+        program += (f"!(case {tried} (((Error $c (SealFault $why)) ({name} $why))"
+                    f" ($r ({name} answered $r))))\n")
+    program += (
+        "!(state (collapse (match &self (rate $x) $x))"
+        " (collapse (match &self (other $x) $x)) (collapse (get-atoms &line)))\n"
+        "!(let $done (add-atoms &self ((other 3) (more 5)))"
+        " (let $cut (space:queue:truncate &line 1)"
+        " (state (collapse (match &self (other $x) $x))"
+        " (collapse (match &self (more $x) $x)) (collapse (get-atoms &line)))))\n"
+    )
+    rc, lines, err = run_case(cetta, work, {"main.metta": program}, flags)
+    check_eq(f"{label} every write rc", (rc, err), (0, ""))
+    check_eq(
+        f"{label} every write results",
+        [strip_brackets(ln, is_he) for ln in lines[-len(writes) - 2:]],
+        [f"({name} head-sealed)" for name in writes]
+        + ["(state (1) () ((rate 1) (other 4)))",
+           "(state (3) (5) ((rate 1)))"],
+    )
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         sys.exit("usage: test_space_head_sealing_v1.py <path-to-cetta>")
@@ -410,9 +495,21 @@ def main() -> int:
         test_transaction_respects_seals(
             cetta, work, "PeTTa-default", ["--lang", "petta"]
         )
+        test_refused_write_answers_error(
+            cetta, work, "HE", ["--lang", "he"], is_he=True
+        )
+        test_refused_write_answers_error(
+            cetta, work, "PeTTa-default", ["--lang", "petta"], is_he=False
+        )
+        test_every_write_meets_the_seal(
+            cetta, work, "HE", ["--lang", "he", "--profile", "extended"], is_he=True
+        )
+        test_every_write_meets_the_seal(
+            cetta, work, "PeTTa", ["--lang", "petta", "--profile", "extended"], is_he=False
+        )
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: test_space_head_sealing_v1 (HE + PeTTa default & linked: importer SealFault, holder write/remove, attenuation, brand isolation, imports into a sealed importer, a sealed head under a prefix, refusal terms that name their space, transactions)")
+    print("PASS: test_space_head_sealing_v1 (HE + PeTTa default & linked: importer SealFault, holder write/remove, attenuation, brand isolation, imports into a sealed importer, a sealed head under a prefix, refusal terms that name their space, transactions, refused writes under eval and chain, writes of several atoms, transfers and ordered spaces)")
     return 0
 
 

@@ -29,16 +29,15 @@ static uint64_t closing_watch_identity;
 #define check(test) do { ++checks; if (!(test)) { \
     fprintf(stderr,"store authority failed at line %d: %s\n",__LINE__,#test);exit(1); \
 } } while (0)
-Space *__wrap_eval_current_root_space(void) { return program_root; }
-bool __real_space_theory_token_matches_live_space(SpaceTheoryToken,const Space *);
-bool __wrap_space_theory_token_matches_live_space(SpaceTheoryToken token,const Space *root) {
+Space *__wrap_eval_current_root_space(void) {
     if (closing_watch_context) {
-        /* A logical close during validation must not free the barrier while
-         * this invocation still owns its acquired resource use. */
+        /* Validation asks for the live root. A logical close at that moment
+         * must not free the barrier while this invocation still owns its
+         * acquired resource use. */
         CettaLibraryContext *ctx=closing_watch_context;closing_watch_context=NULL;
         check(cetta_native_handle_close(ctx,"program-watch",closing_watch_identity));
     }
-    return __real_space_theory_token_matches_live_space(token,root);
+    return program_root;
 }
 static void *edit_program(void *unused) {
     /* Names are thread-local: the editor borrows the test's engine names. */

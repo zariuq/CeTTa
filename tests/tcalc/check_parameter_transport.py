@@ -148,6 +148,51 @@ def event_routes(binary, work, source):
     assert wrong.startswith('(gslt:refused "the receiving position has a different proof"'), wrong
 
 
+def result_parameters(binary, work):
+    """A value that only the result names travels with its citation, in the receiver's order."""
+    root = Path(__file__).resolve().parents[2]
+    source = json.dumps(str(root / "tests/tcalc/result_parameters.module"))
+    merge = ('("Zero" "\\"Nil\\"()") ("One" "\\"Nil\\"()") ("N" "\\"Chan\\"()") ("M" "\\"Chan\\"()") '
+             '("Hold" "\\"Keep\\"(p)") ("Run" "\\"Keep\\"(p)") ("Both" "\\"Par\\"(p,q)")')
+    pair = '("Both" ("Send" ("M")) ("One"))'
+    first, second, void = '("Send" ("M"))', '("One")', '((Free "Void") "v")'
+    moved = [("Any", "Any", "", pair, [first, second]), ("Any", "Crossed", "", pair, [second, first]),
+             ("Any", "Renamed", merge, pair, ['("Nil")', '("Send" ("Chan"))']),
+             ("Equal", "Any", "", '("Both" ("One") ("One"))', [second, second]),
+             ("Fixed", "Any", "", '("Both" ("One") ("One"))', [second, second]),
+             ("Constant", "Function", "", '("New" (x. ("One")))', ['(lam ("One"))']),
+             ("Function", "Constant", "", '("New" (x. ("Send" x)))', ['(lam ("Send" ^0))']),
+             ("Closed", "Function", "", '("New" (x. ("One")))', ['(lam ("One"))']),
+             ("Empty", "Empty", "", f'("Of" {void})', [void])]
+    refused = [("Any", "Equal"), ("Any", "Fixed"), ("Function", "Closed"), ("Implicit", "Fixed")]
+    wrong = (f'(prove "Proc" ("Zero") ~> {pair} (witness (rewrite "Choose" (at) {pair} '
+             f'(premises (inhabitant {second}) (inhabitant {first})))))')
+    driver = work / "results.metta"
+    driver.write_text("\n".join([
+        f'!(import! &self {json.dumps(str(root / "lib/tcalc_gslt_ind.metta"))})',
+        f"""(= (res:map $a $b $ops) (gslt:check-transform-map ({source} $a) ({source} $b) LNil
+     (interpret (sorts) $ops (judgments)) "budget=32000"))
+(= (res:carry $m $y)
+   (case $m
+     (((TheoryMapWitnesses (MapSource $_1 $source $_2 $_3 $_4) $target $_5 $_6)
+       (let ($w (proof proved (work $_7))) (gslt:run-stage-goal $source (prove "Proc" ("Zero") ~> $y) "budget=32000")
+         (let (Transported $path) (gslt:transport-theory-path $m (prove "Proc" ("Zero") ~> $y $w) "budget=32000")
+           (image $path (gslt:run-stage-goal $target $path "budget=32000")))))
+      ($bad $bad))))""",
+        *(f'!(res:carry (res:map "{a}" "{b}" (operators {ops})) {y})' for a, b, ops, y, _ in moved),
+        *(f'!(res:map "{a}" "{b}" (operators))' for a, b in refused),
+        f'!(gslt:transport-theory-path (res:map "Any" "Crossed" (operators)) {wrong} "budget=32000")',
+    ]) + "\n")
+    loaded, *answers = run(binary, driver).splitlines()
+    assert loaded == "true" and len(answers) == len(moved) + len(refused) + 1, answers
+    for (a, b, _, _, values), line in zip(moved, answers, strict=False):
+        cited = "(premises " + " ".join(f"(inhabitant {v})" for v in values) + ")"
+        assert line.startswith("(image ") and cited in line and "(proof checked " in line, (a, b, line)
+    for (a, b), line in zip(refused, answers[len(moved):], strict=False):
+        assert line.startswith(("(TransportPending ", "(gslt:refused ")), (a, b, line)
+    assert answers[-1].startswith("(gslt:refused "), answers[-1]
+
+
 def citations(edge):
     assert edge[0] in ("forward", "rewrite"), edge
     return edge[4:]  # No empty premises node when all obligations are discharged.
@@ -255,6 +300,7 @@ def main():
         [(reply,)] = forms(line)
         assert reply == ("not-yet", str(i + 1)) if i < 3 else reply[0] == "found", line
     event_routes(args.cetta.resolve(strict=True), work, source)
+    result_parameters(args.cetta.resolve(strict=True), work)
     print(f"Replayed {len(cases)} images, refused a missing rule and forged evidence, checked four growth rounds and two routes.")
 
 

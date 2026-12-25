@@ -165,6 +165,31 @@ static void first_allocation_faults(void) {
     }
 }
 
+/* A copy holds the same entries, the overflowed ones too, in storage of its
+ * own; one that is refused storage at any point is empty. */
+static void copies(uint32_t count) {
+    CettaGsltU32IndexV1 map, copy;
+    fill(&map, count);
+    bool copied = false;
+    for (size_t fail = 1u; !copied; fail++) {
+        allocation_calls = 0u;
+        fail_allocation = fail;
+        copied = cetta_gslt_u32_index_copy_v1(&copy, &map);
+        fail_allocation = 0u;
+        contents(&map, count);
+        assert(copied || (!copy.cap && cetta_gslt_u32_index_validate_v1(&copy)));
+    }
+    assert(copy.overflow_len == map.overflow_len &&
+           (!map.overflow || copy.overflow != map.overflow));
+    assert(cetta_gslt_u32_index_insert_unique_v1(&copy,
+        collision_key(count + 1u, copy.placement_salt), (count + 1u) ^ 0xabcdu) ==
+        CETTA_GSLT_U32_INDEX_INSERTED_V1);
+    contents(&map, count);
+    cetta_gslt_u32_index_free_v1(&map);
+    contents(&copy, count + 1u);
+    cetta_gslt_u32_index_free_v1(&copy);
+}
+
 static uint32_t random_state = 0x7182ac51u;
 static uint32_t random_word(void) {
     random_state ^= random_state << 13u;
@@ -214,6 +239,10 @@ int main(void) {
     scaling();
     faults(32u);
     faults(44u);
+    copies(0u);
+    copies(31u);
+    copies(600u);
+    puts("PASS: copies keep every entry in their own storage; a refused copy is empty");
     randomized();
     return 0;
 }

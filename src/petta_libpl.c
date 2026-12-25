@@ -389,16 +389,16 @@ static _Thread_local uint32_t g_petta_libpl_enter_depth;
 static bool petta_libpl_observing(void) {
     return cetta_shared_transition_scope_depth != 0u &&
         g_petta_libpl_enter_depth == 0u &&
-        cetta_guard_any_held();
+        cetta_guard_resource_held();
 }
 
 /* Taking the engine's lock while holding a space guard or a leaf lock would
  * take the two in the other order than a Prolog call that evaluates MeTTa
- * does: a deadlock (shared_transition.h, lock order 3).  Debug builds stop
+ * does: a deadlock (shared_transition.h, lock order 4).  Debug builds stop
  * at the first such entry. */
 static void petta_libpl_lock_check(void) {
 #ifndef NDEBUG
-    if (cetta_guard_any_held()) {
+    if (cetta_guard_resource_held()) {
         fputs("fatal: entered the Prolog boundary inside a shared-space "
               "observation\n", stderr);
         abort();
@@ -2058,6 +2058,13 @@ static void petta_libpl_published_arity_add(
     }
 }
 
+/* The reference's library belongs to PeTTa: in another language each of its
+ * names is the program's own. */
+static bool petta_libpl_name_is_free(SymbolId head) {
+    return petta_semantics_registered_builtin(head) &&
+           !petta_program_language_has_word(head);
+}
+
 /* petta_libpl_named_arity's answer, read from what the engine published:
  * an explicit import's arities (an import not yet scanned is callable at
  * any arity, as the engine answers it), a reference-stdlib name's registered
@@ -2066,6 +2073,8 @@ static PeTTaNamedArity petta_libpl_published_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,
     CettaExprLen supplied, bool include_auto) {
     PeTTaNamedArity result = {0};
+    if (petta_libpl_name_is_free(head))
+        return result;
     _Atomic uint64_t *slot =
         petta_libpl_import_published_slot(runtime, head);
     uint64_t word = slot
@@ -2238,6 +2247,9 @@ static void petta_libpl_global_init(void) {
  * values read from the engine are cached only until the next entry. */
 static _Atomic uint64_t g_petta_libpl_entries;
 
+/* The world channel for the time this thread is in the engine. */
+static _Thread_local CettaGuardSection g_petta_libpl_world;
+
 static bool petta_libpl_enter(bool *claimed) {
     if (claimed)
         *claimed = false;
@@ -2252,12 +2264,14 @@ static bool petta_libpl_enter(bool *claimed) {
         return true;
     }
     petta_libpl_lock_check();
+    cetta_world_section_open(&g_petta_libpl_world);
     if (
         pthread_once(
             &g_petta_libpl_once,
             petta_libpl_global_init) != 0 ||
         !g_petta_libpl_ready ||
         pthread_mutex_lock(&g_petta_libpl_lock) != 0) {
+        cetta_guard_section_close(&g_petta_libpl_world);
         return false;
     }
     if (!PL_current_engine()) {
@@ -2275,6 +2289,7 @@ static bool petta_libpl_enter(bool *claimed) {
                     &host_altstack)) {
                 (void)pthread_mutex_unlock(
                     &g_petta_libpl_lock);
+                cetta_guard_section_close(&g_petta_libpl_world);
                 return false;
             }
             PL_engine_t engine = PL_create_engine(NULL);
@@ -2286,6 +2301,7 @@ static bool petta_libpl_enter(bool *claimed) {
                     (void)PL_destroy_engine(engine);
                 (void)pthread_mutex_unlock(
                     &g_petta_libpl_lock);
+                cetta_guard_section_close(&g_petta_libpl_world);
                 return false;
             }
             g_petta_libpl_worker_engine = engine;
@@ -2296,6 +2312,7 @@ static bool petta_libpl_enter(bool *claimed) {
                 NULL) != PL_ENGINE_SET) {
             (void)pthread_mutex_unlock(
                 &g_petta_libpl_lock);
+            cetta_guard_section_close(&g_petta_libpl_world);
             return false;
         }
         cetta_runtime_stats_inc(
@@ -2327,6 +2344,7 @@ static void petta_libpl_leave(bool claimed) {
             CETTA_RUNTIME_COUNTER_LIB_PROLOG_ENGINE_RELEASE);
     }
     (void)pthread_mutex_unlock(&g_petta_libpl_lock);
+    cetta_guard_section_close(&g_petta_libpl_world);
 }
 
 static char *petta_libpl_copy_bytes(
@@ -3030,7 +3048,7 @@ static bool petta_libpl_register_reference_stdlib(
         uint16_t native = petta_prelude_native_arities(symbol);
         bool native_prelude = symbol == g_builtin_syms.petta_exp ||
             (native != 0u && (registered & ~native) == 0u);
-        if (petta_semantics_form(symbol) != PETTA_FORM_NONE ||
+        if (petta_semantics_table_form(symbol) != PETTA_FORM_NONE ||
             (is_grounded_op(symbol) && native == 0u) ||
             native_prelude ||
             symbol_id_is_builtin_for(symbol, CETTA_LANGUAGE_PETTA) ||
@@ -3078,7 +3096,7 @@ static PettaLibplImport *petta_libpl_probe_system_function(
      * mm2-exec, which the evaluator runs on the MORK space.  Only genuinely
      * free names participate in the engine-existence rule.
      */
-    if (petta_semantics_form(head) != PETTA_FORM_NONE ||
+    if (petta_semantics_table_form(head) != PETTA_FORM_NONE ||
         is_grounded_op(head) ||
         symbol_id_is_builtin_for(head, CETTA_LANGUAGE_PETTA) ||
         petta_semantics_is_mm2_exec(head))
@@ -3313,7 +3331,7 @@ static bool petta_libpl_to_callable(
      * every atom under the wrong predicate.
      */
     if (atom->expr.len == 3u &&
-        petta_semantics_form(atom_symbol_current_id(atom->expr.elems[0])) ==
+        petta_semantics_table_form(atom_symbol_current_id(atom->expr.elems[0])) ==
             PETTA_FORM_CONS &&
         atom->expr.elems[1] &&
         atom->expr.elems[1]->kind == ATOM_SYMBOL &&
@@ -6137,7 +6155,7 @@ static PeTTaNamedArity petta_libpl_named_arity_impl(
     CettaLibPrologRuntime *runtime, SymbolId head,
     CettaExprLen supplied, bool effect_free_only) {
     PeTTaNamedArity result = {0};
-    if (!runtime ||
+    if (!runtime || petta_libpl_name_is_free(head) ||
         supplied > (CettaExprLen)SIZE_MAX) {
         return result;
     }
@@ -6296,6 +6314,7 @@ PeTTaNamedArity petta_libpl_named_arity_including_resolved(
         petta_libpl_named_arity(runtime, head, supplied);
     if (result.known || !runtime ||
         head == SYMBOL_ID_NONE ||
+        petta_libpl_name_is_free(head) ||
         supplied > (CettaExprLen)SIZE_MAX) {
         return result;
     }
@@ -6819,7 +6838,7 @@ static bool petta_libpl_static_literal(
                     symbol_len(g_symbols, symbol)) ||
                 (index == 0 && (symbol == g_builtin_syms.equals ||
                                 symbol == g_builtin_syms.colon ||
-                                petta_semantics_form(symbol) == PETTA_FORM_CONS)))
+                                petta_semantics_table_form(symbol) == PETTA_FORM_CONS)))
                 return false;
             uint32_t slot = petta_libpl_atom_symbols_slot(cache, handle);
             item = cache->literal_ids[slot];
@@ -7447,7 +7466,7 @@ static bool petta_libpl_call_raising(
     }
 
     SymbolId head = atom_symbol_current_id(expression->expr.elems[0]);
-    PeTTaForm form = petta_semantics_form(head);
+    PeTTaForm form = petta_semantics_table_form(head);
     bool adapter_form =
         form == PETTA_FORM_IMPORT_PROLOG_FUNCTION ||
         form == PETTA_FORM_TRANSLATE_PREDICATE ||
@@ -7574,7 +7593,7 @@ static bool petta_libpl_call_raising(
         Atom *name = expression->expr.elems[1];
         PeTTaForm imported_form =
             name && name->kind == ATOM_SYMBOL
-            ? petta_semantics_form(atom_symbol_current_id(name))
+            ? petta_semantics_table_form(atom_symbol_current_id(name))
             : PETTA_FORM_NONE;
         bool native_form =
             name && name->kind == ATOM_SYMBOL &&

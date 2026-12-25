@@ -3,8 +3,6 @@
 ; HE-only native wrappers spelled as PeTTa calls.
 
 (: system:monotonic-ns (-> Number))
-(: system:cwd (-> String))
-(: system:runtime-root (-> String))
 (= (system:wall-time) (__cetta_lib_system_host wall-time))
 (= (system:wall-time-ns) (__cetta_lib_system_host wall-time-ns))
 (= (system:cpu-time-ns) (__cetta_lib_system_host cpu-time-ns))

@@ -55,8 +55,23 @@ int main(void) {
         assert(cetta_u64_index_find(&index, key, &value) && value == i);
         assert(!cetta_u64_index_find(&index, key ^ UINT64_C(0x80000000), &value));
     }
-    cetta_u64_index_free(&index);
+    /* A copy has the same entries and shares no storage: growing either one
+     * leaves the other as it was, and it outlives the original. */
+    CettaU64Index copy;
     uint32_t value;
+    assert(cetta_u64_index_copy(&copy, &index));
+    assert(cetta_u64_index_insert(&copy, UINT64_C(0x500000005), 7) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
+    assert(cetta_u64_index_insert(&copy, UINT64_C(0xa00000007), 8) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
+    assert(!cetta_u64_index_find(&index, UINT64_C(0x500000005), &value));
+    assert(!cetta_u64_index_find(&index, UINT64_C(0xa00000007), &value));
+    cetta_u64_index_free(&index);
+    for (uint32_t i = 0; i < sizeof(keys) / sizeof(*keys); i++)
+        assert(cetta_u64_index_find(&copy, keys[i], &value) && value == i);
+    for (uint32_t i = 0; i < 4096; i++)
+        assert(cetta_u64_index_find(&copy, ((uint64_t)(i + 10u) << 32) | (i % 17u), &value) &&
+               value == i);
+    cetta_u64_index_free(&copy);
+    assert(cetta_u64_index_copy(&copy, &index) && !cetta_u64_index_find(&copy, 0, &value));
     assert(!cetta_u64_index_find(&index, 0, &value));
     assert(cetta_u64_index_insert(&index, 0, UINT32_MAX) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
     assert(cetta_u64_index_find(&index, 0, &value) && value == UINT32_MAX);

@@ -150,14 +150,14 @@ typedef struct {
     size_t filter_count;
     /* When set, the template's applications headed by these variables
      * answer themselves where their values cannot be applied: each
-     * solution asks head_inert of each value, and a value that can be
-     * applied declines the run, which must then have made no effect: it
-     * collects, or its effects wait for the end. */
+     * solution asks head_inert of each value, read in head_space, and a
+     * value that can be applied declines the run, which must then have made
+     * no effect: it collects, or its effects wait for the end. */
     Atom *const *inert_heads;
     size_t inert_head_count;
-    bool (*head_inert)(void *context, const TermUniverse *universe,
+    bool (*head_inert)(Space *head_space, const TermUniverse *universe,
                        AtomId value);
-    void *head_inert_context;
+    Space *head_space;
     /* When set, the solutions answer once for each distinct instance of
      * this template over the patterns' variables, as unique-atom keeps one
      * element of each: a solution whose instance an earlier one made

@@ -15,7 +15,8 @@ import sys
 import tempfile
 import time
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import languages
+
 IN_MODIFY = 0x2
 
 
@@ -58,7 +59,8 @@ def main():
         return 0
     binary = os.path.abspath(sys.argv[1])
     failures, checked = [], 0
-    for dialect in DIALECTS:
+    dialects = languages(binary)
+    for dialect in dialects:
         with tempfile.TemporaryDirectory(prefix="fs-changed-") as directory:
             data = os.path.join(directory, "data")
             open(data, "w").close()
@@ -97,7 +99,7 @@ def main():
                     failures.append((dialect, what, answer))
     for dialect, what, answer in failures[:12]:
         print(f"MISMATCH {dialect} {what}\n  got {answer!r}")
-    print(f"fs-changed: {checked} cases in {len(DIALECTS)} dialects, {len(failures)} mismatches")
+    print(f"fs-changed: {checked} cases in {len(dialects)} dialects, {len(failures)} mismatches")
     return 1 if failures else 0
 
 

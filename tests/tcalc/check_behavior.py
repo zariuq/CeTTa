@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def main():
@@ -69,6 +69,8 @@ def main():
     turn = '(pair (point "Side" ("T")) (point "Side" ("H")))'
     assert turn in proof and '(pair (point "Side" ("H")) (point "Side" ("T")))' in back, (proof, back)
     assert '(head "Middle" 1)' in looping and looping.count("(head ") == 3, looping
+    refuses_calls(cetta, work / "bisimulation-call.metta", setup,
+                  "(gslt:check-transform-behavior stages (toss) (fixed) $record LNil 1000)", proof, '("Toss")')
     replay = work / "replay.metta"
     replay.write_text(setup + f'''
 !(gslt:check-transform-behavior stages (toss) (fixed) {proof} LNil 1000)
@@ -91,6 +93,105 @@ def main():
     check_growing(cetta, work, here)
     check_indexed(cetta, work, here)
     check_separation(cetta, work, here)
+    check_applied_sides(cetta, work, here)
+    check_result_parameters(cetta, work, here)
+
+
+def check_applied_sides(cetta, work, here):
+    """A side ?p[x] can have any constructor. It must not hide a path or a move."""
+    script = work / "applied-sides.metta"
+    script.write_text(f'''!(import! &self {json.dumps(str(here.parents[1] / "lib/tcalc_gslt_behavior.metta"))})
+(= (m $t) (stage {json.dumps(str(here / "applied_sides.module"))} $t))
+''' + r'''
+(= (alone $t) (probe (m $t) (via) (via)))
+(= (each $t 0) (some (alone $t)))
+(= (term $t $x) (at (m $t) "Proc" $x))
+(= (opened $t) (term $t ("Open" (y. ("Zero")) ("N"))))
+(= (apart $t $x) (gslt:separate-transform-stage (opened $t) (term $t $x) (alone $t) LNil 60000))
+(= (verify-at $t $x $keys) (gslt:check-transform-separation (opened $t) (term $t $x) (alone $t) (closed $keys) LNil 60000))
+(= (path $t $x $y) (gslt:probe-transform-stage (term $t $x) (term $t $y) (alone $t) LNil 60000))
+(= (compare $t) (gslt:compare-transform-stages (with-argument each $t) (term $t ("Zero")) (term $t ("One")) LNil (rounds 0 0 4000)))
+!(apart "Opens" ("Zero"))
+!(path "Opens" ("Open" (y. ("Zero")) ("N")) ("Zero"))
+!(verify-at "Opens" ("Zero") ((head "Open" 2)))
+!(verify-at "Opens" ("Zero") ((head invoke 2) (head "Open" 2)))
+!(apart "Equal" ("Zero"))
+!(path "Equal" ("Zero") ("One"))
+!(verify-at "Equal" ("One") ((head invoke 2) (head "Open" 2)))
+!(compare "Equal")
+!(apart "Wrapped" ("Zero"))
+!(verify-at "Wrapped" ("Zero") ((head "Hold" 1) (head "Open" 2)))
+!(compare "Wrapped")
+''')
+    (hidden, found, forged, named, equal, moved, across, differ,
+     kept, checked, same) = run(cetta, script).splitlines()[1:]
+    assert hidden == equal == "none", (hidden, equal)
+    assert found.startswith("(Ok (prove") and '(rewrite "Go"' in found, found
+    assert moved.startswith("(Ok (prove") and '"Beta"' in moved and '(rewrite "Go"' in moved, moved
+    assert all(x.startswith('(gslt:refused "the proposed invariant') for x in (forged, named, across)), (forged, named, across)
+    # Zero equals an opened term that can move, One does not.
+    assert differ == "(not-yet 1)", differ
+    assert kept == '(closed ((head "Hold" 1) (head "Open" 2)))' and checked == "(stage-path absent)", (kept, checked)
+    assert same.startswith("(found ") and "(by-head " in same, same
+    print("Rules and equations with an applied parameter as a side leave every constructor possible.")
+
+
+def check_result_parameters(cetta, work, here):
+    """A parameter that only a result names takes every value, and no other."""
+    script = work / "result-parameters.metta"
+    script.write_text(f'''!(import! &self {json.dumps(str(here.parents[1] / "lib/tcalc_gslt_family.metta"))})
+!(import! &self {json.dumps(str(here.parents[1] / "lib/tcalc_gslt_behavior.metta"))})
+(= (m $t) (stage {json.dumps(str(here / "result_parameters.module"))} $t))
+''' + r'''
+(= (alone $t) (probe (m $t) (via) (via)))
+(= (each $t 0) (some (alone $t)))
+(= (term $t $x) (at (m $t) "Proc" $x))
+(= (path $t $x $y) (gslt:probe-transform-stage (term $t $x) (term $t $y) (alone $t) LNil 60000))
+(= (can $t $x $y) (gslt:observe-transform-modal declared (term $t $x) (dia (is (point "Proc" $y))) LNil 24000))
+(= (must $t $x $y) (gslt:observe-transform-modal declared (term $t $x) (box (is (point "Proc" $y))) LNil 24000))
+(= (compare $t $x $y) (gslt:compare-transform-stages (with-argument each $t) (term $t $x) (term $t $y) LNil (rounds 0 0 8000)))
+(= (claim $t $x $y $why) (gslt:check-transform-behavior (with-argument each $t) (term $t $x) (term $t $y)
+     (found (probe-at 0 8000) (behavior (term $t $x) (term $t $y)) (alone $t) $why) LNil 60000))
+!(path "Guess" ("Hold" ("Zero")) ("One"))
+!(path "Guess" ("Hold" ("Zero")) ("Send" ((Free "Name") "z")))
+!(path "Guess" ("Run" ("Zero")) ("One"))
+!(can "Guess" ("Hold" ("Zero")) ("Send" ("M")))
+!(must "Guess" ("Hold" ("Zero")) ("Send" ("N")))
+!(compare "Guess" ("Hold" ("Zero")) ("Run" ("Zero")))
+!(claim "Guess" ("Hold" ("Zero")) ("Run" ("Zero"))
+   (bisimulation ((pair (point "Proc" ("Send" ((Free "Name") "n"))) (point "Proc" ("Send" ("N"))))
+                  (pair (point "Proc" ("Hold" ("Zero"))) (point "Proc" ("Run" ("Zero")))))))
+!(path "Never" ("Hold" ("Zero")) ("One"))
+!(compare "Never" ("Hold" ("Zero")) ("Run" ("Zero")))
+!(claim "Never" ("Hold" ("Zero")) ("Run" ("Zero")) (by-head (((head "Run" 1) (head "Hold" 1)))))
+!(path "Empty" ("Zero") ("One"))
+!(path "Empty" ("Of" ((Free "Void") "v")) ("One"))
+!(path "Empty" ("Zero") ("Of" ((Free "Void") "v")))
+!(path "Implicit" ("Zero") ("Hold" ("Both" ("One") ("Send" ("M")))))
+!(path "Equal" ("Zero") ("Both" ("Send" ("M")) ("Send" ("M"))))
+!(path "Equal" ("Zero") ("Both" ("Send" ("M")) ("Send" ("N"))))
+!(path "Function" ("Zero") ("New" (x. ("Both" ("Send" x) ("One")))))
+!(path "Constant" ("Zero") ("New" (x. ("One"))))
+!(path "Constant" ("Zero") ("New" (x. ("Send" x))))
+!(path "Closed" ("Zero") ("New" (x. ("One"))))
+!(path "Closed" ("Zero") ("New" (x. ("Send" x))))
+''')
+    (chosen, named, stuck, can, must, differ, points, never, unlike, heads, empty, given, supplied,
+     implicit, twice, unequal, function, constant, scoped, closed, escaped) = run(cetta, script).splitlines()[2:]
+    for line, value in ((chosen, '(inhabitant ("M"))'), (named, '(inhabitant ((Free "Name") "z"))'),
+                        (implicit, '(inhabitant ("Both" ("One") ("Send" ("M"))))'),
+                        (twice, '(inhabitant ("Send" ("M")))'), (constant, '(inhabitant (lam ("One")))'),
+                        (scoped, '(inhabitant (lam ("Send" ^0)))'), (closed, '(inhabitant ("One"))'),
+                        (supplied, '(inhabitant ((Free "Void") "v"))'), (function, "(inhabitant (lam ")):
+        assert line.startswith("(Ok (prove") and value in line, line
+    assert given.startswith("(Ok (prove") and '(rewrite "Take"' in given, given
+    assert stuck == "(stage-path absent)", stuck
+    assert can.startswith("(modal yes ") and must.startswith("(modal no ") and "(counterexample " in must, (can, must)
+    assert differ == unlike == "(not-yet 1)", (differ, unlike)
+    assert all(x.startswith("(gslt:refused ") for x in (points, heads)), (points, heads)
+    # The search cannot show that a sort is empty or that no value fits.
+    assert never == empty == unequal == escaped == "(stage-path pending)", (never, empty, unequal, escaped)
+    print("Parameters that only a result names take every value of their sort.")
 
 
 def check_separation(cetta, work, here):
@@ -137,6 +238,9 @@ def check_separation(cetta, work, here):
 !(gslt:check-transform-sequence extend-at (m "Growing") (start) (goal) {later} LNil 1000)
 ''')
     answers = run(cetta, script).splitlines()[1:]
+    refuses_calls(cetta, work / "separation-call.metta", prefix,
+                  '(gslt:check-transform-separation (s "Growing" "Start") (s "Growing" "Ready") (at-one "Growing") $record LNil 100)',
+                  one, '(head "Start" 1)')
     assert answers[:3] == ["(stage-path absent)"] * 3 and len(answers) == 8, answers
     assert all(x.startswith('(gslt:refused "the proposed invariant') for x in answers[3:7]), answers
     assert answers[7].startswith("(Ok (prove"), answers

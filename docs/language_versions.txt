@@ -41,7 +41,7 @@ Unversioned language names retain their existing defaults.
                  resolve from their source file, handle cycles, and expose
                  catchable loading failures independently of typed checking.
   petta --profile ai
-                 Corrected stable PeTTa with sealed sorts. A function's
+                 Extended PeTTa with sealed sorts. A function's
                  declaration types the answers of its calls, as a requirement
                  its result guard checks or its version proves, and never
                  an unevaluated application of it, which has its tuple type.
@@ -49,7 +49,8 @@ Unversioned language names retain their existing defaults.
                  over a sealed-closed sort may skip its cell test. A call
                  whose declared result has another head path than a required
                  type may be rejected without running it in the pure
-                 fragment. Every other rule is stable's.
+                 fragment. Every other rule is the extended profile's. The
+                 experiments of ai_experiments.txt are opt-in.
   petta@1.1.c    PeTTa's typed line with declarations as call specifications. The
                  version is its profile's name.  A typed call runs as it does
                  in the default version. Only a failed check is classified

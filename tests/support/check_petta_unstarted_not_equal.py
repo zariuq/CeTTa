@@ -14,8 +14,8 @@ here. The run as written must not start the engine: its peak memory stays
 within 2 MiB of the same program asking == instead (starting SWI costs about
 8 MiB). Single calls run first in a process of their own, as written and
 after the engine started, and must give the bridge's answer: those the native
-answer leaves to the bridge (a string the bridge reads only to its first NUL,
-a big integer, a free variable) and a != in a condition."""
+answer leaves to the bridge (a string with a NUL byte in it, a big integer, a
+free variable) and a != in a condition."""
 import os
 import subprocess
 import sys
@@ -40,7 +40,8 @@ VALUES = [
 
 # Single calls, with the bridge's answers.
 SINGLE = [
-    ('!(!= "a\\u0000b" "a\\u0000c")', "false"),
+    ('!(!= "a\\u0000b" "a\\u0000c")', "true"),
+    ('!(!= "a\\u0000b" "a\\u0000b")', "false"),
     ("!(!= 99999999999999999999 99999999999999999999)", "false"),
     ("!(!= 99999999999999999999 1)", "true"),
     ("!(!= $free a)", "true"),

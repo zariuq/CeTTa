@@ -331,7 +331,7 @@ def domain_images(binary, work):
             theory("Target", targets, equation), theory("Missing", dict(targets, Group="K"), equation),
             "  theory Source()", "}", "",
         ]))
-        probe = '!(collapse (car-atom (mapping steps "Missing")))'
+        probe = '!(collapse (let $answer (mapping steps "Missing") (car-atom $answer)))'
         src, dst, batch, answers = programs(binary, module, [probe])
         assert len(answers) == 3 and answers[-1] in ("(TransportPending)", "(gslt:refused)"), answers
         if not equation:

@@ -425,8 +425,6 @@
       ((step $s $t) (apply "step" (LCons $s (LCons $t LNil))))
       ((scoped $bs $ty $s $t) (apply "scoped" (LCons (bvar (gslt:length $bs)) (LCons $s (LCons $t LNil)))))
       ((allof $c $x $b) (apply "all" (LCons (fvar $c) (LCons (fvar $x) (LCons (gslt:premise-key $b) LNil))))))))
-(= (gslt:fvars LNil) LNil)
-(= (gslt:fvars (LCons $n $ns)) (LCons (fvar $n) (gslt:fvars $ns)))
 (= (gslt:names-pattern $names) (coll vec (gslt:fvars $names) none))
 ; a quantified premise: (quantified RESTS SITES CONTEXT PARAMETER BODY)
 (= (gslt:quantified-at $rests $sites $bound $parameter $body)

@@ -1,0 +1,23 @@
+-- Higher-order judgment witness supply fairness module:
+-- ready() requires discovering f = ^x. Wrap(Wrap(Wrap(x))) via late witness supply.
+Module LateJudgmentSupplyFairness {
+  Theory DeepFn() {
+    Types { Point; }
+    Terms {
+      A . |- "a" : Point;
+      B . |- "b" : Point;
+      Wrap . x:Point |- "wrap" x : Point;
+    }
+    Judgments {
+      agrees(Point -> Point, Point -> Point);
+      chosen(Point -> Point);
+      ready();
+    }
+    Inferences {
+      Self . f:Point -> Point |- agrees(^x.?f[x], ^y.?f[y]);
+      Select . |- chosen(^x."Wrap"("Wrap"("Wrap"(x))));
+      Use . f:Point -> Point | agrees(^x.?f[x], ^y.?f[y]), chosen(^z.?f[z]) |- ready();
+    }
+  }
+  theory DeepFn()
+}

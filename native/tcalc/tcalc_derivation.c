@@ -16,6 +16,7 @@ typedef struct {
 
 typedef struct {
     TcTerm sort, source, closed_source, closed_sort, sorts, suggestion;
+    TcTerm wanted, closed_wanted; /* what the step has to make, or zero */
     Preimages *preimages;
     uint32_t spelling; /* formal display names, independent of the closed call key */
     TcSortEntry *opened;
@@ -36,12 +37,12 @@ struct TcPremiseTable {
     size_t count, capacity, next, boundary;
     uint64_t answer_revision;
     bool with_premises[TC_EDGE_RELATIONS];
-    bool unresolved, has_paths, paired_equations;
+    bool unresolved, has_paths, paired_equations, asks_results;
     TcTermSupply *supply;
     size_t current;  /* requests can reallocate the demand array */
     bool *incoming; /* permitted orientations for this one equation request */
     bool seeking, collecting;
-    TcTerm suggestion;
+    TcTerm suggestion, wanted;
     size_t input_prefix;
     bool generating;
     TcTermMemo attempted; /* next inhabitant rank per closed telescope and domain */
@@ -127,6 +128,13 @@ TcTerm tc_private_name(TcTerms *terms) {
         if (!name || terms->live > live) return name;
     }
     return 0;
+}
+
+bool tc_is_private_name(const TcTerms *terms, TcTerm name) {
+    if (tc_kind(terms, name) != TC_SYMBOL) return false;
+    size_t length;
+    const char *bytes = tc_bytes(terms, name, &length);
+    return length == 1 + sizeof(uint64_t) && !bytes[0];
 }
 
 static bool uses_scope_name(const TcTerms *terms, TcTerm term, TcOpenScope scope) {
@@ -454,11 +462,11 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers) {
-    return tc_request_at(terms, table, sort, source, scope, relation, internal, TC_DECLARED_PLACES,
+    return tc_request_at(terms, table, sort, source, 0, scope, relation, internal, TC_DECLARED_PLACES,
                          tc_spelling(terms, source), request, answers);
 }
 
-TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
+TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source, TcTerm wanted,
                             TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                             TcPlaces places, uint32_t spelling, size_t *request, size_t *answers) {
     /* A request only sees answers already proved. A cycle without a
@@ -468,10 +476,13 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
     if (scope.count && !sorts) return TC_STORE_NO_MEMORY;
     TcTerm closed = close_scope(terms, source, scope);
     TcTerm closed_sort = close_scope(terms, sort, scope);
-    if (!closed || !closed_sort) return TC_STORE_NO_MEMORY;
+    if (!table->asks_results || relation != TC_STEP_EDGE) wanted = 0;
+    TcTerm closed_wanted = wanted ? close_scope(terms, wanted, scope) : 0;
+    if (!closed || !closed_sort || (wanted && !closed_wanted)) return TC_STORE_NO_MEMORY;
     for (size_t i = 0; i < table->count; ++i) {
         Demand *entry = &table->demand[i];
         if (entry->closed_source != closed || !tc_same_sort(terms, entry->closed_sort, closed_sort) || entry->sorts != sorts ||
+            entry->closed_wanted != closed_wanted ||
             entry->relation != relation || entry->internal != internal || entry->places != places) continue;
         *request = i;
         *answers = entry->answers;
@@ -493,6 +504,7 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
     *answers = 0;
     if (relation >= TC_EDGE_RELATIONS) table->has_paths = true;
     table->demand[*request] = (Demand){.sort = sort, .source = source, .closed_source = closed, .closed_sort = closed_sort,
+                                     .wanted = wanted, .closed_wanted = closed_wanted,
                                      .sorts = sorts, .opened = opened, .openings = scope.count,
                                      .relation = relation, .internal = internal, .places = places,
                                      .spelling = tc_spelling_parameters(terms, source, spelling)};
@@ -530,6 +542,8 @@ TcDecision tc_suggest_endpoint(TcTerms *terms, TcPremiseTable *table, size_t i,
 }
 
 TcTerm tc_suggested_endpoint(const TcPremiseTable *table) { return table->suggestion; }
+TcTerm tc_wanted_result(const TcPremiseTable *table) { return table->wanted; }
+bool tc_asks_results(const TcPremiseTable *table) { return table->asks_results; }
 
 /* Enumerate the domain in the caller's scope. A declared but unused
  * parameter needs one witness. A missing witness in a finite prefix
@@ -667,10 +681,32 @@ static bool paired_equation(const ProgramView *program, size_t i) {
     return i > 0 && opposite_equation(program, rule, program->rule[i - 1]);
 }
 
-TcPremiseTable *tc_premise_table_new(const ProgramView *program) {
+bool tc_occurs(const TcTerms *terms, TcTerm part, TcTerm term) {
+    if (part == term) return true;
+    for (uint32_t i = 0; i < tc_length(terms, term); ++i)
+        if (tc_occurs(terms, part, tc_item(terms, term, i))) return true;
+    return false;
+}
+
+/* A premise asks for a value, and the rule makes a term with it. */
+static bool asks_result(const TcTerms *terms, const ProgramView *program, TcStoredRule rule) {
+    if (!rule.contextual || rule.direction != TC_REWRITE || rule.takes != 1 || rule.makes != 1 ||
+        rule.tells || rule.check_count) return false;
+    const TcTerm *term = program->term + rule.terms;
+    for (uint32_t i = 1; i <= rule.reads; ++i)
+        if (tc_form_head(terms, term[i], "inhabited") && tc_length(terms, term[i]) == 3 &&
+            tc_kind(terms, tc_item(terms, term[i], 2)) == TC_LOCAL &&
+            tc_occurs(terms, tc_item(terms, term[i], 2), term[1 + rule.reads])) return true;
+    return false;
+}
+
+TcPremiseTable *tc_premise_table_new(const TcTerms *terms, const ProgramView *program) {
     TcPremiseTable *table = calloc(1, sizeof(*table));
     if (!table) return NULL;
     table->paired_equations = program->equations;
+    /* Between equal terms the step can start and end elsewhere. */
+    for (size_t i = 0; !program->equations && !table->asks_results && i < program->rules; ++i)
+        table->asks_results = asks_result(terms, program, program->rule[i]);
     for (size_t i = 0; i < program->rules; ++i) {
         TcStoredRule rule = program->rule[i];
         if (table->paired_equations && rule.direction != TC_REWRITE && !paired_equation(program, i))
@@ -866,6 +902,7 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     table->generating = false;
     table->input_prefix = request.input_prefix;
     table->suggestion = request.input_prefix ? 0 : request.suggestion;
+    table->wanted = request.wanted;
     TcTerm input = request.source, type = request.sort;
     TcOpenScope scope = {request.opened, request.openings};
     TcDecision status = tc_formed_in(terms, program, input, type, scope, remaining);
@@ -982,10 +1019,10 @@ TcContextMoves *tc_derive_moves(TcTerms *terms, const ProgramView *program,
     result->witness = witness;
     if (!sort) sort = tc_formation_sort(terms, program, source, NULL, 0);
     if (!sort) { result->status = TC_DECIDED_INTERRUPTED; return result; }
-    TcPremiseTable *table = tc_premise_table_new(program);
+    TcPremiseTable *table = tc_premise_table_new(terms, program);
     size_t root, count;
     uint32_t spelling = source == program->displayed ? program->spelling : tc_spelling(terms, source);
-    if (!table || tc_request_at(terms, table, sort, source, (TcOpenScope){0}, relation, how->internal,
+    if (!table || tc_request_at(terms, table, sort, source, 0, (TcOpenScope){0}, relation, how->internal,
                                 TC_DECLARED_PLACES, spelling, &root, &count) != TC_STORE_READY) {
         tc_premise_table_free(table);
         result->status = TC_DECIDED_NO_MEMORY;

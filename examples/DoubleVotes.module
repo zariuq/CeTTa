@@ -1,0 +1,56 @@
+-- Double-vote detection using value apartness (x /= y).
+-- A block whose transactions form a bag, deduplicated set, unital associative-
+-- commutative sum, or alpha-equivalent binder script denotes one value no
+-- matter how it is written. Two spellings of the same block must not trigger
+-- Slash; two genuinely distinct blocks must.
+-- Wrong variants:
+--   1. UnguardedSlash omits [Block] b1 /= b2 and slashes identical blocks.
+--   2. VecBlock models transactions as an ordered list, so reordering counts
+--      as two distinct blocks.
+--   3. A theory map that merges PayBob into PayAlice breaks [Block] b1 /= b2
+--      and is refused by the map checker.
+Module DoubleVotes {
+  Theory Blocks() {
+    Types { Tx; Block; Voter; Audit; }
+    Terms {
+      PayAlice . |- "pay-alice" : Tx;
+      PayBob . |- "pay-bob" : Tx;
+      PayCarol . |- "pay-carol" : Tx;
+      NoOp . |- "noop" : Tx;
+      TxSum . txs:HashBag(Tx) |- "(" txs sep("+") ")" : Tx ![bare, flatten, unit "NoOp"];
+      BagBlock . txs:HashBag(Tx) |- "block{" txs sep(",") "}" : Block;
+      SetBlock . txs:HashSet(Tx) |- "setblock{" txs sep(",") "}" : Block;
+      VecBlock . txs:Vec(Tx) |- "listblock[" txs sep(",") "]" : Block;
+      SingleBlock . t:Tx |- "single(" t ")" : Block;
+      ScriptBlock . ^x.body:[Tx -> Block] |- "script" x "." body : Block;
+      Alice . |- "alice" : Voter;
+      Bob . |- "bob" : Voter;
+      Check . v:Voter, b1:Block, b2:Block |- "audit" v "votes" b1 "and" b2 : Audit;
+      Slashed . v:Voter |- "slash" v : Audit;
+      Clear . v:Voter |- "clear" v : Audit;
+    }
+    Judgments { equivocated(Block, Block); }
+  }
+  Theory ValueDoubleVote() {
+    Blocks()
+    Inferences {
+      equivocated ::= _ "differs-from" _;
+      ByValue . b1:Block, b2:Block | [Block] b1 /= b2 |- b1 differs-from b2;
+    }
+    Rewrites {
+      Slash . v:Voter, b1:Block, b2:Block | equivocated(b1, b2)
+        |- audit v votes b1 and b2 ~> slash v;
+      SameBlock . v:Voter, b:Block
+        |- audit v votes b and b ~> clear v;
+    }
+  }
+  -- Wrong variant: drops the value-apartness guard and slashes any pair of votes.
+  Theory UnguardedSlash() {
+    Blocks()
+    Rewrites {
+      BlindSlash . v:Voter, b1:Block, b2:Block
+        |- audit v votes b1 and b2 ~> slash v;
+    }
+  }
+  theory ValueDoubleVote()
+}

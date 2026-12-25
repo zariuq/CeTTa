@@ -24,7 +24,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-DIALECTS = ("he", "petta", "prime")
+from engine_features import languages
 
 
 def run_cetta(binary: Path, dialect: str, code: str) -> subprocess.CompletedProcess[str]:
@@ -156,7 +156,7 @@ def main() -> int:
         (dest / "loopA").symlink_to(dest / "loopB")
         (dest / "loopB").symlink_to(dest / "loopA")
 
-        for dialect in DIALECTS:
+        for dialect in languages(binary):
             # A. Read PAX gz, check members, extract binary NUL file (streaming + rewind), check dir -> tar:no-data
             out_bin = d / f"extracted_{dialect}.bin"
             out_archive = d / f"cetta_packed_{dialect}.tar.gz"

@@ -1208,6 +1208,36 @@ static bool read_rule_sorts(Reader *r, TcTerms *terms, const Form *form, Scope *
 
 static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
                                uint64_t depth, uint32_t captures, uint32_t locals,
+                               bool *private_bindings);
+
+/* (when P ...) says several things about one member. A variable that one
+ * premise brings in is available to the premises after it. */
+static TcTerm prepare_member_premises(Reader *r, TcTerms *terms, const Form *form, TcTerm list,
+                                      uint64_t depth, uint32_t captures, uint32_t locals,
+                                      bool *private_bindings) {
+    uint32_t count = tc_length(terms, list);
+    if (count < 2) {
+        fail(r, form->line, form->column, "when needs a premise about the member");
+        return 0;
+    }
+    TcTerm *fields = malloc(count * sizeof(*fields));
+    if (!fields) { no_memory(r); return 0; }
+    fields[0] = tc_item(terms, list, 0);
+    TcTerm result = 0;
+    for (uint32_t i = 1; i < count; ++i) {
+        fields[i] = prepare_premise(r, terms, form, tc_item(terms, list, i), depth, captures, locals, private_bindings);
+        if (!fields[i]) goto done;
+        while (captures < locals && !premise_term_in_scope(terms, fields[i], depth, captures)) ++captures;
+    }
+    result = count == 2 ? fields[1] : tc_expression(terms, fields, count);
+    if (!result) no_memory(r);
+done:
+    free(fields);
+    return result;
+}
+
+static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
+                               uint64_t depth, uint32_t captures, uint32_t locals,
                                bool *private_bindings) {
     uint32_t length = tc_length(terms, term);
     TcTerm annotation = length > 1 ? tc_item(terms, term, 1) : 0;
@@ -1242,14 +1272,17 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         return 0;
     }
     bool fresh = length == 4 && tc_form_head(terms, term, "fresh");
-    if (fresh || (length == 2 && tc_form_head(terms, term, "inhabited"))) {
-        if (!premise_term_in_scope(terms, term, depth, captures)) {
+    if (fresh || ((length == 2 || length == 3) && tc_form_head(terms, term, "inhabited"))) {
+        /* (inhabited SORT TERM) offers the values of the sort. Its term
+         * can introduce variables of the rule. */
+        if (!premise_term_in_scope(terms, annotation, depth, captures) ||
+            !premise_term_in_scope(terms, term, depth, fresh ? captures : locals)) {
             fail(r, form->line, form->column, fresh ?
                 "freshness reads an available name and subject at a declared sort" :
                 "an inhabitant requires a sort in the current scope");
             return 0;
         }
-        TcTerm head = tc_item(terms, term, 0), name = fresh ? tc_item(terms, term, 2) : 0;
+        TcTerm head = tc_item(terms, term, 0), name = length > 2 ? tc_item(terms, term, 2) : 0;
         if (fresh && tc_form_head(terms, name, "literal-name") && tc_length(terms, name) == 2) {
             name = tc_item(terms, name, 1);
             TcKind kind = tc_kind(terms, name);
@@ -1302,7 +1335,8 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "write consecutive local binders in a single scope");
         return 0;
     }
-    body = prepare_premise(r, terms, form, body, depth + binders, captures, locals, private_bindings);
+    body = (each && tc_form_head(terms, body, "when") ? prepare_member_premises : prepare_premise)
+        (r, terms, form, body, depth + binders, captures, locals, private_bindings);
     if (!body) return 0;
     for (uint32_t i = 0; i < binders && body; ++i)
         body = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);

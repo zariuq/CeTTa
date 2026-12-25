@@ -15,6 +15,7 @@ typedef struct StateCellPressureWatch StateCellPressureWatch;
 
 struct StateCellImage {
     _Atomic uint64_t references;
+    uint64_t number;
     Arena syntax;
     Atom *value;
     Atom *content_type;
@@ -700,6 +701,8 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
     if (!image)
         return NULL;
     atomic_init(&image->references, 1u);
+    static _Atomic uint64_t numbers;
+    image->number = atomic_fetch_add_explicit(&numbers, 1u, memory_order_relaxed) + 1u;
     arena_init_detached(&image->syntax);
     arena_set_block_growth(&image->syntax, 256u);
     /* Syntax interning identifies an evaluated value with its unmarked code,
@@ -752,6 +755,10 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
         peak_image_bytes = total;
     pthread_mutex_unlock(&registry_mutex);
     return image;
+}
+
+uint64_t state_cell_image_number(const StateCellImage *image) {
+    return image ? image->number : 0u;
 }
 
 size_t state_cell_image_bytes(const StateCellImage *image) {

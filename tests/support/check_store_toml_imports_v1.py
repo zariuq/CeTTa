@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from engine_features import languages
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -16,7 +18,7 @@ def main():
     checks = 0
     with tempfile.TemporaryDirectory(prefix="store-toml-imports-") as directory:
         source = Path(directory) / "case.metta"
-        for language in ("petta", "he", "prime"):
+        for language in languages(binary):
             def imports(names):
                 return "\n".join("!(import! &self %s)" %
                                  ("(library %s)" % name if language == "petta" else name)

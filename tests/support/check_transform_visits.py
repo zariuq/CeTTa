@@ -40,6 +40,7 @@ READS = """!(bind! &dest (new-space))
 (= (grade 8) (== (get-state &clock) 0))
 (= (aside $x) (let $_ (change-state! &other 1) $x))
 (= (consume $x) (let $_ (change-state! &clock 1) $x))
+; A state that holds again what an answer read from it is no reason against it.
 (= (restore $x) (let $_ (change-state! &clock 1) (let $_ (change-state! &clock 0) $x)))
 !(aside-results (collapse (transform &s (let True (grade $x)) (aside $x))))
 !(written-back (collapse (transform &s (let True (grade $x)) (restore $x))))
@@ -161,10 +162,16 @@ def check_service_effects(binary, lang):
 !(add-atom &w (allow b))
 (= (replace $v) (let $_ (remove-atom &w (allow b)) (let $_ (add-atom &w (allow b)) $v)))
 !(kept (collapse (transform &s (let $k (match &w (allow $k) $k)) (replace $k))))
+(= (exchange $v) (let $_ (remove-atom &w (allow b)) (let $_ (add-atom &w (allow c)) $v)))
+!(exchanged (collapse (transform &s (let $k (match &w (allow $k) $k)) (exchange $k))))
 !(fresh (collapse (transform &s (let $k (match &w (allow $k) $k)) $k)))"""
     trace = run(binary, lang, copies).splitlines()
     assert "(taken ((done 1) (done 1)))" in trace and "(left ())" in trace, trace
-    assert "(kept (a))" in trace and "(fresh (a b))" in trace, trace
+    # The first firing writes b anew: the question still gives b, so the second
+    # answer stands. Once c is there instead, b is refused and c does not take
+    # its place.
+    assert "(kept (a b))" in trace and "(exchanged (a))" in trace, trace
+    assert "(fresh (a c))" in trace, trace
 
     world = """!(bind! &w (new-space))
 !(add-atom &w (door))
@@ -214,7 +221,7 @@ def plain(binary):
                 assert row in trace.splitlines(), (lang, depth, trace)
         trace = run(binary, lang, READS)
         for row in ["(wins (1))", "(fresh (1))", "(choices (red green))", "(aside-results (7 8))",
-                    "(written-back (7))", "(observed (7))", "(stale ())", "(retained (here))",
+                    "(written-back (7 8))", "(observed (7))", "(stale ())", "(retained (here))",
                     "(private-use ((got 7)))", "(stale-empty ())", "(still-held (here))"]:
             assert row in trace.splitlines(), (lang, row, trace)
         authority = run(binary, lang, AUTHORITY)

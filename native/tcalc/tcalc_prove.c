@@ -3,6 +3,7 @@
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
+#include "tcalc_lists.generated.h"
 #include "tcalc_scoped.h"
 #include "tcalc_term_memo.h"
 
@@ -540,13 +541,14 @@ static TcDecision replay_goal(TcTerms *terms, const ProgramView *program, const 
             }
             continue;
         }
+        bool member = frame->each && tc_form_head(terms, frame->each, "each-proof");
         ReplayFrame *child = replay_push(&stack, &count, &capacity);
         if (!child) { status = TC_DECIDED_NO_MEMORY; break; }
         child->internal = local.internal;
         if (local.internal == TC_INTERNAL_PRESENTED && tc_form_head(terms, claim, "listed") &&
             tc_length(terms, claim) == 3 && tc_form_head(terms, tc_item(terms, claim, 1), "positions"))
             *child = (ReplayFrame){.claim = claim, .each = claim, .premise = 2, .internal = local.internal};
-        else if (tc_form_head(terms, claim, "each-proof") ||
+        else if (tc_form_head(terms, claim, "each-proof") || (member && tc_form_head(terms, claim, "premises")) ||
             (local.internal == TC_INTERNAL_EQUATIONAL && tc_form_head(terms, claim, "presented-fact")))
             *child = (ReplayFrame){.claim = claim, .each = claim, .premise = 1, .internal = local.internal};
         else status = replay_child(terms, program, &local, claim, child, reading != NULL, remaining);
@@ -815,21 +817,21 @@ static TcDecision read_firings(TcTerms *terms, const TcPremiseTable *table, Proo
 static TcDecision ask_firings(TcTerms *terms, const ProgramView *program, TcGoal goal, TcOpenScope scope,
                                TcInternalPolicy internal,
                                ProofSearch *search, TcPremiseTable *table, size_t visible) {
+    TcTerm target = goal.target ? goal.target : search->requested;
     while (search->asked < visible) {
         ProofNode *node = &search->nodes[search->asked++];
         size_t count;
         TcTerm sort = node->sort;
         if (goal.step && node->phase == BEFORE_REWRITE &&
-            tc_request_at(terms, table, sort, node->value, scope, TC_STEP_EDGE, internal,
+            tc_request_at(terms, table, sort, node->value, goal.path ? 0 : target, scope, TC_STEP_EDGE, internal,
                           goal.places, node->spelling, &node->request[TC_STEP_EDGE], &count) != TC_STORE_READY)
             return TC_DECIDED_NO_MEMORY;
         if (program->equations &&
-            tc_request_at(terms, table, sort, node->value, scope, TC_EQUATION_EDGE, internal,
+            tc_request_at(terms, table, sort, node->value, 0, scope, TC_EQUATION_EDGE, internal,
                           TC_DECLARED_PLACES, node->spelling, &node->request[TC_EQUATION_EDGE], &count) != TC_STORE_READY)
             return TC_DECIDED_NO_MEMORY;
         if (program->equations && node->phase == answer_phase(goal) &&
             tc_same_sort(terms, sort, goal.target_sort)) {
-            TcTerm target = goal.target ? goal.target : search->requested;
             TcDecision offer = tc_suggest_endpoint(terms, table, node->request[TC_EQUATION_EDGE], scope, target);
             if (offer != TC_DECIDED_ADMITTED) return offer;
         }
@@ -1171,7 +1173,7 @@ static TcDecision search_frontier(TcTerms *terms, const ProgramView *program, co
                                    ProofJoin *join, uint64_t *remaining) {
     TcPremiseRound round = seed_frontier(terms, program, how->internal, goal, search, join, remaining);
     if (!round.ready) return round.status;
-    TcPremiseTable *table = tc_premise_table_new(program);
+    TcPremiseTable *table = tc_premise_table_new(terms, program);
     if (!table) return TC_DECIDED_NO_MEMORY;
     do {
         round = search_round(terms, program, how, goal, scope, search, table, false, join, remaining);
@@ -1188,14 +1190,10 @@ TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal
         return TC_DECIDED_INTERRUPTED;
     TcDecision status = normal_presentation(terms, program, &goal->source, goal->sort, scope,
                                            &goal->source_names, remaining);
-    /* A rigid splice cannot be normalized to a concrete sequence.
-     * Only reflexivity can use the typed open expression directly.
-     * No matcher may select the splice as if it were a member. */
-    if (status == TC_DECIDED_DECLINED && program->proof_assumptions)
-        return tc_open_reflexivity(terms, program, *goal, scope, remaining);
-    if (status != TC_DECIDED_ADMITTED || !goal->target) return status;
-    return normal_presentation(terms, program, &goal->target, goal->target_sort, scope,
-                               &goal->target_names, remaining);
+    if (status == TC_DECIDED_ADMITTED && goal->target)
+        status = normal_presentation(terms, program, &goal->target, goal->target_sort, scope,
+                                     &goal->target_names, remaining);
+    return status;
 }
 
 bool tc_decode_proof_goal(const TcTerms *terms, TcTerm proof, TcGoal *goal) {
@@ -1258,12 +1256,48 @@ struct TcProofCursor {
     ProofJoin join;
     TcPremiseTable *table;
     size_t returned;
-    bool ready;
+    TcTerm unknown;         /* the free atoms of the question, if one of them stands for a collection */
+    TcProofCursor *value;   /* the question at one value of these collections */
+    uint32_t members, most; /* of each collection, now and at last */
+    bool ready, answered;
     TcDecision status;
 };
 
+/* A free atom of a question can stand for a collection, or for a
+ * function to collections. Then nothing is known about its members.
+ * Gives the sort of the collection and the number of arguments. */
+static TcTerm unknown_collection(TcTerms *terms, const ProgramView *program, TcTerm atom, uint32_t *arguments) {
+    if (!tc_unknown_value(terms, program, atom)) return 0;
+    TcTerm sort = tc_item(terms, tc_item(terms, atom, 0), 1), domain, range;
+    TcBinder *binder = NULL;
+    for (*arguments = 0; tc_function_scope(terms, &binder, sort, 0, &domain, &range) == TC_DECIDED_ADMITTED; ++*arguments)
+        sort = range;
+    tc_binder_free(binder);
+    if (tc_builtin_collection_kind(terms, sort)) return sort;
+    for (size_t i = 0; i < program->collections; ++i)
+        if (program->collection[i].rest == sort) return sort;
+    return 0;
+}
+
+/* A question without parameters does not pay for this look at its atoms.
+ * It takes one visit to each of its subterms, as the reading does. */
+static TcDecision unknown_collections(TcProofCursor *cursor, uint64_t *remaining) {
+    ProgramView question = {.proof_assumptions = cursor->program.proof_assumptions,
+                            .question_input = cursor->written.source, .question_output = cursor->written.target};
+    TcTerm atoms;
+    uint32_t arguments;
+    uint64_t unpaid = UINT64_MAX;
+    TcDecision status = tc_question_atoms(cursor->terms, &question, 0, &atoms,
+                                          question.proof_assumptions ? remaining : &unpaid);
+    for (uint32_t i = 0; status == TC_DECIDED_ADMITTED && atoms && i < tc_length(cursor->terms, atoms); ++i)
+        if (unknown_collection(cursor->terms, &cursor->program, tc_item(cursor->terms, atoms, i), &arguments))
+            cursor->unknown = atoms;
+    return status;
+}
+
 void tc_proof_cursor_free(TcProofCursor *cursor) {
     if (!cursor) return;
+    tc_proof_cursor_free(cursor->value);
     tc_premise_table_free(cursor->table);
     proof_free(&cursor->search);
     free(cursor->caller);
@@ -1290,6 +1324,8 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
     TcDecision status = reopen_goal(terms, &goal, caller, &cursor->opened);
     cursor->written = goal;
     TcOpenScope scope = {cursor->opened, cursor->names};
+    cursor->join = (ProofJoin){SIZE_MAX, SIZE_MAX};
+    if (status == TC_DECIDED_ADMITTED) status = unknown_collections(cursor, remaining);
     if (status == TC_DECIDED_ADMITTED) status = tc_form_goal(terms, &cursor->program, &goal, scope, remaining);
     if (status == TC_DECIDED_ADMITTED && caller.count) {
         cursor->caller = malloc(caller.count * sizeof(*cursor->caller));
@@ -1305,10 +1341,11 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
         }
         TcPremiseRound seed = seed_frontier(terms, program, how->internal, goal,
                                            &cursor->search, &cursor->join, remaining);
-        status = seed.status;
+        cursor->status = status = seed.status;
+        if (status == TC_DECIDED_DECLINED && cursor->unknown) status = TC_DECIDED_ADMITTED;
         cursor->ready = seed.ready;
         if (seed.ready) {
-            cursor->table = tc_premise_table_new(&cursor->program);
+            cursor->table = tc_premise_table_new(terms, &cursor->program);
             if (!cursor->table) status = TC_DECIDED_NO_MEMORY;
         }
     }
@@ -1340,6 +1377,132 @@ static ProofJoin next_result(TcProofCursor *cursor) {
     return (ProofJoin){SIZE_MAX, SIZE_MAX};
 }
 
+/* A member that occurs nowhere else. In a collection of collections it
+ * is one that has such a member. */
+static TcTerm new_member(TcTerms *terms, const ProgramView *program, TcTerm sort) {
+    TcTerm inner = tc_element_sort(terms, program, sort);
+    if (inner) {
+        TcTerm items[] = {sort, new_member(terms, program, inner)};
+        return items[1] ? tc_expression(terms, items, 2) : 0;
+    }
+    TcTerm tag[] = {tc_symbol(terms, "Free", 4), sort};
+    TcTerm atom[] = {tc_expression(terms, tag, 2), tc_private_name(terms)};
+    return atom[0] && atom[1] ? tc_expression(terms, atom, 2) : 0;
+}
+
+static TcTerm new_collection(TcTerms *terms, const ProgramView *program, TcTerm sort, uint32_t members,
+                             uint32_t arguments) {
+    TcTerm *items = calloc((size_t)members + 1, sizeof(*items));
+    if (!items) return 0;
+    items[0] = sort;
+    TcTerm element = tc_element_sort(terms, program, sort), value = 0;
+    bool made = element || !members;
+    for (uint32_t i = 1; made && i <= members; ++i) made = (items[i] = new_member(terms, program, element)) != 0;
+    if (made) value = tc_expression(terms, items, members + 1);
+    free(items);
+    for (; value && arguments; --arguments) value = tc_binding_form(terms, TC_BINDER_LAMBDA, &value, 1);
+    return value;
+}
+
+/* The largest number of members in a collection of the rules. */
+static uint32_t most_members(const TcTerms *terms, const ProgramView *program) {
+    uint32_t *stack = NULL, most = 0;
+    size_t depth = 0, capacity = 0;
+    TcTermMemo seen = {0};
+    bool kept = true;
+    for (size_t i = 0; kept && i < program->terms; ++i)
+        kept = !program->term[i] || tc_push_u32(realloc, &stack, &depth, &capacity, program->term[i]);
+    while (kept && depth) {
+        TcTerm term = stack[--depth];
+        if (tc_kind(terms, term) != TC_EXPRESSION || !tc_length(terms, term) || tc_memo_get(&seen, term)) continue;
+        kept = tc_memo_put(&seen, term, term);
+        uint32_t width = tc_length(terms, term);
+        TcTerm head = tc_item(terms, term, 0);
+        if (width - 1 > most && (tc_builtin_collection_kind(terms, head) ||
+                                 tc_collection_law(program->collection, program->collections, head))) most = width - 1;
+        for (uint32_t i = 0; kept && i < width; ++i)
+            kept = tc_push_u32(realloc, &stack, &depth, &capacity, tc_item(terms, term, i));
+    }
+    free(stack);
+    free(seen.slots);
+    return most;
+}
+
+/* The same question about unknown collections of the given size, with new
+ * members. A question that cannot be formed there tells nothing. */
+static TcDecision open_at_value(TcProofCursor *cursor, uint64_t *remaining) {
+    TcTerms *terms = cursor->terms;
+    TcOpenScope scope = {cursor->opened, cursor->names};
+    TcGoal goal = cursor->written;
+    if (!goal.target_sort) goal.target_sort = goal.sort;
+    TcTerm premises = cursor->program.proof_assumptions;
+    TcTerm fields[] = {tc_symbol(terms, "arguments", 9), goal.sort, goal.target_sort, goal.source, goal.target,
+                       premises};
+    TcTerm question = tc_expression(terms, fields, premises ? 6 : 5);
+    TcBinder *binder = tc_binder_new(terms);
+    for (uint32_t i = 0; binder && question && i < tc_length(terms, cursor->unknown); ++i) {
+        uint32_t arguments;
+        TcTerm atom = tc_item(terms, cursor->unknown, i);
+        TcTerm sort = unknown_collection(terms, &cursor->program, atom, &arguments);
+        if (!sort) continue;
+        TcTerm value = new_collection(terms, &cursor->program, sort, cursor->members, arguments);
+        TcTerm function = value ? tc_binder_abstract(terms, atom, question) : 0;
+        question = function ? tc_binder_substitute(binder, tc_item(terms, function, 1), value) : 0;
+    }
+    tc_binder_free(binder);
+    if (!binder || !question) return TC_DECIDED_NO_MEMORY;
+    if (tc_has_binding(terms, question)) {
+        uint32_t unknowns = 0;
+        TcScopedVerdict reduced = tc_scoped_request(terms, TC_SCOPED_NORMALIZE, question, 0, 0,
+                                                    &question, &unknowns, remaining);
+        if (reduced == TC_SCOPED_NO_MEMORY) return TC_DECIDED_NO_MEMORY;
+        if (reduced != TC_SCOPED_ADMITTED) return TC_DECIDED_INTERRUPTED;
+    }
+    TcDecision status = tc_normalize_value(terms, question, true, &cursor->program, &question, remaining);
+    if (status == TC_DECIDED_DECLINED) return TC_DECIDED_INTERRUPTED;
+    if (status != TC_DECIDED_ADMITTED) return status;
+    ProgramView program = cursor->program;
+    if (premises) program.proof_assumptions = tc_item(terms, question, 5);
+    goal = (TcGoal){.sort = tc_item(terms, question, 1), .target_sort = tc_item(terms, question, 2),
+                    .source = tc_item(terms, question, 3), .target = tc_item(terms, question, 4),
+                    .step = goal.step, .path = goal.path, .places = goal.places};
+    program.question_input = goal.source;
+    program.question_output = goal.target;
+    TcGoal formed = goal;
+    status = tc_form_goal(terms, &program, &formed, scope, remaining);
+    if (status == TC_DECIDED_DECLINED) return TC_DECIDED_INTERRUPTED;
+    if (status != TC_DECIDED_ADMITTED) return status;
+    return tc_proof_cursor_open(terms, &program, cursor->how, goal, scope, remaining, &cursor->value);
+}
+
+/* A schematic question asks for every value of its parameters, so one
+ * value without a proof refutes it. The proof of an open term has an
+ * instance at each value of its names as well. Ask at a few sizes of the
+ * unknown collections, up to one more than any rule writes. The question
+ * stays unfinished if none of these values refutes it. */
+static TcProofAnswer ask_at_values(TcProofCursor *cursor, uint64_t *remaining) {
+    if (!cursor->most) cursor->most = most_members(cursor->terms, &cursor->program) + 1;
+    while (*remaining && cursor->members <= cursor->most) {
+        TcProofAnswer answer = {0};
+        if (cursor->value) answer = tc_proof_cursor_next(cursor->value, remaining);
+        else {
+            answer.status = open_at_value(cursor, remaining);
+            answer.more = answer.status == TC_DECIDED_ADMITTED;
+        }
+        if (!answer.claim && answer.more) continue;
+        if (!answer.claim && answer.status == TC_DECIDED_INTERRUPTED && !*remaining) break;
+        if (!answer.claim && answer.status != TC_DECIDED_INTERRUPTED) {
+            if (answer.status == TC_DECIDED_ADMITTED || answer.status == TC_DECIDED_DECLINED)
+                answer.status = tc_goal_listing(cursor->written) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+            return answer;
+        }
+        tc_proof_cursor_free(cursor->value);
+        cursor->value = NULL;
+        ++cursor->members;
+    }
+    return (TcProofAnswer){.status = TC_DECIDED_INTERRUPTED, .more = cursor->members <= cursor->most};
+}
+
 TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining) {
     TcTerms *terms = cursor->terms;
     TcOpenScope scope = {cursor->opened, cursor->names};
@@ -1352,9 +1515,16 @@ TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining) {
                         round.status == TC_DECIDED_INTERRUPTED && !*remaining;
         join = next_result(cursor);
     }
-    if (join.source == SIZE_MAX)
-        return (TcProofAnswer){.status = cursor->ready && !*remaining ? TC_DECIDED_INTERRUPTED : cursor->status,
-                               .more = cursor->ready};
+    if (join.source == SIZE_MAX) {
+        TcDecision status = cursor->ready && !*remaining ? TC_DECIDED_INTERRUPTED : cursor->status;
+        if (cursor->unknown && !cursor->ready && (status == TC_DECIDED_ADMITTED || status == TC_DECIDED_DECLINED ||
+                                                  status == TC_DECIDED_INTERRUPTED)) {
+            if (cursor->written.target && !cursor->answered) return ask_at_values(cursor, remaining);
+            status = TC_DECIDED_INTERRUPTED;
+        }
+        return (TcProofAnswer){.status = status, .more = cursor->ready};
+    }
+    cursor->answered = true;
     TcGoal goal = cursor->written;
     if (!goal.target) {
         const ProofNode *end = &cursor->search.nodes[join.source];
@@ -1485,13 +1655,10 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
         program.question_output = goal->target;
     }
     TcTerm atoms = 0;
-    TcFormationTable facts = {.count = terms->nodes, .question = &program, .atoms = &atoms};
-    facts.sort = calloc(facts.count, sizeof(*facts.sort));
-    if (!facts.sort) return TC_DECIDED_NO_MEMORY;
+    TcTermMemo sorts = {0};
+    TcFormationTable facts = {.sort = &sorts, .count = terms->nodes, .question = &program, .atoms = &atoms};
     program.formed = &facts;
-    uint8_t *plain = program.collections ? NULL : tc_carrier_free_terms(terms);
-    program.carrier_free = plain;
-    program.carrier_free_count = plain ? terms->nodes : 0;
+    program.items_before = terms->items;
     TcDecision status = tc_form_goal(terms, &program, goal, scope, remaining);
     if (status == TC_DECIDED_ADMITTED) {
         program.reading_witness = true;
@@ -1500,8 +1667,7 @@ static TcDecision check_goal(TcTerms *terms, const ProgramView *presentation, co
         status = replay_goal(terms, &program, how, *goal, scope, remaining, reading, citations);
         free(index.head);
     }
-    free(plain);
-    free(facts.sort);
+    free(sorts.slots);
     return status;
 }
 

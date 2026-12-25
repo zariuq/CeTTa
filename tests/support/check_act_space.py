@@ -9,8 +9,53 @@ import subprocess
 import tempfile
 
 from check_act_trie import Bytes, Item
+from engine_features import languages
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# A module, and programs that import it with their answers: the same whether the
+# module is source text or either kind of ACT file.  Its equation is callable at
+# once, also where the first call after the import stands inside another; a
+# named space of its own takes the module and leaves `&self` as it was.
+MODULE = ("(edge a b)", "(edge b c)", "(= (twice $x) (+ $x $x))")
+IMPORTS = (
+    ("&self", "(collapse (twice 4))", "(8)"),
+    ("&self", "(let $x 5 (twice $x))", "10"),
+    ("&self", "(+ 1 (twice 4))", "9"),
+    ("&self", "(collapse (match &self (edge a $x) $x))", "(b)"),
+    ("&m", "(collapse (match &m (edge a $x) $x))", "(b)"),
+    ("&m", "(collapse (match &m (edge b $x) $x))", "(c)"),
+    ("&m", "(collapse (match &self (edge a $x) $x))", "()"),
+)
+
+
+def modules(cetta, dialect, work, env):
+    """The number of checks of MODULE's three forms in DIALECT."""
+    def printed(text):
+        program = work / f"{dialect}-program.metta"
+        program.write_text(text)
+        done = subprocess.run([str(cetta), "--lang", dialect, str(program)],
+                              cwd=ROOT, env=env, capture_output=True, text=True,
+                              timeout=90)
+        assert done.returncode == 0, (dialect, text, done.stdout, done.stderr)
+        return [line for line in done.stdout.splitlines()
+                if line.startswith("(answer ")]
+
+    source = work / f"{dialect}-module.metta"
+    source.write_text("\n".join(MODULE) + "\n")
+    library = "(library act)" if dialect == "petta" else "act"
+    typed, mork = (work / f"{dialect}-module.{end}" for end in ("cact", "act"))
+    printed("\n".join([f"!(import! &self {library})", "!(bind! &m (new-space))",
+                       *(f"!(add-atom &m {atom})" for atom in MODULE),
+                       f'!(act:dump! &m "{typed}")',
+                       f'!(act:dump-mork! &m "{mork}")', ""]))
+    for module in (source, typed, mork):
+        for space, question, answer in IMPORTS:
+            got = printed(f'!(import! {space} "{module}")\n'
+                          f'!(println! (answer {question}))\n')
+            assert got == [f"(answer {answer})"], (
+                dialect, module.name, space, question, got)
+    return 3 * len(IMPORTS)
 
 
 def main():
@@ -156,7 +201,7 @@ def main():
         file.write_bytes(original)
         opened = open_known(file, digest)
         assert opened == open_known(file) and "corrupt" not in opened, opened
-        for dialect in ("petta", "he", "prime"):
+        for dialect in languages(cetta):
             path = work / f"{dialect}.cact"
             source = ROOT / "tests/support/act_space_fixture.metta"
             if dialect != "petta":
@@ -175,6 +220,21 @@ def main():
                 dialect, result.returncode, result.stdout, result.stderr)
             assert "SHOULD_NOT_EXECUTE" not in result.stdout
             checks += 1
+            if dialect != "prime":
+                types = work / f"{dialect}-types.metta"
+                text = (ROOT / "tests/support/act_space_types.metta").read_text()
+                types.write_text(text if dialect == "petta" else text.replace("(library act)", "act"))
+                typed = subprocess.run([
+                    str(cetta), "--lang", dialect, "-e", f'!(import! &self "{types}")', "-e",
+                    f'!(act-test:declared "{types}.cact")'], cwd=ROOT, env=env,
+                    capture_output=True, text=True, timeout=90)
+                assert typed.returncode == 0, (dialect, typed.stdout, typed.stderr)
+                written, *others, added, removed = [
+                    line for line in typed.stdout.splitlines() if line.startswith("(")]
+                assert "(expression (Foo))" in written and "Pair" in written and "(curried (Curried))" in written, written
+                assert others == [written] * 3, (dialect, written, others)
+                assert (added, removed) == ("(added (Later))", "(removed (%Undefined%))"), (dialect, added, removed)
+                checks += 1
             for snapshot, expected in [(path, '(b b)'),
                                         (Path(str(path) + '.act'), '(b)')]:
                 imported = subprocess.run([
@@ -187,6 +247,7 @@ def main():
                     imported.stdout, imported.stderr)
                 assert 'SHOULD_NOT_EXECUTE' not in imported.stdout
                 checks += 1
+            checks += modules(cetta, dialect, work, env)
     print(f"ACT Space: {checks} checks of reopen, fidelity, indexing, lifetime and corruption")
 
 

@@ -24,6 +24,11 @@
 .PHONY: lean-alignment lean-alignment-rhocalc lean-alignment-corpus \
 	lean-alignment-rhocalc-cost lean-alignment-store-demand-contracts \
 	lean-alignment-abt lean-alignment-petta-typecheck-v3-core-v1 \
+	lean-alignment-prime-levels lean-alignment-prime-citations \
+	lean-alignment-prime-common-set-profiles lean-alignment-prime-profile-catalogue \
+	lean-alignment-prime-finite-graph-readouts lean-alignment-prime-profile-native-proofs \
+	lean-alignment-prime-definition-histories lean-alignment-prime-dependent-checker-contracts \
+	lean-alignment-prime-level-instantiation-contracts lean-alignment-prime-scope-translations \
 	lean-alignment-he-compat-semantic-suite lean-alignment-prime-nik-export-v1 \
 	lean-alignment-prime-nik-megalodon-witnesses-v1 \
 	lean-alignment-plain-bnf-semantic-generated-artifact-current-v1 \
@@ -41,7 +46,11 @@
 lean-alignment: lean-alignment-rhocalc lean-alignment-corpus lean-alignment-abt \
 	lean-alignment-petta-typecheck-v3-core-v1 lean-alignment-store-demand-contracts \
 	lean-alignment-plain-bnf-typed-admission-v1 \
-	lean-alignment-plain-bnf-semantic-generated-artifact-current-v1
+	lean-alignment-plain-bnf-semantic-generated-artifact-current-v1 \
+	$(call prime_target,lean-alignment-prime-levels lean-alignment-prime-citations \
+	lean-alignment-prime-common-set-profiles lean-alignment-prime-profile-catalogue \
+	lean-alignment-prime-finite-graph-readouts lean-alignment-prime-profile-native-proofs \
+	lean-alignment-prime-definition-histories lean-alignment-prime-scope-translations)
 
 # Cost-rho: the bounded causal-prefix cases (scripts/check_rhocalc_cost_prefixes.py,
 # which test-rhocalc runs against their recorded outputs) through the Lean cost
@@ -141,15 +150,139 @@ lean-alignment-store-demand-contracts: $(BIN)
 	python3 "$$fixtures/replay.py" --binary "$(abspath $(BIN))"; \
 	python3 "$$fixtures/replay.py" --binary "$(abspath $(BIN))" --petta-reference
 
-test-prime-suite: lean-alignment-abt
+# The C core of binding against MettaKernel's binding waist, run by CeTTa.
 lean-alignment-abt: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 scripts/check_abt_differential.py "$(CETTA_SCRIPT_BIN)"
 
+PETTA_TYPECHECK_V3_CORE_LEAN_V1 ?= $(METTAPEDIA_LEAN_CHECKOUT)/Mettapedia/Languages/MeTTa/PeTTa/TypecheckV3Core.lean
+PETTA_TYPECHECK_V3_SEAM_LEAN_V1 ?= $(METTAPEDIA_LEAN_CHECKOUT)/Mettapedia/Languages/MeTTa/PeTTa/TypecheckV3Seam.lean
 lean-alignment-petta-typecheck-v3-core-v1:
 	@python3 tools/test_petta_typecheck_v3_core_parity_v1.py \
-		--lean-core $(PETTA_TYPECHECK_V3_CORE_LEAN_V1) \
-		--lean-seam $(PETTA_TYPECHECK_V3_SEAM_LEAN_V1) \
-		--langdef $(PETTA_TYPECHECK_V3_CORE_LANGDEF_V1)
+		--lean-core "$(PETTA_TYPECHECK_V3_CORE_LEAN_V1)" \
+		--lean-seam "$(PETTA_TYPECHECK_V3_SEAM_LEAN_V1)" \
+		--langdef langdef/petta/typecheck_v3_core_v1.metta
+
+# The level library against the Lean definitions it follows (Mettapedia,
+# TypeTheory/UniverseLevel): ordinal notations below epsilon-zero and the
+# successor/maximum level algebra over them, with numbers of any length; the
+# levels above every notation; and the order of level expressions whose
+# parameters stand for notations, with their values at such valuations.
+# One seeded set of cases; the C verdicts and the verdicts Lean computes from
+# its definitions must be the same lines.  PRIME_LEVEL_DIFFERENTIAL_DIR
+# receives the cases, the generated Lean file and both verdict files.
+# METTAPEDIA_LEAN_FILE_CHECK is the command that checks one Lean file inside
+# the Lean project and prints what the file prints; a host that runs Lean
+# through a runner of its own names that runner here.
+METTAPEDIA_LEAN_FILE_CHECK ?= lake env lean
+lean-alignment-prime-levels: $(PRIME_LEVEL_DIFFERENTIAL_BIN)
+	@set -eu; \
+	lean_root="$(METTAPEDIA_LEAN_CHECKOUT)"; \
+	if [ ! -f "$$lean_root/lakefile.lean" ]; then \
+		echo "FAIL: METTAPEDIA_LEAN_ROOT must name the Mettapedia Lean project"; \
+		exit 2; \
+	fi; \
+	out="$(PRIME_LEVEL_DIFFERENTIAL_DIR)"; \
+	python3 tests/support/generate_prime_level_differential.py --output "$$out"; \
+	if ! "$(PRIME_LEVEL_DIFFERENTIAL_BIN)" "$$out/cases.txt" > "$$out/c.verdicts"; then \
+		echo "FAIL: the level library gave no verdict on a generated case"; \
+		exit 1; \
+	fi; \
+	lean_file=$$(realpath "$$out/PrimeLevelDifferential.lean"); \
+	if ! (cd "$$lean_root" && $(METTAPEDIA_LEAN_FILE_CHECK) "$$lean_file") > "$$out/lean.verdicts"; then \
+		echo "FAIL: Lean did not accept the generated verdict file"; \
+		head -20 "$$out/lean.verdicts"; \
+		exit 1; \
+	fi; \
+	if cmp -s "$$out/c.verdicts" "$$out/lean.verdicts"; then \
+		echo "PASS: Prime level operations agree with the Lean definitions on $$(wc -l < "$$out/c.verdicts") cases"; \
+	else \
+		echo "FAIL: Prime level operations differ from the Lean definitions"; \
+		diff "$$out/c.verdicts" "$$out/lean.verdicts" | head -20; \
+		exit 1; \
+	fi
+
+# Every Lean name the C sources cite, in a verdict, a record or a trace,
+# resolves in the Lean project: the names are collected from the string
+# literals of src, and one generated Lean file imports their modules and runs
+# #check on each full name.  It needs the Lean project built, and reads
+# METTAPEDIA_LEAN_FILE_CHECK as the level differential does.
+# PRIME_LEAN_CITATIONS_DIR receives the Lean file and what Lean printed.
+PRIME_LEAN_CITATIONS_DIR ?= runtime/prime-lean-citations
+lean-alignment-prime-citations:
+	@set -eu; \
+	lean_root="$(METTAPEDIA_LEAN_CHECKOUT)"; \
+	if [ ! -f "$$lean_root/lakefile.lean" ]; then \
+		echo "FAIL: METTAPEDIA_LEAN_ROOT must name the Mettapedia Lean project"; \
+		exit 2; \
+	fi; \
+	python3 tests/support/check_prime_lean_citations.py --lean-root "$$lean_root" \
+		--file-check "$(METTAPEDIA_LEAN_FILE_CHECK)" --out "$(PRIME_LEAN_CITATIONS_DIR)"
+
+# The portable common-profile fixtures run in the suite.  This rebuilds their
+# mathematical compiler too, and checks every retained native expectation
+# against that current compiler.
+lean-alignment-prime-common-set-profiles: $(BIN)
+	@python3 scripts/check_prime_common_set_profiles.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		--output "runtime/common-set-profiles-$(BUILD_OBJ_TAG)"
+
+# These rebuild their mathematical sources and keep native replay evidence
+# distinct from the general kernel theorems.
+lean-alignment-prime-profile-catalogue: $(BIN)
+	@python3 scripts/check_prime_profile_catalogue.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		--output "runtime/profile-catalogue-$(BUILD_OBJ_TAG)"
+
+lean-alignment-prime-finite-graph-readouts: $(BIN)
+	@python3 scripts/check_prime_finite_graph_readouts.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		--output "runtime/finite-graph-readouts-$(BUILD_OBJ_TAG)"
+
+lean-alignment-prime-profile-native-proofs: $(BIN)
+	@python3 scripts/check_prime_profile_native_proofs.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		--output "runtime/profile-native-proofs-$(BUILD_OBJ_TAG)"
+
+# Conservative definition proofs and native admission are qualified together,
+# with separate evidence for the kernel construction and the native replay.
+PRIME_DEFINITION_HISTORY_LEAN_RUNNER ?=
+lean-alignment-prime-definition-histories: $(BIN)
+	@python3 scripts/check_prime_definition_histories.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		$(if $(PRIME_DEFINITION_HISTORY_LEAN_RUNNER),--lean-runner "$(PRIME_DEFINITION_HISTORY_LEAN_RUNNER)",) \
+		--output "runtime/definition-histories-$(BUILD_OBJ_TAG)"
+
+# Optional physical-wire comparisons for the declared dependent candidate.
+PRIME_DEPENDENT_CHECKER_LEAN_RUNNER ?=
+lean-alignment-prime-dependent-checker-contracts: $(BIN)
+	@python3 scripts/check_prime_dependent_checker_contracts.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		$(if $(PRIME_DEPENDENT_CHECKER_LEAN_RUNNER),--lean-runner "$(PRIME_DEPENDENT_CHECKER_LEAN_RUNNER)",) \
+		--output "runtime/dependent-checker-contracts-$(BUILD_OBJ_TAG)"
+
+PRIME_LEVEL_INSTANTIATION_LEAN_RUNNER ?=
+lean-alignment-prime-level-instantiation-contracts: $(BIN)
+	@python3 scripts/check_prime_level_instantiation_contracts.py \
+		--binary "$(abspath $(BIN))" \
+		--lean-root "$(METTAPEDIA_LEAN_CHECKOUT)" \
+		$(if $(PRIME_LEVEL_INSTANTIATION_LEAN_RUNNER),--lean-runner "$(PRIME_LEVEL_INSTANTIATION_LEAN_RUNNER)",) \
+		--output "runtime/level-instantiation-contracts-$(BUILD_OBJ_TAG)"
+
+# Prime's scope translations against the reference corpus, which its own
+# kernel checks separately.
+PRIME_SCOPE_TRANSLATION_REFERENCE ?= ../../docs/prime/scope-lexical-fresh-translations.json
+PRIME_SCOPE_REFERENCE_COMPARATOR ?= ../../tools/scope_spectrum_compare.py
+lean-alignment-prime-scope-translations: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/test_prime_scope_migration.py \
+		--binary "$(abspath $(BIN))" --workdir "$(PRIME_SCOPE_MIGRATION_WORK)/reference" \
+		--reference "$(PRIME_SCOPE_TRANSLATION_REFERENCE)" \
+		--comparator "$(PRIME_SCOPE_REFERENCE_COMPARATOR)"
 
 # The HE-compat semantic suite runs Mettapedia's HE conformance scripts,
 # including its Lean anchors.
@@ -237,14 +370,7 @@ lean-alignment-plain-bnf-semantic-generated-artifact-current-v1-body: \
 	@echo '(PlainBnfSemanticGeneratedArtifactCurrentV1Summary 1 1 0)'
 
 lean-alignment-plain-bnf-semantic-generated-artifact-current-v1:
-	@$(MAKE) --no-print-directory \
-		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
-		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 \
-		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
-		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
-		ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 \
-		ENABLE_PRIME_EVAL_STACK=0 \
+	@$(MAKE) --no-print-directory $(NATIVE_ONLY_SETTINGS_V1) \
 		lean-alignment-plain-bnf-semantic-generated-artifact-current-v1-body
 
 lean-alignment-plain-bnf-typed-admission-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_BIN) \
@@ -260,14 +386,8 @@ lean-alignment-plain-bnf-typed-admission-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_B
 		$(LANGDEF_COMPILER_V1_BIN) $(BIN) "$(PLAIN_BNF_LEAN_ROOT_V1)" "$$evidence"
 
 lean-alignment-plain-bnf-typed-admission-v1:
-	@$(MAKE) --no-print-directory \
-		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
-		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
-		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
-		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
-		ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 \
-		ENABLE_PRIME_EVAL_STACK=0 lean-alignment-plain-bnf-typed-admission-v1-body
+	@$(MAKE) --no-print-directory $(NATIVE_ONLY_SETTINGS_V1) \
+		lean-alignment-plain-bnf-typed-admission-v1-body
 
 lean-alignment-pattern-models:
 	@test -n "$(METTAPEDIA_ROOT)" || { echo 'Set METTAPEDIA_ROOT to the Lean project root'; exit 1; }

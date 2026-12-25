@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from check_authored_judgments import compile_theory, query
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def prove(binary, work, name, program, goal):
@@ -54,6 +54,10 @@ def main():
         "HideBefore": '"Seed"()', "HideAfter": '"Seed"()', "Box": '"Keep"(^v.?f[v])',
     }
     heads = " ".join(f'("{name}" {json.dumps(body)})' for name, body in templates.items())
+    refuses_calls(binary, work / "path-call.metta", f'''{opening}
+(= (mapping) (gslt:check-transform-path-map ({module_path} "Source") ({module_path} "Target") LNil
+   (interpret (sorts) (operators {heads}) (judgments)) "budget=6000"))''',
+                  '(gslt:transport-theory-path (mapping) $record "budget=6000")', root, '("Seed")')
     driver = work / "transport-paths.metta"
     driver.write_text(f'''{opening}
 (= (mapping $from $to $heads)

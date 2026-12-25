@@ -2,6 +2,7 @@
 #include "utf8.h"
 #include "gslt_dense_bitset_v1.h"
 
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -450,16 +451,21 @@ typedef struct {
     uint32_t cap;
 } CettaLpNativeItemVec;
 
+/* Both vectors are searched by value for every item of every state. Behind the
+ * `cap` values the same block holds `slots` numbers, an open addressing index
+ * of values + 1. A vector filled by hand has no slots and is searched in order. */
 typedef struct {
     CettaLpNativeTransitionSymbol *data;
     uint32_t len;
     uint32_t cap;
+    uint32_t slots;
 } CettaLpNativeSymbolVec;
 
 typedef struct {
     SymbolId *data;
     uint32_t len;
     uint32_t cap;
+    uint32_t slots;
 } CettaLpNativeIdVec;
 
 typedef CettaGsltDenseBitsetV1 CettaLpNativeBitset;
@@ -476,12 +482,6 @@ typedef struct {
 } CettaLpNativeStateVec;
 
 typedef struct {
-    int32_t *data;
-    uint32_t len;
-    uint32_t cap;
-} CettaLpNativeProdIndexVec;
-
-typedef struct {
     uint32_t state;
     uint32_t symbol;
     uint32_t target;
@@ -491,6 +491,7 @@ typedef struct {
     CettaLpNativeEdge *data;
     uint32_t len;
     uint32_t cap;
+    bool unordered; /* some edge is smaller than the one before it */
 } CettaLpNativeEdgeVec;
 
 typedef struct {
@@ -516,68 +517,105 @@ static void slr_summary_set_error(char *buf, size_t size, const char *fmt, ...) 
     va_end(args);
 }
 
-static bool idvec_push(CettaLpNativeIdVec *vec, SymbolId value) {
-    if (!grow_storage((void **)&vec->data, &vec->len, &vec->cap,
-                      sizeof(*vec->data))) {
-        return false;
-    }
-    vec->data[vec->len++] = value;
-    return true;
+typedef uint64_t (*CettaLpNativeKey)(const void *data, uint32_t index);
+
+static uint64_t id_key(const void *data, uint32_t index) {
+    return ((const SymbolId *)data)[index];
 }
 
-static bool idvec_push_unique(CettaLpNativeIdVec *vec, SymbolId value) {
-    uint32_t i;
-
-    for (i = 0; i < vec->len; i++) {
-        if (vec->data[i] == value)
-            return true;
-    }
-    return idvec_push(vec, value);
+static uint64_t symbol_key(const void *data, uint32_t index) {
+    const CettaLpNativeTransitionSymbol *symbol =
+        (const CettaLpNativeTransitionSymbol *)data + index;
+    return ((uint64_t)symbol->is_terminal << 32) | symbol->name;
 }
 
-static int32_t idvec_find(const CettaLpNativeIdVec *vec, SymbolId value) {
-    uint32_t i;
-
-    for (i = 0; i < vec->len; i++) {
-        if (vec->data[i] == value)
-            return (int32_t)i;
+/* The index of the value with this key, or -1 and the free slot for it. */
+static int32_t keyed_find(const void *data, uint32_t len, const uint32_t *index,
+                          uint32_t slots, CettaLpNativeKey key_at, uint64_t key,
+                          uint32_t *free_slot) {
+    if (!slots) {
+        for (uint32_t i = 0u; i < len; i++)
+            if (key_at(data, i) == key)
+                return (int32_t)i;
+        return -1;
     }
+    uint32_t slot = (uint32_t)((key * UINT64_C(0x9e3779b97f4a7c15)) >> 32) & (slots - 1u);
+    for (; index[slot]; slot = (slot + 1u) & (slots - 1u))
+        if (key_at(data, index[slot] - 1u) == key)
+            return (int32_t)(index[slot] - 1u);
+    if (free_slot)
+        *free_slot = slot;
     return -1;
 }
 
-static bool symbolvec_push_unique(CettaLpNativeSymbolVec *vec,
-                                  bool is_terminal,
-                                  SymbolId name) {
-    uint32_t i;
+/* Room for one more value, at most half of the slots used. */
+static bool keyed_reserve(void **data, uint32_t len, uint32_t *cap, uint32_t *slots,
+                          size_t size, CettaLpNativeKey key_at) {
+    if (len < *cap && *slots)
+        return true;
+    uint32_t next = 8u;
+    while (next <= len)
+        next *= 2u;
+    char *block = cetta_malloc((size_t)next * size + 2u * (size_t)next * sizeof(uint32_t));
+    uint32_t *index = (uint32_t *)(void *)(block + (size_t)next * size);
+    if (len)
+        memcpy(block, *data, (size_t)len * size);
+    memset(index, 0, 2u * (size_t)next * sizeof(uint32_t));
+    for (uint32_t i = 0u; i < len; i++) {
+        uint32_t slot = 0u;
+        if (keyed_find(block, len, index, 2u * next, key_at, key_at(block, i), &slot) < 0)
+            index[slot] = i + 1u;
+    }
+    free(*data);
+    *data = block;
+    *cap = next;
+    *slots = 2u * next;
+    return true;
+}
 
-    for (i = 0; i < vec->len; i++) {
-        if (vec->data[i].is_terminal == is_terminal &&
-            vec->data[i].name == name) {
-            return true;
-        }
-    }
-    if (!grow_storage((void **)&vec->data, &vec->len, &vec->cap,
-                      sizeof(*vec->data))) {
+static int32_t idvec_find(const CettaLpNativeIdVec *vec, SymbolId value) {
+    return keyed_find(vec->data, vec->len, vec->slots ? vec->data + vec->cap : NULL,
+                      vec->slots, id_key, value, NULL);
+}
+
+static bool idvec_push_unique(CettaLpNativeIdVec *vec, SymbolId value) {
+    uint32_t slot = 0u;
+
+    if (!keyed_reserve((void **)&vec->data, vec->len, &vec->cap, &vec->slots,
+                       sizeof(*vec->data), id_key))
         return false;
-    }
-    vec->data[vec->len].is_terminal = is_terminal;
-    vec->data[vec->len].name = name;
-    vec->len++;
+    if (keyed_find(vec->data, vec->len, vec->data + vec->cap, vec->slots,
+                   id_key, value, &slot) >= 0)
+        return true;
+    vec->data[vec->len++] = value;
+    vec->data[vec->cap + slot] = vec->len;
     return true;
 }
 
 static int32_t symbolvec_find(const CettaLpNativeSymbolVec *vec,
                               bool is_terminal,
                               SymbolId name) {
-    uint32_t i;
+    return keyed_find(vec->data, vec->len,
+                      vec->slots ? (const uint32_t *)(const void *)(vec->data + vec->cap) : NULL,
+                      vec->slots, symbol_key, ((uint64_t)is_terminal << 32) | name, NULL);
+}
 
-    for (i = 0; i < vec->len; i++) {
-        if (vec->data[i].is_terminal == is_terminal &&
-            vec->data[i].name == name) {
-            return (int32_t)i;
-        }
-    }
-    return -1;
+static bool symbolvec_push_unique(CettaLpNativeSymbolVec *vec,
+                                  bool is_terminal,
+                                  SymbolId name) {
+    uint32_t slot = 0u;
+
+    if (!keyed_reserve((void **)&vec->data, vec->len, &vec->cap, &vec->slots,
+                       sizeof(*vec->data), symbol_key))
+        return false;
+    uint32_t *index = (uint32_t *)(void *)(vec->data + vec->cap);
+    if (keyed_find(vec->data, vec->len, index, vec->slots, symbol_key,
+                   ((uint64_t)is_terminal << 32) | name, &slot) >= 0)
+        return true;
+    vec->data[vec->len].is_terminal = is_terminal;
+    vec->data[vec->len].name = name;
+    index[slot] = ++vec->len;
+    return true;
 }
 
 static bool itemvec_push_unique(CettaLpNativeItemVec *vec,
@@ -1015,43 +1053,93 @@ fail:
     return false;
 }
 
-static bool slr_item_closure(const CettaLpNativeSlrProduction *productions,
+/* The grammar as the item sets read it: the transition symbol at every place
+ * of every production, and the productions of every nonterminal. */
+typedef struct {
+    uint32_t *place;  /* production p has the places place[p] .. place[p + 1] - 1 */
+    uint32_t *symbol; /* the symbol at a place */
+    uint32_t *first;  /* symbol s has the productions of[first[s]] .. of[first[s + 1] - 1] */
+    uint32_t *of;
+    uint32_t *closed; /* the last closure that took the productions of s */
+    uint32_t closure;
+    uint32_t *states; /* open addressing from item sets to states + 1 */
+    uint32_t slots;
+} CettaLpNativeItemSets;
+
+static void slr_item_sets_free(CettaLpNativeItemSets *sets) {
+    free(sets->place);
+    free(sets->symbol);
+    free(sets->first);
+    free(sets->of);
+    free(sets->closed);
+    free(sets->states);
+}
+
+/* The augmented production, with one place, comes after the authored ones. */
+static void slr_item_sets_init(CettaLpNativeItemSets *sets,
+                               const CettaLpNativeSlrProduction *productions,
+                               uint32_t production_len,
+                               SymbolId start_nt,
+                               const CettaLpNativeSymbolVec *symbols) {
+    size_t places = 1u;
+
+    memset(sets, 0, sizeof(*sets));
+    for (uint32_t p = 0u; p < production_len; p++)
+        places += productions[p].rhs_len;
+    sets->place = cetta_malloc(((size_t)production_len + 2u) * sizeof(*sets->place));
+    sets->symbol = cetta_malloc(places * sizeof(*sets->symbol));
+    sets->first = cetta_malloc(((size_t)symbols->len + 2u) * sizeof(*sets->first));
+    sets->of = cetta_malloc(((size_t)production_len + 1u) * sizeof(*sets->of));
+    sets->closed = cetta_malloc(((size_t)symbols->len + 1u) * sizeof(*sets->closed));
+    memset(sets->first, 0, ((size_t)symbols->len + 2u) * sizeof(*sets->first));
+    memset(sets->closed, 0, ((size_t)symbols->len + 1u) * sizeof(*sets->closed));
+    places = 0u;
+    for (uint32_t p = 0u; p < production_len; p++) {
+        int32_t lhs = symbolvec_find(symbols, false, productions[p].lhs);
+        sets->place[p] = (uint32_t)places;
+        for (uint32_t i = 0u; i < productions[p].rhs_len; i++)
+            sets->symbol[places++] = (uint32_t)symbolvec_find(
+                symbols, productions[p].rhs[i].kind == CETTA_LP_NATIVE_SYMBOL_TM,
+                productions[p].rhs[i].name);
+        if (lhs >= 0)
+            sets->first[lhs + 2]++;
+    }
+    sets->place[production_len] = (uint32_t)places;
+    sets->symbol[places++] = (uint32_t)symbolvec_find(symbols, false, start_nt);
+    sets->place[production_len + 1u] = (uint32_t)places;
+    for (uint32_t i = 2u; i <= symbols->len; i++)
+        sets->first[i] += sets->first[i - 1u];
+    for (uint32_t p = 0u; p < production_len; p++) {
+        int32_t lhs = symbolvec_find(symbols, false, productions[p].lhs);
+        if (lhs >= 0)
+            sets->of[sets->first[lhs + 1]++] = p;
+    }
+}
+
+/* The symbol after the dot, or UINT32_MAX at the end of a production. */
+static uint32_t slr_item_symbol(const CettaLpNativeItemSets *sets,
+                                uint32_t production_len, CettaLpNativeItem item) {
+    uint32_t p = item.prod_idx < 0 ? production_len : (uint32_t)item.prod_idx;
+    uint32_t at = sets->place[p] + item.dot;
+    return at < sets->place[p + 1u] ? sets->symbol[at] : UINT32_MAX;
+}
+
+/* Every item of the kernel is past the front of its production, except the
+ * augmented one, and a symbol gives its productions once: no item comes twice. */
+static bool slr_item_closure(CettaLpNativeItemSets *sets,
                              uint32_t production_len,
-                             SymbolId start_nt,
-                             CettaLpNativeItemVec *items,
-                             char *error_buf,
-                             size_t error_buf_size) {
-    bool changed = true;
-
-    while (changed) {
-        uint32_t i;
-        changed = false;
-        for (i = 0; i < items->len; i++) {
-            SymbolId lhs = 0;
-            const CettaLpNativeSymbol *rhs = NULL;
-            uint32_t rhs_len = 0;
-            uint32_t prod_idx;
-            uint32_t dot = items->items[i].dot;
-
-            slr_get_prod(productions, production_len, start_nt,
-                         items->items[i].prod_idx, &lhs, &rhs, &rhs_len);
-            (void)lhs;
-            if (!rhs || dot >= rhs_len || rhs[dot].kind == CETTA_LP_NATIVE_SYMBOL_TM)
-                continue;
-            for (prod_idx = 0; prod_idx < production_len; prod_idx++) {
-                uint32_t before_len;
-                if (productions[prod_idx].lhs != rhs[dot].name)
-                    continue;
-                before_len = items->len;
-                if (!itemvec_push_unique(items, (int32_t)prod_idx, 0)) {
-                    slr_summary_set_error(error_buf, error_buf_size,
-                                          "failed to extend closure");
-                    return false;
-                }
-                if (items->len != before_len) {
-                    changed = true;
-                }
-            }
+                             CettaLpNativeItemVec *items) {
+    sets->closure++;
+    for (uint32_t i = 0u; i < items->len; i++) {
+        uint32_t symbol = slr_item_symbol(sets, production_len, items->items[i]);
+        if (symbol == UINT32_MAX || sets->closed[symbol] == sets->closure)
+            continue;
+        sets->closed[symbol] = sets->closure;
+        for (uint32_t k = sets->first[symbol]; k < sets->first[symbol + 1u]; k++) {
+            if (!grow_storage((void **)&items->items, &items->len, &items->cap,
+                              sizeof(*items->items)))
+                return false;
+            items->items[items->len++] = (CettaLpNativeItem){(int32_t)sets->of[k], 0u};
         }
     }
     itemvec_sort(items);
@@ -1066,15 +1154,37 @@ static bool slr_state_equals(const CettaLpNativeState *lhs,
                   sizeof(*lhs->items) * lhs->len) == 0;
 }
 
-static int32_t slr_state_find(const CettaLpNativeStateVec *states,
-                              const CettaLpNativeItemVec *candidate) {
-    uint32_t i;
+static uint32_t slr_items_hash(const CettaLpNativeItem *items, uint32_t len) {
+    uint64_t hash = len;
+    for (uint32_t i = 0u; i < len; i++)
+        hash = (hash ^ (((uint64_t)(uint32_t)items[i].prod_idx << 32) | items[i].dot)) *
+            UINT64_C(0x9e3779b97f4a7c15);
+    return (uint32_t)(hash >> 32);
+}
 
-    for (i = 0; i < states->len; i++) {
-        if (slr_state_equals(&states->data[i], candidate))
-            return (int32_t)i;
+/* The slot of the state with these items: its number + 1, or 0. */
+static uint32_t *slr_state_slot(CettaLpNativeItemSets *sets,
+                                const CettaLpNativeStateVec *states,
+                                const CettaLpNativeItemVec *items) {
+    if (states->len >= sets->slots / 2u) {
+        uint32_t slots = sets->slots ? 2u * sets->slots : 64u;
+        uint32_t *next = cetta_malloc((size_t)slots * sizeof(*next));
+        memset(next, 0, (size_t)slots * sizeof(*next));
+        for (uint32_t i = 0u; i < states->len; i++) {
+            uint32_t slot = slr_items_hash(states->data[i].items, states->data[i].len) & (slots - 1u);
+            while (next[slot])
+                slot = (slot + 1u) & (slots - 1u);
+            next[slot] = i + 1u;
+        }
+        free(sets->states);
+        sets->states = next;
+        sets->slots = slots;
     }
-    return -1;
+    uint32_t slot = slr_items_hash(items->items, items->len) & (sets->slots - 1u);
+    while (sets->states[slot] &&
+           !slr_state_equals(&states->data[sets->states[slot] - 1u], items))
+        slot = (slot + 1u) & (sets->slots - 1u);
+    return &sets->states[slot];
 }
 
 static bool statevec_push_copy(CettaLpNativeStateVec *states,
@@ -1104,15 +1214,6 @@ static void statevec_free(CettaLpNativeStateVec *states) {
     memset(states, 0, sizeof(*states));
 }
 
-static bool prodindexvec_push(CettaLpNativeProdIndexVec *vec, int32_t value) {
-    if (!grow_storage((void **)&vec->data, &vec->len, &vec->cap,
-                      sizeof(*vec->data))) {
-        return false;
-    }
-    vec->data[vec->len++] = value;
-    return true;
-}
-
 static bool edgevec_push(CettaLpNativeEdgeVec *edges,
                          uint32_t state,
                          uint32_t symbol,
@@ -1120,6 +1221,11 @@ static bool edgevec_push(CettaLpNativeEdgeVec *edges,
     if (!grow_storage((void **)&edges->data, &edges->len, &edges->cap,
                       sizeof(*edges->data))) {
         return false;
+    }
+    if (edges->len) {
+        const CettaLpNativeEdge *last = &edges->data[edges->len - 1u];
+        if (state < last->state || (state == last->state && symbol < last->symbol))
+            edges->unordered = true;
     }
     edges->data[edges->len].state = state;
     edges->data[edges->len].symbol = symbol;
@@ -1133,6 +1239,18 @@ static int32_t edgevec_find(const CettaLpNativeEdgeVec *edges,
                             uint32_t symbol) {
     uint32_t i;
 
+    if (!edges->unordered) {
+        uint32_t low = 0u, high = edges->len;
+        while (low < high) {
+            const CettaLpNativeEdge *edge = &edges->data[i = low + (high - low) / 2u];
+            if (edge->state < state || (edge->state == state && edge->symbol < symbol))
+                low = i + 1u;
+            else
+                high = i;
+        }
+        return low < edges->len && edges->data[low].state == state &&
+            edges->data[low].symbol == symbol ? (int32_t)low : -1;
+    }
     for (i = 0; i < edges->len; i++) {
         if (edges->data[i].state == state && edges->data[i].symbol == symbol)
             return (int32_t)i;
@@ -1140,6 +1258,22 @@ static int32_t edgevec_find(const CettaLpNativeEdgeVec *edges,
     return -1;
 }
 
+typedef struct {
+    uint32_t symbol;
+    CettaLpNativeItem item; /* moved over the symbol */
+} CettaLpNativeMove;
+
+static int cmp_moves(const void *lhs, const void *rhs) {
+    const CettaLpNativeMove *a = lhs;
+    const CettaLpNativeMove *b = rhs;
+
+    if (a->symbol != b->symbol)
+        return a->symbol < b->symbol ? -1 : 1;
+    return cmp_items(&a->item, &b->item);
+}
+
+/* States are numbered in the order in which the symbols of the states before
+ * them lead to them. */
 static bool slr_build_states(const CettaLpNativeSlrProduction *productions,
                              uint32_t production_len,
                              SymbolId start_nt,
@@ -1148,117 +1282,78 @@ static bool slr_build_states(const CettaLpNativeSlrProduction *productions,
                              CettaLpNativeEdgeVec *edges,
                              char *error_buf,
                              size_t error_buf_size) {
-    CettaLpNativeItemVec start_state = {0};
-    CettaLpNativeProdIndexVec work = {0};
-    uint32_t work_idx = 0;
-    uint32_t i;
+    CettaLpNativeItemSets sets = {0};
+    CettaLpNativeItemVec items = {0};
+    CettaLpNativeMove *moves = NULL;
+    uint32_t moves_cap = 0u;
+    const char *failure = "failed to collect transition symbols";
+    bool ok = false;
 
-    if (!itemvec_push_unique(&start_state, -1, 0) ||
-        !slr_item_closure(productions, production_len, start_nt, &start_state,
-                          error_buf, error_buf_size) ||
-        !statevec_push_copy(states, &start_state) ||
-        !prodindexvec_push(&work, 0)) {
-        slr_summary_set_error(error_buf, error_buf_size,
-                              "failed to initialize LR states");
-        free(start_state.items);
-        free(work.data);
-        return false;
-    }
-    free(start_state.items);
-
-    for (i = 0; i < production_len; i++) {
-        uint32_t j;
-        for (j = 0; j < productions[i].rhs_len; j++) {
+    for (uint32_t i = 0u; i < production_len; i++)
+        for (uint32_t j = 0u; j < productions[i].rhs_len; j++)
             if (!symbolvec_push_unique(symbols,
                                        productions[i].rhs[j].kind == CETTA_LP_NATIVE_SYMBOL_TM,
-                                       productions[i].rhs[j].name)) {
-                slr_summary_set_error(error_buf, error_buf_size,
-                                      "failed to collect transition symbols");
-                free(work.data);
-                return false;
-            }
+                                       productions[i].rhs[j].name))
+                goto done;
+    if (!symbolvec_push_unique(symbols, false, start_nt))
+        goto done;
+    slr_item_sets_init(&sets, productions, production_len, start_nt, symbols);
+
+    failure = "failed to initialize LR states";
+    if (!itemvec_push_unique(&items, -1, 0) ||
+        !slr_item_closure(&sets, production_len, &items))
+        goto done;
+    *slr_state_slot(&sets, states, &items) = 1u;
+    if (!statevec_push_copy(states, &items))
+        goto done;
+
+    failure = "failed to record goto state";
+    for (uint32_t state = 0u; state < states->len; state++) {
+        uint32_t move_len = 0u;
+        if (states->data[state].len > moves_cap) {
+            moves_cap = states->data[state].len;
+            moves = cetta_realloc(moves, (size_t)moves_cap * sizeof(*moves));
         }
-    }
-    if (!symbolvec_push_unique(symbols, false, start_nt)) {
-        slr_summary_set_error(error_buf, error_buf_size,
-                              "failed to collect start symbol");
-        free(work.data);
-        return false;
-    }
-
-    while (work_idx < work.len) {
-        uint32_t state_idx = (uint32_t)work.data[work_idx++];
-        uint32_t sym_idx;
-        for (sym_idx = 0; sym_idx < symbols->len; sym_idx++) {
-            CettaLpNativeItemVec moved = {0};
-            uint32_t item_idx;
-            bool ok = true;
-
-            for (item_idx = 0; item_idx < states->data[state_idx].len; item_idx++) {
-                SymbolId lhs = 0;
-                const CettaLpNativeSymbol *rhs = NULL;
-                uint32_t rhs_len = 0;
-                CettaLpNativeItem item = states->data[state_idx].items[item_idx];
-
-                slr_get_prod(productions, production_len, start_nt,
-                             item.prod_idx, &lhs, &rhs, &rhs_len);
-                (void)lhs;
-                if (!rhs || item.dot >= rhs_len)
-                    continue;
-                if ((rhs[item.dot].kind == CETTA_LP_NATIVE_SYMBOL_TM) != symbols->data[sym_idx].is_terminal ||
-                    rhs[item.dot].name != symbols->data[sym_idx].name) {
-                    continue;
-                }
-                ok = itemvec_push_unique(&moved, item.prod_idx, item.dot + 1);
-                if (!ok)
-                    break;
-            }
-            if (!ok || moved.len == 0) {
-                free(moved.items);
-                if (!ok) {
-                    slr_summary_set_error(error_buf, error_buf_size,
-                                          "failed to build goto items");
-                    free(work.data);
-                    return false;
-                }
+        for (uint32_t i = 0u; i < states->data[state].len; i++) {
+            CettaLpNativeItem item = states->data[state].items[i];
+            uint32_t symbol = slr_item_symbol(&sets, production_len, item);
+            if (symbol == UINT32_MAX)
                 continue;
+            item.dot++;
+            moves[move_len++] = (CettaLpNativeMove){symbol, item};
+        }
+        if (move_len > 1u)
+            qsort(moves, move_len, sizeof(*moves), cmp_moves);
+        for (uint32_t i = 0u; i < move_len;) {
+            uint32_t symbol = moves[i].symbol;
+            uint32_t *found;
+            items.len = 0u;
+            for (; i < move_len && moves[i].symbol == symbol; i++) {
+                if (!grow_storage((void **)&items.items, &items.len, &items.cap,
+                                  sizeof(*items.items)))
+                    goto done;
+                items.items[items.len++] = moves[i].item;
             }
-            if (!slr_item_closure(productions, production_len, start_nt,
-                                  &moved, error_buf, error_buf_size)) {
-                free(moved.items);
-                free(work.data);
-                return false;
+            if (!slr_item_closure(&sets, production_len, &items))
+                goto done;
+            found = slr_state_slot(&sets, states, &items);
+            if (!*found) {
+                *found = states->len + 1u;
+                if (!statevec_push_copy(states, &items))
+                    goto done;
             }
-            {
-                int32_t found = slr_state_find(states, &moved);
-                uint32_t target;
-                if (found < 0) {
-                    if (!statevec_push_copy(states, &moved) ||
-                        !prodindexvec_push(&work, (int32_t)(states->len - 1))) {
-                        free(moved.items);
-                        free(work.data);
-                        slr_summary_set_error(error_buf, error_buf_size,
-                                              "failed to record goto state");
-                        return false;
-                    }
-                    target = states->len - 1;
-                } else {
-                    target = (uint32_t)found;
-                }
-                if (!edgevec_push(edges, state_idx, sym_idx, target)) {
-                    free(moved.items);
-                    free(work.data);
-                    slr_summary_set_error(error_buf, error_buf_size,
-                                          "failed to record goto edge");
-                    return false;
-                }
-            }
-            free(moved.items);
+            if (!edgevec_push(edges, state, symbol, *found - 1u))
+                goto done;
         }
     }
-
-    free(work.data);
-    return true;
+    ok = true;
+done:
+    if (!ok)
+        slr_summary_set_error(error_buf, error_buf_size, failure);
+    free(moves);
+    free(items.items);
+    slr_item_sets_free(&sets);
+    return ok;
 }
 
 static bool actionvec_set(CettaLpNativeActionVec *actions,
@@ -1269,9 +1364,10 @@ static bool actionvec_set(CettaLpNativeActionVec *actions,
                           uint32_t *conflict_len) {
     uint32_t i;
 
-    for (i = 0; i < actions->len; i++) {
-        CettaLpNativeAction *cur = &actions->data[i];
-        if (cur->state != state || cur->token_idx != token_idx)
+    /* The table is filled state by state: this state's actions come last. */
+    for (i = actions->len; i > 0u && actions->data[i - 1u].state == state; i--) {
+        CettaLpNativeAction *cur = &actions->data[i - 1u];
+        if (cur->token_idx != token_idx)
             continue;
         if (cur->kind == kind && cur->value == value)
             return true;
@@ -1303,9 +1399,10 @@ static bool actionvec_push_unique(CettaLpNativeActionVec *actions,
     uint32_t i;
     bool same_key_seen = false;
 
-    for (i = 0; i < actions->len; i++) {
-        CettaLpNativeAction *cur = &actions->data[i];
-        if (cur->state != state || cur->token_idx != token_idx)
+    /* The table is filled state by state: this state's actions come last. */
+    for (i = actions->len; i > 0u && actions->data[i - 1u].state == state; i--) {
+        CettaLpNativeAction *cur = &actions->data[i - 1u];
+        if (cur->token_idx != token_idx)
             continue;
         if (cur->kind == kind && cur->value == value)
             return true;
@@ -8571,6 +8668,7 @@ typedef struct {
     uint32_t right;
     CettaLpNativeUtf8TerminalValueKind value_kind;
     uint32_t value;
+    bool otherwise; /* a name whose word may still be a keyword here */
 } CettaLpNativeInputMatch;
 
 typedef struct {
@@ -8879,6 +8977,25 @@ static bool native_parse_input_match_begin(
     return true;
 }
 
+/* Whether an edge is no reading of its word any more. */
+static bool native_lattice_edge_out(const CettaLpNativeUtf8Lattice *lattice, uint32_t edge) {
+    return lattice->otherwise && lattice->decided[lattice->edges[edge].scalar_left] ==
+        (lattice->otherwise[edge] ? CETTA_LP_NATIVE_WORD_KEYWORD : CETTA_LP_NATIVE_WORD_NAME);
+}
+
+/* What is decided about the word at a position, if it may be a name. */
+static uint8_t *native_parse_input_word(
+    const CettaLpNativeParseInput *input, uint32_t position, uint32_t *keyword) {
+    const CettaLpNativeUtf8Lattice *lattice =
+        input->kind == CETTA_LP_NATIVE_PARSE_INPUT_LATTICE ? input->lattice : NULL;
+    if (!lattice || !lattice->otherwise || position > lattice->scalar_len) return NULL;
+    bool either = false;
+    for (uint32_t e = lattice->start_offsets[position]; e < lattice->start_offsets[position + 1u]; ++e)
+        if (lattice->otherwise[e]) either = true;
+        else if (keyword) *keyword = lattice->edges[e].terminal_id;
+    return either ? &lattice->decided[position] : NULL;
+}
+
 static bool native_parse_input_match_next(
     const CettaLpNativeParseInput *input,
     CettaLpNativeInputMatchIter *iter,
@@ -8890,8 +9007,11 @@ static bool native_parse_input_match_next(
         iter->single_ready = false;
         return true;
     }
+    while (iter->cursor < iter->end && native_lattice_edge_out(input->lattice, iter->cursor))
+        iter->cursor++;
     if (iter->cursor >= iter->end)
         return false;
+    match->otherwise = input->lattice->otherwise && input->lattice->otherwise[iter->cursor];
     match->right = input->lattice->edges[iter->cursor].scalar_right;
     match->value_kind = input->lattice->edges[iter->cursor].value_kind;
     match->value = input->lattice->edges[iter->cursor].value;
@@ -8956,6 +9076,9 @@ static bool native_parse_input_finish(
     return true;
 }
 
+/* Whether one of the selected terminals begins at a position.  A lattice knows
+ * what begins there, mostly one or two edges, so their terminals are looked up
+ * in the selection; a plain text is asked for every selected terminal. */
 static bool gll_full_prediction_matches_terminals(
     CettaLpNativeParseInput *input,
     const CettaLpNativeIdVec *terminals,
@@ -8964,18 +9087,29 @@ static bool gll_full_prediction_matches_terminals(
     bool *matched,
     char *error_buf,
     size_t error_buf_size) {
-    uint32_t terminal_index;
+    const CettaLpNativeUtf8Lattice *lattice =
+        input->kind == CETTA_LP_NATIVE_PARSE_INPUT_LATTICE ? input->lattice : NULL;
 
     *matched = false;
-    for (terminal_index = 0u;
-         terminal_index < terminals->len; terminal_index++) {
+    if (lattice && position <= lattice->scalar_len) {
+        for (uint32_t edge = lattice->start_offsets[position];
+             edge < lattice->start_offsets[position + 1u]; edge++) {
+            int32_t terminal = native_lattice_edge_out(lattice, edge)
+                ? -1 : idvec_find(terminals, lattice->edges[edge].terminal_id);
+            if (terminal >= 0 && bitset_test(selection, (uint32_t)terminal)) {
+                *matched = true;
+                return true;
+            }
+        }
+    }
+    for (uint32_t terminal = 0u; !lattice && terminal < terminals->len; terminal++) {
         CettaLpNativeInputMatchIter iter;
         CettaLpNativeInputMatch match;
 
-        if (!bitset_test(selection, terminal_index))
+        if (!bitset_test(selection, terminal))
             continue;
         if (!native_parse_input_match_begin(
-                input, terminals->data[terminal_index], position,
+                input, terminals->data[terminal], position,
                 &iter, error_buf, error_buf_size)) {
             return false;
         }
@@ -10454,6 +10588,11 @@ typedef struct {
     CettaLpNativeBitset *first;
     CettaLpNativeBitset *follow;
     bool full_prediction;
+    /* The productions of each category in their order: the first one by the
+     * place of the category in `defined`, and after each one the next. */
+    CettaLpNativeIdVec defined;
+    uint32_t *first_production;
+    uint32_t *next_production;
 } CettaLpNativeGllPreparedImpl;
 
 static void gll_prepared_impl_free(
@@ -10475,9 +10614,38 @@ static void gll_prepared_impl_free(
     free(prepared->follow);
     free(prepared->nonterminals.data);
     free(prepared->terminals.data);
+    free(prepared->defined.data);
+    free(prepared->first_production);
+    free(prepared->next_production);
     slr_productions_free(
         prepared->productions, prepared->production_len);
     memset(prepared, 0, sizeof(*prepared));
+}
+
+static void gll_prepared_chain_productions(
+    CettaLpNativeGllPreparedImpl *prepared) {
+    uint32_t len = prepared->production_len;
+
+    prepared->first_production =
+        cetta_malloc(sizeof(uint32_t) * (len ? len : 1u));
+    prepared->next_production =
+        cetta_malloc(sizeof(uint32_t) * (len ? len : 1u));
+    for (uint32_t i = 0u; i < len; i++) {
+        prepared->first_production[i] = UINT32_MAX;
+        (void)idvec_push_unique(&prepared->defined, prepared->productions[i].lhs);
+    }
+    for (uint32_t i = len; i-- > 0u;) {
+        uint32_t *first = &prepared->first_production[
+            idvec_find(&prepared->defined, prepared->productions[i].lhs)];
+        prepared->next_production[i] = *first;
+        *first = i;
+    }
+}
+
+static uint32_t gll_first_production(
+    const CettaLpNativeGllPreparedImpl *prepared, SymbolId category) {
+    int32_t index = idvec_find(&prepared->defined, category);
+    return index < 0 ? UINT32_MAX : prepared->first_production[index];
 }
 
 static bool gll_prepared_impl_build(
@@ -10524,6 +10692,7 @@ static bool gll_prepared_impl_build(
     }
     prepared->max_rhs_len = gll_max_rhs_len(
         prepared->productions, prepared->production_len);
+    gll_prepared_chain_productions(prepared);
     ok = true;
 
 done:
@@ -10677,20 +10846,16 @@ bool cetta_lp_native_gll_prepared_import_program(
     result->full_prediction = true;
     result->start_nt = program->start_nonterminal;
     result->productions = calloc(program->production_len, sizeof(*result->productions));
-    result->nonterminals.data = malloc((size_t)program->nonterminal_len * sizeof(uint32_t));
-    result->terminals.data = malloc((size_t)program->terminal_len * sizeof(uint32_t));
     result->nullable = calloc(program->nonterminal_len, sizeof(bool));
     result->first = calloc(program->nonterminal_len, sizeof(*result->first));
     result->follow = calloc(program->nonterminal_len, sizeof(*result->follow));
-    if (!result->productions || !result->nonterminals.data || !result->nullable ||
-        !result->first || !result->follow || (program->terminal_len && !result->terminals.data)) goto failed;
-    result->nonterminals.len = result->nonterminals.cap = program->nonterminal_len;
-    result->terminals.len = result->terminals.cap = program->terminal_len;
-    memcpy(result->nonterminals.data, program->nonterminals,
-           (size_t)program->nonterminal_len * sizeof(uint32_t));
-    if (program->terminal_len)
-        memcpy(result->terminals.data, program->terminals,
-               (size_t)program->terminal_len * sizeof(uint32_t));
+    if (!result->productions || !result->nullable || !result->first || !result->follow) goto failed;
+    for (uint32_t i = 0u; i < program->nonterminal_len; ++i)
+        if (!idvec_push_unique(&result->nonterminals, program->nonterminals[i])) goto failed;
+    for (uint32_t i = 0u; i < program->terminal_len; ++i)
+        if (!idvec_push_unique(&result->terminals, program->terminals[i])) goto failed;
+    if (result->nonterminals.len != program->nonterminal_len ||
+        result->terminals.len != program->terminal_len) goto failed;
     for (uint32_t i = 0u; i < program->production_len; ++i) {
         result->production_len = i + 1u;
         result->productions[i].lhs = program->productions[i].lhs;
@@ -10708,6 +10873,7 @@ bool cetta_lp_native_gll_prepared_import_program(
                (size_t)program->word_len * sizeof(uint64_t));
     }
     result->max_rhs_len = gll_max_rhs_len(result->productions, result->production_len);
+    gll_prepared_chain_productions(result);
     cetta_lp_native_gll_prepared_free(out);
     out->implementation = result;
     return true;
@@ -10914,9 +11080,59 @@ done:
     return ok;
 }
 
+/* The nonterminals that derive nothing but layout. The next other token can
+ * decide for all the rest if every use of such a nonterminal is optional:
+ * leaving the layout out keeps a derivation, so FIRST and FOLLOW hold each
+ * token that can come after layout. Otherwise *layout is -1. */
+static uint8_t *predictive_layout_readers(
+    const CettaLpNativeGllPreparedImpl *grammar,
+    const CettaLpNativePredictiveProgram *program,
+    uint32_t layout_terminal, int32_t *layout) {
+    uint8_t *readers = calloc(grammar->nonterminals.len ? grammar->nonterminals.len : 1u, 1u);
+    uint32_t *lhs = malloc((grammar->production_len ? (size_t)grammar->production_len : 1u) * sizeof(*lhs));
+    if (!readers || !lhs) goto failed;
+    *layout = program->token_chain && layout_terminal != UINT32_MAX
+        ? idvec_find(&grammar->terminals, layout_terminal) : -1;
+    for (uint32_t p = 0u; *layout >= 0 && p < grammar->production_len; ++p) {
+        int32_t index = idvec_find(&grammar->nonterminals, grammar->productions[p].lhs);
+        if (index < 0) goto failed;
+        lhs[p] = (uint32_t)index;
+        readers[index] = 1u;
+    }
+    for (bool changed = *layout >= 0; changed;) {
+        changed = false;
+        for (uint32_t p = 0u; p < grammar->production_len; ++p) {
+            const CettaLpNativeSlrProduction *prod = &grammar->productions[p];
+            for (uint32_t j = 0u; readers[lhs[p]] && j < prod->rhs_len; ++j) {
+                uint32_t index = program->rhs_indices[program->rhs_offsets[p] + j];
+                if (prod->rhs[j].kind == CETTA_LP_NATIVE_SYMBOL_TM
+                        ? index == (uint32_t)*layout : readers[index]) continue;
+                readers[lhs[p]] = 0u;
+                changed = true;
+            }
+        }
+    }
+    for (uint32_t p = 0u; *layout >= 0 && p < grammar->production_len; ++p) {
+        const CettaLpNativeSlrProduction *prod = &grammar->productions[p];
+        for (uint32_t j = 0u; !readers[lhs[p]] && j < prod->rhs_len; ++j) {
+            uint32_t index = program->rhs_indices[program->rhs_offsets[p] + j];
+            if (prod->rhs[j].kind == CETTA_LP_NATIVE_SYMBOL_TM
+                    ? index == (uint32_t)*layout : readers[index] && !grammar->nullable[index]) {
+                *layout = -1;
+                break;
+            }
+        }
+    }
+    free(lhs);
+    return readers;
+failed:
+    free(readers); free(lhs);
+    return NULL;
+}
+
 static int32_t predictive_select(
     const CettaLpNativeGllPreparedImpl *grammar, uint32_t p,
-    CettaLpNativeBitset *select) {
+    const uint8_t *layout_readers, int32_t layout, CettaLpNativeBitset *select) {
     const CettaLpNativeSlrProduction *prod = &grammar->productions[p];
     int32_t lhs = idvec_find(&grammar->nonterminals, prod->lhs);
     if (lhs < 0) return -1;
@@ -10937,6 +11153,8 @@ static int32_t predictive_select(
     if (nullable)
         for (uint32_t w = 0u; w < select->word_len; ++w)
             select->words[w] |= grammar->follow[lhs].words[w];
+    if (layout >= 0 && !layout_readers[lhs])
+        select->words[(uint32_t)layout / 64u] &= ~(UINT64_C(1) << ((uint32_t)layout % 64u));
     return lhs;
 }
 
@@ -10959,10 +11177,12 @@ static bool predictive_columns_overlap(
 bool cetta_lp_native_predictive_build(
     const CettaLpNativeGllPrepared *prepared,
     const CettaLpNativeUtf8Terminal *terminals, uint32_t terminal_len,
-    bool token_chain, uint32_t eof_terminal_id,
+    bool token_chain, uint32_t eof_terminal_id, uint32_t layout_terminal_id,
     CettaLpNativePredictiveProgram *out, char *error, size_t error_size) {
     const CettaLpNativeGllPreparedImpl *grammar = prepared ? prepared->implementation : NULL;
     CettaLpNativePredictiveProgram result = {0};
+    uint8_t *layout_readers = NULL;
+    int32_t layout = -1;
     bool ok = false;
     if (error && error_size) error[0] = '\0';
     if (!grammar || !out || !grammar->full_prediction || grammar->terminals.len == UINT32_MAX ||
@@ -10970,6 +11190,7 @@ bool cetta_lp_native_predictive_build(
         return slr_summary_set_error(error, error_size, "bad predictive preparation arguments"), false;
     result.token_chain = token_chain;
     result.eof_terminal_id = eof_terminal_id;
+    result.layout_terminal_id = UINT32_MAX;
     result.nonterminal_len = grammar->nonterminals.len;
     result.terminal_len = grammar->terminals.len;
     result.production_len = grammar->production_len;
@@ -11002,16 +11223,23 @@ bool cetta_lp_native_predictive_build(
             if (!utf8_terminal_find(terminals, terminal_len, grammar->terminals.data[t])) goto failed;
     if (!predictive_find_zero_cycle(grammar, terminals, terminal_len, &result)) goto failed;
     if (result.status == CETTA_LP_NATIVE_PREDICTIVE_ZERO_PROGRESS_CYCLE) goto completed;
+    layout_readers = predictive_layout_readers(grammar, &result, layout_terminal_id, &layout);
+    if (!layout_readers) goto failed;
+    if (layout >= 0) result.layout_terminal_id = layout_terminal_id;
+    int32_t eof = token_chain ? idvec_find(&grammar->terminals, eof_terminal_id) : -1;
     CettaLpNativeBitset select = {0};
     if (!bitset_init(&select, result.terminal_len + 1u)) goto failed;
     for (uint32_t p = 0u; p < result.production_len; ++p) {
         const CettaLpNativeSlrProduction *prod = &grammar->productions[p];
-        int32_t lhs = predictive_select(grammar, p, &select);
+        int32_t lhs = predictive_select(grammar, p, layout_readers, layout, &select);
         if (lhs < 0) { bitset_free(&select); goto failed; }
         uint32_t *row = result.decisions + (size_t)lhs * (result.terminal_len + 1u);
         for (uint32_t t = 0u; t <= result.terminal_len; ++t) {
             if (!bitset_test(&select, t)) continue;
-            for (uint32_t u = 0u; u <= result.terminal_len; ++u) {
+            /* In a chain a token overlaps only itself; the end has two columns. */
+            bool ends = t == result.terminal_len || (int32_t)t == eof;
+            for (uint32_t u = token_chain && !ends ? t : 0u;
+                 u <= (token_chain && !ends ? t : result.terminal_len); ++u) {
                 if (row[u] == UINT32_MAX || row[u] == p) continue;
                 uint32_t scalar = UINT32_MAX;
                 bool overlap = predictive_columns_overlap(grammar, &result, terminals, terminal_len, t, u, &scalar);
@@ -11035,6 +11263,7 @@ completed:
 failed:
     slr_summary_set_error(error, error_size, "predictive preparation allocation or grammar binding failed");
 done:
+    free(layout_readers);
     cetta_lp_native_predictive_program_free(&result);
     return ok;
 }
@@ -11054,7 +11283,7 @@ Atom *cetta_lp_native_predictive_export_storage(
     if (!arena || !program || program->terminal_len == UINT32_MAX) return NULL;
     uint64_t cells = (uint64_t)program->nonterminal_len * (program->terminal_len + 1u);
     if (cells > UINT32_MAX || program->production_len == UINT32_MAX) return NULL;
-    Atom *args[] = {atom_symbol(arena, "PredictiveProgramStoredV1"), atom_int(arena, 1u),
+    Atom *args[] = {atom_symbol(arena, "PredictiveProgramStoredV1"), atom_int(arena, 2u),
         atom_int(arena, program->status), atom_int(arena, program->token_chain),
         atom_int(arena, program->eof_terminal_id), atom_int(arena, program->nonterminal_len),
         atom_int(arena, program->terminal_len), atom_int(arena, program->production_len),
@@ -11065,7 +11294,8 @@ Atom *cetta_lp_native_predictive_export_storage(
         predictive_u32_vector(arena, program->conflict_productions, 2u),
         predictive_u32_vector(arena, program->conflict_terminals, 2u),
         atom_int(arena, program->conflict_scalar),
-        predictive_u32_vector(arena, program->cycle_productions, program->cycle_len)};
+        predictive_u32_vector(arena, program->cycle_productions, program->cycle_len),
+        atom_int(arena, program->layout_terminal_id)};
     for (uint32_t i = 0u; i < sizeof(args) / sizeof(*args); ++i) if (!args[i]) return NULL;
     return atom_expr(arena, args, sizeof(args) / sizeof(*args));
 }
@@ -11094,8 +11324,9 @@ bool cetta_lp_native_predictive_import_storage(
     if (error && error_size) error[0] = '\0';
     if (!out || !grammar || !grammar->productions || !grammar->nonterminals ||
         (grammar->terminal_len && !grammar->terminals) || !value || value->kind != ATOM_EXPR ||
-        value->expr.len != 17u || !atom_is_symbol(value->expr.elems[0], "PredictiveProgramStoredV1") ||
-        !predictive_u32(value->expr.elems[1], &version) || version != 1u ||
+        value->expr.len < 17u || !atom_is_symbol(value->expr.elems[0], "PredictiveProgramStoredV1") ||
+        !predictive_u32(value->expr.elems[1], &version) || version < 1u || version > 2u ||
+        value->expr.len != 16u + version ||
         !predictive_u32(value->expr.elems[2], &status) || status > CETTA_LP_NATIVE_PREDICTIVE_ZERO_PROGRESS_CYCLE ||
         !predictive_u32(value->expr.elems[3], &chain) || chain > 1u ||
         !predictive_u32(value->expr.elems[4], &result.eof_terminal_id) ||
@@ -11111,6 +11342,9 @@ bool cetta_lp_native_predictive_import_storage(
         result.start_index >= result.nonterminal_len ||
         grammar->nonterminals[result.start_index] != grammar->start_nonterminal) goto failed;
     result.status = (CettaLpNativePredictiveStatus)status; result.token_chain = chain;
+    /* Programs stored before the layout terminal was recorded decide at the layout. */
+    result.layout_terminal_id = UINT32_MAX;
+    if (version == 2u && !predictive_u32(value->expr.elems[17], &result.layout_terminal_id)) goto failed;
     uint64_t cells = (uint64_t)result.nonterminal_len * (result.terminal_len + 1u);
     if (cells > UINT32_MAX || !predictive_read_vector(value->expr.elems[9], &result.decisions, (uint32_t)cells) ||
         !predictive_read_vector(value->expr.elems[10], &result.rhs_offsets, result.production_len + 1u) ||
@@ -11167,6 +11401,8 @@ bool cetta_lp_native_predictive_check(
     const CettaLpNativeGllPreparedImpl *grammar = prepared ? prepared->implementation : NULL;
     CettaLpNativePredictiveProgram cycle = {0};
     CettaLpNativeBitset select = {0};
+    uint8_t *layout_readers = NULL;
+    int32_t layout = -1;
     bool ok = false;
     PARSER_INPUT_AUDIT();
     if (!program || !cetta_lp_native_gll_prepared_check_prediction(prepared, error, error_size) ||
@@ -11203,14 +11439,16 @@ bool cetta_lp_native_predictive_check(
                 cycle.cycle_productions, (size_t)cycle.cycle_len * sizeof(uint32_t));
         goto done;
     }
-    if (program->status == CETTA_LP_NATIVE_PREDICTIVE_ZERO_PROGRESS_CYCLE ||
+    layout_readers = predictive_layout_readers(grammar, program, program->layout_terminal_id, &layout);
+    if (program->status == CETTA_LP_NATIVE_PREDICTIVE_ZERO_PROGRESS_CYCLE || !layout_readers ||
+        (program->layout_terminal_id != UINT32_MAX && layout < 0) ||
         !bitset_init(&select, program->terminal_len + 1u)) goto done;
     if (program->status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT) {
         uint32_t columns[2];
         for (uint32_t i = 0u; i < 2u; ++i) {
             uint32_t p = program->conflict_productions[i], t = program->conflict_terminals[i];
             if (p >= program->production_len || grammar->productions[p].lhs != program->conflict_nonterminal ||
-                predictive_select(grammar, p, &select) < 0) goto done;
+                predictive_select(grammar, p, layout_readers, layout, &select) < 0) goto done;
             int32_t index = t == UINT32_MAX ? (int32_t)program->terminal_len : idvec_find(&grammar->terminals, t);
             if (index < 0 || !bitset_test(&select, (uint32_t)index)) goto done;
             columns[i] = (uint32_t)index;
@@ -11225,7 +11463,7 @@ bool cetta_lp_native_predictive_check(
     /* Check both coverage and absence of unsolicited decisions. No decision
      * table is reconstructed or installed by this audit. */
     for (uint32_t p = 0u; p < program->production_len; ++p) {
-        int32_t lhs = predictive_select(grammar, p, &select);
+        int32_t lhs = predictive_select(grammar, p, layout_readers, layout, &select);
         if (lhs < 0) goto done;
         const uint32_t *row = program->decisions + (size_t)lhs * (program->terminal_len + 1u);
         for (uint32_t t = 0u; t <= program->terminal_len; ++t)
@@ -11247,6 +11485,7 @@ bool cetta_lp_native_predictive_check(
     ok = true;
 done:
     free(cycle.cycle_productions);
+    free(layout_readers);
     bitset_free(&select);
     if (!ok && error && error_size && !error[0])
         slr_summary_set_error(error, error_size, "stored predictive decisions or refusal witness are inconsistent");
@@ -11256,12 +11495,29 @@ done:
 static bool predictive_choose(
     const CettaLpNativeGllPreparedImpl *grammar,
     const CettaLpNativePredictiveProgram *program, uint32_t nt,
-    CettaLpNativeParseInput *input, uint32_t position,
+    CettaLpNativeParseInput *input, uint32_t position, int32_t layout,
     uint32_t *production, CettaLpNativeU32Vec *expected,
     char *error, size_t error_size) {
     const uint32_t *row = program->decisions + (size_t)nt * (program->terminal_len + 1u);
     *production = UINT32_MAX;
-    for (uint32_t t = 0u; t <= program->terminal_len; ++t) {
+    if (program->token_chain) {
+        /* One token starts at a position, so its column is the only one to ask.
+         * Only a nonterminal that derives layout has a decision for layout. */
+        const CettaLpNativeUtf8Lattice *chain = input->lattice;
+        if (layout >= 0 && row[layout] == UINT32_MAX)
+            position = native_parse_input_after_layout(input, position);
+        for (uint32_t e = chain->start_offsets[position]; e < chain->start_offsets[position + 1u]; ++e) {
+            if (native_lattice_edge_out(chain, e)) continue;
+            int32_t t = idvec_find(&grammar->terminals, chain->edges[e].terminal_id);
+            if (t < 0 || row[t] == UINT32_MAX) continue;
+            if (*production != UINT32_MAX && *production != row[t]) goto violated;
+            *production = row[t];
+        }
+        if (position == chain->scalar_len && row[program->terminal_len] != UINT32_MAX) {
+            if (*production != UINT32_MAX && *production != row[program->terminal_len]) goto violated;
+            *production = row[program->terminal_len];
+        }
+    } else for (uint32_t t = 0u; t <= program->terminal_len; ++t) {
         if (row[t] == UINT32_MAX) continue;
         bool matched = false;
         if (t == program->terminal_len) {
@@ -11274,10 +11530,7 @@ static bool predictive_choose(
             matched = native_parse_input_match_next(input, &iter, &match);
         }
         if (matched) {
-            if (*production != UINT32_MAX && *production != row[t]) {
-                slr_summary_set_error(error, error_size, "predictive input violates the compiled decision contract");
-                return false;
-            }
+            if (*production != UINT32_MAX && *production != row[t]) goto violated;
             *production = row[t];
         }
     }
@@ -11285,6 +11538,9 @@ static bool predictive_choose(
         for (uint32_t t = 0u; t < program->terminal_len; ++t)
             if (row[t] != UINT32_MAX && !u32vec_push_unique(expected, grammar->terminals.data[t])) return false;
     return true;
+violated:
+    slr_summary_set_error(error, error_size, "predictive input violates the compiled decision contract");
+    return false;
 }
 
 typedef struct { uint32_t production, dot, prefix, start; } PredictiveFrame;
@@ -11301,6 +11557,33 @@ static bool predictive_frame_push(
     }
     (*frames)[(*length)++] = (PredictiveFrame){production, 0u, CETTA_LP_NATIVE_NODE_NONE, position};
     return true;
+}
+
+/* A word that may be a name is a keyword if the stack can take it next.  The
+ * symbols the stack still needs are the whole continuation of the one
+ * derivation of the text so far, so their first sets decide exactly. */
+static void predictive_decide_word(
+    const CettaLpNativeGllPreparedImpl *grammar, const CettaLpNativePredictiveProgram *program,
+    const CettaLpNativeParseInput *input, const PredictiveFrame *frames, uint32_t length, uint32_t position) {
+    uint32_t keyword = 0u;
+    uint8_t *word = native_parse_input_word(input, native_parse_input_after_layout(input, position), &keyword);
+    if (!word || *word != CETTA_LP_NATIVE_WORD_OPEN) return;
+    int32_t terminal = idvec_find(&grammar->terminals, keyword);
+    bool taken = false, blocked = terminal < 0;
+    if (!length && !blocked) taken = bitset_test(&grammar->first[program->start_index], (uint32_t)terminal);
+    for (uint32_t i = length; !taken && !blocked && i-- > 0u;) {
+        const CettaLpNativeSlrProduction *production = &grammar->productions[frames[i].production];
+        for (uint32_t d = frames[i].dot + (i + 1u < length ? 1u : 0u); !taken && !blocked && d < production->rhs_len; ++d) {
+            if (production->rhs[d].kind == CETTA_LP_NATIVE_SYMBOL_TM) {
+                taken = production->rhs[d].name == keyword; blocked = !taken;
+                continue;
+            }
+            uint32_t nt = program->rhs_indices[program->rhs_offsets[frames[i].production] + d];
+            taken = bitset_test(&grammar->first[nt], (uint32_t)terminal);
+            blocked = !taken && !grammar->nullable[nt];
+        }
+    }
+    *word = taken ? CETTA_LP_NATIVE_WORD_KEYWORD : CETTA_LP_NATIVE_WORD_NAME;
 }
 
 static bool predictive_parse_input(
@@ -11327,7 +11610,10 @@ static bool predictive_parse_input(
     /* Decode once, then every position and byte span is available. */
     if (!native_parse_input_finish(input, error, error_size)) goto done;
     uint32_t production = UINT32_MAX;
-    if (!predictive_choose(grammar, program, program->start_index, input, position,
+    int32_t layout = program->layout_terminal_id == UINT32_MAX ? -1
+        : idvec_find(&grammar->terminals, program->layout_terminal_id);
+    predictive_decide_word(grammar, program, input, frames, length, position);
+    if (!predictive_choose(grammar, program, program->start_index, input, position, layout,
             &production, &expected, error, error_size)) goto done;
     if (production == UINT32_MAX) goto finish;
     if (!predictive_frame_push(&frames, &length, &capacity, production, position)) goto allocation;
@@ -11360,10 +11646,11 @@ static bool predictive_parse_input(
             frame = &frames[length - 1u];
         } else {
             CettaLpNativeSymbol symbol = prod->rhs[frame->dot];
+            predictive_decide_word(grammar, program, input, frames, length, position);
             if (symbol.kind != CETTA_LP_NATIVE_SYMBOL_TM) {
                 uint32_t nt = program->rhs_indices[program->rhs_offsets[frame->production] + frame->dot];
                 if (nt >= program->nonterminal_len) goto binding;
-                if (!predictive_choose(grammar, program, nt, input, position, &production,
+                if (!predictive_choose(grammar, program, nt, input, position, layout, &production,
                         &expected, error, error_size)) goto done;
                 if (production == UINT32_MAX) goto finish;
                 if (!predictive_frame_push(&frames, &length, &capacity, production, position)) goto allocation;
@@ -11435,10 +11722,39 @@ bool cetta_lp_native_predictive_parse_owned_lattice_forest(
     if (!program || !program->token_chain || !lattice) {
         slr_summary_set_error(error, error_size, "bad predictive token-chain input"); return false;
     }
+    CettaLpNativeUtf8Lattice chain = *lattice;
+    chain.layout_lookahead = program->layout_terminal_id != UINT32_MAX;
+    chain.layout_terminal_id = program->layout_terminal_id;
     CettaLpNativeParseInput input = {.kind = CETTA_LP_NATIVE_PARSE_INPUT_LATTICE,
-        .lattice = lattice, .immutable_binding = true};
+        .lattice = &chain, .immutable_binding = true};
     return predictive_parse_input(prepared ? prepared->implementation : NULL, program,
         &input, work_limit, out, error, error_size);
+}
+
+/* No path is left but those that wait to read a word as a name.  Every path
+ * to the first of these positions has been followed, and none took the
+ * keyword there, or the waiting ones end. */
+static bool gll_decide_words(
+    const CettaLpNativeGllDescriptorVec *seen, const CettaLpNativeParseInput *input,
+    CettaLpNativeU32Vec *waiting, CettaLpNativeU32Vec *work) {
+    while (!work->len && waiting->len) {
+        CettaLpNativeGllDescriptor descriptor;
+        uint32_t position = UINT32_MAX, kept = 0u;
+        for (uint32_t i = 0u; i < waiting->len; ++i) {
+            if (!gll_descvec_get(seen, waiting->data[i], &descriptor)) return false;
+            if (descriptor.pos < position) position = descriptor.pos;
+        }
+        uint8_t *word = native_parse_input_word(input, position, NULL);
+        if (!word) return false;
+        if (*word == CETTA_LP_NATIVE_WORD_OPEN) *word = CETTA_LP_NATIVE_WORD_NAME;
+        for (uint32_t i = 0u; i < waiting->len; ++i) {
+            if (!gll_descvec_get(seen, waiting->data[i], &descriptor)) return false;
+            if (descriptor.pos != position) waiting->data[kept++] = waiting->data[i];
+            else if (*word == CETTA_LP_NATIVE_WORD_NAME && !u32vec_push(work, waiting->data[i])) return false;
+        }
+        waiting->len = kept;
+    }
+    return true;
 }
 
 static bool native_gll_parse_input_forest(
@@ -11457,6 +11773,7 @@ static bool native_gll_parse_input_forest(
     CettaLpNativeGllGssNodeVec gss_nodes = {0};
     CettaLpNativeGllDescriptorVec seen = {0};
     CettaLpNativeU32Vec work = {0};
+    CettaLpNativeU32Vec waiting = {0};
     CettaLpNativeU32Vec roots = {0};
     CettaLpNativeU32Vec expectations = {0};
     CettaLpNativeIdVec nonterminals = prepared
@@ -11518,16 +11835,9 @@ static bool native_gll_parse_input_forest(
                               "failed to initialize UTF-8 GLL root");
         goto done;
     }
-    for (prod_idx = 0u; prod_idx < production_len; prod_idx++) {
-        SymbolId lhs = 0;
-        const CettaLpNativeSymbol *rhs = NULL;
-        uint32_t rhs_len = 0u;
-        slr_get_prod(productions, production_len, start_nt,
-                     (int32_t)prod_idx, &lhs, &rhs, &rhs_len);
-        (void)rhs;
-        (void)rhs_len;
-        if (lhs != start_nt)
-            continue;
+    for (prod_idx = gll_first_production(prepared, start_nt);
+         prod_idx != UINT32_MAX;
+         prod_idx = prepared->next_production[prod_idx]) {
         if (full_prediction) {
             bool predicted;
             if (!gll_full_prediction_production(
@@ -11559,7 +11869,13 @@ static bool native_gll_parse_input_forest(
             goto resource;
     }
 
-    while (work.len > 0u) {
+    for (;;) {
+        if (!gll_decide_words(&seen, input, &waiting, &work)) {
+            slr_summary_set_error(error_buf, error_buf_size,
+                                  "bad or unallocated UTF-8 GLL word");
+            goto done;
+        }
+        if (!work.len) break;
         uint32_t cur_idx = work.data[--work.len];
         CettaLpNativeGllDescriptor cur;
         SymbolId lhs = 0;
@@ -11592,6 +11908,14 @@ static bool native_gll_parse_input_forest(
                     goto done;
                 }
                 while (native_parse_input_match_next(input, &iter, &match)) {
+                    uint8_t *word = native_parse_input_word(input, cur.pos, NULL);
+                    if (word && *word == CETTA_LP_NATIVE_WORD_OPEN) {
+                        if (match.otherwise) {
+                            if (!u32vec_push(&waiting, cur_idx)) goto done;
+                            continue;
+                        }
+                        *word = CETTA_LP_NATIVE_WORD_KEYWORD;
+                    }
                     int32_t term_idx = gll_node_get_term_value(
                         &nodes, symbol.name, cur.pos, match.right,
                         match.value_kind, match.value);
@@ -11662,19 +11986,13 @@ static bool native_gll_parse_input_forest(
                  * was first created. Re-seeding only repeats exact members
                  * of the descriptor set; new callers still receive all
                  * previously popped answers above and future answers below. */
-                for (child_prod_idx = 0u;
-                     (uint32_t)next_gss >= previous_gss_len &&
-                     child_prod_idx < production_len; child_prod_idx++) {
-                    SymbolId child_lhs = 0;
-                    const CettaLpNativeSymbol *child_rhs = NULL;
-                    uint32_t child_rhs_len = 0u;
-                    slr_get_prod(productions, production_len, start_nt,
-                                 (int32_t)child_prod_idx, &child_lhs,
-                                 &child_rhs, &child_rhs_len);
-                    (void)child_rhs;
-                    (void)child_rhs_len;
-                    if (child_lhs != symbol.name)
-                        continue;
+                for (child_prod_idx =
+                         (uint32_t)next_gss >= previous_gss_len
+                             ? gll_first_production(prepared, symbol.name)
+                             : UINT32_MAX;
+                     child_prod_idx != UINT32_MAX;
+                     child_prod_idx =
+                         prepared->next_production[child_prod_idx]) {
                     if (full_prediction) {
                         bool predicted;
                         if (!gll_full_prediction_production(
@@ -11844,6 +12162,7 @@ done:
     gll_gssvec_free(&gss_nodes);
     gll_descvec_free(&seen);
     free(work.data);
+    free(waiting.data);
     return ok;
 }
 
@@ -12409,11 +12728,9 @@ static int32_t glr_utf8_goto(const CettaLpNativeGlrUtf8Table *table,
     }
 }
 
-static void glr_utf8_table_free(CettaLpNativeGlrUtf8Table *table) {
+static void glr_utf8_table_free_states(CettaLpNativeGlrUtf8Table *table) {
     uint32_t index;
 
-    if (!table)
-        return;
     if (table->first && table->follow) {
         for (index = 0u; index < table->nonterminals.len; index++) {
             bitset_free(&table->first[index]);
@@ -12423,8 +12740,6 @@ static void glr_utf8_table_free(CettaLpNativeGlrUtf8Table *table) {
     free(table->nullable);
     free(table->first);
     free(table->follow);
-    free(table->nonterminals.data);
-    free(table->terminals.data);
     free(table->symbols.data);
     free(table->edges.data);
     free(table->actions.data);
@@ -12433,18 +12748,26 @@ static void glr_utf8_table_free(CettaLpNativeGlrUtf8Table *table) {
     free(table->production_lhs_symbol);
     free(table->goto_slots);
     statevec_free(&table->states);
+}
+
+static void glr_utf8_table_free(CettaLpNativeGlrUtf8Table *table) {
+    if (!table)
+        return;
+    glr_utf8_table_free_states(table);
+    free(table->nonterminals.data);
+    free(table->terminals.data);
     slr_productions_free(table->productions, table->production_len);
     memset(table, 0, sizeof(*table));
 }
 
-static bool glr_utf8_table_build(
+/* The productions and the symbols of a table. This finds what is wrong with a
+ * grammar; the states follow from it alone. */
+static bool glr_utf8_table_begin(
     const CettaLpNativeGrammar *grammar,
     uint32_t start_nt,
     CettaLpNativeGlrUtf8Table *table,
     char *error_buf,
     size_t error_buf_size) {
-    uint32_t state_index;
-
     memset(table, 0, sizeof(*table));
     if (!grammar) {
         slr_summary_set_error(
@@ -12468,6 +12791,17 @@ static bool glr_utf8_table_build(
                               "start nonterminal not present in grammar");
         return false;
     }
+    return true;
+}
+
+/* The states of a table that has been begun, with their actions */
+static bool glr_utf8_table_build_states(
+    uint32_t start_nt,
+    CettaLpNativeGlrUtf8Table *table,
+    char *error_buf,
+    size_t error_buf_size) {
+    uint32_t state_index;
+
     if (!slr_compute_nullable_first_follow(
             table->productions, table->production_len,
             &table->nonterminals, &table->terminals, start_nt,
@@ -12562,10 +12896,72 @@ static bool glr_utf8_table_build(
     return glr_utf8_table_index(table);
 }
 
+static bool glr_utf8_table_build(
+    const CettaLpNativeGrammar *grammar,
+    uint32_t start_nt,
+    CettaLpNativeGlrUtf8Table *table,
+    char *error_buf,
+    size_t error_buf_size) {
+    return glr_utf8_table_begin(
+               grammar, start_nt, table, error_buf, error_buf_size) &&
+           glr_utf8_table_build_states(
+               start_nt, table, error_buf, error_buf_size);
+}
+
+/* The states are by far the larger part of the work, and a language that is
+ * read by prediction never uses them. The first parse or export builds them;
+ * the mutex is for threads that share one prepared grammar. */
 typedef struct {
     uint32_t start_nt;
+    pthread_mutex_t mutex;
+    bool has_states;
     CettaLpNativeGlrUtf8Table table;
 } CettaLpNativeGlrPreparedImpl;
+
+static CettaLpNativeGlrPreparedImpl *glr_prepared_new(uint32_t start_nt) {
+    CettaLpNativeGlrPreparedImpl *implementation =
+        calloc(1u, sizeof(*implementation));
+
+    if (!implementation)
+        return NULL;
+    if (pthread_mutex_init(&implementation->mutex, NULL) != 0) {
+        free(implementation);
+        return NULL;
+    }
+    implementation->start_nt = start_nt;
+    return implementation;
+}
+
+static void glr_prepared_delete(CettaLpNativeGlrPreparedImpl *implementation) {
+    if (!implementation)
+        return;
+    glr_utf8_table_free(&implementation->table);
+    pthread_mutex_destroy(&implementation->mutex);
+    free(implementation);
+}
+
+/* The complete table, or NULL with the reason */
+static const CettaLpNativeGlrUtf8Table *glr_prepared_table(
+    CettaLpNativeGlrPreparedImpl *implementation,
+    char *error_buf,
+    size_t error_buf_size) {
+    bool ready;
+
+    pthread_mutex_lock(&implementation->mutex);
+    if (!implementation->has_states) {
+        CettaLpNativeGlrUtf8Table table = implementation->table;
+        if (glr_utf8_table_build_states(implementation->start_nt, &table,
+                                        error_buf, error_buf_size)) {
+            implementation->table = table;
+            implementation->has_states = true;
+        } else {
+            glr_utf8_table_free_states(&table);
+        }
+    }
+    ready = implementation->has_states;
+    pthread_mutex_unlock(&implementation->mutex);
+    return ready ? &implementation->table : NULL;
+}
 
 void cetta_lp_native_glr_prepared_init(
     CettaLpNativeGlrPrepared *prepared) {
@@ -12576,15 +12972,9 @@ void cetta_lp_native_glr_prepared_init(
 
 void cetta_lp_native_glr_prepared_free(
     CettaLpNativeGlrPrepared *prepared) {
-    CettaLpNativeGlrPreparedImpl *implementation;
-
     if (!prepared)
         return;
-    implementation = prepared->implementation;
-    if (implementation) {
-        glr_utf8_table_free(&implementation->table);
-        free(implementation);
-    }
+    glr_prepared_delete(prepared->implementation);
     prepared->implementation = NULL;
 }
 
@@ -12604,14 +12994,16 @@ bool cetta_lp_native_glr_prepare(
             "bad native GLR preparation arguments");
         return false;
     }
-    implementation = cetta_malloc(sizeof(*implementation));
-    memset(implementation, 0, sizeof(*implementation));
-    implementation->start_nt = start_nt;
-    if (!glr_utf8_table_build(
+    implementation = glr_prepared_new(start_nt);
+    if (!implementation) {
+        slr_summary_set_error(error_buf, error_buf_size,
+                              "native GLR preparation allocation failed");
+        return false;
+    }
+    if (!glr_utf8_table_begin(
             grammar, start_nt, &implementation->table,
             error_buf, error_buf_size)) {
-        glr_utf8_table_free(&implementation->table);
-        free(implementation);
+        glr_prepared_delete(implementation);
         return false;
     }
     cetta_lp_native_glr_prepared_free(prepared);
@@ -12622,12 +13014,14 @@ bool cetta_lp_native_glr_prepare(
 bool cetta_lp_native_glr_prepared_export_program(
     const CettaLpNativeGlrPrepared *prepared, CettaLpNativeSlrProgram *out,
     char *error_buf, size_t error_buf_size) {
-    const CettaLpNativeGlrPreparedImpl *source = prepared ? prepared->implementation : NULL;
+    CettaLpNativeGlrPreparedImpl *source = prepared ? prepared->implementation : NULL;
     if (!source || !out) {
         slr_summary_set_error(error_buf, error_buf_size, "missing prepared GLR program");
         return false;
     }
-    const CettaLpNativeGlrUtf8Table *table = &source->table;
+    const CettaLpNativeGlrUtf8Table *table = glr_prepared_table(source, error_buf, error_buf_size);
+    if (!table)
+        return false;
     CettaLpNativeSlrPreparedImpl view = {
         .start_nt = source->start_nt,
         .grammar_production_len = table->grammar_production_len,
@@ -12681,9 +13075,9 @@ bool cetta_lp_native_glr_prepared_import_program(
     }
     if (!cetta_lp_native_gll_prepared_import_program(&decoded, prediction, error_buf, error_buf_size))
         return false;
-    result = calloc(1u, sizeof(*result));
+    result = glr_prepared_new(program->start_nonterminal);
     if (!result) goto failed;
-    result->start_nt = program->start_nonterminal;
+    result->has_states = true;
     CettaLpNativeGlrUtf8Table *table = &result->table;
     CettaLpNativeGllPreparedImpl *prepared = decoded.implementation;
     table->productions = prepared->productions;
@@ -12734,7 +13128,7 @@ bool cetta_lp_native_glr_prepared_import_program(
     return true;
 failed:
     cetta_lp_native_gll_prepared_free(&decoded);
-    if (result) { glr_utf8_table_free(&result->table); free(result); }
+    glr_prepared_delete(result);
     slr_summary_set_error(error_buf, error_buf_size, "GLR program import allocation or shape failure");
     return false;
 }
@@ -13238,13 +13632,13 @@ done:
  * request the general interpreter; they never select a branch or reject the
  * source. Prefix forests and diagnostics remain general-engine operations. */
 static bool glr_parse_input_deterministic_forest(
-    const CettaLpNativeGlrPreparedImpl *prepared,
+    const CettaLpNativeGlrUtf8Table *table,
+    uint32_t start_nt,
     CettaLpNativeParseInput *input,
     uint32_t work_limit,
     CettaLpNativeSlrLatticeOutcome *outcome,
     CettaLpNativeUtf8Forest *out,
     char *error, size_t error_size) {
-    const CettaLpNativeGlrUtf8Table *table = &prepared->table;
     CettaLpNativeGlrForestStackPool stacks = {0};
     CettaLpNativeGlrForestConfigSet seen = {0};
     CettaLpNativeGllNodeVec nodes = {0};
@@ -13313,7 +13707,7 @@ static bool glr_parse_input_deterministic_forest(
         if (chosen->kind == 'r') {
             uint32_t next_top;
             bool applied;
-            if (!glr_utf8_reduce_forest_stack(prepared->start_nt, table, &nodes, &stacks,
+            if (!glr_utf8_reduce_forest_stack(start_nt, table, &nodes, &stacks,
                     position, chosen->value, top, &next_top, &applied, error, error_size)) goto done;
             if (!applied) { ok = true; goto done; }
             top = next_top;
@@ -13336,7 +13730,7 @@ static bool glr_parse_input_deterministic_forest(
                 stacks.data[top].value.forest_idx >= nodes.len) goto binding;
             uint32_t root = stacks.data[top].value.forest_idx;
             if (gll_node_kind_value(&nodes.data[root]) != CETTA_LP_NATIVE_GLL_NODE_SYM ||
-                gll_node_symbol_value(&nodes.data[root]) != prepared->start_nt ||
+                gll_node_symbol_value(&nodes.data[root]) != start_nt ||
                 nodes.data[root].left != 0u || nodes.data[root].right != position) goto binding;
             if (!u32vec_push(&roots, root) ||
                 !native_forest_copy_input(&result, input, error, error_size) ||
@@ -13374,11 +13768,16 @@ bool cetta_lp_native_glr_prepared_parse_owned_utf8_deterministic_forest(
         slr_summary_set_error(error, error_size, "bad owned deterministic LR corridor input");
         return false;
     }
+    const CettaLpNativeGlrUtf8Table *table =
+        glr_prepared_table(prepared->implementation, error, error_size);
+    if (!table)
+        return false;
     CettaLpNativeUtf8Input decoded;
     utf8_input_init(&decoded, bytes, length);
     CettaLpNativeParseInput input = {.kind = CETTA_LP_NATIVE_PARSE_INPUT_UTF8,
         .utf8 = &decoded, .terminals = terminals, .terminal_len = terminal_len, .immutable_binding = true};
-    bool ok = glr_parse_input_deterministic_forest(prepared->implementation,
+    bool ok = glr_parse_input_deterministic_forest(table,
+        ((CettaLpNativeGlrPreparedImpl *)prepared->implementation)->start_nt,
         &input, work_limit, outcome, out, error, error_size);
     utf8_input_free(&decoded);
     return ok;
@@ -13420,14 +13819,14 @@ static uint64_t lr_trace_stack_hash(uint64_t below, uint32_t state) {
  * stacks have equal hashes, so every repeat is found; a colliding hash only
  * requests the general parser. */
 static bool glr_parse_input_deterministic_trace(
-    const CettaLpNativeGlrPreparedImpl *prepared,
+    const CettaLpNativeGlrUtf8Table *table,
+    uint32_t start_nt,
     CettaLpNativeParseInput *input,
     uint32_t work_limit,
     CettaLpNativeSlrLatticeOutcome *outcome,
     CettaLpNativeUtf8Forest *out,
     CettaLpNativeLrTrace *trace,
     char *error, size_t error_size) {
-    const CettaLpNativeGlrUtf8Table *table = &prepared->table;
     typedef struct { uint64_t stamp; bool applicable; uint32_t terminal; CettaLpNativeInputMatch match; } LookaheadMemo;
     typedef struct { uint64_t hash; uint32_t height; uint32_t window; } SeenConfig;
     CettaLpNativeUtf8Forest result = {0};
@@ -13532,7 +13931,7 @@ static bool glr_parse_input_deterministic_trace(
                 slr_summary_set_error(error, error_size, "UTF-8 GLR reduction is not a grammar production");
                 goto done;
             }
-            slr_get_prod(table->productions, table->production_len, prepared->start_nt,
+            slr_get_prod(table->productions, table->production_len, start_nt,
                 chosen->value, &lhs, &rhs, &rhs_len);
             if (rhs_len >= height) { ok = true; goto done; }
             uint32_t base = height - 1u - rhs_len;
@@ -13585,9 +13984,9 @@ static bool glr_parse_input_deterministic_trace(
             uint32_t root_rhs_len = 0u;
             if (position != native_parse_input_scalar_len(input) || root >= trace->len ||
                 trace->steps[root].production == UINT32_MAX) goto binding;
-            slr_get_prod(table->productions, table->production_len, prepared->start_nt,
+            slr_get_prod(table->productions, table->production_len, start_nt,
                 (int32_t)trace->steps[root].production, &root_lhs, &root_rhs, &root_rhs_len);
-            if (root_lhs != prepared->start_nt || trace->steps[root].left != 0u ||
+            if (root_lhs != start_nt || trace->steps[root].left != 0u ||
                 trace->steps[root].right != position) goto binding;
             if (!native_forest_copy_input(&result, input, error, error_size)) goto done;
             *outcome = CETTA_LP_NATIVE_SLR_LATTICE_ACCEPTED;
@@ -13624,11 +14023,16 @@ bool cetta_lp_native_glr_prepared_parse_owned_utf8_deterministic_trace(
         slr_summary_set_error(error, error_size, "bad owned deterministic LR trace input");
         return false;
     }
+    const CettaLpNativeGlrUtf8Table *table =
+        glr_prepared_table(prepared->implementation, error, error_size);
+    if (!table)
+        return false;
     CettaLpNativeUtf8Input decoded;
     utf8_input_init(&decoded, bytes, length);
     CettaLpNativeParseInput input = {.kind = CETTA_LP_NATIVE_PARSE_INPUT_UTF8,
         .utf8 = &decoded, .terminals = terminals, .terminal_len = terminal_len, .immutable_binding = true};
-    bool ok = glr_parse_input_deterministic_trace(prepared->implementation,
+    bool ok = glr_parse_input_deterministic_trace(table,
+        ((CettaLpNativeGlrPreparedImpl *)prepared->implementation)->start_nt,
         &input, work_limit, outcome, out, trace, error, error_size);
     utf8_input_free(&decoded);
     return ok;
@@ -14335,8 +14739,9 @@ static bool native_glr_prepared_parse_utf8_forest(
     CettaLpNativeUtf8Forest *out,
     char *error_buf,
     size_t error_buf_size) {
-    const CettaLpNativeGlrPreparedImpl *implementation =
+    CettaLpNativeGlrPreparedImpl *implementation =
         prepared ? prepared->implementation : NULL;
+    const CettaLpNativeGlrUtf8Table *table;
     CettaLpNativeUtf8Input decoded;
     CettaLpNativeParseInput input;
     bool ok;
@@ -14355,6 +14760,9 @@ static bool native_glr_prepared_parse_utf8_forest(
             terminals, terminal_len, error_buf, error_buf_size)) {
         return false;
     }
+    table = glr_prepared_table(implementation, error_buf, error_buf_size);
+    if (!table)
+        return false;
     utf8_input_init(&decoded, input_bytes, input_byte_len);
     input = (CettaLpNativeParseInput){
         .kind = CETTA_LP_NATIVE_PARSE_INPUT_UTF8,
@@ -14365,7 +14773,7 @@ static bool native_glr_prepared_parse_utf8_forest(
         .immutable_binding = immutable_binding,
     };
     ok = native_glr_parse_input_forest_prepared(
-        &implementation->table, implementation->start_nt,
+        table, implementation->start_nt,
         &input, 0u, work_limit, out, error_buf, error_buf_size);
     utf8_input_free(&decoded);
     return ok;
@@ -14443,8 +14851,9 @@ bool cetta_lp_native_glr_prepared_parse_utf8_scalar_view_forest(
     CettaLpNativeUtf8Forest *out,
     char *error_buf,
     size_t error_buf_size) {
-    const CettaLpNativeGlrPreparedImpl *implementation =
+    CettaLpNativeGlrPreparedImpl *implementation =
         prepared ? prepared->implementation : NULL;
+    const CettaLpNativeGlrUtf8Table *table;
     CettaLpNativeUtf8Input decoded;
     CettaLpNativeParseInput input;
     bool ok;
@@ -14465,6 +14874,9 @@ bool cetta_lp_native_glr_prepared_parse_utf8_scalar_view_forest(
             terminals, terminal_len, error_buf, error_buf_size)) {
         return false;
     }
+    table = glr_prepared_table(implementation, error_buf, error_buf_size);
+    if (!table)
+        return false;
     utf8_input_init_scalar_view(&decoded, view);
     input = (CettaLpNativeParseInput){
         .kind = CETTA_LP_NATIVE_PARSE_INPUT_UTF8,
@@ -14474,7 +14886,7 @@ bool cetta_lp_native_glr_prepared_parse_utf8_scalar_view_forest(
         .lattice = NULL,
     };
     ok = native_glr_parse_input_forest_prepared(
-        &implementation->table, implementation->start_nt,
+        table, implementation->start_nt,
         &input, 0u, work_limit, out, error_buf, error_buf_size);
     utf8_input_free(&decoded);
     return ok;
@@ -14537,8 +14949,9 @@ static bool native_glr_prepared_parse_utf8_lattice_forest_from(
     CettaLpNativeUtf8Forest *out,
     char *error_buf,
     size_t error_buf_size) {
-    const CettaLpNativeGlrPreparedImpl *implementation =
+    CettaLpNativeGlrPreparedImpl *implementation =
         prepared ? prepared->implementation : NULL;
+    const CettaLpNativeGlrUtf8Table *table;
     CettaLpNativeParseInput input;
 
     if (error_buf && error_buf_size > 0u)
@@ -14554,6 +14967,9 @@ static bool native_glr_prepared_parse_utf8_lattice_forest_from(
         }
         return false;
     }
+    table = glr_prepared_table(implementation, error_buf, error_buf_size);
+    if (!table)
+        return false;
     input = (CettaLpNativeParseInput){
         .kind = CETTA_LP_NATIVE_PARSE_INPUT_LATTICE,
         .utf8 = NULL,
@@ -14563,7 +14979,7 @@ static bool native_glr_prepared_parse_utf8_lattice_forest_from(
         .immutable_binding = immutable_binding,
     };
     return native_glr_parse_input_forest_prepared(
-        &implementation->table, implementation->start_nt,
+        table, implementation->start_nt,
         &input, start_scalar, work_limit,
         out, error_buf, error_buf_size);
 }

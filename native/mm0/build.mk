@@ -194,7 +194,7 @@ $(NATIVE_MM0_BRIDGE_BIN) $(NATIVE_MM0_BRIDGE_BIN)-sanitized: $(MM0_HOST_HEADERS)
 $(NATIVE_MM0_BRIDGE_BIN): tests/mm0/test_bridge.c $(NATIVE_MM0_BRIDGE_SRC) $(NATIVE_MM0_INST_OBJS) $(NATIVE_MM0_HEADERS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DMM0_ADAPTER_FAULTS -DCETTA_TEST_HOOKS -Inative/mm0 \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-o $@ $< $(NATIVE_MM0_BRIDGE_SRC) $(NATIVE_MM0_INST_OBJS) $(LDFLAGS)
+		-o $@ $< $(NATIVE_MM0_BRIDGE_SRC) $(NATIVE_MM0_INST_OBJS) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-native-mm0-bridge
 test-native-mm0-bridge: $(NATIVE_MM0_BRIDGE_BIN)
@@ -205,7 +205,7 @@ $(NATIVE_MM0_BRIDGE_BIN)-sanitized: tests/mm0/test_bridge.c $(NATIVE_MM0_BRIDGE_
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -DMM0_ADAPTER_FAULTS -DCETTA_TEST_HOOKS -Inative/mm0 \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-		-o $@ $< $(NATIVE_MM0_BRIDGE_SRC) $(NATIVE_MM0_INST_SAN_OBJS) $(LDFLAGS)
+		-o $@ $< $(NATIVE_MM0_BRIDGE_SRC) $(NATIVE_MM0_INST_SAN_OBJS) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-native-mm0-bridge-sanitized
 test-native-mm0-bridge-sanitized: $(NATIVE_MM0_BRIDGE_BIN)-sanitized

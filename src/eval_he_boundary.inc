@@ -37,12 +37,6 @@ static bool he_call_result_needs_invocation(Atom *result) {
         atom_head_symbol_id(result) == g_builtin_syms.function;
 }
 
-static bool he_source_has_return_protocol(const Atom *atom, void *context) {
-    (void)context;
-    return atom && atom->kind == ATOM_SYMBOL &&
-        atom_symbol_current_id(atom) == g_builtin_syms.not_reducible;
-}
-
 /* The minimal protocol admits these source controls. Other HE operations
  * keep their own context, typing and raw-invocation policies. */
 static CettaControlOperationPlan he_instruction_control_plan(Atom *atom) {
@@ -212,6 +206,8 @@ static bool he_compat_host_read_raw(Space *s, Arena *a, Atom *invocation,
             outcome_set_add_prefixed(a, raw, space_arg_error(a, invocation,
                 "get-atoms expects a space as its argument"), env, outer, true);
         } else {
+            __attribute__((cleanup(eval_alternatives_end)))
+            const EvalAlternatives listed = eval_alternatives_begin(raw);
             PettaSpaceAtomSnapshot snapshot = {0};
             PettaSpaceAtomSnapshotStatus status = petta_space_atom_snapshot_capture(
                 a, argument->ground.ptr, &snapshot);
@@ -225,9 +221,11 @@ static bool he_compat_host_read_raw(Space *s, Arena *a, Atom *invocation,
             } else if (!snapshot.len) {
                 outcome_set_add_prefixed(a, raw, legacy_empty_sentinel(a), env, outer, true);
             } else {
-                for (CettaCount i = 0u; i < snapshot.len; i++)
+                for (CettaCount i = 0u; i < snapshot.len; i++) {
+                    petta_space_atom_snapshot_choose(&snapshot, i);
                     outcome_set_add_prefixed(a, raw,
                         cetta_instantiate_frame_syntax(a, snapshot.items[i]), env, outer, true);
+                }
             }
         }
     }
@@ -815,17 +813,19 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
             ai_publish_error(a, &raw, call_signature_error(
                 a, atom, "(match <space> <pattern> <template>)"), &env);
         } else {
-            BindingSet solutions;
-            binding_set_init(&solutions);
-            match_query_bindings(target, a, expr_arg(atom, 1), &env, &solutions);
+            OutcomeSet solutions;
+            outcome_set_init(&solutions);
+            if (!match_query_outcomes(target, a, expr_arg(atom, 1), &env, &solutions))
+                eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
             MatchVisibleVarSet visible;
             match_visible_var_set_init(&visible);
-            collect_match_visible_vars_rec(atom, &visible);
-            for (CettaIndex i = 0u; i < solutions.len; i++) {
+            collect_match_visible_vars_for_policy(atom, &visible);
+            for (CettaCount i = 0u; i < solutions.len; i++) {
                 Bindings projected;
                 bindings_init(&projected);
-                if (project_match_visible_bindings(a, &visible,
-                                                   &solutions.items[i], &projected)) {
+                eval_take_answer(&solutions.items[i]);
+                if (he_project_match_data(a, &visible,
+                                          &solutions.items[i].env, &projected)) {
                     Atom *result = bindings_apply_if_vars(
                         &projected, a, expr_arg(atom, 2));
                     outcome_set_add_prefixed(a, &raw, result,
@@ -834,7 +834,8 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
                 bindings_free(&projected);
             }
             match_visible_var_set_free(&visible);
-            binding_set_free(&solutions);
+            outcome_set_free(&solutions);
+            /* That there is no answer rests on all that was read. */
             if (raw.len == 0u)
                 outcome_set_add(&raw, legacy_empty_sentinel(a), &env);
         }
@@ -866,6 +867,7 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
     }
     if (!invoked) {
         HeRawQuery query = {a, atom, &env, &raw};
+        eval_observe_program_read(s);
         query_equations_visit(s, atom, a, he_raw_query_result, &query);
         if (raw.len == 0u) {
             outcome_set_add(&raw,
@@ -918,6 +920,7 @@ typedef struct HeInstructionFrame {
     EvalGcRootFrame lexical;
     EvalGcRootFrame pending;
     struct HeInstructionFrame *target_owner;
+    EvalAlternatives alternatives;
 } HeInstructionFrame;
 
 static void he_instruction_push(CettaOwnedFrameStack *stack,
@@ -954,12 +957,14 @@ static void he_instruction_push(CettaOwnedFrameStack *stack,
     eval_gc_root_frame_suspend_precisely(&frame->lexical);
     eval_gc_root_frame_enter_outcome_continuation(
         &frame->pending, &frame->function_caller, 1u, &frame->inner, target);
+    frame->alternatives = eval_alternatives_begin(target);
     cetta_owned_frame_push(stack, &frame->continuation);
 }
 
 static void he_instruction_pop(CettaOwnedFrameStack *stack) {
     HeInstructionFrame *frame = (HeInstructionFrame *)
         cetta_owned_frame_pop(stack);
+    eval_alternatives_end(&frame->alternatives);
     eval_gc_root_frame_leave(&frame->pending);
     eval_gc_root_frame_leave(&frame->lexical);
     outcome_set_free(&frame->inner);
@@ -1360,10 +1365,12 @@ static void he_instruction_forward_returns(HeInstructionFrame *frame) {
      * closes, even though this forwarding frame is still on the stack. */
     if (frame && frame->phase == HE_INSTRUCTION_DONE)
         frame = frame->target_owner;
+    CettaReadPath reads = eval_reads_place();
     while (frame && frame->phase == HE_INSTRUCTION_FUNCTION) {
         CettaCount before = frame->target->len;
         while (frame->index < frame->inner.len) {
             Outcome *item = &frame->inner.items[frame->index];
+            eval_take_answer(item);
             Atom *result = outcome_atom_materialize(frame->arena, item);
             if (!result || !he_instruction_complete_function_return(frame, item, result))
                 break;
@@ -1377,6 +1384,7 @@ static void he_instruction_forward_returns(HeInstructionFrame *frame) {
         if (before == frame->target->len) break;
         frame = frame->target_owner;
     }
+    eval_reads_go(reads);
 }
 
 static void he_instruction_resume(CettaOwnedFrameStack *stack) {
@@ -1394,6 +1402,7 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
         frame->phase == HE_INSTRUCTION_FUNCTION) {
         while (frame->index < frame->inner.len && !eval_unwinding()) {
             Outcome *item = &frame->inner.items[frame->index++];
+            eval_take_answer(item);
             Atom *result = outcome_atom_materialize(a, item);
             if (!result)
                 continue;
@@ -1431,6 +1440,7 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
         return;
     }
     if (frame->phase == HE_INSTRUCTION_COLLAPSE) {
+        eval_reads_taken_together(&frame->alternatives.mark);
         Atom **pairs = arena_alloc(a, sizeof(*pairs) *
             (frame->inner.len ? frame->inner.len : 1u));
         CettaExprLen count = 0u;
@@ -1783,6 +1793,7 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
             if (eval_failure_values() && ai_forward_failure(a, &minimal,
                     &sources.items[i], NULL, true))
                 continue;
+            eval_take_answer(&sources.items[i]);
             Atom *result = outcome_atom_materialize(a, &sources.items[i]);
             if (!result) continue;
             Atom *body = instantiate_template_variable_once(
@@ -1806,6 +1817,7 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
                 HE_INSTRUCTION_TAIL) {
             bool copied = bindings_copy(tail_env, &minimal.items[0].env);
             if (copied) {
+                eval_take_answer(&minimal.items[0]);
                 *tail_next = result;
                 *tail_type = live[1];
             } else {
@@ -1819,6 +1831,7 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
         if (eval_failure_values() && ai_forward_failure(a, os,
                 &minimal.items[i], NULL, preserve_bindings))
             continue;
+        eval_take_answer(&minimal.items[i]);
         Atom *result = outcome_atom_materialize(a, &minimal.items[i]);
         HeInstructionCompletion completion = he_instruction_completion(
             a, result, live[1], control.operation, true, false);
@@ -1883,6 +1896,7 @@ static void he_eval_invocation_delimiter(Space *s, Arena *a, Atom *atom,
         if (eval_failure_values() && ai_forward_failure(a, os,
                 &returned.items[i], NULL, preserve_bindings))
             continue;
+        eval_take_answer(&returned.items[i]);
         Atom *result = outcome_atom_materialize(a, &returned.items[i]);
         HeInstructionCompletion completion = he_instruction_completion(
             a, result, live[1], operation, false, false);

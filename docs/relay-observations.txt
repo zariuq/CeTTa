@@ -225,7 +225,7 @@ the role, bag (including duplicates), request and evidence.
     open declaration       no entries yet; registering a member succeeds
 
 The first seven are data, round-tripped only with the producing role.
-For example, unit and empty list have the same surface value; forgetting
+For example, unit and empty list are written the same way; forgetting
 the role makes this translation non-invertible. Neither is represented
 by empty lanes for a fixed question. why:lanes preserves both derivations
 of opposite signs under common roots, even duplicate proofs; it does not

@@ -1,0 +1,59 @@
+-- The rules of plain_names.module, and with them one that only the notation of
+-- the page reads, which stands before the others or after them.
+Module MixedNames {
+  Theory Calculus() {
+    Types { Name; Proc; }
+    Terms {
+      N . |- "n" : Name;
+      M . |- "m" : Name;
+      Stop . |- "stop" : Proc;
+      Hold . p:Proc |- "hold" p : Proc;
+      Send . a:Name |- "send" a : Proc;
+      Meet . a:Name, b:Name |- a "meets" b : Proc;
+      New . ^a.p:[Name -> Proc] |- "new" p : Proc;
+    }
+    Judgments { sent(Name, Proc); }
+  }
+  Theory Before() {
+    Calculus()
+    Equations {
+      Own . n:Name |- n meets m = m meets n;
+      Turned . n:Name, m:Name |- "Meet"(n, m) = "Meet"(m, n);
+    }
+    Rewrites {
+      OwnStep . n:Name |- hold stop ~> send n;
+      Release . n:Name, stop:Proc |- "Hold"(stop) ~> "Send"(n);
+      Constant . n:Name |- "Meet"(n, N) ~> "Meet"(M, n);
+      Bound . m:Name |- "New"(^n."Meet"(n, m)) ~> "New"(^n."Meet"(n, N));
+      Applied . m:Name, p:Name -> Proc |- "New"(^n.?p[n]) ~> ?p[m];
+      Inside . n:Name, p:Proc, q:Proc | p ~> q |- "Hold"(p) ~> q;
+    }
+    Inferences {
+      OwnFact . n:Name |- sent(n, new «n». m meets «n»);
+      Sent . n:Name |- sent(n, "Send"(n));
+      Held . n:Name, stop:Proc | sent(n, stop) |- sent(n, "Hold"(stop));
+    }
+  }
+  Theory After() {
+    Calculus()
+    Equations {
+      Turned . n:Name, m:Name |- "Meet"(n, m) = "Meet"(m, n);
+      Own . n:Name |- n meets m = m meets n;
+    }
+    Rewrites {
+      Release . n:Name, stop:Proc |- "Hold"(stop) ~> "Send"(n);
+      Constant . n:Name |- "Meet"(n, N) ~> "Meet"(M, n);
+      Bound . m:Name |- "New"(^n."Meet"(n, m)) ~> "New"(^n."Meet"(n, N));
+      Applied . m:Name, p:Name -> Proc |- "New"(^n.?p[n]) ~> ?p[m];
+      Inside . n:Name, p:Proc, q:Proc | p ~> q |- "Hold"(p) ~> q;
+      OwnStep . n:Name |- hold stop ~> send n;
+    }
+    Inferences {
+      Sent . n:Name |- sent(n, "Send"(n));
+      Held . n:Name, stop:Proc | sent(n, stop) |- sent(n, "Hold"(stop));
+      OwnFact . n:Name |- sent(n, new «n». m meets «n»);
+    }
+  }
+  -- The format reads a variable in this rule, the notation a constant.
+  Theory Undeclared() { Calculus() Rewrites { Free . |- "Hold"(stop) ~> stop; } }
+}

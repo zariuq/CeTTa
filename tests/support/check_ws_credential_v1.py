@@ -24,6 +24,8 @@ import threading
 import time
 from pathlib import Path
 
+from engine_features import io_providers, languages
+
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 FIXTURE_TOKEN = "mm-fixture-999001-AaBbCcDdEeFf001122334455"
@@ -391,7 +393,10 @@ def main() -> int:
     parser.add_argument("binary", type=Path)
     parser.add_argument("--dialect", action="append", choices=sorted(IMPORTS))
     args = parser.parse_args()
-    dialects = args.dialect or ["petta", "he", "prime"]
+    dialects = args.dialect or languages(args.binary.resolve())
+    if "ws" not in io_providers(args.binary.resolve()):
+        print("SKIP: ws-credential needs the WebSocket client")
+        return 0
 
     unauth_peer = ControlledWsPeer("unauth")
     peer1 = ControlledWsPeer("primary", redirect_target=f"ws://127.0.0.1:{unauth_peer.port}/steal")

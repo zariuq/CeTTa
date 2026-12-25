@@ -1,0 +1,5 @@
+[()]
+[((Error (add-atom ModuleSpace(GroundingSpace-top) (seen 1)) (BadType Number (->))))]
+[(seen-self ())]
+[((Error (add-atom &other (seen 1)) (BadType Number (->))))]
+[(seen-other ())]

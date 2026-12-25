@@ -167,9 +167,13 @@
    (function (chain (eval (__cetta_lib_system_write $stream $bytes)) $result
      (return $result)){$result}))
 
-(= (system:cwd) (__cetta_lib_system_cwd ()))
+; The working directory, or an Error. Its declared String is HE's: a PeTTa
+; function that declares String has no answer for an Error, so the native
+; answer is handed over as it is, and the PeTTa library declares no type.
+(= (system:cwd)
+   (function (chain (eval (__cetta_lib_system_cwd ())) $result
+     (return $result)){$result}))
 
-; The canonical directory of the top-level entry file, independent of imports.
 ; the process: its environment as (NAME VALUE) pairs, its id, the processors
 ; online (() when unknown) and uname's (SYSNAME NODENAME RELEASE VERSION MACHINE)
 (= (system:environ)
@@ -188,12 +192,16 @@
    (function
      (chain (eval (__cetta_lib_system_uname ())) $result (return $result)){$result}))
 
+; The canonical directory of the top-level entry file, independent of imports.
 (= (system:entry-directory)
    (function (chain (eval (__cetta_lib_system_entry_directory ())) $result
      (return $result)){$result}))
 
-; The runtime's library and language-data root, independent of the entry file.
-(= (system:runtime-root) (__cetta_lib_system_runtime_root ()))
+; The runtime's library and language-data root, independent of the entry file,
+; or an Error.
+(= (system:runtime-root)
+   (function (chain (eval (__cetta_lib_system_runtime_root ())) $result
+     (return $result)){$result}))
 
 (= (system:monotonic-ns) (__cetta_lib_system_monotonic_ns ()))
 

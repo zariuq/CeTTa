@@ -2830,7 +2830,8 @@ static void test_prepared_native_continuation(void) {
         "(+ $sum (__cetta_lib_json_parse_v1 $n))) $sum))")));
     /* HE casts a native's answer at the operation's formal, which a
      * refusal after the native ran could not hand over: such a program is
-     * not prepared, and the evaluator runs it. */
+     * not prepared, and the evaluator runs it.  HE's equality is typed, so
+     * the program is compiled without total structural equality. */
     {
         CettaLibraryContext *he = calloc(1u, sizeof(*he));
         assert(he);
@@ -2840,7 +2841,7 @@ static void test_prepared_native_continuation(void) {
         assert(!cetta_prepared_pure_program_compile_closed_answers(
             &space, parse(&source, "(native-loop 17 0)"), CETTA_GSLT_PURE_CALL_EAGER,
             atom_bool, atom_expr, cetta_prepared_pure_constructs_expression_always,
-            NULL, NULL, NULL, NULL, &view, true, true,
+            NULL, NULL, NULL, NULL, &view, true, false,
             (CettaMatchDecisionSemanticIdentity){
                 .compiler_identity = cetta_match_decision_compiler_identity()}, NULL));
         eval_set_library_context(context);

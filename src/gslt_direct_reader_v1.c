@@ -78,11 +78,50 @@ static void gslt_direct_reader_v1_error_position(
         line, column, detail[0] ? detail : "source syntax rejected");
 }
 
+/* The atoms a region is made of, by the callbacks of the surrounding reader. */
+typedef struct {
+    void *context;
+    AtomId (*string)(void *context, const uint8_t *bytes, size_t length);
+    AtomId (*word)(void *context, const uint8_t *bytes, size_t length);
+    AtomId (*expression)(void *context, const AtomId *children, size_t length);
+    AtomId (*variable)(void *context, const uint8_t *bytes, size_t length);
+    AtomId (*marked_variable)(void *context, const uint8_t *bytes, size_t length,
+                              bool anonymous);
+} GSLTDirectRegionAtomsV1;
+
+/* (NAME# "BODY" $x ...), as raw_source_region.h describes it. */
+static AtomId gslt_direct_named_region(
+    const uint8_t *input, const CettaRawSourceRegion *region,
+    const GSLTDirectRegionAtomsV1 *atoms) {
+    const uint8_t *body = input + region->body_start;
+    size_t length = region->body_end - region->body_start;
+    CettaRawSourceName *names;
+    size_t count, used = 0u;
+    if (!cetta_raw_source_variables(body, length, &names, &count)) return CETTA_ATOM_ID_NONE;
+    AtomId *children = cetta_malloc((count + 2u) * sizeof(*children));
+    children[used++] = atoms->word(atoms->context, input + region->start,
+                                   region->name_end - region->start + region->fence_depth);
+    children[used++] = atoms->string(atoms->context, body, length);
+    for (size_t i = 0u; i < count; ++i) {
+        const uint8_t *name = body + names[i].at;
+        /* An anonymous variable stands for nothing outside its place. */
+        if (atoms->marked_variable && names[i].length == 1u && *name == (uint8_t)'_') continue;
+        children[used++] = atoms->marked_variable
+            ? atoms->marked_variable(atoms->context, name, names[i].length, false)
+            : atoms->variable(atoms->context, name, names[i].length);
+    }
+    free(names);
+    AtomId result = atoms->expression(atoms->context, children, used);
+    for (size_t i = 0u; i < used; ++i)
+        if (children[i] == CETTA_ATOM_ID_NONE) result = CETTA_ATOM_ID_NONE;
+    free(children);
+    return result;
+}
+
 /* A lexical service returns original source spans; the surrounding reader
  * chooses whether it is part of its profile. No guest constructor runs. */
 static bool gslt_direct_raw_region(
-    bool enabled, GSLTDirectCursorV1 *cursor,
-    void *context, AtomId (*string_bytes)(void *, const uint8_t *, size_t),
+    bool enabled, GSLTDirectCursorV1 *cursor, const GSLTDirectRegionAtomsV1 *atoms,
     AtomId *result, char *error, size_t error_size) {
     if (!enabled) return false;
     CettaRawSourceRegion region;
@@ -97,8 +136,10 @@ static bool gslt_direct_raw_region(
             region.error_offset);
         return true;
     }
-    *result = string_bytes(context, cursor->input + region.body_start,
-                           region.body_end - region.body_start);
+    *result = cetta_raw_source_is_text(cursor->input, &region)
+        ? atoms->string(atoms->context, cursor->input + region.body_start,
+                        region.body_end - region.body_start)
+        : gslt_direct_named_region(cursor->input, &region, atoms);
     /* The scanner has validated UTF-8. Count scalar shifts consistently
      * with the rest of the direct reader, retaining the original bytes. */
     for (size_t i = cursor->pos; i < region.end; ++i)
@@ -870,9 +911,13 @@ static AtomId gslt_direct_reader_v1_parse_atom(
     AtomId result;
     if (depth == 0u || state->cursor.pos >= state->cursor.input_len)
         return CETTA_ATOM_ID_NONE;
+    const GSLTDirectAtomProjectionV1 *projection = state->projection;
     if (gslt_direct_raw_region(state->plan->raw_source_regions, &state->cursor,
-            state->projection->context, state->projection->string_bytes, &result,
-            state->error_buf, state->error_buf_size)) {
+            &(GSLTDirectRegionAtomsV1){
+                .context = projection->context, .string = projection->string_bytes,
+                .word = projection->word_bytes, .expression = projection->expression,
+                .variable = projection->variable_bytes},
+            &result, state->error_buf, state->error_buf_size)) {
         if (result != CETTA_ATOM_ID_NONE) { state->tokens++; state->reductions++; }
         return result;
     }
@@ -2962,7 +3007,7 @@ static bool gslt_direct_petta_extract_form(
         if (!gslt_direct_petta_peek(
                 cursor, &codepoint, &width, error_buf, error_buf_size))
             return false;
-        if (plan->raw_source_regions && token_boundary && codepoint == 'r') {
+        if (plan->raw_source_regions && token_boundary) {
             CettaRawSourceRegion region;
             CettaRawSourceStatus status = cetta_raw_source_scan(
                 cursor->input, cursor->input_len, cursor->pos, &region);
@@ -3450,9 +3495,13 @@ read_node:
         !gslt_direct_petta_peek(&state->cursor, &codepoint, &width,
             state->error_buf, state->error_buf_size))
         goto failed;
+    const GSLTDirectPeTTaProjectionV1 *projection = state->projection;
     if (gslt_direct_raw_region(state->plan->raw_source_regions, &state->cursor,
-            state->projection->context, state->projection->string_bytes, &result,
-            state->error_buf, state->error_buf_size)) {
+            &(GSLTDirectRegionAtomsV1){
+                .context = projection->context, .string = projection->string_bytes,
+                .word = projection->token_bytes, .expression = projection->expression,
+                .marked_variable = projection->variable_bytes},
+            &result, state->error_buf, state->error_buf_size)) {
         if (result == CETTA_ATOM_ID_NONE) goto failed;
         goto completed;
     }

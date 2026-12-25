@@ -119,11 +119,74 @@ The native evaluator checks stored claims, conditions on absence,
 uniqueness and collections, the program and its permissions. A service
 that uses the evaluator's read hooks also records space versions,
 initially empty named locations and managed or named state reads.
-A change anywhere in a watched space may invalidate an opaque read.
+If one of them has changed when an answer is to be used, the premise
+is asked again, and all its writes are refused. The answer stands if
+the premise still gives it. No other answer takes its place.
 An explicit collect or absent premise can be checked more precisely.
 Portable programs should express store dependencies with these premises.
+
 A service's own synchronous read and update of a counter consumes its
 input. An unrelated counter can change without cancelling the answer.
+
+A premise can have several answers, each found on a path of its own.
+An answer rests on what was read on its path. In
+
+    (superpose ((get-state c) (let $u (change-state! c 7) (empty))))
+
+the second path replaces what the first one has read, so the first
+answer is not used. Three ticks of a clock are three answers, because
+each tick replaces the very time it read. A path that goes on from one
+atom of a match rests on that atom, until it removes the atom itself.
+What gathers answers, as collapse does, rests on everything that was
+read for them. A value that the path has left in a state itself is no
+condition for its answer. Neither is an atom it has put into a space,
+once a premise of the rule has read that space.
+
+Some answers hold only because no alternative before them ended the
+search. In (once (superpose (A B))) the answer of B is used because A
+gave none. The same is true of what follows a cut that was not reached,
+of the default of a case, and of an alternative inside a catch, since
+each one before it could have raised an error. Such an answer rests on
+what those before it read, and what they wrote belongs to its path.
+
+Evaluation itself reads the equations and declarations of its space and
+none of its facts, so a premise may note facts in the program's own
+space, also in a transaction. If it changes an equation or a declaration
+of the rule's own program, the rule is not fired. An operation that does
+not say which atoms it met, such as eq:norm, space-peek or a match in a
+union of spaces, counts as a reading of the whole space. So does a match
+through an import once the imported module has changed. What Prolog's own
+database holds is not seen: a premise that reads it with callPredicate
+is not asked again when it changes.
+
+The path goes on from one premise of a rule to the next, so a later
+premise can replace what an earlier one has read. For each stored atom
+that the rule matches between two premises it is another path. A rule
+that begins with stored atoms makes the changes of one choice of them
+before it takes up the next. The conditions absent, unique and collect
+are asked when the answer is used, whatever the premises have written.
+
+A transform inside a premise makes its changes at once. Each of its
+answers rests on what its own firing was checked against: enough copies
+of each atom it met, its conditions, and what its premises read. It may
+choose freely among its matches, so a match that did not fire is no
+condition of one that did. Whoever goes on because no match was left
+rests on all of them.
+
+A premise written before a stored atom is evaluated once, and its answer
+serves every match of that atom.
+
+The branches of hyperpose run in turn within a premise, each of them to
+its end when an answer of it is asked for. A race whose first branch
+does not end therefore does not end in a premise.
+
+A memoized or tabled function keeps the answer it has given, and the
+branches of a premise share it. A premise that asks the function has the
+same answer again, whatever its spaces hold by now. The function forgets
+when an equation or a declaration of the program changes. Facts, states
+and transactions that change only facts do not count. An answer first
+found inside a transaction is kept if the transaction commits and taken
+back if it fails.
 
 PeTTa can run the continuation of one answer before asking for the next.
 HE gathers a question's answers before visiting its continuations. In

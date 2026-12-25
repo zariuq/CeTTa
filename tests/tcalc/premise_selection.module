@@ -1,0 +1,146 @@
+-- Maps between theories that state one rule with other names, with its
+-- premises in another order or with fewer of them, and theories whose
+-- rule asks for more.
+Module PremiseSelection {
+  Theory Words() {
+    Types { T; Name; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      Ok . |- "ok" : T;
+      Var . n:Name |- "var" n : T;
+      Get . n:Name |- "get" n : T;
+      App . f:T, x:T |- "app" f x : T;
+      Lam . ^x.p:[Name -> T] |- "lam" x "." p : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+    }
+    Rewrites {
+      AB . |- "A"() ~> "B"();
+      CB . |- "C"() ~> "B"();
+      BC . |- "B"() ~> "C"();
+      Const . n:Name |- "Get"(n) ~> "Lam"(^z."Var"(n));
+      Id . |- "Ok"() ~> "Lam"(^z."Var"(z));
+    }
+  }
+
+  -- A value of one member, also below a binder and in a freshness test.
+  Theory Each() { Words() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachRenamed() { Words() Rewrites { Go . | forAll(zs, c, c ~> w) |- "Bag"({...zs}) ~> "Ok"(); More . |- "C"() ~> "A"(); } }
+  Theory EachTwice() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), forAll(xs, x, x ~> z) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachCommon() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), forAll(xs, x, x ~> y) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachFixed() { Words() Rewrites { Go . | forAll(xs, x, x ~> "B"()) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachBelow() { Words() Rewrites { Go . | forAll(xs, x, x ~> "Lam"(^z.p)) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachBelowRenamed() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^w.q)) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachClosed() { Words() Rewrites { Go . | forAll(xs, x, x ~> "Lam"(^z.p)), z # p |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachClosedRenamed() { Words() Rewrites { Go . | w # q, forAll(xs, c, c ~> "Lam"(^w.q)) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachTested() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"(x, y)) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachTestedRenamed() { Words() Rewrites { Go . | forAll(ys, c, n # "Pair"(c, w)) |- "Bag"({...ys}) ~> "Ok"(); } }
+  Theory EachTestedOther() { Words() Rewrites { Go . | forAll(xs, x, m # "Pair"(x, y)) |- "Bag"({...xs}) ~> "Ok"(); } }
+
+  -- The rule has another label, so a map names it.
+  Theory EachLabel() { Words() Rewrites { Go2 . | forAll(zs, c, c ~> w) |- "Bag"({...zs}) ~> "Ok"(); } }
+  Theory EachLabelFree() { Words() Rewrites { Go2 . |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EachLabelFixed() { Words() Rewrites { Go2 . | forAll(xs, x, x ~> "B"()) |- "Bag"({...xs}) ~> "Ok"(); } }
+
+  -- Two premises about collections that share y.
+  Theory Both() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), forAll(ys, w, w ~> y)
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory BothSwapped() { Words() Rewrites { Go . | forAll(ys, w, w ~> y), forAll(xs, x, x ~> y)
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory BothRenamed() { Words() Rewrites { Go . | forAll(as, w, w ~> r), forAll(bs, v, v ~> r)
+    |- "Pair"("Bag"({...bs}), "Bag"({...as})) ~> "Ok"(); } }
+  Theory First() { Words() Rewrites { Go . | forAll(xs, x, x ~> y)
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory Neither() { Words() Rewrites { Go . |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory Apart() { Words() Rewrites { Go . | forAll(xs, x, x ~> y), forAll(ys, w, w ~> z)
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory LeftB() { Words() Rewrites { Go . | forAll(xs, x, x ~> "B"()), forAll(ys, w, w ~> "C"())
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory LeftC() { Words() Rewrites { Go . | forAll(xs, x, x ~> "C"()), forAll(ys, w, w ~> "B"())
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+
+  -- One name in two places. A rule with two names covers it, and a rule
+  -- with one name does not cover two.
+  Theory Alike() { Words() Rewrites { Go . | forAll(xs, x, x ~> "B"())
+    |- "Pair"("Bag"({...xs}), "Bag"({...xs})) ~> "Ok"(); } }
+  Theory AlikeFree() { Words() Rewrites { Go . |- "Pair"("Bag"({...xs}), "Bag"({...xs})) ~> "Ok"(); } }
+  Theory AlikeTerms() { Words() Rewrites { Go . | p ~> "B"() |- "Pair"(p, p) ~> p; } }
+  Theory TermsLeft() { Words() Rewrites { Go . | p ~> "B"() |- "Pair"(p, q) ~> p; } }
+  Theory TermsRight() { Words() Rewrites { Go . | q ~> "B"() |- "Pair"(p, q) ~> p; } }
+  Theory TermsBoth() { Words() Rewrites { Go . | q ~> "B"(), p ~> "B"() |- "Pair"(p, q) ~> p; } }
+  Theory Second() { Words() Rewrites { Go . | forAll(ys, x, x ~> "B"())
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory Halves() { Words() Rewrites { Go . | forAll(ys, x, x ~> "B"()), forAll(xs, x, x ~> "B"())
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+
+  -- One rule for each other place of a member test: sets, vectors,
+  -- paths, a test inside a test, a value in the result, an equation.
+  Theory Kinds() { Words()
+    Terms {
+      Set . xs:HashSet(T) |- "set" "{" xs sep(",") "}" : T;
+      Row . xs:Vec(T) |- "row" "[" xs sep(",") "]" : T;
+    }
+    Rewrites { Meet . |- "Pair"("A"(), "C"()) ~> "B"(); } }
+  Theory All() { Kinds()
+    Rewrites {
+      OnSet . | forAll(xs, x, x ~> y) |- "Set"({...xs}) ~> "Ok"();
+      OnRow . | forAll(xs, x, x ~> y) |- "Row"([...xs]) ~> "Ok"();
+      OnPaths . | forAll(xs, x, x ~>* y) |- "Pair"("Ok"(), "Bag"({...xs})) ~> "Ok"();
+      OnInner . | forAll(xs, x, forAll(ys, w, "Pair"(x, w) ~> y)) |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+      OnResult . y:T | forAll(xs, x, x ~> y) |- "App"("Bag"({...xs}), "A"()) ~> y;
+    }
+    Equations { Equal . | forAll(xs, x, x ~> y) |- "App"("Bag"({...xs}), "B"()) = "App"("Bag"({...xs}), "C"()); } }
+  Theory AllRenamed() { Kinds()
+    Rewrites {
+      More . |- "C"() ~> "A"();
+      OnResult . r:T | forAll(cs, c, c ~> r) |- "App"("Bag"({...cs}), "A"()) ~> r;
+      OnInner . | forAll(as, a, forAll(bs, b, "Pair"(a, b) ~> r)) |- "Pair"("Bag"({...as}), "Bag"({...bs})) ~> "Ok"();
+      OnPaths . | forAll(cs, c, c ~>* r) |- "Pair"("Ok"(), "Bag"({...cs})) ~> "Ok"();
+      OnRow . | forAll(cs, c, c ~> r) |- "Row"([...cs]) ~> "Ok"();
+      OnSet . | forAll(cs, c, c ~> r) |- "Set"({...cs}) ~> "Ok"();
+    }
+    Equations { Equal . | forAll(cs, c, c ~> r) |- "App"("Bag"({...cs}), "B"()) = "App"("Bag"({...cs}), "C"()); } }
+  Theory AllFree() { Kinds()
+    Rewrites {
+      OnSet . |- "Set"({...xs}) ~> "Ok"();
+      OnRow . |- "Row"([...xs]) ~> "Ok"();
+      OnPaths . |- "Pair"("Ok"(), "Bag"({...xs})) ~> "Ok"();
+      OnInner . |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+      OnResult . |- "App"("Bag"({...xs}), "A"()) ~> y;
+    }
+    Equations { Equal . |- "App"("Bag"({...xs}), "B"()) = "App"("Bag"({...xs}), "C"()); } }
+  Theory Sets() { Kinds() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Set"({...xs}) ~> "Ok"(); } }
+  Theory SetsFixed() { Kinds() Rewrites { Go . | forAll(xs, x, x ~> "B"()) |- "Set"({...xs}) ~> "Ok"(); } }
+  Theory Rows() { Kinds() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Row"([...xs]) ~> "Ok"(); } }
+  Theory RowsFixed() { Kinds() Rewrites { Go . | forAll(xs, x, x ~> "B"()) |- "Row"([...xs]) ~> "Ok"(); } }
+  Theory Paths() { Words() Rewrites { Go . | forAll(xs, x, x ~>* y) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory PathsFixed() { Words() Rewrites { Go . | forAll(xs, x, x ~>* "B"()) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Inner() { Words() Rewrites { Go . | forAll(xs, x, forAll(ys, w, "Pair"(x, w) ~> y))
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory InnerCommon() { Words() Rewrites { Go . | forAll(xs, x, forAll(ys, w, "Pair"(x, w) ~> y)), "C"() ~> y
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  -- A step can lead to a name, so y is of either sort here. Without the
+  -- step it has the sort of the other side.
+  Theory Values() { Words() Rewrites { Go . | forAll(xs, x, x ~> y) |- "Bag"({...xs}) ~> y; } }
+  Theory ValuesDeclared() { Words() Rewrites { Go . y:T | forAll(xs, x, x ~> y) |- "Bag"({...xs}) ~> y; } }
+  Theory ValuesFree() { Words() Rewrites { Go . |- "Bag"({...xs}) ~> y; } }
+  Theory Laws() { Words() Equations { Go . | forAll(xs, x, x ~> y) |- "App"("Bag"({...xs}), "B"()) = "App"("Bag"({...xs}), "C"()); } }
+  Theory LawsCommon() { Words() Equations { Go . | forAll(xs, x, x ~> y), "C"() ~> y
+    |- "App"("Bag"({...xs}), "B"()) = "App"("Bag"({...xs}), "C"()); } }
+
+  -- The bag of the source becomes another constructor.
+  Theory EachSack() { Words()
+    Terms { Sack . xs:HashBag(T) |- "sack" "{" xs sep(",") "}" : T; }
+    Rewrites { Go . | forAll(zs, c, c ~> w) |- "Sack"({...zs}) ~> "Ok"(); } }
+  Theory EachSackFixed() { Words()
+    Terms { Sack . xs:HashBag(T) |- "sack" "{" xs sep(",") "}" : T; }
+    Rewrites { Go . | forAll(zs, c, c ~> "B"()) |- "Sack"({...zs}) ~> "Ok"(); } }
+
+  -- An exclusion in an equation, and the same law without it.
+  Theory Eta() { Words() Equations { Eta . | x # f |- "Lam"(^x."App"(f, "Var"(x))) = f; } }
+  Theory EtaRenamed() { Words() Equations { Eta . | y # g |- "Lam"(^y."App"(g, "Var"(y))) = g; } Rewrites { More . |- "C"() ~> "A"(); } }
+
+  theory Words()
+}

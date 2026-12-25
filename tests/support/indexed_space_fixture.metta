@@ -83,13 +83,21 @@
      ($failure $failure))))
 ; Materialization is intentional in this small independent test oracle.
 ; Production queries use the shared captured source cursor directly.
+; A row may be a variable, which add-atom refuses, so every row and every
+; pattern stands under one head.
 (= (indexed-fixture:reference $view $pattern $template)
   (case (indexed-fixture:query $view $row $row)
     (((IndexedRows $rows $statistics)
       (let* (($space (new-space)) ($_ (indexed-fixture:fill $space $rows))
-             ($answers (collapse (match $space $pattern (quote $template))))) (ReferenceRows $answers)))
+             ($stored (indexed-fixture:stored $pattern))
+             ($answers (collapse (match $space $stored (quote $template))))) (ReferenceRows $answers)))
      ($failure $failure))))
+(: indexed-fixture:stored (-> Atom %Undefined%))
+(= (indexed-fixture:stored $pattern)
+  (if (== (car-atom $pattern) ,)
+    (let (, $first $second) $pattern (, (stored $first) (stored $second)))
+    (stored $pattern)))
 (= (indexed-fixture:fill $space $rows)
   (if (== $rows ()) Filled
     (let (Row $value $identities) (car-atom $rows)
-      (let $_ (add-atom $space $value) (indexed-fixture:fill $space (cdr-atom $rows))))))
+      (let $_ (add-atom $space (stored $value)) (indexed-fixture:fill $space (cdr-atom $rows))))))

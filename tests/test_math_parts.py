@@ -10,6 +10,8 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
+sys.path.insert(0,str(ROOT/'tests/support'))
+from engine_features import languages
 from value_worker_client import Worker
 from space_service_client import E,S,BigInt,FloatBits,encode
 
@@ -70,7 +72,7 @@ def main():
         wanted=['(Binary64PartsV1 1 6755399441055744 -52)',
                 '(IntegerDivmodV1 -3 3)',
                 '(IntegerDivmodV1 -6148914691236517206 -1)']
-        for dialect in ('petta','he','prime'):
+        for dialect in languages(args.cli.resolve()):
             imported='(library math)' if dialect=='petta' else 'math'
             program='!(import! &self '+imported+')\n!(math:binary64-parts 1.5)\n'+\
                     '!(math:integer-divmod -9 4)\n!(math:integer-divmod 18446744073709551617 -3)\n'

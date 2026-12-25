@@ -26,6 +26,9 @@ STAGES = ("asymptotic", "performance", "correctness", "examples", "comprehensive
 STAGE_TARGETS = {"test-all", "test-asymptotic", "test-performance", "test-examples", "test-comprehensive",
                  "test-qualify", "test-changed", "test-changed-plan"}
 STAGE_VARIABLES = {stage: f"SUITE_{stage.upper()}_GATES" for stage in STAGES}
+# In a build without Prime, a stage names a Prime gate prime-build/GATE: a
+# pattern rule of the Makefile runs GATE in the build with Prime.
+PRIME_BUILD = "prime-build/"
 # Settings that name a build configuration.  A make that sets none of them, or
 # only the configuration it already has, builds nothing new.
 CONFIGURATION_SETTING = re.compile(
@@ -107,6 +110,10 @@ def make_database(root, settings=(), stage="correctness", *, environment=None):
                 prerequisites[current].extend(name for name in names if name != ".WAIT")
     prerequisites[".SUITE"] = variables
     prerequisites[".VALUES"] = values
+    # make prints the recipe of a pattern rule once, under the pattern
+    for gate in {name for names in variables.values() for name in names
+                 if name.startswith(PRIME_BUILD)}:
+        recipes[gate] = recipes[PRIME_BUILD + "%"].replace("$*", gate[len(PRIME_BUILD):])
     return prerequisites, recipes, phony, ordered
 
 
@@ -200,7 +207,12 @@ def file_prerequisites(database, targets):
 def is_gate(name, phony):
     """A target that is a check rather than a file: declared phony, or named as
     a test or a check (some gates are not declared phony)."""
-    return name in phony or name.startswith(("test-", "check-"))
+    return name in phony or name.removeprefix(PRIME_BUILD).startswith(("test-", "check-"))
+
+
+def gate_log(state, name):
+    """The log of a gate; a gate's name may hold a slash."""
+    return state / "logs" / (name.replace("/", "-") + ".log")
 
 
 def closure(prerequisites, target):
@@ -275,7 +287,7 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
     parallel = job.build or goals or stage == "profiles" or job.name == "test-he-lazy-selection"
     argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]
     argv.extend(goals if goals else [job.name])
-    with (state / "logs" / f"{job.name}.log").open("w") as log:
+    with gate_log(state, job.name).open("w") as log:
         return subprocess.Popen(argv, cwd=root, stdout=log, stderr=subprocess.STDOUT, env=env)
 
 
@@ -750,7 +762,7 @@ def run_stage(root, state, stage, gates, database, stats_database, jobs, last,
                                              ["-k", *settings, *sorted(needed)]),
                      lambda *args: finished(*args, build=True))
             if record["builds"][-1]["status"] == "fail":
-                print(f"FAIL: prebuild {name}, see {state / 'logs' / (name + '.log')}",
+                print(f"FAIL: prebuild {name}, see {gate_log(state, name)}",
                       flush=True)
                 return False
         if groups and batch is batches[-1]:

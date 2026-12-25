@@ -3008,7 +3008,7 @@ static void retained_licence_case(CettaLanguageId language,const CettaProfile *p
     Atom *query=parse_one(&arena,
         "(weight:read (algebra 0 1 + *) (match &licence-roads (Road $x $w) $x (where $w)))");
     if (language == CETTA_LANGUAGE_HE)
-        query = eval_read_registry_words(&registry, &arena, query);
+        query = eval_read_registry_words(&registry, NULL, &arena, query);
     assert(prime_native_control_init(control,&space,&arena,query,-1,true,
         (CettaObservationDemand){.completion=CETTA_OBSERVATION_COMPLETE_BAG},
         &policy,NULL,NULL,NULL));

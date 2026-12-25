@@ -820,9 +820,14 @@
     cesta_table_apply_0(eq_same, "eq:same") \
     cesta_table_apply_0(eq_class, "eq:class") \
     cesta_table_apply_0(eq_match, "eq:match") \
-    cesta_table_apply_0(prime_structural_eq, "prime-structural-eq")
+    cesta_table_apply_0(prime_structural_eq, "prime-structural-eq") \
+    cesta_table_apply_0(syntax_inert, "syntax:inert\?") \
+    cesta_table_apply_0(lang_hole_v1, "LangHoleV1") \
+    cesta_table_apply_0(lang_term_v1, "LangTermV1") \
+    cesta_table_apply_0(lang_text_refused_v1, "LangTextRefusedV1")
 
 #define CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(reverse) \
     cesta_table_apply_0(petta_member) \
     cesta_table_apply_0(petta_last) \
     cesta_table_apply_0(petta_the) \
@@ -843,6 +848,8 @@
     cesta_table_apply_0(petta_sort)
 
 #define CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(llist_nil) \
+    cesta_table_apply_0(llist_cons) \
     cesta_table_apply_0(prime_data) \
     cesta_table_apply_0(prime_proc) \
     cesta_table_apply_0(subtype)
@@ -939,7 +946,8 @@
     cesta_table_apply_0(tensor_matvec_bounds) \
     cesta_table_apply_0(work_source_after_commit) \
     cesta_table_apply_0(work_committed_epoch) \
-    cesta_table_apply_0(syntax_read_in)
+    cesta_table_apply_0(syntax_read_in) \
+    cesta_table_apply_0(syntax_inert)
 
 #define CETTA_STATIC_GROUNDED_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(abt_default_signatures) \
@@ -1185,6 +1193,7 @@
     cesta_table_apply_0(return_text) \
     cesta_table_apply_0(eval) \
     cesta_table_apply_0(foldl_atom_in_space) \
+    cesta_table_apply_0(context_space) \
     cesta_table_apply_0(get_atoms) \
     cesta_table_apply_0(count_atoms) \
     cesta_table_apply_0(collapse_bind) \
@@ -1200,6 +1209,10 @@
     cesta_table_apply_0(parse) \
     cesta_table_apply_0(parse_first) \
     cesta_table_apply_0(size) \
+    cesta_table_apply_0(map_atom) \
+    cesta_table_apply_0(filter_atom) \
+    cesta_table_apply_0(foldl_atom) \
+    cesta_table_apply_0(minimal_map_atom) \
     cesta_table_apply_0(minimal_retain_top_k_by_number) \
     cesta_table_apply_0(minimal_foldl_atom) \
     cesta_table_apply_0(minimal_foldl_llist) \
@@ -1223,6 +1236,8 @@
     cesta_table_apply_0(lib_rhometta_transitions) \
     cesta_table_apply_0(lib_rhometta_values) \
     cesta_table_apply_0(if_text) \
+    cesta_table_apply_0(empty_form) \
+    cesta_table_apply_0(unquote) \
     cesta_table_apply_0(lib_llm_response_body)
 
 #define CETTA_PRIME_SYNTAX_ROWS(cesta_table_apply_0) \

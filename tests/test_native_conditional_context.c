@@ -10,6 +10,16 @@
 #endif
 #include <assert.h>
 
+/* Outside a session the engine's language is HE.  Checks of PeTTa programs
+ * that make no session name their language with this. */
+static void restore_language(const CettaLanguageId *previous) {
+    eval_set_active_language_id(*previous);
+}
+#define PETTA_WITHOUT_SESSION \
+    __attribute__((cleanup(restore_language))) \
+    const CettaLanguageId language_before = \
+        eval_set_active_language_id(CETTA_LANGUAGE_PETTA)
+
 static PettaCallableIdentityKey observed_callable_identity;
 static bool observing_callable_identity;
 static unsigned observed_callable_arity_reads;
@@ -4024,6 +4034,7 @@ static bool invocation_candidate_snapshot(void *opaque, Space *space, SymbolId h
 }
 
 static unsigned source_computation_plans(void) {
+    PETTA_WITHOUT_SESSION;
     Arena source;
     arena_init(&source);
     TermUniverse universe;
@@ -4154,6 +4165,7 @@ static unsigned source_computation_plans(void) {
 }
 
 static unsigned source_role_elaboration_controls(void) {
+    PETTA_WITHOUT_SESSION;
     Arena arena;
     arena_init(&arena);
     TermUniverse universe;
@@ -4287,6 +4299,7 @@ static bool invocation_rewrite(void *opaque, Space *space, Arena *arena,
 }
 
 static unsigned source_invocation_plans(void) {
+    PETTA_WITHOUT_SESSION;
     Arena source;
     arena_init(&source);
     Space space;
@@ -4471,6 +4484,7 @@ static unsigned source_invocation_plans(void) {
     }
     prepared_pure_program_cache_free(&dispatch_context.prepared_pure_cache);
     eval_set_library_context(prior_library);
+    eval_set_active_language_id(CETTA_LANGUAGE_PETTA);
     cetta_library_context_free(dispatch_library);
     free(dispatch_library);
     Atom *rewritten = fixture_atom(&source, "(if False 7 9)");
@@ -4573,7 +4587,8 @@ static bool prepared_plan_observation(Space *space, Arena *source,
     CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed(
         space, expression, mode, atom_bool, atom_expr,
         cetta_prepared_pure_constructs_expression_always,
-        NULL, NULL, petta_prepared_pure_expression_view, NULL, &view, false, true,
+        petta_semantics_is_opaque_runtime_value, NULL,
+        petta_prepared_pure_expression_view, NULL, &view, false, true,
         (CettaMatchDecisionSemanticIdentity){
             .compiler_identity = cetta_match_decision_compiler_identity()}, NULL);
     if (!expected) {
@@ -4630,6 +4645,7 @@ static bool generic_permit(void *opaque, const CettaSourceStep *step) {
 }
 
 static unsigned generic_budget_checks(void) {
+    PETTA_WITHOUT_SESSION;
     const char *queries[] = {
         "(list_to_set (superpose ((1 1) (2 2) (1 1))))",
         "(list_to_set (quote ((+ 1 2) (+ 1 2))))",
@@ -4746,6 +4762,7 @@ static unsigned generic_budget_checks(void) {
 
 
 static unsigned source_collection_plans(void) {
+    PETTA_WITHOUT_SESSION;
     Arena arena;
     arena_init(&arena);
     Space space;
@@ -5125,6 +5142,7 @@ static unsigned source_first_success_plans(void) {
 }
 
 static unsigned source_case_plans(void) {
+    PETTA_WITHOUT_SESSION;
     Arena arena; arena_init(&arena);
     Space space; space_init(&space);
     PettaProgram *owner = petta_program_new(); assert(owner);
@@ -5234,6 +5252,7 @@ static unsigned source_case_plans(void) {
 }
 
 static unsigned prepared_computation_plans(void) {
+    PETTA_WITHOUT_SESSION;
     Arena source; arena_init(&source);
     TermUniverse universe; term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &source);
@@ -5369,6 +5388,7 @@ static unsigned prepared_computation_plans(void) {
 }
 
 static unsigned ordinary_invocation_consumers(void) {
+    PETTA_WITHOUT_SESSION;
     Arena source;
     arena_init(&source);
     TermUniverse universe;
@@ -5454,6 +5474,7 @@ static bool metered_invocation_permit(void *opaque, const CettaSourceStep *step)
 }
 
 static unsigned metered_invocation_controls(void) {
+    PETTA_WITHOUT_SESSION;
     const unsigned quantums[] = {0u, 1u, 2u, 128u};
     unsigned checks = 0u;
     for (unsigned captured = 0u; captured <= 3u; captured++)

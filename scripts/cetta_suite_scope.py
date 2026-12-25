@@ -83,8 +83,15 @@ def affected(paths, stages, database, previous):
     The return value also says why the choice was made. Unknown paths,
     missing owners and a clean comparison all widen it to the full suite.
     """
-    from cetta_suite_readiness import closure, is_gate
+    from cetta_suite_readiness import PRIME_BUILD, closure, is_gate
     prerequisites, recipes, phony, _ = database
+
+    def rules(gate):
+        """The gate and, when it runs in the build with Prime, the checks
+        it runs there, which this build's rules name too."""
+        plain = gate.removeprefix(PRIME_BUILD)
+        return {gate} if plain == gate else {plain} | {
+            child for child in closure(prerequisites, plain) if is_gate(child, phony)}
     if not paths:
         return stages, "no changed paths"
     owners = {}
@@ -103,7 +110,8 @@ def affected(paths, stages, database, previous):
     for path in paths:
         patterns = [p for matches, gates in AREAS if any(
                     fnmatch.fnmatchcase(path, glob) for glob in matches) for p in gates]
-        area = {gate for gate in owners if any(fnmatch.fnmatchcase(gate, p) for p in patterns)}
+        area = {gate for gate in owners if any(
+            fnmatch.fnmatchcase(name, p) for name in rules(gate) for p in patterns)}
         if not area:
             return stages, f"no bounded ownership for {path}"
         selected.update(area)
@@ -113,8 +121,8 @@ def affected(paths, stages, database, previous):
         if path.endswith(".expected"):
             files.add(path[:-len(".expected")] + ".metta")
         for gate in owners:
-            if any(name in prerequisites.get(gate, ()) or name in recipes.get(gate, "")
-                   for name in files):
+            if any(name in prerequisites.get(rule, ()) or name in recipes.get(rule, "")
+                   for rule in rules(gate) for name in files):
                 selected.add(gate)
     result = {}
     for stage, roots in stages.items():
@@ -170,12 +178,13 @@ def baseline_path(state, revision, database):
 
 def record_baseline(root, state, revision, database, summary):
     """Keep the original diagnostic for comparison. Never cache a test pass."""
+    from cetta_suite_readiness import gate_log
     if not revision or not summary["complete"] or clean_revision(root) != revision:
         return
     failures = {}
     for stage in summary["stages"]:
         for gate in stage["failed"]:
-            log = state / "logs" / (gate + ".log")
+            log = gate_log(state, gate)
             if log.is_file() and any(line.startswith(b"FAIL:") for line in log.read_bytes().splitlines()):
                 failures[gate] = digest(log)
     path = baseline_path(state, revision, database)
@@ -186,6 +195,7 @@ def record_baseline(root, state, revision, database, summary):
 
 
 def changed_plan(root, revision, stages, database, previous):
+    from cetta_suite_readiness import PRIME_BUILD, gate_log
     base, paths = changed_paths(root, revision)
     state = root / "runtime/main-readiness/suite"
     saved = baseline_path(state, base, database)
@@ -200,7 +210,7 @@ def changed_plan(root, revision, stages, database, previous):
     # interrupted builds and failures with no baseline are retried.
     known = {g for g, failure in reference.get("failures", {}).items()
              if previous.get(g, ("",))[0] == "fail" and
-             digest(state / "logs" / (g + ".log")) == failure}
+             digest(gate_log(state, g)) == failure}
     retry = {g: value for g, value in previous.items() if g not in known}
     plan, reason = affected(paths, stages, database, retry)
     profiles = (any(p.startswith(("src/", "lib/")) for p in paths)
@@ -212,9 +222,10 @@ def changed_plan(root, revision, stages, database, previous):
                                         base, "--", "src/eval.c"], cwd=root)
         if re.search(rb"prime", diff, re.I):
             for stage in stages:
-                for gate in ("test-prime-fast-fixtures", "test-prime-examples",
-                             "test-prime-large-examples"):
-                    if gate in stages[stage] and gate not in plan[stage]:
+                for gate in stages[stage]:
+                    if gate not in plan[stage] and gate.removeprefix(PRIME_BUILD) in (
+                            "test-prime-fast-fixtures", "test-prime-examples",
+                            "test-prime-large-examples"):
                         plan[stage].append(gate)
     outside = [] if reason else sorted(known.difference(*plan.values(),
                                                         ["test-profiles"] if profiles else []))

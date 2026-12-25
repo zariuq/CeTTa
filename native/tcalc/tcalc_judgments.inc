@@ -4678,6 +4678,10 @@ struct TcJudgmentRead {
  * cursor owns its sites, which remain valid until its last observation. */
 static bool judgment_read_start(TcJudgmentRead *read, JudgmentSites *sites) {
     TcTerms *terms = read->borrow.view.terms;
+    /* A question can assume hypotheses. The declarations of SITES have
+     * been checked before any of those assumptions became visible. */
+    read->formation.proof_suggestions = read->program->suggestions;
+    read->formation.proof_assumptions = read->program->assumptions;
     if (read->program->display) read->program->display->reads = &read->borrow.view.displays;
     read->rules = sites->rules;
     read->formed = sites->declarations;
@@ -4721,8 +4725,6 @@ static TcJudgmentRead *judgment_open_view(TcJudgments *program, TcProgram *store
         free(read);
         return NULL;
     }
-    read->formation.proof_suggestions = program->suggestions;
-    read->formation.proof_assumptions = program->assumptions;
     if (!judgment_read_start(read, &read->sites)) {
         tc_judgment_read_close(read);
         return NULL;

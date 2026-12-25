@@ -1,0 +1,117 @@
+-- Every place where a rule or a declaration names a sort. Nut and Fin are not
+-- declared. The theories of the second part have a family of sorts as well,
+-- which are read in another way.
+Module UndeclaredSorts {
+  Theory Plain() {
+    Types { Nat; }
+    Terms { zero . |- "0" : Nat; }
+    Judgments { small(Nat); }
+    Inferences { Start . n:Nat |- small(n); Next . n:Nat, m:Nat | small(n), [Nat] n == m |- small(m); }
+  }
+  Theory Families() {
+    Types { Nat; Two(A,B); }
+    Terms { zero . |- "0" : Nat; pair . a:Nat, b:Nat |- "p" a b : Two(Nat,Nat); }
+    Judgments { small(Nat); }
+    Inferences { Start . n:Nat |- small(n); Next . n:Nat, m:Nat | small(n), [Nat] n == m |- small(m); }
+  }
+  Theory Fresh() { Plain() Inferences { Other . m:Nat | fresh n:Nat in { small(m) } |- small(m); } }
+  Theory FreshNut() { Plain() Inferences { Other . m:Nat | fresh n:Nut in { small(m) } |- small(m); } }
+  Theory FreshFin() {
+    Plain()
+    Inferences { Other . m:Nat | fresh n:Fin(Nat,Nat) in { small(m) } |- small(m); }
+  }
+  Theory FreshArrow() {
+    Plain()
+    Inferences { Other . m:Nat | fresh n:Nut -> Nat in { small(m) } |- small(m); }
+  }
+  Theory Unknown() { Plain() Inferences { Other . n:Nat, m:Nat |- small(m); } }
+  Theory UnknownNut() { Plain() Inferences { Other . n:Nut, m:Nat |- small(m); } }
+  Theory UnknownFin() { Plain() Inferences { Other . n:Fin(Nat,Nat), m:Nat |- small(m); } }
+  Theory UnknownArrow() { Plain() Inferences { Other . n:Nut -> Nat, m:Nat |- small(m); } }
+  Theory Claim() { Plain() Inferences { Other . m:Nat, n:Nat | small(m), [Nat] m == n |- small(n); } }
+  Theory ClaimNut() { Plain() Inferences { Other . m:Nat, n:Nat | small(m), [Nut] m == n |- small(n); } }
+  Theory ClaimFin() {
+    Plain()
+    Inferences { Other . m:Nat, n:Nat | small(m), [Fin(Nat,Nat)] m == n |- small(n); }
+  }
+  Theory Field() { Plain() Terms { one . n:Nat |- "1" n : Nat; } }
+  Theory FieldNut() { Plain() Terms { one . n:Nut |- "1" n : Nat; } }
+  Theory FieldFin() { Plain() Terms { one . n:Fin(Nat,Nat) |- "1" n : Nat; } }
+  Theory FieldArrow() { Plain() Terms { one . n:Nut -> Nat |- "1" n : Nat; } }
+  Theory Port() { Plain() Judgments { large(Nat); } }
+  Theory PortNut() { Plain() Judgments { large(Nut); } }
+  Theory PortFin() { Plain() Judgments { large(Fin(Nat,Nat)); } }
+  Theory PortArrow() { Plain() Judgments { large(Nut -> Nat); } }
+  Theory Law() { Plain() Equations { same . n:Nat, m:Nat |- m = m; } }
+  Theory LawNut() { Plain() Equations { same . n:Nut, m:Nat |- m = m; } }
+  Theory LawFin() { Plain() Equations { same . n:Fin(Nat,Nat), m:Nat |- m = m; } }
+  Theory LawArrow() { Plain() Equations { same . n:Nut -> Nat, m:Nat |- m = m; } }
+  Theory Step() { Plain() Rewrites { step . n:Nat, m:Nat |- m ~> m; } }
+  Theory StepNut() { Plain() Rewrites { step . n:Nut, m:Nat |- m ~> m; } }
+  Theory StepFin() { Plain() Rewrites { step . n:Fin(Nat,Nat), m:Nat |- m ~> m; } }
+  Theory StepArrow() { Plain() Rewrites { step . n:Nut -> Nat, m:Nat |- m ~> m; } }
+  Theory FreshMore() { Families() Inferences { Other . m:Nat | fresh n:Nat in { small(m) } |- small(m); } }
+  Theory FreshNutMore() { Families() Inferences { Other . m:Nat | fresh n:Nut in { small(m) } |- small(m); } }
+  Theory FreshFinMore() {
+    Families()
+    Inferences { Other . m:Nat | fresh n:Fin(Nat,Nat) in { small(m) } |- small(m); }
+  }
+  Theory FreshArrowMore() {
+    Families()
+    Inferences { Other . m:Nat | fresh n:Nut -> Nat in { small(m) } |- small(m); }
+  }
+  Theory UnknownMore() { Families() Inferences { Other . n:Nat, m:Nat |- small(m); } }
+  Theory UnknownNutMore() { Families() Inferences { Other . n:Nut, m:Nat |- small(m); } }
+  Theory UnknownFinMore() { Families() Inferences { Other . n:Fin(Nat,Nat), m:Nat |- small(m); } }
+  Theory UnknownArrowMore() { Families() Inferences { Other . n:Nut -> Nat, m:Nat |- small(m); } }
+  Theory ClaimMore() { Families() Inferences { Other . m:Nat, n:Nat | small(m), [Nat] m == n |- small(n); } }
+  Theory ClaimNutMore() {
+    Families()
+    Inferences { Other . m:Nat, n:Nat | small(m), [Nut] m == n |- small(n); }
+  }
+  Theory ClaimFinMore() {
+    Families()
+    Inferences { Other . m:Nat, n:Nat | small(m), [Fin(Nat,Nat)] m == n |- small(n); }
+  }
+  Theory FieldMore() { Families() Terms { one . n:Nat |- "1" n : Nat; } }
+  Theory FieldNutMore() { Families() Terms { one . n:Nut |- "1" n : Nat; } }
+  Theory FieldFinMore() { Families() Terms { one . n:Fin(Nat,Nat) |- "1" n : Nat; } }
+  Theory FieldArrowMore() { Families() Terms { one . n:Nut -> Nat |- "1" n : Nat; } }
+  Theory PortMore() { Families() Judgments { large(Nat); } }
+  Theory PortNutMore() { Families() Judgments { large(Nut); } }
+  Theory PortFinMore() { Families() Judgments { large(Fin(Nat,Nat)); } }
+  Theory PortArrowMore() { Families() Judgments { large(Nut -> Nat); } }
+  Theory LawMore() { Families() Equations { same . n:Nat, m:Nat |- m = m; } }
+  Theory LawNutMore() { Families() Equations { same . n:Nut, m:Nat |- m = m; } }
+  Theory LawFinMore() { Families() Equations { same . n:Fin(Nat,Nat), m:Nat |- m = m; } }
+  Theory LawArrowMore() { Families() Equations { same . n:Nut -> Nat, m:Nat |- m = m; } }
+  Theory StepMore() { Families() Rewrites { step . n:Nat, m:Nat |- m ~> m; } }
+  Theory StepNutMore() { Families() Rewrites { step . n:Nut, m:Nat |- m ~> m; } }
+  Theory StepFinMore() { Families() Rewrites { step . n:Fin(Nat,Nat), m:Nat |- m ~> m; } }
+  Theory StepArrowMore() { Families() Rewrites { step . n:Nut -> Nat, m:Nat |- m ~> m; } }
+  -- The family Two has two parameters.
+  Theory ClaimTwo() {
+    Families()
+    Inferences { Other . m:Nat, n:Nat | [Two(Nat,Nat)] "pair"(m,m) == "pair"(n,n) |- small(n); }
+  }
+  Theory ClaimOne() {
+    Families()
+    Inferences { Other . m:Nat, n:Nat | [Two(Nat)] "pair"(m,m) == "pair"(n,n) |- small(n); }
+  }
+  Theory UnknownOne() { Families() Inferences { Other . n:Two(Nat), m:Nat |- small(m); } }
+  -- A constructor introduces its result sort, and other declarations can use it.
+  Theory Introduced() {
+    Plain()
+    Terms { one . |- "1" : Nut; more . n:Nut |- "s" n : Nut; }
+    Rewrites { step . n:Nut |- "more"(n) ~> n; }
+  }
+  Theory IntroducedMore() {
+    Families()
+    Terms { one . |- "1" : Nut; more . n:Nut |- "s" n : Nut; }
+    Rewrites { step . n:Nut |- "more"(n) ~> n; }
+  }
+  -- Both sides of an equation have one sort.
+  Theory Mixed() { Introduced() Equations { same . |- "zero"() = "one"(); } }
+  Theory MixedMore() { IntroducedMore() Equations { same . |- "zero"() = "one"(); } }
+  theory Plain()
+}

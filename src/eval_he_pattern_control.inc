@@ -28,6 +28,7 @@ static void he_canonical_resume_pattern_retrieval(HeCanonicalFrame *frame, Symbo
             return;
         }
         Outcome *source = &frame->child.items[frame->index++];
+        eval_take_answer(source);
         Atom *space = outcome_atom_materialize(a, source);
         if (eval_failure_values() ? ai_outcome_raised(source) : atom_is_error(space)) {
             outcome_set_add_existing(&frame->paths, source);
@@ -50,6 +51,7 @@ static void he_canonical_resume_pattern_retrieval(HeCanonicalFrame *frame, Symbo
         if (!frame->work.len) return;
     }
     Outcome *hit = &frame->work.items[frame->head_index++];
+    eval_take_answer(hit);
     Atom *records = hit->atom->expr.elems[1];
     Atom **atoms = records->expr.len ? arena_alloc(a, (size_t)records->expr.len * sizeof(*atoms)) : NULL;
     for (CettaExprIndex i = 0u; i < records->expr.len; ++i)
@@ -111,6 +113,7 @@ static void he_canonical_resume_pattern(HeCanonicalFrame *frame) {
         return;
     }
     Outcome *source = &frame->child.items[frame->index++];
+    eval_take_answer(source);
     Atom *value = outcome_atom_materialize(a, source);
     if (atom_is_legacy_empty_sentinel(value)) return;
     if (!raw && !branching &&

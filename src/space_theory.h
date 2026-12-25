@@ -79,6 +79,38 @@ static inline bool space_theory_token_is_current(SpaceTheoryToken token) {
                (s->overlay_base ? space_overlay_dependency_epoch(s) : 0u);
 }
 
+/* What the equations and declarations of a space say, over its lifetime.  It
+ * stays current where they only move or gain a derived equation, which
+ * advances the revisions of a SpaceTheoryToken. */
+typedef struct SpaceTheoryVersion {
+    const Space *space;
+    uint64_t instance_id;
+    uint64_t theory_revision;
+    uint64_t base_dependency_epoch;
+} SpaceTheoryVersion;
+
+static inline SpaceTheoryVersion space_theory_version(const Space *s) {
+    if (!s)
+        return (SpaceTheoryVersion){0};
+    return (SpaceTheoryVersion){
+        .space = s,
+        .instance_id = space_instance_id(s),
+        .theory_revision = space_theory_revision(s),
+        .base_dependency_epoch =
+            s->overlay_base ? space_overlay_dependency_epoch(s) : 0u,
+    };
+}
+
+static inline bool space_theory_version_is_current(SpaceTheoryVersion version) {
+    const Space *s = version.space;
+    return s && version.instance_id != 0u &&
+           version.base_dependency_epoch != UINT64_MAX &&
+           version.instance_id == space_instance_id(s) &&
+           version.theory_revision == space_theory_revision(s) &&
+           version.base_dependency_epoch ==
+               (s->overlay_base ? space_overlay_dependency_epoch(s) : 0u);
+}
+
 static inline bool space_theory_token_matches_live_space(
         SpaceTheoryToken token, const Space *live_space) {
     return live_space && token.space == live_space &&
@@ -248,7 +280,7 @@ static inline uint32_t space_theory_symbol_id_mix(SymbolId head) {
     return mixed;
 }
 
-static inline const SpaceHeadChain *space_theory_head_chain_find(
+static inline __attribute__((always_inline)) const SpaceHeadChain *space_theory_head_chain_find(
         const SpaceHeadChains *chains, SymbolId head) {
     if (head == SYMBOL_ID_NONE)
         return &chains->headless;

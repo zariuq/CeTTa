@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from compare_answers import (answers_equal, observe_framed, compare_framed,
                              compare_completed_runs, collapse_equal, CollectionTrace, TOKEN, MARKER)
+from engine_features import languages, prime_built
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / 'compare_answers.py'
@@ -184,7 +185,7 @@ def main():
     failing_wrapper = ['sh', '-c', '"$@"; exit 7', 'cetta-wrapper', relative_binary]
     if agrees('petta', PROGRAM, expected, petta[0][1], failing_wrapper):
         failures.append('petta: matching frames concealed an execution failure')
-    for lang in ('he', 'prime'):
+    for lang in languages(Path(cetta).resolve(), ('he', 'prime')):
         for name, actual, want in he:
             if agrees(lang, PROGRAM, he_expected, actual, cetta) != want:
                 failures.append(f'{lang}: {name}')
@@ -193,10 +194,11 @@ def main():
     built = '!(cons-atom 1 (2 3))\n'
     if agrees('petta', built, '(1 2 3)\n', '(3 2 1)\n', cetta):
         failures.append('petta: a built list compared as a bag')
-    if agrees('prime', built, '[(1 2 3)]\n', '[(3 2 1)]\n', cetta):
-        failures.append('prime: a built list compared as a bag')
-    if agrees('prime', '!(superpose (A A B))\n', '[A, A, B]\n', '[A, B]\n', cetta):
-        failures.append('prime: a missing occurrence was accepted')
+    if prime_built(Path(cetta).resolve()):
+        if agrees('prime', built, '[(1 2 3)]\n', '[(3 2 1)]\n', cetta):
+            failures.append('prime: a built list compared as a bag')
+        if agrees('prime', '!(superpose (A A B))\n', '[A, A, B]\n', '[A, B]\n', cetta):
+            failures.append('prime: a missing occurrence was accepted')
     # A query's answers agree up to the names of their variables, sharing
     # kept: SWI-PeTTa spells them $_0, CeTTa $V0.
     open_term = '!(p $x $x)\n'

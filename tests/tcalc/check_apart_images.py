@@ -225,7 +225,7 @@ def main():
     )
     compiled = run(binary, driver).splitlines()
     assert compiled[1] == '(compiled "Source" 2 0)', compiled
-    assert compiled[-1].startswith('(gslt:refused "a judgment argument has the wrong sort"'), compiled
+    assert compiled[-1].startswith('(gslt:refused "a claim has an undeclared sort"'), compiled
     program = (work / "source.tcalc").read_text()
     controls = [
         '(derive distinct ("A") ("B"))',

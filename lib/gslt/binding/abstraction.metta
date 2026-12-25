@@ -75,7 +75,8 @@
 (= (gslt:under-slots (slots $sites $here $types) $n) (slots $sites (+ $here $n) $types))
 (= (gslt:eta $terms $x $depth $p)
    (case $p
-     (((fvar $n) (gslt:wrap-binders $depth $p))
+     ; a name that is declared as a function is the whole abstraction
+     (((fvar $n) (gslt:wrap-binders (- $depth (gslt:declared-depth $x $n)) $p))
       ((apply invoke $args) (apply invoke (gslt:eta-scope $terms $x invoke $args)))
       ((apply open-body $args) (apply open-body (gslt:eta-scope $terms $x open-body $args)))
       ((apply $l $args) (apply $l (gslt:eta-args $terms $x (gslt:params-of $l $terms) $args)))
@@ -88,6 +89,8 @@
       ((subst $b $v) (subst (gslt:eta $terms (gslt:under-slots $x 1) 0 $b) (gslt:eta $terms $x 0 $v)))
       ((coll $k $elems $rest) (coll $k (gslt:eta-list $terms $x $elems) $rest))
       ($other $other))))
+(= (gslt:declared-depth (slots $sites $here $types) $name)
+   (case (gslt:lookup-type $types $name) (((some $type) (gslt:telescope-depth $type)) (none 0))))
 (= (gslt:eta-args $terms $x $params LNil) LNil)
 (= (gslt:eta-args $terms $x LNil (LCons $a $as)) (LCons (gslt:eta $terms $x 0 $a) (gslt:eta-args $terms $x LNil $as)))
 (= (gslt:eta-args $terms $x (LCons $p $ps) (LCons $a $as))
@@ -122,27 +125,61 @@
      (((fresh $n $t) (fresh $n (gslt:eta $terms $x 0 $t)))
       ((step $s $t) (step (gslt:eta $terms $x 0 $s) (gslt:eta $terms $x 0 $t)))
       ((path $s $t) (path (gslt:eta $terms $x 0 $s) (gslt:eta $terms $x 0 $t)))
-      ; The explicit telescope binds both endpoints when the premise is opened.
-      ((scoped $bs $ty $s $t) $pr)
-      ((scoped-path $bs $from $to $s $t) $pr)
+      ((scoped $bs $ty $s $t)
+       (let $in (gslt:under-slots $x (gslt:length $bs))
+         (scoped $bs $ty (gslt:eta $terms $in 0 $s) (gslt:eta $terms $in 0 $t))))
+      ((scoped-path $bs $from $to $s $t)
+       (let $in (gslt:under-slots $x (gslt:length $bs))
+         (scoped-path $bs $from $to (gslt:eta $terms $in 0 $s) (gslt:eta $terms $in 0 $t))))
       ((query $r $args) (query $r (gslt:eta-list $terms $x $args)))
       ((allof $c $n $body) (allof $c $n (gslt:eta-premise $terms $x $body)))
       ($other $other))))
 (= (gslt:eta-premises $terms $x LNil) LNil)
 (= (gslt:eta-premises $terms $x (LCons $p $ps)) (LCons (gslt:eta-premise $terms $x $p) (gslt:eta-premises $terms $x $ps)))
+; The left side of a rewrite, or either side of an equation, says how
+; many binders a name has. For a name that does not stand there the calls
+; say it, then the result, and last the freshness tests.
 (= (gslt:eta-decl $terms $decl)
    (case $decl
      (((equation $n $c $ps $l $r $b)
-       (let $x (slots (gslt:append (gslt:slot-depths $terms 0 0 $l) (gslt:slot-depths $terms 0 0 $r)) 0 $c)
+       (let $x (slots (gslt:further-slots (gslt:append (gslt:slot-depths $terms 0 0 $l) (gslt:slot-depths $terms 0 0 $r))
+                        (gslt:further-slots (gslt:premise-slots $terms call $ps) (gslt:premise-slots $terms test $ps))) 0 $c)
          (equation $n $c (gslt:eta-premises $terms $x $ps) (gslt:eta $terms $x 0 $l) (gslt:eta $terms $x 0 $r) $b)))
       ((rewrite $n $c $ps $l $r $b)
-       (let $x (slots (gslt:slot-depths $terms 0 0 $l) 0 $c)
+       (let $x (slots (gslt:further-slots (gslt:slot-depths $terms 0 0 $l)
+                        (gslt:further-slots (gslt:premise-slots $terms call $ps)
+                          (gslt:further-slots (gslt:slot-depths $terms 0 0 $r) (gslt:premise-slots $terms test $ps)))) 0 $c)
          (rewrite $n $c (gslt:eta-premises $terms $x $ps) (gslt:eta $terms $x 0 $l) (gslt:eta $terms $x 0 $r) $b)))
       ($other $other))))
+(= (gslt:further-slots $slots $more)
+   (gslt:append $slots (gslt:slots-without (gslt:slot-names $slots) $more)))
+(= (gslt:slot-names LNil) LNil)
+(= (gslt:slot-names (LCons (slot $name $_ $_2) $slots)) (LCons $name (gslt:slot-names $slots)))
+(= (gslt:slots-without $names LNil) LNil)
+(= (gslt:slots-without $names (LCons (slot $name $depth $field) $slots))
+   (let $rest (gslt:slots-without $names $slots)
+     (if (gslt:member $name $names) $rest (LCons (slot $name $depth $field) $rest))))
+(= (gslt:premise-slots $terms $role LNil) LNil)
+(= (gslt:premise-slots $terms $role (LCons $premise $premises))
+   (gslt:append
+     (case $premise
+       (((fresh $_ $t) (if (== $role test) (gslt:slot-depths $terms 0 0 $t) LNil))
+        ((allof $_ $member $body) (gslt:slots-without (LCons $member LNil) (gslt:premise-slots $terms $role (LCons $body LNil))))
+        ($_ (if (== $role test) LNil (gslt:call-slots $terms $premise)))))
+     (gslt:premise-slots $terms $role $premises)))
+(= (gslt:call-slots $terms $premise)
+   (case $premise
+     (((step $s $t) (gslt:slot-args $terms 0 LNil (LCons $s (LCons $t LNil))))
+      ((path $s $t) (gslt:slot-args $terms 0 LNil (LCons $s (LCons $t LNil))))
+      ((scoped $bs $_ $s $t) (gslt:slot-args $terms (gslt:length $bs) LNil (LCons $s (LCons $t LNil))))
+      ((scoped-path $bs $_ $_2 $s $t) (gslt:slot-args $terms (gslt:length $bs) LNil (LCons $s (LCons $t LNil))))
+      ((query $_ $args) (gslt:slot-args $terms 0 LNil $args))
+      ($_3 LNil))))
 ; a declaration's patterns, each by a pattern function F: (gslt:map-decl F TERMS DECLARATION)
 (= (gslt:apply-step $step $terms $p)
    (case $step
      ((substitutions (gslt:explicit-subst $p))
+      (values (place:mark-values $p))
       (rekind (gslt:rekind notation $terms none $p))
       ((rekind $_) (gslt:rekind notation $terms none $p))
       (select (gslt:rekind select $terms none $p)))))
@@ -150,7 +187,8 @@
 (= (gslt:step-list $step $terms (LCons $p $ps)) (LCons (gslt:apply-step $step $terms $p) (gslt:step-list $step $terms $ps)))
 (= (gslt:step-premise $step $terms $pr)
    (case $pr
-     (((fresh $x $t) (fresh $x (gslt:apply-step $step $terms $t)))
+     (((fresh $x (place:kept $t)) (fresh $x $t))
+      ((fresh $x $t) (fresh $x (gslt:apply-step $step $terms $t)))
       ((step $s $t) (step (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
       ((path $s $t) (path (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
       ((scoped $bs $ty $s $t) (scoped $bs $ty (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
@@ -171,9 +209,14 @@
       ((rewrite $n $c $ps $l $r $b)
        (rewrite $n $c (gslt:step-premises $step $terms $ps) (gslt:apply-step $step $terms $l) (gslt:apply-step $step $terms $r) $b))
       ($other $other))))
-; Retain named collection carriers while elaborating binders and substitutions.
+; Retain named collection carriers while elaborating binders and
+; substitutions. A rule without an application stays as it is.
 (= (gslt:open-decl $terms $decl)
-   (gslt:step-decl substitutions $terms (gslt:eta-decl $terms $decl)))
+   (let* (($long (gslt:eta-decl $terms $decl)) ($open (gslt:step-decl substitutions $terms $long)))
+     (if (== $open $long) $open
+         (let $marked (gslt:step-decl values $terms $long)
+           (if (== $marked $long) $open
+               (gslt:step-decl substitutions $terms (place:with-values $marked $open)))))))
 ; Only constructor signatures introduce implicit sorts. A context
 ; ranges over that vocabulary, including sorts supplied by other arms.
 (= (gslt:context-sorts $types LNil) ok)

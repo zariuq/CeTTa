@@ -1,0 +1,16 @@
+-- Names that only the result of a rule uses.
+Module RightOnlyNames {
+  Theory Words() {
+    Types { T; }
+    Terms { "A" . |- "a" : T; "B" . |- "b" : T; "Pair" . x:T, y:T |- "pair" x y : T; }
+  }
+  Theory Declared() { Words() Rewrites { "Go" . y:T |- "A"() ~> y; } }
+  Theory Undeclared() { Words() Rewrites { "Go" . |- "A"() ~> y; } }
+  Theory UndeclaredInside() { Words() Rewrites { "Go" . |- "A"() ~> "Pair"(y,"B"()); } }
+  Theory UndeclaredLeft() { Words() Rewrites { "Go" . |- "Pair"(x,x) ~> x; } }
+  Theory InPremise() {
+    Words()
+    Rewrites { "Go" . y:T |- "A"() ~> "B"(); "Then" . x:T, y:T | x ~> y |- "Pair"(x,"A"()) ~> y; }
+  }
+  theory Words()
+}

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from check_authored_judgments import compile_theory, query
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def check_shared_parameter(binary, work, fixtures, opening):
@@ -331,10 +331,14 @@ def check_map_syntax(binary, work, opening, source):
     malformed = ("$map", "()", "7", "(interpret (sorts))",
                  '(interpret (sorts) (operators ("A")) (judgments))',
                  '(interpret (sorts) (operators ("A" "B" "C")) (judgments))')
+    # The rest of these three is a valid map of a theory to itself.
+    entries = ('"A"', '("A")', '("A" "B" (ports) "C")')
+    cases = [*(("Reusing", item) for item in malformed),
+             *(("Steps", f"(interpret (sorts) (operators) (judgments {entry}))") for entry in entries)]
     commands = [
-        f'!(collapse (gslt:check-transform-map-in {mode} ({source} "Reusing") '
+        f'!(collapse (gslt:check-transform-map-in {mode} ({source} "{origin}") '
         f'({source} "Steps") LNil {item} "budget=3200"))'
-        for mode in ("steps", "paths") for item in malformed
+        for mode in ("steps", "paths") for origin, item in cases
     ]
     script = work / "malformed-maps.metta"
     script.write_text("\n".join([opening, *commands, ""]))
@@ -342,6 +346,10 @@ def check_map_syntax(binary, work, opening, source):
     assert loaded == "true" and len(answers) == len(commands), answers
     for cmd, answer in zip(commands, answers, strict=True):
         assert answer.startswith("((gslt:refused ") and answer.count("(gslt:refused ") == 1, (cmd, answer)
+    for name in ("check-transform-map", "check-transform-path-map", "check-transform-map-in steps"):
+        refuses_calls(binary, work / f"{name.split()[0]}-call.metta", opening,
+                      f'(gslt:{name} ({source} "Reusing") ({source} "Reusing") LNil (parse $record) "budget=3200")',
+                      "(interpret (sorts) (operators) (judgments))", "(sorts)")
 
 
 def main():

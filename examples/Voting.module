@@ -1,0 +1,55 @@
+-- Concurrent voting over a bag of messages.
+-- Three honest voters (alice, bob, carol) each hold one unspent ballot.
+-- Any message or ballot in the bag may move next. A voter accepts a block
+-- only after observing two votes for it (a 2-of-3 quorum). Because every
+-- two quorums of size 2 intersect in an honest voter who votes at most once,
+-- two honest voters can never accept conflicting blocks.
+-- WeakQuorum drops the threshold to 1 vote, making a conflict reachable.
+Module Voting {
+  Theory Syntax() {
+    Types { Voter; Block; Msg; Net; }
+    Terms {
+      Alice . |- "alice" : Voter;
+      Bob . |- "bob" : Voter;
+      Carol . |- "carol" : Voter;
+      Red . |- "red" : Block;
+      Blue . |- "blue" : Block;
+      Ballot . v:Voter |- "ballot" v : Msg;
+      Pending . v:Voter |- "pending" v : Msg;
+      Vote . v:Voter, b:Block |- "vote" v "for" b : Msg;
+      Accepted . v:Voter, b:Block |- v "accepts" b : Msg;
+      Conflict . |- "conflict" : Msg;
+      Pool . ms:HashBag(Msg) |- "{" ms sep(",") "}" : Net;
+    }
+  }
+  Theory HonestVoting() {
+    Syntax()
+    Rewrites {
+      CastRed . v:Voter, rest:HashBag(Msg)
+        |- { ballot v, ...rest } ~> { vote v for red, ...rest };
+      CastBlue . v:Voter, rest:HashBag(Msg)
+        |- { ballot v, ...rest } ~> { vote v for blue, ...rest };
+      Decide . u:Voter, v1:Voter, v2:Voter, b:Block, rest:HashBag(Msg)
+        |- { pending u, vote v1 for b, vote v2 for b, ...rest }
+           ~> { u accepts b, vote v1 for b, vote v2 for b, ...rest };
+      Clash . u1:Voter, u2:Voter, rest:HashBag(Msg)
+        |- { u1 accepts red, u2 accepts blue, ...rest } ~> { conflict };
+    }
+  }
+  -- Wrong variant: a quorum of 1 lets two honest voters accept conflicting blocks.
+  Theory WeakQuorum() {
+    Syntax()
+    Rewrites {
+      CastRed . v:Voter, rest:HashBag(Msg)
+        |- { ballot v, ...rest } ~> { vote v for red, ...rest };
+      CastBlue . v:Voter, rest:HashBag(Msg)
+        |- { ballot v, ...rest } ~> { vote v for blue, ...rest };
+      SingleVoteDecide . u:Voter, v:Voter, b:Block, rest:HashBag(Msg)
+        |- { pending u, vote v for b, ...rest }
+           ~> { u accepts b, vote v for b, ...rest };
+      Clash . u1:Voter, u2:Voter, rest:HashBag(Msg)
+        |- { u1 accepts red, u2 accepts blue, ...rest } ~> { conflict };
+    }
+  }
+  theory HonestVoting()
+}

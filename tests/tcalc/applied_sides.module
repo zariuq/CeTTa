@@ -1,0 +1,29 @@
+-- ?p[n] can become any term, so a rule or equation with this side fixes no
+-- constructor. In Wrapped the same side stands below one.
+Module AppliedSides {
+  Theory Words() {
+    Types { Proc; Name; }
+    Terms {
+      Zero . |- "0" : Proc;
+      One . |- "1" : Proc;
+      N . |- "n" : Name;
+      Hold . p:Proc |- "hold" p : Proc;
+      Open . ^y.p:[Name -> Proc], n:Name |- "open" p n : Proc;
+    }
+  }
+  Theory Opens() {
+    Words()
+    Rewrites { Go . p:Name -> Proc, n:Name |- "Open"(^y.?p[y],n) ~> ?p[n]; }
+  }
+  Theory Equal() {
+    Words()
+    Equations { Beta . p:Name -> Proc, n:Name |- "Open"(^y.?p[y],n) = ?p[n]; }
+    Rewrites { Go . n:Name |- "Open"(^y."Zero"(),n) ~> "One"(); }
+  }
+  Theory Wrapped() {
+    Words()
+    Equations { Beta . p:Name -> Proc, n:Name |- "Open"(^y.?p[y],n) = "Hold"(?p[n]); }
+    Rewrites { Go . p:Name -> Proc, n:Name |- "Open"(^y.?p[y],n) ~> "Hold"(?p[n]); }
+  }
+  theory Words()
+}

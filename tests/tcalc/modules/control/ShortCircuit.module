@@ -9,6 +9,7 @@ Module ShortCircuit {
       "Boom" .  |- "boom" : Exp;
       "Loop" .  |- "loop" : Exp;
       "And" . left:Exp, right:Exp |- left "&&" right : Exp;
+      priorities left And;
     }
     Equations {
     }

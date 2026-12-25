@@ -1254,6 +1254,8 @@ void  arena_set_block_recycling(Arena *a, bool enabled);
  * arena that has an older generation cannot serve as one: the link is then
  * left unset. */
 void  arena_set_older_generation(Arena *young, const Arena *older);
+/* The arena `young` has as its older generation, or NULL. */
+const Arena *arena_older_generation(const Arena *young);
 /* Share one atom per symbol and per small integer within each reset epoch of
  * this arena.  Atoms are immutable, so sharing is invisible to observers;
  * a reset or free forgets every shared atom with the storage it lived in. */
@@ -2470,6 +2472,11 @@ const char *space_module_display_name(const void *space)
    token reaches prints by space_print_ordinal.  Weak: the evaluator
    supplies it. */
 const char *space_token_display_name(const void *space)
+    __attribute__((weak));
+/* Whether the reader in force makes ATOM, (NAME# "BODY" $x ...), from the text
+   NAME#"BODY"#, so that it is shown as this text.  SOURCE_NAMES: variables
+   print by their names.  Weak: the reader supplies it. */
+bool atom_is_named_region(const Atom *atom, bool source_names)
     __attribute__((weak));
 /* The number a space no other name reaches prints by, <space N>: given when
    it is first printed, from one counter of the run (space.c), so the text of

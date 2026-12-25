@@ -361,7 +361,7 @@ INITIAL
         with tempfile.TemporaryDirectory(prefix="cetta-kb-plan-", dir=os.environ.get("TMPDIR")) as directory:
             source = Path(directory) / "callability.metta"
             source.write_text(program)
-            for profile in [["--lang", "petta@1.1"], ["--lang", "petta", "--profile", "typecheck-v2"]]:
+            for profile in [["--lang", "petta"], ["--lang", "petta@1.1.c"]]:
                 with self.subTest(profile=profile):
                     result = subprocess.run([CLI, *profile, str(source)], capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stderr)
