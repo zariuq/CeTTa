@@ -125,6 +125,7 @@ typedef struct {
     pthread_mutex_t telling;
     bool ended;
     _Atomic bool rests;          /* nobody has a further turn */
+    EvalTurnSpaces spaces;       /* that the turns have made */
     Arena *keep;
     EvalTurnObserver observe;
     void *context;
@@ -163,6 +164,7 @@ static void eval_turns_give(EvalTask *task) {
     if (storage) {
         EvalStorageScope scope;
         eval_storage_enter(&scope, storage);
+        g_turn_spaces = &turns->spaces;
         eval_turn_evaluate(&turn, turns->universe, turns->space, names,
                            &storage->eval_arena, &storage->persistent_arena, &outcome);
         if (!g_team.worker.own)
@@ -213,6 +215,7 @@ static EvalTurnGiven eval_give_turns(uint32_t count, TermUniverse *universe,
         .space = space,
         .states = petta_named_state_registry(registry),
         .telling = PTHREAD_MUTEX_INITIALIZER,
+        .spaces = {.universe = universe},
         .keep = keep,
         .observe = observe,
         .context = context,
@@ -223,6 +226,7 @@ static EvalTurnGiven eval_give_turns(uint32_t count, TermUniverse *universe,
         waiting_rules_announce(universe, NULL, NULL);
         if (!eval_team_close(&turns.team, registry, persistent))
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        eval_take_turn_spaces(&turns.spaces);
     }
     pthread_mutex_destroy(&turns.telling);
     if (atomic_load_explicit(&turns.rests, memory_order_relaxed))

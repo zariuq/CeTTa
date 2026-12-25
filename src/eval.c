@@ -3305,6 +3305,15 @@ typedef struct SpaceHold {
 
 static pthread_mutex_t g_space_hold_mutex = PTHREAD_MUTEX_INITIALIZER;
 static SpaceHold *g_space_hold_queue = NULL;
+/* Rules that have their turns on several threads (eval_turns.inc) make spaces of
+ * the program, as its forms do: the atoms are in its UNIVERSE, and the space lives
+ * while an atom names it.  LISTED are those that a safe point of any of these
+ * threads found held; the program's own thread goes on with them. */
+typedef struct {
+    TermUniverse *universe;
+    TempSpaceSet listed;        /* under g_space_hold_mutex */
+} EvalTurnSpaces;
+static _Thread_local EvalTurnSpaces *g_turn_spaces;
 static _Atomic uint64_t g_space_release_epoch = 0u;
 void eval_resource_retirement_notify(void) {
     atomic_fetch_add_explicit(&g_space_release_epoch, 1u, memory_order_relaxed);
@@ -5653,6 +5662,14 @@ static TermUniverse *eval_current_term_universe(void) {
     if (g_eval_fallback_universe.persistent_arena)
         return &g_eval_fallback_universe;
     return NULL;
+}
+
+/* Where a space that is made here has its atoms. */
+static TermUniverse *eval_new_space_universe(void) {
+    TermUniverse *universe = eval_current_term_universe();
+    return g_turn_spaces && universe->resource_scope &&
+            universe->resource_scope == arena_current_resource_scope()
+        ? g_turn_spaces->universe : universe;
 }
 
 static Arena *eval_persistent_arena(void) {
@@ -22069,8 +22086,38 @@ static bool hyperpose_owned_spaces_push(HyperposeOwnedSpaces *spaces,
     return true;
 }
 
+static TempSpaceSet *held_space_home(const SpaceHold *hold);
+static void held_space_list(TempSpaceSet *set, EvalTrackedSpace tracked);
+
+/* What a turn has made for the program is listed for whoever ends it. */
+static void eval_list_turn_spaces(void) {
+    if (!g_turn_spaces)
+        return;
+    pthread_mutex_lock(&g_space_hold_mutex);
+    CettaCount kept = 0u;
+    for (CettaCount i = 0u; i < g_made_spaces.len; i++) {
+        EvalTrackedSpace tracked = g_made_spaces.items[i];
+        SpaceHold *hold = tracked.space->arena_hold;
+        if (hold->storage_owner) {
+            g_made_spaces.items[kept++] = tracked;
+            continue;
+        }
+        held_space_list(held_space_home(hold), tracked);
+        /* Whoever let go of it last found it in no list. */
+        if (hold->holds == 0u && !hold->queued) {
+            hold->queued = true;
+            hold->queue_next = g_space_hold_queue;
+            g_space_hold_queue = hold;
+            eval_resource_retirement_notify();
+        }
+    }
+    g_made_spaces.len = kept;
+    pthread_mutex_unlock(&g_space_hold_mutex);
+}
+
 /* The spaces this thread has made in STORAGE end with it. */
 static bool hyperpose_adopt_tracked_spaces(HyperposeStorageOwner *storage) {
+    eval_list_turn_spaces();
     TempSpaceSet *sources[] = {&g_made_spaces, &g_listed_spaces, &g_new_space_track};
     TempSpaceSet *targets[] = {&storage->made_spaces,
         &storage->listed_spaces, &storage->legacy_spaces};
@@ -28445,7 +28492,9 @@ static void held_space_register(Space *space, bool published_as_copy) {
     PettaProgram *program =
         g_library_context ? g_library_context->petta_program : NULL;
     SpaceHold *hold = cetta_malloc(sizeof(*hold));
-    HyperposeStorageOwner *storage_owner = arena_current_resource_scope();
+    HyperposeStorageOwner *storage_owner =
+        g_turn_spaces && space->native.universe == g_turn_spaces->universe
+            ? NULL : arena_current_resource_scope();
     HyperposeStorageOwner *universe_owner = space->native.universe
         ? space->native.universe->resource_scope : NULL;
     if (universe_owner == storage_owner)
@@ -28471,7 +28520,7 @@ static void held_space_register(Space *space, bool published_as_copy) {
 Atom *eval_new_managed_space(Space *source, Arena *arena) {
     Space *space = calloc(1, sizeof *space);
     if (!space) return NULL;
-    if (!space_try_init_with_universe(space, source ? source->native.universe : eval_current_term_universe())) {
+    if (!space_try_init_with_universe(space, source ? source->native.universe : eval_new_space_universe())) {
         free(space);
         return NULL;
     }
@@ -28497,6 +28546,37 @@ static bool space_unheld(const SpaceHold *hold) {
         !space_waiting_keeps(hold->space, space_rule_at_home, hold->space);
 }
 
+/* TRACKED is in SET from here on, whose threads end it (g_space_hold_mutex is
+ * held).  One that cannot be listed is pinned. */
+static void held_space_list(TempSpaceSet *set, EvalTrackedSpace tracked) {
+    SpaceHold *hold = tracked.space->arena_hold;
+    if (held_space_set_push(set, tracked)) {
+        hold->home = set;
+        hold->slot = set->len - 1u;
+    } else {
+        hold->home = NULL;
+        hold->pinned = true;
+    }
+}
+
+/* The set that lists the spaces like HOLD's that this thread makes. */
+static TempSpaceSet *held_space_home(const SpaceHold *hold) {
+    return g_turn_spaces && !hold->storage_owner ? &g_turn_spaces->listed
+                                                 : &g_listed_spaces;
+}
+
+/* Whether this thread may end the space of HOLD. */
+static bool held_space_mine(const SpaceHold *hold) {
+    return hold->home && (hold->home == &g_listed_spaces ||
+        (g_turn_spaces && hold->home == &g_turn_spaces->listed));
+}
+
+/* A space nobody holds ends.  Other threads may be in spaces of the program. */
+static void eval_end_unheld_space(EvalTrackedSpace tracked) {
+    CETTA_SCOPED_WORLD(ending);
+    eval_free_held_space(tracked);
+}
+
 /* A safe point: free the spaces made since the last one that no arena holds,
    list the held ones, and free the listed spaces whose last hold went. */
 static size_t eval_release_unheld_spaces(void) {
@@ -28506,15 +28586,11 @@ static size_t eval_release_unheld_spaces(void) {
         SpaceHold *hold = tracked.space->arena_hold;
         pthread_mutex_lock(&g_space_hold_mutex);
         bool unheld = space_unheld(hold);
-        if (!unheld && held_space_set_push(&g_listed_spaces, tracked)) {
-            hold->home = &g_listed_spaces;
-            hold->slot = g_listed_spaces.len - 1u;
-        } else if (!unheld) {
-            hold->pinned = true;
-        }
+        if (!unheld)
+            held_space_list(held_space_home(hold), tracked);
         pthread_mutex_unlock(&g_space_hold_mutex);
         if (unheld) {
-            eval_free_held_space(tracked);
+            eval_end_unheld_space(tracked);
             released++;
         }
     }
@@ -28537,7 +28613,7 @@ static size_t eval_release_unheld_spaces(void) {
         if (!hold->space) {
             hold->queued = false;
             forget = hold->holds == 0u;
-        } else if (hold->home == &g_listed_spaces) {
+        } else if (held_space_mine(hold)) {
             hold->queued = false;
             if (space_unheld(hold))
                 tracked = hold->home->items[hold->slot];
@@ -28553,11 +28629,21 @@ static size_t eval_release_unheld_spaces(void) {
         if (forget)
             space_hold_free(hold);
         if (tracked.space) {
-            eval_free_held_space(tracked);
+            eval_end_unheld_space(tracked);
             released++;
         }
     }
     return released;
+}
+
+/* The turns are over, and what they have made is the program's own to end. */
+static void eval_take_turn_spaces(EvalTurnSpaces *spaces) {
+    pthread_mutex_lock(&g_space_hold_mutex);
+    for (CettaCount i = 0u; i < spaces->listed.len; i++)
+        held_space_list(&g_listed_spaces, spaces->listed.items[i]);
+    pthread_mutex_unlock(&g_space_hold_mutex);
+    free(spaces->listed.items);
+    spaces->listed = (TempSpaceSet){0};
 }
 
 #include "eval_space_cycles.inc"
@@ -29628,7 +29714,7 @@ static Space *space_algebra_private_result(void) {
     Space *ns = cetta_malloc(sizeof(Space));
     if (!ns)
         return NULL;
-    space_init_with_universe(ns, eval_current_term_universe());
+    space_init_with_universe(ns, eval_new_space_universe());
     ns->kind = SPACE_KIND_ATOM;
     if (!space_match_backend_try_set(ns, SPACE_ENGINE_NATIVE)) {
         space_free(ns);
@@ -29692,7 +29778,7 @@ static Space *space_algebra_union_result(Arena *a, Space *sa, Space *sb) {
     space_guard_section_open2(&moment, sa, space_observation_mode(sa),
                               sb, space_observation_mode(sb));
     SpaceAdditiveCopyResult result = space_heap_additive_copy(
-        eval_current_term_universe(), sa, sb, &ns);
+        eval_new_space_universe(), sa, sb, &ns);
     if (result == SPACE_ADDITIVE_COPY_UNSUPPORTED) {
         void *left_hold = space_lifetime_pin(sa);
         void *right_hold = space_lifetime_pin(sb);
@@ -31124,7 +31210,7 @@ static __attribute__((noinline, cold)) Atom *runtime_stats_inventory_atom(
     CETTA_SCOPED_WORLD(states);
     Space *inventory = cetta_malloc(sizeof(Space));
     CettaRuntimeStats stats;
-    space_init_with_universe(inventory, eval_current_term_universe());
+    space_init_with_universe(inventory, eval_new_space_universe());
     held_space_register(inventory, true);
     cetta_runtime_stats_snapshot(&stats);
     stats.counters[CETTA_RUNTIME_COUNTER_SPACE_TRACKED_COUNT] =
@@ -110091,7 +110177,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
                 empty);
             return METTA_DISPATCH_HANDLED;
         }
-        space_init_with_universe(ns, eval_current_term_universe());
+        space_init_with_universe(ns, eval_new_space_universe());
         ns->kind = kind;
         if (space_kind_plans[kind].keyed)
             space_set_map_policy(ns, map_policy);
