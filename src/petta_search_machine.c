@@ -1527,11 +1527,9 @@ struct PettaMachineImpl {
      * by its consumer or handed it a step: what crossed to the consumer, or
      * what the consumer kept while this machine waited, may name them.  A
      * reclaim of this machine's heap never drops them
-     * (petta_machine_open_resume).  Only an open call's choice reclaims to a
-     * mark, which keeps all the run held when it was made, so the floor is
-     * kept from this machine's first such choice on (decode_floor_kept). */
+     * (petta_machine_open_resume), and neither does a collection
+     * (petta_machine_let_go_decoded). */
     uint64_t decode_floor;
-    bool decode_floor_kept;
     /* Revision-pinned equation discrimination may instantiate one bounded
      * compiled body for observation, but no pointer from this arena escapes
      * the selection step. */
@@ -12527,6 +12525,32 @@ CettaContinuationStatus petta_machine_transfer_continuation_with_session(
  * separate logical compactor above until every choice payload has both a
  * relocation visitor and a liveness visitor.
  */
+/* A collection has copied all that MACHINE reaches, so no decoded copy that it
+ * has read since its consumer pulled it is in use any more, and its run keeps
+ * only those of before (decode_floor).  A source is read where it lies and is
+ * not copied: where one is a decoded copy itself, the run keeps them all. */
+static void petta_machine_let_go_decoded(PettaMachineImpl *machine) {
+    TermUniverseDecodeMark mark = term_universe_decode_mark_now();
+    if ((mark.held & ~machine->decode_floor) == 0u ||
+        petta_machine_delay_holds(machine) ||
+        (machine->table_shared && machine->table_shared->entry_len != 0u))
+        return;
+    for (size_t i = 0u; i < machine->goal_len; i++) {
+        const PettaGoal *goal = &machine->goals[i];
+        const Atom *fields[] = {goal->first, goal->second, goal->third, goal->fourth};
+        for (unsigned field = 0u; field < 4u; field++)
+            if ((goal->activation_source_fields & (1u << field)) &&
+                term_universe_atom_in_decode_epoch(fields[field]))
+                return;
+        if (term_universe_atom_in_decode_epoch(goal->equation_query_source))
+            return;
+    }
+    machine->activation_admission_current = false;
+    machine->equation_callability_current = false;
+    mark.held = machine->decode_floor;
+    term_universe_decode_restore(mark);
+}
+
 static bool petta_machine_collect_deterministic_heap(
     PettaMachineImpl *machine) {
     if (!machine || machine->choice_len != 0u)
@@ -12833,6 +12857,7 @@ static bool petta_machine_collect_deterministic_heap(
     petta_machine_invalidate_activation_frame(machine);
     /* A new trail: nothing before it can be undone. */
     petta_machine_delay_collected(machine, NULL, 0u, true);
+    petta_machine_let_go_decoded(machine);
 
     machine->stats.deterministic_heap_collections++;
     if (major)
@@ -37757,7 +37782,6 @@ static bool petta_machine_push_open_segment(PettaMachineImpl *machine,
             .decode_mark = term_universe_decode_mark_now(),
         },
     };
-    machine->decode_floor_kept = true;
     return petta_choice_push(machine, segment);
 }
 
@@ -38185,7 +38209,6 @@ static bool petta_machine_start_open_term_answers(
         .as.answers = {.expected = expected, .open = open,
                        .decode_mark = term_universe_decode_mark_now()},
     };
-    machine->decode_floor_kept = true;
     /* The call's answers are this machine's own when nothing follows it and
      * its destination is the answer variable; a count-only observation of
      * them observes only their multiplicity. */
@@ -50084,6 +50107,19 @@ static __attribute__((noinline)) void petta_machine_collect_offered(
         (void)term_universe_collect_at_safe_point(universe, NULL);
 }
 
+uint32_t petta_machine_steps_open(void) {
+    return g_petta_machine_steps_open;
+}
+
+/* A thread that shares the program's universe with others lets go of it when one of
+ * them asks, and now and then to ask itself. */
+static __attribute__((noinline)) void petta_machine_offer_rest(CettaRest *rest) {
+    static _Thread_local uint32_t steps;
+    if (atomic_load_explicit(rest->asked, memory_order_relaxed) ||
+        (++steps & (rest->often - 1u)) == 0u)
+        rest->rest(rest);
+}
+
 /* Offer at every safe step. A thread-wide cadence can indefinitely miss
  * one universe when callers interleave. The actual collection stays out
  * of the step loop and still requires a quiescent transition boundary. */
@@ -50097,6 +50133,8 @@ static inline __attribute__((always_inline)) void petta_machine_offer_collection
     if (g_petta_machine_steps_open != steps_open)
         return;
     bool private_offer = impl->host.allocation_universe != NULL;
+    if (private_offer && cetta_rest)
+        petta_machine_offer_rest(cetta_rest);
     TermUniverse *universe = private_offer
         ? impl->host.allocation_universe : impl->space->native.universe;
     if (universe && term_universe_collection_due(universe)) {
@@ -50394,7 +50432,7 @@ PettaMachineStep petta_machine_next(
         if (impl->host.measure_stats && frame->started_ns == 0u)
             frame->started_ns = petta_machine_monotonic_ns();
         petta_machine_offer_collection(impl, 0u);
-        if (impl->decode_floor_kept && !frame->entered) {
+        if (!frame->entered) {
             frame->entered = true;
             impl->decode_floor |= term_universe_decode_mark_now().held;
         }
@@ -50445,8 +50483,7 @@ PettaMachineStep petta_machine_next(
         if (step != PETTA_MACHINE_STEP_ANSWER)
             bindings_init(&bindings);
         /* The step crosses to the consumer, with what it read. */
-        if (impl->decode_floor_kept)
-            impl->decode_floor |= term_universe_decode_mark_now().held;
+        impl->decode_floor |= term_universe_decode_mark_now().held;
         /* An invalidation can terminate the parent before it consumes a
          * buffered child result.  Retire that result's environment too. */
         if (frame->completed_child)

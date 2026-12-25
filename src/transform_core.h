@@ -610,6 +610,8 @@ void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *atom,
                               AtomId row, bool stays, RuleMemory *memory);
 /* Whether RUN, asked to fire once, goes on after its first firing. */
 bool cetta_transform_run_goes_on(const CettaTransformRun *run);
+/* Whether the answer that RUN gave last is known to be its last. */
+bool cetta_transform_run_has_answered(const CettaTransformRun *run);
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);
 /* Observe the requested completion without advancing the cursor or spending
  * source work. An exhausted iteration retains its actual terminal reason. */

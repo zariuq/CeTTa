@@ -246,6 +246,26 @@ void cetta_shared_transition_scope_leave(void) {
     g_changes_len = g_changes_cap = 0u;
 }
 
+static _Thread_local CettaGuardStats g_stats_suspended;
+
+unsigned cetta_shared_transition_scope_suspend(void) {
+    unsigned depth = cetta_shared_transition_scope_depth;
+    if (depth != 0u) {
+        g_stats_suspended = g_stats;
+        cetta_shared_transition_scope_depth = 1u;
+        cetta_shared_transition_scope_leave();
+    }
+    return depth;
+}
+
+void cetta_shared_transition_scope_resume(unsigned depth) {
+    if (depth != 0u) {
+        cetta_shared_transition_scope_enter();
+        cetta_shared_transition_scope_depth = depth;
+        g_stats = g_stats_suspended;
+    }
+}
+
 bool cetta_shared_transition_scope_active(void) {
     return cetta_shared_transition_scope_depth != 0u;
 }
@@ -332,9 +352,23 @@ static bool word_try_write(_Atomic uint32_t *lock) {
     return false;
 }
 
+/* What a word keeps is mostly short, and a thread that sleeps is woken late: whoever
+ * finds one held looks a while whether it is free again, unless others sleep already. */
+static inline bool word_look_again(uint32_t word, unsigned *looks) {
+    if ((word & GUARD_SLEEPERS) || ++*looks > 100u)
+        return false;
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("isb");
+#endif
+    return true;
+}
+
 static void word_lock_read_slow(_Atomic uint32_t *lock, uint64_t *contended,
                                 uint64_t *wait_ns) {
     uint64_t start = guard_now_ns();
+    unsigned looks = 0u;
     for (;;) {
         uint32_t word = atomic_load_explicit(lock, memory_order_relaxed);
         if (!(word & (GUARD_WRITER | GUARD_PENDING))) {
@@ -344,6 +378,8 @@ static void word_lock_read_slow(_Atomic uint32_t *lock, uint64_t *contended,
                 break;
             continue;
         }
+        if (word_look_again(word, &looks))
+            continue;
         if (!(word & GUARD_SLEEPERS) &&
             !atomic_compare_exchange_weak_explicit(
                 lock, &word, word | GUARD_SLEEPERS,
@@ -358,6 +394,7 @@ static void word_lock_read_slow(_Atomic uint32_t *lock, uint64_t *contended,
 static void word_lock_write_slow(_Atomic uint32_t *lock, uint64_t *contended,
                                  uint64_t *wait_ns) {
     uint64_t start = guard_now_ns();
+    unsigned looks = 0u;
     for (;;) {
         uint32_t word = atomic_load_explicit(lock, memory_order_relaxed);
         if (!(word & (GUARD_WRITER | GUARD_READERS))) {
@@ -367,6 +404,8 @@ static void word_lock_write_slow(_Atomic uint32_t *lock, uint64_t *contended,
                 break;
             continue;
         }
+        if (word_look_again(word, &looks))
+            continue;
         uint32_t marked = word | GUARD_PENDING | GUARD_SLEEPERS;
         if (marked != word &&
             !atomic_compare_exchange_weak_explicit(
@@ -1017,23 +1056,37 @@ void cetta_turn_take(CettaTurn *turn) {
         operation_turns_take(operation);
 }
 
+_Thread_local CettaRest *cetta_rest;
+
+static CettaOutsideOperation *outside_turns_give(void) {
+    if (!g_operation || !g_operation->turn_count || g_operation->waiting)
+        return NULL;
+    operation_turns_give(g_operation);
+    return g_operation;
+}
+
 CettaOutsideWait cetta_outside_wait_begin(void) {
-    CettaOutsideWait wait = {NULL};
-    if (g_operation && g_operation->turn_count && !g_operation->waiting) {
-        wait.operation = g_operation;
-        operation_turns_give(g_operation);
+    CettaOutsideWait wait = {.operation = outside_turns_give()};
+    CettaRest *rest = cetta_rest;
+    if (rest && rest->leave(rest)) {
+        wait.rest = rest;
+        cetta_rest = NULL;
     }
     return wait;
 }
 
 void cetta_outside_wait_end(CettaOutsideWait *wait) {
+    if (wait->rest) {
+        cetta_rest = wait->rest;
+        wait->rest->come_back(wait->rest);
+    }
     if (wait->operation)
         operation_turns_take(wait->operation);
-    wait->operation = NULL;
+    *wait = (CettaOutsideWait){0};
 }
 
 int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout) {
-    CettaOutsideWait wait = {NULL};
+    CettaOutsideWait wait = {0};
     if (timeout)
         wait = cetta_outside_wait_begin();
     int ready = poll(fds, (nfds_t)count, timeout);
@@ -1044,13 +1097,18 @@ int cetta_outside_poll(struct pollfd *fds, size_t count, int timeout) {
 }
 
 void cetta_outside_sleep(_Atomic uint32_t *word, uint32_t value, int timeout) {
-    CettaOutsideWait wait = cetta_outside_wait_begin();
+    CettaOutsideOperation *operation = outside_turns_give();
     word_wait_for(word, value, timeout);
-    cetta_outside_wait_end(&wait);
+    if (operation)
+        operation_turns_take(operation);
 }
 
 void cetta_outside_rest(_Atomic uint32_t *word, uint32_t value) {
     word_wait(word, value);
+}
+
+void cetta_outside_rest_for(_Atomic uint32_t *word, uint32_t value, int timeout) {
+    word_wait_for(word, value, timeout);
 }
 
 void cetta_outside_wake(_Atomic uint32_t *word) {

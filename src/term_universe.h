@@ -624,9 +624,13 @@ uint64_t term_universe_decode_clock(void);
 bool term_universe_atom_in_decode_epoch(const Atom *atom);
 
 /* A safe point: collect when the trigger asks for it.  The trigger keeps a
- * collection's work proportional to the entries made since the last one. */
+ * collection's work proportional to the entries made since the last one.  What was
+ * kept for threads that might still read it goes in any case, and an epoch that has
+ * outgrown its budget closes: inside a concurrent scope neither can. */
 bool term_universe_collect_at_safe_point(TermUniverse *universe,
                                          TermUniverseCollectionReport *out);
+/* The same; false where something still waits for such a moment. */
+bool term_universe_clear(TermUniverse *universe);
 
 /* ── Decoded-copy epochs ────────────────────────────────────────────────
  *
@@ -902,6 +906,10 @@ static inline bool term_universe_collection_due(const TermUniverse *universe) {
                                 memory_order_relaxed) >=
                universe->collection_due_released;
 }
+/* Whether something waits for a moment in which one thread has the universe to itself:
+ * a collection, or decoded copies that have outgrown their epoch.  Asked while other
+ * threads may write into it. */
+bool term_universe_clearing_due(const TermUniverse *universe);
 uint64_t term_universe_atom_id_capacity(const TermUniverse *universe);
 bool term_universe_migrate_store_format(TermUniverse *universe,
                                         TermUniverseStoreFormat format);

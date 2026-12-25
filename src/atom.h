@@ -2812,8 +2812,9 @@ bool atom_deep_copy_session_install_inventory(AtomDeepCopySession *session,
     const void *kind, void *inventory, AtomDeepCopyInventoryRelease release,
     CettaStorageVisitor storage);
 /* Deep-copy with structural sharing for immutable atoms, also preserving source
-   pointer sharing within one copy episode.
-   Safe only for arenas whose contents outlive the global hash-cons table. */
+   pointer sharing within one copy episode.  An arena with a hash-cons table
+   takes the leaves from it, and the table must last as long as the copy; an
+   arena with none owns them. */
 Atom *atom_deep_copy_shared(Arena *dst, Atom *src);
 
 static inline bool atom_has_vars(const Atom *atom) {

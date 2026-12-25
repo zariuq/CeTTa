@@ -173,10 +173,12 @@ static void eval_worker_end(EvalWorker *worker) {
 
 /* What this thread makes lives in STORAGE until the scope is left: all its terms
  * go to the storage's own universe, even while its reads and its effects address
- * the program's spaces. */
+ * the program's spaces.  So do the spaces it makes, if they are not to be the
+ * program's (EvalTurnSpaces), which is said once the scope is entered. */
 typedef struct {
     bool active;
     void *resource_scope;
+    EvalTurnSpaces *spaces;
     Arena *fallback_persistent;
     EvalTermUniverseScope universe;
     CettaGuardStats guards;
@@ -187,11 +189,13 @@ static void eval_storage_enter(EvalStorageScope *scope,
     *scope = (EvalStorageScope){
         .active = true,
         .resource_scope = arena_set_resource_scope(storage),
+        .spaces = g_turn_spaces,
         .fallback_persistent = g_eval_fallback_universe.persistent_arena,
         .guards = cetta_guard_stats_current_thread(),
     };
     if (__builtin_expect(g_cetta_typing_stack_watch == 0u, 0))
         cetta_typing_stack_watch_from(cetta_native_stack_here());
+    g_turn_spaces = NULL;
     eval_term_universe_scope_enter(&scope->universe, &storage->term_universe);
     term_universe_set_persistent_arena(&g_eval_fallback_universe,
                                        &storage->persistent_arena);
@@ -204,6 +208,7 @@ static void eval_storage_leave(EvalStorageScope *scope) {
     term_universe_set_persistent_arena(&g_eval_fallback_universe,
                                        scope->fallback_persistent);
     eval_term_universe_scope_leave(&scope->universe);
+    g_turn_spaces = scope->spaces;
     (void)arena_set_resource_scope(scope->resource_scope);
     cetta_guard_stats_report(&scope->guards);
 }

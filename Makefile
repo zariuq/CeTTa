@@ -5626,6 +5626,21 @@ test-waiting-rules: $(BIN)
 	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
 
+# A program that waits and is answered keeps what it holds, not what went by, on
+# one thread and on several.
+WAITING_MEMORY_PROGRAMS = $(wildcard tests/waiting/level/*.metta)
+.PHONY: test-waiting-memory
+SUITE_ASYMPTOTIC_GATES += test-waiting-memory
+test-waiting-memory: $(BIN) $(WAITING_MEMORY_PROGRAMS) \
+		$(WAITING_MEMORY_PROGRAMS:.metta=.expected) \
+		tests/support/check_memory_level.py
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_memory_level.py \
+		$(WAITING_MEMORY_PROGRAMS) \
+		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
+ifeq ($(ENABLE_SANITIZERS),1)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-waiting-memory
+endif
+
 .PHONY: test-transaction-steps
 SUITE_CORRECTNESS_GATES += test-transaction-steps
 test-transaction-steps: $(BIN)
@@ -8632,10 +8647,12 @@ test-space-dense: $(SPACE_DENSE_TEST_BIN) $(SPACE_DENSE_LEAVES_TEST_BIN) \
 # them, so from one number of rewrites to four times it the loop's peak memory
 # grows by at most an eighth of what it grows with epochs off, also while
 # older copies stay live through the loop (an atom read before it, a suspended
-# generator).
+# generator), and when an atom holds a value that only its image can keep (a
+# space) and a match index files it.
 DECODED_COPY_FLAT_REWRITES ?= 100000
 DECODED_COPY_FLAT_PROGRAMS = tests/petta/decoded_copy_rewrite_loop.metta \
-	tests/petta/decoded_copy_rewrite_held.metta
+	tests/petta/decoded_copy_rewrite_held.metta \
+	tests/petta/decoded_copy_rewrite_handle.metta
 # And one that has no copy made: a transform that only looks at what its
 # question writes.
 DECODED_COPY_NONE_PROGRAMS = tests/petta/decoded_copy_question_writes.metta
@@ -8648,6 +8665,21 @@ test-decoded-copy-flat: $(BIN) $(DECODED_COPY_FLAT_PROGRAMS) \
 		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
 ifeq ($(ENABLE_SANITIZERS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-decoded-copy-flat
+endif
+
+# A program that goes round keeps what it holds, not what went by: twice as
+# many rounds answer the same in the same memory.
+MEMORY_LEVEL_PROGRAMS = $(wildcard tests/memory_level/*.metta)
+.PHONY: test-memory-level
+SUITE_ASYMPTOTIC_GATES += test-memory-level
+test-memory-level: $(BIN) $(MEMORY_LEVEL_PROGRAMS) \
+		$(MEMORY_LEVEL_PROGRAMS:.metta=.expected) \
+		tests/support/check_memory_level.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_memory_level.py \
+		$(MEMORY_LEVEL_PROGRAMS) \
+		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
+ifeq ($(ENABLE_SANITIZERS),1)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-memory-level
 endif
 
 # Decoded-copy epochs free memory and change nothing a program does: every

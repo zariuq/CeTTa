@@ -3109,10 +3109,7 @@ static Atom *grounded_sha256(Arena *a, Atom *head, Atom **args,
     }
     cetta_native_sha256_hex((const uint8_t *)args[0]->ground.sval,
                             args[0]->ground.slen, digest);
-    /* The portable digest doubles as a cheap process-local interned handle.
-       Hash-consing is performed only when sha256 is explicitly invoked. */
-    Atom *result = atom_string(a, digest);
-    return g_hashcons ? hashcons_get(g_hashcons, result) : result;
+    return atom_string(a, digest);
 }
 
 /* Text parsing deliberately has two syntax forms:
