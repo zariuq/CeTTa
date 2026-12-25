@@ -352,9 +352,23 @@ static bool word_try_write(_Atomic uint32_t *lock) {
     return false;
 }
 
+/* What a word keeps is mostly short, and a thread that sleeps is woken late: whoever
+ * finds one held looks a while whether it is free again, unless others sleep already. */
+static inline bool word_look_again(uint32_t word, unsigned *looks) {
+    if ((word & GUARD_SLEEPERS) || ++*looks > 100u)
+        return false;
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("isb");
+#endif
+    return true;
+}
+
 static void word_lock_read_slow(_Atomic uint32_t *lock, uint64_t *contended,
                                 uint64_t *wait_ns) {
     uint64_t start = guard_now_ns();
+    unsigned looks = 0u;
     for (;;) {
         uint32_t word = atomic_load_explicit(lock, memory_order_relaxed);
         if (!(word & (GUARD_WRITER | GUARD_PENDING))) {
@@ -364,6 +378,8 @@ static void word_lock_read_slow(_Atomic uint32_t *lock, uint64_t *contended,
                 break;
             continue;
         }
+        if (word_look_again(word, &looks))
+            continue;
         if (!(word & GUARD_SLEEPERS) &&
             !atomic_compare_exchange_weak_explicit(
                 lock, &word, word | GUARD_SLEEPERS,
@@ -378,6 +394,7 @@ static void word_lock_read_slow(_Atomic uint32_t *lock, uint64_t *contended,
 static void word_lock_write_slow(_Atomic uint32_t *lock, uint64_t *contended,
                                  uint64_t *wait_ns) {
     uint64_t start = guard_now_ns();
+    unsigned looks = 0u;
     for (;;) {
         uint32_t word = atomic_load_explicit(lock, memory_order_relaxed);
         if (!(word & (GUARD_WRITER | GUARD_READERS))) {
@@ -387,6 +404,8 @@ static void word_lock_write_slow(_Atomic uint32_t *lock, uint64_t *contended,
                 break;
             continue;
         }
+        if (word_look_again(word, &looks))
+            continue;
         uint32_t marked = word | GUARD_PENDING | GUARD_SLEEPERS;
         if (marked != word &&
             !atomic_compare_exchange_weak_explicit(
