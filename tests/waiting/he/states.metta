@@ -17,3 +17,12 @@
 !(let $s (change-state! &other on) (show another))
 !(let $s (change-state! &lamp on) (show the-change-itself))
 !(show on)
+
+; What a rule's own question does to a cell is no news for the rule.
+!(bind! &looks (new-state 0))
+(= (looked) (let $n (get-state &looks) (if (>= $n 50) False (let $_ (change-state! &looks (+ $n 1)) False))))
+!(add-atom &q (go))
+!(whenever (transform &q (, (read (go)) (let True (looked))) (add-atom &out never)))
+!(println! (looked (get-state &looks)))
+!(let $s (change-state! &looks 10) (println! (set-by-another (get-state &looks))))
+!(println! (looked-once-more (get-state &looks)))

@@ -3,3 +3,6 @@
 (another made () left ((door 1)))
 (the-change-itself made () left ((door 1)))
 (on made ((opened 1)) left ())
+(looked 1)
+(set-by-another 10)
+(looked-once-more 11)
