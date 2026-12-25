@@ -12,8 +12,12 @@ import subprocess
 from runner import HERE, run
 
 CNF = (HERE / "handoff.p").read_text()
-PRE = """!(import! &self relay_support)
-!(import! &self relay_cnf)
+PRE = """!(import-as! &self saturation gc)
+!(import-as! &self model-reading reading)
+!(import! &self observe)
+!(import! &self why)
+!(import! &self cnf)
+!(import-as! &self lib_tptp tptp)
 !(bind! &read (tptp:open-reader strict))
 """ + f"!(bind! &problem (cnf:problem &read {json.dumps(CNF)}))\n" + """
 !(bind! &sig (let (Problem $s $r) &problem $s))

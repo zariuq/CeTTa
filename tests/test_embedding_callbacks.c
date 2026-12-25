@@ -308,7 +308,7 @@ int main(int argc, char **argv) {
     assert(integer(retained) == 0 && stream.opens == 1u && stream.pulls == 1u);
     cetta_embed_query_release(work);
     if (he) {
-        work = query(engine, "(function (host:mixed 3))");
+        work = query(engine, "(function (metta (host:mixed 3) %Undefined% &self))");
         cetta_atom_t *value = take(work, 1u);
         assert(integer(value) == 11 && mixed.pulls == 2u);
         cetta_embed_atom_release(value);

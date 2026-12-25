@@ -210,6 +210,9 @@ def main():
             "(= (serve $space) (transform $space (, (take (request $x)) (read (edge $x $y))) "
             "   (answer $x $y))) !(reflect (serve &s)) !(get-atoms &s)",
             [["()"]] * 3 + [["(answer a b)"], ["(edge a b)", "(answer a b)"]], profile)
+        run("!(union-atom (1 2) (3)) !(union-atom () (1)) !(union-atom (1) ()) "
+            "!(let $l (union-atom (a $z) (b $z)) (unify $z 5 $l no))",
+            [["(1 2 3)"], ["(1)"], ["(1)"], ["(a 5 b 5)"]], profile)
         run("!(cons-atom 1 (2 3)) !(decons-atom (1 2 3)) "
             "!(== (lam (idx 0)) (ABTBind lam (Binders x) x)) "
             "!(== (ABTBind lam (Binders x) x) (ABTBind lam (Binders y) y)) "

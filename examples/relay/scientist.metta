@@ -1,5 +1,5 @@
 ; The same experiment, programmed over two inspectable models.
-!(import! &self relay_science)
+!(import! &self science (explain investigate revise synthesize))
 
 ; Draw a fair bit once, then keep it. The repeated rows are deliberate.
 (Edge early start read 0 zero)

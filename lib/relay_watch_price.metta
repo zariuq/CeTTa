@@ -1,9 +1,9 @@
 ; One tick to open a log, then two per record (receive and review).
 ; Move the opening tick from the seed to the result. These are functions
 ; at a simple type. The proof about their programs is dependent.
-!(import! &self relay_judgments)
-!(import! &self relay_article)
-!(import! &self relay_numerals)
+!(import! &self article)
+!(import! &self nat)
+!(import! &self theory)
 
 (= (watch:upfront)
    (quote (fn n Nat

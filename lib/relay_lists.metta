@@ -17,7 +17,7 @@
         (Indices)
         left))))))
 
-!(import! &self relay_identity)
+!(import! &self identity (cong sym trans))
 
 ; The recursive hypothesis lifts through the constructor.
 (: append-nil

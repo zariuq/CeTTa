@@ -1,5 +1,9 @@
-!(import! &self relay_consultation)
-!(import! &self relay_science)
+!(import! &self consult)
+!(import! &self science (revise synthesize))
+!(import-as! &self mathematics math)
+!(import! &self family-equations (tel:drop tel:head tel:take))
+!(import! &self inspect)
+!(import! &self effects (AskFor chainProgram Program Return))
 
 ; Questions name stations by their ordinal in the shared alphabet.
 ; The answer carries the station in its type.
@@ -63,7 +67,7 @@
 
 (= (study:standard)
    (new $place
-     (let $_ (in $place (import! &self relay_study))
+     (let $_ (in $place (import! &self study))
        (in $place (study:plan)))))
 
 ; An alternate compiler input is accepted only as a conservative

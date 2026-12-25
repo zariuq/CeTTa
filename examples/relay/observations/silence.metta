@@ -1,5 +1,7 @@
 ; Cargo is not a verdict. The caller retains the producing role.
-!(import! &self relay_support)
+!(import! &self why)
+!(import! &self clauses (eq))
+!(import! &self observe)
 (= (observed $role $bag) (Payload $role (answers:values $bag)))
 !(observed query (reify (fail)))
 !(observed unit (reify ()))

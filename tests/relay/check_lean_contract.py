@@ -18,7 +18,7 @@ OUT = "Outside"
 
 def setup(engine):
     source = EXAMPLE.read_text().split("!(case (aff:contract")[0]
-    want = [()] * 8 + [(S("Answers"), (unary(0),)), (S("Answers"), (unary(1),)), 7]
+    want = [()] * 9 + [(S("Answers"), (unary(0),)), (S("Answers"), (unary(1),)), 7]
     if engine.run(source).to_python() != want:
         raise AssertionError("running module pair")
     article, = engine.eval("(aff:contract-article &old 42 (aff:plan &plan) &m zero &post)").to_python()

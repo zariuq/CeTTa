@@ -1,2 +1,3 @@
 [()]
 [(module:declarations (NotAPresentation))]
+[(Error (import! &self "../../lib/lib_module.metta") (PartOfModule lib_module))]

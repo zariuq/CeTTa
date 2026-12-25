@@ -1,5 +1,6 @@
-!(import! &self relay_decide_results)
-!(import! &self relay_gates)
+!(import! &self results (decide-both decide-results))
+!(import! &self empty (Void))
+!(import! &self hedberg (Decision Excluded Found))
 
 (: all-votes (Definition
   (Pi P (Pi v Vote (Sort 0))

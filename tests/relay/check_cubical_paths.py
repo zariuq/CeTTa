@@ -107,7 +107,6 @@ def review(agda, claims):
 def read_claims(r):
     cases = Path(__file__).with_name("theory_cases.metta").read_text()
     source = cases + """
-!(import! &self relay_watch_price)
 (= (checked-line $q)
    (Pair (scope:generalize $q) (theory:check CubicalPaths $q 6000000)))
 !(map-atom (watch:faces (watch:invoice)) $x (checked-line $x))

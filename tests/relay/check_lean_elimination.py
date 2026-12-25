@@ -41,7 +41,7 @@ def outcome(e, body, expected):
 
 def original_clients():
     with Engine(language="relay") as e:
-        e.import_("relay_formation")
+        e.import_("formation")
         e.load(ROOT / "examples/relay/inquiry.metta")
         clients = []
         for family, definition in (("Inquiry", "inquire"), ("Level", "measure"), ("Rose", "countFirst")):
@@ -83,17 +83,17 @@ def original_clients():
 
         # The inner elimination sees an outer binder and a second
         # principle. It must not be captured by the outer motive.
-        e.import_("relay_vectors")
+        e.eval("(import! &self vectors (Cons End Nil Vec end))")
         v = review(e, "Vec", "End")
         term = ("(IndG Vec (Params Nat) (fn n (fn xs Nat)) "
                 "(Cases (Case Nil zero) (Case Cons (fn n (fn x (fn tail (fn ih "
                 "(IndG End (Params) (fn unit Nat) (Cases (Case end x)) (Indices) end))))))) "
                 "(Indices (succ zero)) (Cons Nat zero (succ zero) (Nil Nat)))")
         outcome(e, term, "(succ zero)")
-        yield "nested", request(v, uses("End", "Vec"), quote(e, f"(Has {term} Nat)")), "Abstracted"
+        yield "nested", request(v, uses("vectors::End", "vectors::Vec"), quote(e, f"(Has {term} Nat)")), "Abstracted"
 
     with Engine(language="relay") as e:
-        e.import_("relay_formation")
+        e.import_("formation")
         e.load(ROOT / "examples/relay/forest.metta")
         expr = ("(IndG Forest (Params) (fn t Forest Nat) "
                 "(Cases (Case tip zero) (Case branch (fn kids (fn rec (succ (App rec zero)))))) "

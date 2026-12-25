@@ -1,4 +1,4 @@
-!(import! &self relay_typing)
+!(import! &self typing)
 ; The input of a dependent proof is itself produced by an application.
 !(bind! &given (quote ((Given prove (fn x Nat (Refl x)) (Pi x Nat (Id Nat x x)))
                     (Given next (fn x Nat (succ x)) (Pi x Nat Nat))

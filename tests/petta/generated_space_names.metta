@@ -39,7 +39,8 @@
 ; The text &space(K) for K from 1 to N, each written to as a space.
 (= (spelled $k) (atom_concat "&space(" (atom_concat $k ")")))
 (= (occupy $k $n) (if (> $k $n) done (let $_ (add-atom (spelled $k) (occupied $k)) (occupy (+ $k 1) $n))))
-(= (collisions $new $k $n) (if (> $k $n) 0 (+ (if (== $new (spelled $k)) 1 0) (collisions $new (+ $k 1) $n))))
+(= (same-name $new $name) (or (== $new $name) (== (repr $new) (repr $name))))
+(= (collisions $new $k $n) (if (> $k $n) 0 (+ (if (same-name $new (spelled $k)) 1 0) (collisions $new (+ $k 1) $n))))
 
 ; The presentation, and identity.
 !(let $s (new-space) (Shown (get-metatype $s) (as-symbol $s) (collapse (as-grounded $s)) (is-space $s)))
@@ -84,7 +85,7 @@
 
 ; A new name never collides with a name in use: with the texts &space(1)
 ; to &space(100) each written to as a space, each new name equals none of
-; them and its space holds none of their atoms.
+; them, prints as none of them, and its space holds none of their atoms.
 !(occupy 1 100)
 !(let $s (new-space) (Fresh (collisions $s 1 100) (spelled-name? (repr $s)) (collapse (match $s (occupied $x) $x))))
 !(let $s (new-space) (Fresh (collisions $s 1 100) (spelled-name? (repr $s)) (collapse (match $s (occupied $x) $x))))

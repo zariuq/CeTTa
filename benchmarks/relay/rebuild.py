@@ -61,8 +61,8 @@ def table(count, size):
 
 
 def workload(setup, history, reuse, inspect=False):
-    library = "relay_rebuild" if reuse else "relay_family_equations"
-    source = f"!(import! &self {library})\n{setup}\n"
+    library = "import! &self build" if reuse else "import-as! &self family-equations ind"
+    source = f"!({library})\n{setup}\n"
     expected = "[()]\n" * source.count("!(")
     for i, (prepare, queries) in enumerate(history):
         source += prepare + "\n"

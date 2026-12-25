@@ -18,6 +18,7 @@ EXAMPLE = ROOT / "examples/relay/agent_results.metta"
 OK = "KernelTranslated"
 NO = "Unresolved"
 OUT = "Outside"
+LIGHT = {"1": S("diagnose::lit"), "0": S("diagnose::dim")}
 
 
 def specification(e, name, safe):
@@ -30,7 +31,7 @@ def issued(e, name, safe):
     verdict, = e.eval(
         f"(policy:audit Nat Action (quote (Ref rules)) (quote (Ref {name})))").to_python()
     tag, _, witness = verdict
-    if tag != S("Found" if safe else "Excluded"):
+    if tag != S("hedberg::Found" if safe else "hedberg::Excluded"):
         raise AssertionError((name, safe, tag))
     return S("Has"), witness, specification(e, name, safe)
 
@@ -40,7 +41,7 @@ def tables():
     for table in product(("draft", "revise", "send"), repeat=4):
         with Engine(language="relay") as e:
             # Put all common definitions before the table and client.
-            e.import_("relay_vote_results")
+            e.import_("policy")
             e.run(client(example, table))
             block, = e.eval("(type:declarations)").to_python()
             claim = issued(e, "ask-twice", "send" not in table)
@@ -124,8 +125,7 @@ def controls():
     yield from singleton_cases()
     k = S("Kernel")
     with Engine(language="relay") as e:
-        e.import_(EXAMPLE)
-        e.import_("relay_vote_results")
+        e.load(EXAMPLE)
         block, = e.eval("(type:declarations)").to_python()
         draft = issued(e, "plan", True)
         denial = issued(e, "ask-twice", False)
@@ -134,7 +134,7 @@ def controls():
             wrong = (*claim[:2], specification(e, other, claim is draft))
             yield "different-question", (k, block, wrong), NO
             yield "unused-claim", (k, block, draft, wrong), NO
-        old = (S("Ref"), S("both"), (S("App"), (S("idx"), 2), (S("idx"), 4)), (S("idx"), 0))
+        old = (S("Ref"), S("policy::both"), (S("App"), (S("idx"), 2), (S("idx"), 4)), (S("idx"), 0))
         changed = rewrite(block, old, (S("idx"), 0))
         if changed == block:
             raise AssertionError("gate mutation did not apply")
@@ -257,6 +257,9 @@ def inspection_cases():
 def consultation_cases():
     with Engine(language="relay") as e:
         e.load(EXAMPLE.parent / "consultation.metta")
+        e.eval("(import! &self effects (AskFor Return))")
+        e.eval("(import! &self study (again packet replies sample task))")
+        e.import_("inspect")
         result, = e.eval("(let (StudyPlan $plan $w $a $b $word $sites $args) &trial "
                          "(module:query (inspect:module $plan) (quote (type:declarations))))").to_python()
         ds, = result[1]
@@ -276,7 +279,7 @@ def consultation_cases():
             for site, verdict in [(q, OK), ((S("succ"), q), NO)]:
                 # The question, not the type tag of the recorded event,
                 # determines the reply type. Check its meaning as well.
-                typ = (S("Reading"), site)
+                typ = (S("study::Reading"), site)
                 equal = (S("Id"), typ, raw, value)
                 claim = S("Has"), (S("Refl"), raw), equal
                 yield (i, site), (S("Kernel"), ds, claim), verdict
@@ -285,6 +288,8 @@ def consultation_cases():
 def diagnosis_cases():
     with Engine(language="relay") as e:
         e.load(EXAMPLE.parent / "diagnosis.metta")
+        e.eval("(import! &self diagnose (unlisted))")
+        e.eval("(import! &self direction (Left))")
         result, = e.eval("(module:query &m (quote (type:declarations)))").to_python()
         ds, = result[1]
         source, = e.eval("&source").to_python()
@@ -298,8 +303,8 @@ def diagnosis_cases():
         for (_, _, goal), row in zip(claims, rows, strict=True):
             oracle = quote(e, "(fn n unlisted)")
             for bit in reversed(row):
-                oracle = S("Ref"), S("pushBit"), S("lit" if bit == "1" else "dim"), oracle
-            if goal != (S("Ref"), S("Identifies"), oracle, index, source, two):
+                oracle = S("Ref"), S("diagnose::pushBit"), LIGHT[bit], oracle
+            if goal != (S("Ref"), S("diagnose::Identifies"), oracle, index, source, two):
                 raise AssertionError(row)
             index = S("succ"), index
         k = S("Kernel")
@@ -316,11 +321,11 @@ def diagnosis_cases():
             yield (i, "shortcut"), (k, ds, revised), NO if i == 0 else OK
         # A constant selector has the right type but it must no longer
         # support the proof about all substituted continuations.
-        original, = [r for r in ds[1:] if r[1] == S("preparedChoice")]
+        original, = [r for r in ds[1:] if r[1] == S("readiness::preparedChoice")]
         kind, ty, _ = original[2]
         fixed = quote(e, "(fn Q (fn R (fn A (fn status (fn B (fn f Left))))))")
         replacement = *original[:2], (kind, ty, fixed)
-        altered = replace_row(ds, "preparedChoice", replacement)
+        altered = replace_row(ds, "readiness::preparedChoice", replacement)
         last = altered.index(replacement)
         trivial = quote(e, "(Has (Refl zero) (Id Nat zero zero))")
         yield "typed constant", (k, altered[:last+1], trivial), OK
@@ -336,13 +341,17 @@ def report_cases(e):
     tag, edition, claim = reviewed
     if tag != S("Reviewed") or edition != e.eval("&edition").to_python()[0]:
         raise AssertionError(tag)
+    for names in ("diagnose (bright dark ReadingBit unlisted)", "direction (Left Right)", "lists (cons nil)",
+                  "policy (veto Vote)", "readiness (preferReady)",
+                  "report (conclusion Finding Model sampled selected)"):
+        e.eval(f"(import! &self {names})")
     model = quote(e, "(Ref Model)")
-    rows = (S("nil"), model)
+    rows = (S("lists::nil"), model)
     for row in reversed(ROWS):
         oracle = quote(e, "(fn n unlisted)")
         for bit in reversed(row):
-            oracle = S("Ref"), S("pushBit"), S("lit" if bit == "1" else "dim"), oracle
-        rows = S("cons"), model, oracle, rows
+            oracle = S("Ref"), S("diagnose::pushBit"), LIGHT[bit], oracle
+        rows = S("lists::cons"), model, oracle, rows
     program, = e.eval("&source").to_python()
     strategy = quote(e, "(Ref preferReady Nat (fn i (ReadingBit i)) Nat)")
     trace = quote(e, "(sampled zero (dark zero) (selected Left "
@@ -350,7 +359,7 @@ def report_cases(e):
     two = quote(e, "(succ (succ zero))")
     gates = quote(e, "(cons (Pi s Finding Vote) (Ref measured) "
                      "(cons (Pi s Finding Vote) (Ref editorial) (nil (Pi s Finding Vote))))")
-    goal = S("Ref"), S("Publishable"), rows, program, two, strategy, trace, two[1], gates
+    goal = S("Ref"), S("report::Publishable"), rows, program, two, strategy, trace, two[1], gates
     if claim[2] != goal:
         raise AssertionError("not the intended publication question")
     k = S("Kernel")
@@ -358,8 +367,8 @@ def report_cases(e):
     # Change proof and goal together wherever a changed reading or choice
     # occurs. Merely checking that both name the same trace is insufficient.
     for field, altered in [
-        (trace, rewrite(trace, S("Left"), S("Right"))),
-        (trace, rewrite(trace, S("bright"), S("dark"))),
+        (trace, rewrite(trace, S("direction::Left"), S("direction::Right"))),
+        (trace, rewrite(trace, S("diagnose::bright"), S("diagnose::dark"))),
         (strategy, quote(e, "(fn l (fn r Right))")),
         (gates, rewrite(gates, (S("Ref"), S("editorial")), quote(e, "(fn s veto)"))),
     ]:
@@ -409,6 +418,9 @@ def study_revision_cases():
 
     with Engine(language="relay") as e:
         e.load(EXAMPLE.parent / "revise_study.metta")
+        for names in ("diagnose (dim lit pushBit ReadingBit testBit unlisted)", "effects (Choose Return)",
+                      "lists (cons List nil)", "repair (cell)", "report (Certification Model)"):
+            e.eval(f"(import! &self {names})")
         old, = e.eval("(module:query &m (quote (type:declarations)))").to_python()
         current, = e.eval("(module:query &live (quote (type:declarations)))").to_python()
         ds, = old[1]
@@ -621,13 +633,16 @@ def notebook_claims():
     ]
     with Engine(language="relay") as e:
         e.load(ROOT / "examples/relay/trinity_readings.metta")
+        for names in ("course (reserve)", "depth (Depth depth-agrees depth-of depth-unique finish-log Halvings)",
+                      "occurs (Occurs position-of)", "stream (Stream stream-project)"):
+            e.eval(f"(import! &self {names})")
         ds, = e.eval("(type:declarations)").to_python()
         old, = e.eval("(hop:claim &before &saved)").to_python()
         new, = e.eval("(hop:claim &after &saved)").to_python()
         valid, = e.eval("(let (Rebuilt $k $p) (hop:rebuild &before &after &saved) "
                         "(hop:claim &after $p))").to_python()
         (_, n, k, proof), = e.eval("(depth:resume &prefix 4)").to_python()
-        fact = S("Has"), proof, (S("Depth"), n, k)
+        fact = S("Has"), proof, (S("depth::Depth"), n, k)
         if (n, k) != tuple(quote(e, "(succ " * v + "zero" + ")" * v) for v in (65, 6)):
             raise AssertionError((n, k))
         (_, theorem, goal), = e.eval(
@@ -635,9 +650,9 @@ def notebook_claims():
         packet = S("Kernel"), ds, *(quote(e, s) for s in specs), old, valid, fact, (S("Has"), theorem, goal)
         yield "joint", packet, OK
         yield "old path in new table", (*packet, new), NO
-        yield "false depth", (*packet, (S("Has"), proof, (S("Depth"), n, (S("succ"), k)))), NO
+        yield "false depth", (*packet, (S("Has"), proof, (S("depth::Depth"), n, (S("succ"), k)))), NO
         alternate = quote(e, "(: floor-log (Definition (Pi n Nat Nat) (fn n zero)))")
-        yield "changed executable", (packet[0], replace_row(ds, "floor-log", alternate), *packet[2:]), NO
+        yield "changed executable", (packet[0], replace_row(ds, "depth::floor-log", alternate), *packet[2:]), NO
 
 
 def session_claims():
@@ -651,7 +666,7 @@ def session_claims():
 def plan_claims(name, request, mode):
     with Engine(language="relay") as e:
         if mode == "frontier":
-            e.import_("relay_path_frontier")
+            e.import_("frontier")
         e.load(ROOT / f"examples/relay/{name}.metta")
         ds, = e.eval("(type:declarations)").to_python()
         for client in (request, f"(session:with-reasons {request})"):
@@ -667,7 +682,7 @@ def plan_claims(name, request, mode):
             has, (pair, all_safe, (refl, actual)), law = claim
             assert actual == law[-1] == rows
             cons, ty, (entry, steps, result), later = rows
-            assert steps[0] == S("cons")
+            assert steps[0] == S("lists::cons")
             changed = cons, ty, (entry, steps[-1], result), later
             other = has, (pair, all_safe, (refl, changed)), (*law[:-1], changed)
             yield label + ": lost reply", (S("Kernel"), ds, other), NO
@@ -692,7 +707,8 @@ def trail_claims():
             ("second_opinion", "(local-session)", "((At 1) (At 0))"),
             ("checked_measurement", "(experiment (quote (Ref possible)))", "((At 0) (At 0))")]:
         with Engine(language="relay") as e:
-            e.eval("(import! &self relay_trails)")
+            e.eval("(import! &self trail)")
+            e.eval("(import-as! &self mathematics math)")
             e.load(ROOT / f"examples/relay/{name}.metta")
             ds, = e.eval("(type:declarations)").to_python()
             for value in (request, f"(session:with-reasons {request})"):
@@ -703,6 +719,7 @@ def trail_claims():
                 yield from check_trail(name, ds, status, row, claim)
     with Engine(language="relay") as e:
         e.load(ROOT / "examples/relay/open_measurement.metta")
+        e.import_("session")
         ds, = e.eval("(type:declarations)").to_python()
         for request in ("(survey)", "(session:with-reasons (survey))"):
             record, = e.eval(f"""(let (Complete $path $qs $r)
@@ -747,8 +764,8 @@ def trail_claims():
 def count_laws():
     """The ordinary executable, not an independently written target proof."""
     with Engine(language="relay") as e:
-        e.import_("relay_count_law")
-        e.import_("relay_theory")
+        e.eval("(import! &self count-law (drop-last repeat-count repeat-law))")
+        e.import_("theory")
         declarations, = e.eval("(type:declarations)").to_python()
         for name, verdict, article in [("repeat-count", OK, "Checked"), ("drop-last", NO, "NotDerived")]:
             request = f"(repeat-law ({name}))"

@@ -3,7 +3,7 @@ from itertools import product
 from pathlib import Path
 import subprocess
 
-from check_adaptive import ROWS, table, ticket
+from check_adaptive import LEFT, RIGHT, ROWS, table, ticket
 
 
 def spell(t):
@@ -24,9 +24,9 @@ def trims(t, path=()):
     b = list(trims(t[-1], path + (1,)))
     if len(t) == 2:
         for keep, text in a:
-            yield here | keep, f"(Via Left {text})"
+            yield here | keep, f"(Via {LEFT} {text})"
         for keep, text in b:
-            yield here | keep, f"(Via Right {text})"
+            yield here | keep, f"(Via {RIGHT} {text})"
     op = "Either" if len(t) == 2 else f"Probe {t[0]}"
     for (l, left), (r, right) in product(a, b):
         yield here | l | r, f"({op} {left} {right})"
@@ -72,7 +72,7 @@ def exhaustive(r):
         (2, 0, (1, 0, 1)),
     ]
     for t in trees:
-        src = f"!(import! &self relay_revision_study)\n!(bind! &t (quote {spell(t)}))\n"
+        src = f"!(import! &self repair)\n!(bind! &t (quote {spell(t)}))\n"
         want = ["()"]*2
         for rows in product(("00", "01", "10", "11"), repeat=2):
             for depth in range(3):
@@ -93,10 +93,10 @@ def revisions(r):
                             timeout=30, check=True, capture_output=True)
     mask = "((0 0 Free 1) (0 1 Free 0) (1 Free 0 Free) (1 Free 1 Free))"
     replan = (0, ((1, 1, 0), (3, 0, 1)), (2, 2, 3))
-    expected = ["()", "()", "()", mask, *["()"]*5, f"(Specialized {spell(START)})",
+    expected = [*["()"]*12, mask, *["()"]*5, f"(Specialized {spell(START)})",
                 "(Explained (succ zero))", "()", "(Replayed (succ zero))", "NoCoverageWitness",
                 "()", f"(Projected {spell(FIRST)})",
-                f"(NotReplayed (ExpectedReading {ticket(1, 1)} (Chose 1 Left)))",
+                f"(NotReplayed (ExpectedReading {ticket(1, 1)} (Chose 1 {LEFT})))",
                 "()", "()", f"(Asked {ticket(0, 0)} Initial)", "()", "1", "1",
                 "()", f"(Asked {ticket(1, 1)} Initial)", "()", "1", "1",
                 "()", "()", "(Explained (succ zero))", f"(ExpectedChoice 1 {ticket(1, 1)})",
@@ -107,7 +107,13 @@ def revisions(r):
 
     # Discover and install from the original client. Never trust a
     # displayed mask: apply the law at each proposed concrete type.
-    start = f"""!(import! &self relay_revision_study)
+    start = f"""!(import-as! &self mathematics math)
+!(import! &self diagnose)
+!(import! &self report)
+!(import! &self report (certified))
+!(import! &self repair)
+!(import! &self repair (mask:declaration mask:instance mask:prepare
+                        mask:prove))
         !(bind! &m (math:freeze))
         !(bind! &rows (quote {table(ROWS)}))
         !(bind! &design (quote {spell(START)}))
@@ -122,7 +128,7 @@ def revisions(r):
              (((Adapted $why $d $p $h) $why)
               ($bad $bad))))
     """
-    header = ["()"]*6 + [mask, "()", "()"]
+    header = ["()"]*11 + [mask, "()", "()"]
     fixed = {(i, j) for i in range(4) for j in ([0, 1, 3] if i < 2 else [0, 2])}
     free = sorted(set(product(range(4), repeat=2)) - fixed)
     src, want = start, header.copy()
@@ -169,17 +175,24 @@ def revisions(r):
 
     # The edited bit selects a previously unvisited proof shape.
     # Projection cannot supply it; actually recheck the new program.
-    r.check("""!(import! &self relay_revision_study)
+    r.check("""!(import-as! &self mathematics math)
+!(import! &self diagnose)
+!(import! &self repair)
+!(import! &self repair (mask:prepare))
 !(bind! &m (math:freeze))
 !(bind! &t (quote (Probe 0 (Identified 0) (Either (Identified 0) (Identified 1)))))
 !(bind! &law (mask:prepare &m (quote ((0))) (diagnose:program &t) 1))
 !(case (repair:revise &m &t &law (quote ((1))) 1)
     (((Adapted $why $d $p $h) ($why $d)) ($other $other)))""",
-            "()", "()", "()", "()", "(Pruned (Probe 0 (Identified 0) (Identified 0)))")
+            *["()"]*7, "(Pruned (Probe 0 (Identified 0) (Identified 0)))")
 
     # Membership in a checked family is not checking one concrete
     # certificate. Every cell gets an independent slot on every reuse.
-    batch = f"""!(import! &self relay_study_series)
+    batch = f"""!(import-as! &self mathematics math)
+!(import! &self diagnose)
+!(import! &self report)
+!(import! &self repair)
+!(import! &self repair (mask:series))
         !(bind! &rows (quote {table(ROWS)}))
         !(bind! &tree (quote {spell(START)}))
         !(bind! &p (diagnose:program &tree))
@@ -205,4 +218,4 @@ def revisions(r):
         !(repair:recheck &m &rows &tree 2 (quote (CandidateProof (Ref unknown))))
     """
     verdicts = " ".join(["Fits"]*64 + ["Outside", "Fits", "BadMatrix", "Outside", "NoCandidates", "Fits"])
-    r.check(batch, *["()"]*6, f"({verdicts})", "Rechecked", "(NotCertified endpoints)", "NeedBody")
+    r.check(batch, *["()"]*10, f"({verdicts})", "Rechecked", "(NotCertified endpoints)", "NeedBody")

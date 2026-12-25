@@ -147,6 +147,50 @@ static void publication(Fixture *fixture) {
     space_free(&left); space_free(&right);
 }
 
+/* A program follows a space that it links, and its own rules stay. */
+static void linked_space(Fixture *fixture) {
+    Space linked;
+    assert(space_try_init_with_universe(&linked,
+        cetta_library_context_universe(&fixture->runtime.libraries)));
+    Atom *first = parse(fixture, "(= (far) 1)");
+    assert(space_admit_atom(&linked, NULL, first));
+    assert(space_add_dependency(&fixture->runtime.space, &linked));
+    number(ask(fixture, "(far)"), 1);
+    define(fixture, "(= (near) (+ 10 (far)))");
+    number(ask(fixture, "(near)"), 11);
+    assert(space_remove(&linked, first));
+    assert(space_admit_atom(&linked, NULL, parse(fixture, "(= (far) 2)")));
+    number(ask(fixture, "(near)"), 12);
+    space_free(&linked);
+    assert(atom_eq(ask(fixture, "(far)"), parse(fixture, "(far)")));
+}
+
+/* A paused search goes on beside a space that it links only while that space
+ * stays, whatever was added to its own meanwhile. */
+static void paused_beside_linked_space(Fixture *fixture) {
+    Space linked;
+    assert(space_try_init_with_universe(&linked,
+        cetta_library_context_universe(&fixture->runtime.libraries)));
+    assert(space_admit_atom(&linked, NULL, parse(fixture, "(p a 3)")));
+    assert(space_add_dependency(&fixture->runtime.space, &linked));
+    define(fixture, "(p a 1)");
+    define(fixture, "(p a 2)");
+    Atom *revalidated = atom_symbol(&fixture->source, "revalidated");
+    for (unsigned changed = 0; changed < 2; ++changed) {
+        ask(fixture, "(bind! &paused (search (match &self (p a $x) $x)))");
+        ask(fixture, "(take &paused 1)");
+        define(fixture, "(other (thing))");
+        assert(atom_eq(ask(fixture, "(work:revalidate &paused)"), revalidated));
+        define(fixture, "(other (thing))");
+        if (changed) assert(space_admit_atom(&linked, NULL, parse(fixture, "(p a 4)")));
+        bool resumes = atom_eq(ask(fixture, "(work:revalidate &paused)"), revalidated);
+        assert(resumes == !changed);
+        if (resumes) assert(atom_eq(ask(fixture, "(let (Page $rest complete) (take &paused 9) (size-atom $rest))"),
+                                    atom_int(&fixture->source, 2)));
+    }
+    space_free(&linked);
+}
+
 static void escaped_answers(Fixture *fixture) {
     CettaLibraryContext *context = &fixture->runtime.libraries;
     Atom *handle = ask(fixture, "(collapse (superpose (7 7 8)))");
@@ -226,7 +270,7 @@ static void counted_query_captures(Fixture *fixture) {
 
 static void compiled_sharing(Fixture *fixture) {
     Arena *a = &fixture->source;
-    TmProgram p = {0};
+    TmText p = {0};
     arena_init_detached(&p.arena);
     Atom *part[257];
     part[0] = atom_symbol(a, "row");
@@ -251,7 +295,7 @@ static void compiled_sharing(Fixture *fixture) {
     fields[2] = part[1];
     TmCode *fixed = tm_compile(&p, &loop);
     assert(fixed && fixed->children[0] == row && fixed->children[1] == shared);
-    tm_program_dispose(&p);
+    tm_text_dispose(&p);
 }
 
 static void shared_dag(Fixture *fixture) {
@@ -374,9 +418,10 @@ static void retained_frontiers(Fixture *fixture) {
 }
 
 static void ordered_answers(Fixture *fixture) {
+    /* Equal values that say different things about a name of the reader. */
     const char *producers[] = {
-        "(amb (let $first 1 answer) (let $second 0 answer))",
-        "(amb (let $renamed 0 answer) (let $other 1 answer))"
+        "(amb (unify $first 1 answer none) (unify $first 0 answer none))",
+        "(amb (unify $renamed 0 answer none) (unify $renamed 1 answer none))"
     };
     CettaLibraryContext *context = &fixture->runtime.libraries;
     for (size_t i = 0; i < 2; ++i) {
@@ -942,14 +987,15 @@ static void match_capacity_failure(Fixture *fixture) {
                     "match-available"));
 
     /* Refuse the second scalar binding after the first has been written.
-     * The retry keeps both bindings and exposes no half-open activation. */
+     * The retry keeps both, and exposes no half-open activation: the reader
+     * of the collection has both values, so the answer adds none. */
     define(fixture, "(= (budgeted-scalar $x $y) (reify (Pair $x $y)))");
     Atom *result = resume_after_match_refusal(fixture, "(budgeted-scalar 7 8)", 2);
     TmAnswers *answers = tm_answers_get(&fixture->runtime.libraries, result);
     assert(answers && answers->bank.len == 1);
     const AnswerRecord *atom = answer_bank_get(&answers->bank, 0);
     size_t count;
-    assert(bindings_current_binding_count(&atom->bindings, &count) && count == 2);
+    assert(bindings_current_binding_count(&atom->bindings, &count) && count == 0);
     assert(atom_eq(atom->result, parse(fixture, "(Pair 7 8)")));
 }
 
@@ -1383,8 +1429,8 @@ static void fresh_runtime_inputs(Fixture *fixture) {
         !cetta_frame_identity_is_none(b->var_id.epoch));
 }
 
-int main(int argc, char **argv) {
-    (void)argc;
+/* Run the checks in a session of their own. */
+static void in_session(CettaLanguageId language, const char *program, void (*checks)(Fixture *)) {
     CettaNameDomain names;
     cetta_name_domain_init(&names);
     CettaNameContext previous = cetta_name_context_current();
@@ -1393,15 +1439,28 @@ int main(int argc, char **argv) {
     Fixture *fixture = calloc(1, sizeof *fixture);
     assert(fixture);
     arena_init_detached(&fixture->source); arena_init_detached(&fixture->output); arena_init_detached(&fixture->retained);
-    assert(cetta_runtime_session_init(&fixture->runtime, &fixture->source, CETTA_LANGUAGE_TMETTA, NULL));
+    assert(cetta_runtime_session_init(&fixture->runtime, &fixture->source, language, NULL));
     assert(cetta_runtime_session_open_root(&fixture->runtime, &fixture->source));
     CettaLibraryContext *previous_library = eval_exchange_library_context(&fixture->runtime.libraries);
     CettaEvalResources *resources = eval_resources_exchange(fixture->runtime.resources);
     CettaEvalGc *collector = eval_collector_exchange(eval_resources_collector(fixture->runtime.resources));
-    cetta_library_context_set_exec_path(&fixture->runtime.libraries, argv[0]);
+    cetta_library_context_set_exec_path(&fixture->runtime.libraries, program);
+    checks(fixture);
+    arena_free(&fixture->output); arena_free(&fixture->retained);
+    cetta_runtime_session_dispose(&fixture->runtime);
+    arena_free(&fixture->source);
+    eval_collector_exchange(collector); eval_resources_exchange(resources);
+    eval_exchange_library_context(previous_library);
+    free(fixture);
+    cetta_name_context_install(&previous);
+    cetta_name_domain_free(&names);
+}
+
+static void tmetta_checks(Fixture *fixture) {
     define(fixture, "(= (identity $x) $x)");
     number(ask(fixture, "(identity 7)"), 7);
     publication(fixture);
+    linked_space(fixture);
     escaped_answers(fixture);
     counted_query_captures(fixture);
     compiled_sharing(fixture);
@@ -1430,14 +1489,12 @@ int main(int argc, char **argv) {
     suspended_join(fixture);
     wake_equation_candidates(fixture);
     fresh_runtime_inputs(fixture);
-    arena_free(&fixture->output); arena_free(&fixture->retained);
-    cetta_runtime_session_dispose(&fixture->runtime);
-    arena_free(&fixture->source);
-    eval_collector_exchange(collector); eval_resources_exchange(resources);
-    eval_exchange_library_context(previous_library);
-    free(fixture);
-    cetta_name_context_install(&previous);
-    cetta_name_domain_free(&names);
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    in_session(CETTA_LANGUAGE_TMETTA, argv[0], tmetta_checks);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], paused_beside_linked_space);
     puts("PASS: tmetta full answers, escaped thunks, resumable frontiers, shared DAGs and atomic publication");
     return 0;
 }

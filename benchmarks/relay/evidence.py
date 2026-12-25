@@ -14,7 +14,7 @@ from normalize import measure
 
 ROOT = Path(__file__).resolve().parents[2]
 
-PRELUDE = """!(import! &self relay_evidence)
+PRELUDE = """!(import-as! &self evidence ev)
 (= (bench:panel (Given $c) $xs) (if (ev:has $xs $c) 1 0))
 (= (bench:panel (Both (Either (Given $i) (Given $j)) $more) $xs)
    (* (+ (if (ev:has $xs $i) 1 0) (if (ev:has $xs $j) 1 0))

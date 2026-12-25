@@ -45,7 +45,7 @@ def main():
     checks = []
     with Engine(language="relay") as e:
         host = Staging(e, command, "tower", cwd=args.lean_project, timeout=180)
-        e.import_("relay_stage")
+        e.import_("stage")
         for fn, raw, target in examples():
             work = f"(stage:build (quote {fn}) (quote ({raw})))"
             packet, = e.eval(f"(stage:article 0 128 {work})").to_python()

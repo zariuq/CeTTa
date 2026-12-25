@@ -18,7 +18,9 @@ def workload(mode, length, rounds):
     gs = "(nil (Pi s Nat Vote))"
     for _ in range(length):
         gs = f"(cons (Pi s Nat Vote) (Ref accept) {gs})"
-    source = f"""!(import! &self relay_gates)
+    source = f"""!(import! &self lists (cons nil))
+!(import! &self policy)
+!(import! &self policy (approve Clearance pass Vote))
 (: accept (Definition (Pi s Nat Vote) (fn s pass)))
 !(bind! &circuit (world:new (quote ((Turn zero)))))
 !(bind! &rule (quote (Rule (take (Turn zero)) (Turn zero))))
@@ -26,7 +28,7 @@ def workload(mode, length, rounds):
 (= (issue) (policy:grant &circuit Nat zero &gates &rule))
 (= (cycle:advance $g) (commit $g (propose $g)))
 """
-    want = ["()"] * 4
+    want = ["()"] * 6
     if mode == "recheck":
         source += """!(bind! &raw (world:grant &circuit &rule))
 (= (cycle:checked $gs)

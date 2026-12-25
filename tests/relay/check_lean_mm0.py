@@ -93,7 +93,7 @@ def check(binary, work):
 !(lean:check-receipt "missing" &proof)
 !(lean:check-receipt &source "missing")
 !(lean:live)
-!(import! &self mm0kernel)
+!(import-as! &self mm0kernel mm0)
 !(mm0:check-mmb &proof &spec)
 !(mm0:check-mmb &other &new)
 !(lean:replay-for &source &proof standard "second")
@@ -144,7 +144,7 @@ def check(binary, work):
                                   "[(LeanLive (Theories 0) (Theorems 0))]"] or
                 any(not re.fullmatch(r"\[\(mm0:verified \d+ \d+ \d+\)\]", row) for row in result[15:17])):
             raise AssertionError(result[10:])
-    # The library must ask for the same replay in all three languages.
+    # The library must ask in all three languages for the same replay.
     for flags in (["--lang", "he"], ["--lang", "he", "--profile", "he-dtt"], ["--lang", "petta"]):
         def ask(path):
             return f"!(lean:check-receipt {json.dumps(str(path))} {json.dumps(str(mmb))})"

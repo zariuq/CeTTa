@@ -2,7 +2,7 @@
 ; Reject an unrelated specification before loading the right one.
 ; Compare statements and declaration identities separately. The shared
 ; name here denotes an axiom in the source theory, not a derived proof.
-!(import! &self mm0kernel)
+!(import-as! &self mm0kernel mm0)
 
 (= (probe $theory $bits $wrong $spec)
    (let* (($failed (mm0:load-mmb $theory $bits $wrong))

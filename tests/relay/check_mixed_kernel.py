@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EMIT = """!(let (Imported $ls $end) (mixed:import &sig &roots decreasing &packet 5000000)
     (Transcript &sig (cl:pack &roots) $ls $end &other (cl:pack &new) &table))"""
 EXPECTED = parse("""(Signature ((f 1) (g 1) (a 0) (b 0)) ((p 1) (q 2) (t 1) (r 1)))""")
-SYMBOLS = {n for group in EXPECTED[1:] for n, _ in group} | {"eq"}
+SYMBOLS = {n: n for group in EXPECTED[1:] for n, _ in group} | {"clauses::eq": "eq"}
 
 
 def require(ok, item):
@@ -39,7 +39,7 @@ def expr(t, width):
         require(int(number(i)) < width, t)
         return ".slot " + number(width - 1 - i)
     require(name in SYMBOLS, t)
-    return f'.node "{name}" ' + seq(expr(a, width) for a in args)
+    return f'.node "{SYMBOLS[name]}" ' + seq(expr(a, width) for a in args)
 
 
 def row(packed, ground=False):

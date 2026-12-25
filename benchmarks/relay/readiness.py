@@ -17,7 +17,8 @@ def workload(depth, count, route, pending):
     zero = f"(Return {sig} Nat zero)"
     wait = f"(AskFor {sig} Nat zero (fn x (Return {sig} Nat x)))"
     tp = f"(Program {sig} Nat)"
-    src = f"""!(import! &self relay_readiness)
+    src = f"""!(import! &self effects (chainProgram Choose Program Return))
+!(import! &self readiness (preferReady preparedChoice readiness))
 (: arm0 (Definition {tp} {zero}))
 (: duplicate (Definition (Pi p {tp} {tp})
     (fn p (Choose {sig} Nat p p))))
@@ -26,7 +27,7 @@ def workload(depth, count, route, pending):
         src += f"(: arm{i} (Definition {tp} (Ref duplicate (Ref arm{i-1}))))\n"
     left = f"(Ref arm{depth})"
     right = left if pending else zero
-    tally = ["()"]
+    tally = ["()"]*2
     if route == "prepared":
         src += f"!(bind! &s (let (Normal $T $s) (type:normal (Ref readiness {sig} Nat {right})) $s))\n"
         tally.append("()")
@@ -47,7 +48,7 @@ def workload(depth, count, route, pending):
                     ((Normal $U $r) (type:normal {r})))
                   (type:normal (Ref preferReady {sig} Nat $l $r)))
 """
-        tally.append("(Normal Direction " + ("Left" if pending or j % 2 else "Right") + ")")
+        tally.append("(Normal direction::Direction direction::" + ("Left" if pending or j % 2 else "Right") + ")")
     return src, "".join(f"[{x}]\n" for x in tally)
 
 def main():

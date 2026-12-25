@@ -1,4 +1,6 @@
-!(import! &self relay_gates)
+!(import! &self policy)
+!(import! &self policy (decide locate pass veto veto-holds Vote))
+!(import! &self lists (cons nil))
 
 ; A private draft is allowed, but sending it requires consent.
 (: Request (Inductive 0 (Sort 0) (Constructors (draft Request) (send Request))))

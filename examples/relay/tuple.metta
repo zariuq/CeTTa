@@ -1,4 +1,5 @@
-!(import! &self relay_vectors)
+!(import! &self vectors (Cons end Nil pack-unpack pack-vector Tuple
+                         unpack-pack unpack-vector Vec))
 
 ; The length computes the result type, not just a runtime check on a list.
 !(type:normal (Ref Tuple Bool (succ (succ zero))))

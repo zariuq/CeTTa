@@ -1,0 +1,6 @@
+[(zero one two (hooks::rule 3))]
+[(hooks:count)]
+[9]
+[(shapes:area (Square 3))]
+[(area-of 3)]
+[3]

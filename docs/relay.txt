@@ -157,7 +157,7 @@ enumeration is not evidence that a proposition is false.
 $variables are schematic. A named object variable in (fn x body) or
 (fn x Domain body) has lexical scope. In (Pi x A B) and (Sigma x A B),
 x is bound in B, not A. Internal Lam and idx forms are scoped terms,
-not names to invent in source. The named notation and the scoped term
+not names to invent in source. The named source and the scoped term
 can have different observers. Inspect a declaration before lowering to
 retain its original spelling.
 
@@ -221,7 +221,7 @@ execute an effect or grant an authority. This restriction on capture is
 for literal code in proofs; ordinary Relay quotation still closes over
 lexical values. See staging.metta.
 
-For staged application trees, import relay_stage. The function and
+For staged application trees, import stage. The function and
 argument list are ordinary data. For example:
 
     !(bind! &proof (stage:build (quote (fn n Nat (fn p (Id Nat n n) p)))
@@ -238,7 +238,7 @@ stage:build can put an explicit Ann around the argument inside its
 literal. This changes the syntax visibly. A raw quote does not infer a
 missing dependent type from the use of the quotation.
 
-See staged_lookup.metta and relay_vector_index. A Fin n index contains
+See staged_lookup.metta and module vector-index. A Fin n index contains
 a number i and evidence of Below n i. Lookup recurses on a Vec or on a
 length-indexed Tuple. run-stage-vector compares direct Vec lookup with
 staging the conversion to Tuple and then running lookup. The comparison
@@ -255,13 +255,13 @@ component whose index depends on the first. A function input must be
 free of the family. This is not a mutual inductive package. A report
 with a field inside an unknown type former may remain residual.
 Two scoped extensions live outside the checker. level:instance in
-relay_levels builds a fresh mathematical module with the explicit
+module level builds a fresh mathematical module with the explicit
 sort levels displaced by a nonnegative amount. It checks both the
 original and the new module. The basis stays fixed. It declines to
 rewrite quotations. This is explicit specialization, not general
 inference of level constraints. See levels.metta.
 
-block:elaborate in relay_mutual lowers named recursive sorts and
+block:elaborate in module mutual lowers named recursive sorts and
 explicit ListOf instances to one indexed family. Each Data entry
 supplies a tag, a sort name and constructor names with closed field
 types. This handles a tree with a list of children and mutual
@@ -282,7 +282,7 @@ type cannot turn an ordinary field into a child. This is a readout, not
 an input to the checker.
 
     !(type:declarations)
-    !(import! &self relay_vectors)
+    !(import! &self vectors (end Tuple unpack-vector))
     !(type:normal (Ref Tuple Bool (succ (succ zero))))
     !(type:normal (Ref unpack-vector Bool (succ zero) (Pair True end)))
 
@@ -294,9 +294,9 @@ Tuple A n by induction on n. The last two queries above produce a
 pair type with two Boolean fields, then a singleton vector. The library
 gives proofs in both directions for every length and every A in Sort 0.
 See tuple.metta. The shared congruence, symmetry and transitivity
-proofs in relay_identity use J, not equality reflection.
+proofs in module identity use J, not equality reflection.
 
-The relay_effects library defines Program Q R A in this same language.
+Module effects defines Program Q R A in this same language.
 Q is a request type, R is a family of replies over Q, A is the result
 type. Return, Fail, Choose and AskFor are ordinary constructors. Pass
 program syntax as data to handle; select the handler explicitly.
@@ -308,7 +308,7 @@ handler. See typed.metta and routes.metta.
     ./cetta --lang relay examples/relay/agent_results.metta
     python3 -B tests/relay/check_agent_results.py --binary ./cetta
 
-The relay_results library asks for a proof about every possible
+Module results asks for a proof about every possible
 successful result of a Program, before choosing a handler. AllResults
 reduces to the required evidence at Return, Unit at Fail, a pair of
 proofs at Choose and a function accepting any typed reply at AskFor.
@@ -334,8 +334,8 @@ with memory of previous questions.
 Let the agent construct the proof or its refutation. From the project
 root, in Relay:
 
-    !(import! &self "examples/relay/agent_results.metta")
-    !(import! &self relay_vote_results)
+    !(include "examples/relay/agent_results.metta")
+    !(import! &self hedberg (Excluded Found))
     (= (inspect-plan $p)
       (case (policy:audit Nat Action (quote (Ref rules)) $p)
         (((Found $T $yes) AllLocal)
@@ -354,14 +354,16 @@ check_agent_results.py rechecks the generated proof or refutation
 against the original client's AllResults type, ignoring the type tag
 in the response. This is replay in the same checker.
 
-relay_channels lets one receiver wait for a checked reply. Keep the
+Module port lets one receiver wait for a checked reply. Keep the
 Port private: it contains the owner of the mailbox. Give a sender
 only the result of port:grant, which fixes the message and the
 attribution chosen by the owner. It does not authenticate a network
 identity. The untrusted party can propose that one delivery but cannot
 read the mailbox, change the payload or mint new rights.
 
-    !(import! &self relay_channels)
+    !(import! &self port)
+    !(import-as! &self mathematics math)
+    !(import! &self effects (AskFor Return))
     !(bind! &client (quote (AskFor Nat (fn i Nat Nat) Nat zero
         (fn x (Return Nat (fn i Nat Nat) Nat (succ x))))))
     !(bind! &p (port:open (math:freeze) sample &client))
@@ -393,7 +395,7 @@ reply arrives the whole conversation can be published in one step.
     first declines, second agrees  -> use-other
     both decline                   -> wait-here
 
-In relay_sessions an ordinary Program asks questions (Access K).
+In module session an ordinary Program asks questions (Access K).
 (look K key) inspects a reply. (spend K key) consumes one. The key
 determines the type of the reply. Looking before spending can use the
 same item. Spending before looking needs another item.
@@ -404,7 +406,7 @@ Here replies is a family, menu lists replies per key, and proof is an
 AllResults term for the client and policy. A short menu cannot hide
 an unsafe return from this last check. From the project root:
 
-    !(import! &self "examples/relay/second_opinion.metta")
+    !(include "examples/relay/second_opinion.metta")
     !(bind! &s (local-session))
     !(bind! &c (trail:start (math:freeze) &s))
     !(bind! &other (trail:advance &c (At 1)))
@@ -430,8 +432,8 @@ Choose the question you need answered:
   The second reply carries evidence about that particular n. A
   certificate about 6 cannot be used for 7. There is no enumeration
   of all naturals. The finite-table compilers return (Outside menu).
-* For possible answers and residual bags use relay_outcomes (build
-  the full table, then project) or relay_path_frontier (project while
+* For possible answers and residual bags use module outcome (build
+  the full table, then project) or frontier (project while
   building). A route is redundant if another has the same answer and
   consumes the same bag but needs a subset of its persistent reads.
   RetainedLaw checks the listed witnesses. It does not by itself
@@ -463,7 +465,7 @@ for that value together. The checker uses the frozen signature of
 the cursor. In the example the first request requires a positive size.
 The second request depends on the number received. From the project root:
 
-    !(import! &self "examples/relay/open_measurement.metta")
+    !(include "examples/relay/open_measurement.metta")
     !(trail:pending &c)
     !(trail:advance &c (quote (Give zero (Pair zero (Refl zero)))))
     !(let (Question (spend Instrument (height $n)) (Provide $t)) (trail:pending &later)
@@ -499,7 +501,7 @@ For a finite menu, choose what matters:
   list, so even appending an unrelated option can require a new proof.
 * trail:by-position uses the original module to recover an ordinal.
   The new menu must have the same reply at that position.
-* relay_reply_rank uses a supplied DecidableId at the reply type.
+* Module rank uses a supplied DecidableId at the reply type.
   rank:transfer proposes the same occurrence among equal values and
   returns its proof of equal ranks. rank:move supplies the decision
   to a repair policy. The old proof must still typecheck in this
@@ -518,11 +520,11 @@ Checking a change of simultaneous actions
 
 Can a shared observation be implemented by taking and returning a
 sample? It works in isolation. It need not work alongside a second
-reader. Joint checks interleavings. relay_waves compares simultaneous
+reader. Joint checks interleavings. Module wave compares simultaneous
 requirements of closed (Action label takes reads outputs) instances.
 Takes and outputs are bags; equal reads can share one copy.
 
-    !(import! &self relay_waves)
+    !(import! &self wave)
     !(bind! &a (quote ((Action sample () ((X)) ()))))
     !(bind! &b (quote ((Action sample ((X)) () ((X))))))
     !(wave:cover &a &b)
@@ -545,7 +547,7 @@ grant, ordering, fairness, timing, partial histories or proof counts.
 Reading one question in several theories
 ----------------------------------------
 
-The relay_views library compares replies from several theories.
+Module view compares replies from several theories.
 For each (View label module A route), it checks route at A -> B in
 that module and rechecks the normalized result at B in the receiving
 module. The response is a Readout with all the individual outcomes.
@@ -558,7 +560,7 @@ Conversion, inference and replay
 --------------------------------
 
 For an independently replayable natural-number fragment, import
-relay_receipts. proof:request takes the subject and type as data.
+receipts as proof. proof:request takes the subject and type as data.
 It first checks the question, then builds an Article of rule instances,
 or returns NoArticle if the proof generator cannot handle the term.
 proof:replay takes rules installed with proof:admit, the subject, the
@@ -642,8 +644,9 @@ A material family and a particular proof
 ----------------------------------------
 
 A family specifies a set at each index. Indices can include a
-parameter's elements and lists of them. Import relay_port_paths and
-ask for the exact list declaration together with the family using it:
+parameter's elements and lists of them. Import List from lists and
+Occurs from occurs, and ask for the exact list declaration together
+with the family using it:
 
     !(formation:material host:formation "formation" 256 (After List Occurs))
 
@@ -651,7 +654,7 @@ With two copies of x in a list, the set interpreting "x occurs"
 has two distinct addresses for those copies. Remove one: membership
 can still hold, but the old proof belongs to the old list.
 
-An index can also be a calculation. Import relay_binary_depth:
+An index can also be a calculation. Import the names from depth:
 
     !(formation:material host:formation "formation" 512
         (Using 1000 (halves half Depth)))
@@ -697,7 +700,7 @@ two questions in agent_results.metta return KernelTranslated for a
 proof that the first plan is local and a refutation for the second.
 Without that service both answer Unavailable.
 
-    !(import! &self relay_formation)
+    !(import! &self formation (kernel:review))
     !(kernel:review host:relay-kernel "kernel"
         (quote ((Has (Refl zero) (Id Nat zero zero)))))
 
@@ -771,7 +774,7 @@ checked, one-level lifts. A successful answer is LiftTranslated even
 when no lift was necessary. The mode is part of the receipt digest.
 Both operations use the same optional KernelReview service.
 
-    !(import! &self relay_formation)
+    !(import! &self formation (kernel:lift))
     !(kernel:lift host:relay-kernel "kernel" (quote ((Has Nat (Sort 2)))))
 
 Nat at level two is represented by two nested lifts, not by changing
@@ -807,7 +810,7 @@ Unavailable. To repeat it with the independent Formation service:
 
     PYTHONPATH=python python3 -B tests/relay/check_lean_formation.py --lean-project PROJECT
 
-Import relay_formation. Select a nonempty list of names in declaration
+Import formation. Select a nonempty list of names in declaration
 order with formation:source. A missing, repeated or out-of-order name
 reports NotSelected. formation:paths optionally pairs each family with
 its native induction report. The receiver checks the report against the
@@ -944,7 +947,7 @@ single batch only returns their conjunction.
 A verified map proposal
 -----------------------
 
-The relay_tables library checks precomputation on a table with an
+Module tables checks precomputation on a table with an
 explicit fallback. Its entries are ordered; the first matching row
 wins. map-table applies the given total function to every answer
 and to the fallback. map-lookup proves agreement at every query for
@@ -959,8 +962,8 @@ leaves every stored key unchanged but invalidates the universal proof.
 The checked table is used at Sort 2 via the lifted interpretation.
 
 In examples/relay/fusion.metta a first map makes a function for each
-element. A second map calls each function. The relay_vector_map library
-has vmap:plan return both programs and a term witnessing pointwise
+element. A second map calls each function. In module vmap,
+vmap:plan returns both programs and a term witnessing pointwise
 agreement for every length. vmap:observe exposes their source, proposal,
 witness or checked result. A different implementation of the intermediate
 type can require a different observer. No such transformation licenses
@@ -1013,15 +1016,19 @@ not replay the search. All earlier reads count, including empty reads,
 completed nested counts and every source of a union. In a join each
 visited leg retains the key established by its own prefix.
 
-The check can admit disjoint appends to plain native bags. The original
-occurrences must still be in place, the language and captured bindings
-must remain current, and each new row in a read source must be a rigid
-ground row excluded by every retained key there. A repeated variable
-can be treated as a wildcard, so some harmless edits are refused. A full
-enumeration, a change in scan regime, scoped rows, overlays or a Space
-entered as a language can also prevent revalidation. Removing a row and
-putting back identical text cannot reconstitute the original prefix.
-Refusal does not assert that a fresh query would give a different answer.
+The check admits atoms added to a plain native bag, with or without
+linked modules, if none of the reads made there could have met them. The
+original occurrences must still be in place, the modules as they were,
+and the language and captured bindings current. An added atom misses a
+read if it has another head or another number of fields, whatever it
+contains, or if it is flat and ground and has another value where the
+read had one. An atom that shows its head only when it is opened, such
+as (ctx ...), can meet every read. A repeated variable can be treated as
+a wildcard, so some harmless edits are refused. A full enumeration, an
+overlay or a Space entered as a language can also prevent revalidation.
+Removing an atom and putting back identical text cannot reconstitute the
+original prefix. Refusal does not assert that a fresh query would give a
+different answer.
 
 benchmarks/relay/retained_readings.py compares continuing, restarting
 and reading independently specified origins as a network grows.
@@ -1031,13 +1038,15 @@ A match on a bag does not promise insertion order. For example:
     (edge a b) (edge a b) (edge b c) (edge b c)
     !(take (search (match &self (, (edge a $y) (edge $y $z)) (via $y $z))) 8)
 
-The four ways through b give four occurrences of (via b c). On plain
-rows a complete scan of the first leg can let later legs look up keys
-bound by that particular branch. The index supplies candidate positions
-in the current scan order. Matching still checks the original pattern,
-including repeated variables. A stored contextual application can open
-under a different head; that source keeps the full scan. This decision
-does not carry over to another query or extend a search across an edit.
+The four ways through b give four occurrences of (via b c). A complete
+scan of the first leg lets later legs look up keys bound by that
+particular branch, in linked modules too, if the atoms with their heads
+are ground and contain no nested terms. Other atoms, such as equations,
+do not matter. The index supplies candidate positions in the current
+scan order. Matching still checks the original pattern, including
+repeated variables. A stored contextual application can open under a
+different head; that source keeps the full scan. This decision does not
+carry over to another query or extend a search across an edit.
 If the choice of a first witness matters, specify an order or selection
 policy: another layout of the same bag can expose another first answer.
 
@@ -1133,6 +1142,114 @@ Interleaving is not simultaneous disjoint consumption. In particular,
 a loan may be returned before the next use. See rounds.metta and
 borrow.metta. Neither checker declares a pairwise test sufficient.
 
+Modules
+-------
+
+    make test-relay-modules
+
+A module is a name and the files that make it. It owns every name that
+its files define, declare or bind. The import line says how the file
+that contains it writes those names, from the next statement on:
+
+    !(import! &self memory)                 memory:keep, memory:gaps, ...
+    !(import-as! &self memory m)            m:keep, m:gaps, ...
+    !(import! &self memory (keep gaps))     keep, gaps
+
+The three mean the same names. A list gives those names and no prefix;
+write a second line if you want both. The module is loaded once, and
+its facts are there once, however often and by whichever way it is
+reached. What it imports for its own use is not given:
+memory:cl:append stays a word without a definition.
+
+A name means what it meant where it was written.
+
+    !(import-as! &self relay r)
+    (= (length $xs) mine)
+    (= (sizes $xs) (r:map r:length $xs))
+    !(sizes ((a b) (c)))
+    !(length (a b))
+
+answers (2 1) and mine. Imported functions can be called, passed on,
+quoted and matched like your own. A word that a library uses and no one
+gave it, such as the tag box in its (box 5), stays data there, also
+when your program defines box. An equation that names no head, such as
+(= ($f nothing) none), is about the functions of the module or program
+that it stands in and the calls written there, and about no others.
+&self is the space being worked in, in a library's functions too: they
+find your facts in it. A module's facts are read through &self and not
+removed from it. See imports.metta.
+
+A module's names cannot be given equations, types or bindings from
+outside, and a word cannot have two meanings in one file:
+
+    (= (memory:keep $x) mine)          ModuleOwnsName memory::keep
+    !(import! &self memory (keep))     AmbiguousName keep, if you have one
+    !(import! &self memory (kept))     NotInModule memory kept
+
+The first is an error that ends the run before any answer is printed;
+an import's error is its answer.
+
+memory::keep is how the name prints, in every program and under every
+prefix. A program that imports the module can write it so as well. An
+answer that one program prints is therefore the same answer when another
+reads it. Text that is parsed while the program runs has no import
+lines; write exact names in it.
+
+The library's modules are listed in lib/relay/modules.metta. A program
+can have a modules.metta beside it:
+
+    (module shapes square area)
+    (module reader text_reader
+            (prefix read) (exports parse rule) (open rule))
+    (own text_reader token)
+
+shapes consists of two files. Each can use the other's names, written
+as the other writes them, in any order. The file of reader writes read:
+before its names; importers get reader:parse and reader:rule alone, and
+may give the second further equations. token is a word that text_reader
+uses without defining it, and that no program is to define for it. That
+is needed only for a word that the library calls or evaluates by way of
+a variable, because it passes the word as a function, takes it off a
+term or quotes it for later, and for one that a program declares as a
+binder.
+
+Two modules cannot import each other. If a file is missing or wrong,
+the import is an error and nothing of the module is kept; once that is
+mended the import can be repeated.
+
+A file that no list names is a module by itself, called like the file.
+The word x in colours.metta is colours:x for a program that imports
+colours. If all names of the file are written with one prefix, that
+prefix is replaced: at:word in places.metta is places:word. Exact names
+carry the path of the file, as in maps/colours::x.
+
+A word in an import line names a module: one of your own list, else one
+of the library's, else a file. A path always names the file, so
+
+    !(import-as! &self "identity.metta" own)
+
+is the file beside your program, although the library has a module
+identity too. A module of yours that is called like one of the library's
+prints as ./identity::x. A file of a listed module is not imported on
+its own. The answer names the module to import:
+
+    !(import! &self relay_learn)       (PartOfModule learn)
+
+An import line gives words to the file that contains it. An import that
+a function carries out gives none: the space it names can then read the
+module's facts. Import lines stand in the program text for that reason.
+
+    !(include parts)
+
+reads the statements of another file in this place, once in a space, as
+if they stood here. What they define is yours, and they use your words
+as well as those of their own import lines.
+
+What the modules say is read once. A program that adds equations while
+it runs has only those read. After it has removed an atom, its own text
+is read again with the next equation; after it has declared a binder,
+the modules are too.
+
 Programming over code
 ---------------------
 
@@ -1143,10 +1260,10 @@ The first returns syntax; the second explicitly runs the expression.
 source:write encodes a Source and checks the round trip. Use atoms for
 canonical source with explicit leaf kinds, variable ordinals and Ask
 markers. It does not contain native identities. Some machine terms have
-no faithful spelling in another notation. A source conversion must not
+no faithful spelling in another syntax. A source conversion must not
 turn a symbol into a number or two variables into one.
 
-image:named (in relay_image) makes a separate, alpha-equivalent source
+image:named makes a separate, alpha-equivalent source
 with schematic names x0, x1, ... by first occurrence in each record.
 For example, a rule put together from the answers of two calls can hold
 two variables that are both called $x. Naming them explicitly allows
@@ -1162,8 +1279,8 @@ The installation port accepts a document of records, never an Ask.
 module:inspect returns the source. module:query observes closed results
 in a private, read-only module. This is not a trusted proof service.
 For live definitions use new-space and in. Entering a mutable Space
-changes the theory, not the authority of the caller. The relay_language
-library expands binding signatures and rules into such Spaces; see
+changes the theory, not the authority of the caller. Module language
+expands binding signatures and rules into such Spaces; see
 laboratory.metta and live_language.metta.
 
 Loaded records can use named binders while add-atom receives scoped
@@ -1185,7 +1302,7 @@ It can equate two modules whose binder spellings differ. It is not a
 key for restoring source, granting access, or certifying equivalent
 behavior across languages or engine versions.
 
-    !(import! &self relay_image)
+    !(import! &self image)
     !(bind! &img (image:pack (module:inspect &m)))
     !(vault:put &vault &img)
 
@@ -1193,7 +1310,7 @@ Select an existing directory with --relay-vault DIR to supply &vault.
 Without this option the session has no vault. A second session, even
 one started with --relay-vault-ro DIR, can read by digest:
 
-    !(import! &self relay_image)
+    !(import! &self image)
     !(bind! &m (image:load (vault:get &vault "DIGEST")))
     !(module:query &m (quote (square 7)))
 
@@ -1242,7 +1359,7 @@ to the proof rules or an assertion of truth. stock:publish sends the
 directory, judgment article, assignments and bit to an independent
 receiver. The external stock reader accepts symbolic keys.
 
-revision.metta (relay_revision) takes reports of a single topic with
+revision.metta (module revision) takes reports of a single topic with
 explicit proof bases. rev:compile checks the input shape, derives each
 basis and retains compatible explanations for future withdrawals.
 rev:at takes the surviving source names. rev:confirm checks membership
@@ -1326,17 +1443,17 @@ same list. A missing position or conflicting values at one position
 give Outside. seq:at takes a declared length and an index. A list can
 answer PastEnd; a stream page cannot.
 
-Logarithm. In relay_course, Before P n contains P i at every i < n.
+Logarithm. In module course, Before P n contains P i at every i < n.
 The step of course receives this history. To use recall at position
 i in a history of length j+1, supply evidence of AtMost i j. No new
-recursion rule is needed. In relay_binary_depth the family Depth n k
+recursion rule is needed. In module depth the family Depth n k
 has two base constructors, at 0 and 1. Its third consumes a derivation
 for half the argument. depth-of computes the depth and its evidence.
 floor-log instead uses natural recursion on a clock. depth-correct
 and depth-from-answer relate the two, and depth-unique identifies
 the numbers, not arbitrary proofs. The cap computes a lower bound.
 
-    !(import! &self relay_binary_depth)
+    !(import! &self depth)
     !(bind! &part (depth:resume (depth:start 65) 2))
     !(depth:report &part)
     !(depth:report (depth:resume &part 4))
@@ -1363,7 +1480,9 @@ stream:review independently checks the reported positions by applying
 stream-project. It does not assert that a page is exhaustive.
 relation:at reports Unobserved for an uncovered position.
 
-    !(import! &self relay_stream_view)
+    !(import-as! &self stream-view stream)
+    !(import! &self stream (Unfold))
+    !(import! &self set)
     !(bind! &s (quote (Unfold Nat Nat zero (fn x (Pair x (succ x))))))
     !(stream:window &s 10)
     !(set:observe (stream:perspective &s) 10)
@@ -1400,7 +1519,7 @@ Material sets and observations
     python3 -B benchmarks/relay/ambient.py
     python3 -B benchmarks/relay/observation.py
 
-    !(import! &self relay_perspectives)
+    !(import! &self set)
     !(bind! &q (set:interpret (Picture 0 ((0))) aczel))
     !(bind! &p (set:interpret (Picture 0 ((1) (0))) aczel))
     !(set:equal &q &p)
@@ -1439,7 +1558,8 @@ Moving a question between readings
     ./cetta --lang relay examples/relay/transport_queries.metta
     python3 -B tests/relay/check_query_transport.py --binary ./cetta
 
-    !(import! &self relay_set_edges)
+    !(import! &self set)
+    !(import! &self theory)
     !(bind! &s (set:interpret (Picture 0 ((1 1 2) (1) ())) aczel))
     !(set:each &s)
     !(set:views (set:across &s compact) 1)
@@ -1509,12 +1629,12 @@ is not unrestricted separation or a universal object in other theories.
 set:separate A B asks for an actual member of A that is missing
 from B. For positive classes with finite parameters, a finite picture
 always suffices. Included means that none exists. The corresponding
-screen in relay_compact answers a cheaper question:
+screen, set:screen-class, answers a cheaper question:
 
     ./cetta --quiet --lang relay examples/relay/symbolic_classes.metta
     ./cetta --quiet --lang relay examples/relay/compact_questions.metta
 
-set:screen-class checks only the supplied finite view. Excluded is
+It checks only the supplied finite view. Excluded is
 decisive for every continuation. Open is not a membership witness:
 two equalities can pass separately without a single common solution.
 set:investigate-class can continue with finer views on demand.
@@ -1524,7 +1644,7 @@ Can a log distinguish a lost job from a delivered one?
 
     ./cetta --quiet --lang relay examples/relay/retry_observers.metta
 
-Import relay_trace_pairs. A (Monitor start rows labels) emits the label
+Import twin. A (Monitor start rows labels) emits the label
 of its current state, then takes any listed transition. Every state has
 a successor. The labels index a shared table of membership rows. The
 observer sees only the compact report of each label at the chosen depth.
@@ -1560,7 +1680,7 @@ Stable depth evidence gives an ambiguous run at the stable partition if
 no finite depth works. twin:check validates one submitted result at one
 depth; it does not attest that an options list is complete or minimal.
 
-For a dependent witness import relay_trace_fibres. twin:fibre takes
+For a dependent witness, twin:fibre takes
 the same inputs as twin:diagnose and returns (Fibre dictionary type).
 The dictionary assigns codes to the compact reports in first-use order
 in the alphabet. The type is a dependent sum of a left finite index, a
@@ -1575,7 +1695,7 @@ This is the synchronous, state-labelled case of the twin-plant method
 Systems, Algorithms 9 and 11). The two hypotheses are given at the start;
 there are no silent transitions, probabilistic assumptions or live jobs.
 
-watch:reader in relay_watch prepares a closure for repeated log
+watch:reader prepares a closure for repeated log
 classification on one finite model pair at one fixed depth. Supply a
 list of letter indices. The private class numbers preserve exactly
 equality of reports; returning the reports themselves still requires
@@ -1590,7 +1710,7 @@ Nested descriptions in the compact interpretation
 
     ./cetta --quiet --lang relay examples/relay/nested_sets.metta
 
-    !(import! &self relay_descriptions)
+    !(import! &self compact)
     !(bind! &u (quote (Collect (fn p (Same p p)))))
     !(bind! &singleton (let $u &u (quote (Collect (fn p (Same p $u))))))
     !(compact:ask (Equal &singleton EmptySet) 5000)
@@ -1641,8 +1761,8 @@ depth. set:investigate returns a search; take or set:resume can advance
 it. Each next stage is compared with its predecessor at the earlier
 resolution. No finite prefix certifies the whole producer. set:probe X F D
 uses child depth D and parent depth D+1. Established and Excluded apply to
-every completion of that reading; Possible is neither. See relay_tail for
-a different question: eventual agreement of two checked Boolean streams.
+every completion of that reading; Possible is neither. A different
+question is the eventual agreement of two checked Boolean streams.
 set:eventually compares normalized state pairs through a supplied
 budget. EventuallyEqual and RecurringDifference give the boundaries
 of a repeated interval; the latter also gives a mismatching position.
@@ -1654,7 +1774,7 @@ source access. set:observe asks only what is visible through a depth.
 In particular, at depth one a self-loop, a one-edge chain, and a box
 containing both kinds of child all give the same answer:
 
-    !(import! &self relay_extensions)
+    !(import! &self set)
     !(bind! &v (set:observe (Picture 0 ((1) ())) (Depth 1)))
     !(set:extension-count &v 10)        ; (Exact 3)
     !(set:children (set:extension &v 2))
@@ -1693,7 +1813,7 @@ The independent test uses sets of bits. Through depth four the full
 stage has 65,536 reports. --exhaustive additionally checks every rank
 rather than sampling the larger groups.
 
-relay_material_vectors encodes a normalized Vec Bool n by a set of true
+set:encode-vector encodes a normalized Vec Bool n by a set of true
 positions with end marker n. set:in-vector checks membership by bounds;
 set:decode-vector constructs and normalizes a typed vector from those tests.
 
@@ -1706,7 +1826,7 @@ The specialized graph theorem is a criterion for decoration, not a proof
 of accessibility. A Transfer reports theorem validity, statement agreement
 and the number of supporting grants, not an assertion of independence.
 
-relay_egal also translates a HOTG proof term and its requested formula
+Module egal also translates a HOTG proof term and its requested formula
 independently. The notebook checks a power enclosure, membership
 induction and a term with alternating proof and object binders. It
 matches named universe laws by conversion of the actual proposition
@@ -1761,7 +1881,7 @@ Executable mathematical presentations
     ./cetta --quiet --lang relay examples/relay/theories.metta
     make test-relay-theories
 
-    !(import! &self relay_synthesis)
+    !(import! &self theory)
     !(theory:show (theory:infer Dependent (quote (has (fn x Nat (Refl x)))) 500))
     !(theory:check Dependent (quote (has (Sort 0) (Sort 0))) 500)
 
@@ -1807,13 +1927,14 @@ Mathematical equality of two terms is not a trace of how one ran.
 
 A constructor can also answer a question about its own type. Try:
 
-    !(import! &self relay_binary_depth)
-    !(import! &self relay_family)
+    !(import! &self depth (Depth halve small-one))
+    !(import! &self family)
+    !(import-as! &self mathematics math)
     !(bind! &m (math:freeze))
     !(bind! &proof (quote (halve (succ zero) zero small-one)))
     !(family:show (family:infer &m Depth &proof 60000))
 
-    "(halve 1 0 small-one) : (Depth 3 1)"
+    "(depth::halve 1 0 depth::small-one) : (depth::Depth 3 1)"
 
 Depth names a family in this module. The library collects its named
 references in declaration order. Use (quote (halves half Depth)) in
@@ -1843,7 +1964,8 @@ edit. The old article cites a different method table and must be rebuilt.
 In the measurement example, changing only one scale breaks agreement;
 changing both restores the composite proof, not the old child judgment.
 
-    !(import! &self relay_ambient_proofs)
+    !(import! &self set)
+    !(import! &self theory)
     !(bind! &q (set:no-self-members))
     !(bind! &p (theory:article (theory:derive Foundation &q 5000)))
     !(theory:replay HOTG &q &p 5000)
@@ -1894,7 +2016,8 @@ evaluation. IZero and IOne select faces. This does not add conversion
 rules to Dependent. It does not implement general Kan composition,
 univalence, or a cubical model of anti-foundation.
 
-    !(import! &self relay_watch_price)
+    !(import! &self watch)
+    !(import! &self theory)
     !(let $f (watch:invoice) (theory:check SimpleFunctions (quote (simpleHas $f (Pi n Nat Nat))) 60000))
     !(theory:check CubicalPaths (watch:path (watch:invoice)) 1500000)
     !(theory:check CubicalPaths (watch:receipts (watch:invoice)) 6000000)
@@ -1965,8 +2088,10 @@ A value is not a position
 
 Think of the list [0,0]. Here are two answers to one question:
 
-    !(import! &self relay_port_paths)
-    !(import! &self relay_family)
+    !(import! &self lists (cons nil))
+    !(import! &self occurs (first-at Occurs past-one))
+    !(import! &self family)
+    !(import-as! &self mathematics math)
     !(bind! &s (math:freeze))
     !(bind! &p (quote (first-at Nat zero (cons Nat zero (nil Nat)))))
     !(bind! &q (quote (past-one Nat zero zero (cons Nat zero (nil Nat))
@@ -1992,7 +2117,7 @@ applied constructors with matching indices, not arbitrary conversion.
 
 A family name selects its dependencies and those of the argument,
 in declaration order. The selected family need not be last. For
-example, after importing relay_vectors and relay_lists, freeze
+example, after importing vectors and lists, freeze
 another module &m and try both directions:
 
     !(family:show (family:infer &m Vec (quote (Cons (List Nat) zero (nil Nat) (Nil (List Nat)))) 60000))
@@ -2053,7 +2178,7 @@ description has not made the expanded proof or its checking free.
 Shared explanations
 -------------------
 
-    !(import! &self relay_synthesis)
+    !(import! &self theory)
     !(theory:shared Dependent (quote (has (fn x Nat x) (Pi n Nat Nat))) 60000)
 
 theory:shared performs discovery and replay for a specified question.
@@ -2159,7 +2284,8 @@ Nat to the output type. See signals.metta. The consumer no longer
 receives an Unfold constructor. Neither interface hides source code
 from an observer who already has the definitions.
 
-relay_equations translates a Source containing one or more groups:
+Module equations, imported as eqs, translates a Source containing one
+or more groups:
 a rec. function signature followed by exactly two ordinary clauses,
 one for zero and one for succ, in either order. The remaining variables
 on each left side must be distinct. A self-call must pass the predecessor
@@ -2216,7 +2342,7 @@ Without that service the last observation is Unavailable. To replay:
 
     PYTHONPATH=python python3 -B tests/relay/check_lean_kernel.py --lean-project PROJECT
 
-For one binary Nat definition, import relay_equation_method. Start with
+For one binary Nat definition, import affine as aff. Start with
 examples/relay/compiled_recursion.metta. The two clauses have the form
 f(zero,x)=z and f(succ(k),x)=s. Both bodies may use zero, successor
 and x. The second may also use k and calls f(k,e), nested arbitrarily.
@@ -2247,7 +2373,7 @@ f(zero,x)=zero it need not. For this grammar alone, equality on the five
 input pairs (0,0), (0,1), (1,0), (1,1), (2,0) implies equality everywhere.
 This is not a sampling policy for other recursive programs.
 
-Import relay_equation_observation for an explanation without any host
+The same module gives an explanation without any host
 service. (aff:observe &m) reads these five values from both the ordinary
 equations and the checked definition. (aff:compare &a &b) reports
 SameNumbers or (Different n x left right) with the first differing
@@ -2280,7 +2406,7 @@ Equations on declared families
     ./cetta --lang relay examples/relay/branch_equations.metta
     ./cetta --lang relay examples/relay/length_after_map.metta
 
-Import relay_family_equations. Supply a module whose mathematical
+Import family-equations as ind. Supply a module whose mathematical
 declarations include the family and one Source of constructor clauses:
 
     (ind:translate BASE FAMILY SOURCE)
@@ -2334,7 +2460,7 @@ What must an equation inspect?
     ./cetta --lang relay examples/relay/inspection.metta
     ./cetta --lang relay examples/relay/inspection_work.metta
 
-Import relay_inspection. Given one group of family equations as above:
+Import inspect. Given one group of family equations as above:
 
     !(bind! &i (inspect:install &base Nat &doc))
     !(inspect:read &i (quote ((succ zero))))
@@ -2376,7 +2502,7 @@ field per call. inspect:count gives the number of entries including
 the root for an exposed inspection. inspect:unfold reconstructs the
 ordered occurrence tree, which can be exponentially larger.
 
-Import relay_inspection_order instead when an observer cares about a
+An observer may care about a
 particular occurrence. (inspect:index REPORT) annotates an exposed
 record with subtree sizes. (inspect:at INDEX N) returns (VisitAt PATH
 CONSTRUCTOR) in zero-based preorder, or PastEnd. An obstructed record
@@ -2398,7 +2524,7 @@ Revising an equation library
 
     ./cetta --lang relay examples/relay/rebuild.metta
 
-Import relay_rebuild for repeated edits to constructor equations. BASE
+Import build for repeated edits to constructor equations. BASE
 and GROUPS have the same meaning as in ind:library.
 
     !(bind! &a (build:start &initial &rules))
@@ -2442,7 +2568,7 @@ Linked methods
 
     ./cetta --lang relay examples/relay/linked_equations.metta
 
-The example uses relay_linked_method. The second definition calls
+The example uses module link. The second definition calls
 the first. Relay checks a proof of right multiplication by one in
 the module, then computes with the equations and the checked terms.
 Changing only the helper invalidates the proof in the new module.
@@ -2591,8 +2717,8 @@ and shared checks with the Python embedding and tests/relay on PYTHONPATH.
 Choosing a route in Relay
 -------------------------
 
-See examples/relay/adaptive_recursion.metta. The relay_equation_demand
-library handles the same two-clause fragment. Give it a module, a fixed
+See examples/relay/adaptive_recursion.metta. Module demand
+handles the same two-clause fragment. Give it a module, a fixed
 second argument and a setup price in logical calls. Thread the returned
 state into the next request:
 
@@ -2626,9 +2752,11 @@ the current parents and numeric paths, not the discovery continuations.
 A successful replay certifies a unit contradiction; an empty search
 is not a decision procedure for general clauses.
 
-For multiple literals use relay_cnf and relay_saturation:
+For multiple literals use cnf and saturation:
 
-    !(import! &self relay_cnf)
+    !(import! &self cnf)
+    !(import-as! &self saturation gc)
+    !(import-as! &self lib_tptp tptp)
     !(bind! &r (tptp:open-reader strict))
     !(cnf:prove &r gc:balanced 12 decreasing
       "cnf(one,axiom,p(X)). cnf(two,negated_conjecture,~p(a)).")
@@ -2644,7 +2772,7 @@ side is greater than or equal to its left side after unification.
 Incomparable instances are admissible. Neither selection frequency
 nor this orientation check establishes refutational completeness.
 
-check:refutation in relay_clause_check replays resolution, factoring,
+check:refutation in module clause-check replays resolution, factoring,
 equality resolution, equality factoring and superposition, checking each
 reported child. Parent and literal offsets start at zero. A second
 unary offset is in the remainder. Argument paths start at one. Use
@@ -2655,7 +2783,7 @@ One proof, several authors
 
     ./cetta --quiet --lang relay examples/relay/mixed_proof.metta
 
-Library: relay_mixed. No prover, Lean installation or Python process is
+Library: module mixed. No prover, Lean installation or Python process is
 needed to run the example. There are four roots, in this order:
 
     0  f(X) = g(X) or t(X)       1  not p(f(a))
@@ -2846,8 +2974,8 @@ the whole receipt. Compare formats within each pair, not across the
 two different process and trust boundaries. Instructions are user
 instructions; peak memory is maximum process RSS, not a sum.
 
-relay_model enumerates finite interpretations and checks their tables.
-In relay_finite a function-free theory needs sizes 1 through the number
+Module finite-model, imported as fm, enumerates finite interpretations
+and checks their tables. A function-free theory needs sizes 1 through the number
 of constants, with a minimum of 1. fm:advance accepts a table budget.
 fm:verify checks either a model or one counterexample per table, with
 no gaps or repeated ranks. See countermodel.metta and finite_decision.metta.
@@ -2858,7 +2986,7 @@ An unbounded program as a model
     ./cetta --quiet --lang relay examples/relay/infinite_programs.metta
     python3 -B tests/relay/check_orbit.py
 
-Import relay_orbit. Given a pure unary integer function and a natural
+Import orbit. Given a pure unary integer function and a natural
 starting state, (orbit:find FUNCTION START ATTEMPTS) looks for an
 infinite tail. The input is scoped program data; search does not call
 the program. The supported reading uses integer literals, the bound
@@ -2941,7 +3069,7 @@ To exercise the full pinned database with an existing build:
     PYTHONPATH=python python3 -B tests/relay/check_set_mm.py \
         --verifier VERIFIER --database DATABASE
 
-The library relay_coherence checks a finite family of complex linear
+Module coherence checks a finite family of complex linear
 operations given sparse paths over named orthogonal outputs and records.
 Use (qc:check D COLUMNS) with integer real and imaginary numerators and
 a shared positive integer denominator D. qc:basis computes one column's
@@ -2961,7 +3089,7 @@ inference is justified. lottery.metta draws by refining an interval with
 supplied bits. A NeedBits value can be resumed. The distribution claim
 requires uniform prefixes; an arbitrary source is not certified random.
 
-history:record in relay_history takes a handler and typed client.
+history:record in module history takes a handler and typed client.
 history:replay takes the program and journal, not the handler. This
 checks one path with its recorded responses against the program, not
 that the responses really came from the service. See journal.metta.
@@ -2980,7 +3108,7 @@ Resuming an experiment
     ./cetta --lang relay examples/relay/consultation.metta
     ./cetta --lang relay examples/relay/continued_study.metta
 
-Import relay_study. The first example asks which experiment
+Import study. The first example asks which experiment
 distinguishes a persistent sample from independent re-sampling under
 the declared ticket models. The two samples are separate requests at
 one field path. Sharing their method does not share the observation.
@@ -3034,7 +3162,7 @@ altered sequencing rule can have the same type and still omit an
 action. DifferentProgram declines this optimization. Whole preparation
 is generally cheaper for short studies. See benchmarks/relay/consultation.py.
 
-For other checked programs, relay_consultation accepts one inspection
+For other checked programs, module consult accepts one inspection
 plan, its closed arguments and a constructor. consult:start checks
 the actual program against its reference and opens a work:live job.
 Each AskFor needs the next matching visit. Choosing (Each CONSTRUCTOR)
@@ -3059,7 +3187,7 @@ Adaptive experiments and decision reuse
     ./cetta --lang relay examples/relay/diagnosis.metta
     ./cetta --lang relay examples/relay/prepare_choice.metta
 
-Import relay_adaptive when the next question depends on a reply or on
+Import adaptive when the next question depends on a reply or on
 a strategy. Use (adaptive:start MODULE PROGRAM) with a frozen mathematical
 module and quoted program. As above, use consult:pull and consult:more.
 Here (Consult I () dialogue Q) numbers steps along the actual path,
@@ -3101,11 +3229,11 @@ tests. Unresolved is not refutation. (diagnose:program TREE) compiles
 the result to a typed client. (diagnose:verify MODULE ROWS PROGRAM DEPTH)
 checks every world separately. Verified contains a list of Has claims;
 Unconfirmed lists outstanding cases. The claims are relative to the
-trusted definitions in relay_diagnosis. No claim is made that the actual
+trusted definitions in module diagnose. No claim is made that the actual
 world occurs in the table or that any instrument will answer.
 An edit can pass replay but fail both audit and identification.
 
-In relay_readiness, preferReady chooses right if the right arm immediately
+In module readiness, preferReady chooses right if the right arm immediately
 returns, left otherwise. To decide after chainProgram adds further work,
 retain the right return value when available. Otherwise the right head
 stays a request, a failure or a choice. prepared-correct proves that
@@ -3125,7 +3253,7 @@ may publish a notice about its result. The first panel loses an approval
 after selection. A new panel releases one notice without another reading.
 Both panels use the same local experiment and different invitations.
 
-Import relay_report before freezing the module. Use a closed submission
+Import report before freezing the module. Use a closed submission
 
     (StudyReport ROWS PROGRAM LIMIT STRATEGY EVENTS GATES)
 
@@ -3199,7 +3327,7 @@ Revising an experiment
     python3 -B benchmarks/relay/revise_study.py --columns 2 6 --counts 1 32
 
 A changed prediction can leave today's path alone and still invalidate
-tomorrow's choice of instruments. Import relay_revision_study for an
+tomorrow's choice of instruments. Import repair for an
 open certificate and for repair of the binary plans from diagnose:design.
 
     !(bind! &law (mask:prepare &m &rows &source 2))
@@ -3243,7 +3371,7 @@ ExpectedReading and ExpectedChoice report the first incompatible
 interaction. A new measurement needs its own invitation; publishing a
 new edition needs its own approvals.
 
-For many tables, import relay_study_series and call
+For many tables, call
 
     !(mask:series &m &rows &source 2 (&rows &new &change))
 
@@ -3328,7 +3456,7 @@ An assembly example
 
     make test-relay-index-lowering
     ./cetta --quiet --lang relay examples/relay/checked_index.metta
-    !(import! &self "examples/relay/index_lower.metta")
+    !(include "examples/relay/index_lower.metta")
     !(index:lower (fn i (if (< i 0) 0 (if (< i 2) 1 0))))
 
 index:lower is an authored Relay optimization, not a new native evaluator.
@@ -3386,7 +3514,7 @@ A policy and its evidence
     ./cetta --lang relay examples/relay/live_policy.metta
     python3 -B tests/relay/check_gate_chain.py ./cetta
 
-The relay_gates library uses a list of total functions from a context
+Module policy uses a list of total functions from a context
 to a Vote. Ref decide is the executable decision. An Objection names
 a position in that chain, at that context, together with the reason
 the gate vetoed. Ref veto-holds proves a veto from such a witness.
@@ -3441,7 +3569,7 @@ the O2 corpus and its immutable v1 behavioral split. The scorer checks
 the split digest and membership, sends only terms 0 to 15 to Relay,
 and checks the generated module through index 19. See --help.
 
-consent.metta uses a policy in relay_care. An organizer declares
+consent.metta uses a policy in module care. An organizer declares
 participants, continuity identifiers, values, acceptable options and
 unresolved problems. Each participant keeps the private key from
 (mail:new) and gives the organizer only the address. The trusted setup
@@ -3469,7 +3597,7 @@ lists and the reconstruction program's data, after reading the bytes
 back and reconstructing every example. This is a byte comparison, not
 a bound on compressibility or execution cost.
 
-recall.metta and perception.metta use relay_recall. Scores order
+recall.metta and perception.metta use module recall. Scores order
 candidates, with the input occurrence breaking ties. A hit does not
 license a proof. Incompatible dimensions or incomplete evidence do not
 count as negative observations.
@@ -3480,7 +3608,7 @@ Proof services and guest languages
     ./cetta --lang relay examples/relay/proof_services.metta
     ./cetta --lang relay --relay-input bits tests/mm0/fixtures/hol.mmb \
         --relay-input spec tests/mm0/fixtures/hol.mm0 \
-        -e '!(import! &self mm0kernel) !(document:info &bits) !(mm0:check-mmb &bits &spec)'
+        -e '!(import-as! &self mm0kernel mm0) !(document:info &bits) !(mm0:check-mmb &bits &spec)'
 
 The host grants snapshots of named files at session creation. Passing
 a filename, checksum or printed handle instead does not work. The
@@ -3498,7 +3626,7 @@ declaration belongs to its own theory. To check a change of base, pass
 comparison expects incompatible bases with the same strLitRefl axiom.
 It does not replace regenerating the library from its declared sources.
 
-relay_language_reader builds a parser from module source. relay_dedukti
+Module reader builds a parser from module source. Module dk_source
 uses it with the guest checker. To compare parsed modules, their typing
 and failed edits with stock dk, run:
 
@@ -3514,7 +3642,8 @@ Replay against a Lean export
     ./cetta --lang relay --relay-input export theorem.ndjson \
         --relay-input proof theorem.mmb examples/relay/receipt_replay.metta
 
-With lib_lean imported, use (lean:check-receipt &export &proof standard).
+With lib_lean imported as lean, use
+(lean:check-receipt &export &proof standard).
 The two-argument form selects standard. The export is a complete
 lean4export document, not a suffix for an existing theory. The checker
 reconstructs the public obligations and their earlier dependencies
@@ -3530,7 +3659,7 @@ user axioms. An unsupported profile is Declined, not Refused. A
 failed attempt, a missing document and lack of resources do not
 establish that a theorem is false.
 
-Import relay_lean_evidence to keep document identities as well:
+The same module can keep document identities as well:
 
     !(lean:replay &export &proof standard)
     !(lean:replay-for &export &proof standard "second")
@@ -3557,19 +3686,19 @@ Local equality and local proof rules
     ./cetta --lang relay examples/relay/identity_scope.metta
     ./cetta --lang relay examples/relay/checked_language.metta
 
-relay_hedberg derives uniqueness of identity proofs from a decision
-procedure. relay_nat builds one by induction: compare two constructors,
+Module hedberg derives uniqueness of identity proofs from a decision
+procedure. Module nat builds one by induction: compare two constructors,
 lifting a positive witness through succ or pulling a refutation back
 through pred. Excluded contains a function to Void. A residual check is
 not such a function. local-k requires the witness for this particular
 carrier; neither UIP nor equality reflection is a conversion rule.
 
-relay_inference translates an authored Theory into the same
+Module inference, imported as il, translates an authored Theory into the same
 GInferenceLanguageV1 form that the native inference checker consumes.
 il:admit creates a local, immutable presentation. Rule arguments carry
 their binder depths. The interpreter discovers a candidate with ctx,
 then the independent side condition recomputes the substitution. See
-relay_lambda for a language whose only step is root beta contraction.
+module beta for a language whose only step is root beta contraction.
 Its Path is nonempty. The policy may stop at a valid prefix, and running
 out of steps does not imply a normal form.
 

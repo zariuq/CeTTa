@@ -1,7 +1,16 @@
 ; A path explains one return. A coverage proof accounts for
 ; alternatives not included in the exported path list.
-!(import! &self relay_path_frontier)
-!(import! &self relay_waves)
+!(import! &self frontier)
+!(import! &self wave)
+!(import! &self lists (cons nil))
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self port)
+!(import! &self session)
+!(import! &self session (look spend))
+!(import! &self outcome)
+!(import! &self trail)
+!(import-as! &self evidence ev)
 
 ; In the producer, remember a subproblem after its children.
 ; The integer is just an ordering aid in a private Space.

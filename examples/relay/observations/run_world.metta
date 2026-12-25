@@ -1,3 +1,5 @@
+!(import! &self clauses (eq))
+
 ; What to see in a finite log: did it leave a request open, or shut the
 ; last one, or neither? did it contain a request? an answer?
 ; What to see in an endless run: are there endlessly many requests?

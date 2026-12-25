@@ -1,6 +1,8 @@
 ; East and west may post the same evidence, via distinct grants.
 ; The owner may revoke one after selection and before delivery.
-!(import! &self relay_channels)
+!(import! &self port)
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Return))
 !(bind! &schema (math:freeze))
 !(bind! &client (quote (AskFor Nat (fn i Nat (Id Nat i i)) Nat zero
       (fn proof (Return Nat (fn i Nat (Id Nat i i)) Nat (succ zero))))))

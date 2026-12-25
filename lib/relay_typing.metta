@@ -1,4 +1,4 @@
-!(import! &self relay_inference)
+!(import-as! &self inference il)
 
 ; Admit a finite set of typed constants. Each premise-free rule
 ; names exactly the supplied checked term and type.

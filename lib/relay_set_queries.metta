@@ -1,7 +1,7 @@
 ; Finite presentations: retain the row and its occurrence order.
 ; A view or a class is not a finite presentation. Check the source
 ; reading even if the destination alone would accept the graph.
-!(import! &self relay_perspectives)
+!(import-as! &self evidence ev)
 
 (= (set:across $source $target)
    (if (set:closed (quote ($source $target)))

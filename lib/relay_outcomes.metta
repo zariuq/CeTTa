@@ -1,8 +1,9 @@
 ; When the caller asks only for possible final bags, two
 ; routes with equal outputs and consumption can share reads.
 ; Their positions and multiplicity cannot then be recovered.
-!(import! &self relay_sessions)
-!(import! &self relay_evidence)
+!(import! &self session)
+!(import-as! &self evidence ev)
+!(import! &self relay (reverse))
 
 (= (outcome:item (rule $name $take $read (make (Returned $tag $i $answer))))
    (let* (($linear (sort-atom (cdr-atom $take))) ($hold (cdr-atom $read)))

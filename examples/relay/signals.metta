@@ -1,4 +1,6 @@
-!(import! &self relay_stream)
+!(import! &self stream)
+!(import! &self stream (signal-head signal-tail Stream stream-project
+                        stream-project-tail Unfold))
 (: tick (Definition (Stream Bool)
    (Unfold Bool Unit () (fn u (Pair True u)))))
 (: clock (Definition (Stream Bool)

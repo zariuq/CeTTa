@@ -1,4 +1,4 @@
-!(import! &self relay_language)
+!(import-as! &self language lang)
 ; One declaration compiler handles contextual beta and arithmetic.
 !(bind! &lam
   (lang:compile

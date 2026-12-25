@@ -1,7 +1,7 @@
 ; One more membership observation. A visible child must survive, but
 ; it may split into several distinct children. Select a nonempty mask
 ; per child, in the canonical row order. No stage universe is enumerated.
-!(import! &self relay_perspectives)
+!(import-as! &self evidence ev)
 
 ; Capped counts suffice for random access: a radix greater than the
 ; requested rank is indistinguishable from any larger radix.

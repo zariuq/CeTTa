@@ -1,7 +1,11 @@
 ; A candidate explains an actual interaction. Can this edition now
 ; be published? The two contributors and the referee are separate
 ; local roles; their private keys stay with those roles.
-!(import! &self relay_report)
+!(import! &self report)
+!(import! &self report (conclusion Finding inconclusive sampled selected))
+!(import! &self lists (cons nil))
+!(import! &self policy (pass veto Vote))
+!(import! &self care)
 (: measured (Definition (Pi s Finding Vote)
    (fn s (IndG Finding (Params) (fn f Vote)
      (Cases (Case inconclusive veto)
@@ -12,7 +16,7 @@
 (: editorial (Definition (Pi s Finding Vote) (fn s pass)))
 
 ; Use the live job and completed transcript from the experiment.
-!(import! &self "diagnosis.metta")
+!(include "diagnosis.metta")
 
 !(bind! &criteria (quote (cons (Pi s Finding Vote) (Ref measured)
       (cons (Pi s Finding Vote) (Ref editorial) (nil (Pi s Finding Vote))))))

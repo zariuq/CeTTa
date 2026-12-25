@@ -1,5 +1,10 @@
 ; Keep what the observer said; rebuild its list-membership evidence.
-!(import! &self "second_opinion.metta")
+!(include "second_opinion.metta")
+!(import! &self lists (cons nil))
+!(import! &self nat)
+!(import! &self policy (pass veto Vote))
+!(import! &self session (spend))
+!(import! &self trail)
 
 (= (ask-with $xs)
    (let (Session $K $R $A $P $m $c $h) (local-session)

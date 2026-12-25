@@ -1,6 +1,7 @@
 ; A station can report high, low or no reading. Whether missing
 ; information calls for waiting or for review is a revisable policy.
-!(import! &self relay_rebuild)
+!(import! &self build)
+!(import! &self image)
 (= (station $type $value)
    (module:install (quote (Source
        (Record (: Reading (Inductive 0 (Sort 0)

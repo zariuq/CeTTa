@@ -1,5 +1,7 @@
-!(import! &self relay_binary_depth)
-!(import! &self relay_family)
+!(import! &self depth (Depth half halve halves small-one))
+!(import! &self family)
+!(import-as! &self mathematics math)
+!(import! &self formation)
 (: Reading (Inductive 0 (Pi n Nat (Sort 0))
    (Constructors
      (north (Pi n Nat (Reading n)))

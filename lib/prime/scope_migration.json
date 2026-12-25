@@ -216,8 +216,8 @@
     {
       "source": "langdef.metta",
       "output": "langdef.metta",
-      "source_sha256": "c93e459ace805fb7806b622c8c5872af9b5b4aa66085a2c50a2a50935cfbe365",
-      "output_sha256": "6501f55d7ef8a805dcb2f245575be7c0d10cfbf7a7803c263e86d3755a057d47",
+      "source_sha256": "cbd797590a1928628244a0c604667cf2a981ae626f9da161b4e23dab7dfbf2c3",
+      "output_sha256": "127d8d3b150b1003e1c70e29b118f699a5421fdab4edde236379bcf104e8be5c",
       "authored": true
     },
     {
@@ -364,7 +364,7 @@
     {
       "source": "list.metta",
       "output": "list.metta",
-      "source_sha256": "ececa3d0a244f93833c0020826d9a812c6077bc5ae36b0c6a0ffd9d4f9d00cf6",
+      "source_sha256": "a7a23201f13b16273f368e3d246951adf20364148abc3397ee8b012d54509a7b",
       "output_sha256": "8cbfb71d44871def9d1af8b406d0fc45666b4b64f8fc285c5cde2183921814af",
       "authored": true
     },

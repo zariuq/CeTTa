@@ -1,8 +1,9 @@
 ; A conjecture is only certified for its observed prefix. A new
 ; language Space is used for each generated function. Nothing installs
 ; a global equation, and a tested extrapolation is not an axiom.
-!(import! &self relay_learn)
-!(import! &self relay_image)
+!(import! &self learn)
+!(import! &self image)
+!(import-as! &self probability dm)
 
 (= (skill:fit $prefix $limit)
    (case (learn:discover $prefix $limit)
@@ -46,7 +47,8 @@
           (new $local
             (let* (($doc (learn:generate $rule))
                    ($_ (foldl-atom (cdr-atom $doc) () $u (Record $r) (add-atom $local $r)))
-                   ($f (in $local (method:prepare (fn n (sequence n))))))
+                   ($code (quote (method:prepare (fn n (sequence n)))))
+                   ($f (in $local (run $code))))
               (Procedure $local $f)))
           Rejected))
       ($other Rejected))))

@@ -1,7 +1,7 @@
 ; The same finite observation can come from worlds with incompatible
 ; membership answers. Provide witnesses without turning possibilities
 ; into claims about a hidden source.
-!(import! &self relay_perspectives)
+!(import-as! &self evidence ev)
 
 ; Number nodes one level at a time. At each unobserved tip choose the
 ; empty set. When there are no such tips no extra node is needed.

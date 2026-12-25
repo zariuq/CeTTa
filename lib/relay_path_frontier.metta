@@ -1,7 +1,17 @@
 ; Keep one typed witness for each undominated answer and resource
 ; demand. This is a compilation for the possible-outcomes observer.
-!(import! &self relay_trails)
-!(import! &self relay_outcomes)
+!(import! &self trail)
+!(import! &self trail (trace-one Trail))
+!(import! &self outcome)
+!(import! &self direction (Left Right))
+!(import! &self lists (cons List nil))
+!(import-as! &self occurs hop)
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self results (AllResults))
+!(import! &self port)
+!(import! &self session)
+!(import! &self session (Access PathResult Paths))
 
 ; The receiver can check all retained paths without enumerating the
 ; rejected ones. A proof about these rows alone is not a completeness

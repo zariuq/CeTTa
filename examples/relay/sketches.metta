@@ -1,8 +1,10 @@
 ; State the goal once. By names a constructor. Its arguments are
 ; only the choices that are missing from the result type.
-!(import! &self relay_sketch)
-!(import! &self relay_vectors)
-!(import! &self relay_port_paths)
+!(import! &self sketch)
+!(import! &self vectors (Cons Nil Vec))
+!(import! &self lists (cons nil))
+!(import! &self occurs (first-at Occurs past-one))
+!(import-as! &self mathematics math)
 
 (: Sample (Inductive 0 (Pi f (Pi n Nat Nat) (Sort 0))
    (Constructors (constant-at (Pi k Nat (Sample (fn n Nat k)))))))

@@ -1,8 +1,10 @@
 ; A closed HOTG derivation can be read under an explicit telescope of
 ; assumptions. This translates implications and set quantifiers, not
 ; truth by reflection. Set and proof variables share one scoped context.
-!(import! &self relay_synthesis)
-!(import! &self relay_evidence)
+!(import! &self theory)
+!(import-as! &self evidence ev)
+!(import! &self relay (reverse))
+!(import-as! &self equations eqs)
 
 (= (reading:signature)
    ((Carrier Large) (In (Arrow Carrier (Arrow Carrier Small)))

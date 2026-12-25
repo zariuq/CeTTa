@@ -1,4 +1,4 @@
-!(import! &self relay_identity)
+!(import! &self identity (cong sym))
 
 ; Two descriptions of length-indexed data, with the same element type.
 ; Vec stores a constructor spine. Tuple computes a type from its length.

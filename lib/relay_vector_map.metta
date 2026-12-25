@@ -1,5 +1,6 @@
-!(import! &self relay_vectors)
-!(import! &self relay_math)
+!(import! &self vectors (Cons Nil Vec))
+!(import-as! &self mathematics math)
+!(import! &self identity (cong))
 
 (: vmap (Definition
   (Pi A (Sort 0) (Pi B (Sort 0) (Pi f (Pi x A B)

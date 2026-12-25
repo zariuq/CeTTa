@@ -3,7 +3,7 @@
 ; so the induction hypothesis can be a function. The rec. namespace
 ; avoids dispatch to builtins. No arbitrary Space equation becomes
 ; a rule of conversion.
-!(import! &self relay_pattern)
+!(import! &self pattern)
 (= (eqs:root) (quote (Contextual 0 ())))
 (= (eqs:deeper (Contextual $n $body))
    (let $m (+ $n 1) (quote (Contextual $m (lam $body)))))

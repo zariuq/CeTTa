@@ -286,9 +286,20 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
 
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term);
+/* Terms outside all binders that a caller has seen before: in scope and free
+ * of external notation. A term made from such parts is read without walking
+ * through them again. LEARN reports each term that a scan finds to be one. */
+typedef struct {
+    bool (*known)(void *context, const Atom *term);
+    void (*learn)(void *context, const Atom *term);
+    void *context;
+} AbtScopeMemo;
+bool abt_scope_check_with(const AbtSignature *signature, Atom *term,
+                          const AbtScopeMemo *memo);
 /* Matching accepts parsed notation or, when that does not parse,
  * the original well-scoped operand. Never accept a free index. */
-Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term);
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term,
+                          const AbtScopeMemo *memo);
 bool abt_alpha_eq(Atom *left, Atom *right);
 
 bool abt_is_op(SymbolId id);

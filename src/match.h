@@ -983,6 +983,12 @@ bool      bindings_has_frame_authority(const Bindings *b);
  * Existing destination values are preserved; no logical substitution is
  * imported or interpreted. The source supplies their frame coordinates. */
 bool      bindings_retain_frame_state(Bindings *dst, const Bindings *src);
+/* The activation frames carried by an image, including those that no
+ * variable still in use belongs to. */
+uint32_t  bindings_frame_count(const Bindings *b);
+/* Whether the image has opened the frame of a variable. The variable itself
+ * may still be free. */
+bool      bindings_owns_variable(const Bindings *b, VarId id);
 size_t    bindings_frame_binding_count(const Bindings *bindings,
                                        BindingsFrameRef frame);
 /* Count authoritative logical assignments independently of their storage.

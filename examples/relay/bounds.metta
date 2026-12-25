@@ -1,6 +1,9 @@
 ; ./cetta --quiet --lang relay examples/relay/bounds.metta
 ; A proposition, a condition and a command are three different things.
-!(import! &self "bound_readings.metta")
+!(import-as! &self "bound_readings.metta" bounds)
+!(import! &self langdef)
+!(import! &self nat)
+!(import! &self vectors (Cons Nil))
 !(bind! &r (bounds:reader))
 
 ; The two positions of “se mleca” trade places. Dropping se changes the claim.

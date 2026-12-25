@@ -64,7 +64,7 @@ def workloads():
 def check_relay(binary):
     count = 0
     for series, (offers, alphabet, scale) in enumerate(workloads()):
-        prelude = ["!(import! &self relay_revision)",
+        prelude = ["!(import-as! &self revision rev)",
                    f"!(bind! &i (rev:compile arrived {scale} (quote {claims(offers)})))"]
         expected = []
         for live in subsets(alphabet):

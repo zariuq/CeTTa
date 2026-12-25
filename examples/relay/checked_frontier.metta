@@ -1,7 +1,10 @@
 ; A path explains one choice. The receiver also needs to account
 ; for the choices that the compiler left out.
-!(import! &self relay_coverage)
-!(import! &self "second_opinion.metta")
+!(import! &self cover)
+!(import! &self relay (reverse))
+!(import! &self policy (pass veto))
+!(import! &self frontier)
+!(include "second_opinion.metta")
 
 !(bind! &ss (local-session))
 !(bind! &paper (cover:build &schema &ss))

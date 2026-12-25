@@ -1,4 +1,4 @@
-!(import! &self relay_formation)
+!(import! &self formation (kernel:review))
 
 ; Each query returns a horizon and two investigations at that horizon.
 ; The horizon is data, not a third recursive result.

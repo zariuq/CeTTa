@@ -1,6 +1,6 @@
 ; The same predicate can be used as a parameter of another one.
 ; U contains every set of this model, and D contains its self-members.
-!(import! &self relay_descriptions)
+!(import! &self compact)
 !(bind! &u (quote (Collect (fn p (Same p p)))))
 !(bind! &d (quote (Collect (fn p (In p p)))))
 !(bind! &only-u (let $u &u (quote (Collect (fn p (Same p $u))))))

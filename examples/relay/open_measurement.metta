@@ -1,7 +1,13 @@
 ; The first measurement chooses the index of the second question.
 ; An arbitrary natural is allowed; there is no table of all naturals.
-!(import! &self relay_trails)
-!(import! &self relay_binary_depth)
+!(import! &self trail)
+!(import! &self depth)
+!(import! &self depth (Depth DepthOf small-zero))
+!(import! &self nat)
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Program Return))
+!(import! &self results (AllResults))
+!(import! &self session (Access key-of look spend))
 
 (: Instrument (Inductive 0 (Sort 0)
      (Constructors (size Instrument) (height (Pi n Nat Instrument)))))

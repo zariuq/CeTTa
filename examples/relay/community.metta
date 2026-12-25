@@ -1,6 +1,6 @@
 ; Each community supplies one observation in its own vocabulary.
 ; Withdrawing a translation does not delete the observation it translated.
-!(import! &self relay_evidence)
+!(import-as! &self evidence ev)
 !(bind! &north (new-space))
 !(bind! &south (new-space))
 !(bind! &commons (new-space))

@@ -42,7 +42,7 @@
 (= (il:declarations $tag $pairs)
    (il:list (map-atom $pairs $pair
       (case $pair
-        ((($name $arity) ($tag (il:name $name) $arity))
+        ((($name $arity) (let $id (il:name $name) (quote ($tag $id $arity))))
          ($other invalid-declaration))))))
 
 (= (il:rule (Rule $name $formals $premises $conclusion $side))

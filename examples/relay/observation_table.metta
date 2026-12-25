@@ -1,5 +1,6 @@
-!(import! &self relay_tables)
-!(import! &self relay_formation)
+!(import! &self tables (hit lookup map-lookup map-table Match miss Table))
+!(import! &self formation (kernel:lift))
+!(import! &self lists (cons List nil))
 
 ; A returned empty list is an observation. No reply is not one.
 (: Report (Inductive 0 (Sort 0)

@@ -28,21 +28,21 @@
               $fallback-rows))))))
 (= (list:group-sums-number $entries)
    (let $items (tuple:from $entries)
-       (case (__cetta_lib_list_group_sums $items)
-         (((List:GroupedSums $rows) $rows)
-          ($other (let $fallback-rows (list:group-sums-number-reference $items)
-                    $fallback-rows))))))
+     (case (__cetta_lib_list_group_sums $items)
+       (((List:GroupedSums $sums) $sums)
+        ($other (let $fallback-sums (list:group-sums-number-reference $items)
+                  $fallback-sums))))))
 ; The sums are bound and returned by their variable, so a caller's type demand
-; meets the rows themselves: HE checks a let's body at the type the let is
+; meets the sums themselves: HE checks a let's body at the type the let is
 ; expected at, where map-atom's declared range Expression meets only Expression.
 (= (list:group-sums-number-reference $entries)
-   (let* (($all-keys (map-atom $entries $row (car-atom $row)))
+   (let* (($all-keys (map-atom $entries $entry (car-atom $entry)))
           ($keys (unique-atom $all-keys))
           ($sums (map-atom $keys $key
-                   (let* (($rows (filter-atom $entries $row
-                                    (let $row-key (car-atom $row) (== $row-key $key))))
-                          ($amount (foldl-atom $rows 0 $total $row
-                                     (let $value (index-atom $row 1) (+ $total $value)))))
+                   (let* (($keyed (filter-atom $entries $entry
+                                    (let $entry-key (car-atom $entry) (== $entry-key $key))))
+                          ($amount (foldl-atom $keyed 0 $total $entry
+                                     (let $value (index-atom $entry 1) (+ $total $value)))))
                      ($key $amount)))))
      $sums))
 

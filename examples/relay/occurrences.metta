@@ -1,7 +1,12 @@
 ; Two equal entries. A membership test says yes once. The proof
 ; terms identify different cells, even at the same dependent type.
-!(import! &self relay_port_paths)
-!(import! &self relay_family)
+!(import-as! &self port-paths hop)
+!(import! &self family)
+!(import! &self nat)
+!(import! &self lists (cons nil))
+!(import! &self occurs (first-at Occurs past-one position-of))
+!(import-as! &self mathematics math)
+!(import! &self graph)
 !(bind! &s (math:freeze))
 !(bind! &list (quote (cons Nat zero (cons Nat zero (nil Nat)))))
 !(bind! &type (let $xs &list (quote (Occurs Nat zero $xs))))

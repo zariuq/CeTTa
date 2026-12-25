@@ -25438,6 +25438,7 @@ test-prime-relational-plan: $(BIN)
 	fi; \
 	for relational_case in \
 		tests/prime/scoped/grouped_dependent_telescope.metta \
+		tests/prime/relational_plan_bound_names.metta \
 		tests/prime/relational_first_demand.metta \
 		tests/prime/profiles/megalodon_hotg/scoped/judgment_continuations.metta \
 		tests/prime/typed_bound_head_application.metta \
@@ -55904,7 +55905,7 @@ test-relay-library-spelling: $(BIN) \
 	@set -eu -o pipefail; \
 	$(CETTA_BIN_INVOKE) --lang relay tests/relay/relay_prefer_language_spelling.metta \
 		| diff -u tests/relay/relay_prefer_language_spelling.expected -; \
-	echo "PASS: Relay reads its own spelling of a library imported by path"
+	echo "PASS: Relay reads its own spelling of a library, and names the module a path belongs to"
 
 relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
@@ -55950,6 +55951,8 @@ test-relay-observation-campaigns: $(BIN)
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_library.py 100 7
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_laws.py 80 9
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_evidence.py 150 8
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_finite.py 40 4
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_gaps.py 40 5
 
 test-relay-observation-kernel: all
 	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
@@ -55964,6 +55967,10 @@ test-relay-observation-orders: $(BIN)
 test-relay-observation-live: all
 	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
+
+.PHONY: test-relay-modules
+test-relay-modules: $(BIN)
+	@python3 -B tests/relay/check_modules.py --binary ./$(BIN)
 
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
@@ -55982,7 +55989,7 @@ test-relay-mixed-stamp: all
 test-relay-firing-observations: $(BIN)
 	@python3 -B tests/relay/check_firing_observations.py --binary ./$(BIN)
 
-test-relay: all test-relay-proof-ports test-relay-firing-observations test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
+test-relay: all test-relay-modules test-relay-proof-ports test-relay-firing-observations test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_method_replay.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_orbit.py --binary ./$(BIN)

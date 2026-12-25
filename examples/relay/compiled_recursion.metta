@@ -1,6 +1,7 @@
 ; The predecessor is a function. Applying it twice makes the
 ; answer x + 2^n, not x + 2*n. Keep the two original clauses.
-!(import! &self relay_equation_method)
+!(import-as! &self affine aff)
+!(import-as! &self equations eqs)
 !(bind! &doc (quote (Source
     (Record (: rec.double (Pi n Nat (Pi m Nat Nat))))
     (Record (= (rec.double zero $i) (succ $i)))

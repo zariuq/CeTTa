@@ -1,5 +1,5 @@
-!(import! &self relay_results)
-!(import! &self relay_hedberg)
+!(import! &self hedberg (Decision Excluded Found))
+!(import! &self effects (AskFor Choose Fail Program Return))
 
 ; Pair two decisions. Either refutation is enough to rule out the pair.
 (: decide-both (Definition

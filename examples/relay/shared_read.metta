@@ -1,5 +1,5 @@
 ; Can the members of a group use the same sample at the same time?
-!(import! &self relay_waves)
+!(import! &self wave)
 !(bind! &read (quote (Action test ((Job)) ((Sample)) ((Report)))))
 !(bind! &loan (quote (Action test ((Job) (Sample)) () ((Report) (Sample)))))
 !(bind! &one (quote ((Job) (Sample))))

@@ -1,4 +1,4 @@
-!(import! &self relay_conversion)
+!(import-as! &self conversion conv)
 
 ; Elaborate closed applications without evaluating the quoted source.
 ; Try the original operand first. A dependent pair or lambda may check

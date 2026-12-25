@@ -1,6 +1,6 @@
 ; An observer can ask a program for a finite presentation at each depth.
 ; This promises neither completeness nor access to actual infinite members.
-!(import! &self relay_sets)
+!(import-as! &self evidence ev)
 
 (= (set:picture-at $source $depth)
    (if (set:nat $depth)

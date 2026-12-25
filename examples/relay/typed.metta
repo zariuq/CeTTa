@@ -1,4 +1,5 @@
-!(import! &self relay_effects)
+!(import-as! &self effects program)
+!(import! &self effects (AskFor handle Return))
 
 ; At address n return an identity proof for n, not just any proof.
 (= (demand $address)

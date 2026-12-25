@@ -1,5 +1,7 @@
-!(import! &self relay_cnf)
-!(import! &self relay_model)
+!(import! &self cnf)
+!(import-as! &self finite-model fm)
+!(import-as! &self saturation gc)
+!(import-as! &self lib_tptp tptp)
 !(bind! &reader (tptp:open-reader strict))
 
 ; Every diagonal pair is in p, and applying f at the left preserves p.

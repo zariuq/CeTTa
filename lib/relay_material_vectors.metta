@@ -1,8 +1,9 @@
 ; A packet of Boolean observations interpreted as a set of ordinals.
 ; The length n is the greatest member. Positions < n are present iff
 ; their readings are true. This is not a conversion rule for Vec.
-!(import! &self relay_sets)
-!(import! &self relay_vectors)
+!(import! &self vectors (Cons Nil Vec))
+!(import! &self relay (reverse))
+!(import-as! &self evidence ev)
 
 (= (set:bits $xs $acc)
    (case $xs

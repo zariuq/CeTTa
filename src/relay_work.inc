@@ -8,8 +8,7 @@ typedef struct {
     Atom *module;
     Registry private_names;
     bool isolated;
-    bool plain_home;
-    CettaCount home_length;
+    uint64_t modules;   /* the state of those that the home links */
     uint64_t id, revision;
     uint64_t delivered;
     CettaIndex first;
@@ -58,6 +57,7 @@ static Atom *relay_work_new(TmMachine *parent, Atom *term, bool live, Atom *hand
         return atom_symbol(&parent->arena, "not-closed-search");
     RelayWork *w = calloc(1, sizeof *w);
     if (!w) return NULL;
+    if (atom_has_vars(term)) parent->escaped_locals = true;
     if (module) {
         if (!arena_try_init_detached(&w->capsule)) { free(w); return NULL; }
         w->module = atom_deep_copy(&w->capsule, handle);
@@ -79,8 +79,7 @@ static Atom *relay_work_new(TmMachine *parent, Atom *term, bool live, Atom *hand
     }
     child->checkpoint = space_read_token(child->home);
     child->retain_reads = !live && !module;
-    w->plain_home = child->retain_reads && append_readable(child->home);
-    if (w->plain_home) w->home_length = space_length64(child->home);
+    w->modules = space_module_dependency_epoch(child->home);
     child->root.program = space_theory_token(child->home);
     child->fifo = true;
     RelayOwner fresh = {w};
@@ -108,25 +107,29 @@ static bool relay_reads_current(TmMachine *m) {
         collection_current(m, &m->root) && relay_names_current(m));
 }
 
-/* Check the old reads, not the next expression in the queue.
- * Stored variables and scoped forms decline. */
+/* Whether all that happened to a Space since then is that atoms were added
+ * to its own. */
+static bool relay_only_appended(Space *space, SpaceReadToken then, uint64_t modules) {
+    return then.space == space && space_read_token_prefix_intact(then) &&
+        space_module_dependency_epoch(space) == modules && append_readable(space);
+}
+
+/* Check the old reads, not the next expression in the queue. An added atom
+ * must miss every key, by a value or by its head and number of fields. */
 static bool relay_disjoint_suffix(TmMachine *parent, TmMachine *m, const TmRead *read) {
     Space *space = read->owner->ground.ptr;
     if (space_read_token_matches_live_space(read->version, space)) return true;
-    if (!read->keys || read->version.space != space ||
-        !space_read_token_prefix_intact(read->version) || !append_readable(space)) return false;
+    if (!read->keys || !relay_only_appended(space, read->version, read->modules)) return false;
     CETTA_SCOPED_SPACE_OBSERVE(scan, space);
     CettaCount end = space_length64(space);
-    if (end <= read->ceiling ||
-        space_match_reads_occurrences(space, read->ceiling) != space_match_reads_occurrences(space, end))
-        return false;
-    for (CettaIndex i = read->ceiling; i < end; ++i) {
-        Atom *row = space_get_at64(space, i);
-        if (!rigid_key(m, row) || atom_has_vars(row) ||
-            relay_record_view(&m->program->binders, &parent->arena, row) != row) return false;
+    for (CettaIndex i = read->own; i < end; ++i) {
+        Atom *added = space_get_at64(space, i);
+        bool rigid = rigid_key(m, added) && !atom_has_vars(added) &&
+            relay_record_view(&m->program->binders, &parent->arena, added) == added;
         for (const TmReadKey *key = read->keys; key; key = key->next)
             if (!cetta_eval_episode_step(&parent->episode, 1) ||
-                flat_read_refutes(m, key->pattern, row, NULL) != 1) return false;
+                (rigid ? flat_read_refutes(m, key->pattern, added, NULL) != 1 :
+                 can_meet(m, key->pattern, added))) return false;
     }
     return true;
 }
@@ -142,9 +145,7 @@ static Atom *relay_revalidate(TmMachine *parent, RelayWork *w) {
         !space_theory_token_matches_live_space(m->root.program, m->home) ||
         !relay_names_current(m)) goto invalid;
     if (!space_read_token_matches_live_space(m->checkpoint, m->home) &&
-        (!w->plain_home || !append_readable(m->home) ||
-         !space_read_token_prefix_intact(m->checkpoint) ||
-         space_length64(m->home) <= w->home_length)) goto invalid;
+        !relay_only_appended(m->home, m->checkpoint, w->modules)) goto invalid;
     for (TmRead *r = m->root.reads; r; r = r->next)
         if (!read_captures_current(m, r) || !relay_disjoint_suffix(parent, m, r)) goto invalid;
     for (TmCollector *c = m->collectors; c; c = c->next)
@@ -157,11 +158,10 @@ static Atom *relay_revalidate(TmMachine *parent, RelayWork *w) {
         for (TmRead *r = c->reads; r; r = r->next) {
             Space *s = r->owner->ground.ptr;
             r->version = space_read_token(s);
-            if (r->keys) r->ceiling = space_length64(s);
+            if (r->keys) r->own = space_length64(s);
         }
     }
     m->checkpoint = space_read_token(m->home);
-    if (w->plain_home) w->home_length = space_length64(m->home);
     ++w->revision;
     return answer;
 invalid:
@@ -337,11 +337,14 @@ static Atom *relay_fork(TmMachine *parent, RelayWork *w) {
     if (!owner || !owner->work->machine.pending) return NULL;
     TmMachine *fork = &owner->work->machine;
     fork->fifo = m->fifo;
+    TmBranch *first = fork->pending;
+    first->code = tm_compile_in(&fork->query, m->pending->code->home, first->code->source);
+    if (!first->code) return NULL;
     for (TmBranch *b = m->pending->next; b; b = b->next) {
         TmBranch *next = clone_branch(fork, fork->pending);
         Atom *owned = atom_deep_copy(&fork->query.arena, b->code->source);
         if (!next || !owned) return NULL;
-        next->code = tm_compile(&fork->query, owned);
+        next->code = tm_compile_in(&fork->query, b->code->home, owned);
         if (!next->code) return NULL;
         fork->pending_tail->next = next;
         fork->pending_tail = next;

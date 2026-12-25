@@ -1,4 +1,4 @@
-!(import! &self relay_recall)
+!(import! &self recall)
 !(recall:syntax (quote (fn x (P x))) (quote (fn y (P y))))
 !(recall:syntax (quote (fn x (P x))) (quote (fn y (Q y))))
 !(recall:syntax (quote (fn x (fn y (P x)))) (quote (fn x (fn y (P y)))))

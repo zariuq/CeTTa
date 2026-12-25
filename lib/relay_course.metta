@@ -1,4 +1,4 @@
-!(import! &self relay_identity)
+!(import! &self identity (cong trans))
 
 ; Complete induction on Nat. The history before n stores one result
 ; at each earlier argument. A call has to say which result it wants

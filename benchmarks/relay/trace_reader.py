@@ -27,7 +27,8 @@ def workload(d, count):
         w = tuple(views[i] for i in row)
         answers.append((("StillOpen" if w in b else "Delivered") if w in a else
                         ("Missing" if w in b else "OutsideModels")))
-    common = f"""!(import! &self relay_watch)
+    common = f"""!(import! &self set)
+!(import! &self watch)
 !(bind! &scene {term(MODELS)})
 !(bind! &depth {d})
 !(bind! &logs {term(inputs)})

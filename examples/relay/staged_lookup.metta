@@ -1,7 +1,10 @@
 ; Select an entry in two ways. The index is a number and a witness
 ; for this length; False is the value at position one, not a refusal.
-!(import! &self relay_vector_index)
-!(import! &self relay_stage)
+!(import! &self vector-index (at-tuple at-vector exclude-length first-index
+                              next-index run-stage-vector stage-vector
+                              transport-tuple))
+!(import! &self stage)
+!(import! &self vectors (Cons end Nil))
 !(Ref at-vector Bool (succ (succ zero))
    (Cons Bool (succ zero) True (Cons Bool zero False (Nil Bool)))
    (Pair (succ zero) end))

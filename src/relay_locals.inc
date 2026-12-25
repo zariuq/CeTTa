@@ -39,7 +39,12 @@ static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *
             if (slot) left = *slot;
             pair.opened = true;
         }
-        if ((pair.opened || !atom_has_vars(left)) && atom_eq(left, right)) continue;
+        bool closed = !atom_has_vars(left);
+        if ((pair.opened || closed) && atom_eq(left, right)) continue;
+        if (closed && !atom_has_vars(right)) {
+            result = 0;
+            break;
+        }
         if (left->kind == ATOM_VAR || right->kind == ATOM_VAR) {
             open = true;
             continue;
@@ -48,7 +53,8 @@ static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *
             result = 0;
             break;
         }
-        const AbtSignatureEntry *entry = right->expr.len && right->expr.elems[0]->kind == ATOM_SYMBOL ?
+        const AbtSignatureEntry *entry = atom_may_mention_binder(right) && right->expr.len &&
+            right->expr.elems[0]->kind == ATOM_SYMBOL ?
             abt_signature_lookup(&m->program->binders, atom_symbol_current_id(right->expr.elems[0]),
                                  (uint32_t)(right->expr.len - 1)) : NULL;
         for (CettaExprIndex i = 0; result == 1 && i < left->expr.len; ++i)

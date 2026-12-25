@@ -70,7 +70,7 @@ def encode(rows):
 
 def experiments(r):
     panel = list(cases())
-    setup = """!(import! &self relay_waves)
+    setup = """!(import! &self wave)
 (= (verdict $xs $ys)
     (let $t (wave:cover $xs $ys)
        (if (wave:replay $xs $ys $t) (car-atom $t) Invalid)))
@@ -90,7 +90,7 @@ def replay(r):
             "(Covers (0))", "True", "True", "False", "(Covers (0 0))", "(Covers (0))",
             "(Separates 0 (Test apply ((Lam (idx 0))) () ()))", args=("--quiet",))
     r.check("""
-!(import! &self relay_waves)
+!(import! &self wave)
 !(bind! &u (quote ((Action a ((A)) ((B)) ((C))))))
 !(bind! &v (quote ((Action a ((A) (B)) () ((B) (C))))))
 !(wave:replay &u &v (quote (Covers (0))))
@@ -122,8 +122,8 @@ def projected(r):
     p = ("spend", 0, 0, 1)
     complete = emit(("choose", ("look", 0, p, p), p))
     r.check(SETUP + f"""
-!(import! &self relay_waves)
-!(import! &self relay_path_frontier)
+!(import! &self wave)
+!(import! &self frontier)
 !(bind! &ask (station (quote {complete}) (quote {options(("pass", "veto"))})))
 !(bind! &xs (wave:outcomes (session:compile lab &ask)))
 !(bind! &ys (wave:outcomes (frontier:compile lab &ask)))

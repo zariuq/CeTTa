@@ -2640,6 +2640,9 @@ typedef struct {
     /* Bindings of names spelled as a generated space name, &space(...): while
        there are none, no generated number can be a name in use. */
     uint32_t space_spelled_len;
+    /* Whether a name beginning with `&`, or a structural name, was bound to
+       a value other than a space. */
+    bool binds_values;
     RegistryEntry inline_entries[16];
     NameKeyTable *name_keys;
     RegisteredSymbols *text_keys; /* lazy, registry-owned namespace */

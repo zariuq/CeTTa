@@ -299,6 +299,9 @@
 (: __cetta_lib_parser_parse_file (-> %Undefined% String Atom))
 (: __cetta_lib_parser_info (-> %Undefined% Atom))
 (: langdef:parser-parse-text (-> %Undefined% %Undefined% Atom))
+(: ParserSharedV1 (-> Atom Atom Atom Atom))
+(: __cetta_lib_parser_parse_text_shared (-> %Undefined% String %Undefined% %Undefined% Atom))
+(: langdef:parser-parse-text-shared (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_parser_parse_text_forest (-> %Undefined% String %Undefined% Atom))
 (: langdef:parser-parse-text-forest (-> %Undefined% %Undefined% %Undefined% Atom))
 (: ParserSelectionV1 (-> Atom Atom))
@@ -313,6 +316,15 @@
 (= (langdef:parser-parse-text $handle $text)
    (function
      (chain (eval (__cetta_lib_parser_parse_text $handle $text))
+       $result (return $result)){$result}))
+; The trees of a text by the parts that they share, (ParserSharedV1 RESULT PARTS MORE). A part is a piece of the text that has
+; several trees and a category, no list, whose name begins with one of NAMES, a tuple of strings. In a tree there is the token
+; (LbnfAstTokenV1 CATEGORY ParserPartV1 K POSITION SPAN K) in its place, and the K-th member of PARTS, counted from 1, has its
+; trees. What stands in a part has a larger number. Of the text and of each part at most COUNT trees are made; MORE tells
+; whether others are left out. So a text with very many trees costs no more than its parts.
+(= (langdef:parser-parse-text-shared $handle $text $names $count)
+   (function
+     (chain (eval (__cetta_lib_parser_parse_text_shared $handle $text $names $count))
        $result (return $result)){$result}))
 ; Retain the existing complete packed forest alongside the ordinary result.
 ; This is evidence generation, not the separate GLL/GLR agreement audit.

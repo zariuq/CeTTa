@@ -1,8 +1,9 @@
-!(import! &self relay_sets)
+!(import! &self set)
+!(import-as! &self megalodon mg)
+!(import! &self tcalc)
+!(import-as! &self evidence ev)
 ; A source name can be an alias. Look up the declaration, including
 ; its checked proposition identity, before asking for a theorem.
-!(import! &self megalodon)
-!(import! &self tcalc)
 
 (= (hotg:id $t $alias)
    (case (mg:lookup $t $alias)

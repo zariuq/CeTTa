@@ -17,14 +17,14 @@ class MetamathServiceTests(unittest.TestCase):
 
     def test_wrong_document_and_wrong_authority(self):
         with Engine(language="relay") as engine:
-            engine.import_("relay_metamath")
+            engine.import_("metamath")
 
             def answer(key):
                 return Symbol("CheckedBy"), "verifier", "other", (Symbol("Verified"), 10)
 
             handle = engine.register_callback("host:check", Callback(answer, 1))
             for name, key in [("verifier", "input"), ("unrelated", "other")]:
-                self.assertEqual(engine.call("mm:verified", handle, name, key).to_python(),
+                self.assertEqual(engine.call("metamath:verified", handle, name, key).to_python(),
                                  [(Symbol("Unresolved"), key, Symbol("WrongReceipt"))])
 
 

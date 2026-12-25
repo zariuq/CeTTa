@@ -1,0 +1,21 @@
+; One module, whatever it is called here: its names are equal, and its
+; facts are there once, by whichever way and however often it is reached.
+!(import! &self shapes)
+!(import-as! &self shapes s)
+!(import! &self shapes)
+!(== shapes:Unit s:Unit)
+!(s:area shapes:Unit)
+!(let s:Unit shapes:Unit matched)
+!(case shapes:Unit ((s:Unit same) ($_ other)))
+!(shapes:twice (s:square 3))
+!(map-atom (3 4) $n (s:area-of $n))
+!(import! &self north)
+!(import-as! &self south so)
+!(import-as! &self visits v)
+!(so:seen)
+!(== (north:seen) (v:here))
+!(match &self (Visited $x) $x)
+; Two equal facts of the program are two.
+(Visited oslo)
+(Visited oslo)
+!(north:seen)

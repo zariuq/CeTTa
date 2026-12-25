@@ -38,7 +38,7 @@ def direct(directory, rows, reader, engine):
         script = path.read_text()
         goal, receipt = engine.replay_saved(program, script, left, right)
         wrong = goal.removesuffix(right + ")") + left + ")"
-        src = f"""!(import! &self relay_theory)
+        src = f"""!(import! &self theory)
 !(bind! &program {json.dumps(program)})
 !(bind! &article (quote {receipt}))
 !(theory:inspect Stamp &program (quote {goal}) &article 1000000 Check)
@@ -54,7 +54,7 @@ def direct(directory, rows, reader, engine):
         require("different theory" in str(exc), exc)
     else:
         raise AssertionError("accepted the wrong compiled premise")
-    reader.check(f"""!(import! &self relay_theory)
+    reader.check(f"""!(import! &self theory)
 !(theory:inspect Stamp {json.dumps(other)} (quote {goal}) (quote {receipt}) 1000000 Check)""",
                  "(Rejected article)", args=("--quiet",))
     print("477_1426 finite carriers only:", left, "=", right)
@@ -63,7 +63,7 @@ def direct(directory, rows, reader, engine):
 
 
 def quotients(directory, rows, engine, binary):
-    # Run the snapshot's checker in its own language, PeTTa. Match all
+    # Reuse the snapshot's checker in its own PeTTa syntax. Match all
     # queries against one immutable certificate, not a second solver run.
     libraries = "\n".join((directory / (name + ".metta")).read_text() for name in
                           ("trs_model", "ordered_completion_cert", "quotient_cardinality", "stamp_joint"))
@@ -107,8 +107,9 @@ def finite(directory, row, reader, iv):
     cells = " ".join(str(m[i, j]) for i in range(n) for j in range(n))
     # Relay parses the original problem and evaluates the exported table
     # at every assignment. Reorder columns to match Relay's declarations.
-    src = f"""!(import! &self relay_cnf)
-!(import! &self relay_model)
+    src = f"""!(import! &self cnf)
+!(import-as! &self lib_tptp tptp)
+!(import-as! &self finite-model fm)
 !(bind! &parser (tptp:open-reader strict))
 !(bind! &source (cnf:problem &parser {json.dumps(row["cnf_raw"])}))
 !(bind! &table (let (Problem (Signature $fs $ps) $roots) &source

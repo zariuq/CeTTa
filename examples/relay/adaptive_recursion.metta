@@ -1,8 +1,9 @@
 ; A setup price of six logical calls. Two small requests meet the
 ; threshold. The third prepares the method. At zero, use the cheaper
 ; source again without throwing away the prepared method.
-!(import! &self relay)
-!(import! &self relay_equation_demand)
+!(import! &self relay (reverse))
+!(import! &self demand)
+!(import-as! &self equations eqs)
 !(bind! &doc (quote (Source
     (Record (: rec.double (Pi n Nat (Pi m Nat Nat))))
     (Record (= (rec.double zero $i) (succ $i)))

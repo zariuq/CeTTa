@@ -1,4 +1,10 @@
-!(import! &self relay_readiness)
+!(import! &self readiness (preferReady prepared-correct preparedChoice
+                           readiness))
+!(import! &self direction (Right))
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor chainProgram Choose Program Return))
+!(import! &self consult)
+!(import! &self adaptive)
 
 ; Two reports are ready. Which will still be ready if the caller
 ; attaches a follow-up that requests confirmation for nonzero reports?

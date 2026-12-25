@@ -1,8 +1,12 @@
 ; The tagged compact reader distinguishes names and variables before
 ; any lowering. Give each clause its own variable environment. The
 ; function/predicate alphabet is disjoint from instruction names.
-!(import! &self lib_tptp)
-!(import! &self relay_saturation)
+!(import-as! &self lib_tptp tptp)
+!(import-as! &self saturation gc)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
 
 (= (cnf:variables $e $acc)
   (if (cl:sequence $e)

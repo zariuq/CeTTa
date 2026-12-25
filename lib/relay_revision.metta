@@ -2,8 +2,9 @@
 ; one derivation, not a sum of the possible proofs of that derivation.
 ; Revision assumes additivity for disjoint bases in a common chart.
 ; This does not infer a statistical independence relation.
-!(import! &self relay_evidence)
-!(import! &self relay_probability)
+!(import-as! &self evidence ev)
+!(import-as! &self probability dm)
+!(import! &self relay (answers reverse))
 
 (= (rev:distinct $a $b)
    (foldl-atom $a True $ok $x (and $ok (not (ev:has $b $x)))))

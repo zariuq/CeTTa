@@ -116,8 +116,7 @@ def dedukti():
     syntax = (ROOT / "langdef/dedukti/DkSyntax.module").read_text()
     forms = read_forms((ROOT / "lib/dk_source.metta").read_text())
     output = ["; Generated from the Dedukti syntax and dk_source.metta by tools/relay_proof_ports.py.",
-              "!(import! &self lib_module)", "!(import! &self tcalc)",
-              "!(import! &self relay_language_reader)",
+              "!(import! &self tcalc)", "!(import! &self reader)", "!(import! &self langdef)",
               "(= (dk:source-parser) (reader:compile \"dk\" \"Dedukti\" \"DkFile\" "
               + json.dumps(syntax, ensure_ascii=False) + "))"]
     for form in forms:

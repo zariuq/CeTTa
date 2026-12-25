@@ -6,7 +6,12 @@ from statistics import median
 
 from normalize import measure
 
-SOURCE = """!(import! &self relay_stream_view)
+SOURCE = """!(import! &self relay (reverse))
+!(import! &self nat)
+!(import! &self stream)
+!(import! &self stream (Stream Unfold))
+!(import! &self set)
+!(import-as! &self stream-view stream)
 
 (= (bench:single $x) (set:pair $x $x))
 (= (bench:cell $label $rest)
@@ -107,7 +112,7 @@ def main():
             for repeat in range(args.repeat):
                 for route in routes[::1 if repeat % 2 == 0 else -1]:
                     samples[route].append(measure(binary, program(route, a, b, d),
-                                                  f"[()]\n[{expected}]\n"))
+                                                  "[()]\n"*6 + f"[{expected}]\n"))
             for route, data in samples.items():
                 print(d, label, route, *(median(xs) for xs in zip(*data)), flush=True)
 

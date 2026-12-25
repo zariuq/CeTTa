@@ -80,10 +80,11 @@ def main():
         for gate in reversed(gates):
             value = "pass" if gate else "veto"
             seq = f"(cons (Pi s Nat Vote) (fn s {value}) {seq})"
-        result = "pass" if all(gates) else "veto"
+        result = "policy::pass" if all(gates) else "policy::veto"
         explanation = "Allowed" if all(gates) else f"(Blocked {gates.index(False) + 1})"
-        r.check(f"!(import! &self relay_gates) !(Ref decide Nat zero {seq}) "
-                f"!(policy:review Nat zero (quote {seq}))", "()", result, explanation)
+        r.check("!(import! &self lists (cons nil)) !(import! &self policy) "
+                "!(import! &self policy (decide pass veto Vote)) "
+                f"!(Ref decide Nat zero {seq}) !(policy:review Nat zero (quote {seq}))", "()", "()", "()", result, explanation)
     print("PASS 64 decisions in each of PeTTa, HE-DTT and Relay; "
           "shared and independent replies; three HE-DTT premise checks; 64 checked Relay votes and earliest explanations")
 

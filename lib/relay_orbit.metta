@@ -1,8 +1,10 @@
 ; Infinite program models. The carrier has points a+d*k (k a natural).
 ; A proposed step sends index k to 1+m*k. With d,m positive, it misses
 ; the root and is injective. The actual orbit need not exhaust the carrier.
-!(import! &self relay_relations)
-!(import! &self relay_conversion)
+!(import! &self relation)
+!(import-as! &self conversion conv)
+!(import! &self relay (reverse))
+!(import! &self set)
 
 ; Symbolic evaluation of one scoped, pure integer expression.
 ; (Line c s) means c + k*s for every k >= 0. No user operation is invoked.

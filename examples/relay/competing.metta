@@ -1,7 +1,7 @@
 ; One scoped communication rule, two senders, two strategies.
 ; Both proposals are inspected before one of them wins. Replaying the
 ; winner and using the other proposal are two different refusals.
-!(import! &self relay)
+!(import! &self relay (choose-transition))
 !(bind! &hall (world:new (quote ((Par (bag (Get red (x. (Done x))) (Send red y) (Send red t) z))))))
 !(bind! &rule (world:grant &hall (quote (Transform (
   (step one) (native-binder lam)

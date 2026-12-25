@@ -1,5 +1,5 @@
 ; A single question can ask for proof from the roots or evaluation in a table.
-!(import! &self relay_model_reading)
+!(import-as! &self model-reading reading)
 !(bind! &s (quote (Signature ((a 0)) ((p 1) (q 1)))))
 !(bind! &r (quote (((Pos (p a))) ((Neg (p $x)) (Pos (q $x))))))
 !(bind! &q (reading:ask v1 &s &r () Entails (quote (Pos (q a)))))

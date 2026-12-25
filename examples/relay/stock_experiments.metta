@@ -1,5 +1,5 @@
 ; Two accounts use the same observations. Which could replace which?
-!(import! &self relay_stocks)
+!(import! &self stock)
 (= (paired) (Either (Both (Given A) (Given B)) (Both (Given C) (Given D))))
 (= (crossed) (Either (Both (Given A) (Given C)) (Both (Given B) (Given D))))
 !(stock:replay (paired) (crossed) (Withdraw ()))

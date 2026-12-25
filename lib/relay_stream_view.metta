@@ -1,8 +1,12 @@
 ; Two observations of a stream of naturals. A window is all a
 ; depth-d membership experiment can see of the labelled hyperset
 ; s = {<head, tail>}. It is not a prefix of unmodified answers.
-!(import! &self relay_perspectives)
-!(import! &self relay_stream_graph)
+!(import! &self set)
+!(import! &self relay (reverse))
+!(import! &self nat)
+!(import! &self stream)
+!(import! &self stream (Stream))
+!(import! &self relation)
 
 (= (stream:window $s $d)
    (if (set:nat $d)

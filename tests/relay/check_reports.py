@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from check_adaptive import entry, nat, table, ROWS
+from check_adaptive import LEFT, RIGHT, ROWS, entry, nat, table
 
 
 DEMO = Path(__file__).resolve().parents[2] / "examples/relay/report.metta"
@@ -19,7 +19,7 @@ def opening():
 def reports(r):
     prefix = opening()
     approved = lambda who: f"(Committed ((Agree {who})))"
-    pre = ["()"]*6 + ["(Result (succ zero))"] + ["()"]*9 + [
+    pre = ["()"]*10 + ["(Result (succ zero))"] + ["()"]*9 + [
         approved("central"), approved("west"), "no-match"]
     # Recompute the public reference from the actual source bytes.
     raw = r.execute(prefix + """
@@ -110,10 +110,18 @@ def reports(r):
 !(let (StudyReport $rs $p $n $f $es $gs) &paper
    (report:prepare &m (quote (StudyReport $rs $p 1 $f $es $gs)) Derive))
 !(let (StudyReport $rs $p $n $f $es $gs) &paper
-   (report:prepare &m (quote (StudyReport $rs $p $n (fn l (fn r Right)) $es $gs)) &basis))
+   (report:prepare &m (quote (StudyReport $rs $p $n (fn l (fn r direction::Right)) $es $gs)) &basis))
     """, *pre, "(NotCertified type-mismatch)", "(NotCertified type-mismatch)",
-            "NoCoverageWitness", "(NotReplayed (DifferentChoice 1 Left Right))")
-    r.check("""!(import! &self relay_report)
+            "NoCoverageWitness", f"(NotReplayed (DifferentChoice 1 {LEFT} {RIGHT}))")
+    r.check("""!(import! &self lists (nil))
+!(import-as! &self mathematics math)
+!(import! &self policy (Vote))
+!(import! &self adaptive)
+!(import! &self readiness (preferReady))
+!(import! &self diagnose)
+!(import! &self diagnose (bright ReadingBit))
+!(import! &self report)
+!(import! &self report (Finding))
 !(bind! &m (math:freeze))
 !(bind! &rows (quote ((0))))
 !(bind! &p (diagnose:program (quote (Probe 0 (Identified 0) (Identified 0)))))
@@ -124,7 +132,7 @@ def reports(r):
 !(adaptive:audit &m &p &es &rank)
 !(case (diagnose:verify &m &rows &p 1) (((Verified $claims) Covered) ($bad $bad)))
 !(report:prepare &m &paper Derive)""",
-            *["()"]*7, "(Replayed zero)", "Covered", "(NotPredicted zero)")
+            *["()"]*15, "(Replayed zero)", "Covered", "(NotPredicted zero)")
 
     r.check(prefix + """
 !(report:panel &m &paper &basis ((To central &central) (To west &west)))
@@ -148,7 +156,14 @@ def reports(r):
     # The second sensor may disagree with every model. Both possible
     # responses have the right type and lead to the same reported index.
     matrix = table(["00", "11"])
-    sample = f"""!(import! &self relay_report)
+    sample = f"""!(import! &self direction (Left))
+!(import! &self lists (nil))
+!(import-as! &self mathematics math)
+!(import! &self policy (Vote))
+!(import! &self diagnose)
+!(import! &self diagnose (bright dark ReadingBit))
+!(import! &self report)
+!(import! &self report (Finding))
         !(bind! &m (math:freeze))
         !(bind! &rows (quote {matrix}))
         !(bind! &p (diagnose:program (quote
@@ -161,7 +176,7 @@ def reports(r):
             (case (report:prepare &m $paper $method)
               (((Reviewed (Edition $s $x $v) $claim) (Accepted $v)) ($bad $bad)))))
     """
-    want = ["()"]*5
+    want = ["()"]*12
     for a in range(2):
         for b in range(2):
             events = f"({entry(0, 0, a, 'north')} {entry(1, 1, b, 'north')})"
@@ -174,6 +189,7 @@ def reports(r):
     # An unvisited row has changed while the actual path is identical.
     swapped = table([ROWS[0], ROWS[1], ROWS[3], ROWS[2]])
     r.check(prefix + f"""
+        !(import! &self report (Certification))
         !(let* (((CandidateProof $e) &basis)
                 ($xs (report:catalog &rows)) ($p &source))
            (add-atom &self (quote (: covered (Opaque (Certification $xs $p (succ (succ zero))) $e)))))
@@ -186,5 +202,5 @@ def reports(r):
         !(let (StudyReport $rs $p $n $f $es $gs) &paper
            (report:prepare &edition2 (quote (StudyReport {swapped} $p $n $f $es $gs)) Derive))
         !(propose &issue)
-    """, *pre, "()", "()", "()", "(Accepted (succ zero))", "(NotCertified type-mismatch)",
+    """, *pre, *["()"]*4, "(Accepted (succ zero))", "(NotCertified type-mismatch)",
             "NoCoverageWitness", "changed-theory")

@@ -1,7 +1,9 @@
 ; Keep the inductive declaration exactly the same. Change only
 ; the projection that computes its recursive index.
-!(import! &self relay_binary_depth)
-!(import! &self relay_formation)
+!(import! &self depth (Depth half halve halves small-one))
+!(import! &self formation)
+!(import! &self family)
+!(import! &self nat)
 !(bind! &rows (formation:source (quote (halves half Depth))))
 (= (project-module (Declarations $pair (: $name (Definition $type $fn)) $family) $choice)
    (let $body (case $choice
@@ -32,7 +34,6 @@
 
 ; The same proof is also a question in the authored rules. A
 ; successful answer carries an article that can be checked again.
-!(import! &self relay_family)
 !(bind! &selected (quote (halves half Depth)))
 !(bind! &short (quote (halve (succ zero) zero small-one)))
 !(bind! &one (quote (Depth (succ (succ (succ zero))) (succ zero))))

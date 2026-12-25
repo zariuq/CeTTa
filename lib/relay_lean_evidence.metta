@@ -1,4 +1,3 @@
-!(import! &self lib_lean)
 
 ; Keep the exact request and the mathematical judgment distinct. The
 ; hashes identify documents for inspection; they do not prove anything.

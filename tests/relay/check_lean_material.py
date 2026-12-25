@@ -147,7 +147,7 @@ def symbolic_classes(engine):
 def relation_pictures(engine):
     from check_ambient import term
 
-    engine.import_("relay_relations")
+    engine.import_("relation")
     rng = random.Random(6754)
     for count in range(24):
         pairs = [[rng.randrange(6), rng.randrange(6)] for _ in range(count)]
@@ -180,7 +180,8 @@ def relation_pictures(engine):
 
 
 def stream_pictures(engine):
-    engine.import_("relay_stream_view")
+    engine.eval("(import! &self stream (Unfold))")
+    engine.eval("(import-as! &self stream-view stream)")
     # The source of the expected labels is arithmetic on the seed,
     # independent of the window cells or the computed projection.
     for seed in range(6):
@@ -215,7 +216,7 @@ def main():
     parser.add_argument("--lean-option", action="append", default=[])
     args = parser.parse_args()
     with Engine(language="relay") as engine:
-        engine.import_("relay_compact")
+        engine.import_("set")
         cases = [*corpus(engine), *views(engine), *class_queries(engine), *symbolic_classes(engine),
                  *relation_pictures(engine), *stream_pictures(engine)]
     data = "".join(json.dumps(q) + "\n" for q, _ in cases)

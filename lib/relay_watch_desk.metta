@@ -1,8 +1,8 @@
 ; The watch's report is local to the selected models. A desk asks in
 ; its own vocabulary whether to investigate a missing job. Neg is the
 ; negated query. A refutation is evidence for review, not for resending.
-!(import! &self relay_prover)
-!(import! &self relay_evidence)
+!(import-as! &self superposition sp)
+!(import-as! &self evidence ev)
 
 (= (watch:order $owner)
    (quote ((Review 2) (Wire 1) (Local 1) ($owner 0) (Missing 0) (Delivered 0))))
@@ -65,7 +65,6 @@
 
 ; The same binder can name a single estimate or a fresh draw at
 ; every use. The two projections must be read from ONE actual offer.
-!(import! &self relay_language)
 (= (desk:language)
    (quote (Language Estimates
      ((Binders Terms (AbtSignatures

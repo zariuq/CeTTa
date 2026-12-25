@@ -530,7 +530,7 @@ static Atom *elaborate(Typing *c, Atom *term) {
      * parameter. Open those binders in lexical order, exactly as
      * application does. This gives no typing privilege to Closure:
      * the resulting term still has to check at the requested type. */
-    if (form(term, "Closure", 2)) {
+    if (form(term, "Closure", 2) || form(term, "Closure", 3)) {
         Atom *env = arg(term, 1), *body = arg(term, 2);
         if (env->kind != ATOM_EXPR || !env->expr.len || !is(arg(env, 0), "Env") ||
             env->expr.len >= UINT32_MAX) return reject(c, "malformed-closure");
@@ -600,74 +600,106 @@ static bool admit_math(Typing *c, const RelayDeclaration *d) {
     return true;
 }
 
+/* What the declarations of one text were admitted as, after those of the
+ * texts BEFORE it. Families, constants and steps include theirs. */
 struct RelayAdmission {
+    struct RelayAdmission *before;
     Arena retained;
     Family *families;
     Defined *constants;
     uint64_t steps;
+    _Atomic size_t refs;
 };
 
-void relay_admission_free(struct RelayAdmission *a) {
-    if (!a) return;
-    arena_free(&a->retained);
-    free(a);
+static struct RelayAdmission *relay_admission_retain(struct RelayAdmission *a) {
+    if (a) atomic_fetch_add_explicit(&a->refs, 1, memory_order_relaxed);
+    return a;
 }
 
-/* No answer or live capability is memoized. The theory token owns the
- * declarations and binding signature together. Only the elaborated
- * telescopes, field plans and annotated definitions survive. */
-static bool establish(Typing *c, TmProgram *program) {
-    struct RelayAdmission *saved =
-        atomic_load_explicit(&program->math_admission, memory_order_acquire);
-    if (saved && !eval_native_interrupted() &&
-        (!c->episode->budget_limited || c->episode->budget_remaining >= saved->steps)) {
-        if (!cetta_eval_episode_step(c->episode, saved->steps)) {
-            stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
-            return false;
-        }
-        c->families = saved->families;
-        c->constants = saved->constants;
-        c->result.steps = saved->steps;
-        return true;
+void relay_admission_release(struct RelayAdmission *a) {
+    while (a && atomic_fetch_sub_explicit(&a->refs, 1, memory_order_acq_rel) == 1) {
+        struct RelayAdmission *before = a->before;
+        arena_free(&a->retained);
+        free(a);
+        a = before;
     }
+}
 
-    /* If the budget cannot cover the declaration pass, do the original
-     * work so the exact interrupted prefix has the same cost and status.
-     * The tiny built-in basis on its own does not warrant a second arena. */
-    const RelayDeclaration *first = program->math_declarations;
-    struct RelayAdmission *fresh = NULL;
-    if (!saved && first && first->next) {
-        fresh = calloc(1, sizeof *fresh);
-        if (fresh && !arena_try_init_detached(&fresh->retained)) {
-            free(fresh);
-            fresh = NULL;
-        }
-    }
-    c->retained = fresh ? &fresh->retained : c->arena;
-    for (const RelayDeclaration *d = first; d; d = d->next) {
-        ArenaMark boundary = arena_mark(c->arena);
-        bool ok = admit_math(c, d) && !c->result.reason && !tm_capacity_failed();
-        if (fresh) arena_reset(c->arena, boundary);
-        if (ok) continue;
-        c->result.declaration = d->name;
-        relay_admission_free(fresh);
-        if (!c->result.reason) {
-            cetta_eval_completion_record(&c->episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
-            stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
-        }
+/* Take up an admission where this one stands, at its original cost. If the
+ * budget cannot cover it, do the original work instead, so the exact
+ * interrupted prefix has the same cost and status. */
+static bool resume(Typing *c, const struct RelayAdmission *saved) {
+    if (!saved || eval_native_interrupted()) return false;
+    uint64_t steps = saved->steps - c->result.steps;
+    if (c->episode->budget_limited && c->episode->budget_remaining < steps) return false;
+    if (!cetta_eval_episode_step(c->episode, steps)) {
+        stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
         return false;
     }
-    if (!fresh) return true;
-    fresh->families = c->families;
-    fresh->constants = c->constants;
-    fresh->steps = c->result.steps;
-    if (!atomic_compare_exchange_strong_explicit(&program->math_admission, &saved, fresh,
-            memory_order_acq_rel, memory_order_acquire)) {
-        c->families = saved->families;
-        c->constants = saved->constants;
-        relay_admission_free(fresh);
+    c->families = saved->families;
+    c->constants = saved->constants;
+    c->result.steps = saved->steps;
+    return true;
+}
+
+/* No answer or live capability is memoized. Only the elaborated
+ * telescopes, field plans and annotated definitions survive. */
+static struct RelayAdmission *admit_text(Typing *c, const TmText *text,
+                                         struct RelayAdmission *before) {
+    if (c->result.reason) return NULL;
+    struct RelayAdmission *fresh = calloc(1, sizeof *fresh);
+    if (fresh && !arena_try_init_detached(&fresh->retained)) {
+        free(fresh);
+        fresh = NULL;
     }
-    c->retained = NULL;
+    if (fresh) {
+        arena_set_block_growth(&fresh->retained, 1024);
+        atomic_init(&fresh->refs, 1);
+        fresh->before = relay_admission_retain(before);
+        c->retained = &fresh->retained;
+        for (const RelayDeclaration *d = text->math_declarations; d; d = d->next) {
+            ArenaMark boundary = arena_mark(c->arena);
+            bool ok = admit_math(c, d) && !c->result.reason && !tm_capacity_failed();
+            arena_reset(c->arena, boundary);
+            if (ok) continue;
+            c->result.declaration = d->name;
+            relay_admission_release(fresh);
+            fresh = NULL;
+            break;
+        }
+        c->retained = NULL;
+    }
+    if (fresh) {
+        fresh->families = c->families;
+        fresh->constants = c->constants;
+        fresh->steps = c->result.steps;
+    } else if (!c->result.reason) {
+        cetta_eval_completion_record(&c->episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
+        stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
+    }
+    return fresh;
+}
+
+/* The declarations of a text are admitted once after those of the same
+ * earlier texts. The program retains what its judgments may refer to. */
+static bool establish(Typing *c, TmProgram *program) {
+    if (resume(c, program->admission)) return true;
+    struct RelayAdmission *last = NULL;
+    for (uint32_t i = 0; i < program->text_count; ++i) {
+        TmText *text = program->texts[i];
+        if (!text->math_declarations) continue;
+        if (!text->admission || text->admission->before != last || !resume(c, text->admission)) {
+            struct RelayAdmission *fresh = admit_text(c, text, last);
+            if (!fresh) return false;
+            relay_admission_release(text->admission);
+            text->admission = fresh;
+        }
+        last = text->admission;
+    }
+    if (!last) return true;
+    if (!program->admission) program->admission = relay_admission_retain(last);
+    c->families = program->admission->families;
+    c->constants = program->admission->constants;
     return true;
 }
 

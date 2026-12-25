@@ -1,4 +1,4 @@
-!(import! &self relay_inference)
+!(import-as! &self inference il)
 
 ; A closed natural fragment. The receiver supplies the rule inventory;
 ; the sender supplies only the claim and the derivation. No rule takes a

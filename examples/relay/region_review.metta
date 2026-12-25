@@ -1,7 +1,7 @@
 ; One method, two independent observations. Neither reader compiles a
 ; comparison image. A question holds closed scoped equations, the caller's
 ; intended function and the actual register plan, never the expected result.
-!(import! &self relay_conversion)
+!(import-as! &self conversion conv)
 !(bind! &theory (quote (Source
     (Record (= (reading $x) (+ $x 3)))
     (Record (= (sum-observations $n $total)

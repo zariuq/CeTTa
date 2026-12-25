@@ -1,4 +1,4 @@
-!(import! &self relay_math)
+!(import-as! &self mathematics math)
 
 ; An instance is a fresh, checked mathematical module. Raising the
 ; declared sorts is a source transformation, not a new conversion.

@@ -46,8 +46,8 @@ leaves two interpretations of the policy with different answers.
 Scope and assumptions
 ---------------------
 
-The libraries use ordinary Relay terms. Import relay_support for the
-mixed route, relay_observed_evidence for proof generation, relay_period
+The libraries use ordinary Relay terms. Import why for the mixed route,
+observed-evidence as obs-proof for proof generation, and period as wave
 for stream observations. An executable example is a client of these
 libraries, not a file from which the libraries read their constants.
 The predicates and selection policy can be ordinary user code.
@@ -65,11 +65,12 @@ pure terminating callbacks. The code checks the returned answers, not
 termination or purity of arbitrary MeTTa code. Reissue the revision
 after any change, including replacing an occurrence by the same text.
 
+    !(include "examples/relay/observations/plan_world.metta")
+    !(import-as! &self finite-memory mem)
     !(bind! &safe (mem:question v1 (plans) (quote (Consented))))
     !(bind! &image (mem:propose &safe))
     !(mem:replay &safe &image)
 
-Run these forms after loading plan_world.metta and relay_observation.
 Discovery grows a least closed list of reachable readings, with small
 representatives. obs:bounded limits states, not CPU or memory; TooMany
 makes no infinitude claim. keep and forget are conveniences over
@@ -118,14 +119,32 @@ The common model reader
 
     (observe:ask REV SIG ROOTS EXTRA KIND LITERAL)
     (observe:replay QUESTION PACKET PROOF-BUDGET)
+    (observe:refute QUESTION ROUNDS)
+    (observe:reduce QUESTION ROUNDS)
 
 The reader compares the whole closed request, not the answer tag.
 Entails takes only ROOTS. In names a particular complete table. For
 SomeFinite, a Witness is checked for both lawfulness and the requested
 literal. A Counter under Entails instead requires a lawful table where
 the literal is false; it does not prove the opposite literal. EXTRA
-restricts the model, never a proof from the roots. A normal-form answer
-requires more than seeing two syntactically different reducts.
+restricts the model, never a proof from the roots.
+
+observe:refute searches for evidence that no finite model has the literal.
+The evidence is a derivation. One of its steps fails in some infinite
+models: from F[x := G] = x it concludes G[x := F] = x. F and G are terms,
+and their other variables are parameters. On finitely many elements a map
+with a left inverse has the same inverse on the right. This is about a map
+from one set to itself. Where the rules speak about several sorts of things,
+F must send the sort of x to itself. Terms carry no sorts, so the reader
+cannot check that. Some statements hold in every finite model and have no
+such derivation, so Undetermined settles nothing.
+
+observe:reduce answers (Normal UnitKBO) questions: what holds in the model
+whose elements are the normal forms of the roots. Two different reducts are
+not enough for that. The evidence (Reduced LINES LIVE U V) derives laws
+and gives both normal forms. The reader checks the derivation, that each law
+decreases in the ordering, that the laws prove the roots, and that any two
+laws which meet in one term lead to a common term again.
 
 Exchange example (exchange.metta). For g(f(x)) = x and
 a(b(f(x))) = f(x), let D1 be b(c) != c and D2 be b(a(c)) != c.
@@ -145,12 +164,110 @@ Its list representation respects both laws and every term is congruent
 to its spelling. Thus unequal normal words really are distinct. On a
 finite carrier gf = id implies f is onto. Cancelling f in abf = f gives
 ab = id, so ba = id by finiteness again. This proves impossibility for
-D2 at every finite size. The evidence (InvertOnto 0 1 ROLES) is a small
-schema for these two indexed rules. Normal UnitKBO checks the same
-presentation, arities and recomputed reducts. Neither is a general test
-for arbitrary input theories. The separate STAMP example uses the full
-eleven-element table and three extra equations; its independent Lean
-example also proves the two source terms distinct before compression.
+D2 at every finite size. observe:refute finds this argument itself.
+
+A single law can hide such a pair. With y = x, the law
+(x*y)*((y*y)*(y*y)) = x says D(S(x)) = x, where S(x) is x*x and D(x) is
+x*(x*x). So S(D(c)) = c in every finite model, although it does not follow
+from the law. This is the last question of the example.
+
+The separate STAMP example uses the full eleven-element table and three
+extra equations; its independent Lean example also proves the two source
+terms distinct before compression.
+
+Memories with gaps
+------------------
+
+    (memory:keep RULES SITUATIONS PREFIX ROUNDS)
+    (memory:grow M SITUATIONS ROUNDS)
+    (memory:close M ROUNDS)
+    (memory:states M)    (memory:gaps M)    (memory:chosen M)
+    (memory:equations M) (memory:program M) (memory:read M TERM)
+
+Importing memory adds only names that begin with memory:. Answers print
+them as memory::Keeps and so on; see Modules in relay.txt. RULES is a
+quoted list of equations (= l r). SITUATIONS is a quoted list of closed
+terms that have to stay apart. A constant c may be written (c), as in a
+program. ROUNDS limits each search.
+
+A memory names every situation, and every situation on the way to it. With
+PREFIX s the names are s0, s1 and so on. Completion derives what the rules
+say about these names. A call on names whose value is not a name is a gap:
+the memory is silent there. Two names are equal only if the rules make them
+equal. For consent that can be granted and withdrawn, gaps.metta keeps two
+grants:
+
+    states    s0 s1 s2      never, one grant, two grants
+    gap       (grant s2)    a third grant
+
+memory:equations lists the laws. memory:program makes them a program with
+one equation for each operation: a table of the calls on states, then the
+laws for every situation, then the call itself. So a call has one answer
+even if several laws agree on it. At a gap the value is an expression, and
+the laws still apply to larger terms around it.
+
+A table saves time where the laws need many steps for one call and few calls
+lead out of it. benchmarks/relay/gaps.py walks through the 24 arrangements of
+four things. With all of them named, a step costs half as much as by the laws
+alone. With four of them named nothing is saved. For consent one law answers
+a step, so a table only costs.
+
+memory:close gives a gap one of the states where this keeps all states
+apart. These are choices, not consequences: memory:chosen lists them, and
+other choices may be as good. Every gap is tried with every state.
+
+    (memory:forced M ROUNDS)
+    (memory:least M ROUNDS)
+    (memory:apart? RULES S T PREFIX ROUNDS)
+
+memory:forced explains the gaps. In (memory:Forced CALL MERGES), each
+state in place of CALL makes two states equal, with a derivation. For
+(memory:Open CALL) this was not shown.
+
+memory:least gives a number of gaps that no finite memory for the rules
+can avoid if it keeps these states apart. It counts: if an operation is
+one-to-one in p places and k of the n states are never its result, then
+at most n - k of its n^p calls have an answer. For grants p and k are 1, so
+one gap is needed. For pairs with both components p is 2 and k is 0: three
+states need six gaps among nine pairs, and the share grows with the
+number of states. Both conditions come with derivations. The true minimum
+can be larger. The answer is 0 if ROUNDS are too few to show more. Its
+derivations speak of two constants for each place, which stand for any
+states. The answer names them, and they must be new: neither the rules nor
+a name of the memory may use them.
+
+memory:apart? asks whether a finite memory without gaps can keep S and T
+apart. It answers (memory:Total M), (memory:Same PROOF) if the rules make
+them equal, (memory:Impossible PROOF M), or (memory:Undetermined M).
+Impossible says two things: no finite memory without gaps keeps S and T
+apart, and M keeps them apart with gaps. So they differ, but only in
+infinite models. If no memory was found, M is (memory:Undetermined WHY)
+and the answer says only the first.
+
+    (memory:check RULES M)
+    (memory:check-forced RULES M ANSWER)
+    (memory:check-least RULES M ANSWER)
+    (memory:check-apart RULES S T ANSWER)
+
+These check what somebody else sends. memory:check replays the derivation,
+then decides that the laws prove the rules and give unique normal forms.
+It replies (memory:Keeps STATES GAPS CHOSEN) or (memory:Rejected WHY). An
+answer is accepted only if every part of it is checked. One of another
+form, or with variables outside the rules of a memory, is refused; nothing
+in an answer runs. Pass what you received quoted. receivers.metta in
+tests/relay/observations shows each case.
+
+Two campaigns share no code with the library. check_gaps.py completes random
+rules a second time and expects the same equations, states and gaps, which
+are unique for one ordering. check_finite.py lists every algebra on at most
+three points: no refuted statement may have such a model.
+
+Completion need not end. Two counters whose steps commute are such a case:
+at the edge of the named counts new laws follow without end, and the answer
+is (memory:Undetermined rounds). Rules without a direction that always
+decreases, such as x*y = y*x, are refused with (memory:Undetermined order).
+The mem: operations of finite-memory are for another task: they find the
+smallest memory that answers given tests on one finite model.
 
 A detection basis
 -----------------
@@ -225,7 +342,7 @@ the role, bag (including duplicates), request and evidence.
     open declaration       no entries yet; registering a member succeeds
 
 The first seven are data, round-tripped only with the producing role.
-For example, unit and empty list are written the same way; forgetting
+For example, unit and empty list have the same written value; forgetting
 the role makes this translation non-invertible. Neither is represented
 by empty lanes for a fixed question. why:lanes preserves both derivations
 of opposite signs under common roots, even duplicate proofs; it does not

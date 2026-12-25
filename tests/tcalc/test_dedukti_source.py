@@ -149,7 +149,8 @@ def main():
                 program = tmp / "relay.metta"
                 program.write_text(driver.read_text().replace(
                     "!(import! &self (library dk_source))",
-                    "!(import! &self relay_dedukti)\n" + supplied), encoding="utf-8")
+                    "!(import-as! &self dk_source dk)\n!(import! &self langdef)\n"
+                    "!(import! &self tcalc)\n!(import! &self tcalc (dk:tcalc))\n" + supplied), encoding="utf-8")
             proc = run([args.cetta.resolve(), "--quiet", "--lang", dialect, program], ROOT, env)
             answer = proc.stdout.strip().splitlines()[-1].strip("[]").replace("True", "true").replace("False", "false")
             if answer != "(observations " + " ".join(expected) + ")":

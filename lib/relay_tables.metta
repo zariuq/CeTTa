@@ -1,4 +1,5 @@
-!(import! &self relay_lists)
+!(import! &self lists (cons List nil))
+!(import! &self identity (cong trans))
 
 ; A closed lookup has a default answer and a list of exceptions.
 ; The first matching row wins. Neither a search failure nor a missing

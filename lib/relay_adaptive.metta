@@ -1,6 +1,7 @@
-!(import! &self relay_consultation)
+!(import! &self consult)
+!(import! &self pattern)
+!(import! &self effects (Program))
 
-!(import! &self relay_direction)
 
 ; Sites are ordinals of the actual interactions, including choices.
 ; Neither the source traversal nor an unselected arm contributes one.

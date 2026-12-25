@@ -1,6 +1,8 @@
 ; A scientist proposes a distinguishing experiment. The participant
 ; keeps the offer and can withdraw it until delivery.
-!(import! &self relay_study)
+!(import! &self study)
+!(import! &self study (reported))
+!(import! &self consult)
 
 ; Draw a fair bit once, then keep it. The repeated rows are deliberate.
 (Edge early start read 0 zero)

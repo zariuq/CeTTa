@@ -1,7 +1,8 @@
 ; Compile the complete request tree over a supplied finite response
 ; menu. Each answer stores its own transcript in request order.
-!(import! &self relay_results)
-!(import! &self relay_lists)
+!(import! &self results (AllResults certify-results))
+!(import! &self lists (append cons List nil))
+!(import! &self effects (AskFor Choose Fail Program Return))
 
 (: Exchanges (Definition
   (Pi Q (Sort 0) (Pi R (Pi q Q (Sort 0)) (Sort 0)))

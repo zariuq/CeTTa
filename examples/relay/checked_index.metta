@@ -1,7 +1,7 @@
 ; Compile the same scoped source along two routes. The optional receipt
 ; concerns the three supplied objects, not this run's numerical answers.
-!(import! &self "index_lower.metta")
-!(import! &self relay_conversion)
+!(import-as! &self "index_lower.metta" index)
+!(import-as! &self conversion conv)
 
 !(bind! &guard (fn i (if (< i 0) 0 (if (< i 2) 1 0))))
 !(bind! &method (method:prepare &guard))

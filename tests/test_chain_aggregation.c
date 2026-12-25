@@ -68,9 +68,13 @@ static void random_paths(TermUniverse *universe, Arena *arena, SymbolId head) {
     for (size_t trial = 0u; trial < 8u; trial++) {
         Tuple tuples[RANDOM_LEVELS][TUPLES_PER_LEVEL];
         Atom *patterns[RANDOM_LEVELS];
-        Space space;
+        Space space, linked[2];
         space_init_with_universe(&space, universe);
         space.kind = SPACE_KIND_STACK;
+        for (size_t i = 0u; i < 2u; i++) {
+            space_init_with_universe(&linked[i], universe);
+            assert(space_add_dependency(&space, &linked[i]));
+        }
         for (size_t level = 0u; level < RANDOM_LEVELS; level++) {
             patterns[level] = pattern(arena, head, level);
             for (size_t index = 0u; index < TUPLES_PER_LEVEL; index++) {
@@ -80,7 +84,9 @@ static void random_paths(TermUniverse *universe, Arena *arena, SymbolId head) {
                 if (index + 1u == TUPLES_PER_LEVEL)
                     tuple = tuples[level][0];
                 tuples[level][index] = tuple;
-                add_tuple(&space, arena, head, level, tuple);
+                /* In every other trial some facts are those of linked spaces. */
+                uint32_t at = trial % 2u ? random_word(&state) % 3u : 0u;
+                add_tuple(at ? &linked[at - 1u] : &space, arena, head, level, tuple);
             }
         }
         for (size_t levels = 1u; levels <= RANDOM_LEVELS; levels++) {
@@ -109,7 +115,30 @@ static void random_paths(TermUniverse *universe, Arena *arena, SymbolId head) {
         assert(sentinel.count == 19 && sentinel.sum == 23);
         patterns[3] = original;
         space_free(&space);
+        for (size_t i = 0u; i < 2u; i++)
+            space_free(&linked[i]);
     }
+}
+
+/* The facts that a linked space keeps in a relation count as well. */
+static void linked_relation(TermUniverse *universe, Arena *arena, SymbolId head) {
+    Space space, linked;
+    space_init_with_universe(&space, universe);
+    space_init_with_universe(&linked, universe);
+    __int128 expected = 0;
+    for (int64_t i = 0; i < 6000; i++) {
+        add_tuple(&linked, arena, head, 0u, (Tuple){i, i % 7, 1});
+        expected += i % 7 == 3;
+    }
+    add_tuple(&space, arena, head, 1u, (Tuple){3, 0, 1});
+    assert(space_add_dependency(&space, &linked) && space_dense_facts(&linked));
+    Atom *patterns[] = {pattern(arena, head, 0u), pattern(arena, head, 1u)};
+    Moment actual = {0};
+    assert(space_native_flat_chain_aggregate(&space, patterns, 2u,
+        false, 0u, 0u, &actual.count, &actual.sum));
+    assert(actual.count == expected);
+    space_free(&space);
+    space_free(&linked);
 }
 
 static void large_product(TermUniverse *universe, Arena *arena, SymbolId head) {
@@ -489,6 +518,7 @@ int main(void) {
     term_universe_set_persistent_arena(&universe, &persistent);
     SymbolId head = symbol_intern_cstr(&symbols, "path-tuple");
     random_paths(&universe, &arena, head);
+    linked_relation(&universe, &arena, head);
     large_product(&universe, &arena, head);
     admission_and_changes(&universe, &arena, head);
     caller_binding_views(&universe, &arena, head);

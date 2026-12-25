@@ -183,7 +183,7 @@ if __name__ == "__main__":
     counts = {}
     for k in range(worlds):
         w = World(k, random_source)
-        text, asked = ['!(import! &self relay_observed_types)', w.source()], []
+        text, asked = ['!(import! &self observed-types (is? subtype? typed?))', w.source()], []
         for _ in range(4):
             s, t = w.random_type(2, True), w.random_type(2, True)
             f = random_source.choice(list(w.progs) + [None])

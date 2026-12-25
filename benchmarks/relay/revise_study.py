@@ -31,13 +31,18 @@ def workload(columns, count, route):
     for j in range(2, columns + 1):
         left = f"(Either {left} (Probe {j} (Identified 0) (Identified 1)))"
     tree = f"(Probe 0 {left} (Probe {columns+1} (Identified 2) (Identified 3)))"
-    src = f"""!(import! &self relay_study_series)
+    src = f"""!(import-as! &self mathematics math)
+!(import! &self diagnose)
+!(import! &self report)
+!(import! &self repair)
+!(import! &self repair (mask:declaration mask:instance mask:prepare
+                        mask:series))
 !(bind! &tree (quote {tree}))
 !(bind! &rows (quote {table(columns, 0)}))
 !(bind! &p (diagnose:program &tree))
 !(bind! &m (math:freeze))
 """
-    want = ["()"]*5
+    want = ["()"]*9
     if route == "series":
         group = " ".join(table(columns, i) for i in range(count))
         src += f"""!(let (Series $law $results)

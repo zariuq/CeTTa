@@ -30,7 +30,7 @@ def inputs(size):
             for x, y in pairs]
     reference = " ".join([decl, spec, *clauses, definition, *laws])
     return {
-        "equations": f"""!(import! &self relay_family_equations)
+        "equations": f"""!(import-as! &self family-equations ind)
 !(bind! &base (module:install (quote (Source {decl}))))
 !(bind! &doc (quote (Source {spec} {' '.join(reversed(clauses))})))
 !(bind! &m (ind:install &base Mark &doc))""",
@@ -42,7 +42,7 @@ def encoded(binary, source):
     # Produce a trusted fixture from these equations, not an external
     # program. Supply only string literals to the timed reader.
     run = subprocess.run([binary, "--lang", "relay", "--expr", source +
-                          "\n!(import! &self relay_image) !(image:pack (module:inspect &m))"],
+                          "\n!(import! &self image) !(image:pack (module:inspect &m))"],
                          text=True, capture_output=True, check=True, timeout=60)
     prefix = "[(RelayImage 1 "
     rendered = run.stdout.splitlines()[-1]
@@ -53,7 +53,7 @@ def encoded(binary, source):
     body, end = decoder.raw_decode(rendered, pos+1)
     if rendered[end:] != ")]" or key != sha256(body.encode()).hexdigest():
         raise AssertionError("malformed fixture")
-    return ("!(import! &self relay_image)\n!(bind! &m (image:load "
+    return ("!(import! &self image)\n!(bind! &m (image:load "
             f"(RelayImage 1 {json.dumps(key)} {json.dumps(body)})))")
 
 

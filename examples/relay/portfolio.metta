@@ -1,4 +1,6 @@
-!(import! &self relay_duel)
+!(import! &self duel)
+!(import! &self clauses (eq))
+!(import-as! &self saturation gc)
 !(bind! &sig (Signature ((a 0) (b 0)) ((p 1))))
 !(bind! &clauses (quote (((Pos (eq a b))) ((Pos (p a))) ((Neg (p b))))))
 !(bind! &start (duel:start resolution &sig &clauses))

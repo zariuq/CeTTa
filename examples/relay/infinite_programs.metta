@@ -1,6 +1,7 @@
 ; The agent collects two samples per round. Once it starts processing
 ; one per round the backlog still grows. An early prefix is not a proof.
-!(import! &self relay_orbit)
+!(import! &self orbit)
+!(import! &self relation)
 !(bind! &queue (fn q (if (<= q 2) (+ q 2) (+ (- q 1) 2))))
 !(bind! &worker (method:prepare &queue))
 !(orbit:find &queue 0 2)

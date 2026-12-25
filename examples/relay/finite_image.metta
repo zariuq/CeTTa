@@ -1,6 +1,7 @@
 ; STAMP 1279_203. The named goal stays separated, but both terms of
 ; the second observation have value 9 in the eleven-element image.
-!(import! &self relay_model_reading)
+!(import-as! &self model-reading reading)
+!(import! &self clauses (eq))
 !(bind! &sig (quote (Signature ((a 0) (m 2)) ())))
 !(bind! &t (quote (m (m a (m a a)) a)))
 !(bind! &u (quote (m (m a a) (m a a))))

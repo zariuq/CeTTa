@@ -1,7 +1,5 @@
 ; Encode only the finite presentation, never its infinite unfolding.
 ; The proof path selects one source slot even for two identical entries.
-!(import! &self relay_set_queries)
-!(import! &self relay_ambient_proofs)
 
 (= (edge:tag $i)
    (foldl-atom (range-atom 0 $i) EmptySet $t $k (PairSet EmptySet $t)))

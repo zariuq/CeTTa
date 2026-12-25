@@ -1,8 +1,10 @@
 ; Closed descriptions of compact sets. Keep explicit alternatives
 ; apart from the requirements on an otherwise unnamed candidate.
 ; These are material values: the article retains the source positions.
-!(import! &self relay_article)
-!(import! &self relay_sets)
+!(import! &self article)
+!(import! &self set)
+!(import-as! &self evidence ev)
+!(import! &self theory)
 
 (= (compact:universe) (Plan () All))
 (= (compact:any $x $y)

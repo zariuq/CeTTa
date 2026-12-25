@@ -16,7 +16,10 @@ SENT = ("Monitor", 0, STEPS, (0, 3, 4, 3))
 LOST = ("Monitor", 0, STEPS, (0, 1, 2, 2))
 RETRY = ("Monitor", 0, ((1, 2), (1,), (2, 3), (1,)), (0, 1, 2, 2))
 MODELS = ("Models", LETTERS, SENT, LOST)
-SETUP = f"""!(import! &self relay_watch)
+SETUP = f"""!(import! &self image)
+!(import! &self nat)
+!(import! &self skill)
+!(import! &self watch)
 !(bind! &scene {term(MODELS)})
 !(bind! &alt (watch:invoice))
 !(bind! &art (watch:derive &alt 1500000))
@@ -105,7 +108,7 @@ def logs(r):
                     "Missing" if w in b else "OutsideModels")
                 outcomes.append(state)
                 counts[state] += 1
-            setup = f"!(import! &self relay_watch)\n!(bind! &scene {term(MODELS)})\n"
+            setup = f"!(import! &self watch)\n!(bind! &scene {term(MODELS)})\n"
             r.check(setup + f"""!(bind! &read (watch:reader &scene {d}))
 !(map-atom {term(probes)} $xs (App &read $xs))""", term(outcomes), args=QUIET)
             # Keep the independent, more expensive direct reporting
@@ -204,7 +207,9 @@ def notations(r):
 
 
 def handoff(r):
-    r.check("""!(import! &self relay_watch_desk)
+    r.check("""!(import-as! &self superposition sp)
+!(import! &self desk)
+!(import! &self desk (watch:document watch:order))
 !(bind! &s (watch:document (Under Ada 2 4 Missing)))
 !(bind! &order (watch:order Ada))
 !(bind! &work (search (sp:search &s &order sp:keep)))
@@ -246,7 +251,8 @@ def guest(r):
     rows = (one, (*one[:-1], "west"), ("Plan", 3, 2, 5, "Native", "other"))
     shared = [term(("Estimate", p[1], p[3])) for p in rows]
     separate = [term(("Estimate", p[1], q[3])) for p in rows for q in rows]
-    r.check(f"""!(import! &self relay_watch_desk)
+    r.check(f"""!(import! &self desk)
+!(import-as! &self language lang)
 !(bind! &guest (lang:compile (desk:language)))
 !(bind! &rows {term(rows)})
 !(bind! &question (desk:estimates &rows))

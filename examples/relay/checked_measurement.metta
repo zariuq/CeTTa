@@ -1,7 +1,11 @@
 ; Two different kinds of response. A switch is a persistent vote.
 ; A measurement is a consumable natural with a checked predecessor.
-!(import! &self relay_sessions)
-!(import! &self relay_gates)
+!(import! &self session)
+!(import! &self session (Access key-of look spend))
+!(import! &self policy (pass veto Vote))
+!(import! &self lists (cons List nil))
+!(import! &self effects (AskFor Fail Program Return))
+!(import! &self results (AllResults))
 
 (: Channel (Inductive 0 (Sort 0) (Constructors (ready Channel) (reading Channel))))
 (: Positive (Definition (Pi x Nat (Sort 0))

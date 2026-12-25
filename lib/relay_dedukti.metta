@@ -1,5 +1,6 @@
 ; Named input comes from the caller. Imports come from the guest profile.
-!(import! &self dk_source)
+!(import! &self tcalc)
+!(import! &self tcalc (dk:tcalc))
 (= (dk:load-text $parser $name $text)
    (case (dk:tcalc)
      (((tcalc:refused $why) (tcalc:refused $why))

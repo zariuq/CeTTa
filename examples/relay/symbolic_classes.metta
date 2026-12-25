@@ -1,5 +1,5 @@
 ; Compact membership between two symbolic descriptions.
-!(import! &self relay_sets)
+!(import! &self set)
 !(bind! &u (set:comprehend All))
 !(bind! &d (set:comprehend Self))
 !(bind! &nothing (set:comprehend (Both Self (Is (set:empty)))))

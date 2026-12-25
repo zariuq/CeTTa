@@ -3075,6 +3075,14 @@ bool bindings_current_binding_count_test(
 }
 #endif
 
+uint32_t bindings_frame_count(const Bindings *bindings) {
+    return bindings && bindings->frame_index ? bindings->frame_index->len : 0u;
+}
+
+bool bindings_owns_variable(const Bindings *bindings, VarId id) {
+    return bindings && bindings_frame_index_owns_id(bindings, id);
+}
+
 bool bindings_has_bound_values(const Bindings *bindings) {
     return bindings &&
         (bindings->len != 0u ||

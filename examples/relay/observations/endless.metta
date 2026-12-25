@@ -2,9 +2,10 @@
 ; as a loop: (then START (forever CYCLE)). The laws make every way of
 ; writing the same endless run equal. Two sorts live in one world; SEE
 ; answers Skip for combinations that are not runs at all.
-!(import! &self relay_observed_types)
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (example lawful? respects? subtype? typed?))
 
-!(import! &self "run_world.metta")
+!(include "run_world.metta")
 !(lawful? (runs))
 ; => (Always 11)
 

@@ -21600,6 +21600,7 @@ bool registry_try_init(Registry *r) {
     r->len = 0;
     r->word_len = 0;
     r->space_spelled_len = 0;
+    r->binds_values = false;
     r->cap = (uint32_t)(sizeof(r->inline_entries) /
                         sizeof(r->inline_entries[0]));
     r->name_keys = name_key_table_new(32u);
@@ -21639,6 +21640,7 @@ void registry_free(Registry *r) {
     r->len = 0;
     r->word_len = 0;
     r->space_spelled_len = 0;
+    r->binds_values = false;
     r->cap = (uint32_t)(sizeof(r->inline_entries) /
                         sizeof(r->inline_entries[0]));
     r->name_keys = NULL;
@@ -21752,6 +21754,21 @@ static bool registry_ensure_capacity(Registry *r, uint32_t min_needed) {
     return true;
 }
 
+/* Keep what is asked of all bindings at once, when the name spelled BYTES,
+ * NULL for a structural one, is bound to VALUE: ADDED, or its value replaced. */
+static void registry_note_binding(Registry *r, const uint8_t *bytes, uint32_t length,
+                                  const Atom *value, bool added) {
+    bool word = bytes && (!length || bytes[0] != '&');
+    if (!word && (!value || value->kind != ATOM_GROUNDED ||
+                  value->ground.gkind != GV_SPACE))
+        r->binds_values = true;
+    if (!added) return;
+    if (word)
+        r->word_len++;
+    else if (bytes && length >= 7u && memcmp(bytes, "&space(", 7u) == 0)
+        r->space_spelled_len++;
+}
+
 static uint32_t registry_text_index(const Registry *r,
                                       const uint8_t *bytes, uint32_t length) {
     if (!r || !r->text_keys) return UINT32_MAX;
@@ -21788,10 +21805,13 @@ static Atom *registry_read_intercept_text(Registry *source,
 bool registry_bind_id_checked(Registry *r, SymbolId key, Atom *value) {
     if (!r || key == SYMBOL_ID_NONE) return false;
     (void)symbol_pin(g_symbols, key);
+    const uint8_t *bytes = (const uint8_t *)symbol_bytes(g_symbols, key);
+    const uint32_t length = symbol_len(g_symbols, key);
     uint32_t existing = registry_id_index(r, key);
     if (existing != UINT32_MAX) {
         if(r->entries[existing].value==value)return true;
         r->entries[existing].value = value;
+        registry_note_binding(r, bytes, length, value, false);
         registry_revision_advance(r);
         return true;
     }
@@ -21805,8 +21825,7 @@ bool registry_bind_id_checked(Registry *r, SymbolId key, Atom *value) {
     r->entries[r->len].value = value;
     registry_index_insert(r, r->len);
     r->len++;
-    if (symbol_bytes(g_symbols, key)[0] != '&')
-        r->word_len++;
+    registry_note_binding(r, bytes, length, value, true);
     registry_revision_advance(r);
     return true;
 }
@@ -21846,6 +21865,7 @@ static bool registry_bind_text(Registry *r, const uint8_t *bytes,
     if (index != UINT32_MAX) {
         if(r->entries[index].value==value)return true;
         r->entries[index].value = value;
+        registry_note_binding(r, bytes, length, value, false);
         registry_revision_advance(r);
         return true;
     }
@@ -21861,7 +21881,7 @@ static bool registry_bind_text(Registry *r, const uint8_t *bytes,
     if (!ok) return false;
     r->entries[r->len] = (RegistryEntry){.text_key = borrow, .value = value};
     registry_index_insert(r, r->len++);
-    if (!length || bytes[0] != '&') r->word_len++;
+    registry_note_binding(r, bytes, length, value, true);
     registry_revision_advance(r);
     return true;
 }
@@ -21872,6 +21892,8 @@ bool registry_bind_symbol(Registry *r, const Atom *name, Atom *value) {
     if (index != UINT32_MAX) {
         if(r->entries[index].value==value)return true;
         r->entries[index].value = value;
+        registry_note_binding(r, (const uint8_t *)atom_symbol_bytes(name),
+                              atom_symbol_length(name), value, false);
         registry_revision_advance(r);
         return true;
     }
@@ -21927,10 +21949,17 @@ bool registry_unbind_symbol(Registry *r, const Atom *name) {
     uint32_t index = registry_symbol_index(r, name);
     if (index == UINT32_MAX) return false;
     const RegistryEntry *entry = &r->entries[index];
-    bool word = entry->text_key.hold.token
-        ? (!entry->text_key.length || entry->text_key.bytes[0] != '&')
-        : symbol_bytes(g_symbols, entry->key)[0] != '&';
-    if (word) { assert(r->word_len); r->word_len--; }
+    const uint8_t *bytes = entry->text_key.hold.token ? entry->text_key.bytes
+        : (const uint8_t *)symbol_bytes(g_symbols, entry->key);
+    const uint32_t length = entry->text_key.hold.token ? entry->text_key.length
+        : symbol_len(g_symbols, entry->key);
+    if (!length || bytes[0] != '&') {
+        assert(r->word_len);
+        r->word_len--;
+    } else if (length >= 7u && memcmp(bytes, "&space(", 7u) == 0) {
+        assert(r->space_spelled_len);
+        r->space_spelled_len--;
+    }
     if (r->entries[index].text_key.hold.token &&
         !registered_symbol_borrow_end(r->text_keys, &r->entries[index].text_key)) abort();
     memmove(r->entries + index, r->entries + index + 1,
@@ -22226,6 +22255,7 @@ Atom *registry_lookup(Registry *r, const char *name) {
 static bool registry_bind_name_id(Registry *r, NameId id, Atom *value) {
     if (!r || id == NAME_ID_NONE) return false;
     uint32_t existing = registry_index_find(r, SYMBOL_ID_NONE, id, 0);
+    registry_note_binding(r, NULL, 0u, value, false);
     if (existing != UINT32_MAX) {
         if(r->entries[existing].value==value)return true;
         r->entries[existing].value = value;

@@ -5,16 +5,6 @@
 !(bind! &plan-guard-space (new-space))
 !(add-atom &plan-guard-space (value kept))
 
-; A demanded bound name denotes its stored value.  An unbound name remains
-; ordinary data; merely resembling a reference cannot manufacture a value.
-!(bind! &plan-guard-value (Tagged payload))
-(= (plan-guard-read-value $value)
-   (case $value
-     (((Tagged $item) (Resolved $item))
-      ($_ (Unresolved $value)))))
-!(plan-guard-read-value &plan-guard-value)
-!(plan-guard-read-value &plan-guard-unbound)
-
 ; Search machinery may decide truth, but Prime owns the public Boolean datum.
 (= (plan-guard-boolean-case $value $expected)
    (case $value

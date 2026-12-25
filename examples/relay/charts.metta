@@ -1,6 +1,6 @@
 ; Three observers see only pairs of binary events. Each reports
 ; the same two frequencies and the frequency of their intersection.
-!(import! &self relay_probability)
+!(import-as! &self probability dm)
 (= (symmetric $together)
    (Charts (AB 1/2 1/2 $together) (AC 1/2 1/2 $together) (BC 1/2 1/2 $together)))
 !(dm:join (symmetric 1/10))

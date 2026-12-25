@@ -1,6 +1,8 @@
 ; Compare a handwritten method to a linked definition. Both are local.
 ; Only the host chooses a numerical reviewer; no submitted code runs.
-!(import! &self relay_linked_method)
+!(import! &self link)
+!(import-as! &self equations eqs)
+!(import-as! &self affine aff)
 !(bind! &m (eqs:install (quote (Source
   (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
   (Record (= (rec.plus zero $x) $x))

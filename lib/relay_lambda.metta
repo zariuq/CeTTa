@@ -1,4 +1,4 @@
-!(import! &self relay_inference)
+!(import-as! &self inference il)
 
 ; Root beta contraction is the only permitted step. A Path records
 ; one or more contractions. The operational program proposes all

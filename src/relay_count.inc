@@ -15,7 +15,7 @@ static bool relay_count_path(TmMachine *m, TmBranch *b, TmCode *code, bool *take
         !tm_named(query->children[0]->source, "&self") ||
         query->children[2]->source->kind != ATOM_VAR) return true;
     Space *space = m->space;
-    if (!space_plan_is_bag(space) || space_dense_facts(space) || space->dep_count ||
+    if (!space_plan_is_bag(space) ||
         space->overlay_base || space->match_backend.kind != SPACE_ENGINE_NATIVE ||
         cetta_library_import_execution_space(m->context, space) != space)
         return true;
@@ -40,16 +40,16 @@ static bool relay_count_path(TmMachine *m, TmBranch *b, TmCode *code, bool *take
     SpaceReadToken version = space_read_token(space);
     {
         CETTA_SCOPED_SPACE_OBSERVE(scan, space);
-        /* space_get_at64 accepts logical positions: a marked physical
+        /* The view accepts logical positions: a marked physical
          * slot is not an extra, inaccessible occurrence at the end. */
-        CettaCount live = space_length64(space);
+        CettaCount live = space_view_length64(space);
         for (CettaIndex i = 0; i < live; ++i) {
             if (!(i & 1023) && eval_native_interrupted()) {
                 m->episode.completion = CETTA_EVAL_INCOMPLETE_CANCELLED;
                 *taken = true;
                 return true;
             }
-            Atom *row = space_get_at64(space, i);
+            Atom *row = space_view_get_at64(space, i);
             if (!row || row->kind == ATOM_VAR) return true;
             if (row->kind != ATOM_EXPR || !row->expr.len) continue;
             Atom *head = row->expr.elems[0];

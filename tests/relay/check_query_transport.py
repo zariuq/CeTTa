@@ -23,7 +23,7 @@ def graphs():
 def check_views(r, graph):
     root, rows = graph
     p = source(graph)
-    setup = f"""!(import! &self relay_set_queries)
+    setup = f"""!(import! &self set)
 !(bind! &s (set:interpret {p} aczel))
 !(bind! &t (set:across &s compact))
 """
@@ -72,7 +72,7 @@ def check_views(r, graph):
 
 
 def controls(r):
-    r.check("""!(import! &self relay_set_queries)
+    r.check("""!(import! &self set)
 !(bind! &s (set:interpret (Picture 0 ((0))) aczel))
 !(set:across &s foundation)
 !(set:across (Material foundation 0 ((0))) aczel)
@@ -100,14 +100,15 @@ def controls(r):
 def edges(r):
     demo = Path(__file__).resolve().parents[2] / "examples/relay/transport_queries.metta"
     views = "(Views ((Shadow 1 ((()))) (Shadow 1 (((0))))))"
-    r.check(demo.read_text(), "()", "()", "()", "(Outside foundation cyclic)",
+    r.check(demo.read_text(), *["()"]*4, "(Outside foundation cyclic)",
             ["(Occurrence 0 member 0 1)", "(Occurrence 0 member 1 1)"],
             "()", "True", "False", views, views, "()", "()", "True", "()", "()",
             "(SameConclusion True SameProof False)", "(Checked Aczel)", "()",
             "(Checked Aczel)", "(Rejected article)", "(Rejected article)", "()",
             ["(Occurrence 0 member 0 1)", "(Occurrence 0 member 1 2)"],
             "(Occurrence 0 member 0 1)", "(Unresolved horizon 2)")
-    r.check("""!(import! &self relay_set_edges)
+    r.check("""!(import! &self set)
+!(import! &self theory)
 !(bind! &s (set:interpret (Picture 1 ((1) (0))) aczel))
 !(bind! &q (set:edge-claim &s 0))
 !(theory:check Aczel &q 60000)
@@ -116,7 +117,7 @@ def edges(r):
 !(set:edge-claim &s (quote $i))
 !(set:edge-claim (set:across &s compact) 0)
 !(let (proves $f (In $a $b)) &q (theory:check Aczel (proves $f (In $b $a)) 60000))
-""", "()", "()", "()", "(Checked Aczel)", "(Pending budget)", "(Outside slot)",
+""", *["()"]*4, "(Checked Aczel)", "(Pending budget)", "(Outside slot)",
             "(Unresolved open edge)", "(Outside reading)", "(NotDerived Aczel)")
 
 

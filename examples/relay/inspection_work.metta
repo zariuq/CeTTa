@@ -1,6 +1,6 @@
 ; Ignore a second answer but request the very same child twice.
 ; The checked family can share its evidence, not the live calls.
-!(import! &self relay_inspection_order)
+!(import! &self inspect)
 !(bind! &base (module:install (quote (Source (Record (: hidden (Opaque Nat zero)))))))
 !(bind! &doc (quote (Source
     (Record (: rec.f (Pi x Nat Nat)))

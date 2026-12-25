@@ -1,16 +1,7 @@
-; Compile in a private immutable module, even when the caller edits
-; its own equations between requests. Each record gets its own slots.
-!(import! &self relay_image)
-
-(= (build:compiler)
-   (new $private
-      (let $_ (in $private (import! &self relay_family_rebuild))
-        (in $private
-           (let* (($defs (answers:values (reify
-                     (let $t (get-atoms &self) (scope:generalize $t)))))
-                  ($rows (map-atom $defs $cut
-                     (let $form (scope:fresh $cut) (quote (Record $form))))))
-              (module:install (cons-atom Source $rows)))))))
+; Translate groups of equations over a base signature, reuse the groups
+; that did not change, and check the whole again as one module.
+!(import! &self image)
+!(import! &self memo)
 
 (= (build:request $base $item)
    (case $item
@@ -41,7 +32,7 @@
 
 ; A successful translation isn't a signature or a proof. Recheck
 ; every definition and constructor law against the current basis.
-(= (build:install $compiler $groups $report $base)
+(= (build:install $groups $report $base)
    (let* (($records (build:records $base $groups))
           ($rows (map-atom $records $r
                     (let $form (scope:fresh $r) (quote (Record $form)))))
@@ -50,7 +41,7 @@
        (((Unadmitted $reason) $m)
         ($module
           (if (== (module:scoped $m) (cons-atom ScopedRecords $records))
-              (let $again (fn job (build:again $compiler $groups $base job))
+              (let $again (fn job (build:again $groups $base job))
                  (quote (Built $m $report $again)))
               (NotBuilt ScopeMismatch)))))))
 
@@ -69,24 +60,21 @@
    (map-atom $groups (Group (Input $prior $F $shape $records) $hdr $saved $ar $output)
        (quote (Request $F $shape $records))))
 
-(= (build:run $compiler $old $base $items)
+(= (build:run $old $base $items)
    (case (build:requests $base $items)
      (((Inputs $requests)
         (if (== $requests (build:inputs $old))
             (let $report (map-atom $old (Group $from $hdr $cells (Arity $name $n) $body)
                             (quote (Reused $name)))
-              (build:install $compiler $old $report $base))
-            (case (module:query $compiler
-                   (quote (memo:translate (quote $requests) (quote $old))))
-              (((Answers ((Translation $groups $report)))
-                  (build:install $compiler $groups $report $base))
-               ((Answers ((NotTranslated $why))) (NotTranslated $why))
+              (build:install $old $report $base))
+            (case (memo:translate $requests $old)
+              (((Translation $groups $report) (build:install $groups $report $base))
+               ((NotTranslated $why) (NotTranslated $why))
                ($other (NotBuilt $other))))))
       ($other $other))))
 
-(= (build:start $base $items) (build:run (build:compiler) () $base $items))
-(= (build:again $compiler $groups $previous (Revise $base $items))
-   (build:run $compiler $groups $base $items))
+(= (build:start $base $items) (build:run () $base $items))
+(= (build:again $groups $previous (Revise $base $items)) (build:run $groups $base $items))
 (= (build:revise $build $base $items)
    (case $build
       (((Built $m $report $again) (App $again (quote (Revise $base $items))))
@@ -96,18 +84,28 @@
 (= (build:module $build)
    (case $build (((Built $m $report $again) $m) ($other $other))))
 
+; The equations that translate, as one module: a key names them too.
+(= (build:compiler)
+   (new $private
+      (let $_ (in $private (import! &self memo))
+        (in $private
+           (let* (($defs (answers:values (reify
+                     (let $t (get-atoms &self) (scope:generalize $t)))))
+                  ($rows (map-atom $defs $cut
+                     (let $form (scope:fresh $cut) (quote (Record $form))))))
+              (module:install (cons-atom Source $rows)))))))
+
 ; A pin is a local expectation under the same runtime semantics, not
 ; a proof from the image. Keep the pin independently of the payload.
-(= (build:key $compiler $base $requests)
-   (let* (($code (image:scoped $compiler)) ($theory (build:records $base ()))
+(= (build:key $base $requests)
+   (let* (($code (image:scoped (build:compiler))) ($theory (build:records $base ()))
           ($source (quote (Source (Record (Equations 1 $code $theory $requests))))))
      (if (== (get-metatype $code) Grounded)
          (case (image:pack $source)
            (((RelayImage 1 $key $body) $key) ($other NoKey)))
          NoKey)))
 
-(= (build:again $compiler $groups $previous SourceKey)
-   (build:key $compiler $previous (build:inputs $groups)))
+(= (build:again $groups $previous SourceKey) (build:key $previous (build:inputs $groups)))
 
 (= (build:pin $build)
    (case $build
@@ -125,7 +123,7 @@
      (((EquationImage 1 $wanted $output)
        (case (build:requests $base $items)
          (((Inputs $requests)
-            (let $key (build:key (build:compiler) $base $requests)
+            (let $key (build:key $base $requests)
               (if (and (== (get-metatype $key) Grounded) (== $key $wanted))
                   (let $loaded (image:load $image)
                      (let $actual (image:scoped $loaded)
