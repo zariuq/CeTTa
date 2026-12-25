@@ -53518,6 +53518,7 @@ $(TELEGRAM_SERVICE_BIN): $(TELEGRAM_SERVICE_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) 
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 telegram-service: $(TELEGRAM_SERVICE_BIN)
 	@echo "Built $(TELEGRAM_SERVICE_BIN)"
+SUITE_CORRECTNESS_GATES += test-telegram-service test-telegram-channel-service
 test-telegram-service: $(TELEGRAM_SERVICE_BIN)
 	python3 tests/test_telegram_service.py $(TELEGRAM_SERVICE_BIN)
 test-telegram-channel-service: $(TELEGRAM_SERVICE_BIN)
