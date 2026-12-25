@@ -1,5 +1,5 @@
 ; The schema and its instantiations must pay for themselves.
-!(import! &self relay_pattern)
+!(import! &self pattern)
 (= (left) (quote (fn n (Pair (f n) (f n)))))
 (= (right) (quote (fn m (Pair (g m) (g m)))))
 (= (find) (pattern:generalize (left) (right)))

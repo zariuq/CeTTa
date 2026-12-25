@@ -15,22 +15,6 @@ $(PROLOG_SESSION_TEST): tests/prolog/session.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(
 
 test-all: test-prolog
 
-# An observation build of the command line. Its Prolog objects record which
-# representation executes each entered goal (native/prolog/observe.h). The
-# ordinary executable is built without observation and is left unchanged.
-PROLOG_OBSERVE_OBJ := $(patsubst native/prolog/%.c,runtime/prolog-observe/%.$(BUILD_OBJ_TAG).o,\
-	$(filter native/prolog/%.c,$(SRC)) native/prolog/observe.c)
-PROLOG_OBSERVE_BIN := runtime/cetta-prolog-observe-$(BUILD_OBJ_TAG)
-runtime/prolog-observe/%.$(BUILD_OBJ_TAG).o: native/prolog/%.c $(BUILD_CONFIG_HEADER)
-	$(call compile_c_object,$(CPPFLAGS) -DCETTA_PROLOG_OBSERVE=1 $(CFLAGS) $(DEPFLAGS))
--include $(PROLOG_OBSERVE_OBJ:.o=.d)
-
-$(PROLOG_OBSERVE_BIN): $(filter-out native/prolog/%,$(CONFIG_BIN_OBJ)) $(PROLOG_OBSERVE_OBJ) \
-		$(BRIDGE_DEPS) $(CETTA_DYNAMIC_EXPORTS)
-	$(CC) $(CFLAGS) $(CETTA_EXPORT_LDFLAGS) -o $@ $(filter-out $(CETTA_DYNAMIC_EXPORTS),$^) \
-		$(LDFLAGS) $(if $(filter 1,$(LIB_PROLOG_ENABLED)),-Wl$(comma)--wrap=PL_open_query \
-		-Wl$(comma)--wrap=PL_call_predicate -Wl$(comma)--wrap=PL_call)
-
 .PHONY: test-prolog-entry
 test-prolog: test-prolog-entry
 test-prolog-entry: $(BIN)
@@ -45,6 +29,80 @@ test-prolog-redefinition: $(BIN)
 test-prolog: test-prolog-growth
 test-prolog-growth: $(BIN)
 	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/growth.pl
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/growth_goals.pl
+
+# Terms that change in place, and the growth of bindings to big terms.
+.PHONY: test-prolog-terms
+test-prolog: test-prolog-terms
+test-prolog-terms: $(BIN)
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/assignment.pl
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/growth_terms.pl
+
+# What goals answer in SWI-Prolog, too. Some of them make errors on purpose,
+# whose messages are not shown.
+PROLOG_LAWS := determinism goals modules records terms loading grammars messages dicts \
+	tries numbers dates text files libraries programs occurs_check listing questions \
+	rule_choice signals operators program_operators
+ifeq ($(ENABLE_CPYTHON),1)
+PROLOG_LAWS += python
+endif
+.PHONY: test-prolog-laws
+test-prolog: test-prolog-laws
+test-prolog-laws: $(BIN)
+	@for laws in $(PROLOG_LAWS); do \
+		$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/$$laws.pl \
+			2>/dev/null || exit 1; \
+	done
+
+# A program sees the same whether memory is collected or not.
+.PHONY: test-prolog-collection
+test-prolog: test-prolog-collection
+test-prolog-collection: $(BIN)
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/collection.pl
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/collection_changes.pl
+
+# What later queries of a session see of the terms of earlier ones.
+.PHONY: test-prolog-queries
+test-prolog: test-prolog-queries
+test-prolog-queries: $(BIN)
+	@python3 tests/prolog/queries.py ./$(BIN)
+
+# The same terms, and other goals, with every request for memory refused in turn.
+PROLOG_REFUSAL_TEST := runtime/test_prolog_refusal-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+.PHONY: test-prolog-refusal
+test-all: test-prolog-refusal
+test-prolog-refusal: $(PROLOG_REFUSAL_TEST)
+	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment.pl .
+	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment_late.pl .
+	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/refused.pl .
+$(PROLOG_REFUSAL_TEST): tests/prolog/refusal.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
+		$(LDFLAGS) -rdynamic -Wl,--wrap=arena_try_reserve,--wrap=malloc,--wrap=calloc,--wrap=realloc
+
+# The shared store with contents that are replaced, and marks on cycles.
+REPLACED_BINDINGS_TEST := runtime/test_replaced_bindings-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+.PHONY: test-replaced-bindings
+test-all: test-replaced-bindings
+test-replaced-bindings: $(REPLACED_BINDINGS_TEST)
+	@$(call cetta_exec,./$(REPLACED_BINDINGS_TEST))
+$(REPLACED_BINDINGS_TEST): tests/test_replaced_bindings.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+
+# SWI-Prolog's own tests, and random programs, against an installed swipl.
+PROLOG_UPSTREAM_TESTS ?=
+.PHONY: test-prolog-upstream test-prolog-random
+test-prolog-upstream: $(BIN)
+	@test -n "$(PROLOG_UPSTREAM_TESTS)" || \
+		{ echo 'set PROLOG_UPSTREAM_TESTS to a directory written by tests/prolog/upstream/extract.pl'; exit 1; }
+	@python3 tests/prolog/upstream.py ./$(BIN) "$(PROLOG_UPSTREAM_TESTS)"
+test-prolog-random: $(BIN)
+	@python3 tests/prolog/random_assignment.py ./$(BIN) --hidden
+	@python3 tests/prolog/random_occurs.py ./$(BIN)
+
+.PHONY: test-prolog-memory
+test-prolog: test-prolog-memory
+test-prolog-memory: $(BIN)
+	@python3 tests/prolog/memory.py ./$(BIN) $(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
 
 .PHONY: test-prolog-reference
 test-prolog-reference: $(BIN)
@@ -53,6 +111,7 @@ test-prolog-reference: $(BIN)
 	@python3 tests/prolog/cleanup.py ./$(BIN)
 	@python3 tests/prolog/entry.py ./$(BIN) --swipl swipl
 	@python3 tests/prolog/redefinition.py ./$(BIN) --swipl swipl
+	@python3 tests/prolog/queries.py ./$(BIN) --swipl swipl
 
 PROLOG_ATOMS_BENCH := runtime/bench_prolog_atoms-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 .PHONY: bench-prolog-atoms
@@ -71,6 +130,9 @@ test-prolog-provider: $(BIN)
 # Observe C calls across the foreign boundary in the reference binary only.
 # Keep the two links in separate configurations and the public binary intact.
 PROLOG_PETTA_RESULTS ?= runtime/prolog-petta-examples
+# The time limits of the corpus fit PeTTa on SWI-Prolog and an idle machine.
+# A program of the comparison may take this many times as long.
+PROLOG_PETTA_PATIENCE ?= 10
 PROLOG_PETTA_TRACE := runtime/prolog-petta-trace-$(BUILD_OBJ_TAG)
 PROLOG_PETTA_BC ?=
 PROLOG_PETTA_PROOF_ARGS ?=
@@ -154,10 +216,10 @@ ifeq ($(LIB_PROLOG_ENABLED),0)
 prolog-petta-upstream: $(CONFIG_BIN) petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py --upstream \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/upstream" \
-		--native "$(CONFIG_BIN)"
+		--native "$(CONFIG_BIN)" --patience "$(PROLOG_PETTA_PATIENCE)"
 
 prolog-petta-programs: $(CONFIG_BIN) petta-corpus-root
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/programs" \
-		--native "$(CONFIG_BIN)"
+		--native "$(CONFIG_BIN)" --patience "$(PROLOG_PETTA_PATIENCE)"
 endif

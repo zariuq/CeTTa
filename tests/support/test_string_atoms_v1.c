@@ -14,7 +14,8 @@
  * strings that hold NUL and bytes outside UTF-8: construction, equality,
  * hashing, copying, the term store, printing and reading back; and the byte
  * and codepoint operations, whose codepoint side refuses malformed UTF-8 at
- * the offset of the first invalid sequence.
+ * the offset of the first invalid sequence.  A position in a text is found the
+ * same way however long the text is and whoever keeps it.
  */
 
 static int passed;
@@ -135,6 +136,74 @@ static void codepoints(void) {
                units[1].scalar == 'a',
            "generalized units give a surrogate's code point and width");
     free(units);
+}
+
+/* A text of UNITS code points, of one byte each or of all widths in turn, with
+ * where each of them begins. */
+static char *mixed_text(size_t units, bool wide, size_t *offsets, size_t *len) {
+    static const char *const forms[] = {"a", "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x98\x80"};
+    char *text = malloc(units * 4u + 1u);
+    size_t at = 0u;
+    for (size_t i = 0u; i < units; i++) {
+        const char *form = forms[wide ? (i * 7u + i / 5u) % 4u : 0u];
+        offsets[i] = at;
+        memcpy(text + at, form, strlen(form));
+        at += strlen(form);
+    }
+    offsets[units] = at;
+    text[at] = '\0';
+    *len = at;
+    return text;
+}
+
+/* Every position of a text, forwards and back, however its owner keeps it. */
+static bool positions_hold(CettaText text, size_t units, const size_t *offsets) {
+    if (cetta_text_offset(text, units) != text.len ||
+        cetta_text_offset(text, units + 5000u) != text.len ||
+        cetta_text_position(text, text.len) != units || cetta_text_length(text) != units)
+        return false;
+    for (size_t i = units; i-- > 0u;)
+        if (cetta_text_offset(text, i) != offsets[i] ||
+            cetta_text_position(text, offsets[i]) != i ||
+            (offsets[i + 1u] - offsets[i] > 1u &&
+             cetta_text_position(text, offsets[i] + 1u) != i + 1u))
+            return false;
+    return true;
+}
+
+static void positions(Arena *a) {
+    static const size_t sizes[] = {0u, 1u, 7u, 1023u, 1024u, 1025u, 2047u, 2048u, 4095u,
+                                   4096u, 4097u, 5120u, 9216u, 9217u};
+    bool strings = true, symbols = true, plain = true, copies = true;
+    Arena other;
+    arena_init(&other);
+    for (size_t k = 0u; k < sizeof(sizes) / sizeof(*sizes); k++)
+        for (int wide = 0; wide < 2; wide++) {
+            size_t units = sizes[k], len;
+            size_t *offsets = malloc((units + 1u) * sizeof(*offsets));
+            char *text = mixed_text(units, wide != 0, offsets, &len);
+            Atom *string = atom_string_n(a, text, len);
+            SymbolId name = symbol_intern_bytes(g_symbols, (const uint8_t *)text, (uint32_t)len);
+            strings = strings && positions_hold(atom_string_text(string), units, offsets);
+            copies = copies && positions_hold(atom_string_text(atom_deep_copy(&other, string)),
+                                              units, offsets);
+            symbols = symbols && positions_hold(symbol_text(g_symbols, name), units, offsets);
+            plain = plain && positions_hold((CettaText){text, len, NULL}, units, offsets);
+            free(text);
+            free(offsets);
+        }
+    expect(plain, "a position in a text is the offset of its code point, and back");
+    expect(strings, "a string finds each of its positions");
+    expect(copies, "a copy of a string finds each of its positions");
+    expect(symbols, "a symbol finds each of its positions");
+    char *broken = malloc(5000u);
+    memset(broken, 0x80, 5000u);
+    CettaText text = atom_string_text(atom_string_n(a, broken, 5000u));
+    expect(cetta_text_length(text) == 1u && cetta_text_offset(text, 1u) == 5000u &&
+               cetta_text_position(text, 4500u) == 1u,
+           "bytes that continue nothing belong to the text's first code point");
+    free(broken);
+    arena_free(&other);
 }
 
 static void escape_round_trip(CettaQuotingScheme scheme, const char *text,
@@ -346,6 +415,7 @@ int main(void) {
     term_store(&arena);
     printing_and_reading(&arena);
     codepoints();
+    positions(&arena);
     escaping();
     literal_readings(&arena);
     spelling();

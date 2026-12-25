@@ -16,7 +16,10 @@ import tempfile
 import time
 from runner import BIN, EX
 
-PRE = """!(import! &self relay_observation)
+PRE = """!(import! &self clauses (eq))
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (is?))
+!(import-as! &self finite-memory mem)
 """ + (EX / "plan_world.metta").read_text() + """
 ; A trusted direct baseline on these well-formed closed terms. Unlike
 ; is?, it pays no cost to validate an arbitrary declared program.

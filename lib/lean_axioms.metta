@@ -91,8 +91,8 @@
 ; The names in an entry of this table. A number in the place of a part is an entry of the table.
 (= (axioms:in $table $form)
    (case $form
-     (((of $_table $_n) (axioms:at $form)) ((app "," "lean:str" $_p $_x) (axioms:at $form))
-      ((cons app (cons "," (cons $_head $parts))) (axioms:in-all $table $parts))
+     (((of $_table $_n) (axioms:at $form)) ((app "@tuple" "lean:str" $_p $_x) (axioms:at $form))
+      ((cons app (cons "@tuple" (cons $_head $parts))) (axioms:in-all $table $parts))
       ((bound $_i) ()) ((name $_n) ()) ((integer $_i) ())
       ((cons $_head $parts) (axioms:in-all $table $parts))
       ($_ (if (== (get-type $form) Number) (axioms:at (of $table $form)) ())))))

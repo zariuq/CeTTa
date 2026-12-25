@@ -1349,11 +1349,16 @@ static bool native_module_loaded(const CettaLibraryContext *ctx,
 }
 
 /* The native modules a loaded module names: a module of the name NAME is
- * loaded when a loaded module's display name is NAME. */
+ * loaded when a loaded module's display name is NAME, or when a loaded
+ * module of Relay's lists the file NAME. */
 void cetta_native_modules_note_loaded(CettaLibraryContext *ctx) {
     if (!ctx)
         return;
     uint32_t loaded = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)NATIVE_MODULE_COUNT; i++)
+        if (g_native_modules[i].name &&
+            cetta_relay_file_loaded(ctx, g_native_modules[i].name))
+            loaded |= UINT32_C(1) << i;
     for (uint32_t m = 0u; m < ctx->loaded_module_len; m++) {
         const char *name = ctx->loaded_modules[m]->display_name;
         for (uint32_t i = 0u; i < (uint32_t)NATIVE_MODULE_COUNT; i++) {

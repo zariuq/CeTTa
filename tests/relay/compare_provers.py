@@ -30,7 +30,13 @@ def oracle(binary, flags, problem, timeout):
     return found[0]
 
 
-def run(args, source, imports=1):
+READ = """!(import-as! &self clauses cl) !(import! &self cnf)
+    !(import-as! &self lib_tptp tptp) !(bind! &r (tptp:open-reader strict)) """
+
+
+def run(args, source):
+    """The one answer of SOURCE that is not an import's or a binding's."""
+    imports = len(re.findall(r"!\((?:import|bind)", source))
     p = subprocess.run([args.binary, "--lang", "relay", "-e", source], cwd=ROOT, timeout=args.timeout,
                        text=True, capture_output=True)
     output = p.stdout.splitlines()
@@ -42,7 +48,9 @@ def run(args, source, imports=1):
 
 
 def closed(text):
-    """S-expressions in the simple-symbol, closed article fragment only."""
+    """S-expressions in the simple-symbol, closed article fragment only.
+    The other readers write Relay's equality, clauses::eq, as eq."""
+    text = text.replace("clauses::eq", "eq")
     if not re.fullmatch(r"[a-zA-Z0-9._() \-]+", text):
         raise ValueError("use only the simple symbol fragment of the test corpus")
     stack = [[]]
@@ -61,9 +69,9 @@ def closed(text):
     return stack[0][0]
 
 
-def pack(args, read, text):
-    return run(args, read + f"!(let (Problem $sig $xs) (cnf:problem &r {text}) "
-               "(Inputs $sig (cl:pack $xs)))", 2)
+def pack(args, text):
+    return run(args, READ + f"!(let (Problem $sig $xs) (cnf:problem &r {text}) "
+               "(Inputs $sig (cl:pack $xs)))")
 
 
 def instructions(trace):
@@ -80,7 +88,8 @@ def cover(args, path, packed, cases):
     # from the prover's inability to find another inference.
     if any(arity != "0" for _, arity in closed(packed)[1][1]):
         return
-    prelude = f"""!(import! &self relay_finite)
+    prelude = f"""!(import! &self clauses (eq))
+!(import-as! &self finite-model fm)
         !(let (Inputs $sig $roots) (quote {packed})
           (let* (($cs (map-atom $roots $c (scope:fresh $c)))
                  ($out (fm:advance {args.cover_budget} (fm:frontier $sig $cs))))
@@ -144,18 +153,18 @@ def check_lean(project, command, cases):
 
 def verify(args, path, cases):
     text = json.dumps(path.read_text(encoding="utf-8"), ensure_ascii=False)
-    read = f"!(import! &self relay_cnf) !(bind! &r (tptp:open-reader strict))"
-    solve = f"!(cnf:prove &r gc:{args.policy} {args.fuel} {args.mode} {text})"
-    verdict = run(args, read + solve, 2)
+    verdict = run(args, READ + "!(import-as! &self saturation gc) "
+                  f"!(cnf:prove &r gc:{args.policy} {args.fuel} {args.mode} {text})")
     if verdict.startswith("(Refuted ") and verdict.endswith(")"):
         article = verdict[len("(Refuted "):-1]
         # Never pass the result back to the main evaluator as code.
-        if not re.fullmatch(r"[a-zA-Z0-9._() \-]+", article):
+        if not re.fullmatch(r"[a-zA-Z0-9._:() \-]+", article):
             raise ValueError("use only the simple symbol fragment of the test corpus")
-        problem = pack(args, read, text)
-        if not re.fullmatch(r"\(Inputs [a-zA-Z0-9._() \-]+\)", problem):
+        problem = pack(args, text)
+        if not re.fullmatch(r"\(Inputs [a-zA-Z0-9._:() \-]+\)", problem):
             raise ValueError("expected closed CNF data")
-        check = f"""!(import! &self relay_clause_check)
+        check = f"""!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
         !(let (Inputs $sig $roots) (quote {problem})
             (check:refutation $sig (map-atom $roots $c (scope:fresh $c)) (quote {article})))"""
         if run(args, check) != "Accepted":
@@ -170,14 +179,13 @@ def verify(args, path, cases):
 
 def find_model(args, path, cases):
     text = json.dumps(path.read_text(encoding="utf-8"), ensure_ascii=False)
-    read = """!(import! &self relay_cnf) !(import! &self relay_model)
-              !(bind! &r (tptp:open-reader strict))"""
+    read = READ + "!(import-as! &self finite-model fm) "
     for n in range(1, args.model_size + 1):
         query = f"""!(let (Problem $sig $xs) (cnf:problem &r {text})
             (let* (($work (search (fm:search $sig $xs {n})))
                    ($_ (work:schedule $work dfs)))
                (take $work 1 {args.steps})))"""
-        result = run(args, read + query, 3)
+        result = run(args, read + query)
         if result == "(Page () complete)":
             continue
         match = re.fullmatch(r"\(Page \(\(Witness (\(Model [a-zA-Z0-9._() \-]+\)) (\d+)\)\) (?:more|complete)\)",
@@ -187,9 +195,9 @@ def find_model(args, path, cases):
         witness, checked = match.groups()
         replay = f"""!(let (Problem $sig $xs) (cnf:problem &r {text})
             (fm:check $sig $xs (quote {witness})))"""
-        if run(args, read + replay, 3) != f"(Satisfies {checked})":
+        if run(args, read + replay) != f"(Satisfies {checked})":
             raise AssertionError((path.name, witness, checked))
-        inputs = pack(args, "!(import! &self relay_cnf) !(bind! &r (tptp:open-reader strict))", text)
+        inputs = pack(args, text)
         cases.append((path.name, inputs, closed(witness)))
         return f"model/{n}"
     raise AssertionError((path.name, "no model within size bound"))

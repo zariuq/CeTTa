@@ -887,6 +887,10 @@ Atom *term_universe_canonicalize_atom(Arena *dst, Atom *src);
  * lookup. Mutable spaces/state, foreign values, captures, and Prime runtime
  * capabilities deliberately fall outside this fragment. */
 bool term_universe_atom_is_stable(Atom *atom);
+/* Whether the term is equal only to itself, as atom_equals_only_itself asks
+ * of an atom.  False for a term deeper than LEVELS. */
+bool term_universe_equals_only_itself(const TermUniverse *universe, AtomId id,
+                                      uint32_t levels);
 /* Key-only alpha canonicalization: every variable is renamed by
  * first-occurrence ordinal and its presentation is erased.  Unlike
  * term_universe_canonicalize_atom, this is not a presentation-preserving
@@ -1184,6 +1188,26 @@ static inline bool tu_hdr_is_carrier(const TermUniverse *universe,
 }
 
 bool tu_has_vars(const TermUniverse *universe, AtomId id);
+/* Whether a term is equal only to itself, as far as its own record tells. */
+typedef enum {
+    CETTA_TERM_INEXACT,
+    CETTA_TERM_EXACT,
+    CETTA_TERM_EXACT_IF_PARTS, /* a ground expression whose parts all are */
+} CettaTermExactness;
+static inline CettaTermExactness term_universe_exactness(
+    const TermUniverse *universe, AtomId id) {
+    const CettaTermHdr *header = tu_hdr(universe, id);
+    if (!header)
+        return CETTA_TERM_INEXACT;
+    if (header->tag == ATOM_SYMBOL)
+        return CETTA_TERM_EXACT;
+    if (header->tag == ATOM_GROUNDED)
+        return header->subtag == GV_INT || header->subtag == GV_BOOL ||
+                header->subtag == GV_STRING
+            ? CETTA_TERM_EXACT : CETTA_TERM_INEXACT;
+    return header->tag == ATOM_EXPR && !tu_has_vars(universe, id)
+        ? CETTA_TERM_EXACT_IF_PARTS : CETTA_TERM_INEXACT;
+}
 /* The record header of `id`, an id read from a record or from a space's
  * occurrences, which name this universe's entries: only an entry without a record
  * has none.  Checked as tu_hdr checks in builds with collection checks. */

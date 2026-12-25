@@ -2242,6 +2242,7 @@ ATOM_SUFFIX_TEST_BIN = runtime/test_atom_suffix-$(BUILD_OBJ_TAG)
 ATOM_GENERATIONS_TEST_BIN = runtime/test_atom_generations-$(BUILD_OBJ_TAG)
 ATOM_INTERN_VARS_TEST_BIN = runtime/test_atom_intern_vars-$(BUILD_OBJ_TAG)
 ABT_TEST_BIN = runtime/test_abt-$(BUILD_OBJ_TAG)
+ABT_TEST_LINK_FLAGS = -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free
 ABT_MM2_BOUNDARY_TEST_BIN = runtime/test_abt_mm2_boundary-$(BUILD_OBJ_TAG)
 ABT_BENCH_BIN = runtime/bench_abt-$(BUILD_OBJ_TAG)
 NAME_KEY_TEST_BIN = runtime/test_name_key-$(BUILD_OBJ_TAG)
@@ -5172,7 +5173,7 @@ test-name-key: $(NAME_KEY_TEST_BIN) $(NAME_KEY_MUTATION_TEST_BIN)
 
 $(PRIME_NEED_TEST_BIN): tests/test_prime_need.c src/prime_need.c src/prime_need.h $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need.c src/prime_need.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(PRIME_NEED_UNIT_CPPFLAGS) $(CFLAGS) -o $@ tests/test_prime_need.c src/prime_need.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(TERM_TEST_LDFLAGS)
 
 $(PRIME_CONTEXT_MUTATION_TEST_BIN): tests/test_prime_need.c src/prime_need.c src/prime_need.h $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
@@ -6782,11 +6783,11 @@ test-abt-mm2-boundary: $(ABT_MM2_BOUNDARY_TEST_BIN)
 
 $(ABT_TEST_BIN): tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS) $(ABT_TEST_LINK_FLAGS)
 
 runtime/test_abt_mutation-$(BUILD_OBJ_TAG)-%: tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(ABT_DEFAULT_SIGNATURES_BLOB) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_ABT_MUTATION=$* -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_ABT_MUTATION=$* -o $@ tests/test_abt.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom_blob.c src/abt.c $(LDFLAGS) $(ABT_TEST_LINK_FLAGS)
 
 test-abt-mutations: $(ABT_MUTATION_TEST_BINS)
 	@set -e; caught=0; \
@@ -6833,7 +6834,7 @@ test-comprehensive: test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 210 210 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 277 277 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -7353,6 +7354,19 @@ test-term-equality: $(TERM_EQUALITY_TEST_BIN) $(BIN) tests/he/term_equality.mett
 		done; \
 	done; done
 	@echo "PASS: HE's and PeTTa's equality in transform's takes and in unique answers, on both engines, the evaluator off and forced"
+
+# Terms that share their parts, in HE and PeTTa: such a term has far more
+# paths than parts, and is compared, matched, passed to an equation, stored
+# and joined by its parts.
+.PHONY: test-shared-terms
+test-all: test-shared-terms
+test-shared-terms: $(BIN) $(addprefix tests/shared_terms.,metta he.expected petta.expected)
+	@set -eu; mkdir -p runtime; for lang in he petta; do \
+		out=runtime/shared_terms-$$lang.out; \
+		$(call cetta_exec,./$(BIN)) --lang $$lang tests/shared_terms.metta > $$out; \
+		diff -u tests/shared_terms.$$lang.expected $$out; \
+	done
+	@echo "PASS: HE and PeTTa work on shared terms by their parts"
 
 test-term-universe-collection: $(TERM_UNIVERSE_COLLECTION_TEST_BIN) $(BIN) \
 		$(foreach t,$(TERM_UNIVERSE_COLLECTION_PROGRAMS),tests/petta/$(t).metta tests/petta/$(t).expected)
@@ -23128,6 +23142,8 @@ test-precise-vocabulary-differential: $(BIN) scripts/check_precise_vocabulary.py
 	@python3 scripts/check_precise_vocabulary.py
 	@python3 tests/support/check_precise_vocabulary_v1.py ./$(BIN) --output runtime/vocabulary-differential-$(BUILD_OBJ_TAG)
 
+# Two tests of lib/egraph.metta write its request (Check DAG); Prime does not
+# run them.
 test-prime-public-judgment-vocabulary:
 	@if rg -n \
 		'prime-judge|PrimeVerdict|show-native-status|\((Synth|Check|Analyze|Convert|Form|Refine|May|Must)([[:space:]]|\))' \
@@ -23744,6 +23760,7 @@ test-prime-relational-plan: $(BIN)
 		exit 1; \
 	fi; \
 	for relational_case in \
+		tests/prime/relational_plan_bound_names.metta \
 		tests/prime/relational_first_demand.metta \
 		tests/prime/typed_bound_head_application.metta \
 		tests/prime/authored_frontier_chaining.metta \
@@ -31388,9 +31405,12 @@ test-all: test-admission-fixture-law
 test-comprehensive: test-admission-fixture-law-corpus
 .PHONY: test-he-large-values-linear
 # A value larger than any walk budget costs linear work in HE: a list built
-# by one call and summed by another through let, typed and untyped; so does
-# one whose type has variables, however many of its parts have, and neither
-# the time of a reading nor the memory grows with the readings before it.
+# by one call and summed by another through let, typed and untyped, and a
+# value with variables carried through calls.  So does one whose type has
+# variables, however many of its parts have, and neither the time of a reading
+# nor the memory grows with the readings before it; and so does a recursion
+# asked with a free variable, whose steps bind variables of their own.  Walking
+# a list whose elements hold variables may cost quadratic work.
 test-he-large-values-linear: $(BIN) tests/support/check_large_values_linear.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_large_values_linear.py ./$(BIN)
 test-asymptotic: test-he-large-values-linear
@@ -34177,19 +34197,15 @@ test-petta-hyperpose-named-state: $(BIN)
 				diff -u tests/petta/hyperpose_named_state.expected <(printf '%s\n' "$$actual"); exit 1; \
 			fi; \
 		done; \
-		if [ "$(LIB_PROLOG_ENABLED)" != "1" ]; then \
-			echo "SKIP: hyperpose worker reuse ($$route) sets a flag through the optional Prolog library"; \
-			continue; \
-		fi; \
 		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
-			--num-threads 1 --lang petta tests/petta/hyperpose_worker_reuse.metta 2>&1); \
+			--lang petta tests/petta/hyperpose_worker_reuse.metta 2>&1); \
 		if [ "$$actual" != "$$(cat tests/petta/hyperpose_worker_reuse.expected)" ]; then \
 			echo "FAIL: hyperpose worker state reuse ($$route)"; \
 			diff -u tests/petta/hyperpose_worker_reuse.expected <(printf '%s\n' "$$actual"); exit 1; \
 		fi; \
 	done; \
 	echo "PASS: hyperpose worker state is private, nested, and discarded at join"; \
-	if [ "$(LIB_PROLOG_ENABLED)" = "1" ]; then echo "PASS: one worker reuses private state across jobs"; fi
+	echo "PASS: one worker reuses private state across jobs"
 # An answer of a hyperpose branch binds the caller's variables the branch
 # binds, on one thread and on several (SWI-PeTTa's concurrent_and).
 test-petta-hyperpose-answers: $(BIN)
@@ -50417,11 +50433,11 @@ RELAY_AGDA ?= agda
 test-relay-cubical: all
 	@python3 -B tests/relay/check_cubical_paths.py --binary ./$(BIN) --agda "$(RELAY_AGDA)"
 
-# Deterministic, offline observation checks. Solver capability probes,
-# randomized campaigns and independent external authorities are separate.
+# Deterministic, offline observation checks. Randomized campaigns and
+# independent external authorities are separate.
 RELAY_OBS = tests/relay/observations
 RELAY_OBS_RUN = CETTA="$(abspath $(BIN))" python3 -B
-.PHONY: test-relay-observations test-relay-observation-guards test-relay-observation-campaigns
+.PHONY: test-relay-observations test-relay-observation-campaigns
 .PHONY: test-relay-observation-kernel test-relay-observation-orders test-relay-observation-live
 test-relay-observations: all
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_isolated.py
@@ -50433,14 +50449,14 @@ test-relay-observations: all
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_transform.py
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_predicates.py
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py
-
-test-relay-observation-guards: $(BIN)
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_guards.py
 
 test-relay-observation-campaigns: $(BIN)
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_library.py 100 7
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_laws.py 80 9
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_evidence.py 150 8
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_finite.py 40 4
+	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_gaps.py 40 5
 
 test-relay-observation-kernel: all
 	@test -n "$(RELAY_LEAN_ROOT)" || { echo "Set RELAY_LEAN_ROOT to the built MeTTapedia Lean project."; exit 2; }
@@ -50456,6 +50472,10 @@ test-relay-observation-live: all
 	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
 
+.PHONY: test-relay-modules
+test-relay-modules: $(BIN)
+	@python3 -B tests/relay/check_modules.py --binary ./$(BIN)
+
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
 	@python3 -B tests/relay/check_mixed.py --binary ./$(BIN)
@@ -50469,7 +50489,7 @@ test-relay-mixed-stamp: all
 	@test -n "$(RELAY_STAMP)" || { echo "Set RELAY_STAMP to the reviewed STAMP-replay.zip."; exit 2; }
 	@python3 -B tests/relay/check_mixed_stamp.py "$(RELAY_STAMP)"
 
-test-relay: all test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
+test-relay: all test-relay-modules test-relay-proof-ports test-relay-theories test-relay-views test-relay-clauses test-relay-watch test-relay-mixed
 	@python3 -B tests/relay/conformance.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_method_replay.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_orbit.py --binary ./$(BIN)

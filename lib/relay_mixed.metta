@@ -1,7 +1,11 @@
-!(import! &self relay)
-!(import! &self relay_saturation)
-!(import! &self relay_theory)
-!(import! &self relay_superposition)
+!(import! &self relay (reverse))
+!(import-as! &self saturation gc)
+!(import! &self theory)
+!(import! &self refute)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
 
 ; Open a clause and its telescope in one scope. The slots are outermost
 ; first, including parameters absent from the conclusion after unification.
@@ -346,11 +350,30 @@
 (= (mixed:move $rule $ids)
    (case $rule
      (((Resolve $a $i $b $j) (Resolve (index-atom $ids $a) $i (index-atom $ids $b) $j))
+      ((Rotate $a $dir $paths) (Rotate (index-atom $ids $a) $dir $paths))
       ((Factor $a $i $j) (Factor (index-atom $ids $a) $i $j))
       ((Delete $a $i) (Delete (index-atom $ids $a) $i))
       ((Merge $a $i $d $j $e) (Merge (index-atom $ids $a) $i $d $j $e))
       ((Super $mode $a $i $d $b $j $p)
         (Super $mode (index-atom $ids $a) $i $d (index-atom $ids $b) $j $p)))))
+
+; Only the lines that the named ends rest on, renumbered.
+(= (mixed:trim $roots $lines $ends)
+   (let* (($last (- (+ $roots (size-atom $lines)) 1))
+          ($used (foldl-atom (range-atom 0 (size-atom $lines)) $ends $ids $k
+                   (let $i (- $last $k)
+                     (if (gc:contains $ids $i)
+                       (let (Line $rule $claim) (index-atom $lines (- $i $roots))
+                         (cl:append (check:parents $rule) $ids))
+                       $ids)))))
+     (mixed:keep $used (range-atom 0 $roots) $lines $roots () $ends)))
+(= (mixed:keep $used $map $lines $next $kept $ends)
+   (if (== $lines ()) (Trimmed $kept (map-atom $ends $i (index-atom $map $i)))
+     (let ((Line $rule $claim) $tail) (decons-atom $lines)
+       (if (gc:contains $used (size-atom $map))
+         (mixed:keep $used (cl:append $map (cons-atom $next ())) $tail (+ $next 1)
+           (cl:append $kept (cons-atom (Line (mixed:move $rule $map) $claim) ())) $ends)
+         (mixed:keep $used (cl:append $map (Gone)) $tail $next $kept $ends)))))
 
 (= (mixed:map-inputs $old $new $map $seen)
    (if (== $old ()) (== $map ())

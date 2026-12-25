@@ -26,8 +26,11 @@ def question(length, index):
 
 def source(length, index, mode):
     proof, cells = question(length, index)
-    return f"""!(import! &self relay_port_paths)
-!(import! &self relay_family)
+    return f"""!(import! &self nat)
+!(import! &self lists (cons nil))
+!(import! &self occurs (first-at Occurs past-one position-of))
+!(import-as! &self mathematics math)
+!(import! &self family)
 !(bind! &s (math:freeze))
 !(case (family:{mode} &s Occurs (quote {proof}) (quote (Occurs Nat zero {cells})) 2500000)
    (((FamilyRead $ids (Readings $t (Evidence Dependent $goal $p $a)
@@ -41,7 +44,7 @@ def source(length, index, mode):
 
 def small(mode):
     op = "explain" if mode == "compare" else "shared"
-    return f"""!(import! &self relay_theory)
+    return f"""!(import! &self theory)
 !(car-atom (theory:{op} Dependent (quote (has zero Nat)) 2500000))
 """
 
@@ -54,7 +57,7 @@ def main():
     print(binary.name, sha256(binary.read_bytes()).hexdigest())
     print("cells position mode instructions peak_KiB")
     for n, i in [(0, 0), (1, 0), (4, 3), (16, 0), (16, 15), (32, 31)]:
-        expected = "[()]\n" * 3 + f"[(Position {i})]\n" if n else "[()]\n[Evidence]\n"
+        expected = "[()]\n" * 6 + f"[(Position {i})]\n" if n else "[()]\n[Evidence]\n"
         samples = {key: [] for key in ["compare", "shared"]}
         for rep in range(args.repeat):
             for mode in list(samples)[::1 if rep % 2 == 0 else -1]:

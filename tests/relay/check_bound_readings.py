@@ -14,7 +14,10 @@ from conformance import Relay
 
 
 DIGITS = "no pa re ci vo mu xa ze bi so".split()
-START = """!(import! &self "examples/relay/bound_readings.metta")
+START = """!(import-as! &self "examples/relay/bound_readings.metta" bounds)
+!(import! &self langdef)
+!(import! &self nat)
+!(import! &self vectors (Cons Nil))
 !(bind! &r (bounds:reader))
 !(bind! &box (let* (($x (nat:term 7)) ($y (nat:term 9)))
     (quote (Cons Nat (succ zero) $x (Cons Nat zero $y (Nil Nat))))))
@@ -55,7 +58,7 @@ def examples(r):
         sentences.extend([direct, converse])
         for s in (f"{a} is less than {b}", f"{b} is greater than {a}", direct, converse):
             rows.append((read(s), claim))
-        decision = f"(Proved {claim} end)" if a < b else f"(Refuted {claim} (Lam (idx 0)))"
+        decision = f"(Proved {claim} vectors::end)" if a < b else f"(Refuted {claim} (Lam (idx 0)))"
         rows.append((f"(bounds:decide 20 {claim})", decision))
         rows.append((f"(bounds:say &r Lojban {claim})", json.dumps(direct)))
         slot = (a+b) % 2

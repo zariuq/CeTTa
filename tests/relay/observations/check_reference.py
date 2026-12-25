@@ -178,7 +178,7 @@ def explicit(w, j, s, t, replay):
         bad = next((x for x in xs if w.member(s, x) and not w.member(t, x)), None)
         if bad:
             if replay:
-                src = f"""!(import! &self relay_observed_types)
+                src = f"""!(import! &self observed-types (is?))
 {w.source()}
 !(is? (w{w.k}) {lib.show(bad)} {lib.type_text(s)})
 !(is? (w{w.k}) {lib.show(bad)} {lib.type_text(t)})

@@ -18,7 +18,7 @@ def visits(sites, path=()):
 
 def request(i, path, station):
     fields = " ".join(f"(Field {j})" for j in path)
-    return f"(Consult {i} ({fields}) sample {nat(station)})"
+    return f"(Consult {i} ({fields}) study::sample {nat(station)})"
 
 
 def questions(sites):
@@ -26,15 +26,15 @@ def questions(sites):
 
 
 def observation(tag, q, v, who="north"):
-    data = f"(reported {nat(q)} {nat(v)})"
-    return f"(Observed {tag} {who} {data} (Reading {nat(q)}) {data})"
+    data = f"(study::reported {nat(q)} {nat(v)})"
+    return f"(Observed {tag} {who} {data} (study::Reading {nat(q)}) {data})"
 
 
 def consultation(r):
     source = (Path(__file__).resolve().parents[2] / "examples/relay/consultation.metta").read_text()
     first, second = questions([0, 0])
     obs1, obs2 = observation(first, 0, 0), observation(second, 0, 1)
-    initial = ["()", "()", "(Experiment (read read) (again (sample zero)))", *["()"]*4,
+    initial = [*["()"]*4, "(Experiment (read read) (study::again (study::sample zero)))", *["()"]*4,
                f"(Asked {first} Initial)", "((Open))", "(BadReply type-mismatch)"]
     selected = initial + ["1", "()", f"(Selected {first})", "((Open))"]
     after = selected + ["1", "()", f"(Next {second})", "()", f"(Asked {second} Initial)"]
@@ -67,7 +67,7 @@ def consultation(r):
     """, *withdrawn, "0", "0", "1", f"(Asked {second} WrongInvitation)")
 
     # Rechecking permission and re-reading the old data are independent.
-    deliver = (f"(Page ({obs2} (Finished (Pair zero (reported zero (succ zero))) "
+    deliver = (f"(Page ({obs2} (Finished (Pair zero (study::reported zero (succ zero))) "
                f"({obs1} {obs2}))) complete)")
     r.check(staged + """
         !(add-atom &self (Notice clear))
@@ -150,7 +150,7 @@ def consultation(r):
             !(consult:describe &after)
             !(consult:state &a)
         """, *selected, "1", "()", "()", f"({obs1})", f"(Asked {second} Initial)",
-                f"((Delivered {first} north (reported zero zero)))")
+                f"((Delivered {first} north (study::reported zero zero)))")
 
     # Reinterpret a name without changing the submitted reading.
     reinterpreted = source.split("!(add-atom &self (Edge")[0].replace(
@@ -161,6 +161,8 @@ def consultation(r):
         "!(bind! &trial (study:design (study:plan)",
         "!(bind! &p (study:plan))\n!(bind! &trial (study:design &p")
     r.check(reinterpreted + """
+        !(import! &self study (again sample))
+        !(import-as! &self equations eqs)
         !(bind! &records (let (Page ($o (Finished $x $es)) complete) &final $es))
         !(remove-atom &self (quote (: baseline (Definition Nat zero))))
         !(add-atom &self (quote (: baseline (Definition Nat (succ zero)))))
@@ -172,8 +174,8 @@ def consultation(r):
         !(consult:replay &p &s sample (eqs:append &records &records))
     """, "()", *withdrawn, "()", "1", "()", "1", "()",
             "(Evidence (read read) (0 1) (Posterior early 0 1))",
-            "((Withdrawn))", "(Page () complete)", *["()"]*4, f"(ChangedReading {first})",
-            "(Replayed (Pair zero (reported zero (succ zero))))",
+            "((Withdrawn))", "(Page () complete)", *["()"]*6, f"(ChangedReading {first})",
+            "(Replayed (Pair zero (study::reported zero (succ zero))))",
             f"(ChangedRequest {first} {second})", f"(ChangedRequest {second} {first})", "TrailingEvents")
 
     # Repeated, unequal and partially repeated sub-studies. The
@@ -181,18 +183,20 @@ def consultation(r):
     for sites in ([0], [1, 0], [1, 1, 1], [1, 0, 1, 0], [2, 1, 0, 2, 1]):
         codes = " ".join(nat(x) for x in sites)
         program = f"""
-            !(import! &self relay_study)
+            !(import! &self consult)
+            !(import! &self study)
+            !(import! &self study (sample))
             !(bind! &p (study:plan))
             !(bind! &args (cons-atom (study:tree (quote ({codes}))) ()))
             !(bind! &j (consult:start &p &args sample))
             !(bind! &ok (quote (Has (Refl zero) (Id Nat zero zero))))
             !(bind! &page (consult:pull &j Unbounded))
         """
-        want = ["()"]*6
+        want = ["()"]*8
         tape = []
 
         for i, (qnum, tag) in enumerate(zip(sites, questions(sites), strict=True)):
-            reading = f"(reported {nat(qnum)} {nat(i)})"
+            reading = f"(study::reported {nat(qnum)} {nat(i)})"
             program += f"""
                 !(consult:describe &page)
                 !(bind! &offer (consult:offer &page north (quote {reading}) &ok))
@@ -225,7 +229,7 @@ def consultation(r):
         !(study:design &p 2 early late (quote (read read)) 3)
         !(bind! &trial (study:design &p 2 early late (quote (read)) 3))
     """
-    want = ["()", "()", "(Unknown 1)", "AmbiguousStation", "()"]
+    want = [*["()"]*4, "(Unknown 1)", "AmbiguousStation", "()"]
     for a in range(3):
         for b in range(2):
             events = f"({observation(first, 0, a)} {observation(second, 0, b)})"
@@ -238,23 +242,27 @@ def consultation(r):
     # A well-typed sequencer need not request both arms. Staging
     # requires the ordered client, not just the same type.
     definitions = (Path(__file__).resolve().parents[2] / "lib/relay_study.metta").read_text()
-    follow = definitions[definitions.index("(: follow "):definitions.index("(: Study ")].strip()
+    source = definitions[definitions.index("(quote (Source"):definitions.index(")\n(= (study:plan)")]
     r.check(f"""
-        !(import! &self relay_study)
+        !(import! &self effects (AskFor Return))
+        !(import-as! &self mathematics math)
+        !(import! &self inspect)
+        !(import! &self consult)
+        !(import! &self study)
+        !(import! &self study (again followed packet replies sample Study task))
         !(bind! &old (study:plan))
-        !(remove-atom &self (quote {follow}))
-        (: follow (Definition (Pi p (Ref task) (Pi q (Ref task) (Ref task)))
-                    (fn p (fn q q))))
-        !(bind! &bad (study:plan))
+        (: last (Definition (Pi p (Ref task) (Pi q (Ref task) (Ref task)))
+                  (fn p (fn q q))))
+        !(bind! &bad (inspect:install (math:freeze) Study {source.replace("(Ref follow)", "(Ref last)")}))
         !(bind! &t (quote (again (sample zero))))
         !(study:open-stream &bad &t)
         !(bind! &valid (study:open-stream &old &t))
         !(consult:describe (consult:pull &valid Unbounded))
         !(work:cancel &valid)
-    """, *["()"]*5, "DifferentProgram", "()", f"(Asked {first} Initial)", "cancelled")
+    """, *["()"]*9, "DifferentProgram", "()", f"(Asked {first} Initial)", "cancelled")
 
     large = (Path(__file__).resolve().parents[2] / "examples/relay/continued_study.metta").read_text()
     for depth in [3, 30]:
         r.check(large.replace("range-atom 0 30", f"range-atom 0 {depth}"),
-                *["()"]*5, f"(Asked {request(depth, [0]*depth, 0)} Initial)", "()", "1", "1",
+                *["()"]*7, f"(Asked {request(depth, [0]*depth, 0)} Initial)", "()", "1", "1",
                 "()", f"(Asked {request(depth+1, [0]*depth, 0)} Initial)", "cancelled")

@@ -1,5 +1,7 @@
-!(import! &self relay_saturation)
-!(import! &self relay_finite)
+!(import-as! &self saturation gc)
+!(import-as! &self finite-model fm)
+!(import-as! &self clauses cl)
+!(import-as! &self clause-check check)
 
 ; The two searches share immutable inputs, not a belief about the answer.
 ; A finite exclusion is available only in the relational fragment. With

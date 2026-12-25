@@ -1,6 +1,6 @@
 ; The same outstanding computation crosses an edit. A new search
 ; sees both occurrences under the updated rule.
-!(import! &self relay_language)
+!(import-as! &self language lang)
 !(bind! &m (lang:compile (quote (Language Colors
        ((Rewrite palette (tag) red)
         (Rewrite paint (paint $n) (amb (Color $n (tag)) (Color (+ $n 1) (tag)))))))))

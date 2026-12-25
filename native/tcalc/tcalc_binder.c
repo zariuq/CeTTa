@@ -1538,6 +1538,7 @@ bool tc_binder_images_agree(TcBinder *binder, TcBinderInstance a, TcBinderInstan
 }
 
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
+    if (!argument) return 0;
     if (body && node_is_closed(binder->terms, body)) return body;
     EditEntry *cached = edit_slot(binder, &binder->substitutions, body, argument);
     if (cached && cached->body == body && cached->parameter == argument && cached->result) return cached->result;
@@ -1554,7 +1555,7 @@ TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
 }
 
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument) {
-    if (!index) return tc_binder_substitute(binder, body, argument);
+    if (!index || !argument) return tc_binder_substitute(binder, body, argument);
     BinderEdit edit = {.binder = binder, .replacement = argument};
     TcTerm result = edit_term(&edit, body, index);
     free(edit.memo.slots);

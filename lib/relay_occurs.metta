@@ -1,6 +1,6 @@
 ; A path into a list. A proof selects an occurrence, not merely a
 ; value. The element type can itself store occurrence identities.
-!(import! &self relay_lists)
+!(import! &self lists (cons List))
 
 (: Occurs (Inductive 1
    (Pi A (Sort 0) (Pi x A (Pi xs (List A) (Sort 0))))

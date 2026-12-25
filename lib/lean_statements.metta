@@ -66,8 +66,8 @@
           ($_next (change-state! &statement:next 0))
           ($_places (change-state! &statement:places 0))
           ($_begin (statement:say (begin)))
-          ($_n0 (statement:say (terms in 0 ((app "," "lean:anonymous")))))
-          ($_l0 (statement:say (terms il 0 ((app "," "lean:zero"))))))
+          ($_n0 (statement:say (terms in 0 ((app "@tuple" "lean:anonymous")))))
+          ($_l0 (statement:say (terms il 0 ((app "@tuple" "lean:zero"))))))
      true))
 (= (statement:forget-names)
    (let* (($_a (remove-atom &statement:names (Name $_a1 $_a2 $_a3)))
@@ -672,18 +672,18 @@
       (il (let $l (statement:level-at $n) (statement:level-form $l il)))
       (ie (let $e (statement:term-at $n) (statement:form $e ie il))))))
 (= (statement:name-form $p $x)
-   (if (statement:string $x) (app "," "lean:str" $p $x) (app "," "lean:num" $p (integer $x))))
+   (if (statement:string $x) (app "@tuple" "lean:str" $p $x) (app "@tuple" "lean:num" $p (integer $x))))
 
 ; The parts of a term stand in the table TS, and its levels in LS.
 (= (statement:form $e $ts $ls)
    (case $e
-     (((App $f $a) (app "," "lean:app" (of $ts $f) (of $ts $a)))
+     (((App $f $a) (app "@tuple" "lean:app" (of $ts $f) (of $ts $a)))
       ((Bound $i) (bound $i))
-      ((Constant $c $us) (let $head (statement:head $c $us $ls) (app "," "Const" $head)))
-      ((Lambda $_x $_kind $t $b) (app "," "lean:lam" (of $ts $t) (lam (of $ts $b))))
-      ((Product $_x $_kind $t $b) (app "," "lean:pi" (of $ts $t) (lam (of $ts $b))))
-      ((Sort $l) (app "," "lean:sort" (of $ls $l)))
-      ((Let $_x $_d $t $v $b) (app "," "lean:let" (of $ts $v) (of $ts $t) (lam (of $ts $b))))
+      ((Constant $c $us) (let $head (statement:head $c $us $ls) (app "@tuple" "Const" $head)))
+      ((Lambda $_x $_kind $t $b) (app "@tuple" "lean:lam" (of $ts $t) (lam (of $ts $b))))
+      ((Product $_x $_kind $t $b) (app "@tuple" "lean:pi" (of $ts $t) (lam (of $ts $b))))
+      ((Sort $l) (app "@tuple" "lean:sort" (of $ls $l)))
+      ((Let $_x $_d $t $v $b) (app "@tuple" "lean:let" (of $ts $v) (of $ts $t) (lam (of $ts $b))))
       ((Field $s $i $x) (statement:field-form $s $i (of $ts $x)))
       ((Number $n) (statement:number $n))
       ((Text $bytes) (statement:written "texts" $bytes))
@@ -691,10 +691,10 @@
       ((Variable $i) (let $v (statement:variable $i) (name $v))))))
 (= (statement:level-form $l $ls)
    (case $l
-     ((Zero (app "," "lean:zero"))
-      ((Succ $a) (app "," "lean:succ" (of $ls $a)))
-      ((Max $a $b) (app "," "lean:max" (of $ls $a) (of $ls $b)))
-      ((IMax $a $b) (app "," "lean:imax" (of $ls $a) (of $ls $b)))
+     ((Zero (app "@tuple" "lean:zero"))
+      ((Succ $a) (app "@tuple" "lean:succ" (of $ls $a)))
+      ((Max $a $b) (app "@tuple" "lean:max" (of $ls $a) (of $ls $b)))
+      ((IMax $a $b) (app "@tuple" "lean:imax" (of $ls $a) (of $ls $b)))
       ((Param $n) (let $p (statement:first-name $n) (name $p))))))
 
 ; What stands for the constant with the name N at the levels US. A type, a constructor and a
@@ -708,34 +708,34 @@
         ((Constructor $d $k $i)
          (let $m (statement:member $d $us $k $ls) (statement:constructor-head $m $i)))
         ((Recursor $d $k)
-         (let $m (statement:member $d $us $k $ls) (app "," "Recursor" $m (app "," "lean:zero"))))
+         (let $m (statement:member $d $us $k $ls) (app "@tuple" "Recursor" $m (app "@tuple" "lean:zero"))))
         ((RecursorInto $d $k)
          (case $us
            (((cons $own $others)
              (let* (($m (statement:member $d $others $k $ls)) ($l (statement:part $own $ls)))
-               (app "," "Recursor" $m $l)))
+               (app "@tuple" "Recursor" $m $l)))
             ($_ (statement:declared $c $us $ls)))))
         ((Lift $d)
          (case $us
            (((cons $u (cons $own $others))
              (let* (($m (statement:member $d (cons $u $others) 0 $ls))
                     ($l (statement:part $own $ls)))
-               (app "," "Recursor" $m $l)))
+               (app "@tuple" "Recursor" $m $l)))
             ($_ (statement:declared $c $us $ls)))))
-        ((Induction $d) (let $m (statement:member $d $us 0 $ls) (app "," "Induction" $m)))
+        ((Induction $d) (let $m (statement:member $d $us 0 $ls) (app "@tuple" "Induction" $m)))
         ($_ (statement:declared $c $us $ls))))))
 (= (statement:member $d $us $k $ls)
    (let* (($head (statement:declared $d $us $ls)) ($place (statement:place $k)))
-     (app "," "Member" $head $place)))
+     (app "@tuple" "Member" $head $place)))
 (= (statement:constructor-head $member $i)
-   (let $place (statement:place $i) (app "," "ConstructorOf" $member $place)))
-(= (statement:declared $c $us $ls) (statement:at-levels (app "," "Declared" (of in $c)) $us $ls))
+   (let $place (statement:place $i) (app "@tuple" "ConstructorOf" $member $place)))
+(= (statement:declared $c $us $ls) (statement:at-levels (app "@tuple" "Declared" (of in $c)) $us $ls))
 (= (statement:at-levels $head $us $ls)
    (case $us
      ((() $head)
       ((cons $u $more)
        (let $l (statement:part $u $ls)
-         (statement:at-levels (app "," "AtLevel" $head $l) $more $ls))))))
+         (statement:at-levels (app "@tuple" "AtLevel" $head $l) $more $ls))))))
 ; A level is an entry of a table, a parameter of what is stated for all levels, or written in
 ; place.
 (= (statement:part $u $ls)
@@ -746,7 +746,7 @@
 (= (statement:field-form $n $i $element)
    (let* (($s (statement:first-name $n)) ($field (statement:place $i))
           (($d $k) (statement:structure $s)) ($type (statement:place $k)))
-     (app "," "Field" (of in $d) $type $field $element)))
+     (app "@tuple" "Field" (of in $d) $type $field $element)))
 (= (statement:structure $s)
    (let $what (statement:standing $s) (case $what (((Type $d $k) ($d $k)) ($_ ($s 0))))))
 
@@ -779,15 +779,15 @@
          (statement:linked $more $next (cons $entry $entries)))))))
 (= (statement:link $link $n)
    (case $link
-     ((($head $parts) (union-atom (app "," $head) (union-atom $parts ($n))))
+     ((($head $parts) (union-atom (app "@tuple" $head) (union-atom $parts ($n))))
       (($head $parts $v)
-       (union-atom (app "," $head) (union-atom $parts ((abstract (name $v) $n))))))))
+       (union-atom (app "@tuple" $head) (union-atom $parts ((abstract (name $v) $n))))))))
 
 ; The place number K, from zero on.
 (= (statement:place $k)
    (let $n (get-state &statement:places)
      (if (< $k $n) (of place $k)
-         (let* (($entry (if (== $n 0) (app "," "First") (app "," "Next" (- $n 1))))
+         (let* (($entry (if (== $n 0) (app "@tuple" "First") (app "@tuple" "Next" (- $n 1))))
                 ($_said (statement:say (terms place $n ($entry)))) ($after (+ $n 1))
                 ($_places (change-state! &statement:places $after)))
            (statement:place $k)))))
@@ -796,15 +796,15 @@
 ; belongs to the type Nat, with the constructors zero and succ in this order.
 (= (statement:number $n)
    (let* (($nat (statement:numbers)) ($digits (statement:digits $n)))
-     (app "," "lean:lit"
-       (app "," "Number" (app "," "Declared" (of in $nat)) (of made $digits)))))
+     (app "@tuple" "lean:lit"
+       (app "@tuple" "Number" (app "@tuple" "Declared" (of in $nat)) (of made $digits)))))
 ; The entry of made with the digits of N; they are written once.
 (= (statement:digits $n)
    (case (collapse (match &statement:constants (Digits $n $m) $m))
      (((cons $m ()) $m)
       (()
        (let* (($bits (if (== $n 0) () (union-atom () (str:byte-values (integer:digits $n 2)))))
-              ($zero (app "," "Zero")) ($m (statement:chain $zero (statement:bits $bits ())))
+              ($zero (app "@tuple" "Zero")) ($m (statement:chain $zero (statement:bits $bits ())))
               ($_kept (add-atom &statement:constants (Digits $n $m))))
          $m)))))
 (= (statement:numbers)
@@ -825,17 +825,17 @@
 (= (statement:written $kind $bytes)
    (let* (($_bytes (statement:literals "bytes")) ($_texts (statement:literals $kind))
           ($links (statement:byte-links (reverse $bytes) ()))
-          ($list (of made (statement:chain (app "," "Empty") $links)))
-          ($declared (app "," "Declared" (statement:own-name $kind)))
+          ($list (of made (statement:chain (app "@tuple" "Empty") $links)))
+          ($declared (app "@tuple" "Declared" (statement:own-name $kind)))
           ($_proof (statement:hint-proof $kind $declared $list $bytes)))
-     (app "," "lean:lit" (app "," "Written" $declared $list))))
+     (app "@tuple" "lean:lit" (app "@tuple" "Written" $declared $list))))
 ; The last byte is the first link.
 (= (statement:byte-links $bytes $links)
    (case $bytes
      ((() (reverse $links))
       ((cons $b $more) (statement:byte-links $more (cons ("Then" ((of byte $b))) $links))))))
 (= (statement:own-name $kind)
-   (app "," "lean:str" (app "," "lean:num" (app "," "lean:anonymous") (integer -1)) $kind))
+   (app "@tuple" "lean:str" (app "@tuple" "lean:num" (app "@tuple" "lean:anonymous") (integer -1)) $kind))
 
 (= (statement:literals $kind)
    (case (collapse (match &statement:constants (Literals $kind) true))
@@ -847,51 +847,51 @@
                  ($_said (statement:say (publish $name (of made $m)))))
             (add-atom &statement:constants (Literals $kind)))))))
 (= (statement:byte-table)
-   (let* (($zero (app "," "Zero")) ($entries (statement:byte-entries 255 ())))
+   (let* (($zero (app "@tuple" "Zero")) ($entries (statement:byte-entries 255 ())))
      (statement:say (terms byte 0 (cons $zero $entries)))))
 (= (statement:byte-entries $n $entries)
    (if (== $n 0) $entries
        (let* (($half (integer:shift-right $n 1)) ($digit (if (== (% $n 2) 1) "Odd" "Even")))
-         (statement:byte-entries (- $n 1) (cons (app "," $digit $half) $entries)))))
+         (statement:byte-entries (- $n 1) (cons (app "@tuple" $digit $half) $entries)))))
 
 ; An array of bytes is b (Array.mk UInt8 l), where l is the list of its bytes, each of them
 ; UInt8.ofNat at its number, and b is the only constructor of ByteArray. It asks for no proof,
 ; so what it asks for is true. A text is c (b (Array.mk UInt8 l)) q, where c is the only
 ; constructor of String and q the proof that c asks for.
 (= (statement:literal-form $kind)
-   (let* (($nat (statement:numbers)) ($zero (app "," "lean:zero"))
+   (let* (($nat (statement:numbers)) ($zero (app "@tuple" "lean:zero"))
           ($byte (statement:known ("UInt8") ())) ($of-number (statement:known ("UInt8" "ofNat") ()))
           ($list (statement:known ("List") ($zero))) ($nil (statement:known ("List" "nil") ($zero)))
           ($cons (statement:known ("List" "cons") ($zero)))
           ((Literal $type $asks $made)
            (if (== $kind "bytes")
                (Literal (statement:known ("ByteArray") ())
-                 (app "," "lean:pi" (app "," "lean:sort" $zero)
-                   (lam (app "," "lean:pi" (bound 0) (lam (bound 1)))))
+                 (app "@tuple" "lean:pi" (app "@tuple" "lean:sort" $zero)
+                   (lam (app "@tuple" "lean:pi" (bound 0) (lam (bound 1)))))
                  (statement:array-of (bound 1)))
                (statement:text-form))))
-     (app "," "Texts" (app "," "Declared" (of in $nat)) $type $of-number
-       (app "," "lean:app" $nil $byte) (app "," "lean:app" $cons $byte) (lam $asks)
-       (app "," "lean:lam" (app "," "lean:app" $list $byte)
-         (lam (app "," "lean:lam" $asks (lam $made)))))))
+     (app "@tuple" "Texts" (app "@tuple" "Declared" (of in $nat)) $type $of-number
+       (app "@tuple" "lean:app" $nil $byte) (app "@tuple" "lean:app" $cons $byte) (lam $asks)
+       (app "@tuple" "lean:lam" (app "@tuple" "lean:app" $list $byte)
+         (lam (app "@tuple" "lean:lam" $asks (lam $made)))))))
 (= (statement:array-of $list)
    (let* (((Only $_type $of-array $_fields) (statement:only-constructor "ByteArray"))
-          ($array (statement:known ("Array" "mk") ((app "," "lean:zero"))))
+          ($array (statement:known ("Array" "mk") ((app "@tuple" "lean:zero"))))
           ($byte (statement:known ("UInt8") ())))
-     (app "," "lean:app" $of-array (app "," "lean:app" (app "," "lean:app" $array $byte) $list))))
+     (app "@tuple" "lean:app" $of-array (app "@tuple" "lean:app" (app "@tuple" "lean:app" $array $byte) $list))))
 (= (statement:text-form)
    (let* (((Only $type $of-bytes $fields) (statement:only-constructor "String"))
           ((Product $_x $_i $first $rest) (statement:term-at $fields))
           ((Product $_y $_j $asked $_end) (statement:term-at $rest)))
      (Literal $type
-       (app "," "lean:app" (app "," "lean:lam" (of ie $first) (lam (of ie $asked)))
+       (app "@tuple" "lean:app" (app "@tuple" "lean:lam" (of ie $first) (lam (of ie $asked)))
          (statement:array-of (bound 0)))
-       (app "," "lean:app" (app "," "lean:app" $of-bytes (statement:array-of (bound 1)))
+       (app "@tuple" "lean:app" (app "@tuple" "lean:app" $of-bytes (statement:array-of (bound 1)))
          (bound 0)))))
 ; The constant with these parts of its name, at levels that are written in place.
 (= (statement:known $parts $levels)
    (let* (($c (statement:called 0 $parts)) ($head (statement:head $c $levels written)))
-     (app "," "Const" $head)))
+     (app "@tuple" "Const" $head)))
 ; The type with this name, its constructor, if it has only one, and the type of that one.
 (= (statement:only-constructor $text)
    (let $s (statement:called 0 ($text))
@@ -899,7 +899,7 @@
        (((cons ($d $k) ())
          (let* ((($c $t) (match &statement:constants (Constructor $d $k 0 $c $t $_n) ($c $t)))
                 ($type (statement:known ($text) ())) ($head (statement:head $c () written)))
-           (Only $type (app "," "Const" $head) $t)))
+           (Only $type (app "@tuple" "Const" $head) $t)))
         ($_ (statement:refuse (NotOneConstructor $text)))))))
 
 ; ---- What is stated. A declaration says for all levels what the entry M is.
@@ -914,12 +914,12 @@
 ; What this head stands for has the type T of the file.
 (= (statement:has-type $ps $head $t)
    (statement:also $ps
-     (app "," "Says" (of ie $t) (app "," "Defined" (app "," "Const" $head)))))
+     (app "@tuple" "Says" (of ie $t) (app "@tuple" "Defined" (app "@tuple" "Const" $head)))))
 
 (= (statement:value $kind $c $ps $t $v)
    (let* ((true (statement:distinct $ps))
-          ($value (if (== $v ()) (app "," $kind) (app "," $kind (of ie $v))))
-          ($m (statement:chain (app "," "Says" (of ie $t) $value) (statement:level-links $ps ()))))
+          ($value (if (== $v ()) (app "@tuple" $kind) (app "@tuple" $kind (of ie $v))))
+          ($m (statement:chain (app "@tuple" "Says" (of ie $t) $value) (statement:level-links $ps ()))))
      (statement:publish $c $m)))
 (= (statement:distinct $xs)
    (case $xs
@@ -955,25 +955,25 @@
 (= (statement:hint-function $c $nat $x)
    (let $operation (statement:operation $x)
      (if (== $operation none) true
-         (let* (($name (of in $c)) ($numbers (statement:as-entry (app "," "Declared" (of in $nat))))
+         (let* (($name (of in $c)) ($numbers (statement:as-entry (app "@tuple" "Declared" (of in $nat))))
                 ($does (statement:as-entry $operation))
                 ($_suggested (statement:hint (suggested $name $numbers $does)))
                 ($_serves (statement:hint (serves $numbers $does $name))))
            (case $operation
-             (((app "," "AtMost" $b $t $f) (statement:hint (compares $numbers $name $b $t $f)))
-              ((app "," "Equal" $b $t $f) (statement:hint (equates $numbers $name $b $t $f)))
+             (((app "@tuple" "AtMost" $b $t $f) (statement:hint (compares $numbers $name $b $t $f)))
+              ((app "@tuple" "Equal" $b $t $f) (statement:hint (equates $numbers $name $b $t $f)))
               ($_ (statement:hint-loop $c $numbers (statement:loop-of $x)))))))))
 ; What a function with this name computes, and what it goes on through.
 (= (statement:operation $x)
    (case $x
-     (("pred" (app "," "Pred")) ("add" (app "," "Add")) ("sub" (app "," "Sub"))
-      ("mul" (app "," "Mul")) ("pow" (app "," "Pow")) ("div" (app "," "Div"))
-      ("modCore" (app "," "Mod")) ("mod" (app "," "Mod")) ("gcd" (app "," "Gcd"))
-      ("log2" (app "," "Log")) ("shiftLeft" (app "," "ShiftLeft"))
-      ("shiftRight" (app "," "ShiftRight"))
-      ("land" (app "," "Digitwise" (app "," "Off") (app "," "Off") (app "," "On")))
-      ("lor" (app "," "Digitwise" (app "," "On") (app "," "On") (app "," "On")))
-      ("xor" (app "," "Digitwise" (app "," "On") (app "," "On") (app "," "Off")))
+     (("pred" (app "@tuple" "Pred")) ("add" (app "@tuple" "Add")) ("sub" (app "@tuple" "Sub"))
+      ("mul" (app "@tuple" "Mul")) ("pow" (app "@tuple" "Pow")) ("div" (app "@tuple" "Div"))
+      ("modCore" (app "@tuple" "Mod")) ("mod" (app "@tuple" "Mod")) ("gcd" (app "@tuple" "Gcd"))
+      ("log2" (app "@tuple" "Log")) ("shiftLeft" (app "@tuple" "ShiftLeft"))
+      ("shiftRight" (app "@tuple" "ShiftRight"))
+      ("land" (app "@tuple" "Digitwise" (app "@tuple" "Off") (app "@tuple" "Off") (app "@tuple" "On")))
+      ("lor" (app "@tuple" "Digitwise" (app "@tuple" "On") (app "@tuple" "On") (app "@tuple" "On")))
+      ("xor" (app "@tuple" "Digitwise" (app "@tuple" "On") (app "@tuple" "On") (app "@tuple" "Off")))
       ("ble" (statement:test "AtMost")) ("beq" (statement:test "Equal")) ($_ none))))
 (= (statement:loop-of $x)
    (case $x
@@ -987,12 +987,12 @@
      (if (statement:among none ($type $t $f)) none
          (let* (($b (statement:head $type () written)) ($true (statement:head $t () written))
                 ($false (statement:head $f () written)))
-           (app "," $kind (app "," "Const" $b) (app "," "Const" $true) (app "," "Const" $false))))))
+           (app "@tuple" $kind (app "@tuple" "Const" $b) (app "@tuple" "Const" $true) (app "@tuple" "Const" $false))))))
 (= (statement:hint-loop $c $numbers $parts)
    (let $loop (if (== $parts none) none (statement:if-declared $parts))
      (if (== $loop none) true
          (let $_loop
-           (statement:hint (loops (app "," "Const" (app "," "Declared" (of in $c))) (of in $loop)))
+           (statement:hint (loops (app "@tuple" "Const" (app "@tuple" "Declared" (of in $c))) (of in $loop)))
            (statement:hint-choice $numbers)))))
 (= (statement:hint-choice $numbers)
    (case (collapse (match &statement:constants (Chooses) true))
@@ -1005,7 +1005,7 @@
 ; An element of the type of all arrays or texts: the one without bytes. It is known before the
 ; first of them, if the library can make a text from characters.
 (= (statement:hint-element $kind $form)
-   (let* (((app "," "Texts" $_h $type $_f $nil $_cons $_asks $_made) $form)
+   (let* (((app "@tuple" "Texts" $_h $type $_f $nil $_cons $_asks $_made) $form)
           ($element (if (== $kind "bytes") (statement:array-of $nil) (statement:text-of ()))))
      (if (== $element none) true (statement:hint (sample $type $element)))))
 ; An array of bytes asks for no proof, and any proof of what is true is one. A text asks that its
@@ -1014,8 +1014,8 @@
 (= (statement:hint-proof $kind $declared $list $bytes)
    (let $proof
      (if (== $kind "bytes")
-         (app "," "lean:lam" (app "," "lean:sort" (app "," "lean:zero"))
-           (lam (app "," "lean:lam" (bound 0) (lam (bound 0)))))
+         (app "@tuple" "lean:lam" (app "@tuple" "lean:sort" (app "@tuple" "lean:zero"))
+           (lam (app "@tuple" "lean:lam" (bound 0) (lam (bound 0)))))
          (let $text (statement:text-of (statement:characters $bytes ()))
            (if (== $text none) none
                (let $s (statement:called 0 ("String")) (statement:field-form $s 1 $text)))))
@@ -1025,22 +1025,22 @@
    (let* (($of-list (statement:if-declared ("String" "ofList")))
           ($of-number (statement:if-declared ("Char" "ofNat"))))
      (if (statement:among none ($of-list $of-number)) none
-         (let* (($zero (app "," "lean:zero")) ($character (statement:known ("Char") ()))
+         (let* (($zero (app "@tuple" "lean:zero")) ($character (statement:known ("Char") ()))
                 ($nil (statement:known ("List" "nil") ($zero)))
                 ($cons (statement:known ("List" "cons") ($zero)))
                 ($make (statement:known ("String" "ofList") ()))
                 ($at (statement:known ("Char" "ofNat") ()))
-                ($before (statement:made ((app "," "lean:app" $cons $character) $at)))
+                ($before (statement:made ((app "@tuple" "lean:app" $cons $character) $at)))
                 ($links (statement:character-links $numbers $before ()))
-                ($list (statement:chain (app "," "lean:app" $nil $character) $links)))
-           (app "," "lean:app" $make (of made $list))))))
+                ($list (statement:chain (app "@tuple" "lean:app" $nil $character) $links)))
+           (app "@tuple" "lean:app" $make (of made $list))))))
 (= (statement:character-links $numbers $at $links)
    (case $numbers
      ((() (reverse $links))
       ((cons $n $more)
        (let* (($number (statement:number $n)) ($cons (- $at 1))
-              ($character (app "," "lean:app" (of made $at) $number))
-              ($link ("lean:app" ((app "," "lean:app" (of made $cons) $character)))))
+              ($character (app "@tuple" "lean:app" (of made $at) $number))
+              ($link ("lean:app" ((app "@tuple" "lean:app" (of made $cons) $character)))))
          (statement:character-links $more $at (cons $link $links)))))))
 ; The numbers of the characters that these bytes encode, the last one first.
 (= (statement:characters $bytes $numbers)
@@ -1085,8 +1085,8 @@
 (= (statement:class-scheme $q)
    (case (collapse (match &statement:constants (Types $q $_ps $_n) true))
      (((cons true ()) true)
-      (() (let* (($eq (statement:called 0 ("Eq"))) ($head (app "," "Declared" (of in $eq)))
-                 ($m (statement:chain (app "," "Quotient" $head (name 0)) (("ForLevels" () 0))))
+      (() (let* (($eq (statement:called 0 ("Eq"))) ($head (app "@tuple" "Declared" (of in $eq)))
+                 ($m (statement:chain (app "@tuple" "Quotient" $head (name 0)) (("ForLevels" () 0))))
                  ($_said (statement:publish $q $m)))
             (add-atom &statement:constants (Types $q (0) 0)))))))
 
@@ -1303,7 +1303,7 @@
           ($says (statement:declaration-link $level $marks))
           ($last (cons $says (statement:level-links $ps ())))
           ($links (union-atom $body (cons ("Where" ()) (union-atom $front $last))))
-          ($m (statement:chain (app "," "Done") $links)))
+          ($m (statement:chain (app "@tuple" "Done") $links)))
      (Text $m $members $marks $others)))
 ; Whether recursors that do more are admitted for the same types: they compute with K, or they go
 ; into every universe, and those of the file do not. In the older format the file cannot say
@@ -1328,9 +1328,9 @@
 (= (statement:declaration-link $level ($k $impredicative $large $recursive))
    (let* ((true (statement:hold (not (and $impredicative $large)) ImpredicativeAndLarge))
           ($into (if $impredicative "Unbounded" (if $large "Large" "Small")))
-          ($permits (if $k (app "," "WithK" (app "," $into)) (app "," $into)))
+          ($permits (if $k (app "@tuple" "WithK" (app "@tuple" $into)) (app "@tuple" $into)))
           ($recurses (if $recursive "Recursive" "NonRecursive"))
-          ($parts (cons $level (cons $permits (cons (app "," $recurses) ())))))
+          ($parts (cons $level (cons $permits (cons (app "@tuple" $recurses) ())))))
      ("Inductive" $parts)))
 
 (= (statement:member-claims $d $ps $members $k)
@@ -1368,8 +1368,8 @@
      ((() true)
       ((cons ($k (NewRecursor $_c $t $qs $_u $_all $_k $rules $_counts)) $more)
        (let* (($member (statement:member $d $ps $k parameters))
-              ($level (if $large (let (cons $own $_ps) $qs (name $own)) (app "," "lean:zero")))
-              ($_said (statement:has-type $qs (app "," "Recursor" $member $level) $t))
+              ($level (if $large (let (cons $own $_ps) $qs (name $own)) (app "@tuple" "lean:zero")))
+              ($_said (statement:has-type $qs (app "@tuple" "Recursor" $member $level) $t))
               ($_rules (statement:rule-claims $qs $member $level 0 $rules)))
          (statement:recursor-claims $d $ps $large $more))))))
 (= (statement:rule-claims $qs $member $level $i $rules)
@@ -1377,7 +1377,7 @@
      ((() true)
       ((cons (Computes $_c $_nf $e) $more)
        (let* (($head (statement:constructor-head $member $i))
-              ($_said (statement:also $qs (app "," "Rule" $head $level (of ie $e))))
+              ($_said (statement:also $qs (app "@tuple" "Rule" $head $level (of ie $e))))
               ($next (+ $i 1)))
          (statement:rule-claims $qs $member $level $next $more))))))
 
@@ -1527,8 +1527,8 @@
          (statement:constructors $more $np (cons ("Complete" ()) $body) $r))))))
 (= (statement:structure-links $structure $links)
    (case $structure
-     (((true true) (cons ("Structure" ((app "," "WithEta"))) $links))
-      ((true false) (cons ("Structure" ((app "," "WithoutEta"))) $links))
+     (((true true) (cons ("Structure" ((app "@tuple" "WithEta"))) $links))
+      ((true false) (cons ("Structure" ((app "@tuple" "WithoutEta"))) $links))
       ($_ $links))))
 (= (statement:own-constructors $constructors $of $i $np $links $recursive)
    (case $constructors

@@ -1,7 +1,9 @@
 ; An occurrence can move without becoming a different occurrence
 ; among equal replies. Equality is supplied for this reply type.
-!(import! &self relay_trails)
-!(import! &self relay_hedberg)
+!(import! &self trail)
+!(import! &self hedberg (DecidableId Decision Excluded Found))
+!(import! &self lists (cons List nil))
+!(import! &self occurs (first-at Occurs past-one))
 
 (: rank-before (Definition
    (Pi A (Sort 0) (Pi eq (Ref DecidableId A) (Pi x A

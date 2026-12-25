@@ -1,8 +1,7 @@
 ; Random access to the occurrence order of an exposed inspection.
 ; Sizes include the parent. A second use of an edge has a new ordinal
 ; even when it follows the very same field path.
-!(import! &self relay_inspection)
-!(import! &self relay_levels)
+!(import! &self level)
 
 (= (inspect:measure (Visit $name $order $children))
     (let* (($items (map-atom $children ($key $tree)

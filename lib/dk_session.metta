@@ -457,7 +457,7 @@
 (= (dk-session:shown $n $scope $d)
    (let $e (checker:entry $n)
      (case $e
-       (((cons app (cons "," $parts)) (dk-session:shown-parts $parts $scope $d))
+       (((cons app (cons "@tuple" $parts)) (dk-session:shown-parts $parts $scope $d))
         ((lam $b)
          (let* (($name (dk-session:local "x" $d)) ($binder (dk-session:binds "x" $d))
                 ($body (dk-session:shown $b (cons $name $scope) (+ $d 1))))

@@ -1,5 +1,11 @@
-!(import! &self relay_gates)
-!(import! &self relay_results)
+!(import! &self policy)
+!(import! &self policy (approve decide here pass veto Vote))
+!(import! &self results (AllResults certify-results))
+!(import! &self formation (kernel:review))
+!(import! &self empty (Void))
+!(import! &self hedberg (Excluded Found))
+!(import! &self lists (cons List nil))
+!(import! &self effects (AskFor Choose handle Program Return))
 
 (: Action (Inductive 0 (Sort 0) (Constructors (draft Action) (revise Action) (send Action))))
 (: local-only (Definition (Pi x Action Vote)
@@ -79,8 +85,6 @@
 
 ; The host may install an independent checker. Keep the two claims
 ; separate, ignoring the producer's suggested type in each answer.
-!(import! &self relay_vote_results)
-!(import! &self relay_formation)
 (= (ask-kernel $subject $proof $T)
   (case (kernel:review host:relay-kernel "kernel" (quote ((Has $proof $T))))
     (((Audited $who ((Receipt $id $result))) (Reviewed $subject $result))

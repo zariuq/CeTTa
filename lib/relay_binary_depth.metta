@@ -1,5 +1,7 @@
-!(import! &self relay_numerals)
-!(import! &self relay_course)
+!(import! &self nat)
+!(import! &self course (at-limit AtMost Before below-step course raise-both
+                        recall reserve reserve-next spare within))
+!(import! &self identity (cong sym trans))
 ; At input n the state is (floor(n/2), floor((n+1)/2)).
 ; One induction carries both adjacent results.
 (: halves (Definition

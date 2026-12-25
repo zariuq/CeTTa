@@ -159,7 +159,7 @@ def check_questions(binary):
 
 
 # Terms of a derivation by number: (name 0), "a", ("a"), @0 applied to ("a"), the input @0, and no input or output.
-TERMS = '(name 0) "a" (app "," 2) (app "@apply" 1 3) (app "arguments" 1) (app "arguments")'
+TERMS = '(name 0) "a" (app "@tuple" 2) (app "@apply" 1 3) (app "arguments" 1) (app "arguments")'
 NAME, APPLIED, NOTHING = "5 6", "(arguments 4)", "6 6"
 FIRST, SECOND, LATER, HOLDS, LEFT, RIGHT, DONE = 0, 1, 4, 5, 7, 8, 9
 
@@ -210,8 +210,8 @@ def check_values(binary):
     # also what it says of the sort of a name: the value is ("all" (n. ("at" n @0)))
     rules = f'(infer Spare (($w "S")) --- (Later $f))\n{done("(fresh $f (Later $f))")}'
     text = derivation((LATER, "2 3", '(instance 7 ("w" 9))', [], 0), (DONE, "3 3", 8, [1], 1),
-                      terms='(name 0) (app "arguments" 1) (app "arguments") "at" "all" (bound 0) (app "," 4 6 1) (lam 7) '
-                            '(app "," 5 8)')
+                      terms='(name 0) (app "arguments" 1) (app "arguments") "at" "all" (bound 0) (app "@tuple" 4 6 1) (lam 7) '
+                            '(app "@tuple" 5 8)')
     for sort, expected in ((OUTSIDE, "checked"), (INSIDE, "invalid")):
         assert read(binary, page(rules, place=sort), text) == expected, sort
 

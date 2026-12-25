@@ -1,4 +1,5 @@
-!(import! &self relay_sharing)
+!(import! &self share)
+!(import-as! &self evidence ev)
 
 ; East and west have a common observation and dispute the reading
 ; of station 2. East keeps an unrelated observation private.

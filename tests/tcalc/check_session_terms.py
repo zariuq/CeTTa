@@ -41,12 +41,12 @@ class Session:
     def one(self):
         """An operation that makes a few terms, which stay."""
         self.others += 1
-        self.commands.append(f'(terms others {self.others} (app "," "other {self.others}"))')
+        self.commands.append(f'(terms others {self.others} (app "@tuple" "other {self.others}"))')
         self.expected.append(f"(terms others {self.others + 1})")
 
     def many(self):
         first, self.others = self.others + 1, self.others + OTHERS
-        entries = " ".join(f'(app "," "other {number}")' for number in range(first, self.others + 1))
+        entries = " ".join(f'(app "@tuple" "other {number}")' for number in range(first, self.others + 1))
         self.commands.append(f"(terms others {first} {entries})")
         self.expected.append(f"(terms others {self.others + 1})")
 
@@ -150,7 +150,7 @@ def levels():
 def entries():
     """An entry keeps its sort, which nothing else has, and its written form beside its value."""
     s = Session(TYPED)
-    s('(terms t 1 (app "," "i") (app "," "o") (construct "c") (construct "Lam" (lam 1 (bound 0 1))))', "(terms t 5)")
+    s('(terms t 1 (app "@tuple" "i") (app "@tuple" "o") (construct "c") (construct "Lam" (lam 1 (bound 0 1))))', "(terms t 5)")
     s('(terms t 5 (construct "Ap" 4 3))', "(terms t 6)")
     s('(terms t 6 (construct "Ap" 4 2))', 'error: 1:12: part 1 has the sort ("Fun" ("i") ("i")), expected ("Fun" ("Sort") _)')
     s('(terms t 6 (construct "Eq" 1))', "(terms t 7)")
@@ -165,7 +165,7 @@ def entries():
 def values(first, second):
     """A set in one order only, so that nothing else has its value or its written form."""
     s = Session(APART)
-    s(f'(terms t 1 (app "," "go") (app "," "wait") (app "," "set" {first} {second}))', "(terms t 4)")
+    s(f'(terms t 1 (app "@tuple" "go") (app "@tuple" "wait") (app "@tuple" "set" {first} {second}))', "(terms t 4)")
     s('(ask q (apart (of t 3) ("set" ("go") ("wait"))))', "(asked refused (terms q 1))")
     s('(ask q (apart (of t 3) ("set" ("go") ("go"))))', "(asked answered (terms q 1))")
     s("(given one (apart (of t 3) (of t 1)))", "(given one)")
@@ -176,7 +176,7 @@ def values(first, second):
 def written():
     """A set as it is written, and as a value."""
     s = Session(APART)
-    s('(terms t 1 (app "," "go") (app "," "wait") (app "," "set" 2 1) (app "," "set" 1 2))', "(terms t 5)")
+    s('(terms t 1 (app "@tuple" "go") (app "@tuple" "wait") (app "@tuple" "set" 2 1) (app "@tuple" "set" 1 2))', "(terms t 5)")
     s("(given one (apart (of t 3) (of t 1)))", "(given one)")
     s("(line one)", '(line one (sequent (context) (apart ("set" ("go") ("wait")) ("go"))))')
     for number in (3, 4):
@@ -216,7 +216,7 @@ def names():
     """The names in the answer to one question are not shown in a later one, whose step has the number that the first had. A
     value that comes from a line without names has none."""
     s = Session(STEPS)
-    s('(terms t 1 (bound 0) (lam 1) (app "," "Abs" 2) (app "," "Pair" 3 3))', "(terms t 5)")
+    s('(terms t 1 (bound 0) (lam 1) (app "@tuple" "Abs" 2) (app "@tuple" "Pair" 3 3))', "(terms t 5)")
     s("(given one (known (of t 4)))", "(given one)")
     value = f'("Pair" {ONE} {ONE})'
 

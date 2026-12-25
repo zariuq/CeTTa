@@ -185,6 +185,7 @@ def sketch_checks(command, project):
     with Engine(language="relay") as e:
         reader = ConstructorReview(e, command, "family", cwd=project, timeout=600)
         e.load(ROOT / "examples/relay/sketches.metta")
+        e.import_("family")
         packet = get(e, "(let $p &packet $p)")
         first = get(e, "(sketch:packet &m &target (quote (By first-at)) 60000)")
         # Same target, different constructor spine. Swapping the two

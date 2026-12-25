@@ -7,22 +7,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def sketches(r):
     source = (ROOT / "examples/relay/sketches.metta").read_text()
+    one = "(lists::cons Nat 0 (lists::nil Nat))"
+    goal = f"(occurs::Occurs Nat 0 (lists::cons Nat 0 {one}))"
     r.check(source,
-            '"(first-at Nat 0 (cons Nat 0 (nil Nat))) : (Occurs Nat 0 (cons Nat 0 (cons Nat 0 (nil Nat))))"',
-            '"need argument 5 : (Occurs Nat 0 (cons Nat 0 (nil Nat)))"',
-            '"(past-one Nat 0 0 (cons Nat 0 (nil Nat)) (first-at Nat 0 (nil Nat))) : '
-            '(Occurs Nat 0 (cons Nat 0 (cons Nat 0 (nil Nat))))"',
-            "(By past-one (By first-at))",
+            f'"(occurs::first-at Nat 0 {one}) : {goal}"',
+            f'"need argument 5 : (occurs::Occurs Nat 0 {one})"',
+            f'"(occurs::past-one Nat 0 0 {one} (occurs::first-at Nat 0 (lists::nil Nat))) : {goal}"',
+            "(By occurs::past-one (By occurs::first-at))",
             '"need argument 3 : (Π (x : Nat), Nat)"',
-            '"(Cons (Π (x : Nat), Nat) 0 (fun x : Nat => x) (Nil (Π (x : Nat), Nat))) : '
-            '(Vec (Π (x : Nat), Nat) 1)"',
+            '"(vectors::Cons (Π (x : Nat), Nat) 0 (fun x : Nat => x) (vectors::Nil (Π (x : Nat), Nat))) : '
+            '(vectors::Vec (Π (x : Nat), Nat) 1)"',
             '"(constant-at 0) : (Sample (fun x : Nat => zero))"',
             '"constructor result does not match the written goal"',
-            "(Read (List Occurs) Checked Evidence)", args=("--quiet",))
+            "(Read (lists::List occurs::Occurs) Checked Evidence)", args=("--quiet",))
     r.check("""
-!(import! &self relay_sketch)
-!(import! &self relay_vectors)
-!(import! &self relay_port_paths)
+!(import-as! &self mathematics math)
+!(import! &self sketch)
+!(import! &self vectors (Cons Nil Vec))
+!(import! &self lists (cons List nil))
 (: Twins (Inductive 0 (Pi i Nat (Pi j Nat (Sort 0)))
       (Constructors (both (Pi n Nat (Twins n n))))))
 !(bind! &m (math:freeze))
@@ -48,9 +50,10 @@ def sketches(r):
 !(let (Described $sig $recipe)
      (sketch:describe &m (quote (Vec Nat (succ zero))) (quote (Cons Nat zero zero (Nil Nat)))) $recipe)
 """, "Checked", "(Outside conclusion)", "(Outside extra-argument)", "(Outside constructor)",
-            "(Outside open)", "Rejected", "(Outside open)", "(Needs 3 (Vec Nat zero))",
+            "(Outside open)", "Rejected", "(Outside open)", "(Needs 3 (vectors::Vec Nat zero))",
             "Checked", "(Outside sketch)", "(Outside sketch)", "Checked",
-            "(By cons (Use (cons Nat zero (nil Nat))) (By nil))", "(By Cons (Use zero) (By Nil))",
+            "(By lists::cons (Use (lists::cons Nat zero (lists::nil Nat))) (By lists::nil))",
+            "(By vectors::Cons (Use zero) (By vectors::Nil))",
             args=("--quiet",))
 
     # A sketch can outlive a position proof. It must reconstruct the
@@ -59,8 +62,10 @@ def sketches(r):
         tails = ["(nil Nat)"]
         for _ in range(n):
             tails.insert(0, f"(cons Nat zero {tails[0]})")
-        text = """!(import! &self relay_sketch)
-!(import! &self relay_port_paths)
+        text = """!(import-as! &self mathematics math)
+!(import! &self sketch)
+!(import! &self lists (cons nil))
+!(import! &self occurs (first-at Occurs past-one))
 !(bind! &m (math:freeze))
 (= (round-trip $t $recipe $p)
    (case (sketch:check &m $t $recipe)

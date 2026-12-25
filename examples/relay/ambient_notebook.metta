@@ -1,7 +1,13 @@
 ; Invoke with --relay-input preamble, --relay-input graphs and
 ; --relay-input tower. Mathematical assumptions come from the supplied
 ; signature, not from the names in this file.
-!(import! &self relay_hotg)
+!(import! &self hotg)
+!(import! &self egal)
+!(import! &self set)
+!(import! &self set (hotg:power-claim))
+!(import-as! &self set-reading reading)
+!(import! &self theory)
+!(import-as! &self megalodon mg)
 !(bind! &zero-set (set:empty))
 !(bind! &one-set (set:pair &zero-set &zero-set))
 !(set:member &one-set (set:power &one-set))
@@ -27,9 +33,6 @@
 ; The same Foundation article is replayed in the larger HOTG rulebook.
 ; Transfer the power enclosure as a proof, independently of hotg:power.
 ; Do not turn the graph interpretation of a loop into native membership.
-!(import! &self relay_egal)
-!(import! &self relay_ambient_proofs)
-!(import! &self relay_set_reading)
 !(let* ((($tag $t $authority verified $summary $entries)
              (mg:check-document (&preamble) &tower ((theory egal) forbid-holes)))
         ($noLoop (set:no-self-members))

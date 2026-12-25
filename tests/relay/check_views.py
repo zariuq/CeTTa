@@ -18,7 +18,7 @@ from check_ambient import compare, source, term
 
 
 ROOT = Path(__file__).resolve().parents[2]
-IMPORT = "!(import! &self relay_extensions)\n"
+IMPORT = "!(import! &self relay (reverse))\n!(import! &self graph)\n!(import! &self set)\n"
 
 
 def support(n):
@@ -198,7 +198,7 @@ def self_worlds(binary):
     # A finite prefix can refute self-membership, but no finite prefix
     # requires it. Check the pictures by an independent bisimulation.
     trials = [(d, v) for d, n in enumerate((1, 2, 4, 16)) for v in range(n)]
-    tests = ["!(import! &self relay_view_revision)"]
+    tests = ["!(import! &self set)"]
     for d, value in trials:
         g = source(representative(value))
         tests.append(f"!(set:self-worlds (set:observe {g} {d}))")
@@ -218,7 +218,9 @@ def self_worlds(binary):
     return count
 
 
-MONITOR = """!(import! &self relay_view_revision)
+MONITOR = """!(import! &self relay (reverse))
+!(import! &self graph)
+!(import! &self set)
 (= (populate $rows $ids)
    (let* (($g (new-space))
           ($type (graph:sort $g Point))

@@ -26,7 +26,9 @@ def example(r):
         raise AssertionError((run.stdout, run.stderr))
     r.count += len(expected)
     r.check("""
-!(import! &self "examples/relay/checked_frontier.metta")
+!(include "examples/relay/checked_frontier.metta")
+!(import! &self relay (reverse))
+!(import! &self cover)
 !(let (Article $ps $cs) &paper (cover:verify &schema &ss (Article $ps ())))
 !(let (Article $ps $cs) &paper (cover:verify &schema &ss (Article $ps (cdr-atom $cs))))
 !(let (Article $ps $cs) &paper (cover:verify &schema &ss (Article $ps (quote (bad)))))
@@ -46,7 +48,9 @@ def example(r):
 def compare(r, p, menu, stocks):
     base = SETUP + PROJECT.replace("(outcome:compile task $session)", "$session")
     text = base + f"""
-!(import! &self relay_coverage)
+!(import-as! &self mathematics math)
+!(import! &self frontier)
+!(import! &self cover)
 !(bind! &ss (station (quote {emit(p)}) (quote {options(menu)})))
 !(bind! &frozen (math:freeze))
 !(bind! &book (cover:build &frozen &ss))

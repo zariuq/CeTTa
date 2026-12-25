@@ -9,7 +9,10 @@ exact("support and edits", example("support"), [
     "[(Withdrawn ((Missing 4 (0)) (Missing 5 (4))))]",
     "[(Checked Superposition)]",
 ])
-exact("conflicting proofs", """!(import! &self relay_support)
+exact("conflicting proofs", """!(import! &self mixed)
+!(import-as! &self model-reading reading)
+!(import! &self observe)
+!(import! &self why)
 (= (ask-signed $lit)
    (observe:ask inconsistent (Signature ((a 0)) ((p 1) (q 1)))
      (quote (((Pos (p a))) ((Neg (p a))))) () Entails $lit))
@@ -29,7 +32,8 @@ exact("conflicting proofs", """!(import! &self relay_support)
     "[(BothSides ((For (Both (Given 0) (Given Opposite))) (For (Both (Given 0) (Given Opposite))) (Opposed (Both (Given 1) (Given Opposite)))))]",
     "[(Unrelated ((Unverified (Rejected stale)) (Unverified (Rejected stale))))]",
 ])
-exact("earlier closure", """!(import! &self relay_observation)
+exact("earlier closure", """!(import-as! &self model-reading reading)
+!(import! &self observe)
 !(bind! &rq (observe:ask r (Signature ((c 0)) ((p 1))) (quote (())) () Entails (Pos (p c))))
 !(let $p (reading:start &rq 0 3000000) (reading:replay &rq $p 3000000))
 """, ["[(Checked Superposition)]"])

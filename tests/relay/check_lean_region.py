@@ -58,7 +58,7 @@ def packets(e, original):
 
 
 def orbits(e):
-    e.import_("relay_orbit")
+    e.import_("orbit")
     for start in range(3):
         for factor in (1, 2, 3, 5):
             name = f"&orbit{start}x{factor}"

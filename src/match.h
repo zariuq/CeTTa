@@ -336,6 +336,8 @@ typedef struct BindingsBuilderDerivedUndo {
     bool heap_owned;
     BindingsRhsBloomUndoEntry rhs_bloom_undo_inline[BINDINGS_RHS_BLOOM_UNDO_INLINE];
     BindingsFrameEscapeUndoEntry frame_escape_undo_inline[BINDINGS_FRAME_ESCAPE_UNDO_INLINE];
+    /* NULL until the occurs check meets a long value. */
+    struct BindingsOrder *order;
 } BindingsBuilderDerivedUndo;
 
 typedef struct {
@@ -834,6 +836,12 @@ bool      bindings_audit_derived_counts(const Bindings *b);
  * whether that value is represented by a chronological entry or only by its
  * owning frame slot. */
 bool      bindings_has_bound_values(const Bindings *b);
+/* The activation frames carried by an image, including those that no
+ * variable still in use belongs to. */
+uint32_t  bindings_frame_count(const Bindings *b);
+/* Whether the image has opened the frame of a variable. The variable itself
+ * may still be free. */
+bool      bindings_owns_variable(const Bindings *b, VarId id);
 size_t    bindings_frame_binding_count(const Bindings *bindings,
                                        BindingsFrameRef frame);
 /* Count authoritative logical assignments independently of their storage.
@@ -979,7 +987,8 @@ typedef struct {
 BindingsBuilderWriteMark bindings_builder_write_mark(const BindingsBuilder *bb);
 /* Visit each variable bound since `since`, entries first, by the identity
  * the bindings give it; a rollback past `since` visits nothing of what it
- * undid.  False when `visit` is. */
+ * undid.  One that bindings_builder_unbind freed again is visited, too, for
+ * each of its records.  False when `visit` is. */
 bool      bindings_builder_visit_bound_since(
               const BindingsBuilder *bb, BindingsBuilderWriteMark since,
               bool (*visit)(void *context, VarId var), void *context);
@@ -988,6 +997,17 @@ bool      bindings_builder_visit_bound_between(
               const BindingsBuilder *bb, BindingsBuilderWriteMark since,
               BindingsBuilderWriteMark until,
               bool (*visit)(void *context, VarId var), void *context);
+/* Visit the recorded frame-slot writes from `until` back to `since`, the
+ * latest first: the variable, the position of the write, and what the
+ * variable held before it, which is empty if it was free. A record that was
+ * forgotten is passed by.  False when `visit` is. */
+bool      bindings_builder_visit_records(
+              const BindingsBuilder *bb, BindingsBuilderWriteMark since,
+              BindingsBuilderWriteMark until,
+              bool (*visit)(void *context, VarId var, uint32_t position, BindingValue before),
+              void *context);
+/* What the records in use take. */
+size_t    bindings_builder_records_bytes(const BindingsBuilder *bb);
 /* Begin/end one non-nested region whose intermediate physical states are not
  * observed.  Begin captures the exact entrance mark.  End either publishes
  * the final state or restores that mark before the region becomes observable;
@@ -1013,6 +1033,8 @@ bool      bindings_builder_prepare_fresh_entries(
  * Marks are rewritten in place to address the compacted trail.  The operation
  * is transactional: on failure neither the builder nor the mark array changes.
  * Logical entries and constraints remain in their original relative order.
+ * It declines a store in which contents were taken away or replaced: a
+ * rollback can return one there that the roots do not reach.
  */
 bool      bindings_builder_compact_reachable(
               BindingsBuilder *bb, Atom *const *roots, size_t root_count,
@@ -1064,6 +1086,50 @@ BindingsBatchResult bindings_try_triangular(
  * with *held empty is a refusal, as for bindings_builder_add_var_fresh. */
 bool      bindings_builder_add_var_unless_bound(BindingsBuilder *bb, Atom *var,
                                                 Atom *val, BindingValue *held);
+/* Bind a variable that was made just now. No term mentions it yet, so the
+ * binding closes no cycle whatever VAL is. */
+bool      bindings_builder_add_new_var(BindingsBuilder *bb, Atom *var, Atom *val);
+/* Variables whose content can be replaced. An ordinary binding extends the
+ * substitution. Replacing a content changes it, in one of two ways:
+ * bindings_builder_unbind records the content, so that a rollback returns it
+ * (then bind the variable again), and bindings_builder_replace_for_good
+ * leaves no record, so that every rollback keeps the new content except one
+ * past an older record of the same variable.
+ * A content that outlives a rollback needs a frame that does. A lasting frame
+ * is registered without an inverse, and its slots grow without one. */
+bool      bindings_builder_open_lasting_frame(BindingsBuilder *bb,
+                                              CettaFrameIdentity frame);
+bool      bindings_builder_unbind(BindingsBuilder *bb, VarId var);
+/* A store that is built again from another one knows more about its values
+ * than a check would find. This write is recorded like an ordinary binding, but
+ * VAR may have a content already, which a rollback returns, VAL may be empty,
+ * and VAL is not read. The caller answers for what a check would do: VAL does
+ * not lead back to VAR, unless it is a mark on a cycle, and every frame that
+ * VAL mentions lasts or was given to bindings_builder_mention_frame. */
+bool      bindings_builder_write_unread(BindingsBuilder *bb, Atom *var, Atom *val);
+bool      bindings_builder_mention_frame(BindingsBuilder *bb, CettaFrameIdentity frame);
+/* VAR belongs to a lasting frame, or the store refuses. So does every
+ * variable of VAL, which does not lead back to VAR. NULL leaves VAR free. */
+bool      bindings_builder_replace_for_good(BindingsBuilder *bb, Atom *var, Atom *val);
+/* Forget the records of the writes to lasting frames from `since` up to
+ * `until` for which `forget` answers true. It is asked in the order of the
+ * writes, whose position is that of a BindingsBuilderWriteMark. A rollback
+ * past such a write leaves what the variable holds by then, so when a later
+ * write of a variable is forgotten, so are the earlier. */
+bool      bindings_builder_forget_writes(
+              BindingsBuilder *bb, BindingsBuilderWriteMark since, BindingsBuilderWriteMark until,
+              bool (*forget)(void *context, VarId var, uint32_t position), void *context);
+/* The check whether a value reaches a variable reads a long open value once,
+ * and passes it by for as long as the binding stays for which it was read.
+ * VALUE stays as long as BB, and its variables belong to lasting frames: read
+ * it now, if that is still to be done, so that it is always passed by. */
+void      bindings_builder_read_lasting(BindingsBuilder *bb, Atom *value);
+/* What FROM passes by moves to the empty store BB, to stay as long as BB.
+ * IMAGE answers with the value there, or NULL. The result is a measure for
+ * what was read. */
+size_t    bindings_builder_read_again(
+              BindingsBuilder *bb, const BindingsBuilder *from,
+              Atom *(*image)(void *context, const Atom *value), void *context);
 bool      bindings_builder_try_merge(BindingsBuilder *bb, const Bindings *src);
 const Bindings *bindings_builder_bindings(const BindingsBuilder *bb);
 void      bindings_builder_take(BindingsBuilder *bb, Bindings *out);

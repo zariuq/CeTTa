@@ -66,7 +66,8 @@ class RelayTests(unittest.TestCase):
         request = "(AskFor Nat (fn i Nat (Id Nat i i)) Nat (succ zero) " \
                   "(fn p (Return Nat (fn i Nat (Id Nat i i)) Nat zero)))"
         with Engine(language="relay") as e:
-            e.import_("relay_history")
+            e.import_("history")
+            e.eval("(import! &self effects (AskFor Return))")
             h = e.register_callback("host:answer", Callback(observe, 1))
             p = e.parse(request)
             recording = e.call("history:record", h, p)[0].to_python()
@@ -75,7 +76,8 @@ class RelayTests(unittest.TestCase):
                              [(Symbol("Replayed"), (Symbol("Result"), Symbol("zero")))])
             self.assertEqual(len(requests), 1)
         with Engine(language="relay") as e:
-            e.import_("relay_history")
+            e.import_("history")
+            e.eval("(import! &self effects (AskFor Return))")
             p = e.parse(request)
             self.assertEqual(e.call("history:replay", p, recording).to_python(),
                              [(Symbol("Replayed"), (Symbol("Result"), Symbol("zero")))])
@@ -138,7 +140,7 @@ class RelayTests(unittest.TestCase):
     def test_prelude_import(self):
         with Engine(language="relay") as e:
             e.import_("relay")
-            self.assertEqual(e.eval("(map (fn x (+ 1 x)) (quote (1 2 3)))").to_python(),
+            self.assertEqual(e.eval("(relay:map (fn x (+ 1 x)) (quote (1 2 3)))").to_python(),
                              [(2, 3, 4)])
 
 

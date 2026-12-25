@@ -1,7 +1,16 @@
-!(import! &self relay_diagnosis)
-!(import! &self relay_gates)
-!(import! &self relay_care)
-!(import! &self relay_formation)
+!(import! &self diagnose)
+!(import! &self diagnose (bright dark dim Identifies ImpossibleTest
+                          Investigation lit ProfileBit ReadingBit unlisted))
+!(import! &self policy)
+!(import! &self policy (approve Clearance explain pass stopped Vote))
+!(import! &self care)
+!(import! &self formation (kernel:review-in))
+!(import! &self direction (Direction Left Right))
+!(import! &self lists (cons List nil))
+!(import-as! &self mathematics math)
+!(import! &self inspect)
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self adaptive)
 
 ; A forecast includes choices and observations in their actual order.
 ; It uses the proposed model as a pure handler, never an instrument.

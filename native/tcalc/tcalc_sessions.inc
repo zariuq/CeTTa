@@ -953,7 +953,7 @@ static bool session_sort_closed(TcJudgmentSession *session, Reader *r, const For
 static TcTerm session_operation(const TcJudgmentSession *session, tr_term application) {
     tr_ctx *context = session->program->context;
     const char *name = tr_symbol_name(context, tr_term_symbol(context, application));
-    if (strcmp(name, ",")) return tc_symbol(tc_program_terms(session->store), name, strlen(name));
+    if (strcmp(name, TR_TUPLE)) return tc_symbol(tc_program_terms(session->store), name, strlen(name));
     tr_term first = tr_term_arity(context, application) ? tr_term_arg(context, application, 0) : TR_NONE;
     return first && tr_term_kind(context, first) == TR_STRING ? tr_value_written(context, first) : 0;
 }

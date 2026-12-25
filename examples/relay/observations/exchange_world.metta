@@ -1,4 +1,7 @@
 ; The same two equations and constant in every reading.
+!(import! &self clauses (eq))
+!(import! &self observe)
+
 (= (unary:sig) (quote (Signature ((a 1) (b 1) (f 1) (g 1) (c 0)) ())))
 (= (unary:roots) (quote (((Pos (eq (g (f $x)) $x)))
                            ((Pos (eq (a (b (f $x))) (f $x)))))))
@@ -8,6 +11,5 @@
 (= (unary:second) (quote (Neg (eq (b (a c)) c))))
 (= (unary:ask $kind $literal)
    (observe:ask revision1 (unary:sig) (unary:roots) () $kind $literal))
-(= (unary:roles) (Roles a b f g c))
 (= (unary:send $kind $literal $proof)
    (Evidence (unary:ask $kind $literal) $proof))

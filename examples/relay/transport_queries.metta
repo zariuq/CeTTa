@@ -1,6 +1,7 @@
 ; The same state machine in two readings. Two observations lead to
 ; a looping state, one to a terminal state. Keep the observation slots.
-!(import! &self relay_set_edges)
+!(import! &self set)
+!(import! &self theory)
 !(bind! &s (set:interpret (Picture 0 ((1 1 2) (1) ())) aczel))
 !(bind! &t (set:across &s compact))
 !(set:across &s foundation)

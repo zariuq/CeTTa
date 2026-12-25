@@ -1,8 +1,10 @@
 ; The source article and the target derivation have different checkers.
 ; Only the shared fragment below has a translation. In particular there
 ; is no clause identifying a decoration with native membership.
-!(import! &self relay_hotg)
-!(import! &self relay_synthesis)
+!(import! &self hotg)
+!(import! &self theory)
+!(import-as! &self evidence ev)
+!(import-as! &self megalodon mg)
 
 ; The source has a single ordered context. The target counts object
 ; binders and local proof assumptions separately.

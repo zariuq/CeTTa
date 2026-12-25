@@ -157,10 +157,10 @@ def check_shared_receipts(binary):
     closed = PROLOGUE + """(mode Named (in 0) (sorts "S"))
 (infer N --- (Named ((Free "S") "x")))
 """
-    for sort, verdict in ((['"S"'], "checked"), (['"S"', '(app "," 1)'], "checked"), (['"T"'], "invalid")):
+    for sort, verdict in ((['"S"'], "checked"), (['"S"', '(app "@tuple" 1)'], "checked"), (['"T"'], "invalid")):
         n = len(sort)
-        name = [*sort, f'(app "Free" {n})', '"x"', f'(app "," {n + 1} {n + 2})']
-        terms = " ".join([*name, '"S"', f'(app "," {n + 4})'])
+        name = [*sort, f'(app "Free" {n})', '"x"', f'(app "@tuple" {n + 1} {n + 2})']
+        terms = " ".join([*name, '"S"', f'(app "@tuple" {n + 4})'])
         derivation = f"""(read-judgment (derivation (terms {terms}) (inference
           (sequent 0 (arguments {n + 5} {n + 3}) (context)) (instance 0 ("A" {n + 5})) (fresh 0 0) (parents) (reads) (members))))"""
         lines = answers(binary, (), declarations + derivation)
@@ -169,7 +169,7 @@ def check_shared_receipts(binary):
           (sequent 0 (arguments {n + 3}) (context)) 0 (fresh 0 0) (parents) (reads) (members))))"""
         lines = answers(binary, (), closed + derivation)
         assert answered(lines, [f"judgment-proof {verdict}"]), (sort, lines)
-        terms = " ".join([*name, '"R"', '(app "at")', f'(app "," {n + 5})', f'(app "rewrite" {n + 4} {n + 6} {n + 3})',
+        terms = " ".join([*name, '"R"', '(app "at")', f'(app "@tuple" {n + 5})', f'(app "rewrite" {n + 4} {n + 6} {n + 3})',
                           f'(app "witness" {n + 7})'])
         question = f'(prove "S" ("Name" ("S")) ~> ((Free "S") "x") (shared (terms {terms}) {n + 8}))'
         lines = answers(binary, (), declarations + question)
@@ -180,7 +180,7 @@ def check_growth(binary):
     """A sort of N shared parts takes N steps to compare, whatever its tree or depth."""
     def claim(levels, applied, step):
         """(prove SORT x ~>* x (witness)) for a free name x whose tag spells SORT otherwise."""
-        table = ['"S"', '(app "," 1)'] if applied else ['"S"']
+        table = ['"S"', '(app "@tuple" 1)'] if applied else ['"S"']
         base = len(table)
         def sort(leaf):
             top = leaf
@@ -192,7 +192,7 @@ def check_growth(binary):
         for entry in (f'(app "Free" {tagged})', '"x"'):
             table.append(entry)
         at = len(table)
-        table += [f'(app "," {at - 1} {at})', '(app "~>*")', '(app "witness")', f'(app "," {at + 3})',
+        table += [f'(app "@tuple" {at - 1} {at})', '(app "~>*")', '(app "witness")', f'(app "@tuple" {at + 3})',
                   f'(app "prove" {written} {at + 1} {at + 2} {at + 1} {at + 4})']
         return f"(check-proof (shared (terms {' '.join(table)}) {len(table)}))"
 

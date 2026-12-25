@@ -1,8 +1,8 @@
 ; A picture is a point and a complete table of successor occurrences.
 ; Rows are ordered; only the material reading forgets positions and
 ; duplicates. Edges go from container to member. Indices start at zero.
-!(import! &self relay_graph)
-!(import! &self relay_evidence)
+!(import-as! &self evidence ev)
+!(import! &self relay (reverse))
 
 ; Case analysis can instantiate variables. When receiving a proposed
 ; judgement check closure BEFORE selecting an arm by unification.

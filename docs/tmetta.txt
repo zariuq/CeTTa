@@ -187,6 +187,8 @@ remove-atom. An unmatched call returns its original syntax.
 
 reify and collapse retain a bag of results with their constraints. count
 observes its size. reflect combines each record with the caller's bindings.
+A record keeps what its computation learned about variables of the caller.
+Other variables are new in each reading, so two readings need not agree.
 Use serialize canonical before positional access. Converting to an ordinary
 tuple requires closed results and no new constraints on caller names.
 The tmetta library provides answers:sorted for this case.
@@ -200,7 +202,7 @@ at that position and retains the prefix for each alternative.
     !(foldl-atom (1 2 3) 0 $acc $n (+ (* 10 $acc) $n))
 
 These give (2 4 6), (3 4) and 123. A function head can also be passed
-as an ordinary atom.
+as an ordinary atom. (union-atom (1 2) (3)) joins two lists into (1 2 3).
 
     !(import! &self tmetta)
     (= (twice $x) (* $x 2))
@@ -209,3 +211,11 @@ as an ordinary atom.
     !(answers:sorted (superpose (b a b)))
 
 The three answers after import are (2 4 6), 6 and (a b b).
+
+import-as! keeps a library's names apart. Every name that the module or its
+own imports define gets the given prefix; symbols that they only use as
+data stay as they are. In Relay it gives the module's own names only; see
+Modules in relay.txt.
+
+    !(import-as! &self tmetta t)
+    !(t:seq:map twice (1 2 3))

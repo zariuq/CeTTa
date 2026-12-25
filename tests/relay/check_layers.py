@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def example(r):
     source = (ROOT / "examples/relay/one_layer.metta").read_text()
     controls = """
+!(import! &self pattern)
 !(induction:uses &orchard (quote (IndG Orchard (Params) (fn n (fn x (Pi n Nat (Sigma i Nat Nat))))
   (Cases (Case leaf (fn i (fn v (fn n Nat (Pair v n)))))
     (Case fork (fn n (fn l (fn v (fn r (fn a (fn b
@@ -57,7 +58,8 @@ def positions(r):
     # A two-branch constructor with data between its recursive positions.
     # Predict both the unapplied calls and the evaluated result using
     # only the chosen fields. The leaves can be equal occurrences.
-    base = """!(import! &self relay_induction)
+    base = """!(import-as! &self mathematics math)
+!(import! &self induction)
 (: Orchard (Inductive 0 (Pi i Nat (Sort 0))
    (Constructors
       (leaf (Pi i Nat (Pi v Nat (Orchard i))))

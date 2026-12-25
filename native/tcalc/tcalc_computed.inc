@@ -140,7 +140,7 @@ static bool computed_patterns(const tr_ctx *context, tr_term patterns) {
     for (uint32_t i = 0; i < tr_term_arity(context, patterns); ++i) {
         tr_term pattern = tr_term_arg(context, patterns, i);
         if (PART(pattern)) continue;
-        if (tr_term_kind(context, pattern) != TR_APP || *tr_symbol_name(context, tr_term_symbol(context, pattern)) == '@') return false;
+        if (tr_term_kind(context, pattern) != TR_APP || tr_own_operation(tr_symbol_name(context, tr_term_symbol(context, pattern)))) return false;
         for (uint32_t j = 0; j < tr_term_arity(context, pattern); ++j)
             if (!PART(tr_term_arg(context, pattern, j))) return false;
     }

@@ -1,5 +1,7 @@
-!(import! &self relay_clauses)
-!(import! &self relay_prover)
+!(import-as! &self clause-check check)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
 
 ; Enumerate literal occurrences, retaining the order of the remainder.
 ; The second index of a unary inference addresses that remainder.
@@ -24,6 +26,7 @@
 (= (gc:allow either $sig $l $r) True)
 ; Check the forbidden direction on the unified terms. Two non-ground
 ; sides can be incomparable, even when every ground instance is ordered.
+(= (gc:allow decreasing (Finite $sig) $l $r) (gc:allow decreasing $sig $l $r))
 (= (gc:allow decreasing (Signature $fs $ps) $l $r)
     (not (or (== $l $r) (cl:greater $fs $r $l))))
 
@@ -45,7 +48,7 @@
    (let* (($p (scope:fresh $xs)) ($q (scope:fresh $ys)))
       (amb (gc:resolve $a $p $b $q)
            (if (== $order resolution) (fail)
-               (gc:super $order $sig $a $p $b $q)))))
+               (gc:super (if (== $order rewriting) decreasing $order) $sig $a $p $b $q)))))
 
 (= (gc:factor $a $c)
    (let* (((Pick $i $l $xs) (gc:pick $c))
@@ -67,7 +70,31 @@
          (Line (Merge $a $i $dir $j $side) (scope:generalize $row)))
        (fail))))
 
-(= (gc:unary $order $a $xs)
+; Over finite structures, propose every way to read one side as F[G]
+; with the other side a variable that occurs in G alone.
+(= (gc:cut $t $g $h)
+   (amb (unify $t $g (Cut $h (())) (fail))
+        (if (== (get-metatype $t) Expression)
+          (let* ((($f $args) (decons-atom $t)) ((Cut $new $paths) (gc:cuts $args 1 $g $h)))
+            (Cut (cons-atom $f $new) $paths))
+          (Cut $t ()))))
+(= (gc:cuts $xs $i $g $h)
+   (if (== $xs ()) (Cut () ())
+     (let* ((($x $tail) (decons-atom $xs))
+            ((Cut $y $here) (gc:cut $x $g $h)) ((Cut $ys $later) (gc:cuts $tail (+ $i 1) $g $h)))
+       (Cut (cons-atom $y $ys)
+            (cl:append (map-atom $here $p (cons-atom $i $p)) $later)))))
+(= (gc:rotate (Signature $fs $ps) $a $c) (fail))
+(= (gc:rotate (Finite $sig) $a $c)
+   (case $c
+     ((((Pos $equation))
+        (let* (((Use $dir $t $x) (gc:source $equation))
+               ((Cut $f $paths) (if (cl:variable $x) (gc:cut $t $g $h) (fail))))
+          (if (or (cl:variable $f) (cl:variable $g)) (fail)
+            (Line (Rotate $a $dir $paths) (scope:generalize (check:turn $x $f $g $h))))))
+      ($other (fail)))))
+
+(= (gc:unary $order $theory $a $xs)
    (let $p (scope:fresh $xs)
-     (amb (gc:factor $a $p)
+     (amb (gc:factor $a $p) (gc:rotate $theory $a $p)
           (if (== $order resolution) (fail) (amb (gc:delete $a $p) (gc:merge $a $p))))))

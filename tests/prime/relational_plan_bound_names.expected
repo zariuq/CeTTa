@@ -1,0 +1,8 @@
+[()]
+[(Resolved payload)]
+[(Unresolved &plan-bound-unknown)]
+[(ResolvedPair payload payload)]
+[(UnresolvedPair (Tagged payload) &plan-bound-unknown)]
+[(ResolvedPair payload other)]
+[()]
+[(ResolvedPair payload payload)]

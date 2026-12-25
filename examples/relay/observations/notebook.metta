@@ -1,8 +1,15 @@
 ; One plan changes the question. Each step consumes an object from the
 ; previous one. Only the agent's test memory is small; the plans are not.
-!(import! &self relay_support)
-!(import! &self relay_observed_evidence)
-!(import! &self "plan_world.metta")
+!(import! &self why)
+!(import! &self observed-evidence (prove-typed))
+!(import-as! &self clauses cl)
+!(import-as! &self saturation gc)
+!(import-as! &self model-reading reading)
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (typed?))
+!(import-as! &self finite-memory mem)
+!(import! &self observe)
+!(include "plan_world.metta")
 
 ; Can I safely run the two parts concurrently? Discover a real exception.
 !(bind! &trial (typed? (plans) hurry Consented Consented))

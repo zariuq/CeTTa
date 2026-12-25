@@ -1181,14 +1181,14 @@ static bool record_answer(run *r, request *q, tc_call_evidence proof, TcNumberSe
 
 /* An operation that a solution can change, or one that reads a text. */
 static bool special_operation(const tr_ctx *ctx, uint32_t symbol) {
-  return *tr_symbol_name(ctx, symbol) == '@';
+  return tr_own_operation(tr_symbol_name(ctx, symbol));
 }
 
 /* The same of the name of an operation in the table. */
 static bool plain_operation(const TcTerms *terms, TcTerm name) {
   size_t length;
   const char *bytes = tc_bytes(terms, name, &length);
-  return !length || *bytes != '@';
+  return !tr_own_name(bytes, length);
 }
 
 static bool simple_value(const tr_ctx *ctx, tr_term t) {

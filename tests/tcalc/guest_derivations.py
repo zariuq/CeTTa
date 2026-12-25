@@ -148,7 +148,7 @@ def lexical(node):
         return node
     if node[0] == "app":
         head, args = json.loads(node[1]), node[2:]
-        return args if head == "," else (head, *args) if args else head
+        return args if head == "@tuple" else (head, *args) if args else head
     if node[0] == "lam":
         return node
     return {"bound": "^", "name": "@"}[node[0]] + node[1]
@@ -340,7 +340,7 @@ def proposal_program(program):
                 cited.append((*p, name))
             available.update(variables(p))
         # A singleton tuple distinguishes the empty path (at) from the atom at.
-        evidence = ("rewrite", label, (",", "at"), result)
+        evidence = ("rewrite", label, ("@tuple", "at"), result)
         if cited:
             evidence += (("premises", *cited),)
         goal = (operation(subject), sort, subject, result, ("witness", evidence))

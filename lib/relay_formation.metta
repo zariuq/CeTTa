@@ -1,4 +1,4 @@
-!(import! &self relay_conversion)
+!(import-as! &self conversion conv)
 
 ; The receiver supplies Nat, zero and succ. Project named rows in
 ; declaration order. Do not silently drop, duplicate or reorder a row.

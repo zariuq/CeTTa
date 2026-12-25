@@ -22,7 +22,7 @@ def workload(n, route, repeat):
         rows.extend([f"(Report g{i} q (Both (Given {a}) (Given {b})) (STV 1/10 3/5))",
                      f"(Report {a} q (Given {a}) (STV 3/4 1/2))",
                      f"(Report {b} q (Given {b}) (STV 1 1/2))"])
-    code = ["!(import! &self relay_revision)", "!(bind! &rows (quote ("+" ".join(rows)+")))"]
+    code = ["!(import-as! &self revision rev)", "!(bind! &rows (quote ("+" ".join(rows)+")))"]
     split = "rev:single" if route == "flat" else "rev:components"
     index = f"(rev:plan {split} q 800 &rows)"
     if route != "fresh":

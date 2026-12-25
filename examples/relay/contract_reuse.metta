@@ -1,7 +1,8 @@
 ; The old equations ignore the second argument. The replacement is
 ; addition and carries a proof of its right-zero law. They disagree as
 ; binary functions, yet give the same answer for each requested depth.
-!(import! &self relay_equation_contract)
+!(import-as! &self affine aff)
+!(import-as! &self equations eqs)
 !(bind! &old (eqs:install (quote (Source
     (Record (: rec.height (Pi n Nat (Pi m Nat Nat))))
     (Record (= (rec.height zero $x) zero))

@@ -30,7 +30,7 @@
 (queried half answered)
 (queried half refused)
 (queried half refused)
-(answer value-at (arguments (, a "2")) (evidence 2))
+(answer value-at (arguments ((a) "2")) (evidence 2))
 (evidence 1 tupled (parents))
 (evidence 2 value-at (parents 1))
 (queried value-at answered)

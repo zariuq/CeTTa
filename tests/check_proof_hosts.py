@@ -257,6 +257,9 @@ def check(binary, project, work):
 
 
 def grant_relay_inputs(source, project):
+    """The program for Relay: its modules under the names used here, its files as granted inputs."""
+    for module, name in (("lib_lean", "lean"), ("holkernel", "hol"), ("mm0kernel", "mm0"), ("megalodon", "mg")):
+        source = source.replace(f"!(import! &self {module})", f"!(import-as! &self {module} {name})")
     grants = []
     for key, path in (("article", str(project / "metta/mm0/lean/arena/013_thmProof.ndjson")),
                       ("bits", "tests/mm0/fixtures/hol.mmb"),

@@ -324,13 +324,13 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
             uint32_t chunk = id >> SYMBOL_ENTRY_CHUNK_BITS;
             bool new_chunk = st->entry_chunks[chunk] == NULL;
             if (!symbol_table_ensure_entry_chunk(st, id)) return SYMBOL_ID_NONE;
-            char *copy = symbol_spelling_alloc(st, (size_t)len + 1);
+            char *copy = symbol_spelling_alloc(st, cetta_text_room(len));
             if (!copy) {
                 if (new_chunk) { free(st->entry_chunks[chunk]); st->entry_chunks[chunk] = NULL; }
                 return SYMBOL_ID_NONE;
             }
             memcpy(copy, bytes, len);
-            copy[len] = '\0';
+            cetta_text_end(copy, len);
 
             SymbolEntry *sym = symbol_table_entry_mut(st, id);
             sym->bytes = copy;
@@ -610,15 +610,6 @@ void *symbol_publish_canonical_atom(SymbolTable *st, SymbolId id, void *atom) {
             atom, memory_order_acq_rel, memory_order_acquire))
         return atom;
     return published;
-}
-
-bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text) {
-    if (!text || !st || id == SYMBOL_ID_NONE) return false;
-    uint32_t entry_len = atomic_load_explicit(&st->entry_len, memory_order_acquire);
-    if (id >= entry_len) return false;
-    uint32_t len = (uint32_t)strlen(text);
-    const SymbolEntry *entry = symbol_table_entry_ref(st, id);
-    return entry && entry->len == len && memcmp(entry->bytes, text, len) == 0;
 }
 
 bool symbol_table_try_init_builtins(SymbolTable *st, BuiltinSyms *builtins) {

@@ -16,15 +16,17 @@ from normalize import measure
 def experiment(depth, stream, finish):
     term = "(again " * depth + "(sample zero)" + ")" * depth
     startup = "(study:open-stream &p &t)" if stream else "(consult:start &p (cons-atom &t ()) sample)"
-    source = f"""!(import! &self relay_study)
+    source = f"""!(import! &self consult)
+!(import! &self study)
+!(import! &self study (again sample))
 !(bind! &p (study:plan))
 !(bind! &t (quote {term}))
 !(bind! &j {startup})
 !(bind! &page (consult:pull &j Unbounded))
 """
-    expected = ["()"]*5
+    expected = ["()"]*7
     path = " ".join(["(Field 0)"] * depth)
-    ticket = f"(Consult {depth} ({path}) sample zero)"
+    ticket = f"(Consult {depth} ({path}) study::sample zero)"
     if not finish:
         source += "!(consult:describe &page)\n!(work:cancel &j)"
         expected += [f"(Asked {ticket} Initial)", "cancelled"]
@@ -38,10 +40,10 @@ def experiment(depth, stream, finish):
         for i in range(depth):
             offsets = [1+x for x in offsets] + [2**(i+1)+x for x in offsets]
         for number, ordinal in enumerate(offsets):
-            ticket = f"(Consult {ordinal} ({path}) sample zero)"
+            ticket = f"(Consult {ordinal} ({path}) study::sample zero)"
             bit = "(succ zero)" if number % 2 else "zero"
-            reply = f"(reported zero {bit})"
-            events.append(f"(Observed {ticket} north {reply} (Reading zero) {reply})")
+            reply = f"(study::reported zero {bit})"
+            events.append(f"(Observed {ticket} north {reply} (study::Reading zero) {reply})")
             source += f"""!(consult:describe &page)
 !(bind! &a (consult:offer &page north (quote {reply}) &yes))
 !(consult:submit &j &page (consult:letter &a))

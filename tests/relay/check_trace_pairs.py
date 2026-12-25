@@ -10,7 +10,7 @@ from check_views import observation, parse
 from conformance import Relay
 
 
-IMPORT = "!(import! &self relay_trace_pairs)\n"
+IMPORT = "!(import! &self set)\n!(import! &self twin)\n"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -165,7 +165,7 @@ def fibres(r):
                             range(len(dictionary) + 1)))
         answers = ["Checked" if i < len(a[2]) and j < len(b[2]) and
                    codes[a[3][i]] == k == codes[b[3][j]] else "Rejected" for i, j, k in rows]
-        query = f"""!(import! &self relay_trace_fibres)
+        query = f"""!(import! &self twin)
 !(let (Fibre $dict $type) (twin:fibre {term(letters)} {term(a)} {term(b)} {d})
    (map-atom {term(rows)} ($i $j $k)
      (let $p (twin:point $i $j $k) (car-atom (type:check $p $type)))))

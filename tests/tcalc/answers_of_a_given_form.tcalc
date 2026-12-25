@@ -48,11 +48,11 @@
 (query half "tuple")
 ; the first field is a symbol only after it has got its value: such a tuple is not the operation of this name
 (mode tupled (in $first) (out $tuple))
-(infer tupled --- (tupled $x (, $x "2")))
+(infer tupled --- (tupled $x (($x) "2")))
 (mode value-at (in $first) (out $value))
 (infer value-at (fresh $n (tupled $n (@apply $f $n))) --- (value-at $x (@apply $f $x)))
 (mode asked (in $first) (out $second))
-(infer asked (value-at $x (, a $y)) --- (asked $x $y))
+(infer asked (value-at $x ((a) $y)) --- (asked $x $y))
 (query value-at a)
 (query asked a)
 (query asked b)

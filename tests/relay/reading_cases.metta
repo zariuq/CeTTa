@@ -1,5 +1,6 @@
-!(import! &self relay_ambient_proofs)
-!(import! &self relay_set_reading)
+!(import! &self set)
+!(import! &self set (hotg:power-claim))
+!(import-as! &self set-reading reading)
 (= (reading:requests)
     ((hotg:power-claim)
      (set:no-self-members)

@@ -1,3 +1,4 @@
+[]
 [(Pair A A), (Pair B B)]
 [()]
 [kept]
@@ -7,6 +8,4 @@
 [1]
 [(Pair (force (resample A)) (force (resample A))), (Pair (force (resample B)) (force (resample B)))]
 [()]
-[(Pair no-error no-error)]
-[1]
-[kept]
+[(Error (== 1 "bad") (BadArgType 2 Number String))]

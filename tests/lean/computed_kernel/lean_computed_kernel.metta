@@ -268,14 +268,14 @@
    (let $answer (statement:computed Session $question $levels $variables) (wrong $how $answer)))
 ; The type of the type ends in the next universe.
 (= (wrong next-universe (Arity $_type $_n $level))
-   (let* (($next (entry "next" (app "," "lean:succ" $level)))
-          ($sort (entry "sort" (app "," "lean:sort" $next))))
+   (let* (($next (entry "next" (app "@tuple" "lean:succ" $level)))
+          ($sort (entry "sort" (app "@tuple" "lean:sort" $next))))
      (Arity $sort 0 $next)))
 ; It is the right one, and is said to end in the universe above, or in the lowest one.
 (= (wrong universe-above (Arity $type $n $level))
-   (let $next (entry "next" (app "," "lean:succ" $level)) (Arity $type $n $next)))
+   (let $next (entry "next" (app "@tuple" "lean:succ" $level)) (Arity $type $n $next)))
 (= (wrong universe-below (Arity $type $n $_level))
-   (let $zero (entry "zero" (app "," "lean:zero")) (Arity $type $n $zero)))
+   (let $zero (entry "zero" (app "@tuple" "lean:zero")) (Arity $type $n $zero)))
 ; It has one more index, in its form and in the number of them, or in one of the two.
 (= (wrong index-more (Arity $type $n $level))
    (let* (($more (entry "more" (product $type))) ($m (+ $n 1))) (Arity $more $m $level)))
@@ -286,8 +286,8 @@
 (= (wrong field-more (Type $type)) (let $more (entry "more" (product $type)) (Type $more)))
 ; It has the type of its first argument for a proposition, whatever that is.
 (= (wrong field-less (Type $type))
-   (let $less (entry "less" (at (lam (app "," "lean:sort" (app "," "lean:zero"))) $type)) (Type $less)))
-(= (product $type) (app "," "lean:pi" (app "," "lean:sort" (app "," "lean:zero")) (lam $type)))
+   (let $less (entry "less" (at (lam (app "@tuple" "lean:sort" (app "@tuple" "lean:zero"))) $type)) (Type $less)))
+(= (product $type) (app "@tuple" "lean:pi" (app "@tuple" "lean:sort" (app "@tuple" "lean:zero")) (lam $type)))
 (= (entry $table $form)
    (let* (($session (get-state &checker:session)) ($name (sread $table))
           ((terms $_table $_next) (tcalc:terms $session $name 0 ($form))))

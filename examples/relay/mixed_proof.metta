@@ -1,6 +1,10 @@
 ; One proof, two authors. Number hypotheses 0..3, then lines 4..6.
-!(import! &self relay_mixed)
-!(import! &self relay_model)
+!(import! &self mixed)
+!(import-as! &self finite-model fm)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
+!(import-as! &self saturation gc)
 !(bind! &sig (quote (Signature ((f 1) (g 1) (a 0) (b 0)) ((p 1) (q 2) (t 1) (r 1)))))
 !(bind! &roots (quote (((Pos (eq (f $x) (g $x))) (Pos (t $x))) ((Neg (p (f a))))
                    ((Pos (p (g a)))) ((Neg (t a))))))

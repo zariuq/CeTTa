@@ -1,7 +1,11 @@
 ; Select a position during production, before a search policy
 ; chooses its answer. The same producer can have several observers.
-!(import! &self relay_relations)
-!(import! &self relay_stream)
+!(import! &self relation)
+!(import! &self stream)
+!(import! &self stream (Stream stream-project))
+!(import! &self nat)
+!(import-as! &self evidence ev)
+!(import! &self set)
 
 (= (stream:positions $s $i)
    (case (stream:tick Nat $s)

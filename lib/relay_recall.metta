@@ -1,8 +1,8 @@
 ; Retrieval is a proposal, not a proof or a grant. Distances are
 ; computed on the specified features. Slots count occurrences; at
 ; equal distances the original slot order breaks ties.
-!(import! &self relay_pattern)
-!(import! &self relay_probability)
+!(import! &self pattern)
+!(import-as! &self probability dm)
 
 (= (recall:vector $v)
    (if (== (get-metatype $v) Expression)

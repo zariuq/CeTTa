@@ -37,6 +37,9 @@ def parts(form):
     return forms(form[1:-1])
 
 
+LITERAL = re.compile(r"true|false|-?\d+(\.\d+([eE][-+]?\d+)?|[eE][-+]?\d+)")
+
+
 def nameless(text, names=()):
     """A term without the names of its bound variables."""
     if text[0] != "(":
@@ -78,9 +81,13 @@ class Answers:
             return f"@{rest[0]}"
         head = rest[0][1:-1]
         inside = [self.term(int(part), depth) for part in rest[1:]]
-        if head == ",":  # without the comma an operation or a number in front would be the head of another term
-            told = inside and (inside[0][0] in '("' or self.entries[int(rest[1])].startswith(("(bound ", "(name ")))
-            return "(" + " ".join(inside if told else [",", *inside]) + ")"
+        if head == "@tuple":  # a name in front would be the head of another term: it is enclosed, and a literal follows the word
+            first = inside[0] if inside and self.entries[int(rest[1])][0] == "(" else "("
+            if LITERAL.fullmatch(first):
+                inside.insert(0, head)
+            elif first[0] != "(":
+                inside[0] = f"({first})"
+            return f"({' '.join(inside)})"
         return "(" + " ".join([head, *inside]) + ")" if inside else head
 
     def write(self, question, said):

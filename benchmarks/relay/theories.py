@@ -44,7 +44,7 @@ def main():
     prelude = programs()
     for profile, n in [("Shared", 1), ("Dependent", 36), ("HOTG", 25)]:
         rows = "((car-atom (across Shared)))" if n == 1 else f"(across {profile})"
-        expected = f"[()]\n[()]\n[()]\n[(Reports {n} True)]\n"
+        expected = "[()]\n" * prelude.count("!(import") + f"[(Reports {n} True)]\n"
         samples = {key: [] for key in ["whole", "separate", "shared"]}
         for rep in range(args.repeat):
             for key in list(samples)[::1 if rep % 2 == 0 else -1]:

@@ -1,7 +1,9 @@
 ; Ordinary equations and a theorem over the very same immutable module.
 ; The recursive call goes to the predecessor. The other call uses an
 ; earlier declaration at the current, potentially larger, argument.
-!(import! &self relay_linked_method)
+!(import! &self link)
+!(import-as! &self equations eqs)
+!(import-as! &self affine aff)
 !(bind! &doc (quote (Source
   (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
   (Record (= (rec.plus zero $x) $x))

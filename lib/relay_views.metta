@@ -1,4 +1,3 @@
-!(import! &self relay_math)
 
 ; A view carries a local type and a map into a shared type, both
 ; specialized to the question being asked. Recheck the exported value

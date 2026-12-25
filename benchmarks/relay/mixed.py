@@ -7,7 +7,11 @@ import subprocess
 import tempfile
 
 DEPTH = 8
-INTRO = """!(import! &self relay_mixed)
+INTRO = """!(import! &self relay (reverse))
+!(import! &self mixed)
+!(import-as! &self clauses cl)
+!(import-as! &self superposition sp)
+!(import-as! &self clause-check check)
 !(bind! &sig (quote (Signature ((f 1) (g 1) (a 0)) ((p 1)))))
 !(bind! &roots (quote (((Pos (p (g $x)))) ((Neg (p $x)) (Pos (p (f $x)))))))
 """

@@ -1,4 +1,4 @@
-!(import! &self relay_recall)
+!(import! &self recall)
 (= (icons)
    (quote ((Item dash ((0 0 0) (1 1 1) (0 0 0)) horizontal)
            (Item bar ((0 1 0) (0 1 0) (0 1 0)) vertical))))

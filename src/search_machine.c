@@ -5,9 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* A term to read or, without an atom, the finish of the term below it: what
+ * its beginning gave and the uses found before it. */
 typedef struct {
     const Atom *atom;
     bool executable;
+    uint64_t begun, uses;
 } CettaObservationUseWork;
 
 static bool cetta_observation_work_reserve(
@@ -34,59 +37,36 @@ static bool cetta_observation_work_reserve(
     return true;
 }
 
+typedef struct {
+    VarId variable;
+    bool contextual;
+} CettaObservedVariable;
+
+static bool cetta_observed_variable_is(const Atom *atom, void *context) {
+    const CettaObservedVariable *observed = context;
+    return atom->kind == ATOM_VAR &&
+        (observed->contextual
+             ? var_base_id(atom->var_id) == var_base_id(observed->variable)
+             : var_id_eq(atom->var_id, observed->variable));
+}
+
+static bool cetta_observed_variable_excluded(const Atom *atom, void *context) {
+    const CettaObservedVariable *observed = context;
+    return !(observed->contextual
+                 ? atom_has_vars(atom)
+                 : atom_variable_bloom_may_contain(atom, observed->variable));
+}
+
 static bool cetta_observation_value_contains_var(
         BindingValue value, VarId variable) {
-    const Atom *root = value.skeleton;
     bool contextual = binding_value_is_contextual(value);
     if (contextual && !cetta_frame_identity_eq(var_epoch_suffix(variable), binding_value_epoch(value)))
         return false;
-    if (!root || var_id_is_none(variable))
+    if (var_id_is_none(variable))
         return false;
-    if (!(contextual ? atom_has_vars(root)
-                     : atom_variable_bloom_may_contain(root, variable)))
-        return false;
-
-    CettaObservationUseWork *work = NULL;
-    size_t length = 0u;
-    size_t capacity = 0u;
-    if (!cetta_observation_work_reserve(
-            &work, &capacity, 1u)) {
-        return true;
-    }
-    work[length++] = (CettaObservationUseWork){.atom = root};
-    while (length > 0u) {
-        const Atom *atom = work[--length].atom;
-        if (atom->kind == ATOM_VAR &&
-            (contextual ? var_base_id(atom->var_id) == var_base_id(variable)
-                        : var_id_eq(atom->var_id, variable))) {
-            free(work);
-            return true;
-        }
-        if (atom->kind != ATOM_EXPR ||
-            !(contextual ? atom_has_vars(atom)
-                          : atom_variable_bloom_may_contain(atom, variable))) {
-            continue;
-        }
-        if ((uint64_t)atom->expr.len >
-                (uint64_t)(SIZE_MAX - length) ||
-            !cetta_observation_work_reserve(
-                &work, &capacity,
-                length + (size_t)atom->expr.len)) {
-            free(work);
-            return true;
-        }
-        for (CettaExprIndex index = atom->expr.len;
-             index > 0u; index--) {
-            const Atom *child = atom->expr.elems[index - 1u];
-            if (contextual ? atom_has_vars(child)
-                           : atom_variable_bloom_may_contain(child, variable)) {
-                work[length++] =
-                    (CettaObservationUseWork){.atom = child};
-            }
-        }
-    }
-    free(work);
-    return false;
+    CettaObservedVariable observed = {variable, contextual};
+    return atom_shared_any(value.skeleton, cetta_observed_variable_is,
+                           cetta_observed_variable_excluded, &observed);
 }
 
 bool cetta_observation_atom_contains_var(const Atom *root, VarId variable) {
@@ -147,6 +127,10 @@ bool cetta_observation_environment_var_is_private(
     return true;
 }
 
+static AtomPair cetta_observation_use_pair(CettaObservationUseWork item) {
+    return (AtomPair){(uint64_t)(uintptr_t)item.atom, item.executable, 0u, 0u};
+}
+
 bool cetta_observation_variable_uses_only_unary_consumers(
         const Atom *root, VarId variable,
         CettaObservationUnaryConsumerPredicate is_consumer,
@@ -157,6 +141,10 @@ bool cetta_observation_variable_uses_only_unary_consumers(
     if (!atom_variable_bloom_may_contain(root, variable))
         return true;
 
+    /* A shared term is read again only if it holds uses, which count at each
+     * of its occurrences. */
+    AtomPairMemory unused = {0};
+    bool only = false;
     CettaObservationUseWork *work = NULL;
     size_t length = 0u;
     size_t capacity = 0u;
@@ -171,10 +159,15 @@ bool cetta_observation_variable_uses_only_unary_consumers(
     while (length > 0u) {
         CettaObservationUseWork item = work[--length];
         const Atom *atom = item.atom;
-        if (atom->kind == ATOM_VAR && var_id_eq(atom->var_id, variable)) {
-            free(work);
-            return false;
+        if (!atom) {
+            CettaObservationUseWork read = work[--length];
+            if (*uses == item.uses)
+                atom_pair_memory_finish(
+                    &unused, cetta_observation_use_pair(read), item.begun);
+            continue;
         }
+        if (atom->kind == ATOM_VAR && var_id_eq(atom->var_id, variable))
+            goto done;
         if (atom->kind != ATOM_EXPR ||
             !atom_variable_bloom_may_contain(atom, variable)) {
             continue;
@@ -189,24 +182,31 @@ bool cetta_observation_variable_uses_only_unary_consumers(
             atom->expr.elems[1]->kind == ATOM_VAR &&
             var_id_eq(atom->expr.elems[1]->var_id, variable);
         if (direct_consumer) {
-            if (*uses == UINT64_MAX) {
-                free(work);
-                return false;
-            }
+            if (*uses == UINT64_MAX)
+                goto done;
             (*uses)++;
             continue;
         }
+
+        uint64_t begun = atom_pair_memory_begin(&unused, atom->expr.len);
+        bool marked = begun > ATOM_PAIR_WORTH;
+        if (marked && atom_pair_memory_knows(
+                &unused, cetta_observation_use_pair(item)))
+            continue;
 
         bool executable = item.executable &&
             (!children_executable ||
              children_executable(context, head));
         if ((uint64_t)atom->expr.len >
-                (uint64_t)(SIZE_MAX - length) ||
+                (uint64_t)(SIZE_MAX - 2u - length) ||
             !cetta_observation_work_reserve(
                 &work, &capacity,
-                length + (size_t)atom->expr.len)) {
-            free(work);
-            return false;
+                length + 2u + (size_t)atom->expr.len))
+            goto done;
+        if (marked) {
+            work[length++] = item;
+            work[length++] = (CettaObservationUseWork){
+                .begun = begun, .uses = *uses};
         }
         for (CettaExprIndex index = atom->expr.len;
              index > 0u; index--) {
@@ -219,8 +219,11 @@ bool cetta_observation_variable_uses_only_unary_consumers(
             }
         }
     }
+    only = true;
+done:
+    atom_pair_memory_end(&unused);
     free(work);
-    return true;
+    return only;
 }
 
 static bool cetta_ratio_share_parse(

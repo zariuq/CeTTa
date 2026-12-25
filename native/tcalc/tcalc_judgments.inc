@@ -1697,7 +1697,7 @@ static tr_term receipt_application(Reader *r, tr_ctx *context, const char *head,
     tr_term local[16], *args = arity <= 16 ? local : calloc(arity, sizeof(*args));
     if (!args) { no_memory(r); return TR_NONE; }
     for (uint32_t i = 0; i < arity; ++i) args[i] = as_value ? parts[i].value : parts[i].written;
-    if (arity && !strcmp(head, ",") && tr_term_kind(context, args[0]) == TR_APP) {
+    if (arity && !strcmp(head, TR_TUPLE) && tr_term_kind(context, args[0]) == TR_APP) {
         /* A tuple can begin with a tag, whose sort is put in form. */
         TcTerm written = tr_value_written(context, args[0]);
         TcTerm tag = written ? tc_tagged_head(r->terms, written, arity, 0) : 0;
@@ -3183,12 +3183,15 @@ static bool judgment_state(TcJudgments *program, TcProgram *store, const TcJudgm
     return (!host && entry->frame) || judgment_entry(program, store, host, set, entry);
 }
 
-/* The parts of a term that is being written, and the next of them. A tuple
- * omits its marker when the first member already opens a form. */
-typedef struct { tr_term term; uint32_t next; bool marked; } OpenParts;
+/* The parts of a term that is being written, and the next of them. The first field
+ * of a tuple is in parentheses if it would otherwise be read as the head:
+ * "((a) b)". A literal keeps "(@tuple true b)", since "(true)" is a tuple of
+ * its own. */
+typedef struct { tr_term term; uint32_t next; bool marked, enclosed; } OpenParts;
 
 /* Writes a term, or of one with parts what stands before them: true for that one. */
-static bool judgment_print_head(FILE *out, const tr_ctx *context, tr_term t, bool *marked) {
+static bool judgment_print_head(FILE *out, const tr_ctx *context, tr_term t, OpenParts *parts) {
+    *parts = (OpenParts){.term = t, .marked = true};
     switch (tr_term_kind(context, t)) {
     case TR_CODE: fprintf(out, "%" PRId64, tr_term_code(context, t)); return false;
     case TR_BIGNAT: {
@@ -3215,7 +3218,6 @@ static bool judgment_print_head(FILE *out, const tr_ctx *context, tr_term t, boo
     }
     case TR_LAM:
         fputs("(lam", out);
-        *marked = true;
         return true;
     case TR_APP: break;
     }
@@ -3226,17 +3228,18 @@ static bool judgment_print_head(FILE *out, const tr_ctx *context, tr_term t, boo
     }
     const char *head = tr_symbol_name(context, tr_term_symbol(context, t));
     uint32_t count = tr_term_arity(context, t);
-    bool tuple = !strcmp(head, ",");
+    bool tuple = !strcmp(head, TR_TUPLE);
     if (!count && !tuple) { fputs(head, out); return false; }
-    *marked = true;
-    if (tuple && count) {
-        tr_term first = tr_term_arg(context, t, 0);
-        tr_kind kind = tr_term_kind(context, first);
-        *marked = kind != TR_LAM && kind != TR_STRING && (kind != TR_APP || (!tr_term_arity(context, first) &&
-            strcmp(tr_symbol_name(context, tr_term_symbol(context, first)), ",")));
+    if (tuple) {
+        tr_term first = count ? tr_term_arg(context, t, 0) : TR_NONE;
+        tr_kind kind = count ? tr_term_kind(context, first) : TR_STRING;
+        bool symbol = kind == TR_APP && !tc_is_number(terms, first) && !tr_term_arity(context, first) &&
+            strcmp(tr_symbol_name(context, tr_term_symbol(context, first)), TR_TUPLE);
+        parts->marked = symbol && tc_literal_class(terms, first);
+        parts->enclosed = !parts->marked && (symbol || kind == TR_VAR || kind == TR_LOCAL);
     }
     fputc('(', out);
-    if (*marked) fputs(head, out);
+    if (parts->marked) fputs(head, out);
     return true;
 }
 
@@ -3261,26 +3264,28 @@ static uint64_t judgment_parts_at_once(const tr_ctx *context, tr_term t) {
 static bool judgment_print_within(FILE *out, const tr_ctx *context, tr_term t, uint64_t *parts) {
     OpenParts *open = NULL, around;
     size_t depth = 0, capacity = 0;
-    bool within = true;
+    bool within = true, enclosed = false;
     for (;;) {
         uint64_t here = judgment_parts_at_once(context, t);
         within = *parts >= here;
         if (!within) break;
         *parts -= here;
-        if (judgment_print_head(out, context, t, &around.marked)) {
-            around.term = t;
-            around.next = 0;
+        if (judgment_print_head(out, context, t, &around)) {
             OpenParts *grown = judgment_grow(open, depth, &capacity, sizeof *open);
             if (grown) (open = grown)[depth++] = around;
             else {
                 for (uint32_t i = 0; within && i < judgment_parts(context, t); ++i) {
+                    bool alone = !i && around.enclosed;
                     if (i || around.marked) fputc(' ', out);
+                    if (alone) fputc('(', out);
                     within = judgment_print_within(out, context, tr_term_arg(context, t, i), parts);
+                    if (within && alone) fputc(')', out);
                 }
                 if (!within) break;
                 fputc(')', out);
             }
         }
+        if (enclosed) fputc(')', out);
         while (depth && open[depth - 1].next == judgment_parts(context, open[depth - 1].term)) {
             fputc(')', out);
             --depth;
@@ -3288,6 +3293,8 @@ static bool judgment_print_within(FILE *out, const tr_ctx *context, tr_term t, u
         if (!depth) break;
         OpenParts *inner = &open[depth - 1];
         if (inner->next || inner->marked) fputc(' ', out);
+        enclosed = !inner->next && inner->enclosed;
+        if (enclosed) fputc('(', out);
         t = tr_term_arg(context, inner->term, inner->next++);
     }
     free(open);
@@ -3486,7 +3493,7 @@ static bool judgment_question(Reader *r, TcTerms *terms, const ProgramView *prog
     }
     TcTerm question = listing ? d->goal.source : 0;
     if (!listing) {
-        TcTerm args = tr_value_written(js->context, root.input);
+        TcTerm args = tr_operand_written(js->context, root.input);
         if (!args) return no_memory(r);
         question = tc_item(terms, args, 2);
     }
@@ -3522,6 +3529,12 @@ static bool judgment_exact_goal(TcTerms *terms, TcTerm arguments, TcGoal *goal) 
     return (goal->step || (!compatible && op == tc_symbol(terms, "=", 1))) &&
         tc_decode_endpoint_sorts(terms, tc_item(terms, arguments, 1), &goal->sort, &goal->target_sort) &&
         (goal->step || goal->sort == goal->target_sort);
+}
+
+/* The arguments of a request as its source reads them. A proof addresses
+ * its operands, a computation has values. */
+static TcTerm judgment_requested(const JudgmentSource *source, tr_ctx *context, tr_term input) {
+    return source->exact ? tr_operand_written(context, input) : tr_value_written(context, input);
 }
 
 /* Search and replay instantiate exactly the same observation. No
@@ -3602,7 +3615,7 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
         TcGoal goal;
         if (listing) goal = js->listing;
         else {
-            TcTerm arguments = tr_value_written(context, request->input);
+            TcTerm arguments = judgment_requested(source, context, request->input);
             if (!arguments) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
             answer.status = judgment_source_goal(source, arguments, &goal, &left);
             if (answer.status != TC_DECIDED_ADMITTED) goto settle;
@@ -4003,7 +4016,7 @@ static tr_verdict judgment_call_formation(TcJudgments *program, TcTerms *terms, 
     if (mode != program->nmodes || !program->proofs || (output && output != tr_const(context, "arguments")))
         return TR_REFUSED;
     TcGoal expected;
-    TcTerm arguments = tr_value_written(context, input);
+    TcTerm arguments = tr_operand_written(context, input);
     if (!arguments || !judgment_exact_goal(terms, arguments, &expected)) return TR_REFUSED;
     TcDecision status = tc_infer_formation(terms, formation, expected.source, expected.sort, scope, remaining);
     if (status == TC_DECIDED_ADMITTED)
@@ -4513,7 +4526,7 @@ static tr_verdict judgment_replay_computation(const tc_call_evidence *node, size
     TcTerms *terms = source->proof.terms;
     tr_ctx *context = replay->context;
     if (source->parameter) return judgment_replay_arguments(source, node, context);
-    TcTerm arguments = tr_value_written(context, node->input);
+    TcTerm arguments = judgment_requested(source, context, node->input);
     TcGoal expected;
     if (!arguments || tr_term_kind(context, node->produced) != TR_CODE ||
         tr_term_kind(context, node->output) != TR_APP) return TR_REFUSED;
@@ -4623,7 +4636,7 @@ static tr_verdict judgment_structural_computation(const TcJudgments *program, Tc
                                                    const ProgramView *formation, const tc_call_evidence *node) {
     if (node->judgment != program->nmodes) return TR_NO_VERDICT;
     TcGoal goal;
-    TcTerm input = tr_value_written(program->context, node->input);
+    TcTerm input = tr_operand_written(program->context, node->input);
     if (!input || !judgment_exact_goal(terms, input, &goal) || goal.step)
         return TR_NO_VERDICT;
     TcTerm proof = (TcTerm)tr_term_code(program->context, node->produced);
@@ -5683,7 +5696,7 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
          * can have reduced applications that were present in the request.
          * The rule, scope, direction and data ports remain exact. */
         if (program->proof_question && root->judgment == program->nmodes) {
-            TcTerm arguments = tr_value_written(program->context, expected->input);
+            TcTerm arguments = tr_operand_written(program->context, expected->input);
             TcGoal requested;
             if (arguments && judgment_exact_goal(terms, arguments, &requested)) {
                 TcDecision result = tc_form_goal(terms, formation, &requested, (TcOpenScope){0}, &budget);
@@ -6292,7 +6305,7 @@ static bool judgment_print_proof(TcJudgments *program, TcTerms *terms, const tc_
     bool compatible = listing.places == TC_COMPATIBLE_PLACES;
     if (listing.source) {
         const tc_call_evidence *reply = &slice.nodes[slice.count - 1];
-        TcTerm args = tr_value_written(program->context, reply->input);
+        TcTerm args = tr_operand_written(program->context, reply->input);
         TcGoal actual;
         ok = args && judgment_exact_goal(terms, args, &actual);
         if (ok && edge) {
@@ -6825,7 +6838,7 @@ static TcContextMoves *judgment_state_moves(const ProgramView *formation, const 
             const tc_call_report *report = &read->selected.view;
             for (size_t i = 0; i < result.answers; ++i) {
                 const tc_call_evidence *root = &report->evidence[report->answers[i] - 1];
-                TcTerm args = tr_value_written(js.context, root->input);
+                TcTerm args = tr_operand_written(js.context, root->input);
                 TcGoal edge;
                 if (!args || !judgment_exact_goal(terms, args, &edge)) {
                     moves->status = TC_DECIDED_INTERRUPTED;

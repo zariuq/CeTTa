@@ -1,7 +1,9 @@
 ; Finite waiting lines of each length, versus the same choices plus
 ; one endless run. The latter is a separate node, not an edge back to
 ; the collection of choices. The two schemas generate coherent views.
-!(import! &self relay_perspectives)
+!(import! &self set)
+!(import! &self stream)
+!(import! &self stream (Stream Unfold))
 (= (delays $d) (cons-atom () (map-atom (range-atom 0 $d) $n ($n))))
 (= (finite-waits $d)
     (let $last (+ $d 1)
@@ -23,7 +25,6 @@
 !(take &bad 4)
 
 ; A transient mismatch, a persistent one and a budget too small to decide.
-!(import! &self relay_tail)
 (: settling (Definition (Stream Bool) (Unfold Bool Bool True (fn b (Pair b False)))))
 (: quiet (Definition (Stream Bool) (Unfold Bool Bool False (fn b (Pair b False)))))
 (: lit (Definition (Stream Bool) (Unfold Bool Bool True (fn b (Pair b True)))))

@@ -1,7 +1,14 @@
 ; Two entries report the same vote. A handler sees that vote,
 ; while an explanation can point to the particular entry.
-!(import! &self relay_trails)
-!(import! &self relay_gates)
+!(import! &self trail (cover-replies reason-along trace-one Trail))
+!(import! &self policy (pass veto Vote))
+!(import! &self identity (sym trans))
+!(import! &self empty (Void))
+!(import! &self lists (cons List nil))
+!(import! &self occurs (first-at Occurs past-one position-of))
+!(import! &self effects (AskFor Program Return))
+!(import! &self results (AllResults))
+!(import! &self session (Access look))
 
 (: votes (Definition (List Vote)
    (cons Vote pass (cons Vote pass (cons Vote veto (nil Vote))))))

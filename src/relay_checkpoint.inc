@@ -1,5 +1,6 @@
 /* Portable cuts of isolated searches. Reify a closed instruction or a
  * pending value and its stack, not a cursor into the original query.
+ * Text of a library's module means more than its words: decline it.
  * A cut is untrusted data on re-entry. Never accept native handles,
  * a selected overload, a caller's world, or a suspended effect here. */
 typedef struct {
@@ -26,7 +27,7 @@ static Atom *relay_capture_leaf(Arena *a, Atom *var, void *raw) {
 
 static Atom *relay_close_plan(Arena *a, TmBranch *b, TmCode *plan, TmScope *scope) {
     Atom *term = plan->source;
-    if (!relay_data(term)) return NULL;
+    if (plan->home || !relay_data(term)) return NULL;
     if (!atom_has_vars(term)) return atom_deep_copy(a, term);
     bool complete = false;
     if (plan->lexical || plan->contextual ||
@@ -38,7 +39,7 @@ static Atom *relay_close_plan(Arena *a, TmBranch *b, TmCode *plan, TmScope *scop
 
 static bool relay_plain_application(TmMachine *m, TmCode *code) {
     if (!code || (code->op != TM_CALL && code->op != TM_EQUAL) ||
-        !code->head || !code->arity) return false;
+        !code->head || !code->arity || code->home) return false;
     Atom *head = code->head->source;
     if (head->kind != ATOM_SYMBOL || tm_declaration(m->program, head) ||
         abt_signature_lookup(&m->program->binders, head->sym_id, code->arity)) return false;

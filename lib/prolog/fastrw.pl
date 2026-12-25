@@ -1,5 +1,5 @@
 :- module(fastrw, [fast_write/1, fast_write/2, fast_read/1, fast_read/2, fast_write_to_string/3]).
-:- use_module(library(lists), [append/3]).
+:- autoload(library(lists), [append/3]).
 
 fast_write(Term) :- current_output(Stream), fast_write(Stream, Term).
 fast_write(Stream, Term) :- system:fast_write(Stream, Term).

@@ -1,4 +1,6 @@
-!(import! &self relay_revision)
+!(import-as! &self revision rev)
+!(import! &self relay (answers))
+!(import-as! &self evidence ev)
 
 ; Each invitation authorizes *requesting* one packet. The sender
 ; keeps the dispatch record private and gives out only the request

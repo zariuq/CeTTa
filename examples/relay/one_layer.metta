@@ -1,7 +1,9 @@
 ; One equation of a dependent fold. There is a data field
 ; between the two children. Methods receive both recursive results
 ; after all four fields. The written cases are in reverse order.
-!(import! &self relay_induction)
+!(import! &self induction)
+!(import-as! &self mathematics math)
+!(import! &self family)
 (: Orchard (Inductive 0 (Pi i Nat (Sort 0))
    (Constructors
       (leaf (Pi i Nat (Pi v Nat (Orchard i))))

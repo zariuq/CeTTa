@@ -1092,6 +1092,15 @@ Premised rules can be interpreted directly.
 (query under (z. (Pair z A)))
 ```
 
+In a judgment `($body $x)` applies the function `$body` to `$x`. It is short
+for `(@apply $body $x)`, and `(f $x)` applies the symbol `f`. A tuple has its
+first part in parentheses where that part would otherwise be applied, so
+`(($x) $y)` is a pair of unknowns and `((f) $y)` a pair that begins with `f`.
+A number, a string or an expression can stand first as it is. The spelling
+`(@tuple $x $y)` says the same. It is needed for a pair that begins with a
+literal symbol, `(@tuple true $y)`, since `(true)` is a tuple itself. A comma
+is a symbol like any other, so `(, $x $y)` differs from the pair.
+
 `cetta --lang tcalc FILE` prints answers and their ordered parent evidence.
 `with` extends a premise's assumption context, and `reset` removes the
 specified families for that call. A declared computed judgment can also
@@ -1339,7 +1348,7 @@ then has a number in the place of its context:
 
 ```text
 (derivation
-  (terms "T" "all" (name 0) (name 1) (bound 0) (lam 5) (app "," 2 6) (lam 7) (app "," 2 8))
+  (terms "T" "all" (name 0) (name 1) (bound 0) (lam 5) (app "@tuple" 2 6) (lam 7) (app "@tuple" 2 8))
   (contexts (context 0 (hypothesis 0 0 (arguments 3)) (binding 3 1))
             (context 1 (hypothesis 0 0 (arguments 4)) (binding 4 1)))
   (assumption (sequent 0 (arguments 4) 2) 3)
@@ -1398,7 +1407,7 @@ The same table can carry a whole rewrite proof or just its witness.
 `(prove SORT LEFT ~> RIGHT (shared (terms ...) ROOT))` pins the endpoints
 independently and uses the witness at `ROOT`. Both forms also work with
 `read-proof`. A named application `(app "Pair" 1 2)` uses the symbol
-`Pair` and two earlier entries. In `(app "," 1 2)` both entries form
+`Pair` and two earlier entries. In `(app "@tuple" 1 2)` both entries form
 the tuple, including its head. For example, `(app "at")` is the symbol
 `at` and a singleton tuple containing that symbol gives the path `(at)`.
 The closed root must use every entry. Bound indices are checked at their
@@ -2607,7 +2616,7 @@ make a line that is taken as it stands.
 The last three answer `(given every-p)`, `(lemma every-q checked)` and `(proof checked)`.
 With a judgment `(mode type (in 0) (out 1) ...)` in the program,
 `(tcalc:ask SESSION t (type ("f")))` answers
-`(asked answered (terms t 1 "to" "o" (app "," 2) (app "," 1 3 3)) (4))` when the
+`(asked answered (terms t 1 "to" "o" (app "@tuple" 2) (app "@tuple" 1 3 3)) (4))` when the
 type of `f` is `("to" ("o") ("o"))` and the table is new.
 `tests/tcalc/sessions.metta` has each form beside a wrong one.
 

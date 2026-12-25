@@ -144,11 +144,11 @@ def large_terms(ask):
     """A statement about the name @0 that is nested deeply, and one in which every part stands twice in the next. It is
     said for all values of the name and cited at some of them, each time beside a statement with another part far below."""
     program = LOGIC.replace("(budget 1000000)", "(budget 100000000)")
-    for what, levels, step, end in (("deep", 100000, '(app "," "s" {0})', '(app "," "p" {0})'),
-                                    ("equal parts", 64, '(app "," "imp" {0} {0})', '(app "," "imp" {0} {0})')):
+    for what, levels, step, end in (("deep", 100000, '(app "@tuple" "s" {0})', '(app "@tuple" "p" {0})'),
+                                    ("equal parts", 64, '(app "@tuple" "imp" {0} {0})', '(app "@tuple" "imp" {0} {0})')):
         def table(name, leaf):
             """1 is the leaf and 2 what the first step begins with. The last entry is the statement."""
-            first = '(app "," "p" 1)' if what == "equal parts" else '(app "," "s" 1)'
+            first = '(app "@tuple" "p" 1)' if what == "equal parts" else '(app "@tuple" "s" 1)'
             return f"(terms {name} 1 {leaf} {first} " + " ".join(step.format(k) for k in range(2, levels + 1)) + f" {end.format(levels + 1)})"
 
         last = levels + 2
@@ -156,9 +156,9 @@ def large_terms(ask):
         cited = "(derivation (terms {0}) (inference (sequent 0 (arguments {1}) (context)) (line every {2})))"
         expected = [
             (table("named", "(name 0)"), f"(terms named {last + 1})"),
-            (table("right", '(app "," "a")'), f"(terms right {last + 1})"),
-            (table("other", '(app "," "s" (app "," "a"))'), f"(terms other {last + 1})"),
-            (f'(terms named {last + 1} (app "," "P") (abstract 1 {last}) (app "," "all" {last + 2}))', f"(terms named {last + 4})"),
+            (table("right", '(app "@tuple" "a")'), f"(terms right {last + 1})"),
+            (table("other", '(app "@tuple" "s" (app "@tuple" "a"))'), f"(terms other {last + 1})"),
+            (f'(terms named {last + 1} (app "@tuple" "P") (abstract 1 {last}) (app "@tuple" "all" {last + 2}))', f"(terms named {last + 4})"),
             (f'(given every (sequent (context (binding @0 ("P"))) (ok (of named {last}))))', "(given every)"),
             # at a value, and at another one than the statement has
             (f"(proof (ok (of right {last})) {cited.format('right', last, 1)})", "(proof checked)"),
@@ -167,7 +167,7 @@ def large_terms(ask):
             (f"(proof (ok (of right {last})) {cited.format('other', last, 1)})", "(proof invalid)"),
             # at the name itself, and below the name
             (f"(lemma again (derivation (terms named) (inference (sequent 0 (arguments {last}) {at}) (line every 1))))", "(lemma again checked)"),
-            (f"(lemma below (derivation (terms named) (inference (sequent 0 (arguments {last}) {at}) (line every (app \",\" \"s\" 1)))))",
+            (f"(lemma below (derivation (terms named) (inference (sequent 0 (arguments {last}) {at}) (line every (app \"@tuple\" \"s\" 1)))))",
              "(lemma below invalid)"),
             (f"(proof (ok (of named {last + 3})) (derivation (terms named) (inference (sequent 0 (arguments {last}) {at}) (line every 1))"
              f" (inference (sequent 0 (arguments {last + 3}) (context)) 5 (fresh 0 1) (parents 1))))", "(proof checked)"),
@@ -179,7 +179,7 @@ def large_terms(ask):
             (f"(ask found (ok (of right {last})))", "(asked answered (terms found 1))"),
         ]
         if what == "deep":
-            text = '(app "," "p" ' + '(app "," "s" ' * levels + '(app "," "a")' + ")" * (levels + 1)
+            text = '(app "@tuple" "p" ' + '(app "@tuple" "s" ' * levels + '(app "@tuple" "a")' + ")" * (levels + 1)
             expected += [(f"(terms place 1 {text})", "(terms place 2)"),
                          (f"(proof (ok (of place 1)) {cited.format('right', last, 1)})", "(proof checked)"),
                          (f"(proof (ok (of place 1)) {cited.format('other', last, 1)})", "(proof invalid)"),

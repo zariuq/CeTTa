@@ -1,6 +1,7 @@
 ; The intermediate type is itself a function. Each element closes
 ; over one natural number. The second pass calls the returned function.
-!(import! &self relay_vector_map)
+!(import! &self vmap)
+!(import! &self vectors (Cons Nil))
 !(bind! &pass (vmap:plan Nat (Pi n Nat Nat) Nat
     (quote (fn n (fn ignored (succ n)))) (quote (fn f (App f zero)))))
 !(bind! &data (quote (Cons Nat (succ zero) zero

@@ -79,7 +79,7 @@ struct TcClosed {
   tr_ctx *ctx;
   TcTerms *terms;                       /* its table */
   tr_term lambda, apply, index, name;   /* the marks of the binding forms, once the table has one */
-  tr_term comma;                        /* the name of a tuple */
+  tr_term tuple;                        /* the name of a tuple */
   scheme *schemes; /* none has the number 0 */
   size_t nschemes, scheme_cap;
   part_list parts;
@@ -189,7 +189,7 @@ void tc_closed_free(TcClosed *c) {
 }
 
 void tc_closed_clear(TcClosed *c) {
-  c->lambda = c->apply = c->index = c->name = c->comma = TR_NONE;
+  c->lambda = c->apply = c->index = c->name = c->tuple = TR_NONE;
   c->nschemes = 0;
   PUSH(c->schemes, c->nschemes, c->scheme_cap, (scheme){0});
   c->parts.count = c->napplications = c->natoms = 0;
@@ -271,7 +271,7 @@ static void make_marks(TcClosed *c) {
 /* As long as the table has no binding form there is none to be known. */
 static void know_marks(TcClosed *c) {
   if (!c->lambda && c->terms->has_binding) make_marks(c);
-  if (!c->comma) c->comma = tc_symbol(c->terms, ",", 1);
+  if (!c->tuple) c->tuple = tc_symbol(c->terms, TR_TUPLE, strlen(TR_TUPLE));
 }
 
 /* An abstraction, a bound variable or a name, each of which is its mark and one term. */
@@ -304,14 +304,14 @@ static tr_term headed(TcClosed *c, tr_term head, const tr_term *terms, uint32_t 
 }
 
 static tr_term tuple_of(TcClosed *c, const tr_term *fields, uint32_t count) {
-  if (count && fields[0] && node_of(c, fields[0])->kind == TC_SYMBOL) return headed(c, c->comma, fields, count);
+  if (count && fields[0] && node_of(c, fields[0])->kind == TC_SYMBOL) return headed(c, c->tuple, fields, count);
   return tc_expression(c->terms, fields, count);
 }
 
 /* Whether the term is a tuple of so many fields, of which there is one at least. They are its last items. */
 static bool has_fields(const TcClosed *c, const TcNode *n, uint32_t count) {
   if (n->kind != TC_EXPRESSION || n->length < count) return false;
-  if (n->length > count) return n->length == count + 1 && head_of(c, n) == c->comma;
+  if (n->length > count) return n->length == count + 1 && head_of(c, n) == c->tuple;
   uint8_t first = node_of(c, head_of(c, n))->kind;
   return first != TC_SYMBOL && first != TC_BINDING;
 }
@@ -556,7 +556,7 @@ static bool leaf_part(const tr_ctx *ctx, tr_term t, part *p) {
  * meaning of its own. */
 static bool plain_form(const tr_ctx *ctx, tr_term t) {
   tr_kind kind = tr_term_kind(ctx, t);
-  return kind == TR_LAM || (kind == TR_APP && *tr_symbol_name(ctx, tr_term_symbol(ctx, t)) != '@');
+  return kind == TR_LAM || (kind == TR_APP && !tr_own_operation(tr_symbol_name(ctx, tr_term_symbol(ctx, t))));
 }
 
 /* What stands before the arguments of such a term, or TR_NONE for a tuple. */

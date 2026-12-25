@@ -6,8 +6,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 SETUP = """
-!(import! &self relay_sessions)
-!(import! &self relay_vote_results)
+!(import! &self lists (cons nil))
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self session)
+!(import! &self session (Access look spend))
+!(import! &self hedberg (Found))
+!(import! &self policy)
+!(import! &self policy (decide pass veto Vote))
 (= (station $client $choices)
    (let* (($Q (quote (Access Nat))) ($gates (quote (nil (Pi s Nat Vote))))
           ($ok (quote (fn x (Id Vote (Ref decide Nat x $gates) pass)))))
@@ -99,17 +104,20 @@ def dialogue(r, p, menu, stocks):
 
 def imports(r):
     # Both the path-only reader and older clients see one declaration.
-    libraries = ("trails", "port_paths", "hedberg", "adaptive")
+    libraries = ("(import! &self trail)", "(import! &self occurs (first-at Occurs position-of))",
+                 "(import! &self lists (cons nil))", "(import! &self empty (Void))",
+                 "(import! &self hedberg)", "(import! &self direction (Direction Left))",
+                 "(import! &self adaptive)")
     for order in (libraries, reversed(libraries)):
-        prefix = "".join(f"!(import! &self relay_{lib})\n" for lib in order)
+        prefix = "".join(f"!{line}\n" for line in order)
         r.check(prefix + """
 !(type:infer Left)
 !(type:infer Void)
 !(type:check (first-at Nat zero (nil Nat)) (Occurs Nat zero (cons Nat zero (nil Nat))))
 !(map-atom (quote (Direction Void Occurs position-of)) $x
      (size-atom (collapse (match &self (: $x $t) $t))))
-""", "(Typed Direction)", "(Typed (Sort 0))",
-                "(Checked (Occurs Nat zero (cons Nat zero (nil Nat))))",
+""", "(Typed direction::Direction)", "(Typed (Sort 0))",
+                "(Checked (occurs::Occurs Nat zero (lists::cons Nat zero (lists::nil Nat))))",
                 "(1 1 1 1)", args=("--quiet",))
 
 
@@ -141,32 +149,32 @@ def sessions(r):
 
 def examples(r):
     r.check((ROOT / "examples/relay/second_opinion.metta").read_text(),
-            "Excluded",
-            "((rule route-0 (take (Start task) (Reply task zero pass)) (read) "
+            "hedberg::Excluded",
+            "((rule route-0 (take (Start task) (Reply task zero policy::pass)) (read) "
             "(make (Returned task 0 use-first))) "
-            "(rule route-1 (take (Start task) (Reply task zero veto) (Reply task (succ zero) pass)) "
+            "(rule route-1 (take (Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::pass)) "
             "(read) (make (Returned task 1 use-other))) "
-            "(rule route-2 (take (Start task) (Reply task zero veto) (Reply task (succ zero) veto)) "
+            "(rule route-2 (take (Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::veto)) "
             "(read) (make (Returned task 2 wait-here))))",
-            "no-match", "((Start task) (Reply task zero veto))",
-            "(Committed ((Reply task (succ zero) pass)))", "(Observed (Returned task 1 use-other))",
-            "revoked", "revoked", "((Start task) (Reply task zero veto) (Reply task (succ zero) pass))",
+            "no-match", "((Start task) (Reply task zero policy::veto))",
+            "(Committed ((Reply task (succ zero) policy::pass)))", "(Observed (Returned task 1 use-other))",
+            "revoked", "revoked", "((Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::pass))",
             "unauthorized", "(Committed (Observed (Returned task 1 use-other)))",
             "((Returned task 1 use-other))",
-            "(Question (spend Nat zero) (Menu Vote (cons Vote pass (cons Vote veto (nil Vote)))))",
+            "(Question (session::spend Nat zero) (Menu policy::Vote (lists::cons policy::Vote policy::pass (lists::cons policy::Vote policy::veto (lists::nil policy::Vote)))))",
             "use-first",
-            "(Question (spend Nat (succ zero)) (Menu Vote (cons Vote pass (cons Vote veto (nil Vote)))))",
+            "(Question (session::spend Nat (succ zero)) (Menu policy::Vote (lists::cons policy::Vote policy::pass (lists::cons policy::Vote policy::veto (lists::nil policy::Vote)))))",
             "use-other", "wait-here", "(Outside decision)",
             "(Committed (Observed (Returned task selected use-other)))", "no-match", args=("--quiet",))
     r.check((ROOT / "examples/relay/checked_measurement.metta").read_text(),
             "Typed",
             "(Transform ((step one) (rule route-0 (take (Start lab) (Reply lab reading "
             "(Pair (succ zero) (Pair zero (Refl (succ zero)))))) "
-            "(read (Reply lab ready pass)) (make (Returned lab 0 (succ zero))))) (observe Returned))",
+            "(read (Reply lab ready policy::pass)) (make (Returned lab 0 (succ zero))))) (observe Returned))",
             "(Committed (Observed (Returned lab 0 (succ zero))))",
-            "((Reply lab ready pass) (Returned lab 0 (succ zero)))",
+            "((Reply lab ready policy::pass) (Returned lab 0 (succ zero)))",
             "Rejected", "no-match",
-            "((Start lab) (Reply lab ready pass) (Reply lab reading (Pair zero (Pair zero (Refl zero)))))",
+            "((Start lab) (Reply lab ready policy::pass) (Reply lab reading (Pair zero (Pair zero (Refl zero)))))",
             "(Committed (Observed (Returned lab 0 (Pair (succ zero) (Pair zero (Refl (succ zero)))))))",
             "Checked", args=("--quiet",))
 
@@ -183,7 +191,7 @@ def examples(r):
 !(add-atom &self (: later-note (Definition Nat zero)))
 !(commit &g &t)
 !(world:facts &w)
-""", "changed-theory", "((Start task) (Reply task zero pass))", args=("--quiet",))
+""", "changed-theory", "((Start task) (Reply task zero policy::pass))", args=("--quiet",))
     r.check(code + """
 !(bind! &other (world:grant &w (quote (Rule (take (Reply task zero pass)) (Different)))))
 !(commit &other (propose &other))
@@ -192,10 +200,11 @@ def examples(r):
 """, "(Committed ((Different)))", "stale", "((Start task) (Different))", args=("--quiet",))
 
     r.check((ROOT / "examples/relay/two_grounds.metta").read_text(),
-            "pass", "pass", "zero", "(succ zero)", "zero", "zero", "Checked", args=("--quiet",))
+            "policy::pass", "policy::pass", "zero", "(succ zero)", "zero", "zero", "Checked", args=("--quiet",))
 
 PROJECT = """
-!(import! &self relay_path_frontier)
+!(import! &self outcome)
+!(import! &self frontier)
 (= (num-replies $facts $n $v)
    (size-atom (filter-atom $facts $entry (== $entry (quote (Reply task $n $v))))))
 (= (project $facts)
@@ -261,8 +270,12 @@ def revised(r):
         raise AssertionError((run.stdout, run.stderr))
     r.count += len(expected)
     r.check("""
-!(import! &self "examples/relay/open_measurement.metta")
-!(import! &self relay_path_frontier)
+!(include "examples/relay/open_measurement.metta")
+!(import! &self direction (Left))
+!(import! &self depth (Depth))
+!(import! &self session)
+!(import! &self trail)
+!(import! &self frontier)
 !(session:compile trial (survey))
 !(frontier:compile trial (survey))
 !(let (SelectedPath (Pair $events (Pair (Pair $n $k) $proof)) $claim)
@@ -287,8 +300,13 @@ def revised(r):
 
 def reuse(r):
     r.check("""
-!(import! &self relay_path_frontier)
-!(import! &self relay_gates)
+!(import! &self relay (first))
+!(import! &self lists (cons nil))
+!(import-as! &self mathematics math)
+!(import! &self effects (Return))
+!(import! &self session (Access))
+!(import! &self frontier)
+!(import! &self policy (pass Vote))
 (= (old-document $tail)
    (let* (($defs (filter-atom (cdr-atom (type:declarations)) (: $label $body) (not (== $label Nat))))
           ($reverse (foldl-atom $defs () $acc $e (cons-atom (Record $e) $acc))))
@@ -317,7 +335,7 @@ def reuse(r):
             "(Committed (Observed (Returned task outcome zero)))", args=("--quiet",))
     r.check((ROOT / "examples/relay/open_measurement.metta").read_text(),
             "(DepthReport 7 2)", "Rejected", "Rejected", "(Published 7 2)", "(Remaining 7)",
-            "(Question (look Instrument size) (Provide (Sigma Nat (Sigma Nat (Id Nat (succ (idx 0)) (idx 1))))))",
+            "(Question (session::look Instrument size) (Provide (Sigma Nat (Sigma Nat (Id Nat (succ (idx 0)) (idx 1))))))",
             "(Outside position)", "(BadReply endpoints)", "(WaitingForHeight 7)", "BadReply", "True",
             "(AtChange ChangedQuestion 1)", "(Reconsidered 7 2)",
             args=("--quiet",))

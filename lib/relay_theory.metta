@@ -1,7 +1,6 @@
 ; Ordinary Relay to scoped Transform terms. The scope service resolves
 ; object variables before the display names are chosen. Constructor
 ; names travel as strings, including nullaries; binders remain binders.
-!(import! &self relay_theories)
 
 (= (theory:text $name)
    (foldl-atom (theory:blocks $name) "" $s $k (str:concat $s (theory:block $k))))

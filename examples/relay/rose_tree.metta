@@ -1,4 +1,4 @@
-!(import! &self relay_mutual)
+!(import-as! &self mutual block)
 !(bind! &spec (quote ((Data tree Tree ((leaf ()) (node ((List Tree))))) (ListOf forest Tree nil cons))))
 !(bind! &m (module:install (block:elaborate Kind Syntax &spec)))
 !(module:query &m (quote (type:infer (node (cons leaf nil)))))

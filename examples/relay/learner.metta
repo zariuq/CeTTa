@@ -1,4 +1,6 @@
-!(import! &self relay_skill)
+!(import! &self skill)
+!(import! &self image)
+!(import! &self learn)
 !(bind! &idea (skill:fit (quote (1 1 2 3 5 8 13 21)) 4))
 !(bind! &theory (skill:admit &idea))
 !(skill:query &theory 8)

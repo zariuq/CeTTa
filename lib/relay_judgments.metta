@@ -2,8 +2,8 @@
 ; The frozen mathematics module checks uses in its own signature.
 ; Native conversion compares both endpoints; it does not claim that a
 ; particular one-step reduction or derivation is unique.
-!(import! &self relay_synthesis)
-!(import! &self relay_math)
+!(import! &self theory)
+!(import-as! &self mathematics math)
 
 (= (judgment:use $m $t $a)
    (math:review $m (quote (type:check $t $a))))

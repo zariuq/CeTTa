@@ -654,7 +654,7 @@ class Table:
                 name = 1 + max({0, *names(term)})
                 return self.add(term, f"(abstract {self.number(name)} {self.number(instance(term[1], name))})")
             return self.add(term, f"(lam {self.number(term[1])})")
-        return self.add(term, "(app " + " ".join(('","', f'"{term[0]}"', *(str(self.number(part)) for part in term[1:]))) + ")")
+        return self.add(term, "(app " + " ".join(('"@tuple"', f'"{term[0]}"', *(str(self.number(part)) for part in term[1:]))) + ")")
 
 
 def assumption(entry, term=in_place, named=True):
@@ -1129,7 +1129,7 @@ def operations():
         return (f'(derivation {step(5, below, "", 9)} (inference (sequent 6 (arguments {term}) (arguments) (context)) {rule} '
                 "(fresh 0 1) (parents 1)))")
 
-    entries = '(construct "a") (construct "f") (construct "at" 1) (app "," "Term") (lam 4 (construct "At" (bound 0 4)))'
+    entries = '(construct "a") (construct "f") (construct "at" 1) (app "@tuple" "Term") (lam 4 (construct "At" (bound 0 4)))'
     arrow = '(Arrow ("Term") ("Type"))'
     taken = f'(sequent (context (binding @0 {arrow}) (binding @1 ("At" {a}))) (declared ("c" @0 @1) {to}))'
     return [(f"(ask q (type {deep} {o}))", True), (f"(ask q (type {deep} {to}))", False), (f"(ask q (type {bad} {o}))", False),
@@ -1153,7 +1153,7 @@ def operations():
             (f'(extend (result-sort "d" "Term") ((declared ("d") {to}) (declared ("d") {deep})))', False),
             ('(extend (telescope "e" (Pi ("Term") (n. (result ("At" n))))) ())', True),
             ('(extend (result-sort "f1" ("At" @0)) ())', False),
-            ('(terms t3 1 (app "," "Term") (name 0 1) (construct "At" 2))', True), ('(extend (result-sort "f2" (of t3 3)) ())', False),
+            ('(terms t3 1 (app "@tuple" "Term") (name 0 1) (construct "At" 2))', True), ('(extend (result-sort "f2" (of t3 3)) ())', False),
             (f"(query (type {deep} {o}))", True), (f"(query (type {bad} {o}))", False),
             (f"(query (new {deep}))", True), (f"(query (new {a}))", False),
             (f"(derive (type {deep} {o}))", True), (f"(derive (type {bad} {o}))", False),
@@ -1505,7 +1505,7 @@ def releases(runner, folder, seed, count, rounds=6):
         head = rng.choice(['"a"', '"b"', '"s"', '"s"', '"pair"', '"pair"'])
         arguments = {'"a"': 0, '"b"': 0, '"s"': 1, '"pair"': 2}[head]
         parts = [entry(table, 0) if depth and rng.random() < 0.3 else reference(table) for _ in range(arguments)]
-        return ("app", '","', head, *parts)
+        return ("app", '"@tuple"', head, *parts)
 
     def operation():
         kind, table = rng.choice(["terms", "terms", "terms", "release", "release", "given", "line"]), rng.choice("tuv")
@@ -1534,8 +1534,8 @@ def releases(runner, folder, seed, count, rounds=6):
         return f"(given {label} (known {as_text(what)}))", f"(given {label})"
 
     for table, first in (("t", 1), ("u", 5), ("v", 100)):
-        model.add(table, first, [("app", '","', '"a"')])
-        commands.append((f'(terms {table} {first} (app "," "a"))', f"(terms {table} {first + 1})"))
+        model.add(table, first, [("app", '"@tuple"', '"a"')])
+        commands.append((f'(terms {table} {first} (app "@tuple" "a"))', f"(terms {table} {first + 1})"))
     said = []
     for _ in range(rounds):
         commands += [operation() for _ in range(12)]

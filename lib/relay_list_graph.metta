@@ -1,7 +1,11 @@
 ; Lists of naturals read as graphs on an initial segment. The graph
 ; is unlabelled. A row is labelled by its position, never by arrival.
-!(import! &self relay_lists)
-!(import! &self relay_relations)
+!(import! &self lists (cons List nil))
+!(import! &self relation)
+!(import! &self relay (reverse))
+!(import! &self nat)
+!(import-as! &self evidence ev)
+!(import! &self set)
 
 (= (seq:term $ns)
    (if (and (ev:closed $ns) (== (get-metatype $ns) Expression))

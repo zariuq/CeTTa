@@ -1,6 +1,10 @@
 ; A binary helper on natural numbers is summarized as
 ; c + d*x + n*(a + b*x). Only numeric answers use this reading.
-!(import! &self relay_equation_method)
+!(import-as! &self affine aff)
+!(import! &self affine (eqs:accepts-methods))
+!(import! &self level)
+!(import-as! &self conversion conv)
+!(import-as! &self equations eqs)
 
 (= (link:value (Map $c $d $a $b) $n $x)
    (+ (+ $c (* $d $x)) (* $n (+ $a (* $b $x)))))

@@ -354,7 +354,7 @@ static void check_declarations(void) {
     TcTerms *t = told.terms;
     TcTerm zero = told.zero, even = told.name[0], odd = told.name[1], part[3], pair_of[] = {even, odd};
     TcTerm no_name[] = {0, tc_integer(t, 0), tc_unknown(t, 0), tc_local(t, 0), tc_expression(t, pair_of, 2), tc_expression(t, NULL, 0),
-                        tc_symbol(t, "@x", 2), tc_symbol(t, ",", 1), even};
+                        tc_symbol(t, "@x", 2), tc_symbol(t, "@tuple", 6), even};
     size_t count;
     REQUIRE(!tc_digits_constructors(t, part) && !tc_digits_name(t, even) && !tc_digits_count(t, zero, &count));
     REQUIRE(!tc_digits_term(t, &(uint64_t){1}, 1) && !tc_digits_term(plain.terms, NULL, 0));

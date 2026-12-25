@@ -1,7 +1,7 @@
 ; Finite observations -> checked affine recurrence -> new predictions.
 ; The free term comes first. Coefficients multiply a window in time
 ; order. Division of exact inputs stays rational throughout.
-!(import! &self relay_probability)
+!(import-as! &self probability dm)
 
 (= (learn:slice $xs $start $end)
    (map-atom (range-atom $start $end) $i (index-atom $xs $i)))

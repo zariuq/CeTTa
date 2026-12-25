@@ -1,7 +1,11 @@
 """Independently exercise each obligation of a finite memory."""
 from runner import EX, exact
 
-world = '!(import! &self relay_memory)\n' + (EX / "plan_world.metta").read_text()
+world = """!(import! &self clauses (eq))
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (is? subtype? typed2? typed?))
+!(import-as! &self finite-memory mem)
+""" + (EX / "plan_world.metta").read_text()
 exact("context partition and edits", world + """
 !(bind! &q (mem:question r1 (plans) (Consented)))
 !(bind! &p (mem:propose &q))
@@ -87,7 +91,8 @@ exact("admission", world + """
 ])
 
 # All test bits agree even after the edit. The algebra is no longer lawful.
-exact("constant observations do not prove a law", """!(import! &self relay_memory)
+exact("constant observations do not prove a law", """!(import! &self clauses (eq))
+!(import-as! &self finite-memory mem)
 (= (tag z) red)
 (= (tag (s red)) blue)
 (= (tag (s blue)) red)

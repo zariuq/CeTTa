@@ -1,0 +1,161 @@
+; The modules of Relay's library: each a name, and the files that make it.
+;
+;   (module NAME FILES... OPTIONS...)
+;     (prefix P)          what the files write before the module's names; NAME
+;     (exports NAMES...)  what an importer gets; all of the module's names
+;     (open NAMES...)     what a program may give further equations; none
+;   (own FILE WORDS...)   words of FILE that it uses without defining them
+;
+; A program can have such a list beside it, in a file of this name.
+
+; Values, sequences and stored programs
+(module relay relay)
+(module pattern relay_pattern)
+(module image relay_image)
+
+; Families and functions that the checker knows
+(module identity relay_identity)
+(module empty relay_empty)
+(module direction relay_direction)
+(module hedberg relay_hedberg)
+(module nat relay_numerals relay_nat)
+(module course relay_course)
+(module count-law relay_count_law)
+(module depth relay_binary_depth)
+(module lists relay_lists)
+(module occurs relay_occurs (prefix hop))
+(module tables relay_tables)
+(module vectors relay_vectors)
+(module vector-index relay_vector_index)
+(module vmap relay_vector_map)
+(module stream relay_stream)
+
+; Judgments about them
+(module mathematics relay_math (prefix math))
+(module level relay_levels)
+(module conversion relay_conversion (prefix conv))
+(module formation relay_formation)
+(module path relay_paths)
+(module view relay_views)
+(module inference relay_inference (prefix il))
+(module typing relay_typing)
+(module beta relay_lambda)
+(module receipts relay_receipts (prefix proof))
+
+; Functions given by equations, and their proofs
+(module equations relay_equations (prefix eqs))
+(module affine relay_equation_method relay_equation_contract
+               relay_equation_observation (prefix aff))
+(module demand relay_equation_demand)
+(module link relay_linked_method)
+(module family-equations relay_family_equations (prefix ind))
+(module memo relay_family_rebuild)
+(module inspect relay_inspection relay_inspection_order)
+(module mutual relay_mutual (prefix block))
+(module family relay_family)
+(module induction relay_induction)
+(module sketch relay_sketch)
+(module stage relay_stage)
+(module orbit relay_orbit)
+
+; Programs that ask, and their possible answers
+(module effects relay_effects (prefix program))
+(module results relay_results relay_decide_results)
+(module port relay_channels)
+(module history relay_history)
+(module policy relay_gates relay_vote_results)
+(module session relay_sessions)
+(module outcome relay_outcomes)
+(module trail relay_trails)
+(module rank relay_reply_rank)
+(module frontier relay_path_frontier)
+(module live relay_live_paths)
+(module wave relay_waves)
+(module cover relay_coverage)
+
+; Choosing the next test, and reporting
+(module science relay_science)
+(module care relay_care)
+(module consult relay_consultation)
+(module study relay_study)
+(module adaptive relay_adaptive)
+(module readiness relay_readiness)
+(module diagnose relay_diagnosis)
+(module report relay_report)
+(module repair relay_revision_study relay_study_series)
+
+; Evidence and chance
+(module evidence relay_evidence (prefix ev))
+(module probability relay_probability (prefix dm))
+(module revision relay_revision (prefix rev))
+(module share relay_sharing)
+(module race relay_race)
+(module coherence relay_coherence (prefix qc))
+(module recall relay_recall)
+(module learn relay_learn)
+(module skill relay_skill)
+
+; Graphs and sets
+(module graph relay_graph)
+(module set relay_sets relay_perspectives relay_compact relay_extensions
+            relay_material_vectors relay_tail relay_view_revision
+            relay_ambient_proofs relay_set_queries relay_set_edges)
+(module relation relay_relations)
+(module list-graph relay_list_graph (prefix seq))
+(module port-paths relay_port_paths (prefix hop))
+(module stream-view relay_stream_graph relay_stream_view (prefix stream))
+(module twin relay_trace_pairs relay_trace_fibres)
+
+; Theories and derivations in them
+(module theory relay_theories relay_theory relay_synthesis)
+(module judgment relay_judgments)
+(module article relay_article)
+(module compact relay_descriptions)
+(module stock relay_stocks)
+(module hotg relay_hotg)
+(module egal relay_egal)
+(module set-reading relay_set_reading (prefix reading))
+
+; Proving and refuting clauses
+(module superposition relay_proof relay_prover (prefix sp))
+(module clauses relay_clauses (prefix cl))
+(module clause-check relay_clause_check (prefix check))
+(module saturation relay_clause_steps relay_saturation (prefix gc))
+(module finite-model relay_model relay_finite (prefix fm))
+(module duel relay_duel)
+(module cnf relay_cnf)
+(module refute relay_superposition)
+(module mixed relay_mixed)
+(module model-reading relay_model_reading (prefix reading))
+
+; Observing, and what a memory may forget
+(module observed-types relay_observed_types (prefix obs))
+(module observed-evidence relay_observed_evidence (prefix obs-proof))
+(module finite-memory relay_memory (prefix mem))
+(module detect relay_detector)
+(module observe relay_observation)
+(module why relay_support)
+(module period relay_period (prefix wave))
+(module memory memory)
+
+; A watch over a job log
+(module watch relay_watch_price relay_watch)
+(module desk relay_watch_desk)
+
+; Languages, and CeTTa's libraries for other systems
+(module language relay_language (prefix lang))
+(module reader relay_language_reader)
+(module build relay_rebuild)
+(module metamath relay_metamath (prefix mm))
+(module langdef langdef)
+(module lib_module lib_module (prefix module))
+(module lib_tptp lib_tptp (prefix tptp))
+(module tcalc tcalc)
+(module dk_source dk_source relay_dedukti (prefix dk))
+(module lib_lean lib_lean relay_lean_evidence (prefix lean))
+(module megalodon megalodon (prefix mg))
+(module holkernel holkernel (prefix hol))
+(module mm0kernel mm0kernel (prefix mm0))
+
+; Equality between the terms of a clause.
+(own relay_clauses eq)

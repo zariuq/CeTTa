@@ -1,7 +1,8 @@
 ; Journals for typed programs. The ordinary handle function needs no
 ; history. A journal is one ordered path, not a proof of receipt origin.
 ; Replay never calls a handler, even if a saved answer fails to check.
-!(import! &self relay_effects)
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self direction (Left Right))
 
 (= (history:closed $a)
    (case (get-metatype $a)

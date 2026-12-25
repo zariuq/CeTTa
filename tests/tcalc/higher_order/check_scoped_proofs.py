@@ -97,11 +97,95 @@ def check_rule_binders(binary):
         assert read.startswith("(proof checked "), (goal, read)
 
 
+def check_expression_heads(binary):
+    """The applied symbol, the tuple and the comma expression of the same parts are three terms."""
+    terms = """(native-binder lam)
+(mode pair (in $t) (out $a $b))
+(infer pair --- (pair (($a) $b) $a $b))
+(mode comma (in $t) (out $a $b))
+(infer comma --- (comma (, $a $b) $a $b))
+(mode call (in $f) (out $value))
+(infer call --- (call $f ($f A)))
+(mode same (in $x $y))
+(infer same --- (same $x $x))
+(mode before (in $x) (out $t))
+(infer before --- (before $x (($x) b)))
+"""
+    published = """(store set)
+(mode view (in $x) (out $t))
+(infer view --- (view $x ((f) $x)))
+(admit Record (read (submit $n)) (view $n $t) --- (Result $t))
+(fire submit x)
+(mode stored (in $as))
+(infer tuple (read (Result ((f) x))) --- (stored tuple))
+(infer application (read (Result (f x))) --- (stored application))
+"""
+    collected = """(collection C bag)
+(mode first (in $t) (out $x))
+(infer first --- (first ((f) (C $x (s $y))) $x))
+"""
+    sorted_terms = """(step one)
+(result-sort f S) (congruence f 0 X) (result-sort x X) (result-sort done S)
+(rewrite Finish (at S (f $x) ~> done))
+(mode formed (in $t) (sorts S))
+(infer formed --- (formed $t))
+(mode next (in $t) (out $r) (sorts S S) (observe ~>))
+"""
+    cases = (
+        (terms, (
+            ("pair ((f) x)", "f x"),
+            ("pair (@tuple f x)", "f x"),
+            ("pair (7 x)", "7 x"),
+            ("pair (f x)", None),
+            ("pair (, (f) x)", None),
+            ("comma (, f x)", "f x"),
+            ("comma ((,) f x)", None),
+            ('comma ("," f x)', None),
+            ("comma ((f) x)", None),
+            ("call (x. (g x x))", "(g A A)"),
+            ("same (, (f) x) (, f x)", ""),
+            ("same (, (f) x) ((f) x)", None),
+            ("before f", "((f) b)"),
+            ("before (s f)", "((s f) b)"),
+            ("before 7", "(7 b)"),
+            ("before true", "(@tuple true b)"),
+            ("same (@tuple true b) ((true) b)", None),
+        )),
+        (published, (("stored tuple", ""), ("stored application", None))),
+        (collected, (
+            ("first ((f) (C (s c) b))", "b"),
+            ("first (f (C (s c) b))", None),
+        )),
+        (sorted_terms, (
+            ("formed (f x)", ""),
+            ("formed ((f) x)", "undecided"),
+            ("formed (, f x)", "undecided"),
+            ("next (f x)", "done"),
+            ("next ((f) x)", "undecided"),
+        )),
+    )
+    for program, asked in cases:
+        source = program + "".join(f"(query {question})\n" for question, _ in asked)
+        p = subprocess.run([binary, "--lang", "tcalc", "/dev/stdin"], input=source,
+                           capture_output=True, text=True, check=True)
+        replies = [line.split(" (evidence ")[0] for line in p.stdout.splitlines()
+                   if line.startswith(("(answer ", "(queried ")) and not line.startswith("(answer submit ")]
+        expected = []
+        for question, reply in asked:
+            judgment = question.split()[0]
+            status = {None: "refused", "undecided": "undecided"}.get(reply, "answered")
+            if status == "answered":
+                expected.append(f"(answer {judgment} {f'(arguments {reply})' if reply else 'arguments'}")
+            expected.append(f"(queried {judgment} {status})")
+        assert replies == expected, (program, replies, expected)
+
+
 def main(binary):
     check_abstract_scope(binary)
     check_same_proof_sequent(binary)
     check_rule_binders(binary)
-    print("Scoped proof substitution, alpha-equal sequents and binders in rules passed.")
+    check_expression_heads(binary)
+    print("Scoped proof substitution, alpha-equal sequents, binders in rules and expression heads passed.")
 
 
 if __name__ == "__main__":

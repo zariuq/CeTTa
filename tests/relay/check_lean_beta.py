@@ -38,10 +38,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
     binary = parser.parse_args().binary.resolve()
-    module = "!(import! &self relay_lambda) !(bind! &lang (il:admit (beta-theory))) "
+    module = """!(import-as! &self inference il) !(import! &self beta)
+                !(import! &self beta (beta-theory walk-again)) !(bind! &lang (il:admit (beta-theory))) """
+    opened = ["[()]"]*4
     want = sys.stdin.readline().rstrip("\n")
     got = execute(binary, module + "!(inference:source &lang)")
-    if got != ["[()]", "[()]", "[" + want + "]"]:
+    if got != [*opened, "[" + want + "]"]:
         raise AssertionError(("different presentation", want[:100], str(got)[:100]))
     counts = Counter()
     proposals = iter(programs())
@@ -57,14 +59,14 @@ def main():
             !(inference:article &proof)
             """
             got = execute(binary, module + check + compare)
-            want = ["[()]", "[()]", f"[(Accepted {2*steps} {steps+1})]", "[()]",
+            want = [*opened, f"[(Accepted {2*steps} {steps+1})]", "[()]",
                     "[" + goal + "]", "[" + article + "]"]
             if got != want:
                 raise AssertionError((tag, source, got, want))
         else:
             got = execute(binary, module + check)
-            if verdict != "no" or len(got) != 3 or got[:2] != ["[()]", "[()]"] or not (
-                    got[2].startswith("[(Rejected ") and got[2].endswith(")]")):
+            if verdict != "no" or len(got) != 5 or got[:4] != opened or not (
+                    got[4].startswith("[(Rejected ") and got[4].endswith(")]")):
                 raise AssertionError((tag, verdict, got))
     if next(proposals, None) is not None or counts != {
             ("ok", "yes"): 84, ("arg", "no"): 21, ("subst", "no"): 21,

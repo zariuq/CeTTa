@@ -9,8 +9,15 @@
 ; Covered: types that ask about the value itself; programs with one recursive
 ; part, with at most one type test, at the top of a clause; constructors with
 ; at most two parts.
-!(import! &self relay_observed_types)
-!(import! &self relay_family_equations)
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (is? lawful? subtype? typed?))
+!(import! &self family-equations (tel:bind tel:cut tel:forall tel:fresh
+                                  tel:slice tel:take))
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self clause-check check)
+!(import-as! &self finite-model fm)
 
 ; ------------------------------------------------------ names and records
 (= (obs-proof:join $a $b) (str:string->symbol (str:concat $a (str:symbol->string $b))))

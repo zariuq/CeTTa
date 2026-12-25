@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 /* ---------------------------------------------------------------------------------------------
  * Terms: hash-consed (equal terms have equal ids).
@@ -87,13 +88,15 @@ struct TcTerms *tr_ctx_table(const tr_ctx *ctx);
 tr_term tr_term_of(tr_ctx *ctx, tr_term term);
 /* The same for an operand a proof addresses, where "(f)" is the tuple of f. */
 tr_term tr_operand_of(tr_ctx *ctx, tr_term term);
-/* A term of the solver as the rest of the calculus writes it: a tuple is its fields alone, though its
- * first field be a symbol. TR_NONE for a term with a variable of a frame. */
+/* A term of the solver as the rest of the calculus writes it: tr_term_of reads it back as the same
+ * term. TR_NONE for a term with a variable of a frame. */
 tr_term tr_term_written(tr_ctx *ctx, tr_term term);
 /* The same for a closed term (tr_term_closed_scope), TR_NONE for any other. */
 tr_term tr_value_written(tr_ctx *ctx, tr_term term);
 /* The same for a pattern, whose variables stand for themselves. */
 tr_term tr_pattern_written(tr_ctx *ctx, tr_term term);
+/* The same for an operand a proof addresses, which tr_operand_of reads back. */
+tr_term tr_operand_written(tr_ctx *ctx, tr_term term);
 /* The greatest number a term has: terms are numbered from 1, not all of them read or made here. */
 size_t tr_ctx_terms(const tr_ctx *ctx);
 
@@ -160,14 +163,25 @@ bool tr_terms_one_arity(tr_ctx *ctx, const tr_term *terms, size_t matched, size_
 bool tr_term_visit_names(const tr_ctx *ctx, tr_term term, uint32_t first,
                          bool (*visit)(uint32_t name, void *data), void *data);
 
+/* The operator of a tuple, an expression that no symbol heads. No page can have a symbol of this name.
+ * A tuple of a symbol a and b is written "((a) b)"; "(@tuple a b)" says the same. */
+#define TR_TUPLE "@tuple"
+/* Whether the calculus itself says what an operation of this name is, as with "@apply" and "@text":
+ * a solution can change such a term, or it reads a text. A tuple is a form like any other. */
+static inline bool tr_own_operation(const char *name) { return *name == '@' && strcmp(name, TR_TUPLE); }
+/* The same of a name with this length. No zero ends it in the table of terms. */
+static inline bool tr_own_name(const char *name, size_t length) {
+  return length && *name == '@' && (length != sizeof TR_TUPLE - 1 || memcmp(name, TR_TUPLE, length));
+}
+
 /* Tokens and atoms of a kind (TCalcSpec/Tokens.lean and Core.lean), shared by the readers, the
  * premise (atom-kind X K) and the step's check TR_G_KIND.
  * - tr_number_token: decimal digits, after a minus sign or not: the token of a number of any size.
- * - tr_symbol_token: one symbol, written as a token that reads back as that symbol (symbolTok): not
- *   ",", the tuple marker; not empty, with no space, parenthesis or ';' in it and no '"' first, so
- *   "()" and a name no token writes are excluded; not "@...", the engine's markers; not a numeral or
- *   an index ^k with k below 2^61, which read back as a number and an index; not "$...", which reads
- *   back as an unknown.
+ * - tr_symbol_token: one symbol, written as a token that reads back as that symbol (symbolTok, which
+ *   excludes "," as well: the specification's own notation marks a tuple with it): not empty, with no
+ *   space, parenthesis or ';' in it and no '"' first, so "()" and a name no token writes are excluded;
+ *   not "@...", the engine's markers; not a numeral or an index ^k with k below 2^61, which read back
+ *   as a number and an index; not "$...", which reads back as an unknown.
  * - tr_atom_kind: x is an atom of the kind k (atomKindOk): symbol (a term of no arguments whose name
  *   is tr_symbol_token), number, string, or name (a name the state made). */
 bool tr_number_token(const char *tok);

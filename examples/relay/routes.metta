@@ -1,4 +1,5 @@
-!(import! &self relay_effects)
+!(import-as! &self effects program)
+!(import! &self effects (AskFor handle Return))
 
 ; Both routes certify the same endpoint. Route is a family of records,
 ; not an identity axiom between the people or the observations.

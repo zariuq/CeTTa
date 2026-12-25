@@ -20,3 +20,18 @@ yes
 1
 ()
 yes
+true
+true
+false
+true
+(false true)
+(N $V0 $V1)
+(R $V0 (N (f $V1) $V0) $V1)
+()
+()
+()
+(yes)
+(yes)
+(yes)
+()
+()

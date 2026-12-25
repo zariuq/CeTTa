@@ -1,5 +1,6 @@
 ; Compare direct and composed actions on proofs between small types.
-!(import! &self relay_paths)
+!(import! &self path)
+!(import! &self formation)
 
 !(bind! &small (quote (Sort 0)))
 !(bind! &large (quote (Sort 2)))

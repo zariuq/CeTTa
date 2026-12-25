@@ -27,7 +27,10 @@ if test != "[(Experiments (then-act))]" or bad != "[((then ask act))]":
 partial, _, incomplete, _ = run(he.replace("  4)", "  1)"), 4, language="he")
 if partial != "[fuel-exhausted]" or incomplete != "[(Experiments ())]":
     raise ValueError(partial)
-world = '!(import! &self relay_observed_types)\n' + (EX / "plan_world.metta").read_text()
+world = """!(import! &self clauses (eq))
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (is?))
+""" + (EX / "plan_world.metta").read_text()
 plans = ["done", "ask", "act", "(both act ask)", "(then ask act)", "(both ask act)"]
 bits = {"yes": "True", "no": "False"}
 exact("native, extended HE and Relay", world + "".join(f"!(obs:look (plans) Base {t})\n" for t in plans),

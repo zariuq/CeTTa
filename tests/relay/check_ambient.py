@@ -52,7 +52,7 @@ def pictures(r):
         graphs.append((rng.randrange(n), [rng.choices(range(n), k=rng.randrange(5)) for _ in range(n)]))
     pairs = list(product(graphs[:2], graphs[:34])) + [(g, rng.choice(graphs)) for g in graphs]
     for off in range(0, len(pairs), 12):
-        lines = ["""!(import! &self relay_perspectives)
+        lines = ["""!(import! &self set)
             (= (inspect-set $p $q)
               (let* (($x (set:interpret $p aczel)) ($y (set:interpret $q aczel))
                      ($e (set:explain (Equal $x $y))) ($m (set:explain (Member $x $y))))
@@ -76,7 +76,7 @@ def pictures(r):
 
 def ambient(r):
     pictures(r)
-    r.check("""!(import! &self relay_sets)
+    r.check("""!(import! &self set)
         !(set:comprehend (quote $what))
         !(set:ask (quote (Member (Picture 0 (())) (CompactClass $x))))
         !(set:read (quote ($what 0 (()))))
@@ -86,7 +86,7 @@ def ambient(r):
         "()", "(Unresolved open comprehension)", "(Unresolved open question)",
         "(Unresolved open picture)", "(Unresolved open picture)", "False",
         "(Unresolved open judgment)")
-    r.check("""!(import! &self relay_sets)
+    r.check("""!(import! &self set)
         !(bind! &q (set:interpret (Picture 0 ((0))) aczel))
         !(bind! &r (set:interpret (Picture 0 ((1) (0))) aczel))
         !(set:equal &q &r)
@@ -119,7 +119,7 @@ def ambient(r):
             "True", "True", "False", "True", "True", "Included", "()",
             "(Separated (Material compact 2 (() (0) (2 1))) True False)")
     r.check((examples / "revise_views.metta").read_text(),
-            "()", "()", "()", "(Test True True False (DifferentAt 3))", "(Excluded 3)",
+            *["()"]*4, "(Test True True False (DifferentAt 3))", "(Excluded 3)",
             "()", *["1"] * 7, "()", "(Retained 3)", "()", "(Retained 3)",
             "()", "(Changed 3)", "1", "(Retained 3)", "()", "1", "(Retained 3)",
             "()", "1", "(Rebuild role)", "()", "1", "1", "(Rebuild vertices)",
@@ -134,7 +134,7 @@ def ambient(r):
             "(Alternatives (Shadow 2 (((0)) (()))) (Shadow 2 (((0)) ((0)))))",
             "(Determined (Shadow 2 ((()))))", "()", "(MoreThan 1000)",
             f"(Exact {(1 << 127) - 1})", "True")
-    r.check("""!(import! &self relay_perspectives)
+    r.check("""!(import! &self set)
         (= (lost $n) (if (== $n 2) (Picture 0 ((9))) (Picture 0 (()))))
         !(bind! &trial (set:investigate (Perspectives lost) (Perspectives lost)))
         !(take &trial 5)
@@ -144,22 +144,22 @@ def ambient(r):
         "(UnavailableStage 2 (Invalid picture))) complete)",
         "(Unresolved open observer)", "(Unresolved horizon 1)")
     r.check((examples / "ambient_scientist.metta").read_text(),
-            "()", "()", *["1"]*9, "()", "()", "(Confirmed True)", "(Changed interpretation)",
+            *["()"]*4, *["1"]*9, "()", "()", "(Confirmed True)", "(Changed interpretation)",
             "(Outside foundation cyclic)", "warm", "cold", "()", "(Changed sources)", "()", "True",
-            "()", "()", "True", "False", "False",
-            "(Normal (Vec Bool (succ (succ zero))) (Cons Bool (succ zero) True (Cons Bool zero False (Nil Bool))))",
+            "()", "True", "False", "False",
+            "(Normal (vectors::Vec Bool (succ (succ zero))) (vectors::Cons Bool (succ zero) True (vectors::Cons Bool zero False (vectors::Nil Bool))))",
             "()", "()", "()", "revoked", "revoked", "()", "unauthorized", "()",
-            "(Committed ((Reported (Cons Bool (succ zero) True (Cons Bool zero False (Nil Bool))))))",
-            "spent", "((Reported (Cons Bool (succ zero) True (Cons Bool zero False (Nil Bool)))))")
+            "(Committed ((Reported (vectors::Cons Bool (succ zero) True (vectors::Cons Bool zero False (vectors::Nil Bool))))))",
+            "spent", "((Reported (vectors::Cons Bool (succ zero) True (vectors::Cons Bool zero False (vectors::Nil Bool)))))")
     r.check((examples / "ambient_search.metta").read_text(),
-            "()", "()", "(Page ((AgreeThrough 0) (AgreeThrough 1) (AgreeThrough 2)) more)",
+            *["()"]*4, "(Page ((AgreeThrough 0) (AgreeThrough 1) (AgreeThrough 2)) more)",
             "(Page ((AgreeThrough 3) (AgreeThrough 4)) more)", "()", "False", "True", "()",
             "(Page ((AgreeThrough 0) (AgreeThrough 1) (IncompatibleStage 2)) complete)",
-            "()", "(Different 0 True False)", "(Open 1)", "(EventuallyEqual 1 2)",
+            "(Different 0 True False)", "(Open 1)", "(EventuallyEqual 1 2)",
             "(RecurringDifference 1 2 1)", "True", "False",
             "(Possible 0)", "(Established 1)", "(Possible 4)", "(Possible 4)", "(Excluded 1)")
 
-    r.check("""!(import! &self relay_sets)
+    r.check("""!(import! &self set)
         !(bind! &u (set:comprehend All))
         !(set:ask (Member &u &u))
         !(set:comprehend (Not Self))
@@ -177,12 +177,12 @@ def ambient(r):
     # Distinct spellings: permutations of row order, repeated edges,
     # an unreachable cycle. Decode by material tests, not by shape.
     for n in range(5):
-        lines = ["!(import! &self relay_material_vectors)"]
+        lines = ["!(import! &self set)"]
         want = ["()"]
         for bits in product([False, True], repeat=n):
-            body, k = "(Nil Bool)", "zero"
+            body, k = "(vectors::Nil Bool)", "zero"
             for b in reversed(bits):
-                body, k = f"(Cons Bool {k} {b} {body})", f"(succ {k})"
+                body, k = f"(vectors::Cons Bool {k} {b} {body})", f"(succ {k})"
             rows = [list(range(i)) for i in range(n+1)]
             members = [i for i in range(n) if bits[i]]
             code = source((n+1, rows + [[n] + members]))
@@ -190,11 +190,12 @@ def ambient(r):
             lines.extend([f"!(set:encode-vector {body})",
                           f"!(set:decode-vector {variant} {n})",
                           f"!(set:in-vector {variant} {n+1})"])
-            want.extend([code, f"(Normal (Vec Bool {k}) {body})", "False"])
+            want.extend([code, f"(Normal (vectors::Vec Bool {k}) {body})", "False"])
         r.check("\n".join(lines), *want)
-    r.check("""!(import! &self relay_material_vectors)
+    r.check("""!(import! &self vectors (Cons Nil))
+!(import! &self set)
         !(set:encode-vector (Cons Bool zero True (Cons Bool zero False (Nil Bool))))
         !(set:decode-vector (Picture 0 ((0))) 0)
         !(set:decode-vector (Picture 0 (())) 0)""",
-        "()", "(Rejected type-mismatch (type:normal (Cons Bool zero True (Cons Bool zero False (Nil Bool)))))",
+        "()", "()", "(Rejected type-mismatch (type:normal (vectors::Cons Bool zero True (vectors::Cons Bool zero False (vectors::Nil Bool)))))",
         "(Outside common cyclic)", "(Outside vector 0)")

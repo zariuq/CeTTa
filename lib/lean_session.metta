@@ -218,7 +218,7 @@
      (((of place $k) $k)
       ((of asked $n)
        (case (checker:entry $n)
-         (((app "," $_next $m) (+ 1 (lean-session:count-from $m))) ((app "," $_first) 0)))))))
+         (((app "@tuple" $_next $m) (+ 1 (lean-session:count-from $m))) ((app "@tuple" $_first) 0)))))))
 (= (lean-session:count-from $m)
    (case $m
      (((of $table $n) (lean-session:count (of $table $n)))

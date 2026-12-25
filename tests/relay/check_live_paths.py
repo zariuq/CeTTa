@@ -8,7 +8,8 @@ def compare(r, p, menu, stocks):
     query = PROJECT.replace("(outcome:compile task $session)",
                             "(live-request &basis $session $facts)")
     setup = SETUP + query + f"""
-!(import! &self relay_live_paths)
+!(import-as! &self mathematics math)
+!(import! &self live)
 !(bind! &ss (station (quote {emit(p)}) (quote {options(menu)})))
 !(bind! &basis (math:freeze))
 (= (live-request $m $session $facts)

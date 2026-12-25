@@ -87,7 +87,9 @@ def changes(r):
 def equations(r):
     # A handwritten register derivation of the update (g, b) -> (g*1, g*0+b+1).
     # Read it directly from the two clauses, including the predecessor's scope.
-    setup = """!(import! &self relay_linked_method)
+    setup = """!(import-as! &self equations eqs)
+!(import-as! &self affine aff)
+!(import! &self link)
     !(bind! &m (eqs:install (quote (Source
        (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
        (Record (= (rec.plus zero $x) $x))

@@ -1,7 +1,10 @@
 ; Classes of worlds for closed positive derivations. The directory
 ; is shared by the compared questions. Indices are local codes, not
 ; global source identities or counts of independent evidence.
-!(import! &self relay_descriptions)
+!(import! &self compact)
+!(import! &self relay (reverse))
+!(import-as! &self evidence ev)
+!(import! &self set)
 
 (= (stock:ids $p)
    (case $p

@@ -1,11 +1,22 @@
 ; One session, three readings. An address always belongs to a
 ; particular table; a proof describes a particular proposition.
-!(import! &self relay_list_graph)
-!(import! &self relay_binary_depth)
-!(import! &self relay_port_paths)
-!(import! &self relay_stream_view)
-!(import! &self relay_set_reading)
-!(import! &self relay_ambient_proofs)
+!(import-as! &self list-graph seq)
+!(import! &self depth)
+!(import! &self depth (floor-log log-explained))
+!(import-as! &self port-paths hop)
+!(import-as! &self stream-view stream)
+!(import-as! &self set-reading reading)
+!(import! &self set)
+!(import! &self set (hotg:power-claim))
+!(import! &self relay (answers))
+!(import! &self nat)
+!(import! &self lists (append append-nil List nil onto plain
+                       reversals-agree))
+!(import! &self stream)
+!(import! &self stream (next Unfold))
+!(import! &self graph)
+!(import! &self relation)
+!(import! &self theory)
 
 ; 1. Append has a universal right-unit law. The set calculation
 ; shifts just the addresses in the right table.
@@ -32,7 +43,7 @@
       (nat:read (Ref floor-log $n))
       (== (Ref floor-log $r) (Ref floor-log $other))
       (car-atom (depth:resume (Prefix $n $other $k $path) 4))
-      (car-atom (type:check (Ref log-explained) (Pi i Nat (Depth i (Ref floor-log i)))))))
+      (car-atom (type:check (Ref log-explained) (Pi i Nat (depth:Depth i (Ref floor-log i)))))))
 
 ; 3. Two ports lead to node 1. Removing one changes the answer
 ; bag and the type of the path, but not the reachability relation.

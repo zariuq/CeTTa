@@ -7,6 +7,11 @@
    many binders each constructor field crosses.  This is deliberately separate
    from VarId/Bindings, which continue to own matching metavariables.
 
+   Under a memory limit (native_memory.h) an operation can lack memory.  It
+   then returns NULL or false, as for input that it rejects.
+   cetta_native_memory_failed() tells the two apart, and once it holds, no
+   result counts.
+
    Entries of the fixed kind give each field a fixed binder count and are
    used by the canonical (idx k) operations.  Entries of the telescope and
    pattern kinds declare binders whose names occur in the term itself; they
@@ -245,16 +250,29 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
 
 /* Expand a written binder into ABTBind at its point of scope entry. Return
  * the original node when it is ordinary syntax. This keeps shadowing and
- * signature validation in the same iterative reader for every notation. */
+ * signature validation in the same iterative reader for every notation.
+ * The expansion depends on the node and the context alone: a node that is
+ * shared within one scope is expanded once. */
 typedef Atom *(*AbtNotation)(Arena *, Atom *, void *);
 Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
                          AbtNotation expand, void *context);
 
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term);
+/* Terms outside all binders that a caller has seen before: in scope and free
+ * of external notation. A term made from such parts is read without walking
+ * through them again. LEARN reports each term that a scan finds to be one. */
+typedef struct {
+    bool (*known)(void *context, const Atom *term);
+    void (*learn)(void *context, const Atom *term);
+    void *context;
+} AbtScopeMemo;
+bool abt_scope_check_with(const AbtSignature *signature, Atom *term,
+                          const AbtScopeMemo *memo);
 /* Matching accepts parsed notation or, when that does not parse,
  * the original well-scoped operand. Never accept a free index. */
-Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term);
+Atom *abt_parse_or_scoped(const AbtSignature *signature, Arena *arena, Atom *term,
+                          const AbtScopeMemo *memo);
 bool abt_alpha_eq(Atom *left, Atom *right);
 
 bool abt_is_op(SymbolId id);

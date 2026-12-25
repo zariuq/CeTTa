@@ -92,6 +92,8 @@ bool tc_loose_indices(const TcTerms *terms, TcTerm term, uint32_t *range, uint32
 /* Whether each index of the term has its binder in it or among so many around it. */
 bool tc_indices_within(TcTerms *terms, TcTerm term, uint64_t binders);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
+/* The body with its nearest index replaced. An argument that could not be
+ * made (zero) gives zero, also where the body does not use it. */
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);

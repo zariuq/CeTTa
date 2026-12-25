@@ -32,7 +32,7 @@ def ranks(r):
         raise AssertionError((run.stdout, run.stderr))
     r.count += len(expected)
     r.check("""
-!(import! &self "examples/relay/ranked_replies.metta")
+!(include "examples/relay/ranked_replies.metta")
 !(let (Used $q $v $path) &event
     (rank:transfer &m &new (quote (Ref compare-nat)) (quote (Used $q (succ zero) $path))))
 !(let (Used $q $v $path) &event
@@ -42,8 +42,12 @@ def ranks(r):
          (fn i (cons Unit () (nil Unit))) (Return (Access Nat) (fn i Unit) Nat zero) ()))
           (quote (Ref compare-nat)) &event))
 """, "ChangedReply", "ChangedReply", "ChangedType", args=("--quiet",))
-    setup = """!(import! &self relay_reply_rank)
-!(import! &self relay_nat)
+    setup = """!(import! &self lists (cons nil))
+!(import-as! &self occurs hop)
+!(import-as! &self mathematics math)
+!(import! &self trail)
+!(import! &self rank)
+!(import! &self nat (compare-nat))
 !(bind! &m (math:freeze))
 (= (where-next $xs $v $index $ys)
    (let $old (hop:path Nat $v $xs $index)

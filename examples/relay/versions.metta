@@ -1,4 +1,4 @@
-!(import! &self relay_image)
+!(import! &self image)
 !(bind! &archive (new-space))
 !(bind! &original (source:read spoken "define call square with slot x end as multiply slot x by slot x"))
 !(bind! &image (image:pack &original))

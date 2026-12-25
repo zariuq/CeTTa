@@ -11,7 +11,7 @@ def check(binary, runner):
                                    text=True).splitlines()
     if demo[2:] != ["[(0 1 1 0)]", "[Outside]", "[Unavailable]", "[Unavailable]"]:
         raise AssertionError(demo)
-    probes = """!(import! &self "examples/relay/index_lower.metta")
+    probes = """!(import-as! &self "examples/relay/index_lower.metta" index)
     !(index:lower (fn i (if (< i 2) 1 0)))
     !(index:lower (fn i (if (< i 0) 0 (if (< i -1) 1 0))))
     !(index:lower (fn i (if (< i 0) 0 (if (< i 9223372036854775808) 1 0))))
@@ -27,7 +27,7 @@ def check(binary, runner):
         inputs = sorted({-(2**63), -1, 0, 1, n-1, n, min(n+1, 2**63-1), 2**63-1} |
                         {rng.randrange(-(2**63), 2**63) for _ in range(32)})
         expr = f"(fn i (if (< i 0) 0 (if (< i {n}) 1 0)))"
-        program = f"""!(import! &self "examples/relay/index_lower.metta")
+        program = f"""!(import-as! &self "examples/relay/index_lower.metta" index)
         !(bind! &guard {expr})
         !(index:lower &guard)
         !(bind! &p (method:prepare &guard))

@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Values larger than any walk budget cost linear work in HE: a list built
-by one call and passed by let to another, at n and 2n cells, typed and
-untyped, costs at most 2.25x the instructions at 2n as at n, with the
-answers n(n+1)/2.  A cell of the typed program, whose type is checked where a
-function takes and returns it, costs at most twice what one of the untyped does.
+"""How the work on values larger than any walk budget grows in HE.
 
-So do values whose types have variables, given to a function with a type, in
+Linear, at most 2.25x the instructions at 2n as at n: a list built by one
+call and passed by let to another, typed and untyped, with the answers
+n(n+1)/2; a value that holds n variables, carried unchanged through a fixed
+number of calls; a recursion of n steps asked with a free variable, each
+step binding variables of its own.  A cell of the typed list, whose type is
+checked where a function takes and returns it, costs at most twice what one
+of the untyped does.
+
+Quadratic, at most 4.5x: walking a list whose elements hold variables,
+where every step looks at the rest of the list.
+
+Linear too, at most 3x from n to 2n and to 4n elements: values whose types
+have variables, given to a function with a type, in
 the profiles he and he-compat: a list of symbols that no type is declared
 for, written out and built by a call, and pairs nested on both sides whose
-type names two variables for each leaf.  From n to 2n and to 4n elements the
-cost grows at most 3x.  A value of n levels, each of which holds the one below
+type names two variables for each leaf.  A value of n levels, each of which holds the one below
 twice, that is built by a call and read by two others, and a list of symbols
 that ends with a tuple of tuples, for which no typing is kept from one step to
 the next, cost at most quadratic work: 5x from n to 2n.  A tree that a function
@@ -34,6 +41,17 @@ BUILD = ("(= (build $n $acc) (if (== $n 0) $acc (build (- $n 1) (Cons $n $acc)))
 TYPES = ("(: List (-> Type Type))\n(: Nil (List $a))\n(: Cons (-> $a (List $a) (List $a)))\n"
          "(: build (-> Number (List Number) (List Number)))\n(: sum (-> (List Number) Number))\n")
 SIZES = (5000, 10000)
+CARRY = ("(= (carry 0 $value) $value)\n"
+         "(= (carry $n $value) (if (> $n 0) (carry (- $n 1) $value) (empty)))\n"
+         "(= (open) (quote (@ITEMS@)))\n"
+         "!(let $value (open) (== $value (carry 100 $value)))\n")
+OPEN_SIZES = (200, 400)
+STEPS = ("(= (walk $q $n) (if (> $n 0) (let $x (+ $n 1) (let $y (s $x) (walk $q (- $n 1))))\n"
+         "                     (done $q)))\n"
+         "@SECOND@!(let (done $answer) (walk $q @N@) (== $answer $q))\n")
+SECOND = "(= (walk $q $n) (if (< $n 0) never (empty)))\n"
+WALK = ("(= (size Nil $k) $k)\n(= (size (Cons $x $xs) $k) (size $xs (+ $k 1)))\n"
+        "(= (items) (quote @LIST@))\n!(let (quote $l) (items) (size $l 0))\n")
 
 LISTS = ("(: List (-> $t Type))\n(: Nil (List $t))\n(: Cons (-> $t (List $t) (List $t)))\n"
          "(: len (-> (List $t) Number))\n(= (len Nil) 0)\n(= (len (Cons $h $t)) (+ 1 (len $t)))\n")
@@ -146,26 +164,45 @@ def main():
         print('FAIL: ' + '; '.join(failures))
         return 1
     print('PASS: large HE values cost linear work, typed and untyped, and types at most as much again; '
-          'so do values whose types have variables, trees filled by cases, and values that a loop carries')
+          'so do values with variables, recursions asked with a free variable, values whose types have variables, '
+          'trees filled by cases, and values that a loop carries; a list whose elements have variables costs '
+          'at most quadratic work')
     return 0
 
 
 def check(binary, directory):
     failures = []
     slopes = {}
-    for family, prefix in (('untyped', ''), ('typed', TYPES)):
+    linear, quadratic = 2.25, 4.5
+    families = (
+        ('untyped', SIZES, linear, lambda n: (BUILD.replace('@N@', str(n)), n * (n + 1) // 2)),
+        ('typed', SIZES, linear, lambda n: (TYPES + BUILD.replace('@N@', str(n)),
+                                          n * (n + 1) // 2)),
+        ('open', OPEN_SIZES, linear, lambda n: (CARRY.replace(
+            '@ITEMS@', ' '.join(f'(p $a{i} $b{i})' for i in range(n))), 'True')),
+        ('steps', OPEN_SIZES, linear, lambda n: (STEPS.replace('@SECOND@', '').replace(
+            '@N@', str(n)), 'True')),
+        ('branching steps', OPEN_SIZES, linear, lambda n: (STEPS.replace(
+            '@SECOND@', SECOND).replace('@N@', str(n)), 'True')),
+        ('open list', OPEN_SIZES, quadratic, lambda n: (WALK.replace(
+            '@LIST@', ''.join(f'(Cons (p $a{i} $b{i}) ' for i in range(n))
+            + 'Nil' + ')' * n), n)),
+    )
+    for family, sizes, bound, program in families:
         counts = []
-        for n in SIZES:
-            answer, instructions = measure(binary, directory, f'{family}_{n}',
-                                           prefix + BUILD.replace('@N@', str(n)))
-            if answer != f'[{n * (n + 1) // 2}]' or instructions is None:
+        for n in sizes:
+            text, expected = program(n)
+            answer, instructions = measure(binary, directory,
+                                           f'{family}_{n}'.replace(' ', '_'), text)
+            if answer != f'[{expected}]' or instructions is None:
                 failures.append(f'{family} n={n}: answer {answer!r}')
             counts.append(instructions or 0)
         ratio = counts[1] / counts[0] if counts[0] else float('inf')
-        print(f'{family}: {counts[0]:,} -> {counts[1]:,} instructions ({ratio:.2f}x)')
-        if ratio > 2.25:
-            failures.append(f'{family}: {ratio:.2f}x from {SIZES[0]} to {SIZES[1]} cells')
-        slopes[family] = (counts[1] - counts[0]) / (SIZES[1] - SIZES[0])
+        print(f'{family}: {counts[0]:,} -> {counts[1]:,} instructions '
+              f'({ratio:.2f}x, at most {bound}x)')
+        if ratio > bound:
+            failures.append(f'{family}: {ratio:.2f}x from {sizes[0]} to {sizes[1]} cells')
+        slopes[family] = (counts[1] - counts[0]) / (sizes[1] - sizes[0])
     if slopes['untyped'] > 0:
         per_cell = slopes['typed'] / slopes['untyped']
         print(f'per cell: typed {slopes["typed"]:,.0f}, untyped '

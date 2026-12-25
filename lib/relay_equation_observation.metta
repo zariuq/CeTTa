@@ -1,7 +1,6 @@
 ; Equality of numerical answers on the binary natural equation grammar.
 ; Compare the actual source with its checked reading. Neither a compiled
 ; result nor a reviewer is needed to display the distinguishing input.
-!(import! &self relay_equation_method)
 
 (= (aff:numeral zero) True)
 (= (aff:numeral (succ $n)) (aff:numeral $n))

@@ -1,7 +1,11 @@
 ; Three routes can return zero. Looking at a message leaves it
 ; available, so doing nothing already covers both extra readings.
-!(import! &self relay_outcomes)
-!(import! &self relay_gates)
+!(import! &self outcome)
+!(import! &self policy (pass veto Vote))
+!(import! &self lists (cons nil))
+!(import! &self effects (AskFor Choose Return))
+!(import! &self session)
+!(import! &self session (Access look spend))
 (= (permitted $client $choices)
    (quote (Session Nat (fn i Vote) Nat (fn value (Id Nat value zero)) $choices $client
              (Pair (Refl zero) (fn v (Refl zero))))))

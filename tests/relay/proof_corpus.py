@@ -115,7 +115,7 @@ def run(args, work, kernel):
     counts, theorems = Counter(), 0
     for name, tail, positive, _ in cases:
         grants, call = invocation(kernel, tail)
-        code = f"!(import! &self {MODULES[kernel]}) !{call}"
+        code = f"!(import-as! &self {MODULES[kernel]} {kernel}) !{call}"
         cmd = [args.binary, "--lang", "relay", *grants, "-e", code]
         p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=args.timeout)
         if p.returncode or p.stderr:

@@ -49,6 +49,7 @@ def swap(t, old, new):
 if __name__ == "__main__":
     with Engine(language="relay") as e:
         e.run(setup(example("evidence")))
+        e.eval("(import! &self observed-evidence (lawful-evidence subtype-evidence typed-evidence))")
         reader = KernelReview(e, [*shlex.split(os.environ.get("RELAY_LEAN_COMMAND", "lake env lean")),
                                   "--run", "scripts/relay_kernel.lean"], "kernel", cwd=LEAN)
         rows = []

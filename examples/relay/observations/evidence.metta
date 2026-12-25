@@ -1,8 +1,12 @@
 ; The verdicts of plans.metta as proofs that Relay's own type checker reads.
 ; A Proved answer is a function on ALL plans; a Refuted one is a plan paired
 ; with proofs that it is an exception.
-!(import! &self relay_observed_evidence)
-!(import! &self "plan_world.metta")
+!(import-as! &self observed-evidence obs-proof)
+!(import! &self observed-evidence (check-evidence prove-lawful prove-subtype
+                                   prove-typed))
+!(import-as! &self observed-types obs)
+!(import! &self observed-types (lawful?))
+!(include "plan_world.metta")
 
 ; Two plans with a proof that the laws make them equal look the same.
 !(prove-lawful (plans))

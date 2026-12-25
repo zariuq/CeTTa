@@ -37,7 +37,7 @@ class Terms:
             fields = list(map(self.operand, args))
             if tag == "Lambda":
                 fields[1] = self.add(f"lam {fields[1]}")
-            index = self.app(",", head, *fields)
+            index = self.app("@tuple", head, *fields)
         self.addresses[i] = index
         return index
 

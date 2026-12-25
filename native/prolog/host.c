@@ -1,32 +1,30 @@
-/* Native host operations shared by Prolog source and the PeTTa provider. */
+/* What a program asks of the host: hashes, processes, regular expressions, random
+ * numbers, and how much time and memory it has used. */
 #define _GNU_SOURCE
-#include "internal.h"
+#include "activation.h"
 #include "petta_runtime.h"
-#include "petta_priority_heap.h"
-#include <time.h>
-#include <errno.h>
-#include "utf8.h"
 #include "native_sha256.h"
-#include "text_source.h"
+#include "utf8.h"
 #include "src/library.h"
 #include "library_fs.h"
 #include "proc_child.h"
+#include <errno.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
-#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
-#include <locale.h>
 
 #if defined(__linux__)
-#include <pthread.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 
 #if defined(__has_include)
 #if __has_include(<pcre2.h>) && !defined(__EMSCRIPTEN__)
 #define PCRE2_CODE_UNIT_WIDTH 8
+#include <dlfcn.h>
 #include <pcre2.h>
 #include <pthread.h>
-#include <dlfcn.h>
 #endif
 #endif
 
@@ -45,442 +43,474 @@ static void load_digests(void) {
     }
 }
 #endif
-static bool sha_hash(Pl *p, Term *call) {
-    Term *method = arg(call, 0), *encoding = arg(call, 1), *data = arg(call, 2);
-    if (pl_tag(method) == VARIABLE || pl_tag(encoding) == VARIABLE || pl_tag(data) == VARIABLE)
-        return pl_instantiation(p);
-    bool octets = has(encoding, "octet", 0);
-    if (!octets && !has(encoding, "utf8", 0))
-        return pl_domain(p, "encoding", encoding);
-    if (!has(method, "sha1", 0) && !has(method, "sha224", 0) && !has(method, "sha256", 0) &&
-        !has(method, "sha384", 0) && !has(method, "sha512", 0))
-        return pl_domain(p, "algorithm", method);
-    Name text = NULL;
-    size_t size;
-    if (is_atom(data) || pl_tag(data) == PL_TEXT_STRING) {
-        text = pl_as_text(p, data);
-        size = strlen(text);
-    } else if (pl_is_cell(p, data) || pl_is_nil(p, data)) {
-        if (!pl_items(p, data, false, NULL, &size))
-            return false;
-    } else
-        return pl_type(p, "string", data);
-
-    ArenaMark mark = arena_mark(&p->scratch);
-    if (size > SIZE_MAX / 4)
-        pl_exhausted();
-    uint8_t *bytes = pl_raw(&p->scratch, size ? 4 * size : 1);
-    size_t len = 0;
-    bool codes = !text && size && !is_atom(arg(data, 0));
-    while (text ? *text != 0 : pl_is_cell(p, data)) {
-        int c;
-        if (text)
-            c = pl_code(&text);
-        else {
-            c = pl_character(p, arg(data, 0), codes);
-            data = arg(data, 1);
-        }
-        if (c < 0 || (octets && c > 255)) {
-            arena_reset(&p->scratch, mark);
-            return p->error ? false : pl_error(p, "representation_error", "encoding", NULL);
-        }
-        if (octets)
-            bytes[len++] = (uint8_t)c;
-        else
-            len += cetta_utf8_encode(c, bytes + len);
-    }
-    uint8_t hash[64];
+/* The size of the hash, or 0 if this build cannot compute it. */
+static size_t hash_bytes(Name method, const uint8_t *bytes, size_t len, uint8_t hash[64]) {
     size_t n = 0;
-    if (has(method, "sha256", 0)) {
+    if (!strcmp(method, "sha256")) {
         CettaNativeSha256 state;
         cetta_native_sha256_init(&state);
         cetta_native_sha256_update(&state, bytes, len);
         cetta_native_sha256_finish(&state, hash);
-        n = 32;
-    } else {
+        return 32;
+    }
 #if defined(__linux__)
-        static pthread_once_t once = PTHREAD_ONCE_INIT;
-        pthread_once(&once, load_digests);
-        if (digest && !digest(NULL, pl_name(method), NULL, bytes, len, hash, &n))
-            n = 0;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, load_digests);
+    if (digest && !digest(NULL, method, NULL, bytes, len, hash, &n))
+        n = 0;
 #endif
-    }
-    arena_reset(&p->scratch, mark);
-    if (!n)
-        return pl_error(p, "existence_error", "digest", method);
-    Term *result = nil(p);
-    while (n)
-        result = cons(p, integer(p, hash[--n]), result);
-    return unify(p, arg(call, 3), result);
+    return n;
 }
-
-static bool number(Pl *p, Term *x, double *out) {
-    if (pl_tag(x) == INTEGER)
-        *out = (double)pl_i64(x);
-    else if (pl_tag(x) == REAL)
-        *out = pl_f64(x);
-    else
-        return pl_type(p, "number", x);
+/* The text as bytes, each of which is one of its characters. */
+static bool octets(Pl *p, CettaText text, const uint8_t **bytes, size_t *len) {
+    uint8_t *out = pl_raw(&p->scratch, text.len + 1);
+    size_t n = 0;
+    uint32_t c, width;
+    for (size_t at = 0; at < text.len; at += width) {
+        if (!cetta_utf8_decode_one((const uint8_t *)text.bytes, text.len, at, &c, &width) ||
+            c > UINT8_MAX)
+            return pl_error(p, "representation_error", "encoding", NULL);
+        out[n++] = (uint8_t)c;
+    }
+    *bytes = out;
+    *len = n;
     return true;
 }
-static bool calendar(Pl *p, Term *x, Term *zone, double *instant, struct tm *tm) {
-    if (!number(p, x, instant))
-        return false;
-    bool local = !zone || has(zone, "local", 0);
-    int64_t west = 0;
-    if (!local && !has(zone, "UTC", 0)) {
-        if (pl_tag(zone) == VARIABLE)
-            return pl_instantiation(p);
-        if (pl_tag(zone) != INTEGER || pl_i64(zone) < -86400 || pl_i64(zone) > 86400)
-            return pl_domain(p, "timezone", zone);
-        west = pl_i64(zone);
-    }
-    double seconds = floor(*instant) - west;
-    if (!isfinite(seconds) || seconds < -0x1p63 || seconds >= 0x1p63)
-        return pl_domain(p, "time_stamp", x);
-    time_t t = (int64_t)seconds;
-    if ((double)t != seconds || !(local ? localtime_r(&t, tm) : gmtime_r(&t, tm)))
-        return pl_domain(p, "time_stamp", x);
-    if (!local) {
-        tm->tm_gmtoff = -west;
-        tm->tm_zone = west ? "-" : "UTC";
-    }
-    return true;
-}
-
-static bool stamp(Pl *p, Term *t) {
-    double instant;
-    struct tm tm;
-    Term *zone = arg(t, 2);
-    if (!calendar(p, arg(t, 0), zone, &instant, &tm))
-        return false;
-    bool local = has(zone, "local", 0);
-    Term *fields[] = {integer(p, (int64_t)tm.tm_year + 1900),
-                      integer(p, tm.tm_mon + 1),
-                      integer(p, tm.tm_mday),
-                      integer(p, tm.tm_hour),
-                      integer(p, tm.tm_min),
-                      real(p, tm.tm_sec + (instant - floor(instant))),
-                      integer(p, -tm.tm_gmtoff),
-                      atom(p, pl_tag(zone) == INTEGER || !tm.tm_zone ? "-" : tm.tm_zone),
-                      atom(p, local ? (tm.tm_isdst > 0 ? "true" : "false") : "-")};
-    Term *d = functor(p, "date", 9);
-    pl_fill(d, 0, fields, 9);
-    return unify(p, arg(t, 1), d);
-}
-
-/* Civil dates carry seconds west of UTC. Compute the weekday and day
- * of year in UTC so that the process timezone cannot change them. */
-static bool civil(Pl *p, Term *d, double *instant, struct tm *tm) {
-    if (!has(d, "date", 9) && !has(d, "date", 3))
-        return calendar(p, d, NULL, instant, tm);
-    int field[7] = {0};
-    bool full = pl_arity(d) == 9;
-    for (unsigned i = 0; i < (full ? 7u : 3u); i++) {
-        if (i == 5)
+/* '$sha_hash'(+Text, -Hash, +Options): the hash is a list of bytes. */
+static bool sha_hash(Pl *p, const PlCall *call) {
+    static const char *const methods[] = {"sha1", "sha224", "sha256", "sha384", "sha512"};
+    enum { METHODS = sizeof(methods) / sizeof(*methods) };
+    unsigned method = 0;
+    bool of_octets = false;
+    PlListWalk walk = pl_walk_list(call->args[2]);
+    Atom *option;
+    Name name;
+    for (Atom *v; (v = pl_next_option(p, &walk, &option, &name));) {
+        bool algorithm = !strcmp(name, "algorithm");
+        if (!algorithm && strcmp(name, "encoding"))
             continue;
-        Term *f = arg(d, i);
-        if (pl_tag(f) != INTEGER)
-            return pl_type(p, "integer", f);
-        if (pl_i64(f) < INT_MIN + 1900 || pl_i64(f) > INT_MAX)
-            return pl_domain(p, "date", d);
-        field[i] = (int)pl_i64(f);
+        if (v->kind != ATOM_SYMBOL)
+            return pl_atom_type(p, "atom", v);
+        if (algorithm) {
+            for (method = 0; method < METHODS && !pl_has(v, methods[method], 0);)
+                ++method;
+            if (method == METHODS)
+                return pl_atom_domain(p, name, v);
+        } else {
+            of_octets = pl_has(v, "octet", 0);
+            if (!of_octets && !pl_has(v, "utf8", 0))
+                return pl_atom_domain(p, name, v);
+        }
     }
-    double seconds = 0;
-    if (full && !number(p, arg(d, 5), &seconds))
+    CettaText text;
+    if (p->error || !pl_argument_text(p, call->args[0], PL_TEXT_LIST, "string", &text))
         return false;
-    if (!(seconds >= 0 && seconds < 61) || field[6] < -86400 || field[6] > 86400)
-        return pl_domain(p, "date", d);
-    *tm = (struct tm){.tm_year = field[0] - 1900,
-                      .tm_mon = field[1] - 1,
-                      .tm_mday = field[2],
-                      .tm_hour = field[3],
-                      .tm_min = field[4],
-                      .tm_sec = (int)seconds};
-    time_t wall = timegm(tm);
-    if (tm->tm_year != field[0] - 1900 || tm->tm_mon != field[1] - 1 || tm->tm_mday != field[2] ||
-        tm->tm_hour != field[3] || tm->tm_min != field[4] || tm->tm_sec != (int)seconds)
-        return pl_domain(p, "date", d);
-    *instant = (double)wall + (seconds - floor(seconds)) + field[6];
-    tm->tm_gmtoff = -field[6];
-    tm->tm_zone = full && is_atom(arg(d, 7)) ? pl_name(arg(d, 7)) : "UTC";
-    return true;
+    const uint8_t *bytes = text.len ? (const uint8_t *)text.bytes : (const uint8_t *)"";
+    size_t len = text.len;
+    if (of_octets && !octets(p, text, &bytes, &len))
+        return false;
+    uint8_t hash[64];
+    size_t n = hash_bytes(methods[method], bytes, len, hash);
+    if (!n)
+        return pl_atom_existence(p, "digest", pl_symbol_atom(p, methods[method]));
+    Atom *items[sizeof(hash)];
+    for (size_t i = 0; i < n; ++i)
+        items[i] = pl_integer_atom(p, hash[i]);
+    return meet(p, call->args[1], pl_atom_list(p, items, n, NULL));
 }
 
-/* Names of days, months and day periods follow the LC_TIME locale of
- * the environment, as in SWI-Prolog. Only this thread uses it, and only
- * while formatting. Without such a locale the names are those of C. */
-static locale_t time_locale(Pl *p) {
-    if (!p->time_locale_made) {
-        p->time_locale = newlocale(LC_TIME_MASK, "", (locale_t)0);
-        p->time_locale_made = true;
-    }
-    return (locale_t)p->time_locale;
-}
-/* A pid is an observation, not permission to wait for an arbitrary host
- * child. The session owns each child until process_wait or shutdown.
- * Starting a process is an effect and survives a logical retry. */
+/* The processes that the session has started. Only these can be waited for: another
+ * part of the program that contains the session can have children of its own.
+ * Starting a process is an effect. It goes on after a failure of what comes
+ * next and after the end of the session. */
 typedef struct PlProcess {
     pid_t pid;
+    bool ignored; /* the program does not know its number */
     struct PlProcess *next;
 } PlProcess;
 
-static int finish_process(PlProcess **link, bool cancel) {
+static void forget(PlProcess **link) {
     PlProcess *child = *link;
     *link = child->next;
-    pid_t pid = child->pid;
     free(child);
-    int status;
-    pid_t got;
-    do got = waitpid(pid, &status, cancel ? WNOHANG : 0); while (got < 0 && errno == EINTR);
-    if (!got) {
-        kill(pid, SIGKILL);
-        do got = waitpid(pid, &status, 0); while (got < 0 && errno == EINTR);
+}
+/* Of those that have ended, the system still remembers how. */
+static void release_ended(Pl *p, bool every) {
+    for (PlProcess **link = &p->processes; *link;) {
+        bool ended = (every || (*link)->ignored) && waitpid((*link)->pid, NULL, WNOHANG);
+        if (ended || every)
+            forget(link);
+        else
+            link = &(*link)->next;
     }
-    return got == pid ? status : -1;
 }
-
-static Term *process_status(Pl *p, int status) {
-    if (status < 0)
-        return NULL;
-    if (WIFEXITED(status))
-        return unary(p, "exit", integer(p, WEXITSTATUS(status)));
-    if (WIFSIGNALED(status))
-        return unary(p, "killed", integer(p, WTERMSIG(status)));
-    return NULL;
+void pl_host_free(Pl *p) {
+    pl_free_temporary(p);
+    release_ended(p, true);
+    pl_free_host_locale(p);
 }
-
-static bool wait_process(Pl *p, Term *id, Term *out) {
-    if (pl_tag(id) != INTEGER)
-        return pl_type(p, "integer", id);
-    if (pl_i64(id) < 1)
-        return pl_domain(p, "not_less_than_one", id);
-    PlProcess **link = &p->processes;
-    while (*link && (*link)->pid != pl_i64(id))
-        link = &(*link)->next;
-    Term *status = *link ? process_status(p, finish_process(link, false)) : NULL;
-    return status ? unify(p, out, status) : pl_error(p, "system_error", NULL, NULL);
+static double seconds(clockid_t clock) {
+    struct timespec t;
+    return clock_gettime(clock, &t) ? 0.0 : (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
-
-static Name process_word(Pl *p, Term *term) {
-    Name text = has(term, "file", 1) ? pl_as_text(p, arg(term, 0)) : pl_atomic_text(p, term);
-    if (text && strstr(text, "\xc0\x80")) {
-        pl_domain(p, "zero_free_text", term);
-        return NULL;
-    }
-    return text;
-}
-
-static bool process_list(Pl *p, Term *list, size_t *n) {
-    Term *tail = pl_list_tail(list, n, true);
-    if (!tail)
-        return pl_type(p, "list", list);
-    return pl_is_nil(p, tail) || pl_instantiation(p);
-}
-
-static Name process_argument(Pl *p, Term *item) {
-    if (!has(item, "[|]", 2) && !pl_is_nil(p, item))
-        return process_word(p, item);
-    size_t n;
-    if (!process_list(p, item, &n))
-        return NULL;
-    Name *parts = pl_raw(p->heap, n * sizeof(*parts));
-    size_t size = 1;
-    for (size_t i = 0; i < n; ++i, item = arg(item, 1)) {
-        if (!(parts[i] = process_word(p, arg(item, 0))))
-            return NULL;
-        if (strlen(parts[i]) > SIZE_MAX - size)
-            pl_exhausted();
-        size += strlen(parts[i]);
-    }
-    char *result = pl_raw(p->heap, size), *end = result;
-    for (size_t i = 0; i < n; ++i)
-        end = stpcpy(end, parts[i]);
-    *end = 0;
-    return result;
-}
-
-extern char **environ;
-static bool create_process(Pl *p, Term *spec, Term *args, Term *opts) {
-    bool search = has(spec, "path", 1);
-    Name name = process_word(p, search ? arg(spec, 0) : spec);
-    if (!name)
-        return false;
-    char resolved[PATH_MAX];
-    if (search) {
-        if (!cetta_proc_find_program(name, resolved, sizeof resolved))
-            return pl_error(p, "existence_error", "source_sink", spec);
-        name = resolved;
-    }
-    size_t argc;
-    if (!process_list(p, args, &argc) || !process_list(p, opts, NULL))
-        return false;
-    if (argc > SIZE_MAX / sizeof(char *) - 2)
-        pl_exhausted();
-    char **argv = pl_raw(p->heap, (argc + 2) * sizeof(*argv));
-    argv[0] = (char *)name;
-    for (size_t i = 1; i <= argc; i++, args = arg(args, 1))
-        if (!(argv[i] = (char *)process_argument(p, arg(args, 0))))
-            return false;
-    argv[argc + 1] = NULL;
-    Name cwd = ".";
-    Term *id = NULL;
-    FILE *io[3] = {p->user_in->file, p->user_out->file, p->err};
-    for (; !pl_is_nil(p, opts); opts = arg(opts, 1)) {
-        Term *opt = arg(opts, 0);
-        if (pl_tag(opt) == VARIABLE)
-            return pl_instantiation(p);
-        if (has(opt, "process", 1)) {
-            id = arg(opt, 0);
-        } else if (has(opt, "cwd", 1)) {
-            if (!(cwd = process_word(p, arg(opt, 0))))
-                return false;
-        } else {
-            int k = has(opt, "stdin", 1) ? 0 : has(opt, "stdout", 1) ? 1 :
-                    has(opt, "stderr", 1) ? 2 : -1;
-            if (k < 0)
-                return pl_domain(p, "process_option", opt);
-            Term *v = arg(opt, 0);
-            if (has(v, "null", 0))
-                io[k] = NULL;
-            else if (has(v, "stream", 1)) {
-                Stream *s = pl_select_stream(p, arg(v, 0), k == 0, -1);
-                if (!s)
-                    return false;
-                io[k] = s->file;
-            } else if (!has(v, "std", 0))
-                return pl_domain(p, "process_option", opt);
+/* Wait for a child, but no longer than LIMIT seconds. The result is its number, 0
+ * if it still runs, or -1 with errno, which is EINTR when a signal that P wants to
+ * know of comes first. */
+static pid_t await(Pl *p, pid_t pid, double limit, int *status) {
+    double end = pl_seconds() + limit;
+    for (double pause = 1e-4;; pause = pause < 1e-2 ? 2 * pause : pause) {
+        double left = end - pl_seconds();
+        pid_t got = waitpid(pid, status, isinf(limit) && !(p && p->heeded) ? 0 : WNOHANG);
+        if (got > 0 || (got < 0 && errno != EINTR) || (!got && left <= 0))
+            return got;
+        if (!got && pl_wait(p, NULL, 0, fmin(left, pause)) < 0) {
+            errno = EINTR;
+            return -1;
         }
     }
+}
+/* How a process has ended. */
+static Atom *outcome(Pl *p, int status) {
+    return WIFEXITED(status) ? pl_term(p, "exit", pl_integer_atom(p, WEXITSTATUS(status)))
+                             : pl_term(p, "killed", pl_integer_atom(p, WTERMSIG(status)));
+}
+static bool process_number(Pl *p, Atom *x, int64_t *pid) {
+    return pl_int_argument(p, x, pid) && (*pid > 0 || pl_atom_domain(p, "not_less_than_one", x));
+}
+/* '$process_wait'(+Pid, -Status, +Options): the status is timeout for a process
+ * that still runs after so many seconds. */
+static bool process_wait(Pl *p, const PlCall *call) {
+    int64_t pid;
+    double limit = INFINITY;
+    bool release;
+    if (!process_number(p, call->args[0], &pid))
+        return false;
+    PlListWalk walk = pl_walk_list(call->args[2]);
+    Atom *option;
+    Name name;
+    for (Atom *v; (v = pl_next_option(p, &walk, &option, &name));) {
+        if (!strcmp(name, "timeout")) {
+            limit = INFINITY;
+            if (!pl_has(v, "infinite", 0) && !pl_float_argument(p, v, name, &limit))
+                return false;
+        } else if (strcmp(name, "release"))
+            return pl_atom_domain(p, "process_wait_option", option);
+        else if (!pl_switch(p, v, &release))
+            return false;
+    }
+    if (p->error)
+        return false;
+    PlProcess **link = &p->processes;
+    while (*link && ((*link)->ignored || (*link)->pid != pid))
+        link = &(*link)->next;
+    int status = 0;
+    double end = pl_seconds() + limit;
+    errno = ECHILD;
+    pid_t got = *link ? await(p, (pid_t)pid, limit, &status) : -1;
+    if (got < 0 && errno == EINTR) {
+        Atom *left = pl_term(p, "timeout", isinf(limit) ? pl_symbol_atom(p, "infinite")
+                                                        : pl_float_atom(p, fmax(end - pl_seconds(), 0)));
+        return pl_replace_call(p, call, pl_term(p, "$process_wait", call->args[0], call->args[1],
+                                                pl_atom_list(p, &left, 1, NULL)));
+    }
+    if (got < 0)
+        return pl_because(p, strerror(errno));
+    if (!got)
+        return meet(p, call->args[1], pl_symbol_atom(p, "timeout"));
+    forget(link);
+    return meet(p, call->args[1], outcome(p, status));
+}
+
+static bool signal_number(Pl *p, Atom *x, int *number) {
+    const Atom *v = pl_value(p, x);
+    *number = pl_signal_number(v);
+    return *number || (v->kind == ATOM_SYMBOL || pl_is_int64(v) ? pl_atom_domain(p, "signal", x)
+                                                                : pl_atom_type(p, "signal", x));
+}
+/* The argument of halt/1. In SWI-Prolog the name of a signal stands for the status
+ * of a process that this signal has ended. */
+bool pl_exit_status(Pl *p, Atom *x, int64_t *status) {
+    const Atom *v = pl_value(p, x);
+    if (!pl_swi(p) || v->kind != ATOM_SYMBOL)
+        return pl_int_argument(p, x, status);
+    int number = SIGABRT;
+    if (!pl_has(v, "abort", 0) && !signal_number(p, x, &number))
+        return false;
+    *status = 128 + number;
+    return true;
+}
+/* '$process_kill'(+Pid, +Signal), and the same for a whole group. There are numbers
+ * that kill(2) takes for every process of the user, so no group has them. */
+static bool process_kill(Pl *p, const PlCall *call) {
+    int64_t pid;
+    int number = 0;
+    bool group = call->signature->variant;
+    if (!process_number(p, call->args[0], &pid) || !signal_number(p, call->args[1], &number))
+        return false;
+    if (group && pid == 1)
+        errno = EPERM;
+    else if (!kill((pid_t)(group ? -pid : pid), number))
+        return true;
+    int why = errno;
+    if (why == EPERM)
+        pl_atom_permission(p, "kill", "process", call->args[0]);
+    else
+        pl_atom_existence(p, "process", call->args[0]);
+    return pl_because(p, strerror(why));
+}
+/* '$is_process'(+Pid) */
+static bool is_process(Pl *p, const PlCall *call) {
+    const Atom *v = pl_value(p, call->args[0]);
+    return pl_is_int64(v) && v->ground.ival > 0 && v->ground.ival <= INT_MAX &&
+           (!kill((pid_t)v->ground.ival, 0) || errno == EPERM);
+}
+static bool process_id(Pl *p, const PlCall *call) {
+    return meet(p, call->args[0], pl_integer_atom(p, getpid()));
+}
+
+/* The arguments of a program and the variables of its environment are gathered
+ * in WORDS, each with a zero at its end. */
+static bool put_word(Pl *p, PlText *words, Atom *x) {
+    Atom *v = pl_value(p, x);
+    CettaText text;
+    if (pl_has(v, "file", 1))
+        x = pl_part(p, v, 0);
+    if (!pl_argument_text(p, x, PL_TEXT_NUMBER, "string", &text))
+        return false;
+    if (text.len && memchr(text.bytes, 0, text.len))
+        return pl_atom_domain(p, "text_non_zero_code", x);
+    pl_put(words, text.bytes, text.len);
+    return true;
+}
+/* A list stands for its parts together. */
+static bool put_argument(Pl *p, PlText *words, Atom *x) {
+    PlListWalk walk = pl_walk_list(x);
+    PlListPart part;
+    Atom *item;
+    while ((part = pl_next_item(p, &walk, &item)) == PL_ITEM)
+        if (!put_word(p, words, item))
+            return false;
+    if (!walk.count && part != PL_LIST_END) {
+        if (!put_word(p, words, x))
+            return false;
+    } else if (part != PL_LIST_END)
+        return part == PL_LIST_OPEN ? pl_instantiation(p) : pl_atom_type(p, "list", x);
+    pl_put(words, "", 1);
+    return true;
+}
+static bool put_variable(Pl *p, PlText *words, Atom *x) {
+    Atom *v = pl_value(p, x);
+    if (!pl_has(v, "=", 2))
+        return pl_atom_type(p, "environment_variable", x);
+    if (!put_word(p, words, pl_part(p, v, 0)))
+        return false;
+    pl_put(words, "=", 1);
+    return put_argument(p, words, pl_part(p, v, 1));
+}
+static bool put_all(Pl *p, PlText *words, Atom *list, bool (*put)(Pl *, PlText *, Atom *),
+                    size_t *n) {
+    PlListWalk walk = pl_walk_list(list);
+    PlListPart part;
+    Atom *item;
+    while ((part = pl_next_item(p, &walk, &item)) == PL_ITEM)
+        if (!put(p, words, item))
+            return false;
+    *n = walk.count;
+    return part == PL_LIST_END ||
+           (part == PL_LIST_OPEN ? pl_instantiation(p) : pl_atom_type(p, "list", list));
+}
+
+/* How a program is to be started. */
+typedef struct {
+    Atom *pid;       /* is to be the number of the process. NULL: wait for its end */
+    Name place;      /* the directory in which it runs */
+    FILE *io[3];     /* its standard streams, NULL for none */
+    Atom *variables; /* these, and those of the session if it INHERITS them */
+    bool inherits;
+    bool detached; /* it leaves our group of processes and our terminal */
+    int64_t priority;
+} Start;
+enum { SAME_PRIORITY = 255 };
+
+static bool standard_stream(Pl *p, Atom *spec, bool input, FILE *usual, FILE **file) {
+    unsigned arity;
+    *file = pl_has(spec, "std", 0) ? usual : NULL;
+    if (*file || pl_has(spec, "null", 0))
+        return true;
+    if (!pl_called(p, spec, &arity))
+        return pl_atom_type(p, "process_stream", spec);
+    if (!pl_has(spec, "stream", 1))
+        return pl_atom_domain(p, "process_stream", spec);
+    Atom *x = pl_part(p, spec, 0);
+    Stream *s = pl_select_stream(p, x, input, -1);
+    if (!s)
+        return false;
+    *file = s->file;
+    return pl_descriptor(s) >= 0 || pl_atom_domain(p, "file_stream", x);
+}
+static bool read_start(Pl *p, Atom *options, Start *s) {
+    enum { STREAMS = 3, PROCESS = STREAMS, DIRECTORY, ONLY, ADDED, PRIORITY, DETACHED, WINDOW, KNOWN };
+    static const char *const names[KNOWN] = {
+        "stdin", "stdout", "stderr", [PROCESS] = "process", [DIRECTORY] = "cwd", [ONLY] = "env",
+        [ADDED] = "environment", [PRIORITY] = "priority", [DETACHED] = "detached",
+        [WINDOW] = "window"};
+    FILE *usual[STREAMS] = {p->user[PL_USER_INPUT]->file, p->user[PL_USER_OUTPUT]->file, p->err};
+    memcpy(s->io, usual, sizeof(usual));
+    PlListWalk walk = pl_walk_list(options);
+    Atom *option;
+    Name name;
+    for (Atom *v; (v = pl_next_option(p, &walk, &option, &name));) {
+        bool ok = true, shown;
+        unsigned k = 0;
+        while (k < KNOWN && strcmp(name, names[k]))
+            ++k;
+        /* Only a switch is on when its name stands alone. */
+        if (k < DETACHED && pl_value(p, option)->kind == ATOM_SYMBOL)
+            return pl_atom_type(p, "option", option);
+        switch (k) {
+        case PROCESS: s->pid = v; break;
+        case DIRECTORY: ok = (s->place = pl_system_text(p, v, PL_TEXT_LIST, "string")); break;
+        case ONLY:
+        case ADDED:
+            s->variables = v;
+            s->inherits = k == ADDED;
+            break;
+        case PRIORITY:
+            ok = pl_int_argument(p, v, &s->priority) &&
+                 ((s->priority >= -20 && s->priority < 20) || s->priority == SAME_PRIORITY ||
+                  pl_atom_domain(p, "priority_option", v));
+            break;
+        case DETACHED: ok = pl_switch(p, v, &s->detached); break;
+        case WINDOW: ok = pl_switch(p, v, &shown); break;
+        case KNOWN: ok = pl_atom_domain(p, "process_option", option); break;
+        default: ok = standard_stream(p, v, !k, usual[k], &s->io[k]);
+        }
+        if (!ok)
+            return false;
+    }
+    return !p->error;
+}
+/* The next N words, with room for MORE of them. */
+static char **take_words(Pl *p, char **words, size_t n, size_t more) {
+    char **list = pl_raw(&p->scratch, (n + more + 1) * sizeof(*list));
+    for (size_t i = 0; i < n; ++i) {
+        list[i] = *words;
+        *words += strlen(*words) + 1;
+    }
+    list[n] = NULL;
+    return list;
+}
+extern char **environ;
+/* The variables that an option names, and then the inherited ones that it does
+ * not name. */
+static char **environment(Pl *p, char *words, size_t n) {
+    size_t more = 0, k = n;
+    while (environ && environ[more])
+        ++more;
+    char **list = take_words(p, &words, n, more);
+    for (size_t i = 0; i < more; ++i) {
+        size_t name = strcspn(environ[i], "=") + 1, j = 0;
+        while (j < n && strncmp(environ[i], list[j], name))
+            ++j;
+        if (j == n)
+            list[k++] = environ[i];
+    }
+    list[k] = NULL;
+    return list;
+}
+static bool start_process(Pl *p, const PlCall *call, PlText *words) {
+    Name program = pl_system_text(p, call->args[0], 0, "string");
+    Start s = {.place = ".", .inherits = true, .priority = SAME_PRIORITY};
+    size_t n_args = 0, n_variables = 0;
+    if (!program || !read_start(p, call->args[2], &s))
+        return false;
+    pl_put(words, program, strlen(program) + 1);
+    if (!put_all(p, words, call->args[1], put_argument, &n_args) ||
+        (s.variables && !put_all(p, words, s.variables, put_variable, &n_variables)))
+        return false;
+    char *word = words->bytes, **args = take_words(p, &word, n_args + 1, 0);
+    char **variables = !s.variables ? environ
+                       : s.inherits ? environment(p, word, n_variables)
+                                    : take_words(p, &word, n_variables, 0);
+    release_ended(p, false);
     int fd[3];
-    for (int i = 0; i < 3; i++) {
-        fd[i] = io[i] ? fileno(io[i]) : -1;
-        if (io[i] && (fd[i] < 0 || (i && fflush(io[i]))))
-            return pl_error(p, "system_error", NULL, NULL);
+    for (int i = 0; i < 3; ++i) {
+        if (i && s.io[i] && fflush(s.io[i]))
+            return pl_because(p, strerror(errno));
+        fd[i] = s.io[i] ? fileno(s.io[i]) : -1;
     }
     PlProcess *child = malloc(sizeof(*child));
     if (!child)
         pl_exhausted();
-    int report[2];
-    int sink = !io[1] || !io[2] ? open("/dev/null", O_WRONLY | O_CLOEXEC) : -1;
-    if (((!io[1] || !io[2]) && sink < 0) || pipe2(report, O_CLOEXEC)) {
-        if (sink >= 0)
+    int report[2], sink = fd[1] < 0 || fd[2] < 0 ? open("/dev/null", O_WRONLY | O_CLOEXEC) : 0;
+    if (sink < 0 || pipe2(report, O_CLOEXEC)) {
+        int why = errno;
+        if (sink > 0)
             close(sink);
         free(child);
-        return pl_error(p, "system_error", NULL, NULL);
+        return pl_because(p, strerror(why));
     }
-    pid_t pid = cetta_proc_start(name, argv, environ, cwd, fd[0],
-                                 io[1] ? fd[1] : sink, io[2] ? fd[2] : sink, report[1]);
+    pid_t pid = cetta_proc_start(program, args, variables, s.place, fd[0], fd[1] < 0 ? sink : fd[1],
+                                 fd[2] < 0 ? sink : fd[2], report[1],
+                                 s.detached ? CETTA_PROC_NEW_SESSION : CETTA_PROC_SAME_GROUP);
+    int why = errno, stop[2] = {0};
     close(report[1]);
-    if (sink >= 0)
+    if (sink > 0)
         close(sink);
-    int error[2] = {0};
+    if (pid > 0 && s.priority != SAME_PRIORITY)
+        setpriority(PRIO_PROCESS, (id_t)pid, (int)s.priority);
     ssize_t n;
-    do n = read(report[0], error, sizeof error); while (n < 0 && errno == EINTR);
+    do
+        n = read(report[0], stop, sizeof(stop));
+    while (n < 0 && errno == EINTR);
     close(report[0]);
     if (pid < 0) {
         free(child);
-        return pl_error(p, "resource_error", "processes", NULL);
+        pl_error(p, "resource_error", "processes", NULL);
+        return pl_because(p, strerror(why));
     }
-    *child = (PlProcess){pid, p->processes};
+    *child = (PlProcess){.pid = pid, .ignored = !s.pid, .next = p->processes};
     p->processes = child;
-    if (n != 0) {
-        finish_process(&p->processes, true);
-        if (error[0] == CETTA_PROC_CHILD_EXEC && error[1] == ENOENT)
-            return pl_error(p, "existence_error", "source_sink", spec);
-        return pl_error(p, "system_error", NULL, NULL);
+    int status = 0;
+    if (n) {
+        /* The program did not start. */
+        await(NULL, pid, INFINITY, &status);
+        forget(&p->processes);
+        if (stop[0] == CETTA_PROC_CHILD_EXEC && stop[1] == ENOENT)
+            pl_atom_existence(p, "source_sink", call->args[0]);
+        else if (stop[0] == CETTA_PROC_CHILD_EXEC && stop[1] == EACCES)
+            pl_atom_permission(p, "execute", "source_sink", call->args[0]);
+        return pl_because(p, strerror(stop[1]));
     }
-    if (id) {
-        if (unify(p, id, integer(p, pid)))
-            return true;
-        finish_process(&p->processes, true);
-        return false;
-    }
-    int status = finish_process(&p->processes, false);
-    if (!status)
+    if (s.pid)
+        return meet(p, s.pid, pl_integer_atom(p, pid));
+    if (s.detached)
         return true;
-    Term *out = process_status(p, status);
-    return out ? pl_error(p, "process_error", name, out) : pl_error(p, "system_error", NULL, NULL);
+    if (await(NULL, pid, INFINITY, &status) < 0)
+        return pl_because(p, strerror(errno));
+    forget(&p->processes);
+    return !status || pl_error(p, "process_error", program, pl_fault_culprit(p, outcome(p, status)));
 }
-
-void pl_host_free(Pl *p) {
-    while (p->processes)
-        finish_process(&p->processes, true);
-    if (p->time_locale)
-        freelocale((locale_t)p->time_locale);
-    p->time_locale = NULL;
-    p->time_locale_made = false;
-}
-static bool format(Pl *p, Term *call) {
-    Term *out = arg(call, 0);
-    bool string = has(out, "string", 1);
-    if (!string && !has(out, "atom", 1))
-        return pl_domain(p, "output", out);
-    Name fmt = pl_as_text(p, arg(call, 1));
-    struct tm tm;
-    double stamp;
-    if (!fmt || !civil(p, arg(call, 2), &stamp, &tm))
-        return false;
-    char buffer[4096];
-    locale_t names = time_locale(p);
-    locale_t previous = names ? uselocale(names) : (locale_t)0;
-    bool written = cetta_format_civil_time(fmt, stamp, &tm, buffer, sizeof(buffer));
-    if (names)
-        uselocale(previous);
-    if (!written)
-        return pl_domain(p, "time_format", arg(call, 1));
-    return unify(p, arg(out, 0), string ? pl_string_text(p, buffer) : atom(p, buffer));
-}
-/* Copy an owned UTF-8 buffer to a CeTTa string. Release the buffer
- * before unification, which may rewind the execution heap. */
-static bool bind_bytes(Pl *p, Term *out, uint8_t *bytes, size_t n) {
-    for (size_t i = 0; i < n;) {
-        uint32_t scalar, width;
-        if (!cetta_utf8_decode_one(bytes, n, i, &scalar, &width)) {
-            free(bytes);
-            return pl_error(p, "representation_error", "character", NULL);
-        }
-        i += width;
-    }
-    if (n > CETTA_STRING_BYTES_MAX || !arena_try_reserve(p->heap, n + sizeof(Atom) + 32)) {
-        free(bytes);
-        pl_exhausted();
-    }
-    Atom *value = atom_string_n(p->heap, (const char *)bytes, n);
-    free(bytes);
-    if (!value)
-        pl_exhausted();
-    return unify(p, out, pl_owned_leaf(p, value));
-}
-static bool read_file(Pl *p, Term *call) {
-    Term *file = arg(call, 0), *options = arg(call, 2);
-    Name name = pl_as_text(p, file);
-    if (!name)
-        return false;
-    if (!pl_is_nil(p, options))
-        return pl_tag(options) == VARIABLE ? pl_instantiation(p)
-                                           : pl_domain(p, "read_option", options);
-    if (strstr(name, "\xc0\x80"))
-        return pl_domain(p, "source_sink", file);
-    uint8_t *bytes;
-    size_t n;
-    int err;
-    switch (cetta_text_read_file(name, &bytes, &n, &err)) {
-    case CETTA_TEXT_READ_OK: return bind_bytes(p, arg(call, 1), bytes, n);
-    case CETTA_TEXT_READ_IO:
-        return err == EACCES ? pl_permission(p, "open", "source_sink", file)
-                             : pl_error(p, "existence_error", "source_sink", file);
-    default: pl_exhausted();
-    }
+/* '$process_create'(+Program, +Arguments, +Options): the program is the path of a
+ * file. Unless an option asks for the number of the process it has to end well. */
+static bool process_create(Pl *p, const PlCall *call) {
+    PlText words = {0};
+    bool ok = start_process(p, call, &words);
+    pl_drop(words.bytes);
+    return ok;
 }
 
 /* PCRE2 is optional. Only a request for regular expressions loads it.
  * No compiled pattern or caller-owned buffer survives a call. */
+static bool no_regex(Pl *p) {
+    return pl_error(p, "existence_error", "library", atom(p, "pcre"));
+}
 #ifdef PCRE2_CODE_UNIT_WIDTH
 static struct {
     __typeof__(pcre2_compile) *compile;
     __typeof__(pcre2_substitute) *substitute;
     __typeof__(pcre2_code_free) *release;
+    __typeof__(pcre2_get_error_message) *message;
 } regex;
 static void load_regex(void) {
     void *lib = dlopen("libpcre2-8.so.0", RTLD_NOW | RTLD_LOCAL);
@@ -489,264 +519,276 @@ static void load_regex(void) {
     regex.compile = dlsym(lib, "pcre2_compile_8");
     regex.substitute = dlsym(lib, "pcre2_substitute_8");
     regex.release = dlsym(lib, "pcre2_code_free_8");
-    if (!regex.compile || !regex.substitute || !regex.release) {
+    regex.message = dlsym(lib, "pcre2_get_error_message_8");
+    if (!regex.compile || !regex.substitute || !regex.release || !regex.message) {
         dlclose(lib);
         regex.compile = NULL;
     }
 }
-static bool host_regex(void) {
+bool pl_has_regex(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, load_regex);
     return regex.compile != NULL;
 }
-static bool replace(Pl *p, Term *t) {
-    Term *pattern = arg(t, 0);
-    uint32_t flags = PCRE2_UTF, mode = PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
-    if (has(pattern, "/", 2)) {
-        Term *opts = arg(pattern, 1);
-        Name s = pl_as_text(p, opts);
-        if (!s)
-            return false;
-        for (; *s; s++)
-            switch (*s) {
-            case 'i': flags |= PCRE2_CASELESS; break;
-            case 'm': flags |= PCRE2_MULTILINE; break;
-            case 's': flags |= PCRE2_DOTALL; break;
-            case 'x': flags |= PCRE2_EXTENDED; break;
-            case 'g': mode |= PCRE2_SUBSTITUTE_GLOBAL; break;
-            default: return pl_domain(p, "regex_options", opts);
-            }
-        pattern = arg(pattern, 0);
-    }
-    Name values[3];
-    size_t lengths[3];
-    for (unsigned i = 0; i < 3; i++) {
-        Term *value = i ? arg(t, i) : pattern;
-        Name s = pl_as_text(p, value);
-        if (!s)
-            return false;
-        if (strchr(s, 0xc0)) {
-            Atom *string = pl_leaf_atom(pl_string_text(p, s));
-            values[i] = string->ground.sval;
-            lengths[i] = atom_string_len(string);
-        } else {
-            values[i] = s;
-            lengths[i] = strlen(s);
+/* The letters after the slash of a pattern. */
+static bool regex_flags(Pl *p, Atom *x, uint32_t *flags, uint32_t *mode) {
+    Name letters = pl_system_text(p, x, 0, "atom");
+    for (int c; letters && *letters;)
+        switch (c = pl_code(&letters)) {
+        case 'i': *flags |= PCRE2_CASELESS; break;
+        case 'm': *flags |= PCRE2_MULTILINE; break;
+        case 's': *flags |= PCRE2_DOTALL; break;
+        case 'x': *flags |= PCRE2_EXTENDED; break;
+        case 'g': *mode |= PCRE2_SUBSTITUTE_GLOBAL; break;
+        default: return pl_atom_existence(p, "re_flag", pl_character_atom(p, (uint32_t)c));
         }
+    return letters;
+}
+/* '$re_replace'(+Pattern, +With, +Text, -Result) */
+static bool re_replace(Pl *p, const PlCall *call) {
+    Atom *pattern = call->args[0], *v = pl_value(p, pattern);
+    uint32_t flags = PCRE2_UTF, mode = PCRE2_SUBSTITUTE_OVERFLOW_LENGTH;
+    if (!pl_has_regex())
+        return no_regex(p);
+    if (pl_has(v, "/", 2)) {
+        if (!regex_flags(p, pl_part(p, v, 1), &flags, &mode))
+            return false;
+        pattern = pl_part(p, v, 0);
     }
+    CettaText source, with, text;
+    if (!pl_argument_text(p, pattern, PL_TEXT_LIST, "text", &source) ||
+        !pl_argument_text(p, call->args[1], PL_TEXT_LIST | PL_TEXT_NUMBER, "string", &with) ||
+        !pl_argument_text(p, call->args[2], 0, "string", &text))
+        return false;
     int err;
-    size_t pos;
-    pcre2_code *code = regex.compile((PCRE2_SPTR)values[0], lengths[0], flags, &err, &pos, NULL);
-    if (!code)
-        return pl_domain(p, "regex", pattern);
-    size_t n = lengths[2] + 1;
-    uint8_t *bytes = NULL;
-    for (int pass = 0; pass < 2; pass++) {
-        if (n > CETTA_STRING_BYTES_MAX + 1u || !(bytes = malloc(n))) {
+    size_t at, n = text.len + 1;
+    uint8_t *bytes = pl_raw(&p->scratch, n);
+    PCRE2_SPTR subject = (PCRE2_SPTR)(text.len ? text.bytes : "");
+    pcre2_code *code = regex.compile((PCRE2_SPTR)(source.len ? source.bytes : ""), source.len, flags,
+                                     &err, &at, NULL);
+    if (!code) {
+        uint8_t words[256] = {0};
+        regex.message(err, words, sizeof(words));
+        return pl_error(p, "syntax_error", intern(p, (const char *)words), NULL);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        err = regex.substitute(code, subject, text.len, 0, mode, NULL, NULL,
+                               (PCRE2_SPTR)(with.len ? with.bytes : ""), with.len, bytes, &n);
+        if (err != PCRE2_ERROR_NOMEMORY)
+            break;
+        if (!arena_try_reserve(&p->scratch, n)) {
             regex.release(code);
             pl_exhausted();
         }
-        err = regex.substitute(code, (PCRE2_SPTR)values[2], lengths[2], 0, mode, NULL, NULL,
-                               (PCRE2_SPTR)values[1], lengths[1], bytes, &n);
-        if (err != PCRE2_ERROR_NOMEMORY)
-            break;
-        free(bytes);
-        bytes = NULL;
+        bytes = pl_raw(&p->scratch, n);
     }
     regex.release(code);
-    if (err < 0) {
-        free(bytes);
-        if (err == PCRE2_ERROR_NOMEMORY)
-            pl_exhausted();
-        return pl_domain(p, "regex_replacement", arg(t, 1));
-    }
-    return bind_bytes(p, arg(t, 3), bytes, n);
+    if (err == PCRE2_ERROR_NOMEMORY)
+        pl_exhausted();
+    if (err < 0)
+        return pl_atom_domain(p, "regex_replacement", call->args[1]);
+    return meet(p, call->args[3], pl_text_atom(p, true, (const char *)bytes, n));
 }
 #else
-static bool host_regex(void) {
+bool pl_has_regex(void) {
     return false;
+}
+static bool re_replace(Pl *p, const PlCall *call) {
+    (void)call;
+    return no_regex(p);
 }
 #endif
 
-static double seconds(clockid_t clock) {
-    struct timespec t;
-    return clock_gettime(clock, &t) ? 0.0 : (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+/* The generator belongs to the enclosing MeTTa session, if there is one. */
+static struct CettaPettaRuntimeState *generator(Pl *p) {
+    CettaLibraryContext *ctx = eval_current_library_context();
+    if (ctx && ctx->petta_runtime)
+        return ctx->petta_runtime;
+    if (!p->random_state && !(p->random_state = cetta_petta_runtime_state_new()))
+        pl_exhausted();
+    return p->random_state;
 }
+int64_t pl_random_between(Pl *p, int64_t lo, int64_t hi) {
+    int64_t result;
+    if (!cetta_random_between(generator(p), lo, hi, &result))
+        abort();
+    return result;
+}
+/* The state of the generator is an integer. A new one comes from the clock. */
+static bool random_state(Pl *p, const PlCall *call) {
+    uint64_t state = 0;
+    return cetta_random_state(generator(p), &state) &&
+           meet(p, call->args[0], pl_integer_atom(p, (int64_t)state));
+}
+static bool set_random_state(Pl *p, const PlCall *call) {
+    const Atom *v = pl_value(p, call->args[0]);
+    if (!pl_is_int64(v))
+        return pl_atom_type(p, "integer", call->args[0]);
+    return cetta_random_restart(generator(p), (uint64_t)v->ground.ival);
+}
+static bool new_random_state(Pl *p, const PlCall *call) {
+    (void)call;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    uint64_t state = (uint64_t)now.tv_sec * UINT64_C(1000000007) ^ (uint64_t)now.tv_nsec << 20 ^
+                     (uint64_t)getpid();
+    return cetta_random_restart(generator(p), state);
+}
+
 double pl_thread_cputime(void) {
     return seconds(CLOCK_THREAD_CPUTIME_ID);
 }
-/* SWI-Prolog's statistics/2 for the keys this engine measures. CPU time is
- * the calling thread's, and runtime leaves out collections. A pair adds the
- * change since the previous reading of the same key. As in SWI, only a key
- * with a pair accepts a list; a shorter list takes the pair's first items. */
-static bool statistics(Pl *p, Term *key, Term *value) {
-    if (pl_tag(key) == VARIABLE)
-        return pl_instantiation(p);
-    if (!is_atom(key) && !pl_is_nil(p, key))
-        return pl_type(p, "atom", key);
-    Name name = pl_name(key);
-    bool list = pl_is_cell(p, value) || pl_is_nil(p, value);
-    double cpu = pl_thread_cputime(), wall;
-    int64_t total, change;
-    if (!list && !strcmp(name, "cputime"))
-        return unify(p, value, real(p, cpu));
-    if (!list && !strcmp(name, "process_cputime"))
-        return unify(p, value, real(p, seconds(CLOCK_PROCESS_CPUTIME_ID)));
-    if (!strcmp(name, "runtime")) {
-        total = (int64_t)((cpu - p->statistics.collecting) * 1000.0);
-        change = total - p->statistics.last_runtime;
-        p->statistics.last_runtime = total;
-    } else if (strcmp(name, "real_time") && strcmp(name, "walltime")) {
-        /* SWI-Prolog names the predicate itself, unqualified, in this error. */
-        if (!p->error)
-            p->error = binary(p, "error", binary(p, "domain_error", atom(p, "statistics_key"), key),
-                              binary(p, "context", pl_indicator(p, "statistics", 2), variable(p)));
-        return false;
-    } else if (!cetta_wall_time(&wall))
-        return pl_error(p, "system_error", NULL, NULL);
-    else if (*name == 'r') {
-        total = (int64_t)wall;
-        change = total - p->statistics.last_real;
-        p->statistics.last_real = total;
-    } else {
-        total = (int64_t)((wall - p->statistics.started) * 1000.0);
-        change = (int64_t)((wall - p->statistics.last_wall) * 1000.0);
-        p->statistics.last_wall = wall;
-    }
-    Term *pair[] = {integer(p, total), integer(p, change)};
-    unsigned i = 0;
-    for (; i < 2 && pl_is_cell(p, value); value = arg(value, 1))
-        if (!unify(p, arg(value, 0), pair[i++]))
-            return false;
-    return pl_tag(value) == VARIABLE ? unify(p, value, pl_list(p, pair + i, 2 - i)) : pl_is_nil(p, value);
-}
-
+/* The keys of statistics/2 with a number of things. There are no other threads and no
+ * collections of atoms. */
+enum { NONE, ONE, ERRORS, WARNINGS, INFERENCES, ATOMS, MODULES, PREDICATES, CLAUSES,
+       TERMS, GOALS, STACKS, C_STACK, MORE_TERMS, MORE_GOALS, MORE_BINDINGS };
 static const struct {
-    const char *name;
-    unsigned arity;
-} heap_predicates[] = {{"empty_heap", 1},
-                       {"add_to_heap", 4},
-                       {"get_from_heap", 4},
-                       {"min_of_heap", 3},
-                       {"heap_size", 2}};
-bool pl_heap_op(const char *name, unsigned *arity) {
-    for (size_t i = 0; i < sizeof(heap_predicates) / sizeof(heap_predicates[0]); i++)
-        if (!strcmp(name, heap_predicates[i].name)) {
-            *arity = heap_predicates[i].arity;
-            return true;
-        }
-    return false;
+    const char *key;
+    int what;
+} counts[] = {{"inferences", INFERENCES}, {"errors", ERRORS}, {"warnings", WARNINGS},
+              {"atoms", ATOMS}, {"modules", MODULES}, {"predicates", PREDICATES},
+              {"clauses", CLAUSES}, {"global", TERMS}, {"globalused", TERMS}, {"local", GOALS},
+              {"localused", GOALS}, {"stack", STACKS}, {"c_stack", C_STACK}, {"threads", ONE},
+              {"engines", NONE}, {"agc", NONE}, {"agc_gained", NONE},
+              {"global_shifts", MORE_TERMS}, {"local_shifts", MORE_GOALS},
+              {"trail_shifts", MORE_BINDINGS}};
+/* By how many blocks an area is larger than at first. */
+static uint64_t expansions(const Arena *area) {
+    uint64_t blocks = (uint64_t)area->block_count + area->spare_block_count;
+    return blocks ? blocks - 1 : 0;
+}
+static uint64_t number_of(Pl *p, int what) {
+    uint64_t n = 0;
+    struct rlimit limit;
+    switch (what) {
+    case ONE: return 1;
+    case ERRORS: return p->statistics.errors;
+    case WARNINGS: return p->statistics.warnings;
+    case INFERENCES:
+        /* Every query counts its own steps. */
+        if (p->run.steps < p->statistics.last_steps)
+            p->statistics.steps += p->statistics.last_steps;
+        p->statistics.last_steps = p->run.steps;
+        return p->statistics.steps + p->run.steps;
+    case ATOMS: return p->symbols->entry_len - 1;
+    case MODULES: return pl_module_count(p);
+    case PREDICATES:
+    case CLAUSES:
+        for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
+            for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
+                if (!pred->imported)
+                    n += what == CLAUSES ? pred->all.count : pred->defined;
+        return n;
+    case TERMS: return pl_scan_bytes(p->run.scan);
+    case GOALS: return arena_accounted_live_bytes(p->heap);
+    case STACKS: return number_of(p, TERMS) + number_of(p, GOALS);
+    case MORE_TERMS: return expansions(&p->run.scan->terms);
+    case MORE_GOALS: return expansions(p->heap);
+    case MORE_BINDINGS:
+        /* These tables double in size. */
+        for (size_t bytes = bindings_builder_owned_vector_bytes(&p->run.scan->search.bindings);
+             bytes > 4096; bytes /= 2)
+            ++n;
+        return n;
+    case C_STACK:
+        return getrlimit(RLIMIT_STACK, &limit) || limit.rlim_cur > INT64_MAX ? 0 : limit.rlim_cur;
+    default: return 0;
+    }
+}
+/* Those with a time in seconds. */
+static bool time_of(const Pl *p, Name key, double *time) {
+    *time = 0;
+    if (!strcmp(key, "cputime"))
+        *time = pl_thread_cputime();
+    else if (!strcmp(key, "process_cputime"))
+        *time = seconds(CLOCK_PROCESS_CPUTIME_ID);
+    else if (!strcmp(key, "epoch") || !strcmp(key, "process_epoch"))
+        *time = p->statistics.started;
+    else
+        return !strcmp(key, "thread_cputime") || !strcmp(key, "agc_time") ||
+               !strcmp(key, "shift_time");
+    return true;
+}
+/* Those with a list: mostly a time and how much of it has passed since the previous
+ * reading. The time of runtime leaves out collections. */
+static unsigned list_of(Pl *p, Name key, int64_t items[4]) {
+    double now;
+    struct rusage used;
+    int64_t *last;
+    if (!strcmp(key, "runtime")) {
+        items[0] = (int64_t)((pl_thread_cputime() - p->statistics.collecting) * 1000);
+        last = &p->statistics.last_runtime;
+    } else if (!strcmp(key, "system_time") && !getrusage(RUSAGE_SELF, &used)) {
+        items[0] = (int64_t)used.ru_stime.tv_sec * 1000 + used.ru_stime.tv_usec / 1000;
+        last = &p->statistics.last_system;
+    } else if (!strcmp(key, "real_time") && cetta_wall_time(&now)) {
+        items[0] = (int64_t)now;
+        last = &p->statistics.last_real;
+    } else if (!strcmp(key, "walltime") && cetta_wall_time(&now)) {
+        items[0] = (int64_t)((now - p->statistics.started) * 1000);
+        last = &p->statistics.last_wall;
+    } else if (!strcmp(key, "garbage_collection")) {
+        items[0] = (int64_t)p->statistics.collections;
+        items[1] = (int64_t)p->statistics.freed;
+        items[2] = (int64_t)(p->statistics.collecting * 1000);
+        items[3] = (int64_t)p->statistics.left;
+        return 4;
+    } else if (!strcmp(key, "stack_shifts")) {
+        items[0] = (int64_t)number_of(p, MORE_TERMS);
+        items[1] = (int64_t)number_of(p, MORE_GOALS);
+        items[2] = 0;
+        return 3;
+    } else
+        return 0;
+    items[1] = items[0] - *last;
+    *last = items[0];
+    return 2;
+}
+/* As in SWI-Prolog, only a key with a list accepts one, and a shorter one takes the
+ * first items. */
+static bool statistics(Pl *p, const PlCall *call) {
+    const Atom *v = pl_value(p, call->args[0]);
+    PlListWalk walk = pl_walk_list(call->args[1]);
+    Atom *item;
+    PlListPart part = pl_next_item(p, &walk, &item);
+    if (v->kind != ATOM_SYMBOL && !cetta_term_is_nil(v, p->run.scan->constructors))
+        return pl_atom_type(p, "atom", call->args[0]);
+    Name key = v->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, v->sym_id) : "[]";
+    if (part != PL_ITEM && part != PL_LIST_END) {
+        double time;
+        if (time_of(p, key, &time))
+            return meet(p, call->args[1], pl_float_atom(p, time));
+        for (size_t i = 0; i < sizeof(counts) / sizeof(*counts); ++i)
+            if (!strcmp(key, counts[i].key))
+                return meet(p, call->args[1],
+                            pl_integer_atom(p, (int64_t)number_of(p, counts[i].what)));
+    }
+    int64_t numbers[4];
+    unsigned n = list_of(p, key, numbers), i = 0;
+    if (!n)
+        return pl_atom_domain(p, "statistics_key", call->args[0]);
+    for (; part == PL_ITEM && i < n; part = pl_next_item(p, &walk, &item))
+        if (!meet(p, item, pl_integer_atom(p, numbers[i++])))
+            return false;
+    if (part != PL_LIST_OPEN)
+        return part == PL_LIST_END;
+    Atom *items[4];
+    for (unsigned j = i; j < n; ++j)
+        items[j] = pl_integer_atom(p, numbers[j]);
+    return meet(p, walk.rest, pl_atom_list(p, items + i, n - i, NULL));
 }
 
-static PlRelationResult heap_call(Arena *a, Atom **terms, unsigned n) {
-    PettaPriorityHeapAnswer answer;
-    switch (petta_priority_heap_relation(a, atom_expr(a, terms, n - 1), &answer)) {
-    case PETTA_PRIORITY_HEAP_NO_ANSWER: return PL_RELATION_FAIL;
-    case PETTA_PRIORITY_HEAP_DECLINED: return PL_RELATION_TYPE;
-    case PETTA_PRIORITY_HEAP_CAPACITY: return PL_RELATION_MEMORY;
-    case PETTA_PRIORITY_HEAP_ANSWER: break;
-    }
-    if (answer.key) {
-        terms[2] = answer.key;
-        terms[3] = answer.value;
-    }
-    terms[n - 1] = answer.result;
-    return PL_RELATION_OK;
-}
-unsigned pl_host_arity(Name name, unsigned libraries) {
-    static const struct {
-        Name name;
-        unsigned arity, library;
-    } predicates[] = {{"get_time", 1, 0},
-                      {"stamp_date_time", 3, 0},
-                      {"format_time", 3, 0},
-                      {"read_file_to_string", 3, 0},
-                      {"process_id", 1, PL_PROCESS},
-                      {"process_create", 3, PL_PROCESS},
-                      {"process_wait", 2, PL_PROCESS},
-                      {"make_directory_path", 1, PL_FILESEX},
-                      {"random_between", 3, PL_RANDOM},
-                      {"atom_to_term", 3, 0},
-                      {"string_length", 2, 0},
-                      {"sub_string", 5, 0},
-                      {"split_string", 4, 0},
-                      {"atomic_list_concat", 3, 0},
-                      {"string", 1, 0},
-                      {"is_list", 1, 0},
-                      {"=@=", 2, 0},
-                      {"\\=@=", 2, 0},
-                      {"cyclic_term", 1, 0}};
-    for (size_t i = 0; i < sizeof(predicates) / sizeof(*predicates); i++)
-        if (!strcmp(name, predicates[i].name) &&
-            (!predicates[i].library || (libraries & predicates[i].library)))
-            return predicates[i].arity;
-    return !strcmp(name, "re_replace") && host_regex() ? 4 : 0;
-}
-bool pl_host_builtin(Pl *p, Term *call, unsigned libraries, bool *found) {
-    *found = true;
-    if (has(call, "sha_hash", 4))
-        return sha_hash(p, call);
-    unsigned arity;
-    if ((libraries & PL_HEAPS) && pl_heap_op(pl_name(call), &arity) && arity == pl_arity(call)) {
-        switch (pl_petta_relation(p, p->heap, call, heap_call)) {
-        case PL_RELATION_MEMORY: pl_exhausted();
-        case PL_RELATION_FAIL: return false;
-        case PL_RELATION_TYPE: return pl_type(p, "heap", arg(call, 0));
-        case PL_RELATION_OK: return true;
-        }
-    }
-    if ((libraries & PL_PROCESS) && has(call, "process_create", 3))
-        return create_process(p, arg(call, 0), arg(call, 1), arg(call, 2));
-    if ((libraries & PL_PROCESS) && has(call, "process_wait", 2))
-        return wait_process(p, arg(call, 0), arg(call, 1));
-    if ((libraries & PL_PROCESS) && has(call, "process_id", 1))
-        return unify(p, arg(call, 0), integer(p, getpid()));
-    if ((libraries & PL_FILESEX) && has(call, "make_directory_path", 1)) {
-        Term *file = arg(call, 0);
-        Name name = pl_as_text(p, file);
-        if (!name)
-            return false;
-        if (strstr(name, "\xc0\x80"))
-            return pl_domain(p, "source_sink", file);
-        struct stat st;
-        return (cetta_fs_make_directories(name, 0777) && !stat(name, &st) && S_ISDIR(st.st_mode)) ||
-               pl_permission(p, "create", "directory", file);
-    }
-    if ((libraries & PL_RANDOM) && (has(call, "random_between", 3) || has(call, "random", 1))) {
-        CettaLibraryContext *ctx = eval_current_library_context();
-        struct CettaPettaRuntimeState *state = ctx ? ctx->petta_runtime : NULL;
-        if (!state) {
-            if (!p->random_state && !(p->random_state = cetta_petta_runtime_state_new()))
-                pl_exhausted();
-            state = p->random_state;
-        }
-        int64_t result;
-        if (pl_arity(call) == 1)
-            return cetta_random_between(state, 1, INT64_C(9007199254740991), &result) &&
-                   unify(p, arg(call, 0), real(p, (double)result * 0x1p-53));
-        Term *lo = arg(call, 0), *hi = arg(call, 1);
-        if (pl_tag(lo) != INTEGER || pl_tag(hi) != INTEGER)
-            return pl_type(p, "integer", pl_tag(lo) != INTEGER ? lo : hi);
-        return cetta_random_between(state, pl_i64(lo), pl_i64(hi), &result) &&
-               unify(p, arg(call, 2), integer(p, result));
-    }
-    if (has(call, "read_file_to_string", 3))
-        return read_file(p, call);
-#ifdef PCRE2_CODE_UNIT_WIDTH
-    if (has(call, "re_replace", 4) && host_regex())
-        return replace(p, call);
-#endif
-    if (has(call, "get_time", 1)) {
-        double instant;
-        return cetta_wall_time(&instant) ? unify(p, arg(call, 0), real(p, instant))
-                                         : pl_error(p, "system_error", NULL, NULL);
-    }
-    if (has(call, "statistics", 2))
-        return statistics(p, arg(call, 0), arg(call, 1));
-    if (has(call, "stamp_date_time", 3))
-        return stamp(p, call);
-    if (has(call, "format_time", 3))
-        return format(p, call);
-    *found = false;
-    return false;
-}
+const PlSignature pl_host_operations[] = {
+    {"statistics", 2, PL_COMMAND, .holds = statistics},
+    {"$sha_hash", 3, PL_COMMAND, .holds = sha_hash},
+    {"$process_create", 3, PL_COMMAND, .holds = process_create},
+    {"$process_wait", 3, PL_PAUSES, .holds = process_wait},
+    {"$process_kill", 2, PL_COMMAND, .holds = process_kill},
+    {"$process_group_kill", 2, PL_COMMAND, .holds = process_kill, .variant = 1},
+    {"$is_process", 1, PL_COMMAND, .holds = is_process},
+    {"$process_id", 1, PL_COMMAND, .holds = process_id},
+    {"$re_replace", 4, PL_COMMAND, .holds = re_replace},
+    {"$random_state", 1, PL_COMMAND, .holds = random_state},
+    {"$set_random_state", 1, PL_COMMAND, .holds = set_random_state},
+    {"$new_random_state", 0, PL_COMMAND, .holds = new_random_state},
+    {0}};

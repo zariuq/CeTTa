@@ -110,7 +110,7 @@ static tr_term drawn_new(uint32_t size, uint32_t binders, bool scheme, uint32_t 
   }
   uint32_t count = 1 + draw(3);
   for (uint32_t i = 0; i < count; ++i) parts[i] = drawn(size / 2, binders, scheme, variable);
-  static const char *const names[] = {"f", "g", ","};
+  static const char *const names[] = {"f", "g", TR_TUPLE};
   return operation(names[draw(3)], count, parts);
 }
 

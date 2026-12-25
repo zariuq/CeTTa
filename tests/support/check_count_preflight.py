@@ -84,8 +84,9 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--rust-he", type=Path, help="also run generated comparisons against Rust HE")
     args = parser.parse_args()
+    args.binary = args.binary.resolve()
     if args.rust_he:
-        compare_he(args.binary.resolve(), args.rust_he.resolve())
+        compare_he(args.binary, args.rust_he.resolve())
     checks = 0
     for profile in ("he", "he --profile he-dtt", "petta"):
         he = profile.startswith("he")
@@ -137,14 +138,24 @@ def main():
                 checks += 2
             src = SETUP + "!(let $xs (get-more (emit arg)) (size-atom $xs))\n"
             src += "!(collapse (match &self (event $x) $x))\n"
+            # Both ways of counting spend alike: with too little fuel nothing is
+            # printed, and from the first that suffices on the whole answer.
+            least = None
             for fuel in (*range(1, 65), 128, 256):
                 x = run(args.binary, profile, src, False, fuel)
                 y = run(args.binary, profile, src, True, fuel)
-                expected = ((1, [], "error: observation incomplete: fuel-exhausted\n")
-                            if fuel < 46 else (0, ["[2]", "[(arg recv)]"], ""))
+                if least is None and x[0] == 0:
+                    least = fuel
+                expected = ((0, ["[2]", "[(arg recv)]"], "") if least else
+                            (1, [], "error: observation incomplete: fuel-exhausted\n"))
                 if not x == y == expected:
                     raise AssertionError((profile, fuel, x, y, expected))
                 checks += 1
+            # Each of the first expression's eleven calls (three lets, two
+            # add-atoms, get-more, emit, collapse, match, receiver, size-atom)
+            # costs a step or more, and all together no more than they do now.
+            if not 11 <= least <= 41:
+                raise AssertionError((profile, "least fuel", least))
     print(f"PASS: {checks} counted match checks preserve strict inputs, effects and duplicate calls")
 
 

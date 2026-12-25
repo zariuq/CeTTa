@@ -246,7 +246,8 @@ def check_nesting(td):
         # Relay opens no file: the command gives it the document.
         for dialect, name, *given in ("petta", f'"{path}"'), ("he", f'"{path}"'), (
                 "relay", "&export", "--relay-input", "export", path):
-            out = run_program(dialect, program, f"!(import! &self lib_lean)\n!(lean:check-file {name} open)\n", *given)
+            library = "!(import-as! &self lib_lean lean)" if dialect == "relay" else "!(import! &self lib_lean)"
+            out = run_program(dialect, program, f"{library}\n!(lean:check-file {name} open)\n", *given)
             assert answer in out, (dialect, proof, out)
     print("PASS a proof may nest as deeply in a program as on the command line")
 

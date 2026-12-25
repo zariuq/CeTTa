@@ -23,7 +23,7 @@ def fixture(row, reverse):
     if reverse:
         definitions.reverse()
     source = f"""
-    !(import! &self relay_equations)
+    !(import-as! &self equations eqs)
     !(bind! &clauses (quote (Source
        (Record (: rec.mix (Pi n Nat (Pi a Nat Nat))))
        {' '.join(definitions)})))

@@ -1,4 +1,6 @@
-!(import! &self relay_readiness)
+!(import! &self level)
+!(import! &self inspect)
+!(import! &self effects (AskFor Choose Fail Program Return))
 
 ; A bit is an observation at a particular instrument.
 (: ReadingBit (Inductive 0 (Pi q Nat (Sort 0))

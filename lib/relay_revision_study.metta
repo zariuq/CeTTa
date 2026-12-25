@@ -1,4 +1,15 @@
-!(import! &self relay_report)
+!(import! &self report)
+!(import! &self report (Candidate candidate Certification certified Covers
+                        lookupModel Model outside))
+!(import! &self direction (Left Right))
+!(import! &self lists (append cons List nil))
+!(import! &self level)
+!(import! &self family-equations (tel:bind tel:cut tel:forall tel:fresh))
+!(import! &self inspect)
+!(import! &self effects (AskFor Choose Fail Program Return))
+!(import! &self diagnose)
+!(import! &self diagnose (bright dark dim Investigation lit ProfileBit
+                          pushBit ReadingBit unlisted))
 
 ; Use a binder for the replacement table. Each Free occurrence
 ; projects its own row and column; equal old values do not impose

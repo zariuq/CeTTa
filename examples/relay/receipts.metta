@@ -1,4 +1,4 @@
-!(import! &self relay_receipts)
+!(import-as! &self receipts proof)
 !(bind! &rules (proof:admit))
 !(bind! &x (quote (Refl (succ zero))))
 !(bind! &target (quote (Id Nat

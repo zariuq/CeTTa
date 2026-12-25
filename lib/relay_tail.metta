@@ -2,8 +2,9 @@
 ; the repeated state-pair interval [start,end), and, for disagreement,
 ; one mismatching head INSIDE the interval. The states are closed,
 ; normalized machines. A neutral Boolean does not decide a comparison.
-!(import! &self relay_perspectives)
-!(import! &self relay_stream)
+!(import! &self stream)
+!(import! &self stream (Stream))
+!(import-as! &self evidence ev)
 
 (= (set:eventually $p $q $budget)
     (if (set:nat $budget)

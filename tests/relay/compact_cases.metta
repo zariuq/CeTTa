@@ -1,5 +1,5 @@
 ; Closed questions shared by the runtime and a separate proof receiver.
-!(import! &self relay_descriptions)
+!(import! &self compact)
 
 (= (compact:cases)
    (let* (($z EmptySet)

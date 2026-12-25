@@ -1,4 +1,3 @@
-!(import! &self relay_formation)
 ; These builders return a term and its requested type for inspection.
 ; A Has pair is a question, not a way to introduce an axiom.
 (= (path:checked $term $T)

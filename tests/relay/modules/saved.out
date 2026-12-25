@@ -1,0 +1,5 @@
+[(Outcomes (same True) (other False))]
+[(Outcomes (same True) (other False))]
+[(Outcomes (same True) (other False))]
+[(Page ((couple 2 (box 1)) (couple 3 (box 2))) complete)]
+[(Page ((opened 1) (opened 2)) complete)]

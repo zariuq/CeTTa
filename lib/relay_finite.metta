@@ -1,4 +1,6 @@
-!(import! &self relay_model)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import-as! &self clause-check check)
 
 ; Number every table exactly once. A constant consumes one base-n
 ; digit. A predicate of arity k consumes n^k binary digits.

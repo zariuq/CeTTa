@@ -1,6 +1,7 @@
 ; Keep alternatives symbolic until the owner examines the live replies.
-!(import! &self relay_live_paths)
-!(import! &self "second_opinion.metta")
+!(import! &self live)
+!(import! &self policy (pass veto))
+!(include "second_opinion.metta")
 
 (= (choices-now $offers)
    (sort-atom (map-atom (cdr-atom $offers) $ticket (preview $ticket))))

@@ -70,7 +70,7 @@
     (infer AB --- (prove ("a") ("b")))) ""))
 (= (prover $operation)
    (case (perform (get-state &prover) $operation) (((Error $form $message) refused) ($answer $answer))))
-!(let $answer (prover (ask t ("prove" ("a")))) (compared $answer (asked answered (terms t 1 "b" (app "," 1)) (2))))
+!(let $answer (prover (ask t ("prove" ("a")))) (compared $answer (asked answered (terms t 1 "b" (app "@tuple" 1)) (2))))
 !(let $answer (prover (ask t (prove ("a") ("b")))) (compared $answer (asked answered (terms t 3))))
 !(let $answer (prover (ask t ("prove" ("b")))) (compared $answer (asked refused (terms t 3))))
 !(let $answer (prover (ask t ("proves" ("a")))) (compared $answer refused))
@@ -99,31 +99,31 @@
 
 ; ---- Tables of terms
 
-!(answers (terms t 1 ((name 0) (app "," "P") (app "," "p" 1) (abstract 1 3) (app "," "all" 4)))
+!(answers (terms t 1 ((name 0) (app "@tuple" "P") (app "@tuple" "p" 1) (abstract 1 3) (app "@tuple" "all" 4)))
    (terms t 6))
 ; the first number is the next one, a new table can begin anywhere
-!(answers (terms t 5 ((app "," "a"))) refused)
-!(answers (terms t 7 ((app "," "a"))) refused)
-!(answers (terms t 6 ((app "," "a"))) (terms t 7))
-!(answers (terms far 1000 ((app "," "a") (app "," "p" 1000))) (terms far 1002))
+!(answers (terms t 5 ((app "@tuple" "a"))) refused)
+!(answers (terms t 7 ((app "@tuple" "a"))) refused)
+!(answers (terms t 6 ((app "@tuple" "a"))) (terms t 7))
+!(answers (terms far 1000 ((app "@tuple" "a") (app "@tuple" "p" 1000))) (terms far 1002))
 ; parts in place, and entries of another table
-!(answers (terms t 7 ((app "," "imp" (app "," "p" (app "," "s" 6)) (of far 1001)))) (terms t 8))
+!(answers (terms t 7 ((app "@tuple" "imp" (app "@tuple" "p" (app "@tuple" "s" 6)) (of far 1001)))) (terms t 8))
 ; also of the table that the same call begins, and of no later entry
-!(answers (terms begun 1 ((app "," "a") (app "," "p" (of begun 1)))) (terms begun 3))
-!(answers (terms begins 1 ((app "," "p" (of begins 1)) (app "," "a"))) refused)
-!(answers (terms begins 1 ((app "," "a") (app "," "p" (of begins 2)))) refused)
-!(answers (terms begins 1 ((app "," "a") (app "," "p" (of begins 1)))) (terms begins 3))
+!(answers (terms begun 1 ((app "@tuple" "a") (app "@tuple" "p" (of begun 1)))) (terms begun 3))
+!(answers (terms begins 1 ((app "@tuple" "p" (of begins 1)) (app "@tuple" "a"))) refused)
+!(answers (terms begins 1 ((app "@tuple" "a") (app "@tuple" "p" (of begins 2)))) refused)
+!(answers (terms begins 1 ((app "@tuple" "a") (app "@tuple" "p" (of begins 1)))) (terms begins 3))
 ; an entry is written before it is used, in this table and in another one
-!(answers (terms t 8 ((app "," "p" 8))) refused)
-!(answers (terms t 8 ((app "," "p" (of far 1002)))) refused)
-!(answers (terms t 8 ((app "," "p" (of nowhere 1)))) refused)
-!(answers (terms t 8 ((app "," "p" (of far 1000.0)))) refused)
-!(answers (terms t 8 ((app "," "p" -1))) refused)
+!(answers (terms t 8 ((app "@tuple" "p" 8))) refused)
+!(answers (terms t 8 ((app "@tuple" "p" (of far 1002)))) refused)
+!(answers (terms t 8 ((app "@tuple" "p" (of nowhere 1)))) refused)
+!(answers (terms t 8 ((app "@tuple" "p" (of far 1000.0)))) refused)
+!(answers (terms t 8 ((app "@tuple" "p" -1))) refused)
 ; all entries or none: the first one of these is right
-!(answers (terms t 8 ((app "," "s" 6) (app "," "p" 77))) refused)
-!(answers (terms t 8 ((app "," "s" 6))) (terms t 9))
+!(answers (terms t 8 ((app "@tuple" "s" 6) (app "@tuple" "p" 77))) refused)
+!(answers (terms t 8 ((app "@tuple" "s" 6))) (terms t 9))
 ; the body of an abstraction at a closed term: entry 4 is (x. ("p" x)), entry 9 is ("p" ("a"))
-!(answers (terms t 9 ((at 4 6) (at (abstract 1 (app "," "imp" 3 (app "," "all" (lam (app "," "p" 1))))) (app "," "s" 6)))) (terms t 11))
+!(answers (terms t 9 ((at 4 6) (at (abstract 1 (app "@tuple" "imp" 3 (app "@tuple" "all" (lam (app "@tuple" "p" 1))))) (app "@tuple" "s" 6)))) (terms t 11))
 !(answers (prove (ok (of t 9)) (derivation (inference (sequent 0 (arguments ("p" ("a"))) (context)) 0))) (proof checked))
 !(answers (prove (ok (of t 9)) (derivation (inference (sequent 0 (arguments ("p" ("s" ("a")))) (context)) 0))) (proof invalid))
 !(answers (given at-s (ok (of t 10))) (given at-s))
@@ -131,8 +131,8 @@
 ; what is written says the same when it is read again, also a binder that nothing uses
 !(answers (given at-s-again (ok ("imp" ("p" ("s" ("a"))) ("all" (lam ("p" ("s" ("a")))))))) (given at-s-again))
 !(answers (prove (ok (of t 10)) (derivation (inference (sequent 0 (arguments (of t 10)) (context)) (line at-s-again)))) (proof checked))
-!(answers (given below (ok (app "," "all" (lam 1)))) refused)
-!(answers (terms below 1 ((app "," "all" (lam (app "," "imp" (app "," "p" (bound 0)) (app "," "all" (lam (app "," "p" (bound 1))))))))) (terms below 2))
+!(answers (given below (ok (app "@tuple" "all" (lam 1)))) refused)
+!(answers (terms below 1 ((app "@tuple" "all" (lam (app "@tuple" "imp" (app "@tuple" "p" (bound 0)) (app "@tuple" "all" (lam (app "@tuple" "p" (bound 1))))))))) (terms below 2))
 !(answers (given below (ok (of below 1))) (given below))
 !(answers (line below) (line below (sequent (context) (ok ("all" (lam ("imp" ("p" ^0) ("all" (lam ("p" ^1))))))))))
 !(answers (prove (ok ("all" (y. ("imp" ("p" y) ("all" (lam ("p" y))))))) (derivation (inference (sequent 0 (arguments (of below 1)) (context)) (line below))))
@@ -312,9 +312,9 @@
 
 ; ---- The text of somebody else
 
-!(answers (submit theirs () "(terms theirs 1 (app \",\" \"a\") (app \",\" \"p\" 1))") (terms theirs 3))
-!(answers (submit theirs () "(terms theirs 1 (app \",\" \"a\") (app \",\" \"p\" 1))") refused)
-!(answers (submit theirs () "(terms t 9 (app \",\" \"a\"))") refused)
+!(answers (submit theirs () "(terms theirs 1 (app \"@tuple\" \"a\") (app \"@tuple\" \"p\" 1))") (terms theirs 3))
+!(answers (submit theirs () "(terms theirs 1 (app \"@tuple\" \"a\") (app \"@tuple\" \"p\" 1))") refused)
+!(answers (submit theirs () "(terms t 9 (app \"@tuple\" \"a\"))") refused)
 !(answers (submit theirs () "(lemma (theirs 1) (derivation (inference (sequent 0 (arguments (of theirs 2)) (context)) 0)))") (lemma (theirs 1) checked))
 !(answers (submit theirs () "(lemma (axiom 1) (derivation (inference (sequent 0 (arguments (of theirs 2)) (context)) 0)))") refused)
 ; a derivation is a proof of what the caller asks for, and of nothing else
@@ -327,13 +327,13 @@
 !(answers (submit theirs () "(query (ok (\"p\" (\"a\"))))") refused)
 !(answers (submit theirs () "(infer A --- (ok (\"absurd\")))") refused)
 !(answers (submit theirs () "(lemma (theirs 2) (derivation (inference (sequent 0 (arguments (of theirs 2)) (context)) 0))) (given (theirs 3) (ok (\"absurd\")))") refused)
-!(answers (submit theirs () "(terms theirs 3 (app \",\" \"s\" 1)) (terms theirs 4 (app \",\" \"s\" 1))") refused)
+!(answers (submit theirs () "(terms theirs 3 (app \"@tuple\" \"s\" 1)) (terms theirs 4 (app \"@tuple\" \"s\" 1))") refused)
 !(answers (submit theirs () "") refused)
 !(answers (submit theirs () "(lemma (theirs 2) (derivation (inference (sequent 0 (arguments (of theirs 2)) (context)) 0))") refused)
 !(answers (line (theirs 2)) (line (theirs 2) none))
 !(answers (line (theirs 3)) (line (theirs 3) none))
 ; the wrong texts have added nothing
-!(answers (submit theirs () "(terms theirs 3 (app \",\" \"s\" 1))") (terms theirs 4))
+!(answers (submit theirs () "(terms theirs 3 (app \"@tuple\" \"s\" 1))") (terms theirs 4))
 
 ; ---- Questions and the store
 
@@ -382,17 +382,17 @@
     (admit claim (read (claim $x)) (known $x) --- (seen $x))))
 
 !(change-state! &session (let $program (application) (tcalc:open $program "")))
-!(answers (terms t 1 ((app "," "a") (app "," "f") (app "," "app" 2 1) (app "," "o") (app "," "app" 1 1))) (terms t 6))
+!(answers (terms t 1 ((app "@tuple" "a") (app "@tuple" "f") (app "@tuple" "app" 2 1) (app "@tuple" "o") (app "@tuple" "app" 1 1))) (terms t 6))
 ; an answer has a part for each output that is left open: a number of the table that the question names,
 ; or an entry of another table that shows the same value
 !(answers (ask t (type (of t 3))) (asked answered (terms t 6) (4)))
 !(answers (ask v (type (of t 3))) (asked answered (terms v 1) ((of t 4))))
 ; what no entry shows becomes an entry, after its parts
-!(answers (ask v (type ("f"))) (asked answered (terms v 1 "to" (app "," 1 (of t 4) (of t 4))) (2)))
+!(answers (ask v (type ("f"))) (asked answered (terms v 1 "to" (app "@tuple" 1 (of t 4) (of t 4))) (2)))
 !(answers (ask v (type ("f"))) (asked answered (terms v 3) (2)))
 !(answers (ask t (type ("f"))) (asked answered (terms t 6) ((of v 2))))
-!(answers (terms v 3 ((app "," "to" 2 2))) (terms v 4))
-!(answers (terms v 3 ((app "," "to" 2 2))) refused)
+!(answers (terms v 3 ((app "@tuple" "to" 2 2))) (terms v 4))
+!(answers (terms v 3 ((app "@tuple" "to" 2 2))) refused)
 ; with all arguments there is only the verdict, and nothing new in the table
 !(answers (ask v (type (of t 3) (of t 4))) (asked answered (terms v 4)))
 !(answers (ask v (type (of t 3) (of v 2))) (asked refused (terms v 4)))
@@ -408,13 +408,13 @@
 !(answers (ask v (sequent (context (binding @0 ("Term")) (given (declared @0 (of t 4)))) (type ("app" @0 ("a"))))) (asked refused (terms v 4)))
 !(answers (ask v (sequent (context (binding @0 ("Term"))) (type @0))) (asked refused (terms v 4)))
 !(answers (ask v (sequent (context (binding @7 ("Term"))) (part ("app" ("app" @7 ("a")) @7))))
-   (asked answered (terms v 4 "app" (name 7) (app "," 4 5 (of t 1))) (6) (5)))
+   (asked answered (terms v 4 "app" (name 7) (app "@tuple" 4 5 (of t 1))) (6) (5)))
 ; the entry (name 7) is the name, and no term without names has it
 !(answers (given named (declared (of v 5) (of t 4))) refused)
 !(answers (ask v (declared (of v 5))) refused)
 ; a binder in an answer
 !(answers (ask v (part ("app" ("a") ("fun" ("o") (x. ("app" ("f") x))))))
-   (asked answered (terms v 7 "fun" (bound 0) (app "," 4 (of t 2) 8) (lam 9) (app "," 7 (of t 4) 10)) ((of t 1)) (11)))
+   (asked answered (terms v 7 "fun" (bound 0) (app "@tuple" 4 (of t 2) 8) (lam 9) (app "@tuple" 7 (of t 4) 10)) ((of t 1)) (11)))
 !(answers (ask v (type (of v 11))) (asked answered (terms v 12) (2)))
 !(answers (ask v (type (of v 10))) refused)
 !(answers (ask v (type (of v 9))) refused)
@@ -478,7 +478,7 @@
 !(answers (prove (declared ("once" ("f")) ("o")) (derivation (inference (sequent 0 (arguments ("a")) (arguments ("o")) (context)) 0)
                                                    (inference (sequent 0 (arguments ("once" ("f"))) (arguments ("o")) (context)) (line (said "once" 1) ("f")) (parents 1)))) (proof invalid))
 ; entries are terms, sorts or the whole type of the constructor
-!(answers (terms v 13 ((app "," "Term") (name 0) (app "result" 13) (abstract 14 15) (app "Pi" 13 16))) (terms v 18))
+!(answers (terms v 13 ((app "@tuple" "Term") (name 0) (app "result" 13) (abstract 14 15) (app "Pi" 13 16))) (terms v 18))
 !(answers (extend (telescope "third" (of v 17)) ((sequent (context (binding (of v 14) (of v 13))) (declared ("third" (of v 14)) (of t 4))))) (extended "third"))
 !(answers (ask v (type ("third" ("a")))) (asked answered (terms v 18) ((of t 4))))
 ; a statement is about this constructor, whatever the values of its names are
@@ -538,7 +538,7 @@
 ; ---- Entries that are given back
 
 !(change-state! &session (let $program (application) (tcalc:open $program "")))
-!(answers (terms t 1 ((app "," "a") (app "," "f") (app "," "app" 2 1) (app "," "o") (app "," "to" 4 4) (app "," "o"))) (terms t 7))
+!(answers (terms t 1 ((app "@tuple" "a") (app "@tuple" "f") (app "@tuple" "app" 2 1) (app "@tuple" "o") (app "@tuple" "to" 4 4) (app "@tuple" "o"))) (terms t 7))
 !(answers (given apart (known (of t 3))) (given apart))
 !(answers (ask v (type (of t 1))) (asked answered (terms v 1) ((of t 4))))
 !(answers (release t (2 4)) (released t))
@@ -547,15 +547,15 @@
 !(answers (ask v (type (of t 3))) (asked answered (terms v 1) ((of t 6))))
 !(answers (ask v (type ("f"))) (asked answered (terms v 1) ((of t 5))))
 !(answers (release t (6)) (released t))
-!(answers (ask v (type (of t 1))) (asked answered (terms v 1 "o" (app "," 1)) (2)))
+!(answers (ask v (type (of t 1))) (asked answered (terms v 1 "o" (app "@tuple" 1)) (2)))
 ; what was made with an entry stays
 !(answers (ask v (type ("f") (of t 5))) (asked answered (terms v 3)))
 !(answers (line apart) (line apart (sequent (context) (known ("app" ("f") ("a"))))))
 !(answers (ask v (known (of t 3))) (asked answered (terms v 3)))
 ; its number stands for nothing, wherever it is written
-!(answers (terms t 7 ((app "," "to" 4 4))) refused)
-!(answers (terms t 7 ((app "," "app" (app "," "app" 2 1) 1))) refused)
-!(answers (terms v 3 ((app "," "to" (of t 6) 2))) refused)
+!(answers (terms t 7 ((app "@tuple" "to" 4 4))) refused)
+!(answers (terms t 7 ((app "@tuple" "app" (app "@tuple" "app" 2 1) 1))) refused)
+!(answers (terms v 3 ((app "@tuple" "to" (of t 6) 2))) refused)
 !(answers (given other (known (of t 2))) refused)
 !(answers (given other (sequent (context (given (known (of t 2)))) (known (of t 3)))) refused)
 !(answers (ask v (type (of t 1) (of t 4))) refused)
@@ -563,8 +563,8 @@
 !(answers (prove (declared ("f") (of t 5)) (derivation (inference (sequent 0 (arguments (of t 2)) (arguments (of t 5)) (context)) 1))) refused)
 !(answers (prove (declared ("f") (of t 5)) (derivation (inference (sequent 0 (arguments ("f")) (arguments (of t 5)) (context)) 1))) (proof checked))
 ; no other entry gets it, and the term can be written again
-!(answers (terms t 2 ((app "," "f"))) refused)
-!(answers (terms t 7 ((app "," "f") (app "," "app" 7 1))) (terms t 9))
+!(answers (terms t 2 ((app "@tuple" "f"))) refused)
+!(answers (terms t 7 ((app "@tuple" "f") (app "@tuple" "app" 7 1))) (terms t 9))
 !(answers (ask v (known (of t 8))) (asked answered (terms v 3)))
 ; all of these or none
 !(answers (release t (7 2)) refused)
@@ -575,20 +575,20 @@
 !(answers (release t (7 f)) refused)
 !(answers (release t 7) refused)
 !(answers (release nowhere (7)) refused)
-!(answers (terms t 9 ((app "," "app" 7 8))) (terms t 10))
+!(answers (terms t 9 ((app "@tuple" "app" 7 8))) (terms t 10))
 !(answers (release t ()) (released t))
 ; a table as a whole; the next entry has the next number
 !(answers (release t (7 9 1 3 5 8)) (released t))
 !(answers (release t (1)) refused)
-!(answers (terms t 1 ((app "," "a"))) refused)
-!(answers (terms t 10 ((app "," "a"))) (terms t 11))
-!(answers (terms t 11 ((app "," "app" 9 10))) refused)
+!(answers (terms t 1 ((app "@tuple" "a"))) refused)
+!(answers (terms t 10 ((app "@tuple" "a"))) (terms t 11))
+!(answers (terms t 11 ((app "@tuple" "app" 9 10))) refused)
 !(answers (ask v (type (of t 10))) (asked answered (terms v 3) (2)))
 !(answers (command (query (known (of t 8)))) refused)
 !(answers (command (query (known ("app" ("f") ("a"))))) ((answer known arguments (evidence 1)) (evidence 1 apart (parents)) (queried known answered)))
 ; the text of somebody else gives nothing back
 !(answers (submit t (known ("a")) "(release t 10)") refused)
-!(answers (submit t (known ("a")) "(terms t 11 (app \",\" \"app\" 10 10))") (terms t 12))
+!(answers (submit t (known ("a")) "(terms t 11 (app \"@tuple\" \"app\" 10 10))") (terms t 12))
 
 ; ---- What a document claims is asked first, and only what is answered is published
 
@@ -808,7 +808,7 @@
 !(answers (given plain (sequent (context (given (sequent (context) (ok ("absurd"))))) (ok ("p" ("a"))))) (given plain))
 !(answers (line plain) (line plain (sequent (context (given (ok ("absurd")))) (ok ("p" ("a"))))))
 ; in a derivation by numbers, and with other numbers for the names
-!(answers (lemma numbered (derivation (terms (name 5) "P" "a" "p" (app "," 4 1) (app "," 2) (app "," 3) (app "," 4 7))
+!(answers (lemma numbered (derivation (terms (name 5) "P" "a" "p" (app "@tuple" 4 1) (app "@tuple" 2) (app "@tuple" 3) (app "@tuple" 4 7))
       (contexts (context 0 (hypothesis 0 0 (arguments 5) (context (binding 1 6)))))
       (inference (sequent 0 (arguments 8) 1) (hypothesis 1 7)))) (lemma numbered checked))
 !(answers (line numbered) (line numbered (sequent (context (given (sequent (context (binding @0 "P")) (ok ("p" @0))))) (ok ("p" ("a"))))))
@@ -887,7 +887,7 @@
     (infer 0-known (($x ("Term"))) (read (seen $x)) --- (known $x))))
 
 !(change-state! &session (let $program (learning) (tcalc:open $program "")))
-!(answers (fire t (learn ("a") ("o"))) (fired published (terms t 1 "a" (app "," 1) (app "seen" 2)) 3))
+!(answers (fire t (learn ("a") ("o"))) (fired published (terms t 1 "a" (app "@tuple" 1) (app "seen" 2)) 3))
 !(answers (fire t (learn ("a") ("a"))) refused)
 !(answers (fire t (learn ("o") ("o"))) refused)
 !(answers (fire t (learn ("a" ("a")) ("o"))) refused)
@@ -896,7 +896,7 @@
 !(answers (ask t (known ("a"))) (asked answered (terms t 4)))
 !(answers (ask t (known ("b"))) (asked refused (terms t 4)))
 ; nothing is said about the arguments of a command without sorts
-!(answers (fire t (note ("a" ("a")))) (fired published (terms t 4 (app "," 1 2) (app "noted" 4)) 5))
+!(answers (fire t (note ("a" ("a")))) (fired published (terms t 4 (app "@tuple" 1 2) (app "noted" 4)) 5))
 ; a command is a judgment without outputs and with the arguments of its request
 (= (opened $mode)
    (case (tcalc:open ((budget 100) $mode (admit learned (read (learn $x)) --- (seen $x))) "")
@@ -966,8 +966,8 @@
 
 !(change-state! &session (let $program (logic) (tcalc:open $program "")))
 !(answers (line every) (line every none))
-!(answers (terms t 1 ((app "," "a"))) (terms t 2))
-!(answers (terms t 2 ((app "," "p" (of far 1000)))) refused)
+!(answers (terms t 1 ((app "@tuple" "a"))) (terms t 2))
+!(answers (terms t 2 ((app "@tuple" "p" (of far 1000)))) refused)
 
 ; ---- New sorts
 
@@ -1007,7 +1007,7 @@
 !(answers (extend (telescope "d" (Pi (Arrow ("T") ("T")) (f. (result ("T"))))) ()) refused)
 !(change-state! &session (let $program (logic) (tcalc:open $program "")))
 !(answers (extend (telescope "d" (Pi (Arrow ("P") ("P")) (f. (result ("P"))))) ()) (extended "d"))
-!(answers (terms t 1 ((app "," "a"))) (terms t 2))
+!(answers (terms t 1 ((app "@tuple" "a"))) (terms t 2))
 !(answers (ask t (ok ("p" ("d" (x. ("s" x)))))) (asked answered (terms t 2)))
 !(answers (ask t (ok ("p" ("d" (x. ("p" x)))))) refused)
 !(answers (extend (telescope "e" (Pi (Arrow ("P") ("U")) (f. (result ("P"))))) ()) refused)

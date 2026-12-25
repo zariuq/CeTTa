@@ -5,8 +5,10 @@
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <string.h>
 #include <pthread.h>
 #include "scalar_trie.h"
+#include "text_places.h"
 
 typedef uint32_t SymbolId;
 
@@ -128,6 +130,14 @@ static inline SymbolSpelling symbol_spelling(
     spelling.bytes = entry->bytes ? entry->bytes : "";
     spelling.len = entry->len;
     return spelling;
+}
+
+/* The same as a text to find positions in. */
+static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
+    SymbolSpelling spelling = symbol_spelling(st, id);
+    return (CettaText){spelling.bytes, spelling.len,
+                       spelling.len < CETTA_TEXT_LONG
+                           ? NULL : cetta_text_places(spelling.bytes, spelling.len)};
 }
 
 #define CETTA_BUILTIN_SYMBOLS(X) \
@@ -1088,7 +1098,18 @@ void *symbol_canonical_atom(const SymbolTable *st, SymbolId id);
  * the published atom, which is `atom` only when it won; NULL for an id the
  * table does not hold.  The table frees the published atom. */
 void *symbol_publish_canonical_atom(SymbolTable *st, SymbolId id, void *atom);
-bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text);
+/* Whether text is the symbol's spelling. Inline, so that the length of a
+ * literal is a constant and most comparisons end at the length. */
+static inline bool symbol_eq_cstr(const SymbolTable *st, SymbolId id, const char *text) {
+    if (!text || !st || id == SYMBOL_ID_NONE || !st->entry_chunks ||
+        id >= atomic_load_explicit(&st->entry_len, memory_order_acquire))
+        return false;
+    const SymbolEntry *chunk = st->entry_chunks[id >> SYMBOL_ENTRY_CHUNK_BITS];
+    if (!chunk) return false;
+    const SymbolEntry *entry = &chunk[id & SYMBOL_ENTRY_CHUNK_MASK];
+    size_t len = strlen(text);
+    return entry->len == len && memcmp(entry->bytes, text, len) == 0;
+}
 
 #include "native_memory.h"
 #endif /* CETTA_SYMBOL_H */

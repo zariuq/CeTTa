@@ -1,8 +1,11 @@
 ; Explicit conclusions for each part of the mathematical presentation.
 ; These are checked as written, not inferred by the program under test.
-!(import! &self relay_ambient_proofs)
-!(import! &self relay_synthesis)
-!(import! &self relay_count_law)
+!(import! &self theory)
+!(import! &self set)
+!(import! &self set (hotg:power-claim identity:walk))
+!(import! &self count-law (repeat-count repeat-law))
+!(import! &self watch)
+!(import! &self relay (reverse))
 
 (= (cases Shared)
    (let* (($z EmptySet) ($zz (PairSet $z $z)) ($eq (Same $z $z))
@@ -184,7 +187,6 @@
         (computes (Unquote (CodeApp (quote (fn x Nat (succ x))) (quote zero)))
                   (App (Unquote (quote (fn x Nat (succ x)))) (Unquote (quote zero))) Nat)))))
 
-!(import! &self relay_watch_price)
 
 (= (cases SimpleFunctions)
    (let* (($id (quote (fn n Nat n)))

@@ -34,8 +34,8 @@ def main():
          "scope->names = names;\n        scope->name_cap = cap;\n        VarId *ids = realloc(scope->name_ids, sizeof(*ids) * (size_t)cap);",
          "var_id_is_none(parser_var_scope_name_id(&scope, key)) && scope.name_cap == 0u && scope.name_len == 0u"),
         ("he-catalog-variable-sharing", "src/parser.c",
-         "if (scope->spellings[i] == spelling)\n            return scope->ids[i];",
-         "if (scope->spellings[i] == spelling)\n            return fresh_var_id();",
+         "if (scope->spellings[i] == spelling)\n                return scope->ids[i];",
+         "if (scope->spellings[i] == spelling)\n                return fresh_var_id();",
          "var_id_eq(arrow->expr.elems[1]->var_id, arrow->expr.elems[2]->var_id)"),
         ("prelude-refusal-fallback", "src/cetta_stdlib.c",
          "if (direct_error == ENOMEM || direct_error == EOVERFLOW ||\n            term_universe_last_error_code(s->native.universe) == TERM_UNIVERSE_ERROR_ALLOCATION_FAILED)",
@@ -66,8 +66,8 @@ def main():
          "if (arena_ready) arena_free(&table->arena);\n    (void)table->by_id;\n    (void)table->buckets;",
          "constructor failure retained owned storage"),
         ("startup-root-error", "src/embedding.c",
-         "int startup_error = rooted ? 0 : errno;", "int startup_error = 0;",
-         "cetta_embed_engine_new(&config, &engine) == CETTA_OUT_OF_MEMORY && !engine"),
+         "if (started && !rooted) startup_error = errno;", "if (started && !rooted) startup_error = 0;",
+         "refused == CETTA_OUT_OF_MEMORY && !engine"),
         ("session-root-rollback", "src/space.c",
          "int error = errno;\n    space_detach_from_universe(s);",
          "int error = errno;\n    (void)s;",
@@ -122,8 +122,9 @@ def main():
         ("native-close", "src/runtime_session.c",
          "cetta_native_handle_cleanup_all(&runtime->libraries);",
          "(void)runtime;", "atomic_load(&native_closes) == 1"),
-        ("active-close", "src/embedding.c", "if (!engine->active_entries) {",
-         "if (true) {", "atomic_load(&native_closes) == 0"),
+        ("active-close", "src/embedding.c",
+         "if (!engine->active_entries) {\n            EmbeddingScope scope;",
+         "if (true) {\n            EmbeddingScope scope;", "atomic_load(&native_closes) == 0"),
         ("worker-statistics-owner", "src/parallel_executor.c",
          "CettaRuntimeStatsOwner *previous_stats = cetta_runtime_stats_owner_exchange(executor->stats);",
          "CettaRuntimeStatsOwner *previous_stats = cetta_runtime_stats_owner_exchange(NULL);",
@@ -136,13 +137,9 @@ def main():
          "PETTA_PLAN_DYNAMIC_CALL, false);",
          "PETTA_PLAN_DYNAMIC_CALL, true);",
          "raised == CETTA_LANGUAGE_RAISED"),
-        ("named-control-admission", "src/petta_search_machine.c",
-         "return (!machine->host.native_named_arity && !machine->host.foreign_named_arity) ||",
-         "return true || (!machine->host.native_named_arity && !machine->host.foreign_named_arity) ||",
-         "cetta_embed_atom_kind(answer) == CETTA_ATOM_EXPRESSION"),
         ("space-exports", "src/embedding.c",
-         "query_open_locked(engine, source, variables, options, output)",
-         "query_open_locked(engine, source, NULL, options, output)",
+         "query_open_locked(engine, source, variables, options, false, output)",
+         "query_open_locked(engine, source, NULL, options, false, output)",
          "cetta_embed_atom_arity(assignments) == 1"),
         ("space-data", "src/embedding.c",
          "atom_expr2(&scratch, atom_symbol_id(&scratch, g_builtin_syms.quote), pattern->value)",
@@ -167,8 +164,8 @@ def main():
          "!cetta_foreign_provider_callable(head_atom);", "true;",
          "caught_count == 1u"),
         ("callback-data", "src/petta_search_machine.c",
-         "petta_push_unify(machine, value, choice->as.provider.expected, choice->barrier)",
-         "petta_push_solve(machine, value, choice->as.provider.expected, choice->barrier)",
+         "? PETTA_GOAL_SOLVE : PETTA_GOAL_NATIVE_RETURN,\n            .barrier = barrier, .first = packet.term, .second = target,\n            .third = packet.delayed,",
+         "? PETTA_GOAL_SOLVE : PETTA_GOAL_SOLVE,\n            .barrier = barrier, .first = packet.term, .second = target,\n            .third = packet.delayed,",
          "atoms_equal(data, argument)"),
         ("callback-affinity", "src/eval.c",
          "if (cetta_foreign_provider_thread_affine(atom))\n        return true;",
@@ -315,9 +312,13 @@ def main():
                     raise RuntimeError(f"{name}: missed intended assertion\n{result.stderr}")
                 print(f"PASS: {name} rejected at {discriminator}", flush=True)
                 continue
-            basename = Path(object_source).stem + "."
-            objects = [path for path in args.objects if not Path(path).name.startswith(basename)]
-            if len(objects) != len(args.objects) - 1:
+            # A source of another directory may have the same file name.
+            stem = str(Path(object_source).with_suffix("")) + "."
+            basename = Path(stem).name
+            replaced = [path for path in args.objects if path.startswith(stem)] or [
+                path for path in args.objects if Path(path).name.startswith(basename)]
+            objects = [path for path in args.objects if path not in replaced]
+            if len(replaced) != 1:
                 raise RuntimeError(f"{name}: expected exactly one replaced object")
             if name.startswith("he-catalog-"):
                 consumer = root / f"{name}-consumer.c"

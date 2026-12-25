@@ -415,6 +415,19 @@ static __attribute__((cold, noinline)) void he_canonical_publish_lifted(
     frame->lift_answers = true;
 }
 
+/* What a call's caller reads bindings through: the call and the types it was
+ * asked at (a delivery's owner's too). */
+static size_t he_canonical_call_roots(const HeCanonicalFrame *frame,
+    Atom **roots) {
+    size_t count = 0u;
+    roots[count++] = frame->atom;
+    if (frame->type)
+        roots[count++] = frame->type;
+    if (frame->live[2])
+        roots[count++] = frame->live[2];
+    return count;
+}
+
 static void he_canonical_publish_range(HeCanonicalFrame *frame,
     OutcomeSet *source, CettaCount first, CettaCount last, bool invocation) {
     if (__builtin_expect(frame->lift_answers, 0)) {
@@ -453,14 +466,9 @@ static void he_canonical_publish_range(HeCanonicalFrame *frame,
             !variant_instance_present(&out->variant) &&
             bindings_has_any_entries(&out->env)) {
             Atom *roots[5];
-            size_t root_count = 0u;
-            if (!closed)
-                roots[root_count++] = frame->atom;
+            size_t root_count = closed
+                ? 0u : he_canonical_call_roots(frame, roots);
             roots[root_count++] = value;
-            if (!closed && frame->type)
-                roots[root_count++] = frame->type;
-            if (!closed && frame->live[2])
-                roots[root_count++] = frame->live[2];
             if (out->delayed)
                 roots[root_count++] = out->delayed;
             Bindings env;
@@ -1266,11 +1274,10 @@ static inline __attribute__((always_inline)) void he_canonical_resume_bind(
         he_canonical_pop();
         return;
     }
-    if (frame->typed && !frame->type && bindings_logically_empty(&frame->env)) {
-        /* The public typed wrapper delegates to the ordinary bind operation. */
+    /* With neither a type nor bindings the public typed wrapper is the
+     * ordinary bind operation, in the same step. */
+    if (frame->typed && !frame->type && bindings_logically_empty(&frame->env))
         frame->typed = false;
-        return;
-    }
     if (frame->typed) {
         frame->atom = bindings_apply_if_vars(&frame->env, a, frame->atom);
         if (frame->type)
@@ -2086,6 +2093,28 @@ static void he_canonical_tail_push(HeCanonicalFrame *frame,
     }
 }
 
+/* An equation's body runs under what it, its call and their types can read.
+ * The caller's other bindings stay on the call's frame, whose publication
+ * adds them to each answer, and nothing reads the arguments' own any more:
+ * carried along, they would gather over every finished step of a recursion. */
+static bool he_canonical_body_environment(const HeCanonicalFrame *frame,
+    Atom *body, Atom *type, Bindings *env) {
+    if (!frame->preserve_bindings || !bindings_has_any_entries(env))
+        return true;
+    Atom *roots[5];
+    size_t count = he_canonical_call_roots(frame, roots);
+    roots[count++] = body;
+    if (type)
+        roots[count++] = type;
+    Bindings reached;
+    if (!bindings_project_reachable(env, roots, count, &reached)) {
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return false;
+    }
+    bindings_replace(env, &reached);
+    return true;
+}
+
 static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
     Arena *a = frame->arena;
     OutcomeSet *sink = he_relay_sink(frame, &frame->paths);
@@ -2265,7 +2294,9 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
             if (query_delayed_result_apply_single_tail(NULL, &context,
                     env, a, return_type, frame->preserve_bindings,
                     seed->atom, &seed->env, &seed->variant,
-                    &body, &type, &continuation))
+                    &body, &type, &continuation) &&
+                he_canonical_body_environment(frame, body, type,
+                    &continuation))
                 he_canonical_tail_push(frame, source, body, type,
                     &continuation, sink);
             bindings_free(&continuation);
@@ -2280,9 +2311,15 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         frame->preserve_bindings, sink);
     if (result) {
         result->answers_as_expression = frame->answers_as_expression;
-        for (CettaCount i = 0u; i < pending.len; i++)
-            if (!he_not_reducible(outcome_preview_atom(&pending.items[i])))
-                outcome_set_add_existing_move(&result->work, &pending.items[i]);
+        for (CettaCount i = 0u; i < pending.len; i++) {
+            Outcome *seed = &pending.items[i];
+            Atom *body = outcome_preview_atom(seed);
+            if (!he_not_reducible(body) &&
+                (variant_instance_present(&seed->variant) ||
+                 he_canonical_body_environment(frame, body, return_type,
+                     &seed->env)))
+                outcome_set_add_existing_move(&result->work, seed);
+        }
         result->phase = 2u;
     }
     outcome_set_free(&pending);

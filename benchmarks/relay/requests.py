@@ -17,7 +17,11 @@ from normalize import measure
 ROOT = Path(__file__).resolve().parents[2]
 
 DECLS = """
-!(import! &self relay_gates)
+!(import! &self lists (cons List nil))
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Return))
+!(import! &self policy (decide pass veto Vote))
+!(import! &self session (Access look spend))
 (: Choice (Inductive 0 (Sort 0)
      (Constructors (use-first Choice) (use-other Choice) (wait-here Choice) (send-away Choice))))
 (: keep-local (Definition (Pi x Choice Vote)
@@ -63,8 +67,7 @@ def client(n, mode, workload):
             facts.extend(f"(Reply desk {key} {v})" for v in ("pass", "veto"))
         program = f"(AskFor {q} (look Nat {key}) (fn v {program}))"
         proof = f"(fn v {proof})"
-    lib = "relay_outcomes" if mode == "outcome" else "relay_path_frontier"
-    prelude = late() if mode == "late" else f"!(import! &self {lib})"
+    prelude = late() if mode == "late" else f"!(import! &self {mode})"
     operation = "frontier" if mode == "late" else mode
     return f"""{prelude}
 {DECLS}
@@ -78,8 +81,15 @@ def client(n, mode, workload):
 """
 
 
-def evidence(binary, kind, depth, want):
-    text = client(depth, "frontier", kind).replace("relay_path_frontier", "relay_coverage")
+def answers(source):
+    """The two offers, after one () for each import and binding."""
+    return ("[()]\n" * (source.count("!(import") + source.count("!(bind!"))
+            + "[((Observed (Returned desk outcome use-first)) "
+              "(Observed (Returned desk outcome use-other)))]\n")
+
+
+def evidence(binary, kind, depth):
+    text = "!(import! &self cover)\n" + client(depth, "frontier", kind)
     send = text.split("!(bind! &w")[0] + "!(cover:build (math:freeze) &ss)"
     sent = subprocess.run([binary, "--lang", "relay", "--expr", send],
                           capture_output=True, check=True, text=True, timeout=60).stdout
@@ -97,7 +107,7 @@ def evidence(binary, kind, depth, want):
     # The producer's byte check is a determinism control. The semantic
     # tests run in a second process with declarations and a fixed goal.
     print(kind, depth, "article", len(article.encode()), "bytes", flush=True)
-    return {"build": (send, sent), "receive": (receive, want), "local": (local, want)}
+    return {"build": (send, sent), "receive": (receive, answers(receive)), "local": (local, answers(local))}
 
 
 def main():
@@ -109,15 +119,13 @@ def main():
     binary = args.binary.resolve(strict=True)
     print(binary.name, sha256(binary.read_bytes()).hexdigest())
     print("workload requests mode instructions peak_KiB")
-    want = ("[()]\n" * 5 + "[((Observed (Returned desk outcome use-first)) "
-            "(Observed (Returned desk outcome use-other)))]\n")
     for kind, depth in [("repeat", 1), ("repeat", 3), ("repeat", 7), ("repeat", 9),
                         ("independent", 4), ("independent", 6)]:
         if args.evidence:
-            jobs = evidence(binary, kind, depth, want)
+            jobs = evidence(binary, kind, depth)
         else:
-            jobs = {mode: (client(depth, mode, kind), "[()]\n" + want if mode == "late" else want)
-                    for mode in ("outcome", "late", "frontier")}
+            programs = {mode: client(depth, mode, kind) for mode in ("outcome", "late", "frontier")}
+            jobs = {mode: (text, answers(text)) for mode, text in programs.items()}
         samples = {mode: [] for mode in jobs}
         for rep in range(args.repeat):
             for mode in list(samples)[::1 if rep % 2 == 0 else -1]:

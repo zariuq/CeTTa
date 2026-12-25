@@ -1,6 +1,6 @@
 ; Typed incidence. An edge is a node that can occur at the end of
 ; another edge. A port's position is local to its source and role.
-!(import! &self relay)
+!(import! &self relay (answers))
 
 (= (graph:sort $g $type)
    (count (transform $g (absent (Kind $type)) (Kind $type))))

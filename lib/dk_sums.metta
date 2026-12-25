@@ -26,7 +26,7 @@
 ; The type of c is a product over T, and the unit has this T.
 (= (dk-sums:unit $m $name $unit $c)
    (if (== $unit nothing) (Unit ())
-       (let* (((app "," $_pi $t $_more) (checker:entry $c)) ($v (dk-session:term $m $unit () 0)))
+       (let* (((app "@tuple" $_pi $t $_more) (checker:entry $c)) ($v (dk-session:term $m $unit () 0)))
          (case (checker:ask-about (UnitOf $name) (checks $v (of t $t)))
            (((Yes ($u)) (Unit (unit $u))) ($stop $stop))))))
 (= (dk-sums:is-symbol $f) (case $f ((($name) (is-member $name (get-state &dk-session:sums))) ($_ false))))

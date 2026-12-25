@@ -1,7 +1,16 @@
 ; Compile the original experiment once, leaving the cells not reached
 ; under ANY of its strategies free in a checked dependent function.
-!(import! &self relay_revision_study)
-!(import! &self "diagnosis.metta")
+!(import! &self repair)
+!(import! &self repair (mask:declaration mask:prepare))
+!(import! &self lists (nil))
+!(import-as! &self mathematics math)
+!(import! &self policy (Vote))
+!(import! &self consult)
+!(import! &self adaptive)
+!(import! &self diagnose (bright dark))
+!(import! &self report)
+!(import! &self report (Finding))
+!(include "diagnosis.metta")
 !(bind! &law (mask:prepare &m &rows &source 2))
 !(let (Reusable $cells $h) &law $cells)
 !(let $d (mask:declaration &law stable) (add-atom &self $d))

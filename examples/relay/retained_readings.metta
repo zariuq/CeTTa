@@ -27,3 +27,18 @@
 !(work:revalidate &later)
 !(take &later 1)
 !(work:cancel &later)
+
+; Beside a library too. Neither the weather nor a road out of a town that
+; we have not reached changes what we have seen, so we walk on to the sea.
+!(import! &self relay)
+(road here mill)
+(road here lake)
+(road mill town)
+(= (reach $x) (amb $x (let $y (match &self (road $x $y) $y) (reach $y))))
+!(bind! &walk (search (reach here)))
+!(work:schedule &walk dfs)
+!(take &walk 3)
+!(add-atom &self (saw (rain (at noon)) lake))
+!(add-atom &self (road town sea))
+!(work:revalidate &walk)
+!(take &walk 9)

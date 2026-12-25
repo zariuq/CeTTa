@@ -694,6 +694,7 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
     cetta_native_handle_cleanup_all(ctx);
     cetta_tmetta_runtime_free(ctx->tmetta_runtime);
     ctx->tmetta_runtime = NULL;
+    cetta_relay_modules_free(ctx);
     eval_named_mutex_registry_free(ctx);
     ctx->top_module_space = NULL;
     ctx->top_module_registry = NULL;
@@ -1819,7 +1820,7 @@ static bool library_root_has_lib_dir(const char *root) {
            stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static bool library_resolve_exec_path(const char *argv0, char resolved[PATH_MAX]) {
+bool cetta_library_resolve_exec_path(const char *argv0, char *resolved) {
     const char *search = getenv("PATH");
     if (strchr(argv0, '/') || !search)
         return realpath(argv0, resolved) != NULL;
@@ -1853,7 +1854,7 @@ bool cetta_library_root_for_exec_path(const char *argv0,
     if (!output || output_size == 0u)
         return false;
     output[0] = '\0';
-    if (!argv0 || !*argv0 || !library_resolve_exec_path(argv0, resolved))
+    if (!argv0 || !*argv0 || !cetta_library_resolve_exec_path(argv0, resolved))
         return false;
     slash = strrchr(resolved, '/');
     if (!slash)
@@ -2340,12 +2341,9 @@ static void rollback_loaded_modules(CettaLibraryContext *ctx, uint32_t rollback_
     }
 }
 
-/* A default-profile failed initializer does not invalidate independently
- * completed children. Records are stable; only inventory pointers move. */
-static void rollback_one_loaded_module(CettaLibraryContext *ctx,
-                                       CettaLoadedModule *module) {
+static void forget_files_imported_into(CettaLibraryContext *ctx, const Space *space) {
     for (uint32_t i = 0u; i < ctx->imported_file_len;) {
-        if (ctx->imported_files[i].space != module->space) {
+        if (ctx->imported_files[i].space != space) {
             i++;
             continue;
         }
@@ -2353,6 +2351,13 @@ static void rollback_one_loaded_module(CettaLibraryContext *ctx,
         memmove(&ctx->imported_files[i], &ctx->imported_files[i + 1u],
                 (size_t)(ctx->imported_file_len - i) * sizeof(*ctx->imported_files));
     }
+}
+
+/* A default-profile failed initializer does not invalidate independently
+ * completed children. Records are stable; only inventory pointers move. */
+static void rollback_one_loaded_module(CettaLibraryContext *ctx,
+                                       CettaLoadedModule *module) {
+    forget_files_imported_into(ctx, module->space);
     for (uint32_t i = 0u; i < ctx->loaded_module_len; i++) {
         if (ctx->loaded_modules[i] != module)
             continue;
@@ -3021,8 +3026,8 @@ static pid_t library_spawn_captured(const char *name, char *argv[],
         free(env);
         return -1;
     }
-    pid_t pid = cetta_proc_start(program, argv, env, cwd, -1,
-                                 output[1], output[1], report[1]);
+    pid_t pid = cetta_proc_start(program, argv, env, cwd, -1, output[1],
+                                 output[1], report[1], CETTA_PROC_SAME_GROUP);
     free(env);
     close(output[1]);
     close(report[1]);
@@ -9069,6 +9074,15 @@ static bool cetta_library_petta_execute_listed_document_ids(
             atom_ids[index + 1] = library_module_capture_tokens(
                 ctx, work_space, eval_arena, persistent_arena, registry,
                 atom_ids[index + 1]);
+            Atom *unread = NULL;
+            atom_ids[index + 1] = cetta_relay_read_statement(
+                ctx, work_space->native.universe, eval_arena,
+                atom_ids[index + 1], true, &unread);
+            if (unread) {
+                if (failure_out) *failure_out = CETTA_PETTA_DOCUMENT_EVAL_FAILED;
+                if (detail_out) *detail_out = unread;
+                return false;
+            }
             cetta_petta_prepare_document_forms(
                 work_space, work_space->native.universe, atom_ids + index, 2);
             /* A directive's answer list claims there are no further
@@ -9233,6 +9247,15 @@ static bool cetta_library_petta_execute_listed_document_ids(
             atom_ids[block_index] = library_module_capture_tokens(
                 ctx, work_space, eval_arena, persistent_arena, registry,
                 atom_ids[block_index]);
+            Atom *unread = NULL;
+            atom_ids[block_index] = cetta_relay_read_statement(
+                ctx, work_space->native.universe, eval_arena,
+                atom_ids[block_index], false, &unread);
+            if (unread) {
+                if (failure_out) *failure_out = CETTA_PETTA_DOCUMENT_EVAL_FAILED;
+                if (detail_out) *detail_out = unread;
+                return false;
+            }
         }
         AtomId *code = cetta_petta_prepare_declarations(
             work_space, work_space->native.universe, atom_ids + index,
@@ -9862,9 +9885,18 @@ static int import_as_rename_order(const void *left, const void *right) {
     return a < b ? -1 : a > b;
 }
 
+/* Relay reads most built-in spellings of the other languages as names that
+ * a module may define. */
+static bool import_as_symbol_built_in(SymbolId sym) {
+    return symbol_id_is_builtin(sym) &&
+        (!eval_current_language_id ||
+         eval_current_language_id() != CETTA_LANGUAGE_RELAY ||
+         cetta_relay_operation_named(sym));
+}
+
 static bool import_as_symbol_renameable(SymbolId sym) {
     if (sym == SYMBOL_ID_NONE || sym == g_builtin_syms.self ||
-        symbol_id_is_builtin(sym) || space_theory_is_theory_head(sym))
+        import_as_symbol_built_in(sym) || space_theory_is_theory_head(sym))
         return false;
     const char *name = g_symbols ? symbol_bytes(g_symbols, sym) : NULL;
     if (!name || !name[0])
@@ -10225,6 +10257,16 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
                              Arena *eval_arena,
                              Arena *persistent_arena, Registry *registry,
                              int fuel, const CettaModuleSource *source,
+                             ResultSet *last_results, Atom **error_out);
+static bool library_link_he_module(Space *importer, Space *module,
+                                   Arena *eval_arena, Atom **error_out);
+#include "relay_modules.inc"
+
+static bool load_module_file(CettaLibraryContext *ctx, const char *path,
+                             Space *logical_space, Space *work_space,
+                             Arena *eval_arena,
+                             Arena *persistent_arena, Registry *registry,
+                             int fuel, const CettaModuleSource *source,
                              ResultSet *last_results, Atom **error_out) {
     const char *inventory_path = path;
     if (!last_results && document_source_active(ctx, logical_space, inventory_path)) return true;
@@ -10320,12 +10362,18 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
                                            "ModuleParseFailed", path);
         } else {
             CettaPettaDocumentFailure failure =
-                CETTA_PETTA_DOCUMENT_OK;
+                CETTA_PETTA_DOCUMENT_COPY_FAILED;
             Atom *detail = NULL;
-            ok = cetta_library_petta_execute_document_ids(
-                ctx, work_space, eval_arena,
-                persistent_arena, registry,
-                atom_ids, n, NULL, last_results, NULL, NULL, NULL, &failure, &detail);
+            bool relay = ctx->session.language_id == CETTA_LANGUAGE_RELAY;
+            RelayDocument document;
+            ok = !relay || relay_open_document(ctx, &document, work_space, path);
+            if (ok) {
+                ok = cetta_library_petta_execute_document_ids(
+                    ctx, work_space, eval_arena,
+                    persistent_arena, registry,
+                    atom_ids, n, NULL, last_results, NULL, NULL, NULL, &failure, &detail);
+                if (relay) relay_close_document(ctx, &document);
+            }
             if (!ok) {
                 if (failure == CETTA_PETTA_DOCUMENT_EVAL_FAILED &&
                     detail) {
@@ -12072,6 +12120,18 @@ bool cetta_library_include_module(CettaLibraryContext *ctx, const char *spec,
                                registry, fuel, last_results, error_out);
 }
 
+bool cetta_relay_include(CettaLibraryContext *ctx, const char *spec, Space *space, bool line,
+                         Arena *eval_arena, Arena *persistent_arena, Registry *registry,
+                         int fuel, Atom **error_out) {
+    struct CettaRelayModules *all = relay_modules(ctx);
+    if (!all) return false;
+    all->including = line;
+    bool ok = cetta_library_include_module(ctx, spec, space, eval_arena, persistent_arena,
+                                           registry, fuel, NULL, error_out);
+    all->including = false;
+    return ok;
+}
+
 /* A loaded module's name in the tree; a module without one hangs below the
  * program under its import spelling. */
 static const char *loaded_module_tree_name(const CettaLoadedModule *module,
@@ -13038,6 +13098,26 @@ static void import_as_instance_changed(Space *instance, void *context) {
     entry->views_deriving = false;
 }
 
+bool cetta_library_import_as_prefix(const Atom *prefix, char *out, size_t size) {
+    const char *name = !prefix ? NULL
+        : prefix->kind == ATOM_SYMBOL ? symbol_bytes(g_symbols, prefix->sym_id)
+        : prefix->kind == ATOM_GROUNDED && prefix->ground.gkind == GV_STRING
+            ? prefix->ground.sval : NULL;
+    size_t len = name ? strlen(name) : 0u;
+    if (len && name[len - 1u] == ':')
+        len--;
+    if (len == 0u || len >= size)
+        return false;
+    for (size_t i = 0u; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c <= ' ' || c == '(' || c == ')' || c == '"')
+            return false;
+    }
+    memcpy(out, name, len);
+    out[len] = '\0';
+    return true;
+}
+
 Space *cetta_library_import_as_write_target(Space *view, Arena *arena,
                                             Atom **atom) {
     CettaLoadedModule *entry = view ? view->renamed_view : NULL;
@@ -13133,6 +13213,33 @@ static SymbolId import_as_given_symbol(const ImportAsRenames *given,
     return SYMBOL_ID_NONE;
 }
 
+/* The first name GIVEN gives among the names ATOM, a definition or a
+ * declaration, defines; its other names are uses, which an importer may
+ * write as it likes. */
+static SymbolId import_as_defined_given_symbol(const ImportAsRenames *given,
+                                               const Atom *atom,
+                                               CettaExprLen *arity_out) {
+    ImportAsRename *defs = NULL;
+    uint32_t len = 0u, cap = 0u;
+    if (!import_as_collect_defined_symbols_atom(atom, &defs, &len, &cap)) {
+        free(defs);
+        return SYMBOL_ID_NONE;
+    }
+    SymbolId name = SYMBOL_ID_NONE;
+    for (uint32_t i = 0u; i < len && name == SYMBOL_ID_NONE; i++)
+        if (import_as_renamed(given, defs[i].from) != defs[i].from)
+            name = defs[i].from;
+    free(defs);
+    if (name == SYMBOL_ID_NONE)
+        return name;
+    const Atom *subject = atom->expr.elems[1];
+    *arity_out = subject->kind == ATOM_EXPR && subject->expr.len > 0u &&
+            subject->expr.elems[0]->kind == ATOM_SYMBOL &&
+            subject->expr.elems[0]->sym_id == name
+        ? subject->expr.len - 1u : 0u;
+    return name;
+}
+
 /* The record of the import-as! view SPACE, NULL when SPACE is none. */
 static const CettaImportAsView *import_as_view_record(const Space *space) {
     const CettaLoadedModule *entry = space ? space->renamed_view : NULL;
@@ -13147,6 +13254,11 @@ bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
                                        CettaExprLen *arity_out) {
     if (!importer || !atom || !name_out || !arity_out)
         return false;
+    bool defines = atom->kind == ATOM_EXPR && atom->expr.len >= 3u &&
+        atom->expr.elems[0] && atom->expr.elems[0]->kind == ATOM_SYMBOL &&
+        space_theory_classify_head_arity(atom->expr.elems[0]->sym_id,
+                                         atom->expr.len) !=
+            SPACE_THEORY_ATOM_DATA;
     uint32_t linked = space_dependency_count(importer);
     for (uint32_t d = 0u; d < linked; d++) {
         const CettaImportAsView *record =
@@ -13154,7 +13266,9 @@ bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
         if (!record)
             continue;
         ImportAsRenames given = import_as_view_given_names(record);
-        SymbolId name = import_as_given_symbol(&given, atom, 0u, arity_out);
+        SymbolId name = defines
+            ? import_as_defined_given_symbol(&given, atom, arity_out)
+            : import_as_given_symbol(&given, atom, 0u, arity_out);
         if (name != SYMBOL_ID_NONE) {
             *name_out = name;
             return true;
@@ -13520,6 +13634,26 @@ static bool library_import_module(CettaLibraryContext *ctx, const char *spec,
     CettaImportPlan plan;
     if (module_space_out)
         *module_space_out = NULL;
+
+    if (ctx->session.language_id == CETTA_LANGUAGE_RELAY && !target_is_fresh) {
+        char prefix[CETTA_IMPORT_PREFIX_MAX];
+        snprintf(prefix, sizeof(prefix), "%s", ctx->import_as_prefix);
+        Atom *names = ctx->import_names;
+        bool line = ctx->import_line;
+        ctx->import_as_prefix[0] = '\0';
+        ctx->import_names = NULL;
+        ctx->import_line = false;
+        bool handled = false;
+        bool ok = relay_import(ctx, spec, space, line, prefix[0] ? prefix : NULL, names,
+                               eval_arena, persistent_arena, registry, fuel, &handled, error_out);
+        if (handled)
+            return ok;
+        if (names) {
+            *error_out = atom_symbol(eval_arena, "ExpectedMettaModule");
+            return false;
+        }
+        snprintf(ctx->import_as_prefix, sizeof(ctx->import_as_prefix), "%s", prefix);
+    }
 
     const CettaLibrarySpec *interface = spec ? cetta_library_lookup(spec) : NULL;
     if (spec && (interface || cetta_native_module_lookup(spec))) {

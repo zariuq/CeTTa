@@ -5,8 +5,12 @@
 ;   if not, which small implementation breaks it?
 ; The first is one computation in the infinite model, with fresh constants
 ; p, q for "any input". The second is a finite table.
-!(import! &self relay_detector)
-!(import! &self relay_model_reading)
+!(import! &self detect)
+!(import-as! &self model-reading reading)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
+!(import-as! &self finite-model fm)
+!(import! &self observed-types (same?))
 
 ; Something with a neutral element and an associative operation.
 (= (chain)

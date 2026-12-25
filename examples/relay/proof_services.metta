@@ -1,6 +1,8 @@
 ; Inspect the claim issued by the checker, not a reconstruction
 ; from the name of the theorem.
-!(import! &self mm0kernel)
+!(import-as! &self mm0kernel mm0)
+!(import-as! &self holkernel hol)
+!(import-as! &self megalodon mg)
 !(bind! &theory (mm0:theory))
 !(mm0:declare &theory (quote (sort wff (strict provable))))
 !(bind! &proved (mm0:prove &theory
@@ -12,10 +14,8 @@
      () (quote ((Mm0Row 1 (hyp 0) ()))) 1)
 !(mm0:theorem &theory wrong)
 
-!(import! &self holkernel)
 !(let $k (hol:kernel) (hol:sequent (hol:refl $k (v "x" (T "bool")))))
 
-!(import! &self megalodon)
 !(let $th (mg:new-theory custom)
    (let $_ (mg:parameter (mg:authority $th) "A" (Tp.prop))
      (let $body (Tm.named "A")

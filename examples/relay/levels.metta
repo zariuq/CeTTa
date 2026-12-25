@@ -1,4 +1,4 @@
-!(import! &self relay_levels)
+!(import! &self level)
 (: identity (Definition (Pi A (Sort 0) (Pi a A A)) (fn A (fn a a))))
 (: List (Inductive 1 (Pi A (Sort 0) (Sort 0))
    (Constructors (nil (Pi A (Sort 0) (List A)))

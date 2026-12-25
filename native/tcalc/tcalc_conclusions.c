@@ -2,9 +2,11 @@
 #include "tcalc_binder.h"
 #include "tcalc_memory.h"
 #include "tcalc_records.h"
+#include "tcalc_solver.h"
 #include "tcalc_term_memo.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 /* A tree for each judgment. A node has the inferences that can answer the questions that come to it. It looks at one
  * place of a question, and the term there, or its operation, leads to the next node. An inference with an unknown at
@@ -132,7 +134,7 @@ typedef struct {
 #define WHOLE_TERM UINT32_MAX /* in place of the arguments */
 
 static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
-  return symbol->length == 1 && terms->byte[symbol->start] == ',';
+  return symbol->length == sizeof TR_TUPLE - 1 && !memcmp(terms->byte + symbol->start, TR_TUPLE, sizeof TR_TUPLE - 1);
 }
 
 /* The operation of a term, zero for a tuple. The name of a tuple stands before its fields where the first of them is a

@@ -7,7 +7,8 @@ from statistics import median
 from normalize import measure
 
 
-PRELUDE = """!(import! &self relay_perspectives)
+PRELUDE = """!(import-as! &self evidence ev)
+!(import! &self set)
 (= (depth:tree $rows $root $d)
     (if (== $d 0) Tip
       (Branch (ev:union ()
@@ -49,7 +50,7 @@ def main():
             # Making the leaf point to itself first differs at n+1.
             for route in ["direct", "shared"]:
                 src = PRELUDE + f"!(depth:{route} {left} {right} {n})\n!(depth:{route} {left} {right} {n+1})"
-                data = [measure(binary, src, "[()]\n[True]\n[False]\n") for _ in range(args.repeat)]
+                data = [measure(binary, src, "[()]\n[()]\n[True]\n[False]\n") for _ in range(args.repeat)]
                 print(n, fanout, route, *(median(xs) for xs in zip(*data)), flush=True)
 
 

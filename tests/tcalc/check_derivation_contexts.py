@@ -93,7 +93,7 @@ class Derivation:
 
     def app(self, head, *arguments):
         items = (self.term(f'"{head}"'), *arguments)
-        return self.term(f'(app "," {" ".join(map(str, items))})')
+        return self.term(f'(app "@tuple" {" ".join(map(str, items))})')
 
     def name(self, number):
         return self.term(f"(name {number})")

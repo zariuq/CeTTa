@@ -17,8 +17,8 @@ sys.path.insert(0, str(ROOT / "tests" / "lean"))
 from perf_ladder import NDJSONBuilder
 
 NAMES = ("left", "right", "local", "remote", "guess")
-RULES = """!(import! &self relay_lean_evidence)
-!(import! &self relay_evidence)
+RULES = """!(import-as! &self lib_lean lean)
+!(import-as! &self evidence ev)
 
 ; Compare the reported dependencies with a reader's chosen set.
 ; This does not turn a conditional answer into an unconditional theorem.

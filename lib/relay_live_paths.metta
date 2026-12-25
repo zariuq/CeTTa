@@ -1,6 +1,17 @@
 ; Specialize a finite request program to the currently listed
 ; replies. A retained choice is justified for this inventory only.
-!(import! &self relay_path_frontier)
+!(import! &self frontier)
+!(import! &self relay (reverse))
+!(import! &self lists (cons nil))
+!(import-as! &self occurs hop)
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Program))
+!(import! &self port)
+!(import! &self session)
+!(import! &self session (look spend))
+!(import! &self outcome)
+!(import! &self trail)
+!(import-as! &self evidence ev)
 
 (= (live:inventory $tag $facts)
    (let $items (foldl-atom $facts () $acc $e

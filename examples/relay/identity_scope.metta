@@ -1,4 +1,6 @@
-!(import! &self relay_nat)
+!(import! &self nat)
+!(import! &self nat (nat-uip))
+!(import! &self hedberg (decidable-uip Found local-k UIP))
 ; A successful check, a checked refutation, and an unanswered question.
 !(nat:compare (succ zero) (succ zero))
 !(nat:compare (succ (succ zero)) (succ zero))

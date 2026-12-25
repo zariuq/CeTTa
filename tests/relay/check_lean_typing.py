@@ -11,7 +11,8 @@ from pathlib import Path
 from check_lean_beta import ROOT, execute
 
 SETUP = """
-!(import! &self relay_typing)
+!(import-as! &self inference il)
+!(import! &self typing)
 !(bind! &given (quote ((Given prove (fn x Nat (Refl x)) (Pi x Nat (Id Nat x x)))
                     (Given next (fn x Nat (succ x)) (Pi x Nat Nat))
                     (Given first zero Nat))))
@@ -24,7 +25,7 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
     binary = parser.parse_args().binary.resolve()
     signature = sys.stdin.readline().rstrip("\n")
-    prefix = ["[()]"] * 3
+    prefix = ["[()]"] * 4
     if execute(binary, SETUP + "!(inference:source &rules)") != prefix + [f"[{signature}]"]:
         raise AssertionError("different dependent declaration sets")
     seen = set()
@@ -55,7 +56,7 @@ def main():
                                                    if got[i:i+1] != want[i:i+1]]))
         else:
             got = execute(binary, query)
-            if len(got) != 4 or got[:3] != prefix or not got[3].startswith("[(Rejected "):
+            if len(got) != 5 or got[:4] != prefix or not got[4].startswith("[(Rejected "):
                 raise AssertionError((size, kind, got))
     if seen != {(i, k) for i in range(12) for k in ("valid", "substitution", "premise", "goal")}:
         raise AssertionError("incomplete typed comparison")

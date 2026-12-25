@@ -1,0 +1,8 @@
+; A rule fires on the expression it states: a comma in front of some terms is not
+; the plain list of these terms.
+(step every)
+(take ((f) x))
+(keep (, (f) x))
+(rule plain (take (take (, (f) x))) (make wrong))
+(rule marked (take (keep ((f) x))) (make wrong))
+(rule own (take (keep (, (f) $x))) (make (kept $x)))

@@ -1,6 +1,8 @@
 ; A single report overlaps two others. The two disjoint ones jointly
 ; carry more weight. A tie between opposite readings retains both.
-!(import! &self relay_revision)
+!(import-as! &self revision rev)
+!(import! &self relay (reverse))
+!(import-as! &self evidence ev)
 !(bind! &claims ((Report bridge arrived (Both (Given a) (Given b)) (STV 1/10 3/5))
                  (Report west arrived (Given a) (STV 3/4 1/2))
                  (Report east arrived (Given b) (STV 1 1/2))))

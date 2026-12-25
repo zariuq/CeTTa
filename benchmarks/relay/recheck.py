@@ -13,7 +13,9 @@ from statistics import median
 from normalize import measure
 
 
-PRELUDE = """!(import! &self relay_view_revision)
+PRELUDE = """!(import-as! &self evidence ev)
+!(import! &self graph)
+!(import! &self set)
 (= (bench:make $n)
   (let* (($g (new-space))
          ($a (graph:sort $g Point))
@@ -73,7 +75,7 @@ def main():
         for rep in range(args.repeat):
             for route in list(samples)[::1 if rep % 2 == 0 else -1]:
                 source = PRELUDE + f"!(bench:run {n} {route} ({' '.join(map(str, events))}))"
-                samples[route].append(measure(binary, source, f"[()]\n[({expected})]\n"))
+                samples[route].append(measure(binary, source, "[()]\n"*3 + f"[({expected})]\n"))
         for route, data in samples.items():
             print(n, len(events), route, *(median(xs) for xs in zip(*data)), flush=True)
 

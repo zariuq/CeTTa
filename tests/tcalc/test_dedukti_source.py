@@ -178,7 +178,9 @@ def ask(cetta, tmp, env, dialect, cases, *others):
             f"(= (dk:load-file $parser {json.dumps(str(tmp / (name + '.dk')))}) "
             f"(dk:load-text $parser {json.dumps(name)} {json.dumps(text + chr(10), ensure_ascii=False)}))\n"
             for name, (text, _) in cases.items())
-        source = source.replace("!(import! &self (library dk_source))", "!(import! &self relay_dedukti)\n" + supplied)
+        source = source.replace("!(import! &self (library dk_source))",
+                                "!(import-as! &self dk_source dk)\n!(import! &self langdef)\n"
+                                "!(import! &self tcalc)\n!(import! &self tcalc (dk:tcalc))\n" + supplied)
     program = tmp / f"{dialect}.metta"
     program.write_text(source, encoding="utf-8")
     proc = run([cetta, "--quiet", "--lang", dialect, program], ROOT, env)

@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from relay_theories import compile_sources
 
 code = compile_sources(BIN, [("Transport", Path("langdef/relay/ModelObservations.module"), "Scoped")])["Transport"]
-preamble = f"""!(import! &self relay_theory)
+preamble = f"""!(import! &self theory)
 !(bind! &code {json.dumps(code)})
 """
 
@@ -38,8 +38,12 @@ exact("scoped paths vs congruence", preamble + ''.join(map(ask, positive+negativ
 
 # The receiver constructs its maps and goal afresh. Feed only the article
 # back; the discovery command is not evaluated in the second process.
-source = preamble + '!(import! &self relay_observation)\n' + (
-    ROOT / "examples/relay/observations/tower.metta").read_text()
+source = preamble + """!(import! &self clauses (eq))
+!(import-as! &self finite-model fm)
+!(import-as! &self model-reading reading)
+!(import-as! &self finite-memory mem)
+!(import! &self observe)
+""" + (ROOT / "examples/relay/observations/tower.metta").read_text()
 producer, receiver = source.split("; Producer.\n")
 base = producer + receiver.split("; Receiver.\n")[1]
 routes = {}

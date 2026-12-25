@@ -800,20 +800,6 @@ static bool term_universe_source_memo_lookup(
     return true;
 }
 
-static void term_universe_source_memo_store(
-    TermUniverseSourceMemoRun *run, Atom *atom, AtomId id) {
-    if (!run || !run->memo || !atom || id == CETTA_ATOM_ID_NONE ||
-        atom->arena_id != run->memo->source_arena_identity) {
-        return;
-    }
-    TermUniverseSourceMemoSlot *slot =
-        &run->memo->slots[term_universe_source_memo_slot_index(atom)];
-    slot->atom = atom;
-    slot->id = id;
-    slot->generation = run->memo->generation;
-    run->stores++;
-}
-
 static void term_universe_source_memo_finish(
     const TermUniverseSourceMemoRun *run) {
     if (!run || !run->memo)
@@ -1404,53 +1390,17 @@ static inline size_t term_universe_align_up(size_t n) {
            ~(size_t)(CETTA_TERM_ENTRY_ALIGN - 1u);
 }
 
+static bool term_universe_atom_is_epoch_var(const Atom *atom, void *context) {
+    (void)context;
+    return atom->kind == ATOM_VAR &&
+        !cetta_frame_identity_is_none(var_epoch_suffix(atom->var_id));
+}
+
 static bool term_universe_atom_contains_epoch_var(Atom *atom) {
     /* An atom without variables has no epoch variable. */
-    if (!atom || !atom_has_vars(atom))
-        return false;
-    Atom *inline_stack[32];
-    Atom **stack = inline_stack;
-    uint32_t len = 0;
-    uint32_t cap = 32u;
-    bool found = false;
-
-#define PUSH_ATOM(candidate) do { \
-    if (len == cap) { \
-        uint32_t next_cap = cap * 2u; \
-        Atom **next_stack = stack == inline_stack \
-            ? cetta_malloc(sizeof(Atom *) * next_cap) \
-            : cetta_realloc(stack, sizeof(Atom *) * next_cap); \
-        if (!next_stack) goto done; \
-        if (stack == inline_stack) \
-            memcpy(next_stack, inline_stack, sizeof(Atom *) * len); \
-        stack = next_stack; \
-        cap = next_cap; \
-    } \
-    stack[len++] = (candidate); \
-} while (0)
-
-    PUSH_ATOM(atom);
-    while (len > 0) {
-        Atom *cur = stack[--len];
-        if (!cur)
-            continue;
-        if (cur->kind == ATOM_VAR) {
-            if (!cetta_frame_identity_is_none(var_epoch_suffix(cur->var_id))) {
-                found = true;
-                goto done;
-            }
-            continue;
-        }
-        if (cur->kind == ATOM_EXPR) {
-            for (CettaExprIndex i = 0; i < cur->expr.len; i++)
-                PUSH_ATOM(cur->expr.elems[i]);
-        }
-    }
-done:
-    if (stack != inline_stack)
-        free(stack);
-#undef PUSH_ATOM
-    return found;
+    return atom && atom_has_vars(atom) &&
+        atom_shared_any(atom, term_universe_atom_is_epoch_var, atom_is_closed,
+                        NULL);
 }
 
 bool term_universe_atom_is_stable(Atom *atom) {
@@ -6242,6 +6192,61 @@ static bool term_universe_store_stack_grow(void **buffer,
     return true;
 }
 
+/* A term is named once more than its id, for the empty key is nobody's. */
+static AtomPair term_universe_pair(AtomId id) {
+    return (AtomPair){.left = (uint64_t)id + 1u};
+}
+
+bool term_universe_equals_only_itself(const TermUniverse *universe, AtomId id,
+                                      uint32_t levels) {
+    CettaTermExactness root = term_universe_exactness(universe, id);
+    if (root != CETTA_TERM_EXACT_IF_PARTS)
+        return root == CETTA_TERM_EXACT;
+    typedef struct {
+        AtomId id;
+        CettaExprIndex next;
+        uint64_t begun;
+    } Open;
+    AtomPairMemory exact = {0};
+    Open inline_stack[16];
+    Open *stack = inline_stack;
+    uint32_t used = 1u, cap = sizeof(inline_stack) / sizeof(*inline_stack);
+    stack[0] = (Open){
+        .id = id,
+        .begun = atom_pair_memory_begin(&exact, tu_arity(universe, id)),
+    };
+    bool answer = levels != 0u;
+    while (answer && used != 0u) {
+        Open *at = &stack[used - 1u];
+        if (at->next == tu_arity(universe, at->id)) {
+            atom_pair_memory_finish(&exact, term_universe_pair(at->id),
+                                    at->begun);
+            used--;
+            continue;
+        }
+        AtomId part = tu_child(universe, at->id, at->next++);
+        CettaTermExactness of = term_universe_exactness(universe, part);
+        if (of == CETTA_TERM_EXACT ||
+            (of == CETTA_TERM_EXACT_IF_PARTS &&
+             atom_pair_memory_knows(&exact, term_universe_pair(part))))
+            continue;
+        answer = of == CETTA_TERM_EXACT_IF_PARTS && used < levels &&
+            term_universe_store_stack_grow(
+                (void **)&stack, inline_stack, &cap, used,
+                (uint64_t)used + 1u, sizeof(*stack));
+        if (answer)
+            stack[used++] = (Open){
+                .id = part,
+                .begun = atom_pair_memory_begin(&exact,
+                                                tu_arity(universe, part)),
+            };
+    }
+    if (stack != inline_stack)
+        free(stack);
+    atom_pair_memory_end(&exact);
+    return answer;
+}
+
 static bool term_universe_store_stack_push(TermUniverseStoreStack *stack,
                                            Atom *atom,
                                            uint32_t parent_index) {
@@ -6488,6 +6493,9 @@ typedef struct {
     size_t len;
 } TermUniverseWalkMemo;
 
+/* A walk needs no memo of its own to pass this many expressions. */
+#define TERM_UNIVERSE_WALK_SHORT 64u
+
 static size_t term_universe_walk_memo_slot(const Atom *atom, size_t cap) {
     uint64_t key = (uint64_t)(uintptr_t)atom;
     key ^= key >> 33u;
@@ -6540,114 +6548,38 @@ static void term_universe_walk_memo_store(TermUniverseWalkMemo *memo,
     memo->len++;
 }
 
+/* Keep `atom`'s id in the source memo.  What that cannot hold, a term of
+ * another arena or the one whose slot this takes, goes to the walk's own memo
+ * MET, if it has one. */
+static void term_universe_source_memo_store(
+    TermUniverseSourceMemoRun *run, TermUniverseWalkMemo *met, Atom *atom,
+    AtomId id) {
+    if (!run || !run->memo ||
+        atom->arena_id != run->memo->source_arena_identity) {
+        if (met)
+            term_universe_walk_memo_store(met, atom, id);
+        return;
+    }
+    TermUniverseSourceMemoSlot *slot =
+        &run->memo->slots[term_universe_source_memo_slot_index(atom)];
+    if (met && slot->atom != atom && slot->generation == run->memo->generation)
+        term_universe_walk_memo_store(met, slot->atom, slot->id);
+    slot->atom = atom;
+    slot->id = id;
+    slot->generation = run->memo->generation;
+    run->stores++;
+}
+
 /* The caller has just ruled out the root's stored identity in this
- * universe section. Children still read their own stored identities. */
-static AtomId term_universe_stable_atom_id_after_root_miss(TermUniverse *universe,
-                                                     Atom *src, bool insert,
-                                                     bool *out_stable) {
-    TermUniverseStoreStack stack;
-    term_universe_store_stack_init(&stack);
-    TermUniverseWalkMemo met = {0};
-    AtomId result = CETTA_ATOM_ID_NONE;
-    bool stable = false;
-
-    if (out_stable)
-        *out_stable = false;
-    if (!universe || !src)
-        goto done;
-
-    if (!term_universe_store_stack_push(&stack, src, UINT32_MAX))
-        goto done;
-
-    while (stack.len > 0) {
-        TermUniverseStoreFrame *frame = &stack.frames[stack.len - 1];
-        Atom *atom = frame->atom;
-        AtomId id = CETTA_ATOM_ID_NONE;
-
-        if (!atom)
-            goto done;
-
-        if (atom->kind == ATOM_EXPR &&
-            !cetta_expr_len_fits_u32(atom->expr.len)) {
-            term_universe_set_error(universe,
-                                    TERM_UNIVERSE_ERROR_STORAGE_TOO_LARGE);
-            goto done;
-        }
-
-        if (atom->kind != ATOM_EXPR) {
-            id = term_universe_leaf_id(universe, atom, insert);
-            if (id == CETTA_ATOM_ID_NONE)
-                goto done;
-            if (term_universe_store_stack_pop(&stack, id, &result)) {
-                stable = true;
-                goto done;
-            }
-            continue;
-        }
-
-        if (frame->child_base == UINT32_MAX && atom->expr.len > 0 &&
-            !term_universe_store_stack_reserve(&stack,
-                                               (uint32_t)atom->expr.len))
-            goto done;
-        frame = &stack.frames[stack.len - 1];
-
-        if (frame->next_child < atom->expr.len) {
-            uint32_t child_index = frame->next_child++;
-            Atom *child = atom->expr.elems[child_index];
-            AtomId child_id = term_universe_decoded_subterm_id(universe, child);
-            if (child_id == CETTA_ATOM_ID_NONE && child &&
-                child->kind == ATOM_EXPR)
-                child_id = term_universe_walk_memo_find(&met, child);
-            if (child_id != CETTA_ATOM_ID_NONE) {
-                stack.ids[frame->child_base + child_index] = child_id;
-                continue;
-            }
-            if (!term_universe_store_stack_push(&stack, child, child_index))
-                goto done;
-            continue;
-        }
-
-        id = term_universe_expr_id_from_ids(
-            universe,
-            atom->expr.len ? &stack.ids[frame->child_base] : NULL,
-            atom->expr.len, insert);
-        if (id == CETTA_ATOM_ID_NONE)
-            goto done;
-        if (frame->parent_index != UINT32_MAX)
-            term_universe_walk_memo_store(&met, atom, id);
-        if (term_universe_store_stack_pop(&stack, id, &result)) {
-            stable = true;
-            goto done;
-        }
-    }
-
-done:
-    term_universe_store_stack_free(&stack);
-    free(met.slots);
-    if (out_stable)
-        *out_stable = stable;
-    return result;
-}
-
-static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
-                                                     Atom *src, bool insert,
-                                                     bool *out_stable) {
-    if (universe && src) {
-        AtomId existing = term_universe_lookup_ptr_id(universe, src);
-        if (existing != CETTA_ATOM_ID_NONE) {
-            if (out_stable) *out_stable = true;
-            return existing;
-        }
-    }
-    return term_universe_stable_atom_id_after_root_miss(universe, src, insert,
-                                                       out_stable);
-}
-
-static AtomId term_universe_stable_atom_id_source_memo_after_root_miss(
+ * universe section. Children still read their own stored identities.
+ * SOURCE_MEMO, if any, keeps ids from one walk of its arena to the next. */
+static AtomId term_universe_stable_atom_id_after_root_miss(
     TermUniverse *universe, Atom *src, bool insert, bool *out_stable,
     TermUniverseSourceMemoRun *source_memo) {
     TermUniverseStoreStack stack;
     term_universe_store_stack_init(&stack);
+    TermUniverseWalkMemo met = {0};
+    size_t passed = 0u;
     AtomId result = CETTA_ATOM_ID_NONE;
     bool stable = false;
 
@@ -6699,20 +6631,12 @@ static AtomId term_universe_stable_atom_id_source_memo_after_root_miss(
         if (frame->next_child < atom->expr.len) {
             uint32_t child_index = frame->next_child++;
             Atom *child = atom->expr.elems[child_index];
-            AtomId child_id = CETTA_ATOM_ID_NONE;
-            bool source_hit = false;
-            if (child && child->kind == ATOM_EXPR &&
-                source_memo && source_memo->memo) {
-                child_id = term_universe_decoded_subterm_id(universe, child);
-                if (child_id == CETTA_ATOM_ID_NONE) {
-                    source_hit = term_universe_source_memo_lookup(
-                        source_memo, child, &child_id);
-                }
-            }
+            AtomId child_id = term_universe_decoded_subterm_id(universe, child);
+            if (child_id == CETTA_ATOM_ID_NONE && child &&
+                child->kind == ATOM_EXPR &&
+                !term_universe_source_memo_lookup(source_memo, child, &child_id))
+                child_id = term_universe_walk_memo_find(&met, child);
             if (child_id != CETTA_ATOM_ID_NONE) {
-                if (!source_hit)
-                    term_universe_source_memo_store(
-                        source_memo, child, child_id);
                 stack.ids[frame->child_base + child_index] = child_id;
                 continue;
             }
@@ -6728,7 +6652,9 @@ static AtomId term_universe_stable_atom_id_source_memo_after_root_miss(
         if (id == CETTA_ATOM_ID_NONE)
             goto done;
         if (frame->parent_index != UINT32_MAX)
-            term_universe_source_memo_store(source_memo, atom, id);
+            term_universe_source_memo_store(
+                source_memo,
+                ++passed > TERM_UNIVERSE_WALK_SHORT ? &met : NULL, atom, id);
         if (term_universe_store_stack_pop(&stack, id, &result)) {
             stable = true;
             goto done;
@@ -6737,9 +6663,24 @@ static AtomId term_universe_stable_atom_id_source_memo_after_root_miss(
 
 done:
     term_universe_store_stack_free(&stack);
+    free(met.slots);
     if (out_stable)
         *out_stable = stable;
     return result;
+}
+
+static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
+                                                     Atom *src, bool insert,
+                                                     bool *out_stable) {
+    if (universe && src) {
+        AtomId existing = term_universe_lookup_ptr_id(universe, src);
+        if (existing != CETTA_ATOM_ID_NONE) {
+            if (out_stable) *out_stable = true;
+            return existing;
+        }
+    }
+    return term_universe_stable_atom_id_after_root_miss(universe, src, insert,
+                                                        out_stable, NULL);
 }
 
 typedef struct {
@@ -7102,31 +7043,44 @@ static Atom *term_universe_copy_read_leaf(Arena *dst, Atom *atom, void *context)
     return atom_deep_copy(dst, value ? value : atom);
 }
 
+/* Count the copy OUT of a record, and keep it for the other places that
+ * mention the record. */
+static bool term_universe_copy_finish(const TermUniverse *universe, AtomId id,
+                                      Atom *out, TermUniverseCopyMemo *memo) {
+    if (!out)
+        return false;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_NODE);
+    size_t estimated_arena_bytes =
+        term_universe_copy_estimated_arena_bytes(universe, id, tu_hdr_held(universe, id));
+    cetta_runtime_stats_add(
+        CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_ESTIMATED_ARENA_BYTES,
+        (uint64_t)estimated_arena_bytes);
+    (void)estimated_arena_bytes;
+    return term_universe_copy_memo_store(memo, id, out);
+}
+
 static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
                                           Arena *dst, AtomId id,
                                           CettaFrameIdentity epoch,
                                           bool rename_epoch_vars,
-                                          TermUniverseCopyMemo *memo) {
-    Atom *out = NULL;
-    if (!universe || !dst || id == CETTA_ATOM_ID_NONE)
-        return NULL;
-    Atom *memoized = term_universe_copy_memo_lookup(memo, id);
-    if (memoized) {
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_MEMO_HIT);
-        return memoized;
-    }
+                                          TermUniverseCopyMemo *memo);
 
-    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
+/* The copy of a term that has no record, or whose record has no children. */
+static Atom *term_universe_copy_leaf(const TermUniverse *universe, Arena *dst,
+                                     AtomId id, const CettaTermHdr *hdr,
+                                     CettaFrameIdentity epoch,
+                                     bool rename_epoch_vars,
+                                     TermUniverseCopyMemo *memo) {
+    Atom *out = NULL;
     if (!hdr) {
         Atom *stored = term_universe_peek_atom_locked(universe, id);
         if (!stored)
             return NULL;
-        out = rename_epoch_vars ? atom_freshen_epoch(dst, stored, epoch)
+        return rename_epoch_vars ? atom_freshen_epoch(dst, stored, epoch)
             : memo->read_symbol
                 ? atom_deep_copy_mapped(dst, stored,
                       term_universe_copy_read_leaf, memo)
                 : atom_deep_copy(dst, stored);
-        goto done;
     }
 
     switch ((AtomKind)hdr->tag) {
@@ -7204,44 +7158,85 @@ static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
             break;
         }
         break;
-    case ATOM_EXPR: {
-        CettaExprLen len = (CettaExprLen)term_universe_aux_data(hdr);
-        Atom **elems = NULL;
-        if (len > 0) {
-            if (!cetta_expr_len_mul_fits_size(len, sizeof(Atom *)))
-                return NULL;
-            elems = arena_alloc(dst, sizeof(Atom *) * (size_t)len);
-            if (!elems) return NULL;
-        }
-        for (CettaExprIndex i = 0; i < len; i++) {
-            /* A symbol reader can grow the store while a child is
-             * copied. Reacquire the parent's record for each edge. */
-            AtomId child = tu_child_from_header(
-                universe, tu_hdr_held(universe, id), i);
-            elems[i] = term_universe_copy_atom_impl(
-                universe, dst, child, epoch,
-                rename_epoch_vars, memo);
-            if (!elems[i])
-                return NULL;
-        }
-        out = atom_expr_shared(dst, elems, len);
-        break;
-    }
-    }
-
-done:
-    if (!out)
+    case ATOM_EXPR:
         return NULL;
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_NODE);
-    size_t estimated_arena_bytes =
-        term_universe_copy_estimated_arena_bytes(universe, id, tu_hdr_held(universe, id));
-    cetta_runtime_stats_add(
-        CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_ESTIMATED_ARENA_BYTES,
-        (uint64_t)estimated_arena_bytes);
-    (void)estimated_arena_bytes;
-    if (!term_universe_copy_memo_store(memo, id, out))
-        return NULL;
+    }
     return out;
+}
+
+/* An expression whose children are being copied. */
+typedef struct {
+    AtomId id;
+    CettaExprLen len;
+    CettaExprIndex next;
+    Atom **elems;
+    Atom **into;
+} TermUniverseCopyFrame;
+
+/* The stack is explicit, so a term may be nested as deeply as memory
+ * allows. */
+static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
+                                          Arena *dst, AtomId id,
+                                          CettaFrameIdentity epoch,
+                                          bool rename_epoch_vars,
+                                          TermUniverseCopyMemo *memo) {
+    TermUniverseCopyFrame inline_stack[16];
+    TermUniverseCopyFrame *stack = inline_stack;
+    uint32_t used = 0u, cap = sizeof(inline_stack) / sizeof(*inline_stack);
+    Atom *result = NULL;
+    Atom **into = &result;
+    if (!universe || !dst)
+        return NULL;
+    for (;;) {
+        if (id == CETTA_ATOM_ID_NONE)
+            goto failed;
+        Atom *out = term_universe_copy_memo_lookup(memo, id);
+        const CettaTermHdr *hdr = out ? NULL : tu_hdr_held(universe, id);
+        if (out) {
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_MEMO_HIT);
+            *into = out;
+        } else if (hdr && (AtomKind)hdr->tag == ATOM_EXPR) {
+            CettaExprLen len = (CettaExprLen)term_universe_aux_data(hdr);
+            Atom **elems = NULL;
+            if (!cetta_expr_len_mul_fits_size(len, sizeof(Atom *)) ||
+                !term_universe_store_stack_grow(
+                    (void **)&stack, inline_stack, &cap, used,
+                    (uint64_t)used + 1u, sizeof(*stack)) ||
+                (len > 0 &&
+                 !(elems = arena_alloc(dst, sizeof(Atom *) * (size_t)len))))
+                goto failed;
+            stack[used++] = (TermUniverseCopyFrame){
+                .id = id, .len = len, .elems = elems, .into = into };
+        } else {
+            out = term_universe_copy_leaf(universe, dst, id, hdr, epoch,
+                                          rename_epoch_vars, memo);
+            if (!term_universe_copy_finish(universe, id, out, memo))
+                goto failed;
+            *into = out;
+        }
+        while (used > 0u && stack[used - 1u].next == stack[used - 1u].len) {
+            TermUniverseCopyFrame *done = &stack[--used];
+            out = atom_expr_shared(dst, done->elems, done->len);
+            if (!term_universe_copy_finish(universe, done->id, out, memo))
+                goto failed;
+            *done->into = out;
+        }
+        if (used == 0u)
+            break;
+        /* A symbol reader can grow the store while a child is copied.
+         * Reacquire the parent's record for each edge. */
+        TermUniverseCopyFrame *open = &stack[used - 1u];
+        into = &open->elems[open->next];
+        id = tu_child_from_header(
+            universe, tu_hdr_held(universe, open->id), open->next++);
+    }
+release:
+    if (stack != inline_stack)
+        free(stack);
+    return result;
+failed:
+    result = NULL;
+    goto release;
 }
 
 static Atom *term_universe_copy_atom_locked(const TermUniverse *universe,
@@ -7804,7 +7799,7 @@ static AtomId term_universe_lookup_atom_id_locked(const TermUniverse *universe,
         return shallow_id;
     bool stable = false;
     AtomId stable_id = term_universe_stable_atom_id_after_root_miss(
-        (TermUniverse *)universe, src, false, &stable);
+        (TermUniverse *)universe, src, false, &stable, NULL);
     if (!stable)
         return CETTA_ATOM_ID_NONE;
     return stable_id;
@@ -8245,11 +8240,11 @@ static AtomId term_universe_store_atom_id_impl(
     }
     if (term_universe_atom_is_stable(lookup)) {
         bool stable = false;
-        AtomId stable_id = source_memo.memo
-            ? term_universe_stable_atom_id_source_memo_after_root_miss(
-                  universe, lookup, true, &stable, &source_memo)
-            : term_universe_stable_atom_id_after_root_miss(
-                  universe, lookup, true, &stable);
+        /* A renamed copy's subterms are not the source arena's, so its walk
+         * keeps the ids it finds itself. */
+        AtomId stable_id = term_universe_stable_atom_id_after_root_miss(
+            universe, lookup, true, &stable,
+            source_memo.memo && !have_scratch ? &source_memo : NULL);
         if (!stable)
             goto done;
         TU_DIAG_INC(universe, legacy_top_down_stable_admissions);

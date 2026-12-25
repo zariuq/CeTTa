@@ -1,9 +1,11 @@
 ; The reports supplied to the dependent checker share one dictionary.
 ; A witness gives two in-bounds state addresses and a path between the
 ; two entries read there. This is a local obligation, not reachability.
-!(import! &self relay_trace_pairs)
-!(import! &self relay_vector_index)
-!(import! &self relay_numerals)
+!(import! &self vector-index (at-tuple Fin))
+!(import! &self nat)
+!(import! &self relay (reverse))
+!(import! &self vectors (end Tuple))
+!(import! &self set)
 
 (: SameReading (Definition
   (Pi n Nat (Pi m Nat

@@ -1,6 +1,7 @@
-!(import! &self relay_equations)
-!(import! &self relay_levels)
-!(import! &self relay_conversion)
+!(import-as! &self equations eqs)
+!(import! &self level)
+!(import-as! &self conversion conv)
+!(import! &self pattern)
 
 ; For fixed depth the remaining natural argument x occurs only as
 ; g*x+b. Find both coefficients under the original clause's scope.

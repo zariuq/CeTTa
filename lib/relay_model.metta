@@ -1,4 +1,7 @@
-!(import! &self relay_clause_check)
+!(import-as! &self clause-check check)
+!(import-as! &self superposition sp)
+!(import-as! &self clauses cl)
+!(import! &self clauses (eq))
 
 ; A finite structure for a signature. A table follows the declaration
 ; order. Arguments are digits in base n, leftmost most significant.

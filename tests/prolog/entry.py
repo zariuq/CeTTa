@@ -31,11 +31,14 @@ gen(X) :- pick(X), out(effect(X)).
 p(X) :- pick(X), !.
 q(X) :- pick(X), call(!).
 r(X) :- once((pick(X), !)) ; X = z.
+'z\0\b'(X) :- pick(X).
 """
 
-ALL = ("query", "source_query", "repl")
-FIRST = ("once", "directive", "init", "now", "after_load", "program", "main")
-SWI_ONLY = ("now", "after_load", "program", "main")
+# A query in a file asks for every answer in the iso profile. In SWI-Prolog it is a
+# directive.
+ALL = {"iso": ("query", "source_query", "repl"), "swi": ("query", "repl")}
+FIRST = {"iso": ("once", "directive", "init"),
+         "swi": ("once", "directive", "source_query", "init", "now", "after_load", "program", "main")}
 
 
 class Case:
@@ -71,7 +74,7 @@ CASES = [
     Case("once_cut_alternative", "(once((pick(X), !)) ; X = z), out(answer(X))",
          [A("a"), A("z")], [A("a")]),
     Case("compiled_once", "r(X), out(answer(X))", [A("a"), A("z")], [A("a")]),
-    # The SWI profile does not admit a goal with an unbound meta-call target.
+    # The text of the goal does not show what is called.
     Case("meta_once", "G = once(pick(X)), call(G), out(answer(X))", [A("a")], [A("a")]),
     Case("collect_once", "findall(X, (once(pick(X)) ; X = z), L), out(answer(L))",
          [A("[a,z]")], [A("[a,z]")]),
@@ -81,6 +84,9 @@ CASES = [
          [A("a")], [A("a")], ("throw", "late"), "true"),
     Case("recovery", "catch(once((pick(X), X == b, throw(found(X)))), found(Y), true), "
          "out(answer(Y))", [A("b")], [A("b")]),
+    Case("zero_byte", r"'z\0\b'(X), out(answer(X))", [A("a"), A("b"), A("b")], [A("a")]),
+    Case("zero_byte_unknown", r"catch('n\0\b'(1), error(existence_error(procedure,N/1),_), true), "
+         "atom_codes(N, L), out(answer(L))", [A("[110,0,98]")], [A("[110,0,98]")]),
     Case("halt", "pick(X), out(answer(X)), halt(3)", [A("a")], [A("a")], ("halt", 3)),
     Case("forall", "forall(pick(X), atom(X)), out(answer(ok))", [A("ok")], [A("ok")],
          profiles=("swi",)),
@@ -93,10 +99,10 @@ CASES = [
          [A("a")], profiles=("swi",)),
     Case("meta_ignore", "G = ignore(pick(X)), call(G), out(answer(X))", [A("a")], [A("a")],
          profiles=("swi",)),
-    # assertz/1 has no shared implementation, so ignore/1 runs on cells.
-    Case("ignore_cells", "assertz(seen), ignore(pick(X)), out(answer(X))", [A("a")], [A("a")],
+    # The same after a change of the database.
+    Case("ignore_effect", "assertz(seen), ignore(pick(X)), out(answer(X))", [A("a")], [A("a")],
          profiles=("swi",)),
-    Case("ignore_fail_cells", "assertz(seen), ignore(pick(z)), out(answer(none))",
+    Case("ignore_fail_effect", "assertz(seen), ignore(pick(z)), out(answer(none))",
          [A("none")], [A("none")], profiles=("swi",)),
     Case("cleanup", "setup_call_cleanup(true, pick(X), out(cleanup(X))), out(answer(X))",
          [A("a"), A("b"), "cleanup(b)", A("b")], [A("a"), "cleanup(a)"], profiles=("swi",)),
@@ -129,7 +135,8 @@ class Run:
             source += f"?- {goal}.\n"
         elif form == "repl":
             args += ["--repl"]
-            stdin = f"{goal}.\n"
+            # The prompt of SWI-Prolog asks after an answer whether to go on.
+            stdin = f"{goal}, fail.\n" if profile == "swi" else f"{goal}.\n"
         elif form == "directive":
             source += f":- {goal}.\n"
         elif form == "init":
@@ -178,29 +185,33 @@ def check_outcome(run, outcome):
     else:
         kind, value = outcome
         term = f"uncaught({value})" if kind == "throw" else f"error({value},"
+        if run.form == "repl" and run.profile == "swi":
+            term = "" # it says what the error means
         if not err.startswith("ERROR: ") or term not in err:
             raise AssertionError(("exception",) + where)
 
 
 def check_case(cetta, case, profile, work):
-    forms = [f for f in ALL + FIRST if profile == "swi" or f not in SWI_ONLY]
+    forms = list(ALL[profile] + FIRST[profile])
+    if profile == "swi" and case.name == "zero_byte_unknown":
+        forms.remove("repl")  # the prompt does not run a goal with an unknown name
     runs = {f: Run(cetta, profile, case, f, work) for f in forms}
     for form, run in runs.items():
-        lines = case.all_lines if form in ALL else case.first_lines
-        outcome = case.all_outcome if form in ALL else case.first_outcome
+        lines = case.all_lines if form in ALL[profile] else case.first_lines
+        outcome = case.all_outcome if form in ALL[profile] else case.first_outcome
         if run.explicit() != lines:
             raise AssertionError(("answers and effects", case.name, profile, form, run.explicit(),
                                   lines, run.result))
         check_outcome(run, outcome)
     # Automatic display is a separate observation of the same answers.
-    shown = {f: runs[f].display() for f in ALL}
-    if shown["query"] != shown["source_query"] or shown["query"] != shown["repl"]:
+    shown = {f: runs[f].display() for f in ALL[profile] if f != "repl" or profile != "swi"}
+    if any(lines != shown["query"] for lines in shown.values()):
         raise AssertionError(("display", case.name, profile, shown))
     if case.first_outcome == "true":
         first = runs["once"].display()
         if not first or not shown["query"] or first[0] != shown["query"][0]:
             raise AssertionError(("first display", case.name, profile, first, shown["query"]))
-    for form in FIRST[1:]:
+    for form in FIRST[profile][1:]:
         if form in runs and runs[form].display():
             raise AssertionError(("a first-answer form displayed bindings", case.name, profile,
                                   form, runs[form].result))
@@ -231,12 +242,25 @@ def check_exact(cetta, work):
     return len(checks)
 
 
+# Goals that cannot be called, with their errors. No part of a goal runs
+# when another part of it is no goal.
+NOT_CALLABLE = [
+    ("3", "type_error(callable,3)"),
+    ("_", "instantiation_error"),
+    ("(write(ran), 3)", "type_error(callable,','(write(ran),3))"),
+    ("(fail, 3)", "type_error(callable,','(fail,3))"),
+    ("(write(ran) ; 3)", "type_error(callable,;(write(ran),3))"),
+    ("(3 -> true ; true)", "type_error(callable,;(->(3,true),true))"),
+]
+
+
 def check_entry_errors(cetta, work):
     """A goal that cannot be called raises the same error, with the same
-    context, whether it is a query, a directive or an initializer."""
+    context, whether it is a query, a directive or an initializer. A
+    built-in that ran before it is no part of that context."""
     checks = 0
     for profile in ("iso", "swi"):
-        for goal in ("3", "_"):
+        for goal, error in NOT_CALLABLE:
             forms = {"query": (["--query", f"{goal}."], ""),
                      "directive": ([], f":- {goal}.\n"),
                      "init": ([], f":- initialization({goal}).\n")}
@@ -244,13 +268,17 @@ def check_entry_errors(cetta, work):
                 forms["main"] = ([], f":- initialization({goal},main).\n")
             seen = {}
             for form, (args, source) in forms.items():
-                path = work / "entry-error.pl"
-                path.write_text(source)
-                proc = subprocess.run([cetta, "--lang", "prolog", "--profile", profile, *args, path],
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                      timeout=30, env=dict(os.environ, PATH=""))
-                seen[form] = (proc.returncode, proc.stdout, rename(proc.stderr))
-            if len(set(seen.values())) != 1 or seen["query"][0] != 2:
+                for before in ("", ":- atom_length(abc, _).\n"):
+                    path = work / "entry-error.pl"
+                    path.write_text(before + source)
+                    proc = subprocess.run([cetta, "--lang", "prolog", "--profile", profile, *args,
+                                           path], stdin=subprocess.DEVNULL, capture_output=True,
+                                          text=True, timeout=30, env=dict(os.environ, PATH=""))
+                    message = rename(proc.stderr[proc.stderr.find("ERROR: "):])
+                    seen[form, before] = (proc.returncode, proc.stdout, message)
+            status, output, message = seen["query", ""]
+            if len(set(seen.values())) != 1 or status != 2 or output or \
+                    not message.startswith(f"ERROR: error({error},"):
                 raise AssertionError(("entry error", profile, goal, seen))
             checks += 1
     return checks

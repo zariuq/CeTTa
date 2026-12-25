@@ -1,6 +1,8 @@
 ; Both recipients accept the same text at the same type.
 ; Its meaning is relative to the receiver's mathematical environment.
-!(import! &self relay_channels)
+!(import! &self port)
+!(import-as! &self mathematics math)
+!(import! &self effects (AskFor Return))
 (: answer (Definition Nat zero))
 !(bind! &initial (math:freeze))
 !(bind! &next (quote (AskFor Nat (fn i Nat Nat) Nat zero

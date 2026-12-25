@@ -84,8 +84,8 @@ class ConversionTests(unittest.TestCase):
 
     def test_disagreeing_identity(self):
         with Engine(language="relay") as engine:
-            engine.import_("relay_conversion")
-            call = '(conv:audit (fn batch (Compared "other" ())) "probe" ())'
+            engine.import_("conversion")
+            call = '(conversion:audit (fn batch (Compared "other" ())) "probe" ())'
             self.assertEqual(engine.eval(call).to_python(),
                              [Symbol("WrongAuthority")])
 

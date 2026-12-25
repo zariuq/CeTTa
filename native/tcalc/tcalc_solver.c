@@ -87,8 +87,8 @@ static uint64_t mix(uint64_t h, uint64_t x) {
 
 /* An operator: a name with a number of arguments. In the table an application is its head and then
  * its arguments. The head is the symbol of the name, or the mark of a binding form for an applied
- * function and for a text marker; a constant is its symbol alone. A tuple, the operator ",", is its
- * fields alone: its name stands first only where the first field is a symbol, which would otherwise
+ * function and for a text marker; a constant is its symbol alone. A tuple, the operator TR_TUPLE, is
+ * its fields alone: its name stands first only where the first field is a symbol, which would otherwise
  * be read as a head. A context that reads by fields has only the tuples and the binding forms: a
  * symbol is a value there, and no field of a tuple is its head. */
 typedef struct {
@@ -532,7 +532,7 @@ static tr_term form_mark(tr_ctx *c, int64_t form) { return made_term(c, tc_bindi
 static tr_term head_term(tr_ctx *c, const char *name, uint32_t arity) {
   if (strcmp(name, "@apply") == 0 && (arity > 0 || c->by_fields)) return form_mark(c, TC_BINDER_APPLY);
   if (strcmp(name, "@text") == 0 && arity == 1) return form_mark(c, TC_BINDER_TEXT);
-  if (strcmp(name, ",") == 0 && c->by_fields) return TR_NONE;
+  if (strcmp(name, TR_TUPLE) == 0 && c->by_fields) return TR_NONE;
   return made_term(c, tc_symbol(c->terms, name, strlen(name)));
 }
 
@@ -628,7 +628,7 @@ static uint32_t symbol_entry(tr_ctx *c, const char *name, uint32_t arity, tr_ter
   size_t len = strlen(name) + 1;
   uint32_t id = (uint32_t)c->nsyms++;
   c->syms[id] = (symbol){memcpy(xrealloc(NULL, len), name, len), arity, head_hash(c, head), head,
-                         strcmp(name, ",") == 0};
+                         strcmp(name, TR_TUPLE) == 0};
   return id;
 }
 
@@ -792,8 +792,8 @@ static void ensure_ho_symbols(tr_ctx *c, bool need_pairs) {
 
 /* The operator of the tuples with so many fields. */
 static uint32_t tuple_operator(tr_ctx *c, uint32_t arity) {
-  if (!c->by_fields && !c->tuple_name) c->tuple_name = head_term(c, ",", arity);
-  return operator_at(c, ",", arity, c->tuple_name);
+  if (!c->by_fields && !c->tuple_name) c->tuple_name = head_term(c, TR_TUPLE, arity);
+  return operator_at(c, TR_TUPLE, arity, c->tuple_name);
 }
 
 /* A term of the table as the solver reads it: its kind, its value, and the items that are its
@@ -825,8 +825,8 @@ static bool named_shape(tr_ctx *c, tr_term name, uint32_t skip, uint32_t nargs, 
 
 /* How a term is read. By fields a symbol is a value, and an expression is the tuple of its items. By
  * heads the symbol at the head of an expression is its operator, and one term may be written in
- * several ways: "(f)" is f, "," and "(,)" are "()", "(, a b)" is the tuple of a and b, an "@apply" or
- * "@text" written as a symbol is the mark, and an unknown of a caller is a parameter. A literal and an
+ * several ways: "(f)" is f, "(@tuple a b)" is the tuple of a and b, an "@apply" or "@text" written as
+ * a symbol is the mark, and an unknown of a caller is a parameter. A literal and an
  * operand of a proof keep "(f)" as the tuple of f: the literal would otherwise pass for its value
  * before it is formed, and a witness addresses the operand as it is written. False for what is no term
  * of the solver. */
@@ -948,8 +948,11 @@ static tr_term half_of(const tr_ctx *reader, uint32_t item) {
 tr_term tr_term_of(tr_ctx *c, tr_term term) { return reading_of(c, term, false); }
 tr_term tr_operand_of(tr_ctx *c, tr_term term) { return reading_of(c, term, true); }
 
-/* A term as the table's other readers write it: no tuple has its name before its fields. */
-static tr_term without_tuple_names(tr_ctx *c, tr_term root) {
+/* A term as the table's other readers write it, which reads back as the same term. A tuple whose
+ * first field is a symbol is named here, and there has that field in parentheses: "((a) b)". An
+ * operand has the tuple of a alone as "(a)" (term_shape). The name stays where parentheses would say
+ * something else: around a literal, and before the further fields of an operand. */
+static tr_term without_tuple_names(tr_ctx *c, tr_term root, bool operand) {
 #define NAMED(t) ((REC(c, t)->bflags & BF_NAMED_TUPLE) != 0)
   if (!NAMED(root)) return root;
   TcTermMemo done = {0};
@@ -964,10 +967,13 @@ static tr_term without_tuple_names(tr_ctx *c, tr_term root) {
     if (open.n > parts) continue;
     open.n--;
     items.n = 0;
-    if (c->terms->node[t].length > nargs && !(ND(c, t)->kind == TR_APP && c->syms[ND(c, t)->val].tuple))
-      push(&items, c->terms->item[c->terms->node[t].start]);
+    bool head = c->terms->node[t].length > nargs;
+    bool unnamed = head && ND(c, t)->kind == TR_APP && c->syms[ND(c, t)->val].tuple &&
+                   (operand ? nargs == 1 : !tc_literal_class(c->terms, ARG(c, t, 0)));
+    if (head && !unnamed) push(&items, c->terms->item[c->terms->node[t].start]);
     for (uint32_t i = 0; i < nargs; i++)
       push(&items, NAMED(ARG(c, t, i)) ? tc_memo_get(&done, ARG(c, t, i)) : ARG(c, t, i));
+    if (unnamed && !operand) items.v[0] = made_term(c, tc_expression(c->terms, items.v, 1));
     root = made_term(c, tc_expression(c->terms, items.v, (uint32_t)items.n));
     if (root && !tc_memo_put(&done, t, root)) root = no_term(c);
     if (!root) break;
@@ -980,15 +986,22 @@ static tr_term without_tuple_names(tr_ctx *c, tr_term root) {
 }
 
 tr_term tr_term_written(tr_ctx *c, tr_term t) {
-  return has_read(c, t) && !(ND(c, t)->flags & TR_FLAG_HAS_VAR) ? without_tuple_names(c, t) : TR_NONE;
+  return has_read(c, t) && !(ND(c, t)->flags & TR_FLAG_HAS_VAR) ? without_tuple_names(c, t, false) : TR_NONE;
 }
 
 tr_term tr_value_written(tr_ctx *c, tr_term t) {
   uint32_t names;
-  return tr_term_closed_scope(c, t, &names) ? without_tuple_names(c, t) : TR_NONE;
+  return tr_term_closed_scope(c, t, &names) ? without_tuple_names(c, t, false) : TR_NONE;
 }
 
-tr_term tr_pattern_written(tr_ctx *c, tr_term t) { return has_read(c, t) ? without_tuple_names(c, t) : TR_NONE; }
+tr_term tr_operand_written(tr_ctx *c, tr_term t) {
+  uint32_t names;
+  return tr_term_closed_scope(c, t, &names) ? without_tuple_names(c, t, true) : TR_NONE;
+}
+
+tr_term tr_pattern_written(tr_ctx *c, tr_term t) {
+  return has_read(c, t) ? without_tuple_names(c, t, false) : TR_NONE;
+}
 
 const char *tr_symbol_name(const tr_ctx *c, uint32_t s) { return c->syms[s].name; }
 
@@ -1379,8 +1392,8 @@ bool tr_symbol_token(const char *name) {
   uint64_t index;
   /* a bare token (bareOkIn): not empty, nothing that ends a token, no string literal */
   if (name[0] == '\0' || name[0] == '"' || strpbrk(name, " \t\r\n();") != NULL) return false;
-  /* the tuple marker; an engine marker; an unknown's token */
-  if (strcmp(name, ",") == 0 || name[0] == '@' || name[0] == '$') return false;
+  /* an engine marker; an unknown's token */
+  if (name[0] == '@' || name[0] == '$') return false;
   /* an index below 2^61, and a numeral of any size, read back as an index and a number */
   if (name[0] == '^') return !tr_parse_count(name + 1, (UINT64_C(1) << 61) - 1, &index);
   return !tr_number_token(name);
@@ -3674,7 +3687,7 @@ static int ho_equation_verdict(tr_state *s, const tr_term *pat, const tr_term *l
   tr_term *left = xrealloc(NULL, (n + 1) * sizeof *left), *right = xrealloc(NULL, (n + 1) * sizeof *right);
   for (size_t i = 0; i < nuse; i++) left[i] = pat[i], right[i] = lab[i];
   for (size_t i = 0; i < ntells; i++) left[nuse + i] = tells[2 * i], right[nuse + i] = tells[2 * i + 1];
-  uint32_t all = tr_symbol(s->ctx, ",", (uint32_t)n);
+  uint32_t all = tr_symbol(s->ctx, TR_TUPLE, (uint32_t)n);
   tr_term a = tr_app(s->ctx, all, left), b = tr_app(s->ctx, all, right);
   free(left);
   free(right);

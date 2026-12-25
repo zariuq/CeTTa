@@ -281,62 +281,75 @@ static void native_query_exact_note(NativeQueryLoops *loops, AtomId id) {
     loops->exact_len++;
 }
 
+/* The walks below keep their open expressions in a list, so that memory alone
+ * limits how deep an atom may be.  A list begins inline and moves to the heap
+ * when it is full; without room it stays as it is. */
+enum { NATIVE_QUERY_OPEN = 16 };
+
+static bool native_query_open_grow(void **open, const void *begun, size_t *cap,
+                                   size_t size) {
+    if (*cap > SIZE_MAX / 2u / size)
+        return false;
+    void *grown = realloc(*open == begun ? NULL : *open, *cap * 2u * size);
+    if (!grown)
+        return false;
+    if (*open == begun)
+        memcpy(grown, begun, *cap * size);
+    *open = grown;
+    *cap *= 2u;
+    return true;
+}
+
+static CettaTermExactness native_query_exactness(const NativeQueryLoops *loops,
+                                               AtomId id) {
+    CettaTermExactness of = term_universe_exactness(loops->universe, id);
+    return of == CETTA_TERM_EXACT_IF_PARTS && native_query_exact_known(loops, id)
+        ? CETTA_TERM_EXACT : of;
+}
+
 /* Whether the atom an id names is equal only to itself: a symbol, an
- * integer, a truth value, a string, or a ground expression of them. */
+ * integer, a truth value, a string, or a ground expression of them.  The
+ * answer is no, too, when there is no memory to find out. */
 static bool native_query_exact_value(NativeQueryLoops *loops, AtomId id) {
-    const CettaTermHdr *header = tu_hdr(loops->universe, id);
-    if (!header)
-        return false;
-    if (header->tag == ATOM_SYMBOL)
-        return true;
-    if (header->tag == ATOM_GROUNDED)
-        return header->subtag == GV_INT || header->subtag == GV_BOOL ||
-            header->subtag == GV_STRING;
-    if (header->tag != ATOM_EXPR || tu_has_vars(loops->universe, id))
-        return false;
-    if (native_query_exact_known(loops, id))
-        return true;
-    for (CettaExprIndex c = 0u; c < tu_arity(loops->universe, id); c++) {
-        if (!native_query_exact_value(loops, tu_child(loops->universe, id, c)))
-            return false;
+    CettaTermExactness root = native_query_exactness(loops, id);
+    if (root != CETTA_TERM_EXACT_IF_PARTS)
+        return root == CETTA_TERM_EXACT;
+    typedef struct {
+        AtomId id;
+        CettaExprIndex next;
+    } Open;
+    Open begun[NATIVE_QUERY_OPEN];
+    void *open = begun;
+    size_t len = 1u, cap = NATIVE_QUERY_OPEN;
+    begun[0] = (Open){.id = id};
+    bool exact = true;
+    while (exact && len != 0u) {
+        Open *at = &((Open *)open)[len - 1u];
+        if (at->next == tu_arity(loops->universe, at->id)) {
+            native_query_exact_note(loops, at->id);
+            len--;
+            continue;
+        }
+        AtomId part = tu_child(loops->universe, at->id, at->next++);
+        CettaTermExactness of = native_query_exactness(loops, part);
+        if (of == CETTA_TERM_EXACT)
+            continue;
+        exact = of == CETTA_TERM_EXACT_IF_PARTS &&
+            (len < cap || native_query_open_grow(&open, begun, &cap, sizeof(Open)));
+        if (exact)
+            ((Open *)open)[len++] = (Open){.id = part};
     }
-    native_query_exact_note(loops, id);
-    return true;
+    if (open != begun)
+        free(open);
+    return exact;
 }
 
-/* Whether the atom an id names is equal only to itself, as
- * native_query_exact_value asks, without its record of terms met. */
-static bool native_query_id_exact(const TermUniverse *universe, AtomId id) {
-    const CettaTermHdr *header = tu_hdr(universe, id);
-    if (!header)
-        return false;
-    if (header->tag == ATOM_SYMBOL)
+static bool native_query_add_variable(NativeQueryVariables *variables, VarId id) {
+    if (native_query_variable(variables, id) != SIZE_MAX)
         return true;
-    if (header->tag == ATOM_GROUNDED)
-        return header->subtag == GV_INT || header->subtag == GV_BOOL ||
-            header->subtag == GV_STRING;
-    if (header->tag != ATOM_EXPR || tu_has_vars(universe, id))
+    if (variables->len == NATIVE_QUERY_VARIABLES)
         return false;
-    for (CettaExprIndex c = 0u; c < tu_arity(universe, id); c++) {
-        if (!native_query_id_exact(universe, tu_child(universe, id, c)))
-            return false;
-    }
-    return true;
-}
-
-/* Whether an atom a pattern fixes is equal only to itself. */
-static bool native_query_exact_atom(Atom *atom) {
-    if (atom->kind == ATOM_SYMBOL)
-        return true;
-    if (atom->kind == ATOM_GROUNDED)
-        return atom->ground.gkind == GV_INT || atom->ground.gkind == GV_BOOL ||
-            atom->ground.gkind == GV_STRING;
-    if (atom->kind != ATOM_EXPR)
-        return false;
-    for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
-        if (!native_query_exact_atom(atom->expr.elems[i]))
-            return false;
-    }
+    variables->ids[variables->len++] = id;
     return true;
 }
 
@@ -344,21 +357,40 @@ static bool native_query_exact_atom(Atom *atom) {
  * occur. */
 static bool native_query_nested_variables(NativeQueryVariables *variables,
                                           Atom *atom) {
-    if (atom->kind == ATOM_VAR) {
-        if (native_query_variable(variables, atom->var_id) != SIZE_MAX)
-            return true;
-        if (variables->len == NATIVE_QUERY_VARIABLES)
-            return false;
-        variables->ids[variables->len++] = atom->var_id;
-        return true;
+    typedef struct {
+        Atom *atom;
+        CettaExprIndex next;
+        uint64_t begun;
+    } Open;
+    AtomPairMemory added = {0};
+    Open begun[NATIVE_QUERY_OPEN];
+    void *open = begun;
+    size_t len = 0u, cap = NATIVE_QUERY_OPEN;
+    bool complete = true;
+    for (Atom *part = atom; complete;) {
+        if (part->kind == ATOM_VAR) {
+            complete = native_query_add_variable(variables, part->var_id);
+        } else if (part->kind == ATOM_EXPR && atom_has_vars(part) &&
+                   !atom_pair_memory_knows(&added, atom_pair(part, NULL))) {
+            complete = len < cap ||
+                native_query_open_grow(&open, begun, &cap, sizeof(Open));
+            if (complete)
+                ((Open *)open)[len++] = (Open){
+                    .atom = part,
+                    .begun = atom_pair_memory_begin(&added, part->expr.len),
+                };
+        }
+        Open *at = open;
+        for (at += len; len != 0u && at[-1].next == at[-1].atom->expr.len; at--, len--)
+            atom_pair_memory_finish(&added, atom_pair(at[-1].atom, NULL), at[-1].begun);
+        if (len == 0u)
+            break;
+        part = at[-1].atom->expr.elems[at[-1].next++];
     }
-    if (atom->kind != ATOM_EXPR)
-        return true;
-    for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
-        if (!native_query_nested_variables(variables, atom->expr.elems[i]))
-            return false;
-    }
-    return true;
+    if (open != begun)
+        free(open);
+    atom_pair_memory_end(&added);
+    return complete;
 }
 
 /* A column whose pattern holds variables inside a term, compiled to its
@@ -377,7 +409,7 @@ static bool native_query_nested_prepare(NativeQueryLoops *loops,
         return false;
     for (size_t n = 0u; n < nested->len; n++) {
         if (nested->nodes[n].kind == NATIVE_QUERY_NODE_CONSTANT &&
-            !native_query_exact_atom(nested->nodes[n].atom))
+            !atom_equals_only_itself(nested->nodes[n].atom))
             return false;
     }
     leg->nested[column] = nested;
@@ -426,7 +458,7 @@ static bool native_query_loops_prepare(NativeQueryLoops *loops,
                     return false;
                 continue;
             }
-            if (atom_has_vars(item) || !native_query_exact_atom(item))
+            if (atom_has_vars(item) || !atom_equals_only_itself(item))
                 return false;
             leg->slot[c] = SIZE_MAX;
             /* Stored, not only looked up: an atom holding variables may match
@@ -489,6 +521,7 @@ typedef struct {
 static bool native_query_match_ground(const TermUniverse *universe,
                                       AtomId pattern, AtomId value,
                                       NativeQueryAtomBindings *bindings,
+                                      AtomPairMemory *matches,
                                       unsigned depth, bool *full) {
     if (pattern == value)
         return true;
@@ -522,12 +555,17 @@ static bool native_query_match_ground(const TermUniverse *universe,
     if (!ground || ground->tag != ATOM_EXPR ||
         tu_arity(universe, value) != arity)
         return false;
+    const AtomPair pair = {.left = (uint64_t)pattern + 1u, .right = value};
+    if (atom_pair_memory_knows(matches, pair))
+        return true;
+    uint64_t begun = atom_pair_memory_begin(matches, arity);
     for (CettaExprIndex c = 0u; c < arity; c++) {
         if (!native_query_match_ground(universe, tu_child(universe, pattern, c),
                                        tu_child(universe, value, c), bindings,
-                                       depth + 1u, full))
+                                       matches, depth + 1u, full))
             return false;
     }
+    atom_pair_memory_finish(matches, pair, begun);
     return true;
 }
 
@@ -535,6 +573,7 @@ static bool native_query_match_ground(const TermUniverse *universe,
  * variable of it is unbound. */
 static AtomId native_query_atom_instance(TermUniverse *universe, AtomId pattern,
                                         const NativeQueryAtomBindings *bindings,
+                                        AtomPairMemory *instances,
                                         unsigned depth) {
     const CettaTermHdr *header = tu_hdr(universe, pattern);
     if (!header)
@@ -551,14 +590,23 @@ static AtomId native_query_atom_instance(TermUniverse *universe, AtomId pattern,
     CettaExprLen arity = tu_arity(universe, pattern);
     if (depth == NATIVE_QUERY_ATOM_DEPTH || arity > NATIVE_QUERY_TEMPLATE_NODES)
         return CETTA_ATOM_ID_NONE;
+    const AtomPair part = {.left = (uint64_t)pattern + 1u};
+    const AtomPairKept *kept = atom_pair_memory_recall(instances, part);
+    if (kept)
+        return (AtomId)kept->result;
+    uint64_t begun = atom_pair_memory_begin(instances, arity);
     AtomId children[NATIVE_QUERY_TEMPLATE_NODES];
     for (CettaExprIndex c = 0u; c < arity; c++) {
         children[c] = native_query_atom_instance(
-            universe, tu_child(universe, pattern, c), bindings, depth + 1u);
+            universe, tu_child(universe, pattern, c), bindings, instances,
+            depth + 1u);
         if (children[c] == CETTA_ATOM_ID_NONE)
             return CETTA_ATOM_ID_NONE;
     }
-    return tu_expr_from_ids(universe, children, arity);
+    AtomId instance = tu_expr_from_ids(universe, children, arity);
+    if (instance != CETTA_ATOM_ID_NONE)
+        atom_pair_memory_finish_with(instances, part, begun, instance);
+    return instance;
 }
 
 /* A ground atom's term in a nested column against the column's pattern,
@@ -675,9 +723,12 @@ static bool native_query_open_atom(NativeQueryLoops *loops,
             : loops->bound[slot] ? loops->values[slot] : CETTA_ATOM_ID_NONE;
         if (value == CETTA_ATOM_ID_NONE)
             continue;
-        if (!native_query_match_ground(loops->universe,
-                                       tu_child(loops->universe, atom_id, c),
-                                       value, &bindings, 0u, &full)) {
+        AtomPairMemory matches = {0};
+        bool matched = native_query_match_ground(
+            loops->universe, tu_child(loops->universe, atom_id, c), value,
+            &bindings, &matches, 0u, &full);
+        atom_pair_memory_end(&matches);
+        if (!matched) {
             if (!full)
                 return true;
             loops->declined = true;
@@ -697,8 +748,11 @@ static bool native_query_open_atom(NativeQueryLoops *loops,
             own = own || fresh[i] == slot;
         if (loops->bound[slot] && !own)
             continue;
+        AtomPairMemory instances = {0};
         AtomId value = native_query_atom_instance(
-            loops->universe, tu_child(loops->universe, atom_id, c), &bindings, 0u);
+            loops->universe, tu_child(loops->universe, atom_id, c), &bindings,
+            &instances, 0u);
+        atom_pair_memory_end(&instances);
         if (value == CETTA_ATOM_ID_NONE ||
             !native_query_exact_value(loops, value)) {
             loops->declined = true;
@@ -1621,7 +1675,7 @@ static bool native_query_atoms_exact(Atom *atoms) {
     if (!atoms || atoms->kind != ATOM_EXPR || atom_has_vars(atoms))
         return false;
     for (CettaExprIndex r = 0u; r < atoms->expr.len; r++) {
-        if (!native_query_exact_atom(atoms->expr.elems[r]))
+        if (!atom_equals_only_itself(atoms->expr.elems[r]))
             return false;
     }
     return true;
@@ -2106,8 +2160,8 @@ static bool native_query_visit(void *context, const AtomId *values,
              * value of another kind declines the run, which has made no
              * effect. */
             if (left != right &&
-                (!native_query_id_exact(run->universe, left) ||
-                 !native_query_id_exact(run->universe, right)))
+                (!term_universe_equals_only_itself(run->universe, left, UINT32_MAX) ||
+                 !term_universe_equals_only_itself(run->universe, right, UINT32_MAX)))
                 return false;
             met = (left == right) == (op == CETTA_NATIVE_FILTER_ALIKE);
         } else {
@@ -2660,7 +2714,7 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
                 AtomId part = tu_child_from_header(loops->universe, hdr, c);
                 AtomKind kind = tu_kind(loops->universe, part);
                 exact = (kind == ATOM_SYMBOL || kind == ATOM_GROUNDED) &&
-                    native_query_id_exact(loops->universe, part);
+                    term_universe_equals_only_itself(loops->universe, part, UINT32_MAX);
             }
         }
         free(atom_indices);

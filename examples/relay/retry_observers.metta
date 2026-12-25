@@ -2,8 +2,9 @@
 ; Each tick prints a record. The letters are membership graphs:
 ; 0 = idle; 1 = status only; 2 adds a job reference; 3 also links
 ; to a commit ticket; 4 continues through a cyclic history.
-!(import! &self relay_trace_pairs)
-!(import! &self relay_relations)
+!(import! &self twin)
+!(import! &self relation)
+!(import! &self set)
 !(bind! &log (() (0) (1) (2) (4)))
 
 ; Row i lists possible next states from state i. The final vector says
@@ -54,7 +55,6 @@
 ; The dictionary is shared by the two monitors at a given depth. Entry
 ; 2 is a record with a job reference. State 1 on the left and state 2
 ; on the right can both emit it. The reversed pair cannot.
-!(import! &self relay_trace_fibres)
 !(bind! &point (twin:point 1 2 2))
 !(let (Fibre $reports $family) (twin:fibre &log &sent &lost 2)
     (Local (let $p &point (car-atom (type:check $p $family)))

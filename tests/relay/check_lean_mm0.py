@@ -93,7 +93,7 @@ def check(binary, work):
 !(lean:check-receipt "missing" &proof)
 !(lean:check-receipt &source "missing")
 !(lean:live)
-!(import! &self mm0kernel)
+!(import-as! &self mm0kernel mm0)
 !(mm0:check-mmb &proof &spec)
 !(mm0:check-mmb &other &new)
 !(lean:replay-for &source &proof standard "second")

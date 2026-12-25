@@ -1,4 +1,4 @@
-!(import! &self relay_formation)
+!(import! &self formation)
 
 ; A count belongs to a specific sensor. In the target each Tally
 ; becomes Nat. The motive and each method still receive the index.

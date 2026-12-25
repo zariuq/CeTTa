@@ -1,8 +1,13 @@
 ; A single live cursor over a checked program and a proposed inspection.
 ; The participant supplies a letter, not a value or a verdict. The
 ; receiver opens it privately and reports selection without the payload.
-!(import! &self relay_inspection_order)
-!(import! &self relay_channels)
+!(import! &self inspect)
+!(import! &self port)
+!(import! &self pattern)
+!(import! &self direction (Direction Left Right))
+!(import-as! &self equations eqs)
+!(import! &self family-equations (tel:app))
+!(import! &self effects (AskFor Choose Fail Program Return))
 
 ; Pick the next requested constructor in preorder. Other constructors
 ; are internal work. A demand left over at either end is a mismatch.

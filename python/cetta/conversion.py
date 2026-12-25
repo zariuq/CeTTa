@@ -12,9 +12,24 @@ import subprocess
 from . import Callback, Symbol
 
 
+# The checkers have their own declarations of lists and of occurrences in a list.
+# In Relay these belong to the modules lists and occurs. A program can declare the
+# same words itself, so each pair of spellings changes places: distinct names
+# remain distinct in a request.
+_DECLARED = {f"{module}::{word}": word
+             for module, words in (("lists", ("List", "nil", "cons")),
+                                   ("occurs", ("Occurs", "first-at", "past-one")))
+             for word in words}
+_DECLARED |= {word: name for name, word in _DECLARED.items()}
+
+
+def _name(x):
+    return _DECLARED.get(x.name, x.name)
+
+
 def _wire(x, *, signed=False):
     if isinstance(x, Symbol):
-        return x.name
+        return _name(x)
     if type(x) is bool or (type(x) is int and (signed or x >= 0)):
         return x
     if isinstance(x, tuple):
@@ -49,7 +64,7 @@ class _Review:
         self.timeout = timeout
         self.enabled = True
         self.invocations = 0
-        engine.import_("relay_conversion")
+        engine.import_("conversion")
         self.handle = engine.register_callback(self.default_name if name is None else name, Callback(self._check, 1))
 
     def withdraw(self):
@@ -92,7 +107,7 @@ class _Review:
         return (Symbol("Compared"), self.authority, entries)
 
     def verify(self, engine, articles):
-        return engine.call("conv:audit", self.handle, self.authority, tuple(articles))
+        return engine.call("conversion:audit", self.handle, self.authority, tuple(articles))
 
 class Conversion(_Review):
     """Compare typed terms in the supported universe tower."""
@@ -190,7 +205,7 @@ class Staging(_Review):
 def _article_wire(x):
     """Keep source symbols apart from string-valued constructor labels."""
     if isinstance(x, Symbol):
-        return {"symbol": x.name}
+        return {"symbol": _name(x)}
     if type(x) is str or type(x) is bool or (type(x) is int and x >= 0):
         return x
     if isinstance(x, tuple):

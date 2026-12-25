@@ -1,6 +1,6 @@
 ; Give one source two readings: executable equations and induction.
 ; right-zero is checked at a variable n, not at a sample of inputs.
-!(import! &self relay_equations)
+!(import-as! &self equations eqs)
 !(bind! &doc (quote (Source
     (Record (: rec.plus (Pi n Nat (Pi m Nat Nat))))
     (Record (= (rec.plus zero $x) $x))

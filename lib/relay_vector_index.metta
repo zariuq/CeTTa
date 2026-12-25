@@ -1,5 +1,7 @@
-!(import! &self relay_vectors)
-!(import! &self relay_hedberg)
+!(import! &self vectors (Cons End end Nil pack-vector Tuple Vec))
+!(import! &self hedberg (absurd))
+!(import! &self identity (sym))
+!(import! &self empty (Void))
 
 ; Below n i computes the type of evidence that i < n.
 (: Below (Definition (Pi n Nat (Pi i Nat (Sort 0)))

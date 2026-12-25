@@ -1,5 +1,6 @@
-!(import! &self relay_adaptive)
-!(import! &self relay_identity)
+!(import! &self identity (cong))
+!(import! &self direction (Direction Left Right))
+!(import! &self effects (AskFor chainProgram Choose Fail Program Return))
 
 ; A policy: take the right alternative only for a result available now.
 ; The public preview is pure data. It grants no right to run either arm.

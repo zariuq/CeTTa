@@ -294,7 +294,7 @@ static bool is_name(const TcTerms *t, TcTerm term) {
     if (tc_kind(t, term) != TC_SYMBOL) return false;
     size_t length;
     const char *bytes = tc_bytes(t, term, &length); /* some symbols are not read as the names of constructors */
-    return length && bytes[0] != '@' && !(length == 1 && bytes[0] == ',') && !memchr(bytes, 0, length);
+    return length && bytes[0] != '@' && !memchr(bytes, 0, length);
 }
 
 bool tc_digits_declare(TcTerms *t, TcTerm zero, TcTerm even, TcTerm odd) {

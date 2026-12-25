@@ -56,7 +56,7 @@ FAULTS = [
     (INDEX, 'an inference whose conclusion is an unknown is left out',
      [('take_numbers(&s->nodes[next - 1], &n->open)', 'take_numbers(&s->nodes[next - 1], &(number_list){0})')]),
     (INFERENCE, 'an application of an unknown function is taken for an operation',
-     [("return *tr_symbol_name(ctx, symbol) == '@';", '(void)ctx; (void)symbol; return false;')]),
+     [("return tr_own_operation(tr_symbol_name(ctx, symbol));", '(void)ctx; (void)symbol; return false;')]),
     (INFERENCE, 'every inference is tried',
      [('  if (!only_compares(r)) input = TR_NONE;\n', '  input = TR_NONE;\n')]),
     (STORE, 'the sorts of fields are lost when their table grows',

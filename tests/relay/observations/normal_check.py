@@ -54,7 +54,7 @@ if __name__ == "__main__":
     import plan_model as pm
     rng = random.Random(int(sys.argv[1]) if len(sys.argv) > 1 else 3)
     plans = [rand(rng, rng.randrange(1, 9)) for _ in range(120)]
-    src = ('!(import! &self relay_observed_types)\n' +
+    src = ('!(import! &self clauses (eq))\n!(import! &self observed-types (is? normal))\n' +
            (EX / "plan_world.metta").read_text() +
            "".join(f"!(normal (plans) {show(p)})\n" for p in plans))
     ours = [parse(x[1:-1]) for x in run(src, len(plans), 200)]

@@ -25,7 +25,9 @@ PROOF = """!(case (type:check
    ((Rejected $why $q) (Refused $why))
    ($else $else)))"""
 
-AUDIT = """!(import! &self relay_vote_results)
+AUDIT = """!(import! &self empty (Void))
+!(import! &self hedberg (Excluded Found))
+!(import! &self policy)
 (= (review $client)
   (case (policy:audit Nat Action (quote (Ref rules)) $client)
     (((Found $T $yes)
@@ -90,12 +92,12 @@ def main():
                 for inputs in ((0,), (1,), (0, 1), (0, 0, 1))]
         if "send" in table:
             program += refute(table.index("send"))
-            r.check(program, "()", "()", *bags, "(Refused endpoints)", "()", "Refuted", "Refuted")
+            r.check(program, *["()"]*8, *bags, "(Refused endpoints)", "()", "()", "()", "Refuted", "Refuted")
             refuted += 1
             if table[0] != "send" and table[3] != "send":
                 missed += 1
         else:
-            r.check(program, "()", "()", *bags, "AllLocal", "()", "AllLocal")
+            r.check(program, *["()"]*8, *bags, "AllLocal", "()", "()", "()", "AllLocal")
             safe += 1
     print(f"PASS: {safe} safe tables, {refuted} refuted, "
           f"{missed} violations invisible to all fixed replies; "

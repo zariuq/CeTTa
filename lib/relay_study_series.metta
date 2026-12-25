@@ -1,4 +1,6 @@
-!(import! &self relay_revision_study)
+!(import! &self diagnose)
+!(import! &self report)
+!(import! &self report (certified))
 
 ; Screen many proposed tables under one freshly checked family.
 ; A different variable per cell allows independent edits. Freshen

@@ -1,5 +1,7 @@
 ; A policy selects the next step. The checker sees only the proposed derivation.
-!(import! &self relay_lambda)
+!(import! &self beta)
+!(import! &self beta (beta-theory walk-again walk-first))
+!(import-as! &self inference il)
 !(bind! &lang (il:admit (beta-theory)))
 !(bind! &program (quote (App (fn u u) (App (fn x (fn y x)) y))))
 !(beta:run &lang walk-first 6 &program)

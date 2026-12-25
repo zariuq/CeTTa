@@ -1,7 +1,9 @@
 ; Translation works on closed syntax. Bind the shared arguments in
 ; each saved method and independently close the live equation's slots.
 ; The proof is already closed over all of its arguments.
-!(import! &self relay_family_equations)
+!(import-as! &self family-equations ind)
+!(import! &self family-equations (tel:apply tel:cut))
+!(import-as! &self equations eqs)
 
 (= (memo:close $prefix $arm)
    (case $arm

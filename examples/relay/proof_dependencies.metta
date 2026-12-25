@@ -1,7 +1,8 @@
 ; Which assumptions travel with this proof? Compare a concrete article,
 ; not the source theory's entire import list. No search in the target.
-!(import! &self relay_ambient_proofs)
-!(import! &self relay_article)
+!(import! &self set)
+!(import! &self article)
+!(import! &self theory)
 
 (= (used-rules $name $claim $proof)
    (case (article:usage $name $claim $proof 5000)

@@ -1,6 +1,8 @@
 ; The same branch is visible through two observers. The argument
 ; type mentions the earlier index even though the body ignores it.
-!(import! &self relay_induction)
+!(import! &self induction)
+!(import-as! &self mathematics math)
+!(import! &self family)
 (: Orchard (Inductive 0 (Pi i Nat (Sort 0))
    (Constructors
       (leaf (Pi i Nat (Pi v Nat (Orchard i))))

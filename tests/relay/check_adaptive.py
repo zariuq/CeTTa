@@ -7,6 +7,7 @@ from check_consultation import nat
 
 
 ROWS = ("0001", "0100", "1000", "1010")
+LEFT, RIGHT = "direction::Left", "direction::Right"
 
 
 def table(rows):
@@ -18,12 +19,12 @@ def ticket(i, q):
 
 
 def bit(q, value):
-    return f"({'bright' if int(value) else 'dark'} {nat(q)})"
+    return f"(diagnose::{'bright' if int(value) else 'dark'} {nat(q)})"
 
 
 def entry(i, q, value, who):
     reply = bit(q, value)
-    return f"(Observed {ticket(i, q)} {who} {reply} (ReadingBit {nat(q)}) {reply})"
+    return f"(Observed {ticket(i, q)} {who} {reply} (diagnose::ReadingBit {nat(q)}) {reply})"
 
 
 def adaptive(r):
@@ -37,24 +38,24 @@ def adaptive(r):
     first = entry(0, 0, 0, "central")
     second = entry(2, 1, 1, "west")
     menu = f"(Options 1 (Ask {nat(1)}) (Ask {nat(3)}))"
-    early = ["()", "()", "Unresolved", "()",
+    no = "diagnose::ImpossibleTest"
+    early = [*["()"]*7, "Unresolved", "()",
              "(Probe 0 (Either (Probe 1 (Identified 0) (Identified 1)) "
              "(Probe 3 (Identified 1) (Identified 0))) (Probe 2 (Identified 2) (Identified 3)))",
-             "()", "(Typed (Program Nat (Lam (ReadingBit (idx 0))) Nat))", "()", "()", "4",
-             "(Unconfirmed ((Unchecked 0 (Sigma ImpossibleTest ImpossibleTest)) "
-             "(Unchecked 1 (Sigma ImpossibleTest ImpossibleTest)) (Unchecked 2 ImpossibleTest) "
-             "(Unchecked 3 ImpossibleTest)))",
+             "()", "(Typed (effects::Program Nat (Lam (diagnose::ReadingBit (idx 0))) Nat))", "()", "()", "4",
+             f"(Unconfirmed ((Unchecked 0 (Sigma {no} {no})) (Unchecked 1 (Sigma {no} {no})) "
+             f"(Unchecked 2 {no}) (Unchecked 3 {no})))",
              *["()"]*4, f"(Asked {ticket(0, 0)} Initial)", "()", "1", "1", "()",
-             f"({first})", menu, "Left"]
-    select = ["1", "()", "((Chose 1 Left))", f"(Asked {ticket(2, 1)} Initial)"]
+             f"({first})", menu, LEFT]
+    select = ["1", "()", f"((Chose 1 {LEFT}))", f"(Asked {ticket(2, 1)} Initial)"]
     r.check(source, *early, *select,
             "(BadReply type-mismatch)", "()", "1", "()", "(Committed ((Withdrawn)))", "1", "()",
             f"(Asked {ticket(2, 1)} stale)", "()", "1", "1", "()", "()",
-            f"({first} (Chose 1 Left) {second})", "(Replayed (succ zero))", "()",
-            "(Replayed (succ zero))", "(DifferentChoice 1 Left Right)",
+            f"({first} (Chose 1 {LEFT}) {second})", "(Replayed (succ zero))", "()",
+            "(Replayed (succ zero))", f"(DifferentChoice 1 {LEFT} {RIGHT})",
             "(Unconfirmed ((Unchecked 0 (Sigma (Id Nat zero zero) (Id Nat (succ zero) zero)))))",
             "((Withdrawn))", "(Page () complete)")
-    fork = source.split("!(consult:choose &run")[0]
+    fork = source.split("!(consult:choose &run")[0] + "!(import! &self direction (Left Right))\n"
     r.check(fork + """
         !(consult:choose &run &fork Both)
         !(consult:decide &run &fork Continue)
@@ -69,8 +70,8 @@ def adaptive(r):
         !(consult:events &page)
         !(consult:describe &page)
         !(work:cancel &owner)
-    """, *early, "NoDecision", "NotSelected", "NotChoosing", "protected", "protected",
-            "()", "moved", "1", "()", "0", "((Chose 1 Right))", f"(Asked {ticket(2, 3)} Initial)",
+    """, *early, "()", "NoDecision", "NotSelected", "NotChoosing", "protected", "protected",
+            "()", "moved", "1", "()", "0", f"((Chose 1 {RIGHT}))", f"(Asked {ticket(2, 3)} Initial)",
             "cancelled")
     # Cut the delivery of a decision before, between and after its two
     # outputs. No instrument offer has yet been obtained for the next site.
@@ -93,12 +94,17 @@ def adaptive(r):
             !(consult:events &next)
             !(consult:describe &next)
             !(work:cancel &run)
-        """, *early, "1", "()", "()", *select[2:], "cancelled")
+        """, *early, "()", "1", "()", "()", *select[2:], "cancelled")
 
     # Try every row, taking each of the legal choices. Check the
     # erased path with the pre-existing pure journal interpreter too.
-    start = f"""!(import! &self relay_diagnosis)
-        !(import! &self relay_history)
+    start = f"""!(import! &self direction (Left Right))
+!(import-as! &self mathematics math)
+!(import! &self consult)
+!(import! &self adaptive)
+!(import! &self diagnose)
+!(import! &self diagnose (bright dark))
+        !(import! &self history)
         !(bind! &design (diagnose:design (quote {table(ROWS)}) 2))
         !(bind! &p (diagnose:program &design))
         !(bind! &m (math:freeze))
@@ -109,7 +115,7 @@ def adaptive(r):
     for idx, row in enumerate(ROWS):
         for sensor in ([1, 3] if row[0] == "0" else [2]):
             code = start
-            want = ["()"]*8
+            want = ["()"]*13
             events = []
             erased = []
             for q in (0, sensor):
@@ -128,7 +134,7 @@ def adaptive(r):
                 """
                 want += [f"(Asked {site} Initial)", "()", "1", "1", "()", f"({events[-1]})"]
                 if q == 0 and sensor != 2:
-                    side = "Left" if sensor == 1 else "Right"
+                    side = LEFT if sensor == 1 else RIGHT
                     events.append(f"(Chose 1 {side})")
                     erased.append(side)
                     code += f"""
@@ -149,26 +155,31 @@ def adaptive(r):
             """
             want += [f"(Page ({events[-1]} (Finished {result} ({' '.join(events)}))) complete)",
                      "()", f"(Replayed {result})",
-                     "(DifferentChoice 1 Right Left)" if sensor == 3 else f"(Replayed {result})",
+                     f"(DifferentChoice 1 {RIGHT} {LEFT})" if sensor == 3 else f"(Replayed {result})",
                      f"(Replayed (Result {result}))", "(Page () complete)"]
             r.check(code, *want)
 
     # A decision, its pending continuation and a failed experiment
     # are distinct outputs, including nested and equal alternatives.
     r.check((root / "prepare_choice.metta").read_text(),
-            *["()"]*5, "(Options 0 Done Done)", "Right", "cancelled",
-            "()", "(available Nat (succ zero))", "(Normal Direction Left)", "(Normal Direction Right)",
-            "()", "()", "()", "(Options 0 Done (Ask (succ zero)))", "Left",
-            f"(Next {ticket(1, 1)})", "(DifferentChoice 0 Right Left)", "1",
-            "(Page ((Chose 0 Left) (Finished zero ((Chose 0 Left)))) complete)",
-            "(Normal (Id Direction Left Left) (Refl Left))")
+            *["()"]*10, "(Options 0 Done Done)", RIGHT, "cancelled",
+            "()", "(readiness::available Nat (succ zero))", f"(Normal direction::Direction {LEFT})",
+            f"(Normal direction::Direction {RIGHT})",
+            "()", "()", "()", "(Options 0 Done (Ask (succ zero)))", LEFT,
+            f"(Next {ticket(1, 1)})", f"(DifferentChoice 0 {RIGHT} {LEFT})", "1",
+            f"(Page ((Chose 0 {LEFT}) (Finished zero ((Chose 0 {LEFT})))) complete)",
+            f"(Normal (Id direction::Direction {LEFT} {LEFT}) (Refl {LEFT}))")
     sig = "Nat (fn i Nat Nat) Nat"
     dead = f"(Fail {sig})"
     ret = f"(Return {sig} zero)"
     inner = f"(Choose {sig} {dead} {dead})"
     branch = f"(Choose {sig} {inner} {ret})"
     base = f"""
-        !(import! &self relay_adaptive)
+        !(import! &self direction (Direction Left Right))
+        !(import-as! &self mathematics math)
+        !(import! &self effects (Choose Fail Return))
+        !(import! &self consult)
+        !(import! &self adaptive)
         (: opaqueSide (Opaque Direction Right))
         !(bind! &m (math:freeze))
         !(bind! &p (quote {branch}))
@@ -191,9 +202,9 @@ def adaptive(r):
         !(adaptive:replay &m &p (quote ((Chose 0 Neither))))
         !(adaptive:replay &m &p (quote ((Chose 0 Right) (Chose 1 Right))))
         !(adaptive:replay &m &p (quote ((Chose 0 $var))))
-    """, *["()"]*5, "(Options 0 More Done)", "Pending", "1", "()",
+    """, *["()"]*9, "(Options 0 More Done)", "Pending", "1", "()",
             "(Options 1 Failed Failed)", "1",
-            "(Page ((Chose 1 Right) (Stopped ((Chose 0 Left) (Chose 1 Right)))) complete)",
+            f"(Page ((Chose 1 {RIGHT}) (Stopped ((Chose 0 {LEFT}) (Chose 1 {RIGHT})))) complete)",
             "Failed", "Failed", "(Options 1 Failed Failed)", "WrongChoice", "WrongChoice",
             "TrailingEvents", "MalformedHistory")
 
@@ -211,7 +222,8 @@ def attainable(rows, limit):
 
 
 def generated(r):
-    prefix = """!(import! &self relay_diagnosis)
+    prefix = """!(import-as! &self mathematics math)
+!(import! &self diagnose)
         !(bind! &m (math:freeze))
         (= (verify $rows $depth)
            (case (diagnose:design $rows $depth)
@@ -224,14 +236,17 @@ def generated(r):
         universe = ["".join(w) for w in product("01", repeat=width)]
         for depth in range(width + 1):
             code = prefix
-            want = ["()", "()"]
+            want = ["()"]*3
             for bits in range(1, 2**len(universe)):
                 sample = [w for i, w in enumerate(universe) if bits & 1 << i]
                 code += f"!(verify (quote {table(sample)}) {depth})\n"
                 want.append(str(len(sample)) if attainable(sample, depth) else "Open")
             r.check(code, *want)
 
-    r.check("""!(import! &self relay_diagnosis)
+    r.check("""!(import-as! &self mathematics math)
+!(import! &self effects (Fail))
+!(import! &self diagnose)
+!(import! &self diagnose (ReadingBit))
 !(diagnose:design () 0)
 !(diagnose:design (quote (() ())) 3)
 !(diagnose:design (quote ((0 1) (0 1))) 3)
@@ -244,7 +259,7 @@ def generated(r):
 !(diagnose:design (quote ((0 1))) 0)
 !(bind! &m (math:freeze))
 !(diagnose:verify &m (quote ((0 1))) (quote (Fail Nat (fn i (ReadingBit i)) Nat)) 1)
-!(diagnose:verify &m (quote ((0))) (diagnose:program (quote (Probe 1 (Identified 0) (Identified 0)))) 1)""", "()", "NoCandidates", "Unresolved", "Unresolved", "Unresolved",
+!(diagnose:verify &m (quote ((0))) (diagnose:program (quote (Probe 1 (Identified 0) (Identified 0)))) 1)""", *["()"]*4, "NoCandidates", "Unresolved", "Unresolved", "Unresolved",
             "BadMatrix", "BadMatrix", "BadMatrix", "BadMatrix", "BadInput", "(Identified 0)", "()",
-            "(Unconfirmed ((Unchecked 0 ImpossibleTest)))",
-            "(Unconfirmed ((Unchecked 0 ImpossibleTest)))")
+            "(Unconfirmed ((Unchecked 0 diagnose::ImpossibleTest)))",
+            "(Unconfirmed ((Unchecked 0 diagnose::ImpossibleTest)))")

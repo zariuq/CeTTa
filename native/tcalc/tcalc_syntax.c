@@ -455,9 +455,9 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     goto done;
                 }
                 bool is_apply = slen == 6 && memcmp(sbuf, "@apply", 6) == 0;
-                bool is_comma = slen == 1 && sbuf[0] == ',';
+                bool is_tuple = slen == 6 && memcmp(sbuf, "@tuple", 6) == 0;
                 bool is_text = slen == 5 && memcmp(sbuf, "@text", 5) == 0;
-                bool named = !is_apply && !is_comma;
+                bool named = !is_apply && !is_tuple;
                 size_t width = named ? 1 : 0;
                 TcTerm *items = local_items;
                 for (;;) {
@@ -502,7 +502,7 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     term = read_atom(r, sbuf, slen, entry_line, entry_col);
                 } else {
                     if (named) items[0] = tc_symbol(r->terms, sbuf, slen);
-                    else if (is_comma && width) items[0] = tc_tagged_head(r->terms, items[0], (uint32_t)width, 0);
+                    else if (is_tuple && width) items[0] = tc_tagged_head(r->terms, items[0], (uint32_t)width, 0);
                     if (width && !items[0]) { no_memory(r); goto done; }
                     term = is_apply ? tc_binding_form(r->terms, TC_BINDER_APPLY, items, (uint32_t)width)
                                     : tc_expression(r->terms, items, (uint32_t)width);

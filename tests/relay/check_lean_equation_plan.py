@@ -126,8 +126,7 @@ def main():
     candidates = []
     with Engine(language="relay") as e:
         host = EquationPlan(e, command, "compiler", cwd=args.lean_project, timeout=180)
-        e.import_("relay_equation_observation")
-        e.import_("relay_equation_demand")
+        e.run("!(import-as! &self equations eqs) !(import-as! &self affine aff) !(import! &self demand)")
         for i, (program, reference) in enumerate(programs()):
             x = i % 5
             installed = e.run(f"""!(bind! &m (eqs:install (quote {program})))
@@ -177,7 +176,7 @@ def main():
         # plan. The execution counter belongs to the old handle.
         example = Path(__file__).resolve().parents[2] / "examples/relay/revised_recursion.metta"
         returned = e.run(example.read_text()).to_python()
-        expected = [(), (), (), (), 7, Symbol("different"), Symbol("SameNumbers"), 15,
+        expected = [(), (), (), (), (), 7, Symbol("different"), Symbol("SameNumbers"), 15,
                     (Symbol("Executions"), 2, 0, 0, Symbol("native"))]
         if returned != expected:
             raise AssertionError((expected, returned))

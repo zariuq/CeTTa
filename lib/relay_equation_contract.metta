@@ -1,4 +1,5 @@
-!(import! &self relay_equation_method)
+!(import! &self level)
+!(import-as! &self conversion conv)
 
 ; The fixed argument of the running method is an integer. The replacement
 ; takes a unary natural in its own dependent language. Keep the opaque

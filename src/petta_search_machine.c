@@ -14706,13 +14706,16 @@ static bool petta_machine_is_rigid_data(
     PettaDataWalkItem *stack = NULL;
     size_t length = 0u;
     size_t capacity = 0u;
+    /* Once the walk is long, a shared term is read once. */
+    AtomVisitSet seen = {0};
+    size_t passed = 0u;
+    bool rigid = false, fault = false;
 #define PETTA_DATA_PUSH(value) do { \
     if (length == capacity) { \
         size_t next = capacity ? capacity * 2u : 32u; \
         if (next <= capacity || \
             next > SIZE_MAX / sizeof(*stack)) { \
-            free(stack); \
-            return false; \
+            goto done; \
         } \
         stack = stack \
             ? cetta_realloc(stack, sizeof(*stack) * next) \
@@ -14726,32 +14729,32 @@ static bool petta_machine_is_rigid_data(
     while (length > 0u) {
         PettaDataWalkItem item = stack[--length];
         Atom *atom = item.atom;
-        if (!atom) {
-            free(stack);
-            return false;
-        }
-        if (atom->kind == ATOM_VAR) {
-            free(stack);
-            return false;
-        }
+        if (!atom || atom->kind == ATOM_VAR)
+            goto done;
         if (atom->kind != ATOM_EXPR || atom->expr.len == 0u)
             continue;
+        if (++passed > 64u && !atom_visit_set_add(&seen, atom, &fault)) {
+            if (fault)
+                goto done;
+            continue;
+        }
         SymbolId head = atom_head_symbol_id(atom);
         bool callable = (head == g_builtin_syms.quote &&
              !machine->host.quote_is_inert_data) ||
             petta_machine_application_calls(machine, atom, false);
-        if (callable) {
-            free(stack);
-            return false;
-        }
+        if (callable)
+            goto done;
         for (CettaExprIndex index = atom->expr.len;
              index > 1u; index--) {
             PETTA_DATA_PUSH(atom->expr.elems[index - 1u]);
         }
     }
+    rigid = true;
+done:
     free(stack);
+    atom_visit_set_free(&seen);
 #undef PETTA_DATA_PUSH
-    return true;
+    return rigid;
 }
 
 /* With `pattern`, `root` is a pattern, where PeTTa reads (cons H T) as a

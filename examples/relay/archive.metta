@@ -1,6 +1,6 @@
 ; Two individuals share a recorded name. Citing either twice is a
 ; question about occurrences, not equality of people.
-!(import! &self relay_graph)
+!(import! &self graph)
 !(bind! &archive (new-space))
 !(graph:sort &archive Person)
 !(graph:sort &archive Claim)

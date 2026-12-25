@@ -1,4 +1,5 @@
-!(import! &self relay_finite)
+!(import-as! &self finite-model fm)
+!(import! &self clauses (eq))
 ; Different constants cannot denote different objects if every pair
 ; of objects is equal. Check all domain sizes that could suffice.
 !(bind! &s (quote (Signature ((a 0) (b 0)) ())))

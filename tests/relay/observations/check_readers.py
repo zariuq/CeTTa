@@ -14,11 +14,18 @@ exact("stream and recurrence", example("period") + """
 ])
 
 exact("exchange", example("exchange") + """
-!(observe:replay (unary:ask SomeFinite &x) (unary:send SomeFinite &x (InvertOnto 0 1 &eq)) 0)
+!(let (Evidence $q $proof) &not-separable
+   (observe:replay (unary:ask SomeFinite &x) (unary:send SomeFinite &x $proof) 0))
 !(observe:replay (unary:ask SomeFinite &y) (unary:send SomeFinite &y (Witness (unary:swap))) 0)
-!(observe:replay (unary:ask &nf &x) (unary:send &nf &x (Reduced &eq c c)) 0)
-!(observe:replay (unary:ask &nf &y) (unary:send &nf &y (Reduced (Roles a b g f c) (b (a c)) c)) 0)
-!(observe:replay (unary:ask (Normal LPO) &x) (unary:send &nf &x (Reduced &eq (b c) c)) 0)
+!(bind! &laws (observe:reduce (unary:ask &nf &x) 40))
+(= (sent $lines $live $u $v)
+   (observe:replay (unary:ask &nf &x) (unary:send &nf &x (Reduced $lines $live $u $v)) 0))
+!(let (Evidence $q (Reduced $lines $live $u $v)) &laws (sent $lines $live c c))
+!(let (Evidence $q (Reduced $lines $live $u $v)) &laws (sent $lines (cdr-atom $live) $u $v))
+!(let (Evidence $q (Reduced $lines $live $u $v)) &laws
+    (sent (quote ((Line (Delete 0 0) (Contextual 0 ())))) $live $u $v))
+!(let (Evidence $q (Reduced $lines $live $u $v)) &laws (sent $lines (cons-atom 2 $live) $u $v))
+!(observe:replay (unary:ask (Normal LPO) &x) &laws 0)
 !(observe:replay (unary:ask Entails &y) &not-separable 0)
 !(observe:replay (unary:ask SomeFinite &x) (unary:send SomeFinite &x
     (Witness (Model 2 ((a (0 1)) (b (1 0)) (f (0 1)) (g (0 1)) (c (0))) ()))) 0)
@@ -26,15 +33,21 @@ exact("exchange", example("exchange") + """
     "[(Checked (InNormal True))]", "[(Checked (InNormal True))]",
     "[(Checked (SomeFinite True))]", "[(Checked (SomeFinite False))]", "[(Rejected stale)]",
     "[(Checked Countermodel)]", "[(Checked Countermodel)]", "[(Checked (InModel False))]",
-    "[(Rejected identity)]", "[(Rejected polarity)]", "[(Rejected reduction)]",
-    "[(Rejected presentation)]", "[(Rejected stale)]", "[(Rejected stale)]",
-    "[(Rejected (Falsified 2 4))]",
+    "[(Checked (SomeFinite False))]",
+    "[(Rejected refutation)]", "[(Rejected polarity)]", "[(Rejected reduction)]",
+    "[(Rejected inputs)]", "[(Rejected derivation)]", "[(Rejected order)]",
+    "[(Rejected stale)]", "[(Rejected stale)]", "[(Rejected (Falsified 2 4))]",
 ])
 
 # Preserve the signature and both law lists in the ordinary STAMP example.
 # Cell (0,0) is not inspected by either probe but is part of the law check.
 stamp = (EX.parent / "finite_image.metta").read_text().split("!(reading:replay")[0]
-exact("STAMP reduct", "!(import! &self relay_observation)\n" + stamp + """
+exact("STAMP reduct", """
+!(import! &self clauses (eq))
+!(import-as! &self finite-model fm)
+!(import-as! &self model-reading reading)
+!(import! &self observe)
+""" + stamp + """
 !(observe:replay &goal (reading:start &goal 0 0) 0)
 !(observe:replay &probe (reading:start &probe 0 0) 0)
 !(Result (fm:value 11 ((a (1)) (m &op)) &u) (fm:value 11 ((a (1)) (m &op)) &t))
@@ -51,10 +64,10 @@ exact("STAMP reduct", "!(import! &self relay_observation)\n" + stamp + """
 fixture = (HERE / "exchange.sexp").read_text().splitlines()
 requests = [("(Normal UnitKBO)", "first"), ("(Normal UnitKBO)", "second"),
             ("SomeFinite", "first"), ("SomeFinite", "second"), ("SomeFinite", "first")]
-program = '!(import! &self relay_observation)\n' + example("exchange_world")
+program = '!(import! &self clauses (eq))\n!(import! &self observe)\n' + example("exchange_world")
 for (scope, pair), packet in zip(requests, fixture, strict=True):
     program += f"!(observe:replay (unary:ask {scope} (unary:{pair})) (quote {packet}) 0)\n"
 exact("pinned exchange", program, [
     "[(Checked (InNormal True))]", "[(Checked (InNormal True))]",
-    "[(Checked (SomeFinite True))]", "[(Checked (SomeFinite False))]", "[(Rejected identity)]",
+    "[(Checked (SomeFinite True))]", "[(Checked (SomeFinite False))]", "[(Rejected refutation)]",
 ])

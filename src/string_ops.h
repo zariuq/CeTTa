@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "text_places.h"
+
 /* Byte and codepoint operations on strings, which are bytes plus a length.
  * Byte operations take any bytes.  Codepoint operations read strict UTF-8,
  * or, the _in forms with `generalized` set, generalized UTF-8 (a lone
@@ -63,6 +65,16 @@ bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
  * begins at offset `at`, or `len` when the text ends first.  A code point
  * begins at each byte that continues no sequence; the text is not validated. */
 size_t cetta_utf8_advance(const char *text, size_t len, size_t at, size_t steps);
+
+/* Positions in a text, counted in code points: where the text has places, each of
+ * these reads no more than CETTA_TEXT_STRIDE code points once they are written.
+ * The text is not validated: a code point begins at its first byte and at each
+ * byte that continues no sequence. */
+size_t cetta_text_length(CettaText text);
+/* The offset of the code point at POSITION, or the text's length if it ends before. */
+size_t cetta_text_offset(CettaText text, size_t position);
+/* The number of code points that begin before OFFSET. */
+size_t cetta_text_position(CettaText text, size_t offset);
 
 /* The scalar values of `text`, each as the offset and width of its bytes. */
 typedef struct {

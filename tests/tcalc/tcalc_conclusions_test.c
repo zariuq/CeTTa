@@ -30,22 +30,25 @@ static tr_term apply(const char *operation, uint32_t arity, const tr_term *argum
 
 static tr_term text(char letter) { return tr_string(ctx, &letter, 1); }
 
+/* A text or a symbol. A tuple that begins with a symbol has its name in the table. */
+static tr_term word(char letter) { return draw(2) ? text(letter) : tr_const(ctx, (char[]){letter, 0}); }
+
 /* (group A B) is a collection, whose members can change their places, and the
  * value of (@apply F X) can be any term. */
 static bool keeps_places(const TcTerms *terms, TcTerm name) {
   size_t length;
   const char *bytes = tc_bytes(terms, name, &length);
-  return *bytes != '@' && (length != 5 || memcmp(bytes, "group", 5));
+  return !tr_own_name(bytes, length) && (length != 5 || memcmp(bytes, "group", 5));
 }
 
 static tr_term term(uint32_t depth, bool open) {
   tr_term part[3];
   switch (depth ? draw(open ? 8 : 5) : 0) {
   case 1:
-    part[0] = text((char)('f' + draw(3)));
+    part[0] = word((char)('f' + draw(3)));
     part[1] = term(depth - 1, open);
     part[2] = term(depth - 1, open);
-    return apply(",", 3, part);
+    return apply(TR_TUPLE, 3, part);
   case 2:
     part[0] = term(depth - 1, open);
     return apply("next", 1, part);
@@ -54,8 +57,8 @@ static tr_term term(uint32_t depth, bool open) {
     part[1] = term(depth - 1, open);
     return apply("group", 2, part);
   case 4:
-    part[0] = text('n');
-    return apply(",", 1, part);
+    part[0] = word('n');
+    return apply(TR_TUPLE, 1, part);
   case 5:
   case 6:
     return tr_local(ctx, draw(UNKNOWNS));
@@ -77,7 +80,7 @@ static tr_term instance(tr_term t, const tr_term *values) {
   if (tr_term_kind(ctx, t) == TR_LOCAL) return values[tr_term_index(ctx, t)];
   if (tr_term_kind(ctx, t) != TR_APP) return t;
   const char *name = tr_symbol_name(ctx, tr_term_symbol(ctx, t));
-  if (*name == '@') return term(2, false);
+  if (tr_own_operation(name)) return term(2, false);
   uint32_t arity = tr_term_arity(ctx, t);
   tr_term part[4];
   for (uint32_t i = 0; i < arity; ++i) part[i] = instance(tr_term_arg(ctx, t, i), values);
@@ -147,8 +150,8 @@ static tr_term about_constant(uint32_t constant, tr_term argument) {
   char name[16];
   int length = snprintf(name, sizeof name, "c%" PRIu32, constant);
   tr_term sort[] = {text('F'), argument, tr_const(ctx, "prop")};
-  tr_term value[] = {tr_string(ctx, name, (size_t)length), argument};
-  tr_term part[] = {apply(",", 3, sort), apply(",", 2, value)};
+  tr_term value[] = {constant % 2 ? tr_const(ctx, name) : tr_string(ctx, name, (size_t)length), argument};
+  tr_term part[] = {apply(TR_TUPLE, 3, sort), apply(TR_TUPLE, 2, value)};
   return apply("arguments", 2, part);
 }
 

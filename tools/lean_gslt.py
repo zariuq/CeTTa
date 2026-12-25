@@ -182,7 +182,7 @@ def proof_steps(proof, rules):
 
     def level(ref):
         term = terms[int(ref)]
-        require(term[:2] == ("app", '","'), term)
+        require(term[:2] == ("app", '"@tuple"'), term)
         head = json.loads(terms[int(term[2])])
         if head == "lean:param":
             return ["param", int(terms[int(term[3])])]

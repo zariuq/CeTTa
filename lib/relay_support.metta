@@ -1,5 +1,8 @@
-!(import! &self relay_observation)
-!(import! &self relay_evidence)
+!(import! &self observe)
+!(import-as! &self evidence ev)
+!(import-as! &self clauses cl)
+!(import-as! &self clause-check check)
+!(import-as! &self model-reading reading)
 
 ; Interpret a checked proof DAG in the existing positive evidence algebra.
 ; Roots are source *occurrences*. The appended counter-assumption has the

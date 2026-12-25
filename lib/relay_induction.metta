@@ -1,7 +1,14 @@
 ; One layer of a checked elimination in an immutable module.
 ; Extract only the calculation, keeping the motive and the original
 ; ordered source next to it for reassembly and dependent checking.
-!(import! &self relay_family)
+!(import! &self family)
+!(import! &self relay (reverse))
+!(import! &self pattern)
+!(import-as! &self mathematics math)
+!(import-as! &self conversion conv)
+!(import! &self formation)
+!(import-as! &self equations eqs)
+!(import! &self theory)
 
 (= (induction:width $fields)
    (foldl-atom (cdr-atom $fields) 0 $n $q

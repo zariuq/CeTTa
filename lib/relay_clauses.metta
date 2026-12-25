@@ -1,13 +1,11 @@
-!(import! &self relay_proof)
+!(import-as! &self superposition sp)
 
 ; Clauses are sequences, with ordinary logical variables. Closing one
 ; entire clause preserves sharing across literals. Different premise
 ; slots are reopened independently, even on a self-inference.
 (= (cl:variable $t) (== (get-metatype $t) Variable))
 (= (cl:sequence $t) (== (get-metatype $t) Expression))
-(= (cl:append $xs $ys)
-   (if (== $xs ()) $ys
-       (let ($x $tail) (decons-atom $xs) (cons-atom $x (cl:append $tail $ys)))))
+(= (cl:append $xs $ys) (union-atom $xs $ys))
 (= (cl:pack $clauses)
    (map-atom $clauses $c (scope:generalize $c)))
 (= (cl:term $sig $t)
