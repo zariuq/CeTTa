@@ -216,6 +216,19 @@
 !(function-that-collects (let $e (quote (add-atom &made 12)) (let $f (|-> ($v) (collapse (match &facts (k 5) $e))) ($f 1))))
 !(function-that-calls (let $e (quote (idf 3)) (let $f (|-> ($v) (case $v ((1 (idf 5)) ($o (pair (idf 6) $e))))) (superpose (($f 1) ($f 2))))))
 !(collected-in-a-function-made (collapse (match &made $x $x)))
+; Where a variable heads an application in the pattern of a case, that is data, also when
+; the variable holds the name of a function.
+(= (read-by $q $v) (case $v ((($q $z) (found $z)) ($o (other $o)))))
+(= (call-and-read-by $q $v) (case ($q $v) ((($q $z) (found $z)) ($o (other $o)))))
+(= (read-deep-by $q $v) (case $v (((box ($q $z)) (found $z)) ($o (other $o)))))
+!(pattern-headed-by-a-name (read-by idf 5))
+!(pattern-headed-by-its-name (read-by idf (quote (idf 6))))
+!(pattern-headed-by-an-operation (read-by + (quote (+ 7))))
+!(pattern-and-call-by-a-name (call-and-read-by idf 5))
+!(pattern-and-call-by-its-name (call-and-read-by idf (quote (idf 6))))
+!(pattern-and-call-by-no-function (call-and-read-by at 5))
+!(pattern-holds-a-name (read-deep-by idf (box 5)))
+!(pattern-holds-its-name (read-deep-by idf (quote (box (idf 6)))))
 ; Where a space is wanted, a value that is a call names none, and is not run to find one.
 !(bind! &boxed (new-space))
 !(let $x (quote (add-atom &made 13)) (add-atom &boxed (box $x)))

@@ -1059,6 +1059,32 @@ static bool petta_variable_is_direct_callable(
     return false;
 }
 
+/* Whether `variable` heads an application in the pattern of a case.  PeTTa takes that
+ * for data, and the name of a function that is written there for a call: a version of the
+ * equation with the name in the variable's place would answer otherwise. */
+static bool petta_variable_heads_case_pattern(Atom *root, VarId variable) {
+    PettaAtomVector stack = {0};
+    bool found = !petta_atom_vector_push(&stack, root);
+    while (!found && stack.len > 0u) {
+        Atom *atom = stack.items[--stack.len];
+        if (atom->kind != ATOM_EXPR || !atom_variable_bloom_may_contain(atom, variable))
+            continue;
+        Atom *arms = atom->expr.len == 3u &&
+                atom_head_symbol_id(atom) == g_builtin_syms.case_text
+            ? atom->expr.elems[2] : NULL;
+        for (CettaExprIndex index = 0u; !found && arms && arms->kind == ATOM_EXPR &&
+             index < arms->expr.len; index++) {
+            Atom *arm = arms->expr.elems[index];
+            found = arm->kind == ATOM_EXPR && arm->expr.len == 2u &&
+                petta_variable_is_direct_callable(arm->expr.elems[0], variable);
+        }
+        for (CettaExprIndex index = 0u; !found && index < atom->expr.len; index++)
+            found = !petta_atom_vector_push(&stack, atom->expr.elems[index]);
+    }
+    free(stack.items);
+    return found;
+}
+
 static PettaSpecializerSemanticCache *
 petta_semantic_cache_prepare(
     Space *space) {
@@ -4990,7 +5016,8 @@ static bool petta_specializer_analyze_call(
                 &forwarded, &downstream);
             if (!ok)
                 break;
-            if (!direct && !forwarded)
+            if ((!direct && !forwarded) ||
+                petta_variable_heads_case_pattern(rhs, binding->var_id))
                 continue;
             CettaExprIndex *path = NULL;
             size_t path_len = 0u;
