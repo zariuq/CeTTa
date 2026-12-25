@@ -13,6 +13,9 @@ Operations
   fs:next-entry directory-owner
   fs:open-read path
   fs:read-chunk file-owner count
+  fs:read-until file-owner delimiter-byte max-bytes
+  fs:read-line file-owner max-bytes
+  fs:with-open-read path callable
   fs:close filesystem-owner
   fs:walk-open directory-path
   fs:walk-next walker follow|no-follow excluded-basename-tuple
@@ -42,7 +45,9 @@ Kinds include regular, directory, symlink, fifo, socket, character-device,
 block-device and unknown.
 
 Open returns an owned (NativeHandle kind id). Independent opens have independent
-positions; aliases share one owner and position. Entries and chunks copy their
+positions; aliases share one owner and position. All handle operations require
+an authentic owned handle (manufactured or reparsed identifiers fail with
+fs:invalid-handle). Entries and chunks copy their
 bytes, which remain valid after the native buffer is reused or the owner closes.
 The last arena holder's release, explicit close and context teardown release
 the resource. Explicit close invalidates all aliases. Operations must be
@@ -61,7 +66,35 @@ is a nonnegative integer. A zero-size request returns an empty chunk without
 consuming input or establishing end. Short chunks do not establish end. Requests
 larger than the byte-string or syscall representation can return a shorter
 chunk. Chunk processing does not accumulate the whole file, but the caller's
-requested chunk still determines its temporary allocation size.
+requested chunk still determines its temporary allocation size. Benign EINTR
+is retried unless host interruption is pending. If read-until previously
+buffered unread bytes on the same owner, read-chunk drains those bytes first.
+
+read-until reads up to and including delimiter-byte (integer 0..255), at most
+max-bytes (>= 1), through a buffer of 64 KiB that grows for a longer record.
+It returns one of:
+  (fs:record bytes offset)
+  (fs:end offset)
+  (fs:failed kind operation path errno
+    (fs:progress observed known-position|unknown-position) message)
+offset counts previously returned bytes for this owner before this record (or
+total bytes returned at end). (fs:record bytes offset) is returned for a
+nonempty record ending with the delimiter or for a final nonempty unterminated
+suffix before EOF; (fs:end offset) is returned when EOF is reached with no
+unread bytes. If a record strictly exceeds max-bytes before hitting the
+delimiter or EOF, read-until returns (fs:failed fs:limit-exceeded ...) and sets
+a sticky fault so callers cannot accidentally resume mid-record. An empty line
+containing only the delimiter returns a 1-byte fs:record and is distinct from
+fs:end. A read that is interrupted or finds no memory for the rest of a record
+loses none of it: the next call starts at the same byte. read-line is
+read-until with delimiter 10 and returns the same shapes.
+
+with-open-read opens path via open-read; if open fails it returns that
+(fs:failed ...) value without calling callable. Otherwise it invokes
+(callable owner) in the caller's space and dialect, computes all answers of its
+body before closing owner, and then returns those answers together. It closes
+owner unconditionally on normal return, empty or multi-answer return, returned
+error, raised exception, or interruption, preserving the body's exact outcome.
 
 An end observation is not permanently latched for a file: a later read may
 observe newly appended bytes. Directory end is retained for its current pass;
@@ -75,7 +108,7 @@ Operation faults are returned data:
     (fs:progress observed known-position|unknown-position) message)
 
 Kinds include fs:invalid-argument, fs:invalid-handle, fs:missing, fs:permission,
-fs:capacity and fs:io. The observed count retains the already published byte
+fs:capacity, fs:limit-exceeded and fs:io. The observed count retains the already published byte
 or entry prefix. A failing read/iteration can leave the provider position
 unknown. That cursor retains its fault rather than blindly retrying; close
 and an explicitly chosen fresh operation remain available. Allocation refusal

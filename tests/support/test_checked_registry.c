@@ -24,8 +24,7 @@ static int failures;
         }                                                                          \
     } while (0)
 
-static const char *const as_built =
-    "transform.tcalc=fast,tcalc.shortcuts=fast,kernel.mm0=reference,kernel.hol=reference,kernel.mg=reference,kernel.lean=fast";
+static const char *const as_built = "transform.tcalc=fast,tcalc.shortcuts=fast";
 
 /* Applies SPEC with its refusal captured; the refusal text is returned in `why`. */
 static bool apply(const char *spec, char *why, size_t why_size) {
@@ -54,59 +53,23 @@ static void reset(void) {
 
 static void test_rows(void) {
     static const char *const spellings[CETTA_CHECK_ROUTE_COUNT] = {
-        [CETTA_CHECK_TRANSFORM_TCALC] = "transform.tcalc", [CETTA_CHECK_TCALC_SHORTCUTS] = "tcalc.shortcuts",
-        [CETTA_CHECK_KERNEL_MM0] = "kernel.mm0", [CETTA_CHECK_KERNEL_HOL] = "kernel.hol",
-        [CETTA_CHECK_KERNEL_MG] = "kernel.mg", [CETTA_CHECK_KERNEL_LEAN] = "kernel.lean"};
+        [CETTA_CHECK_TRANSFORM_TCALC] = "transform.tcalc", [CETTA_CHECK_TCALC_SHORTCUTS] = "tcalc.shortcuts"};
     for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++) {
         const char *s = cetta_check_route_spelling((CettaCheckRoute)r);
         CHECK(s && strcmp(s, spellings[r]) == 0, "each entry has its spelling at its id");
     }
     CHECK(cetta_check_route_spelling(CETTA_CHECK_ROUTE_COUNT) == NULL, "no entry past the count");
     CHECK(all_as_built(), "unset, every entry runs as built");
-    CHECK(cetta_check_mode(CETTA_CHECK_TRANSFORM_TCALC) == CETTA_CHECK_MODE_FAST, "transform.tcalc: fast by default");
-    CHECK(cetta_check_mode(CETTA_CHECK_TCALC_SHORTCUTS) == CETTA_CHECK_MODE_FAST, "tcalc.shortcuts: fast by default");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_MM0) == CETTA_CHECK_MODE_REFERENCE, "kernel.mm0: reference by default");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == CETTA_CHECK_MODE_REFERENCE, "kernel.hol: reference by default");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_MG) == CETTA_CHECK_MODE_REFERENCE, "kernel.mg: reference by default");
-    for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++)
+    for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++) {
+        CHECK(cetta_check_mode((CettaCheckRoute)r) == CETTA_CHECK_MODE_FAST, "as built, the fast route runs");
         CHECK(cetta_check_period((CettaCheckRoute)r) == 0u && !cetta_check_sample((CettaCheckRoute)r),
               "as built, nothing is compared");
+    }
 }
 
 #ifndef CETTA_CHECKED_EXECUTION_OFF
 static void test_settings(void) {
     char why[512];
-    CettaProofEngine engine;
-    for (unsigned i = 0; i < CETTA_ENGINE_COUNT; ++i)
-        CHECK(cetta_proof_engine_parse(cetta_proof_engine_name((CettaProofEngine)i), &engine) &&
-              (unsigned)engine == i, "each engine has one name");
-    CHECK(!cetta_proof_engine_parse("rulec", &engine), "only registered engines");
-    CettaProofEngines pair;
-    CHECK(!cetta_check_requested(CETTA_CHECK_KERNEL_LEAN), "no initial selection");
-    CHECK(!apply("kernel.lean=fast,nosuch=checked", why, sizeof why)
-          && !cetta_check_requested(CETTA_CHECK_KERNEL_LEAN), "a failed edit leaves no selection");
-    CHECK(apply("kernel.lean=fast,kernel.hol=reference", why, sizeof why)
-          && cetta_check_requested(CETTA_CHECK_KERNEL_LEAN) && cetta_check_requested(CETTA_CHECK_KERNEL_HOL)
-          && !CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_LEAN) && !CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_HOL),
-          "explicit defaults remain observable without charging for checks");
-    CHECK(!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_METTA, &pair, NULL) &&
-          !cetta_proof_select(CETTA_CHECK_KERNEL_HOL, CETTA_ENGINE_DERIVED, &pair, NULL),
-          "an explicit mode cannot override a named engine");
-    CHECK(apply("kernel.lean=reference", why, sizeof why) &&
-          !cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_NATIVE, &pair, NULL) &&
-          cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_AUTO, &pair, NULL) &&
-          pair.primary == CETTA_ENGINE_METTA && !pair.compare, "Lean's reference is authored in MeTTa");
-    CHECK(apply("kernel.lean=checked:metta+native,kernel.hol=checked:native+derived", why, sizeof why),
-          "two independent comparisons");
-    CHECK(cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_AUTO, &pair, NULL) &&
-          pair.primary == CETTA_ENGINE_METTA && pair.compare == CETTA_ENGINE_NATIVE, "answer order");
-    CHECK(!cetta_proof_select(CETTA_CHECK_KERNEL_LEAN, CETTA_ENGINE_NATIVE, &pair, NULL),
-          "explicit engine cannot contradict the pair");
-    CHECK(!apply("kernel.hol=reference,kernel.lean=checked:metta+", why, sizeof why) &&
-          cetta_check_engines(CETTA_CHECK_KERNEL_HOL).compare == CETTA_ENGINE_DERIVED, "atomic comparison edits");
-    CHECK(apply("checked", why, sizeof why) && !cetta_check_engines(CETTA_CHECK_KERNEL_HOL).compare,
-          "later settings also override named comparisons");
-    reset();
     /* A bare mode sets every entry that admits it. */
     CHECK(apply("checked", why, sizeof why), "checked is accepted");
     for (unsigned r = 0u; r < CETTA_CHECK_ROUTE_COUNT; r++) {
@@ -124,29 +87,23 @@ static void test_settings(void) {
     CHECK(cetta_check_mode(CETTA_CHECK_TCALC_SHORTCUTS) == CETTA_CHECK_MODE_REFERENCE &&
               CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS),
           "tcalc.shortcuts runs its reference");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_MM0) == CETTA_CHECK_MODE_REFERENCE &&
-              !CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_MM0),
-          "a kernel's reference is its default: as built, not active");
     reset();
     /* A single entry. */
-    CHECK(apply("kernel.hol=fast", why, sizeof why), "kernel.hol=fast is accepted");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == CETTA_CHECK_MODE_FAST &&
-              CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_HOL),
-          "kernel.hol runs fast");
-    CHECK(!CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_MM0) && !CETTA_CHECK_ACTIVE(CETTA_CHECK_KERNEL_MG) &&
-              !CETTA_CHECK_ACTIVE(CETTA_CHECK_TRANSFORM_TCALC) && !CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS),
-          "the other entries stay as built");
+    CHECK(apply("transform.tcalc=checked", why, sizeof why), "transform.tcalc=checked is accepted");
+    CHECK(cetta_check_mode(CETTA_CHECK_TRANSFORM_TCALC) == CETTA_CHECK_MODE_CHECKED &&
+              CETTA_CHECK_ACTIVE(CETTA_CHECK_TRANSFORM_TCALC),
+          "transform.tcalc runs both routes");
+    CHECK(!CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS), "the other entry stays as built");
     reset();
     /* Left to right: a later setting overrides an earlier one. */
-    CHECK(apply("checked,kernel.mm0=fast,transform.tcalc=fast", why, sizeof why), "an override is accepted");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_MM0) == CETTA_CHECK_MODE_FAST, "kernel.mm0 is overridden to fast");
+    CHECK(apply("checked,transform.tcalc=fast", why, sizeof why), "an override is accepted");
     CHECK(cetta_check_mode(CETTA_CHECK_TRANSFORM_TCALC) == CETTA_CHECK_MODE_FAST &&
               !CETTA_CHECK_ACTIVE(CETTA_CHECK_TRANSFORM_TCALC),
-          "transform.tcalc is back to its default");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == CETTA_CHECK_MODE_CHECKED, "kernel.hol stays checked");
-    CHECK(apply("kernel.mm0=checked", why, sizeof why) &&
-              cetta_check_mode(CETTA_CHECK_KERNEL_MM0) == CETTA_CHECK_MODE_CHECKED &&
-              cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == CETTA_CHECK_MODE_CHECKED,
+          "the entry overridden to fast is back to its default");
+    CHECK(cetta_check_mode(CETTA_CHECK_TCALC_SHORTCUTS) == CETTA_CHECK_MODE_CHECKED, "tcalc.shortcuts stays checked");
+    CHECK(apply("transform.tcalc=checked", why, sizeof why) &&
+              cetta_check_mode(CETTA_CHECK_TRANSFORM_TCALC) == CETTA_CHECK_MODE_CHECKED &&
+              cetta_check_mode(CETTA_CHECK_TCALC_SHORTCUTS) == CETTA_CHECK_MODE_CHECKED,
           "a second application builds on the first");
     reset();
     CHECK(apply("", why, sizeof why) && all_as_built(), "an empty specification changes nothing");
@@ -171,7 +128,7 @@ static void test_sampling(void) {
     unsigned every = 0u;
     for (unsigned i = 0u; i < 5u; i++) every += cetta_check_sample(CETTA_CHECK_TCALC_SHORTCUTS);
     CHECK(every == 5u, "sampled:1 compares every observation");
-    CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == CETTA_CHECK_MODE_CHECKED,
+    CHECK(cetta_check_mode(CETTA_CHECK_TRANSFORM_TCALC) == CETTA_CHECK_MODE_CHECKED,
           "a bare sampled leaves the entries that do not admit it");
     CHECK(apply("tcalc.shortcuts=sampled:4294967295", why, sizeof why) &&
               cetta_check_period(CETTA_CHECK_TCALC_SHORTCUTS) == 4294967295u,
@@ -191,30 +148,24 @@ static void refused(const char *spec, const char *reason, const char *what) {
 }
 
 static void test_refusals(void) {
-    refused("kernel.unknown=checked",
-            "--check: unknown entry 'kernel.unknown' (entries: transform.tcalc, tcalc.shortcuts, kernel.mm0, "
-            "kernel.hol, kernel.mg, kernel.lean)",
+    refused("tcalc.unknown=checked",
+            "--check: unknown entry 'tcalc.unknown' (entries: transform.tcalc, tcalc.shortcuts)",
             "an unknown entry is refused with the entries there are");
     refused("diff", "--check: unknown mode 'diff' (modes: fast, reference, checked, sampled:N)",
             "an unknown mode is refused with the modes there are");
-    refused("kernel.hol=native-oracle", "unknown mode 'native-oracle'", "a retired spelling is an unknown mode");
     refused("transform.tcalc=reference",
             "--check: entry transform.tcalc does not admit mode reference (it admits fast, checked)",
             "a mode the entry does not admit is refused with the modes it admits");
-    refused("kernel.mm0=sampled:8", "entry kernel.mm0 does not admit mode sampled", "sampling a kernel is refused");
+    refused("transform.tcalc=sampled:8", "entry transform.tcalc does not admit mode sampled",
+            "sampling an entry that does not admit it is refused");
     refused("sampled", "sampled takes a count", "sampled without a count is refused");
     refused("tcalc.shortcuts=sampled:0", "sampled takes a count", "sampled:0 is refused");
     refused("tcalc.shortcuts=sampled:x1", "sampled takes a count", "a count that is not a number is refused");
     refused("tcalc.shortcuts=sampled:4294967296", "sampled takes a count", "a count past 32 bits is refused");
     refused("checked:2", "mode checked takes no count", "a count after another mode is refused");
-    refused("kernel.lean=checked:native+native", "distinct engines", "a route cannot check itself");
-    refused("kernel.mg=checked:auto+metta", "distinct engines", "auto cannot witness a comparison");
-    refused("kernel.mm0=checked:metta+derived+", "distinct engines", "exactly two engines");
-    refused("kernel.hol=checked:native+missing", "distinct engines", "unknown engine");
-    refused("transform.tcalc=checked:metta+native", "takes no count", "only proof kernels have engines");
     refused("checked,,fast", "empty setting", "an empty setting is refused");
     refused("checked,", "empty setting", "a trailing comma is refused");
-    refused("checked,kernel.mm0=nonsense", "unknown mode 'nonsense'", "a refused setting refuses the whole");
+    refused("checked,tcalc.shortcuts=nonsense", "unknown mode 'nonsense'", "a refused setting refuses the whole");
     refused("=checked", "unknown entry ''", "an empty entry is refused");
 }
 
@@ -227,26 +178,28 @@ static void test_off(void) {
             "--check: checked execution is compiled out of this build (CETTA_CHECKED_EXECUTION_OFF): "
             "transform.tcalc runs as built",
             "compiled out, checked is refused, naming the first entry it would set");
-    refused("kernel.hol=fast", "kernel.hol runs as built", "compiled out, a kernel's fast route is refused");
+    refused("tcalc.shortcuts=reference", "tcalc.shortcuts runs as built", "compiled out, a reference route is refused");
     refused("tcalc.shortcuts=sampled:4", "tcalc.shortcuts runs as built", "compiled out, sampling is refused");
     CHECK(apply(as_built, why, sizeof why) && all_as_built(), "compiled out, every entry set to its default is accepted");
-    CHECK(apply("reference,transform.tcalc=fast,tcalc.shortcuts=fast", why, sizeof why) && all_as_built(),
+    CHECK(apply("checked,fast", why, sizeof why) && all_as_built(),
           "compiled out, settings that end as built are accepted");
 }
 #else
 static void test_counts(const char *path) {
     char why[512];
     CHECK(setenv("CETTA_CHECK_REPORT", path, 1) == 0, "CETTA_CHECK_REPORT is set");
-    CHECK(apply("kernel.hol=checked,tcalc.shortcuts=sampled:64", why, sizeof why), "two entries are active");
-    cetta_check_agree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION);
-    cetta_check_agree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION);
-    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION, CETTA_CHECK_CAUSE_RESOURCE);
+    CHECK(apply("tcalc.shortcuts=sampled:64", why, sizeof why), "one entry is active");
+    /* An inactive entry keeps no counts. */
+    cetta_check_agree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION);
+    CHECK(apply("transform.tcalc=checked", why, sizeof why), "two entries are active");
+    cetta_check_agree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION);
+    cetta_check_agree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION);
+    cetta_check_uncovered(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION,
+                          CETTA_CHECK_CAUSE_RESOURCE);
     cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, CETTA_CHECK_POINT_TCALC_SHORTCUTS_SUCCESSOR,
                       CETTA_CHECK_VERDICT_AGREE, CETTA_CHECK_CAUSE_COUNT, 40u);
     cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, CETTA_CHECK_POINT_TCALC_SHORTCUTS_SUCCESSOR,
                       CETTA_CHECK_VERDICT_DISAGREE, CETTA_CHECK_CAUSE_COUNT, 2u);
-    /* Inactive entries keep no counts. */
-    cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
     cetta_check_report();
     cetta_check_report(); /* once per process */
     FILE *in = fopen(path, "r");
@@ -257,7 +210,16 @@ static void test_counts(const char *path) {
     text[n] = '\0';
     fclose(in);
     static const char expected[] =
-        "(check-run (tcalc.shortcuts sampled:64) (kernel.hol checked))\n"
+        "(check-run (transform.tcalc checked) (tcalc.shortcuts sampled:64))\n"
+        "(check transform.tcalc admission agree 2)\n"
+        "(check transform.tcalc admission disagree 0)\n"
+        "(check transform.tcalc admission not-covered resource 1)\n"
+        "(check transform.tcalc query-read agree 0)\n"
+        "(check transform.tcalc query-read disagree 0)\n"
+        "(check transform.tcalc query-read not-covered resource 0)\n"
+        "(check transform.tcalc carrier agree 0)\n"
+        "(check transform.tcalc carrier disagree 0)\n"
+        "(check transform.tcalc carrier not-covered resource 0)\n"
         "(check tcalc.shortcuts successor agree 40)\n"
         "(check tcalc.shortcuts successor disagree 2)\n"
         "(check tcalc.shortcuts successor not-covered resource 0)\n"
@@ -266,15 +228,7 @@ static void test_counts(const char *path) {
         "(check tcalc.shortcuts state not-covered resource 0)\n"
         "(check tcalc.shortcuts delta-step agree 0)\n"
         "(check tcalc.shortcuts delta-step disagree 0)\n"
-        "(check tcalc.shortcuts delta-step not-covered resource 0)\n"
-        "(check kernel.hol operation agree 2)\n"
-        "(check kernel.hol operation disagree 0)\n"
-        "(check kernel.hol operation not-covered resource 1)\n"
-        "(check kernel.hol operation not-covered fault-injection 0)\n"
-        "(check kernel.hol environment agree 0)\n"
-        "(check kernel.hol environment disagree 0)\n"
-        "(check kernel.hol environment not-covered resource 0)\n"
-        "(check kernel.hol environment not-covered fault-injection 0)\n";
+        "(check tcalc.shortcuts delta-step not-covered resource 0)\n";
     CHECK(strcmp(text, expected) == 0, "the report holds the counts of the active entries, once");
     if (strcmp(text, expected) != 0) fprintf(stderr, "  report was:\n%s", text);
 }

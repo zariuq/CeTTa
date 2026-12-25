@@ -1,0 +1,51 @@
+-- Notations of all kinds. notations.mmu says the same without them.
+
+delimiter $ ( [ { ~ $ $ ) ] } , $;
+
+strict provable sort wff;
+sort nat;
+sort int;
+strict sort set;
+
+term im (p q: wff): wff;       infixr im: $->$ prec 25;
+term an (p q: wff): wff;       infixl an: $/\$ prec 34;
+term not (p: wff): wff;        prefix not: $~$ prec 41;
+term al {x: nat} (p: wff x): wff;    prefix al: $A.$ prec 41;
+term eq (a b: int): wff;       infixl eq: $=$ prec 50;
+term add (a b: int): int;      infixl add: $+$ prec 64;
+term sub (a b: int): int;      infixl sub: $-$ prec 64;
+term cross (a b: int): int;    infixl cross: $by$ prec 70;
+term pow (a b: nat): nat;      infixr pow: $^$ prec 81;
+term suc (a: nat): nat;        prefix suc: $S$ prec 90;
+term zero: nat;                prefix zero: $0$ prec max;
+term z (a: nat): int;          coercion z: nat > int;
+
+-- The first constant has the level of the whole. A place before a constant has a higher level than the constant.
+term cond (p: wff) (a b: nat): nat;
+notation cond (p: wff) (a b: nat): nat = ($if$:30) p ($then$:0) a ($else$:0) b;
+term sb (a: nat) {x: nat} (p: wff x): wff;
+notation sb (a: nat) {x: nat} (p: wff x): wff = ($[$:41) a ($/$:0) x ($]$:0) p;
+term ab {x: nat} (p: wff x): set;
+notation ab {x: nat} (p: wff x): set = (${$:max) x ($|$:0) p ($}$:0);
+term el (a: nat) (s: set): wff;
+infixl el: $e.$ prec 50;
+term pair (a b: nat): nat;
+notation pair (a b: nat): nat = ($<$:max) b a ($>$:0);
+
+axiom right (p q r: wff): $ p -> q -> r $;
+axiom left (a b c: int): $ a - b - c = a - b + c $;
+axiom levels (p q r: wff): $ ~p /\ q -> r /\ q $;
+axiom prefixes (p q: wff) (a b: int): $ p -> ~ ~a = b -> q $;
+axiom binder {x: nat} (p: wff x) (a: nat): $ A. x x = a /\ p $;
+axiom applied (a b: nat): $ suc a ^ b = 0 $;
+axiom powers (a b c: nat): $ S a ^ b ^ S c = S S 0 $;
+axiom operand (p: wff) (a b c: nat): $ a ^ (if p then a else b) = (if p -> p then b else c ^ a) $;
+axiom substituted (a: nat) {x: nat} (p q: wff x): $ [ S a / x ] p -> q $;
+axiom class (a: nat) {x: nat} (p: wff x): $ a e. { x | x = a /\ p } $;
+axiom places (a b: nat): $ < a (S b) > ^ a = 0 $;
+axiom terms (a b: nat): $ eq (z (suc a)) (add (z (S a)) (z zero)) $;
+axiom hidden (add: nat): $ add = add + 0 $;
+axiom operator (a b: int): $ a by b = b by a $;
+axiom hypotheses (p q: wff) (h: $ p $): $ p -> q $ > $ q $;
+axiom tokens {x: nat} (a: nat): $[a / x] ~ ~x = a$;
+def two {.x .y: nat}: wff = $ A. x A. y x = y $;

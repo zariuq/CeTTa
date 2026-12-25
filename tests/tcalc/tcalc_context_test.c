@@ -566,13 +566,14 @@ static void check_recycled_terms(void) {
     uint32_t known = tr_symbol(judgments, "First", 1);
     size_t extent = 0;
     for (int round = 0; round < 6; ++round) {
-        /* An odd round makes other terms in the same order as an even one. */
+        /* An odd round makes other terms in the same order as an even one, behind one more. */
         bool odd = round % 2;
+        if (odd) tc_symbol(terms, "z", 1);
         const char *name = odd ? "Second" : "First";
         TcTerm a = tc_symbol(terms, "a", 1), b = tc_symbol(terms, "b", 1);
         TcTerm x = odd ? b : a, y = odd ? a : b;
         TcTerm stated = pair_of(terms, name, x, 0);
-        TcTerm pair = pair_of(terms, ",", stated, y);
+        TcTerm pair = pair_of(terms, TR_TUPLE, stated, y);
         TcTerm choice = tc_integer(terms, odd);
         choice = tc_binding_form(terms, TC_BINDER_INDEX, &choice, 1);
         choice = tc_binding_form(terms, TC_BINDER_LAMBDA, &choice, 1);
@@ -586,6 +587,16 @@ static void check_recycled_terms(void) {
         assert(tr_term_arity(judgments, read) == 2);
         assert(tr_term_arg(judgments, read, 0) == stated && tr_term_arg(judgments, read, 1) == y);
         assert(tr_app(judgments, known, &x) == pair_of(terms, "First", x, 0));
+
+        /* Each round has a tuple with more fields. Its name is written where the first of them is a symbol. */
+        TcTerm fields[] = {tc_symbol(terms, TR_TUPLE, strlen(TR_TUPLE)), a, x, y, x, y, x, y, x};
+        uint32_t width = (uint32_t)round + 2;
+        TcTerm written = tc_expression(terms, fields, width + 1);
+        fields[1] = stated;
+        read = tr_term_of(judgments, tc_expression(terms, fields + 1, width));
+        assert(tr_term_arity(judgments, read) == width);
+        fields[1] = a;
+        assert(tr_app(judgments, tr_term_symbol(judgments, read), fields + 1) == written);
 
         uint32_t total = 0;
         uint64_t fuel = 100000;
@@ -602,9 +613,30 @@ static void check_recycled_terms(void) {
     tc_terms_free(terms);
 }
 
+/* A walk over a term marks what it has met with its number, and after a collection the walks are counted from the
+ * beginning. The first state is one atom, whose last mark is of the third walk. The atom that has its number afterwards is
+ * the third of a state, and the third walk is the first that comes to it. */
+static void check_marks_of_walks(void) {
+    TcTerms *terms = tc_terms_new();
+    for (int round = 0; round < 2; ++round) {
+        const char *name = round ? "Third" : "Alone";
+        TcTerm a = tc_symbol(terms, "a", 1);
+        TcTerm state[] = {pair_of(terms, "First", a, 0), pair_of(terms, "Second", a, 0), pair_of(terms, name, tc_unknown(terms, 1), 0)};
+        size_t first = round ? 0 : 2, count = 0, renamed = 0;
+        TcTerm *key = tc_canonical_key(terms, state + first, 3 - first, TC_STORE_MULTISET, &count);
+        assert(key && count == 3 - first);
+        for (size_t i = 0; i < count; ++i) renamed += key[i] == pair_of(terms, name, tc_unknown(terms, 0), 0);
+        assert(renamed == 1);
+        free(key);
+        assert(tc_terms_collect(terms, 1, NULL, 0));
+    }
+    tc_terms_free(terms);
+}
+
 /* An answer depends on the program and the question alone: not on earlier questions, not on
- * another program on the same table, not on a term that had the same number before. Neither does
- * the work it takes, so a budget ends at the same point. */
+ * another program on the same table, not on a term that had the same number before. What earlier
+ * questions found out can only save work, so with any budget a question comes at least as far as
+ * it would alone. */
 typedef struct { TcDecision status; TcTerm value; uint64_t work; } Reply;
 
 static TcTerm read_term(TcTerms *terms, const char *text) {
@@ -641,8 +673,11 @@ static Reply answer(TcTerms *terms, const TcProgram *program, TcTerm term, TcTer
     return reply;
 }
 
-static bool same_reply(Reply a, Reply b) {
-    return a.status == b.status && a.value == b.value && a.work == b.work;
+static bool same_answer(Reply a, Reply b) { return a.status == b.status && a.value == b.value; }
+
+/* What a question with some budget says after other questions, beside what it says alone. */
+static bool comes_as_far(Reply later, Reply alone) {
+    return alone.status == TC_DECIDED_INTERRUPTED || (same_answer(later, alone) && later.work <= alone.work);
 }
 
 static bool are_equal(TcTerms *terms, const TcProgram *program, const char *left, const char *right) {
@@ -715,13 +750,16 @@ static void check_two_programs(TcTerms *terms, TcProgram *const *program) {
         for (size_t i = 0; i < EQUATIONS + SORTS; ++i) {
             TcTerm term = read_term(terms, i < EQUATIONS ? equations[i].left : sorts[i - EQUATIONS].term);
             TcTerm sort = i < EQUATIONS ? 0 : read_term(terms, sorts[i - EQUATIONS].sort);
-            Reply all = answer(terms, program[which], term, sort, 100000);
+            TcProgram *unasked = read_theory(terms, two_theories[which]);
+            Reply all = answer(terms, unasked, term, sort, 100000);
+            tc_program_free(unasked);
             for (uint64_t budget = 0; budget <= all.work + 1; ++budget) {
                 TcProgram *fresh = read_theory(terms, two_theories[which]);
-                Reply alone = answer(terms, fresh, term, sort, budget);
-                assert(alone.status == TC_DECIDED_INTERRUPTED || same_reply(alone, all));
-                assert(same_reply(answer(terms, program[which], term, sort, budget), alone));
-                assert(same_reply(answer(terms, fresh, term, sort, 100000), all));   /* after one that was cut off */
+                Reply alone = answer(terms, fresh, term, sort, budget), later = answer(terms, program[which], term, sort, budget);
+                assert(alone.status == TC_DECIDED_INTERRUPTED || same_answer(alone, all));
+                assert(later.status == TC_DECIDED_INTERRUPTED || same_answer(later, all));
+                assert(comes_as_far(later, alone));
+                assert(same_answer(answer(terms, fresh, term, sort, 100000), all));   /* after one that was cut off */
                 tc_program_free(fresh);
             }
         }
@@ -1165,6 +1203,82 @@ static void check_name_levels(void) {
     tr_ctx_free(ctx);
 }
 
+/* An unknown takes a term if it sees the names in it, however deep they lie.
+ * A name that it is applied to becomes a binder of its value. The levels of
+ * the names grow with the name but for one that nothing sees, and the state is
+ * told so or not. */
+enum { VALUE_NAMES = 5 };
+
+static tr_term term_with_names(tr_ctx *ctx, tr_term first, tr_term second) {
+    const uint32_t pair = tr_symbol(ctx, "pair", 2);
+    for (int i = 0; i < 64; ++i) second = tr_app(ctx, pair, (tr_term[]){second, second});
+    first = tr_app(ctx, pair, (tr_term[]){first, tr_bvar(ctx, 0)});
+    return tr_lam(ctx, tr_app(ctx, pair, (tr_term[]){first, second}));
+}
+
+/* Whether the equation has a solution, and what the term is under it. */
+static bool takes(const tr_state *s, tr_term left, tr_term right, tr_term asked, tr_term value) {
+    tr_state *branch = tr_state_fork_frame(s);
+    tr_eq equation = {left, right};
+    tr_firing tell = {.tells = &equation, .ntells = 1};
+    tr_verdict verdict = tr_fire(branch, &tell, NULL);
+    assert(verdict == TR_ADMITTED || verdict == TR_REFUSED);
+    if (verdict == TR_ADMITTED) {
+        tr_term found = TR_NONE;
+        assert(tr_resolve_checked(branch, asked, &found) == TR_ADMITTED);
+        assert(found == value);
+    }
+    tr_state_free(branch);
+    return verdict == TR_ADMITTED;
+}
+
+static void check_names_in_values(void) {
+    tr_ctx *ctx = tr_ctx_new();
+    tr_state *s = tr_state_new(ctx);
+    tr_state_set_backend(s, TR_BACKEND_C);
+    tr_term unknown = TR_NONE, constant = tr_const(ctx, "c");
+    tr_result opened = {.locals = &unknown};
+    assert(tr_fire(s, &(tr_firing){.locals = 1, .fresh = VALUE_NAMES}, &opened) == TR_ADMITTED);
+    for (uint32_t hidden = VALUE_NAMES + 1; hidden-- > 0;)
+        for (uint32_t level = 0; level <= VALUE_NAMES; ++level)
+            for (int told = 0; told < 2; ++told) {
+                bool sees[VALUE_NAMES];
+                uint32_t *levels = tr_state_open_name_levels(s, 0, VALUE_NAMES);
+                for (uint32_t i = 0; i < VALUE_NAMES; ++i) {
+                    levels[i] = i == hidden ? UINT32_MAX : i + 1;
+                    sees[i] = levels[i] <= level;
+                }
+                if (told) tr_state_order_names(s, hidden);
+                tr_state_set_var_level(s, tr_term_index(ctx, unknown), level);
+                for (uint32_t i = 0; i < VALUE_NAMES; ++i)
+                    for (uint32_t j = 0; j < VALUE_NAMES; ++j) {
+                        const uint32_t names[] = {i, j};
+                        tr_term term = term_with_names(ctx, tr_name(ctx, i), tr_name(ctx, j));
+                        assert(takes(s, unknown, term, unknown, term) == (sees[i] && sees[j]));
+                        for (int k = 0; k < 2; ++k) {
+                            tr_term given = tr_name(ctx, names[k]), parts[2];
+                            if (sees[names[k]]) continue;
+                            bool expected = true;
+                            for (int m = 0; m < 2; ++m) {
+                                parts[m] = names[m] == names[k] ? constant : tr_name(ctx, names[m]);
+                                expected &= names[m] == names[k] || sees[names[m]];
+                            }
+                            assert(takes(s, tr_apply(ctx, unknown, &given, 1), term,
+                                         tr_apply(ctx, unknown, &constant, 1),
+                                         term_with_names(ctx, parts[0], parts[1])) == expected);
+                        }
+                    }
+                /* a level that one name gets later counts */
+                tr_state *later = tr_state_fork_frame(s);
+                tr_term first = tr_name(ctx, 0), term = term_with_names(ctx, first, first);
+                tr_state_set_name_level(later, 0, level + 1);
+                assert(!takes(later, unknown, term, unknown, term));
+                tr_state_free(later);
+            }
+    tr_state_free(s);
+    tr_ctx_free(ctx);
+}
+
 /* Delayed apartness follows variable aliases. A contradictory final
  * binding must leave the entire history available to another branch. */
 static void check_residuals(void) {
@@ -1198,6 +1312,51 @@ static void check_residuals(void) {
     tr_ctx_free(ctx);
 }
 
+static tr_term term_of(tr_ctx *ctx, const char *name, tr_term first, tr_term second) {
+    return tr_app(ctx, tr_symbol(ctx, name, second ? 2 : 1), (tr_term[]){first, second});
+}
+
+static tr_verdict tells(tr_state *s, tr_term left, tr_term right) {
+    return tr_fire(s, &(tr_firing){.tells = &(tr_eq){left, right}, .ntells = 1}, NULL);
+}
+
+/* What `tr_state_visit_terms` visits is all that a state has to keep: the values of its unknowns, the equations that hold
+ * in it, what has to stay apart, and the atoms. So it says the same when other terms have the numbers of the rest. */
+static bool keep_term(tr_term term, void *kept) { return tc_retain_term(kept, term); }
+static bool keep_state(TcRetainer *kept, const void *state) { return tr_state_visit_terms(state, keep_term, kept); }
+
+static void check_kept_state(void) {
+    for (int turn = 0; turn < 2; ++turn) {
+        tr_ctx *ctx = tr_ctx_new();
+        TcTerms *terms = tr_ctx_table(ctx);
+        tr_state *s = tr_state_new(ctx);
+        tr_state_set_backend(s, TR_BACKEND_C);
+        tr_term vars[3];
+        assert(tr_fire(s, &(tr_firing){.locals = 3}, &(tr_result){.locals = vars}) == TR_ADMITTED);
+        tr_term a = tr_const(ctx, "a"), apart = term_of(ctx, "apart", a, 0);
+        tr_eq told = {vars[0], term_of(ctx, "value", a, vars[1])}, forbidden = {vars[2], apart};
+        tr_make made = {.label = term_of(ctx, "atom", a, vars[1])};
+        assert(tr_fire(s, &(tr_firing){.tells = &told, .ntells = 1, .apart = &forbidden, .napart = 1, .makes = &made, .nmakes = 1},
+                       NULL) == TR_ADMITTED);
+        tr_state_add_bubble_eq(s, term_of(ctx, "left", a, 0), term_of(ctx, "right", a, 0));
+        size_t before = terms->nodes;
+        if (turn) {
+            assert(tc_terms_collect_from(terms, 1, keep_state, s));
+            for (int i = 0; terms->nodes < 2 * before; ++i) term_of(ctx, i % 2 ? "other" : "others", tr_code(ctx, i), 0);
+        }
+        a = tr_const(ctx, "a");
+        apart = term_of(ctx, "apart", a, 0);
+        tr_term value = term_of(ctx, "value", a, tr_var(ctx, 1)), label;
+        assert(tr_resolve(s, tr_var(ctx, 0)) == value);
+        assert(tr_next_present(s, 0, &label) && tr_resolve(s, label) == term_of(ctx, "atom", a, tr_var(ctx, 1)));
+        assert(tells(s, tr_var(ctx, 2), apart) == TR_REFUSED && tells(s, tr_var(ctx, 2), a) == TR_ADMITTED);
+        assert(tells(s, term_of(ctx, "left", a, 0), apart) == TR_REFUSED);
+        assert(tells(s, term_of(ctx, "left", a, 0), term_of(ctx, "right", a, 0)) == TR_ADMITTED);
+        tr_state_free(s);
+        tr_ctx_free(ctx);
+    }
+}
+
 static TcTerm atom(TcTerms *terms, const char *name) {
     return tc_symbol(terms, name, strlen(name));
 }
@@ -1205,7 +1364,7 @@ static TcTerm atom(TcTerms *terms, const char *name) {
 /* One typed input has exactly the same observations through both front
  * ends, including failure, work charged at each advance and evidence. */
 static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJudgmentStore *host,
-                            size_t index, const TcJudgmentGoal *goal) {
+                            size_t index, const TcJudgmentGoal *goal, bool answered) {
     const uint64_t limits[] = {1, 100000};
     for (size_t i = 0; i < 2; i++) {
         char *reports[2] = {NULL, NULL};
@@ -1229,6 +1388,7 @@ static void compare_readers(TcJudgments *declarations, TcProgram *program, TcJud
             assert(out && tc_judgment_read_result(read, &result));
             assert(!tc_judgment_write_answer(read, result.answers, out));
             if (result.answers) assert(tc_judgment_write_answer(read, 0, out));
+            assert(i == 0 || (result.answers > 0) == answered);
             assert(tc_judgment_read_print(read, out) && fclose(out) == 0);
             tc_judgment_read_close(read);
         }
@@ -1244,7 +1404,7 @@ static void check_goal_vectors(void) {
         "(telescope Zero (result Nat)) (telescope One (result Nat))\n"
         "(telescope Tag (Pi Nat (n. (result (Tagged n)))))\n"
         "(mode has (in 1) (out 0) (telescope (Pi Nat (n. (Pi (Tagged n) (x. (result Claim)))))))\n"
-        "(infer hit --- (has Zero (Tag Zero)))\n"
+        "(infer hit --- (has (Tag Zero) Zero))\n"
         "(derive (has Zero (Tag Zero)) (shared))\n"
         "(derive (has Zero (Tag One)) (shared))\n"
         "(mode id (in $arg) (out $result)) (infer returns --- (id $x $x))\n"
@@ -1264,10 +1424,10 @@ static void check_goal_vectors(void) {
     TcTerm tag[2] = {atom(terms, "Tag"), zero};
     TcTerm args[2] = {zero, tc_expression(terms, tag, 2)};
     TcJudgmentGoal goal = {.name = "has", .count = 2, .arguments = args, .shared = true};
-    compare_readers(d.judgments, program, &host, 0, &goal);
+    compare_readers(d.judgments, program, &host, 0, &goal, true);
     tag[1] = one;
     args[1] = tc_expression(terms, tag, 2);
-    compare_readers(d.judgments, program, &host, 1, &goal);
+    compare_readers(d.judgments, program, &host, 1, &goal, false);
 
     TcTerm i = tc_integer(terms, 0), j = tc_integer(terms, 1);
     TcTerm x = tc_binding_form(terms, TC_BINDER_INDEX, &i, 1);
@@ -1276,15 +1436,15 @@ static void check_goal_vectors(void) {
     TcTerm xy = tc_binding_form(terms, TC_BINDER_LAMBDA, &y, 1);
     goal.name = "id";
     args[0] = args[1] = xx;
-    compare_readers(d.judgments, program, &host, 2, &goal);
+    compare_readers(d.judgments, program, &host, 2, &goal, true);
     args[0] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xy, 1);
     args[1] = tc_binding_form(terms, TC_BINDER_LAMBDA, &xx, 1);
-    compare_readers(d.judgments, program, &host, 3, &goal);
+    compare_readers(d.judgments, program, &host, 3, &goal, false);
     args[0] = args[1] = one;
     goal.shared = false;
     goal.suggested = (TcTerm[]){one,zero};
     goal.suggestions = 2;
-    compare_readers(d.judgments, program, &host, 4, &goal);
+    compare_readers(d.judgments, program, &host, 4, &goal, true);
 
     TcInterpretation how = {.budget = 100000};
     goal.suggested = &x;
@@ -1365,7 +1525,15 @@ static void check_functional_calls(void) {
         "(successors T (Open (x. x) (A)))",
         "(result-sort root T) (result-sort A T)\n"
         "(rewrite loop (at T (root) ~> (A) (when (step T (root) (A)))))\n"
-        "(rewrite base (at T (root) ~> (A))) (successors T (root))"
+        "(rewrite base (at T (root) ~> (A))) (successors T (root))",
+        /* Both rules apply: their sort is one, written in two ways. */
+        "(native-binder lam) (result-sort \"T\" \"Sort\") (result-sort \"U\" \"Sort\")\n"
+        "(telescope \"f\" (Pi \"Sort\" (A. (result (Arrow A \"U\")))))\n"
+        "(telescope \"g\" (Pi \"Sort\" (A. (result (Arrow A \"U\")))))\n"
+        "(telescope \"h\" (Pi \"Sort\" (A. (result (Arrow A \"U\")))))\n"
+        "(rewrite a (at (Arrow $A \"U\") (\"f\" $A) ~> (\"g\" $A)))\n"
+        "(rewrite b (at (Arrow \"T\" \"U\") (\"f\" (\"T\")) ~> (\"h\" (\"T\"))))\n"
+        "(successors (Arrow \"T\" \"U\") (\"f\" (\"T\")))"
     };
     for (size_t i = 0; i < sizeof(programs)/sizeof(*programs); ++i) {
         TcTerms *t = tc_terms_new();
@@ -1380,7 +1548,7 @@ static void check_functional_calls(void) {
         assert(plan);
         tc_functional_share(plan);
         TcCheckedCall answer = tc_functional_call(plan, &how, NULL, 0, d.goal.sort, d.goal.source, &remaining);
-        if (i == 1) {
+        if (i == 1 || i == 4) {
             assert(answer.status == TC_CALL_AMBIGUOUS && !answer.value && !answer.claim);
         } else {
             assert(answer.status == TC_CALL_CHECKED && answer.searched == (i >= 2));
@@ -2335,6 +2503,11 @@ static void check_known_equations(void) {
         {".(#0 #0)", ".(f 0)", {"0"}, true, true},
         {".([?0 0] [?0 0])", ".((f 0) (g 0))", {".(f 0)"}, true, true},
         {".([?0 0] .1)", ".?1", {".f", "f"}, true, true},
+        /* Two unknown functions, or two texts, at different arguments: equal arguments would be
+         * one answer, and not the most general one. */
+        {"[?0 ?1]", "[?2 f]", {".g", "h", ".g"}, false, false},
+        {".[#0 ?1]", ".[#2 f]", {".g", "h", ".g"}, false, false},
+        {"[.0 ?0 ?1]", "[.0 ?2 f]", {".g", "h", ".g"}, false, false},
         /* A term without a normal form, and one that drops it. */
         {"[.[0 0] .[0 0]]", "f", {NULL}, true, false},
         {"[.f [.[0 0] .[0 0]]]", "f", {NULL}, false, true},
@@ -2651,13 +2824,16 @@ int main(void) {
     check_repeated_questions();
     check_outer_constructors();
     check_addresses();
+    check_marks_of_walks();
     check_written_terms();
     check_local_closure();
     check_binder_laws();
     check_scoped_verdicts();
     check_scoped_laws();
     check_residuals();
+    check_kept_state();
     check_name_levels();
+    check_names_in_values();
     check_read_ordinals();
     check_suggested_values();
     check_judgment_slice_with_lemma();

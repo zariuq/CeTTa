@@ -10,4 +10,38 @@
 !(answers "a written witness consumes exactly one line"
   (collapse (witness:next (Written 7) Pending))
   (Next (Step (Sort Zero Zero)) (Written 8)))
+; Control-character escaping keeps every printed verdict on one line across C0, DEL/C1, and LS/PS.
+!(answers "NUL is escaped" (collapse (check:safe (str:from-codepoints (0)))) "\\u0000")
+!(answers "unit separator 31 is escaped" (collapse (check:safe (str:from-codepoints (31)))) "\\u001f")
+!(answers "space 32 is not escaped" (collapse (check:safe " ")) " ")
+!(answers "tilde 126 is not escaped" (collapse (check:safe "~")) "~")
+!(answers "DEL 127 is escaped" (collapse (check:safe (str:from-codepoints (127)))) "\\u007f")
+!(answers "C1 NEL 133 is escaped" (collapse (check:safe (str:from-codepoints (133)))) "\\u0085")
+!(answers "C1 APC 159 is escaped" (collapse (check:safe (str:from-codepoints (159)))) "\\u009f")
+!(answers "NBSP 160 is not escaped" (collapse (check:safe (str:from-codepoints (160)))) (str:from-codepoints (160)))
+!(answers "U+2027 is not escaped" (collapse (check:safe (str:from-codepoints (8231)))) (str:from-codepoints (8231)))
+!(answers "U+2028 line separator is escaped" (collapse (check:safe (str:from-codepoints (8232)))) "\\u2028")
+!(answers "U+2029 paragraph separator is escaped" (collapse (check:safe (str:from-codepoints (8233)))) "\\u2029")
+!(answers "U+202A bidi LRE (Cf) is escaped" (collapse (check:safe (str:from-codepoints (8234)))) "\\u202a")
+!(answers "U+202E bidi RLO (Cf) is escaped" (collapse (check:safe (str:from-codepoints (8238)))) "\\u202e")
+!(answers "U+202F narrow NBSP is not escaped" (collapse (check:safe (str:from-codepoints (8239)))) (str:from-codepoints (8239)))
+!(answers "U+00AD soft hyphen (Cf) is escaped" (collapse (check:safe (str:from-codepoints (173)))) "\\u00ad")
+!(answers "U+200A hair space is not escaped" (collapse (check:safe (str:from-codepoints (8202)))) (str:from-codepoints (8202)))
+!(answers "U+200B ZWSP (Cf) is escaped" (collapse (check:safe (str:from-codepoints (8203)))) "\\u200b")
+!(answers "U+FEFF BOM (Cf) is escaped" (collapse (check:safe (str:from-codepoints (65279)))) "\\ufeff")
+!(answers "U+110BD supplementary Cf is escaped" (collapse (check:safe (str:from-codepoints (69821)))) "\\U000110bd")
+!(answers "U+E0020 tag space (Cf) is escaped" (collapse (check:safe (str:from-codepoints (917536)))) "\\U000e0020")
+!(answers "U+E007F cancel tag (Cf) is escaped" (collapse (check:safe (str:from-codepoints (917631)))) "\\U000e007f")
+!(answers "propext with trailing ZWSP is visible"
+  (collapse (check:safe (str:concat "propext" (str:from-codepoints (8203))))) "propext\\u200b")
+!(answers "high hex digit nibble is preserved" (collapse (check:safe (str:from-codepoints (10)))) "\\u000a")
+!(answers "InvalidUtf8 marker collapses cleanly" (collapse (check:safe (Refused 0 (InvalidUtf8 2)))) (Refused 0 InvalidUtf8))
+!(answers "axiom name with newline stays one line"
+  (collapse (check:safe (Verified 2 (Assuming (((str:concat "absurd" (str:concat (str:from-codepoints (10)) "(Verified 8)"))))))))
+  (Verified 2 (Assuming (("absurd\\u000a(Verified 8)")))))
+!(answers "axiom name with quotes, parens, and newlines stays one line"
+  (collapse (check:safe (Verified 2 (Assuming (((str:concat "absurd\")))" (str:concat (str:from-codepoints (10)) (str:concat "(Verified 8)" (str:concat (str:from-codepoints (10)) "((\""))))))))))
+  (Verified 2 (Assuming (("absurd\")))\\u000a(Verified 8)\\u000a((\"")))))
+!(answers "empty list and symbols pass through check:safe"
+  (collapse (check:safe (Verified 1))) (Verified 1))
 !(summary messages)

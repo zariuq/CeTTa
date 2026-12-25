@@ -1,0 +1,115 @@
+{- Plain-text proof files of Metamath Zero (.mmu), as read by MM0's own
+   ProofTextParser.hs.
+
+     (sort wff strict provable)
+     (term al ((x nat) (p wff (x))) (wff ()))
+     (def ex ((x nat) (p wff (x))) (wff ()) () (not (al x (not p))))
+     (axiom ax_gen ((x nat) (p wff (x))) (p) (al x p))
+     (local theorem a1i ((a wff ()) (b wff ())) ((h b)) (im a b) ()
+       (ax_mp (b (im a b)) (ax_1 (b a)) h))
+
+   One production for each form of ProofTextParser.hs (readStmt, readSortData,
+   readBinder, readDepType, readBound, readHyp, readSExpr, readProof,
+   readConv). Every compound form stands in parentheses and begins with a
+   fixed keyword or head name, so the grammar is LL(1).
+
+   Line comments begin with "--" (including "--|" doc comments) and run to the
+   end of the line. Identifiers use ASCII letters, digits and
+   !%&*/:<=>?^_~+-.@ as in ProofTextParser.hs, excluding a leading "--" so
+   comments win even without a following space. Keywords that can also appear
+   as user names (such as the sort "string") are admitted by MmuName. -}
+Module MmuSyntax {
+  Theory Library() {
+    Empty Terms {
+      comment "--" ;
+      token MmuId
+        (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"]
+         | digit | ["!%&*/:<=>?^_~+.@"])
+        (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"]
+         | digit | ["!%&*/:<=>?^_~+.@-"])* ;
+      token MmuDash '-' ;
+      token MmuDashId
+        '-'
+        (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"]
+         | digit | ["!%&*/:<=>?^_~+.@"])
+        (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"]
+         | digit | ["!%&*/:<=>?^_~+.@-"])* ;
+
+      MmuFileDecls . MmuFile ::= [MmuDecl] ;
+      terminator MmuDecl "" ;
+
+      _ . MmuDecl ::= "(" MmuDecl1 ")" ;
+      MmuSort    . MmuDecl1 ::= "sort" MmuName MmuPure MmuStrict MmuProvable MmuFree ;
+      MmuTerm    . MmuDecl1 ::= "term" MmuName "(" [MmuBinder] ")" MmuDepType ;
+      MmuAxiom   . MmuDecl1 ::= "axiom" MmuName "(" [MmuBinder] ")" "(" [MmuExpr] ")" MmuExpr ;
+      MmuPlain   . MmuDecl1 ::= MmuDecl2 ;
+      MmuPub     . MmuDecl1 ::= "pub" MmuDecl2 ;
+      MmuLocal   . MmuDecl1 ::= "local" MmuDecl2 ;
+      MmuDef     . MmuDecl2 ::= "def" MmuName "(" [MmuBinder] ")" MmuDepType "(" [MmuDummy] ")" MmuExpr ;
+      MmuTheorem . MmuDecl2 ::= "theorem" MmuName "(" [MmuBinder] ")" "(" [MmuHyp] ")" MmuExpr "(" [MmuDummy] ")" MmuProof ;
+      MmuInput   . MmuDecl1 ::= "input" "string" ;
+      MmuOutput  . MmuDecl1 ::= "output" "string" ;
+
+      MmuNotPure     . MmuPure     ::= ;
+      MmuIsPure      . MmuPure     ::= "pure" ;
+      MmuNotStrict   . MmuStrict   ::= ;
+      MmuIsStrict    . MmuStrict   ::= "strict" ;
+      MmuNotProvable . MmuProvable ::= ;
+      MmuIsProvable  . MmuProvable ::= "provable" ;
+      MmuNotFree     . MmuFree     ::= ;
+      MmuIsFree      . MmuFree     ::= "free" ;
+
+      MmuBinding . MmuBinder ::= "(" MmuName MmuName MmuDepends ")" ;
+      MmuBound   . MmuDepends ::= ;
+      MmuRegular . MmuDepends ::= "(" [MmuName] ")" ;
+      terminator MmuBinder "" ;
+
+      MmuType . MmuDepType ::= "(" MmuName "(" [MmuName] ")" ")" ;
+
+      MmuDummyVar . MmuDummy ::= "(" MmuName MmuName ")" ;
+      terminator MmuDummy "" ;
+
+      MmuHypothesis . MmuHyp ::= "(" MmuName MmuExpr ")" ;
+      terminator MmuHyp "" ;
+
+      MmuVar . MmuExpr ::= MmuName ;
+      MmuApp . MmuExpr ::= "(" MmuName [MmuExpr] ")" ;
+      terminator MmuExpr "" ;
+
+      MmuSorry     . MmuProof ::= "?" ;
+      MmuHypRef    . MmuProof ::= MmuName ;
+      _ . MmuProof ::= "(" MmuProof1 ")" ;
+      MmuConvProof . MmuProof1 ::= ":conv" MmuExpr MmuConv MmuProof ;
+      MmuLetProof  . MmuProof1 ::= ":let" MmuName MmuProof MmuProof ;
+      MmuThmProof  . MmuProof1 ::= MmuName "(" [MmuExpr] ")" [MmuProof] ;
+      terminator MmuProof "" ;
+
+      MmuConvVar    . MmuConv ::= MmuName ;
+      _ . MmuConv ::= "(" MmuConv1 ")" ;
+      MmuConvSym    . MmuConv1 ::= ":sym" MmuConv ;
+      MmuConvUnfold . MmuConv1 ::= ":unfold" MmuName "(" [MmuExpr] ")" "(" [MmuName] ")" MmuConv ;
+      MmuConvApp    . MmuConv1 ::= MmuName [MmuConv] ;
+      terminator MmuConv "" ;
+
+      MmuNameId       . MmuName ::= MmuId ;
+      MmuNameDash     . MmuName ::= MmuDash ;
+      MmuNameDashId   . MmuName ::= MmuDashId ;
+      MmuNameSort     . MmuName ::= "sort" ;
+      MmuNameTerm     . MmuName ::= "term" ;
+      MmuNameAxiom    . MmuName ::= "axiom" ;
+      MmuNameDef      . MmuName ::= "def" ;
+      MmuNameTheorem  . MmuName ::= "theorem" ;
+      MmuNamePub      . MmuName ::= "pub" ;
+      MmuNameLocal    . MmuName ::= "local" ;
+      MmuNameInput    . MmuName ::= "input" ;
+      MmuNameOutput   . MmuName ::= "output" ;
+      MmuNameString   . MmuName ::= "string" ;
+      MmuNamePure     . MmuName ::= "pure" ;
+      MmuNameStrict   . MmuName ::= "strict" ;
+      MmuNameProvable . MmuName ::= "provable" ;
+      MmuNameFree     . MmuName ::= "free" ;
+      terminator MmuName "" ;
+    }
+  }
+  theory Library()
+}

@@ -57,3 +57,38 @@
 !(test
     (sort-atom (collapse (match &filter-log (seen $item) $item)))
     (sort-atom (1 2 3)))
+
+; A callable is evaluated once, before the items: each of its answers filters
+; the whole list, its effect happens once, and without an answer there is no
+; filtered list.
+!(test
+    (sort-atom
+        (collapse
+            (filter-atom (1 2 3)
+                (superpose
+                    ((|-> ($item) (> $item 1))
+                     (|-> ($item) (< $item 3)))))))
+    (sort-atom ((1 2) (2 3))))
+!(test
+    (filter-atom (1 2 3)
+        (let $written (add-atom &filter-log (made)) (|-> ($item) (> $item 1))))
+    (2 3))
+!(test
+    (collapse (match &filter-log (made) made))
+    (made))
+!(test
+    (collapse (filter-atom () (empty)))
+    ())
+
+; An item on which the callable raises an error is omitted, for a function's
+; name as for a lambda, whose body reads the variables around it.
+(= (big-share $item) (> (/ 6 $item) 2))
+!(test
+    (filter-atom (1 0 2 3) big-share)
+    (1 2))
+(= (over-six $item) (/ 6 $item))
+(= (kept-by $function $items)
+   (filter-atom $items (|-> ($item) (> ($function $item) 2))))
+!(test
+    (kept-by over-six (1 0 2 3))
+    (1 2))

@@ -30,12 +30,30 @@ for setting in "01":
           "true\n" + str(ROOT / "tests/petta") + "\n", setting, "1")
     for name in ("foreign_predicate_bridge", "libpl_boundary_substitution", "libpl_call_plan",
                  "priority_heap_native", "priority_heap_payload", "libpl_clause_ref_lifetime",
-                 "libpl_partial_list_round_trip", "libpl_unicode", "libpl_nested_string_replace"):
+                 "libpl_partial_list_round_trip", "libpl_unicode", "libpl_nested_string_replace",
+                 "translate_predicate_prolog_goals", "identity_forwarding_prolog",
+                 "swrite_text", "prolog_exception_values", "error_value_continuation_prolog",
+                 "open_equation_negative_certificate", "numeric_order_promotions_prolog",
+                 "numeric_equality_prolog", "prolog_arithmetic_parity_prolog",
+                 "hyperpose_worker_reuse"):
         path = ROOT / "tests" / "petta" / name
         is_heap = name.startswith("priority_heap")
         for heap in "01" if is_heap else "1":
             check(path.with_suffix(".metta"), path.with_suffix(".expected").read_text(),
                   setting, heap, is_heap)
+
+# The flag cpu_count says how many workers hyperpose has. Each worker keeps
+# its own state, so with one of them every branch reads what the first wrote.
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "worker.metta"
+    branches = " ".join(["(let done (count 1000) (get-state place))"] * 20)
+    source.write_text(f"""(= (count $n) (if (== $n 0) done (count (- $n 1))))
+!(println! (callPredicate (Predicate (set_prolog_flag cpu_count 1))))
+!(change-state! place 1)
+!(println! (collapse (hyperpose ((change-state! place 2) {branches}))))
+""")
+    for setting in "01":
+        check(source, "true\n(true" + " 2" * 20 + ")\n", setting, "1", True)
 
 # No consult or import has initialized a predicate database on this path.
 with tempfile.TemporaryDirectory() as work:
@@ -78,6 +96,31 @@ with tempfile.TemporaryDirectory() as work:
     for setting in "01":
         check(source, '()\n((b 1) (b 1) (b 1))\n(b b c)\n()\n("hé🙂" hé🙂)\n' + '"hé🙂"\n' * 3 +
               '((item bound) 7)\n', setting, "1", True)
+
+# An earlier call can return a term that contains itself. The next call gets
+# it as it is, and can bind its variables or join them with the caller's.
+with tempfile.TemporaryDirectory() as work:
+    rule = Path(work) / "knot.pl"
+    rule.write_text("knot(X,T) :- T=f(T,X).\n"
+                    "knotted(T,R) :- ( T=f(U,_),T==U -> R=yes ; R=no ).\n"
+                    "knot_label(f(_,X),X).\n"
+                    "name_knot(f(_,named),ok).\n"
+                    "join_knot(f(_,X),Y,p(X,Y)) :- X=Y.\n"
+                    "label_or_other(f(_,X),Y) :- Y=X ; Y=other.\n"
+                    "no_knot(T,ok) :- acyclic_term(T).\n")
+    source = Path(work) / "knot.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}"
+    (knot knotted knot_label name_knot join_knot label_or_other no_knot))
+!(println! (knotted (knot a)))
+!(println! (knot_label (knot a)))
+!(println! (collapse (label_or_other (knot a))))
+!(println! (collapse (no_knot (knot a))))
+!(println! (let* (($t (knot $x)) ($ok (name_knot $t))) ($ok $x)))
+!(println! (let* (($t (knot $x)) ($p (join_knot $t $y)) ($y same)) ($p $x)))
+""")
+    for setting in "01":
+        check(source, "yes\na\n(a other)\n()\n(ok named)\n((p same same) same)\n", setting, "1", True)
 
 
 def weekday_locale():

@@ -429,6 +429,7 @@ tests/test_decons_atom_errors.metta	he	metta	extended	main	native	test	golden	-
 tests/test_decons_atom_extra_args_error.metta	he	metta	extended	main	native	test	golden	-
 tests/test_decons_atom_nonexpr_error.metta	he	metta	extended	main	native	test	golden	-
 tests/test_decons_atom_wrong_arity_error.metta	he	metta	extended	main	native	test	golden	-
+tests/test_deep_stored_term.metta	he	metta	extended	main	native	test	golden	-
 tests/test_deep_tail_if_constructor_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_disc_trie.metta	he	metta	extended	main	native	test	golden	-
 tests/test_dispatch_fastpath_equation_guard_regression.metta	he	metta	extended	runtime-stats	native	test-runtime-stats-lane	golden	runtime-stats lane golden regression

@@ -1,0 +1,61 @@
+{- What `megalodon -sexprinfo` prints about a document, a record on each line.
+
+     (DEF "eq" "7b0f.." 1 (AR (TPVAR 0) (AR (TPVAR 0) (PROP))) (LAM ..) 12)
+     (THM "eq_ref" "11ce.." "none" 1 (AP ..) 17)
+     (PROOF "eq_ref" (TLAM (TPVAR 0) ..))
+     (QED)
+
+   A constant or a proposition has a name and a label. The label is what the
+   other records call it by, and the name is what the document calls it. Then
+   follow the number of its type variables, its type or formula, a value if it
+   is defined, and the line of the document.
+
+   One production for each form that Megalodon's printer has (tp_to_sexpr,
+   tm_to_sexpr and pf_to_sexpr in its syntax.ml, the records in megalodon.ml).
+   Variables and hypotheses are counted outwards from where they stand, each of
+   the two on its own. Every form stands in brackets, and the word behind the
+   opening one says which form it is, so the grammar is LL(1). -}
+Module MgSyntax {
+  Theory Records() {
+    Empty Terms {
+      _ . MgRecord ::= "(" MgRecord1 ")" ;
+      MgPrimitive  . MgRecord1 ::= "PRIM" Integer String String MgType Integer ;
+      MgParameter  . MgRecord1 ::= "PARAM" String String Integer MgType Integer ;
+      MgDefinition . MgRecord1 ::= "DEF" String String Integer MgType MgTerm Integer ;
+      MgAxiom      . MgRecord1 ::= "AXIOM" String String Integer MgTerm Integer ;
+      MgTheorem    . MgRecord1 ::= "THM" String String String Integer MgTerm Integer ;
+      MgProof      . MgRecord1 ::= "PROOF" String MgProofTerm ;
+      MgQed        . MgRecord1 ::= "QED" ;
+      MgOpened     . MgRecord1 ::= "DELTA" String ;
+      MgCited      . MgRecord1 ::= "USESKNOWN" String ;
+      MgAdmitted   . MgRecord1 ::= "ADMITTED" ;
+      MgIncomplete . MgRecord1 ::= "QEDWITHADMITS" ;
+
+      _ . MgType ::= "(" MgType1 ")" ;
+      MgTypeVariable . MgType1 ::= "TPVAR" Integer ;
+      MgProp         . MgType1 ::= "PROP" ;
+      MgSet          . MgType1 ::= "SET" ;
+      MgFunctions    . MgType1 ::= "AR" MgType MgType ;
+
+      _ . MgTerm ::= "(" MgTerm1 ")" ;
+      MgVariable . MgTerm1 ::= "DB" Integer ;
+      MgConstant . MgTerm1 ::= "TMH" String ;
+      MgBuiltIn  . MgTerm1 ::= "PRIM" Integer ;
+      MgAtType   . MgTerm1 ::= "TPAP" MgTerm MgType ;
+      MgApplied  . MgTerm1 ::= "AP" MgTerm MgTerm ;
+      MgFunction . MgTerm1 ::= "LAM" MgType MgTerm ;
+      MgImplies  . MgTerm1 ::= "IMP" MgTerm MgTerm ;
+      MgForAll   . MgTerm1 ::= "ALL" MgType MgTerm ;
+
+      _ . MgProofTerm ::= "(" MgProofTerm1 ")" ;
+      MgHypothesis   . MgProofTerm1 ::= "HYP" Integer ;
+      MgKnown        . MgProofTerm1 ::= "KNOWN" String ;
+      MgKnownAtType  . MgProofTerm1 ::= "PTPAP" MgProofTerm MgType ;
+      MgProofAtTerm  . MgProofTerm1 ::= "PTMAP" MgProofTerm MgTerm ;
+      MgProofAtProof . MgProofTerm1 ::= "PPFAP" MgProofTerm MgProofTerm ;
+      MgAssume       . MgProofTerm1 ::= "PLAM" MgTerm MgProofTerm ;
+      MgLet          . MgProofTerm1 ::= "TLAM" MgType MgProofTerm ;
+    }
+  }
+  theory Records()
+}

@@ -160,11 +160,13 @@ def rule_images(binary, work, wrapped_call):
 def equation_images(binary, work):
     module = work / "equation-readings.module"
     groups = []
-    for name, names in (("Source", [""]), ("Target", ["Raw", "Group"]), ("Missing", ["Raw"])):
+    # The equation of bare bags holds inside Group, too. The one of Group says nothing about a bare bag.
+    for name, names in (("Source", [""]), ("Target", ["Raw", "Group"]), ("Inside", ["Raw"]), ("Missing", ["Group"])):
         groups.append(declaration(name, name == "Source", names, equation=True))
     module.write_text("\n".join(["Module ReadingImages {", *groups, "  theory Source()", "}", ""]))
-    src, dst, batch, answers = programs(binary, module, ['!(mapping steps "Missing")'])
-    assert len(answers) == 3 and answers[2].startswith("(TransportPending "), answers[:3]
+    src, dst, batch, answers = programs(binary, module, ['!(mapping steps "Missing")', '!(mapping steps "Inside")'])
+    assert answers[2].startswith("(TransportPending "), answers[2]
+    assert answers[3].startswith("(TheoryMapWitnesses "), answers[3]
     commands, claims = [], []
     for head, kind, label in (('"Group"', '"Item"', "Group"), ('(HashBag "Item")', '(HashBag "Item")', "Raw")):
         for x, y, op in (("A", "B", "forward"), ("B", "A", "reverse")):
@@ -325,10 +327,12 @@ def domain_images(binary, work):
 
     for equation in (False, True):
         targets = {h: choices[h] for h in expected if not equation or h != "More"}
+        # Nothing is of sort K, so this reading of Missing is never there. The equation of bare bags would replace Group's.
+        lost = "Raw" if equation else "Group"
         module = work / ("domains-law.module" if equation else "domains-step.module")
         module.write_text("\n".join([
             "Module DomainImages {", theory("Source", {"": "VVH"}, equation),
-            theory("Target", targets, equation), theory("Missing", dict(targets, Group="K"), equation),
+            theory("Target", targets, equation), theory("Missing", {**targets, lost: "K"}, equation),
             "  theory Source()", "}", "",
         ]))
         probe = '!(collapse (let $answer (mapping steps "Missing") (car-atom $answer)))'

@@ -172,19 +172,15 @@ static MgTm *tmv(MgElab *e, uint32_t cxn, MgTm *m) {
 }
 
 static const char *pf_str(MgElab *e, const MgPf *d) {
-    MgBuf b = {0};
-    mg_front_pf_str(&b, e->s, d);
-    const char *t = mge_intern(e, mg_buf_text(&b));
-    mg_buf_free(&b);
-    return t;
+    mg_buf_reset(&e->text);
+    mg_front_pf_str(&e->text, e->s, d);
+    return mge_text(e);
 }
 
 static const char *tm_str(MgElab *e, const MgTm *m) {
-    MgBuf b = {0};
-    mg_front_tm_str(&b, e->s, m);
-    const char *t = mge_intern(e, mg_buf_text(&b));
-    mg_buf_free(&b);
-    return t;
+    mg_buf_reset(&e->text);
+    mg_front_tm_str(&e->text, e->s, m);
+    return mge_text(e);
 }
 
 /* ── the delta set and conversion (syntax.ml 3880-4112) ───────────────── */
@@ -3356,22 +3352,22 @@ static uint64_t eval_unary_nat(MgElab *e, const MgTm *m) {
     }
 }
 
-static const char *unary_nat_special_case(MgElab *e, uint64_t m, uint64_t n) {
-    if (m >= 1u && m <= 9u && n < m) {
-        static char name[16];
-        snprintf(name, sizeof name, "neq_%u_%u", (unsigned)m, (unsigned)n);
-        return name;
-    }
-    mge_fail(e, "distinct failed");
+/* The library's M <> N of two numerals, N < M < 10. */
+static MgPf *numerals_differ(MgElab *e, uint64_t m, uint64_t n) {
+    if (m < 1u || m > 9u || n >= m)
+        mge_fail(e, "distinct failed");
+    char name[16];
+    snprintf(name, sizeof name, "neq_%u_%u", (unsigned)m, (unsigned)n);
+    return dknown(e, name);
 }
 
 static MgPf *distinct_unary_r(MgElab *e, MgTm *m, uint64_t m1, MgTm *n, uint64_t n1) {
     if (m1 == 0u && n1 == 1u)
         return dknown(e, "neq_0_1");
     if (m1 > n1 && m1 < 10u)
-        return dknown(e, unary_nat_special_case(e, m1, n1));
+        return numerals_differ(e, m1, n1);
     if (n1 > m1 && n1 < 10u)
-        return pf_pfap(e, tm2(e, dknown(e, "neq_i_sym"), n, m), dknown(e, unary_nat_special_case(e, n1, m1)));
+        return pf_pfap(e, tm2(e, dknown(e, "neq_i_sym"), n, m), numerals_differ(e, n1, m1));
     if (m->tag == MG_TM_AP && n->tag == MG_TM_AP) {
         MgPf *inner = distinct_unary_r(e, m->x, m1 - 1u, n->x, n1 - 1u);
         return pf_pfap(e, tm2(e, dknown(e, "ordsucc_inj_contra"), m->x, n->x), inner);
@@ -3774,7 +3770,7 @@ bool mge_aby_fact(MgElab *e, const char *name, const PfSt *g, MgPf **pf, MgTm **
     FactTry t = {name, g, {0}};
     int k = mge_try_run(e, fact_body, &t);
     e->rows = rows;
-    if (k == RAISE_FATAL || k == RAISE_EXHAUSTED)
+    if (mge_raise_ends(k))
         mge_raise_kind(e, k);
     if (k)
         return false;
@@ -3795,7 +3791,8 @@ static void pf_check_body(MgElab *e, void *ctx) {
     t->ok = check_propofpf(e, tp_context(e, t->g->ctxtm), pf_context(e, t->g->ctxpf), t->d, t->g->claim, &dl);
 }
 
-bool mge_check_pf_goal(MgElab *e, const PfSt *g, MgPf *d) {
+/* Whether D proves G's claim, or the raise that ends more than this attempt (else 0). */
+static int try_pf_goal(MgElab *e, const PfSt *g, MgPf *d, bool *proves) {
     FILE *rows = e->rows;
     const Dl *deltas = e->deltaset;
     e->rows = NULL;
@@ -3803,9 +3800,16 @@ bool mge_check_pf_goal(MgElab *e, const PfSt *g, MgPf *d) {
     int k = mge_try_run(e, pf_check_body, &t);
     e->rows = rows;
     e->deltaset = deltas;
-    if (k == RAISE_FATAL || k == RAISE_EXHAUSTED)
-        mge_raise_kind(e, k);
-    return k == 0 && t.ok;
+    *proves = k == 0 && t.ok;
+    return mge_raise_ends(k) ? k : 0;
+}
+
+bool mge_check_pf_goal(MgElab *e, const PfSt *g, MgPf *d) {
+    bool proves;
+    int raised = try_pf_goal(e, g, d, &proves);
+    if (raised)
+        mge_raise_kind(e, raised);
+    return proves;
 }
 
 static const MgTm *aby_delta_lookup(void *ctx, uint32_t name_id, uint32_t *out_levels) {
@@ -3822,18 +3826,9 @@ static MgPf *mge_aby_gslt_prove(MgElab *e, const PfSt *g, const char *const *nam
     uint64_t max_steps = e->aby_max_steps ? e->aby_max_steps : UINT64_C(200000);
     uint32_t max_depth = e->aby_max_depth ? e->aby_max_depth : 8u;
 
-    MgStoreMark mark;
-    bool marked = mg_store_mark(e->s, &mark);
-
-    const MgPf **hint_pfs = count ? calloc(count, sizeof *hint_pfs) : NULL;
-    const MgTm **hint_props = count ? calloc(count, sizeof *hint_props) : NULL;
-    if (count && (!hint_pfs || !hint_props)) {
-        free(hint_pfs);
-        free(hint_props);
-        if (marked)
-            mg_store_release(e->s, &mark);
-        mge_nomem(e);
-    }
+    /* the item's own storage and no mark yet: reading a fact may raise */
+    const MgPf **hint_pfs = mge_chunk_alloc(e, &e->tmp, sizeof *hint_pfs * count);
+    const MgTm **hint_props = mge_chunk_alloc(e, &e->tmp, sizeof *hint_props * count);
     uint32_t usable = 0u, unusable = 0u;
     for (uint32_t i = 0; i < count; ++i) {
         MgPf *pf = NULL;
@@ -3852,20 +3847,15 @@ static MgPf *mge_aby_gslt_prove(MgElab *e, const PfSt *g, const char *const *nam
     uint32_t nh = 0u;
     for (const Hy *h = g->ctxpf; h; h = h->next)
         ++nh;
-    const MgTm **hyps = nh ? malloc(sizeof *hyps * nh) : NULL;
-    if (nh && !hyps) {
-        free(hint_pfs);
-        free(hint_props);
-        if (marked)
-            mg_store_release(e->s, &mark);
-        mge_nomem(e);
-    }
+    const MgTm **hyps = mge_chunk_alloc(e, &e->tmp, sizeof *hyps * nh);
     {
         uint32_t k = 0u;
         for (const Hy *h = g->ctxpf; h; h = h->next)
             hyps[k++] = h->prop;
     }
 
+    MgStoreMark mark;
+    bool marked = mg_store_mark(e->s, &mark);
     MgAbyCompiledInput in = {
         .store = e->s,
         .claim = g->claim,
@@ -3882,14 +3872,13 @@ static MgPf *mge_aby_gslt_prove(MgElab *e, const PfSt *g, const char *const *nam
     MgAbyCompiledResult cr = {0};
     MgPf *candidate = mg_aby_compiled_run(&in, &cr);
 
-    free(hyps);
-    free(hint_pfs);
-    free(hint_props);
-
     MgPf *result = NULL;
     uint64_t rejected = 0u;
+    int raised = 0;
     if (candidate) {
-        if (mge_check_pf_goal(e, g, candidate)) {
+        bool proves;
+        raised = try_pf_goal(e, g, candidate, &proves);
+        if (proves) {
             result = candidate;
         } else {
             ++rejected;
@@ -3901,7 +3890,12 @@ static MgPf *mge_aby_gslt_prove(MgElab *e, const PfSt *g, const char *const *nam
             mg_store_release_keeping(e->s, &mark, &result);
         else
             mg_store_release(e->s, &mark);
+        mge_conv_forget(e);
     }
+    if (raised)
+        mge_raise_kind(e, raised);
+    if (cr.no_memory)
+        mge_nomem(e);
     if (cr.outcome == MG_ABY_PROVED && !result)
         cr.outcome = MG_ABY_ERROR;
 
@@ -3942,38 +3936,31 @@ static void close_goal_as_hole(MgElab *e, const PfSt *g, const char *kind,
         ++n_tm;
     }
     uint32_t idx = e->thm_hole_count++;
-    MgBuf nb = {0};
-    mg_buf_printf(&nb, "%s.hole.%u", e->thm_name, idx);
-    if (nb.failed) {
-        mg_buf_free(&nb);
-        mge_nomem(e);
-    }
-    const char *hole_name = mge_intern(e, mg_buf_text(&nb));
-    mg_buf_free(&nb);
+    mg_buf_reset(&e->text);
+    mg_buf_printf(&e->text, "%s.hole.%u", e->thm_name, idx);
+    const char *hole_name = mge_text(e);
 
     uint32_t hole_id = 0u;
     if (e->admission) {
-        MgBuf sb = {0};
-        if (e->thm_levels > 0u) {
-            mg_buf_puts(&sb, "forall");
-            for (uint32_t k = 0; k < e->thm_levels; ++k)
-                mg_buf_printf(&sb, " %s", e->ctxtp[k]);
-            mg_buf_puts(&sb, " : SType, ");
-        }
-        mg_front_tm_str(&sb, e->s, front_prop);
-        if (sb.failed) {
-            mg_buf_free(&sb);
-            mge_nomem(e);
-        }
         MgTm *kprop = mge_poly_term(e, front_prop, e->thm_levels, false);
+        mg_buf_reset(&e->text);
+        if (e->thm_levels > 0u) {
+            mg_buf_puts(&e->text, "forall");
+            for (uint32_t k = 0; k < e->thm_levels; ++k)
+                mg_buf_printf(&e->text, " %s", e->ctxtp[k]);
+            mg_buf_puts(&e->text, " : SType, ");
+        }
+        mg_front_tm_str(&e->text, e->s, front_prop);
+        const char *statement = mg_buf_text(&e->text);
+        if (e->text.failed)
+            mge_nomem(e);
         bool ok = mg_admit_hole(e->admission, hole_name, e->thm_name, e->thm_hash,
-                                idx, (uint64_t)e->lineno, kind, mg_buf_text(&sb),
+                                idx, (uint64_t)e->lineno, kind, statement,
                                 hints, hint_count, e->thm_levels, kprop, &hole_id);
-        mg_buf_free(&sb);
         if (!ok) {
             if (mg_admission_exhausted(e->admission))
                 mge_raise_kind(e, RAISE_EXHAUSTED);
-            mge_kernel_refused(e);
+            mge_kernel_stopped(e);
         }
     } else {
         hole_id = mge_name_id(e, hole_name);
@@ -4025,13 +4012,13 @@ static void admitted_checked(MgElab *e, void *ctx) {
         MgCheck c;
         mge_check_init(e, &c);
         MgStatus st = mg_check_theorem_proof(&c, mge_poly_term(e, e->thm_prop, e->thm_levels, false), k);
-        if (st == MG_EXHAUSTED)
-            mge_raise_kind(e, RAISE_EXHAUSTED);
+        if (mg_status_undecided(st))
+            mge_check_stopped(e, "proof", &c);
         if (st != MG_OK)
             mge_fail(e, "Proof doesn't prove the proposition.");
         tell_cost(e);
         if (!mg_admit_unproved(e->admission))
-            mge_kernel_refused(e);
+            mge_kernel_stopped(e);
     }
 }
 
@@ -4051,7 +4038,7 @@ static void qed(MgElab *e) {
         }
         tell_cost(e);
         if (e->admission && !mg_admit_unproved_as(e->admission, unproved_why(e)))
-            mge_kernel_refused(e);
+            mge_kernel_stopped(e);
         return;
     }
     FILE *saved_rows = e->rows;
@@ -4070,7 +4057,7 @@ static void qed(MgElab *e) {
         e->exhausted_proof = true;
         tell_cost(e);
         if (e->admission && !mg_admit_unproved_as(e->admission, MG_VERDICT_EXHAUSTED))
-            mge_kernel_refused(e);
+            mge_kernel_stopped(e);
         return;
     }
     if (k)
@@ -4102,7 +4089,7 @@ static void qed_checked(MgElab *e, void *ctx) {
             k = pck(e, mg_pf_tplam(e->s, k));
         tell_cost(e);
         if (!mg_admit_proof(e->admission, k))
-            mge_kernel_refused(e);
+            mge_kernel_stopped(e);
     }
 }
 
@@ -4247,11 +4234,8 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
             ++e->aby_tried;
             /* MG_ABY_STATS=1: one line per aby step on stderr (a
              * measurement aid; it changes nothing) */
-            static int stats_on = -1;
-            if (stats_on < 0) {
-                const char *v = getenv("MG_ABY_STATS");
-                stats_on = v && v[0] == '1';
-            }
+            static atomic_int stats_known;
+            bool stats_on = mge_environment_asks(&stats_known, "MG_ABY_STATS");
             size_t store_before = e->s->bytes;
             MgPf *d = NULL;
             if (e->aby_mode == MG_ABY_GSLT) {
@@ -4337,14 +4321,14 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 e->exhausted_proof = true;
                 tell_cost(e);
                 if (e->admission && !mg_admit_unproved_as(e->admission, MG_VERDICT_EXHAUSTED))
-                    mge_kernel_refused(e);
+                    mge_kernel_stopped(e);
             } else if (k) {
                 mge_raise_kind(e, k);
             }
         } else {
             tell_cost(e);
             if (e->admission && !mg_admit_unproved_as(e->admission, unproved_why(e)))
-                mge_kernel_refused(e);
+                mge_kernel_stopped(e);
         }
         if (e->thm_levels > 0u)
             mge_pushpolypf(e, e->thm_name, e->thm_levels, e->thm_prop);

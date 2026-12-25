@@ -24,7 +24,6 @@ typedef struct CettaModuleSourceCatalogue CettaModuleSourceCatalogue;
 typedef struct CettaModuleSourceReference CettaModuleSourceReference;
 typedef struct EvalOutcome EvalOutcome;
 
-#define CETTA_MAX_CMDLINE_ARGS 256
 #define CETTA_IMPORT_PREFIX_MAX 128
 
 /* One name of a module instance (import-as!): the space that shows the
@@ -261,7 +260,7 @@ typedef struct CettaLibraryContext {
         Space *logical_space;
     } *import_space_aliases;
     uint32_t import_space_alias_len, import_space_alias_cap;
-    const char *cmdline_args[CETTA_MAX_CMDLINE_ARGS];
+    char *const *cmdline_args; /* the end of argv, which outlives the context */
     uint32_t cmdline_arg_len;
     /* Initializers retain their module record across nested loads. Grow
        the pointer inventory without moving those active records. */
@@ -430,6 +429,8 @@ struct CettaNikRuntimeV1 *cetta_library_context_nik_runtime(
     CettaLibraryContext *ctx,
     char *error_buf,
     size_t error_buf_size);
+/* The file of the program that was started as ARGV0. */
+bool cetta_library_resolve_exec_path(const char *argv0, char *resolved /* PATH_MAX */);
 bool cetta_library_root_for_exec_path(const char *argv0,
                                       char *output, size_t output_size);
 void cetta_library_context_set_exec_path(CettaLibraryContext *ctx, const char *argv0);

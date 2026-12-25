@@ -54,11 +54,12 @@ struct CettaRelationalPlan {
     size_t *scan_positions;
     AtomId *scan_constants;
     CettaIndex scan_tuples;
-    /* The rows below `scan_tuples` the pattern's head may meet, from the
-     * space's head index, in row order; NULL when every row is read. */
+    /* The tuples below `scan_tuples` that the pattern's head may meet, from
+     * the space's head index, in occurrence order; NULL when every tuple is
+     * read. */
     CettaIndex *scan_candidates;
     CettaCount scan_candidate_count;
-    /* The rows holding stored variables, which the factors do not hold. */
+    /* The tuples holding stored variables, which the factors do not hold. */
     RelationalOpenPart *open_parts;
     size_t open_part_count;
     atomic_size_t references;

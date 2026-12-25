@@ -13,6 +13,7 @@
 #ifndef CETTA_SYMBOL_READ_COVERAGE
 #define CETTA_SYMBOL_READ_COVERAGE 0
 #endif
+#include "text_places.h"
 
 typedef uint32_t SymbolId;
 
@@ -214,6 +215,14 @@ static inline SymbolSpelling symbol_spelling(
     spelling.bytes = entry->bytes ? entry->bytes : "";
     spelling.len = entry->len;
     return spelling;
+}
+
+/* The same as a text to find positions in. */
+static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
+    SymbolSpelling spelling = symbol_spelling(st, id);
+    return (CettaText){spelling.bytes, spelling.len,
+                       spelling.len < CETTA_TEXT_LONG
+                           ? NULL : cetta_text_places(spelling.bytes, spelling.len)};
 }
 
 /* The builtin vocabulary and its memberships are declared once, in

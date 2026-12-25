@@ -65,7 +65,9 @@ The report lists every theorem that is not verified, with its verdict:
 Then come the axioms the document states, a summary (including hole counts)
 and the verdict. The exit status is 0 when every theorem, or each --theorem,
 is verified, 1 when one is not, and 2 when the document does not go through
-(a syntax error, a failure, a kernel refusal). --verbose lists every theorem,
+(a syntax error, a failure, a kernel refusal). It is 3 when a file cannot be
+read, and 4 when memory or stack ran out before there was a verdict, which
+says nothing of the document. --verbose lists every theorem,
 with its identity, the conversions its proof script asked of the tactic
 engine and the work its check took.
 
@@ -198,56 +200,30 @@ back.
 Kernel
 ------
 
-CeTTa's default for document checking and MeTTa theories is native. The
-metta engine runs the clauses of `lib/proof/Megalodon.metta`. The derived
-engine runs `lib/proof/Megalodon.tcalc`, compiled from MegalodonProofs.module
-in MeTTapedia, where a verified checker is proved to satisfy these clauses.
-That checker keeps propositions in normal form. The engines here compute a
-head or compare two propositions where a clause asks for it. They share the
-term store, conversion primitives and theory ledger. A theory returned by a
-document keeps its procedures for subsequent checks. See
-`docs/proof_engines.txt`.
+`cetta --lang mg`, `mg-check` and the MeTTa theories check declarations,
+conversions, proof terms and theorems with a kernel written in C. Where a rule
+asks for a head or for the equality of two propositions, it converts lazily.
+See `docs/proof_engines.txt` for the checkers of the other logics.
 
-The standalone reference is `MegalodonKernel.module`, compiled to C by rulec
-(`native/megalodon_module/` and `native/megalodon/mg_kernel_instance.c`) over
-interned sorts and unary immediates (`native/megalodon_module/mgk.bindings`).
-`mg-check` and `mg-sexprinfo -kernel` check
-declarations, conversions, proof terms and theorems through this compiled
-kernel by default. The build compiles it from the rules checked in as
-`native/megalodon_module/generated/MegalodonKernel.wire`. The text of the
-module is in MeTTapedia's history, last present in commit `adf800a16` as
-`metta/gslt/module/MegalodonKernel.module`.
+Conversion puts both sides in weak head normal form, unfolds the definition
+that was admitted later first, and compares a function with another term by
+eta. Full normal forms remain as the reference: after (mg:set-conversion
+AUTHORITY reference) a theory decides its theorems by them, and the tests run
+both on the same data. In MeTTapedia it is proved for the same rules that both
+give the same answer on terms with a type
+(`Mettapedia/Languages/Megalodon/RuleModuleLazyConv.lean` and
+`RuleModuleLazyConvComplete.lean`).
 
-The module carries both:
-
-- the reference normal-form judgments (`CONV-NORMAL-FORMS`, `pf.ref`,
-  `thm.check`, `thy`), kept as the specification;
-- lazy conversion (`conv.lazy`, weak-head reduction with later-defined heads
-  unfolded first and eta on either side) and lazy proof inference (`pf.lazy`,
-  `thm.check.lazy`) over radix-trie indexed theories (`thy.idx`), which the
-  checker runs by default and which carry a Lean soundness proof against the
-  reference judgments (`Mettapedia/Languages/Megalodon/RuleModuleLazyConv.lean`);
-- typed hole hypotheses (`thy.admit-hole`, `thy.fill-hole`, `pf.deps`,
-  `deps.resolve`, `thy.known-meta`): `admit`, `Admitted`, and unproved `aby`
-  goals are closed universally as typed hole hypotheses `<thm>.hole.<k>` in
-  elaboration order, type-checked before admission, and the rest of the proof
-  (and every dependent theorem) is checked by the kernel relative to those
-  holes. Any proof error outside a hole is refused. Filling a hole via
-  `thy.fill-hole` checks the replacement proof, rejects cyclic fills whose
-  transitive dependency set contains the hole itself, and upgrades all
-  dependent theorems through the generic hole ledger
-  (`native/rule_module/rc_hole_ledger.{h,c}`) without rechecking their proofs
-  (`Mettapedia/Languages/Megalodon/RuleModuleHoleSoundness.lean`).
-
-Work budgets and cooperative interruption are enforced generically by the rule
-runtime (`native/rule_runtime/rc_rt.{h,c}`).
-
-For comparison with the compiled reference, `kernel.mg=checked` runs the
-reference and the C kernel on each theorem, item and known name.
-`kernel.mg=fast` selects the C kernel alone. Both `mg-check` and CeTTa
-read these settings through `CETTA_CHECK` or `--check`. Each procedure
-has its own units of work. A comparison that reaches a resource limit
-is recorded as uncovered.
+`admit`, `Admitted` and unproved `aby` goals become typed hypotheses
+`<theorem>.hole.<k>`, closed over their context, in the order of elaboration.
+Each is checked to be a proposition before it is admitted. The rest of the
+proof, and every theorem that depends on it, is checked relative to those
+holes, so an error outside a hole is refused. Filling a hole checks the proof
+that is given, refuses one that rests on the hole itself, and raises the
+theorems above the hole through the hole ledger
+(`native/rule_module/rc_hole_ledger.{h,c}`) without checking their proofs
+again. `RuleModuleHoleSoundness.lean` in the same directory proves that this
+loses nothing. These theorems are about the rules, not about the C code.
 
 Reading
 -------
@@ -367,13 +343,9 @@ Map
 
   native/megalodon/mg_core.h           the kernel interface: types, terms,
                                        proofs, contexts, rules, theories
-  native/megalodon_module/             the rulec-compiled MegalodonKernel.module
-                                       and its binding table (mgk.bindings)
-  mg_compiled_kernel.c,                C host and prefixed instance for the
-  mg_kernel_instance.c                 compiled MegalodonKernel.module kernel
   mg_store.c                           hash-consed store
-  mg_ops.c, mg_rules.c, mg_conv.c      AST/store operations, session steppers,
-                                       and the test-only hand-written C oracle
+  mg_ops.c, mg_rules.c, mg_conv.c      operations on terms, the rules, lazy
+                                       conversion
   mg_theory.c, mg_session.c            theories, admission, sessions
   mg_library.c                         admission of document items, the
                                        verdict ledger, libraries
@@ -388,7 +360,7 @@ Map
   mg_type_megaauto.c                   typed megaauto
   mg_aby.c                             native aby
   mg_run.c                             running documents as the binary does
-  mg_worker.c                          deep kernel work on a large stack
+  src/deep_call.c                      deep recursion on a large stack
   mg_cetta_module.c, mg_atom.c         the mg: operations in MeTTa
   langdef/megalodon/                   Megalodon's syntax as GSLT
                                        presentations, generated by

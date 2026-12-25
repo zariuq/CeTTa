@@ -1,0 +1,15 @@
+; An importer that a library is given to keeps the supertypes which it has
+; declared before, a module and the program itself.
+(: area (-> Shape Number))
+(= (area $s) 3)
+(: triangle Triangle)
+!(import! &self mi_shapes)
+!(collapse (get-type square))
+!(collapse (area square))
+!(collapse (get-type triangle))
+!(collapse (area triangle))
+(:< Triangle Shape)
+!(import! &self part)
+!(collapse (get-type triangle))
+!(collapse (area triangle))
+!(collapse (area square))

@@ -8,7 +8,6 @@
 #include "record_index.h"
 #include "hol_tcalc_graph.h"
 #include "hol_internal.h"
-#include "hol_compiled_kernel.h"
 #include "hol_replay.h"
 #include "hol_cli.h"
 #include "seal.h"
@@ -196,12 +195,6 @@ static void *handle_arg(struct CettaLibraryContext *host, Atom *x, const char *k
 #ifdef CETTA_TEST_HOOKS
 bool cetta_hol_test_is_value(Atom *atom, const char *kind) {
     return handle_arg(NULL, atom, kind) != NULL;
-}
-
-uint64_t cetta_hol_test_compiled_calls(Atom *atom) {
-    Session *s = handle_arg(NULL, atom, KIND_SESSION);
-    if (!s || !s->kernel) return 0;
-    return hol_ck_stats_for_kernel(s->kernel).calls;
 }
 #endif
 static Held *held(Call *c, Atom *x, const char *kind) {
@@ -511,13 +504,10 @@ static Atom *new_session(struct CettaLibraryContext *host, Arena *arena,
     if (locked) { free(s); return error_atom(arena, HOL_NOMEM, "session lock"); }
     TRACK_VALUE();
     s->policy = policy; s->budget = UINT64_MAX;
-    CettaProofEngines engines;
-    HolStatus status = HOL_DISAGREEMENT;
-    if (cetta_proof_select(CETTA_CHECK_KERNEL_HOL, CETTA_ENGINE_AUTO, &engines, NULL))
-        s->kernel = cetta_hol_open(NULL, engines, &status);
-    if (!s->kernel) { session_unref(s); return error_atom(arena, status, "kernel initialization"); }
+    s->kernel = hol_kernel_new(NULL);
+    if (!s->kernel) { session_unref(s); return error_atom(arena, HOL_NOMEM, "kernel initialization"); }
     HolRef bare = HOL_NULL;
-    status = hol_env_bare(s->kernel, &bare);
+    HolStatus status = hol_env_bare(s->kernel, &bare);
     if (status == HOL_OK) status = hol_env_set_axiom_policy(s->kernel, bare, policy, &s->env);
     if (bare) hol_ref_release(s->kernel, bare);
     if (status != HOL_OK) { session_unref(s); return error_atom(arena, status, "initial environment"); }

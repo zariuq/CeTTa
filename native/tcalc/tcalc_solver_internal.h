@@ -16,6 +16,7 @@ enum {
   TR_FLAG_PRUNE_APPLY = 1u << 4, /* native Miller pruner's conservative work bit */
   TR_FLAG_HAS_APPLY   = 1u << 5, /* immutable syntactic occurrence */
   TR_FLAG_NONNEUTRAL_APPLY = 1u << 6, /* any application other than a bound head with arguments */
+  TR_FLAG_NUMBER    = 1u << 7, /* the term itself is a natural number (tcalc_digits.h) */
   TR_FLAG_OPEN      = TR_FLAG_HAS_VAR | TR_FLAG_HAS_LOCAL
 };
 

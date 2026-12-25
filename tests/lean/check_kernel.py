@@ -1,6 +1,7 @@
-"""Check an engine on complete documents, malformed prefixes and fresh exports."""
+"""Check the kernel on complete documents, malformed prefixes and fresh exports."""
 import argparse
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -565,6 +567,35 @@ def version_cases(*, derivable=False):
         yield 'byte literal encoding', encode([*rows, dict(ie=doc.next_e, byteArrayVal=value)]), valid
 
 
+def conversion_cases():
+    """One use each of proof irrelevance, eta and beta, and the same use where it does not hold."""
+    b = blocks
+    for sort, good in (b.PROP, True), (b.TYPE, False):
+        d = b.Document()
+        d.axiom('P', sort)
+        d.axiom('a', b.const('P'))
+        d.axiom('b', b.const('P'))
+        d.axiom('F', b.arrow(b.const('P'), b.TYPE))
+        d.axiom('x', b.call(b.const('F'), b.const('a')))
+        d.define('other', b.call(b.const('F'), b.const('b')), b.const('x'))
+        yield 'another inhabitant of ' + ('a proposition' if good else 'a type'), d, good
+    for good in True, False:
+        d = b.Document()
+        ty = b.arrow(b.TYPE, b.TYPE)
+        types = ty, ty, b.arrow(ty, b.TYPE), lambda f, g, G: b.call(G, f)
+        d.define('expanded', b.every(*types, body=lambda f, g, G, x: b.call(
+                     G, b.fun(b.TYPE, body=lambda y: b.call(f if good else g, y)))),
+                 b.fun(*types, body=lambda f, g, G, x: x))
+        yield ('a function' if good else 'another function') + ' expanded for f', d, good
+    for name, good in ('A', True), ('B', False):
+        d = b.Document()
+        d.axiom('A', b.TYPE)
+        d.axiom('B', b.TYPE)
+        d.axiom('x', b.const('A'))
+        d.define('applied', b.call(b.fun(b.TYPE, body=lambda x: x), b.const(name)), b.const('x'))
+        yield f'the identity at {name} for A', d, good
+
+
 def diagnosis_cases():
     """Distinguish a required mismatch from a discarded comparison."""
     for keep in (False, True):
@@ -603,6 +634,9 @@ def diagnosis_cases():
                   b.apps(b.const('Eq.refl', [u]), nat, value))
         yield f'{number} for {spelled} successors', b.encode(), ('accepted' if number == spelled else 'rejected'), (
             'checked' if number == spelled else 'different natural numbers')
+    d = blocks.Library().need('False')
+    d.theorem('test', blocks.FALSE, blocks.fun(blocks.FALSE, body=lambda h: h))
+    yield 'a function for a member of an inductive type', d.encode(), 'rejected', 'function type'
     b = workloads.NDJSONBuilder()
     b.add_def('unlicensed', b.sort(0), b.nat_val(1))
     yield 'missing numeral expansion', b.encode(), 'declined', 'value typing'
@@ -624,6 +658,11 @@ def diagnosis_cases():
         if later == 'mistake': b.add_def('Q', b.sort(0), b.sort(b.lsucc(0)))
         else: b.add_def('Q', b.sort(b.lsucc(0)), b.const('P') if later == 'use' else b.sort(0))
         yield flag + ', then ' + later, b.encode(), verdict, reason
+    # An array of bytes belongs to the newer format.
+    b = workloads.NDJSONBuilder()
+    b.add_def('P', b.sort(b.lsucc(0)), b.sort(0))
+    yield 'a byte array in the older format', encode([*map(json.loads, b.lines), dict(ie=b.next_e, byteArrayVal='00')]), (
+        'declined'), 'byte array literal'
     # Two chains f 0 (f 0 ... n) of any function f, with different numbers at their ends.
     for depth, partial in (1, True), (3, False), (3, True):
         b = Counting()
@@ -635,6 +674,61 @@ def diagnosis_cases():
 
         b.claim((b.binary if partial else b.unary,), b.nat, lambda f: chain(f, b.zero), lambda f: chain(f, b.lit(1)))
         yield f'the ends of two chains of {depth} calls', b.encode(), 'rejected', 'different natural numbers'
+
+
+def literal_type_cases():
+    """A literal needs Lean's own type of its name. A document can declare another one."""
+    nat, zero, succ = blocks.NAT, ('zero', []), ('succ', [blocks.NAT])
+    string, chars = blocks.const('String'), blocks.call(blocks.const('List', blocks.ZERO), blocks.const('Char'))
+    false = blocks.every(blocks.PROP, body=lambda p: p)
+    other = 'literal type declared otherwise than in Lean'
+
+    def number(verdict, reason, declare, ty=nat):
+        doc = blocks.Library()
+        declare(doc)
+        doc.define('five', ty, blocks.numeral(5))
+        return doc.encode(), verdict, reason
+
+    def family(*constructors, kind=blocks.TYPE, **options):
+        return lambda doc: doc.family('Nat', kind, constructors, **options)
+
+    def text(verdict, reason, declare):
+        doc = blocks.Library().need('Nat', 'List')
+        doc.axiom('Char', blocks.TYPE)
+        declare(doc)
+        doc.define('abc', string, ('str', 'abc'))
+        return doc.encode(), verdict, reason
+
+    def structure(*constructors, kind=blocks.TYPE):
+        return lambda doc: doc.family('String', kind, constructors)
+
+    def absurd(name, literal):
+        """A value of a type without constructors proves everything."""
+        doc = blocks.Document()
+        doc.family(name, blocks.TYPE, [])
+        doc.theorem('contradiction', false, blocks.call(
+            blocks.const(name + '.rec', blocks.ZERO), blocks.fun(blocks.const(name), body=lambda _: false), literal))
+        return doc.encode(), 'rejected', other
+
+    yield 'the numbers of Lean', *number('accepted', 'checked', family(zero, succ))
+    yield 'an axiom for the numbers', *number('rejected', other, lambda doc: doc.axiom('Nat', blocks.TYPE))
+    yield 'a definition for the numbers', *number('rejected', other, lambda doc: doc.define('Nat', blocks.TYPE, blocks.PROP))
+    yield 'numbers as proofs', *number('rejected', other, family(zero, succ, kind=blocks.PROP))
+    yield 'numbers without a successor', *number('rejected', other, family(zero))
+    yield 'the successor first', *number('rejected', other, family(succ, zero))
+    yield 'numbers in each universe', *number('rejected', other, lambda doc: doc.family(
+        'Nat', blocks.sort(blocks.up(blocks.U)), [zero, ('succ', [blocks.const('Nat', blocks.U)])], levels=['u']),
+        blocks.const('Nat', blocks.ZERO))
+    yield 'other names of the constructors', *number('rejected', other, family(('null', []), ('next', [nat])))
+    yield 'numbers without constructors', *absurd('Nat', blocks.numeral(0))
+    yield 'strings without constructors', *absurd('String', ('str', 'x'))
+    yield 'one string', *text('rejected', other, structure(('empty', [])))
+    yield 'two kinds of strings', *text('rejected', other, structure(('mk', [chars]), ('other', [chars])))
+    yield 'strings as proofs', *text('rejected', other, structure(('mk', [chars]), kind=blocks.PROP))
+    # Neither document gives the literal a reading, but both can belong to a correct one:
+    # an earlier Lean had this constructor, and an axiom stands for any type.
+    yield 'strings by their characters', *text('declined', 'value typing', structure(('mk', [chars])))
+    yield 'an axiom for the strings', *text('declined', 'value typing', lambda doc: doc.axiom('String', blocks.TYPE))
 
 
 def shared_difference(depth):
@@ -991,10 +1085,33 @@ def advice(data):
     rows = [json.loads(row) for row in data.splitlines()]
     hints = [row['def'] for row in rows if 'def' in row]
     for label, hint in (('abbreviations', lambda i: 'abbrev'), ('opaque', lambda i: 'opaque'),
-                        ('one height', lambda i: {'regular': 1}), ('reversed', lambda i: {'regular': len(hints) - i})):
+                        ('one height', lambda i: {'regular': 1}), ('reversed', lambda i: {'regular': len(hints) - i}),
+                        ('greatest heights', lambda i: {'regular': 2**32 - 1 - i}),
+                        ('heights beyond 32 bits', lambda i: {'regular': 2**32 + i}),
+                        ('heights of a hundred digits', lambda i: {'regular': 10**99 + i})):
         for i, d in enumerate(hints):
             d['hints'] = hint(i)
         yield label, encode(rows)
+
+
+def misread_heights(data):
+    """The height of a definition is a natural number of any size, and nothing else."""
+    rows = [json.loads(row) for row in data.splitlines()]
+    first = next(row['def'] for row in rows if 'def' in row)
+    for height in (-1, -2**64, 1.5, '7', None, True, [7]):
+        first['hints'] = {'regular': height}
+        yield f'height {height!r}', encode(rows)
+    first['hints'] = {}
+    yield 'no height', encode(rows)
+
+
+def turned(data):
+    """The same records with the fields of each in the opposite order."""
+    def turn(x):
+        return {k: turn(v) for k, v in reversed(x.items())} if isinstance(x, dict) else (
+            [turn(v) for v in x] if isinstance(x, list) else x)
+
+    return encode(turn(json.loads(row)) for row in data.splitlines())
 
 
 def spellings(data):
@@ -1005,11 +1122,7 @@ def spellings(data):
     yield 'returns', b''.join(json.dumps(row, separators=(',\r', '\r:\r')).encode() + b'\r\n' for row in rows)
     yield 'negative zero', b''.join(re.sub(rb':0([,}])', rb':-0\1', json.dumps(row, separators=(',', ':')).encode()) + b'\n' for row in rows)
 
-    def turn(x):
-        return {k: turn(v) for k, v in reversed(x.items())} if isinstance(x, dict) else (
-            [turn(v) for v in x] if isinstance(x, list) else x)
-
-    yield 'order', encode(map(turn, rows))
+    yield 'order', turned(data)
     for key in (b'"fn"', b'"ie"', b'"body"'):
         yield 'escaped ' + key.decode(), data.replace(key, b'"\\u%04x' % key[1] + key[2:])
 
@@ -1050,45 +1163,342 @@ def constant_cases():
         yield f'a type at {label} level', d.encode(), good
 
 
-def name_cases():
-    """A constant or a level parameter is known by its whole name, and not by one that looks like it.
+def spelled(**names):
+    """An empty document in which these names have other components. Without components it is the anonymous name."""
+    d = blocks.Library()
+    for name, components in names.items():
+        at = 0
+        for part in components:
+            d._emit({'in': d.next_n, **({'str': {'pre': at, 'str': part}} if isinstance(part, str) else {'num': {'i': part, 'pre': at}})})
+            at, d.next_n = d.next_n, d.next_n + 1
+        d.names[name] = at
+    return d
 
-    The verdict is None for names that Lean has and a kernel need not represent."""
-    def document(first, second, levels):
-        rows, at = [json.loads(workloads.META)], []
-        for name in first, second, ('user',):
-            last = 0
-            for part in name:
-                kind, key = ('str', 'str') if isinstance(part, str) else ('num', 'i')
-                rows.append({'in': len(rows), kind: {'pre': last, key: part}})
-                last = len(rows) - 1
-            at.append(last)
 
-        def define(name, ty, value, params=()):
-            rows.append({'def': dict(name=name, levelParams=list(params), type=ty, value=value, all=[name],
-                                     safety='safe', hints={'regular': 1})})
+def in_codes(data, name):
+    """The document, and if the name ends with a string once more with an escape for each character of its last entry."""
+    yield data
+    if name and isinstance(name[-1], str) and name[-1]:
+        text = json.dumps(name[-1]).encode()
+        at = data.rindex(b'"str":' + text) + 6
+        yield data[:at] + b'"' + b''.join(b'\\u%04X' % ord(c) for c in name[-1]) + b'"' + data[at + len(text):]
 
+
+ALIKE = [(('a', 'b'), ('a.b',)), (('a', 1), ('a', '1')), (('a',), ('\N{LEFT-POINTING DOUBLE ANGLE QUOTATION MARK}a'
+         '\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}',)), (('a',), ('a', '')), ((1,), (2,)), (('a',), ('A',)),
+         (('\u00e9',), ('e\u0301',)), (('a',), ('a\0b',)), (('a\0b',), ('a\0c',)), ((0,), ()), (('',), ()), (('[anonymous]',), ()),
+         ((1,), (2**64 + 1,)), ((2**63,), (2**63 - 1,)), ((2**64,), (str(2**64),))]
+
+
+def name_cases(alike=ALIKE):
+    """A constant or a level parameter is known by its whole name, and not by one that looks like it."""
+    def document(first, second, levels, both=False):
+        d = spelled(first=first, second=second)
+        at = blocks.param('second')
         if levels:
-            rows.extend([{'il': 1, 'param': at[1]}, {'il': 2, 'succ': 1}, {'ie': 0, 'sort': 1}, {'ie': 1, 'sort': 2}])
-            define(at[2], 1, 0, [at[0]])
+            d.define('user', blocks.sort(blocks.up(at)), blocks.sort(at), ['first', 'second'][:1 + both])
         else:
-            rows.extend([{'il': 1, 'succ': 0}, {'ie': 0, 'sort': 0}, {'ie': 1, 'sort': 1}])
-            define(at[0], 1, 0)
-            rows.append({'ie': 2, 'const': {'name': at[1], 'us': []}})
-            define(at[2], 1, 2)
-        return encode(rows)
+            d.define('first', blocks.TYPE, blocks.PROP)
+            d.define('second' if both else 'user', blocks.TYPE, blocks.const('first' if both else 'second'))
+        return d.encode()
 
-    alike = [(('a', 'b'), ('a.b',)), (('a', 1), ('a', '1')), (('a',), ('\N{LEFT-POINTING DOUBLE ANGLE QUOTATION MARK}a'
-             '\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}',)), (('a',), ('a', '')), ((1,), (2,)), (('a',), ('A',)),
-             (('\u00e9',), ('e\u0301',)), (('a',), ('a\0b',)), ((0,), ()), ((1,), (2**64 + 1,)), ((-2**63 % 2**64,), (2**63 - 1,))]
-    plain = {name for pair in alike for name in pair} - {(), ('a\0b',), (2**64 + 1,), (2**63,)}
     for levels in False, True:
         what = 'level' if levels else 'constant'
         for one, other in alike:
             for name, use in (one, other), (other, one):
                 yield f'{what} {use} for {name}', document(name, use, levels), False
+                yield f'{what} {use} beside {name}', document(name, use, levels, both=True), True
         for name in sorted({name for pair in alike for name in pair}, key=str):
-            yield f'{what} {name}', document(name, name, levels), True if name in plain else None
+            for both in False, True:
+                for i, data in enumerate(in_codes(document(name, name, levels, both), name)):
+                    yield f'{what} {name}' + ', then in codes' * i + ' twice' * both, data, not both
+
+
+def component_cases():
+    """A number in a name is written in decimal digits, without a sign, a fraction, an exponent or a zero before them."""
+    d = spelled(one=(5,), again=(5,))
+    d.define('one', blocks.TYPE, blocks.PROP)
+    d.define('user', blocks.TYPE, blocks.const('again'))
+    for data in d.encode(), turned(d.encode()):
+        for part in b'5', b'0', b'-0', b'9223372036854775808', b'1' + b'0' * 400:
+            yield f'the component {part}', re.sub(rb'"i": ?5', b'"i":' + part, data), True
+        for part in b'5e0', b'5.0', b'05', b'00', b'+5', b'-5', b'-9223372036854775809', b'0x5', b'"5"', b'null', b'true', b'[5]', b'':
+            yield f'the component {part}', re.sub(rb'"i": ?5', b'"i":' + part, data), False
+
+
+def level_name_cases():
+    """The anonymous name for a level parameter does not make it the constant in a level."""
+    v, one, up, sort = blocks.V, blocks.ONE, blocks.up, blocks.sort
+    levels = [one, v, up(v), up(up(v)), ('max', one, v), ('max', one, blocks.U), ('max', blocks.U, v), ('imax', v, one),
+              ('imax', one, v), ('imax', blocks.U, v)]
+    grid = [dict(u=i, v=j) for i in range(6) for j in range(6)]
+
+    def equal(d, name, a, b):
+        d.define(name, sort(up(a)), sort(b), ['u', 'v'])
+
+    def most(d, name, a, b):
+        """A field in Sort (a+1) of a type in Sort (b+1)."""
+        d.family(name, sort(up(b)), [('mk', [sort(a)])], levels=['u', 'v'])
+
+    for name in (), ('v',):
+        right = spelled(v=name)
+        for i, (a, b) in enumerate(itertools.product(levels, repeat=2)):
+            x, y = ([blocks.value(level, at) for at in grid] for level in (a, b))
+            for sign, holds, state in ('=', x == y, equal), ('<=', all(map(int.__le__, x, y)), most):
+                if holds:
+                    state(right, f'{sign}{i}', a, b)
+                else:
+                    wrong = spelled(v=name)
+                    state(wrong, 'test', a, b)
+                    yield f'level {a} {sign} {b}, v is {name}', wrong.encode(), False
+        yield f'levels, v is {name}', right.encode(), True
+        # A recursor has a level of its own before those of the type.
+        params, pair = (sort(blocks.U), sort(v)), blocks.const('Pair', blocks.U, v)
+        for own in blocks.U, v:
+            d = spelled(v=name)
+            d.family('Pair', sort(('max', one, ('max', blocks.U, v))), [('mk', [lambda a, b: a, lambda a, b, _: b])],
+                     params, levels=['u', 'v'])
+            d.define('first', blocks.every(*params, lambda a, b: blocks.call(pair, a, b), body=lambda a, b, x: a),
+                     blocks.fun(*params, lambda a, b: blocks.call(pair, a, b), body=lambda a, b, x: blocks.call(
+                         blocks.const('Pair.rec', own, blocks.U, v), a, b, blocks.fun(blocks.call(pair, a, b), body=lambda _: a),
+                         blocks.fun(a, b, body=lambda y, _: y), x)), ['u', 'v'])
+            yield f'first part of a pair at the level {own}, v is {name}', d.encode(), own == blocks.U
+
+
+def level_lists():
+    """A declaration has a level parameter once, and what is unsafe or partial is no part of the logic. All records of a
+    block have the names of its first type. A recursor into every sort has one more in front, u or the first of u_1, u_2
+    and so on that is free. With each document come the verdict, a part of the reason and the declaration that is refused."""
+    twice, aside = 'duplicate universe parameter', 'unsafe or partial declaration'
+
+    def marked(data, how):
+        return re.sub(rb'"isUnsafe": ?false', b'"isUnsafe":true', data) if how == 'unsafe' and b'isUnsafe' in data else (
+            re.sub(rb'"safety": ?"safe"', b'"safety":"%s"' % how.encode(), data))
+
+    for kind in 'axiom', 'def', 'thm', 'opaque':
+        for levels in ['u', 'v'], ['u', 'u'], ['u', 'again'], ['v', 'u', 'v']:
+            d = spelled(u=('u',), again=('u',))
+            ty = blocks.every(blocks.PROP, body=lambda p: blocks.arrow(p, p))
+            d.declare(kind, 'x', ty, None if kind == 'axiom' else blocks.fun(blocks.PROP, body=lambda p: blocks.fun(p, body=lambda h: h)),
+                      levels, **{'def': dict(safety='safe', hints={'regular': 1}), 'thm': {}}.get(kind, dict(isUnsafe=False)))
+            good = levels == ['u', 'v']
+            yield f'{kind} with the levels {levels}', d.encode(), 'accepted' if good else 'rejected', '' if good else twice, 'x'
+            for how in {'def': ('unsafe', 'partial'), 'thm': ()}.get(kind, ('unsafe',)):
+                yield f'{how} {kind} with the levels {levels}', marked(d.encode(), how), 'declined', aside, 'x'
+
+    def block(levels=('u',), change=None, w=('w',)):
+        d = spelled(w=w)
+        a, b = (blocks.const(name, *map(blocks.param, levels)) for name in 'AB')
+        d.inductive([('A', blocks.TYPE, [('A.mk', blocks.arrow(b, a))]), ('B', blocks.TYPE, [('B.mk', blocks.arrow(a, b))])],
+                    0, levels, change)
+        return d.encode()
+
+    for levels in (), ('u',), ('v',), ('u', 'u_1'), ('u_1',), ('u_1', 'u'):
+        yield f'two types with the levels {levels}', block(levels), 'accepted', '', None
+    for part, i in itertools.product(('types', 'ctors', 'recs'), (0, 1)):
+        name = 'AB'[i] + {'types': '', 'ctors': '.mk', 'recs': '.rec'}[part]
+
+        def again(record):
+            record[part][i]['levelParams'] = [*record[part][i]['levelParams'], 'u']
+
+        def renamed(record, old='u'):
+            row, new = record[part][i], {old: blocks.param('w')}
+            row['levelParams'] = ['w' if u == old else u for u in row['levelParams']]
+            row['type'] = blocks.at_levels(row['type'], new)
+            if part == 'recs':
+                row['rules'] = [(c, n, blocks.at_levels(value, new)) for c, n, value in row['rules']]
+
+        yield f'{name} with a level twice', block(change=again), 'rejected', twice, name
+        yield f'unsafe {name} with a level twice', marked(block(change=again), 'unsafe'), 'declined', aside, 'A'
+        for w in ('w',), ():
+            yield f'{name} with the level {w} for u', block(change=renamed, w=w), 'rejected', '', 'A'
+            if part == 'recs':
+                yield f'{name} into the sorts of {w}', block(change=lambda r: renamed(r, 'u_1'), w=w), 'rejected', '', 'A'
+    for own, w, name in ('u', ('u_1',), 'A'), ('u', (), 'A'), ('u_1', ('u_2',), 'A'), ('u_1', ('u',), 'A.rec'):
+        def other(record):
+            for row in record['recs']:
+                row['levelParams'] = ['w' if u == own else u for u in row['levelParams']]
+                row['type'] = blocks.at_levels(row['type'], {own: blocks.param('w')})
+                row['rules'] = [(c, n, blocks.at_levels(value, {own: blocks.param('w')})) for c, n, value in row['rules']]
+        yield f'both recursors with {w} for {own}', block(() if own == 'u' else ('u',), other, w), 'rejected', (
+            twice if name == 'A.rec' else ''), name
+    for name in 'Quot', 'Quot.mk', 'Quot.lift', 'Quot.ind':
+        d = blocks.Library().need('Eq')
+        quotient_package(d, False)
+        rows = list(map(json.loads, d.encode().splitlines()))
+        for row in rows:
+            if row.get('quot', {}).get('name') == d.name(name):
+                row['quot']['levelParams'] = row['quot']['levelParams'][:1] * 2
+        yield f'{name} with a level twice', encode(rows), 'rejected', twice, name
+
+
+def proof_name_cases():
+    """A theorem is checked whatever its name is, also if nothing uses it. A proof that a later type needs is found by it."""
+    names = (), ('n', 1), ('n', 2**64 + 1), ('n\0',), ('n',), ('w',)
+    for one, other in itertools.permutations(names, 2):
+        for good, used in itertools.product((True, False), ('one', 'other')):
+            d = spelled(one=one, other=other).need('True', 'False')
+            claim = blocks.TRUE if good else blocks.FALSE
+            d.theorem('one', claim, blocks.const('True.intro'))
+            d.theorem('other', blocks.TRUE, blocks.const('True.intro'))
+            d.theorem('user', claim if used == 'one' else blocks.TRUE, blocks.const(used))
+            yield f'proof of {one} beside {other}, used is the {used}', d.encode(), good
+    P, W, A, B, a, c, f = map(blocks.const, 'PWABacf')
+    call, fun, arrow = blocks.call, blocks.fun, blocks.arrow
+    for name, good in itertools.product(names, (True, False)):
+        d = spelled(w=name, again=name)
+        for x, ty in ('P', blocks.PROP), ('A', blocks.TYPE), ('a', A), ('c', A), ('B', arrow(A, blocks.TYPE)):
+            d.axiom(x, ty)
+        d.axiom('b', call(B, a if good else c))
+        d.family('W', blocks.PROP, [('mk', [arrow(P, W)])])
+        d.axiom('f', arrow(P, W))
+        d.theorem('w', W, call(blocks.const('W.mk'), f))
+        chosen = call(blocks.const('W.rec', blocks.ONE), fun(W, body=lambda _: A), fun(arrow(P, W), arrow(P, A), body=lambda *_: a),
+                      blocks.const('again'))
+        d.define('d', call(B, chosen), blocks.const('b'))
+        for i, data in enumerate(in_codes(d.encode(), name)):
+            yield f'needed proof of {name}' + ', then in codes' * i, data, good
+
+
+def anonymous_cases():
+    """The anonymous name belongs to the declaration that has it, and to nothing that is not declared."""
+    const, call, fun, arrow, nat, boolean = blocks.const, blocks.call, blocks.fun, blocks.arrow, blocks.NAT, blocks.BOOL
+    lit = blocks.numeral
+
+    def document(ty, value, claimed, *xs, need=('Nat',)):
+        d = spelled(X=()).need(*need, 'Eq')
+        d.define('X', ty, value)
+        eq = [const(name, blocks.ONE) for name in ('Eq', 'Eq.refl')]
+        result = boolean if claimed in (const('Bool.true'), const('Bool.false')) else nat
+        d.theorem('use', call(eq[0], result, call(const('X'), *xs), claimed), call(eq[1], result, claimed))
+        return d.encode()
+
+    # After the right answer those of the operations that a kernel computes by themselves.
+    for n in 40, 5, 0, 6, 2, 1, 3, 16, 8:
+        yield f'an anonymous operation gives {n}', document(
+            arrow(nat, nat, nat), fun(nat, nat, body=lambda *_: lit(40)), lit(n), lit(2), lit(3)), n == 40
+    for n in 40, 1, 2, 4:
+        yield f'an anonymous function gives {n}', document(
+            arrow(nat, nat), fun(nat, body=lambda _: lit(40)), lit(n), lit(3)), n == 40
+    for answer in 'true', 'false':
+        yield f'an anonymous comparison gives {answer}', document(
+            arrow(nat, nat, boolean), fun(nat, nat, body=lambda *_: const('Bool.true')), const(f'Bool.{answer}'), lit(3), lit(2),
+            need=('Nat', 'Bool')), answer == 'true'
+    for name in 'Nat', 'Bool', 'String', 'Char', 'Eq', 'Quot', 'Quot.mk':
+        for good in True, False:
+            d = spelled(X=())
+            d.define('X', blocks.TYPE, blocks.PROP)
+            d.define('use', blocks.TYPE, const('X' if good else name))
+            yield f'{"the anonymous type" if good else name + ", which nothing declares,"} beside {name}', d.encode(), good
+    # The type of a literal is the type with its name.
+    for ty, literal in ('Nat', lit(1)), ('String', ('str', 'a')):
+        d = spelled(X=()).need('Nat')
+        d.family('X', blocks.TYPE, [('zero', []), ('succ', [const('X')])])
+        d.define('use', const('X'), literal)
+        yield f'a literal of the type {ty} in an anonymous one', d.encode(), False
+    # A structure under a projection, a value that stays hidden, a constructor and a recursor.
+    pair = call(const('X.mk'), lit(1), lit(2))
+    for field, value in itertools.product((0, 1), (1, 2)):
+        d = spelled(X=()).need('Nat', 'Eq')
+        d.family('X', blocks.TYPE, [('mk', [nat, nat])])
+        d.theorem('use', call(const('Eq', blocks.ONE), nat, blocks.project('X', field, pair), lit(value)),
+                  call(const('Eq.refl', blocks.ONE), nat, lit(value)))
+        yield f'field {field} of an anonymous structure is {value}', d.encode(), value == field + 1
+    for kind in 'define', 'opaque':
+        d = spelled(X=()).need('Nat', 'Eq')
+        getattr(d, kind)('X', nat, lit(3))
+        d.theorem('use', call(const('Eq', blocks.ONE), nat, const('X'), lit(3)), call(const('Eq.refl', blocks.ONE), nat, lit(3)))
+        yield f'the anonymous name, made with {kind}, is 3', d.encode(), kind == 'define'
+    for own, good in ('T.mk', True), ('T.rec', False):
+        d = spelled(**{own: ()})
+        d.family('T', blocks.TYPE, [('mk', [])])
+        yield f'{own} has the anonymous name', d.encode(), good
+        d.define('' if good else 'X', blocks.TYPE, blocks.PROP)
+        yield f'{own} has the anonymous name, and so has another one' if good else f'{own} has it still', d.encode(), False
+
+
+def nested_name_cases():
+    """Lean keeps the names below _nested for the types that it makes. A type in a block cannot mention one, but can have one."""
+    names = ('_nested',), ('_nested', 'x'), ('_nested', 0), ('_nested', '_nested'), ('x', '_nested'), (0, '_nested'), ('', '_nested'), (
+        '_nested\0',), ('_Nested',)
+    call, const, nested = blocks.call, blocks.const, blocks.const('List', blocks.ZERO)
+    for name in names:
+        kept = name[0] == '_nested'
+        for field in (lambda x: x), (lambda x: blocks.arrow(x, blocks.PROP)), (lambda x: call(nested, x)):
+            d = spelled(X=name).need('List')
+            d.define('X', blocks.TYPE, blocks.PROP)
+            d.family('T', blocks.TYPE, [('mk', [field(const('X'))])])
+            yield f'a field {field(const("X"))}, X is {name}', d.encode(), not kept
+        d = spelled(X=name)
+        d.family('X', blocks.TYPE, [('mk', [])])
+        yield f'a type {name} with a constructor', d.encode(), not kept
+        d = spelled(**{'X': name, 'T.mk': (*name, 'mk'), 'D': (*name, 'D'), 'v': name})
+        d.define('D', blocks.TYPE, blocks.PROP)
+        d.family('X', blocks.TYPE, [])
+        d.family('T', blocks.sort(blocks.up(blocks.V)), [('mk', [blocks.sort(blocks.V)])], levels=['v'])
+        yield f'a definition, an empty type, a constructor and a level below {name}', d.encode(), True
+    # Below the anonymous name such a name is the same as alone.
+    for name in (), ('T',):
+        for own in 'node', '_nested':
+            d = spelled(**{'T': name, 'T.node': (*name, own)}).need('List')
+            d.family('T', blocks.TYPE, [('node', [call(nested, const('T'))])])
+            yield f'nested type {name} with the constructor {own}', d.encode(), True
+        d = spelled(T=name)
+        d.family('T', blocks.TYPE, [('_nested', []), ('node', [lambda a: a, lambda a, _: call(const('T'), a)])], [blocks.TYPE])
+        d.family('Y', blocks.TYPE, [('node', [call(const('T'), const('Y'))])])
+        yield f'a type with a field in {name} of itself', d.encode(), True
+        # Lean makes a copy of the container with this name, and refuses the block. Here is no copy.
+        d = spelled(**{'Box': name, 'Y.node': ('_nested', 'T_1') if name else ('_nested_1',)})
+        d.family('Box', blocks.TYPE, [('mk', [lambda a: a])], [blocks.TYPE])
+        d.family('Y', blocks.TYPE, [('node', [call(const('Box'), const('Y'))])])
+        yield f'a constructor with the name that Lean gives to its copy of {name}', d.encode(), True
+        for own, good in ((*name, 'rec_1'), True), (('T',) * (not name) + ('rec_1',), False):
+            d = spelled(**{'T': name, 'T.rec_1': own}).need('List')
+            d.family('T', blocks.TYPE, [('node', [call(nested, const('T'))])])
+            yield f'nested type {name} with the recursor {own}', d.encode(), good
+
+
+def printed(name):
+    """How a name is written. Two names are never written alike, and what is written can be read again."""
+    def part(x):
+        if isinstance(x, int):
+            return str(x)
+        hidden = {c for c in x if c != ' ' and unicodedata.category(c)[0] in 'CZ'}
+        if x and x != '[anonymous]' and not hidden and not set(x) & set('.«»') and not (x.isascii() and x.isdigit()):
+            return x
+        return '«' + ''.join(rf'\u{{{ord(c):x}}}' if c in hidden else c * (1 + (c in '»\\')) for c in x) + '»'
+    return '.'.join(map(part, name)) or '[anonymous]'
+
+
+PRINTED = [(), ('[anonymous]',), ('',), ('', ''), ('a',), ('a', 'b'), ('a.b',), ('a', 1), ('a', '1'), (1,), ('1',), ('01',), (0,), ('0',),
+           (2**63 - 1,), (2**63,), (2**64,), (2**64 + 1,), (str(2**64),), ('a', '[anonymous]'), ('[anonymous]', 'a'), ('_nested',),
+           ('\\',), ('a\\b',), ('a\\\\b',), ('a.\\b',), ('a.\\\\b',), ('a\0b',), ('a\\u{0}b',), ('a.\\u{0}b',), ('a\0',), ('\0',), ('0\0',),
+           ('»',), ('»', '»'), ('a»b',), ('a»»b',), ('«a»',), ('».«',), ('a b',), ('a', ' '), ('a\nb',), ('a\tb',), ('a\x1b[2Jb',),
+           ('a\x7fb',), ('a\x85b',), ('a\xa0b',), ('a\u200bb',), ('a\u2028b',), ('a\u202eb',), ('\ue000',), ('\U0010ffff',),
+           ('é',), ('e\u0301',), ('٣',), ('²',), ('"',), ('_a', '_n1')]
+UNREADABLE = ('.', 'a.', '.a', 'a..b', '«a', '«a»b', '«»»', '01', '«a\\»', '«\\u{}»', '«\\u{d800}»', '«\\u{110000}»', '«\\u{0»',
+              '«\\x»')
+
+
+def reasons(names):
+    """A theorem that rests on the axiom base through a theorem of each name."""
+    d = spelled(**{f'x{i}': name for i, name in enumerate(names)}).need('True')
+    d.axiom('base', blocks.TRUE)
+    last = 'base'
+    for x in *(f'x{i}' for i in range(len(names))), 'user':
+        d.theorem(x, blocks.TRUE, blocks.const(last))
+        last = x
+    return d.encode()
+
+
+def assumptions(names):
+    """A theorem that mentions an axiom of each name."""
+    d = spelled(**{f'x{i}': name for i, name in enumerate(names)}).need('True')
+    parts = [blocks.const(f'x{i}') for i in range(len(names))]
+    for x in parts:
+        d.axiom(x[1], blocks.PROP)
+    d.theorem('user', blocks.arrow(*parts, blocks.TRUE), blocks.fun(*parts, body=lambda *_: blocks.const('True.intro')))
+    return d.encode()
 
 
 def changed_shift():
@@ -1177,6 +1587,16 @@ def forged_axioms():
         d = blocks.Library()
         d.axiom(name, blocks.every(blocks.PROP, body=lambda p: p))
         yield 'axiom ' + name, d.encode()
+
+
+def axioms_by_name():
+    """The statement of a standard axiom under several names, of which only one is standard."""
+    choice = 'Classical', 'choice'
+    for name in choice, (), ('Classical.choice',), ('Classical', 'choice\0'), ('Classical\0', 'choice'), (*choice, 0), (2**64, *choice):
+        d = spelled(choice=name).need('Nonempty')
+        ty = blocks.every(blocks.sort(blocks.U), lambda a: blocks.call(blocks.const('Nonempty', blocks.U), a), body=lambda a, _: a)
+        d.declare('axiom', 'choice', ty, levels=['u'], isUnsafe=False)
+        yield f'axiom of choice called {name}', d.encode(), name == choice
 
 
 def proofs(project, work, tools):
@@ -1319,7 +1739,7 @@ def diagonal_cases(project, work, tools):
         yield key + ' changed', encode(rows), False
 
 
-def evaluation_history(binary, engine, env, project, work, tools):
+def evaluation_history(binary, env, project, work, tools):
     """Two sibling histories give one name different values, in both orders."""
     data = evaluation_export(project, work, tools, 'readSeed')
     rows = [json.loads(row) for row in data.splitlines()]
@@ -1333,7 +1753,7 @@ def evaluation_history(binary, engine, env, project, work, tools):
                           for i in order)
         outputs = ' '.join(f'$x{i}' for i in order)
         source = f'''!(import! &self lib_lean)
-!(let $env (lean:theory {engine}-standard)
+!(let $env (lean:theory standard)
     (let* ({checks}) (Results {outputs} (lean:stats $env))))'''
         p = subprocess.run([binary, '--lang', 'petta', '--quiet', '-e', source], cwd=ROOT, env=env,
                            capture_output=True, text=True)
@@ -1580,28 +2000,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('mettapedia', type=Path)
-    parser.add_argument('--engine', choices=('native', 'metta', 'derived', 'auto'), default='native')
-    parser.add_argument('--compare', choices=('native', 'metta', 'derived'))
     parser.add_argument('--arena', type=Path, help='extracted Arena corpus for arithmetic controls')
     parser.add_argument('--fresh', action='store_true', help='also run leanexport for nested and computed families')
     parser.add_argument('--tools', type=Path, help='directory containing lean and leanexport for --fresh')
     parser.add_argument('--controls', type=Path, help='the compiled test_kernel_evidence.c, to run on small exports')
     args = parser.parse_args()
-    base = [args.binary.resolve(strict=True), '--lang', 'lean', '--engine', args.engine, '--explain']
-    if args.compare:
-        base += ['--check', 'kernel.lean=checked:' + args.engine + '+' + args.compare]
+    base = [args.binary.resolve(strict=True), '--lang', 'lean', '--explain']
     env = dict(os.environ, PATH='')
     env.pop('CETTA_CHECK', None)
     env.pop('CETTA_CHECK_REPORT', None)
     count = 0
+    directory = tempfile.TemporaryDirectory()
+    compact = Path(directory.name) / 'export.leanb'
 
     def check(label, data, good, *flags, profile='open', verdict=None):
-        """Good is the expected verdict, or None where only a rejection would be wrong."""
+        """Good is the expected verdict, or None where only a rejection would be wrong. Both forms have to say it."""
         nonlocal count
         cmd = [*base, '--profile', profile, *flags, '-']
         p = subprocess.run(cmd, input=data, capture_output=True, env=env)
         states = ('accepted', 'rejected', 'declined', 'fault', 'resource')
-        if not p.stdout or p.stderr or p.returncode not in range(len(states)):
+        if not p.stdout or p.stderr or p.returncode not in range(len(states)) or not p.stdout[:-1].decode().isprintable():
             raise AssertionError((label, p.returncode, p.stdout, p.stderr))
         row = json.loads(p.stdout)
         if row['verdict'] != states[p.returncode] or (p.returncode == 1 if good is None else (p.returncode == 0) != good) or (
@@ -1609,10 +2027,36 @@ def main():
             raise AssertionError((label, row))
         if good and row.get('input_sha256') != hashlib.sha256(data).hexdigest():
             raise AssertionError((label, 'input digest', row))
+        if write_compact(label, data, row['line'], row.get('reason')):
+            q = subprocess.run([*cmd[:-1], compact], capture_output=True, env=env)
+            again = json.loads(q.stdout)
+            own = {'input_sha256', 'elapsed_ms'}
+            if q.returncode != p.returncode or any(again.get(x) != row.get(x) for x in (again.keys() | row.keys()) - own):
+                raise AssertionError((label, 'the compact form says something else', row, again))
         count += 1
         return row
 
-    verdict_only = [x for x in base if x != '--explain'] + ['--profile', 'open']
+    lean = [x for x in base if x != '--explain']
+    verdict_only = lean + ['--profile', 'open']
+
+    def place(text):
+        said = re.fullmatch(rb'\(lean:\w+ "line (\d+): (.*)"\)\n', text)
+        return (int(said[1]), said[2].decode()) if said else (None, None)
+
+    # What the readers of the two forms say. All other reasons come from the check.
+    reading = {'malformed export', 'malformed JSON', 'unknown or forward reference', 'unknown field', 'declaration kind',
+               'unknown definition safety', 'export version'}
+
+    def write_compact(label, data, line=None, reason=None):
+        """The export in its compact form. The writer refuses what the reader refuses in a check, at the same line and
+        for the same reason, and nothing else. Then there is no file. A check can end before it comes to that line."""
+        compact.unlink(missing_ok=True)
+        p = subprocess.run([*lean, '--emit-leanb', compact, '-'], input=data, capture_output=True, env=env)
+        at, why = place(p.stderr)
+        if compact.exists() == bool(p.returncode) or (at is None) == bool(p.returncode) or not (
+                (at, why) == (line, reason) if reason in reading else at is None or (reason and why in reading and line <= at)):
+            raise AssertionError((label, 'compact form', p, line, reason))
+        return not p.returncode
 
     def check_verdict(label, data, good):
         """Check liveness and release on a seekable input without explanations."""
@@ -1623,6 +2067,10 @@ def main():
             p = subprocess.run([*verdict_only, '-'], stdin=f, capture_output=True, env=env)
         if p.returncode not in (0, 1, 2) or (p.returncode == 0) != good:
             raise AssertionError((label, p.returncode, p.stdout, p.stderr))
+        if write_compact(label, data, *place(p.stderr)):
+            q = subprocess.run([*verdict_only, compact], capture_output=True, env=env)
+            if (q.returncode, q.stdout, q.stderr) != (p.returncode, p.stdout, p.stderr):
+                raise AssertionError((label, 'the compact form says something else', p, q))
         count += 1
 
     for label, data, good in metadata_indices():
@@ -1636,6 +2084,8 @@ def main():
                   profile=policy, verdict=expected)
     for label, data, good in (*version_cases(derivable=True), *indexed_fields()):
         check(label, data, good, verdict='accepted' if good else 'rejected')
+    for label, document, good in conversion_cases():
+        check(label, document.encode(), good, verdict='accepted' if good else 'rejected')
     source = (args.mettapedia / 'metta/mm0/lean/arena/013_thmProof.ndjson').read_bytes()
     lines = source.splitlines(keepends=True)
     first = b''.join(lines[:12])
@@ -1694,7 +2144,7 @@ def main():
     check('incorrect theorem type', first.replace(b'"type":4', b'"type":0'), False)
     check('forward reference', source.replace(b'"fn":11', b'"fn":12'), False)
     check('syntax version', source.replace(b'"3.1.0"', b'"0.0.0"'), False, verdict='declined')
-    for label, data, verdict, reason in diagnosis_cases():
+    for label, data, verdict, reason in (*diagnosis_cases(), *literal_type_cases()):
         row = check(label, data, verdict == 'accepted', verdict=verdict)
         if reason not in row['reason']:
             raise AssertionError((label, row))
@@ -1717,8 +2167,11 @@ def main():
     axiom = b''.join(lines[:4]) + b'{"axiom":{"name":1,"type":0,"isUnsafe":false,"levelParams":[]}}\n'
     for policy in ('open', 'standard', 'sealed'):
         check('axiom policy', axiom, policy == 'open', profile=policy, verdict='accepted' if policy == 'open' else 'declined')
-    for name, data, result, *_ in quotients._cases():
-        check(name, quotients._encode(data), result == 'accepted')
+    for name, data, status, _, declarations, *_ in quotients._cases():
+        good = status == 'accepted'
+        row = check(name, quotients._encode(data), good, verdict='accepted' if good else 'rejected')
+        if row['checked'] != declarations:
+            raise AssertionError((name, row))
     for kind, prefix, whole, ready in equality_cases():
         before = check(kind + ' before quotient', prefix, True)
         after = check(kind + ' with quotient', whole, ready, verdict='accepted' if ready else 'rejected')
@@ -1776,20 +2229,55 @@ def main():
         check(label, data, good)
         check_verdict(label, data, good)
     for label, good, build in blocks.examples():
-        document = blocks.Library()
-        build(document)
-        check(label, document.encode(), good, verdict='accepted' if good else 'rejected')
+        for name in ('T',), ():
+            document = spelled(T=name)
+            build(document)
+            check(f'{label}, T is {name}', document.encode(), good, verdict='accepted' if good else 'rejected')
     for label, data in blocks.contradictions():
         check(label, data, False, verdict='rejected')
     for label, data, good in blocks.changed_records():
         check(label, data, good, verdict='accepted' if good else 'rejected')
-    for label, data, good in (*constant_cases(), *name_cases()):
+    for label, data, good in constant_cases():
         check(label, data, good)
+    for label, data, good in (*name_cases(), *anonymous_cases()):
+        check(label, data, good)
+        check_verdict(label + ', turned', turned(data), good)
+    for label, data, good in component_cases():
+        check(label, data, good, verdict='accepted' if good else 'rejected')
+        check_verdict(label, data, good)
+    for label, data, verdict, reason, name in level_lists():
+        row = check(label, data, verdict == 'accepted', verdict=verdict)
+        if verdict != 'accepted' and (reason not in row['reason'] or row['attempted'] != name):
+            raise AssertionError((label, row))
+        check_verdict(label, data, verdict == 'accepted')
+    for label, data, good in (*level_name_cases(), *proof_name_cases(), *nested_name_cases()):
+        check(label, data, good, verdict='accepted' if good else 'rejected')
+        check_verdict(label, data, good)
+        check_verdict(label + ', turned', turned(data), good)
+    data, written = assumptions(PRINTED), sorted(map(printed, PRINTED))
+    found = check('names of axioms', data, True)['axioms']
+    if sorted(found) != written or len(set(written)) != len(PRINTED):
+        raise AssertionError(('printed names', found, written))
+    if check('reasons of theorems', reasons(PRINTED), True)['axioms'] != ['base']:
+        raise AssertionError('an axiom behind other theorems')
+    for name in written:
+        if check('root ' + name, data, True, '--root', name)['root'] != name:
+            raise AssertionError(('root', name))
+    for name in UNREADABLE:
+        check('root ' + name, data, False, '--root', name, verdict='fault')
+    for name in (), ('a\0b',), ('n', 2**64 + 1):
+        d = spelled(x=name).need('True', 'False')
+        d.theorem('x', blocks.FALSE, blocks.const('True.intro'))
+        if check(f'wrong proof of {name}', d.encode(), False, verdict='rejected')['attempted'] != printed(name):
+            raise AssertionError(('the refused declaration', name))
     for label, data, good in (*changed_shift(), *large_types(60), *large_types(40000)):
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data in forged_axioms():
         for policy in ('standard', 'sealed'):
             check(label, data, False, profile=policy, verdict='declined')
+    for label, data, good in axioms_by_name():
+        check(label, data, good, profile='standard', verdict='accepted' if good else 'declined')
+        check(label, data, True)
     if args.controls:
         with tempfile.TemporaryDirectory() as work:
             files = [Path(work) / f'{i}.ndjson' for i in range(2 * len(COMPARISONS))]
@@ -1819,21 +2307,27 @@ def main():
             check(f'{label}, {hint}', altered, good)
         for form, altered in spellings(data):
             check_verdict(f'{label}, {form}', altered, good)
+    label, data, _ = next(comparison_cases(4))
+    for changed, altered in misread_heights(data):
+        check(f'{label}, {changed}', altered, False, verdict='rejected')
     # The space for checking a library follows its statements and
     # definitions, not its proofs. Allow a generous sum for each record.
     with tempfile.TemporaryDirectory() as work:
-        path, sizes = Path(work) / 'proofs.ndjson', []
+        path = Path(work) / 'proofs.ndjson'
+        sizes = {path: [], compact: []}
         for theorems in (1500, 6000):
             data = many_proofs(theorems, 60)
             path.write_bytes(data)
-            code, out, err, _, peak = workloads.run_measured([*verdict_only, path])
-            if code or not peak:
-                raise AssertionError(('many proofs', code, out, err, peak))
-            sizes.append((1024 * peak, data.count(b'\n')))
+            write_compact('many proofs', data)
+            for form in sizes:
+                code, out, err, _, peak = workloads.run_measured([*verdict_only, form])
+                if code or not peak:
+                    raise AssertionError(('many proofs', form, code, out, err, peak))
+                sizes[form].append((1024 * peak, data.count(b'\n')))
             count += 1
-    (small, few), (large, many) = sizes
-    if large - small > 40 * (many - few):
-        raise AssertionError(('memory for checked proofs', sizes))
+    for (small, few), (large, many) in sizes.values():
+        if large - small > 40 * (many - few):
+            raise AssertionError(('memory for checked proofs', sizes))
     for generate in (workloads.gen_a1_irrel, workloads.gen_a2_discard,
                      workloads.gen_a3_nat_lit_add, workloads.gen_a4_let_chain):
         for size in (8, 100, 1000):
@@ -1848,7 +2342,7 @@ def main():
                 raise AssertionError((label, row))
         with tempfile.TemporaryDirectory() as work:
             compile_module('Evaluation', project, Path(work), tools.resolve())
-            evaluation_history(base[0], args.engine, env, project, Path(work), tools.resolve())
+            evaluation_history(base[0], env, project, Path(work), tools.resolve())
             for label, data, good in indexed_containers(project, Path(work), tools.resolve()):
                 check(label, data, good, verdict='accepted' if good else 'rejected')
             for label, data, good in diagonal_cases(project, Path(work), tools.resolve()):
@@ -1872,7 +2366,7 @@ def main():
                               'unusedFunction large power', 'outerConstructor large power')
                         and row['work'] > 4 * short_work):
                     raise AssertionError((label, 'conversion forced an unnecessary computation'))
-    print(f'PASS {args.engine} on {count} Lean exports and an interrupted pipe')
+    print(f'PASS {count} Lean exports and an interrupted pipe')
 
 
 if __name__ == '__main__':

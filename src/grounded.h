@@ -40,6 +40,10 @@ Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs);
 bool petta_numeric_min_max(Arena *a, bool minimum, Atom *x, Atom *y,
                            Atom **out);
 
+/* Whether an inexact quotient of two integers is a float now. Hyperon's
+ * numbers truncate it, and a session may prefer rationals. */
+bool grounded_inexact_quotient_is_float(void);
+
 /* Immutable library-family classification, not activation or admission.
  * A library ABI operation may additionally have a core implementation. */
 bool grounded_op_is_library_native(SymbolId head);
@@ -133,8 +137,9 @@ bool grounded_op_is_sequence_constructor(SymbolId id);
 bool grounded_op_preserves_result_origin(SymbolId id);
 bool grounded_op_sequence_accepts_arity(SymbolId id, uint32_t arity);
 bool grounded_op_sequence_data_arg(SymbolId id, uint32_t argument_index);
-/* The operation reads a list through its cells, and answers a count or one of
- * the list's own elements: a call need not flatten the list for it. */
+/* The operation reads a list through its cells, and answers a truth value, a
+ * count or a part of the list as it stands: a call need not flatten the list
+ * for it. */
 bool grounded_op_reads_list_cells(SymbolId id, uint32_t arity);
 
 /* Structural ordering has a separate profile licence from numeric order. */

@@ -22,7 +22,6 @@
  * Statement checking against the .mm0 file is mm0_spec.c, called at the
  * points where mm0-c calls parse_until. */
 #include "mm0_internal.h"
-#include "mm0_program.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,9 +105,8 @@ typedef struct {
     int64_t position, command;                 /* absolute byte offsets */
     Mm0Error *error;
     Mm0Steps *steps;
-    const CettaProofProgram *program;
     Mm0Theory *theory;                         /* NULL in check-only mode */
-    Mm0NativeSpec *spec;                      /* NULL without a specification */
+    Mm0Spec *spec;                      /* NULL without a specification */
     const Mm0Theory *library;
     bool *local;
     size_t statements, claims;
@@ -256,8 +254,6 @@ static bool load_args(Mmb *v, uint32_t p_args, size_t n) {
 
 /* ---- unification (mmb.md "Unification") -------------------------------- */
 
-static bool interpret_unification(Mmb *, UnifyMode, MmbCmd);
-
 /* The next match starts with one target. */
 static inline bool aim(Mmb *v, MbExpr *target) {
     v->usp = 0;
@@ -270,12 +266,6 @@ static bool run_pattern(Mmb *v, UnifyMode mode, const uint8_t *cmd) {
         v->command = cmd - v->file;
         MmbCmd c = {0};
         CHECK(cmd_at(v, cmd, v->end, &c));
-        if (v->program) {
-            CHECK(interpret_unification(v, mode, c));
-            if (c.op == MMB_CMD_END) return true;
-            cmd += c.size;
-            continue;
-        }
         switch (c.op) {
         case MMB_CMD_END:
             if (mode == U_THM_END) ENSURE(v->hsp == 0, "unfinished hypothesis stack");
@@ -569,8 +559,6 @@ static bool remember(Mmb *v) {
     return save_equality(v, SLOT_PTR(s), SLOT_PTR(v->stack[v->sp - 2]));
 }
 
-static bool interpret_proof(Mmb *, ProofMode, MmbCmd);
-
 /* Returns the position just after the stream's END, or NULL. */
 static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
     for (;;) {
@@ -578,12 +566,6 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
         v->command = v->position + (cmd - v->stmt);
         MmbCmd c = {0};
         if (!cmd_at(v, cmd, v->proof_end, &c)) return NULL;
-        if (v->program) {
-            if (!interpret_proof(v, mode, c)) return NULL;
-            cmd += c.size;
-            if (c.op == MMB_CMD_END) return cmd;
-            continue;
-        }
         MbExpr *e = NULL, *e1 = NULL, *e2 = NULL;
         bool ok = true;
         switch (c.op) {
@@ -697,8 +679,6 @@ static const uint8_t *run_proof(Mmb *v, ProofMode mode, const uint8_t *cmd) {
         cmd += c.size;
     }
 }
-
-#include "mm0_program.inc"
 
 /* ---- retaining checked declarations ------------------------------------ */
 
@@ -991,10 +971,10 @@ static bool check_sort(Mmb *v, size_t size, uint32_t data) {
     if (v->spec) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        CHECK(spec_status(v, mm0_native_spec_sort(v->spec, &tables, v->nsorts, &v->names, v->error)));
+        CHECK(spec_status(v, mm0_spec_sort(v->spec, &tables, v->nsorts, &v->names, v->error)));
     }
     if (v->theory) CHECK(retain_sort(v, v->nsorts));
-    if (v->spec) mm0_native_spec_release(v->spec);
+    if (v->spec) mm0_spec_release(v->spec);
     ++v->nsorts;
     return true;
 }
@@ -1035,10 +1015,10 @@ static bool check_term(Mmb *v, uint8_t op, const uint8_t *body, const uint8_t *n
     if (v->spec && !local) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        CHECK(spec_status(v, mm0_native_spec_term(v->spec, &tables, v->nterms, &v->names, v->error)));
+        CHECK(spec_status(v, mm0_spec_term(v->spec, &tables, v->nterms, &v->names, v->error)));
     }
     if (v->theory) CHECK(retain_term(v, v->nterms, local));
-    if (v->spec) mm0_native_spec_release(v->spec);
+    if (v->spec) mm0_spec_release(v->spec);
     ++v->nterms;
     return true;
 }
@@ -1072,10 +1052,10 @@ static bool check_thm(Mmb *v, uint8_t op, const uint8_t *body, const uint8_t *ne
     if (v->spec && !local) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
-        CHECK(spec_status(v, mm0_native_spec_thm(v->spec, &tables, v->nthms, axiom, &v->names, v->error)));
+        CHECK(spec_status(v, mm0_spec_thm(v->spec, &tables, v->nthms, axiom, &v->names, v->error)));
     }
     if (v->theory) CHECK(retain_thm(v, v->nthms, axiom, local));
-    if (v->spec) mm0_native_spec_release(v->spec);
+    if (v->spec) mm0_spec_release(v->spec);
     ++v->nthms;
     return true;
 }
@@ -1259,7 +1239,7 @@ static bool check_file(Mmb *v) {
         MmbTables tables = {v->file, v->end, v->num_sorts, v->sorts, v->nterms,
                             v->term_table, v->nthms, v->thm_table};
         v->position = -1;
-        CHECK(spec_status(v, mm0_native_spec_finish(v->spec, &tables, v->error)));
+        CHECK(spec_status(v, mm0_spec_finish(v->spec, &tables, v->error)));
     }
     if (v->stream) {
         /* An optional source index follows the proof terminator. It
@@ -1272,9 +1252,9 @@ static bool check_file(Mmb *v) {
     return true;
 }
 
-Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
-                                     const char *spec, size_t spec_len,
-                                     const Mm0Options *options, Mm0Error *error) {
+Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
+                       const char *spec, size_t spec_len,
+                       const Mm0Options *options, Mm0Error *error) {
     return mm0_load_mmb_with((Mm0Verification){0}, theory,
                              (Mm0Source){.bytes=mmb, .size=mmb_len},
                              (Mm0Source){.bytes=(const uint8_t *)spec, .size=spec_len}, options, error);
@@ -1304,12 +1284,12 @@ Mm0Status mm0_load_mmb_with(Mm0Verification plan, Mm0Theory *theory,
     mm0_steps_init(&steps, options);
     Mmb v = {.error = error, .position = -1, .command = -1,
              .steps = &steps, .theory = options->check_only ? NULL : theory,
-             .program = plan.program, .library = plan.library};
+             .library = plan.library};
     mm0_arena_init(&v.store);
     Mm0ArenaMark start = mm0_arena_mark(&theory->arena);
     if (!options->without_spec) {
-        v.spec = spec.stream ? mm0_native_spec_open(spec.stream, &steps) :
-                 mm0_native_spec_new((const char *)spec.bytes, spec.size, &steps);
+        v.spec = spec.stream ? mm0_spec_open(spec.stream, &steps) :
+                 mm0_spec_new((const char *)spec.bytes, spec.size, &steps);
         if (!v.spec) mm0_error_set(error, MM0_NOMEM, "specification allocation");
     }
     bool ok = error->status == MM0_OK && open_input(&v, input) && check_file(&v);
@@ -1327,7 +1307,7 @@ Mm0Status mm0_load_mmb_with(Mm0Verification plan, Mm0Theory *theory,
                      kind, (long long)v.position, v.nsorts, v.nterms, v.nthms);
         }
     }
-    mm0_native_spec_free(v.spec);
+    mm0_spec_free(v.spec);
     mm0_arena_free(&v.store);
     free(v.stack);
     free(v.heap);
@@ -1343,57 +1323,4 @@ Mm0Status mm0_load_mmb_with(Mm0Verification plan, Mm0Theory *theory,
     decoder_free(&v.dec);
     free(v.rhyps);
     return error->status;
-}
-
-struct Mm0MmbRetainer {
-    Mmb v;
-};
-
-Mm0MmbRetainer *mm0_mmb_retainer_new(Mm0Theory *theory, const MmbTables *tables, Mm0Error *error) {
-    Mm0MmbRetainer *r = calloc(1, sizeof *r);
-    if (!r) return NULL;
-    r->v.position = r->v.command = -1;
-    r->v.file = tables->file;
-    r->v.end = tables->end;
-    r->v.len = (size_t)(tables->end - tables->file);
-    r->v.num_sorts = tables->num_sorts;
-    r->v.sorts = tables->sorts;
-    r->v.term_table = tables->term_table;
-    r->v.thm_table = tables->thm_table;
-    r->v.theory = theory;
-    r->v.error = error;
-    return r;
-}
-
-void mm0_mmb_retainer_free(Mm0MmbRetainer *r) {
-    if (!r) return;
-    decoder_free(&r->v.dec);
-    free(r->v.rhyps);
-    free(r);
-}
-
-bool mm0_mmb_retainer_sort(Mm0MmbRetainer *r, uint32_t index, const Mm0SpecNames *names) {
-    r->v.names = names ? *names : (Mm0SpecNames){0};
-    bool ok = retain_sort(&r->v, index);
-    if (ok) ++r->v.nsorts;
-    return ok;
-}
-
-bool mm0_mmb_retainer_term(Mm0MmbRetainer *r, uint32_t index, bool local, const Mm0SpecNames *names) {
-    r->v.names = names ? *names : (Mm0SpecNames){0};
-    r->v.spec = (names && names->var_names) ? (Mm0NativeSpec *)(uintptr_t)1 : NULL;
-    bool ok = retain_term(&r->v, index, local);
-    r->v.spec = NULL;
-    if (ok) ++r->v.nterms;
-    return ok;
-}
-
-bool mm0_mmb_retainer_thm(Mm0MmbRetainer *r, uint32_t index, bool axiom, bool local,
-                          const Mm0SpecNames *names) {
-    r->v.names = names ? *names : (Mm0SpecNames){0};
-    r->v.spec = (names && names->var_names) ? (Mm0NativeSpec *)(uintptr_t)1 : NULL;
-    bool ok = retain_thm(&r->v, index, axiom, local);
-    r->v.spec = NULL;
-    if (ok) ++r->v.nthms;
-    return ok;
 }

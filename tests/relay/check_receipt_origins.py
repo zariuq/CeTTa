@@ -3,14 +3,12 @@
 import argparse
 import os
 from pathlib import Path
-import re
 import struct
 import subprocess
 import sys
-import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from check_proof_engines import PAIRS, ROOT
+from check_proof_documents import ROOT
 
 
 def loaded(path):
@@ -38,23 +36,14 @@ def main():
                        "--relay-input", side + "-wrong", other / "Lean.mm0" if args.compare else wrong])
     a, b = loaded(left / "Lean.mmb"), loaded(right / "Lean.mmb")
     want = ["[()]", f"[(Origins {a} {b} (EqualStatements True) (SameDeclaration false) (Repeat true))]"]
-    with tempfile.TemporaryDirectory() as work:
-        for first, second in PAIRS:
-            report = Path(work) / first
-            setting = f"kernel.mm0=checked:{first}+{second}"
-            env = dict(os.environ, PATH="", CETTA_CHECK_REPORT=str(report))
-            env.pop("CETTA_CHECK", None)
-            proc = subprocess.run([binary, "--lang", "relay", "--check", setting, *grants,
-                                   "examples/relay/receipt_origins.metta"], cwd=ROOT, env=env,
-                                  capture_output=True, text=True, timeout=60, check=True)
-            if proc.stderr or proc.stdout.splitlines() != want:
-                raise AssertionError((setting, proc.stdout, proc.stderr))
-            log = report.read_text()
-            if (f"(kernel.mm0 checked:{first}+{second})" not in log or
-                    "(check kernel.mm0 load agree 4)" not in log or
-                    re.search(r"(?:disagree|not-covered \S+) [1-9]", log)):
-                raise AssertionError((setting, log))
-    print("PASS: MM0 refusal, clean retry and distinct origins", a, b, "all engine pairs")
+    env = dict(os.environ, PATH="")
+    for key in ("CETTA_CHECK", "CETTA_CHECK_REPORT"):
+        env.pop(key, None)
+    proc = subprocess.run([binary, "--lang", "relay", *grants, "examples/relay/receipt_origins.metta"],
+                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=60, check=True)
+    if proc.stderr or proc.stdout.splitlines() != want:
+        raise AssertionError((proc.stdout, proc.stderr))
+    print("PASS: MM0 refusal, clean retry and distinct origins", a, b)
 
 
 if __name__ == "__main__":

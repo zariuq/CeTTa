@@ -189,8 +189,8 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     }
     if (tag(k, f) == L_PROJ && tag(k, h) == L_PROJ && third(k, f) != third(k, h))
         return conflict(k, rest, "conversion: projections have different neutral receivers");
-    if ((l == L_PI && (r == L_SORT || variable(k, g, b))) ||
-        (r == L_PI && (l == L_SORT || variable(k, g, a))))
+    if ((l == L_PI && (r == L_SORT || variable(k, g, b) || (e && e->kind == LD_FAMILY))) ||
+        (r == L_PI && (l == L_SORT || variable(k, g, a) || (d && d->kind == LD_FAMILY))))
         return conflict(k, rest, "conversion: function type required on both sides");
     if ((variable(k, g, a) && e && e->kind == LD_REC) ||
         (variable(k, g, b) && d && d->kind == LD_REC))
@@ -205,6 +205,20 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
             return conflict(k, rest, "conversion: function bodies differ after eta expansion");
     }
     return NULL;
+}
+
+/* A literal is a value of Lean's own Nat, String or ByteArray. Is the document's
+ * type of that name certainly another one? Nat is the same in every version of
+ * Lean. The other two are structures in Type with at least one field, and an
+ * axiom can stand for them. */
+static bool foreign_literal_type(LeanKernel *k, LeanTag literal, const LeanDecl *type) {
+    if (lean_find(k, k->nat) && !lean_naturals_installed(k)) return true;
+    if (literal == L_NAT) return false;
+    if (type->params != k->nil || type->type != sort(k, succ(k, k->zero))) return true;
+    if (type->kind != LD_FAMILY) return false;
+    if (width(k, type->ctors) != 1) return true;
+    const LeanDecl *ctor = lean_find(k, part(k, type->ctors, 0));
+    return ctor && !ctor->fields;
 }
 
 /* With no expected type, a declaration's type must inhabit a sort.
@@ -223,10 +237,9 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
     switch (tag(k, term)) {
     case L_NAT: case L_STRING: case L_BYTES: {
         LeanTag kind = tag(k, term);
-        LeanTerm type_name = kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array;
-        if ((k->skipped_literals & (1u << kind)) && !lean_find(k, type_name))
-            return "literal type outside the safe prefix";
-        return NULL;
+        const LeanDecl *type = lean_find(k, kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array);
+        if (type) return foreign_literal_type(k, kind, type) ? "literal type declared otherwise than in Lean" : NULL;
+        return k->skipped_literals & (1u << kind) ? "literal type outside the safe prefix" : NULL;
     }
     case L_CONST: {
         const LeanDecl *decl = lean_find(k, a);

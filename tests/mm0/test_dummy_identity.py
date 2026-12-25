@@ -10,7 +10,9 @@ are byte-identical to the base64 fixtures of that script.
 
     python3 tests/mm0/test_dummy_identity.py runtime/native-mm0/mm0_check
 """
+import atexit
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,6 +102,7 @@ def examples(work):
 def main():
     checker = str(Path(sys.argv[1]).resolve())
     work = Path(tempfile.mkdtemp(prefix="mm0-dummy-"))
+    atexit.register(shutil.rmtree, work, ignore_errors=True)
     failed = 0
     cases = list(examples(work))
     for name, proof, spec, diagnostic in cases:

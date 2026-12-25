@@ -22,6 +22,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 typedef enum {
     MM0_OK = 0,
@@ -34,7 +35,7 @@ typedef enum {
     MM0_FOREIGN,     /* a value that belongs to another theory or builder */
     MM0_CAPACITY,    /* a fixed table or identifier space of the host is full */
     MM0_CLOSED,      /* the host's registry no longer accepts objects */
-    MM0_FAULT        /* a requested procedure failed or returned a different theory */
+    MM0_FAULT        /* a file could not be read or written */
 } Mm0Status;
 
 const char *mm0_status_name(Mm0Status status);
@@ -91,6 +92,29 @@ typedef struct {
 } Mm0TheoryStats;
 
 Mm0TheoryStats mm0_theory_stats(const Mm0Theory *theory);
+
+/* A borrowed byte string or a borrowed input stream at the start of
+ * either document. Neither stream needs to support seeking. */
+typedef struct {
+    const uint8_t *bytes;
+    size_t size;
+    FILE *stream;
+} Mm0Source;
+
+/* A supplied library makes the public claims independent. Proofs may
+ * cite the library and prior private lemmas. Counts become available
+ * only after the entire file and specification agree. */
+typedef struct {
+    const Mm0Theory *library;
+    size_t claims;
+    Mm0TheoryStats *counts;
+    uint64_t *bytes_read;
+} Mm0Verification;
+
+/* As mm0_load_mmb, from memory or from streams, which are read in step with
+ * the checking. */
+Mm0Status mm0_load_mmb_with(Mm0Verification, Mm0Theory *, Mm0Source proof,
+                            Mm0Source spec, const Mm0Options *, Mm0Error *);
 
 /* ---- incomplete proofs ---------------------------------------------------
  * A theory refuses a proof that leaves something out, unless holes were

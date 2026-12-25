@@ -153,12 +153,15 @@ def check_collection_conditions(binary, work, library):
 
     # Start has an existential input inside the cited judgment. Listing
     # its successors has to discover the very same call as a fixed goal.
+    # A list that ends before the budget has to be the whole one.
     for request in ("outgoing", "derivations"):
         for program, targets in ((rules, {'("Done")'}), (opened, {'("Done")', '("Alias" ("A"))'})):
             previous = set()
             for limit in (18000, budget):
                 *edges, end = execute(binary, program, f'({request} "T" ("Start"))', limit)
-                assert end.startswith(f"({request} unfinished "), end
+                complete = end.startswith(f"({request} complete ")
+                assert complete or end.startswith(f"({request} unfinished "), end
+                assert not complete or len(edges) == len(targets), (end, edges)
                 assert previous <= set(edges) and len(edges) == len(set(edges)), edges
                 previous = set(edges)
                 for edge in edges:

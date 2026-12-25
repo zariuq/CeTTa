@@ -1,0 +1,437 @@
+import "DeduktiLogic.module" as dedukti
+
+-- The kernel of Dedukti.
+--
+-- `type` computes the type of an expression and `checks` compares it with the type that is wanted.
+-- Types that compute to one another are the same type, and a file says how they compute.
+--
+-- Every judgment has a meaning in the logic, which stands beside it: t ∈ A, or a == b.  Every
+-- inference is a small theorem about these meanings, and so the kernel adds nothing to the logic.
+--
+-- A file extends this theory, one declaration by one.
+--
+--   c : A.                  an expression c  with  declared(c, C) and injective(c), once  sorted(A)  has
+--                           answered C, which is A with all its parts
+--   def c : A := t.         declared(c, C), definable(c) and  fires(c, u), once  checks(t, C)  has answered u
+--   def c : A.              declared(c, C) and definable(c)
+--   injective c : A.        declared(c, C), definable(c) and injective(c)
+--   thm c : A := t.         the same as c : A, once  checks(t, C)  has an answer
+--   defac c [A].            declared(c, C), definable(c) and ac(c), once  sorted(A -> A -> A)  has answered C
+--   defacu c [A, e].        the same and  unit(c, u), once  checks(e, A)  has answered u
+--   [x, y] c p q --> r.     an inference for  fires(c a b), once  keeps(R)  has answered the rule with all
+--                           parts of r.  Its premises compute the arguments until they fit.  For
+--                           plus (S n) m --> S (plus n m)  it is
+--                               head(a, S n) |- fires(plus a m, S (plus n m)).
+--                           Where a variable stands twice, or a place {t}, the argument is a variable of
+--                           its own, and the last premises are  same(b, x)  and  same(b, t).  Below y, a
+--                           variable that is not applied to y is what the argument is  without  y.
+--                           A place {t} says when the rule fires.  What the rule answers has the type of
+--                           the left side whether or not t has a type, so t is not asked for one.
+--                           Where a sum stands in the pattern, the premises take its parts from the
+--                           argument, one by one.  For  pred (plus (S n) m) --> plus n m  they are
+--                               flat(plus, a, k, e), taken(plus, k, e, b, l, m), head(b, S n).
+--                           A rule  c p q --> r  for a sum tells that  c p q x --> c r x,  too.  In a
+--                           rule  c x x --> x  the variable is asked with `among`, since with the unit
+--                           for x the rule would fire at each sum, and never end.
+Module DeduktiComputation {
+  Theory Computation() {
+    dedukti.LambdaPi()
+    Types { Depth; }
+    Terms {
+      Here . |- "here" : Depth;
+      Below . k:Depth |- "below" k : Depth;
+    }
+    Judgments {
+      fires(Expr) -> (Expr);               -- e == r, because the file says so
+      head(Expr) -> (Expr);                -- e == w, where nothing is left to compute at the head of w
+      applied(Expr, Expr) -> (Expr);       -- f a == w, for an f that `head` has answered
+      gives(Depth, Expr) -> (Expr);        -- e and w are the same once they have so many arguments
+      inside(Depth, Expr) -> (Expr);       -- e == w, where a function is computed below so many variables
+      same(Expr, Expr);                    -- a == b
+      meets(Expr, Expr);                   -- a == b, for a and b that `head` has answered
+      without(Expr -> Expr) -> (Expr);     -- t[x] == u for all x, so x does not stand in u
+      outside(Expr -> Expr) -> (Expr);     -- the same, for a t[x] that `head` has answered
+    }
+    Inferences {
+      HeadFires . e:Expr, r:Expr, w:Expr | fires(e, r), head(r, w) |- head(e, w);
+      HeadApplication . f:Expr, a:Expr, g:Expr, w:Expr | head(f, g), applied(g, a, w) |- head((App f a), w);
+      HeadItself . e:Expr |- head(e, e);
+      AppliedBeta . A:Expr, t:Expr -> Expr, a:Expr, w:Expr |
+        head(?t[a], w) |- applied((Lam A ^x.?t[x]), a, w);
+      AppliedFires . g:Expr, a:Expr, r:Expr, w:Expr | fires((App g a), r), head(r, w) |- applied(g, a, w);
+      AppliedGives . g:Expr, a:Expr, v:Expr, w:Expr | gives((Here), (App g a), v), head(v, w) |- applied(g, a, w);
+      AppliedItself . g:Expr, a:Expr |- applied(g, a, (App g a));
+      GivesApplied . k:Depth, f:Expr, w:Expr, a:Expr |
+        gives((Below k), f, w) |- gives(k, (App f a), (App w a));
+      InsideHere . e:Expr, w:Expr | head(e, w) |- inside((Here), e, w);
+      InsideBelow . k:Depth, e:Expr, A:Expr, t:Expr -> Expr, w:Expr -> Expr |
+        head(e, (Lam A ^x.?t[x])), fresh x:Expr in { inside(k, ?t[x], ?w[x]) }
+        |- inside((Below k), e, (Lam A ^x.?w[x]));
+
+      SameItself . a:Expr |- same(a, a);
+      Same . a:Expr, b:Expr, v:Expr, w:Expr | head(a, v), head(b, w), meets(v, w) |- same(a, b);
+      MeetsItself . a:Expr |- meets(a, a);
+      MeetsApplication . f:Expr, g:Expr, a:Expr, b:Expr |
+        meets(f, g), same(a, b) |- meets((App f a), (App g b));
+      MeetsLam . A:Expr, B:Expr, s:Expr -> Expr, t:Expr -> Expr |
+        same(A, B), fresh x:Expr in { same(?s[x], ?t[x]) } |- meets((Lam A ^x.?s[x]), (Lam B ^x.?t[x]));
+      MeetsPi . A:Expr, B:Expr, C:Expr -> Expr, D:Expr -> Expr |
+        same(A, B), fresh x:Expr in { same(?C[x], ?D[x]) } |- meets((Pi A ^x.?C[x]), (Pi B ^x.?D[x]));
+
+      WithoutItself . u:Expr |- without(^x.u, u);
+      Without . t:Expr -> Expr, v:Expr -> Expr, u:Expr |
+        fresh x:Expr in { head(?t[x], ?v[x]) }, outside(^x.?v[x], u) |- without(^x.?t[x], u);
+      OutsideItself . u:Expr |- outside(^x.u, u);
+      OutsideApplication . f:Expr -> Expr, a:Expr -> Expr, g:Expr, b:Expr |
+        outside(^x.?f[x], g), without(^x.?a[x], b) |- outside(^x.(App ?f[x] ?a[x]), (App g b));
+      OutsideLam . A:Expr -> Expr, t:Expr -> Expr -> Expr, B:Expr, u:Expr -> Expr |
+        without(^x.?A[x], B), fresh y:Expr in { without(^x.?t[x, y], ?u[y]) }
+        |- outside(^x.(Lam ?A[x] ^y.?t[x, y]), (Lam B ^y.?u[y]));
+      OutsidePi . A:Expr -> Expr, C:Expr -> Expr -> Expr, B:Expr, D:Expr -> Expr |
+        without(^x.?A[x], B), fresh y:Expr in { without(^x.?C[x, y], ?D[y]) }
+        |- outside(^x.(Pi ?A[x] ^y.?C[x, y]), (Pi B ^y.?D[y]));
+    }
+  }
+
+  -- Symbols that are associative and commutative.
+  --
+  -- For such a symbol c the expression c a b, which is (App (App c a) b), is a sum.  Its parts are the
+  -- parts of a and the parts of b, and an expression that is no sum is its own part.  A sum is flat if it
+  -- is c x1 (c x2 (... xn)) with the parts x1 to xn, and its size is n.  Two flat sums are the same if the
+  -- parts of one are, in some order, the same as the parts of the other.
+  --
+  -- A unit is no part of a flat sum, since  fires  has left it out before.  It can only be the whole.
+  Theory Sums() {
+    Computation()
+    Types { Size; }
+    Terms {
+      One . |- "one" : Size;
+      More . k:Size |- "more" k : Size;
+    }
+    Judgments {
+      ac(Expr);                                       -- c a b == c b a  and  c (c a b) d == c a (c b d),
+      unit(Expr) -> (Expr);                           -- c a u == a, because the file says so
+      flat(Expr, Expr) -> (Size, Expr);               -- e == w, where w is flat
+      onto(Expr, Expr, Size, Expr) -> (Size, Expr);   -- c e s == w, where s and w are flat
+      -- The sums of these judgments are flat, and the size of each one stands before it.
+      among(Expr, Size, Expr) -> (Expr, Size, Expr);          -- e == c x r, for each part x of e
+      taken(Expr, Size, Expr) -> (Expr, Size, Expr);          -- the same, and x can also be the unit
+      minus(Expr, Size, Expr, Size, Expr) -> (Size, Expr);    -- e == c v r
+      equal(Expr, Size, Expr, Expr);                          -- e == v, where both have this size
+      divided(Expr, Size, Expr) -> (Expr, Size, Expr);        -- e == c x r, for each way to divide the parts of e
+      some(Expr, Size, Expr) -> (Expr, Size, Expr);           -- the same, and x or r can also be the unit
+      fits(Expr, Size, Expr, Size, Expr -> Expr) -> (Expr);   -- e == c x q[x], where q[x] is a sum of so many x
+    }
+    Inferences {
+      FiresLeft . c:Expr, a:Expr, b:Expr, u:Expr | unit(c, u), same(b, u) |- fires((App (App c a) b), a);
+      FiresRight . c:Expr, a:Expr, b:Expr, u:Expr | ac(c), unit(c, u), same(a, u) |- fires((App (App c a) b), b);
+      MeetsSum . c:Expr, a:Expr, b:Expr, d:Expr, e:Expr, k:Size, v:Expr, w:Expr |
+        ac(c), flat(c, (App (App c a) b), k, v), flat(c, (App (App c d) e), k, w), equal(c, k, w, v)
+        |- meets((App (App c a) b), (App (App c d) e));
+
+      FlatSum . c:Expr, e:Expr, a:Expr, b:Expr, k:Size, s:Expr, m:Size, w:Expr |
+        head(e, (App (App c a) b)), flat(c, b, k, s), onto(c, a, k, s, m, w) |- flat(c, e, m, w);
+      FlatPart . c:Expr, e:Expr |- flat(c, e, (One), e);
+      OntoSum . c:Expr, e:Expr, k:Size, s:Expr, a:Expr, b:Expr, l:Size, t:Expr, m:Size, w:Expr |
+        ac(c), head(e, (App (App c a) b)), onto(c, b, k, s, l, t), onto(c, a, l, t, m, w) |- onto(c, e, k, s, m, w);
+      OntoPart . c:Expr, e:Expr, k:Size, s:Expr |- onto(c, e, k, s, (More k), (App (App c e) s));
+
+      AmongFirst . c:Expr, k:Size, x:Expr, s:Expr |- among(c, (More k), (App (App c x) s), x, k, s);
+      AmongNext . c:Expr, k:Size, y:Expr, s:Expr, x:Expr, m:Size, r:Expr |
+        ac(c), among(c, (More k), s, x, m, r)
+        |- among(c, (More (More k)), (App (App c y) s), x, (More m), (App (App c y) r));
+      AmongLast . c:Expr, y:Expr, x:Expr | ac(c) |- among(c, (More (One)), (App (App c y) x), x, (One), y);
+      AmongOnly . c:Expr, x:Expr, u:Expr | unit(c, u) |- among(c, (One), x, x, (One), u);
+      TakenPart . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | among(c, k, e, x, m, r) |- taken(c, k, e, x, m, r);
+      TakenUnit . c:Expr, k:Size, e:Expr, u:Expr | ac(c), unit(c, u) |- taken(c, k, e, u, k, e);
+
+      MinusPart . c:Expr, k:Size, e:Expr, y:Expr, x:Expr, m:Size, r:Expr |
+        taken(c, k, e, x, m, r), same(y, x) |- minus(c, k, e, (One), y, m, r);
+      MinusMore . c:Expr, k:Size, e:Expr, j:Size, y:Expr, v:Expr, l:Size, s:Expr, m:Size, r:Expr |
+        ac(c), minus(c, k, e, (One), y, l, s), minus(c, l, s, j, v, m, r)
+        |- minus(c, k, e, (More j), (App (App c y) v), m, r);
+      EqualPart . c:Expr, x:Expr, y:Expr | same(x, y) |- equal(c, (One), x, y);
+      EqualMore . c:Expr, k:Size, e:Expr, y:Expr, v:Expr, r:Expr |
+        minus(c, (More k), e, (One), y, k, r), equal(c, k, r, v) |- equal(c, (More k), e, (App (App c y) v));
+
+      DividedFirst . c:Expr, k:Size, y:Expr, s:Expr |- divided(c, (More k), (App (App c y) s), y, k, s);
+      DividedOthers . c:Expr, k:Size, y:Expr, s:Expr | ac(c) |- divided(c, (More k), (App (App c y) s), s, (One), y);
+      DividedWith . c:Expr, k:Size, y:Expr, s:Expr, x:Expr, m:Size, r:Expr |
+        ac(c), divided(c, k, s, x, m, r) |- divided(c, (More k), (App (App c y) s), (App (App c y) x), m, r);
+      DividedWithout . c:Expr, k:Size, y:Expr, s:Expr, x:Expr, m:Size, r:Expr |
+        ac(c), divided(c, k, s, x, m, r) |- divided(c, (More k), (App (App c y) s), x, (More m), (App (App c y) r));
+      SomeDivided . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr |
+        divided(c, k, e, x, m, r) |- some(c, k, e, x, m, r);
+      SomeAll . c:Expr, k:Size, e:Expr, u:Expr | unit(c, u) |- some(c, k, e, e, (One), u);
+      SomeNone . c:Expr, k:Size, e:Expr, u:Expr | ac(c), unit(c, u) |- some(c, k, e, u, k, e);
+
+      FitsUnit . c:Expr, e:Expr, j:Size, q:Expr -> Expr, u:Expr |
+        unit(c, u), same(e, u), same(?q[u], u) |- fits(c, (One), e, j, ^x.?q[x], u);
+      -- Each part of x is a part of the sum, and as often a part of q[x].  So x is found part by part, and it
+      -- does not matter with which part of the sum this begins.
+      FitsPart . c:Expr, k:Size, x:Expr, s:Expr, q:Expr -> Expr |
+        equal(c, k, s, ?q[x]) |- fits(c, (More k), (App (App c x) s), k, ^x.?q[x], x);
+      FitsMore . c:Expr, k:Size, x:Expr, s:Expr, j:Size, q:Expr -> Expr, l:Size, t:Expr, y:Expr |
+        ac(c), minus(c, k, s, j, ?q[x], l, t), fits(c, l, t, j, ^x.?q[x], y),
+        fresh a:Expr in { fresh b:Expr in { same(?q[(App (App c a) b)], (App (App c ?q[a]) ?q[b])) } }
+        |- fits(c, (More k), (App (App c x) s), j, ^x.?q[x], (App (App c x) y));
+    }
+  }
+
+  -- An expression in a file may leave out the type of a function's argument.  The answers are the
+  -- expressions with all their parts.
+  Theory Typing() {
+    Sums()
+    Terms {
+      Fun . ^x.t:[Expr -> Expr] |- "\\" "_" t : Expr;    -- a function as the file writes it.  It has no type.
+    }
+    Judgments {
+      declared(Expr) -> (Expr);                    -- c ∈ A, for a constant or a hypothesis
+      type(Expr) -> (Expr, Expr);                  -- u ∈ A, for the u that t stands for
+      sorted(Expr) -> (Expr, Universe);            -- C ∈ s, for the C that A stands for
+      product(Expr) -> (Expr, Expr, Expr -> Expr); -- g ∈ (Pi A B), for the g that f stands for
+      checks(Expr, Expr) -> (Expr);                -- u ∈ A, for the u that t stands for
+    }
+    Inferences {
+      TypeUniverse . |- type((Sort (Type)), (Sort (Type)), (Sort (Kind)));
+      TypeProduct . A:Expr, B:Expr -> Expr, C:Expr, D:Expr -> Expr, s:Universe |
+        sorted(A, C, (Type)), fresh x:Expr with declared(x, C) in { sorted(?B[x], ?D[x], s) }
+        |- type((Pi A ^x.?B[x]), (Pi C ^x.?D[x]), (Sort s));
+      TypeAbstraction . A:Expr, t:Expr -> Expr, C:Expr, u:Expr -> Expr, B:Expr -> Expr, s:Universe |
+        sorted(A, C, (Type)), fresh x:Expr with declared(x, C) in { type(?t[x], ?u[x], ?B[x]) },
+        fresh x:Expr with declared(x, C) in { sorted(?B[x], ?B[x], s) }
+        |- type((Lam A ^x.?t[x]), (Lam C ^x.?u[x]), (Pi C ^x.?B[x]));
+      TypeApplication . f:Expr, a:Expr, g:Expr, b:Expr, A:Expr, B:Expr -> Expr |
+        product(f, g, A, ^x.?B[x]), checks(a, A, b) |- type((App f a), (App g b), ?B[b]);
+      TypeDeclared . c:Expr, A:Expr | declared(c, A) |- type(c, c, A);
+
+      SortedSeen . A:Expr, C:Expr, s:Universe | type(A, C, (Sort s)) |- sorted(A, C, s);
+      SortedComputed . A:Expr, C:Expr, U:Expr |
+        type(A, C, U), head(U, (Sort (Type))) |- sorted(A, C, (Type));
+      ProductSeen . f:Expr, g:Expr, A:Expr, B:Expr -> Expr |
+        type(f, g, (Pi A ^x.?B[x])) |- product(f, g, A, ^x.?B[x]);
+      ProductComputed . f:Expr, g:Expr, F:Expr, A:Expr, B:Expr -> Expr, s:Universe |
+        type(f, g, F), head(F, (Pi A ^x.?B[x])), sorted((Pi A ^x.?B[x]), (Pi A ^x.?B[x]), s)
+        |- product(f, g, A, ^x.?B[x]);
+
+      ChecksFunction . t:Expr -> Expr, P:Expr, C:Expr, B:Expr -> Expr, u:Expr -> Expr, r:Universe, s:Universe |
+        head(P, (Pi C ^x.?B[x])), sorted(P, P, r), sorted(C, C, (Type)),
+        fresh x:Expr with declared(x, C) in { sorted(?B[x], ?B[x], s) },
+        fresh x:Expr with declared(x, C) in { checks(?t[x], ?B[x], ?u[x]) }
+        |- checks((Fun ^x.?t[x]), P, (Lam C ^x.?u[x]));
+      ChecksSeen . t:Expr, u:Expr, A:Expr | type(t, u, A) |- checks(t, A, u);
+      ChecksAbstraction . A:Expr, D:Expr, C:Expr, t:Expr -> Expr, u:Expr -> Expr, P:Expr, B:Expr -> Expr,
+        r:Universe, s:Universe |
+        head(P, (Pi C ^x.?B[x])), sorted(P, P, r), sorted(A, D, (Type)), same(D, C),
+        fresh x:Expr with declared(x, D) in { sorted(?B[x], ?B[x], s) },
+        fresh x:Expr with declared(x, D) in { checks(?t[x], ?B[x], ?u[x]) }
+        |- checks((Lam A ^x.?t[x]), P, (Lam D ^x.?u[x]));
+      ChecksOther . t:Expr, u:Expr, A:Expr, B:Expr, s:Universe |
+        type(t, u, B), same(B, A), sorted(A, A, s) |- checks(t, A, u);
+    }
+  }
+
+  -- Whether a rewrite rule keeps types.
+  --
+  -- The left side is read first.  If it has a type at all, then its variables have the types that their
+  -- places ask for, and where two types meet they are the same.  These are the facts.  The right side
+  -- has to have the type of the left one wherever the facts hold.
+  --
+  -- That the facts hold wherever the left side has a type is more than the logic says.  It is so if
+  -- two products are the same only when their parts are, and two applications of an `injective`
+  -- constant only when their arguments are.  A constant without rules is injective.
+  Theory Rules() {
+    Typing()
+    Types { Rule; Fact; Goal; }
+    Terms {
+      Arrow . l:Expr, r:Expr |- l "-->" r : Rule;
+      Variable . ^x.R:[Expr -> Rule] |- "for" R : Rule;
+      Annotated . A:Expr, ^x.R:[Expr -> Rule] |- "for" A R : Rule;     -- a variable, with its type in the file
+      Guarded . t:Expr, ^z.R:[Expr -> Rule] |- "at" t R : Rule;        -- z stands for a place {t}
+
+      Nothing . |- "nothing" : Fact;
+      Both . F:Fact, G:Fact |- F "," G : Fact;
+      Has . e:Expr, A:Expr |- e "of" A : Fact;           -- e ∈ A
+      Gives . k:Depth, v:Expr, w:Expr |- v "gives" k w : Fact;         -- `gives`, for a variable v of the rule
+      Are . a:Expr, b:Expr |- a "is" b : Fact;           -- a == b, and it is still to be seen what follows
+      Waits . a:Expr, b:Expr |- a "waits" b : Fact;      -- a == b, and more can follow when a computes further
+      Each . D:Expr, ^x.F:[Expr -> Fact] |- "each" D F : Fact;         -- F, for all x ∈ D
+      Wanted . W:Fact, r:Expr, B:Expr |- W "and" r "of" B : Goal;
+    }
+    Judgments {
+      injective(Expr);  definable(Expr);        -- what a file says of its constants
+      variable(Expr);   bound(Expr);            -- a variable of the rule, and one that the left side binds
+      place(Expr);                              -- a variable of the rule, applied to bound ones
+      rigid(Expr);      loose(Expr);            -- by what stands at the head.  All these claim nothing.
+      pattern(Expr) -> (Expr, Expr, Fact);      -- q ∈ A for the q that p stands for, if the facts hold
+      suits(Expr, Expr) -> (Expr, Fact);        -- the same, for a type that is wanted
+      closes(Expr, Expr -> Fact) -> (Fact);     -- F, for all x ∈ D
+      leaves(Expr, Expr -> Fact) -> (Fact);     -- the same, said without x
+      splits(Expr, Expr) -> (Fact);             -- what follows from a == b
+      parts(Expr, Expr) -> (Fact);              -- the same, for a and b that `head` has answered
+      known(Depth, Expr);                       -- v computes further if it has so many arguments
+      expands(Depth, Expr, Expr) -> (Expr);     -- v as a function that is written like w
+      under(Fact, Fact, Fact, Goal) -> (Expr);  -- r ∈ B, if the facts hold: this, the next, and those that wait
+      last(Fact, Goal) -> (Expr);               -- the same, when all of them have been used that can be
+      held(Fact);                               -- the facts hold
+      keeps(Rule, Fact, Fact) -> (Rule);        -- the rule keeps types
+    }
+    Inferences {
+      PlaceVariable . x:Expr | variable(x) |- place(x);
+      PlaceApplied . f:Expr, y:Expr | place(f), bound(y) |- place((App f y));
+      RigidConstant . c:Expr | injective(c) |- rigid(c);
+      RigidBound . x:Expr | bound(x) |- rigid(x);
+      RigidApplication . f:Expr, a:Expr | rigid(f) |- rigid((App f a));
+      LooseConstant . c:Expr | definable(c) |- loose(c);
+      LooseVariable . x:Expr | variable(x) |- loose(x);
+      LooseApplication . f:Expr, a:Expr | loose(f) |- loose((App f a));
+
+      PatternConstant . c:Expr, A:Expr | declared(c, A) |- pattern(c, c, A, (Nothing));
+      PatternApplication . p:Expr, q:Expr, f:Expr, a:Expr, P:Expr, A:Expr, B:Expr -> Expr, F:Fact, G:Fact |
+        pattern(p, f, P, F), head(P, (Pi A ^x.?B[x])), suits(q, A, a, G)
+        |- pattern((App p q), (App f a), ?B[a], (Both F G));
+      SuitsPlace . e:Expr, A:Expr | place(e) |- suits(e, A, e, (Has e A));
+      SuitsFunction . q:Expr -> Expr, t:Expr -> Expr, A:Expr, D:Expr, B:Expr -> Expr, F:Expr -> Fact, G:Fact |
+        head(A, (Pi D ^x.?B[x])),
+        fresh x:Expr with declared(x, D) in { with bound(x) in { suits(?q[x], ?B[x], ?t[x], ?F[x]) } },
+        closes(D, ^x.?F[x], G) |- suits((Fun ^x.?q[x]), A, (Lam D ^x.?t[x]), G);
+      SuitsOther . p:Expr, q:Expr, A:Expr, B:Expr, F:Fact |
+        pattern(p, q, B, F) |- suits(p, A, q, (Both F (Are B A)));
+
+      ClosesApart . D:Expr, F:Fact |- closes(D, ^x.F, F);
+      ClosesBoth . D:Expr, F:Expr -> Fact, G:Expr -> Fact, H:Fact, K:Fact |
+        closes(D, ^x.?F[x], H), closes(D, ^x.?G[x], K) |- closes(D, ^x.(Both ?F[x] ?G[x]), (Both H K));
+      ClosesLeaves . D:Expr, F:Expr -> Fact, G:Fact | leaves(D, ^x.?F[x], G) |- closes(D, ^x.?F[x], G);
+      ClosesItself . D:Expr, F:Expr -> Fact |- closes(D, ^x.?F[x], (Each D ^x.?F[x]));
+      LeavesHas . D:Expr, f:Expr, A:Expr -> Expr |-
+        leaves(D, ^x.(Has (App f x) ?A[x]), (Has f (Pi D ^x.?A[x])));
+      LeavesGives . D:Expr, k:Depth, f:Expr, w:Expr -> Expr |-
+        leaves(D, ^x.(Gives k (App f x) ?w[x]), (Gives (Below k) f (Lam D ^x.?w[x])));
+      LeavesAre . D:Expr, a:Expr -> Expr, b:Expr -> Expr |-
+        leaves(D, ^x.(Are ?a[x] ?b[x]), (Are (Lam D ^x.?a[x]) (Lam D ^x.?b[x])));
+      LeavesWaits . D:Expr, a:Expr -> Expr, b:Expr -> Expr |-
+        leaves(D, ^x.(Waits ?a[x] ?b[x]), (Waits (Lam D ^x.?a[x]) (Lam D ^x.?b[x])));
+      LeavesEach . D:Expr, E:Expr, F:Expr -> Expr -> Fact, G:Expr -> Fact, H:Fact |
+        fresh y:Expr in { leaves(D, ^x.?F[x, y], ?G[y]) }, closes(E, ^y.?G[y], H)
+        |- leaves(D, ^x.(Each E ^y.?F[x, y]), H);
+
+      Splits . a:Expr, b:Expr, v:Expr, w:Expr, F:Fact | head(a, v), head(b, w), parts(v, w, F) |- splits(a, b, F);
+      PartsNothing . v:Expr |- parts(v, v, (Nothing));
+      PartsLeft . v:Expr, w:Expr | place(v) |- parts(v, w, (Gives (Here) v w));
+      PartsRight . v:Expr, w:Expr | place(w) |- parts(v, w, (Gives (Here) w v));
+      PartsPi . A:Expr, B:Expr -> Expr, C:Expr, D:Expr -> Expr, F:Fact, G:Expr -> Fact, H:Fact |
+        splits(A, C, F), fresh x:Expr with bound(x) in { splits(?B[x], ?D[x], ?G[x]) }, closes(A, ^x.?G[x], H)
+        |- parts((Pi A ^x.?B[x]), (Pi C ^x.?D[x]), (Both F H));
+      PartsLam . A:Expr, s:Expr -> Expr, C:Expr, t:Expr -> Expr, G:Expr -> Fact, H:Fact |
+        fresh x:Expr with bound(x) in { splits(?s[x], ?t[x], ?G[x]) }, closes(A, ^x.?G[x], H)
+        |- parts((Lam A ^x.?s[x]), (Lam C ^x.?t[x]), H);
+      PartsApplication . f:Expr, a:Expr, g:Expr, b:Expr, F:Fact, G:Fact |
+        rigid(f), rigid(g), parts(f, g, F), splits(a, b, G) |- parts((App f a), (App g b), (Both F G));
+      PartsLooseLeft . v:Expr, w:Expr | loose(v) |- parts(v, w, (Waits v w));
+      PartsLooseRight . v:Expr, w:Expr | loose(w) |- parts(v, w, (Waits w v));
+      PartsApart . v:Expr, w:Expr |- parts(v, w, (Nothing));
+
+      KnownFires . v:Expr, w:Expr | fires(v, w) |- known((Here), v);
+      KnownGives . k:Depth, v:Expr, w:Expr | gives((Below k), v, w) |- known((Below k), v);
+      KnownBelow . k:Depth, v:Expr | known(k, v) |- known((Below k), v);
+      ExpandsHere . v:Expr, w:Expr |- expands((Here), v, w, v);
+      ExpandsBelow . k:Depth, v:Expr, D:Expr, t:Expr -> Expr, u:Expr -> Expr |
+        fresh x:Expr in { expands(k, (App v x), ?t[x], ?u[x]) }
+        |- expands((Below k), v, (Lam D ^x.?t[x]), (Lam D ^x.?u[x]));
+
+      UnderBoth . F:Fact, G:Fact, S:Fact, L:Fact, g:Goal, q:Expr |
+        under(F, (Both G S), L, g, q) |- under((Both F G), S, L, g, q);
+      UnderNext . F:Fact, S:Fact, L:Fact, g:Goal, q:Expr |
+        under(F, S, L, g, q) |- under((Nothing), (Both F S), L, g, q);
+      UnderNothing . L:Fact, g:Goal, q:Expr | last(L, g, q) |- under((Nothing), (Nothing), L, g, q);
+      UnderTyped . x:Expr, A:Expr, C:Expr, S:Fact, L:Fact, g:Goal, q:Expr |
+        declared(x, C), under((Are C A), S, L, g, q) |- under((Has x A), S, L, g, q);
+      UnderHas . x:Expr, A:Expr, S:Fact, L:Fact, g:Goal, q:Expr |
+        with declared(x, A) in { under((Nothing), S, L, g, q) } |- under((Has x A), S, L, g, q);
+      UnderKnown . k:Depth, v:Expr, w:Expr, u:Expr, S:Fact, L:Fact, g:Goal, q:Expr |
+        known(k, v), expands(k, v, w, u), under((Are u w), S, L, g, q) |- under((Gives k v w), S, L, g, q);
+      UnderFires . v:Expr, w:Expr, S:Fact, L:Fact, g:Goal, q:Expr |
+        with fires(v, w) in { under(L, S, (Nothing), g, q) } |- under((Gives (Here) v w), S, L, g, q);
+      UnderGives . k:Depth, v:Expr, w:Expr, S:Fact, L:Fact, g:Goal, q:Expr |
+        with gives((Below k), v, w) in { under(L, S, (Nothing), g, q) } |- under((Gives (Below k) v w), S, L, g, q);
+      UnderAre . a:Expr, b:Expr, F:Fact, S:Fact, L:Fact, g:Goal, q:Expr |
+        splits(a, b, F), under(F, S, L, g, q) |- under((Are a b), S, L, g, q);
+      UnderWaits . a:Expr, b:Expr, S:Fact, L:Fact, g:Goal, q:Expr |
+        under((Nothing), S, (Both (Are a b) L), g, q) |- under((Waits a b), S, L, g, q);
+      UnderEach . D:Expr, F:Expr -> Fact, S:Fact, L:Fact, g:Goal, q:Expr |
+        under((Nothing), S, L, g, q) |- under((Each D ^x.?F[x]), S, L, g, q);
+      LastWaits . a:Expr, b:Expr, L:Fact, g:Goal, q:Expr |
+        with fires(a, b) in { last(L, g, q) } |- last((Both (Are a b) L), g, q);
+      LastNothing . W:Fact, r:Expr, B:Expr, q:Expr |
+        held(W), checks(r, B, q) |- last((Nothing), (Wanted W r B), q);
+      HeldNothing . |- held((Nothing));
+      HeldBoth . x:Expr, A:Expr, B:Expr, W:Fact |
+        declared(x, B), same(B, A), held(W) |- held((Both (Has x A) W));
+
+      KeepsVariable . R:Expr -> Rule, Q:Expr -> Rule, S:Fact, W:Fact |
+        fresh x:Expr with variable(x) in { keeps(?R[x], S, W, ?Q[x]) }
+        |- keeps((Variable ^x.?R[x]), S, W, (Variable ^x.?Q[x]));
+      KeepsAnnotated . A:Expr, R:Expr -> Rule, Q:Expr -> Rule, S:Fact, W:Fact |
+        fresh x:Expr with variable(x) in { keeps(?R[x], S, (Both (Has x A) W), ?Q[x]) }
+        |- keeps((Annotated A ^x.?R[x]), S, W, (Variable ^x.?Q[x]));
+      KeepsGuarded . t:Expr, R:Expr -> Rule, Q:Expr -> Rule, S:Fact, W:Fact |
+        fresh z:Expr with variable(z) in { keeps(?R[z], (Both (Gives (Here) z t) S), W, ?Q[z]) }
+        |- keeps((Guarded t ^z.?R[z]), S, W, (Guarded t ^z.?Q[z]));
+      KeepsArrow . l:Expr, r:Expr, S:Fact, W:Fact, p:Expr, B:Expr, F:Fact, q:Expr |
+        loose(l), pattern(l, p, B, F), under(S, (Both F (Nothing)), (Nothing), (Wanted W r B), q)
+        |- keeps((Arrow l r), S, W, (Arrow p q));
+    }
+  }
+
+  -- What the results mean.
+  Theory Kernel() {
+    Rules()
+    Equations {
+      MeansFires . a:Expr, b:Expr | fires(a, b) |- a = b;
+      MeansHead . a:Expr, b:Expr | head(a, b) |- a = b;
+      MeansApplied . f:Expr, a:Expr, b:Expr | applied(f, a, b) |- (App f a) = b;
+      MeansInside . k:Depth, a:Expr, b:Expr | inside(k, a, b) |- a = b;
+      MeansSame . a:Expr, b:Expr | same(a, b) |- a = b;
+      MeansMeets . a:Expr, b:Expr | meets(a, b) |- a = b;
+      MeansWithout . t:Expr -> Expr, u:Expr, x:Expr | without(^x.?t[x], u) |- ?t[x] = u;
+      MeansOutside . t:Expr -> Expr, u:Expr, x:Expr | outside(^x.?t[x], u) |- ?t[x] = u;
+      MeansCommutes . c:Expr, a:Expr, b:Expr | ac(c) |- (App (App c a) b) = (App (App c b) a);
+      MeansAssociates . c:Expr, a:Expr, b:Expr, d:Expr |
+        ac(c) |- (App (App c (App (App c a) b)) d) = (App (App c a) (App (App c b) d));
+      MeansUnit . c:Expr, a:Expr, u:Expr | unit(c, u) |- (App (App c a) u) = a;
+      MeansFlat . c:Expr, e:Expr, k:Size, w:Expr | flat(c, e, k, w) |- e = w;
+      MeansOnto . c:Expr, e:Expr, k:Size, s:Expr, m:Size, w:Expr | onto(c, e, k, s, m, w) |- (App (App c e) s) = w;
+      MeansAmong . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | among(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansTaken . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | taken(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansMinus . c:Expr, k:Size, e:Expr, j:Size, v:Expr, m:Size, r:Expr |
+        minus(c, k, e, j, v, m, r) |- e = (App (App c v) r);
+      MeansEqual . c:Expr, k:Size, e:Expr, v:Expr | equal(c, k, e, v) |- e = v;
+      MeansDivided . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr |
+        divided(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansSome . c:Expr, k:Size, e:Expr, x:Expr, m:Size, r:Expr | some(c, k, e, x, m, r) |- e = (App (App c x) r);
+      MeansFits . c:Expr, k:Size, e:Expr, j:Size, q:Expr -> Expr, x:Expr |
+        fits(c, k, e, j, ^x.?q[x], x) |- e = (App (App c x) ?q[x]);
+    }
+    Inferences {
+      typed ::= _ ∈ _;
+
+      AssumedDeclared . c:Expr, A:Expr | c ∈ A |- declared(c, A);
+      MeansType . t:Expr, u:Expr, A:Expr | type(t, u, A) |- u ∈ A;
+      MeansSorted . A:Expr, C:Expr, s:Universe | sorted(A, C, s) |- C ∈ (Sort s);
+      MeansProduct . f:Expr, g:Expr, A:Expr, B:Expr -> Expr | product(f, g, A, ^x.?B[x]) |- g ∈ (Pi A ^x.?B[x]);
+      MeansChecks . t:Expr, u:Expr, A:Expr | checks(t, A, u) |- u ∈ A;
+    }
+  }
+  -- A question ends with its first answer, where the inferences are tried as they are written.
+  Strategy Answers for Kernel {
+    Given { typed(t, A); }
+    computed: typed;
+    -- With a unit u the sum  c a b  is also  c u (c a b).  So a rule  c u x --> x  can answer with the sum that
+    -- is asked, and then another rule has to be tried.
+    fires: all;
+    -- Which part of a sum is the right one for a pattern is seen later.
+    among: all;  taken: all;  divided: all;  some: all;
+    *: first;
+  }
+  theory Kernel()
+}

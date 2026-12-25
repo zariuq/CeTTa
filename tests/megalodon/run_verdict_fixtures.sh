@@ -47,5 +47,28 @@ for input in "${files[@]}"; do
         diff "$dir/$name.out" "$work/out" | head -8 || true
     fi
 done
+
+# A budget is exact: the work that a theorem is reported to take is enough for it, and with one
+# unit less it is not decided, while the theorems that do not cite it are.
+budget_boundary() {
+    local cost=$1 code=0
+    (cd "$dir" && "$tool" --theorem-work "$cost" budget.mg) > "$work/out" 2>"$work/log" &&
+        grep -q '^verdict: verified$' "$work/out" || return 1
+    (cd "$dir" && "$tool" --theorem-work $((cost - 1)) budget.mg) > "$work/out" 2>"$work/log" || code=$?
+    [[ "$code" == "$(cat "$dir/budget.status")" ]] &&
+        sed "s/work budget of [0-9]* units/work budget of $((cost - 1)) units/" "$dir/budget.out" |
+        cmp -s - "$work/out"
+}
+if [[ "$mode" == verdicts ]]; then
+    cost=$(cd "$dir" && "$tool" --verbose budget.mg 2>"$work/log" |
+           sed -n 's/^theorem Large .* \([0-9]*\) work units)$/\1/p')
+    if [[ -n "$cost" ]] && budget_boundary "$cost"; then
+        pass=$((pass + 1))
+    else
+        fail=$((fail + 1))
+        printf 'FAIL the budget at the cost of %s units and below it\n' "${cost:-unknown}"
+        cat "$work/out" "$work/log"
+    fi
+fi
 printf '(MegalodonVerdictFixtures %d passed %d failed)\n' "$pass" "$fail"
 ((fail == 0))

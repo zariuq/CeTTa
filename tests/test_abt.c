@@ -14,7 +14,7 @@
 #endif
 
 enum {
-    LAWS = 18,
+    LAWS = 19,
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
     MEMORY_USERS = 28,
     /* The mutations change binders, not the use of memory. */
@@ -848,21 +848,21 @@ static void test_named_readback(Arena *arena,
     CHECK(abt_parse(signature, arena, cycle) == NULL,
           "named parsing rejects a cyclic atom graph");
     size_t before = arena->live_bytes;
-    CHECK(abt_parse_or_scoped(signature, arena, plain) == plain &&
+    CHECK(abt_parse_or_scoped(signature, arena, plain, NULL) == plain &&
           arena->live_bytes == before,
           "matching plain data allocates no new syntax in the caller arena");
-    CHECK(abt_parse_or_scoped(signature, arena, nested) == nested &&
+    CHECK(abt_parse_or_scoped(signature, arena, nested, NULL) == nested &&
           arena->live_bytes == before,
           "matching a canonical nested binder retains the same term");
-    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, nested_syntax), nested),
+    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, nested_syntax, NULL), nested),
           "matching named syntax opens the binder before the scope fallback");
     Atom *hidden = node2(arena, "Pair", x, simple_syntax);
-    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, hidden),
+    CHECK(abt_alpha_eq(abt_parse_or_scoped(signature, arena, hidden, NULL),
                        node2(arena, "Pair", x, simple)),
           "matching resolves notation below an ordinary constructor");
-    CHECK(!abt_parse_or_scoped(signature, arena, node1(arena, "Body", var(arena, 0))),
+    CHECK(!abt_parse_or_scoped(signature, arena, node1(arena, "Body", var(arena, 0)), NULL),
           "matching rejects a free index in an ordinary constructor");
-    CHECK(!abt_parse_or_scoped(signature, arena, cycle),
+    CHECK(!abt_parse_or_scoped(signature, arena, cycle, NULL),
           "matching rejects cycles under either reading");
 }
 
@@ -920,8 +920,8 @@ static void test_scope_dependencies(Arena *arena, const AbtSignature *signature)
     Atom *y = atom_symbol(arena, "y"), *loose = var(arena, 1);
     Atom *term = node2(arena, "Lam", y, loose);
     CHECK(!abt_scope_check(signature, 0u, term) && abt_scope_check(&other, 0u, term) &&
-          !abt_parse_or_scoped(signature, arena, term) &&
-          abt_parse_or_scoped(&other, arena, term) == term &&
+          !abt_parse_or_scoped(signature, arena, term, NULL) &&
+          abt_parse_or_scoped(&other, arena, term, NULL) == term &&
           !abt_scope_check(signature, 0u, term),
           "one term asked below two signatures");
     abt_signature_free(&other);
@@ -935,7 +935,7 @@ static void test_scope_dependencies(Arena *arena, const AbtSignature *signature)
         bool scoped = parts[i % 3u] != loose;
         right = right && (!before || reused == before) &&
             abt_scope_check(signature, 0u, reused) == scoped &&
-            (abt_parse_or_scoped(signature, arena, reused) == reused) == scoped &&
+            (abt_parse_or_scoped(signature, arena, reused, NULL) == reused) == scoped &&
             (abt_shift(signature, arena, 1, 0u, reused) == reused) == scoped;
         before = reused;
         arena_reset(arena, mark);
@@ -1025,7 +1025,7 @@ static void test_shared_terms(Arena *arena, const AbtSignature *signature) {
     CHECK(abt_alpha_eq(closed, twin), "equality of terms with 2^64 paths");
     Atom *printed = abt_print(signature, arena, closed);
     CHECK(printed && abt_alpha_eq(abt_parse(signature, arena, printed), closed) &&
-          abt_alpha_eq(abt_parse_or_scoped(signature, arena, printed), closed),
+          abt_alpha_eq(abt_parse_or_scoped(signature, arena, printed, NULL), closed),
           "a term with 2^64 paths is printed and parsed");
     CHECK(abt_alpha_eq(closed, abt_subst(signature, arena, 0u, x,
               abt_bind(signature, arena, x, abt_shift(signature, arena, 1, 0u, closed)))),
@@ -1298,6 +1298,7 @@ static const char *const LAW_NAMES[LAWS] = {
     "substitution undoes binding",
     "a term mentions a binder exactly when one occurs in it",
     "a demanded term is asked for once, and only when its place is used",
+    "a reading that remembers terms is the reading that does not",
 };
 static unsigned long law_cases[LAWS], law_broken[LAWS];
 
@@ -1324,6 +1325,38 @@ static Atom *give(void *raw) {
     Demanded *demanded = raw;
     demanded->asked++;
     return demanded->term;
+}
+
+/* The terms that a scan has reported as closed and without notation. */
+typedef struct { Atom *term[256]; unsigned count; } ReadTerms;
+
+static bool read_before(void *context, const Atom *term) {
+    const ReadTerms *read = context;
+    for (unsigned i = 0u; i < read->count; i++)
+        if (read->term[i] == term) return true;
+    return false;
+}
+
+static void note_read(void *context, const Atom *term) {
+    ReadTerms *read = context;
+    if (read->count < sizeof(read->term) / sizeof(*read->term)) read->term[read->count++] = (Atom *)term;
+}
+
+/* t, and terms made from it and u, outside and below a binder, all read twice with one memory. Each remembered term
+ * reads as itself. */
+static bool same_with_memory(const AbtSignature *signature, Arena *arena, Atom *t, Atom *u) {
+    Atom *terms[] = {t, node2(arena, "Pair", u, t), node2(arena, "Lam", t, u), node2(arena, "Lam", u, t)};
+    ReadTerms read = {.count = 0u};
+    const AbtScopeMemo memo = {read_before, note_read, &read};
+    for (unsigned i = 0u; i < 2u * sizeof(terms) / sizeof(*terms); i++) {
+        Atom *term = terms[i / 2u];
+        Atom *plain = abt_parse_or_scoped(signature, arena, term, NULL);
+        Atom *again = abt_parse_or_scoped(signature, arena, term, &memo);
+        if (plain ? !again || !abt_alpha_eq(plain, again) : again != NULL) return false;
+    }
+    for (unsigned i = 0u; i < read.count; i++)
+        if (abt_parse_or_scoped(signature, arena, read.term[i], NULL) != read.term[i]) return false;
+    return true;
 }
 
 /* Every law at a canonical term t, with u and the name x as further operands. */
@@ -1407,7 +1440,8 @@ static void check_laws(Arena *arena, const AbtSignature *signature, Atom *t, Ato
     Atom *printed = abt_print(signature, arena, t);
     Atom *alone = named_form(arena, t, NULL, 0u);
     law(9u, alone ? same_form(named_form(arena, printed, NULL, 0u), alone) : !printed, t);
-    law(11u, abt_parse_or_scoped(signature, arena, t) == (alone ? t : NULL), t);
+    law(11u, abt_parse_or_scoped(signature, arena, t, NULL) == (alone ? t : NULL), t);
+    law(18u, same_with_memory(signature, arena, t, u), t);
 
     Atom *v = raised;
     law(13u, abt_alpha_eq(
@@ -1423,7 +1457,8 @@ static void check_laws(Arena *arena, const AbtSignature *signature, Atom *t, Ato
 static void check_notation(Arena *arena, const AbtSignature *signature, Atom *s) {
     Atom *form = named_form(arena, s, NULL, 0u);
     law(10u, same_form(named_form(arena, abt_parse(signature, arena, s), NULL, 0u), form), s);
-    law(11u, same_form(named_form(arena, abt_parse_or_scoped(signature, arena, s), NULL, 0u), form), s);
+    law(11u, same_form(named_form(arena, abt_parse_or_scoped(signature, arena, s, NULL), NULL, 0u), form), s);
+    law(18u, same_with_memory(signature, arena, s, s), s);
     check_mention(atom_symbol(arena, "idx"), atom_symbol(arena, "ABTBind"), s);
 }
 
@@ -2021,7 +2056,7 @@ static Atom *memory_user(const MemoryUse *use, unsigned user, Arena *arena) {
     case 5u: return abt_bind(&use->indexed, arena, use->name, use->open);
     case 6u: return abt_print(&use->indexed, arena, use->closed);
     case 7u: return abt_parse(&use->indexed, arena, use->notation);
-    case 8u: return abt_parse_or_scoped(&use->indexed, arena, use->notation);
+    case 8u: return abt_parse_or_scoped(&use->indexed, arena, use->notation, NULL);
     case 9u: return abt_scope_check(&use->indexed, 0u, use->closed) ? use->yes : NULL;
     case 10u: return abt_alpha_eq(use->open, use->copy) ? use->yes : NULL;
     case 11u: return abt_free_names(&use->named, arena, use->theorem);

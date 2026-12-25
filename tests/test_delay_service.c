@@ -190,6 +190,164 @@ static void repeated_watches(Arena *arena) {
     }
 }
 
+/* The goals that wait, as text: a payload such as g7.2 is the second one of
+ * the seventh goal, and its variables follow. */
+typedef struct { char text[4096]; size_t len; uint32_t shift; } Waiting;
+static bool write_goal(void *context, const CettaDelayGoal *goal) {
+    Waiting *w = context;
+    int n = snprintf(w->text + w->len, sizeof(w->text) - w->len, "%s(",
+                     symbol_bytes(g_symbols, atom_symbol_current_id(goal->goal)));
+    for (uint32_t i = 0u; i < goal->var_len; i++)
+        n += snprintf(w->text + w->len + n, sizeof(w->text) - w->len - n, "%u,",
+                      (unsigned)(goal->vars[i].base - w->shift));
+    w->len += n;
+    return true;
+}
+typedef struct { uint32_t mark; Waiting all; } State;
+typedef struct {
+    Waiting *seen, *chosen;
+    uint32_t count, index, last;
+    bool ordered;
+} Versions;
+/* Some goals stay, some go, and others go from a later version on. */
+static bool stays(uint32_t index, uint32_t first) {
+    return index % 3u == 0u || (index % 3u == 1u && first <= index % 7u);
+}
+static bool see_version(void *context, uint32_t index, const CettaDelayGoal *goal,
+                        uint32_t first, uint32_t last) {
+    Versions *v = context;
+    v->ordered = v->ordered && first <= last && last < v->count &&
+                 (index != v->index ? index > v->index || v->index == UINT32_MAX
+                                    : first == v->last + 1u);
+    v->index = index;
+    v->last = last;
+    for (uint32_t i = first; i <= last && i < v->count; i++) {
+        write_goal(&v->seen[i], goal);
+        if (stays(index, first))
+            write_goal(&v->chosen[i], goal);
+    }
+    return true;
+}
+static bool choose_version(void *context, uint32_t index, CettaDelayGoal *goal, uint32_t first,
+                           uint32_t last) {
+    (void)last;
+    for (uint32_t i = 0u; i < goal->var_len; i++)
+        goal->vars[i].base += *(const uint32_t *)context;
+    return stays(index, first);
+}
+static uint32_t below(uint32_t *seed, uint32_t n) {
+    *seed = *seed * 1103515245u + 12345u;
+    return (*seed >> 16) % n;
+}
+static void projected_histories(Arena *arena) {
+    enum { STATES = 40, NAMES = 6 };
+    State *states = malloc(sizeof(*states) * STATES);
+    Waiting *seen = malloc(sizeof(*seen) * STATES), *chosen = malloc(sizeof(*chosen) * STATES);
+    CHECK(states && seen && chosen, "allocate the recorded states");
+    uint32_t compared = 0u, shorter = 0u;
+    for (uint32_t run = 1u; states && seen && chosen && run <= 3000u; run++) {
+        uint32_t seed = run, mark = 0u, count = 0u, goals = 0u, texts = 0u;
+        CettaDelayService *s = cetta_delay_service_new();
+        CHECK(s != NULL, "allocate a service");
+        if (!s) break;
+        uint32_t steps = 1u + below(&seed, 60u);
+        for (uint32_t step = 0u; step <= steps; step++) {
+            VarId var = var_id_from_base(1u + below(&seed, NAMES));
+            const CettaDelayGoal *on[64];
+            uint32_t n = cetta_delay_goals_on(s, var, on, 64u);
+            char name[32];
+            bool ok = true;
+            mark += below(&seed, 3u) != 0u;
+            switch (step == steps ? 9u : below(&seed, 9u)) {
+            case 0u: case 1u: case 2u: {
+                VarId vars[4];
+                uint32_t len = 1u + below(&seed, 4u);
+                for (uint32_t i = 0u; i < len; i++)
+                    vars[i] = var_id_from_base(1u + below(&seed, NAMES));
+                snprintf(name, sizeof(name), "g%u.%u", (unsigned)++goals, (unsigned)++texts);
+                ok = cetta_delay_suspend(s, mark, CETTA_DELAY_CLIENT_PROLOG,
+                                         goal_named(arena, name), vars, len, false);
+                break;
+            }
+            case 3u: case 4u:
+                if (n) {
+                    const CettaDelayGoal *goal = on[below(&seed, n)];
+                    snprintf(name, sizeof(name), "g%d.%u",
+                             atoi(symbol_bytes(g_symbols, atom_symbol_current_id(goal->goal)) + 1),
+                             (unsigned)++texts);
+                    ok = cetta_delay_revise(s, mark, var, goal,
+                                            below(&seed, 4u) ? goal_named(arena, name) : NULL);
+                }
+                break;
+            case 5u: ok = cetta_delay_unwatch(s, mark, var); break;
+            case 6u:
+                ok = cetta_delay_bound(s, mark, var);
+                while (take_name(s, mark))
+                    ;
+                break;
+            case 7u:
+                if (count) {
+                    uint32_t to = below(&seed, count);
+                    mark = states[to].mark + 1u;
+                    cetta_delay_rollback(s, mark);
+                    count = to + 1u;
+                }
+                break;
+            default:
+                if (!count && step < steps)
+                    cetta_delay_commit(s);
+                break;
+            }
+            CHECK(ok, "change a history");
+            if (count < STATES && (step == steps || below(&seed, 3u) == 0u)) {
+                /* A state has all changes of its mark. */
+                State *now = &states[count++];
+                *now = (State){.mark = mark++};
+                CHECK(cetta_delay_visit_live(s, write_goal, &now->all), "read a state");
+            }
+        }
+        if (states[count - 1u].mark + 1u != mark) {
+            /* No room was left for the last state. */
+            cetta_delay_service_free(s);
+            continue;
+        }
+        compared++;
+        uint32_t marks[STATES], shift = 1000u;
+        for (uint32_t i = 0u; i < count; i++) {
+            marks[i] = states[i].mark;
+            seen[i].text[0] = chosen[i].text[0] = 0;
+            seen[i].len = seen[i].shift = chosen[i].len = chosen[i].shift = 0u;
+        }
+        Versions v = {seen, chosen, count, UINT32_MAX, 0u, true};
+        CHECK(cetta_delay_visit_versions(s, marks, count, see_version, &v) && v.ordered,
+              "visit the versions of each goal in order");
+        for (uint32_t i = 0u; i < count; i++)
+            CHECK(!strcmp(seen[i].text, states[i].all.text), "the versions are what each state saw");
+        CettaDelayService *out =
+            cetta_delay_service_project(s, marks, count, choose_version, &shift);
+        CHECK(out != NULL, "project a history");
+        for (uint32_t i = count; out && i-- > 0u;) {
+            Waiting now = {.shift = shift};
+            cetta_delay_rollback(out, i + 1u);
+            CHECK(cetta_delay_visit_live(out, write_goal, &now), "read a projected state");
+            CHECK(!strcmp(now.text, chosen[i].text),
+                  "a projected state has the chosen versions, renamed");
+            shorter += chosen[i].len < seen[i].len;
+        }
+        cetta_delay_service_free(out);
+        cetta_delay_service_free(s);
+        if (failures) {
+            fprintf(stderr, "in history %u\n", (unsigned)run);
+            break;
+        }
+    }
+    CHECK(failures || compared > 2000u, "most histories are compared to the end");
+    CHECK(failures || shorter > 2000u, "many projections leave something out");
+    free(states);
+    free(seen);
+    free(chosen);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -373,6 +531,7 @@ int main(void) {
 
     revised_watches(&arena);
     repeated_watches(&arena);
+    projected_histories(&arena);
     arena_free(&arena);
     g_symbols = NULL;
     symbol_table_free(&symbols);

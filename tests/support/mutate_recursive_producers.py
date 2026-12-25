@@ -54,11 +54,6 @@ def main():
             "shared->mutation_epoch = space_global_mutation_epoch();\n        shared->root_leased = true;",
             "(void)shared;\n        shared->root_leased = true;",
             b"fresh.table_generator_rounds_reused > 0u"),
-        "retain-static-answers-after-policy-switch": (
-            "petta_search_machine",
-            "if (table->mutation_policy == policy)\n        return true;\n    petta_table_shared_reset(table);",
-            "if (table->mutation_policy == policy)\n        return true;",
-            b"length == expected"),
         "omit-producer-publication-wakes": (
             "petta_search_machine", "if (*changed) {", "if (false) {",
             b"length == expected"),

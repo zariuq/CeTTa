@@ -84,7 +84,7 @@ def main():
             run = subprocess.run([str(binary), '--lang', language, '--profile', 'extended',
                                   '--fuel', '1000000', '-e', source],
                                  cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
-            actual = run.stdout.splitlines()[-len(cases):]
+            actual = run.stdout.splitlines()[1:]
             if run.returncode or run.stderr or actual != [truth] * len(cases):
                 raise AssertionError((language, ordinary, run.returncode, run.stdout, run.stderr))
             count += len(cases)

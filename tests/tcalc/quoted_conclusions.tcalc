@@ -1,0 +1,19 @@
+; The conclusion of an inference can name its judgment in quotes, as a premise and a question can. The two judgments have
+; the same answers.
+(mode plain (in $n) (out $m))
+(infer PlainZero --- (plain ("z") ("one")))
+(infer PlainNext (plain $n $m) --- (plain ("s" $n) ("t" $m)))
+(mode quoted (in $n) (out $m))
+(infer QuotedZero --- ("quoted" ("z") ("one")))
+(infer QuotedNext ("quoted" $n $m) --- ("quoted" ("s" $n) ("t" $m)))
+(query plain ("s" ("s" ("z"))))
+(query quoted ("s" ("s" ("z"))))
+(query plain ("s" ("y")))
+(query quoted ("s" ("y")))
+; It can have the name of a computation.
+(mode prove (in $x $y))
+(infer Prove --- ("prove" ("a") ("b")))
+(mode = (in $x $y))
+(infer Equal ("prove" $x $y) --- ("=" $y $x))
+(query ("=" ("b") ("a")))
+(query ("=" ("a") ("b")))

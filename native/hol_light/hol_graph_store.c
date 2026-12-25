@@ -1,8 +1,8 @@
-/* Addressed observations over a single live HOLLightKernel.module instance.
+/* Addressed observations over a single live HOL Light kernel.
    Syntax addresses identify interned objects. Each inference allocates an
    occurrence, even when two calls produce the same interned theorem. */
 #include "hol_graph_store.h"
-#include "hol_compiled_kernel.h"
+#include "hol_internal.h"
 #include "hol_physical.h"
 #include "u64_index.h"
 #include <stdlib.h>
@@ -25,7 +25,7 @@ struct HolGraphStore {
     CettaU64Index syntax;
     GraphEntry *entries;
     size_t used, capacity;
-    uint64_t theorems, syntax_count;
+    uint64_t theorems, steps, syntax_count;
     uint64_t physical_commits[3], physical_declines[3];
     uint32_t *registers, *frame;
     size_t nregisters, register_cap, frame_arity, frame_len, frame_cap;
@@ -97,7 +97,7 @@ static void replace_env(HolGraphStore *g, HolRef env) {
 HolGraphStore *hol_graph_store_new(HolAxiomPolicy policy) {
     HolGraphStore *g=calloc(1,sizeof *g);
     if (!g) return NULL;
-    g->kernel=hk_kernel_new_mode(NULL,RC_KERNEL_COMPILED);
+    g->kernel=hol_kernel_new(NULL);
     if (g->kernel) g->kernel->mam.term_hash_scope=CETTA_MAM_HC_ALWAYS;
     HolRef env=0;
     if (!g->kernel || hol_env_bare(g->kernel,&g->env)!=HOL_OK ||
@@ -170,6 +170,7 @@ static HolStatus issue(HolGraphStore *g, HolGraphRule rule, const uint32_t *ids,
     }
     HolKernel *k=g->kernel;
     HolRef out=0;
+    ++g->steps;
     if (rule==HGR_ASSUME || rule==HGR_EQ_MP || rule==HGR_TRANS) {
         size_t index=rule==HGR_ASSUME ? 0 : rule==HGR_EQ_MP ? 1 : 2;
         Publication publication={g,issued,r};
@@ -394,6 +395,7 @@ static HolStatus declare_one(HolGraphStore *g, HolGraphOp op, const char *name,
             memcpy(record.grant_name,name,len);
         }
         HolRef operand=g->entries[ids[0]].ref;
+        ++g->steps;
         st=ax ? hol_new_axiom(k,g->env,operand,&env,&thm) : hol_new_basic_definition(k,g->env,operand,&env,&thm);
         if (st==HOL_OK) r->words[0]=commit(g,record,thm);
         else { free(record.ports); free(record.grant_name); }
@@ -412,6 +414,7 @@ HolStatus hol_graph_store_typedef(HolGraphStore *g, const char *type, const char
     if ((st=prepare(&a,"TYPEDEF_ABS",&witness,1))!=HOL_OK) return st;
     if ((st=prepare(&b,"TYPEDEF_REP",&witness,1))!=HOL_OK) { free(a.ports); return st; }
     HolRef env=0,left=0,right=0;
+    ++g->steps;
     st=hol_new_basic_type_definition(g->kernel,g->env,type,abs,rep,g->entries[witness].ref,&env,&left,&right);
     if (st!=HOL_OK) { free(a.ports); free(b.ports); return st; }
     r->words[0]=commit(g,a,left); r->words[1]=commit(g,b,right);
@@ -488,7 +491,7 @@ HolStatus hol_graph_store_call(HolGraphStore *g, HolGraphOp op, const char *name
         HolStatus st=words(r,3);
         if (st==HOL_OK) {
             r->words[0]=g->theorems;
-            r->words[1]=hol_ck_stats_for_kernel(k).rule_apps;
+            r->words[1]=g->steps;
             r->words[2]=g->syntax_count;
         }
         return st;

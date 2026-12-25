@@ -1,0 +1,62 @@
+; `colour` ends with its first answer, and so do the judgments below it. If there can be another answer, a premise that
+; needs it is undecided, and so is the absence of what rests on it. If there cannot, both are decided. No question here has
+; an unknown, and no premise needs more than matching.
+(budget 100000)
+(native-binder lam)
+(mode colour (in $where) (out $what) (first))
+(family colour colour)
+(mode any (in) (out $what))
+(infer any-red --- (any red))
+(infer any-blue --- (any blue))
+; the other answer comes from the same inference
+(infer same (any $what) --- (colour same $what))
+; from the next inference
+(infer next-red --- (colour next red))
+(infer next-blue --- (colour next blue))
+; from an inference before it, whose premise has left another answer out
+(infer before-blue (colour next blue) --- (colour before blue))
+(infer before-red --- (colour before red))
+; from an assumption, beside another one or beside an inference
+(infer below-red --- (colour below red))
+; there is no other one
+(infer alone --- (colour alone red))
+
+(mode needs (in $where $what))
+(infer needs (colour $where $what) --- (needs $where $what))
+(mode lacks (in $where $what))
+(infer lacks (absent (needs $where $what)) --- (lacks $where $what))
+(mode lacks-colour (in $where $what))
+(infer lacks-colour (absent (colour $where $what)) --- (lacks-colour $where $what))
+(query needs same red)
+(query needs same blue)
+(query lacks same blue)
+(query lacks-colour same blue)
+(query needs next red)
+(query needs next blue)
+(query lacks next red)
+(query lacks next blue)
+(query lacks-colour next red)
+(query lacks-colour next blue)
+(query needs before red)
+(query needs before blue)
+(query lacks before blue)
+(query lacks-colour before blue)
+(query needs alone blue)
+(query lacks alone blue)
+(query lacks-colour alone blue)
+
+(mode assumed (in $where $what))
+(infer assumed (with (colour here red) (with (colour here blue) (needs $where $what))) --- (assumed $where $what))
+(infer beside (with (colour below blue) (needs $where $what)) --- (assumed $where $what))
+(query assumed here red)
+(query assumed here blue)
+(query assumed below blue)
+(query assumed below red)
+(query assumed below green)
+
+; an absence is not decided by a judgment that rests on it, also where the two questions are different ones
+(mode odd (in $n))
+(infer odd (absent (odd $n)) --- (odd (s $n)))
+(query odd z)
+(query odd (s z))
+(query odd (s (s z)))

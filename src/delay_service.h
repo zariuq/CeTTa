@@ -185,6 +185,30 @@ void cetta_delay_commit(CettaDelayService *service);
  * longer be undone. */
 void cetta_delay_rebase(CettaDelayService *service, const uint32_t *kept,
                         uint32_t kept_len);
+/* The states at MARKS, which do not descend, are numbered from 0 on, and the
+ * last one has every change so far. A goal can be another VERSION in a later
+ * state, with another payload or fewer variables. Visit each version that
+ * some state sees suspended, with the first and the last such state: the
+ * goals in the order in which they were suspended, INDEX telling them apart,
+ * and the versions of one goal in the order of the states. */
+typedef bool (*CettaDelayVersionVisit)(void *context, uint32_t index, const CettaDelayGoal *goal,
+                                       uint32_t first, uint32_t last);
+bool cetta_delay_visit_versions(const CettaDelayService *service, const uint32_t *marks,
+                                uint32_t count, CettaDelayVersionVisit visit, void *context);
+/* A new service that has the same goals in each of these states, in the same
+ * order. The number of a state is now its mark, and what no state sees is not
+ * there. CHOOSE is asked in the order of the visit above. It can give VERSION
+ * another payload and other names for its variables, which it owns. Without
+ * its approval this version is left out, and it must approve no later one of
+ * the same goal. NULL when memory ran out, when a client keeps goals of its
+ * own here, or while a goal is queued, which must be in none of the states. */
+typedef bool (*CettaDelayVersionChoice)(void *context, uint32_t index, CettaDelayGoal *version,
+                                        uint32_t first, uint32_t last);
+CettaDelayService *cetta_delay_service_project(const CettaDelayService *service,
+                                               const uint32_t *marks, uint32_t count,
+                                               CettaDelayVersionChoice choose, void *context);
+/* The memory in use. */
+size_t cetta_delay_service_bytes(const CettaDelayService *service);
 /* Visit every goal still to run, suspended or woken and not yet taken: the
  * variables they read must keep their bindings. */
 bool cetta_delay_visit_live(const CettaDelayService *service,

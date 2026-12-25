@@ -520,39 +520,38 @@ static bool relational_open_parts(
     size_t pattern_count, CettaRelationalAdmission admission,
     const bool *ground_only, size_t *budget, const RelationalOpenTuples *open);
 
-/* The rows a factor reads, in row order.  A pattern headed by a symbol meets
- * only the rows the space's head index gives for its head and length, where
- * the index serves the rows read as they stand: no row is removed by mark,
- * and the rows read are the space's own, no fact a relation keeps.  Any
- * other pattern reads every row below `rows`. */
+/* The tuples a factor reads, in occurrence order.  A pattern headed by a
+ * symbol meets only those the space's head index gives for its head and
+ * length, where the index serves the tuples read as they stand: none is
+ * removed by mark, and they are the space's own, no fact a relation keeps.
+ * Any other pattern reads every tuple below `count`. */
 typedef struct {
     CettaSpaceHeadCursor cursor;
     bool indexed;
-    CettaIndex next, rows;
-} RelationalRowSource;
+    CettaIndex next, count;
+} RelationalTupleSource;
 
-static void relational_rows_open(Space *space, const Atom *pattern,
-                                 CettaIndex rows, RelationalRowSource *source) {
-    *source = (RelationalRowSource){.rows = rows};
-    if (pattern->expr.len >= 2u && pattern->expr.elems[0]->kind == ATOM_SYMBOL &&
+static void relational_tuples_open(Space *space, const Atom *pattern,
+                                   CettaIndex count, RelationalTupleSource *source) {
+    *source = (RelationalTupleSource){.count = count};
+    if (pattern->expr.len && pattern->expr.elems[0]->kind == ATOM_SYMBOL &&
         space->native.marked == 0u && space->native.start == 0u &&
-        rows == space->native.len)
+        count == space->native.len)
         source->indexed = space_head_index_open_key(
-            space, atom_symbol_current_id(pattern->expr.elems[0]),
-            pattern->expr.len, &source->cursor);
+            space, atom_symbol_current_id(pattern->expr.elems[0]), pattern->expr.len, &source->cursor);
 }
 
-static bool relational_rows_next(RelationalRowSource *source, CettaIndex *row) {
+static bool relational_tuples_next(RelationalTupleSource *source, CettaIndex *index) {
     if (source->indexed)
-        return space_head_index_next(&source->cursor, source->rows, NULL, 0u, row);
-    if (source->next >= source->rows)
+        return space_head_index_next(&source->cursor, source->count, NULL, 0u, index);
+    if (source->next >= source->count)
         return false;
-    *row = source->next++;
+    *index = source->next++;
     return true;
 }
 
-/* Keep ROW as a candidate of a single-pattern enumeration. */
-static bool relational_candidate_push(CettaRelationalPlan *plan, CettaIndex row,
+/* Keep the tuple at INDEX as a candidate of a single-pattern enumeration. */
+static bool relational_candidate_push(CettaRelationalPlan *plan, CettaIndex index,
                                       CettaCount *capacity) {
     if (plan->scan_candidate_count == *capacity) {
         CettaCount next = *capacity ? *capacity * 2u : 16u;
@@ -565,7 +564,7 @@ static bool relational_candidate_push(CettaRelationalPlan *plan, CettaIndex row,
         plan->scan_candidates = grown;
         *capacity = next;
     }
-    plan->scan_candidates[plan->scan_candidate_count++] = row;
+    plan->scan_candidates[plan->scan_candidate_count++] = index;
     return true;
 }
 
@@ -734,18 +733,21 @@ static bool relational_plan_prepare_with(
                 term_universe_lookup_atom_id(space->native.universe, pattern->expr.elems[c]);
         }
         const TermUniverse *universe = space->native.universe;
-        RelationalRowSource source;
-        relational_rows_open(space, pattern, tuple_count, &source);
-        /* A single-pattern enumeration matches its rows again when it runs:
-         * it keeps those the index gave, which no later row joins, since
+        RelationalTupleSource source;
+        relational_tuples_open(space, pattern, tuple_count, &source);
+        /* A single-pattern enumeration matches its tuples again when it runs:
+         * it keeps those the index gave, which no later tuple joins, since
          * removals wait for the run's end and additions come after. */
         bool keep_candidates = plan->tuples_unsorted && source.indexed;
         CettaCount candidate_capacity = 0u;
         CettaIndex tuple_index;
-        while (ready && relational_rows_next(&source, &tuple_index)) {
+        while (ready && relational_tuples_next(&source, &tuple_index)) {
             plan->info.scanned_tuples++;
-            if (keep_candidates)
-                ready = relational_candidate_push(plan, tuple_index, &candidate_capacity);
+            if (keep_candidates &&
+                !relational_candidate_push(plan, tuple_index, &candidate_capacity)) {
+                ready = false;
+                break;
+            }
             AtomId id = space_get_atom_id_at64(space, tuple_index);
             /* The tuple's record header, read once: nothing below changes the
              * universe. */
@@ -849,7 +851,8 @@ static bool relational_plan_prepare_with(
                                                     sizeof(*positions));
             plan->scan_constants = relational_array((size_t)pattern->expr.len,
                                                     sizeof(*constants));
-            ready = plan->scan_positions && plan->scan_constants;
+            ready = plan->scan_positions && plan->scan_constants &&
+                (!keep_candidates || plan->scan_candidates);
             for (CettaExprIndex c = 0u; ready && c < pattern->expr.len; c++) {
                 plan->scan_positions[c] = positions[c];
                 plan->scan_constants[c] = constants[c];

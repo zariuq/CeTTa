@@ -368,6 +368,14 @@ def check_schematic_judgments(binary):
     assert ask(same, claim)[-1].startswith("(conditional-proof undecided ")
     assert ask(same, f'(read-proof {claim[:-1]} {evidence}))')[-1].startswith("(conditional-proof undecided ")
 
+    # Among the elements of a collection it can become the unit, and the collection is then its other element.
+    collected = guarded + '(result-sort "Par" "T")\n(collection "Par" bag (rest (HashBag "T")) (sort "T") flatten (unit ("A")))\n'
+    for element, verdict in (("$x", "undecided"), ('("G" ("A"))', "proved")):
+        beside = collected.replace('(apart $x ("A"))', f'(apart ("Par" {element} ("G" ("G" ("A")))) ("G" ("G" ("A"))))')
+        assert beside != collected
+        result = ask(beside, claim)[-1]
+        assert result.startswith(f"(conditional-proof {verdict} "), (element, result)
+
 
 def check_schematic_freshness(binary, work, lib):
     from guest_derivations import execute

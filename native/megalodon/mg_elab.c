@@ -28,17 +28,20 @@
  */
 
 __attribute__((noreturn)) void mge_raise_kind(MgElab *e, int kind) {
-    /* once the theorem's budget ran out, a failure is not a verdict */
-    if (e->budget.stop == MG_EXHAUSTED && kind != RAISE_FATAL)
-        kind = RAISE_EXHAUSTED;
+    /* once the theorem's budget ran out, or the caller gave the run up, a
+     * failure is not a verdict */
+    if (e->budget.stop != MG_OK && kind != RAISE_FATAL && kind != RAISE_UNDECIDED)
+        kind = e->budget.stop == MG_EXHAUSTED ? RAISE_EXHAUSTED : RAISE_UNDECIDED;
     longjmp(*e->fail, kind);
 }
 
-__attribute__((noreturn)) void mge_nomem(MgElab *e) {
+__attribute__((noreturn)) void mge_undecided(MgElab *e, const char *what) {
     mg_buf_reset(&e->msg);
-    mg_buf_puts(&e->msg, "Out of memory");
-    mge_raise_kind(e, RAISE_FAILURE);
+    mg_buf_puts(&e->msg, what);
+    mge_raise_kind(e, RAISE_UNDECIDED);
 }
+
+__attribute__((noreturn)) void mge_nomem(MgElab *e) { mge_undecided(e, "out of memory"); }
 
 __attribute__((noreturn, format(printf, 2, 3)))
 void mge_fail(MgElab *e, const char *fmt, ...) {
@@ -237,7 +240,7 @@ MgTm *mge_tm_tap(MgElab *e, MgTm *f, MgTp *a) { return mge_ck(e, mg_tm_tap(e->s,
 
 uint32_t mge_name_id(MgElab *e, const char *text) {
     uint32_t id = mg_name_intern(e->s, text, strlen(text));
-    if (id == UINT32_MAX)
+    if (!id && *text)
         mge_nomem(e);
     return id;
 }
@@ -383,12 +386,17 @@ static int64_t int_of_string(MgElab *e, const char *digits) {
 
 /* ── messages ─────────────────────────────────────────────────────────── */
 
+const char *mge_text(MgElab *e) {
+    const char *text = mg_buf_text(&e->text);
+    if (e->text.failed)
+        mge_nomem(e);
+    return mge_intern(e, text);
+}
+
 const char *mge_tp_str(MgElab *e, const MgTp *a) {
-    MgBuf b = {0};
-    mg_front_tp_str(&b, a);
-    const char *text = mge_intern(e, mg_buf_text(&b));
-    mg_buf_free(&b);
-    return text;
+    mg_buf_reset(&e->text);
+    mg_front_tp_str(&e->text, a);
+    return mge_text(e);
 }
 
 /* ── the atree view of read terms ─────────────────────────────────────── */
@@ -2004,6 +2012,21 @@ void mge_check_init(MgElab *e, MgCheck *c) {
     mg_check_init(c, (MgEnv){e->t, e->t->rev}, &e->budget, NULL);
 }
 
+/* What a stopped check of the kernel's raises: only a refusal is a failure of the document. */
+static int raise_of(MgStatus status, int refused) {
+    if (status == MG_EXHAUSTED)
+        return RAISE_EXHAUSTED;
+    return mg_status_undecided(status) ? RAISE_UNDECIDED : refused;
+}
+
+__attribute__((noreturn)) void mge_check_stopped(MgElab *e, const char *what, const MgCheck *c) {
+    /* the store answers NULL without a status when it has no memory */
+    MgStatus status = c->status == MG_OK ? MG_NOMEM : c->status;
+    mg_buf_reset(&e->msg);
+    mg_buf_printf(&e->msg, "%s: %s", what, c->reason ? c->reason : mg_status_name(status));
+    mge_raise_kind(e, raise_of(status, RAISE_FAILURE));
+}
+
 /* syntax.ml ptm_lam_id (lam) / ptm_all_id: the identity name id. */
 static uint32_t identity(MgElab *e, MgTm *m, uint32_t levels, bool lam) {
     MgTm *k = mge_kernel_tm(e, m, levels);
@@ -2012,9 +2035,8 @@ static uint32_t identity(MgElab *e, MgTm *m, uint32_t levels, bool lam) {
     MgCheck c;
     mge_check_init(e, &c);
     MgHash h;
-    MgStatus st = mg_hash_identity(&c, k, levels, lam, &h);
-    if (st != MG_OK)
-        mge_fail(e, "identity: %s", c.reason ? c.reason : mg_status_name(st));
+    if (mg_hash_identity(&c, k, levels, lam, &h) != MG_OK)
+        mge_check_stopped(e, "identity", &c);
     char hex[65];
     mg_hash_hex(&h, hex);
     return mge_name_id(e, hex);
@@ -2097,7 +2119,7 @@ MgTm *mge_beta_eta_norm(MgElab *e, MgTm *m) {
     mge_check_init(e, &c);
     MgTm *n = mg_tm_nf(&c, m);
     if (!n)
-        mge_fail(e, "normalization: %s", c.reason ? c.reason : mg_status_name(c.status));
+        mge_check_stopped(e, "normalization", &c);
     return n;
 }
 
@@ -2150,10 +2172,10 @@ static void set_pure(MgElab *e, uint32_t h, const MgHash *pure) {
 
 /* ── kernel admission ─────────────────────────────────────────────────── */
 
-__attribute__((noreturn)) void mge_kernel_refused(MgElab *e) {
+__attribute__((noreturn)) void mge_kernel_stopped(MgElab *e) {
     mg_buf_reset(&e->msg);
     mg_buf_puts(&e->msg, e->report.message);
-    mge_raise_kind(e, RAISE_KERNEL);
+    mge_raise_kind(e, raise_of(e->report.status, RAISE_KERNEL));
 }
 
 MgTp *mge_poly_type(MgElab *e, MgTp *a, uint32_t levels) {
@@ -2206,8 +2228,11 @@ static void add_sigdelta(MgElab *e, uint32_t h, uint32_t levels, MgTm *m) {
 /* ── rows ─────────────────────────────────────────────────────────────── */
 
 void mge_row_out(MgElab *e) {
-    if (e->rows && !e->row.failed)
+    if (e->rows) {
+        if (e->row.failed)
+            mge_nomem(e);
         fwrite(e->row.data, 1u, e->row.len, e->rows);
+    }
     mg_buf_reset(&e->row);
 }
 
@@ -2416,7 +2441,7 @@ static void eval_param(MgElab *e, const MgSourceItem *it) {
         mge_row_out(e);
         if (e->admission &&
             !mg_admit_prim(e->admission, x, mge_name_text(e, xhv), xj, mge_poly_type(e, agtp, 0u), (uint64_t)e->lineno))
-            mge_kernel_refused(e);
+            mge_kernel_stopped(e);
         if (strcmp(x, "Empty") == 0)
             e->set0 = xhv;
         add_sigdelta(e, xhv, 0u, mge_tm_prim(e, xj));
@@ -2463,7 +2488,7 @@ static void eval_param(MgElab *e, const MgSourceItem *it) {
     mge_row_out(e);
     if (e->admission &&
         !mg_admit_param(e->admission, x, mge_name_text(e, xhv), i, mge_poly_type(e, agtp, i), (uint64_t)e->lineno))
-        mge_kernel_refused(e);
+        mge_kernel_stopped(e);
     mge_megaauto_item(e, xhv, false);
     if (e->theory == MG_PROFILE_EGAL &&
         strcmp(mge_name_text(e, xhv), "7a7fd30507c2156eeace3d2784ada104fee81316a9d6f02db384ad7f0a180e26") == 0)
@@ -2520,7 +2545,7 @@ static void eval_def(MgElab *e, const MgSourceItem *it) {
     if (e->admission &&
         !mg_admit_def(e->admission, x, mge_name_text(e, xhv), i, mge_poly_type(e, bgtp, i),
                       mge_poly_term(e, bgtm, i, true), (uint64_t)e->lineno))
-        mge_kernel_refused(e);
+        mge_kernel_stopped(e);
     if (i == 0u) {
         MgHash pure;
         pfg_objid(e, bgtm, bgtp, &pure);
@@ -2578,7 +2603,7 @@ static void eval_axiom(MgElab *e, const MgSourceItem *it) {
     if (e->admission &&
         !mg_admit_axiom(e->admission, x, mge_name_text(e, ahv), i, mge_poly_term(e, agtm, i, false),
                         (uint64_t)e->lineno))
-        mge_kernel_refused(e);
+        mge_kernel_stopped(e);
     add_sigdelta(e, ahv, i, agtm);
     mge_map_set(e, &e->sigknh, K(x), ahv);
     mge_activate_special_knowns(e, ahv);
@@ -2621,7 +2646,7 @@ static void eval_theorem(MgElab *e, const MgSourceItem *it) {
     if (e->admission &&
         !mg_admit_theorem(e->admission, x, mge_name_text(e, ahv), i, mge_poly_term(e, agtm, i, false),
                           (uint64_t)e->lineno))
-        mge_kernel_refused(e);
+        mge_kernel_stopped(e);
     e->proving = true;
     e->thm_name = x;
     e->thm_levels = i;
@@ -3058,6 +3083,10 @@ MgElab *mg_elab_new(const MgElabOptions *options) {
     }
     e->s = &e->t->store;
     mg_budget_init(&e->budget, 0);
+    if (options) {
+        e->budget.interrupted = options->interrupted;
+        e->budget.interrupt_context = options->interrupt_context;
+    }
     uint32_t *refs[] = {&e->setIn, &e->setSubeq, &e->setPow, &e->setimplop, &e->setlam, &e->replop,
                         &e->sepop, &e->replsepop, &e->ifop, &e->ifopset, &e->setenumadj, &e->nat0,
                         &e->natS, &e->seqcons, &e->set0,
@@ -3094,11 +3123,12 @@ MgElab *mg_elab_new(const MgElabOptions *options) {
         e->aby_max_steps = options->aby_max_steps;
         e->aby_max_depth = options->aby_max_depth;
         e->conv_memory_off = options->reference_conversion;
-        if (options->kernel_mode == MG_KERNEL_TCALC_BINDER ||
-            options->kernel_mode == MG_KERNEL_PAPER)
-            e->t->kernel_mode = options->kernel_mode;
     }
     return e;
+}
+
+bool mg_elab_interrupted(const MgElab *e) {
+    return e->budget.interrupted && e->budget.interrupted(e->budget.interrupt_context);
 }
 
 void mg_elab_aby_counts(const MgElab *e, uint64_t *tried, uint64_t *proved) {
@@ -3139,6 +3169,7 @@ void mg_elab_free(MgElab *e) {
     mg_buf_free(&e->err);
     mg_buf_free(&e->msg);
     mg_buf_free(&e->row);
+    mg_buf_free(&e->text);
     chunks_free(&e->perm);
     chunks_free(&e->tmp);
     mg_theory_release(e->t);
@@ -3175,42 +3206,47 @@ static void item_body(MgElab *e, void *ctx) {
         eval_docitem(e, item);
 }
 
+/* Writes to e->err what the raise KIND says of the item, and answers as
+ * mg_elab_item does.  A refusal is one only with its reason: when memory runs
+ * out for the text, the item is not decided. */
+static int raised(MgElab *e, int kind) {
+    int answer = -2;
+    mg_buf_reset(&e->err);
+    if (kind == RAISE_NOT_FOUND) {
+        mg_buf_puts(&e->err, "Fatal error: exception Not_found");
+    } else if (kind == RAISE_NEGDB) {
+        mg_buf_puts(&e->err, "Fatal error: exception Syntax.NegDB");
+    } else {
+        const char *what = mg_buf_text(&e->msg);
+        if (kind == RAISE_FATAL) {
+            mg_buf_puts(&e->err, what);
+        } else if (kind == RAISE_KERNEL) {
+            mg_buf_printf(&e->err, "Kernel refused at line %d: %s", e->lineno, what);
+            answer = -3;
+        } else if (kind == RAISE_UNDECIDED) {
+            mg_buf_printf(&e->err, "Not decided at line %d: %s", e->lineno, what);
+            answer = -4;
+        } else {
+            mg_buf_printf(&e->err, "Failure at line %d char %d: %s", e->lineno, e->charno, what);
+            answer = -1;
+        }
+        e->err.failed = e->err.failed || e->msg.failed;
+    }
+    mg_buf_text(&e->err);
+    return e->err.failed ? -4 : answer;
+}
+
 int mg_elab_item(MgElab *e, const MgSourceItem *item) {
     e->lineno = item->end_line;
     e->charno = item->end_char;
     mge_conv_forget(e);
     int k = mge_try_run(e, item_body, (void *)item);
     chunks_free(&e->tmp);
-    if (k == 0)
-        return 0;
-    mg_buf_reset(&e->err);
-    if (k == RAISE_NOT_FOUND) {
-        mg_buf_puts(&e->err, "Fatal error: exception Not_found");
-        mg_buf_text(&e->err);
-        return -2;
-    }
-    if (k == RAISE_FATAL) {
-        mg_buf_puts(&e->err, mg_buf_text(&e->msg));
-        mg_buf_text(&e->err);
-        return -2;
-    }
-    if (k == RAISE_NEGDB) {
-        mg_buf_puts(&e->err, "Fatal error: exception Syntax.NegDB");
-        mg_buf_text(&e->err);
-        return -2;
-    }
-    if (k == RAISE_KERNEL) {
-        mg_buf_printf(&e->err, "Kernel refused at line %d: %s", e->lineno, mg_buf_text(&e->msg));
-        mg_buf_text(&e->err);
-        return -3;
-    }
-    mg_buf_printf(&e->err, "Failure at line %d char %d: %s", e->lineno, e->charno, mg_buf_text(&e->msg));
-    mg_buf_text(&e->err);
-    return -1;
+    return k == 0 ? 0 : raised(e, k);
 }
 
 const char *mg_elab_error(const MgElab *e) {
-    return e->err.data ? e->err.data : "";
+    return e->err.failed ? "out of memory" : e->err.data ? e->err.data : "";
 }
 
 uint64_t mg_elab_unchecked_tactics(const MgElab *e) { return e->unchecked; }

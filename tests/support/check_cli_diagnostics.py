@@ -4,6 +4,8 @@ import errno
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -52,7 +54,24 @@ def main():
         assert result.returncode != 0 and "before-error" in result.stdout, result
         assert "line 3, column 1" in result.stderr, result
         checks += 1
-    print(f"CliDiagnostics {checks} controls pass; file origins, reader positions, option errors and inert data")
+        # The small numbers are answers of the languages and the checkers. A
+        # memory fault is none of them: the process ends as its signal does.
+        endless = "!(println! started)\n(= (count $n) (count (+ $n 1)))\n!(count 0)"
+        for language in ("petta", "he"):
+            running = subprocess.Popen([str(binary), "--lang", language, "-e", endless], cwd=directory,
+                                       env=environment, text=True, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE)
+            try:
+                assert select.select([running.stdout], [], [], 30)[0], "no output"
+                assert running.stdout.readline() == "started\n"
+                running.send_signal(signal.SIGSEGV)
+                _, error = running.communicate(timeout=30)
+            finally:
+                running.kill()
+            assert running.returncode in (-signal.SIGSEGV, 128 + signal.SIGSEGV), running.returncode
+            assert "memory fault" in error, error
+            checks += 1
+    print(f"CliDiagnostics {checks} controls pass; file origins, reader positions, option errors, inert data and memory faults")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+; The field of "least" is a function of functions, as in functions_of_functions, but only a congruence says so.
+(native-binder lam)
+(result-sort "z" "N")
+(result-sort "least" "N")
+(congruence "least" 0 (Arrow (Arrow "N" "N") "N"))
+(object-signature)
+(mode at (in 0) (sorts "N"))
+(infer At (($m "N")) --- (at $m))
+(derive (at ("z")))

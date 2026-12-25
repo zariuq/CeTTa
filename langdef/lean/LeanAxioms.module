@@ -1,0 +1,71 @@
+import "LeanLiterals.module" as lean
+
+-- The three axioms of Lean's library.  Each is a policy, under which a declaration may assume this
+-- one and nothing else:
+--
+--   Propext   two propositions that follow from each other are equal;
+--   Choose    from a type that has an element, one element can be chosen;
+--   Sound     the classes of a and b are equal whenever R a b holds.
+--
+-- What counts is what the declaration says and what the types say that it mentions, not how they
+-- are called.  The equality is the one that quotients ask for.
+Module LeanAxioms {
+  Theory Axioms() {
+    lean.Lean438()
+    Terms {
+      Propext . |- "Propext" : Policy;
+      Choose . |- "Choose" : Policy;
+      Sound . |- "Sound" : Policy;
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      level ::= _ ≈ _;
+
+      -- (P Q : Prop) -> Iff P Q -> P = Q.  The only constructor of Iff P Q is
+      -- (P -> Q) -> (Q -> P) -> Iff P Q.
+      EqualPropositions . i:Head, w:Eta, D:Elimination, s:Recursion, e:Head, E:Elimination, r:Recursion |
+        says(i, (Inductive "lean:zero" D s
+          (Parameter "lean:sort"("lean:zero") ^P.(Parameter "lean:sort"("lean:zero") ^Q.
+            (Former "lean:sort"("lean:zero") ^J.(Where (Structure w (Constructor
+              "lean:pi"("lean:pi"(P, ^p.Q), ^f."lean:pi"("lean:pi"(Q, ^q.P), ^g.J))
+              (Complete (Done)))))))))),
+        says(e, (Inductive "lean:zero" E r
+          (Parameter "lean:sort"("lean:succ"("lean:zero")) ^A.(Parameter A ^a.
+            (Former "lean:pi"(A, ^b."lean:sort"("lean:zero")) ^J.
+              (Where (Constructor "lean:app"(J, a) (Complete (Done)))))))))
+        |- admitted((Propext),
+             (Says "lean:pi"("lean:sort"("lean:zero"), ^P."lean:pi"("lean:sort"("lean:zero"), ^Q.
+                     "lean:pi"("lean:app"("lean:app"((Const (Member i (First))), P), Q), ^h.
+                       "lean:app"("lean:app"("lean:app"((Const (Member e (First))),
+                         "lean:sort"("lean:zero")), P), Q))))
+               (Assumed)));
+
+      -- (A : Sort u) -> Nonempty A -> A.  The only constructor of Nonempty A is A -> Nonempty A.
+      Choice . n:Head, u:Level, E:Elimination, r:Recursion |
+        says(n, (Inductive "lean:zero" E r
+          (Parameter («lean:sort» u) ^A.
+            (Former "lean:sort"("lean:zero") ^J.(Where (Constructor "lean:pi"(A, ^a.J) (Complete (Done))))))))
+        |- admitted((Choose),
+             (Says "lean:pi"("lean:sort"(u), ^A.
+                     "lean:pi"("lean:app"((Const (Member n (First))), A), ^h.A))
+               (Assumed)));
+
+      -- (A : Sort u) -> (R : A -> A -> Prop) -> (a b : A) -> R a b -> the classes are equal
+      EqualClasses . q:Head, e:Head, u:Level |
+        says(q, (Quotient e u))
+        |- admitted((Sound),
+             (Says "lean:pi"("lean:sort"(u), ^A.
+                   "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:sort"("lean:zero"))), ^R.
+                     "lean:pi"(A, ^a."lean:pi"(A, ^b."lean:pi"("lean:app"("lean:app"(R, a), b), ^h.
+                       "lean:app"("lean:app"("lean:app"(
+                         (Const (Member (AtLevel e "lean:max"("lean:succ"("lean:zero"), u)) (First))),
+                         "lean:app"("lean:app"((Const (Member q (First))), A), R)),
+                         "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member q (First)) (First))),
+                           A), R), a)),
+                         "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member q (First)) (First))),
+                           A), R), b)))))))
+               (Assumed)));
+    }
+  }
+  theory Axioms()
+}

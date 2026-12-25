@@ -46,11 +46,11 @@ MODEL = set(EXACT_ARITY) | {'+', '-', '*', '%', '<', '<=', '>', '>=', '==', 'and
 # What the driver needs of the world outside, and the only functions that use it.
 OUTSIDE = {
     'json:parse': {'check:decoded'},            # the data of a line
-    'str:is-all-in': {'check:numeral'},         # a numeral is a text of digits
+    'str:is-all-in': {'check:numeral', 'check:safe-text'},  # digits for numerals, printable ASCII fast path for verdicts
     'str:string->number': {'check:numeral'},    # and its value
     'str:codepoint-values': {'check:code-points'},  # the characters of a string
     'fs:read-lines': {'check:file'},            # all lines of a file, or why it cannot be read
-    'catch': {'witness:next', 'check:main'},    # a line that is no expression; a fault that ends the run
+    'catch': {'witness:next', 'check:main', 'check:safe-text'},    # a line that is no expression, malformed UTF-8, or a fault that ends the run
     'println!': {'check:say'},                  # the verdict
     'system:exit': {'check:say'},               # and the status
 }

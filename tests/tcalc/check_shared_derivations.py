@@ -11,6 +11,113 @@ from guest_derivations import (
 )
 
 
+APART = """(mode apart (in $x $y))
+(infer apart (check (/= $x $y)) --- (apart $x $y))
+"""
+
+# The proof of `all` has a judgment for each member of a set, that of `some` the place of one member of a bag.
+MEMBERS = """(step one)
+(native-binder lam)
+(result-sort "Red" "Item")
+(result-sort "Blue" "Item")
+(result-sort "Done" "Item")
+(result-sort "Items" "Members")
+(result-sort "All" "Item")
+(congruence "All" 0 "Members")
+(result-sort "Some" "Item")
+(congruence "Some" 0 (HashBag "Item"))
+(collection "Items" set (rest (HashSet "Item")) (sort "Members"))
+(rewrite "All" (at "Item" ("All" ("Items" (@rest $items))) ~> ("Done")
+  (when (each (HashSet "Item") $items (x. (relation "ok" (sorts "Item") x))))))
+(rewrite "Some" (at "Item" ("Some" $items) ~> $item (when (relation "in" (sorts (HashBag "Item") "Item") $items $item))))
+(object-signature)
+(mode ok (in 0) (out) (sorts "Item"))
+(mode all (in) (out) (sorts))
+(mode some (in) (out) (sorts))
+(collection-members "in" (sorts (HashBag "Item") "Item"))
+(infer Red --- (ok ("Red")))
+(infer Blue --- (ok ("Blue")))
+"""
+
+# A step to a set, a judgment about it, and one that claims that the set is not the set of the same members.
+STEP = """(step one)
+(native-binder lam)
+(result-sort "a" "T")
+(result-sort "b" "T")
+(result-sort "go" "S")
+(result-sort "box" "S")
+(congruence "box" 0 (HashSet "T"))
+(rewrite "Go" (at "S" ("go") ~> ("box" ((HashSet "T") ("b") ("a")))))
+(object-signature)
+(mode reaches (in 0 1) (out) (sorts "S" "S"))
+(mode other (in) (out) (sorts))
+(infer reaches (($x "S") ($y "S")) (prove "S" $x ~> $y) --- (reaches $x $y))
+(infer other (($y "S")) (prove "S" ("go") ~> $y) (check (/= $y ("box" ((HashSet "T") ("a") ("b"))))) --- (other))
+"""
+
+# Premises that read a set from the store, or a member from a set, and one that puts a set together.
+READS = """(native-binder lam)
+(signature (carrier set set))
+(kept (set b a))
+(mode has (in $x))
+(infer has (read (kept (set b $x))) --- (has $x))
+(mode is (in $x))
+(infer is (read (kept $x)) --- (is $x))
+(mode among (in $x $y))
+(infer among (read (set b $x) :in $y :carrier set) --- (among $x $y))
+(mode adds (in $x $y))
+(infer adds (= $y (set b $x)) --- (adds $x $y))
+"""
+
+# A rule whose premise is a judgment about a set.
+RELATION = """(step one)
+(native-binder lam)
+(result-sort "a" "T")
+(result-sort "b" "T")
+(result-sort "c" "T")
+(result-sort "ask" "S")
+(congruence "ask" 0 "T")
+(result-sort "done" "S")
+(object-signature)
+(mode ok (in 0) (out) (sorts (HashSet "T")))
+(mode reaches (in 0 1) (out) (sorts "S" "S"))
+(infer reaches (prove "S" $x ~> $y) --- (reaches $x $y))
+(infer known (($x (HashSet "T"))) --- (ok $x))
+(rewrite "Ask" (at "S" ("ask" $x) ~> ("done") (when (relation ok (sorts (HashSet "T")) ((HashSet "T") $x ("b"))))))
+"""
+
+# A bag that is flattened and has a unit. What an inference says about the parts of
+# a bag is read from the bag as it is written, not from its value.
+GROUPS = """(step one)
+(native-binder lam)
+(result-sort "A" "T")
+(result-sort "B" "T")
+(result-sort "Unit" "T")
+(result-sort "Items" "T")
+(collection "Items" bag (rest (HashBag "T")) (sort "T") flatten (unit ("Unit")))
+(object-signature)
+(mode ok (in 0) (out) (sorts "T"))
+(infer OkB --- (ok ("B")))
+(infer OkUnit --- (ok ("Unit")))
+(infer OkPair (($x "T") ($y "T")) (ok $x) (ok $y) --- (ok ("Items" $x $y)))
+"""
+
+# The premise of `ok` is about its unknown alone, the conclusion applies it.
+FORMS = """(native-binder lam)
+(result-sort Arrow "Sort")
+(congruence Arrow 0 "Sort")
+(congruence Arrow 1 "Sort")
+(result-sort "T" "Sort")
+(telescope "g" (result (Arrow "T" "T")))
+(telescope "h" (result (Arrow "T" "T")))
+(telescope "all" (Pi (Arrow "T" "T") (f. (result "T"))))
+(object-signature)
+(mode short (in 0) (out) (sorts (Arrow "T" "T")))
+(mode ok (in 0) (out) (sorts "T"))
+(infer short --- (short ("g")))
+(infer ok (($f (Arrow "T" "T"))) (short $f) --- (ok ("all" (x. (@apply $f x)))))
+"""
+
 PAIR = """(store set)
 (native-binder lam)
 (mode pair (in $u $v) (out $r))
@@ -242,6 +349,140 @@ def main():
         run(tag, f"{PAIR}(read-judgment {forged})", malformed=True)
     unused = shared.replace(") (inference", ' (app "Unused")) (inference', 1)
     run("unused", f"{PAIR}(read-judgment {unused})", malformed=True)
+
+    # A term of a derivation is a value. Two orders of the members of a set or
+    # a bag are one value, so that nothing derives that they differ.
+    for left, right, status in [
+        ("set a b", "set b a", "invalid"), ("set b a", "set c b", "checked"),
+        ("bag a b a", "bag b a a", "invalid"), ("bag b a", "bag b a a", "checked"),
+        ("pair a b", "pair b a", "checked"), ("pair a b", "pair a b", "invalid"),
+    ]:
+        terms, _, app = proof_table()
+        sides = [side.split() for side in (left, right)]
+        members = {name: app(name) for name in sorted({name for side in sides for name in side[1:]})}
+        given = app("arguments", *(app(head, *map(members.get, names)) for head, *names in sides))
+        table, returned = " ".join(terms), app("arguments")
+        for label, listed, sequent in [
+            ("plain", "", f"(arguments ({left}) ({right})) (arguments)"),
+            ("shared", f'(terms {table} (app "arguments")) ', f"{given} {returned}"),
+        ]:
+            step = f"(inference (sequent 0 {sequent} (context)) 0 (fresh 0 0) (parents) (reads) (members))"
+            read(f"apart-{left}-{right}-{label}".replace(" ", "-"), APART, f"(derivation {listed}{step})", status)
+
+    # The claim of a proof stays as it is written, whatever order its members
+    # have. A judgment for another member, or another place, proves nothing.
+    for first, second in (("Red", "Blue"), ("Blue", "Red")):
+        theory = f"""{MEMBERS}
+(infer all (prove "Item" ("All" ("Items" ("{first}") ("{second}"))) ~> ("Done")) --- (all))
+(infer some (prove "Item" ("Some" ((HashBag "Item") ("{first}") ("{second}") ("{first}"))) ~> ("{second}")) --- (some))
+"""
+        for goal, cited, other in [
+            ("all", r"\(judgment 1\) \(judgment 2\)", lambda found: "(judgment 2) (judgment 1)"),
+            ("some", r"\(member-proof (\d)\)", lambda found: f"(member-proof {(int(found[1]) + 1) % 3})"),
+        ]:
+            for table in (False, True):
+                label = f"{goal}-{first}-{'shared' if table else 'plain'}"
+                receipt = derive(label, theory, f"({goal})", table)
+                read(label + "-read", theory, receipt)
+                wrong, changed = re.subn(cited, other, receipt)
+                assert changed == 1, (label, receipt)
+                read(label + "-wrong", theory, wrong, "invalid")
+
+    # A computed step is cited for the values of its terms. Its own claim can
+    # write the members of a set in any order, and no order of them makes the
+    # set another one.
+    def box(names):
+        return '("box" ((HashSet "T")' + "".join(f' ("{name}")' for name in names) + "))"
+
+    def step(claimed):
+        claim = f'"S" ("go") ~> {box(claimed)}'
+        return f"(arguments {claim}) (arguments)", f'(prove {claim} (witness (rewrite "Go" (at) {box(claimed)})))'
+
+    fields = "(fresh 0 0) (parents 1) (reads) (members)"
+    for claimed in ("ab", "ba"):
+        sequent, proof = step(claimed)
+        first = f"(computed (sequent 2 {sequent} (context)) 2 {proof})"
+        for stated, status in (("ab", "checked"), ("ba", "checked"), ("aab", "checked"), ("a", "invalid")):
+            goal = f'(sequent 0 (arguments ("go") {box(stated)}) (arguments) (context))'
+            read(f"step-{claimed}-{stated}", STEP, f"(derivation {first} (inference {goal} 0 {fields}))", status)
+        for rule in ("1", *(f'(instance 1 ("y" {box(order)}))' for order in ("ab", "ba", "bab"))):
+            last = f"(inference (sequent 1 (arguments) (arguments) (context)) {rule} {fields})"
+            trace = run(f"step-{claimed}-other", f"{STEP}(read-judgment (derivation {first} {last}))")
+            assert trace.startswith("(judgment-proof ") and "checked" not in trace, (claimed, rule, trace)
+
+    for stated, status in (("ab", "checked"), ("a", "invalid")):
+        terms, add, app = proof_table()
+        sort, go, item, box_name = add('"S"'), app("@tuple", add('"go"')), app("HashSet", add('"T"')), add('"box"')
+        member = {name: app("@tuple", add(f'"{name}"')) for name in "ab"}
+        written, value = (app("@tuple", box_name, app("@tuple", item, *map(member.get, order))) for order in ("ba", stated))
+        given, goal, none = app("arguments", sort, go, app("~>"), written), app("arguments", go, value), app("arguments")
+        read(f"step-table-{stated}", STEP, f"(derivation (terms {' '.join(terms)}) "
+             f"(computed (sequent 2 {given} {none} (context)) 2 {step('ba')[1]}) "
+             f"(inference (sequent 0 {goal} {none} (context)) 0 {fields}))", status)
+
+    # What a premise reads is a value too, however the derivation writes it. The place
+    # of a member that is read counts the members of the value.
+    for label, judgment, given, read_at, status in (
+        ("has", 0, "a", "(reads 1) (members)", "checked"),
+        ("has-other", 0, "c", "(reads 1) (members)", "invalid"),
+        ("is", 1, "(set a b)", "(reads 1) (members)", "checked"),
+        ("is-again", 1, "(set b a b)", "(reads 1) (members)", "checked"),
+        ("is-other", 1, "(set b c)", "(reads 1) (members)", "invalid"),
+        ("among", 2, "a (set c (set a b))", "(reads) (members 1)", "checked"),
+        ("among-first", 2, "a (set (set b a) c)", "(reads) (members 1)", "checked"),
+        ("among-place", 2, "a (set (set b a) c)", "(reads) (members 0)", "invalid"),
+        ("among-other", 2, "a (set c (set b c))", "(reads) (members 1)", "invalid"),
+        ("adds", 3, "a (set a b)", "(reads) (members)", "checked"),
+        ("adds-turned", 3, "a (set b a)", "(reads) (members)", "checked"),
+        ("adds-other", 3, "a (set b c)", "(reads) (members)", "invalid"),
+    ):
+        read(f"value-{label}", READS, f"(derivation (inference (sequent {judgment} (arguments {given}) (arguments) (context)) "
+             f"{judgment} (fresh 0 0) (parents) {read_at}))", status)
+    for members, status in (("ab", "checked"), ("ba", "checked"), ("bab", "checked"), ("b", "invalid"), ("abc", "invalid")):
+        fact = '((HashSet "T")' + "".join(f' ("{name}")' for name in members) + ")"
+        claim = '"S" ("ask" ("a")) ~> ("done")'
+        read(f"relation-{members}", RELATION, f"(derivation (inference (sequent 0 (arguments {fact}) (arguments) (context)) 1 "
+             f"(fresh 0 0) (parents) (reads) (members)) (computed (sequent 2 (arguments {claim}) (arguments) (context)) 2 "
+             f'(prove {claim} (witness (rewrite "Ask" (at) ("done") (premises (judgment 1))))) (parents 1)) '
+             f'(inference (sequent 1 (arguments ("ask" ("a")) ("done")) (arguments) (context)) 0 (fresh 0 0) (parents 2) (reads) (members)))',
+             status)
+
+    # An inference that tells ("g") from (x. (@apply ("g") x)) says which one it is about. The step
+    # is open where it does not say it, and wrong where it names another function.
+    fact = f'(inference (sequent 0 (arguments ("g")) (arguments) (context)) 0 {fields.replace("(parents 1)", "(parents)")})'
+    for label, named, body, status in (
+        ("named", '(instance 1 ("f" ("g")))', "g", "checked"),
+        ("unnamed", "1", "g", "undecided"),
+        ("longer", '(instance 1 ("f" (x. (@apply ("g") x))))', "g", "invalid"),
+        ("other", '(instance 1 ("f" ("g")))', "h", "invalid"),
+    ):
+        claim = f'(sequent 1 (arguments ("all" (x. (@apply ("{body}") x)))) (arguments) (context))'
+        read(f"function-{label}", FORMS, f"(derivation {fact} (inference {claim} {named} {fields}))", status)
+
+    # ("Items" ("B") ("Unit")) is ("B"), and its own proof has a parent for each of the
+    # two parts. ("A") has no proof, whatever stands beside it.
+    def ok(term, rule, *parents):
+        return (f"(inference (sequent 0 (arguments {term}) (arguments) (context)) {rule} "
+                f"(fresh 0 0) (parents {' '.join(map(str, parents))}) (reads) (members))")
+
+    parts = f"{ok('("B")', 0)} {ok('("Unit")', 1)}"
+    for label, term, parents, status in (
+        ("unit", '("Items" ("B") ("Unit"))', (1, 2), "checked"),
+        ("order", '("Items" ("Unit") ("B"))', (2, 1), "checked"),
+        ("parents", '("Items" ("Unit") ("B"))', (1, 2), "invalid"),
+        ("nested", '("Items" ("Items" ("B") ("B")) ("Unit"))', (1, 2), "invalid"),
+        ("other", '("Items" ("A") ("Unit"))', (1, 2), "invalid"),
+    ):
+        read(f"group-{label}", GROUPS, f"(derivation {parts} {ok(term, 2, *parents)})", status)
+    grouped = ok('("Items" ("B") ("Unit"))', 2, 1, 2)
+    for label, term, status in (
+        ("value", '("Items" ("B") ("B"))', "checked"),
+        ("written", '("Items" ("Items" ("B") ("Unit")) ("B"))', "checked"),
+        ("again", '("Items" ("Items" ("B") ("Unit")) ("Items" ("Unit") ("B")))', "checked"),
+        ("more", '("Items" ("Items" ("B") ("B")) ("B"))', "invalid"),
+    ):
+        last = ok(term, 2, 3, 1)
+        read(f"group-of-groups-{label}", GROUPS, f"(derivation {parts} {grouped} {last})", status)
 
     scoped = derive("dependent", SCOPE, "(packed)")
     assert "(parents 1 2 1)" in scoped and "(binding " in scoped

@@ -1127,8 +1127,9 @@ static bool native_dialect_reduce_he_call(void *raw, Space *space, Arena *arena,
             .supplied = {.atoms = call->expr.elems + 1u,
                          .count = call->expr.len - 1u},
         };
+        bool declined = false;
         if (petta_eval_machine_apply_ready_values(&owner->context,space,arena,
-                &invocation,environment,values,end)) return true;
+                &invocation,environment,values,end,&declined)) return true;
         /* Open or non-scalar ready values keep the host's own interpretation
          * and refusal behavior. The full host service returns completed
          * values, including delimited data; only the direct primitive above

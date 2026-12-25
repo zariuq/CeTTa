@@ -5,6 +5,7 @@
 #include "lang.h"
 
 #include "match_decision.h"
+#include "prepared_pure_native.h"
 #include "space.h"
 
 /*
@@ -213,6 +214,28 @@ bool cetta_prepared_pure_value_signature(
  * range Atom answers (a callee of that syntax). */
 bool cetta_prepared_pure_head_takes_values(Space *space, SymbolId head,
                                            CettaExprLen arity);
+/* The functions a call of HE names in its text at parameters the callee
+ * applies: functions->id[i] is the symbol written as argument i where some
+ * equation of `head` applies that parameter, or passes it to one that does,
+ * and an application of the symbol may be more than data.  False where there
+ * is none, and in every other dialect: PeTTa decides `($f $x)` as it compiles
+ * the clause, before a call supplies `$f`. */
+bool cetta_prepared_pure_function_arguments(
+    Space *space, SymbolId head, Atom *const *arguments, CettaExprLen arity,
+    PpnSymbols *functions);
+/* The right side `rhs` of an equation as HE answers a call with those
+ * functions: each at every place of its parameter.  An equation the call
+ * cannot match (one parameter twice, two functions) gives `rhs` itself; NULL
+ * where the storage for it is refused. */
+Atom *cetta_prepared_pure_equation_instance(
+    Arena *arena, const Atom *lhs, Atom *rhs, const PpnSymbols *functions);
+/* Whether HE's (let PATTERN PRODUCER ..) gives a variable to a function
+ * written there, and the let's scope with FUNCTION in VARIABLE's place, as HE
+ * goes on with it. */
+bool cetta_prepared_pure_let_names_function(
+    Space *space, const Atom *pattern, const Atom *producer);
+Atom *cetta_prepared_pure_let_instance(
+    Arena *arena, Atom *variable, Atom *function, Atom *scope);
 /* Authored dialect restrictions are shared by source admission, lowering
  * and execution. Unscoped intrinsics retain their existing policy. */
 bool cetta_prepared_pure_intrinsic_scope_supported(SymbolId head, CettaExprLen arity);

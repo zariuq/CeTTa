@@ -124,6 +124,9 @@ typedef struct {
 
 typedef struct TcProgram TcProgram;
 
+/* The sorts of declarations, rules and goals are in the form of
+ * tc_sort_form, in which a sort without arguments is its name. */
+
 /* A structural permission to visit a constructor port. UINT32_MAX means
  * any member port of this carrier. Body ports enter an abstraction at
  * that port and carry its binder into the focus. */
@@ -361,6 +364,8 @@ typedef struct {
     TcMatches matches;
     uint64_t budget;        /* units of work: states expanded, bags examined,
                                orders tried; never exceeded                   */
+    uint64_t again;         /* so many of them at most for the second search of
+                               a question that first answers have left open    */
     const uint32_t *region; /* every: the rules it ranges over                 */
     uint32_t regions;       /* 0: every rule of the program                    */
     TcBackend backend;      /* x86-flat: `flat` decides each firing, under step
@@ -620,6 +625,11 @@ TcDecision tc_prove(TcProgram *program, const TcInterpretation *how, TcGoal goal
 TcDecision tc_program_add_collection_law(TcProgram *program, TcCollectionLaw law);
 TcDecision tc_program_add_context_port(TcProgram *program, TcContextPort port);
 TcDecision tc_program_add_constructor(TcProgram *program, TcConstructor constructor);
+/* One that the program does not declare yet, or DECLINED. Terms that were
+ * formed without it stay formed, and what is remembered of them stays. */
+TcDecision tc_program_extend(TcProgram *program, TcConstructor constructor);
+/* Take the last constructor back. */
+void tc_program_withdraw(TcProgram *program);
 TcDecision tc_program_add_relation_table(TcProgram *program, TcTerm table);
 TcDecision tc_program_check_relation_tables(TcProgram *program);
 TcDecision tc_program_check_value_laws(const TcProgram *program);

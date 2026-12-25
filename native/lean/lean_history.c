@@ -4,6 +4,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lean_kernel.h"
 #include "string_ops.h"
+#include "unicode_category15.h"
+#include "utf8.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -13,33 +15,64 @@ static const char *lean_decl_kind(LeanDeclKind kind) {
     return (unsigned)kind < sizeof(names)/sizeof(*names) ? names[kind] : "const";
 }
 
-/* Preserve the distinction between string and numeric components, and
- * between a dotted name and a single component containing a dot. */
-static bool component(const LeanKernel *k, LeanTerm x, CettaByteBuffer *out) {
-    LeanTerm value = second(k, x);
-    if (tag(k, x) == L_NUMBER) {
-        char digits[24];
-        int n = snprintf(digits, sizeof digits, "%" PRIu64, (uint64_t)tc_value(k->terms, value));
-        return cetta_byte_buffer_append(out, digits, (size_t)n);
+const char *lean_digits(const LeanKernel *k, LeanTerm number, char small[24], size_t *length) {
+    if (tc_kind(k->terms, number) != TC_INTEGER) return tc_bytes(k->terms, number, length);
+    *length = (size_t)snprintf(small, 24, "%" PRId64, tc_value(k->terms, number));
+    return small;
+}
+
+/* A character that shows as itself: no control or format character, no
+ * unassigned one and no space but U+0020. */
+static bool printable(uint32_t scalar) {
+    size_t low = 0, high = CETTA_UNICODE_CATEGORY15_RUNS;
+    if (scalar < 0x7f) return scalar >= ' ';
+    while (high - low > 1) {
+        size_t middle = low + (high - low) / 2;
+        if (cetta_unicode_category15_starts[middle] <= scalar) low = middle;
+        else high = middle;
     }
+    const char *category = cetta_unicode_category15_names[cetta_unicode_category15_values[low]];
+    return category[0] != 'C' && category[0] != 'Z';
+}
+
+static const char ANONYMOUS[] = "[anonymous]";
+
+/* Two names are never written alike, and what is written can be read again.
+ * A component stands between « and » if it is empty or could be taken for a
+ * number, for several components or for the anonymous name, or if one of its
+ * characters does not show. There a » is written twice, and so is a
+ * backslash, which otherwise begins the code of a character. */
+static bool component(const LeanKernel *k, LeanTerm x, CettaByteBuffer *out) {
+    char digits[24];
     size_t n;
-    const char *s = tc_bytes(k->terms, value, &n);
-    bool numeric = true, quote = !n;
-    for (size_t i = 0; i < n; ++i) {
-        numeric &= s[i] >= '0' && s[i] <= '9';
-        if (s[i] == '.' || (i+1 < n && (!memcmp(s+i, "«", 2) || !memcmp(s+i, "»", 2)))) quote = true;
+    if (tag(k, x) == L_NUMBER) {
+        const char *s = lean_digits(k, second(k, x), digits, &n);
+        return cetta_byte_buffer_append(out, s, n);
+    }
+    const char *s = tc_bytes(k->terms, second(k, x), &n);
+    uint32_t scalar = 0, bytes = 1;
+    bool numeric = true, quote = n == sizeof ANONYMOUS - 1 && !memcmp(s, ANONYMOUS, n);
+    for (size_t i = 0; i < n; i += bytes) {
+        if (!cetta_utf8_decode_one((const uint8_t *)s, n, i, &scalar, &bytes)) return false;
+        numeric = numeric && scalar >= '0' && scalar <= '9';
+        quote = quote || scalar == '.' || scalar == 0xAB || scalar == 0xBB || !printable(scalar);
     }
     if (!quote && !numeric) return cetta_byte_buffer_append(out, s, n);
-    if (!cetta_byte_buffer_append(out, "«", 2)) return false;
-    for (size_t i = 0; i < n; ++i) {
-        if (i+1 < n && !memcmp(s+i, "»", 2) && !cetta_byte_buffer_append(out, "»", 2)) return false;
-        if (!cetta_byte_buffer_append_byte(out, (uint8_t)s[i])) return false;
+    bool ok = cetta_byte_buffer_append(out, "«", 2);
+    for (size_t i = 0; ok && i < n; i += bytes) {
+        ok = cetta_utf8_decode_one((const uint8_t *)s, n, i, &scalar, &bytes);
+        if (ok && !printable(scalar)) {
+            int length = snprintf(digits, sizeof digits, "\\u{%" PRIx32 "}", scalar);
+            ok = cetta_byte_buffer_append(out, digits, (size_t)length);
+        } else ok = ok && ((scalar != 0xBB && scalar != '\\') || cetta_byte_buffer_append(out, s+i, bytes)) &&
+                    cetta_byte_buffer_append(out, s+i, bytes);
     }
-    return cetta_byte_buffer_append(out, "»", 2);
+    return ok && cetta_byte_buffer_append(out, "»", 2);
 }
 
 static char *lean_display_name(const LeanKernel *k, LeanTerm x) {
-    if (!x || x == k->anonymous) return NULL;
+    if (!x) return NULL;
+    if (x == k->anonymous) return strdup(ANONYMOUS);
     size_t n = 0;
     for (LeanTerm it = x; it != k->anonymous; it = first(k, it)) {
         if (tag(k, it) != L_NUMBER && tag(k, it) != L_NAME) return NULL;
@@ -59,24 +92,45 @@ static char *lean_display_name(const LeanKernel *k, LeanTerm x) {
     return result.bytes;
 }
 
+/* What follows a backslash: another one, or the code of a character. */
+static bool escaped(const char **at, CettaByteBuffer *out) {
+    const char *s = *at;
+    uint8_t bytes[4];
+    uint32_t scalar = 0;
+    if (*s == '\\') {
+        *at = s+1;
+        return cetta_byte_buffer_append_byte(out, '\\');
+    }
+    if (strncmp(s, "u{", 2) || s[2] == '}') return false;
+    for (s += 2; *s != '}'; ++s) {
+        int digit = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : -1;
+        if (digit < 0 || scalar > 0x10ffff) return false;
+        scalar = 16*scalar + (uint32_t)digit;
+    }
+    *at = s+1;
+    return cetta_utf8_scalar_valid(scalar) &&
+        cetta_byte_buffer_append(out, (const char *)bytes, cetta_utf8_encode(scalar, bytes));
+}
+
 static LeanTerm dotted(LeanKernel *k, const char *s) {
     LeanTerm name = k->anonymous;
+    if (!strcmp(s, ANONYMOUS)) return name;
     while (*s) {
         const char *begin = s;
         bool quote = !strncmp(s, "«", 2);
         if (quote) {
             CettaByteBuffer part = {0};
-            bool closed = false;
+            bool ok = true, closed = false;
             s += 2;
-            while (*s) {
+            while (ok && *s) {
                 if (!strncmp(s, "»", 2)) {
                     s += 2;
                     if (strncmp(s, "»", 2)) { closed = true; break; }
                 }
-                if (!cetta_byte_buffer_append_byte(&part, (uint8_t)*s++)) {
-                    cetta_byte_buffer_free(&part);
-                    return 0;
-                }
+                if (*s == '\\') {
+                    ++s;
+                    ok = escaped(&s, &part);
+                } else ok = cetta_byte_buffer_append_byte(&part, (uint8_t)*s++);
             }
             if (!closed) { cetta_byte_buffer_free(&part); return 0; }
             name = LEAN_NODE(k, L_NAME, name, tc_string(k->terms, part.bytes ? part.bytes : "", part.len));
@@ -86,14 +140,8 @@ static LeanTerm dotted(LeanKernel *k, const char *s) {
             if (begin == s) return 0;
             size_t n = (size_t)(s-begin);
             if (strspn(begin, "0123456789") == n) {
-                uint64_t x = 0;
                 if (n > 1 && *begin == '0') return 0;
-                for (const char *p = begin; p < s; ++p) {
-                    unsigned j = (unsigned)(*p-'0');
-                    if (x > ((uint64_t)INT64_MAX-j)/10u) return 0;
-                    x = 10*x+j;
-                }
-                name = LEAN_NODE(k, L_NUMBER, name, tc_integer(k->terms, (int64_t)x));
+                name = LEAN_NODE(k, L_NUMBER, name, tc_number(k->terms, begin, n));
             } else name = LEAN_NODE(k, L_NAME, name, tc_string(k->terms, begin, n));
         }
         if (*s && (*s++ != '.' || !*s)) return 0;
@@ -102,7 +150,7 @@ static LeanTerm dotted(LeanKernel *k, const char *s) {
 }
 
 const LeanDecl *lean_history_root(LeanHistory *h, const char *name) {
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     LeanTerm x = name && *name ? dotted(k, name) : h->size ? h->roots[h->size-1] : 0;
     return x ? lean_find(k, x) : NULL;
 }
@@ -264,7 +312,7 @@ bool lean_collect(const LeanKernel *k, LeanReferences *r, LeanTerm x, bool trans
         if (tc_memo_get(&r->seen, e)) continue;
         tc_memo_put(&r->seen, e, 1);
         if (!tc_memo_get(&r->seen, e)) return false;
-        switch (tag(k, e)) {
+        switch (e == k->anonymous ? L_NAME : tag(k, e)) {
         case L_NAME: case L_NUMBER:
             if (transitive) ok = dependencies(k, r, lean_find(k, e));
             break;
@@ -317,10 +365,10 @@ static bool lean_axioms(const LeanKernel *k, const LeanDecl *root, char ***names
     return true;
 }
 
-LeanHistory *lean_history_new(const CettaLeanCliOpts *opts, CettaProofEngines engines, const char **error) {
+LeanHistory *lean_history_new(const CettaLeanCliOpts *opts, const char **error) {
     LeanHistory *h = malloc(sizeof(*h));
-    if (h && lean_history_open(h, opts, engines)) return h;
-    *error = h ? h->kernels[0].reason : "history allocation";
+    if (h && lean_history_open(h, opts)) return h;
+    *error = h ? h->kernel.reason : "history allocation";
     lean_history_free(h);
     return NULL;
 }
@@ -336,29 +384,28 @@ void lean_history_budget(LeanHistory *h, uint64_t budget) {
 }
 
 LeanHistoryInfo lean_history_info(const LeanHistory *h) {
-    const LeanKernel *k = h->kernels;
     return (LeanHistoryInfo){.size=h->size, .added=h->size-h->start, .work=h->total_work,
-        .procedures=k->program.terms ? lean_inference.count : 0, .reason=k->reason, .engine=k->engine};
+        .reason=h->kernel.reason};
 }
 
 char *lean_history_name(const LeanHistory *h, size_t index) {
     LeanTerm x = index < h->size ? h->roots[index] : index == h->size ? h->attempted : 0;
-    return lean_display_name(h->kernels, x);
+    return lean_display_name(&h->kernel, x);
 }
 
 bool lean_history_lookup(LeanHistory *h, const char *root, LeanDeclaration *out) {
     const LeanDecl *d = lean_history_root(h, root);
     if (!d || !out) return d != NULL;
-    if (!lean_decl_hashes(h->kernels, d, &out->type, &out->proof)) return false;
+    if (!lean_decl_hashes(&h->kernel, d, &out->type, &out->proof)) return false;
     out->has_proof = d->value != 0;
     out->kind = lean_decl_kind(d->kind);
-    out->name = lean_display_name(h->kernels, d->name);
+    out->name = lean_display_name(&h->kernel, d->name);
     return out->name != NULL;
 }
 
 bool lean_history_axioms(LeanHistory *h, const char *root, char ***names, size_t *count) {
     const LeanDecl *d = lean_history_root(h, root);
-    return d && lean_axioms(h->kernels, d, names, count);
+    return d && lean_axioms(&h->kernel, d, names, count);
 }
 
 void lean_observation_free(LeanObservation *out) {
@@ -373,7 +420,7 @@ void lean_observation_free(LeanObservation *out) {
  * answer before closing the scope, even on a failed or interrupted load.
  * The work charged to the session includes all attempts. */
 LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObservation *out) {
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     size_t count = k->count, roots = h->size, collect_at = h->collect_at;
     uint8_t quot = k->quot_seen;
     const LeanVersion *version = k->version;
@@ -388,15 +435,12 @@ LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObs
         out->reason = "declaration observations";
     }
     if (!extend) {
-        for (size_t j = 0; j < h->engines; ++j) {
-            LeanKernel *engine = k+j;
-            lean_restore(engine, count, quot);
-            engine->version = version;
-            engine->status = LEAN_ACCEPT;
-            engine->reason = NULL;
-            engine->conflict = 0;
-            engine->checked = engine->line = engine->work = engine->proofs = 0;
-        }
+        lean_restore(k, count, quot);
+        k->version = version;
+        k->status = LEAN_ACCEPT;
+        k->reason = NULL;
+        k->conflict = 0;
+        k->checked = k->line = k->work = k->proofs = 0;
         h->size = h->start = roots;
         h->attempted = 0;
         h->elapsed_ms = 0;
@@ -427,7 +471,7 @@ static void json_name(FILE *f, const LeanKernel *k, LeanTerm x) {
 }
 
 void lean_history_print_stats(FILE *f, const LeanHistory *h) {
-    const LeanKernel *k = h->kernels;
+    const LeanKernel *k = &h->kernel;
     const LeanReadStats *s = &h->stats;
     fprintf(f, "(LeanStats declarations=%zu proofs=%" PRIu64 " work=%" PRIu64 " terms=%zu"
             " peak_terms=%zu collections=%zu max_block_proofs=%" PRIu64 " max_proofs_line=%zu"
@@ -478,7 +522,7 @@ static void comparison_head(FILE *f, LeanKernel *k, LeanTerm x) {
 
 char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, LeanVerdict *status) {
     const char *const names[] = {"accepted", "rejected", "declined", "fault", "resource"};
-    LeanKernel *k = h->kernels;
+    LeanKernel *k = &h->kernel;
     LeanVerdict verdict = last_input ? k->status : LEAN_ACCEPT;
     const char *reason = last_input ? k->reason : NULL;
     uint64_t type = 0, proof = 0;
@@ -501,8 +545,7 @@ char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, Le
     FILE *f = open_memstream(&text, &length);
     if (f) {
         fprintf(f, "{\"verdict\":\"%s\",\"line\":%zu,\"checked\":%zu,\"proofs\":%" PRIu64
-                ",\"checker_backend\":\"%s\",\"reason\":",
-                names[verdict], k->line, k->checked, k->proofs, cetta_proof_engine_name(k->engine));
+                ",\"reason\":", names[verdict], k->line, k->checked, k->proofs);
         json_text(f, reason ? reason : "checked");
         if (last_input && verdict && h->attempted) {
             fputs(",\"attempted\":", f);

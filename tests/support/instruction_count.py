@@ -9,7 +9,8 @@ import sys
 import tempfile
 
 
-def instructions(cetta, text, expected=None, options=("--lang", "petta"), timeout=600):
+def instructions(cetta, text, expected=None, options=("--lang", "petta"), timeout=600,
+                 environment=None):
     """Run TEXT with CETTA and return its user-space instruction count.
 
     The run must exit 0 and, when EXPECTED is given, print exactly those
@@ -22,7 +23,8 @@ def instructions(cetta, text, expected=None, options=("--lang", "petta"), timeou
         result = subprocess.run(
             ["perf", "stat", "-x,", "-e", "instructions:u", "-o", counts, "--",
              cetta, *options, path],
-            capture_output=True, text=True, timeout=timeout)
+            capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, **(environment or {})})
         answers = result.stdout.split()
         if result.returncode != 0 or (expected is not None and answers != expected):
             print(f"FAIL: exit {result.returncode}, answers {answers[:8]} against "

@@ -240,8 +240,10 @@
               ($vpeaks (gslt:peak-cases $terms (gslt:unified-cover-peaks $terms $known $named $rws))))
          (case (gslt:check-forms $policies $lang $cpeaks $vpeaks)
            (((refused-check $why $what) (Checks $cpeaks $vpeaks (check-failed (refused $why $what)) LNil))
-            ((some $program)
-               (let* (($unjoined (gslt:query-answers (tcalc:query $program "budget=50000000" (unjoined $qk $qy $qn0 $qn1))))
+            ; The tests of a rule are MeTTa calls too. A text is data in every dialect.
+            ((some $forms)
+               (let* (($program (gslt:join-lines (gslt:repr-lines (gslt:tuple-list $forms))))
+                      ($unjoined (gslt:query-answers (tcalc:query $program "budget=50000000" (unjoined $qk $qy $qn0 $qn1))))
                       ($steps (gslt:query-answers (tcalc:query $program "budget=50000000" (stepClass $sk $sc $sy))))
                       ($reps (gslt:query-answers (tcalc:query $program "budget=50000000" (repClass $rk $rc)))))
                  (case (Pt $unjoined (Pt $steps $reps))

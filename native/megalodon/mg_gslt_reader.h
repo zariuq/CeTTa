@@ -30,6 +30,7 @@ typedef enum {
     MG_GSLT_READ_MALFORMED = 3,  /* a step answered outside its contract */
     MG_GSLT_READ_NOMEM = 4,      /* out of memory */
     MG_GSLT_READ_IO = 5,         /* input stopped before EOF */
+    MG_GSLT_READ_STOPPED = 6,    /* the callback wanted no more readings */
 } MgGsltReadStatus;
 
 /* Borrow a source through its last item. A committed item no longer
@@ -59,7 +60,8 @@ typedef struct {
 } MgGsltNode;
 void mg_gslt_node(const MgGsltValue *v, MgGsltNode *out);
 const MgGsltValue *mg_gslt_child(const MgGsltValue *v, size_t i);
-typedef void (*MgGsltEmit)(void *ctx, const MgGsltValue *reading);
+/* Takes a reading. False ends the reading there, with MG_GSLT_READ_STOPPED. */
+typedef bool (*MgGsltEmit)(void *ctx, const MgGsltValue *reading);
 
 /* The tokens of BYTES; MG_GSLT_READ_ERROR is lexer.mll's failure, where no
  * rule reads the next lexeme (MG_GSLT_LEXING_FAILURE). */
@@ -70,7 +72,8 @@ MgGsltReadStatus mg_gslt_source_tokens(CettaByteSource, MgGsltEmit, void *);
 /* The items of SOURCE's current input to its end, each handed to EMIT
  * (NULL: read through) as the presentations build it.  On
  * MG_GSLT_READ_ERROR, mg_source_error has Megalodon's message; the other
- * failures have a message there too. */
+ * failures have a message there too.  After MG_GSLT_READ_STOPPED the next
+ * reading begins behind the last item that EMIT took. */
 MgGsltReadStatus mg_source_read_items(MgSource *source, MgGsltEmit emit, void *ctx);
 
 /* The reading work of this thread so far: the rules of the presentations

@@ -7,6 +7,7 @@
 #   make test-megalodon-sanitized   kernel units under ASan/UBSan, with
 #                                   allocation-failure injection
 #   make test-megalodon-tsan        the concurrency contract under TSan
+#   make test-megalodon-exhaustion  checks that run out of memory or threads
 #   make megalodon-tools            mg_replay and mg_diff (export replay and
 #                                   the lazy/reference conversion differential)
 #
@@ -19,27 +20,9 @@ MEGALODON_GSLT_READER_DEPS = $(MEGALODON_GSLT_NATIVE_C) $(MEGALODON_GSLT_READER_
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
 	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h src/byte_source.h src/byte_file.h src/utf8.h
 MEGALODON_KERNEL_SRC = $(filter-out native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c,$(MEGALODON_SRC)) \
-	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC) $(MEGALODON_ABY_SRC) $(CHECKED_SRC)
-MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item_check \
-	mg_ck_item_check_deps mg_ck_check_theorem_proof mg_ck_check_theorem_proof_deps \
-	mg_ck_known_meta mg_ck_infer mg_ck_isprop mg_ck_conv \
-	mg_ck_conv_typed mg_ck_tm_nf mg_ck_tm_normalize mg_ck_infer_proof \
-	mg_ck_stats mg_ck_stats_reset mg_ck_set_timing mg_ck_dump_profile mg_ck_lcf_step
-MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) $(MEGALODON_ABY_DEPS) \
-	native/megalodon/mg_compiled_kernel.c native/megalodon/mg_compiled_kernel.h \
-	native/megalodon/mg_binder_kernel.c native/megalodon/mg_binder_kernel.h \
-	native/megalodon/generated/mg_binder_gen.c native/megalodon/generated/mg_binder_gen.h \
-	native/megalodon/mg_paper_kernel.c native/megalodon/mg_paper_kernel.h \
-	native/megalodon/generated/mg_paper_gen.c native/megalodon/generated/mg_paper_gen.h \
-	native/megalodon/mg_host_views.inc \
-	native/megalodon_module/generated/mgk_module.c native/megalodon_module/generated/mgk_module_ids.h \
-	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
-	native/rule_components/rc_bytes.c native/rule_components/rc_intern.c \
-	native/rule_components/rc_memo.c native/rule_components/rc_order.c \
-	native/rule_components/rc_set.c native/rule_components/rc_table.c \
-	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
-	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \
-	$(wildcard native/rule_components/*.h) $(CHECKED_DEPS)
+	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_ABY_SRC) src/deep_call.c
+# What the kernel's sources read besides their own headers.
+MEGALODON_KERNEL_DEPS = $(MEGALODON_ABY_DEPS)
 MGABY_GEN = native/megalodon_aby_module/generated
 MGABY_RULEC_OUTPUTS = $(MGABY_GEN)/mgaby_module.c $(MGABY_GEN)/mgaby_module_ids.h $(MGABY_GEN)/MegalodonAbySearch.dag $(MGABY_GEN)/census.txt
 $(MGABY_RULEC_OUTPUTS) &: $(MGABY_GEN)/MegalodonAbySearch.wire native/megalodon_aby_module/mgaby.bindings $(RULEC_TRACKED_DEPS) | $(RULEC_BIN) $(RULEC_VALIDATE_BIN)
@@ -50,16 +33,10 @@ MEGALODON_ABY_DEPS = $(MEGALODON_ABY_NAMES) \
 	native/megalodon_aby_module/generated/mgaby_module.c \
 	native/megalodon_aby_module/generated/mgaby_module_ids.h \
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
-	native/rule_components/rc_bytes.c native/rule_components/rc_intern.c \
-	native/rule_components/rc_memo.c native/rule_components/rc_order.c \
-	native/rule_components/rc_set.c native/rule_components/rc_table.c \
-	native/rule_module/rc_kernel_host.h native/rule_module/rc_kernel_host.c \
-	native/rule_module/rc_kernel_instance.inc \
+	native/rule_components/rc_intern.c native/rule_components/rc_memo.c \
 	$(wildcard native/rule_components/*.h)
-MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h \
-	native/megalodon/mg_infer.inc native/megalodon/mg_prove.inc src/proof_program.h \
-	native/rule_components/rc_tcalc_binder.h native/rule_components/rc_tcalc_strategy.h \
-	native/rule_components/rc_tcalc_strategy_projection.h native/ranked_comparison_provider_v1.h
+MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h src/deep_call.h \
+	native/ranked_comparison_provider_v1.h
 MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread
 # The sanitized units also inject allocation failure at every allocation
 # site they exercise (MG_TEST_HOOKS).
@@ -77,33 +54,24 @@ $(MEGALODON_TEST_DIR):
 
 $(addprefix $(MEGALODON_TEST_DIR)/,$(MEGALODON_UNITS) $(MEGALODON_TOOLS)): \
 		$(MEGALODON_TEST_DIR)/%: tests/megalodon/%.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
-		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _sanitized,$(MEGALODON_UNITS))): \
 		$(MEGALODON_TEST_DIR)/%_sanitized: tests/megalodon/%.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
-		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_SANITIZE_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 # Borrowed theory handles are exercised against the ordinary Megalodon LCF.
 MG_LIVE_GUEST_TEST_SRC = tests/megalodon/test_mg_live_guest.c native/megalodon/mg_live_guest.c
-$(MEGALODON_TEST_DIR)/test_mg_live_guest: $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) native/tcalc/tc_guest.h $(MEGALODON_COMPILED_KERNEL_DEPS) $(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
+$(MEGALODON_TEST_DIR)/test_mg_live_guest: $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) native/tcalc/tc_guest.h $(MEGALODON_KERNEL_DEPS) $(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) -o $@
 
-$(MEGALODON_TEST_DIR)/test_mg_paper_admission: tests/megalodon/test_mg_paper_admission.c \
-		native/megalodon/generated/mg_paper_gen.c native/megalodon/generated/mg_paper_gen.h \
-		native/rule_components/rc_tcalc_binder.h native/rule_components/rc_tcalc_strategy.h \
-		native/rule_components/rc_tcalc_strategy_projection.h native/ranked_comparison_provider_v1.h | $(MEGALODON_TEST_DIR)
-	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_CHECK_BINDERS -I. -Inative/megalodon $(filter %.c,$^) -o $@
-
-.PHONY: test-megalodon-live-guest test-megalodon-paper-admission
+.PHONY: test-megalodon-live-guest
 test-megalodon-live-guest: $(MEGALODON_TEST_DIR)/test_mg_live_guest
 	$(MEGALODON_TEST_DIR)/test_mg_live_guest
 
-test-megalodon-paper-admission: $(MEGALODON_TEST_DIR)/test_mg_paper_admission
-	$(MEGALODON_TEST_DIR)/test_mg_paper_admission
-
-test-megalodon-core: test-megalodon-live-guest test-megalodon-paper-admission
+test-megalodon-core: test-megalodon-live-guest
 
 .PHONY: test-megalodon test-megalodon-core test-megalodon-sanitized test-megalodon-metta \
 	megalodon-tools
@@ -115,18 +83,20 @@ test-megalodon-core: $(addprefix $(MEGALODON_TEST_DIR)/,$(MEGALODON_UNITS))
 test-megalodon-sanitized: $(MG_STREAM_TEST)_sanitized $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _sanitized,$(MEGALODON_UNITS)))
 	$(MG_STREAM_TEST)_sanitized
 	@set -e; for t in $(MEGALODON_UNITS); do ./$(MEGALODON_TEST_DIR)/$${t}_sanitized; done
+test-megalodon-sanitized: test-megalodon-exhaustion-sanitized
 
 # The concurrency contract under ThreadSanitizer (needs a compiler with a
-# TSan runtime, e.g. CC=gcc).
+# TSan runtime, e.g. CC=gcc).  It reports a race only while it still
+# remembers the earlier access, so it keeps its longest history.
 MEGALODON_TSAN_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread \
 	-fsanitize=thread
 $(MEGALODON_TEST_DIR)/test_mg_threads_tsan: tests/megalodon/test_mg_threads.c $(MEGALODON_KERNEL_SRC) \
-		$(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TSAN_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 .PHONY: test-megalodon-tsan
 test-megalodon-tsan: $(MEGALODON_TEST_DIR)/test_mg_threads_tsan
-	./$(MEGALODON_TEST_DIR)/test_mg_threads_tsan 8 4000
+	TSAN_OPTIONS="history_size=7 $$TSAN_OPTIONS" ./$(MEGALODON_TEST_DIR)/test_mg_threads_tsan 8 4000
 
 # Each example has its own output directory and expected answers in HE and
 # PeTTa. Preserve failed-run evidence and permit concurrent test invocations.
@@ -177,14 +147,34 @@ MG_SEXPRINFO = $(MEGALODON_TEST_DIR)/mg-sexprinfo
 MG_CHECK = $(MEGALODON_TEST_DIR)/mg-check
 
 $(MG_SEXPRINFO): tests/megalodon/mg_sexprinfo.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
-		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 # mg-check: the verdict of the native kernel on a document (what is verified,
 # under which of the document's axioms).
 $(MG_CHECK): tests/megalodon/mg_check.c native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
-		$(MEGALODON_COMPILED_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) -o $@
+
+# A check that runs out of memory or threads says so and gives no verdict
+# (tests/megalodon/test_mg_exhaustion.c): every request of a document's check
+# fails once.  The documents take the kernel, the two searches for a proof and
+# the reader through their work; two of them are refused.  Under the
+# sanitizers, where a check takes longer, every fifth request does.
+MG_EXHAUSTION_TEST = $(MEGALODON_TEST_DIR)/test_mg_exhaustion
+MG_EXHAUSTION_WRAP = -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=pthread_create
+MG_EXHAUSTION_FIXTURES = checked-identity aby-fo-hint aby-fill-upgrade signature-axiom syntax-error distinct-unknown-lemma
+$(MG_EXHAUSTION_TEST)_sanitized: private MEGALODON_TEST_CFLAGS = $(MEGALODON_SANITIZE_CFLAGS)
+$(MG_EXHAUSTION_TEST) $(MG_EXHAUSTION_TEST)_sanitized: tests/megalodon/test_mg_exhaustion.c native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) \
+		$(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) $(MG_EXHAUSTION_WRAP) -o $@
+
+.PHONY: test-megalodon-exhaustion test-megalodon-exhaustion-sanitized
+test-megalodon-exhaustion: $(MG_EXHAUSTION_TEST)
+	cd tests/megalodon/verdict && "$(abspath $<)" 1 $(MG_EXHAUSTION_FIXTURES)
+test-megalodon-exhaustion-sanitized: $(MG_EXHAUSTION_TEST)_sanitized
+	cd tests/megalodon/verdict && "$(abspath $<)" 5 $(MG_EXHAUSTION_FIXTURES)
+test-megalodon-core: test-megalodon-exhaustion
 
 # Compare the native ABY operations with their authored rules on both verdict
 # fixtures. The instrumentation belongs to the ABY instance in this executable.
@@ -194,7 +184,7 @@ $(MG_ABY_CHECKED_OBJ): $(MEGALODON_ABY_SRC) $(MEGALODON_ABY_DEPS) | $(MEGALODON_
 	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -DRC_CHECK_NATIVE -I. -Inative/megalodon -c $< -o $@
 
 $(MG_ABY_CHECKED): tests/megalodon/mg_check.c native/megalodon/mg_cli.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
-		$(MEGALODON_COMPILED_KERNEL_DEPS) $(MG_ABY_CHECKED_OBJ) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_KERNEL_DEPS) $(MG_ABY_CHECKED_OBJ) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< native/megalodon/mg_cli.c \
 		$(filter-out $(MEGALODON_ABY_SRC),$(MEGALODON_KERNEL_SRC)) $(MG_ABY_CHECKED_OBJ) -o $@
 
@@ -303,27 +293,8 @@ $(MEGALODON_GSLT_READER_NAMES): native/megalodon/mg_reader_instance.c tools/rule
 $(foreach variant,o stage0.o runtime-stats.o,native/megalodon/mg_reader_instance.$(BUILD_OBJ_TAG).$(variant)): \
 		$(MEGALODON_GSLT_READER_DEPS)
 
-# Compiled MegalodonKernel.module instance (mg_kernel_instance.c): prefixed
-# internal names (mgck_*) so it links cleanly beside the compiled reader (mgr_*)
-# and CeTTa's other rule modules (mgk_*, hol_*).
-.PRECIOUS: $(MEGALODON_COMPILED_KERNEL_NAMES)
-
-$(MEGALODON_COMPILED_KERNEL_NAMES): native/megalodon/mg_kernel_instance.c tools/rulec/instance_names.sh native/megalodon/test.mk \
-		$(filter-out $(MEGALODON_COMPILED_KERNEL_NAMES),$(MEGALODON_COMPILED_KERNEL_DEPS))
-	@mkdir -p $(dir $@)
-	@set -eu; \
-	work=$$(mktemp -d "$(dir $@).kernel.XXXXXX"); \
-	trap 'rm -rf -- "$$work"' EXIT; \
-	mkdir -p "$$work/$(dir $@)"; \
-	sh tools/rulec/instance_names.sh native/megalodon/mg_kernel_instance.c "$$work/$@" mgck_ "$(MEGALODON_COMPILED_KERNEL_API)" \
-		-O0 -std=c11 -D_GNU_SOURCE -DRC_COUNT -pthread -I"$$work" -I. -Inative/megalodon >/dev/null; \
-	mv -- "$$work/$@" "$@"
-
-$(foreach variant,o stage0.o runtime-stats.o,native/megalodon/mg_kernel_instance.$(BUILD_OBJ_TAG).$(variant)): \
-		$(MEGALODON_COMPILED_KERNEL_DEPS)
-
 # Compiled MegalodonAbySearch.module instance (mg_aby_instance.c): prefixed
-# internal names (mgaby_*) so it links cleanly beside mgck_* (kernel) and mgr_* (reader).
+# internal names (mgaby_*) so it links cleanly beside mgr_* (reader).
 .PRECIOUS: $(MEGALODON_ABY_NAMES)
 
 $(MEGALODON_ABY_NAMES): native/megalodon/mg_aby_instance.c tools/rulec/instance_names.sh native/megalodon/test.mk \
@@ -426,10 +397,9 @@ SUITE_ASYMPTOTIC_GATES += test-megalodon-scaling
 test-megalodon-scaling: $(MG_CHECK) $(BIN)
 	@bash tests/megalodon/run_scaling.sh $(MG_CHECK) $(BIN)
 
-# Requires the pinned TPTP SyntaxBNF source. Kept separate from the kernel
-# tests because it constructs and checks the official parser artifacts.
+# TPTP problems, read once and proved in the kernels of Megalodon, HOL Light and MM0.
 .PHONY: test-megalodon-tptp
-test-megalodon-tptp: $(BIN) prepare-tptp-compact-morphism-v1-body
+test-megalodon-tptp: $(BIN)
 	$(call megalodon_dual_lane,integration)
 
 SUITE_CORRECTNESS_GATES += test-megalodon

@@ -1,0 +1,124 @@
+-- Numbers in binary, the last digit first. The inferences go through the digits. A strategy can say that the machine
+-- answers these judgments, and the inferences say what the answers are.
+Module NumbersOnAPage {
+  Theory Numbers() {
+    Types { Digits; Digit; Table; }
+    Terms {
+      Zero . |- "zero" : Digits;
+      Even . n:Digits |- "even" n : Digits;
+      Odd . n:Digits |- "odd" n : Digits;
+      Off . |- "off" : Digit;
+      On . |- "on" : Digit;
+      -- An operation on the digits of two numbers: what it gives where only the second one has a digit one, where only
+      -- the first one has it, and where both have it.
+      Digitwise . i:Digit, j:Digit, k:Digit |- "digitwise" i j k : Table;
+    }
+    Judgments {
+      next(Digits, Digits);
+      sum(Digits, Digits, Digits);
+      less(Digits, Digits);
+      digit(Digit, Digits, Digits);
+      gives(Table, Digits, Digits, Digits);
+      triple(Digits, Digits);
+      nine(Digits, Digits);
+    }
+    Inferences {
+      NextZero . |- next((Zero), (Odd (Zero)));
+      NextEven . n:Digits |- next((Even n), (Odd n));
+      NextOdd . n:Digits, m:Digits | next(n, m) |- next((Odd n), (Even m));
+      ZeroAnd . b:Digits |- sum((Zero), b, b);
+      EvenAndZero . a:Digits |- sum((Even a), (Zero), (Even a));
+      OddAndZero . a:Digits |- sum((Odd a), (Zero), (Odd a));
+      EvenEven . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Even a), (Even b), (Even c));
+      EvenOdd . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Even a), (Odd b), (Odd c));
+      OddEven . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Odd a), (Even b), (Odd c));
+      OddOdd . a:Digits, b:Digits, c:Digits, d:Digits | sum(a, b, c), next(c, d) |- sum((Odd a), (Odd b), (Even d));
+      LessZeroEven . b:Digits | less((Zero), b) |- less((Zero), (Even b));
+      LessZeroOdd . b:Digits |- less((Zero), (Odd b));
+      LessEvenEven . a:Digits, b:Digits | less(a, b) |- less((Even a), (Even b));
+      LessOddOdd . a:Digits, b:Digits | less(a, b) |- less((Odd a), (Odd b));
+      LessOddEven . a:Digits, b:Digits | less(a, b) |- less((Odd a), (Even b));
+      LessEvenOdd . a:Digits, b:Digits, c:Digits | next(b, c), less(a, c) |- less((Even a), (Odd b));
+      DigitOff . |- digit((Off), (Zero), (Zero));
+      DigitOffEven . n:Digits |- digit((Off), (Even n), (Even (Even n)));
+      DigitOffOdd . n:Digits |- digit((Off), (Odd n), (Even (Odd n)));
+      DigitOn . n:Digits |- digit((On), n, (Odd n));
+      GivesZero . i:Digit, j:Digit, k:Digit |- gives((Digitwise i j k), (Zero), (Zero), (Zero));
+      GivesOffEven . i:Digit, j:Digit, k:Digit, b:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), (Zero), b, n), digit((Off), n, m) |- gives((Digitwise i j k), (Zero), (Even b), m);
+      GivesOffOdd . i:Digit, j:Digit, k:Digit, b:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), (Zero), b, n), digit(i, n, m) |- gives((Digitwise i j k), (Zero), (Odd b), m);
+      GivesEvenOff . i:Digit, j:Digit, k:Digit, a:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), a, (Zero), n), digit((Off), n, m) |- gives((Digitwise i j k), (Even a), (Zero), m);
+      GivesOddOff . i:Digit, j:Digit, k:Digit, a:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), a, (Zero), n), digit(j, n, m) |- gives((Digitwise i j k), (Odd a), (Zero), m);
+      GivesEvenEven . i:Digit, j:Digit, k:Digit, a:Digits, b:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), a, b, n), digit((Off), n, m) |- gives((Digitwise i j k), (Even a), (Even b), m);
+      GivesEvenOdd . i:Digit, j:Digit, k:Digit, a:Digits, b:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), a, b, n), digit(i, n, m) |- gives((Digitwise i j k), (Even a), (Odd b), m);
+      GivesOddEven . i:Digit, j:Digit, k:Digit, a:Digits, b:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), a, b, n), digit(j, n, m) |- gives((Digitwise i j k), (Odd a), (Even b), m);
+      GivesOddOdd . i:Digit, j:Digit, k:Digit, a:Digits, b:Digits, n:Digits, m:Digits |
+        gives((Digitwise i j k), a, b, n), digit(k, n, m) |- gives((Digitwise i j k), (Odd a), (Odd b), m);
+      Triple . a:Digits, b:Digits, c:Digits | sum(a, a, b), sum(b, a, c) |- triple(a, c);
+      Nine . a:Digits, b:Digits, c:Digits | triple(a, b), triple(b, c) |- nine(a, c);
+    }
+  }
+  Theory Tripling() {
+    Numbers()
+    Judgments { thrice(Digits) -> (Digits); }
+    Inferences { Thrice . a:Digits, b:Digits, c:Digits | sum(a, a, b), sum(b, a, c) |- thrice(a, c); }
+  }
+  Theory Kernel() {
+    Tripling()
+    Inferences { MeansTriple . a:Digits, c:Digits | thrice(a, c) |- triple(a, c); }
+  }
+  Strategy ByInferences for Kernel {
+    Given { next(a, _); sum(a, b, _); less(a, b); digit(d, n, _); gives(t, a, b, _); nine(a, _); }
+    computed: triple;
+    *: first;
+  }
+  Strategy ByMachine for Kernel {
+    Given { next(a, _); sum(a, b, _); less(a, b); digit(d, n, _); gives(t, a, b, _); nine(a, _); }
+    Digits { (Zero); Even; Odd; (Off); (On); }
+    Arithmetic {
+      next(a, _) by next;
+      sum(a, b, _) by sum;
+      less(a, b) by less;
+      gives((Digitwise i j k), a, b, _) by digitwise;
+    }
+    computed: triple;
+    *: first;
+  }
+  -- Zero and the two constructors are enough where no operation takes digits.
+  Strategy ThreeDigits for Kernel {
+    Given { next(a, _); sum(a, b, _); less(a, b); digit(d, n, _); gives(t, a, b, _); nine(a, _); }
+    Digits { (Zero); Even; Odd; }
+    Arithmetic { sum(a, b, _) by sum; }
+    computed: triple;
+    *: first;
+  }
+  -- Each of these says something wrong.
+  Strategy TwoDigits for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; } Arithmetic { sum(a, b, _) by sum; } }
+  Strategy ZeroAsDigit for Kernel { Given { sum(a, b, _); } Digits { Zero; Even; Odd; } Arithmetic { sum(a, b, _) by sum; } }
+  Strategy DigitAsZero for Kernel { Given { sum(a, b, _); } Digits { (Even); Even; Odd; } Arithmetic { sum(a, b, _) by sum; } }
+  Strategy UnknownDigit for Kernel { Given { sum(a, b, _); } Digits { (Zero); Twice; Odd; } Arithmetic { sum(a, b, _) by sum; } }
+  Strategy UnknownJudgment for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; Odd; } Arithmetic { plus(a, b, _) by sum; } }
+  Strategy TooFew for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; Odd; } Arithmetic { sum(a, _) by sum; } }
+  Strategy AnotherResult for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; Odd; } Arithmetic { sum(a, _, b) by sum; } }
+  Strategy NotGiven for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; Odd; } Arithmetic { next(a, _) by next; } }
+  Strategy NotDerived for Kernel {
+    Given { sum(a, b, _); triple(a, _); }
+    Digits { (Zero); Even; Odd; }
+    Arithmetic { triple(a, _) by next; }
+    computed: triple;
+  }
+  Strategy SaidTwice for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; Odd; } Arithmetic { sum(a, b, _) by sum; sum(b, a, _) by sum; } }
+  Strategy OneVariable for Kernel { Given { sum(a, b, _); } Digits { (Zero); Even; Odd; } Arithmetic { sum(a, a, _) by sum; } }
+  Strategy TooFewParts for Kernel {
+    Given { gives(t, a, b, _); }
+    Digits { (Zero); Even; Odd; (Off); (On); }
+    Arithmetic { gives((Digitwise i j), a, b, _) by digitwise; }
+  }
+  theory Kernel()
+}

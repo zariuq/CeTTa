@@ -1,9 +1,12 @@
-; Lookups by head over a space past the size a match reads row by row: the
-; rows of the head and rows with a variable head answer in row order, also
-; while a removed row is still marked; removed rows are gone (PeTTa removes,
-; as SWI-PeTTa's retractall does, every row the atom unifies with, so (T 3)
-; takes ($h 3) too); a ground lookup after a removal still meets a remaining
-; row with variables, and misses once the last such row is removed.
+; Lookups by head over a space past the size that a match reads atom by atom:
+; the atoms of the head and those with a variable head answer in their order,
+; also while a removed atom is still marked; removed atoms are gone (PeTTa
+; removes, as SWI-PeTTa's retractall does, every atom that the given one
+; unifies with, so (T 3) takes ($h 3) too); a ground lookup after a removal
+; still meets a remaining atom with variables, and misses once the last such
+; atom is removed.  A head without arguments has its atoms, too: not the bare
+; symbol, not those with arguments, and those of a variable that stands alone
+; in its parentheses.
 !(bind! &s (new-space))
 !(add-atom &s (F 1))
 !(add-atom &s (G 2))
@@ -41,3 +44,13 @@
 !(add-atom &s (P $w))
 !(collapse (match &s (P c) found))
 !(collapse (match &s (F $x) $x))
+!(add-atom &s (F))
+!(add-atom &s F)
+!(collapse (match &s (F) found))
+!(collapse (match &s (Q) found))
+!(collapse (match &s (, (F) (F $x)) $x))
+!(add-atom &s ($o))
+!(collapse (match &s (F) found))
+!(collapse (match &s (Q) found))
+!(remove-atom &s (F))
+!(collapse (match &s (F) found))

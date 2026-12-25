@@ -39,12 +39,12 @@ typedef struct {
 /* A reading in PeTTa's spelling: an application (and the unread input, read as
  * the list it is) as (NAME CHILD ...), a nullary one as its name.  Iterative:
  * readings nest as deeply as the text they read. */
-static void say(void *ctx, const MgGsltValue *v) {
+static bool say(void *ctx, const MgGsltValue *v) {
     (void)ctx;
     typedef struct { const MgGsltValue *v; size_t k; MgGsltNode n; } Frame;
     size_t len = 0, cap = 64;
     Frame *st = malloc(cap * sizeof *st);
-    if (!st) return;
+    if (!st) return false;
     st[len++] = (Frame){v, 0, {0}};
     mg_gslt_node(v, &st[0].n);
     while (len) {
@@ -65,7 +65,7 @@ static void say(void *ctx, const MgGsltValue *v) {
         if (len == cap) {
             cap *= 2;
             Frame *g = realloc(st, cap * sizeof *g);
-            if (!g) { free(st); return; }
+            if (!g) { free(st); return false; }
             st = g;
         }
         st[len] = (Frame){kid, 0, {0}};
@@ -74,6 +74,7 @@ static void say(void *ctx, const MgGsltValue *v) {
     }
     free(st);
     putchar('\n');
+    return true;
 }
 
 static void read_tokens(Job *job) {

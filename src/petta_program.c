@@ -1875,7 +1875,9 @@ static bool petta_program_builtin_names_data(SymbolId head) {
            head == g_builtin_syms.llist_cons ||
            head == g_builtin_syms.llist_nil ||
            head == g_builtin_syms.empty ||
+           head == g_builtin_syms.not_reducible ||
            head == g_builtin_syms.error ||
+           head == g_builtin_syms.list_type ||
            head == g_builtin_syms.atom ||
            head == g_builtin_syms.prime_proc ||
            head == g_builtin_syms.symbol ||
@@ -2043,6 +2045,11 @@ bool petta_program_head_applies_at_any_arity(SymbolId head) {
         petta_program_extension_offered(head);
 }
 
+bool petta_program_pattern_keeps_form(SymbolId head) {
+    return petta_semantics_runtime_head(head) == PETTA_RUNTIME_HEAD_DATA &&
+        !petta_semantics_registered_builtin(head);
+}
+
 bool petta_program_head_calls_offered(SymbolId head, bool has_equations,
                                       bool offered) {
     return (offered || has_equations ||
@@ -2101,15 +2108,6 @@ static bool petta_head_transports_source_occurrences(
     return head == g_builtin_syms.hyperpose;
 }
 
-/* Whether OPERATION evaluates its operand as a body of its own: a cut in
- * there commits nothing outside. */
-static bool petta_plan_encloses_cuts(uint8_t operation) {
-    return operation == CETTA_CONTROL_FIRST_SUCCESS ||
-           operation == CETTA_CONTROL_COLLECT ||
-           operation == CETTA_CONTROL_HANDLE ||
-           operation == CETTA_CONTROL_FORCE;
-}
-
 static bool petta_plan_finish_features(
     PettaPlanNode *root) {
     if (!root)
@@ -2138,12 +2136,12 @@ static bool petta_plan_finish_features(
             node->contains_call =
                 node->role == PETTA_PLAN_STATIC_CALL ||
                 node->role == PETTA_PLAN_DYNAMIC_CALL;
-            uint8_t operation = node->computation.control.operation;
-            bool encloses = petta_plan_encloses_cuts(operation);
-            node->may_cut = operation == CETTA_CONTROL_SCOPED_COMMIT;
+            node->may_cut = node->computation.control.operation ==
+                CETTA_CONTROL_SCOPED_COMMIT;
             for (CettaExprIndex index = 0u;
                  index < node->child_count; index++) {
-                if (node->children[index].may_cut && !encloses)
+                if (node->children[index].may_cut &&
+                    !node->children[index].own_body)
                     node->may_cut = true;
                 if (node->children[index]
                         .contains_cardinality_call) {
@@ -2741,14 +2739,15 @@ static bool petta_plan_mark_open_template_admitted(
 }
 
 /* Push an expression's children as work items with fresh plan nodes; the
- * child at `handler_child`, when nonzero, is dispatched under the handler.
+ * child at `own_child`, when nonzero, is a body of its own, and the child at
+ * `handler_child`, when nonzero, is dispatched under the handler.
  * The child at `quoted_child`, when nonzero, is a value left unread, and the
  * child at `direct_call_child`, when nonzero, is a direct call. */
 static bool petta_plan_push_children(
     Arena *plans, PettaPlanBuildItem **work, size_t *work_len,
     size_t *work_cap, Atom *atom, PettaPlanNode *node, bool value,
-    CettaExprIndex handler_child, CettaExprIndex quoted_child,
-    CettaExprIndex direct_call_child) {
+    CettaExprIndex own_child, CettaExprIndex handler_child,
+    CettaExprIndex quoted_child, CettaExprIndex direct_call_child) {
     if (atom->expr.len == 0u)
         return true;
     if (!cetta_expr_len_mul_fits_size(
@@ -2767,6 +2766,8 @@ static bool petta_plan_push_children(
     memset(
         children, 0,
         sizeof(*children) * (size_t)atom->expr.len);
+    if (own_child != 0u && own_child < atom->expr.len)
+        children[own_child].own_body = true;
     if (handler_child != 0u && handler_child < atom->expr.len)
         children[handler_child].dispatch_handler = true;
     node->children = children;
@@ -2846,12 +2847,106 @@ static size_t petta_plan_occurrences(const Atom *atom, const Atom *var) {
         return 0u;
     if (atom->kind == ATOM_VAR)
         return var_id_eq(atom->var_id, var->var_id) ? 1u : 0u;
-    if (atom->kind != ATOM_EXPR || !atom_has_vars(atom))
+    if (atom->kind != ATOM_EXPR ||
+        !atom_variable_bloom_may_contain(atom, var->var_id))
         return 0u;
     size_t count = 0u;
     for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
         count += petta_plan_occurrences(atom->expr.elems[i], var);
     return count;
+}
+
+/* An equation, whose left side is LHS, or a directive, as the scope of its
+ * variables.  How often each of them occurs in it is counted once, when the
+ * first let asks. */
+typedef struct {
+    const Atom *var;
+    size_t count;
+} PettaVariableCount;
+
+typedef struct {
+    const Atom *root;
+    const Atom *lhs;
+    PettaVariableCount *slots;  /* open addressing, a free slot has no var */
+    size_t slot_cap;            /* a power of two, at least twice used */
+    size_t used;
+    bool counted;
+    bool known;
+} PettaPlanScope;
+
+static PettaVariableCount *petta_plan_scope_slot(
+    PettaVariableCount *slots, size_t slot_cap, VarId id) {
+    uint64_t hash = id.base * UINT64_C(0x9e3779b97f4a7c15);
+    size_t slot = (size_t)(hash ^ hash >> 32u) & (slot_cap - 1u);
+    while (slots[slot].var && !var_id_eq(slots[slot].var->var_id, id))
+        slot = (slot + 1u) & (slot_cap - 1u);
+    return &slots[slot];
+}
+
+static bool petta_plan_scope_add(PettaPlanScope *scope, const Atom *var) {
+    if (2u * scope->used >= scope->slot_cap) {
+        size_t slot_cap = scope->slot_cap ? 2u * scope->slot_cap : 32u;
+        PettaVariableCount *slots = slot_cap <= SIZE_MAX / sizeof(*slots)
+            ? calloc(slot_cap, sizeof(*slots)) : NULL;
+        if (!slots)
+            return false;
+        for (size_t i = 0u; i < scope->slot_cap; i++) {
+            if (scope->slots[i].var)
+                *petta_plan_scope_slot(slots, slot_cap,
+                                       scope->slots[i].var->var_id) = scope->slots[i];
+        }
+        free(scope->slots);
+        scope->slots = slots;
+        scope->slot_cap = slot_cap;
+    }
+    PettaVariableCount *entry =
+        petta_plan_scope_slot(scope->slots, scope->slot_cap, var->var_id);
+    if (!entry->var) {
+        entry->var = var;
+        scope->used++;
+    }
+    entry->count++;
+    return true;
+}
+
+static bool petta_plan_scope_count(PettaPlanScope *scope) {
+    const Atom **work = NULL;
+    size_t work_len = 0u;
+    size_t work_cap = 0u;
+    bool ok = petta_program_reserve(
+        (void **)&work, &work_cap, 1u, sizeof(*work));
+    if (ok)
+        work[work_len++] = scope->root;
+    while (ok && work_len > 0u) {
+        const Atom *atom = work[--work_len];
+        if (atom->kind == ATOM_VAR) {
+            ok = petta_plan_scope_add(scope, atom);
+        } else if (atom->kind == ATOM_EXPR && atom_has_vars(atom)) {
+            ok = (uint64_t)atom->expr.len <= (uint64_t)(SIZE_MAX - work_len) &&
+                petta_program_reserve((void **)&work, &work_cap,
+                                      work_len + (size_t)atom->expr.len,
+                                      sizeof(*work));
+            for (CettaExprIndex i = 0u; ok && i < atom->expr.len; i++)
+                work[work_len++] = atom->expr.elems[i];
+        }
+    }
+    free(work);
+    return ok;
+}
+
+/* How often VAR occurs in SCOPE; zero when it could not be counted. */
+static size_t petta_plan_scope_occurrences(PettaPlanScope *scope, const Atom *var) {
+    if (!scope->counted) {
+        scope->counted = true;
+        scope->known = petta_plan_scope_count(scope);
+    }
+    return scope->known && scope->used
+        ? petta_plan_scope_slot(scope->slots, scope->slot_cap, var->var_id)->count : 0u;
+}
+
+static uint8_t petta_plan_binder_occurrences(PettaPlanScope *scope, const Atom *binder) {
+    size_t count = petta_plan_scope_occurrences(scope, binder);
+    return count <= UINT8_MAX ? (uint8_t)count : 0u;
 }
 
 /* ATOM's distinct variables added to SEEN, which holds *COUNT of at most
@@ -2890,11 +2985,23 @@ static const Atom *petta_plan_collapse_of(const Atom *value) {
         ? value : NULL;
 }
 
-static bool petta_plan_let_of_collapse(const Atom *atom) {
+static bool petta_plan_let_of_variable(const Atom *atom) {
     return atom->kind == ATOM_EXPR && atom->expr.len == 4u &&
         atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.let) &&
-        atom->expr.elems[1]->kind == ATOM_VAR &&
-        petta_plan_collapse_of(atom->expr.elems[2]);
+        atom->expr.elems[1]->kind == ATOM_VAR;
+}
+
+/* The bindings of ATOM, a `(let* (BINDING ...) B)`; NULL otherwise. */
+static const Atom *petta_plan_let_star_bindings(const Atom *atom) {
+    return atom->kind == ATOM_EXPR && atom->expr.len == 3u &&
+        atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.let_star) &&
+        atom->expr.elems[1]->kind == ATOM_EXPR
+        ? atom->expr.elems[1] : NULL;
+}
+
+static bool petta_plan_binding_of_variable(const Atom *binding) {
+    return binding->kind == ATOM_EXPR && binding->expr.len == 2u &&
+        binding->expr.elems[0]->kind == ATOM_VAR;
 }
 
 /* PAT of BODY, `(let PAT (superpose VAR) E)` alone or under a collapse
@@ -2919,19 +3026,18 @@ static const Atom *petta_plan_spread_pattern(const Atom *body,
         ? body->expr.elems[1] : NULL;
 }
 
-void petta_plan_mark_let_scope(const Atom *root, const Atom *lhs,
-                               const Atom *let, PettaPlanNode *plan) {
-    if (!plan)
-        return;
-    plan->binding_local = false;
+static void petta_plan_mark_let(PettaPlanScope *scope, const Atom *let,
+                                PettaPlanNode *plan) {
+    plan->binder_occurrences = 0u;
     plan->value_variables = 0u;
-    if (!root || !let || !petta_plan_let_of_collapse(let))
+    if (!petta_plan_let_of_variable(let))
         return;
     const Atom *var = let->expr.elems[1];
     const Atom *value = let->expr.elems[2];
     const Atom *body = let->expr.elems[3];
-    plan->binding_local = petta_plan_occurrences(root, var) ==
-        petta_plan_occurrences(let, var);
+    plan->binder_occurrences = petta_plan_binder_occurrences(scope, var);
+    if (!plan->binder_occurrences || !petta_plan_collapse_of(value))
+        return;
     /* A body spreading the list by the collected template itself meets
      * each element as the match left that template's variables. */
     const Atom *collected = petta_plan_collapse_of(value)->expr.elems[1];
@@ -2949,7 +3055,7 @@ void petta_plan_mark_let_scope(const Atom *root, const Atom *lhs,
     size_t own = 0u;
     for (size_t i = 0u; i < count; i++) {
         size_t in_value = petta_plan_occurrences(value, seen[i]);
-        size_t in_root = petta_plan_occurrences(root, seen[i]);
+        size_t in_root = petta_plan_scope_occurrences(scope, seen[i]);
         if (in_root == in_value ||
             (spread_by_template &&
              petta_plan_occurrences(template, seen[i]) &&
@@ -2957,27 +3063,52 @@ void petta_plan_mark_let_scope(const Atom *root, const Atom *lhs,
             own++;
             continue;
         }
-        size_t in_lhs = petta_plan_occurrences(lhs, seen[i]);
+        size_t in_lhs = petta_plan_occurrences(scope->lhs, seen[i]);
         if (!in_lhs || in_root != in_value + in_lhs)
             return;
     }
     plan->value_variables = (uint8_t)(own + 1u);
 }
 
-/* The let scopes of ATOM, a part of ROOT, an equation whose left side is
- * LHS, read alongside ATOM's plan. */
-static void petta_plan_mark_scopes(const Atom *root, const Atom *lhs,
-                                   const Atom *atom, PettaPlanNode *plan,
-                                   uint32_t depth) {
+void petta_plan_mark_let_scope(const Atom *root, const Atom *lhs,
+                               const Atom *let, PettaPlanNode *plan) {
+    if (!plan || !root || !let)
+        return;
+    PettaPlanScope scope = {.root = root, .lhs = lhs};
+    petta_plan_mark_let(&scope, let, plan);
+    free(scope.slots);
+}
+
+/* The lets of ATOM, a part of SCOPE, read alongside ATOM's plan. */
+static void petta_plan_mark_lets(PettaPlanScope *scope, const Atom *atom,
+                                 PettaPlanNode *plan, uint32_t depth) {
     if (!atom || !plan || atom->kind != ATOM_EXPR || depth > 256u ||
         plan->child_count != atom->expr.len || !atom_has_vars(atom))
         return;
-    if (petta_plan_let_of_collapse(atom))
-        petta_plan_mark_let_scope(root, lhs, atom, plan);
+    if (petta_plan_let_of_variable(atom))
+        petta_plan_mark_let(scope, atom, plan);
+    const Atom *bindings = petta_plan_let_star_bindings(atom);
+    if (bindings && plan->children[1].child_count == bindings->expr.len) {
+        PettaPlanNode *binding_plans = (PettaPlanNode *)plan->children[1].children;
+        for (CettaExprIndex i = 0u; i < bindings->expr.len; i++) {
+            const Atom *binding = bindings->expr.elems[i];
+            binding_plans[i].binder_occurrences =
+                petta_plan_binding_of_variable(binding)
+                    ? petta_plan_binder_occurrences(scope, binding->expr.elems[0]) : 0u;
+        }
+    }
     for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
-        petta_plan_mark_scopes(root, lhs, atom->expr.elems[i],
-                               (PettaPlanNode *)&plan->children[i],
-                               depth + 1u);
+        petta_plan_mark_lets(scope, atom->expr.elems[i],
+                             (PettaPlanNode *)&plan->children[i], depth + 1u);
+}
+
+/* The scopes of the lets of ROOT, an equation whose left side is LHS or a
+ * directive (LHS NULL). */
+static void petta_plan_mark_scopes(const Atom *root, const Atom *lhs,
+                                   PettaPlanNode *plan) {
+    PettaPlanScope scope = {.root = root, .lhs = lhs};
+    petta_plan_mark_lets(&scope, root, plan, 0u);
+    free(scope.slots);
 }
 
 static PettaPlanNode *petta_plan_build_in(
@@ -3049,7 +3180,7 @@ static PettaPlanNode *petta_plan_build_in(
             node->output = PETTA_PLAN_OUTPUT_VALUE;
             if (!petta_plan_push_children(
                     plans, &work, &work_len, &work_cap, atom, node,
-                    true, 0u, 0u, 0u)) {
+                    true, 0u, 0u, 0u, 0u)) {
                 ok = false;
                 break;
             }
@@ -3224,6 +3355,7 @@ static PettaPlanNode *petta_plan_build_in(
             node->output == PETTA_PLAN_OUTPUT_QUOTED_CHILD;
         if (!petta_plan_push_children(
                 plans, &work, &work_len, &work_cap, atom, node, false,
+                petta_semantics_own_body(atom),
                 reduce_application ? 1u : 0u,
                 quoted ? node->output_child : 0u,
                 call_application ? 1u : 0u)) {
@@ -3246,7 +3378,7 @@ static PettaPlanNode *petta_plan_build_in(
     Atom *lhs = NULL;
     if (!translation &&
         petta_program_equation_view(program, root, &lhs, NULL, NULL))
-        petta_plan_mark_scopes(root, lhs, root, plan, 0u);
+        petta_plan_mark_scopes(root, lhs, plan);
     return plan;
 }
 
@@ -3493,7 +3625,8 @@ static inline __attribute__((always_inline)) void petta_plan_node_key(
              (uint64_t)node->execution << 8u |
              (uint64_t)node->continuation << 16u |
              (uint64_t)node->output << 24u |
-             (uint64_t)cetta_invocation_plan_key(node->computation.invocation) << 32u;
+             (uint64_t)cetta_invocation_plan_key(node->computation.invocation) << 32u |
+             (uint64_t)node->own_body << 56u;
     key[1] = (uint64_t)cetta_control_operation_key(node->computation.control) |
              (uint64_t)node->plain_scalar_tree_operations << 32u;
     key[2] = (uint64_t)node->contains_cardinality_call |
@@ -3505,13 +3638,13 @@ static inline __attribute__((always_inline)) void petta_plan_node_key(
              (uint64_t)node->has_equation_variable_slot << 6 |
              (uint64_t)node->dispatch_handler << 7 |
              (uint64_t)node->literal_case_default << 8 |
-             (uint64_t)node->binding_local << 9 |
+             (uint64_t)node->extension_offered << 9u |
              (uint64_t)node->comparison[0] << 10u |
              (uint64_t)node->comparison[1] << 12u |
              (uint64_t)node->structural_binding << 14u |
              (uint64_t)node->may_cut << 15u |
              (uint64_t)node->value_variables << 16u |
-             (uint64_t)node->extension_offered << 24u |
+             (uint64_t)node->binder_occurrences << 24u |
              (uint64_t)node->equation_variable_slot << 32u;
     key[3] = (uint64_t)node->output_child;
     key[4] = (uint64_t)(uintptr_t)node->deterministic_region;
@@ -3926,6 +4059,37 @@ const PettaPlanNode *petta_plan_plain_snapshot(
     return copy;
 }
 
+static bool petta_plan_binds_variable(
+    const Atom *atom, const PettaPlanNode *plan, uint32_t depth) {
+    if (atom->kind != ATOM_EXPR || depth > 256u ||
+        plan->child_count != atom->expr.len || !atom_has_vars(atom))
+        return false;
+    if (petta_plan_let_of_variable(atom))
+        return true;
+    const Atom *bindings = petta_plan_let_star_bindings(atom);
+    for (CettaExprIndex i = 0u; bindings && i < bindings->expr.len; i++) {
+        if (petta_plan_binding_of_variable(bindings->expr.elems[i]))
+            return true;
+    }
+    for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
+        if (petta_plan_binds_variable(atom->expr.elems[i], &plan->children[i],
+                                      depth + 1u))
+            return true;
+    }
+    return false;
+}
+
+const PettaPlanNode *petta_plan_of_scope(
+    Arena *arena, const Atom *root, const PettaPlanNode *plan) {
+    if (!arena || !root || !plan || !petta_plan_binds_variable(root, plan, 0u))
+        return plan;
+    const PettaPlanNode *copy = petta_plan_copy_into(arena, plan, true);
+    if (!copy)
+        return plan;
+    petta_plan_mark_scopes(root, NULL, (PettaPlanNode *)copy);
+    return copy;
+}
+
 static bool petta_program_grow_interned_plans(PettaProgram *program) {
     size_t capacity = program->interned_plan_cap
         ? program->interned_plan_cap * 2u : 64u;
@@ -4089,9 +4253,10 @@ __attribute__((cold, noinline)) const PettaPlanNode *petta_program_project_compu
     for (CettaExprIndex index = 0u; index < child_count; index++) {
         if (!children[index]) { ok = false; break; }
         items[index] = *children[index];
+        items[index].own_body = operation == CETTA_CONTROL_FIRST_SUCCESS &&
+            index == node.output_child;
         node.contains_call |= items[index].contains_call;
-        node.may_cut |= items[index].may_cut &&
-            !petta_plan_encloses_cuts(operation);
+        node.may_cut |= items[index].may_cut && !items[index].own_body;
         node.contains_cardinality_call |= items[index].contains_cardinality_call;
         node.contains_deferred_occurrence_transport |= items[index].contains_deferred_occurrence_transport;
     }
@@ -6320,6 +6485,113 @@ bool petta_plan_match_template_is_single_data_answer(
         (template_plan->role == PETTA_PLAN_VALUE ||
          (template_plan->role == PETTA_PLAN_DATA &&
           !template_plan->contains_call));
+}
+
+/* Whether the occurrence that PLAN describes is evaluated where it stands,
+ * in its whole or in a part: an application of data to data is data. */
+static bool petta_plan_evaluates(const Atom *text, const PettaPlanNode *plan) {
+    if (!plan || plan->role == PETTA_PLAN_VALUE || !plan->contains_call)
+        return false;
+    if (plan->role == PETTA_PLAN_STATIC_CALL || text->kind != ATOM_EXPR ||
+        plan->child_count != text->expr.len ||
+        (plan->role == PETTA_PLAN_DYNAMIC_CALL &&
+         (text->expr.elems[0]->kind != ATOM_EXPR ||
+          plan->children[0].role == PETTA_PLAN_VALUE)))
+        return true;
+    for (CettaExprIndex index = 0u; index < text->expr.len; index++) {
+        if (petta_plan_evaluates(text->expr.elems[index],
+                                 &plan->children[index]))
+            return true;
+    }
+    return false;
+}
+
+/* petta_text_needs_plan of what a let binds: SOURCE's own elements where it
+ * is a superposed list. */
+static bool petta_let_source_needs_plan(
+    const Atom *source, const PettaPlanNode *plan,
+    AtomTreePredicate reads_as_call, void *context) {
+    const PettaPlanNode *list = petta_plan_child(plan, 1u);
+    if (!list || plan->role == PETTA_PLAN_VALUE ||
+        source->kind != ATOM_EXPR || source->expr.len != 2u ||
+        !atom_is_symbol_id(source->expr.elems[0], g_builtin_syms.superpose))
+        return petta_text_needs_plan(source, plan, reads_as_call, context);
+    const Atom *elements = source->expr.elems[1];
+    for (CettaExprIndex index = 0u; elements->kind == ATOM_EXPR &&
+         index < elements->expr.len && index < list->child_count; index++) {
+        if (petta_plan_evaluates(elements->expr.elems[index],
+                                 &list->children[index]))
+            return true;
+    }
+    return false;
+}
+
+/* The same over the pairs of a let*'s bindings, whose second parts are
+ * bound, or of a case's clauses, whose second parts are answers. */
+static bool petta_pairs_need_plan(
+    const Atom *pairs, const PettaPlanNode *plan, bool bound,
+    AtomTreePredicate reads_as_call, void *context) {
+    if (!plan || plan->role == PETTA_PLAN_VALUE || pairs->kind != ATOM_EXPR ||
+        plan->child_count != pairs->expr.len)
+        return true;
+    for (CettaExprIndex index = 0u; index < pairs->expr.len; index++) {
+        const Atom *pair = pairs->expr.elems[index];
+        const PettaPlanNode *part = petta_plan_child(&plan->children[index],
+                                                     1u);
+        if (pair->kind != ATOM_EXPR || pair->expr.len != 2u || !part ||
+            plan->children[index].role == PETTA_PLAN_VALUE ||
+            (bound ? petta_let_source_needs_plan : petta_text_needs_plan)(
+                pair->expr.elems[1], part, reads_as_call, context))
+            return true;
+    }
+    return false;
+}
+
+bool petta_text_needs_plan(
+    const Atom *text, const PettaPlanNode *plan,
+    AtomTreePredicate reads_as_call, void *context) {
+    if (!text || !plan || text->kind != ATOM_EXPR || text->expr.len == 0u)
+        return false;
+    if (plan->role == PETTA_PLAN_VALUE)
+        return reads_as_call(text, context);
+    if (petta_plan_match_template_is_single_data_answer(plan))
+        return false;
+    if (plan->child_count != text->expr.len)
+        return true;
+    const SymbolId head = atom_head_symbol_id(text);
+    const CettaExprLen nargs = text->expr.len - 1u;
+    if ((head == g_builtin_syms.quote && nargs == 1u) ||
+        ((head == g_builtin_syms.add_atom ||
+          head == g_builtin_syms.remove_atom) && nargs == 2u))
+        return false;
+    CettaExprIndex read = 0u;
+    if (head == g_builtin_syms.match && nargs == 3u) {
+        read = 3u;
+    } else if (head == g_builtin_syms.let && nargs == 3u) {
+        if (petta_let_source_needs_plan(text->expr.elems[2],
+                                        &plan->children[2], reads_as_call,
+                                        context))
+            return true;
+        read = 3u;
+    } else if (head == g_builtin_syms.let_star && nargs == 2u) {
+        if (petta_pairs_need_plan(text->expr.elems[1], &plan->children[1],
+                                  true, reads_as_call, context))
+            return true;
+        read = 2u;
+    } else if (head == g_builtin_syms.case_text && nargs == 2u) {
+        if (petta_pairs_need_plan(text->expr.elems[2], &plan->children[2],
+                                  false, reads_as_call, context))
+            return true;
+        return petta_text_needs_plan(text->expr.elems[1], &plan->children[1],
+                                     reads_as_call, context);
+    }
+    for (; read < text->expr.len; read++) {
+        if (petta_text_needs_plan(text->expr.elems[read],
+                                  &plan->children[read], reads_as_call,
+                                  context))
+            return true;
+    }
+    return false;
 }
 
 /* The live space proves exactly one own-atom append and no catalog operation

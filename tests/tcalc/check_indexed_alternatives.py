@@ -73,9 +73,14 @@ def check_theory(binary, work, label, program, zero_name, view_id, copied_id, ru
         answers = [line.split(" (evidence ")[0] for line in trace if line.startswith("(answer ")]
         assert answers == [f"(answer copied (arguments {tag} {cert_tag})",
                            f"(answer copied (arguments {other_tag} {cert_other})"], trace
-        assert [line for line in trace if line.startswith("(evidence ") and " Copy " in line] == [
-            "(evidence 4 Copy (parents 1 1))", "(evidence 5 Copy (parents 3 3))"
-        ], trace
+        steps = {}
+        for line in trace:
+            if line.startswith("(evidence "):
+                [(_, number, inference, (_, *parents))] = forms(line)
+                steps[number] = (inference, parents)
+        copies = [parents for inference, parents in steps.values() if inference == "Copy"]
+        assert all(left == right for left, right in copies), trace
+        assert sorted(steps[left][0] for left, _ in copies) == ["Make", "MakeOther"], trace
 
         statuses, trace = query(binary, work, f"{label}-{idx}-unbounded", program, f"(derive copied {n})")
         assert statuses == ["(queried copied answered)"], trace

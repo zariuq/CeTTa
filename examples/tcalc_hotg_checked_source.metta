@@ -3,7 +3,7 @@
 ;
 ; mg:gslt-items parses the .mg text with the compiled langdef/megalodon/ GSLT
 ; reader; mg:check-document runs that exact same compiled reader (mg_source_next)
-; plus Megalodon's elaborator and compiled kernel, producing Mathdata wire
+; plus Megalodon's elaborator and kernel, producing Mathdata wire
 ; declarations in (mg:inventory $theory).
 ;
 ; Authority contract enforced by hotg-feed-decl:

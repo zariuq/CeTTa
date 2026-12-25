@@ -333,18 +333,11 @@ static TcTerm tcalc_slg_eval_prim(TcalcSpaceCacheEntry *entry,
         case TCPRIM_MUL:
             if (__builtin_mul_overflow(ia, ib, &r)) { *fallback = true; return 0u; }
             return tc_integer(terms, r);
-        case TCPRIM_DIV: {
+        case TCPRIM_DIV:
             if (ib == 0 || (ia == INT64_MIN && ib == -1)) { *fallback = true; return 0u; }
-            bool rust_numbers =
-                (eval_current_uses_rust_he_compat_semantics &&
-                 eval_current_uses_rust_he_compat_semantics()) ||
-                (language_id == CETTA_LANGUAGE_HE &&
-                 !(eval_current_profile_enables_cetta_extensions &&
-                   eval_current_profile_enables_cetta_extensions()));
-            if (rust_numbers || ia % ib == 0) return tc_integer(terms, ia / ib);
-            if (eval_current_prefer_rationals()) { *fallback = true; return 0u; }
+            if (ia % ib == 0) return tc_integer(terms, ia / ib);
+            if (!grounded_inexact_quotient_is_float()) { *fallback = true; return 0u; }
             return tcalc_encode_float(terms, fsym, (double)ia / (double)ib);
-        }
         case TCPRIM_MOD:
             if (ib <= 0 || ia < 0) { *fallback = true; return 0u; }
             return tc_integer(terms, ia % ib);

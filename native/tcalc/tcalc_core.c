@@ -50,6 +50,8 @@
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
+#include "tcalc_digits.h"
+#include "tcalc_memory.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
 #include "tcalc_lists.generated.h"
@@ -80,7 +82,7 @@ static const TcNode *node_of(const TcTerms *t, TcTerm id) { return &t->node[id];
  * tcalc_core.cesta checks those functions for ownership and states the bounds
  * these accessors rely on. */
 static inline TcNode term_node(const TcTerms *t, TcTerm id) { return t->node[id]; }
-static inline TcTerm term_item(const TcTerms *t, size_t at) { return t->item[at]; }
+static inline TcTerm term_item(const TcTerms *t, size_t at) { return tc_read_item(t, at); }
 static bool reserve(TcTerm **table, size_t *cap, size_t count);
 
 bool tc_ground(const TcTerms *terms, TcTerm term) {
@@ -111,7 +113,7 @@ void tc_terms_track_param_head(TcTerms *t, TcTerm head, const TcTerm *keys, unsi
     /* Propagate over any already-interned expressions (tiny set at init time). */
     for (size_t id = 1; id < t->nodes; ++id) {
         TcNode n = t->node[id];
-        if (n.kind != TC_EXPRESSION) continue;
+        if (n.kind != TC_EXPRESSION || (n.ground & TC_NODE_NUMBER)) continue;
         uint8_t mask = 0;
         if (n.length >= 2 && t->item[n.start] == head)
             mask |= tracked_key_bit(t, t->item[n.start + 1]);
@@ -123,30 +125,34 @@ void tc_terms_track_param_head(TcTerms *t, TcTerm head, const TcTerm *keys, unsi
 
 bool tc_terms_have_binding(const TcTerms *terms) { return terms->has_binding; }
 
-static inline __attribute__((always_inline)) bool same_node(const TcTerms *t, TcTerm id, const TcNode *probe,
-                      const uint32_t *items, const char *bytes) {
+/* Whether this is the term without items that the probe is. */
+static bool same_leaf(const TcTerms *t, TcTerm id, const TcNode *probe, const char *bytes) {
     const TcNode *n = node_of(t, id);
-    if (n->kind != probe->kind || n->length != probe->length ||
-        (n->kind != TC_EXPRESSION && n->value != probe->value))
-        return false;
-    if (n->length == 0) return true;
-    if (n->kind == TC_EXPRESSION) {
-        const TcTerm *held = t->item + n->start;
-        if (n->length == 3)
-            return held[0] == items[0] && held[1] == items[1] && held[2] == items[2];
-        if (n->length == 2)
-            return held[0] == items[0] && held[1] == items[1];
-        return memcmp(held, items, n->length * sizeof *items) == 0;
-    }
-    if (tc_kind_has_bytes((TcKind)n->kind))
-        return memcmp(t->byte + n->start, bytes, n->length) == 0;
+    if (n->kind != probe->kind || n->length != probe->length || n->value != probe->value) return false;
+    return !n->length || memcmp(t->byte + n->start, bytes, n->length) == 0;
+}
+
+/* Whether an expression has these items. */
+static inline __attribute__((always_inline)) bool has_items(const TcTerms *t, TcTerm id, const TcTerm *items, uint32_t count) {
+    const TcNode *n = node_of(t, id);
+    if (n->length != count) return false;
+    const TcTerm *held = t->item + n->start;
+    for (uint32_t i = 0; i < count; ++i) if (held[i] != items[i]) return false;
     return true;
 }
 
+/* The items as the digits of a number to the base of an odd word drawn at random, of which the high half is taken. */
+static inline __attribute__((always_inline)) uint32_t items_hash(const TcTerm *items, uint32_t count) {
+    uint64_t h = count;
+    for (uint32_t i = 0; i < count; ++i) h = (h + items[i]) * UINT64_C(0xbf58476d1ce4e5b9);
+    return (uint32_t)(h >> 32);
+}
+
 static bool grow_index(TcTerms *t) {
+    if (!tc_table_grows(t->indexed, t->slots)) return true;
     size_t slots = t->slots ? t->slots * 2 : 1024;
     uint64_t *slot = calloc(slots, sizeof *slot);
-    if (!slot) return false;
+    if (!slot) return tc_table_room(t->indexed, t->slots);
     for (size_t old = 0; old < t->slots; ++old) {
         uint64_t entry = t->slot[old];
         if (!entry) continue;
@@ -160,180 +166,252 @@ static bool grow_index(TcTerms *t) {
     return true;
 }
 
-/* The one term equal to the probe, made if it does not exist yet. */
-static inline __attribute__((always_inline)) TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char *bytes) {
+static bool resize_nodes(TcTerms *t, size_t cap) {
+    if (cap > TC_HALF) return false;
+    TcNode *node = realloc(t->node, cap * sizeof *node);
+    if (!node) return false;
+    t->node = node;
+    t->node_cap = cap;
+    return true;
+}
+
+/* Room for one term more: for twice as many, or for fewer where memory has no room for these. */
+static bool grow_nodes(TcTerms *t) {
+    size_t cap = t->node_cap;
+    return resize_nodes(t, cap ? 2 * cap : 64) || resize_nodes(t, cap + cap / 8 + 64) ||
+           (tc_memory_refused() && resize_nodes(t, cap + 1024));
+}
+
+/* The next term of the table, which nothing finds yet. */
+static inline __attribute__((always_inline)) TcTerm add_node(TcTerms *t, const TcNode *node) {
+    TcTerm id = (TcTerm)t->nodes;
+    if (t->recycled && t->recycled < t->nodes) {
+        id = t->recycled;
+        t->recycled = t->node[id].start;
+        t->node[id] = *node;
+    } else if (t->nodes == t->node_cap && !grow_nodes(t)) {
+        t->failed = true; return 0;
+    } else t->node[t->nodes++] = *node;
+    if (id < t->spelling_cap) t->spelling[id] = 0;
+    ++t->live;
+    return id;
+}
+
+/* Every address in the tables of the terms can be another one now. */
+static inline void move_tables(TcTerms *t) {
+#ifdef TC_MOVE_TABLES
+    t->node = tc_moved(t->node, t->live, t->node_cap, sizeof *t->node);
+    t->item = tc_moved(t->item, t->live, t->item_cap, sizeof *t->item);
+    t->byte = tc_moved(t->byte, t->live, t->byte_cap, sizeof *t->byte);
+    t->slot = tc_moved(t->slot, t->live, t->slots, sizeof *t->slot);
+#else
+    (void)t;
+#endif
+}
+
+/* For a report: how many slots were looked at for a term, and whether it was there. */
+static __attribute__((cold)) void count_probe(TcTerms *t, uint32_t hash, size_t at) {
+    size_t distance = ((at - hash) & (t->slots - 1)) + 1;
+    t->probes += distance;
+    if (distance > t->max_probe) t->max_probe = distance;
+    if (t->slot[at]) ++t->hits;
+    else ++t->misses;
+}
+
+/* Puts a new term in the free slot at which the search for it has ended, or without memory for a larger index nowhere. */
+static inline bool index_new(TcTerms *t, size_t at, uint32_t hash, TcTerm id) {
+    if (tc_table_grows(t->indexed, t->slots)) {
+        if (!grow_index(t)) { t->failed = true; return false; }
+        for (at = hash & (t->slots - 1); t->slot[at];) at = (at + 1) & (t->slots - 1);
+    }
+    t->slot[at] = ((uint64_t)hash << 32) | id;
+    ++t->indexed;
+    return true;
+}
+
+/* The one term without items that the probe is, made if it does not exist yet. */
+static TcTerm intern(TcTerms *t, TcNode probe, const char *bytes) {
     if (t->failed) return 0;
-    TcTerm anchor = probe.kind == TC_EXPRESSION ? tc_parent_anchor(t, items, probe.length) : 0;
-    TcTerm parent = anchor ? (TcTerm)t->node[anchor].value : 0;
-    if (parent) {
-        if (t->measure) ++t->comparisons;
-        if (same_node(t, parent, &probe, items, bytes)) {
-            if (t->measure) { ++t->hits; ++t->parent_hits; }
-            return parent;
-        }
-    }
-    uint32_t h = 0;
-    size_t i = 0;
-    if (!anchor || parent) {
-        if (probe.kind == TC_EXPRESSION && probe.length == 3) {
-            uint64_t m = (((uint64_t)items[0] << 32) | items[1]) ^ UINT64_C(0x9e3779b97f4a7c15);
-            m *= UINT64_C(0xbf58476d1ce4e5b9);
-            m ^= (m >> 31) ^ items[2];
-            m *= UINT64_C(0x94d049bb133111eb);
-            h = (uint32_t)(m ^ (m >> 32));
-        } else if (probe.kind == TC_EXPRESSION && probe.length == 2) {
-            uint64_t m = (((uint64_t)items[0] << 32) | items[1]) ^ UINT64_C(0x517cc1b727220a95);
-            m *= UINT64_C(0xbf58476d1ce4e5b9);
-            m ^= m >> 32;
-            h = (uint32_t)m;
-        } else {
-            h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
-            for (uint32_t k = 0; k < probe.length; ++k)
-                h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[k] : (uint8_t)bytes[k]);
-        }
-        probe.hash = h;
-        if ((t->indexed + 2) * 2 > t->slots && !grow_index(t)) { t->failed = true; return 0; }
-        size_t start_slot = h & (t->slots - 1);
-        i = start_slot;
-        for (; t->slot[i]; i = (i + 1) & (t->slots - 1)) {
-            if ((uint32_t)(t->slot[i] >> 32) != h) continue;
-            if (t->measure) ++t->comparisons;
-            if (same_node(t, (TcTerm)t->slot[i], &probe, items, bytes)) break;
-        }
-        if (t->measure) {
-            size_t distance = ((i - start_slot) & (t->slots - 1)) + 1;
-            t->probes += distance;
-            if (distance > t->max_probe) t->max_probe = distance;
-            if (t->slot[i]) ++t->hits;
-            else ++t->misses;
-        }
-        if (t->slot[i]) return (TcTerm)t->slot[i];
-    } else if (t->measure) {
-        ++t->misses;
-        ++t->parent_inserts;
-    }
-    if (probe.kind == TC_EXPRESSION) {
-        /* Only the children participate in equality. A hit already has
-         * the exact groundness and binder summary, so derive these fields
-         * only for the unique owner of a newly interned expression. */
-        if (!probe.ground) {
-            probe.ground = 1;
-            for (uint32_t j = 0; j < probe.length; ++j) {
-                probe.ground &= t->node[items[j]].ground;
-                probe.binding |= t->node[items[j]].binding;
-            }
-        } else if (t->has_binding || t->tracked_head) {
-            for (uint32_t j = 0; j < probe.length; ++j)
-                probe.binding |= t->node[items[j]].binding;
-        }
-        if (t->tracked_head && probe.length >= 2 && items[0] == t->tracked_head)
-            probe.binding |= tracked_key_bit(t, items[1]);
-        if (probe.length && !probe.head && t->node[items[0]].kind == TC_SYMBOL)
-            probe.head = items[0];
-        if (!(probe.binding & TC_NODE_BINDING) && !t->integer_marks) {
-            unsigned shape = (!probe.head && probe.length &&
-                              t->node[items[0]].kind == TC_EXPRESSION)
-                ? TC_INFO_EDIT_DYNAMIC : TC_INFO_EDIT_RIGID;
-            probe.loose = 0;
-            probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | shape);
-        } else {
-            TcBinderTag btag = TC_SYNTAX;
-            if (probe.length && !probe.head) {
-                const TcNode *hd = t->node + items[0];
-                if (hd->kind == TC_BINDING || (hd->kind == TC_INTEGER && t->integer_marks)) {
-                    int64_t tv = hd->value;
-                    int64_t last = hd->kind == TC_BINDING ? TC_BINDER_TEXT : TC_BINDER_BUILD_FRESH;
-                    if (tv <= TC_BINDER_LAMBDA && tv >= last) btag = (TcBinderTag)tv;
-                }
-            }
-            if (btag == TC_BINDER_INDEX) {
-                if (probe.length == 2) {
-                    const TcNode *dg = t->node + items[1];
-                    if (dg->kind == TC_INTEGER && (uint64_t)dg->value <= UINT32_MAX) {
-                        uint64_t ix = (uint64_t)dg->value;
-                        uint64_t loose = ix + 1;
-                        probe.loose = (uint32_t)loose;
-                        probe.hash = UINT32_C(1) << (ix & 31);
-                        probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | TC_INFO_EDIT_INDEX |
-                                                       (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
-                    }
-                }
-            } else {
-                uint32_t first = (btag != TC_SYNTAX || probe.head ||
-                    (probe.length && t->node[items[0]].kind != TC_EXPRESSION)) ? 1u : 0u;
-                unsigned shape = btag == TC_BINDER_LAMBDA ? TC_INFO_EDIT_LAMBDA
-                    : (btag == TC_SYNTAX && !probe.head && probe.length &&
-                       t->node[items[0]].kind == TC_EXPRESSION) ? TC_INFO_EDIT_DYNAMIC
-                    : TC_INFO_EDIT_RIGID;
-                unsigned flags = 0;
-                if (btag == TC_BINDER_APPLY) flags = TC_INFO_HAS_APPLICATION;
-                else if (btag == TC_BINDER_NAME || btag == TC_BINDER_TEXT) flags = TC_INFO_HAS_LOCAL_NAME;
-                else if (btag == TC_BINDER_BUILD_APPLY || btag == TC_BINDER_BUILD_FRESH) flags = TC_INFO_HAS_BUILDER;
-                uint64_t loose = 0;
-                uint32_t slots = 0;
-                bool all_known = true;
-                for (uint32_t j = first; j < probe.length; ++j) {
-                    const TcNode *cn = t->node + items[j];
-                    unsigned cf = cn->binder_flags;
-                    if (!(cf & TC_INFO_KNOWN)) { all_known = false; break; }
-                    uint64_t cl = ((cf & TC_INFO_RANGE_HIGH) ? (UINT64_C(1) << 32) : 0) | cn->loose;
-                    if (cl > loose) loose = cl;
-                    flags |= cf & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
-                    if (cl) slots |= cn->hash;
-                }
-                if (all_known && loose <= (UINT64_C(1) << 32)) {
-                    if (btag == TC_BINDER_LAMBDA && loose) {
-                        --loose;
-                        slots = (slots >> 1) | (loose >= 32 ? slots << 31 : 0);
-                    }
-                    if (loose) probe.hash = slots;
-                    probe.loose = (uint32_t)loose;
-                    probe.binder_flags = (uint8_t)(TC_INFO_KNOWN | flags | shape |
-                                                   (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
-                }
-            }
-        }
-        probe.value = tc_expression_word(probe.length ? items[0] : 0, 0);
-        size_t start = t->items;
-        probe.start = (uint32_t)start;
-        if (probe.length) {
-            if (probe.length > UINT32_MAX - start ||
-                !reserve(&t->item, &t->item_cap, start + probe.length)) {
-                t->failed = true;
-                return 0;
-            }
-            t->items = start + probe.length;
-            memcpy(t->item + start, items, (size_t)probe.length * sizeof *items);
-        }
-    } else {
-        probe.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
-        if (tc_kind_has_bytes((TcKind)probe.kind)) {
+    uint32_t h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
+    for (uint32_t k = 0; k < probe.length; ++k) h = hash_mix(h, (uint8_t)bytes[k]);
+    size_t at = h & (t->slots - 1);
+    for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & (t->slots - 1))
+        if (entry >> 32 == h && same_leaf(t, (TcTerm)entry, &probe, bytes)) break;
+    if (t->measure) count_probe(t, h, at);
+    if (t->slot[at]) return (TcTerm)t->slot[at];
+    probe.hash = h;
+    probe.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
+    if (tc_kind_has_bytes((TcKind)probe.kind)) {
         if (probe.length > UINT32_MAX - t->bytes) { t->failed = true; return 0; }
         probe.start = (uint32_t)t->bytes;
         for (uint32_t k = 0; k < probe.length; k++)
             if (!tc_push_char(realloc, &t->byte, &t->bytes, &t->byte_cap, bytes[k])) {
                 t->failed = true; return 0;
             }
+    }
+    TcTerm id = add_node(t, &probe);
+    if (!id || !index_new(t, at, h, id)) return 0;
+    move_tables(t);
+    return id;
+}
+
+/* The operation of a binding form, by what stands at its head, and zero for any other expression. */
+static inline int64_t form_of(const TcTerms *t, TcTerm mark) {
+    const TcNode *head = node_of(t, mark);
+    if (head->kind == TC_BINDING) return head->value;
+    if (head->kind != TC_INTEGER || !t->integer_marks) return TC_SYNTAX;
+    return head->value <= TC_BINDER_LAMBDA && head->value >= TC_BINDER_BUILD_FRESH ? head->value : TC_SYNTAX;
+}
+
+/* The first four bytes of a node, to look at those of all items of an expression together. */
+typedef struct { uint8_t kind, ground, binder_flags, binding; } NodeMarks;
+_Static_assert(sizeof(NodeMarks) == sizeof(uint32_t) && offsetof(TcNode, length) == sizeof(NodeMarks), "the marks of a node");
+
+/* The node of a new expression with its items: which of them are ground, what binds in them, and how far their indices
+ * reach. Zero without memory. */
+static inline TcTerm add_expression(TcTerms *t, const TcTerm *items, uint32_t count, uint32_t hash) {
+    size_t start = t->items;
+    if (count > UINT32_MAX - start || (count > t->item_cap - start && !reserve(&t->item, &t->item_cap, start + count))) {
+        t->failed = true;
+        return 0;
+    }
+    uint32_t all = UINT32_MAX, any = 0, slots = 0, reach = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        TcTerm item = items[i];
+        const TcNode *n = node_of(t, item);
+        uint32_t marks = 0;
+        memcpy(&marks, n, sizeof marks);
+        all &= marks;
+        any |= marks;
+        if (n->loose | (n->binder_flags & TC_INFO_RANGE_HIGH)) slots |= n->hash;
+        if (n->loose > reach) reach = n->loose;
+        t->item[start + i] = item;
+    }
+    t->items = start + count;
+    NodeMarks each = {0}, some = {0};
+    memcpy(&each, &all, sizeof each);
+    memcpy(&some, &any, sizeof some);
+    TcNode made = {.kind = TC_EXPRESSION, .ground = each.ground & TC_NODE_GROUND, .binding = some.binding, .length = count,
+                   .start = (uint32_t)start, .value = tc_expression_word(count ? items[0] : 0, 0), .hash = hash};
+    /* an index that needs all 32 bits has the range 2^32, of which the node has the low word */
+    uint64_t loose = some.binder_flags & TC_INFO_RANGE_HIGH ? UINT64_C(1) << 32 : reach;
+    bool known = each.binder_flags & TC_INFO_KNOWN;
+    unsigned flags = some.binder_flags & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
+    unsigned shape = TC_INFO_EDIT_RIGID;
+    if (count) {
+        const TcNode *head = node_of(t, items[0]);
+        if (head->kind == TC_SYMBOL) made.head = items[0];
+        if (head->kind == TC_EXPRESSION) shape = TC_INFO_EDIT_DYNAMIC;
+        if (count >= 2 && items[0] == t->tracked_head) made.binding |= tracked_key_bit(t, items[1]);
+        switch (form_of(t, items[0])) {
+        case TC_BINDER_LAMBDA:
+            shape = TC_INFO_EDIT_LAMBDA;
+            if (loose) {
+                --loose;
+                slots = (slots >> 1) | (loose >= 32 ? slots << 31 : 0);
+            }
+            break;
+        case TC_BINDER_INDEX: {
+            const TcNode *number = node_of(t, items[count - 1]);
+            known = count == 2 && number->kind == TC_INTEGER && (uint64_t)number->value <= UINT32_MAX;
+            shape = TC_INFO_EDIT_INDEX;
+            loose = known ? (uint64_t)number->value + 1 : 0;
+            slots = UINT32_C(1) << (number->value & 31);
+            break;
+        }
+        case TC_BINDER_APPLY: flags |= TC_INFO_HAS_APPLICATION; break;
+        case TC_BINDER_NAME:
+        case TC_BINDER_TEXT: flags |= TC_INFO_HAS_LOCAL_NAME; break;
+        case TC_BINDER_BUILD_APPLY:
+        case TC_BINDER_BUILD_FRESH: flags |= TC_INFO_HAS_BUILDER; break;
+        default: break;
         }
     }
-    TcTerm id = (TcTerm)t->nodes;
-    if (t->recycled && t->recycled < t->nodes) {
-        id = t->recycled;
-        t->recycled = t->node[id].start;
-        t->node[id] = probe;
-    } else if (!tc_push_node(realloc, &t->node, &t->nodes, &t->node_cap, probe)) {
-        t->failed = true; return 0;
+    if (known) {
+        if (loose) made.hash = slots;
+        made.loose = (uint32_t)loose;
+        made.binder_flags = (uint8_t)(TC_INFO_KNOWN | flags | shape | (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
     }
-    if (id < t->spelling_cap) t->spelling[id] = 0;
-    ++t->live;
-    if (anchor && !parent) {
-        TcTerm label = tc_expression_label(t->node[anchor].value);
-        t->node[anchor].value = tc_expression_word(label, id);
+    return add_node(t, &made);
+}
+
+/* The new expression of these items: the anchor names it if there is one, otherwise it gets the free slot in the index. */
+static __attribute__((noinline)) TcTerm new_expression(TcTerms *t, const TcTerm *items, uint32_t count, TcTerm anchor,
+                                                       uint32_t hash, size_t at) {
+    if (t->failed) return 0;
+    for (uint32_t i = 0; i < count; ++i) if (!items[i]) return 0;
+    if (t->digits && count == 2) {
+        TcTerm number = tc_digit_on(t, items);
+        if (number != TC_HALF) return number;
     }
-    else {
-        t->slot[i] = ((uint64_t)h << 32) | id;
-        ++t->indexed;
+    TcTerm id = add_expression(t, items, count, hash);
+    if (!id) return 0;
+    if (anchor) t->node[anchor].value = tc_expression_word(tc_expression_label(t->node[anchor].value), id);
+    else if (!index_new(t, at, hash, id)) return 0;
+    move_tables(t);
+    return id;
+}
+
+/* The expression of these items by the index. */
+static inline __attribute__((always_inline)) TcTerm indexed_items(TcTerms *t, const TcTerm *items, uint32_t count) {
+    uint32_t h = items_hash(items, count);
+    size_t mask = t->slots - 1, at = h & mask;
+    for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & mask) {
+        if (entry >> 32 == h && node_of(t, (TcTerm)entry)->kind == TC_EXPRESSION && has_items(t, (TcTerm)entry, items, count))
+            return (TcTerm)entry;
     }
+    return new_expression(t, items, count, 0, h, at);
+}
+
+/* Almost every expression has two or three items, so there is a copy of the text for each of these. */
+static __attribute__((noinline)) TcTerm indexed_pair(TcTerms *t, const TcTerm *items) { return indexed_items(t, items, 2); }
+static __attribute__((noinline)) TcTerm indexed_triple(TcTerms *t, const TcTerm *items) { return indexed_items(t, items, 3); }
+static __attribute__((noinline)) TcTerm indexed_other(TcTerms *t, const TcTerm *items, uint32_t count) {
+    return indexed_items(t, items, count);
+}
+
+/* The anchor of the items knows the first expression that has it (tc_parent_anchor), and all others are in the index. */
+static inline __attribute__((always_inline)) TcTerm expression(TcTerms *t, const TcTerm *items, uint32_t count) {
+    TcTerm anchor = tc_largest_item(items, count);
+    if (node_of(t, anchor)->kind == TC_EXPRESSION) {
+        TcTerm parent = (TcTerm)node_of(t, anchor)->value;
+        if (!parent) return new_expression(t, items, count, anchor, 0, 0);
+        if (has_items(t, parent, items, count)) return parent;
+    }
+    return count == 3 ? indexed_triple(t, items) : count == 2 ? indexed_pair(t, items) : indexed_other(t, items, count);
+}
+
+TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
+    if (count == 3) return expression(t, items, 3);
+    if (count == 2) return expression(t, items, 2);
+    return expression(t, items, count);
+}
+
+bool tc_index_term(TcTerms *t, TcTerm term, uint32_t hash) {
+    if ((t->indexed + 2) * 2 > t->slots && !grow_index(t)) { t->failed = true; return false; }
+    size_t i = hash & (t->slots - 1);
+    while (t->slot[i]) i = (i + 1) & (t->slots - 1);
+    t->slot[i] = ((uint64_t)hash << 32) | term;
+    ++t->indexed;
+    return true;
+}
+
+TcTerm tc_add_number(TcTerms *t, TcTerm name, uint32_t half, uint32_t hash, bool looked_at) {
+    size_t start = t->items;
+    if (start > UINT32_MAX - 2 || !reserve(&t->item, &t->item_cap, start + 2)) {
+        t->failed = true;
+        return 0;
+    }
+    t->item[start] = name;
+    t->item[start + 1] = half;
+    t->items = start + 2;
+    TcNode node = {.kind = TC_EXPRESSION, .ground = TC_NODE_GROUND | TC_NODE_NUMBER,
+                   .binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, .length = 2, .start = (uint32_t)start,
+                   .value = tc_expression_word(name, 0), .hash = hash};
+    if (t->node[name].kind == TC_SYMBOL) node.head = name;
+    TcTerm id = add_node(t, &node);
+    if (!id || !tc_index_term(t, id, hash)) return 0;
+    if (!looked_at) move_tables(t);
     return id;
 }
 
@@ -354,8 +432,10 @@ TcTerms *tc_terms_new(void) {
 
 /* Releases the table and every pool it owns. */
 static void terms_release(TcTerms *t) {
+    if (t->free_binder) t->free_binder(t->idle_binder);
     if (t->free_solver) t->free_solver(t->solver);
-    if (t->free_binder) t->free_binder(t->binder);
+    if (t->free_formed) t->free_formed(t->formed);
+    tc_digits_free(t->digits);
     free(t->node); free(t->item); free(t->byte); free(t->slot);
     free(t->seen); free(t->seen_value); free(t->decided);
     free(t->spelling); free(t->labels); free(t);
@@ -413,20 +493,18 @@ static const TcCheck no_checks[1];
 
 static TcTerm leaf(TcTerms *t, TcKind kind, int64_t value, bool ground) {
     TcNode probe = {.kind = (uint8_t)kind, .ground = ground, .value = value};
-    return intern(t, probe, no_items, no_bytes);
+    return intern(t, probe, no_bytes);
 }
 
-TcTerm tc_symbol(TcTerms *t, const char *bytes, size_t length) {
-    TcNode probe = {.kind = TC_SYMBOL, .ground = 1, .length = (uint32_t)length};
-    if (!bytes) return intern(t, probe, no_items, no_bytes);
-    return intern(t, probe, no_items, bytes);
+/* A text that is longer than a length can say is not another, shorter one. */
+static TcTerm spelled(TcTerms *t, TcKind kind, const char *bytes, size_t length) {
+    if (length > UINT32_MAX) { t->failed = true; return 0; }
+    TcNode probe = {.kind = (uint8_t)kind, .ground = 1, .length = (uint32_t)length};
+    return intern(t, probe, bytes ? bytes : no_bytes);
 }
 
-TcTerm tc_string(TcTerms *t, const char *bytes, size_t length) {
-    TcNode probe = {.kind = TC_STRING, .ground = 1, .length = (uint32_t)length};
-    if (!bytes) return intern(t, probe, no_items, no_bytes);
-    return intern(t, probe, no_items, bytes);
-}
+TcTerm tc_symbol(TcTerms *t, const char *bytes, size_t length) { return spelled(t, TC_SYMBOL, bytes, length); }
+TcTerm tc_string(TcTerms *t, const char *bytes, size_t length) { return spelled(t, TC_STRING, bytes, length); }
 
 TcTerm tc_integer(TcTerms *t, int64_t value) {
     return leaf(t, TC_INTEGER, value, true);
@@ -461,12 +539,12 @@ TcTerm tc_number(TcTerms *t, const char *text, size_t length) {
     size_t digits = length - i;
     if (digits > UINT32_MAX - (negative ? 1u : 0u)) { t->failed = true; return 0; }
     TcNode probe = {.kind = TC_BIG_INTEGER, .ground = 1, .length = (uint32_t)digits + (negative ? 1u : 0u)};
-    if (!negative || i == 1) return intern(t, probe, no_items, negative ? text : text + i);
+    if (!negative || i == 1) return intern(t, probe, negative ? text : text + i);
     char *canonical = malloc(probe.length);
     if (!canonical) { t->failed = true; return 0; }
     canonical[0] = '-';
     memcpy(canonical + 1, text + i, digits);
-    TcTerm number = intern(t, probe, no_items, canonical);
+    TcTerm number = intern(t, probe, canonical);
     free(canonical);
     return number;
 }
@@ -522,27 +600,7 @@ TcTerm tc_unknown(TcTerms *t, uint32_t index) { return leaf(t, TC_UNKNOWN, index
 TcTerm tc_binding(TcTerms *t, int64_t operation) {
     TcNode probe = {.kind = TC_BINDING, .ground = 1, .binding = 1, .value = operation};
     t->has_binding = true;
-    return intern(t, probe, no_items, no_bytes);
-}
-
-TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
-    if (count == 3 && items[0] && items[1] && items[2])
-        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=3}, items, no_bytes);
-    if (count == 2 && items[0] && items[1])
-        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=2}, items, no_bytes);
-    TcNode probe = {.kind = TC_EXPRESSION, .length = count};
-    for (uint32_t i = 0; i < count; ++i)
-        if (!items[i]) return 0;
-    return intern(t, probe, count ? items : no_items, no_bytes);
-}
-
-TcTerm tc_ground_expression(TcTerms *t, TcTerm head, const TcTerm *items, uint32_t count) {
-    if (count == 3)
-        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=3,.head=head,.ground=1}, items, no_bytes);
-    if (count == 2)
-        return intern(t, (TcNode){.kind=TC_EXPRESSION,.length=2,.head=head,.ground=1}, items, no_bytes);
-    TcNode probe = {.kind = TC_EXPRESSION, .ground = 1, .length = count, .head = head};
-    return intern(t, probe, count ? items : no_items, no_bytes);
+    return intern(t, probe, no_bytes);
 }
 
 TcKind tc_kind(const TcTerms *t, TcTerm id) { return (TcKind)node_of(t, id)->kind; }
@@ -550,7 +608,7 @@ uint32_t tc_length(const TcTerms *t, TcTerm id) {
     return node_of(t, id)->kind == TC_EXPRESSION ? node_of(t, id)->length : 0;
 }
 TcTerm tc_item(const TcTerms *t, TcTerm id, uint32_t i) {
-    return t->item[node_of(t, id)->start + i];
+    return tc_read_item(t, node_of(t, id)->start + i);
 }
 const char *tc_bytes(const TcTerms *t, TcTerm id, size_t *length) {
     *length = node_of(t, id)->length;
@@ -562,20 +620,21 @@ int64_t tc_value(const TcTerms *t, TcTerm id) {
 }
 uint32_t tc_index(const TcTerms *t, TcTerm id) { return (uint32_t)tc_value(t, id); }
 
-void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
+/* Writes a term, except a list with items of its own: false for that one. */
+static bool print_word(const TcTerms *t, TcTerm id, FILE *out) {
     const TcNode *n = node_of(t, id);
     switch ((TcKind)n->kind) {
     case TC_BIG_INTEGER:
-    case TC_SYMBOL:  fwrite(t->byte + n->start, 1, n->length, out); return;
-    case TC_INTEGER: fprintf(out, "%lld", (long long)n->value); return;
-    case TC_LOCAL:   fprintf(out, "$%lld", (long long)n->value); return;
-    case TC_UNKNOWN: fprintf(out, "?%lld", (long long)n->value); return;
+    case TC_SYMBOL:  fwrite(t->byte + n->start, 1, n->length, out); return true;
+    case TC_INTEGER: fprintf(out, "%lld", (long long)n->value); return true;
+    case TC_LOCAL:   fprintf(out, "$%lld", (long long)n->value); return true;
+    case TC_UNKNOWN: fprintf(out, "?%lld", (long long)n->value); return true;
     case TC_BINDING:
         switch ((TcBinderTag)n->value) {
-        case TC_BINDER_LAMBDA: fputs("lam", out); return;
-        case TC_BINDER_APPLY: fputs("@apply", out); return;
-        case TC_BINDER_TEXT: fputs("@text", out); return;
-        default: fputs("binding", out); return;
+        case TC_BINDER_LAMBDA: fputs("lam", out); return true;
+        case TC_BINDER_APPLY: fputs("@apply", out); return true;
+        case TC_BINDER_TEXT: fputs("@text", out); return true;
+        default: fputs("binding", out); return true;
         }
     case TC_STRING:
         fputc('"', out);
@@ -585,25 +644,72 @@ void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
             fputc(c, out);
         }
         fputc('"', out);
-        return;
+        return true;
     case TC_EXPRESSION:
+        if (n->ground & TC_NODE_NUMBER) { tc_digits_print(t, id, out); return true; }
         if (n->length == 2 && t->node[t->item[n->start]].kind == TC_BINDING) {
             int64_t op = t->node[t->item[n->start]].value;
             if ((op == TC_BINDER_INDEX || op == TC_BINDER_NAME || op == TC_BINDER_BUILD_FRESH) &&
                 t->node[t->item[n->start + 1]].kind == TC_INTEGER) {
                 fprintf(out, "%c%lld", op == TC_BINDER_INDEX ? '^' : op == TC_BINDER_NAME ? '@' : '#',
                         (long long)t->node[t->item[n->start + 1]].value);
-                return;
+                return true;
             }
         }
-        fputc('(', out);
-        for (uint32_t i = 0; i < n->length; i++) {
-            if (i) fputc(' ', out);
-            tc_print(t, t->item[n->start + i], out);
-        }
-        fputc(')', out);
-        return;
+        return false;
     }
+    return true;
+}
+
+/* The lists around the place that is written: of each the place of its next
+ * item and of its end. */
+typedef struct { uint32_t *place; size_t count, capacity; } OpenLists;
+
+/* Without memory for an open list: a call for each level. */
+static void print_list(const TcTerms *t, TcTerm id, FILE *out) {
+    const TcNode *n = node_of(t, id);
+    fputc('(', out);
+    for (uint32_t i = 0; i < n->length; i++) {
+        if (i) fputc(' ', out);
+        tc_print(t, t->item[n->start + i], out);
+    }
+    fputc(')', out);
+}
+
+/* The place of the next item of the innermost list, UINT32_MAX at its end,
+ * where the list is left. */
+static uint32_t next_item(OpenLists *open) {
+    size_t list = open->count - 2;
+    if (open->place[list] != open->place[list + 1]) return open->place[list]++;
+    open->count = list;
+    return UINT32_MAX;
+}
+
+void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
+    if (print_word(t, id, out)) return;
+    uint32_t *place = malloc(8 * sizeof *place);
+    if (!place) { print_list(t, id, out); return; }
+    OpenLists open = {.place = place, .capacity = 8};
+    bool opened = true;
+    for (;;) {
+        if (opened) {
+            const TcNode *n = node_of(t, id);
+            opened = tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n->start) &&
+                     tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n->start + n->length);
+            if (opened) fputc('(', out);
+            else { open.count -= open.count % 2; print_list(t, id, out); }
+        }
+        uint32_t next = UINT32_MAX;
+        while (open.count && (next = next_item(&open)) == UINT32_MAX) {
+            fputc(')', out);
+            opened = false;
+        }
+        if (next == UINT32_MAX) break;
+        if (!opened) fputc(' ', out);
+        id = t->item[next];
+        opened = !print_word(t, id, out);
+    }
+    free(open.place);
 }
 
 /* ======================================================================
@@ -657,16 +763,22 @@ static void undo(Solver *s, Mark m) {
 }
 
 /* Room for `count` slots of a table, cleared. */
-static bool reserve(TcTerm **table, size_t *cap, size_t count) {
-    if (count <= *cap) return true;
-    size_t size = *cap ? *cap : 64;
-    while (size < count) size *= 2;
+static bool resize_table(TcTerm **table, size_t *cap, size_t size) {
     TcTerm *grown = realloc(*table, size * sizeof *grown);
     if (!grown) return false;
     memset(grown + *cap, 0, (size - *cap) * sizeof *grown);
     *table = grown;
     *cap = size;
     return true;
+}
+
+/* Room for so many entries, and for more where memory has it. */
+static bool reserve(TcTerm **table, size_t *cap, size_t count) {
+    if (count <= *cap) return true;
+    size_t size = *cap ? *cap : 64;
+    while (size < count) size *= 2;
+    return resize_table(table, cap, size) || resize_table(table, cap, count + count / 8) ||
+           (tc_memory_refused() && resize_table(table, cap, count + 1024));
 }
 
 static bool assign(Solver *s, bool is_local, uint32_t index, TcTerm value) {
@@ -767,9 +879,14 @@ static TcTerm resolve_from(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
 
 static bool tc_kernel_output(TcTerms *,Solver *,const TcTerm *,size_t,uint32_t,bool,TcTerm *);
 
+/* The machine code reads the items of a term where they lie, and there a number has none for its half. */
+static bool native_kernel(const TcTerms *terms) {
+    return cetta_kernel_requested()==CETTA_KERNEL_X86 && !terms->digits;
+}
+
 static TcTerm resolve(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
     if (term_node(terms,t).ground) return t;
-    if (!terms->has_binding && cetta_kernel_requested()==CETTA_KERNEL_X86) {
+    if (!terms->has_binding && native_kernel(terms)) {
         TcTerm result=0;
         return tc_kernel_output(terms,s,&t,1,base,false,&result) ? result : 0;
     }
@@ -802,7 +919,7 @@ static TcTerm close_from(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
 
 static TcTerm close_term(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
     if (term_node(terms,t).ground) return t;
-    if (!terms->has_binding && cetta_kernel_requested()==CETTA_KERNEL_X86) {
+    if (!terms->has_binding && native_kernel(terms)) {
         TcTerm result=0;
         return tc_kernel_output(terms,s,&t,1,base,true,&result) ? result : 0;
     }
@@ -1224,7 +1341,7 @@ static bool unify(Explorer *x, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbas
     TcTerms *terms = x->terms;
     s->unifications++;
     if (scoped) return !s->incomplete && unify_scoped(terms, s, &x->budget, a, abase, b, bbase);
-    if (cetta_kernel_requested() == CETTA_KERNEL_X86) return tc_kernel_unify(terms, s, a, abase, b, bbase);
+    if (native_kernel(terms)) return tc_kernel_unify(terms, s, a, abase, b, bbase);
     if (cetta_kernel_note_c) cetta_kernel_note_c();
     return unify_c(terms, s, a, abase, b, bbase);
 }
@@ -1781,8 +1898,7 @@ static bool append_product(Explorer *x, const TcStoredRule *r, const Occurrence 
 
 /* Appends the made atoms of a match (at base) to x->next, closed. */
 static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base, const Occurrence *pick) {
-    CettaKernelMode mode=cetta_kernel_requested();
-    if (!scoped_explorer(x) && mode==CETTA_KERNEL_X86) {
+    if (!scoped_explorer(x) && native_kernel(x->terms)) {
         TcTerm *roots=calloc(r->makes ? r->makes : 1,sizeof *roots);
         TcTerm *made=calloc(r->makes ? r->makes : 1,sizeof *made);
         if (!roots || !made) { free(roots);free(made);x->solver.failed=true;return false; }
@@ -4010,6 +4126,23 @@ TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *h
     return tc_find_firing_traced(p, rule, how, ops, first, NULL);
 }
 
+/* What the left side of a law leaves open in its sort has its value from the sort of the place, before the first
+ * premise asks with it. The sort of the finished instance is compared with that of the place in any case, so where
+ * the solver cannot decide this match, the variables stay open for the premises. */
+static TcDecision match_place(Explorer *x, const TcStoredRule *r, TcTerm place) {
+    TcTerm open = resolve(x->terms, &x->solver, r->sort, 0);
+    TcTerm view = !open || tc_ground(x->terms, open) ? open : tc_sort_view(x->terms, place, open, TC_NULLARY_APPLIED);
+    if (!view || x->solver.failed || x->terms->failed) return TC_DECIDED_NO_MEMORY;
+    if (view == open) return TC_DECIDED_ADMITTED;
+    Mark before = mark(&x->solver);
+    if (unify(x, r->sort, 0, view, 0)) return TC_DECIDED_ADMITTED;
+    if (x->solver.failed || x->terms->failed) return TC_DECIDED_NO_MEMORY;
+    if (!x->solver.incomplete) return TC_DECIDED_DECLINED;
+    undo(&x->solver, before);
+    x->solver.incomplete = false;
+    return TC_DECIDED_ADMITTED;
+}
+
 /* ---- Every firing of a rule over a host's store ----------------------------
  * The search of tc_find_firing, gone on after each admitted selection: each
  * is committed through the host when met, and the bindings it made are
@@ -4021,6 +4154,10 @@ TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *h
 static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
                                     uint32_t leg, bool premises, uint64_t *count) {
     if (x->solver.incomplete) return TC_DECIDED_INTERRUPTED;
+    if (leg == r->takes && x->image && x->image->place) {
+        TcDecision fits = match_place(x, r, x->image->place);
+        if (fits != TC_DECIDED_ADMITTED) return fits;
+    }
     if (leg == r->takes + r->reads) {
         Mark before = mark(&x->solver);
         TcDecision result = TC_DECIDED_DECLINED;

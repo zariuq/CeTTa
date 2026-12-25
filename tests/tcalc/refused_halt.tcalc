@@ -1,0 +1,6 @@
+; A run halts at a store that holds the halt atom itself, not at an instance of it: $k is bound by
+; no rule, so the declaration is refused, at its place.
+(step one)
+(halt (n (s $k)))
+(n z)
+(rule up (take (n $k)) (make (n (s $k))))

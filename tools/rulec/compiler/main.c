@@ -7,13 +7,6 @@ int rulec_main(int argc, char **argv) {
     jmp_buf refused;
     rulec_die_jump = &refused;
     if (setjmp(refused)) { rulec_die_jump = NULL; return 2; }
-    if (argc == 4 && !strcmp(argv[2], "--emit-tcalc-catalogue")) {
-        load_wire(argv[1]);
-        if (nerrors) { rulec_die_jump = NULL; return 1; }
-        emit_tcalc_catalogue(argv[3]);
-        rulec_die_jump = NULL;
-        return 0;
-    }
     if (argc == 5 && !strcmp(argv[2], "--emit-tcalc-native")) {
         load_wire(argv[1]);
         if (nerrors) { rulec_die_jump = NULL; return 1; }
@@ -87,7 +80,7 @@ int rulec_main(int argc, char **argv) {
             if (nbinder_inputs < 16) binder_inputs[nbinder_inputs++] = argv[i];
             else die("too many input files");
         }
-        else die("usage: rulec WIRE [--emit-tcalc-catalogue FILE | --emit-tcalc-native ENTRY FILE] or rulec WIRE [--census F] [--census-tsv F] [--dag F] [--emit F.c] [--emit-h F.h] [--emit-tcalc-step JUDGMENT FILE] [--layers L=label,...] [--safepoint J] [--functional] [--native-sort S=kind(...)] [--native-op J=fn[:why]]");
+        else die("usage: rulec WIRE [--emit-tcalc-native ENTRY FILE] or rulec WIRE [--census F] [--census-tsv F] [--dag F] [--emit F.c] [--emit-h F.h] [--emit-tcalc-step JUDGMENT FILE] [--layers L=label,...] [--safepoint J] [--functional] [--native-sort S=kind(...)] [--native-op J=fn[:why]]");
     }
     if (input_tcalc_paper) {
         if (!wire || nbinder_inputs != 1) die("tcalc-paper: expected exactly one input file");

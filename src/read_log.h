@@ -60,9 +60,10 @@ typedef struct {
     };
     uint64_t number;         /* a choice: how many equal atoms stand before
                               * it, and in the high half one less than how
-                              * many of them the path needs; a report or a
-                              * join: a number of its own, larger than those
-                              * before it */
+                              * many of them the path needs; a report, or a
+                              * join with a cut: a number of its own, larger
+                              * than those before it; another join: how many
+                              * entries right before it it does not take in */
     CettaReadPath before;
     CettaReadPath jump;      /* an earlier entry of the path (find) */
     CettaReadPath from;      /* a join: the first entry it takes in;
@@ -160,8 +161,9 @@ static inline void cetta_read_log_append(CettaReadLog *log, CettaReadPath before
     entry.seen = seen + report;
     /* A join that takes in some reports only says how many. */
     entry.own = last->own + (!entry.join ? report : entry.cut
-        ? entry.own : seen - all[entry.from - 1u].seen);
-    if (entry.join) entry.number = log->appended + 1u;
+        ? entry.own : all[log->len - 1u - entry.number].seen -
+                          all[entry.from - 1u].seen);
+    if (entry.join && entry.cut) entry.number = log->appended + 1u;
     entry.before = before;
     entry.depth = last->depth + 1u;
     entry.jump = last->depth - leap->depth == leap->depth - all[leap->jump].depth
@@ -187,7 +189,8 @@ static inline CettaReadPath cetta_read_log_find(const CettaReadLog *log, CettaRe
 /* Whether JOIN takes in ENTRY, a report between its first entry and itself. */
 static inline bool cetta_read_log_takes(const CettaReadEntry *join,
                                         const CettaReadEntry *entry) {
-    return !join->cut || (entry->cut == join->cut && entry->number < join->number);
+    return join->cut ? entry->cut == join->cut && entry->number < join->number
+                     : (uint64_t)(join - entry) > join->number;
 }
 
 /* Whether the present path takes in the entry at PLACE. */
@@ -384,24 +387,50 @@ static inline void cetta_read_log_give(const CettaReadLog *log, CettaReadMark *m
     mark->packed = log->len;
 }
 
+/* The last report on the way to the answers since MARK, which were found
+ * before the first of them went on. */
+static inline uint32_t cetta_read_log_given(const CettaReadLog *log,
+                                            const CettaReadMark *mark) {
+    uint32_t wanted = log->entries[mark->first - 1u].seen + mark->given;
+    uint32_t low = mark->first, high = mark->packed - 1u;
+    while (low < high) {
+        uint32_t middle = low + (high - low) / 2u;
+        if (log->entries[middle].seen < wanted) low = middle + 1u;
+        else high = middle;
+    }
+    return low;
+}
+
 /* The next alternative since MARK begins, from the answer found on the path
  * ANSWER, or where they part when that is 0.  When those before it left
- * something that counts for it, or what their answers come from is not all on
- * the way to its own, it rests on all of this. */
+ * something that counts for it, or what was reported before it was found is
+ * not all on its way, it rests on all of this. */
 static inline void cetta_read_log_part(CettaReadLog *log, const CettaReadMark *mark,
                                        CettaReadPath answer) {
     const CettaReadEntry *all = log->entries;
     uint32_t cut = cetta_read_log_drops(mark), others = cut ? mark->given : 0u;
-    if (others && answer >= mark->first)
+    if (others && answer)
         others = all[answer].seen - all[mark->first - 1u].seen -
             (all[answer].own - all[mark->path].own);
     if (!mark->left && !others) {
         cetta_read_log_go(log, answer ? answer : mark->path);
         return;
     }
-    cetta_read_log_append(log, mark->path, (CettaReadEntry){
-        .from = mark->first, .own = mark->given + mark->left, .cut = cut,
-        .join = 1u, .together = 1u});
+    uint32_t from = mark->first;
+    if (mark->given && answer) {
+        from = cetta_read_log_given(log, mark) + 1u;
+        if (others)
+            cetta_read_log_append(log, mark->path, (CettaReadEntry){
+                .from = mark->first, .number = log->len - 1u - answer,
+                .join = 1u, .together = 1u});
+        else cetta_read_log_go(log, answer);
+    } else {
+        cetta_read_log_go(log, mark->path);
+    }
+    uint32_t own = mark->left + (from == mark->first ? mark->given : 0u);
+    if (own)
+        cetta_read_log_append(log, log->path, (CettaReadEntry){
+            .from = from, .own = own, .cut = cut, .join = 1u, .together = 1u});
     log->parted = log->len;
 }
 
@@ -465,6 +494,31 @@ static inline CettaReadPath cetta_read_log_nothing(CettaReadLog *log, CettaReadP
     return log->path;
 }
 
+/* An answer found on PATH waits while others are sought.  The entry that names
+ * its path from now on also says when it was found: all behind it was reported
+ * later. */
+static inline CettaReadPath cetta_read_log_wait(CettaReadLog *log, CettaReadPath path) {
+    path = cetta_read_log_nothing(log, path);
+    cetta_read_log_keep(log);
+    return path;
+}
+
+/* Of the answers since MARK, found before the first went on, those after
+ * ANSWER are never asked for.  What was reported on the way to them alone is
+ * on nobody's path. */
+static inline void cetta_read_log_drop(CettaReadLog *log, const CettaReadMark *mark,
+                                       CettaReadPath answer) {
+    if (!mark->first || !mark->given || !answer) return;
+    for (uint32_t i = cetta_read_log_given(log, mark); i > answer; --i) {
+        CettaReadEntry *entry = &log->entries[i];
+        if (entry->choice || entry->join || !entry->report) continue;
+        CettaReadPath *place = &entry->report->place;
+        while (*place > i) place = &log->entries[*place].from;
+        if (*place == i) *place = entry->from;
+        entry->report = NULL;
+    }
+}
+
 /* Make one path of everything reported since MARK.  TOGETHER: its
  * alternatives are taken as one, in the order they ran, so one of them may
  * have written what another had read.  Otherwise what they read stays a
@@ -477,7 +531,7 @@ static inline void cetta_read_log_join(CettaReadLog *log, const CettaReadMark *m
         return;
     }
     CettaReadEntry *last = &log->entries[log->len - 1u];
-    if (last->join && !last->cut && last->from <= mark->first &&
+    if (last->join && !last->cut && !last->number && last->from <= mark->first &&
         last->before == mark->path) {
         /* They are joined already, perhaps by one who did not know that they
          * would be taken together. */
@@ -490,12 +544,12 @@ static inline void cetta_read_log_join(CettaReadLog *log, const CettaReadMark *m
     }
 }
 
-/* How many reports there are since *SINCE that the present path does not take
- * in.  FROM is where it was then.  A join that began earlier takes in what
- * stands before it: all of that, and *SINCE moves on to its end, or what is
- * marked with its cut. */
+/* How many reports there are from *SINCE to LAST that the present path does
+ * not take in.  FROM is where it was then.  A join that began earlier takes in
+ * what stands before it: all of that, and *SINCE moves on to its end, or what
+ * is marked with its cut. */
 static inline uint32_t cetta_read_log_aside(const CettaReadLog *log, uint32_t *since,
-                                            CettaReadPath *from) {
+                                            uint32_t last, CettaReadPath *from) {
     const CettaReadEntry *all = log->entries;
     if (*since >= log->len) return 0u;
     CettaReadPath at = cetta_read_log_find(log, *since);
@@ -506,21 +560,24 @@ static inline uint32_t cetta_read_log_aside(const CettaReadLog *log, uint32_t *s
         taken += cetta_read_log_awaited(&all[i], all[at].cut) &&
             cetta_read_log_takes(&all[at], &all[i]);
     *from = spans ? at : at ? all[at].before : log->path;
-    return all[log->len - 1u].seen - all[*since - 1u].seen - taken -
+    if (last < *since) return 0u;
+    return all[last].seen - all[*since - 1u].seen - taken -
         (all[log->path].own - all[*from].own);
 }
 
 /* The present path is that of the first answer found since the log had SINCE
- * entries, and no other is asked for. */
+ * entries, and no other is asked for.  What stands behind it was found later. */
 static inline void cetta_read_log_first(CettaReadLog *log, uint32_t since) {
     CettaReadPath from;
-    if (!since || !cetta_read_log_aside(log, &since, &from)) return;
+    if (!since) return;
+    const uint32_t last = log->path >= since ? log->path : log->len - 1u;
+    if (!cetta_read_log_aside(log, &since, last, &from)) return;
     if (from >= since) { /* a join that began earlier took in some of it */
         since = log->entries[from].from;
         from = log->entries[from].before;
     }
-    cetta_read_log_append(log, from,
-        (CettaReadEntry){.from = since, .join = 1u, .together = 1u});
+    cetta_read_log_append(log, from, (CettaReadEntry){
+        .from = since, .number = log->len - 1u - last, .join = 1u, .together = 1u});
     log->parted = log->len;
 }
 
@@ -528,7 +585,8 @@ static inline void cetta_read_log_first(CettaReadLog *log, uint32_t since) {
  * any of those found since the log had SINCE entries. */
 static inline void cetta_read_log_chosen(CettaReadLog *log, uint32_t since) {
     CettaReadPath from;
-    uint32_t aside = since ? cetta_read_log_aside(log, &since, &from) : 0u;
+    uint32_t aside = since
+        ? cetta_read_log_aside(log, &since, log->len - 1u, &from) : 0u;
     if (!aside) return;
     cetta_read_log_append(log, log->path, (CettaReadEntry){0});
     if (!log->failed) log->entries[log->path].own += aside;

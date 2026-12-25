@@ -407,21 +407,21 @@ static TcTerm result_head(const TcTerms *terms, TcTerm sort) {
  * A lambda can also abstract the incoming scope. In that case its
  * application may have a different type from the lambda itself. */
 static TcDecision start(TcTerms *terms, const ProgramView *program, TcBinder **binder,
-                        Demand *d, bool contextual) {
+                        Demand *d, bool contextual, uint64_t *remaining) {
     const Slot *s = d->slot;
     if (!d->sort || s->form == INDEX) return TC_DECIDED_ADMITTED;
     if (s->form == LITERAL)
-        return tc_literal_sort(terms, program, s->value, tc_sort_value(terms, d->sort)) ?
+        return tc_literal_sort(terms, program, s->value, d->sort) ?
             TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (s->value && s->head == s->value && tc_free_name(terms, s->value))
-        return tc_same_sort(terms, tc_formation_sort(terms, program, s->value, NULL, 0), d->sort) ?
+        return tc_formation_sort(terms, program, s->value, NULL, 0, remaining) == d->sort ?
             TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (s->form == BLOCK)
         return tc_variadic_arrow(terms, d->sort) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
     if (tc_kind(terms, s->head) == TC_BINDING) {
         if (tc_value(terms, s->head) != TC_BINDER_LAMBDA || contextual) return TC_DECIDED_ADMITTED;
         TcTerm domain;
-        return tc_function_scope(terms, binder, d->sort, 0, &domain, &d->element);
+        return tc_function_scope(terms, binder, d->sort, 0, &domain, &d->element, remaining);
     }
     const TcConstructor *op = tc_constructor(program, s->head);
     if (op && op->dependent) {
@@ -440,7 +440,7 @@ static TcDecision start(TcTerms *terms, const ProgramView *program, TcBinder **b
     TcTerm result = law && law->sort ? law->sort : op ? op->type : 0;
     if (tc_kind(terms, s->head) == TC_EXPRESSION && tc_builtin_collection_kind(terms, s->head))
         result = s->head;
-    return result && !tc_same_sort(terms, result, d->sort) ?
+    return result && result != d->sort ?
         TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED;
 }
 
@@ -448,7 +448,7 @@ static TcDecision finish(TcTerms *terms, const TcTermSupply *bank, Demand *d, Tc
     Slot *s = d->slot;
     if (d->telescope) {
         TcTerm given = tc_telescope_result(terms, d->telescope);
-        if (!given || (tc_ground(terms, given) && !tc_same_sort(terms, given, d->sort)))
+        if (!given || (tc_ground(terms, given) && given != d->sort))
             return TC_DECIDED_DECLINED;
     }
     if (!s->value) {
@@ -488,7 +488,7 @@ static TcDecision generate(TcTerms *terms, const ProgramView *program, TcTermSup
             if (s->value && !d->sort) { value = s->value; --depth; continue; }
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
             --*remaining;
-            status = start(terms, program, &binder, d, depth == 1 && contextual);
+            status = start(terms, program, &binder, d, depth == 1 && contextual, remaining);
             if (status != TC_DECIDED_ADMITTED) break;
             d->tuple = s->tuple;
             d->fields = malloc(((size_t)n + 1) * sizeof(*d->fields));
@@ -502,7 +502,7 @@ static TcDecision generate(TcTerms *terms, const ProgramView *program, TcTermSup
                  * world. Only propagate indices whose value is fixed. */
                 TcTerm argument = tc_has_binding(terms, value) ? tc_unknown(terms, 0) : value;
                 if (!argument) { status = TC_DECIDED_NO_MEMORY; break; }
-                status = tc_function_scope(terms, &binder, d->telescope, argument, &domain, &d->telescope);
+                status = tc_function_scope(terms, &binder, d->telescope, argument, &domain, &d->telescope, remaining);
                 if (status != TC_DECIDED_ADMITTED) break;
             }
         }
@@ -640,8 +640,8 @@ static TcDecision endpoint_terms(TcTerms *terms, const ProgramView *program, TcT
     TcBinder *binder = tc_binder_new(terms);
     TcDecision status = TC_DECIDED_NO_MEMORY;
     if (!binder) return status;
-    for (; sort && tc_function_scope(terms, &binder, sort, 0, &domain, &range) == TC_DECIDED_ADMITTED; ++arguments)
-        sort = range;
+    for (; sort && tc_function_scope(terms, &binder, sort, 0, &domain, &range, remaining) == TC_DECIDED_ADMITTED;
+         ++arguments) sort = range;
     if (program->question_output) {
         if (!(queue = malloc(sizeof(*queue)))) goto done;
         queue[0] = (Part){program->question_output, 0};

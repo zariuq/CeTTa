@@ -1,0 +1,54 @@
+; A term that was found to be formed at a sort is not checked again at that
+; sort, in the whole run. Here each such term comes back where it is not
+; formed: under a name or a binder of another sort, at another sort, or in a
+; question that does not have its free atom.
+(native-binder lam)
+(object-signature)
+(budget 20000)
+(telescope Zero (result Nat))
+(telescope True (result Bool))
+(telescope Suc (Pi Nat (n. (result Nat))))
+(telescope Not (Pi Bool (b. (result Bool))))
+(telescope Sum (Pi (Arrow Nat Nat) (f. (result Nat))))
+(telescope Count (Pi (Arrow Bool Nat) (f. (result Nat))))
+(telescope Tag (Pi Nat (n. (result (Tagged n)))))
+(telescope Read (Pi Nat (n. (Pi (Tagged n) (t. (result Nat))))))
+(mode holds (in 0) (out) (telescope (Pi Nat (n. (result Claim)))))
+(mode marked (in 0) (out) (telescope (Pi Nat (n. (result Claim)))))
+(infer mark --- (marked (Suc ((Free Nat) w))))
+(infer some (($n Nat) ($m Nat)) (marked $m) --- (holds $n))
+
+; an opened name of another sort
+(form-term (context (binding @0 Nat)) Nat (Suc @0))
+(form-term (context (binding @0 Bool)) Nat (Suc @0))
+(form-term (context (binding @0 Bool)) Bool (Not @0))
+
+; a bound variable of another sort
+(form-term (context) Nat (Sum (n. (Suc n))))
+(form-term (context) Nat (Count (n. (Suc n))))
+(form-term (context) Nat (Count (n. Zero)))
+
+; the same closed term at another sort
+(form-term (context) (Arrow Nat Nat) (n. n))
+(form-term (context) (Arrow Bool Bool) (n. n))
+(form-term (context) (Arrow Bool Nat) (n. n))
+
+; the sort of a field depends on an earlier field
+(form-term (context) Nat (Read Zero (Tag Zero)))
+(form-term (context) Nat (Read (Suc Zero) (Tag Zero)))
+(form-term (context) Nat (Sum (n. (Read n (Tag n)))))
+(form-term (context) Nat (Sum (n. (Read n (Tag Zero)))))
+
+; the function drops its operand, and the operand uses the scope
+(form-term (context (binding @0 Nat)) Nat (Suc (@apply (n. Zero) (Suc @0))))
+(form-term (context (binding @0 Bool)) Nat (Suc (@apply (n. Zero) (Suc @0))))
+(form-term (context) Nat (Sum (m. (@apply (n. m) (Suc m)))))
+(form-term (context) Nat (Count (m. (@apply (n. Zero) (Suc m)))))
+
+; the last field is not formed, the first one is
+(form-term (context) Nat (Read (Suc Zero) (Not True)))
+(form-term (context) Nat (Suc Zero))
+
+; a proof can use a free atom only if its question has it
+(derive (holds (Suc ((Free Nat) w))))
+(derive (holds Zero))

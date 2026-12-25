@@ -1234,16 +1234,13 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
     uint64_t done = 0;
     HolReplayState result = HOL_REPLAY_RUNNING;
     size_t fnv_start = r->pos;
-    /* Fast path executes native non-probe, non-observed, non-fault-injected
-     * streams directly.  Traversing opcodes still reset fuel/tick via
+    /* Fast path executes non-probe, non-observed, non-fault-injected streams
+     * directly.  Traversing opcodes still reset fuel/tick via
      * fast_prepare_kernel so bounded fuel_per_call and interrupt flags match
      * the slow path; any refusal, malformation, resource error, or non-trivial
      * expectation falls back to the slow path before mutating replay state. */
     bool fast_ok = !r->obs && !(r->flags & HOLR_FLAG_PROBE) &&
-                   !k->journal_on &&
-                   k->kernel_mode == RC_KERNEL_NATIVE_ORACLE &&
-                   !k->fail_at && !k->failing &&
-                   !k->procedure && !k->compare_proofs;
+                   !k->journal_on && !k->fail_at && !k->failing;
 
 #define FLUSH_FNV()                                                                          \
     do {                                                                                     \
@@ -1377,7 +1374,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         p = rec_start;
                         goto sync_oom;
                     }
-                    res = hk_tm_abs_native(k, t0, t1);
+                    res = hk_tm_abs(k, t0, t1);
                     outsp = &r->tm;
                     break;
                 }
@@ -1430,7 +1427,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         p = rec_start;
                         goto sync_oom;
                     }
-                    res = hk_REFL_native(k, t0);
+                    res = hk_REFL(k, t0);
                     outsp = &r->th;
                     break;
                 }
@@ -1447,7 +1444,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         p = rec_start;
                         goto sync_oom;
                     }
-                    res = hk_BETA_native(k, t0);
+                    res = hk_BETA(k, t0);
                     outsp = &r->th;
                     break;
                 }
@@ -1464,7 +1461,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         p = rec_start;
                         goto sync_oom;
                     }
-                    res = hk_ASSUME_native(k, t0);
+                    res = hk_ASSUME(k, t0);
                     outsp = &r->th;
                     break;
                 }
@@ -1483,7 +1480,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         goto sync_oom;
                     }
                     fast_prepare_kernel(k);
-                    res = hk_TRANS_native(k, h0, h1);
+                    res = hk_TRANS(k, h0, h1);
                     outsp = &r->th;
                     break;
                 }
@@ -1502,7 +1499,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         goto sync_oom;
                     }
                     fast_prepare_kernel(k);
-                    res = hk_MK_COMB_native(k, h0, h1);
+                    res = hk_MK_COMB(k, h0, h1);
                     outsp = &r->th;
                     break;
                 }
@@ -1521,7 +1518,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         goto sync_oom;
                     }
                     fast_prepare_kernel(k);
-                    res = hk_EQ_MP_native(k, h0, h1);
+                    res = hk_EQ_MP(k, h0, h1);
                     outsp = &r->th;
                     break;
                 }
@@ -1540,7 +1537,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         goto sync_oom;
                     }
                     fast_prepare_kernel(k);
-                    res = hk_DEDUCT_ANTISYM_RULE_native(k, h0, h1);
+                    res = hk_DEDUCT_ANTISYM_RULE(k, h0, h1);
                     outsp = &r->th;
                     break;
                 }
@@ -1560,7 +1557,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                         goto sync_oom;
                     }
                     fast_prepare_kernel(k);
-                    res = hk_ABS_native(k, t0, h1);
+                    res = hk_ABS(k, t0, h1);
                     outsp = &r->th;
                     break;
                 }
@@ -1644,7 +1641,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                     }
                     fast_prepare_kernel(k);
                     in_h0 = h0;
-                    res = hk_INST_native(k, np ? pairs : NULL, np, h0);
+                    res = hk_INST(k, np ? pairs : NULL, np, h0);
                     outsp = &r->th;
                     break;
                 }
@@ -1684,7 +1681,7 @@ HolReplayState hol_replay_resume(HolReplay *r, uint64_t budget) {
                     }
                     fast_prepare_kernel(k);
                     in_h0 = h0;
-                    res = hk_INST_TYPE_native(k, np ? pairs : NULL, np, h0);
+                    res = hk_INST_TYPE(k, np ? pairs : NULL, np, h0);
                     outsp = &r->th;
                     break;
                 }

@@ -1,0 +1,8 @@
+; The same where the constant is declared by the sort of its result.
+(native-binder lam)
+(result-sort "z" "N")
+(result-sort "next" (Arrow "N" "N"))
+(object-signature)
+(mode at (in 0) (sorts "N"))
+(infer At (($m "N")) --- (at $m))
+(derive (at ("z")))

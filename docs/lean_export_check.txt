@@ -1,0 +1,220 @@
+Checking a Lean export by the definition of Lean's logic
+========================================================
+
+  cetta --no-results --lang petta tools/check_lean_export.metta \
+        [--progress] [--budget N] PROGRAM FILE [NAME...]
+
+FILE is what leanexport writes for Lean 4.38, one JSON object on each line.
+Files in its older format 3.1 are read too, but the logic is always that of
+Lean 4.38. In Lean 4.37 quotients lay in another universe, and a proposition
+with an index and a field, like Acc, could have recursors into every universe.
+A file of that version is not admitted if it has one of these. Lean itself does
+not have to be installed.
+
+PROGRAM is the definition of Lean's logic, compiled to a program of Transform.
+make proof-checkers writes it to runtime/checkers/lean.tcalc. The definition
+is a list of inferences, langdef/lean/LeanComputation.module with the files
+that it imports. Every step of a proof is checked by this program. The machine
+that runs it has no rule of Lean, so another definition gives another checker.
+
+What is read
+------------
+
+lib/lean_statements.metta reads the file line by line and says what each
+declaration states: that a constant has this type, that this term proves this
+theorem, what a type is with its constructors and recursors, and how the
+recursors compute. It proves nothing.
+
+In the format 3.2 a file says of each type whether its recursors go into every
+universe, and whether they compute with K. It may say less than Lean would, and
+is admitted then, as by Lean 4.38. In the format 3.1 it cannot say this, and a
+recursor that does less than it could is refused, as by Lean 4.37.
+
+FILE has to be a file and no pipe, because it is read a second time if a
+declaration cites one that comes after it.
+
+What is asked
+-------------
+
+Each statement is put to the program as a question. A declaration is published
+for the later ones when its question is answered, never before. So a theorem
+that cites itself, or two that cite each other, are refused.
+
+A theorem is asked with its proof, and an opaque constant with its value. Only
+the statement is kept, or the type, and no later question looks at the rest.
+
+With --progress a line (Asking N LINE) stands before each question, with its
+number and the line of the file. The verdict comes after them.
+
+What a verdict means
+--------------------
+
+There is one line, whatever the names in the file are: a character that is not
+printable is written as its escape. The exit status says the same in short:
+
+  0  (Checked (Stated N) (asked M) (computed K) (axioms (...)) (aside (...)))
+
+     All N declarations of the file are admitted. M questions were asked for
+     them, and K times a type was computed before its declaration could be
+     read.
+
+     axioms  the axioms of the file. That their statements are types is all
+             that was asked, except of propext, Classical.choice and
+             Quot.sound: under one of these names a file has to say what
+             Lean's library says there (langdef/lean/LeanAxioms.module).
+     aside   what the file marks as unsafe or partial. Nothing was asked, and
+             a declaration that cites it is refused.
+
+  1  (Checked (Refused N LINE WHY) ...)
+
+     N declarations are admitted, and the one at this line is not:
+
+     (NotAdmitted QUESTION)       the question is refused: by the definition
+                                  there is no proof of it
+     (NotClosed QUESTION)         a variable or a level has nothing that binds
+                                  it
+     any other WHY                the reader refuses the line, because it is no
+                                  record of the format (Form), or because its
+                                  parts do not agree with each other or with
+                                  the lines before it
+
+  2  (Checked (Undecided N LINE WHY) ...)
+
+     Nothing is known about the file, because the question of the declaration
+     at this line is not decided:
+
+     (NoProof QUESTION END)       the search ended without a proof, and it does
+                                  not show that there is none. The program
+                                  takes the first type and the first form of a
+                                  term that it finds. If this gives no proof, it
+                                  looks at all of them, in a second search that
+                                  has a bound. END is what the machine says,
+                                  undecided or needs-obligations
+     (Limit QUESTION budget)      the search takes more steps than --budget
+                                  allows. A larger number can help
+     (Limit QUESTION memory)      there is no more memory
+     (Limit QUESTION depth)       a term is nested too deeply for the stack
+     (Limit QUESTION size)        one step would go through too many terms
+     (Limit QUESTION number)      a number would have too many digits
+
+     A wrong file can end with NoProof or with a limit where Lean's own checker
+     refuses it: that one looks in one way only, and calls a file wrong when it
+     finds nothing.
+
+  3  there is no verdict. (Unread FILE WHY): the file cannot be read to its
+     end, for instance because it ends within a line. (Undecided N LINE WHY)
+     with (NoProgram WHY) or (NoAnswer QUESTION WHY): PROGRAM is no program for
+     this
+
+A run that was ended from outside, by a time limit or for want of memory,
+prints no verdict and has an exit status above 100. Only 0 says that the file
+is right, and 2 and more say nothing about it. Status 1 is a refusal if its
+line is there: cetta ends with 1, too, when it cannot write its output or
+cannot read the command.
+
+Programs in a proof
+-------------------
+
+A proof can rest on the value of a program, as a proof by decide does. If the
+program has no free variables, the definition makes code for its functions, once
+for each of them, and runs it. Every step is an inference, like all others.
+
+A program has no code if it looks at an element of a quotient, or of a family
+with an index, such as a vector of a given length, or if it carries a value
+along an equation about its arguments, as the equality test does that Lean
+derives for a constructor with fields. Such a program is compared like any other
+term, by opening one definition after the other. This takes much longer for each
+step, so a long one can end undecided. It cannot make the verdict wrong.
+
+What a verdict does not say
+---------------------------
+
+Whether the other axioms are true, or what the theorems are about. A name
+proves nothing: the names in a statement can have another meaning than in
+Lean's library. So read the statements, with the definitions that they use,
+before you trust a file from somebody else. And let a program compare the names
+of the axioms, because a letter of another alphabet can look the same.
+
+Whether the file is complete. A file that was cut off between two lines is a
+shorter file. N says how many declarations there were.
+
+Which axioms a constant rests on
+--------------------------------
+
+With NAMEs, and if the file is admitted, there is one more line for each name:
+
+  (Rests "funext" ("Quot.sound"))   its declaration cites these axioms, or
+                                    something cites them that it cites
+  (NotDeclared "funnext")           the file has no such constant
+
+This is what #print axioms says in Lean, except that types that are declared
+together rest on the same axioms, and that a text rests on what the
+declarations of texts rest on. The answer follows the citations in the file and
+rests on the reader alone.
+
+How often there is a verdict
+----------------------------
+
+leanprover/lean-kernel-arena has files that are right and files that are
+wrong. This is what is said of the 492 files of its revision 933727a8, of 24
+December 2026, one after the other. Each file had as many seconds of
+processor time as the arena gives it on the clock:
+
+                                               right    wrong
+  0  admitted                                    258        0
+  1  refused                                       0      201
+  2  undecided, NoProof                            0       27
+  2  undecided, the limit of 9 GB of memory        0        3
+     no answer in that time                        0        3
+
+Nine of ten files need less than a second and 100 MB. Of the right ones
+perf/magma-list-pair-n21 needs the most memory, 9 GB. If TESTS has the files,
+
+  python3 tools/qualify_proof_checker.py TESTS/good TESTS/bad --seconds 400 \
+    -- ./cetta --no-results --lang petta tools/check_lean_export.metta \
+       runtime/checkers/lean.tcalc
+
+makes such a table, with one limit for all files.
+
+Where Lean's own checker says something else
+--------------------------------------------
+
+None of this concerns a file as leanexport writes it.
+
+  Order        A declaration has to stand after what it cites. Lean sorts them.
+  Recursors    A recursor is admitted if it is equal to the one that the
+               definition gives. Lean compares how it is written, and refuses
+               a rule that was replaced by another one with the same meaning.
+               If one of several recursors is missing, or is marked as unsafe,
+               while the rules of another one use it, the file is refused here,
+               and Lean admits it. In the format 3.1 a recursor that does less
+               than that of Lean 4.37 is refused only if the type always is a
+               proposition or never is one, and if Lean 4.38 has a recursor for
+               it, too, that does more.
+  Arithmetic   Lean computes with Nat.add and some other functions by their
+               names, whatever the file says that they are. Here a function is
+               computed by its definition in the file, and a number needs the
+               type Nat with the constructors Nat.zero and Nat.succ.
+  Texts        Lean takes a text for an element of whatever the file calls
+               String. Here String needs one constructor, which makes it from an
+               array of bytes and a proof about them, as in Lean 4.38. The file
+               needs UInt8.ofNat, Char.ofNat and String.ofList, too.
+  Axioms       Another statement under the name propext is refused here, and
+               Lean admits it.
+  Names        A constructor may have any name. Lean refuses a type that is
+               nested in another one if the names of the other one's
+               constructors do not begin with its name. A type may be called
+               Quot. Lean 4.37 refuses it if it has a constructor Quot.mk.
+  Sizes        Lean refuses a bound variable with an index of 2^32 or more.
+
+What a verdict rests on
+-----------------------
+
+On the definition; on its compilation; on the machine that runs programs of
+Transform; and on the reader and lib/lean_session.metta, which passes the
+statements on. The reader also gives hints, for instance which of two constants
+is opened first. They claim nothing: a wrong hint can cost an answer, and it
+cannot make a wrong declaration admitted.
+
+make test-lean-statements tests the reader, and make test-lean-computed-kernel
+the whole.

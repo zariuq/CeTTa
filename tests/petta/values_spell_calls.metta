@@ -1,0 +1,63 @@
+; A list may spell a call: (cons inc (1)) is the list (inc 1). A value is never
+; evaluated, wherever the text that holds it runs; a call written beside it is.
+(= (inc $n) (+ $n 1))
+(= (spelled) (cons inc (1)))
+(= (both $x $y) (pair $x $y))
+
+(= (arm $v) (case 1 ((1 (both $v (inc 1))))))
+(= (last-arm $v) (case 2 ((1 no) ($w (both $v (inc $w))))))
+(= (pattern $v) (case (spelled) (($v (both $v (inc 1))) ($w no))))
+(= (mapped $v) (map-atom (1 2) $n (both $v (inc $n))))
+(= (filtered $v) (filter-atom (1 2) $n (== (both $v (inc $n)) (both $v 2))))
+(= (folded $v) (foldl-atom (1 2) () $a $n (cons (both $v (inc $n)) $a)))
+(= (spread $v) (msort (collapse (hyperpose ((both $v (inc 1)) (both $v (inc 2)))))))
+(= (bound $v) (let ($x $y) ($v 1) (both $x (inc $y))))
+(= (head ($x $y)) (both $x (inc $y)))
+(= (part ($x $y)) $x)
+(= (forms $v) ((arm $v) (last-arm $v) (pattern $v) (mapped $v) (filtered $v) (folded $v)
+               (spread $v) (bound $v) (head ($v 1)) (part ($v 1))))
+!(forms (spelled))
+; In a transaction, and in one that has changed the program.
+!(transaction (forms (spelled)))
+!(transaction (let $added (add-atom &self (= (added $x) $x)) (forms (spelled))))
+!(transaction (transaction (forms (spelled))))
+
+; In the body of a lambda, as its argument and as what it holds.
+(= (in-pattern $v) (let $f (|-> ($q) (case $q (($v (both $v (inc 1))) ($w no)))) ($f $v)))
+(= (in-arm $v) (let $f (|-> ($q) (case $q ((1 (both $v (inc $q)))))) ($f 1)))
+(= (in-map $v) (let $f (|-> ($q) (map-atom (1 2) $n (both $q (inc $n)))) ($f $v)))
+(= (in-mapped $v) (let $f (|-> ($q) (map-atom ($q 2) $n (both $v (inc $n)))) ($f 1)))
+(= (in-filter $v) (let $f (|-> ($q) (filter-atom (1 2) $n (== (both $q (inc $n)) (both $v 2)))) ($f $v)))
+(= (in-fold $v) (let $f (|-> ($q) (foldl-atom (1 2) () $a $n (cons (both $q (inc $n)) $a))) ($f $v)))
+(= (lambdas $v)
+   ((in-pattern $v) (in-arm $v) (in-map $v) (in-mapped $v) (in-filter $v) (in-fold $v)))
+!(lambdas (spelled))
+!(transaction (lambdas (spelled)))
+
+; In a branch of a hyperpose that is a form itself, run one after the other
+; where the branches change the program.
+(= (branch-arm $v) (msort (collapse (hyperpose ((case 1 ((1 (both $v (inc 1))))) (both $v (inc 2)))))))
+(= (branch-let $v) (collapse (hyperpose ((let* (($w (inc 1)) ($x (both $v $w))) $x)))))
+(= (branch-change $v)
+   (msort (collapse (hyperpose ((let $_ (add-atom &self (= (changed $x) $x)) (both $v (changed 2)))
+                                (both $v (inc 2)))))))
+(= (branches $v) ((branch-arm $v) (branch-let $v) (branch-change $v)))
+!(branches (spelled))
+!(transaction (branches (spelled)))
+
+; In a call whose function is defined while the body runs.
+(= (define $f) (add-atom &self (= ($f $x $y) (pair $x $y))))
+(= (late1 $v) (let $_ (define new1) (new1 $v (inc 1))))
+(= (late2 ($v $n)) (let $_ (define new2) (new2 $v (inc $n))))
+(= (late3 $v) (both (define new3) (new3 $v (inc 1))))
+(= (late4 $v) (let $_ (define new4) (if (== 1 1) (new4 $v (inc 1)) no)))
+(= (late5 $v) (let $_ (define new5) (case 1 ((1 (new5 $v (inc 1)))))))
+(= (late6 $v) (let $_ (define new6) (map-atom (1 2) $n (new6 $v (inc $n)))))
+(= (late7 $v) (let $_ (define new7) (collapse (new7 $v (inc 1)))))
+!(late1 (spelled))
+!(late2 ((spelled) 1))
+!(late3 (spelled))
+!(late4 (spelled))
+!(late5 (spelled))
+!(late6 (spelled))
+!(late7 (spelled))

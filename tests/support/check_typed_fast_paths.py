@@ -11,6 +11,8 @@ and, for a family measured at two sizes, its cost above an empty program
 grows by at most 1.5 times what its twin's grows.  An Atom range holds its
 answer, which an untyped program spells with quote: that family's twin
 quotes, and HE's printed quote is removed before the answers are compared.
+The twin of a function that a let names, and of an operation given as an
+argument, calls it by its name.
 
 Families still open are listed in OPEN with the reason and skipped unless
 --open is given; a run reports any of them that now passes.  The counts
@@ -28,7 +30,9 @@ BOUND_SLACK = 3_000_000
 GROWTH_FACTOR = 1.5
 
 # Open families, by typed probe name prefix and lane, with the reason.
-OPEN = {}
+OPEN = {(f'hoflet_{variant}', 'petta'):
+        'a head that a let binds is looked up when it runs, where the loop leaves its fast path'
+        for variant in ('Tlet', 'Tinc', 'Tmany')}
 
 
 def probes():
@@ -77,6 +81,22 @@ def probes():
     add('hof_Tapp_10000', 'ph', '(: inc (-> Number Number))\n'
         '(: app (-> Number (-> Number Number) Number Number))\n' + hof)
     add('hof_Tunrel_10000', 'ph', '(: quoteit (-> Atom Atom))\n' + hof)
+
+    named = ("(= (inc $x) (+ $x 1))\n"
+             "(= (app $n $acc) (if (== $n 0) $acc (app (- $n 1) @CALL@)))\n"
+             "!(app 10000 0)\n")
+    inc = '(: inc (-> Number Number))\n'
+    let = named.replace('@CALL@', '(let $f inc ($f $acc))')
+    add('hoflet_U_10000', 'ph', named.replace('@CALL@', '(inc $acc)'))
+    add('hoflet_Tlet_10000', 'ph', let)
+    add('hoflet_Tinc_10000', 'ph', inc + let)
+    add('hoflet_Tmany_10000', 'ph', inc + named.replace(
+        '@CALL@', '(let* (($f inc) ($g $f)) ($g $acc))'))
+    given = hof.replace('($f $acc)', '($f $acc 1)').replace('10000 inc', '10000 +')
+    add('hofop_U_10000', 'ph', named.replace('@CALL@', '(+ $acc 1)'))
+    add('hofop_Tgiven_10000', 'ph', given)
+    add('hofop_Tapp_10000', 'h',
+        '(: app (-> Number (-> Number Number Number) Number Number))\n' + given)
 
     nd = ("(= (sq $x) (* $x $x))\n"
           "(= (range $a $b) (if (>= $a $b) (empty) (superpose ($a (range (+ $a 1) $b)))))\n")

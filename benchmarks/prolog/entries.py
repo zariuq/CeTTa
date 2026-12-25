@@ -1,15 +1,14 @@
 """Compare user instructions of the same Prolog entry forms in two builds.
 
     python3 benchmarks/prolog/entries.py CANDIDATE --reference REFERENCE --apps APPS \\
-        [--observer OBSERVER] [--reference-observer OBSERVER] [--runs 3] [--limit 5]
-        [--json FILE]
+        [--runs 3] [--limit 5] [--json FILE]
 
 Both executables run identical workloads, each through one entry form:
 
 * the verification goal of 27 applications from SWI-Prolog/bench, as the
   query once(verify),write(ok),nl,halt. in the iso profile;
-* a file of 20,000 directives that a shared activation admits, and one of
-  2,000 initializers, in the iso and swi profiles;
+* a file of 20,000 directives, and one of 2,000 initializers, in the iso
+  and swi profiles;
 * a naive reverse of varying input with a checksum, entered as a query,
   through once/1, as an initializer and, in the swi profile, as a main
   initializer.
@@ -20,13 +19,10 @@ every program and whether the set equals the one at the revision that
 docs/prolog.txt names. User instructions come from perf stat -e
 instructions:u. Each workload runs RUNS times per executable in
 alternating order, and the median is reported with the ratio
-candidate/reference. With an observation build of the candidate, or of
-the reference, each workload's records show whether its goals ran on
-shared activations or on cells, and which operations moved them to cells.
-Programs that differ from that revision are measured too; the report says
-so. The gate passes when no workload costs more than LIMIT percent above
-the reference. Every run must print the expected output, and every --only
-filter must match at least one workload.
+candidate/reference. Programs that differ from that revision are measured
+too; the report says so. The gate passes when no workload costs more than
+LIMIT percent above the reference. Every run must print the expected
+output, and every --only filter must match at least one workload.
 """
 import argparse
 import hashlib
@@ -122,12 +118,12 @@ def provenance(apps):
 
 
 def workloads(apps, work):
-    """(name, profile, arguments, expected stdout, kind of the measured goal records)."""
+    """(name, profile, arguments, expected stdout)."""
     rows = []
     for name in APPLICATIONS:
         rows.append((f"app {name}", "iso",
                      ["--query", "once(verify),write(ok),nl,halt.",
-                      str(apps / "programs" / f"{name}.pl")], "ok\n", "query"))
+                      str(apps / "programs" / f"{name}.pl")], "ok\n"))
     directives = work / "directives.pl"
     directives.write_text("".join(f":- X = g({i},Y), Y = k, X == g({i},k).\n"
                                   for i in range(20000)))
@@ -136,9 +132,9 @@ def workloads(apps, work):
                             ":- initialization((p(X), X >= 2)).\n" * 2000)
     for profile in ("iso", "swi"):
         rows.append((f"directives {profile}", profile, ["--query", "true.", str(directives)],
-                     "true ;\nfalse.\n", "directive"))
+                     "true ;\nfalse.\n"))
         rows.append((f"initializers {profile}", profile, ["--query", "true.", str(initializers)],
-                     "true ;\nfalse.\n", "initializer"))
+                     "true ;\nfalse.\n"))
     query = work / "nrev.pl"
     query.write_text(NREV)
     init = work / "nrev_init.pl"
@@ -147,12 +143,11 @@ def workloads(apps, work):
     main.write_text(NREV + ":- initialization(main, main).\n")
     for profile in ("iso", "swi"):
         rows.append((f"nrev query {profile}", profile, ["--query", "main.", str(query)],
-                     CHECKSUM + "true ;\nfalse.\n", "query"))
+                     CHECKSUM + "true ;\nfalse.\n"))
         rows.append((f"nrev once {profile}", profile, ["--query", "once(main).", str(query)],
-                     CHECKSUM + "true ;\nfalse.\n", "query"))
-        rows.append((f"nrev initializer {profile}", profile, [str(init)], CHECKSUM,
-                     "initializer"))
-    rows.append(("nrev main swi", "swi", [str(main)], CHECKSUM, "main"))
+                     CHECKSUM + "true ;\nfalse.\n"))
+        rows.append((f"nrev initializer {profile}", profile, [str(init)], CHECKSUM))
+    rows.append(("nrev main swi", "swi", [str(main)], CHECKSUM))
     return rows
 
 
@@ -173,46 +168,6 @@ def instructions(exe, profile, args, expected, work):
     raise ValueError(f"no instructions counter for {cmd}")
 
 
-def representation(observer, profile, args, kind, work):
-    """Summarize the observation records of the measured goals."""
-    records = work / "observe.jsonl"
-    if records.exists():
-        records.unlink()
-    run = subprocess.run([str(observer), "--lang", "prolog", "--profile", profile, *args],
-                         cwd=work, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                         timeout=600, env=dict(os.environ, CETTA_PROLOG_OBSERVE=str(records)))
-    if run.returncode:
-        raise ValueError(f"{observer} {args} gave {run.returncode} {run.stderr[:200]!r}")
-    goals = [json.loads(line) for line in records.read_text().splitlines()]
-    goals = [g for g in goals if g["kind"] == kind]
-    if kind == "query":
-        goals = goals[-1:]
-    seen = {key: sum(g["seen"][key] for g in goals)
-            for key in ("entered", "cell_begin", "transfer", "shared_step", "cell_step")}
-    moved = {}
-    for g in goals:
-        for key, count in g["moved"].items():
-            moved[key] = moved.get(key, 0) + count
-    steps = seen["shared_step"] + seen["cell_step"]
-    return {
-        "goals": len(goals),
-        "entered_shared": seen["entered"],
-        "started_on_cells": seen["cell_begin"],
-        "transfers": moved,
-        "cell_step_share": round(seen["cell_step"] / steps, 4) if steps else 0.0,
-    }
-
-
-def describe(r):
-    if not r:
-        return ""
-    where = (f"{r['entered_shared']}/{r['goals']} shared"
-             + (f", {r['started_on_cells']} on cells" if r["started_on_cells"] else ""))
-    moved = "; ".join(f"{k} x{v}" for k, v in sorted(r["transfers"].items()))
-    return f"{where}, cell steps {100 * r['cell_step_share']:.2f}%" + (f", moved: {moved}"
-                                                                        if moved else "")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -220,10 +175,6 @@ def main():
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--apps", type=Path, required=True,
                         help="Directory with the programs folder of SWI-Prolog/bench")
-    parser.add_argument("--observer", type=Path,
-                        help="Observation build with the candidate's sources")
-    parser.add_argument("--reference-observer", type=Path,
-                        help="Observation build with the reference's sources")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--limit", type=float, default=5.0,
                         help="Largest accepted cost above the reference, in percent")
@@ -243,10 +194,6 @@ def main():
         "limit_percent": args.limit,
         "workloads": [],
     }
-    for label, observer in (("observer", args.observer),
-                            ("reference_observer", args.reference_observer)):
-        if observer:
-            report[label] = {"path": str(observer.resolve()), "sha256": sha256(observer)}
     inputs = report["inputs"]
     if inputs["missing_programs"]:
         parser.error("missing programs: " + ", ".join(inputs["missing_programs"]))
@@ -256,11 +203,11 @@ def main():
              else "NOT the pinned programs"))
     print(f"candidate {report['candidate']['sha256'][:12]}  "
           f"reference {report['reference']['sha256'][:12]}  runs {args.runs}")
-    print("workload candidate reference ratio | candidate representation | reference representation")
+    print("workload candidate reference ratio")
     over, matched = [], set()
     with tempfile.TemporaryDirectory() as root:
         work = Path(root)
-        for name, profile, cmd, expected, kind in workloads(apps, work):
+        for name, profile, cmd, expected in workloads(apps, work):
             hits = {o for o in args.only if name.startswith(o)}
             if args.only and not hits:
                 continue
@@ -274,18 +221,10 @@ def main():
                     statistics.median(samples["reference"]))
             row = {"name": name, "profile": profile, "candidate": c, "reference": r,
                    "ratio": c / r, "samples": samples}
-            if args.observer:
-                row["representation"] = representation(args.observer.resolve(), profile, cmd,
-                                                       kind, work)
-            if args.reference_observer:
-                row["reference_representation"] = representation(
-                    args.reference_observer.resolve(), profile, cmd, kind, work)
             report["workloads"].append(row)
             if row["ratio"] > 1 + args.limit / 100:
                 over.append(name)
-            print(f"{name} {c:.0f} {r:.0f} {row['ratio']:.4f} | "
-                  f"{describe(row.get('representation'))} | "
-                  f"{describe(row.get('reference_representation'))}", flush=True)
+            print(f"{name} {c:.0f} {r:.0f} {row['ratio']:.4f}", flush=True)
     report["over_limit"] = over
     unmatched = [o for o in args.only if o not in matched]
     if unmatched:

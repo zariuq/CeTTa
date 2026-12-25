@@ -48,13 +48,18 @@
   (let (($callee value) $tail) (quote ((ObservedHead value) rest)) $tail))
 !(prepared-bound-head prepared-named-head)
 
-;; A selected branch reaches the rulec module once. The result and the
-;; module's call count are observed through PeTTa's ordinary continuation.
-!(import! &self mgmodule)
-(= (prepared-rulec $value)
+;; A selected branch reaches a native module once. The module is a proof kernel
+;; that records every inference: after both calls its record holds one.
+!(import! &self holkernel)
+!(let $kernel (hol:kernel standard record) (bind! &recorder (new-state $kernel)))
+(= (prepared-theorem $value)
   (if (prepared-choice $value)
-    (let $verdict (__cetta_lib_mgm_call (nat.eq (nat.z) (nat.z))) (PreparedRulec $verdict))
+    (let* (($kernel (get-state &recorder))
+           ($theorem (__cetta_lib_hol_refl $kernel (v "x" (V "A")))))
+      (PreparedTheorem (hol:sequent $theorem)))
     skipped))
-!(prepared-rulec 2)
-!(prepared-rulec 3)
-!(car-atom (cdr-atom (__cetta_lib_mgm_stats)))
+!(prepared-theorem 2)
+!(prepared-theorem 3)
+!(let* (($kernel (get-state &recorder))
+        ((HolStats $core $journal $events $terms $theorems $refs) (hol:stats $kernel)))
+  $events)

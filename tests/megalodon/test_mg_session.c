@@ -1158,6 +1158,62 @@ static void test_republished_known(void) {
 #endif
 }
 
+/* ── allocation failure while a library or an export is read ─────────── */
+
+#ifdef MG_TEST_HOOKS
+typedef MgStatus Reading(MgTheory *t, const char *from, const MgImportPolicy *policy,
+                         MgBudget *budget, MgImportReport *report);
+
+static MgStatus load_text(MgTheory *t, const char *text, const MgImportPolicy *policy,
+                          MgBudget *budget, MgImportReport *report) {
+    return mg_library_load(t, text, strlen(text), "saved", policy, budget, report);
+}
+
+/* Reads FROM into a new theory while each request for memory but the first K
+ * fails, for K = 0, 1 and so on until it is read.  Every attempt before that
+ * ends undecided: what lacks memory is neither refused nor malformed. */
+static bool undecided_without_memory(Reading *reading, const char *from, MgProfileTag profile) {
+    MgImportPolicy all = {.all_axioms = true};
+    for (uint64_t k = 0; k < 100000u; ++k) {
+        MgStatus st;
+        MgTheory *u = mg_theory_new(profile, "read-test", &st);
+        MgBudget b;
+        mg_budget_init(&b, 0);
+        MgImportReport rep = {0};
+        mg_test_fail_allocation_after(k);
+        st = reading(u, from, &all, &b, &rep);
+        mg_test_fail_allocation_after(UINT64_MAX);
+        mg_theory_release(u);
+        if (st == MG_OK) {
+            printf("(reading allocation points exercised: %llu)\n", (unsigned long long)k);
+            return k > 0u && rep.theorems > 0u;
+        }
+        if (!mg_status_undecided(st)) {
+            printf("  after %llu requests: %s, line %llu: %s\n", (unsigned long long)k,
+                   mg_status_name(st), (unsigned long long)rep.line, rep.message);
+            return false;
+        }
+    }
+    return false;
+}
+#endif
+
+static void test_reading_without_memory(void) {
+#ifdef MG_TEST_HOOKS
+    MgThm *t = derived_known();
+    const char *why = NULL;
+    size_t len = 0;
+    char *text = saved_library(T, &len, &why);
+    EXPECT(text && undecided_without_memory(load_text, text, MG_PROFILE_CUSTOM),
+           "a library is loaded, or without memory undecided");
+    free(text);
+    mg_thm_release(t);
+    EXPECT(undecided_without_memory(mg_import_sexprinfo_file, "tests/megalodon/elab/distinct_numerals.sexpr",
+                                    MG_PROFILE_EGAL),
+           "an export is imported, or without memory undecided");
+#endif
+}
+
 /* ── allocation failure through check / finish / publish ──────────────── */
 
 static void test_allocation_failure(void) {
@@ -1280,9 +1336,8 @@ static void test_context_footprint(void) {
     store_free(&store);
 }
 
-static void test_replayed_publication_support(MgKernelMode mode) {
+static void test_replayed_publication_support(void) {
     fresh_theory();
-    T->kernel_mode = mode;
     parameter("q", "(Tp.prop)");
     parameter("receipt-only", "(Tp.prop)");
     axiom("grant", QP);
@@ -1360,12 +1415,10 @@ int main(void) {
     test_publication();
     test_republished_known();
     test_rule_theorem_tree();
+    test_reading_without_memory();
     test_allocation_failure();
     test_context_footprint();
-    test_replayed_publication_support(MG_KERNEL_NATIVE_ORACLE);
-    test_replayed_publication_support(MG_KERNEL_COMPILED);
-    test_replayed_publication_support(MG_KERNEL_TCALC_BINDER);
-    test_replayed_publication_support(MG_KERNEL_PAPER);
+    test_replayed_publication_support();
     if (T)
         mg_theory_release(T);
     mg_sx_arena_free(A);

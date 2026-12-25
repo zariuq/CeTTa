@@ -191,7 +191,7 @@ def main():
             result = subprocess.run(command + ['-e', source], cwd=ROOT, env=env,
                                     capture_output=True, text=True, timeout=180)
             truth = 'true' if language.startswith('petta') else '[True]'
-            assert result.returncode == 0 and result.stdout.splitlines()[-len(active_cases):] == [truth] * len(active_cases), (
+            assert result.returncode == 0 and result.stdout.splitlines()[2:] == [truth] * len(active_cases), (
                 language, reference, result.stdout[-3000:], result.stderr[-2000:])
             assert 'BulkBooleanEffect' not in result.stdout, (language, 'speculative-effect')
             checks += len(active_cases)

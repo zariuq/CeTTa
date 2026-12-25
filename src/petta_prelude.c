@@ -2,6 +2,7 @@
 
 #include "match.h"
 #include "petta_numeric.h"
+#include "petta_semantics.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -767,7 +768,7 @@ static bool prelude_push_pair(PreludeUnifier *u, Atom *left, Atom *right) {
 }
 
 /* 1 when A and B unify, 0 when they do not, -1 when memory runs out. */
-static int prelude_unifiable(Atom *a, Atom *b) {
+static int prelude_unifiable(Arena *arena, Atom *a, Atom *b) {
     PreludeUnifier u = {0};
     int verdict = prelude_push_pair(&u, a, b) ? 1 : -1;
     while (verdict == 1 && u.stack_len > 0u) {
@@ -788,6 +789,27 @@ static int prelude_unifiable(Atom *a, Atom *b) {
                 break;
             }
             u.bindings[u.binding_len++] = (PreludeBinding){var->var_id, value};
+            continue;
+        }
+        /* A cell meets a list spelled otherwise as its first element and
+         * its rest. */
+        bool left_cell = petta_semantics_is_open_cons_value(left);
+        if (left_cell != petta_semantics_is_open_cons_value(right)) {
+            Atom *cell = left_cell ? left : right;
+            Atom *list = left_cell ? right : left;
+            Atom *const *elements;
+            CettaExprLen length;
+            if (!petta_semantics_sequence_view(list, &elements, &length) ||
+                length == 0u) {
+                verdict = 0;
+                break;
+            }
+            Atom *rest = atom_is_list(list)
+                ? atom_list_tail(arena, list, 1u)
+                : atom_expr_suffix(arena, list, 1u);
+            if (!rest || !prelude_push_pair(&u, cell->expr.elems[2], rest) ||
+                !prelude_push_pair(&u, cell->expr.elems[1], elements[0]))
+                verdict = -1;
             continue;
         }
         if (left->kind == ATOM_EXPR && right->kind == ATOM_EXPR) {
@@ -855,7 +877,7 @@ Atom *petta_prelude_apply(Arena *arena, SymbolId head, Atom **args,
         if (!args[k])
             return NULL;
     if (head == g_builtin_syms.petta_unifiable) {
-        int verdict = prelude_unifiable(args[0], args[1]);
+        int verdict = prelude_unifiable(arena, args[0], args[1]);
         return verdict < 0 ? NULL
                            : atom_symbol(arena, verdict ? "true" : "false");
     }

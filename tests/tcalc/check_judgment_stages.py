@@ -153,7 +153,7 @@ def main():
           "Each depth-4 prefix has 7 trees, 13 with Sort 0, and 14 across the three projections.")
     bad_order = programs[2].replace("mode eq (in 1 0)", "mode eq (in 0 0)")
     assert bad_order != programs[2] and "zero-based port" in native("repeated-port", bad_order, True)
-    assert "closed arguments" in native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))", True)
+    assert "an argument here has no unknown" in native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))", True)
     # Unequal inputs make a swapped projection visible at the conclusion.
     ordered = '''(mode relates (in 1 0) (out 2) (sorts B A C))
 (result-sort a A)

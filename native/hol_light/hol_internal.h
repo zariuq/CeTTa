@@ -30,8 +30,6 @@
 #include "../mam/cetta_mam_strategy.h"
 #include "../mam/cetta_mam_alloc.h"
 #include "../mam/cetta_mam_nursery.h"
-#include "../rule_module/rc_kernel_mode.h"
-#include "../../src/proof_program.h"
 
 #include <stdalign.h>
 #include <stdlib.h>
@@ -65,7 +63,6 @@ typedef struct HolThm HolThm;
 typedef struct HolDecl HolDecl;
 typedef struct HolDeps HolDeps;
 typedef struct HolBranch HolBranch;
-typedef struct HolCkState HolCkState;
 
 enum { HOL_TY_VAR = 0, HOL_TY_APP = 1 };
 /* Term kinds follow the constructor order of fusion.ml, which is also the
@@ -80,19 +77,14 @@ struct HolType {
     uint32_t nargs;
     uint32_t height;  /* 1 + max height of the arguments */
     HolName name;     /* type-variable name, or the operator's name */
-    uint32_t rc_tys_gen; /* rc_intern_collect_gen() stamp for rc_tys */
     HolDecl *op;      /* TY_APP: the declaring event; NULL for TY_VAR */
     HolDecl *anchor;  /* deepest declaration used; NULL if none */
     uint64_t tv_sig;  /* superset signature of type-variable names */
-    void *rc_tys;     /* non-rooted cached Tys cons list for compiled kernel */
     HolType *args[];
 };
 
 #define HOL_TMF_HAS_PARENT 0x1u
 #define HOL_TMF_SHARED 0x2u
-#define HOL_TMF_RC_TYPED 0x4u
-#define HOL_TMF_RC_LAW0 0x8u
-#define HOL_TMF_RC_LAW1 0x10u
 #define HOL_TMF_ALIVE 0x20u    /* allocated live term in term_pool or nursery */
 #define HOL_TMF_INTERNED 0x40u /* present in k->terms hash-cons table */
 #define HOL_TMF_NURSERY 0x80u  /* resident in DAG-Gen copying nursery */
@@ -137,11 +129,9 @@ struct HolThm {
     uint8_t flags;
     uint16_t pad;
     uint32_t nhyps;
-    uint32_t rc_hyps_gen; /* rc_intern_collect_gen() stamp for rc_hyps */
     HolTerm *concl;
     HolDeps *deps;   /* NULL: no axiom used */
     HolDecl *anchor; /* deepest event the proof used */
-    void *rc_hyps;   /* non-rooted cached Tms cons list for compiled kernel */
     HolTerm *hyps[]; /* sorted by alphaorder, alpha-duplicate free */
 };
 
@@ -382,8 +372,6 @@ typedef struct {
     uint32_t active_base_ctx;
 } HolMemo;
 
-extern const CettaProofLanguage hol_inferences;
-
 struct HolKernel {
     /* ---- L1-hot fast-path fields (keep within first ~256 bytes) ---- */
     HolTerm *nursery_ptr;
@@ -469,13 +457,6 @@ struct HolKernel {
     size_t marked_count[5];
     bool mark_failed;
     uint64_t gc_runs;
-
-    /* A retained host session and a document use the same procedures. */
-    RcKernelMode kernel_mode;
-    CettaProofPrograms programs;
-    const CettaProofProgram *procedure, *peer;
-    bool compare_proofs, disagreement;
-    HolCkState *ck;
 
     /* proof journal (optional; hol_journal_enable) */
     bool journal_on;
@@ -601,7 +582,6 @@ HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty);
 HolTerm *hk_tm_node(HolKernel *k, int kind, HolTerm *l, HolTerm *r, HolType *type);
 HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x);   /* checked */
 HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body); /* checked */
-HolTerm *hk_tm_abs_native(HolKernel *k, HolTerm *v, HolTerm *body);
 HolType *hk_type_of(HolKernel *k, HolTerm *tm);
 HolTerm *hk_tm_eq(HolKernel *k, HolTerm *l, HolTerm *r);     /* safe_mk_eq */
 static inline bool hk_tm_is_eq(const HolKernel *k, const HolTerm *t) {
@@ -728,17 +708,6 @@ HolThm *hk_DEDUCT_ANTISYM_RULE(HolKernel *k, HolThm *a, HolThm *b);
 HolThm *hk_INST_TYPE(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th);
 HolThm *hk_INST(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th);
 
-HolThm *hk_REFL_native(HolKernel *k, HolTerm *tm);
-HolThm *hk_TRANS_native(HolKernel *k, HolThm *a, HolThm *b);
-HolThm *hk_MK_COMB_native(HolKernel *k, HolThm *a, HolThm *b);
-HolThm *hk_ABS_native(HolKernel *k, HolTerm *v, HolThm *th);
-HolThm *hk_BETA_native(HolKernel *k, HolTerm *tm);
-HolThm *hk_ASSUME_native(HolKernel *k, HolTerm *tm);
-HolThm *hk_EQ_MP_native(HolKernel *k, HolThm *a, HolThm *b);
-HolThm *hk_DEDUCT_ANTISYM_RULE_native(HolKernel *k, HolThm *a, HolThm *b);
-HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th);
-HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th);
-
 /* ---- environments (hol_env.c) ------------------------------------------------ */
 HolDecl *hk_lookup_type(HolKernel *k, HolDecl *env, HolName name);
 HolDecl *hk_lookup_const(HolKernel *k, HolDecl *env, HolName name);
@@ -763,7 +732,6 @@ int hk_decl_standard(HolKernel *k, HolDecl *d); /* 1 yes, 0 no, -1 error */
 int hk_env_digest(HolKernel *k, HolDecl *env, uint64_t *out); /* 0, or -1 with status */
 
 /* ---- gc and handles (hol_gc.c) ------------------------------------------------ */
-HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode);
 void hk_mark_type(HolKernel *k, HolType *t);
 void hk_mark_term(HolKernel *k, HolTerm *t);
 void hk_mark_thm(HolKernel *k, HolThm *t);

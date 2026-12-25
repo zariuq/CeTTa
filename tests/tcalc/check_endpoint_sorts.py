@@ -159,6 +159,27 @@ def open_sorts(binary, work):
             assert ask("check", dst, proved)[0].startswith("(conditional-proof checked "), name
             assert ask("wrong", '"S"', proved)[0].startswith("(conditional-proof invalid-witness "), name
 
+        # The sort can be the one of the place, too. A text is a term of both sorts.
+        pattern = guard.replace('"T"', "$type").replace("SORT", "$type")
+        texts = f'''(step one)
+(native-binder lam)
+(object-signature (String "T") (String "S"))
+(result-sort "T" "Kind") (result-sort "S" "Kind")
+(rewrite "go" (at $type "z" ~> "w" (when {pattern})))
+'''
+        place = '(prove "T" "z" ~> "w")'
+
+        def at_place(tag, sort, q):
+            premise = guard.replace('"T"', sort).replace("SORT", sort)
+            path = write_goal(work, f"place-{name}-{tag}", texts, f"(under (premises {premise}) {q})")
+            return run(binary, "--lang", "tcalc", path).splitlines()
+
+        witness, result = at_place("query", '"T"', place)
+        assert result.startswith("(conditional-proof proved ") and "(hypothesis 1)" in witness, (name, witness)
+        proved = f"{place[:-1]} {witness})"
+        assert at_place("check", '"T"', proved)[0].startswith("(conditional-proof checked "), name
+        assert at_place("wrong", '"S"', proved)[0].startswith("(conditional-proof invalid-witness "), name
+
     types = prefix + '''(telescope "hold" (Pi "Kind" (s. (Pi s (x. (result "P"))))))
 (telescope "push" (Pi "Kind" (s. (Pi (Vec s) (x. (result "P"))))))
 '''

@@ -48,9 +48,31 @@ static void check_scalars(size_t chunk) {
     cetta_byte_window_free(&w);
 }
 
-static void count_token(void *context, const MgGsltValue *v) {
+static bool count_token(void *context, const MgGsltValue *v) {
     CHECK(v);
     ++*(size_t *)context;
+    return true;
+}
+
+static bool take_three(void *context, const MgGsltValue *v) {
+    CHECK(v && *(size_t *)context < 3);
+    return ++*(size_t *)context < 3;
+}
+
+/* A reading ends where the callback wants no more, and goes on from there. */
+static void check_stop(void) {
+    const char doc[] = "Axiom a : x.\nAxiom b : x.\nAxiom c : x.\nAxiom d : x.\n";
+    size_t taken = 0;
+    CHECK(mg_gslt_read_tokens(doc, strlen(doc), take_three, &taken) == MG_GSLT_READ_STOPPED && taken == 3);
+    MgSource *s = mg_source_new(doc, strlen(doc));
+    CHECK(s);
+    taken = 0;
+    CHECK(mg_source_read_items(s, take_three, &taken) == MG_GSLT_READ_STOPPED && taken == 3);
+    CHECK(!mg_source_complete(s));
+    const MgSourceItem *item;
+    CHECK(mg_source_next(s, &item) == 1 && !strcmp(item->name, "d") && item->end_line == 4);
+    CHECK(mg_source_next(s, &item) == 0 && mg_source_complete(s));
+    mg_source_free(s);
 }
 
 static void check_document(size_t chunk) {
@@ -131,6 +153,7 @@ int main(void) {
         check_document(chunk);
     }
     check_sliding();
+    check_stop();
     puts("PASS: 64 source fragment sizes, notation across files, interruption and sliding cursors");
     return 0;
 }

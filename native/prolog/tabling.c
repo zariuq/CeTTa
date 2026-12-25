@@ -21,6 +21,7 @@ struct PlTable {
     uint32_t slot;
     Relation answers;
     CettaAnswerIndex *latest;
+    CettaAnswerStorage *storage;
     struct PlTableJoin *join;
     Table *pending;
     bool queued, abandoned;
@@ -122,6 +123,7 @@ static void abandon(Tables *s, Table *e) {
 
 void pl_table_forget(Pl *p, Pred *pred) {
     pred->tabled = false;
+    pl_enclose(pred);
     pred->join = NULL;
     Tables *s = p->tables;
     if (s)
@@ -140,86 +142,84 @@ typedef struct PlTableJoin {
 
 /* Index positions form the answer key. A single output can carry any
  * product lattice by supplying an ordinary ternary join predicate. */
-static bool output_mode(Pl *p, Term *spec, Name module, Join *join) {
-    for (unsigned i = 0; i < pl_arity(spec); ++i) {
-        Term *t = arg(spec, i);
-        if (pl_tag(t) == VARIABLE || has(t, "index", 0) || has(t, "+", 0))
+static bool output_mode(Pl *p, Atom *spec, Name module, Join *join) {
+    for (unsigned i = 0; i + 1 < spec->expr.len; ++i) {
+        Atom *t = pl_part(p, spec, i);
+        if (t->kind == ATOM_VAR || pl_has(t, "index", 0) || pl_has(t, "+", 0))
             continue;
         if (join->column)
-            return pl_domain(p, "table_mode", spec);
+            return pl_atom_domain(p, "table_mode", spec);
         join->column = i + 1;
-        if (has(t, "min", 0))
+        if (pl_has(t, "min", 0))
             join->kind = MINIMUM;
-        else if (has(t, "max", 0))
+        else if (pl_has(t, "max", 0))
             join->kind = MAXIMUM;
-        else if (has(t, "first", 0) || has(t, "-", 0))
+        else if (pl_has(t, "first", 0) || pl_has(t, "-", 0))
             join->kind = FIRST_VALUE;
-        else if (has(t, "lattice", 1)) {
+        else if (pl_has(t, "lattice", 1)) {
             join->kind = USER_JOIN;
             join->module = module;
-            Term *fn = pl_strip_module(p, arg(t, 0), &join->module);
-            if (!fn) return false;
-            if (has(fn, "/", 2)) {
-                if (pl_tag(arg(fn, 1)) != INTEGER || pl_i64(arg(fn, 1)) != 3)
-                    return pl_domain(p, "table_mode", t);
-                fn = arg(fn, 0);
+            Atom *fn = pl_unqualified(p, pl_part(p, t, 0), "atom", &join->module);
+            if (!fn)
+                return false;
+            unsigned arity = 0;
+            bool named = pl_has(fn, "/", 2);
+            if (named) {
+                Atom *n = pl_part(p, fn, 1);
+                if (!pl_is_int64(n) || n->ground.ival != 3)
+                    return pl_atom_domain(p, "table_mode", t);
+                fn = pl_part(p, fn, 0);
             }
-            if (!is_atom(fn) && !(pl_tag(fn) == FUNCTOR && pl_arity(fn) == 3))
-                return pl_domain(p, "table_mode", t);
-            join->predicate = pl_name(fn);
+            join->predicate = pl_called(p, fn, &arity);
+            if (!join->predicate || (arity && arity != 3))
+                return pl_atom_domain(p, "table_mode", t);
         } else
-            return pl_domain(p, "table_mode", t);
+            return pl_atom_domain(p, "table_mode", t);
     }
     return true;
 }
 
-static bool declare(Pl *p, Term *spec, Name module, bool enabled, unsigned depth) {
-    if (depth > 256)
-        return pl_error(p, "resource_error", "goal_depth", NULL);
-    if (has(spec, ":", 2)) {
-        Term *name = arg(spec, 0);
-        if (!is_atom(name))
-            return pl_type(p, "atom", name);
-        return declare(p, arg(spec, 1), pl_name(name), enabled, depth + 1);
-    }
-    if (has(spec, ",", 2))
-        return declare(p, arg(spec, 0), module, enabled, depth + 1) &&
-               declare(p, arg(spec, 1), module, enabled, depth + 1);
-    if (has(spec, "as", 2) && has(arg(spec, 1), "variant", 0))
-        return declare(p, arg(spec, 0), module, enabled, depth + 1);
-    if (pl_is_cell(p, spec) || pl_is_nil(p, spec)) {
-        Term **items;
-        size_t n;
-        if (!pl_items(p, spec, false, &items, &n))
-            return false;
-        for (size_t i = 0; i < n; ++i)
-            if (!declare(p, items[i], module, enabled, depth + 1))
-                return false;
-        return true;
-    }
+static bool declare(Pl *p, Atom *spec, Name module, bool enabled) {
     Join join = {0};
-    if (enabled && pl_tag(spec) == FUNCTOR && pl_arity(spec) &&
-        !has(spec, "/", 2) && !has(spec, "//", 2)) {
+    unsigned arity = 0;
+    Name name = enabled ? pl_called(p, spec, &arity) : NULL;
+    if (name && arity && !pl_has(spec, "/", 2) && !pl_has(spec, "//", 2)) {
         if (!output_mode(p, spec, module, &join))
             return false;
-        spec = pl_indicator(p, pl_name(spec), pl_arity(spec));
+        spec = pl_indicator_atom(p, name, arity);
     }
-    Term *pi = module ? binary(p, ":", atom(p, module), spec) : spec;
-    Pred *pred = pl_by_indicator(p, pi, enabled);
+    Pred *pred = pl_effective_pred(pl_indicated(p, module, spec, enabled));
     if (!pred)
         return !p->error && !enabled;
     if (p->run.producer)
-        return pl_permission(p, "modify", "active_table", pi);
+        return pl_atom_permission(p, "modify", "active_table", pl_owner_atom(p, pred));
     Join *selected = join.column ? pl_raw(&p->db, sizeof(*selected)) : NULL;
     if (selected) *selected = join;
     if (pred->tabled)
         pl_table_forget(p, pred);
     pred->tabled = enabled;
+    pl_enclose(pred);
     pred->join = selected;
     return true;
 }
-bool pl_table_declare(Pl *p, Term *spec, bool enabled) {
-    return declare(p, spec, NULL, enabled, 0);
+bool pl_table_declare(Pl *p, Atom *spec, Name module, bool enabled) {
+    PlDeclared *open = pl_declared(p, spec, module);
+    while (pl_next_declared(p, &open)) {
+        if (pl_has(open->part, "as", 2) && pl_has(pl_part(p, open->part, 1), "variant", 0)) {
+            open->part = pl_part(p, open->part, 0);
+            continue;
+        }
+        if (!declare(p, open->part, open->module, enabled))
+            return false;
+        open = open->next;
+    }
+    return !p->error;
+}
+
+/* table/1, untable/1 and abolish_all_tables/0 */
+bool pl_table(Pl *p, const PlCall *call) {
+    return call->signature->arity ? pl_table_declare(p, call->args[0], NULL, call->signature->variant)
+                                  : pl_tables_clear(p);
 }
 
 static Tuple *append(Arena *a, Relation *set, Atom *image, Pred *pred) {
@@ -290,6 +290,7 @@ static Tables *repack(Pl *p, Tables *old) {
         if (!cetta_gslt_u32_index_find_v1(&s->calls.index, hash, &first))
             first = UINT32_MAX;
         Table *fresh = publish(a, &s->calls, call, row.table->predicate, hash, first)->table;
+        fresh->storage = s->storage;
         for (uint32_t j = 0; j < row.table->answers.count; ++j) {
             Atom *value = atom_deep_copy(a, row.table->answers.items[j].tuple);
             if (!value) pl_exhausted();
@@ -306,8 +307,7 @@ static Tables *repack(Pl *p, Tables *old) {
 static Tuple *insert(Pl *p, Tables *s, Relation *set, Pred *pred, Goal *g, bool *fresh) {
     Arena *a = &s->storage->arena;
     ArenaMark mark = arena_mark(a);
-    Atom *image = g->term ? pl_capture_term(p, g->term, a)
-                          : atom_deep_copy(a, pl_ordered_image(p, pred ? g->table.call : g->capture));
+    Atom *image = atom_deep_copy(a, pl_ordered_image(p, pred ? g->table.call : g->capture));
     if (!image)
         pl_exhausted();
     uint32_t hash = term_graph_variant_hash(image, p->lists, atom_hash);
@@ -326,6 +326,8 @@ static Tuple *insert(Pl *p, Tables *s, Relation *set, Pred *pred, Goal *g, bool 
     } else
         first = UINT32_MAX;
     Tuple *item = publish(a, set, image, pred, hash, first);
+    if (pred)
+        item->table->storage = s->storage;
     *fresh = true;
     return item;
 }
@@ -384,18 +386,14 @@ static bool start_join(Pl *p, Goal *g, Join *join, Atom *old, Atom *image) {
     pl_fill(row, 0, pl_children(right), pl_arity(right));
     *pl_arg_slot(row, j) = result;
     size_t cut = p->run.depth;
-    Goal *save = pl_goal(p, TABLE_JOIN, g->term ? row : NULL, NULL, g->handler, cut);
-    Goal *commit = pl_goal(p, COMMIT, NULL, save, g->handler, cut);
-    if (g->term)
-        p->run.todo = pl_goal(p, CALL, call, commit, g->handler, cut);
-    else {
-        Atom *packet = pl_capture_term(p, binary(p, "-", call, row), &p->run.scan->terms);
-        if (!packet || packet->kind != ATOM_EXPR)
-            return pl_error(p, "representation_error", "cyclic_term", NULL);
-        packet = pl_fresh_image(p->run.scan, packet);
-        save->capture = packet->expr.elems[2];
-        p->run.todo = pl_syntax_goal(p, packet->expr.elems[1], commit, cut);
-    }
+    Goal *save = pl_goal(p, TABLE_JOIN, NULL, g->handler, cut);
+    Goal *commit = pl_goal(p, COMMIT, save, g->handler, cut);
+    Atom *packet = pl_capture_term(p, binary(p, "-", call, row), &p->run.scan->terms);
+    if (packet->kind != ATOM_EXPR)
+        return pl_error(p, "representation_error", "cyclic_term", NULL);
+    packet = pl_fresh_image(p, packet);
+    save->capture = packet->expr.elems[2];
+    p->run.todo = pl_syntax_goal(p, packet->expr.elems[1], commit, cut);
     return true;
 }
 
@@ -408,9 +406,7 @@ static bool save_answer(Pl *p, Tables *s, Table *e, Goal *g) {
         Arena *pool = &s->storage->arena;
         if (!e->latest)
             e->latest = pl_alloc(pool, sizeof(*e->latest));
-        Atom *image = g->term ? pl_capture_term(p, g->term, p->heap)
-                              : pl_ordered_image(p, g->capture);
-        if (!image) pl_exhausted();
+        Atom *image = pl_ordered_image(p, g->capture);
         if (image->kind != ATOM_EXPR)
             return pl_error(p, "representation_error", "cyclic_term", NULL);
         unsigned j = join->column;
@@ -477,24 +473,23 @@ static bool replay(Pl *p, Goal *g, Table *e, uint32_t i, uint32_t end) {
     if (i == end)
         return false;
     uint32_t more = next_visible(e, i + 1, end);
-    if (g->op != TABLE_NEXT && (!g->term || more < end) &&
-        !cetta_answer_storage_retain_into(p->tables->storage,
-                                        g->term ? p->heap : &p->run.scan->terms))
+    if (g->op != TABLE_NEXT &&
+        !cetta_answer_storage_retain_into(p->tables->storage, &p->run.scan->terms))
         pl_exhausted();
     if (more < end) {
-        Goal *next = pl_goal(p, TABLE_NEXT, g->term, g->next, g->handler, g->cut);
-        if (!g->term)
-            next->table.call = g->table.call;
+        Goal *next = pl_goal(p, TABLE_NEXT, g->next, g->handler, g->cut);
+        next->table.call = g->table.call;
         next->table.source = e;
         next->table.position = more;
         next->table.end = end;
         pl_choice(p, next);
     }
-    Atom *answer = e->answers.items[i].tuple;
-    if (g->term)
-        return unify(p, g->term, pl_observe_term(p, NULL, answer));
-    Scan *scan = p->run.scan;
-    return meet(scan, g->table.call, pl_fresh_image(scan, answer), CETTA_CYCLE_CLOSE);
+    return meet(p, g->table.call, pl_fresh_image(p, e->answers.items[i].tuple));
+}
+
+void pl_retain_table(Table *e, Arena *pool) {
+    if (!cetta_answer_storage_retain_into(e->storage, pool))
+        pl_exhausted();
 }
 
 static bool consume(Pl *p, Goal *g, Table *e) {
@@ -516,32 +511,23 @@ static bool generate(Pl *p, Goal *done, Table *e) {
     p->run.producer->current = e;
     pl_choice(p, done);
     Atom *key = s->calls.items[e->slot].tuple;
-    if (!done->term) {
-        Atom *call = pl_fresh_image(p->run.scan, key);
-        Goal *save = pl_goal(p, TABLE_SAVE, NULL, NULL, done->handler, p->run.depth);
-        save->capture = call;
-        p->run.todo = pl_invoke_clauses(p, e->predicate, call, save);
-        return true;
-    }
-    Term *call = pl_observe_term(p, NULL, key);
-    Goal *save = pl_goal(p, TABLE_SAVE, call, NULL, done->handler, p->run.depth);
-    Goal body = {.op = CALL, .term = call, .next = save, .handler = done->handler};
-    p->run.todo = save;
-    return pl_dispatch(p, &body, pl_cursor(p, e->predicate, call), p->run.depth);
+    /* A call with a cyclic argument is kept as one sealed graph. */
+    Scan *scan = p->run.scan;
+    Atom *call = term_graph_open_compound(&scan->terms, pl_fresh_image(p, key),
+                                          scan->constructors);
+    if (!call)
+        pl_exhausted();
+    Goal *save = pl_goal(p, TABLE_SAVE, NULL, done->handler, p->run.depth);
+    save->capture = call;
+    p->run.todo = pl_invoke_clauses(p, e->predicate, call, save);
+    return true;
 }
 
 bool pl_table_call(Pl *p, Goal *g, Pred *pred) {
     if (pred->join) {
-        unsigned j = pred->join->column;
-        if (g->term) {
-            Term *value = arg(g->term, j - 1);
-            if (pl_tag(value) != VARIABLE)
-                return pl_uninstantiation(p, value);
-        } else {
-            Atom *value = (Atom *)pl_scan_resolve(p, g->table.call->expr.elems[j]);
-            if (value->kind != ATOM_VAR)
-                return pl_uninstantiation(p, pl_observe_term(p, NULL, pl_ordered_image(p, value)));
-        }
+        Atom *value = (Atom *)pl_scan_resolve(p, g->table.call->expr.elems[pred->join->column]);
+        if (value->kind != ATOM_VAR)
+            return pl_uninstantiation(p, pl_observe_term(p, NULL, pl_ordered_image(p, value)));
     }
     Tables *s = tables(p);
     /* Reserve the unwind record before making a new producer visible. */
@@ -552,9 +538,8 @@ bool pl_table_call(Pl *p, Goal *g, Pred *pred) {
         return consume(p, g, e);
     *f = (Producer){p->run.producer, e, e, p->run.depth + 1};
     p->run.producer = f;
-    Goal *done = pl_goal(p, TABLE_FINISH, g->term, g->next, g->handler, g->cut);
-    if (!g->term)
-        done->table.call = g->table.call;
+    Goal *done = pl_goal(p, TABLE_FINISH, g->next, g->handler, g->cut);
+    done->table.call = g->table.call;
     return generate(p, done, e);
 }
 
@@ -583,6 +568,15 @@ bool pl_table_step(Pl *p, Goal *g) {
     }
     p->run.producer = f->parent;
     return consume(p, g, f->requested);
+}
+
+Producer *pl_move_producers(Pl *p, Arena *pool) {
+    Producer *first = NULL, **end = &first;
+    for (const Producer *f = p->run.producer; f; f = f->parent, end = &(*end)->parent) {
+        *end = pl_raw(pool, sizeof(*f));
+        **end = *f;
+    }
+    return first;
 }
 
 /* No partial answer set becomes a completed table on throw or close. */

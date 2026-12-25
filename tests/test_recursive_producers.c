@@ -602,6 +602,12 @@ static void root_read_windows(void) {
     space_add(&space, parse(&owner, "(= (node 8) (node 9))"));
     space_add(&space, parse(&owner, "(= (node 9) (node 8))"));
     space_add(&space, parse(&owner, "(= (node 8) (seed 2))"));
+    PettaMachineStats changed = query_once(&space, &owner, "(node 0)", &host,
+        false, false, 2u, answers);
+    assert(changed.table_generator_rounds > 0u);
+    /* The next root keeps that table past a data atom, and the rounds of
+     * its own producers read the space as this root finds it. */
+    space_add(&space, parse(&owner, "(unrelated 2)"));
     PettaMachineStats fresh = query_once(&space, &owner, "(node 8)", &host,
         false, false, 1u, answers);
     assert(fresh.table_generator_rounds_reused > 0u);

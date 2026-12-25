@@ -1,0 +1,3 @@
+A : Type.
+a : A.
+private hidden : A.

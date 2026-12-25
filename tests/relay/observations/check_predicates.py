@@ -5,7 +5,8 @@ from runner import EX, run, exact
 
 # The native scope is applied to terms; it is not a data encoding of a binder.
 tc = (EX / "predicates.tcalc").read_text()
-trace = run(tc, 34, language="tcalc")
+# A refused question lists no evidence: only the steps of an answer are listed.
+trace = run(tc, 33, language="tcalc")
 judgments = [line for line in trace if line.startswith("(queried ")]
 if judgments != (["(queried seen answered)"] * 4 + [
         "(queried separates refused)", "(queried separates answered)"] +

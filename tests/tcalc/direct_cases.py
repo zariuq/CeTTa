@@ -169,6 +169,20 @@ def hol_statements():
     )
 
 
+def megalodon_definition():
+    """A constant is its value. The law leaves the type open, and its premise needs the one of the constant."""
+    type_ = '("Fun" ("Prop") ("Prop"))'
+
+    def value(p, q):
+        return f'("Lam" ("Prop") ("Prop") (x. ("Imp" {p} {q})))'
+
+    false = '("c_False")'
+    facts = (f'(result-sort "c_False" "Prop") (result-sort "c_not" {type_})\n'
+             f'(infer Stands_not --- (stands {type_} ("c_not") {value("x", false)}))')
+    claim = f'(prove {type_} ("c_not") = '
+    return Case("MeansStands", f"{claim}{value('x', false)})", facts, changed=f"{claim}{value(false, 'x')})")
+
+
 def megalodon_statements():
     """Statements of the logic alone, and statements with its connectives and sets."""
     prop, set_ = '("Prop")', '("Set")'
@@ -614,6 +628,8 @@ CASES = {
     "module/LeanLogic": lean_statements()[0],
     "module/HOLLogic": hol_statements(),
     "module/MegalodonLogic": megalodon_statements()[0],
+    "module/MegalodonComputation": megalodon_definition(),
+    "module/MegalodonMeanings": megalodon_definition(),
     "module/DeduktiLogic": dedukti_statements()[0],
     "module/DeduktiProofs": dedukti_clauses(),
     "module/ProofReconstruction": Case(
@@ -681,5 +697,9 @@ REFUSALS = {
     "gslt/refused_unsorted_variable": ("lowering", EQUATION, '"Bad"'),
 }
 
-# Unresolved readings stay visible, separate from the deliberate refusals.
-GAPS = {}
+# Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
+# missing.
+GAPS = {
+    "module/LeanDeclarations": ("reader", "the module does not parse",
+                                "a judgment cannot have a reserved word of the notation as its name"),
+}

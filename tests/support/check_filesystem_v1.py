@@ -6,6 +6,8 @@ import os
 import stat
 from pathlib import Path
 import subprocess
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -313,6 +315,193 @@ def main():
                 observed = run(language, "budgeted-read-resume", source)
                 assert b"(taken () paused)" in observed and b'(fs:chunk "a" 0)' in observed, observed
                 assert b"failed" not in observed and b' 1)' in observed, observed
+
+        # Buffered delimited streaming (fs:read-line / fs:read-until), forged-handle
+        # refusal, 10 MiB line, POSIX FIFO pipe, and fs:with-open-read scope cleanup.
+        empty_file = output / "stream-empty"
+        empty_file.write_bytes(b"")
+        lines_file = output / "stream-lines"
+        lines_file.write_bytes(b"a\n\n")
+        noterm_file = output / "stream-noterm"
+        noterm_file.write_bytes(b"a\nb")
+        big_file = output / "stream-10mb"
+        ten_mb = 10 * 1024 * 1024
+        if not big_file.exists() or big_file.stat().st_size != ten_mb + 6:
+            big_file.write_bytes(b"A" + (b"x" * (ten_mb - 2)) + b"Z\ntail\n")
+
+        nl = b"\n" if language == "petta" else b"\\n"
+        # Empty file vs empty last line vs EOF + no final newline.
+        source = prefix + (
+            f'!(let $o1 (fs:open-read {json.dumps(str(empty_file))}) '
+            '(let $e1 (fs:read-line $o1 64) (let $c1 (fs:close $o1) (EmptyLine $e1 $c1))))\n'
+            f'!(let $o2 (fs:open-read {json.dumps(str(lines_file))}) '
+            '(let $r1 (fs:read-line $o2 64) (let $r2 (fs:read-line $o2 64) '
+            '(let $e2 (fs:read-line $o2 64) (let $c2 (fs:close $o2) (EmptyLast $r1 $r2 $e2 $c2))))))\n'
+            f'!(let $o3 (fs:open-read {json.dumps(str(noterm_file))}) '
+            '(let $n1 (fs:read-line $o3 64) (let $n2 (fs:read-line $o3 64) '
+            '(let $e3 (fs:read-line $o3 64) (let $c3 (fs:close $o3) (NoTerm $n1 $n2 $e3 $c3))))))\n'
+        )
+        observed = run(language, "stream-lines-basic", source)
+        assert b"(EmptyLine (fs:end 0) fs:closed)" in observed, observed
+        assert (b'(EmptyLast (fs:record "a' + nl + b'" 0) (fs:record "' + nl + b'" 2) (fs:end 3) fs:closed)') in observed, observed
+        assert (b'(NoTerm (fs:record "a' + nl + b'" 0) (fs:record "b" 2) (fs:end 3) fs:closed)') in observed, observed
+
+        # 10 MiB line read whole + refused by name at 1 byte short + sticky fault.
+        source = prefix + "!(import! &self str)\n" + (
+            f'!(let $o (fs:open-read {json.dumps(str(big_file))}) '
+            f'(case (fs:read-line $o {ten_mb + 1}) '
+            '(((fs:record $bytes $off) '
+            '(let $len (str:byte-length $bytes) '
+            '(let $next (fs:read-line $o 64) '
+            '(let $end (fs:read-line $o 64) '
+            '(let $c (fs:close $o) (BigLine $len $off $next $end $c))))))))) \n'
+            f'!(let $o2 (fs:open-read {json.dumps(str(big_file))}) '
+            f'(let $f1 (fs:read-line $o2 {ten_mb}) '
+            '(let $f2 (fs:read-line $o2 64) '
+            '(let $c2 (fs:close $o2) (BigLimit $f1 $f2 $c2)))))\n'
+        )
+        observed = run(language, "stream-10mb-line", source)
+        assert (f'(BigLine {ten_mb + 1} 0 (fs:record "tail'.encode() + nl +
+                f'" {ten_mb + 1}) (fs:end {ten_mb + 6}) fs:closed)'.encode()) in observed, observed
+        assert observed.count(b"fs:failed fs:limit-exceeded read-until") == 2, observed
+
+        # Forged NativeHandle rejected while a genuine handle is live; hostile fs:record stays inert.
+        source = prefix + (
+            '(= (fs:record $bytes $off) (println! forbidden-record))\n'
+            f'!(let $o (fs:open-read {json.dumps(str(lines_file))}) '
+            '(let $forged (fs:read-line (NativeHandle "file-reader" 1) 64) '
+            '(let $real (fs:read-line $o 64) '
+            '(let $c (fs:close $o) (function (return (ForgedCheck $forged $real $c)))))))\n'
+        )
+        observed = run(language, "stream-forged-and-inert", source)
+        assert b"fs:failed fs:invalid-handle read-until" in observed, observed
+        assert (b'(fs:record "a' + nl + b'" 0)') in observed, observed
+
+        # POSIX FIFO pipe with trickled writes from a writer thread.
+        fifo = output / f"{language}-stream.fifo"
+        if fifo.exists():
+            fifo.unlink()
+        os.mkfifo(fifo, 0o600)
+        writer_errors = []
+        def write_fifo():
+            try:
+                with open(fifo, "wb", buffering=0) as fh:
+                    for piece in (b"pi", b"pe\n", b"\n", b"en", b"d"):
+                        fh.write(piece)
+                        time.sleep(0.005)
+            except Exception as exc:
+                writer_errors.append(exc)
+        t = threading.Thread(target=write_fifo, daemon=True)
+        t.start()
+        try:
+            source = prefix + (
+                f'!(let $o (fs:open-read {json.dumps(str(fifo))}) '
+                '(let $a (fs:read-line $o 64) (let $b (fs:read-line $o 64) '
+                '(let $c (fs:read-line $o 64) (let $d (fs:read-line $o 64) '
+                '(let $cl (fs:close $o) (PipeRead $a $b $c $d $cl)))))))\n'
+            )
+            observed = run(language, "stream-fifo-pipe", source)
+        finally:
+            t.join(timeout=10)
+            if fifo.exists():
+                fifo.unlink()
+        assert not writer_errors, writer_errors
+        assert (b'(PipeRead (fs:record "pipe' + nl + b'" 0) (fs:record "' + nl + b'" 5) '
+                b'(fs:record "end" 6) (fs:end 9) fs:closed)') in observed, observed
+
+        # Scoped bracket fs:with-open-read: normal return closes escaped handle,
+        # missing-file returns fs:failed without calling body, empty/multi-answer
+        # and returned Error all close handle deterministically.
+        if language != "prime":
+            source = prefix + (
+                '(= (scoped:must-not-run $owner) (println! forbidden-open))\n'
+                '(= (scoped:save-and-read $owner) '
+                '(let $_ (add-atom &self (SavedOk $owner)) (fs:read-line $owner 64)))\n'
+                '(= (scoped:save-and-empty $owner) '
+                '(let $_ (add-atom &self (SavedEmpty $owner)) (empty)))\n'
+                '(= (scoped:save-and-multi $owner) '
+                '(let $_ (add-atom &self (SavedMulti $owner)) '
+                '(superpose ((fs:read-line $owner 64) (fs:read-line $owner 64)))))\n'
+                '(= (scoped:save-and-error-val $owner) '
+                '(let $_ (add-atom &self (SavedErr $owner)) (Error scoped-val "data")))\n'
+                f'!(let $ok (fs:with-open-read {json.dumps(str(lines_file))} scoped:save-and-read) '
+                '(let $after (match &self (SavedOk $h) (fs:read-line $h 64)) '
+                '(ScopedOk $ok $after)))\n'
+                f'!(fs:with-open-read {json.dumps(str(output / "absent-scoped"))} scoped:must-not-run)\n'
+                f'!(let $em (collapse (fs:with-open-read {json.dumps(str(lines_file))} scoped:save-and-empty)) '
+                '(let $after (match &self (SavedEmpty $h) (fs:read-line $h 64)) '
+                '(ScopedEmpty $em $after)))\n'
+                f'!(let $mu (collapse (fs:with-open-read {json.dumps(str(lines_file))} scoped:save-and-multi)) '
+                '(let $after (match &self (SavedMulti $h) (fs:read-line $h 64)) '
+                '(ScopedMulti $mu $after)))\n'
+                f'!(case (fs:with-open-read {json.dumps(str(lines_file))} scoped:save-and-error-val) '
+                '(((Error $src $msg) (let $after (match &self (SavedErr $h) (fs:read-line $h 64)) '
+                '(ScopedErrVal $src $msg $after)))))\n'
+            )
+            observed = run(language, "with-open-read-scopes", source)
+            assert (b'(ScopedOk (fs:record "a' + nl + b'" 0) (fs:failed fs:invalid-handle read-until') in observed, observed
+            assert b"fs:failed fs:missing open-read" in observed, observed
+            assert b"(ScopedEmpty () (fs:failed fs:invalid-handle read-until" in observed, observed
+            assert (b'(ScopedMulti ((fs:record "a' + nl + b'" 0) (fs:record "' + nl + b'" 2)) (fs:failed fs:invalid-handle read-until') in observed, observed
+            assert b'(ScopedErrVal scoped-val "data" (fs:failed fs:invalid-handle read-until' in observed, observed
+
+        # PeTTa raised exception inside fs:with-open-read: propagates to outer catch
+        # AND closes the handle deterministically before unwinding!
+        if language == "petta":
+            source = prefix + (
+                '(= (scoped:save-and-raise $owner) '
+                '(let $_ (add-atom &self (SavedRaise $owner)) '
+                '(let $_2 (fs:read-line $owner 64) (/ 1 0))))\n'
+                f'!(let $caught (catch (fs:with-open-read {json.dumps(str(lines_file))} scoped:save-and-raise)) '
+                '(let $after (match &self (SavedRaise $h) (fs:read-line $h 64)) '
+                '(ScopedRaised $caught $after)))\n'
+            )
+            observed = run(language, "with-open-read-petta-raise", source)
+            assert b"(ScopedRaised (Error" in observed, observed
+            assert b"(fs:failed fs:invalid-handle read-until" in observed, observed
+            # Lambda callable form in PeTTa.
+            source = prefix + (
+                f'!(fs:with-open-read {json.dumps(str(lines_file))} '
+                '(|-> ($h) (let $a (fs:read-line $h 64) (let $b (fs:read-line $h 64) (LamRead $a $b)))))\n'
+            )
+            observed = run(language, "with-open-read-petta-lambda", source)
+            assert (b'(LamRead (fs:record "a' + nl + b'" 0) (fs:record "' + nl + b'" 2))') in observed, observed
+        # Reading line by line keeps no memory of the lines it has read,
+        # wherever the loop stands.
+        if language != "prime":
+            loops = (
+                '(= (lines:count $owner $n) (case (fs:read-line $owner 1000) '
+                '(((fs:record $bytes $at) (lines:count $owner (+ $n 1))) '
+                '((fs:end $at) $n) ($other $other))))\n'
+                '(= (lines:all $owner) (lines:count $owner 0))\n'
+                '!(let $o (fs:open-read "{path}") (let $n (lines:count $o 0) (Opened $n)))\n'
+                '!(let $n (fs:with-open-read "{path}" lines:all) (Held $n))\n'
+                '!(let $o (fs:open-read "{path}") '
+                '(Compared (== {lines} (case (fs:read-line $o 1000) '
+                '(((fs:record $bytes $at) (lines:count $o 1)))))))\n')
+            peaks = []
+            for lines in (2000, 32000):
+                path = output / f"lines-{lines}"
+                path.write_text("".join(f"line {i}\n" for i in range(lines)), encoding="utf-8")
+                script = output / f"{language}-lines-{lines}.metta"
+                script.write_text(prefix + loops.replace("{path}", str(path)).replace("{lines}", str(lines)),
+                                  encoding="utf-8")
+                answers = output / f"{language}-lines-{lines}.stdout"
+                with open(answers, "wb") as out:
+                    child = subprocess.Popen([str(binary), "--lang", language, str(script)], cwd=ROOT,
+                                             stdout=out, stderr=subprocess.STDOUT)
+                    _, status, usage = os.wait4(child.pid, 0)
+                    child.returncode = os.waitstatus_to_exitcode(status)
+                observed = answers.read_bytes()
+                true = b"true" if language == "petta" else b"True"
+                for answer in (b"(Opened %d)" % lines, b"(Held %d)" % lines, b"(Compared %s)" % true):
+                    assert child.returncode == 0 and answer in observed, (child.returncode, observed)
+                peaks.append(usage.ru_maxrss)
+                path.unlink()
+                count += 1
+            assert peaks[1] < peaks[0] + 16 * 1024, ("memory grows with the lines read (KiB)", peaks)
+    if (output / "stream-10mb").exists():
+        (output / "stream-10mb").unlink()
     print(f"(FilesystemV1Summary {count} 0)")
 
 

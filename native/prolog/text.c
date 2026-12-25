@@ -1,7 +1,817 @@
 #include "activation.h"
 #include "string_ops.h"
-#include <ctype.h>
+#include "utf8.h"
 
+/* The built-ins on text. ISO Prolog takes the text of an atom only, and checks
+ * that a list is one before it looks at its elements. SWI-Prolog also takes
+ * strings, numbers as they are written, and lists of codes or of characters, and
+ * names the first obstacle that it meets. */
+typedef CettaText Text;
+
+static Text span(const char *bytes, size_t len) {
+    return (Text){bytes, len, NULL};
+}
+static bool same(Text a, Text b) {
+    return a.len == b.len && (a.bytes == b.bytes || !memcmp(a.bytes, b.bytes, a.len));
+}
+bool pl_is_code(const Atom *v, uint32_t *c) {
+    if (!pl_is_int64(v) || (uint64_t)v->ground.ival > 0x10ffff)
+        return false;
+    *c = (uint32_t)v->ground.ival;
+    return cetta_utf8_scalar_valid(*c);
+}
+bool pl_is_character(Pl *p, const Atom *v, uint32_t *c) {
+    if (v->kind != ATOM_SYMBOL)
+        return false;
+    Text t = symbol_text(p->symbols, atom_symbol_current_id(v));
+    uint32_t width;
+    return cetta_utf8_decode_one((const uint8_t *)t.bytes, t.len, 0, c, &width) && width == t.len;
+}
+bool pl_unrepresentable(Pl *p, Name type, Atom *x) {
+    return pl_fault(p, unary(p, "representation_error", unary(p, type, pl_fault_culprit(p, x))));
+}
+static bool code_argument(Pl *p, Atom *x, uint32_t *c) {
+    Atom *v = pl_value(p, x);
+    if (pl_is_code(v, c))
+        return true;
+    if (!pl_is_int64(v) && !pl_is_bigint(v))
+        return pl_atom_type(p, "integer", x);
+    if (!pl_swi(p))
+        return pl_error(p, "representation_error", "character_code", NULL);
+    return pl_is_int64(v) && v->ground.ival == (int32_t)v->ground.ival
+               ? pl_atom_type(p, "character_code", x) : pl_unrepresentable(p, "int", x);
+}
+static bool character_argument(Pl *p, Atom *x, uint32_t *c) {
+    return pl_is_character(p, pl_value(p, x), c) || pl_atom_type(p, "character", x);
+}
+static const size_t ANY = PL_ANY_COUNT, MANY = PL_ANY_COUNT - 1;
+bool pl_int_argument(Pl *p, Atom *x, int64_t *n) {
+    Atom *v = pl_scan_resolve(p, x);
+    *n = pl_is_int64(v) ? v->ground.ival : 0;
+    if (pl_swi(p) && (pl_is_bigint(v) || *n != (int)*n))
+        return pl_unrepresentable(p, "int", x);
+    return pl_is_int64(v) || pl_atom_type(p, "integer", x);
+}
+bool pl_natural(Pl *p, Atom *x, size_t *n) {
+    Atom *v = pl_scan_resolve(p, x);
+    bool big = pl_is_bigint(v);
+    *n = ANY;
+    if (v->kind == ATOM_VAR)
+        return true;
+    if (!big && !pl_is_int64(v))
+        return pl_atom_type(p, "integer", x);
+    if (big ? *pl_exact_text(p, v, &p->scratch) == '-' : v->ground.ival < 0)
+        return pl_atom_domain(p, "not_less_than_zero", x);
+    *n = big ? MANY : (size_t)v->ground.ival;
+    return true;
+}
+bool pl_count_argument(Pl *p, Atom *x, size_t *n) {
+    if (!pl_natural(p, x, n))
+        return false;
+    if (*n != MANY || !pl_swi(p))
+        return true;
+    Name digits = pl_exact_text(p, pl_scan_resolve(p, x), &p->scratch);
+    size_t width = strlen(digits);
+    return width < 20 || (width == 20 && strcmp(digits, "18446744073709551615") <= 0) ||
+           pl_unrepresentable(p, "size_t", x);
+}
+
+/* How a number is written. */
+static bool number_text(Pl *p, Atom *v, Text *out) {
+    if (v->kind != ATOM_GROUNDED)
+        return false;
+    if (v->ground.gkind == GV_INT) {
+        enum { DIGITS = 20 };
+        char *end = (char *)pl_raw(&p->scratch, DIGITS) + DIGITS, *s = end;
+        uint64_t n = v->ground.ival < 0 ? -(uint64_t)v->ground.ival : (uint64_t)v->ground.ival;
+        do
+            *--s = (char)('0' + n % 10);
+        while (n /= 10);
+        if (v->ground.ival < 0)
+            *--s = '-';
+        *out = span(s, (size_t)(end - s));
+        return true;
+    }
+    Name text;
+    if (v->ground.gkind == GV_FLOAT) {
+        char *s = pl_raw(&p->scratch, 80);
+        pl_float_string(v->ground.fval, 3, s);
+        text = s;
+    } else if (v->ground.gkind == GV_BIGINT || v->ground.gkind == GV_RATIONAL)
+        text = pl_exact_text(p, v, &p->scratch);
+    else
+        return false;
+    *out = span(text, strlen(text));
+    return true;
+}
+/* Where the character after the one at AT begins. */
+static size_t following(Text t, size_t at) {
+    return (unsigned char)t.bytes[at] < 128 ? at + 1 : cetta_utf8_advance(t.bytes, t.len, at, 1);
+}
+/* A text that grows in the scratch space. */
+typedef struct {
+    char *bytes;
+    size_t len, room;
+} Growing;
+static void append(Pl *p, Growing *g, const char *bytes, size_t n) {
+    if (n > g->room - g->len) {
+        size_t room = g->room < 32 ? 64 : 2 * g->room;
+        g->room = n > room - g->len ? g->len + n : room;
+        char *more = pl_raw(&p->scratch, g->room);
+        if (g->len)
+            memcpy(more, g->bytes, g->len);
+        g->bytes = more;
+    }
+    memcpy(g->bytes + g->len, bytes, n);
+    g->len += n;
+}
+static void append_code(Pl *p, Growing *g, uint32_t c) {
+    uint8_t bytes[4];
+    append(p, g, (const char *)bytes, cetta_utf8_encode(c, bytes));
+}
+/* A list is one of codes unless its first element is a character. */
+static bool list_text(Pl *p, Atom *list, unsigned allow, Name type, Text *out) {
+    Growing text = {0};
+    PlListWalk walk = pl_walk_list(list);
+    PlListPart part = PL_ITEM;
+    Atom *item, *wrong = NULL;
+    bool chars = false;
+    while (!wrong && (part = pl_next_item(p, &walk, &item)) == PL_ITEM) {
+        Atom *v = pl_value(p, item);
+        uint32_t c;
+        bool character = pl_is_character(p, v, &c);
+        if (walk.count == 1)
+            chars = character;
+        if (chars ? character : pl_is_code(v, &c))
+            append_code(p, &text, c);
+        else
+            wrong = item;
+    }
+    if (!wrong && part == PL_LIST_END) {
+        *out = span(text.bytes, text.len);
+        return true;
+    }
+    if (!wrong && part == PL_LIST_OPEN)
+        wrong = walk.rest;
+    if (!type || (allow & PL_TEXT_OPEN && wrong && pl_is_open(p, wrong)))
+        return false;
+    if (!wrong || allow & PL_TEXT_WHOLE)
+        return pl_atom_type(p, type, list);
+    return pl_atom_type(p, chars ? "character" : "character_code", wrong);
+}
+bool pl_argument_text(Pl *p, Atom *x, unsigned allow, Name type, Text *out) {
+    Atom *v = pl_value(p, x);
+    if (v->kind == ATOM_SYMBOL && !(allow & PL_TEXT_NO_ATOM)) {
+        *out = symbol_text(p->symbols, atom_symbol_current_id(v));
+        return true;
+    }
+    if (pl_is_string(v)) {
+        *out = atom_string_text(v);
+        return true;
+    }
+    if (v->kind == ATOM_EXPR && allow & PL_TEXT_LIST)
+        return list_text(p, x, allow, type, out);
+    return (allow & PL_TEXT_NUMBER && number_text(p, v, out)) || (type && pl_atom_type(p, type, x));
+}
+Name pl_system_text(Pl *p, Atom *x, unsigned allow, Name type) {
+    Text t;
+    if (!pl_argument_text(p, x, allow, type, &t))
+        return NULL;
+    if (t.len && memchr(t.bytes, 0, t.len)) {
+        if (type)
+            pl_unrepresentable(p, "nul_terminated_string", x);
+        return NULL;
+    }
+    char *text = pl_raw(&p->scratch, t.len + 1);
+    if (t.len)
+        memcpy(text, t.bytes, t.len);
+    text[t.len] = 0;
+    return text;
+}
+/* The text of an atom, in SWI-Prolog of anything atomic. */
+static bool atomic_text(Pl *p, Atom *x, Name type, Text *out) {
+    if (pl_swi(p))
+        return pl_argument_text(p, x, PL_TEXT_NUMBER, type, out);
+    Atom *v = pl_value(p, x);
+    if (v->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, type, x);
+    *out = symbol_text(p->symbols, atom_symbol_current_id(v));
+    return true;
+}
+
+Atom *pl_text_atom(Pl *p, bool string, const char *bytes, size_t n) {
+    Arena *pool = &p->run.scan->terms;
+    /* The atoms of the ASCII characters are kept. */
+    Atom **kept = !string && n == 1 && (unsigned char)*bytes < 128
+                      ? &p->characters[(unsigned char)*bytes] : NULL;
+    if (kept && *kept)
+        return *kept;
+    SymbolId id = string ? 0 : symbol_try_intern_bytes(p->symbols, (const uint8_t *)bytes, n);
+    Atom *a = string ? atom_string_n(pool, bytes, n)
+              : !id  ? NULL
+              : kept ? (*kept = atom_symbol_canonical(id))
+                     : atom_symbol_id(pool, id);
+    if (!a)
+        pl_exhausted();
+    return a;
+}
+Atom *pl_character_atom(Pl *p, uint32_t c) {
+    uint8_t bytes[4];
+    size_t n = cetta_utf8_encode(c, bytes);
+    return pl_text_atom(p, false, (const char *)bytes, n);
+}
+Atom *pl_integer_atom(Pl *p, int64_t n) {
+    Atom *a = atom_int(&p->run.scan->terms, n);
+    if (!a)
+        pl_exhausted();
+    return a;
+}
+static bool gives_text(Pl *p, Atom *x, bool string, Text t) {
+    return meet(p, x, pl_text_atom(p, string, t.bytes, t.len));
+}
+bool pl_gives_count(Pl *p, Atom *x, size_t n) {
+    Atom *v = pl_scan_resolve(p, x);
+    return v->kind == ATOM_VAR ? meet(p, x, pl_integer_atom(p, (int64_t)n))
+                               : pl_is_int64(v) && v->ground.ival == (int64_t)n;
+}
+static bool decode(Pl *p, Text t, size_t at, uint32_t *c, uint32_t *width) {
+    if (cetta_utf8_decode_one((const uint8_t *)t.bytes, t.len, at, c, width))
+        return true;
+    pl_error(p, "representation_error", "character", NULL);
+    return false;
+}
+Atom *pl_text_list(Pl *p, Text t, bool codes, Atom *rest) {
+    Atom **items = pl_raw(&p->scratch, (t.len + 1) * sizeof(*items)), *known[128];
+    if (codes)
+        memset(known, 0, sizeof(known));
+    size_t n = 0;
+    uint32_t c, width;
+    for (size_t at = 0; at < t.len; at += width) {
+        if (!decode(p, t, at, &c, &width))
+            return NULL;
+        Atom *item = !codes ? pl_character_atom(p, c) : c < 128 ? known[c] : NULL;
+        if (!item)
+            item = pl_integer_atom(p, c);
+        if (codes && c < 128)
+            known[c] = item;
+        items[n++] = item;
+    }
+    return pl_atom_list(p, items, n, rest);
+}
+static bool gives_list(Pl *p, Atom *x, Text t, bool codes) {
+    Atom *list = pl_text_list(p, t, codes, NULL);
+    return list && meet(p, x, list);
+}
+/* The number that is written as T, or NULL with an error. A text that is asked
+ * whether it is just a number, without space before it, is allowed to be none. */
+static Atom *number_in(Pl *p, Text t, bool just) {
+    size_t sign = t.len && (*t.bytes == '-' || (*t.bytes == '+' && pl_swi(p))), at = sign;
+    int64_t n = 0;
+    while (at < t.len && at < sign + 18 && (unsigned char)(t.bytes[at] - '0') < 10)
+        n = 10 * n + (t.bytes[at++] - '0');
+    if (at > sign && at == t.len)
+        return pl_integer_atom(p, *t.bytes == '-' ? -n : n);
+    if (just && (!t.len || (unsigned char)*t.bytes <= ' '))
+        return NULL;
+    ArenaMark before = arena_mark(p->heap);
+    /* No number has a zero byte in it. */
+    char *text = pl_raw(p->heap, t.len + 1);
+    memcpy(text, t.bytes, t.len);
+    text[t.len && memchr(t.bytes, 0, t.len) ? 0 : t.len] = 0;
+    Term *value = pl_read_number(p, text);
+    Atom *number = value ? pl_capture_term(p, value, &p->run.scan->terms) : NULL;
+    if (!value && !just)
+        return NULL;
+    p->error = NULL;
+    arena_reset(p->heap, before);
+    return number;
+}
+
+/* atom_length/2 and string_length/2. */
+bool pl_text_length(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0], *y = call->args[1];
+    Text t;
+    if (!(pl_swi(p) ? pl_argument_text(p, x, PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &t)
+                    : atomic_text(p, x, "atom", &t)))
+        return false;
+    Atom *given = pl_scan_resolve(p, y);
+    if (given->kind == ATOM_VAR)
+        return supply(p, y, pl_integer_atom(p, (int64_t)cetta_text_length(t)), p->cycles);
+    if (!pl_is_int64(given) && !pl_is_bigint(given))
+        return pl_atom_type(p, "integer", y);
+    size_t n;
+    return (pl_swi(p) || pl_count_argument(p, y, &n)) && pl_gives_count(p, y, cetta_text_length(t));
+}
+bool pl_char_code(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0], *y = call->args[1];
+    uint32_t c, code;
+    bool given = !pl_is_open(p, x);
+    if (given && !character_argument(p, x, &c))
+        return false;
+    if (given && pl_is_open(p, y))
+        return meet(p, y, pl_integer_atom(p, c));
+    return code_argument(p, y, &code) && (given ? c == code : meet(p, x, pl_character_atom(p, code)));
+}
+
+/* A text X and the list Y of its codes or characters. */
+static bool convert_iso(Pl *p, Atom *x, Atom *y, bool codes, bool number) {
+    Atom *v = pl_value(p, x), *item;
+    bool known = v->kind != ATOM_VAR;
+    Text text = {0};
+    if (known && !(number ? number_text(p, v, &text) || pl_atom_type(p, "number", x)
+                          : atomic_text(p, x, "atom", &text)))
+        return false;
+    PlListWalk walk = pl_walk_list(y);
+    PlListPart end = pl_list_end(p, &walk);
+    if (end == PL_NO_LIST)
+        return pl_atom_type(p, "list", y);
+    bool open = end == PL_LIST_OPEN;
+    if (open && !known)
+        return pl_instantiation(p);
+    Growing other = {0};
+    walk = pl_walk_list(y);
+    while (pl_next_item(p, &walk, &item) == PL_ITEM) {
+        uint32_t c;
+        if (pl_is_open(p, item)) {
+            open = true;
+            continue;
+        }
+        if (codes ? !code_argument(p, item, &c) : !character_argument(p, item, &c))
+            return false;
+        append_code(p, &other, c);
+    }
+    /* A complete list is read even if the number is known. */
+    if (open)
+        return known ? gives_list(p, y, text, codes) : pl_instantiation(p);
+    if (!number)
+        return known ? same(text, span(other.bytes, other.len))
+                     : gives_text(p, x, false, span(other.bytes, other.len));
+    Atom *value = number_in(p, span(other.bytes, other.len), false);
+    return value && meet(p, x, value);
+}
+static bool convert_swi(Pl *p, Atom *x, Atom *y, bool codes, bool number, bool string) {
+    Atom *v = pl_value(p, x);
+    bool known = v->kind != ATOM_VAR, list = !pl_is_open(p, y);
+    Text text = {0}, other;
+    if (known && number && !number_text(p, v, &text))
+        return pl_atom_type(p, "number", x);
+    /* A list with a variable is no text yet. */
+    if (known && !number &&
+        !(known = pl_argument_text(p, x, string ? PL_TEXT_NUMBER | PL_TEXT_LIST | PL_TEXT_OPEN : PL_TEXT_NUMBER,
+                          string ? "string" : "atom", &text)) && p->error)
+        return false;
+    if (known && string && list && pl_argument_text(p, y, PL_TEXT_NUMBER | PL_TEXT_LIST, NULL, &other))
+        return same(text, other);
+    if (known && (string || !list))
+        return gives_list(p, y, text, codes);
+    if (!pl_argument_text(p, y, PL_TEXT_LIST | PL_TEXT_NO_ATOM | (known ? PL_TEXT_OPEN : 0), "list", &other))
+        return !p->error && gives_list(p, y, text, codes);
+    if (number) {
+        Atom *value = number_in(p, other, false);
+        return value && meet(p, x, value);
+    }
+    if (!known)
+        return gives_text(p, x, string, other);
+    return v->kind == ATOM_SYMBOL ? same(text, other) : gives_list(p, y, text, codes);
+}
+bool pl_text_items(Pl *p, const PlCall *call) {
+    unsigned as = call->signature->variant;
+    bool codes = as & PL_CODES, number = as & PL_NUMBERS;
+    return pl_swi(p) ? convert_swi(p, call->args[0], call->args[1], codes, number, as & PL_STRINGS)
+                     : convert_iso(p, call->args[0], call->args[1], codes, number);
+}
+/* name/2: the codes of a constant, or the number or else the atom that they spell. */
+bool pl_name_codes(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0], *y = call->args[1];
+    bool known = !pl_is_open(p, x);
+    Text text = {0}, other;
+    if (known && !pl_argument_text(p, x, PL_TEXT_NUMBER, "atomic", &text))
+        return false;
+    if (known && pl_is_open(p, y))
+        return gives_list(p, y, text, true);
+    if (!pl_argument_text(p, y, PL_TEXT_LIST | PL_TEXT_NO_ATOM | (known ? PL_TEXT_OPEN : 0), "list", &other))
+        return !p->error && gives_list(p, y, text, true);
+    Atom *list = pl_value(p, y);
+    if (known && same(text, other) && list->kind == ATOM_EXPR &&
+        (list->expr.len < 3 || pl_is_int64(pl_value(p, list->expr.elems[1]))))
+        return true;
+    Atom *number = number_in(p, other, true);
+    return number ? meet(p, x, number) : gives_text(p, x, false, other);
+}
+bool pl_atom_number(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0], *y = call->args[1], *v = pl_value(p, x);
+    Text text;
+    if (v->kind == ATOM_SYMBOL || pl_is_string(v)) {
+        Atom *number = pl_argument_text(p, x, 0, NULL, &text) ? number_in(p, text, true) : NULL;
+        return number && meet(p, y, number);
+    }
+    if (pl_is_open(p, y))
+        return pl_atom_type(p, "atom", x);
+    return (number_text(p, pl_value(p, y), &text) || pl_atom_type(p, "number", y)) &&
+           gives_text(p, x, false, text);
+}
+bool pl_string_number(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0], *y = call->args[1];
+    bool known = !pl_is_open(p, x);
+    Text text;
+    if (known && !number_text(p, pl_value(p, x), &text))
+        return pl_atom_type(p, "number", x);
+    if (known && pl_is_open(p, y))
+        return gives_text(p, y, true, text);
+    unsigned allow = PL_TEXT_LIST | PL_TEXT_NO_ATOM | PL_TEXT_WHOLE | (known ? PL_TEXT_OPEN : 0);
+    Atom *number = pl_argument_text(p, y, allow, "string", &text) ? number_in(p, text, true) : NULL;
+    return number && meet(p, x, number);
+}
+/* atom_string(Atom, String), and string_to_atom/2 with the arguments reversed. */
+bool pl_same_text(Pl *p, const PlCall *call) {
+    enum { ANY_TEXT = PL_TEXT_NUMBER | PL_TEXT_LIST | PL_TEXT_WHOLE };
+    bool reversed = call->signature->variant & PL_REVERSED;
+    Atom *atom = call->args[reversed], *string = call->args[!reversed];
+    Text text, other;
+    bool known = pl_argument_text(p, atom, ANY_TEXT, NULL, &text);
+    if (known && pl_is_open(p, string))
+        return gives_text(p, string, true, text);
+    if (pl_argument_text(p, string, ANY_TEXT, NULL, &other))
+        return known ? same(text, other) : pl_is_open(p, atom) && gives_text(p, atom, false, other);
+    return !known && (pl_is_open(p, string) ? pl_atom_type(p, "atom", atom)
+                                            : pl_atom_type(p, "string", string));
+}
+bool pl_text_to_string(Pl *p, const PlCall *call) {
+    Atom *x = call->args[0], *y = call->args[1], *v = pl_value(p, x);
+    Text text, other;
+    if (pl_is_string(v))
+        return meet(p, y, v);
+    if (!pl_argument_text(p, x, PL_TEXT_LIST, "text", &text))
+        return false;
+    if (pl_is_open(p, y))
+        return gives_text(p, y, true, text);
+    return pl_argument_text(p, y, PL_TEXT_NUMBER | PL_TEXT_LIST, NULL, &other) && same(text, other);
+}
+/* upcase_atom/2, downcase_atom/2, string_upper/2 and string_lower/2. */
+bool pl_text_case(Pl *p, const PlCall *call) {
+    bool upper = call->signature->variant & PL_CAPITALS;
+    bool string = call->signature->variant & PL_STRINGS;
+    Atom *y = call->args[1];
+    Text t, other;
+    if (!pl_argument_text(p, call->args[0], PL_TEXT_NUMBER, "string", &t))
+        return false;
+    /* The other form of a character takes at most 4 bytes. */
+    char *bytes = pl_raw(&p->scratch, 4 * t.len + 1);
+    size_t n = 0;
+    uint32_t c, width;
+    for (size_t at = 0; at < t.len; at += width) {
+        if (!decode(p, t, at, &c, &width))
+            return false;
+        n += cetta_utf8_encode(pl_change_case(c, upper), (uint8_t *)bytes + n);
+    }
+    if (pl_is_open(p, y))
+        return gives_text(p, y, string, span(bytes, n));
+    return pl_argument_text(p, y, PL_TEXT_NUMBER, string ? "string" : "atom", &other) &&
+           same(span(bytes, n), other);
+}
+
+/* atom_concat/3 and string_concat/3. The position is where the text is divided.
+ * atomic_concat/3 only joins. */
+bool pl_text_concat(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args;
+    bool string = call->signature->variant & PL_STRINGS, known[3];
+    Text part[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        known[i] = !pl_is_open(p, args[i]);
+        if (known[i] && !atomic_text(p, args[i], pl_swi(p) ? "string" : "atom", &part[i]))
+            return false;
+    }
+    Text left = part[0], right = part[1], all = part[2];
+    if (known[0] && known[1]) {
+        size_t n = left.len + right.len;
+        if (known[2])
+            return all.len == n && !memcmp(all.bytes, left.bytes, left.len) &&
+                   !memcmp(all.bytes + left.len, right.bytes, right.len);
+        char *bytes = pl_raw(&p->scratch, n + 1);
+        memcpy(bytes, left.bytes, left.len);
+        memcpy(bytes + left.len, right.bytes, right.len);
+        return gives_text(p, args[2], string, span(bytes, n));
+    }
+    if (!known[2] || call->signature->variant & PL_JOINS)
+        return pl_instantiation(p);
+    if (known[0])
+        return left.len <= all.len && !memcmp(all.bytes, left.bytes, left.len) &&
+               gives_text(p, args[1], string, span(all.bytes + left.len, all.len - left.len));
+    size_t at = known[1] ? all.len - right.len : call->position;
+    if (known[1])
+        return right.len <= all.len && !memcmp(all.bytes + at, right.bytes, right.len) &&
+               gives_text(p, args[0], string, span(all.bytes, at));
+    if (at < all.len)
+        pl_further(p, call, following(all, at));
+    return gives_text(p, args[0], string, span(all.bytes, at)) &&
+           gives_text(p, args[1], string, span(all.bytes + at, all.len - at));
+}
+
+/* sub_atom/5 and sub_string/5 with a given PART. It begins at a given distance
+ * from an end of the text, or is looked for from the position, a byte, on. */
+static bool slice_with(Pl *p, const PlCall *call, Text t, Text part, const size_t *given) {
+    size_t before = given[0], after = given[2], k = cetta_text_length(part), n, at;
+    if (part.len > t.len || (given[1] != ANY && given[1] != k))
+        return false;
+    if (before == ANY && after == ANY) {
+        CettaByteMatches next = cetta_byte_matches(t.bytes + call->position, t.len - call->position,
+                                                   part.bytes, part.len);
+        const char *hit = cetta_byte_match_next(&next, true);
+        if (!hit)
+            return false;
+        at = (size_t)(hit - t.bytes);
+        size_t on = at < t.len ? following(t, at) : t.len + 1;
+        if (on <= t.len && t.len - on >= part.len)
+            pl_further(p, call, on);
+        before = cetta_text_position(t, at);
+        n = cetta_text_length(t);
+    } else {
+        n = cetta_text_length(t);
+        if (before == ANY) {
+            if (after > n || k > n - after)
+                return false;
+            before = n - after - k;
+        } else if (before > n)
+            return false;
+        at = cetta_text_offset(t, before);
+        if (part.len > t.len - at || memcmp(t.bytes + at, part.bytes, part.len))
+            return false;
+    }
+    return pl_gives_count(p, call->args[1], before) && pl_gives_count(p, call->args[2], k) &&
+           pl_gives_count(p, call->args[3], n - before - k);
+}
+/* The same without one. What the arguments leave open is counted by the position. */
+static bool slice_at(Pl *p, const PlCall *call, Text t, const size_t *given, bool string) {
+    size_t before = given[0], k = given[1], after = given[2], n = cetta_text_length(t);
+    uint64_t position = call->position, on = position + 1;
+    bool more = false;
+    if ((before != ANY && before > n) || (k != ANY && k > n) || (after != ANY && after > n))
+        return false;
+    if (before != ANY && k == ANY && after == ANY) {
+        k = position;
+        more = k < n - before;
+    } else if (before == ANY && k != ANY && after == ANY) {
+        before = position;
+        more = before < n - k;
+    } else if (before == ANY && k == ANY && after != ANY) {
+        before = position;
+        k = n - after - before;
+        more = k > 0;
+    } else if (before == ANY && k == ANY) {
+        before = position / (n + 1);
+        k = position % (n + 1);
+        more = before < n;
+        if (k == n - before)
+            on = (before + 1) * (n + 1);
+    } else if (before == ANY) {
+        if (k > n - after)
+            return false;
+        before = n - after - k;
+    } else if (k == ANY) {
+        if (after > n - before)
+            return false;
+        k = n - before - after;
+    } else if (k > n - before)
+        return false;
+    if (more)
+        pl_further(p, call, on);
+    size_t at = cetta_text_offset(t, before);
+    size_t end = t.places && k > CETTA_TEXT_STRIDE ? cetta_text_offset(t, before + k)
+                                                   : cetta_utf8_advance(t.bytes, t.len, at, k);
+    return pl_gives_count(p, call->args[1], before) && pl_gives_count(p, call->args[2], k) &&
+           pl_gives_count(p, call->args[3], n - before - k) &&
+           gives_text(p, call->args[4], string, span(t.bytes + at, end - at));
+}
+bool pl_text_slice(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args;
+    bool string = call->signature->variant & PL_STRINGS;
+    Name type = string ? "string" : "atom";
+    Text t, part;
+    size_t given[3];
+    if (!atomic_text(p, args[0], type, &t))
+        return false;
+    for (unsigned i = 0; i < 3; ++i)
+        if (!pl_count_argument(p, args[i + 1], &given[i]))
+            return false;
+    if (pl_is_open(p, args[4]))
+        return slice_at(p, call, t, given, string);
+    return atomic_text(p, args[4], type, &part) && slice_with(p, call, t, part, given);
+}
+/* sub_atom_icasechk(Text, Start, Part): the first place of the part, in which a small
+ * letter also stands for the capital. */
+bool pl_text_place(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args;
+    Text t, part;
+    size_t start;
+    if (!pl_count_argument(p, args[1], &start) ||
+        !pl_argument_text(p, args[2], PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &part) ||
+        !pl_argument_text(p, args[0], PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &t))
+        return false;
+    size_t i = start == ANY ? 0 : start, from = cetta_text_offset(t, i);
+    if (start != ANY && start > cetta_text_length(t))
+        return false;
+    for (;; ++i, from = following(t, from)) {
+        size_t at = from, j = 0;
+        uint32_t c, wanted, width, step;
+        while (j < part.len && at < t.len) {
+            if (!decode(p, t, at, &c, &width) || !decode(p, part, j, &wanted, &step))
+                return false;
+            if (c != wanted && pl_change_case(c, false) != wanted)
+                break;
+            at += width;
+            j += step;
+        }
+        if (j == part.len)
+            return pl_gives_count(p, args[1], i);
+        if (start != ANY || from >= t.len)
+            return false;
+    }
+}
+/* string_code/3 and get_string_code/3. The position counts the characters before. */
+bool pl_string_code(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args, *index = pl_value(p, args[0]), *code = pl_value(p, args[2]);
+    bool inside = call->signature->variant & PL_INSIDE;
+    Text t;
+    size_t i;
+    uint32_t c, wanted, width;
+    if (!pl_argument_text(p, args[1], inside ? PL_TEXT_NUMBER | PL_TEXT_LIST : PL_TEXT_LIST, "string", &t))
+        return false;
+    if (inside && pl_is_bigint(index))
+        return pl_unrepresentable(p, "int64_t", args[0]);
+    if (inside && pl_is_int64(index)) {
+        size_t n = cetta_text_length(t);
+        if (index->ground.ival < 1 || (uint64_t)index->ground.ival > n)
+            return pl_fault(p, binary(p, "domain_error",
+                                      binary(p, "range", integer(p, 1), integer(p, (int64_t)n)),
+                                      pl_fault_culprit(p, args[0])));
+    }
+    if (inside && index->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    if (!pl_count_argument(p, args[0], &i))
+        return false;
+    if (i != ANY) {
+        size_t at = i ? cetta_text_offset(t, i - 1) : t.len;
+        return at < t.len && decode(p, t, at, &c, &width) && meet(p, args[2], pl_integer_atom(p, c));
+    }
+    bool given = code->kind != ATOM_VAR;
+    if (given && !pl_is_character(p, code, &wanted) && !pl_is_code(code, &wanted))
+        return pl_atom_type(p, pl_is_int64(code) && code->ground.ival == (int32_t)code->ground.ival
+                                   ? "character_code" : "character", args[2]);
+    i = call->position;
+    for (size_t at = cetta_text_offset(t, i); at < t.len; at += width, ++i) {
+        if (!decode(p, t, at, &c, &width))
+            return false;
+        if (given && c != wanted)
+            continue;
+        if (at + width < t.len)
+            pl_further(p, call, i + 1);
+        return pl_gives_count(p, args[0], i + 1) && (given || meet(p, args[2], pl_integer_atom(p, c)));
+    }
+    return false;
+}
+
+typedef struct {
+    Atom **at;
+    size_t count, room;
+} Items;
+static void add(Pl *p, Items *items, Atom *a) {
+    if (items->count == items->room) {
+        items->room = items->room ? 2 * items->room : 16;
+        Atom **more = pl_raw(&p->scratch, items->room * sizeof(*more));
+        if (items->count)
+            memcpy(more, items->at, items->count * sizeof(*more));
+        items->at = more;
+    }
+    items->at[items->count++] = a;
+}
+/* atomic_list_concat/2 and /3, atomics_to_string/2 and /3. With a separator, a
+ * list that is not complete is what the text is split into; but no string is
+ * for an element that is unknown. */
+bool pl_text_join(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args, *item;
+    bool string = call->signature->variant & PL_STRINGS, separated = call->signature->arity == 3;
+    Atom *result = args[separated ? 2 : 1];
+    Text separator = span("", 0), part;
+    if (separated && !pl_argument_text(p, args[1], PL_TEXT_NUMBER, "text", &separator))
+        return false;
+    Growing text = {0};
+    PlListWalk walk = pl_walk_list(args[0]);
+    PlListPart next;
+    while ((next = pl_next_item(p, &walk, &item)) == PL_ITEM && !pl_is_open(p, item)) {
+        if (!pl_argument_text(p, item, PL_TEXT_NUMBER, "text", &part))
+            return false;
+        if (walk.count > 1)
+            append(p, &text, separator.bytes, separator.len);
+        append(p, &text, part.bytes, part.len);
+    }
+    if (next == PL_LIST_END)
+        return gives_text(p, result, string, span(text.bytes, text.len));
+    if (next == PL_NO_LIST)
+        return pl_atom_type(p, "list", walk.rest);
+    if (!separated || (string && next == PL_ITEM))
+        return pl_instantiation(p);
+    if (!separator.len)
+        return pl_atom_domain(p, "non_empty_atom", args[1]);
+    if (pl_is_open(p, result))
+        return pl_instantiation(p);
+    if (!pl_argument_text(p, result, PL_TEXT_NUMBER, "string", &part))
+        return false;
+    CettaByteMatches ends = cetta_byte_matches(part.bytes, part.len, separator.bytes, separator.len);
+    Items fields = {0};
+    for (const char *from = part.bytes, *last = from + part.len, *end = from; end;) {
+        end = cetta_byte_match_next(&ends, false);
+        add(p, &fields, pl_text_atom(p, false, from, (size_t)((end ? end : last) - from)));
+        from = end ? end + separator.len : last;
+    }
+    return meet(p, args[0], pl_atom_list(p, fields.at, fields.count, NULL));
+}
+
+/* The characters of a text as a set. */
+typedef struct {
+    Text text;
+    uint64_t ascii[2];
+    bool more;
+} Set;
+static Set set_of(Text t) {
+    Set set = {.text = t};
+    for (size_t i = 0; i < t.len; ++i) {
+        unsigned char c = (unsigned char)t.bytes[i];
+        if (c < 128)
+            set.ascii[c >> 6] |= UINT64_C(1) << (c & 63);
+        else
+            set.more = true;
+    }
+    return set;
+}
+/* The width of the character at AT if the set has it, else 0. */
+static size_t member(const Set *set, Text t, size_t at) {
+    unsigned char first = (unsigned char)t.bytes[at];
+    if (first < 128)
+        return set->ascii[first >> 6] >> (first & 63) & 1;
+    if (!set->more)
+        return 0;
+    size_t width = following(t, at) - at;
+    CettaByteMatches found = cetta_byte_matches(set->text.bytes, set->text.len, t.bytes + at, width);
+    return cetta_byte_match_next(&found, false) ? width : 0;
+}
+/* Without the characters of SET at its ends. */
+static void strip(const Set *set, Text t, size_t *from, size_t *end) {
+    size_t width;
+    while (*from < *end && (width = member(set, t, *from)))
+        *from += width;
+    while (*from < *end) {
+        size_t last = *end - 1;
+        while (last > *from && ((unsigned char)t.bytes[last] & 0xc0) == 0x80)
+            --last;
+        if (!member(set, t, last))
+            break;
+        *end = last;
+    }
+}
+/* Of several separators in a row that are padding, too, only the first counts. */
+bool pl_split_string(Pl *p, const PlCall *call) {
+    Text text[3];
+    for (unsigned i = 0; i < 3; ++i)
+        if (!pl_argument_text(p, call->args[i], PL_TEXT_LIST, "string", &text[i]))
+            return false;
+    PlListWalk walk = pl_walk_list(call->args[3]);
+    Atom *item;
+    if (pl_next_item(p, &walk, &item) == PL_NO_LIST)
+        return pl_atom_type(p, "list", call->args[3]);
+    Text t = text[0];
+    Set separators = set_of(text[1]), pad = set_of(text[2]);
+    size_t from = 0, end = t.len;
+    Items fields = {0};
+    strip(&pad, t, &from, &end);
+    for (;;) {
+        size_t stop = from, width = 0;
+        while (stop < end && !(width = member(&separators, t, stop)))
+            stop = following(t, stop);
+        size_t start = from, last = stop;
+        strip(&pad, t, &start, &last);
+        add(p, &fields, pl_text_atom(p, true, t.bytes + start, last - start));
+        if (stop == end)
+            break;
+        from = stop + width;
+        for (width = member(&pad, t, stop); width && from < end; from += width)
+            width = member(&pad, t, from);
+    }
+    return meet(p, call->args[3], pl_atom_list(p, fields.at, fields.count, NULL));
+}
+/* $text(X, Allowed, Type, String): the conversion itself, for the library. */
+bool pl_text_argument(Pl *p, const PlCall *call) {
+    Atom *const *args = call->args, *allow = pl_value(p, args[1]), *type = pl_value(p, args[2]);
+    if (!pl_is_int64(allow))
+        return pl_atom_type(p, "integer", args[1]);
+    if (type->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", args[2]);
+    Atom *v = pl_value(p, args[0]);
+    Text t;
+    return pl_argument_text(p, args[0], (unsigned)allow->ground.ival, pl_symbol_spelling(p, atom_symbol_current_id(type)), &t) &&
+           (pl_is_string(v) ? meet(p, args[3], v) : gives_text(p, args[3], true, t));
+}
+
+/* The same for the built-ins that still read an image of their call. */
 int pl_character(Pl *p, Term *x, bool codes) {
     if (codes) {
         if (pl_tag(x) != INTEGER) {
@@ -9,7 +819,10 @@ int pl_character(Pl *p, Term *x, bool codes) {
             return -1;
         }
         if (pl_i64(x) < 0 || pl_i64(x) > 0x10ffff || (pl_i64(x) >= 0xd800 && pl_i64(x) <= 0xdfff)) {
-            pl_error(p, "representation_error", "character_code", NULL);
+            if (pl_swi(p))
+                pl_type(p, "character_code", x);
+            else
+                pl_error(p, "representation_error", "character_code", NULL);
             return -1;
         }
         return pl_i64(x);
@@ -62,517 +875,72 @@ Term *pl_string_text(Pl *p, Name name) {
     }
     return pl_owned_leaf(p, atom_string_n(p->heap, name, n));
 }
-static size_t length(Name s) {
-    size_t n = 0;
-    while (*s) {
-        pl_code(&s);
-        n++;
-    }
-    return n;
-}
-static Term *part(Pl *p, Name from, Name end) {
-    size_t n = (size_t)(end - from);
-    char *s = pl_raw(p->heap, n + 1);
-    memcpy(s, from, n);
-    s[n] = 0;
-    return atom(p, s);
-}
-static bool concat(Pl *p, Goal *g, Term *a, Term *b, Term *c) {
-    if (pl_swi(p)) {
-        Term **fields[] = {&a, &b, &c};
-        for (size_t i = 0; i < 3; i++) {
-            Term *value = *fields[i];
-            if (pl_tag(value) == VARIABLE || is_atom(value))
-                continue;
-            Name text = pl_atomic_text(p, value);
-            if (!text)
-                return false;
-            *fields[i] = atom(p, text);
+/* The first element tells whether a list is one of characters or of codes. */
+static Name cell_text(Pl *p, Term *list, unsigned allow, const char *type) {
+    size_t n;
+    Term *tail = pl_list_tail(list, &n, true), *xs = list, *wrong = NULL;
+    if (!tail)
+        return type ? pl_type(p, type, list), NULL : NULL;
+    char *text = pl_raw(p->heap, 4 * n + 1), *end = text;
+    bool chars = false;
+    for (size_t i = 0; i < n && !wrong; i++) {
+        Term *x = arg(xs, 0);
+        xs = arg(xs, 1);
+        int64_t c = -1;
+        if (is_atom(x) && (chars || !i)) {
+            Name s = pl_name(x);
+            c = *s ? pl_code(&s) : -1;
+            if (*s)
+                c = -1;
+            else
+                chars = true;
+        } else if (pl_tag(x) == INTEGER && !chars)
+            c = pl_i64(x);
+        if (c < 0 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+            wrong = x;
+        else {
+            pl_utf8(end, (uint32_t)c);
+            end += strlen(end);
         }
     }
-    if (pl_tag(a) != VARIABLE && !is_atom(a))
-        return pl_type(p, "atom", a);
-    if (pl_tag(b) != VARIABLE && !is_atom(b))
-        return pl_type(p, "atom", b);
-    if (pl_tag(c) != VARIABLE && !is_atom(c))
-        return pl_type(p, "atom", c);
-    if (is_atom(a) && is_atom(b)) {
-        size_t n = strlen(pl_name(a)), m = strlen(pl_name(b));
-        char *joined = pl_raw(p->heap, n + m + 1);
-        memcpy(joined, pl_name(a), n);
-        memcpy(joined + n, pl_name(b), m + 1);
-        return unify(p, c, atom(p, joined));
+    *end = 0;
+    if (!wrong && pl_tag(tail) == VARIABLE)
+        wrong = tail;
+    if (!wrong)
+        return text;
+    if (type && !(allow & PL_TEXT_OPEN && pl_tag(wrong) == VARIABLE)) {
+        bool whole = allow & PL_TEXT_WHOLE;
+        pl_type(p, whole ? type : chars ? "character" : "character_code", whole ? list : wrong);
     }
-    if (!is_atom(c))
-        return pl_instantiation(p);
-    if (is_atom(a)) {
-        size_t n = strlen(pl_name(a));
-        return !strncmp(pl_name(a), pl_name(c), n) && unify(p, b, atom(p, pl_name(c) + n));
-    }
-    if (is_atom(b)) {
-        size_t n = strlen(pl_name(c)), m = strlen(pl_name(b));
-        return m <= n && !strcmp(pl_name(c) + n - m, pl_name(b)) &&
-               unify(p, a, part(p, pl_name(c), pl_name(c) + n - m));
-    }
-    const char *s = pl_name(c) + (g->op == RETRY_BUILTIN ? g->retry.pos : 0);
-    if (*s) {
-        const char *next = s;
-        pl_code(&next);
-        pl_retry(p, g, (uint64_t)(next - pl_name(c)), NULL);
-    }
-    return unify(p, a, part(p, pl_name(c), s)) && unify(p, b, atom(p, s));
+    return NULL;
 }
-typedef struct PlSlice {
-    size_t total, before, len;
-    size_t start, size, after;
-    bool string;
-    /* A supplied substring needs only the overlapping occurrence
-     * cursor and the code point position reached so far. Enumeration
-     * of all substrings instead indexes their possible endpoints. */
-    const char *scanned;
-    CettaByteMatches matches;
-    const char **offsets;
-} Slice;
-Name pl_as_text(Pl *p, Term *x) {
-    if (is_atom(x))
+Name pl_text_of(Pl *p, Term *x, unsigned allow, const char *type) {
+    if (is_atom(x) && !(allow & PL_TEXT_NO_ATOM))
         return pl_name(x);
     if (pl_tag(x) == PL_TEXT_STRING)
         return pl_string_spelling(p, x);
-    pl_type(p, "text", x);
+    if (allow & PL_TEXT_LIST && (pl_is_cell(p, x) || pl_is_nil(p, x)))
+        return cell_text(p, x, allow, type);
+    if (allow & PL_TEXT_NUMBER && pl_exact_leaf(pl_tag(x)))
+        return pl_exact_text(p, pl_leaf_atom(x), p->heap);
+    if (allow & PL_TEXT_NUMBER && pl_number(pl_tag(x))) {
+        char *number = pl_raw(p->heap, 80);
+        pl_number_string(x, number);
+        return number;
+    }
+    if (type)
+        pl_type(p, type, x);
     return NULL;
 }
-static Term *string_part(Pl *p, Name start, Name end) {
-    size_t n = end - start;
-    char *s = pl_raw(p->heap, n + 1);
-    memcpy(s, start, n);
-    s[n] = 0;
-    return pl_string_text(p, s);
+Name pl_as_text(Pl *p, Term *x) {
+    return pl_text_of(p, x, 0, "text");
 }
-static bool start_slice(Pl *p, Slice *s, Term *call, bool string) {
-    Term *a = arg(call, 0), *b = arg(call, 1), *l = arg(call, 2), *after = arg(call, 3),
-         *sub = arg(call, 4);
-    if (!string && !is_atom(a))
-        return pl_type(p, "atom", a);
-    Name input = pl_as_text(p, a);
-    if (!input)
-        return false;
-    for (int i = 1; i <= 3; i++) {
-        Term *n = arg(call, i);
-        if (pl_tag(n) == VARIABLE)
-            continue;
-        if (pl_tag(n) != INTEGER)
-            return pl_type(p, "integer", n);
-        if (pl_i64(n) < 0)
-            return pl_domain(p, "not_less_than_zero", n);
-    }
-    if (!string && pl_tag(sub) != VARIABLE && !is_atom(sub))
-        return pl_type(p, "atom", sub);
-    Name pattern = pl_tag(sub) == VARIABLE ? NULL : pl_as_text(p, sub);
-    if (!pattern && pl_tag(sub) != VARIABLE)
-        return false;
-    s->string = string;
-    s->total = length(input);
-    for (unsigned i = 1; i <= 3; ++i) {
-        Term *n = arg(call, i);
-        if (pl_tag(n) == INTEGER && (uint64_t)pl_i64(n) > s->total)
-            return false;
-    }
-    s->start = pl_tag(b) == INTEGER ? (size_t)pl_i64(b) : SIZE_MAX;
-    s->size = pl_tag(l) == INTEGER ? (size_t)pl_i64(l) : SIZE_MAX;
-    s->after = pl_tag(after) == INTEGER ? (size_t)pl_i64(after) : SIZE_MAX;
-    if (pattern) {
-        size_t k = length(pattern);
-        if (k > s->total || (s->size != SIZE_MAX && s->size != k))
-            return false;
-        s->len = k;
-        s->matches = cetta_byte_matches(input, strlen(input), pattern, strlen(pattern));
-        s->scanned = input;
-    } else {
-        s->offsets = pl_raw(p->heap, (s->total + 1) * sizeof(*s->offsets));
-        for (size_t i = 0; i < s->total; ++i) {
-            s->offsets[i] = input;
-            pl_code(&input);
-        }
-        s->offsets[s->total] = input;
-        if (s->start != SIZE_MAX)
-            s->before = s->start;
-    }
-    return true;
+Name pl_atomic_text(Pl *p, Term *x) {
+    return pl_text_of(p, x, PL_TEXT_NUMBER, pl_swi(p) ? "string" : "text");
 }
-
-Goal *pl_slice_goal(Pl *p, Goal *g, Term *call, Atom *const *inputs, bool string) {
-    Goal *cursor = pl_goal(p, NEXT_SLICE, inputs ? NULL : call, g->next, g->handler, g->cut);
-    cursor->row_inputs = inputs;
-    cursor->slice = pl_alloc(p->heap, sizeof(*cursor->slice));
-    if (!start_slice(p, cursor->slice, call, string))
-        cursor->op = FAIL;
-    return cursor;
-}
-
-/* Return the next span, and whether a further start or length remains.
- * A byte inside a multibyte character is never a starting position,
- * even for the empty pattern. */
-static bool span(Slice *s, size_t *at, size_t *len, bool *more) {
-    size_t n = s->total;
-    if (s->scanned) {
-        const char *hit;
-        while ((hit = cetta_byte_match_next(&s->matches, true))) {
-            while (s->scanned < hit) {
-                pl_code(&s->scanned);
-                ++s->before;
-            }
-            if (s->scanned != hit)
-                continue;
-            if (s->start != SIZE_MAX && s->before > s->start)
-                return false;
-            if ((s->start != SIZE_MAX && s->before != s->start) ||
-                (s->after != SIZE_MAX && s->after != n - s->before - s->len))
-                continue;
-            *at = s->before;
-            *len = s->len;
-            *more = s->start == SIZE_MAX && s->before < n;
-            return true;
-        }
-        return false;
-    }
-    while (s->before <= n) {
-        size_t i = s->before, k = s->len;
-        if (s->size != SIZE_MAX)
-            k = s->size;
-        else if (s->after != SIZE_MAX) {
-            if (s->after > n - i)
-                return false;
-            k = n - i - s->after;
-        }
-        if (s->size == SIZE_MAX && s->after == SIZE_MAX && k < n - i)
-            ++s->len;
-        else {
-            s->before = s->start == SIZE_MAX ? i + 1 : n + 1;
-            s->len = 0;
-        }
-        if (k > n - i || (s->after != SIZE_MAX && s->after != n - i - k))
-            continue;
-        *at = i;
-        *len = k;
-        *more = s->before <= n;
-        return true;
-    }
-    return false;
-}
-
-bool pl_next_slice(Pl *p, Goal *g) {
-    Slice *s = g->slice;
-    size_t i, k;
-    bool more;
-    if (!span(s, &i, &k, &more))
-        return false;
-    if (more)
-        pl_choice(p, g);
-    if (!pl_match_column(p, g, 1, integer(p, i)) ||
-        !pl_match_column(p, g, 2, integer(p, k)) ||
-        !pl_match_column(p, g, 3, integer(p, s->total - i - k)))
-        return false;
-    if (s->scanned)
-        return true;
-    const char *start = s->offsets[i], *end = s->offsets[i + k];
-    Term *sub = s->string ? string_part(p, start, end) : part(p, start, end);
-    return pl_match_column(p, g, 4, sub);
-}
-
-static bool sub_text(Pl *p, Goal *g, Term *call, bool string) {
-    Goal *cursor = pl_slice_goal(p, g, call, NULL, string);
-    return cursor->op == NEXT_SLICE && pl_next_slice(p, cursor);
-}
-
-typedef enum { TEXT_ATOM, TEXT_NUMBER, TEXT_STRING } TextKind;
-static bool convert(Pl *p, Term *x, Term *list, bool codes, TextKind kind) {
-    bool numbers = kind == TEXT_NUMBER;
-    bool string = kind == TEXT_STRING;
-    if (pl_tag(x) != VARIABLE) {
-        if (numbers && pl_tag(x) != INTEGER && pl_tag(x) != REAL && pl_tag(x) != PL_BIGINT)
-            return pl_type(p, "number", x);
-        if (!numbers && !is_atom(x) && !(string && pl_tag(x) == PL_TEXT_STRING))
-            return pl_type(p, string ? "text" : "atom", x);
-    }
-    Term **items;
-    size_t len;
-    if (!pl_items(p, list, pl_tag(x) != VARIABLE, &items, &len))
-        return false;
-    bool complete = true;
-    char *buf = pl_raw(p->heap, len * 4 + 2), *tail = buf;
-    for (size_t i = 0; i < len; i++) {
-        if (pl_tag(items[i]) == VARIABLE) {
-            complete = false;
-            continue;
-        }
-        bool numeric = pl_swi(p) && !numbers ? !is_atom(items[i]) : codes;
-        int code = pl_character(p, items[i], numeric);
-        if (code < 0)
-            return false;
-        pl_utf8(tail, code);
-        tail += strlen(tail);
-    }
-    Term *end = list;
-    for (size_t i = 0; i < len; i++)
-        end = arg(end, 1);
-    complete = complete && pl_tag(end) != VARIABLE;
-    /* A complete list selects parsing even when the number is bound.
-     * An open tail or element instead requests the canonical spelling. */
-    if (!complete) {
-        if (pl_tag(x) == VARIABLE)
-            return pl_instantiation(p);
-        if (!numbers)
-            return unify(p, list, pl_chars(p, pl_as_text(p, x), codes));
-        if (pl_tag(x) == PL_BIGINT)
-            return unify(p, list, pl_chars(p, pl_big_text(x), codes));
-        char rendered[80];
-        pl_number_string(x, rendered);
-        return unify(p, list, pl_chars(p, rendered, codes));
-    }
-    *tail = 0;
-    if (string)
-        return is_atom(x) ? !strcmp(pl_name(x), buf) : unify(p, x, pl_string_text(p, buf));
-    if (!numbers)
-        return unify(p, x, atom(p, buf));
-    Term *value = pl_read_number(p, buf);
-    return value && unify(p, x, value);
-}
-Atom *pl_input_string(Pl *p, Term *input) {
-    if (is_atom(input))
-        input = pl_string_text(p, pl_name(input));
-    else if (pl_is_cell(p, input) || pl_is_nil(p, input)) {
-        Term *text = variable(p);
-        if (!convert(p, text, input, true, TEXT_STRING))
-            return NULL;
-        input = deref(text);
-    }
-    if (pl_tag(input) == PL_TEXT_STRING)
-        return pl_leaf_atom(input);
-    pl_type(p, "string", input);
-    return NULL;
-}
-
-bool pl_text(Pl *p, Goal *g, bool *found) {
-    Term *t = deref(g->term);
-    Term *a = pl_arity(t) ? arg(t, 0) : NULL, *b = pl_arity(t) > 1 ? arg(t, 1) : NULL;
-    *found = true;
-    if (pl_swi(p)) {
-        if (has(t, "string_codes", 2) || has(t, "string_chars", 2))
-            return convert(p, a, b, has(t, "string_codes", 2), TEXT_STRING);
-        if (has(t, "atom_string", 2)) {
-            if (pl_tag(a) == VARIABLE) {
-                Name name = pl_as_text(p, b);
-                return name && unify(p, a, atom(p, name));
-            }
-            char number[80];
-            Name name;
-            if (pl_tag(a) == PL_BIGINT)
-                name = pl_big_text(a);
-            else if (pl_tag(a) == INTEGER || pl_tag(a) == REAL) {
-                pl_number_string(a, number);
-                name = number;
-            } else if (!(name = pl_as_text(p, a)))
-                return false;
-            if (is_atom(b))
-                return !strcmp(pl_name(b), name);
-            return unify(p, b, pl_string_text(p, name));
-        }
-    }
-    if (has(t, "char_code", 2)) {
-        if (pl_tag(a) == VARIABLE) {
-            int c = pl_character(p, b, true);
-            if (c < 0)
-                return false;
-            char s[5];
-            pl_utf8(s, c);
-            return unify(p, a, atom(p, s));
-        }
-        int c = pl_character(p, a, false);
-        if (c < 0)
-            return false;
-        if (pl_tag(b) != VARIABLE && pl_character(p, b, true) < 0)
-            return false;
-        return unify(p, b, integer(p, c));
-    }
-    if (has(t, "atom_length", 2)) {
-        if (!is_atom(a))
-            return pl_type(p, "atom", a);
-        if (pl_tag(b) != VARIABLE && pl_tag(b) != INTEGER)
-            return pl_type(p, "integer", b);
-        if (pl_tag(b) == INTEGER && pl_i64(b) < 0)
-            return pl_domain(p, "not_less_than_zero", b);
-        return unify(p, b, integer(p, length(pl_name(a))));
-    }
-    if (has(t, "atom_concat", 3))
-        return concat(p, g, a, b, arg(t, 2));
-    if (has(t, "sub_atom", 5))
-        return sub_text(p, g, t, false);
-    if (has(t, "number_chars", 2))
-        return convert(p, a, b, false, TEXT_NUMBER);
-    if (has(t, "number_codes", 2))
-        return convert(p, a, b, true, TEXT_NUMBER);
-    if (has(t, "atom_chars", 2))
-        return convert(p, a, b, false, TEXT_ATOM);
-    if (has(t, "atom_codes", 2))
-        return convert(p, a, b, true, TEXT_ATOM);
-    *found = false;
-    return false;
-}
-
-bool pl_read_term_text(Pl *p, Term *source, Term *value, Term *names_out) {
-    Name input = pl_as_text(p, source);
-    if (!input)
-        return false;
-    size_t n = strlen(input);
-    char *text = pl_raw(p->heap, n + 3);
-    memcpy(text, input, n);
-    memcpy(text + n, "\n.", 3);
-    Input in = {.text = text, .line = 1};
-    Vars vars = {0};
-    Term *term = pl_read(p, &in, &vars);
-    Term *names = nil(p);
-    for (size_t i = vars.len; i; i--) {
-        Variable v = vars.items[i - 1];
-        if (strcmp(v.name, "_"))
-            names = cons(p, binary(p, "=", atom(p, v.name), v.var), names);
-    }
-    pl_drop(vars.items);
-    return term && unify(p, value, term) && unify(p, names_out, names);
-}
-static bool contains_code(Name chars, int code) {
+bool pl_contains_code(Name chars, int code) {
     while (*chars)
         if (pl_code(&chars) == code)
             return true;
-    return false;
-}
-static bool split(Pl *p, Term *call) {
-    Name text = pl_as_text(p, arg(call, 0));
-    Name sep = text ? pl_as_text(p, arg(call, 1)) : NULL;
-    Name pad = sep ? pl_as_text(p, arg(call, 2)) : NULL;
-    if (!pad)
-        return false;
-    Term *result = NULL, **next = &result;
-    bool collapse = !strcmp(sep, pad);
-    Name first = NULL, last = NULL;
-    for (;;) {
-        Name at = text;
-        int code = *text ? pl_code(&text) : -1;
-        if (code < 0 || contains_code(sep, code)) {
-            if (first || !collapse || (code < 0 && !result)) {
-                Term *item = first ? string_part(p, first, last) : pl_string_text(p, "");
-                *next = cons(p, item, NULL);
-                next = pl_arg_slot(*next, 1);
-            }
-            if (code < 0)
-                break;
-            first = last = NULL;
-        } else if (!contains_code(pad, code)) {
-            if (!first)
-                first = at;
-            last = text;
-        }
-    }
-    *next = nil(p);
-    return unify(p, arg(call, 3), result);
-}
-Name pl_atomic_text(Pl *p, Term *t) {
-    if (pl_tag(t) == PL_BIGINT)
-        return pl_big_text(t);
-    if (pl_tag(t) == INTEGER || pl_tag(t) == REAL) {
-        char *number = pl_raw(p->heap, 80);
-        pl_number_string(t, number);
-        return number;
-    }
-    return pl_as_text(p, t);
-}
-
-static bool split_fields(Pl *p, Term *list, Term *separator, Name sep, Term *value) {
-    Name text = pl_as_text(p, value);
-    if (!text)
-        return false;
-    size_t length = strlen(sep);
-    if (!length)
-        return pl_domain(p, "non_empty_atom", separator);
-    Term *result, **next = &result;
-    for (;;) {
-        Name end = strstr(text, sep);
-        Term *field = end ? part(p, text, end) : atom(p, text);
-        *next = cons(p, field, NULL);
-        next = pl_arg_slot(*next, 1);
-        if (!end)
-            break;
-        text = end + length;
-    }
-    *next = nil(p);
-    return unify(p, list, result);
-}
-
-static bool join(Pl *p, Term *call) {
-    bool explicit_sep = pl_arity(call) == 3;
-    Term *list = arg(call, 0), *separator = explicit_sep ? arg(call, 1) : NULL;
-    Term *value = arg(call, pl_arity(call) - 1);
-    Name sep = explicit_sep ? pl_as_text(p, separator) : "";
-    if (!sep)
-        return false;
-    Term **items;
-    size_t count;
-    bool string = !strcmp(pl_name(call), "atomics_to_string");
-    bool reverse = !string && explicit_sep && pl_tag(value) != VARIABLE;
-    if (!pl_items(p, list, reverse, &items, &count))
-        return false;
-    if (reverse) {
-        Term *tail = list;
-        for (size_t i = 0; i < count; ++i) {
-            if (pl_tag(items[i]) == VARIABLE)
-                return split_fields(p, list, separator, sep, value);
-            tail = arg(tail, 1);
-        }
-        if (pl_tag(tail) == VARIABLE)
-            return split_fields(p, list, separator, sep, value);
-    }
-    Name *fields = pl_raw(p->heap, count * sizeof(*fields));
-    size_t total = 0, width = strlen(sep);
-    for (size_t i = 0; i < count; i++) {
-        fields[i] = pl_atomic_text(p, items[i]);
-        if (!fields[i])
-            return false;
-        size_t len = strlen(fields[i]);
-        if (len >= SIZE_MAX - total || (i && width >= SIZE_MAX - total - len))
-            pl_exhausted();
-        total += len + (i ? width : 0);
-    }
-    char *buf = pl_raw(p->heap, total + 1), *s = buf;
-    for (size_t i = 0; i < count; i++) {
-        if (i) {
-            memcpy(s, sep, width);
-            s += width;
-        }
-        size_t len = strlen(fields[i]);
-        memcpy(s, fields[i], len);
-        s += len;
-    }
-    *s = 0;
-    return unify(p, value, string ? pl_string_text(p, buf) : atom(p, buf));
-}
-bool pl_host_text(Pl *p, Goal *g, bool *found) {
-    Term *t = deref(g->term);
-    *found = true;
-    if (has(t, "atom_to_term", 3))
-        return pl_read_term_text(p, arg(t, 0), arg(t, 1), arg(t, 2));
-    if (has(t, "string", 1))
-        return pl_tag(arg(t, 0)) == PL_TEXT_STRING;
-    if (has(t, "sub_string", 5))
-        return sub_text(p, g, t, true);
-    if (has(t, "split_string", 4))
-        return split(p, t);
-    if (has(t, "atomic_list_concat", 3) ||
-        (pl_swi(p) && (has(t, "atomic_list_concat", 2) || has(t, "atomics_to_string", 2) ||
-                       has(t, "atomics_to_string", 3))))
-        return join(p, t);
-    if (has(t, "string_length", 2)) {
-        Name text = pl_as_text(p, arg(t, 0));
-        return text && unify(p, arg(t, 1), integer(p, length(text)));
-    }
-    *found = false;
     return false;
 }

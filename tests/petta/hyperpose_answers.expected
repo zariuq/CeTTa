@@ -5,3 +5,12 @@
 (1 2)
 ((ok) 7)
 ((a b) (c d))
+(raised)
+(raised)
+(raised)
+raised
+raised
+raised
+((gave (after 2)) (gave (after (Error a b))))
+(2 (Error a b))
+(raised (gave (seen 1)))

@@ -100,7 +100,8 @@ def main():
 
     relation_answers(binary, work, replay)
     # A fresh variable can have an object from a parameter as its domain.
-    # Preserve the actual application when reading the extended context.
+    # The context writes the name of this sort, and the argument of the
+    # conclusion stays the term that was asked.
     domains = """(step one)
 (native-binder lam)
 (result-sort "Prop" "Sort")
@@ -112,11 +113,11 @@ def main():
 (infer Open (($A "Sort")) (fresh ($x $A) (theorem ("True"))) --- (theorem ("One" $A)))
 """
     [body], _ = derive("applied-domain", domains, 'theorem ("One" ("Prop"))')
-    local = '(binding @0 ("Prop"))'
-    assert local in body, body
-    replay("applied-domain", domains, body, "checked")
+    local = '(binding @0 "Prop")'
+    assert local in body and '(arguments ("One" ("Prop")))' in body, body
+    replay("domain-bare", domains, body, "checked")
     # The spelling change is permitted precisely in the sort field.
-    replay("domain-bare", domains, body.replace(local, '(binding @0 "Prop")'), "checked")
+    replay("applied-domain", domains, body.replace(local, '(binding @0 ("Prop"))'), "checked")
     replay("domain-term", domains, body.replace(local, '(binding @0 ("True"))'), "invalid")
 
     bindings = """(step one)
@@ -428,6 +429,54 @@ def main():
         path.write_text(prefix + "(derive deliver (Zero) (Tag (Zero)) (Tag (Zero)))\n")
         trace = run(binary, "--lang", "tcalc", path).splitlines()
         assert trace[0] == "(parameter L assumed)" and trace[-1] == f"(queried deliver {status})", trace
+
+    # The body of a lemma can use the free names that its own sequent has.
+    # The sort Empty has no object, so that ("some") does not hold, and a
+    # lemma that says it cannot rest on a free name of this sort.
+    objects = '''(native-binder lam)
+(result-sort "Empty" "Sort")
+(result-sort "Claim" "Sort")
+(telescope "of" (Pi ("Empty") (x. (result ("Claim")))))
+(result-sort "some" "Claim")
+(mode holds (in 0) (out) (sorts "Claim"))
+(infer Of (($x ("Empty"))) --- (holds ("of" $x)))
+(infer Some (($x ("Empty"))) (holds ("of" $x)) --- (holds ("some")))
+'''
+    of_free, some = '("of" ((Free "Empty") "x"))', '("some")'
+
+    def body(context, *claims):
+        steps = [f"(inference (sequent 0 (arguments {claim}) {context}) {i} (fresh 0 0) "
+                 f"(parents{' 1' if i else ''}) (reads) (members))" for i, claim in enumerate(claims)]
+        return f"(derivation {' '.join(steps)})"
+
+    variable = '(context (binding @0 ("Empty")))'
+    for label, context, claims, status in (
+        ("named", "(context)", (of_free,), "checked"),
+        ("hidden", "(context)", (of_free, some), "invalid"),
+        ("variable", variable, ('("of" @0)', some), "checked"),
+    ):
+        proof = body(context, *claims)
+        for kind, declaration in (("lemma", f"(lemma L {context} {proof})"),
+                                  ("parameter", f"(parameter L 0 {context} (holds {claims[-1]}) {proof})")):
+            path = work / f"{kind}-free-name-{label}.tcalc"
+            path.write_text(f"{objects}{declaration}\n(query (holds {some}))\n")
+            assert run(binary, "--lang", "tcalc", path).splitlines()[0] == f"({kind} L {status})", (kind, label)
+    # A derivation can bring its own lemmas, and they are checked in the same
+    # way. This one holds as soon as the sort has an object.
+    member = '(result-sort "one" "Empty")\n'
+    holding, hidden = (f"(parameter L 0 (context) (holds {some}) {body('(context)', claim, some)})"
+                       for claim in ('("of" ("one"))', of_free))
+    path = work / "citation.tcalc"
+    path.write_text(f"{objects}{member}{holding}\n(derive (holds {some}))\n")
+    citing = next(line for line in run(binary, "--lang", "tcalc", path).splitlines()
+                  if line.startswith("(derivation ") and "proof-arguments" in line)
+    for label, theory, lemma, answer in (
+        ("holding", objects + member, holding, "(judgment-proof checked"),
+        ("hidden", objects, hidden, "(parameter L invalid)"),
+    ):
+        path = work / f"supplied-{label}.tcalc"
+        path.write_text(f"{theory}(read-judgment (with-lemmas {lemma} {citing}))\n")
+        assert run(binary, "--lang", "tcalc", path).splitlines()[-1].startswith(answer), label
 
     print("Whole judgment derivations replay with their actual scopes, rule occurrences and cited computations.")
 

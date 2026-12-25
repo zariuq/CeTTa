@@ -57,7 +57,7 @@ def check(binary, work):
         path.write_bytes(export(**kwargs))
         docs[label] = path
         proof = work / (label + ".mmb")
-        run("--lang", "lean", "--engine", "native", "--emit-mmb", proof, path)
+        run("--lang", "lean", "--emit-mmb", proof, path)
         proofs[label] = proof
     assumption = work / "conditional.ndjson"
     assumption.write_bytes(conditional())
@@ -105,45 +105,42 @@ def check(binary, work):
 !(lean:check-receipt &conditional &attached sealed)
 !(lean:check-receipt &conditional &attached open)
 """
-    def accepted(line, name, proof, engine):
+    def accepted(line, name, proof):
         root = shape[name].get("root", "second")
         prefix = f'[(Evidence {doc(docs[name])} {doc(proof)} {basis} "standard" '
         pattern = (re.escape(prefix + f'(Checked (Root "{root}") ') +
                    r'\(Statement "([0-9a-f]{16})"\) \(Proof "([0-9a-f]{16})"\) ' +
-                   re.escape(f'(Declarations 2) (Axioms ()) (Backend "{engine}")))]'))
+                   re.escape('(Declarations 2) (Axioms ())))]'))
         match = re.fullmatch(pattern, line)
         if not match:
             raise AssertionError((name, line, pattern))
         return match.groups()
-    for first, second in [("native", "derived"), ("metta", "native"), ("derived", "metta")]:
-        result = run("--lang", "relay", "--check", f"kernel.lean=checked:{first}+{second}",
-                     *grants, "-e", script)
-        if len(result) != 25 or result[0] != "[()]" or result[14] != "[()]":
-            raise AssertionError(result)
-        if (result[17] != result[1] or result[18] != '[(DifferentRoot "second" "third")]' or
-                result[19] != result[4] or result[20] != result[3]):
-            raise AssertionError(("root observation", result[17:]))
-        if (not result[21].startswith(f'[(Replayed "open" {basis} (Checked (Root "conditional") ') or
-                f'(Axioms ("premise")) (Backend "{first}")' not in result[21] or
-                result[22:24] != ['[(Declined "lean:check-receipt" "axiom policy or statement")]'] * 2 or
-                result[21] != result[24]):
-            raise AssertionError(("assumption scope", result[21:]))
-        original = accepted(result[1], "source", mmb, first)
-        if any(accepted(result[i], name, mmb, first) != original
-               for i, name in [(2, "alpha"), (3, "final")]):
-            raise AssertionError("a display name or final label changed a judgment")
-        for i in (4, 5, 7, 9):
-            if not result[i].startswith('[(Refused "lean:check-receipt" '):
-                raise AssertionError((i, result[i]))
-        for i, name in [(6, "dependency"), (8, "inline")]:
-            alternative = accepted(result[i], name, proofs[name], first)
-            if alternative[0] != original[0] or alternative[1] == original[1]:
-                raise AssertionError((name, original, alternative))
-        if (not result[10].startswith('[(Declined "lean:check-receipt" ') or
-                result[11:14] != ["[document-required]", "[document-required]",
-                                  "[(LeanLive (Theories 0) (Theorems 0))]"] or
-                any(not re.fullmatch(r"\[\(mm0:verified \d+ \d+ \d+\)\]", row) for row in result[15:17])):
-            raise AssertionError(result[10:])
+    result = run("--lang", "relay", *grants, "-e", script)
+    if len(result) != 25 or result[0] != "[()]" or result[14] != "[()]":
+        raise AssertionError(result)
+    if (result[17] != result[1] or result[18] != '[(DifferentRoot "second" "third")]' or
+            result[19] != result[4] or result[20] != result[3]):
+        raise AssertionError(("root observation", result[17:]))
+    if (not result[21].startswith(f'[(Replayed "open" {basis} (Checked (Root "conditional") ') or
+            '(Axioms ("premise"))' not in result[21] or
+            result[22:24] != ['[(Declined "lean:check-receipt" "axiom policy or statement")]'] * 2 or
+            result[21] != result[24]):
+        raise AssertionError(("assumption scope", result[21:]))
+    original = accepted(result[1], "source", mmb)
+    if any(accepted(result[i], name, mmb) != original for i, name in [(2, "alpha"), (3, "final")]):
+        raise AssertionError("a display name or final label changed a judgment")
+    for i in (4, 5, 7, 9):
+        if not result[i].startswith('[(Refused "lean:check-receipt" '):
+            raise AssertionError((i, result[i]))
+    for i, name in [(6, "dependency"), (8, "inline")]:
+        alternative = accepted(result[i], name, proofs[name])
+        if alternative[0] != original[0] or alternative[1] == original[1]:
+            raise AssertionError((name, original, alternative))
+    if (not result[10].startswith('[(Declined "lean:check-receipt" ') or
+            result[11:14] != ["[document-required]", "[document-required]",
+                              "[(LeanLive (Theories 0) (Theorems 0))]"] or
+            any(not re.fullmatch(r"\[\(mm0:verified \d+ \d+ \d+\)\]", row) for row in result[15:17])):
+        raise AssertionError(result[10:])
     # The library must ask in all three languages for the same replay.
     for flags in (["--lang", "he"], ["--lang", "he", "--profile", "he-dtt"], ["--lang", "petta"]):
         def ask(path):
@@ -153,7 +150,7 @@ def check(binary, work):
         if (len(result) != 3 or f'(Replayed "standard" {basis} (Checked ' not in result[1] or
                 '(Refused "lean:check-receipt" ' not in result[2]):
             raise AssertionError((flags, result))
-    print("PASS: Lean source/receipt binding, labels, citations, replay policy and three engine pairs")
+    print("PASS: Lean source/receipt binding, labels, citations and replay policy")
 
 
 if __name__ == "__main__":

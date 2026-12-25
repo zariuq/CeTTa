@@ -1,11 +1,11 @@
-/* fuzz-gen: generate HOLR probe-mode streams for differential testing.
+/* fuzz-gen: generate HOLR probe-mode streams for a comparison of two kernels.
  *
  *   fuzz-gen SEED RECORDS OUT.hrs
  *
  * The generator runs its own kernel to choose operations that are likely to
  * succeed (and some that must not), and writes each operation as a record.
- * It never decides the verdict: tools/difftest.sh replays the bytes with the
- * native kernel and with the pinned OCaml kernel and compares the reports.
+ * It never decides the verdict: tests/hol_light/check_probes.py decides each
+ * record on its own and compares the answers of the command line.
  *
  * Adversarial shapes it aims for: capture under INST (replacements mention
  * binder names), binder clashes under INST_TYPE (same-named variables at

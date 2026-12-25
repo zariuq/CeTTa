@@ -3615,11 +3615,11 @@ a filename, checksum or printed handle instead does not work. The
 MM0, HOL, Lean and Megalodon calls dispatch to the installed proof
 services. Inspect the returned judgment, including what was assumed;
 a refusal, conditional result or unsupported input is not a theorem.
-tests/relay/proof_corpus.py compares paired engines with the corpus
+tests/relay/proof_corpus.py compares the answers with the corpus
 oracles. Supply the actual inputs listed in --help.
 
-tests/relay/check_receipt_origins.py runs receipt_origins.metta with
-each pair of MM0 engines. It loads the shipped Lean base into distinct
+tests/relay/check_receipt_origins.py runs receipt_origins.metta. It
+loads the shipped Lean base into distinct
 theories after refusals. The statements of strLitRefl agree, but a
 declaration belongs to its own theory. To check a change of base, pass
 --compare DIRECTORY containing the other Lean.mm0 and Lean.mmb. This
@@ -3653,7 +3653,7 @@ from this temporary check is installed in the caller's theory.
 
 Replayed includes the selected profile, the SHA-256 digests of the
 embedded specification and compiled base (in that order), and the
-ordinary Lean observation with root, assumptions and actual engine.
+ordinary Lean observation with root, statement, proof and assumptions.
 Read the assumptions. A successful open-policy replay can rely on
 user axioms. An unsupported profile is Declined, not Refused. A
 failed attempt, a missing document and lack of resources do not
@@ -3675,10 +3675,9 @@ certify a particular source spelling, nor grant permission to act.
     python3 -B tests/relay/check_lean_mm0.py
 
 The test generates original, relabelled, renamed-dependency and
-inline-proof examples. It checks the three engine pairs and also
-exercises the shared check-receipt operation on HE, HE-DTT and PeTTa.
-Those dialects use their existing file convention. Relay uses document
-grants in both positions.
+inline-proof examples. It also exercises the shared check-receipt
+operation on HE, HE-DTT and PeTTa. Those dialects use their existing
+file convention. Relay uses document grants in both positions.
 
 Local equality and local proof rules
 ------------------------------------

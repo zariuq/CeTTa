@@ -872,6 +872,8 @@
             (Row lang_hole_v1 "LangHoleV1" false false false false false false false)
             (Row lang_term_v1 "LangTermV1" false false false false false false false)
             (Row lang_text_refused_v1 "LangTextRefusedV1" false false false false false false false)
+            (Row lib_fs_read_until "__cetta_lib_fs_read_until" false false false false false false false)
+            (Row lib_fs_with_open_read "__cetta_lib_fs_with_open_read" false false false false false false false)
         ))
     ; These words introduce syntax only in Prime. In another language a
     ; program may use them as ordinary constructors or define them by rules.

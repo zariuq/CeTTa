@@ -1,0 +1,49 @@
+; Every kind of premise can use the sort of the place, and the results can, too.
+(budget 20000) (step one) (native-binder lam)
+(object-signature (String "T") (String "U"))
+(result-sort "T" "Sort") (result-sort "U" "Sort")
+(telescope "mark" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(telescope "id" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(result-sort "Both" "Sort") (telescope "both" (Pi "T" (x. (Pi "U" (y. (result "Both"))))))
+(context "both" 0) (context "both" 1)
+(result-sort HashBag "Sort") (congruence HashBag 0 "Sort")
+(telescope "many" (Pi "Sort" (A. (Pi (HashBag A) (xs. (result A))))))
+; A step at the sort of the place.
+(rewrite "Return" (at $A ("id" $A $x) ~> $x))
+(rewrite "Step" (at $A "step" ~> ("mark" $A "a") (when (step $A ("id" $A "a") "a"))))
+; A path at the sort of the place.
+(rewrite "Path" (at $A "path" ~> ("mark" $A "a") (when (path $A ("id" $A ("id" $A "a")) "a"))))
+; One step for all terms of this sort.
+(rewrite "Scope" (at $A "scope" ~> ("mark" $A "a") (when (scope (sorts $A) (x. (step $A ("id" $A x) x))))))
+; A table with answers at the two sorts.
+(relation-table "allowed" (sorts "Sort") (tuple ("T")))
+(rewrite "Table" (at $A "table" ~> ("mark" $A "a") (when (relation "allowed" (sorts "Sort") $A))))
+; Each member of a collection.
+(rewrite "Each" (at $A ("many" $A ((HashBag $A) (@rest $xs))) ~> ("mark" $A "a")
+  (when (each (HashBag $A) $xs (x. (step $A ("id" $A x) x))))))
+; The sort is said first in the premise about the members.
+(rewrite "All" (at (HashBag $A) $xs ~> ((HashBag $A) ("mark" $A "a"))
+  (when (each (HashBag $A) $xs (x. (step $A ("id" $A x) x))))))
+; The sort of the place does not say what the function is. The premise does, and then the two sorts are compared: the
+; law holds at T only.
+(mode chosen (in) (out 0) (sorts (Arrow "Sort" "Sort")))
+(infer Same --- (chosen (A. A)))
+(rewrite "Function" (at (@apply $f ("T")) "function" ~> "a"
+  (when (relation "chosen" (sorts (Arrow "Sort" "Sort")) (A. (@apply $f A))))))
+(mode goes (in 0 1 2) (out) (telescope (Pi "Sort" (A. (Pi A (x. (Pi A (y. (result "goes")))))))))
+(infer Goes (($A "Sort") ($a $A) ($b $A)) (prove $A $a ~> $b) --- (goes $A $a $b))
+
+(query goes ("T") "step" ("mark" ("T") "a"))
+(query goes ("U") "step" ("mark" ("U") "a"))
+(query goes ("T") "step" "a")
+(query goes ("U") "path" ("mark" ("U") "a"))
+(query goes ("U") "scope" ("mark" ("U") "a"))
+(query goes ("T") "table" ("mark" ("T") "a"))
+(query goes ("U") "table" ("mark" ("U") "a"))
+(query goes ("U") ("many" ("U") ((HashBag ("U")) "b" "c")) ("mark" ("U") "a"))
+(query goes (HashBag ("U")) ((HashBag ("U")) "b" "c") ((HashBag ("U")) ("mark" ("U") "a")))
+(query goes (HashBag ("U")) ((HashBag ("U")) "b" "c") ((HashBag ("U")) "a"))
+(query goes ("T") "function" "a")
+(query goes ("U") "function" "a")
+(query goes ("Both") ("both" "function" "function") ("both" "a" "function"))
+(query goes ("Both") ("both" "function" "function") ("both" "function" "a"))

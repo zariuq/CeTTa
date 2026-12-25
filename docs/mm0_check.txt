@@ -1,0 +1,126 @@
+Checking libraries of Metamath Zero by the definition of MM0's logic
+======================================================================
+
+  cetta --no-results --lang petta tools/check_mm0.metta \
+        [--budget N] PROGRAM FILE...
+
+FILE is a Metamath Zero proof file written as plain text (.mmu), such as
+examples/peano.mmu of the MM0 repository.
+
+PROGRAM is the definition of MM0's logic, compiled to a program of Transform:
+make proof-checkers writes it to runtime/checkers/mm0.tcalc. The definition
+is langdef/mm0/MM0Logic.module (theory MM0), containing the conversion
+inference. Every proof step is checked by this program. The machine that runs
+it has no rule of MM0, so another definition gives another checker.
+
+What is asked
+-------------
+
+lib/mm0_source.metta streams each top-level declaration and parses it by the
+LL(1) grammar langdef/mm0/MmuSyntax.module. lib/mm0_session.metta adds the
+library's sorts, terms and definitions to the program (a definition as a
+directed equation), opens a Transform session, and checks every statement in
+declaration order:
+
+  (sort ..)                 declares a sort
+  (term ..)                 declares a constructor with its regular arguments;
+                            an argument depending on bound variables is a
+                            function of them
+  (def ..)                  declares a constructor and its defining equation,
+                            with dummy variables bound in its body
+  (axiom ..)                gives the statement to the session via tcalc:given;
+                            hypotheses mentioning extra bound variables are
+                            sequents holding for all values of those variables
+  (theorem ..)              checks its proof as a derivation via tcalc:lemma;
+                            :conv unfoldings are recorded in a witness so the
+                            calculus checks each step without search, and :let
+                            bindings share checked steps
+
+Declarations must appear in order (no forward references, no duplicate names,
+no free variables outside their binders, no incomplete ? proofs, and sort
+modifiers pure/strict/provable/free are enforced). All expressions written in
+declarations, citations, unfoldings and conversions are typechecked; unused
+:let subproofs are still translated into the derivation and subproof name
+shadowing is refused; duplicate hypothesis names follow MM0's rule that the
+later hypothesis wins. Valid MM0 constructs that this encoding does not
+support -- dependent return types on terms or definitions, (input string) /
+(output string) declarations, dummy variables of an uninhabited sort used
+outside a binder, and definitions whose opening captures a variable of an
+argument -- stop with NotRead (exit 2), never Refused.
+
+This command does not compare the declarations with a specification file
+(.mm0), so whoever wants to trust a library has to read its axioms and
+statements. tools/check_mm0_spec.metta does it: docs/mm0_spec_check.txt.
+
+The program decides the steps of a proof by what its statements say, and it is
+less strict than MM0's own verifier in three places. Two bound variables of a
+citation may be one variable, if the statements that result are right all the
+same. Statements that differ only in the names of their bound variables are one
+statement. And a dummy variable of a proof stands for a closed term of its sort
+where no binder binds it, so this term may be written in its place. The two
+sides of a conversion are compared name by name, as in MM0.
+
+What a verdict means
+--------------------
+
+There is one line for each file:
+
+  (FILE (Checked VERDICT (asked M) (theorems T) (axioms A) (defs D)))
+
+The exit status is that of the worst line:
+
+  0  (Accepted N)              all N declarations are right
+
+  1  (Refused LINE WHY)        the text that begins on LINE does not parse:
+     (NoParse N COLUMN (expected ...))
+                               it goes wrong at this column of line N. At most
+                               four signs or words that could stand there are
+                               named: Name is any name, End is the end of the
+                               text, and ... stands for more of them
+     (NoToken N COLUMN)        nothing in the language is written like that
+     (Refused LINE NAME WHY)   declaration NAME on LINE is wrong. WHY is
+                               (NotAdmitted WHAT) if a proof step does not
+                               show the theorem, (NotFormed WHY) if a term or
+                               definition equation is ill-formed, or a reader
+                               reason (such as duplicate names, free dummies,
+                               or an incomplete ? proof)
+
+  2  Nothing is known about the library:
+     (Limit LINE NAME budget)  this theorem met the step budget; a larger
+                               --budget can help
+     (NotRead LINE WHAT)       a valid MM0 form not supported by this encoding
+     (NotRead LINE NAME WHAT)  as above, on declaration NAME
+     (NotRead LINE (NoText N COLUMN))
+                               this byte of line N is no text in UTF-8
+
+  3  There is no verdict:
+     (NoProgram WHY)           PROGRAM is no program for this logic
+     (NoFile FILE WHY)         FILE cannot be read
+     (NoAnswer LINE NAME)      the checker itself had no answer for NAME.
+                               NoAnswer alone: it had none for the file
+
+Status 1 is a refusal only if its line is there: cetta ends with 1, too, when it
+cannot write its output or cannot read the command.
+
+What a verdict rests on
+-----------------------
+
+On the definition (langdef/mm0/MM0Logic.module); on its compilation; on the
+machine that runs programs of Transform; and on lib/mm0_source.metta and
+lib/mm0_session.metta, which parse the library and present each declaration
+and proof step to the session. What it shares with the programs for other
+provers is lib/checker_session.metta.
+
+Performance
+-----------
+
+  peano.mmu      2.6 MB  2,646 theorems  480 G instructions  64 s  260 MiB
+  peano_hex.mmu  2.9 MB  3,728 theorems  526 G instructions  74 s  260 MiB
+
+About half of the time goes into reading the text: the parser is made from the
+grammar, and it takes 89,000 instructions for a byte. Most of the rest goes
+into the expressions of the proofs, which are typechecked and written as terms
+of the calculus. The larger library does not need more memory.
+
+make test-mm0-computed-kernel tests all of it, and
+make test-tcalc-mm0-library MM0_LIBRARY=FILE checks a whole library.

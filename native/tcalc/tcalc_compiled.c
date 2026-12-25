@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tcalc_compiled.h"
 #include "tcalc_binary.h"
+#include "tcalc_memory.h"
 #include "tcalc_pool.h"
 #include "tcalc_records.h"
 
@@ -382,9 +383,9 @@ void tc_compiled_end(TcCompiled *s, bool accepted) {
         size_t used = t->live * sizeof *t->node + t->items * sizeof *t->item + t->bytes;
         fprintf(stderr, "(TransformPool live=%zu bytes=%zu env=%zu hits=%" PRIu64
                 " misses=%" PRIu64 " probes=%" PRIu64 " max-probe=%" PRIu64
-                " parent-hits=%" PRIu64 " parent-inserts=%" PRIu64 " comparisons=%" PRIu64 " collections=%" PRIu64 " copied=%" PRIu64 ")\n",
+                " collections=%" PRIu64 " copied=%" PRIu64 ")\n",
                 t->live, used, s->space[s->retained].count, t->hits, t->misses, t->probes,
-                t->max_probe, t->parent_hits, t->parent_inserts, t->comparisons, t->collections, t->copied_bytes);
+                t->max_probe, t->collections, t->copied_bytes);
     }
     s->active = false;
 }
@@ -962,13 +963,13 @@ typedef struct {
     uint32_t fresh;
 } Construction;
 
-static TcTerm remember_expression(TcCompiled *s, TcTerm head, const TcTerm *items, uint32_t count) {
-    if (count != 2 && count != 3) return tc_ground_expression(s->terms, head, items, count);
+static TcTerm remember_expression(TcCompiled *s, const TcTerm *items, uint32_t count) {
+    if (count != 2 && count != 3) return tc_expression(s->terms, items, count);
     TcTerm a = items[0], b = items[1], c = count == 3 ? items[2] : 0;
     uint32_t hash = a * 0x9e3779b9u ^ b * 0x85ebca6bu ^ c * 0xc2b2ae35u;
     RecentExpression *hit = &s->recent[(hash ^ (hash >> 16)) & (TC_RECENT_EXPRESSIONS - 1)];
     if (hit->first == a && hit->second == b && hit->third == c) return hit->result;
-    TcTerm result = tc_ground_expression(s->terms, head, items, count);
+    TcTerm result = tc_expression(s->terms, items, count);
     if (result) *hit = (RecentExpression){a, b, c, result};
     return result;
 }
@@ -1006,7 +1007,7 @@ static TcTerm make_expression(TcCompiled *s, TcTerm pattern, const Construction 
     if (ok && tag == TC_BINDER_BUILD_APPLY) {
         if (count >= 2) made = tc_binder_apply(make->binder, items[1], items + 2, count - 2);
     } else if (ok) {
-        made = remember_expression(s, p.head, items, count);
+        made = remember_expression(s, items, count);
     }
     if (items != small) free(items);
     return made;
@@ -1169,10 +1170,10 @@ static TcDecision find_with_witness(TcCompiled *s, const Dispatch *rule, const T
     free(s->solver_witness);
     s->solver_witness = NULL;
     s->solver_witness_bytes = 0;
-    FILE *out = open_memstream(&s->solver_witness, &s->solver_witness_bytes);
+    FILE *out = tc_text_open(&s->solver_witness, &s->solver_witness_bytes);
+    if (!out) return TC_DECIDED_NO_MEMORY;
     TcDecision result = tc_find_firing_traced(s->program, rule->rule, how, ops, work, out);
-    if (out && fclose(out)) s->solver_witness_bytes = 0;
-    return result;
+    return tc_text_close(out) ? result : TC_DECIDED_NO_MEMORY;
 }
 
 static TcDecision try_rules(TcCompiled *s, const TcStoreOps *ops, TcOccurrence work,

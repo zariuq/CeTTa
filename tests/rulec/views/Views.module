@@ -1,0 +1,41 @@
+-- Values as other C code sees them: a word of sixteen digits, which rulec keeps as one machine word
+-- and whose sixteen children exist only when they are asked for; sorts whose values are a tag alone;
+-- a sort whose values are terms with children of three sorts; and two sorts of interned lists,
+-- ordered by their structure.
+--
+-- Reading: every judgment is a function written as big-step rules "J"(arguments) ~> result.
+Module Views {
+  Theory Calc() {
+    Empty
+    Types {
+      Digit; Order; Word; Mark; Marks; Other; Place;
+    }
+    Terms {
+      "v:zero". |- "zero" : Digit;
+      "v:one". |- "one" : Digit;
+      "v:less". |- "less" : Order;
+      "v:greater". |- "greater" : Order;
+      "v:word". a:Digit, b:Digit, c:Digit, d:Digit, e:Digit, f:Digit, g:Digit, h:Digit,
+                i:Digit, j:Digit, k:Digit, l:Digit, m:Digit, n:Digit, o:Digit, p:Digit
+        |- "word" a b c d e f g h i j k l m n o p : Word;
+      "v:short". |- "short" : Mark;
+      "v:long". |- "long" : Mark;
+      "v:end". |- "end" : Marks;
+      "v:mark". x:Mark, xs:Marks |- "mark" x xs : Marks;
+      "v:other". |- "other" : Other;
+      "v:place". a:Digit, b:Order, xs:Marks |- "place" a b xs : Place;
+      "v:first". w:Word |- "first" w : Digit;
+      "v:head". xs:Marks |- "head" xs : Mark;
+      "v:side". x:Other |- "side" x : Order;
+      "v:order". p:Place |- "order" p : Order;
+    }
+    Rewrites {
+      "first". a:Digit, b:Digit, c:Digit, d:Digit, e:Digit, f:Digit, g:Digit, h:Digit,
+               i:Digit, j:Digit, k:Digit, l:Digit, m:Digit, n:Digit, o:Digit, p:Digit
+        |- "v:first"("v:word"(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)) ~> a;
+      "head". x:Mark, xs:Marks |- "v:head"("v:mark"(x, xs)) ~> x;
+      "side". |- "v:side"("v:other"()) ~> "v:less"();
+      "order". a:Digit, b:Order, xs:Marks |- "v:order"("v:place"(a, b, xs)) ~> b;
+    }
+  }
+}

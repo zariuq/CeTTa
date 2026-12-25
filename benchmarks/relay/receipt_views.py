@@ -25,7 +25,7 @@ RULES = """!(import-as! &self lib_lean lean)
 (= (read-under $view $answer)
     (case $answer
       (((Evidence $doc $proof $base $policy
-          (Checked (Root $name) $type $value $count (Axioms $facts) $backend))
+          (Checked (Root $name) $type $value $count (Axioms $facts)))
         (if (ev:subset $facts $view) Usable MissingPremise))
        ($other Inconclusive))))"""
 

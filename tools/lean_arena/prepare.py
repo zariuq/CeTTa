@@ -42,9 +42,8 @@ description: |
   CeTTa checks exported Lean declarations with its native C kernel.
   This entry runs the native route with an open axiom policy. It accepts
   additional assumptions and checks the reserved standard axiom statements.
-  The same build also provides staged MeTTa and Transform-based checkers.
-""" + source + """build: make -j2 BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 LEAN_COMPILED=0
-run: ./cetta --quiet --lang lean --profile open --engine native "$IN"
+""" + source + """build: make -j2 BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0
+run: ./cetta --quiet --lang lean --profile open "$IN"
 """)
 
 

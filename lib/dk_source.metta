@@ -1,90 +1,146 @@
-; (dk:source-parser) compiles the Dedukti syntax GSLT for repeated use.
+; (dk:source-parser) is the parser of langdef/dedukti/DkSyntax.module, for repeated use.
 ; (dk:load-file parser path) returns (dk:module session last-result). A file
 ; takes its module name from its basename. (dk:read-text session parser text)
 ; and (dk:read-file session parser path) add source entries in the same theory.
 ; #INFER and a successful positive typing assertion return live typing handles.
 ; A stop identifies its zero-based entry index. Earlier declarations remain
 ; available. Release the parser with (langdef:close-parser parser).
-!(import! &self (library lib_module))
-!(import! &self tcalc)
-!(import! &self system)
-!(import! &self str)
-!(import! &self fs)
+!(import! &self "checker_session.metta")
 
-(= (dk:source-parser)
-   (let* (($path (str:concat (system:runtime-root) "/langdef/dedukti/DkSyntax.module"))
-          ($reader (langdef:load-baked-parser "module-core-reader"))
-          ($module (module:read-file $reader "dk" $path))
-          ($_ (langdef:close-parser $reader))
-          ($theory (module:assemble $module "Syntax" LNil LNil OriginViewV1 "dk"))
-          ($language (module:language $theory "Dedukti" "DkFile" (SyntaxLexicalPolicyV1 bnfc-documented)))
-          ($syntax (module:language-syntax $language)))
-     (langdef:compile-parser $syntax auto)))
+(= (dk:source-parser) (checker:source-parser "dedukti/DkSyntax.module" "Syntax" "DkFile"))
 (= (dk:read-file $s $parser $path)
    (let $text (fs:read-text $path) (dk:read-text $s $parser $text)))
 (= (dk:read-text $s $parser $text)
-   (case (dk:mask-code $text)
-     (((tcalc:refused $why) (dk:parse-failed $why))
-      ($source (dk:parsed $s (dk:ascii $source) (langdef:parser-parse-text $parser $source))))))
-(= (dk:parsed $s $ascii $parsed)
+   (case (dk:text-lines $parser $text) (((DkFileLines $lines) (dk:lines $s $lines 0 ())) ($stop $stop))))
+; (DkFileLines ENTRIES), the entries of a text as trees, or (dk:parse-failed WHY) if it is none of Dedukti's. WHY is
+; what the parser says, or (At BYTE TEXT) with what goes wrong at this byte.
+(= (dk:text-lines $parser $text)
+   (case (dk:mask $text)
+     (((dk:parse-failed $why) (dk:parse-failed $why))
+      ($source (dk:parsed (dk:ascii $source) (langdef:parser-parse-text $parser $source))))))
+(= (dk:parsed $ascii $parsed)
    (case $parsed
      (((ParserAcceptedV1 ($tree) $span)
-       (if (or $ascii (dk:lexical $tree))
-         (case (dk:tree $tree)
-           (((DkFileLines $lines) (dk:lines $s $lines 0 ()))
-            ($other (tcalc:refused "Dedukti document root"))))
-         (dk:parse-failed "non-ASCII in an unquoted qualified name")))
+       (let $byte (if $ascii none (dk:strange $tree))
+         (if (== $byte none)
+           (let $file (dk:tree $tree)
+             (case $file (((DkFileLines $lines) $file) ($other (tcalc:refused "Dedukti document root")))))
+           (dk:parse-failed (At $byte "non-ASCII in an unquoted qualified name")))))
       ((ParserAcceptedV1 $trees $span) (tcalc:refused "ambiguous Dedukti syntax"))
       ($other (dk:parse-failed $other)))))
 
-; The runtime block-comment lexer recognizes the outer pair. Mask the inner
-; delimiters with equal-sized spaces so the GSLT sees exactly its bounds and
-; reports positions in the original UTF-8 input. Quoted tokens keep their bytes.
+; What a mark means depends on where it stands, so the text is cut at every
+; mark and its pieces are read from the left, as Dedukti's lexer reads them:
+; what begins inside a comment, string, quoted name or pragma begins nothing.
+; The runtime block-comment lexer recognizes the outer pair of a comment. The
+; delimiters inside are masked with equal-sized spaces, so the GSLT sees
+; exactly its bounds and reports positions in the original UTF-8 input. Quoted
+; tokens keep their bytes. The GSLT has no form for a pragma, so all of it is
+; masked but the ends of its lines. It is an entry of its own.
+(= (dk:mask $text)
+   (let $nul (str:from-codepoints (0))
+     (case (str:find $text $nul)
+       (((TextNotFound $_why)
+         (let* (($all (str:join "" ("-" $text "\n"))) ($cut (dk:cut $nul $all (dk:letters))) ($pieces (str:split $nul $cut)))
+           (dk:mask-pieces $pieces (Code True) () 0 0)))
+        ($at (dk:parse-failed (At $at "a character of code 0")))))))
+; While the text is cut, a character of code 0 and a letter stand for a mark. "{|}" and "(;)"
+; begin with the first mark of the two that are in them.
+(= (dk:letters) ("N" "n" "C" "c" "S" "P"))
+(= (dk:mark $letter) (case $letter (("N" "{|") ("n" "|}") ("C" "(;") ("c" ";)") ("S" "\"") ("P" "#") ($_ ""))))
+(= (dk:cut $nul $text $letters)
+   (if (== $letters ()) $text
+     (let* ((($letter $more) (decons-atom $letters)) ($mark (dk:mark $letter)) ($parts (str:split $mark $text))
+            ($sign (str:concat $nul $letter)) ($cut (str:join $sign $parts)))
+       (dk:cut $nul $cut $more))))
+; The pieces are masked from the left. The state before one is (Code BETWEEN), where BETWEEN says
+; whether an entry can begin there, (Comment DEPTH BETWEEN), (String ESCAPED), where ESCAPED says
+; whether a quotation mark there is one of the string, Name, Pragma, or (Wrong WHY) when the text
+; is none of Dedukti's. (Masked TEXT STATE) is what a piece becomes and the state behind it. The piece begins at the
+; byte AT, and FROM is where the last one began that stood in code: there begins what is not closed.
+(= (dk:mask-pieces $pieces $state $done $at $from)
+   (if (== $pieces ()) (dk:masked $state $done $from)
+     (let* ((($piece $more) (decons-atom $pieces)) ($mark (dk:mark (str:byte-slice $piece 0 1))) ($text (str:byte-slice $piece 1 (str:byte-length $piece)))
+            ((Masked $shown $next) (dk:mask-piece $state $mark $text)) ($all (cons-atom $shown $done))
+            ($end (+ $at (str:byte-length $shown))) ($begun (case $state (((Code $_between) $at) ($_ $from)))))
+       (dk:mask-pieces $more $next $all $end $begun))))
+(= (dk:masked $state $done $from)
+   (case $state
+     (((Code $_between) (let $texts (dk:turned $done ()) (str:join "" $texts)))
+      ((Comment $_depth $_between) (dk:parse-failed (At $from "unterminated comment")))
+      ((String $_escaped) (dk:parse-failed (At $from "unterminated string")))
+      (Pragma (dk:parse-failed (At $from "unterminated pragma")))
+      ((Wrong $why) (dk:parse-failed (At $from $why))))))
+(= (dk:turned $list $done)
+   (if (== $list ()) $done (let* ((($one $more) (decons-atom $list)) ($all (cons-atom $one $done))) (dk:turned $more $all))))
+(= (dk:mask-piece (Code $between) $mark $text)
+   (let $all (str:concat $mark $text)
+     (if (== $mark "(;") (Masked $all (Comment 1 $between))
+       (if (== $mark "\"") (let $state (dk:in-string $text) (Masked $all $state))
+         (if (== $mark "{|") (let $state (dk:in-name $text) (Masked $all $state))
+           (if (and (== $mark "#") (not (dk:begins $text (dk:commands))))
+               (if $between (dk:mask-pragma $all) (Masked $all (Wrong "a pragma inside an entry")))
+               (let $state (dk:in-code $all $between) (Masked $all $state))))))))
+(= (dk:mask-piece (Comment $depth $between) $mark $text)
+   (if (== $mark "(;") (let* (($all (str:concat "  " $text)) ($deeper (+ $depth 1))) (Masked $all (Comment $deeper $between)))
+     (if (and (== $mark ";)") (> $depth 1))
+         (let* (($all (str:concat "  " $text)) ($outer (- $depth 1))) (Masked $all (Comment $outer $between)))
+         (let* (($all (str:concat $mark $text)) ($state (if (== $mark ";)") (dk:in-code $text $between) (Comment $depth $between))))
+           (Masked $all $state)))))
+(= (dk:mask-piece (String $escaped) $mark $text)
+   (let* (($all (str:concat $mark $text)) ($ends (and (== $mark "\"") (not $escaped)))
+          ($state (if $ends (dk:in-code $text False) (dk:in-string $text))))
+     (Masked $all $state)))
+(= (dk:mask-piece Name $mark $text)
+   (let* (($all (str:concat $mark $text)) ($ends (or (== $mark "|}") (and (== $mark "{|") (str:starts-with $text "}"))))
+          ($state (if $ends (dk:in-code $text False) (dk:in-name $text))))
+     (Masked $all $state)))
+(= (dk:mask-piece Pragma $mark $text) (dk:mask-pragma (str:concat $mark $text)))
+(= (dk:mask-piece (Wrong $why) $mark $text) (Masked $text (Wrong $why)))
+; The state behind a text. A full stop with nothing behind it ends an entry.
+(= (dk:in-code $text $between)
+   (let* (($code (str:trim $text)) ($after (if (== $code "") $between (str:ends-with $code ".")))) (Code $after)))
+(= (dk:in-string $text) (let* (($n (str:byte-length $text)) ($escaped (dk:escapes $text $n))) (String $escaped)))
+; Whether an odd number of backslashes ends at this byte.
+(= (dk:escapes $text $n)
+   (if (== $n 0) False
+     (if (== (str:byte-slice $text (- $n 1) $n) "\\") (let $before (dk:escapes $text (- $n 1)) (not $before)) False)))
+(= (dk:in-name $text) (case (str:find $text "\n") (((TextNotFound $_why) Name) ($_at (Wrong "unterminated quoted name")))))
+; A # begins a command or a pragma: any text up to a full stop before a blank
+; or the end of a line.
+(= (dk:commands) ("NAME" "REQUIRE" "EVAL" "INFER" "CHECK" "ASSERT" "PRINT" "GDT"))
+(= (dk:begins $s $words)
+   (if (== $words ()) False
+     (let ($word $more) (decons-atom $words) (if (str:starts-with $s $word) True (dk:begins $s $more)))))
+(= (dk:mask-pragma $text)
+   (let* (($n (str:byte-length $text)) ($blank (dk:least (dk:find $text ". " $n) (dk:find $text ".\t" $n)))
+          ($line (dk:least (dk:find $text ".\r" $n) (dk:find $text ".\n" $n))) ($stop (dk:least $blank $line)))
+     (if (== $stop $n) (let $hidden (dk:blank $text) (Masked $hidden Pragma))
+       (let* (($end (+ $stop 1)) ($hidden (dk:blank (str:byte-slice $text 0 $end))) ($code (str:byte-slice $text $end $n))
+              ($all (str:concat $hidden $code)) ($state (dk:in-code $code True)))
+         (Masked $all $state)))))
 (= (dk:find $s $needle $end)
    (case (str:find $s $needle) (((TextNotFound $why) $end) ($pos $pos))))
-(= (dk:with-prefix $prefix $rest)
-   (case $rest (((tcalc:refused $why) $rest) ($text (str:concat $prefix $text)))))
-(= (dk:mask-code $s)
-   (let* (($n (str:byte-length $s)) ($open (dk:find $s "(;" $n)))
-     (if (== $open $n) $s
-       (let* (($quote (dk:find $s "\"" $n)) ($ident (dk:find $s "{|" $n)))
-         (if (and (< $open $quote) (< $open $ident))
-           (dk:with-prefix (str:byte-slice $s 0 (+ $open 2)) (dk:mask-block (str:byte-slice $s (+ $open 2) $n) 1))
-           (if (< $quote $ident)
-             (dk:with-prefix (str:byte-slice $s 0 (+ $quote 1)) (dk:mask-string (str:byte-slice $s (+ $quote 1) $n)))
-             (let* (($after (str:byte-slice $s (+ $ident 2) $n)) ($length (str:byte-length $after))
-                    ($end (dk:find $after "|}" $length)))
-               (if (== $end $length) (tcalc:refused "unterminated quoted name")
-                 (let $stop (+ (+ $ident $end) 4)
-                   (dk:with-prefix (str:byte-slice $s 0 $stop) (dk:mask-code (str:byte-slice $s $stop $n))))))))))))
-(= (dk:odd-slashes $prefix $odd)
-   (if (str:ends-with $prefix "\\")
-       (dk:odd-slashes (str:byte-slice $prefix 0 (- (str:byte-length $prefix) 1)) (not $odd)) $odd))
-(= (dk:mask-string $s)
-   (let* (($n (str:byte-length $s)) ($q (dk:find $s "\"" $n)))
-     (if (== $q $n) (tcalc:refused "unterminated string")
-       (let* (($prefix (str:byte-slice $s 0 (+ $q 1))) ($tail (str:byte-slice $s (+ $q 1) $n)))
-         (dk:with-prefix $prefix (if (dk:odd-slashes (str:byte-slice $s 0 $q) False)
-                                      (dk:mask-string $tail) (dk:mask-code $tail)))))))
-(= (dk:mask-block $s $depth)
-   (let* (($n (str:byte-length $s)) ($l (dk:find $s "(;" $n)) ($r (dk:find $s ";)" $n)))
-     (if (== $r $n) (tcalc:refused "unterminated comment")
-       (if (< $l $r)
-         (dk:with-prefix (str:concat (str:byte-slice $s 0 $l) "  ")
-                          (dk:mask-block (str:byte-slice $s (+ $l 2) $n) (+ 1 $depth)))
-         (if (== $depth 1)
-           (dk:with-prefix (str:byte-slice $s 0 (+ $r 2)) (dk:mask-code (str:byte-slice $s (+ $r 2) $n)))
-           (dk:with-prefix (str:concat (str:byte-slice $s 0 $r) "  ")
-                            (dk:mask-block (str:byte-slice $s (+ $r 2) $n) (- $depth 1))))))))
+(= (dk:least $m $n) (if (< $m $n) $m $n))
+; As many blanks as the text has bytes, on as many lines.
+(= (dk:blank $text) (let* (($lines (str:split "\n" $text)) ($blank (dk:blank-lines $lines))) (str:join "\n" $blank)))
+(= (dk:blank-lines $lines)
+   (if (== $lines ()) ()
+     (let* ((($line $more) (decons-atom $lines)) ($n (str:byte-length $line)) ($blanks (dk:blanks " " $n)) ($rest (dk:blank-lines $more)))
+       (cons-atom $blanks $rest))))
+(= (dk:blanks $some $n)
+   (if (< (str:byte-length $some) $n) (let $more (str:concat $some $some) (dk:blanks $more $n)) (str:byte-slice $some 0 $n)))
 
-(= (dk:lexical $node)
+; The first byte of a qualified name without quotes that has a character outside of ASCII, or none.
+(= (dk:strange $node)
    (case $node
-     (((LbnfAstNodeV1 $cat $lbl $span $kids) (dk:lexical-children $kids))
-      ((LbnfAstListV1 $cat $span $items) (dk:lexical-children $items))
-      ((LbnfAstTokenV1 "DkQid" $kind $value $pos $span $raw) (dk:ascii (dk:tree $node)))
-      ($token True))))
-(= (dk:lexical-children LNil) True)
-(= (dk:lexical-children (LCons $h $t)) (if (dk:lexical $h) (dk:lexical-children $t) False))
+     (((LbnfAstNodeV1 $cat $lbl $span $kids) (dk:strange-child $kids))
+      ((LbnfAstListV1 $cat $span $items) (dk:strange-child $items))
+      ((LbnfAstTokenV1 "DkQid" $kind $value $pos (LbnfSourceSpanV1 $_from $_to $byte $_end) $raw)
+       (if (dk:ascii (dk:tree $node)) none $byte))
+      ($token none))))
+(= (dk:strange-child LNil) none)
+(= (dk:strange-child (LCons $h $t)) (let $byte (dk:strange $h) (if (== $byte none) (dk:strange-child $t) $byte)))
 
 ; Strip parser locations and leave every identifier as its original string.
 (= (dk:tree (LbnfAstNodeV1 $cat $label $span $children))

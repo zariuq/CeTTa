@@ -97,13 +97,11 @@ def check(binary, tools, reader, work):
         stock = b"Invalid inductive type Tree" if stock_reject else b"accepts the solution"
         if result.returncode != int(stock_reject) or stock not in result.stdout + result.stderr:
             raise AssertionError((path, result.returncode, result.stdout, result.stderr))
-        for engine in ("native", "metta", "derived"):
-            reply = run([binary, "--lang", "lean", "--profile", "open", "--engine", engine, path],
-                        status=int(bad)).decode().strip()
-            expected = (r'\(lean:refused "line [0-9]+: inductive flags"\)' if bad
-                        else rf'\(lean:accepted {count} [0-9]+ "{engine}"\)')
-            if not re.fullmatch(expected, reply):
-                raise AssertionError((path, engine, reply))
+        reply = run([binary, "--lang", "lean", "--profile", "open", path], status=int(bad)).decode().strip()
+        expected = (r'\(lean:refused "line [0-9]+: inductive flags"\)' if bad
+                    else rf'\(lean:accepted {count} [0-9]+\)')
+        if not re.fullmatch(expected, reply):
+            raise AssertionError((path, reply))
         if reader and version == "4.36.0":
             packets(binary, reader, path, count, bad)
         print(version, path.name, "ok")

@@ -1,5 +1,5 @@
 !(import! &self "lean_accumulator.metta")
-!(import! &self "proof/Naturals.metta")
+!(import! &self integer)
 !(import! &self "proof/LiteralLaws.metta")
 
 ; Arithmetic on number literals. An operation is one step, and the reader
@@ -305,6 +305,15 @@
       ("land" (Number (integer:and $m $n)))
       ("lor" (Number (integer:or $m $n)))
       ("xor" (Number (integer:xor $m $n))))))
+
+; Bound the size of the result before evaluating a power. A client
+; supplies its own accounting function. Base zero and base one cost
+; no work proportional to the exponent.
+(= (proof:power $base $exponent $charge)
+   (if (== $exponent 0) 1
+       (if (<= $base 1) $base
+           (let true ($charge (* $exponent (integer:bit-length $base)))
+             (pow-math $base $exponent)))))
 
 (= (lean:remainder $m $n) (if (== $n 0) $m (% $m $n)))
 (= (lean:gcd $m $n) (if (== $m 0) $n (let $r (% $n $m) (lean:gcd $r $m))))

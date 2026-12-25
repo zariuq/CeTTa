@@ -1,0 +1,447 @@
+import "LeanQuotients.module" as lean
+
+-- Numbers and texts written out in Lean's terms, and the functions of a library that
+-- compute with numbers.
+--
+-- A number is written by its binary digits, the last digit first: Even n is 2n and Odd n is
+-- 2n + 1, so six is Even (Odd (Odd Zero)).  As a term it belongs to a declaration h of an
+-- inductive type with a zero and a successor.  It is that zero, or the successor of the number
+-- before it.
+--
+-- What a function gives for two numbers follows from its equations for variables.  If
+-- f x 0 ≡ x and f x (y + 1) ≡ f x y + 1, then f m n ≡ m + n for all numbers m and n, by
+-- induction on n.  `computes(h, o, f)` says that f satisfies such equations for the operation
+-- o on the numbers of h, whatever f is called and however it is defined.  The result of the
+-- operation for two numbers is found from their digits.
+Module LeanLiterals {
+  Theory Literals() {
+    lean.Quotients()
+    Types { Digits; Sequence; Operation; Bit; }
+    Terms {
+      Zero . |- "Zero" : Digits;
+      Even . n:Digits |- "Even" n : Digits;
+      Odd . n:Digits |- "Odd" n : Digits;
+      Number . h:Head, n:Digits |- "Number" h n : Literal;
+
+      -- An array of bytes or a text, by the numbers of its bytes.  What it stands for is said by
+      -- a declaration k: it is the element o l q of K, where l is the list of its bytes from e
+      -- by c, each byte is f at its number, a number of h, and q is a proof of ?P[l].
+      Empty . |- "Empty" : Sequence;
+      Then . n:Digits, s:Sequence |- "Then" n s : Sequence;
+      Texts . h:Head, K:Expr, f:Expr, e:Expr, c:Expr, ^l.P:[Expr -> Expr], o:Expr
+        |- "Texts" h K f e c P o : Scheme;
+      Written . k:Head, s:Sequence |- "Written" k s : Literal;
+
+      Pred . |- "Pred" : Operation;
+      Add . |- "Add" : Operation;
+      Sub . |- "Sub" : Operation;
+      Mul . |- "Mul" : Operation;
+      Pow . |- "Pow" : Operation;
+      Div . |- "Div" : Operation;
+      Mod . |- "Mod" : Operation;
+      ShiftLeft . |- "ShiftLeft" : Operation;
+      ShiftRight . |- "ShiftRight" : Operation;
+      Gcd . |- "Gcd" : Operation;
+      Log . |- "Log" : Operation;
+      -- An operation on each binary digit of two numbers.  Where both have 0 the result has 0; where
+      -- only the second has 1, only the first or both, i, j and k say whether it has 1.
+      Digitwise . i:Bit, j:Bit, k:Bit |- "Digitwise" i j k : Operation;
+      Off . |- "Off" : Bit;
+      On . |- "On" : Bit;
+      -- Tests, whose results are the elements T and F of the type B.
+      Equal . B:Expr, T:Expr, F:Expr |- "Equal" B T F : Operation;
+      AtMost . B:Expr, T:Expr, F:Expr |- "AtMost" B T F : Operation;
+    }
+    Judgments {
+      next(Digits, Digits);                         -- n + 1 = m
+      sum(Digits, Digits, Digits);                  -- a + b = c
+      less(Digits, Digits);                         -- a < b
+      product(Digits, Digits, Digits);              -- a b = c
+      power(Digits, Digits, Digits);                -- a ^ b = c
+      quotient(Digits, Digits, Digits, Digits);     -- a = q b + r and r < b, or b = q = 0 and r = a
+      behind(Digits, Digits, Digits);               -- c is a without its last b digits
+      residue(Digits, Digits, Digits, Digits);      -- r is the remainder of a ^ b divided by m
+      logarithm(Digits, Digits);                    -- 2 ^ b <= a < 2 ^ (b + 1), or a = b = 0
+      follows(Bit, Digits, Digits);                 -- 2 a = b, or 2 a + 1 = b
+      gives(Operation, Digits, Digits, Digits);
+
+      numerals(Head, Expr, Expr, Expr);             -- the type of the numbers, its zero, its successor
+      listed(Head, Expr, Expr, Expr, Sequence, Expr);
+
+      computes(Head, Operation, Expr);
+      takes(Head, Expr, Expr -> Expr, Expr -> Expr);
+      rounds(Head, Expr, Expr, Expr -> Expr -> Expr);
+      chosen(Bit, Expr, Expr, Expr);                -- the first term if the bit is on, else the second
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+
+      -- Arithmetic on digits.
+      NextZero . |- next((Zero), (Odd (Zero)));
+      NextEven . n:Digits |- next((Even n), (Odd n));
+      NextOdd . n:Digits, m:Digits | next(n, m) |- next((Odd n), (Even m));
+
+      ZeroSum . b:Digits |- sum((Zero), b, b);
+      SumZero . a:Digits |- sum(a, (Zero), a);
+      SumEvenEven . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Even a), (Even b), (Even c));
+      SumEvenOdd . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Even a), (Odd b), (Odd c));
+      SumOddEven . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Odd a), (Even b), (Odd c));
+      SumOddOdd . a:Digits, b:Digits, c:Digits, d:Digits |
+        sum(a, b, c), next(c, d) |- sum((Odd a), (Odd b), (Even d));
+      Less . a:Digits, b:Digits, c:Digits, d:Digits | sum(a, d, c), next(c, b) |- less(a, b);
+
+      ZeroProduct . b:Digits |- product((Zero), b, (Zero));
+      ProductZero . a:Digits |- product(a, (Zero), (Zero));
+      EvenProduct . a:Digits, b:Digits, c:Digits | product(a, b, c) |- product((Even a), b, (Even c));
+      OddProduct . a:Digits, b:Digits, c:Digits, d:Digits |
+        product(a, b, c), sum((Even c), b, d) |- product((Odd a), b, d);
+      PowerZero . a:Digits |- power(a, (Zero), (Odd (Zero)));
+      PowerEven . a:Digits, b:Digits, c:Digits, d:Digits |
+        power(a, b, c), product(c, c, d) |- power(a, (Even b), d);
+      PowerOdd . a:Digits, b:Digits, c:Digits, d:Digits, e:Digits |
+        power(a, b, c), product(c, c, d), product(a, d, e) |- power(a, (Odd b), e);
+
+      Quotient . a:Digits, b:Digits, q:Digits, r:Digits, c:Digits |
+        product(q, b, c), sum(c, r, a), less(r, b) |- quotient(a, b, q, r);
+      QuotientZero . a:Digits |- quotient(a, (Zero), (Zero), a);
+      BehindNone . a:Digits |- behind(a, (Zero), a);
+      BehindAll . b:Digits |- behind((Zero), b, (Zero));
+      BehindEven . a:Digits, b:Digits, c:Digits, d:Digits |
+        next(b, d), behind(a, b, c) |- behind((Even a), d, c);
+      BehindOdd . a:Digits, b:Digits, c:Digits, d:Digits |
+        next(b, d), behind(a, b, c) |- behind((Odd a), d, c);
+      ResidueZero . a:Digits, m:Digits, q:Digits, r:Digits |
+        quotient((Odd (Zero)), m, q, r) |- residue(a, (Zero), m, r);
+      ResidueEven . a:Digits, b:Digits, m:Digits, s:Digits, c:Digits, q:Digits, r:Digits |
+        residue(a, b, m, s), product(s, s, c), quotient(c, m, q, r) |- residue(a, (Even b), m, r);
+      ResidueOdd . a:Digits, b:Digits, m:Digits, s:Digits, c:Digits, d:Digits, q:Digits, r:Digits |
+        residue(a, b, m, s), product(s, s, c), product(a, c, d), quotient(d, m, q, r)
+        |- residue(a, (Odd b), m, r);
+
+      GivesSum . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- gives((Add), a, b, c);
+      GivesDifference . a:Digits, b:Digits, c:Digits | sum(c, b, a) |- gives((Sub), a, b, c);
+      GivesNothing . a:Digits, b:Digits | less(a, b) |- gives((Sub), a, b, (Zero));
+      GivesProduct . a:Digits, b:Digits, c:Digits | product(a, b, c) |- gives((Mul), a, b, c);
+      GivesPower . a:Digits, b:Digits, c:Digits | power(a, b, c) |- gives((Pow), a, b, c);
+      GivesQuotient . a:Digits, b:Digits, q:Digits, r:Digits |
+        quotient(a, b, q, r) |- gives((Div), a, b, q);
+      GivesRemainder . a:Digits, b:Digits, q:Digits, r:Digits |
+        quotient(a, b, q, r) |- gives((Mod), a, b, r);
+      GivesShiftedZero . b:Digits |- gives((ShiftLeft), (Zero), b, (Zero));
+      GivesShifted . a:Digits, b:Digits, c:Digits, d:Digits |
+        power((Even (Odd (Zero))), b, d), product(d, a, c) |- gives((ShiftLeft), a, b, c);
+      GivesBehind . a:Digits, b:Digits, c:Digits | behind(a, b, c) |- gives((ShiftRight), a, b, c);
+
+      GivesDivisor . b:Digits |- gives((Gcd), (Zero), b, b);
+      GivesSmaller . a:Digits, b:Digits, c:Digits, q:Digits, r:Digits |
+        less((Zero), a), quotient(b, a, q, r), gives((Gcd), r, a, c) |- gives((Gcd), a, b, c);
+      LogarithmZero . |- logarithm((Zero), (Zero));
+      LogarithmOne . |- logarithm((Odd (Zero)), (Zero));
+      LogarithmEven . a:Digits, b:Digits, c:Digits |
+        less((Zero), a), logarithm(a, b), next(b, c) |- logarithm((Even a), c);
+      LogarithmOdd . a:Digits, b:Digits, c:Digits |
+        less((Zero), a), logarithm(a, b), next(b, c) |- logarithm((Odd a), c);
+
+      FollowsOn . n:Digits |- follows((On), n, (Odd n));
+      FollowsZero . |- follows((Off), (Zero), (Zero));
+      FollowsEven . n:Digits |- follows((Off), (Even n), (Even (Even n)));
+      FollowsOdd . n:Digits |- follows((Off), (Odd n), (Even (Odd n)));
+      GivesSecond . j:Bit, k:Bit, b:Digits |- gives((Digitwise (On) j k), (Zero), b, b);
+      GivesNoSecond . j:Bit, k:Bit, b:Digits |- gives((Digitwise (Off) j k), (Zero), b, (Zero));
+      GivesFirst . i:Bit, k:Bit, a:Digits |- gives((Digitwise i (On) k), a, (Zero), a);
+      GivesNoFirst . i:Bit, k:Bit, a:Digits |- gives((Digitwise i (Off) k), a, (Zero), (Zero));
+      GivesEvenEven . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        gives((Digitwise i j k), a, b, c), follows((Off), c, d) |- gives((Digitwise i j k), (Even a), (Even b), d);
+      GivesEvenOdd . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        gives((Digitwise i j k), a, b, c), follows(i, c, d) |- gives((Digitwise i j k), (Even a), (Odd b), d);
+      GivesOddEven . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        gives((Digitwise i j k), a, b, c), follows(j, c, d) |- gives((Digitwise i j k), (Odd a), (Even b), d);
+      GivesOddOdd . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        gives((Digitwise i j k), a, b, c), follows(k, c, d) |- gives((Digitwise i j k), (Odd a), (Odd b), d);
+
+      -- Numbers as terms.  Their type is declared with two constructors, J and J -> J.
+      Numerals . h:Head, E:Elimination |
+        says(h, (Inductive "lean:succ"("lean:zero") E (Recursive)
+          (Former "lean:sort"("lean:succ"("lean:zero")) ^J.(Where
+            (Constructor J (Constructor "lean:pi"(J, ^n.J) (Complete (Done))))))))
+        |- numerals(h, (Const (Member h (First))), (Const (ConstructorOf (Member h (First)) (First))),
+             (Const (ConstructorOf (Member h (First)) (Next (First)))));
+      Number . h:Head, n:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S) |- "lean:lit"((Number h n)) ≡ "lean:lit"((Number h n)) : N;
+      NumberZero . h:Head, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S) |- "lean:lit"((Number h (Zero))) ≡ Z : N;
+      NumberNext . h:Head, n:Digits, m:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), next(n, m)
+        |- "lean:lit"((Number h m)) ≡ "lean:app"(S, "lean:lit"((Number h n))) : N;
+
+      -- Texts.  Without a proof q a text is some element of K, so K must have an element x.  All
+      -- proofs of a proposition are equal, so it does not matter which one q is.
+      DeclareTexts . p:Policy, h:Head, N:Expr, Z:Expr, S:Expr, A:Expr, L:Expr,
+          K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr, x:Expr |
+        numerals(h, N, Z, S), f ≡ f : "lean:pi"(N, ^n.A), e ≡ e : L,
+        c ≡ c : "lean:pi"(A, ^a."lean:pi"(L, ^l.L)),
+        fresh l:Expr with l ∈ L in { ?P[l] ≡ ?P[l] : "lean:sort"("lean:zero") },
+        o ≡ o : "lean:pi"(L, ^l."lean:pi"(?P[l], ^q.K)), x ≡ x : K
+        |- admitted(p, (Texts h K f e c ^l.?P[l] o));
+      Sequence . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr |
+        says(k, (Texts h K f e c ^l.?P[l] o))
+        |- "lean:lit"((Written k s)) ≡ "lean:lit"((Written k s)) : K;
+      SequenceValue . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr,
+          o:Expr, l:Expr, q:Expr |
+        says(k, (Texts h K f e c ^l.?P[l] o)), listed(h, f, e, c, s, l), q ≡ q : ?P[l]
+        |- "lean:lit"((Written k s)) ≡ "lean:app"("lean:app"(o, l), q) : K;
+      ListedEmpty . h:Head, f:Expr, e:Expr, c:Expr |- listed(h, f, e, c, (Empty), e);
+      ListedThen . h:Head, f:Expr, e:Expr, c:Expr, n:Digits, s:Sequence, l:Expr |
+        listed(h, f, e, c, s, l)
+        |- listed(h, f, e, c, (Then n s),
+             "lean:app"("lean:app"(c, "lean:app"(f, "lean:lit"((Number h n)))), l));
+
+      -- The use of a function that computes.
+      Precedes . h:Head, f:Expr, n:Digits, m:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Pred), f), next(n, m)
+        |- "lean:app"(f, "lean:lit"((Number h m))) ≡ "lean:lit"((Number h n)) : N;
+      PrecedesZero . h:Head, f:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Pred), f)
+        |- "lean:app"(f, "lean:lit"((Number h (Zero)))) ≡ "lean:lit"((Number h (Zero))) : N;
+      Computes . h:Head, o:Operation, f:Expr, a:Digits, b:Digits, c:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, o, f), gives(o, a, b, c)
+        |- "lean:app"("lean:app"(f, "lean:lit"((Number h a))), "lean:lit"((Number h b)))
+             ≡ "lean:lit"((Number h c)) : N;
+      ComputesResidue . h:Head, f:Expr, g:Expr, a:Digits, b:Digits, m:Digits, r:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Mod), f), computes(h, (Pow), g), residue(a, b, m, r)
+        |- "lean:app"("lean:app"(f, "lean:app"("lean:app"(g, "lean:lit"((Number h a))),
+             "lean:lit"((Number h b)))), "lean:lit"((Number h m))) ≡ "lean:lit"((Number h r)) : N;
+      ComputesLogarithm . h:Head, f:Expr, a:Digits, b:Digits, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Log), f), logarithm(a, b)
+        |- "lean:app"(f, "lean:lit"((Number h a))) ≡ "lean:lit"((Number h b)) : N;
+      IsEqual . h:Head, f:Expr, a:Digits, B:Expr, T:Expr, F:Expr |
+        computes(h, (Equal B T F), f)
+        |- "lean:app"("lean:app"(f, "lean:lit"((Number h a))), "lean:lit"((Number h a))) ≡ T : B;
+      IsLess . h:Head, f:Expr, a:Digits, b:Digits, B:Expr, T:Expr, F:Expr |
+        computes(h, (Equal B T F), f), less(a, b)
+        |- "lean:app"("lean:app"(f, "lean:lit"((Number h a))), "lean:lit"((Number h b))) ≡ F : B;
+      IsGreater . h:Head, f:Expr, a:Digits, b:Digits, B:Expr, T:Expr, F:Expr |
+        computes(h, (Equal B T F), f), less(b, a)
+        |- "lean:app"("lean:app"(f, "lean:lit"((Number h a))), "lean:lit"((Number h b))) ≡ F : B;
+      IsAtMost . h:Head, f:Expr, a:Digits, b:Digits, d:Digits, B:Expr, T:Expr, F:Expr |
+        computes(h, (AtMost B T F), f), sum(a, d, b)
+        |- "lean:app"("lean:app"(f, "lean:lit"((Number h a))), "lean:lit"((Number h b))) ≡ T : B;
+      IsNotAtMost . h:Head, f:Expr, a:Digits, b:Digits, B:Expr, T:Expr, F:Expr |
+        computes(h, (AtMost B T F), f), less(b, a)
+        |- "lean:app"("lean:app"(f, "lean:lit"((Number h a))), "lean:lit"((Number h b))) ≡ F : B;
+
+      -- The equations of an addition, for any two elements.
+      PlusZero . h:Head, f:Expr, x:Expr, y:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Add), f), x ≡ y : N
+        |- "lean:app"("lean:app"(f, x), Z) ≡ y : N;
+      PlusNext . h:Head, f:Expr, x:Expr, y:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Add), f), x ≡ x : N, y ≡ y : N
+        |- "lean:app"("lean:app"(f, x), "lean:app"(S, y))
+             ≡ "lean:app"(S, "lean:app"("lean:app"(f, x), y)) : N;
+
+      -- The equations by which a function computes.
+      Predecessor . h:Head, f:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), "lean:app"(f, Z) ≡ Z : N,
+        fresh y:Expr with y ∈ N in { "lean:app"(f, "lean:app"(S, y)) ≡ y : N }
+        |- computes(h, (Pred), f);
+      Addition . h:Head, f:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, x), Z) ≡ x : N,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, x), "lean:app"(S, y))
+              ≡ "lean:app"(S, "lean:app"("lean:app"(f, x), y)) : N } }
+        |- computes(h, (Add), f);
+      Subtraction . h:Head, f:Expr, p:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Pred), p),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, x), Z) ≡ x : N,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, x), "lean:app"(S, y))
+              ≡ "lean:app"(p, "lean:app"("lean:app"(f, x), y)) : N } }
+        |- computes(h, (Sub), f);
+      Multiplication . h:Head, f:Expr, a:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Add), a),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, x), Z) ≡ Z : N,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, x), "lean:app"(S, y))
+              ≡ "lean:app"("lean:app"(a, "lean:app"("lean:app"(f, x), y)), x) : N } }
+        |- computes(h, (Mul), f);
+      Exponentiation . h:Head, f:Expr, m:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Mul), m),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, x), Z) ≡ "lean:app"(S, Z) : N,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, x), "lean:app"(S, y))
+              ≡ "lean:app"("lean:app"(m, "lean:app"("lean:app"(f, x), y)), x) : N } }
+        |- computes(h, (Pow), f);
+      Doubling . h:Head, f:Expr, m:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Mul), m),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, x), Z) ≡ x : N,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, x), "lean:app"(S, y)) ≡
+              "lean:app"("lean:app"(f, "lean:app"("lean:app"(m, "lean:app"(S, "lean:app"(S, Z))), x)), y) : N } }
+        |- computes(h, (ShiftLeft), f);
+      Halving . h:Head, f:Expr, d:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), computes(h, (Div), d),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, x), Z) ≡ x : N,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, x), "lean:app"(S, y)) ≡
+              "lean:app"("lean:app"(d, "lean:app"("lean:app"(f, x), y)), "lean:app"(S, "lean:app"(S, Z))) : N } }
+        |- computes(h, (ShiftRight), f);
+      Equality . h:Head, f:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr |
+        numerals(h, N, Z, S), "lean:app"("lean:app"(f, Z), Z) ≡ T : B,
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, Z), "lean:app"(S, x)) ≡ F : B,
+          "lean:app"("lean:app"(f, "lean:app"(S, x)), Z) ≡ F : B,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, "lean:app"(S, x)), "lean:app"(S, y)) ≡ "lean:app"("lean:app"(f, x), y) : B } }
+        |- computes(h, (Equal B T F), f);
+      Order . h:Head, f:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr |
+        numerals(h, N, Z, S), "lean:app"("lean:app"(f, Z), Z) ≡ T : B,
+        fresh x:Expr with x ∈ N in {
+          "lean:app"("lean:app"(f, Z), "lean:app"(S, x)) ≡ T : B,
+          "lean:app"("lean:app"(f, "lean:app"(S, x)), Z) ≡ F : B,
+          fresh y:Expr with y ∈ N in {
+            "lean:app"("lean:app"(f, "lean:app"(S, x)), "lean:app"(S, y)) ≡ "lean:app"("lean:app"(f, x), y) : B } }
+        |- computes(h, (AtMost B T F), f);
+
+      -- takes(h, f, W, K): f x y takes y away from x as often as it can, if y is positive.
+      -- ?W is then applied to what is left of x, and ?K once for each time.
+      --
+      -- The loop g y p n x q does it.  Here p says that y is positive, q that x is less than n,
+      -- and n decreases in each round.  Which way f and g go depends on a comparison, so their
+      -- equations hold where the comparison gives T, or where it gives F.
+      Repetition . h:Head, f:Expr, W:Expr -> Expr, K:Expr -> Expr, g:Expr, e:Expr, u:Expr,
+          N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr,
+          P:Expr -> Expr, Q:Expr -> Expr -> Expr -> Expr,
+          a:Expr -> Expr -> Expr, b:Expr -> Expr -> Expr,
+          c:Expr -> Expr -> Expr -> Expr -> Expr -> Expr |
+        numerals(h, N, Z, S), computes(h, (AtMost B T F), e), computes(h, (Sub), u),
+        g ≡ g : "lean:pi"(N, ^y."lean:pi"(?P[y], ^p."lean:pi"(N, ^n."lean:pi"(N, ^x."lean:pi"(?Q[y,n,x], ^q.N))))),
+        fresh y:Expr with y ∈ N in { fresh x:Expr with x ∈ N in {
+          with "lean:app"("lean:app"(e, "lean:app"(S, Z)), y) ≡ F : B in {
+            "lean:app"("lean:app"(f, x), y) ≡ ?W[x] : N },
+          with "lean:app"("lean:app"(e, "lean:app"(S, Z)), y) ≡ T : B in {
+            ?a[y,x] ≡ ?a[y,x] : ?P[y], ?b[y,x] ≡ ?b[y,x] : ?Q[y,"lean:app"(S, x),x],
+            "lean:app"("lean:app"(f, x), y) ≡ "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(
+              g, y), ?a[y,x]), "lean:app"(S, x)), x), ?b[y,x]) : N },
+          fresh p:Expr with p ∈ ?P[y] in { fresh n:Expr with n ∈ N in {
+            fresh q:Expr with q ∈ ?Q[y,"lean:app"(S, n),x] in {
+              with "lean:app"("lean:app"(e, y), x) ≡ F : B in {
+                "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(
+                  g, y), p), "lean:app"(S, n)), x), q) ≡ ?W[x] : N },
+              with "lean:app"("lean:app"(e, y), x) ≡ T : B in {
+                ?c[y,x,p,n,q] ≡ ?c[y,x,p,n,q] : ?Q[y,n,"lean:app"("lean:app"(u, x), y)],
+                "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(
+                  g, y), p), "lean:app"(S, n)), x), q) ≡
+                ?K["lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(
+                  g, y), p), n), "lean:app"("lean:app"(u, x), y)), ?c[y,x,p,n,q])] : N } } } } } }
+        |- takes(h, f, ^r.?W[r], ^v.?K[v]);
+      Division . h:Head, f:Expr, N:Expr, Z:Expr, S:Expr |
+        numerals(h, N, Z, S), takes(h, f, ^r.Z, ^v."lean:app"(S, v)) |- computes(h, (Div), f);
+      Remainder . h:Head, f:Expr | takes(h, f, ^r.r, ^v.v) |- computes(h, (Mod), f);
+      -- A remainder that first looks whether there is anything to take away.
+      RemainderFirst . h:Head, f:Expr, g:Expr, e:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr |
+        numerals(h, N, Z, S), computes(h, (AtMost B T F), e), computes(h, (Mod), g),
+        fresh y:Expr with y ∈ N in {
+          "lean:app"("lean:app"(f, Z), y) ≡ Z : N,
+          fresh x:Expr with x ∈ N in {
+            with "lean:app"("lean:app"(e, y), "lean:app"(S, x)) ≡ F : B in {
+              "lean:app"("lean:app"(f, "lean:app"(S, x)), y) ≡ "lean:app"(S, x) : N },
+            with "lean:app"("lean:app"(e, y), "lean:app"(S, x)) ≡ T : B in {
+              "lean:app"("lean:app"(f, "lean:app"(S, x)), y)
+                ≡ "lean:app"("lean:app"(g, "lean:app"(S, x)), y) : N } } }
+        |- computes(h, (Mod), f);
+
+      -- rounds(h, f, g, Q): f x y is g (x + 1) x y q.  The loop g n x y q does at most n rounds; q
+      -- says that x is less than n, and x decreases.  The bound ?W[x] with which f begins may be a
+      -- number only after x + 1 was compared with itself.
+      Rounds . h:Head, f:Expr, g:Expr, e:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr,
+          W:Expr -> Expr, Q:Expr -> Expr -> Expr, a:Expr -> Expr -> Expr |
+        numerals(h, N, Z, S), computes(h, (Equal B T F), e),
+        g ≡ g : "lean:pi"(N, ^n."lean:pi"(N, ^x."lean:pi"(N, ^y."lean:pi"(?Q[n,x], ^q.N)))),
+        fresh x:Expr with x ∈ N in {
+          with "lean:app"("lean:app"(e, "lean:app"(S, x)), "lean:app"(S, x)) ≡ T : B in {
+            ?W[x] ≡ "lean:app"(S, x) : N },
+          fresh y:Expr with y ∈ N in {
+            ?a[x,y] ≡ ?a[x,y] : ?Q[?W[x],x],
+            "lean:app"("lean:app"(f, x), y) ≡
+              "lean:app"("lean:app"("lean:app"("lean:app"(g, ?W[x]), x), y), ?a[x,y]) : N } }
+        |- rounds(h, f, g, ^n.^x.?Q[n,x]);
+      -- A greatest common divisor: one of 0 and y is y, one of x + 1 and y is one of the remainder of
+      -- y and x + 1.
+      Euclid . h:Head, f:Expr, g:Expr, r:Expr, N:Expr, Z:Expr, S:Expr,
+          Q:Expr -> Expr -> Expr, c:Expr -> Expr -> Expr -> Expr -> Expr |
+        numerals(h, N, Z, S), computes(h, (Mod), r), rounds(h, f, g, ^n.^x.?Q[n,x]),
+        fresh y:Expr with y ∈ N in { fresh n:Expr with n ∈ N in {
+          fresh q:Expr with q ∈ ?Q["lean:app"(S, n),Z] in {
+            "lean:app"("lean:app"("lean:app"("lean:app"(g, "lean:app"(S, n)), Z), y), q) ≡ y : N },
+          fresh x:Expr with x ∈ N in { fresh q:Expr with q ∈ ?Q["lean:app"(S, n),"lean:app"(S, x)] in {
+            ?c[y,n,x,q] ≡ ?c[y,n,x,q] : ?Q[n,"lean:app"("lean:app"(r, y), "lean:app"(S, x))],
+            "lean:app"("lean:app"("lean:app"("lean:app"(g, "lean:app"(S, n)), "lean:app"(S, x)), y), q) ≡
+              "lean:app"("lean:app"("lean:app"("lean:app"(g, n), "lean:app"("lean:app"(r, y), "lean:app"(S, x))),
+                "lean:app"(S, x)), ?c[y,n,x,q]) : N } } } }
+        |- computes(h, (Gcd), f);
+      ChosenOn . x:Expr, y:Expr |- chosen((On), x, y, x);
+      ChosenOff . x:Expr, y:Expr |- chosen((Off), x, y, y);
+      -- An operation on digits, by halving both numbers.  ?E[x] says whether x + 1 is odd, ?H[x] is
+      -- its half.  From the last digits t gives that of the result, and c chooses one of two numbers
+      -- by a truth value.
+      Halves . h:Head, f:Expr, g:Expr, e:Expr, d:Expr, m:Expr, u:Expr, t:Expr, c:Expr, i:Bit, j:Bit, k:Bit,
+          I:Expr, J:Expr, K:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr, Q:Expr -> Expr -> Expr,
+          E:Expr -> Expr, H:Expr -> Expr,
+          p:Expr -> Expr -> Expr -> Expr -> Expr, r:Expr -> Expr -> Expr -> Expr -> Expr |
+        numerals(h, N, Z, S), computes(h, (Equal B T F), e), computes(h, (Div), d), computes(h, (Mod), m),
+        computes(h, (Add), u), rounds(h, f, g, ^n.^x.?Q[n,x]),
+        "lean:app"("lean:app"(t, F), F) ≡ F : B,
+        chosen(i, T, F, I), "lean:app"("lean:app"(t, F), T) ≡ I : B,
+        chosen(j, T, F, J), "lean:app"("lean:app"(t, T), F) ≡ J : B,
+        chosen(k, T, F, K), "lean:app"("lean:app"(t, T), T) ≡ K : B,
+        fresh x:Expr with x ∈ N in {
+          ?E[x] ≡ "lean:app"("lean:app"(e, "lean:app"("lean:app"(m, "lean:app"(S, x)), "lean:app"(S, "lean:app"(S, Z)))),
+            "lean:app"(S, Z)) : B,
+          ?H[x] ≡ "lean:app"("lean:app"(d, "lean:app"(S, x)), "lean:app"(S, "lean:app"(S, Z))) : N,
+          fresh n:Expr with n ∈ N in {
+            "lean:app"("lean:app"("lean:app"(c, T), x), n) ≡ x : N,
+            "lean:app"("lean:app"("lean:app"(c, F), x), n) ≡ n : N,
+            fresh q:Expr with q ∈ ?Q["lean:app"(S, n),Z] in {
+              "lean:app"("lean:app"("lean:app"("lean:app"(g, "lean:app"(S, n)), Z), x), q) ≡
+                "lean:app"("lean:app"("lean:app"(c, "lean:app"("lean:app"(t, F), T)), x), Z) : N },
+            fresh q:Expr with q ∈ ?Q["lean:app"(S, n),"lean:app"(S, x)] in {
+              "lean:app"("lean:app"("lean:app"("lean:app"(g, "lean:app"(S, n)), "lean:app"(S, x)), Z), q) ≡
+                "lean:app"("lean:app"("lean:app"(c, "lean:app"("lean:app"(t, T), F)), "lean:app"(S, x)), Z) : N,
+              fresh y:Expr with y ∈ N in {
+                ?p[x,n,q,y] ≡ ?p[x,n,q,y] : ?Q[n,?H[x]],
+                ?r[x,n,q,y] ≡ "lean:app"("lean:app"("lean:app"("lean:app"(g, n), ?H[x]), ?H[y]), ?p[x,n,q,y]) : N,
+                "lean:app"("lean:app"("lean:app"("lean:app"(g, "lean:app"(S, n)), "lean:app"(S, x)), "lean:app"(S, y)), q) ≡
+                  "lean:app"("lean:app"("lean:app"(c, "lean:app"("lean:app"(t, ?E[x]), ?E[y])),
+                    "lean:app"(S, "lean:app"("lean:app"(u, ?r[x,n,q,y]), ?r[x,n,q,y]))),
+                    "lean:app"("lean:app"(u, ?r[x,n,q,y]), ?r[x,n,q,y])) : N } } } }
+        |- computes(h, (Digitwise i j k), f);
+      -- A logarithm to the base two: how often x can be halved until less than 2 is left.
+      Halvings . h:Head, f:Expr, g:Expr, e:Expr, d:Expr, N:Expr, Z:Expr, S:Expr, B:Expr, T:Expr, F:Expr |
+        numerals(h, N, Z, S), computes(h, (AtMost B T F), e), computes(h, (Div), d),
+        g ≡ g : "lean:pi"(N, ^n."lean:pi"(N, ^x.N)),
+        fresh x:Expr with x ∈ N in {
+          "lean:app"(f, x) ≡ "lean:app"("lean:app"(g, x), x) : N,
+          "lean:app"("lean:app"(g, Z), x) ≡ Z : N,
+          fresh n:Expr with n ∈ N in {
+            with "lean:app"("lean:app"(e, "lean:app"(S, "lean:app"(S, Z))), x) ≡ F : B in {
+              "lean:app"("lean:app"(g, "lean:app"(S, n)), x) ≡ Z : N },
+            with "lean:app"("lean:app"(e, "lean:app"(S, "lean:app"(S, Z))), x) ≡ T : B in {
+              "lean:app"("lean:app"(g, "lean:app"(S, n)), x) ≡
+                "lean:app"(S, "lean:app"("lean:app"(g, n), "lean:app"("lean:app"(d, x), "lean:app"(S, "lean:app"(S, Z))))) : N } } }
+        |- computes(h, (Log), f);
+    }
+  }
+
+  -- All of Lean 4.38: the core, universe levels, constants, inductive types with their
+  -- recursors and projections, quotients, numbers and texts.
+  Theory Lean438() { Literals() }
+  theory Lean438()
+}

@@ -83,7 +83,7 @@ static bool same_metadata(const PettaPlanNode *left, const PettaPlanNode *right)
         SAME(contains_deferred_occurrence_transport) && SAME(plain_scalar_tree) &&
         SAME(relation_head_admitted) && SAME(open_template_admitted) &&
         SAME(has_equation_variable_slot) && SAME(dispatch_handler) &&
-        SAME(literal_case_default) && SAME(binding_local) && SAME(value_variables) &&
+        SAME(literal_case_default) && SAME(binder_occurrences) && SAME(value_variables) &&
         SAME(comparison[0]) && SAME(comparison[1]) && SAME(structural_binding) &&
         SAME(extension_offered) && SAME(may_cut) &&
         SAME(plain_scalar_tree_operations) &&
@@ -141,7 +141,7 @@ int main(void) {
     BYTE(computation.control.operation); BYTE(computation.control.source);
     BYTE(computation.control.first); BYTE(computation.control.last);
     BYTE(computation.invocation.operation); BYTE(computation.invocation.first);
-    BYTE(computation.invocation.last); BYTE(value_variables);
+    BYTE(computation.invocation.last); BYTE(value_variables); BYTE(binder_occurrences);
     WORD(plain_scalar_tree_operations); WORD(equation_variable_slot);
     WORD(source_position); WORD(source_debit);
     for (unsigned bit = 0u; bit < 64u; bit++) {
@@ -153,7 +153,7 @@ int main(void) {
     VARY(contains_deferred_occurrence_transport, true); VARY(plain_scalar_tree, true);
     VARY(relation_head_admitted, true); VARY(open_template_admitted, true);
     VARY(has_equation_variable_slot, true); VARY(dispatch_handler, true);
-    VARY(literal_case_default, true); VARY(binding_local, true);
+    VARY(literal_case_default, true);
     VARY(structural_binding, true); VARY(extension_offered, true);
     VARY(may_cut, true);
     for (uint8_t read = 1u; read < 4u; read++) {
@@ -166,7 +166,7 @@ int main(void) {
     compare_metadata(&base, &base);
     base = (PettaPlanNode){.role = UINT8_MAX, .execution = UINT8_MAX,
         .continuation = UINT8_MAX, .output = UINT8_MAX,
-        .binding_local = true, .value_variables = UINT8_MAX,
+        .binder_occurrences = UINT8_MAX, .value_variables = UINT8_MAX,
         .computation = {.control = {UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX},
             .invocation = {UINT8_MAX, UINT8_MAX, UINT8_MAX}},
         .source_position = UINT32_MAX, .source_debit = UINT32_MAX,

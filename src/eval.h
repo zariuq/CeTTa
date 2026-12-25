@@ -634,6 +634,7 @@ Space *eval_observe_space_read(Space *space) __attribute__((weak));
  * active evaluation incomplete; it never denotes an empty result. Resource
  * owners outlive the observation and any retained validation of its tokens. */
 struct StateCellImage;
+struct CettaEvalPayloadFrame;
 typedef struct {
     CettaReadPath *items;
     size_t len, cap;
@@ -668,6 +669,10 @@ typedef struct CettaEvalReadScope {
      * following an intervening change by another evaluator. */
     bool (*written)(void *context, Space *space, uint64_t before);
     const void *transaction;
+    /* The payload the observation began in, or NULL. One that began later
+     * reads through views of its own, which are freed with it: here they
+     * stand for what they were made of. */
+    const struct CettaEvalPayloadFrame *payload;
     /* An observer that asks what each answer rests on sets ANSWERS. Its
      * callbacks put their reports on LOG's present path (read_log.h), and
      * answers->items[i] is then the path of the i-th value received; a

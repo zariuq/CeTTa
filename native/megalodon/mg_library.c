@@ -748,11 +748,12 @@ bool mg_print_row(FILE *out, const MgStore *s, const MgRow *row) {
 
 /* ── reading files ────────────────────────────────────────────────────── */
 
-static char *read_file(const char *path, size_t *len, char *message, size_t cap) {
+/* The bytes of a file, to be freed with mg_sys_free; else why there are none. */
+static MgStatus read_file(const char *path, char **text, size_t *len, char *message, size_t cap) {
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(message, cap, "cannot open %s: %s", path, strerror(errno));
-        return NULL;
+        return MG_MALFORMED;
     }
     size_t size = 0, alloc = 1u << 20;
     char *buffer = mg_sys_alloc(alloc);
@@ -772,13 +773,20 @@ static char *read_file(const char *path, size_t *len, char *message, size_t cap)
         if (got == 0u)
             break;
     }
+    bool unreadable = ferror(f) != 0;
     fclose(f);
     if (!buffer) {
         snprintf(message, cap, "out of memory reading %s", path);
-        return NULL;
+        return MG_NOMEM;
     }
+    if (unreadable) {
+        snprintf(message, cap, "cannot read %s", path);
+        mg_sys_free(buffer);
+        return MG_MALFORMED;
+    }
+    *text = buffer;
     *len = size;
-    return buffer;
+    return MG_OK;
 }
 
 /* ── upstream -sexprinfo import ───────────────────────────────────────── */
@@ -1949,6 +1957,29 @@ static double trace_now(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
+/* The store's requests that found no memory or no room so far. */
+typedef struct {
+    uint64_t memory, room;
+} Shortage;
+
+static Shortage shortage(const MgStore *s) {
+    return (Shortage){s->resource_failures, s->capacity_failures};
+}
+
+/* What an item that ended with ST says, the store having been short of BEFORE
+ * when it began: one that lacked memory or room is undecided, not bad data. */
+static MgStatus item_outcome(const MgStore *s, Shortage before, MgStatus st) {
+    if (st != MG_REFUSED && st != MG_MALFORMED)
+        return st;
+    return s->capacity_failures != before.room     ? MG_CAPACITY
+           : s->resource_failures != before.memory ? MG_NOMEM
+                                                   : st;
+}
+
+static MgStatus reader_status(const MgSxReader *r) {
+    return strcmp(r->error, "out of memory") == 0 ? MG_NOMEM : MG_MALFORMED;
+}
+
 MgStatus mg_import_sexprinfo(MgTheory *t, const char *text, size_t len,
                              const char *origin, const MgImportPolicy *policy,
                              MgBudget *budget, MgImportReport *r) {
@@ -1967,13 +1998,11 @@ MgStatus mg_import_sexprinfo(MgTheory *t, const char *text, size_t len,
     bool ok = true;
     while (ok) {
         mg_sx_arena_reset(arena);
-        uint64_t before = t->store.resource_failures;
-        uint64_t capacity_before = t->store.capacity_failures;
+        Shortage before = shortage(im.s);
         MgSx *x = mg_sx_read(&reader, arena);
         if (!x) {
             if (reader.error)
-                ok = stop(&im, reader.line,
-                          strcmp(reader.error, "out of memory") == 0 ? MG_NOMEM : MG_MALFORMED,
+                ok = stop(&im, reader.line, reader_status(&reader),
                           "unreadable export: %s%s", reader.error, NULL);
             break;
         }
@@ -2010,13 +2039,8 @@ MgStatus mg_import_sexprinfo(MgTheory *t, const char *text, size_t len,
             ++r->unsupported;
             ok = stop(&im, x->line, MG_MALFORMED, "unsupported export form %s%s", head, NULL);
         }
-        /* A decoding failure caused by resources is undecided, not bad data. */
-        if (!ok && (r->status == MG_REFUSED || r->status == MG_MALFORMED)) {
-            if (t->store.capacity_failures != capacity_before)
-                r->status = MG_CAPACITY;
-            else if (t->store.resource_failures != before)
-                r->status = MG_NOMEM;
-        }
+        if (!ok)
+            r->status = item_outcome(im.s, before, r->status);
     }
     if (ok && im.pending) {
         ++r->unproved;
@@ -2035,13 +2059,14 @@ MgStatus mg_import_sexprinfo_file(MgTheory *t, const char *path,
                                   MgImportReport *r) {
     memset(r, 0, sizeof(*r));
     size_t len = 0;
-    char *text = read_file(path, &len, r->message, sizeof r->message);
-    if (!text) {
+    char *text = NULL;
+    MgStatus st = read_file(path, &text, &len, r->message, sizeof r->message);
+    if (st != MG_OK) {
         r->stopped = true;
-        r->status = MG_MALFORMED;
-        return MG_MALFORMED;
+        r->status = st;
+        return st;
     }
-    MgStatus st = mg_import_sexprinfo(t, text, len, path, policy, budget, r);
+    st = mg_import_sexprinfo(t, text, len, path, policy, budget, r);
     mg_sys_free(text);
     return st;
 }
@@ -2361,8 +2386,8 @@ static bool load_dag_theorem(Loader *ld, const MgSx *x, const char *name, uint32
     bool ok = ev.rows && ev.addresses && parents;
     if (parents)
         memset(parents, 0, sizeof(uint64_t *) * (n ? n : 1u));
-    const char *why = "malformed evidence row";
-    MgStatus st = MG_MALFORMED;
+    const char *why = NULL;
+    MgStatus st = ok ? MG_OK : MG_NOMEM;
     for (uint32_t i = 0; ok && i < n; ++i) {
         const MgSx *node = dag->items[i + first];
         uint32_t cap = 0;
@@ -2370,18 +2395,18 @@ static bool load_dag_theorem(Loader *ld, const MgSx *x, const char *name, uint32
         ok = mg_sx_head(node, "Megalodon.node") && node->len == 3u &&
              node->items[1]->kind == MG_SX_INTEGER &&
              mg_sx_wire_row(ld->s, node->items[2], &ev.rows[i], &parents[i], &cap, &nomem);
-        if (ok)
+        if (ok) {
             ev.addresses[i] = node->items[1]->value;
-        if (nomem)
-            st = MG_NOMEM;
+        } else {
+            st = nomem ? MG_NOMEM : MG_MALFORMED;
+            why = nomem ? NULL : "malformed evidence row";
+        }
     }
     ev.row_count = n;
     ev.root = root;
     MgThm *thm = NULL;
-    if (ok) {
-        why = NULL;
+    if (ok)
         st = mg_evidence_check(ld->t, &ev, ld->budget, &why, &thm);
-    }
     if (st == MG_OK) {
         const MgDecl *d = NULL;
         st = mg_thm_publish(ld->t, thm, id, prop, ld->budget, &why, &d);
@@ -2523,7 +2548,9 @@ MgStatus mg_library_load(MgTheory *t, const char *text, size_t len,
     mg_sx_reader_init(&reader, text, len);
     MgSx *header = mg_sx_read(&reader, arena);
     bool ok = true;
-    if (!mg_sx_head(header, "Megalodon.library")) {
+    if (!header && reader.error) {
+        ok = load_stop(&ld, reader.line, reader_status(&reader), "library", NULL, reader.error);
+    } else if (!mg_sx_head(header, "Megalodon.library")) {
         ok = load_stop(&ld, 1, MG_MALFORMED, "library", NULL, "missing Megalodon.library header");
     } else {
         const char *profile = NULL;
@@ -2537,13 +2564,16 @@ MgStatus mg_library_load(MgTheory *t, const char *text, size_t len,
     }
     while (ok) {
         mg_sx_arena_reset(arena);
+        Shortage before = shortage(ld.s);
         MgSx *x = mg_sx_read(&reader, arena);
         if (!x) {
             if (reader.error)
-                ok = load_stop(&ld, reader.line, MG_MALFORMED, "library", NULL, reader.error);
+                ok = load_stop(&ld, reader.line, reader_status(&reader), "library", NULL, reader.error);
             break;
         }
         ok = load_item(&ld, x);
+        if (!ok)
+            r->status = item_outcome(ld.s, before, r->status);
     }
     mg_sx_arena_free(arena);
     r->revision = t->rev;
@@ -2555,13 +2585,14 @@ MgStatus mg_library_load_file(MgTheory *t, const char *path,
                               MgImportReport *r) {
     memset(r, 0, sizeof(*r));
     size_t len = 0;
-    char *text = read_file(path, &len, r->message, sizeof r->message);
-    if (!text) {
+    char *text = NULL;
+    MgStatus st = read_file(path, &text, &len, r->message, sizeof r->message);
+    if (st != MG_OK) {
         r->stopped = true;
-        r->status = MG_MALFORMED;
-        return MG_MALFORMED;
+        r->status = st;
+        return st;
     }
-    MgStatus st = mg_library_load(t, text, len, path, policy, budget, r);
+    st = mg_library_load(t, text, len, path, policy, budget, r);
     mg_sys_free(text);
     return st;
 }

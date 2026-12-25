@@ -1,0 +1,5 @@
+; A name in quotes calls a judgment that the program declares, also in a conclusion.
+(mode known (in $n))
+(infer Known --- ("known" ("z")))
+(infer Unknown --- ("unknown" ("z")))
+(query known ("z"))

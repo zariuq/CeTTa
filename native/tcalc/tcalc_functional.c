@@ -4,7 +4,6 @@
 #include "tcalc_functional.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
-#include "tcalc_term_memo.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -205,7 +204,7 @@ done:
 
 static TcTerm category(Attempt *a, TcTerm term, const TcTerm *local) {
     TcTerm value = instance(a, term, local);
-    return value ? tc_sort_value(a->t, value) : 0;
+    return value ? tc_sort_form(a->t, value) : 0;
 }
 
 /* Alternatives may have identical heads but disjoint premise outputs.
@@ -416,27 +415,18 @@ TcCheckedCall tc_functional_call(const TcFunctional *plan, const TcInterpretatio
     if (count) {
         view.relation = relations;
         view.relations = count;
-        /* Rows often share almost all their subterms. Formation is
-         * reusable only inside this immutable set of relations. */
-        TcTermMemo sorts = {0};
-        TcFormationTable facts = {.sort = &sorts, .count = t->nodes};
-        view.formed = &facts;
         for (size_t i = 0; i < count; ++i) {
             TcDecision valid = tc_check_relation_definition(t, &view, relations[i], remaining);
             if (valid != TC_DECIDED_ADMITTED || !tc_ground(t, relations[i])) {
                 out.status = valid == TC_DECIDED_INTERRUPTED ? TC_CALL_UNFINISHED : TC_CALL_FAILED;
-                free(sorts.slots);
                 return out;
             }
             if (tc_relation_table(t, &view, tc_item(t, relations[i], 1),
-                                  tc_item(t, relations[i], 2)) != relations[i]) {
-                free(sorts.slots);
-                return out;
-            }
+                                  tc_item(t, relations[i], 2)) != relations[i]) return out;
         }
-        free(sorts.slots);
-        view.formed = plan->program.formed;
     }
+    sort = tc_sort_form(t, sort);
+    if (!sort) return out;
     TcGoal goal = {.sort = sort, .target_sort = sort, .source = input, .step = true};
     if (plan->indexed && how->internal == TC_INTERNAL_PRESENTATION) {
         /* Reserve at least half the allowance for the ordinary cursor if

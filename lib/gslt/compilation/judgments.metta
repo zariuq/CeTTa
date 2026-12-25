@@ -29,6 +29,14 @@
    (let (some $field) (gslt:nth $fields $i)
      (LCons $field (gslt:select-ports $rest $fields))))
 
+; A question may want all answers of a judgment, or the first one, where an inference may have an
+; allowance: (First ALLOWANCES), a list of (NAME UNITS). Both read the judgment as it is.
+(= (gslt:plain-observation $observation)
+   (case $observation ((ordinary True) ((First $allowances) True) ($other False))))
+(= (gslt:write-allowances LNil) LNil)
+(= (gslt:write-allowances (LCons ($name $units) $rest))
+   (LCons (form (LCons (token $name) (LCons (token (repr $units)) LNil))) (gslt:write-allowances $rest)))
+
 (= (gslt:read-judgment-ports $chosen LNil) LNil)
 (= (gslt:read-judgment-ports $chosen (LCons (djudgment $name $telescope $arity $observation) $rest))
    (let* (($types (gslt:port-types $telescope))
@@ -36,7 +44,7 @@
           ($default (gslt:take $arity $positions))
           ($inputs (case (gslt:lookup-type $chosen $name) (((some $override) $override) (none $default)))))
      (if (and (and (== $inputs (gslt:dedup $inputs)) (gslt:all-member $inputs $positions))
-              (or (== $observation ordinary) (== $inputs $default)))
+              (or (gslt:plain-observation $observation) (== $inputs $default)))
          (LCons (JudgmentPorts $name $telescope $inputs (gslt:unselected-ports $positions $inputs) $observation)
            (gslt:read-judgment-ports $chosen $rest))
          (LCons (gslt:bad "invalid input positions for this judgment observation" ($name $inputs)) LNil))))
@@ -105,7 +113,7 @@
 (= (gslt:write-judgment-call-in $mode $lang $declared $context $scope $read (judgment $head $arguments))
    (case (gslt:judgment-ports $head $declared)
      (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
-       (if (or $read (== $observation ordinary))
+       (if (or $read (gslt:plain-observation $observation))
            (if (== (+ (gslt:length $inputs) (gslt:length $outputs)) (gslt:length $arguments))
                (let* (($values (gslt:port-patterns $telescope
                                  (gslt:inference-patterns (gslt:language-terms $lang) $context $arguments)))
@@ -219,11 +227,13 @@
 (= (gslt:port-base-sorts (LCons $type $rest))
    (gslt:append (gslt:base-sorts $type) (gslt:port-base-sorts $rest)))
 (= (gslt:mode-observation $name $inputs $outputs $op)
-   (if (== $op ordinary) LNil
-       (if (and (and (== (gslt:length $inputs) 1) (== (gslt:length $outputs) 1))
-                (or (== $op "~>") (== $inputs $outputs)))
-           (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
-           (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))
+   (case $op
+     ((ordinary LNil)
+      ((First $allowances) (LCons (form (LCons (token "first") (gslt:write-allowances $allowances))) LNil))
+      ($_ (if (and (and (== (gslt:length $inputs) 1) (== (gslt:length $outputs) 1))
+                   (or (== $op "~>") (== $inputs $outputs)))
+              (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
+              (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))))
 ; The mode and each instance of a judgment use the same domain types.
 ; Resolve its earlier fields before rendering nested Pi and Arrow domains.
 (= (gslt:judgment-domain $domain $written $scope)

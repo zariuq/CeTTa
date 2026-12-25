@@ -1,0 +1,207 @@
+; Judgments about natural numbers, each with inferences that go through the digits. A (compute ..) says of twelve of them
+; that an operation on numbers finds the answer. The answer is the one that the inferences derive, and the inferences
+; answer all questions in which something else stands than a number.
+(binary-digits ("Zero") "Even" "Odd" ("Off") ("On"))
+(budget 1000000)
+(object-signature)
+(telescope "Zero" (result "Digits"))
+(telescope "Even" (Pi "Digits" (n. (result "Digits"))))
+(telescope "Odd" (Pi "Digits" (n. (result "Digits"))))
+(telescope "Off" (result "Digit"))
+(telescope "On" (result "Digit"))
+(telescope "Digitwise" (Pi "Digit" (i. (Pi "Digit" (j. (Pi "Digit" (k. (result "Table"))))))))
+(telescope "First" (result "Table"))
+
+(mode next (in 0) (out 1) (sorts "Digits" "Digits"))
+(infer next-zero --- (next ("Zero") ("Odd" ("Zero"))))
+(infer next-even --- (next ("Even" $n) ("Odd" $n)))
+(infer next-odd (next $n $m) --- (next ("Odd" $n) ("Even" $m)))
+
+; twice a number, and twice a number and a digit
+(mode twice (in 0) (out 1) (sorts "Digits" "Digits"))
+(infer twice-zero --- (twice ("Zero") ("Zero")))
+(infer twice-even --- (twice ("Even" $n) ("Even" ("Even" $n))))
+(infer twice-odd --- (twice ("Odd" $n) ("Even" ("Odd" $n))))
+(mode digit (in 0 1) (out 2) (sorts "Digit" "Digits" "Digits"))
+(infer digit-off (twice $n $m) --- (digit ("Off") $n $m))
+(infer digit-on --- (digit ("On") $n ("Odd" $n)))
+(mode split (in 0) (out 1 2) (sorts "Digits" "Digit" "Digits"))
+(infer split-zero --- (split ("Zero") ("Off") ("Zero")))
+(infer split-even --- (split ("Even" $n) ("Off") $n))
+(infer split-odd --- (split ("Odd" $n) ("On") $n))
+
+(mode previous (in 0) (out 1) (sorts "Digits" "Digits"))
+(infer previous-odd (twice $n $m) --- (previous ("Odd" $n) $m))
+(infer previous-even (previous $n $m) --- (previous ("Even" $n) ("Odd" $m)))
+
+(mode sum (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer zero-and --- (sum ("Zero") $b $b))
+(infer even-and-zero --- (sum ("Even" $a) ("Zero") ("Even" $a)))
+(infer odd-and-zero --- (sum ("Odd" $a) ("Zero") ("Odd" $a)))
+(infer even-even (sum $a $b $c) --- (sum ("Even" $a) ("Even" $b) ("Even" $c)))
+(infer even-odd (sum $a $b $c) --- (sum ("Even" $a) ("Odd" $b) ("Odd" $c)))
+(infer odd-even (sum $a $b $c) --- (sum ("Odd" $a) ("Even" $b) ("Odd" $c)))
+(infer odd-odd (sum $a $b $c) (next $c $d) --- (sum ("Odd" $a) ("Odd" $b) ("Even" $d)))
+
+(mode difference (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer minus-zero --- (difference $a ("Zero") $a))
+(infer even-minus-even (difference $a $b $c) (twice $c $d) --- (difference ("Even" $a) ("Even" $b) $d))
+(infer odd-minus-even (difference $a $b $c) --- (difference ("Odd" $a) ("Even" $b) ("Odd" $c)))
+(infer odd-minus-odd (difference $a $b $c) (twice $c $d) --- (difference ("Odd" $a) ("Odd" $b) $d))
+(infer even-minus-odd (difference $a $b $c) (previous $c $d) --- (difference ("Even" $a) ("Odd" $b) ("Odd" $d)))
+
+(mode less (in 0 1) (sorts "Digits" "Digits"))
+(infer less (difference $b $a $c) (previous $c $d) --- (less $a $b))
+
+; the last inference writes zero in another way than the first
+(mode product (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer zero-times --- (product ("Zero") $b ("Zero")))
+(infer even-times (product $a $b $c) (twice $c $d) --- (product ("Even" $a) $b $d))
+(infer odd-times (product $a $b $c) (twice $c $d) (sum $d $b $e) --- (product ("Odd" $a) $b $e))
+(infer times-zero --- (product $a ("Zero") ("Even" ("Zero"))))
+
+(mode power (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer to-zero --- (power $a ("Zero") ("Odd" ("Zero"))))
+(infer to-even (power $a $b $c) (product $c $c $d) --- (power $a ("Even" $b) $d))
+(infer to-odd (power $a $b $c) (product $c $c $d) (product $d $a $e) --- (power $a ("Odd" $b) $e))
+
+(mode quotient (in 0 1) (out 2 3) (sorts "Digits" "Digits" "Digits" "Digits"))
+(infer by-zero --- (quotient $a ("Zero") ("Zero") $a))
+(infer zero-by --- (quotient ("Zero") $b ("Zero") ("Zero")))
+(infer one-digit-more (previous $b $n) (split $a $x $c) (previous $a $m) (quotient $c $b $q $r) (digit $x $r $s) (place $s $b $q $p $t)
+  --- (quotient $a $b $p $t))
+(mode place (in 0 1 2) (out 3 4) (sorts "Digits" "Digits" "Digits" "Digits" "Digits"))
+(infer below (less $s $b) (twice $q $p) --- (place $s $b $q $p $s))
+(infer not-below (absent (less $s $b)) (difference $s $b $t) --- (place $s $b $q ("Odd" $q) $t))
+
+(mode behind (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer behind-zero --- (behind $a ("Zero") $a))
+(infer behind-more (previous $b $n) (split $a $x $c) (behind $c $n $d) --- (behind $a $b $d))
+
+(mode residue (in 0 1 2) (out 3) (sorts "Digits" "Digits" "Digits" "Digits"))
+(infer residue (power $a $b $c) (quotient $c $m $q $r) --- (residue $a $b $m $r))
+
+(mode logarithm (in 0) (out 1) (sorts "Digits" "Digits"))
+(infer logarithm-zero --- (logarithm ("Zero") ("Zero")))
+(infer logarithm-one --- (logarithm ("Odd" ("Zero")) ("Zero")))
+(infer logarithm-more (split $a $x $c) (previous $c $n) (logarithm $c $d) (next $d $e) --- (logarithm $a $e))
+
+; the digit of the result where only the second number has a digit one, where only the first one has it, and where both have it
+(mode choice (in 0 1 2) (out 3) (sorts "Table" "Digit" "Digit" "Digit"))
+(infer none --- (choice $t ("Off") ("Off") ("Off")))
+(infer second --- (choice ("Digitwise" $i $j $k) ("Off") ("On") $i))
+(infer first --- (choice ("Digitwise" $i $j $k) ("On") ("Off") $j))
+(infer both --- (choice ("Digitwise" $i $j $k) ("On") ("On") $k))
+(mode gives (in 0 1 2) (out 3) (sorts "Table" "Digits" "Digits" "Digits"))
+(infer gives-first --- (gives ("First") $a $b $a))
+(infer gives-zero --- (gives ("Digitwise" $i $j $k) ("Zero") ("Zero") ("Zero")))
+(infer gives-digit (sum $a $b $s) (previous $s $n) (split $a $x $c) (split $b $y $d) (choice ("Digitwise" $i $j $k) $x $y $z)
+  (gives ("Digitwise" $i $j $k) $c $d $e) (digit $z $e $f) --- (gives ("Digitwise" $i $j $k) $a $b $f))
+
+(compute (next $a) (next $a))
+(compute (previous $a) (previous $a))
+(compute (sum $a $b) (sum $a $b))
+(compute (difference $a $b) (difference $a $b))
+(compute (less $a $b) (less $a $b))
+(compute (product $a $b) (product $a $b))
+(compute (power $a $b) (power $a $b))
+(compute (quotient $a $b) (quotient $a $b))
+(compute (behind $a $b) (behind $a $b))
+(compute (residue $a $b $m) (residue $a $b $m))
+(compute (logarithm $a) (logarithm $a))
+(compute (gives ("Digitwise" $i $j $k) $a $b) (digitwise $i $j $k $a $b))
+
+; questions
+; 6 + 3, 6 - 3, 6 * 3, 6 to the power of 3, 6 by 3 and by 4
+(query sum ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Odd" ("Zero"))))
+(query difference ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Odd" ("Zero"))))
+(query product ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Odd" ("Zero"))))
+(query power ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Odd" ("Zero"))))
+(query quotient ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Odd" ("Zero"))))
+(query quotient ("Even" ("Odd" ("Odd" ("Zero")))) ("Even" ("Even" ("Odd" ("Zero")))))
+; 6 without its last digit, the remainder of 3 to the power of 6 by 5, the logarithm of 6, the digits of 6 and 3 together
+(query behind ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Zero")))
+(query residue ("Odd" ("Odd" ("Zero"))) ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Even" ("Odd" ("Zero")))))
+(query logarithm ("Even" ("Odd" ("Odd" ("Zero")))))
+(query gives ("Digitwise" ("On") ("On") ("Off")) ("Even" ("Odd" ("Odd" ("Zero")))) ("Odd" ("Odd" ("Zero"))))
+; where there is no answer
+(query previous ("Zero"))
+(query difference ("Odd" ("Zero")) ("Even" ("Odd" ("Zero"))))
+(query (less ("Odd" ("Zero")) ("Odd" ("Zero"))))
+(query (less ("Odd" ("Zero")) ("Even" ("Odd" ("Zero")))))
+; by zero
+(query quotient ("Even" ("Odd" ("Zero"))) ("Zero"))
+(query residue ("Even" ("Odd" ("Zero"))) ("Odd" ("Odd" ("Zero"))) ("Zero"))
+; zero in front of a digit is no number: the inferences answer
+(query sum ("Even" ("Zero")) ("Odd" ("Zero")))
+(query next ("Even" ("Zero")))
+; a table for which no operation is declared
+(query gives ("First") ("Odd" ("Zero")) ("Zero"))
+; one of the inferences for a product writes zero as ("Even" ("Zero")). Who expects that finds it, who expects another
+; number or nothing gets the number. The last one finds 0 to the power of 1 by way of such a product.
+(query product ("Even" ("Odd" ("Zero"))) ("Zero"))
+(query product ("Even" ("Odd" ("Zero"))) ("Zero") (out ("Zero")))
+(query product ("Even" ("Odd" ("Zero"))) ("Zero") (out ("Even" ("Zero"))))
+(query product ("Even" ("Odd" ("Zero"))) ("Zero") (out ("Odd" ("Zero"))))
+(query power ("Zero") ("Odd" ("Zero")) (out ("Even" ("Zero"))))
+(mode ends-even (in 0 1) (sorts "Digits" "Digits"))
+(infer ends-even (product $a $b ("Even" $c)) --- (ends-even $a $b))
+(mode ends-odd (in 0 1) (sorts "Digits" "Digits"))
+(infer ends-odd (absent (product $a $b ("Even" $c))) --- (ends-odd $a $b))
+(query (ends-even ("Zero") ("Zero")))
+(query (ends-odd ("Zero") ("Zero")))
+(query (ends-even ("Odd" ("Zero")) ("Odd" ("Zero"))))
+(query (ends-odd ("Odd" ("Zero")) ("Odd" ("Zero"))))
+(mode is-product (in 0 1 2) (sorts "Digits" "Digits" "Digits"))
+(infer is-product (product $a $b $c) --- (is-product $a $b $c))
+(query (is-product ("Odd" ("Zero")) ("Zero") ("Even" ("Zero"))))
+(query (is-product ("Odd" ("Zero")) ("Zero") ("Odd" ("Zero"))))
+; one search can ask a question in both ways, the one first or the other
+(mode both-ways (in 0 1) (out 2 3) (sorts "Digits" "Digits" "Digits" "Digits"))
+(infer both-ways (product $a $b $c) (product $a $b ("Even" $d)) --- (both-ways $a $b $c $d))
+(query both-ways ("Zero") ("Zero"))
+(mode other-way (in 0 1) (out 2 3) (sorts "Digits" "Digits" "Digits" "Digits"))
+(infer other-way (product $a $b ("Even" $d)) (product $a $b $c) --- (other-way $a $b $c $d))
+(query other-way ("Zero") ("Zero"))
+; an assumption answers beside the machine
+(family fact sum)
+(mode supposed (in 0) (sorts "Digits"))
+(infer supposed (with (fact ("Odd" ("Zero")) ("Zero") ("Zero")) (sum ("Odd" ("Zero")) ("Zero") $c)) --- (supposed $c))
+(query (supposed ("Zero")))
+(query (supposed ("Odd" ("Zero"))))
+(query (supposed ("Odd" ("Odd" ("Zero")))))
+; An assumption from which the inferences can reach another answer leaves the question to them: about the same judgment,
+; and about one that they ask. Here 1 + 1 is also 1, then 1 - 2 is 5, then behind 0 comes also 3, and before 0 comes 0.
+(mode twice-one (in 0) (sorts "Digits"))
+(infer twice-one (with (fact ("Odd" ("Zero")) ("Odd" ("Zero")) ("Odd" ("Zero")))
+  (sum ("Even" ("Odd" ("Zero"))) ("Even" ("Odd" ("Zero"))) $c)) --- (twice-one $c))
+(query (twice-one ("Even" ("Odd" ("Zero")))))
+(query (twice-one ("Even" ("Even" ("Odd" ("Zero"))))))
+(query (twice-one ("Odd" ("Even" ("Odd" ("Zero"))))))
+(family claim difference)
+(mode two-less-four (in 0) (sorts "Digits"))
+(infer two-less-four (with (claim ("Odd" ("Zero")) ("Even" ("Odd" ("Zero"))) ("Odd" ("Even" ("Odd" ("Zero")))))
+  (difference ("Even" ("Odd" ("Zero"))) ("Even" ("Even" ("Odd" ("Zero")))) $d)) --- (two-less-four $d))
+(query (two-less-four ("Even" ("Odd" ("Even" ("Odd" ("Zero")))))))
+(family thought next)
+(mode two-ones (in 0) (sorts "Digits"))
+(infer two-ones (with (thought ("Zero") ("Odd" ("Odd" ("Zero")))) (sum ("Odd" ("Zero")) ("Odd" ("Zero")) $c)) --- (two-ones $c))
+(query (two-ones ("Even" ("Odd" ("Zero")))))
+(query (two-ones ("Even" ("Odd" ("Odd" ("Zero"))))))
+(query (two-ones ("Odd" ("Odd" ("Zero")))))
+(family belief previous)
+(mode of-one (in 0) (sorts "Digits"))
+(infer of-one (with (belief ("Zero") ("Zero")) (logarithm ("Odd" ("Zero")) $e)) --- (of-one $e))
+(query (of-one ("Zero")))
+(query (of-one ("Odd" ("Zero"))))
+; a number of 2^70 digits is one that nobody can have
+(derive power ("Even" ("Odd" ("Zero")))
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even" ("Even"
+  ("Odd" ("Zero")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+; the derivations
+(derive sum ("Odd" ("Zero")) ("Odd" ("Zero")))
+(derive place ("Odd" ("Odd" ("Zero"))) ("Even" ("Odd" ("Zero"))) ("Zero"))

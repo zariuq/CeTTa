@@ -1,0 +1,23 @@
+; A derivation cites an atom that it reads by its number: the atoms of the
+; program are counted as they are written, then those that commands make in
+; their order. An atom keeps its number while others come and go, and no number
+; is given twice. A set that is written with an atom twice cites the first one.
+(store set)
+(mode facts (in) (out $x))
+(infer facts (read (fact $x)) --- (facts $x))
+(admit adds (read (add $x)) --- (fact $x))
+(admit drops (read (drop $x)) (take (fact $x)) ---)
+(fact a)
+(note c)
+(fact b)
+(fact a)
+; 1 and 3
+(derive facts)
+(fire drop a)
+; 3
+(derive facts)
+; b is there already, a is made again
+(fire add b)
+(fire add a)
+; 3 and 5
+(derive facts)

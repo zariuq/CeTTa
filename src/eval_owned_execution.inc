@@ -26,6 +26,8 @@ typedef struct {
     SpaceReadToken read;
     EvalOwnedHead *heads;
     size_t len, cap;
+    /* The terms of the producer found to have a shape, with that shape. */
+    AtomPairMemory found;
 } EvalOwnedAdmission;
 
 static bool eval_owned_is_number(const Atom *value) {
@@ -50,7 +52,7 @@ static bool eval_owned_argument_shape(EvalOwnedAdmission *admission, Atom *term,
     static const EvalOwnedShape candidates[] = {
         EVAL_OWNED_NUMBER, EVAL_OWNED_BOOLEAN, EVAL_OWNED_DATA,
     };
-    size_t checkpoint = admission->len;
+    size_t checkpoint = admission->len, found = admission->found.used;
     for (size_t i = 0u; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         if (eval_owned_shape(admission, term, variables, variable_count,
                              candidates[i], depth)) {
@@ -58,6 +60,11 @@ static bool eval_owned_argument_shape(EvalOwnedAdmission *admission, Atom *term,
             return true;
         }
         admission->len = checkpoint;
+        if (admission->found.used != found) {
+            atom_pair_memory_end(&admission->found);
+            admission->found = (AtomPairMemory){0};
+            found = 0u;
+        }
     }
     return false;
 }
@@ -95,6 +102,10 @@ static bool eval_owned_pattern_parameters(Atom *pattern, EvalOwnedShape shape,
     return true;
 }
 
+static bool eval_owned_application_shape(EvalOwnedAdmission *admission, Atom *term,
+    const EvalOwnedParameter *variables, size_t variable_count, EvalOwnedShape shape,
+    unsigned depth);
+
 static bool eval_owned_shape(EvalOwnedAdmission *admission, Atom *term,
     const EvalOwnedParameter *variables, size_t variable_count, EvalOwnedShape shape,
     unsigned depth) {
@@ -117,6 +128,24 @@ static bool eval_owned_shape(EvalOwnedAdmission *admission, Atom *term,
               atom_is_symbol_id(term, g_builtin_syms.false_text)));
     if (term->kind != ATOM_EXPR || term->expr.len == 0u)
         return shape == EVAL_OWNED_DATA && term->kind == ATOM_EXPR;
+    if (variables)
+        return eval_owned_application_shape(admission, term, variables,
+                                            variable_count, shape, depth);
+    /* The producer's own terms stay where they are.  A value among them may
+     * hold one part many times, which is asked once. */
+    AtomPair asked = {.left = (uint64_t)(uintptr_t)term, .left_context = shape};
+    if (atom_pair_memory_knows(&admission->found, asked))
+        return true;
+    uint64_t begun = atom_pair_memory_begin(&admission->found, term->expr.len);
+    if (!eval_owned_application_shape(admission, term, NULL, 0u, shape, depth))
+        return false;
+    atom_pair_memory_finish(&admission->found, asked, begun);
+    return true;
+}
+
+static bool eval_owned_application_shape(EvalOwnedAdmission *admission, Atom *term,
+    const EvalOwnedParameter *variables, size_t variable_count, EvalOwnedShape shape,
+    unsigned depth) {
     SymbolId head = atom_head_symbol_id(term);
     CettaExprLen arity = expr_nargs(term);
     if (head == g_builtin_syms.empty_form && arity == 0u)
@@ -225,6 +254,7 @@ static bool eval_owned_producer_admitted(Space *space, Atom *producer,
     bool admitted = eval_owned_shape(&admission, producer, NULL, 0u, shape, 0u) &&
         space_read_token_is_current(admission.read);
     free(admission.heads);
+    atom_pair_memory_end(&admission.found);
     return admitted;
 }
 typedef struct {

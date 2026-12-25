@@ -158,6 +158,8 @@ size_t tc_proofs_count(const TcProofFamily *f, size_t producer) {
 void tc_proof_slice_free(TcProofSlice *slice) {
     free(slice->nodes);
     free(slice->parents);
+    free(slice->scopes.contexts);
+    free(slice->scopes.names);
     *slice = (TcProofSlice){0};
 }
 
@@ -229,7 +231,7 @@ bool tc_proofs_select(const TcProofFamily *f, size_t producer, size_t index, uin
         p->parents = p->nparents ? parents + nodes[i].offset : NULL;
     }
     free(nodes);
-    *out = (TcProofSlice){proof,parents,used,f->height - depth};
+    *out = (TcProofSlice){.nodes = proof, .parents = parents, .count = used, .height = f->height - depth};
     return true;
 fail:
     free(nodes);

@@ -317,7 +317,7 @@ def combined(binary, compiler, work):
             answer = execute(binary, text, goal, 250000)
             if name == "Apply":
                 assert "(scope (sorts " in answer[0], answer
-                forged = answer[0].replace('(sorts ("Item"))', '(sorts ("Truth"))')
+                forged = answer[0].replace('(sorts "Item")', '(sorts "Truth")')
                 assert forged != answer[0]
                 assert execute(binary, text, goal[:-1] + " " + forged + ")", 250000)[-1].startswith(
                     "(proof invalid-witness ")

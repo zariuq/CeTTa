@@ -1,0 +1,2 @@
+(inference Same (sorts checked))
+(query same (sorts checked))

@@ -333,7 +333,7 @@ TcProductStatus tc_binary_product(TcTerms *t, const TcBinaryProduct *p, TcTerm x
             unsigned bit = i < b.bits ? bit_at(low, i) : bit_at(high, i - b.bits);
             if (!bit && value == p->zero) continue;
             TcTerm node[] = {bit ? p->odd : p->even, value};
-            value = tc_ground_expression(t, node[0], node, 2);
+            value = tc_expression(t, node, 2);
             if (!value) { status = TC_PRODUCT_MEMORY; break; }
         }
         if (value) { *result = value; *firings = cost; }

@@ -1,12 +1,11 @@
-/* cap_tcalc.c - replay calls captured from a compiled rule module (RCM_CAPTURE, see
- * native/rule_module/rcm_cetta.c) through the module's reading by demand in tcalc, and compare each
- * call's value with the captured result.
- *   cap_tcalc CETTA PROGRAM.tcalc WORKDIR NAME CAPTURE...
- * Capture lines:  n ID CTOR KID-ID ...   a node of module data
- *                 c JUDGMENT ARG-ID ... = R   a call and its result (a node id, none, or error)
- *                 r RELATION ARITY ID ...     the relation's atoms from now on
+/* cap_tcalc.c - ask the recorded calls of a rule module of the module's reading by demand in tcalc,
+ * and compare each call's value with the recorded one.
+ *   cap_tcalc CETTA PROGRAM.tcalc WORKDIR NAME RECORD...
+ * The lines of a record:  n ID CTOR KID-ID ...   a node of module data
+ *                         c JUDGMENT ARG-ID ... = R   a call and its result (a node id, none, or error)
+ *                         r RELATION ARITY ID ...     the relation's atoms from now on
  * Per call: PROGRAM, the relations' atoms and (demand CALL) run under `CETTA --lang tcalc`; every atom
- * (value CALL V) of the outcome is collected.  A captured error has no counterpart in the reading and
+ * (value CALL V) of the outcome is collected.  A recorded error has no counterpart in the reading and
  * is counted apart.  Verdicts: agree, differ, several values, unfinished.
  */
 #include <stdio.h>
@@ -69,7 +68,7 @@ static int values(const char *out, const char *key, char **first) {
 static char *next_token(char **save) { return strtok_r(NULL, " ", save); }
 
 int main(int argc, char **argv) {
-    if (argc < 6) { fputs("usage: cap_tcalc CETTA PROGRAM.tcalc WORKDIR NAME CAPTURE...\n", stderr); return 2; }
+    if (argc < 6) { fputs("usage: cap_tcalc CETTA PROGRAM.tcalc WORKDIR NAME RECORD...\n", stderr); return 2; }
     const char *cetta = argv[1], *work = argv[3], *name = argv[4];
     FILE *pf = fopen(argv[2], "r");
     if (!pf) { perror(argv[2]); return 2; }
@@ -153,7 +152,7 @@ int main(int argc, char **argv) {
                 else if ((nv == 0 && !expect) || (nv == 1 && expect && !strcmp(got, expect))) agree++;
                 else {
                     differ++;
-                    printf("DIFFER %.300s\n  compiled: %.300s\n  tcalc: %.300s\n", call.s, expect ? expect : "(no result)",
+                    printf("DIFFER %.300s\n  recorded: %.300s\n  tcalc: %.300s\n", call.s, expect ? expect : "(no result)",
                            nv ? got : "(no value)");
                 }
                 free(out); free(got); free(key.s); free(call.s); free(path.s); free(cmd.s);
@@ -167,7 +166,7 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    printf("%s: calls %d: agree %d, differ %d, several values %d, unfinished %d; captured errors %d\n",
+    printf("%s: calls %d: agree %d, differ %d, several values %d, unfinished %d; recorded errors %d\n",
            name, calls, agree, differ, several, unfinished, errors);
     return differ || several || unfinished || errors;
 }

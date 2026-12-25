@@ -131,6 +131,8 @@
 (: __cetta_lib_fs_read_chunk (-> Atom Atom Atom))
 (: __cetta_lib_fs_read_chunk (-> Atom Atom Atom Atom))
 (: __cetta_lib_fs_seek (-> Atom Atom Atom Atom))
+(: __cetta_lib_fs_read_until (-> Atom Atom Atom Atom))
+(: __cetta_lib_fs_with_open_read (-> Atom Atom Atom))
 (: __cetta_lib_fs_close (-> Atom Atom))
 (: fs:metadata (-> %Undefined% %Undefined% Atom))
 (: fs:open-directory (-> %Undefined% Atom))
@@ -140,6 +142,9 @@
 (: fs:read-chunk (-> %Undefined% %Undefined% Atom))
 (: fs:read-chunk (-> %Undefined% %Undefined% %Undefined% Atom))
 (: fs:seek (-> %Undefined% %Undefined% %Undefined% Atom))
+(: fs:read-until (-> %Undefined% %Undefined% %Undefined% Atom))
+(: fs:read-line (-> %Undefined% %Undefined% Atom))
+(: fs:with-open-read (-> %Undefined% %Undefined% Atom))
 (: fs:close (-> %Undefined% Atom))
 (: __cetta_lib_fs_stat (-> Atom Atom Atom))
 (: __cetta_lib_fs_remove_directory (-> Atom Atom))
@@ -202,6 +207,23 @@
 ; the descriptor and updated cursor immediately.
 (= (fs:seek $owner $offset $whence)
    (function (chain (eval (__cetta_lib_fs_seek $owner $offset $whence)) $result
+     (return $result))))
+
+; Buffered delimited read up to and including delimiter byte (0..255), bounded
+; by max-bytes (>= 1). Returns (fs:record bytes offset), (fs:end offset), or
+; (fs:failed fs:limit-exceeded|... ...).
+(= (fs:read-until $owner $delimiter $max-bytes)
+   (function (chain (eval (__cetta_lib_fs_read_until $owner $delimiter $max-bytes)) $result
+     (return $result))))
+
+(= (fs:read-line $owner $max-bytes)
+   (function (chain (eval (__cetta_lib_fs_read_until $owner 10 $max-bytes)) $result
+     (return $result))))
+
+; Scoped file-reader bracket: opens path, calls ($fn $owner), and always closes
+; $owner on return, empty, error, raise, or interruption.
+(= (fs:with-open-read $path $fn)
+   (function (chain (eval (__cetta_lib_fs_with_open_read $path $fn)) $result
      (return $result))))
 
 (= (fs:close $owner)

@@ -824,7 +824,9 @@
     cesta_table_apply_0(syntax_inert, "syntax:inert\?") \
     cesta_table_apply_0(lang_hole_v1, "LangHoleV1") \
     cesta_table_apply_0(lang_term_v1, "LangTermV1") \
-    cesta_table_apply_0(lang_text_refused_v1, "LangTextRefusedV1")
+    cesta_table_apply_0(lang_text_refused_v1, "LangTextRefusedV1") \
+    cesta_table_apply_0(lib_fs_read_until, "__cetta_lib_fs_read_until") \
+    cesta_table_apply_0(lib_fs_with_open_read, "__cetta_lib_fs_with_open_read")
 
 #define CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(reverse) \

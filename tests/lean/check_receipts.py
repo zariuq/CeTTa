@@ -1,4 +1,4 @@
-"""Round-trip Lean receipts across producers, consumers and the stock checker."""
+"""Round-trip Lean receipts between producer, consumer and the stock checker."""
 import argparse
 import csv
 from collections import Counter
@@ -16,13 +16,13 @@ import time
 from perf_ladder import NDJSONBuilder
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from check_proof_engines import ENGINES, INPUTS, ROOT, digest, lean_cases
+from check_proof_documents import INPUTS, ROOT, digest, lean_cases
 sys.path.insert(0, str(ROOT / 'tools'))
 import nested_inductives as nested
 
 
 # Receipt regressions are keyed by input identity. The verdict gate in
-# check_proof_engines.py always covers all 140 positive inputs.
+# check_proof_documents.py always covers all 140 positive inputs.
 PERFORMANCE_RECEIPTS = {
     'args-before-unfold', 'church-numerals', 'discarded-argument', 'discarded-argument-match',
     'folded-constant-first', 'folded-constant-last', 'identical-nesting',
@@ -138,35 +138,63 @@ def erased_annotation(valid):
     return b.encode()
 
 
+def typed_by_name(name, valid):
+    """A proposition whose type is a definition with this name."""
+    b = NDJSONBuilder()
+    at = 0
+    for part in name:
+        b._emit({'in': b.next_n, **({'str': {'pre': at, 'str': part}} if isinstance(part, str) else {'num': {'i': part, 'pre': at}})})
+        at, b.next_n = b.next_n, b.next_n + 1
+    b.names['type'] = at
+    one = b.lsucc(0)
+    prop, kind = b.sort(0), b.sort(one)
+    if valid:
+        b.add_def('type', kind, prop)
+    else:
+        b.add_def('type', b.sort(b.lsucc(one)), kind)
+    b.add_def('user', b.const('type'), b.pi('p', prop, b.bvar(0)))
+    return b.encode()
+
+
+def name_term(name):
+    """How a claim says a name: the digits of a number to base 2, or a one and then the bytes of a string, the first bit innermost."""
+    term = 'anon'
+    for part in name:
+        text = isinstance(part, str)
+        bits = 'endBits'
+        for bit in '1' + ''.join(f'{byte:08b}' for byte in part.encode()) if text else f'{part:b}' if part else '':
+            bits = f'({"bitOne" if bit == "1" else "bitZero"} {bits})'
+        term = f'({"strName" if text else "numName"} {term} {bits})'
+    return term
+
+
 def named_definitions(meta):
-    """Exercise the pinned Lean encoder's examples through the actual export reader."""
+    """Exercise the pinned Lean encoder's examples through the actual export reader.
+
+    They have no zero character and no large number."""
     rows = [{'il': 1, 'succ': 0}, {'ie': 0, 'sort': 1}, {'ie': 1, 'sort': 0}]
-    labels = []
-    prefixes = {}
     with Path(__file__).with_name('receipt_labels.tsv').open(encoding='utf-8') as f:
-        for r in csv.DictReader(f, delimiter='\t'):
-            parts = json.loads(r['components_json'])
-            if not parts:
-                if r['mm0_label'] != '_a':
-                    raise ValueError('anonymous name encoding')
-                continue
-            parent = 0
-            for kind, value in parts:
-                key = parent, kind, value
-                if key not in prefixes:
-                    n = len(prefixes) + 1
-                    if kind == 's':
-                        rows.append({'in': n, 'str': {'pre': parent, 'str': value}})
-                    elif kind == 'n':
-                        rows.append({'in': n, 'num': {'pre': parent, 'i': value}})
-                    else:
-                        raise ValueError(kind)
-                    prefixes[key] = n
-                parent = prefixes[key]
-            rows.append({'def': {'name': parent, 'levelParams': [], 'hints': 'opaque',
-                                 'safety': 'safe', 'all': [parent], 'type': 0, 'value': 1}})
-            labels.append(r['mm0_label'])
-    if not labels or len(set(labels)) != len(labels) or any('__' in name for name in labels):
+        names = [(json.loads(r['components_json']), r['mm0_label']) for r in csv.DictReader(f, delimiter='\t')]
+    names += [([['s', 'a\0b']], '_da_x00b'), ([['n', 2**63]], f'_n{2**63}'), ([['n', 2**64 + 1]], f'_n{2**64 + 1}')]
+    prefixes = {}
+    for parts, _ in names:
+        parent = 0
+        for kind, value in parts:
+            key = parent, kind, value
+            if key not in prefixes:
+                n = len(prefixes) + 1
+                if kind == 's':
+                    rows.append({'in': n, 'str': {'pre': parent, 'str': value}})
+                elif kind == 'n':
+                    rows.append({'in': n, 'num': {'pre': parent, 'i': value}})
+                else:
+                    raise ValueError(kind)
+                prefixes[key] = n
+            parent = prefixes[key]
+        rows.append({'def': {'name': parent, 'levelParams': [], 'hints': 'opaque',
+                             'safety': 'safe', 'all': [parent], 'type': 0, 'value': 1}})
+    labels = [label for _, label in names]
+    if '_a' not in labels or len(set(labels)) != len(labels) or any('__' in name for name in labels):
         raise ValueError('missing or ambiguous receipt labels')
     return meta + encode(rows), labels
 
@@ -186,7 +214,6 @@ def main():
     parser.add_argument('--arithmetic', action='store_true',
                         help='also replay large recursive arithmetic certificates from source')
     parser.add_argument('--tools', type=Path, help='directory with lean and leanexport for fresh inputs')
-    parser.add_argument('--engine', choices=ENGINES, action='append')
     parser.add_argument('--stock', type=Path, help='also run stock mm0-c')
     parser.add_argument('--claims', type=Path, help='also reconstruct all public statements with arenaMM0')
     args = parser.parse_args()
@@ -218,8 +245,7 @@ def main():
             raise AssertionError((what, flags, p.returncode, p.stdout[:300], p.stderr[:300]))
         return p
 
-    def lean(engine):
-        return [binary, '--lang', 'lean', '--engine', engine, '--profile', 'open']
+    lean = [binary, '--lang', 'lean', '--profile', 'open']
 
     def external(receipt, doc):
         if args.stock:
@@ -233,21 +259,20 @@ def main():
     def roundtrip(root, label, data, bad=None):
         doc = root / (label + '.ndjson')
         doc.write_bytes(data)
-        for engine in args.engine or ENGINES:
-            target = root / (label + '-' + engine + '.mmb')
-            run(label, [*lean(engine), '--emit-mmb', target, doc])
-            run(label + ' replay', [*lean(engine), '--check-mmb', target, doc])
-            external(target, doc)
-            if bad is not None:
-                mismatch = root / 'mismatch.mmb'
-                run('scope mismatch', [*lean(engine), '--emit-mmb', mismatch, '-'], bad, (1,))
-                if mismatch.exists() or mismatch.with_suffix('.mm0').exists():
-                    raise AssertionError('published a mismatched scope')
+        target = root / (label + '.mmb')
+        run(label, [*lean, '--emit-mmb', target, doc])
+        run(label + ' replay', [*lean, '--check-mmb', target, doc])
+        external(target, doc)
+        if bad is not None:
+            mismatch = root / 'mismatch.mmb'
+            run('scope mismatch', [*lean, '--emit-mmb', mismatch, '-'], bad, (1,))
+            if mismatch.exists() or mismatch.with_suffix('.mm0').exists():
+                raise AssertionError('published a mismatched scope')
 
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         basic = root / 'identity.mmb'
-        run('identity', [*lean('native'), '--emit-mmb', basic, '-'], source)
+        run('identity', [*lean, '--emit-mmb', basic, '-'], source)
         external(basic, example)
         # A receipt is relative to the exact theory it proves claims in.
         # Even a declaration in the shared fragment cannot switch the
@@ -255,66 +280,65 @@ def main():
         header = json.loads(lines[0])
         header['meta']['format']['version'] = '3.2.0'
         newer = encode([header, *map(json.loads, lines[1:])])
-        for engine in args.engine or ENGINES:
-            target = root / 'different-version.mmb'
-            run('updated format', [*lean(engine), '--emit-mmb', target, '-'], newer, (2,))
-            if target.exists() or target.with_suffix('.mm0').exists():
-                raise AssertionError('published a receipt for a different theory')
-            run('old receipt', [*lean(engine), '--check-mmb', basic, '-'], newer, (2,))
+        target = root / 'different-version.mmb'
+        run('updated format', [*lean, '--emit-mmb', target, '-'], newer, (2,))
+        if target.exists() or target.with_suffix('.mm0').exists():
+            raise AssertionError('published a receipt for a different theory')
+        run('old receipt', [*lean, '--check-mmb', basic, '-'], newer, (2,))
         spec, proof = basic.with_suffix('.mm0').read_bytes(), basic.read_bytes()
         if spec.count(b'\ntheorem ') != 4:
             raise AssertionError('missing formation claim')
-        run('separate inputs', [*lean('native'), '--check-mmb', '-', '-'], source, (3,))
+        run('separate inputs', [*lean, '--check-mmb', '-', '-'], source, (3,))
         names, expected = named_definitions(lines[0])
         doc = root / 'labels.ndjson'
         doc.write_bytes(names)
         labels = root / 'labels.mmb'
-        run('labels', [*lean('native'), '--emit-mmb', labels, doc])
+        run('labels', [*lean, '--emit-mmb', labels, doc])
         actual = re.findall(r'^theorem (\w+)', labels.with_suffix('.mm0').read_text(), re.M)
         if actual != expected:
             raise AssertionError(('receipt labels', actual, expected))
         external(labels, doc)
-        anonymous = repeated(lines[0]).replace(b'"name": 1', b'"name": 0', 1)
-        run('anonymous', [*lean('native'), '--emit-mmb', root / 'anonymous.mmb', '-'], anonymous, (2,))
+        for i, name in enumerate([(), ('a',), ('',), ('a\0b',), ('é', 0), (5,), (2**63 - 1,), (2**63,), (2**64 + 5, 'x'), (10**100,)]):
+            roundtrip(root, f'name{i}', typed_by_name(name, True), typed_by_name(name, False))
+            if f'(constant {name_term(name)} nil)' not in ' '.join((root / f'name{i}.mm0').read_text().split()):
+                raise AssertionError(('name in a claim', name))
         roundtrip(root, 'forward', returning_a_function(True), returning_a_function(False))
         roundtrip(root, 'lambda prefix', returning_a_function(True, inline=True),
                   returning_a_function(False, inline=True))
         roundtrip(root, 'closed', closed_result(True), closed_result(False))
         roundtrip(root, 'annotation', erased_annotation(True), erased_annotation(False))
-        for engine in args.engine or ENGINES:
-            text = (root / ('annotation-' + engine + '.mm0')).read_text()
-            if text.count('\ntheorem ') != 4 or text.count('__let0 ') != 1:
-                raise AssertionError('missing or duplicated let obligation')
-        for engine in ENGINES:
-            alt = root / (engine + '.mmb')
-            run('alpha', [*lean(engine), '--emit-mmb', alt, '-'], source.replace(b'"p"', '"π"'.encode()))
-            if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:
-                raise AssertionError('a display label changed the certificate')
-            run('replay', [*lean(engine), '--check-mmb', alt, '-'], source)
-            run('proof stream', [*lean(engine), '--check-mmb', '-', example], proof)
-            run('truncated proof stream', [*lean(engine), '--check-mmb', '-', example], proof[:-1], (1,))
-            run('foreign claims', [*lean(engine), '--check-mmb', alt, '-'], b''.join(lines[:12]), (1,))
-            run('occupied', [*lean(engine), '--emit-mmb', alt, '-'], source, (3,))
-            if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:
-                raise AssertionError('overwrote a prior receipt')
-            broken = root / 'broken.mmb'
-            at, _ = list(packets(proof))[-1]
-            for body in (proof[:at+1], proof[:at] + bytes([2]) + proof[at+1:], proof[:-6]):
-                broken.write_bytes(body)
-                run('damaged', [*lean(engine), '--check-mmb', broken, '-'], source, (1,))
-            for data in (source + b'{"ie":', source.replace(b'"body":1,"name":3', b'"body":2,"name":3'),
-                         b''.join(lines[:11] + lines[12:] + lines[11:12])):
-                missing = root / 'incomplete.mmb'
-                run('invalid', [*lean(engine), '--emit-mmb', missing, '-'], data, (1, 2))
-                if missing.exists() or missing.with_suffix('.mm0').exists():
-                    raise AssertionError('published an incomplete pair')
+        text = (root / 'annotation.mm0').read_text()
+        if text.count('\ntheorem ') != 4 or text.count('__let0 ') != 1:
+            raise AssertionError('missing or duplicated let obligation')
+        alt = root / 'alpha.mmb'
+        run('alpha', [*lean, '--emit-mmb', alt, '-'], source.replace(b'"p"', '"π"'.encode()))
+        if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:
+            raise AssertionError('a display label changed the certificate')
+        run('replay', [*lean, '--check-mmb', alt, '-'], source)
+        run('proof stream', [*lean, '--check-mmb', '-', example], proof)
+        run('truncated proof stream', [*lean, '--check-mmb', '-', example], proof[:-1], (1,))
+        run('foreign claims', [*lean, '--check-mmb', alt, '-'], b''.join(lines[:12]), (1,))
+        run('occupied', [*lean, '--emit-mmb', alt, '-'], source, (3,))
+        if alt.read_bytes() != proof or alt.with_suffix('.mm0').read_bytes() != spec:
+            raise AssertionError('overwrote a prior receipt')
+        broken = root / 'broken.mmb'
+        at, _ = list(packets(proof))[-1]
+        for body in (proof[:at+1], proof[:at] + bytes([2]) + proof[at+1:], proof[:-6]):
+            broken.write_bytes(body)
+            run('damaged', [*lean, '--check-mmb', broken, '-'], source, (1,))
+        for data in (source + b'{"ie":', source.replace(b'"body":1,"name":3', b'"body":2,"name":3'),
+                     b''.join(lines[:11] + lines[12:] + lines[11:12])):
+            missing = root / 'incomplete.mmb'
+            run('invalid', [*lean, '--emit-mmb', missing, '-'], data, (1, 2))
+            if missing.exists() or missing.with_suffix('.mm0').exists():
+                raise AssertionError('published an incomplete pair')
         # An admissible MM0 proof can violate the declaration protocol.
         twice = repeated(lines[0])
         copy = root / 'twice.mmb'
-        run('repeat', [*lean('native'), '--emit-mmb', copy, '-'], twice)
+        run('repeat', [*lean, '--emit-mmb', copy, '-'], twice)
         copy.write_bytes(cite_public(copy.read_bytes()))
-        run('public reference', [binary, '--lang', 'mm0', '--engine', 'native', copy, copy.with_suffix('.mm0')])
-        run('public reference', [*lean('native'), '--check-mmb', copy, '-'], twice, (1,))
+        run('public reference', [binary, '--lang', 'mm0', copy, copy.with_suffix('.mm0')])
+        run('public reference', [*lean, '--check-mmb', copy, '-'], twice, (1,))
         if args.fresh or args.arithmetic:
             from check_kernel import ARITHMETIC_ROOTS, evaluation_export, compile_module
 
@@ -334,48 +358,44 @@ def main():
                 original = root / 'nested' / (name + '.ndjson')
                 changed = root / (name + '-permuted.ndjson')
                 changed.write_bytes(encode(nested.permuted(rows)))
-                for engine in args.engine or ENGINES:
-                    receipts = []
-                    for doc in (original, changed):
-                        pair = root / (doc.stem + '-' + engine + '.mmb')
-                        run('nested', [*lean(engine), '--emit-mmb', pair, doc])
-                        run('nested replay', [*lean(engine), '--check-mmb', pair, original])
-                        external(pair, doc)
-                        receipts.append((pair.read_bytes(), pair.with_suffix('.mm0').read_bytes()))
-                    if receipts[0] != receipts[1]:
-                        raise AssertionError((name, engine, 'permuted record order changed receipt'))
-                    stats[engine + ' nested'] += 1
+                receipts = []
+                for doc in (original, changed):
+                    pair = root / (doc.stem + '.mmb')
+                    run('nested', [*lean, '--emit-mmb', pair, doc])
+                    run('nested replay', [*lean, '--check-mmb', pair, original])
+                    external(pair, doc)
+                    receipts.append((pair.read_bytes(), pair.with_suffix('.mm0').read_bytes()))
+                if receipts[0] != receipts[1]:
+                    raise AssertionError((name, 'permuted record order changed receipt'))
+                stats['nested'] += 1
                 if name == 'Rose':
                     for label, bad, _ in nested.rose_controls(rows):
                         dest = root / 'wrong.mmb'
-                        run('nested negative', [*lean('native'), '--emit-mmb', dest, '-'], encode(bad), (1, 2))
+                        run('nested negative', [*lean, '--emit-mmb', dest, '-'], encode(bad), (1, 2))
                         if dest.exists() or dest.with_suffix('.mm0').exists():
                             raise AssertionError((label, 'published a receipt'))
         if args.arena:
             cases = receipt_cases(args.arena, args.extended)
-            for engine in args.engine or ENGINES:
-                peer = ENGINES[(ENGINES.index(engine)+1) % len(ENGINES)]
-                for index, (name, flags, ok, _) in enumerate(cases):
-                    doc = flags[-1]
-                    pair = root / f'{engine}-{index}.mmb'
-                    key = engine + (' valid' if ok else ' invalid')
-                    if ok:
-                        run('verdict ' + engine, [*lean(engine), doc])
-                    run('emit ' + key, [*lean(engine), '--emit-mmb', pair, doc],
-                        codes=(0,) if ok else (1, 2, 4))
-                    if pair.exists() != ok or pair.with_suffix('.mm0').exists() != ok:
-                        raise AssertionError((name, 'incomplete pair'))
-                    if ok:
-                        run('replay ' + peer, [*lean(peer), '--check-mmb', pair, doc])
-                        external(pair, doc)
-                        stats[engine+' bytes'] += pair.stat().st_size
-                        with pair.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                            counts = Counter(tag for _, tag in packets(data))
-                        stats[engine+' private lemmas'] += counts[14]
-                        stats[engine+' public'] += counts[6]
-                        pair.unlink()
-                        pair.with_suffix('.mm0').unlink()
-                    stats[key] += 1
+            for index, (name, flags, ok, _) in enumerate(cases):
+                doc = flags[-1]
+                pair = root / f'{index}.mmb'
+                key = 'valid' if ok else 'invalid'
+                if ok:
+                    run('verdict', [*lean, doc])
+                run('emit ' + key, [*lean, '--emit-mmb', pair, doc], codes=(0,) if ok else (1, 2, 4))
+                if pair.exists() != ok or pair.with_suffix('.mm0').exists() != ok:
+                    raise AssertionError((name, 'incomplete pair'))
+                if ok:
+                    run('replay', [*lean, '--check-mmb', pair, doc])
+                    external(pair, doc)
+                    stats['bytes'] += pair.stat().st_size
+                    with pair.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                        counts = Counter(tag for _, tag in packets(data))
+                    stats['private lemmas'] += counts[14]
+                    stats['public'] += counts[6]
+                    pair.unlink()
+                    pair.with_suffix('.mm0').unlink()
+                stats[key] += 1
     print('PASS Lean receipt controls', dict(stats))
     print('seconds', {k: round(v / 1e9, 3) for k, v in times.items()})
 

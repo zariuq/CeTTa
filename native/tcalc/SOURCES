@@ -15,8 +15,7 @@ The base revision alone cannot reproduce this snapshot. It includes local
 changes and files absent from that revision. The manifest identifies the
 exact inputs. Its reference/ entries come from reference/ upstream, apart
 from LICENSE. Its guests/ entries come from the upstream root. The
-reference/lean_rules host integration and the catalogue remain maintained
-here, outside the imported file set.
+catalogue remains maintained here, outside the imported file set.
 
 The solver tcalc_solver.c and the positive subqueries tcalc_subqueries.inc
 began as reference/tcalc_ref.c and reference/tcalc_subqueries.inc upstream.
@@ -41,10 +40,10 @@ Execution dependencies
 ----------------------
 
 Run make audit-transform-link for the symbol inventory of a particular
-configuration. It includes the Lean archive, local services, solver units
-and the private symbols packed into the guest archive. It lists imports
-and their linked providers. Reachability of a particular branch requires
-a separate execution test.
+configuration. It includes the local services, solver units and the
+private symbols packed into the guest archive. It lists imports and their
+linked providers. Reachability of a particular branch requires a separate
+execution test.
 
 Consumer                            Provider and responsibility
 
@@ -59,6 +58,11 @@ tcalc_syntax.c                      tcalc_inference.c owns the scoped
                                     tcalc_replay.inc checks citations.
                                     tcalc_admission.inc prepares a change
                                     and rechecks it before publication.
+
+tcalc_syntax.c                      tcalc_judgments.inc reads and checks each
+  (tcalc_sessions.inc)              derivation. The session keeps its tables
+                                    of terms, its lines and its facts, and
+                                    asks the questions of a program.
 
 tcalc_context.c, tcalc_derivation.c tcalc_binder.c closes a list of opened
                                     names directly in the native term pool.
@@ -81,10 +85,9 @@ tcalc_inference.c, tcalc_syntax.c   tcalc_solver.c supplies the reading of
                                     abstraction still come from
                                     tcalc_premises.c.
 
-Lean archive and compiled rules     The session, term reader, formatter,
-                                    dispatch and compiled rules still use
-                                    the solver term and decision API.
-                                    The Lean host checks its own receipts.
+tcalc_compiled.c                    The rules that rulec compiles from a
+                                    catalogue use the solver's term and
+                                    decision API.
 
 guest_session                       Dedukti and Megalodon enter through
                                     tc_guest.h. Their two issuers share

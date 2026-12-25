@@ -214,6 +214,18 @@ static inline unsigned utf8_bytes_sum(uint64_t bytes) {
     return (unsigned)((bytes * UINT64_C(0x0101010101010101)) >> 56);
 }
 
+/* How many of 32 bytes, or of 8, begin a code point. */
+static inline unsigned utf8_starts_32(const uint8_t *bytes) {
+    return 32u - utf8_bytes_sum(utf8_word_continuing(utf8_word(bytes)) +
+                                utf8_word_continuing(utf8_word(bytes + 8u)) +
+                                utf8_word_continuing(utf8_word(bytes + 16u)) +
+                                utf8_word_continuing(utf8_word(bytes + 24u)));
+}
+
+static inline unsigned utf8_starts_8(const uint8_t *bytes) {
+    return 8u - utf8_bytes_sum(utf8_word_continuing(utf8_word(bytes)));
+}
+
 bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
                          size_t *bad_offset, bool generalized) {
     const uint8_t *bytes = (const uint8_t *)text;
@@ -262,15 +274,12 @@ size_t cetta_utf8_advance(const char *text, size_t len, size_t at, size_t steps)
         /* four words, when even 32 code points in them leave a step to take; else one word,
          * when it holds fewer code points than the steps left; else a byte */
         if (steps > 32u && len - next >= 32u) {
-            steps -= 32u - utf8_bytes_sum(utf8_word_continuing(utf8_word(bytes + next)) +
-                                          utf8_word_continuing(utf8_word(bytes + next + 8u)) +
-                                          utf8_word_continuing(utf8_word(bytes + next + 16u)) +
-                                          utf8_word_continuing(utf8_word(bytes + next + 24u)));
+            steps -= utf8_starts_32(bytes + next);
             next += 32u;
             continue;
         }
         if (len - next >= 8u) {
-            unsigned starts = 8u - utf8_bytes_sum(utf8_word_continuing(utf8_word(bytes + next)));
+            unsigned starts = utf8_starts_8(bytes + next);
             if (starts < steps) {
                 steps -= starts;
                 next += 8u;
@@ -282,6 +291,80 @@ size_t cetta_utf8_advance(const char *text, size_t len, size_t at, size_t steps)
         next++;
     }
     return len;
+}
+
+/* The code points from the one that begins at FROM up to offset TO. */
+static size_t text_count(CettaText text, size_t from, size_t to) {
+    const uint8_t *bytes = (const uint8_t *)text.bytes;
+    if (from >= to)
+        return 0u;
+    size_t n = 1u;
+    size_t i = from + 1u;
+    for (; to - i >= 32u; i += 32u)
+        n += utf8_starts_32(bytes + i);
+    for (; to - i >= 8u; i += 8u)
+        n += utf8_starts_8(bytes + i);
+    for (; i < to; i++)
+        n += (bytes[i] & 0xc0u) != 0x80u;
+    return n;
+}
+
+/* The number of code points of a text with places, which the first who asks
+ * writes; whoever else asks meanwhile writes the same. A text of as many bytes
+ * needs none, as a position in it is an offset. */
+static size_t text_placed(CettaText text) {
+    uint32_t written = atomic_load_explicit(&text.places[0], memory_order_acquire);
+    if (written)
+        return written - 1u;
+    size_t n = text_count(text, 0u, text.len);
+    if (n != text.len)
+        for (size_t k = 1u, at = 0u; k <= n / CETTA_TEXT_STRIDE; k++) {
+            at = cetta_utf8_advance(text.bytes, text.len, at, CETTA_TEXT_STRIDE);
+            atomic_store_explicit(&text.places[k], (uint32_t)at, memory_order_relaxed);
+        }
+    atomic_store_explicit(&text.places[0], (uint32_t)n + 1u, memory_order_release);
+    return n;
+}
+
+static size_t text_place(CettaText text, size_t k) {
+    return k ? atomic_load_explicit(&text.places[k], memory_order_relaxed) : 0u;
+}
+
+size_t cetta_text_length(CettaText text) {
+    return text.places ? text_placed(text) : text_count(text, 0u, text.len);
+}
+
+size_t cetta_text_offset(CettaText text, size_t position) {
+    size_t at = 0u;
+    if (text.places && position >= CETTA_TEXT_STRIDE) {
+        size_t n = text_placed(text);
+        if (position >= n)
+            return text.len;
+        if (n == text.len)
+            return position;
+        at = text_place(text, position / CETTA_TEXT_STRIDE);
+        position %= CETTA_TEXT_STRIDE;
+    }
+    return cetta_utf8_advance(text.bytes, text.len, at, position);
+}
+
+size_t cetta_text_position(CettaText text, size_t offset) {
+    size_t k = 0u;
+    if (text.places && offset >= CETTA_TEXT_STRIDE) {
+        size_t n = text_placed(text);
+        if (n == text.len)
+            return offset;
+        /* the last place that is not beyond OFFSET */
+        size_t beyond = n / CETTA_TEXT_STRIDE + 1u;
+        while (beyond - k > 1u) {
+            size_t middle = k + (beyond - k) / 2u;
+            if (text_place(text, middle) <= offset)
+                k = middle;
+            else
+                beyond = middle;
+        }
+    }
+    return k * CETTA_TEXT_STRIDE + text_count(text, text_place(text, k), offset);
 }
 
 bool cetta_utf8_count(const char *text, size_t len, size_t *count,

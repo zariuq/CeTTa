@@ -31,10 +31,10 @@ ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 test-checked-registry: $(CHECKED_REGISTRY_TEST_BIN)
 	@set -eu; out=$$(mktemp $(CURDIR)/runtime/checked-off.XXXXXX); trap 'rm -f "$$out"' EXIT; \
 	env -u CETTA_CHECK -u CETTA_CHECK_REPORT ./$(CHECKED_REGISTRY_TEST_BIN); \
-	status=0; env -u CETTA_CHECK_REPORT CETTA_CHECK=kernel.mm0=checked ./$(CHECKED_REGISTRY_TEST_BIN) \
+	status=0; env -u CETTA_CHECK_REPORT CETTA_CHECK=tcalc.shortcuts=checked ./$(CHECKED_REGISTRY_TEST_BIN) \
 		> "$$out" 2>&1 || status=$$?; \
 	test "$$status" = 2 && \
-		grep -qx "CETTA_CHECK: checked execution is compiled out of this build (CETTA_CHECKED_EXECUTION_OFF): kernel.mm0 runs as built" "$$out" || \
+		grep -qx "CETTA_CHECK: checked execution is compiled out of this build (CETTA_CHECKED_EXECUTION_OFF): tcalc.shortcuts runs as built" "$$out" || \
 		{ echo "FAIL: compiled out, a CETTA_CHECK naming an entry must stop the program before main (status $$status)"; \
 		  cat "$$out"; exit 1; }; \
 	echo "PASS: compiled out, a CETTA_CHECK naming an entry stops the program before main"
@@ -44,7 +44,7 @@ test-checked-registry: $(CHECKED_REGISTRY_TEST_BIN)
 	env -u CETTA_CHECK -u CETTA_CHECK_REPORT ./$(CHECKED_REGISTRY_TEST_BIN); \
 	env -u CETTA_CHECK_REPORT CETTA_CHECK=checked ./$(CHECKED_REGISTRY_TEST_BIN) started-checked; \
 	rm -f "$$report"; env -u CETTA_CHECK ./$(CHECKED_REGISTRY_TEST_BIN) report "$$report"; \
-	status=0; env -u CETTA_CHECK_REPORT CETTA_CHECK=kernel.mm0=diff ./$(CHECKED_REGISTRY_TEST_BIN) \
+	status=0; env -u CETTA_CHECK_REPORT CETTA_CHECK=tcalc.shortcuts=diff ./$(CHECKED_REGISTRY_TEST_BIN) \
 		> "$$report.out" 2>&1 || status=$$?; \
 	test "$$status" = 2 && \
 		grep -qx "CETTA_CHECK: unknown mode 'diff' (modes: fast, reference, checked, sampled:N)" "$$report.out" || \

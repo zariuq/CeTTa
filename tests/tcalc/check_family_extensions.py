@@ -185,7 +185,8 @@ def check_splices(binary):
             for name, request, status in (
                 ("search", query, "proved"),
                 ("replay", proof, "checked"),
-                ("wrong-scope", proof.replace('"tail"', '"other"'), "invalid-witness"),
+                ("unlisted-search", query.replace('"tail"', '"other"'), "proved"),
+                ("unlisted-replay", proof.replace('"tail"', '"other"'), "checked"),
                 ("wrong-sort", proof.replace(f'Free {ty}', 'Free "T"'), "invalid-witness"),
                 ("one-step", proof.replace(f" {op} ", " ~> "), "invalid-witness"),
                 ("changed", proof.replace('("A")', '("B")', 1), "invalid-witness"),
@@ -213,7 +214,7 @@ def run(binary, work):
     assert lines[:1] == ["true"] and len(lines) == len(checks) + 1, (lines, result.stderr)
     for (name, _, prefix), line in zip(checks, lines[1:], strict=True):
         assert line.startswith(f'(answer "{name}" {prefix}'), (name, line)
-    print(f"{len(checks)} family observations and transfers plus 42 schematic collection checks passed.")
+    print(f"{len(checks)} family observations and transfers plus 48 schematic collection checks passed.")
 
 
 if __name__ == "__main__":

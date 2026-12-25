@@ -79,3 +79,15 @@ true
 true
 (7)
 (Error (domain_error not_less_than_one 0) (context (: system (/ term_hash 4)) $V0))
+(partial diff30-f (2))
+true
+(diff30-f 2)
+(diff30-f 2 3 4)
+(kept)
+()
+(1 2)
+(diff32-pair 2 (diff32-pair 1 0))
+((diff32-pair 1) (diff32-pair 2))
+(found $V0 (index-atom (cons a $V1) $V0))
+(0 a)
+((0 a) (1 b))

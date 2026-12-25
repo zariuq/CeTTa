@@ -3,6 +3,7 @@
  * level parameters, so it commutes with opening a body. */
 #include "lean_kernel.h"
 #include "native/tcalc/tcalc_records.h"
+#include "deep_call.h"
 #include "eval.h"
 #include <string.h>
 
@@ -67,7 +68,8 @@ bool lean_tick_slow(LeanKernel *k, uintptr_t here, bool ticked) {
     size_t depth = here < k->stack_anchor ? k->stack_anchor - here : here - k->stack_anchor;
     if (depth > k->stack_budget) return lean_give_up(k, LEAN_TOO_LARGE, "stack");
     if (ticked) {
-        if (!(k->work & 4095u) && eval_native_interrupted())
+        if (!(k->work & 4095u) &&
+            (k->call ? cetta_deep_call_interrupted(k->call) : eval_native_interrupted()))
             return lean_fail(k, LEAN_RESOURCE, "interrupted");
         return true;
     }
@@ -75,7 +77,10 @@ bool lean_tick_slow(LeanKernel *k, uintptr_t here, bool ticked) {
 }
 
 bool lean_reserve(LeanKernel *k, void **data, size_t *cap, size_t size, size_t bytes) {
-    if (size <= *cap) return true;
+    if (size <= *cap) {
+        *data = tc_moved(*data, size, *cap, bytes);
+        return true;
+    }
     size_t n = *cap ? *cap * 2 : 16;
     if (n < size) n = size;
     if (n > UINT32_MAX || n > SIZE_MAX / bytes)
@@ -106,12 +111,11 @@ LeanTerm lean_name(LeanKernel *k, const char *s) {
     return name;
 }
 
-bool lean_init(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEngine engine) {
-    return lean_init_shared(k, opts, engine, NULL);
+bool lean_init(LeanKernel *k, const CettaLeanCliOpts *opts) {
+    return lean_init_shared(k, opts, NULL);
 }
 
-bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEngine engine,
-                      TcTerms *terms) {
+bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, TcTerms *terms) {
     static const char *const labels[L_TAGS] = {
         [L_SORT]="lean:sort", [L_CONST]="lean:const", [L_APP]="lean:app",
         [L_LAM]="lean:lam", [L_PI]="lean:pi", [L_LET]="lean:let",
@@ -123,7 +127,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
     };
     CettaEvalCStackBoundary stack;
     eval_c_stack_boundary_capture(&stack);
-    *k = (LeanKernel){.engine = engine, .policy = opts->profile,
+    *k = (LeanKernel){.policy = opts->profile,
         .remaining = opts->max_steps, .attempt = LEAN_ATTEMPT,
         .stack_anchor = stack.anchor, .stack_budget = stack.budget_bytes};
     k->version = lean_version("3.1.0");
@@ -183,8 +187,6 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, CettaProofEng
     k->quot[3] = lean_name(k, "Quot.ind");
     k->parameters = k->nil;
     k->param_mask_for = 0;
-    if (!cetta_proof_program_open(&k->program, CETTA_CHECK_KERNEL_LEAN, engine, &lean_inference))
-        return lean_fail(k, LEAN_FAULT, "inference program");
     return k->status == LEAN_ACCEPT;
 }
 
@@ -267,7 +269,7 @@ void lean_begin(LeanKernel *k, LeanTerm parameters) {
  * graph under the very same parameter vector. An explicit work limit,
  * a receipt or a change to the observer starts a new graph. */
 static bool can_follow(const LeanKernel *k, const LeanDecl *next) {
-    return k->retain_history && k->document && k->group_products && !k->program.terms &&
+    return k->retain_history && k->document && k->group_products &&
         !k->retain_equations && !k->trace &&
         !k->graph.replay && !k->status && !k->doubt && !k->skipped_literals &&
         (next->kind == LD_DEF || next->kind == LD_THM || next->kind == LD_AXIOM || next->kind == LD_OPAQUE);
@@ -286,7 +288,7 @@ static bool admissible_prefix(const LeanKernel *k, const LeanGraph *g, LeanTerm 
     const LeanPositiveHistory *h = g->history;
     return h && h->reusable && h->owner == k && h->terms == k->terms &&
         h->collection == k->terms->collections && h->version == k->version &&
-        h->engine == k->engine && h->policy == k->policy && h->parameters == params &&
+        h->policy == k->policy && h->parameters == params &&
         h->declarations && h->declarations <= k->count && h->checked &&
         h->checked <= k->checked &&
         same_member(h, &k->decls[h->declarations-1]) &&
@@ -364,7 +366,7 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
     }
     if (!retain && switched) reset_graph(k, next->params);
     else if (!retain && next->kind == LD_FAMILY && !k->status && !k->doubt && !k->skipped_literals &&
-             k->retain_history && k->document && k->group_products && !k->program.terms &&
+             k->retain_history && k->document && k->group_products &&
              !k->retain_equations && !k->trace && !k->graph.replay) {
         /* Save the current reusable graph into paused before checking the inductive block. */
         if (admissible_prefix(k, g, k->parameters)) {
@@ -388,7 +390,6 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
         h->owner = k;
         h->terms = k->terms;
         h->version = k->version;
-        h->engine = k->engine;
         h->policy = k->policy;
         h->parameters = next->params;
         h->collection = k->terms->collections;
@@ -435,7 +436,8 @@ static void clear_decl_cache(LeanKernel *k) {
 void lean_release_scratch(LeanKernel *k) {
     if (k->decl_cache) clear_decl_cache(k);
     lean_end_evaluation(k);
-    TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions};
+    TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions,
+                            &k->extents};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         free(tables[i]->slots);
         *tables[i] = (TcTermMemo){0};
@@ -454,14 +456,12 @@ void lean_destroy(LeanKernel *k) {
     free(k->decl_cache); k->decl_cache = NULL;
     free(k->inst_rows); k->inst_rows = NULL;
     lean_release_scratch(k);
-    cetta_proof_program_close(&k->program);
     tc_binder_free(k->binder);
     if (k->terms && !k->borrowed_terms) tc_terms_free(k->terms);
 }
 
 bool lean_install(LeanKernel *k, const LeanDecl *decl) {
-    if (!decl->name || decl->name == k->anonymous || lean_find(k, decl->name))
-        return lean_fail(k, LEAN_REFUSE, "duplicate or anonymous declaration");
+    if (!decl->name || lean_find(k, decl->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     lean_end_evaluation(k);
     if (!lean_reserve(k, (void **)&k->decls, &k->capacity, k->count + 1, sizeof(*decl)))
         return false;

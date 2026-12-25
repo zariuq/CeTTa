@@ -1104,7 +1104,12 @@ static bool path_query_term_key(const TermUniverse *universe, const Atom *elemen
     return true;
 }
 
-typedef struct { Atom *term; CettaExprIndex child; } PathQueryFrame;
+typedef struct {
+    Atom *term;
+    CettaExprIndex child;
+    size_t passed;
+    uint64_t begun;
+} PathQueryFrame;
 
 static bool path_term_holds_term(const Atom *term) {
     for (CettaExprIndex index = 0u; index < term->expr.len; index++) {
@@ -1408,7 +1413,9 @@ static inline bool path_offer_too_broad(const Space *space, CettaCount count) {
  * index, built when `build` asks: headed for a pattern a symbol heads,
  * unheaded for any other.  Past a ground term come the values inside it.
  * Prefix-selective patterns keep their existing access path. Explicit frames
- * make the coordinate search independent of the C call stack. */
+ * make the coordinate search independent of the C call stack.  A term walked
+ * after a variable without passing a coordinate holds none, wherever the
+ * pattern shares it. */
 static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t passed,
                                           uint64_t *key, bool build, bool *chosen) {
     *chosen = false;
@@ -1427,7 +1434,8 @@ static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t 
     PathQueryFrame local[16];
     PathQueryFrame *frames = local;
     size_t depth = 1u, capacity = 16u;
-    frames[0] = (PathQueryFrame){.term = pattern};
+    frames[0] = (PathQueryFrame){.term = pattern, .passed = SIZE_MAX};
+    AtomPairMemory without = {0};
     bool unbound = false;
     CettaSpacePathKeyKind kind = CETTA_SPACE_PATH_SYMBOL_KEY;
     CettaExprIndex local_head_path[16];
@@ -1439,6 +1447,10 @@ static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t 
     while (depth != 0u) {
         PathQueryFrame *frame = &frames[depth - 1u];
         if (frame->child == frame->term->expr.len) {
+            if (frame->passed == passed)
+                atom_pair_memory_finish(&without,
+                                        atom_pair(frame->term, frame->term),
+                                        frame->begun);
             depth--;
             if (depth != 0u)
                 frames[depth - 1u].child++;
@@ -1490,7 +1502,8 @@ static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t 
                 continue;
             }
         }
-        if (child && child->kind == ATOM_EXPR) {
+        if (child && child->kind == ATOM_EXPR &&
+            !atom_pair_memory_knows(&without, atom_pair(child, child))) {
             if (depth == capacity) {
                 if (capacity > SIZE_MAX / sizeof(*frames) / 2u)
                     cetta_oom(SIZE_MAX);
@@ -1501,7 +1514,9 @@ static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t 
                     free(frames);
                 frames = next;
             }
-            frames[depth++] = (PathQueryFrame){.term = child};
+            frames[depth++] = (PathQueryFrame){
+                .term = child, .passed = unbound ? passed : SIZE_MAX,
+                .begun = atom_pair_memory_begin(&without, child->expr.len)};
         } else {
             frame->child++;
         }
@@ -1579,6 +1594,7 @@ static CettaSpacePathIndex *path_coordinate(Space *space, Atom *pattern, size_t 
         free(frames);
     if (head_path != local_head_path)
         free(head_path);
+    atom_pair_memory_end(&without);
     return index;
 }
 
@@ -3425,7 +3441,7 @@ bool space_head_index_open(Space *space, const Atom *pattern,
 bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
                                CettaSpaceHeadCursor *cursor) {
     memset(cursor, 0, sizeof(*cursor));
-    if (head == SYMBOL_ID_NONE || length < 2u || length > UINT32_MAX)
+    if (head == SYMBOL_ID_NONE || length == 0u || length > UINT32_MAX)
         return false;
     SPACE_MAINTAIN(maintenance, space);
     space_dense_settle_for_head(space, head, length);

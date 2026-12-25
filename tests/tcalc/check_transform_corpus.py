@@ -4,7 +4,6 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import csv
 from dataclasses import asdict, dataclass
 import json
@@ -13,8 +12,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from threading import Lock
-import time
 
 from direct_cases import CASES, GAPS, REFUSALS, TYPED_ENTRIES, Case, composed_numeral
 
@@ -246,9 +243,11 @@ def check_case(options, program, reading, declarations, index, selected):
         refuse_changed(f"{reader} {proof} (conclusion {selected.changed}))", f"{verdict} invalid")
         forged = re.sub(r"\) \d+ \(fresh ", ") 999999 (fresh ", proof, count=1)
         root = nodes[-1] if shared else ()
-        later = [i for i, parent in enumerate(root[4]) if i and parent != "1"] if shared else []
+        said = [node[1][:-1] for node in nodes] if shared else []
+        later = [i for i, parent in enumerate(root[4]) if i and said[int(parent) - 1] != said[0]] if shared else []
         if later:
-            # Keep the conclusion, rule and arity. Cite a different, earlier proof.
+            # Keep the conclusion, rule and arity. Cite an earlier proof of something else: a proof of the same
+            # statement under fewer assumptions would do.
             parents = (*root[4][:later[0]], "1", *root[4][later[0] + 1:])
             wrong = (*root[:4], parents, *root[5:])
             forged = display(("derivation", terms, *nodes[:-1], wrong))
@@ -362,10 +361,12 @@ def classify(reading):
             reading.detail = f"expected {reason} at {detail}, got {reading.result} {reading.detail}"
             reading.result = "control-error"
     if source in GAPS:
-        layer, reason, detail, explanation = GAPS[source]
-        if reading.result == "lowering" and reading.detail == f'(lowering (gslt:refused "{reason}" {detail}))':
-            reading.result = layer + "-gap"
+        result, reason, explanation = GAPS[source]
+        if reading.result == result and reason in reading.detail:
+            reading.result += "-gap"
             reading.detail = f"{explanation}. {reading.detail}"
+        elif reading.result != result:
+            print(f"{source}: the gap in direct_cases.py is closed", file=sys.stderr)
     return reading
 
 
@@ -430,167 +431,6 @@ def check_module(options, entry):
     return [classify(reading) for reading in results]
 
 
-# Suites that HE cannot run, and why.
-PETTA_ONLY = dict.fromkeys(
-    ("modules_cek", "modules_choice_point", "modules_dispatch", "modules_logic", "modules_profile", "modules_resolve"),
-    f"its programs import {CONTROL}")
-# Suites that HE runs without some parts: the arguments that leave them out, and why.
-IN_PART = {"outside_oracles": (["--only", "^(?!CallByValue$|ErlangMatch$)"],
-                               f"without CallByValue and ErlangMatch, which import {CONTROL}")}
-
-# Checks that another test or a build target runs.
-ELSEWHERE = {
-    "argument_partitions": "check_collection_replacement.py", "family_observers": "check_ind_maps.py",
-    "family_rewriting": "../../Makefile",
-    "formation_alternatives": "check_sort_parameters.py", "formation_profiles": "check_logical_framework.py",
-    "judgment_collections": "check_computed_judgments.py",
-    "judgments_with_proofs": "../../native/tcalc/build.mk", "lean_mmb": "../lean/check_authored.py",
-    "micromath_history": "../../native/tcalc/build.mk", "module_inventory": "check_transform_corpus.py",
-    "nested_observatory": "../../Makefile", "path_lifting": "check_guarded_images.py",
-    "random_growth": "../../Makefile", "random_questions": "../../native/tcalc/build.mk",
-    "reading_images": "check_guarded_images.py", "relation_scopes": "../../native/tcalc/build.mk",
-    "schema_transport": "check_sort_parameters.py", "scope_replay": "higher_order/run.sh",
-    "signature_transfers": "check_presented_diagrams.py", "sort_formers": "check_argument_maps.py",
-    "transform_corpus": "../../native/tcalc/build.mk", "unknown_rests": "../../native/tcalc/build.mk",
-}
-
-
-def authored_commands(options, oslf):
-    """Yield the exact invocation and whether it shares the Lean build directory."""
-    source = options.gslt_source
-    modules = source / "module"
-    scripts = {
-        "contextual_gslt": [oslf], "declared_equations": [oslf], "endpoint_sorts": [oslf], "behavior": [oslf],
-        "modal": [oslf],
-        "freshness_premises": [oslf], "local_premises": [oslf], "premise_contexts": [oslf],
-        "premised_gslt": [oslf], "quantified_premises": [oslf], "relation_steps": [oslf],
-        "indexed_folds": [source], "sort_parameters": [source], "imported_families": [source],
-        "judgment_notation": [source], "dependent_collections": [source / "examples/DependentCollections.module"],
-        "s7_stage_transport": [source / "examples/DependentCollections.module"],
-        "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
-        "core_collections": [oslf],
-        "micromath_gslt": [modules / "MicromathKernel.module"],
-        "opentheory_gslt": [modules / "OpenTheory.module"],
-        "opentheory_controls": [modules / "OpenTheory.module"],
-        "lean_gslt": [modules / "LeanLogicFixtures.module"],
-        "typed_calls": [modules.parent / "examples/CheckedCalls.module"],
-        "micromath_stock": [modules / "MicromathKernel.module"],
-        "profile_replies": [modules],
-        "judgment_stages": [modules],
-    }
-    for name in ("compiler_layers", "application_scopes", "indexed_alternatives", "rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
-                 "authored_judgments", "computed_judgments", "judgment_instances", "literal_carriers",
-                 "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
-                 "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "every_proof",
-                 "growth_probes", "family_permissions", "two_visits", "family_modules", "family_extensions", "refusal_repairs",
-                 "growth_behavior_boundary", "diagram_separation", "ind_maps", "presented_diagrams",
-                 "parameter_transport",
-                 "event_maps", "modal_maps", "modal_transport_differential", "argument_maps",
-                 "shared_derivations", "apart_images", "theory_maps", "derivation_transport",
-                 "computed_transport", "proof_graph", "equation_images", "directed_images",
-                 "conditional_images", "guarded_images", "logical_framework",
-                 "scoped_copies", "peer_review", "ordered_schedules", "scheduled_joins",
-                 "firing_support", "query_routes", "provider_images", "indexed_providers",
-                 "indexed_transitions", "routed_audit", "context_permissions",
-                 "non_table_providers", "grouped_dispatch",
-                 "proof_schedules", "placements", "silent_schedules",
-                 "layer_laws", "family_laws", "outside_oracles", "rule_names", "name_readings"):
-        scripts[name] = []
-    extras = {name: ["--gslt-source", source]
-              for name in ("indexed_formation", "judgment_computation", "freshness_premises", "theory_maps",
-                           "declared_equations")}
-    extras["modal_transport_differential"] = ["--gslt-source", source, "--jobs", str(options.jobs)]
-    for name in ("layer_laws", "family_laws"):
-        extras[name] = ["--jobs", str(options.jobs)]
-    extras["outside_oracles"] = ["--artifacts-dir", oslf.parent, "--jobs", str(options.jobs)]
-    if options.without_history:
-        extras["two_visits"] = ["--without-history"]
-    extras["logical_framework"] = ["--lean-root", oslf.parent.parent]
-    for name in ("ordered_schedules", "scheduled_joins", "firing_support"):
-        extras[name] = ["--lean-source", oslf.parent.parent / "Mettapedia/GSLT/Compilation/Correctness"]
-    extras["premised_gslt"] = ["--metta-core", modules / "MeTTaCore.module"]
-    if options.history_client is not None:
-        extras["micromath_stock"] = ["--client", options.history_client.resolve(strict=True)]
-    if options.require_complete:
-        scripts["calculator"] = []
-        extras["calculator"] = ["--jobs", str(options.jobs)]
-        extras["modal_transport_differential"].append("--full")
-        extras["layer_laws"].append("--strict-xfail")
-        extras["family_laws"].append("--strict-xfail")
-        extras["outside_oracles"] += ["--mutations", "--full"]
-        extras["sort_parameters"] = ["--require-complete"]
-        extras["s7_stage_transport"] = ["--lean-root", oslf.parent.parent]
-        extras["collection_replacement"] = ["--full"]
-        for name in ("opentheory_gslt", "opentheory_controls", "lean_gslt", "micromath_stock"):
-            extras.setdefault(name, []).append("--require-complete")
-    work = options.work / "authored"
-    for name, inputs in scripts.items():
-        extra = extras.get(name, [])
-        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta,
-               *inputs, work / name, *extra]
-        shared = "--lean-root" in extra or name == "sort_parameters"
-        yield name, cmd, shared
-    # The compile route by demand and the evaluation strategies have shell
-    # suites, which start from the root of the checkout.
-    for script in sorted(FIXTURES.glob("modules/**/run.sh")):
-        name = "_".join(script.relative_to(FIXTURES).parts[:-1])
-        yield name, ["env", "-C", FIXTURES.parents[1], "sh", script, options.cetta, work / name], False
-
-
-def check_registered(names):
-    """Every check in this directory has a caller. A new one fails here until it does."""
-    present = {path.stem.removeprefix("check_") for path in FIXTURES.glob("check_*.py")}
-    assert present == names | set(ELSEWHERE), sorted(present ^ (names | set(ELSEWHERE)))
-    for name, caller in ELSEWHERE.items():
-        assert f"check_{name}" in (FIXTURES / caller).read_text(), (name, caller)
-
-
-def authored_checks(options, oslf):
-    """Run the independent examples on their own declared inputs and observations."""
-    work = options.work / "authored"
-    work.mkdir(exist_ok=True)
-    scripts = list(authored_commands(options, oslf))
-    # The reference calculator runs only in the complete mode.
-    check_registered({"calculator", *(name for name, cmd, _ in scripts if cmd[0] == sys.executable)})
-    # Each suite owns its directory and log. Keep clients of the same
-    # Lean build tree serial. The ledger names every suite from the start.
-    lean, writing = Lock(), Lock()
-    he = options.language == "he"
-    rows = {name: [name, "", "", "", "not finished"] for name, _, _ in scripts}
-    limit = [] if options.suite_timeout is None else ["timeout", "-k", "5", str(options.suite_timeout)]
-
-    def write_ledger():
-        with writing, (work / "verdicts.tsv").open("w", newline="") as ledger:
-            record = csv.writer(ledger, delimiter="\t", lineterminator="\n")
-            record.writerow(("suite", "exit_code", "seconds", "calls_in_he", "note"))
-            record.writerows(rows.values())
-
-    def run_suite(suite):
-        name, cmd, shared = suite
-        if he and name in PETTA_ONLY:
-            rows[name][4] = "not run in HE: " + PETTA_ONLY[name]
-            return write_ledger()
-        extra, part = IN_PART.get(name, ([], "")) if he else ([], "")
-        calls = work / f"{name}.calls"
-        calls.write_text("")
-        with lean if shared else nullcontext(), (work / f"{name}.log").open("w") as log:
-            began = time.monotonic()
-            code = subprocess.run([*limit, *cmd, *extra], stdout=log, stderr=subprocess.STDOUT,
-                                  env={**os.environ, "HE_CALLS": str(calls)}).returncode
-        asked = len(calls.read_text().splitlines()) if he else ""
-        note = (f"stopped after {options.suite_timeout:g} s" if limit and code in (124, 137) else
-                "failed" if code else "asks nothing in HE" if asked == 0 else part)
-        rows[name][1:] = [code, round(time.monotonic() - began), asked, note]
-        write_ledger()
-
-    write_ledger()
-    with ThreadPoolExecutor(options.suite_jobs) as pool:
-        list(pool.map(run_suite, scripts))
-    missing = [f"{name}: {note}" for name, code, _, _, note in rows.values() if code != 0]
-    print(f"Authored suites {len(rows) - len(missing)}/{len(rows)}", *missing, sep="\n")
-    return all(code == 0 or he and name in PETTA_ONLY for name, code, *_ in rows.values())
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -598,21 +438,13 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--library", type=Path, action="append", default=[])
     parser.add_argument("--only", help="regular expression on the source path")
-    parser.add_argument("--authored", action="store_true", help="also run the direct source and proof suites")
-    parser.add_argument("--history-client", type=Path, help="use this set history client for stock replay")
     parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--without-history", action="store_true", help="run worker checks without history recording")
-    parser.add_argument("--suite-jobs", type=int, default=1,
-                        help="independent authored suites to run concurrently (default 1)")
     parser.add_argument("--timeout", type=float)
-    parser.add_argument("--suite-timeout", type=float, help="stop an authored suite after so many seconds")
     parser.add_argument("--language", choices=("petta", "he"), default="petta",
                         help="the dialect that runs the programs (default petta)")
     parser.add_argument("--budget", type=int, default=20000000, help="work allowance per Transform query")
     options = parser.parse_args()
-    if options.suite_jobs < 1:
-        parser.error("--suite-jobs must be positive")
     options.cetta = options.cetta.resolve(strict=True)
     if options.language == "he":
         os.environ["CETTA_ENGINE"], options.cetta = str(options.cetta), FIXTURES / "he_engine.py"
@@ -622,17 +454,13 @@ def main():
     options.work.mkdir(exist_ok=True, parents=True)
     os.environ["HE_CALLS"] = str(options.work / "corpus.calls")
     libraries = [path.resolve(strict=True) for path in options.library]
-    if options.authored:
-        oslf = next((p for p in libraries if (p / "RegexCore.module").is_file()), None)
-        if not oslf:
-            parser.error("--authored needs the OSLF language directory among the --library arguments")
     options.library = directories([root / "module", root / "examples", *libraries])
     files = [(f"{label}/{path.relative_to(folder)}", path)
              for label, folder in (("module", root / "module"), ("fixtures", FIXTURES))
              for path in sorted(folder.rglob("*.module"))]
     if options.only:
         files = [entry for entry in files if re.search(options.only, entry[0])]
-    if not files and not options.authored:
+    if not files:
         parser.error("no modules selected")
     counts = Counter()
     totals = Counter()
@@ -663,8 +491,6 @@ def main():
     if options.require_complete and not options.only:
         subprocess.run([sys.executable, "-B", FIXTURES / "check_module_inventory.py",
                         options.cetta, root, options.work], check=True)
-    if options.authored and not authored_checks(options, oslf):
-        failed = True
     return int(failed)
 
 

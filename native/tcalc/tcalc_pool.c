@@ -1,4 +1,5 @@
 #include "tcalc_pool.h"
+#include "tcalc_digits.h"
 #include "tcalc_records.h"
 #include "tcalc_term_memo.h"
 
@@ -7,6 +8,8 @@
 
 size_t tc_terms_live(const TcTerms *t) { return t->live; }
 size_t tc_terms_extent(const TcTerms *t) { return t->nodes; }
+size_t tc_terms_size(const TcTerms *t) { return t->live * sizeof *t->node + t->items * sizeof *t->item + t->bytes; }
+uint64_t tc_terms_collections(const TcTerms *t) { return t->collections; }
 
 /* Each group is built during a single enumeration. A child either
  * refers to a permanently retained handle or to an earlier expression
@@ -120,14 +123,17 @@ static bool mark(TcRetainer *r, TcTerm id) {
 }
 
 /* Finish each root immediately. For roots in dependency order the
- * stack rarely contains more than the current expression. */
+ * stack rarely contains more than the current expression. A number
+ * does not need its half, which can be made again. */
 bool tc_retain_term(TcRetainer *r, TcTerm root) {
     if (!mark(r, root)) return false;
     const TcTerms *t = r->terms;
     while (r->pending) {
         const TcNode *node = t->node + r->stack[--r->pending];
-        for (uint32_t i = 0; i < node->length; ++i)
-            if (!mark(r, t->item[node->start + i])) return false;
+        for (uint32_t i = 0; i < node->length; ++i) {
+            uint32_t item = t->item[node->start + i];
+            if (item < TC_HALF && !mark(r, item)) return false;
+        }
     }
     return true;
 }
@@ -157,7 +163,7 @@ static uint32_t store_root(TcRetainer *r, TcTerm term) {
         uint32_t value = term;
         if (!marked(r, term)) {
             const TcNode *node = t->node + term;
-            if (node->kind != TC_EXPRESSION || !node->length ||
+            if (node->kind != TC_EXPRESSION || !node->length || tc_is_number(t, term) ||
                 node->length > STORED_WIDTH || group->used >= STORED_NODE) {
                 if (!tc_retain_term(r, term)) return 0;
             } else {
@@ -323,6 +329,9 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
     /* A reused low id can contain a child above the current pin boundary. */
     for (size_t i = 1; i < pinned; ++i)
         if (t->node[i].kind != TC_RECYCLED_NODE && !tc_retain_term(&r, (TcTerm)i)) goto done;
+    TcTerm digit[3];
+    for (int i = 0; tc_digits_constructors(t, digit) && i < 3; ++i)
+        if (!tc_retain_term(&r, digit[i])) goto done;
     if (!enumerate(&r, context)) goto done;
     if (r.group && r.group->room > r.group->used && r.group->used) {
         uint32_t *smaller = realloc(r.group->words, r.group->used * sizeof *smaller);
@@ -396,7 +405,7 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         TcTerm id = (TcTerm)entry;
         if (!id || !marked(&r, id)) continue;
         const TcNode *node = t->node + id;
-        TcTerm anchor = node->kind == TC_EXPRESSION ?
+        TcTerm anchor = node->kind == TC_EXPRESSION && !tc_is_number(t, id) ?
             tc_parent_anchor(t, items + node->start, node->length) : 0;
         if (anchor && !(TcTerm)t->node[anchor].value) {
             TcTerm label = tc_expression_label(t->node[anchor].value);
@@ -409,6 +418,9 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         }
     }
     t->indexed = indexed;
+    /* The names that a term was written with go with it. */
+    for (size_t i = 1; i < t->nodes && i < t->spelling_cap; ++i)
+        if (i >= extent || t->node[i].kind == TC_RECYCLED_NODE) t->spelling[i] = 0;
     if (!append) {
         free(t->item);
         free(t->byte);
@@ -430,6 +442,7 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
     t->walk = 0;
     /* Retained projections must observe recycling even with counters off. */
     ++t->collections;
+    if (t->digits) tc_digits_collected(t);
     if (t->measure) t->copied_bytes += (ni * sizeof *items + nb) * (append ? 2 : 1);
     if (prefix) {
         free(prefix->bits);

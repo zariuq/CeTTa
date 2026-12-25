@@ -286,7 +286,6 @@ void cetta_library_he_run_end(CettaHEModuleRunScope *scope) {
 /* Authored and native imports share one mask. Validate their union on startup. */
 enum {
     CETTA_LIBRARY_SYSTEM = 1u << 0,
-    CETTA_LIBRARY_FS = 1u << 1,
     CETTA_LIBRARY_STR = 1u << 2,
     CETTA_LIBRARY_LTS = 1u << 3,
     CETTA_LIBRARY_MORK = 1u << 4,
@@ -831,6 +830,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
             strcmp(linked_env, "false") != 0 &&
             strcmp(linked_env, "off") != 0;
     }
+    ctx->cmdline_args = NULL;
     ctx->cmdline_arg_len = 0;
     ctx->loaded_modules = NULL;
     ctx->loaded_module_len = ctx->loaded_module_cap = 0u;
@@ -2263,7 +2263,7 @@ static bool library_root_has_lib_dir(const char *root) {
            stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static bool library_resolve_exec_path(const char *argv0, char resolved[PATH_MAX]) {
+bool cetta_library_resolve_exec_path(const char *argv0, char *resolved) {
     const char *search = getenv("PATH");
     if (strchr(argv0, '/') || !search)
         return realpath(argv0, resolved) != NULL;
@@ -2297,7 +2297,7 @@ bool cetta_library_root_for_exec_path(const char *argv0,
     if (!output || output_size == 0u)
         return false;
     output[0] = '\0';
-    if (!argv0 || !*argv0 || !library_resolve_exec_path(argv0, resolved))
+    if (!argv0 || !*argv0 || !cetta_library_resolve_exec_path(argv0, resolved))
         return false;
     slash = strrchr(resolved, '/');
     if (!slash)
@@ -2492,10 +2492,9 @@ void cetta_library_context_set_cli_args(CettaLibraryContext *ctx, int argc,
     ctx->cmdline_arg_len = 0;
     if (!argv || argc <= 0) return;
     if (arg_start < 0) arg_start = 0;
-    for (int i = arg_start; i < argc &&
-                          ctx->cmdline_arg_len < CETTA_MAX_CMDLINE_ARGS; i++) {
-        ctx->cmdline_args[ctx->cmdline_arg_len++] = argv[i];
-    }
+    if (arg_start >= argc) return;
+    ctx->cmdline_args = argv + arg_start;
+    ctx->cmdline_arg_len = (uint32_t)(argc - arg_start);
 }
 
 static const char *library_entry_directory(const CettaLibraryContext *ctx) {
@@ -3504,7 +3503,8 @@ static pid_t library_spawn_captured(const char *name, char *argv[],
         return -1;
     }
     pid_t pid = cetta_proc_spawn_child(program, argv, env, cwd, -1,
-                                 output[1], output[1], report[1]);
+                                 output[1], output[1], report[1],
+                                 CETTA_PROC_SAME_GROUP);
     free(env);
     close(output[1]);
     close(report[1]);
@@ -5437,6 +5437,11 @@ static bool system_zero_arg_ok(Atom **args, uint32_t nargs) {
                           args[0]->expr.len == 0);
 }
 
+/* A symbol has a name, so an empty argument is a string. */
+static Atom *system_cli_text(Arena *a, const char *text) {
+    return *text ? atom_symbol(a, text) : atom_string(a, "");
+}
+
 static Atom *system_cli_args(const CettaLibraryContext *ctx, Arena *a, Atom *head,
                              Atom **args, uint32_t nargs) {
     if (!system_zero_arg_ok(args, nargs)) {
@@ -5447,9 +5452,7 @@ static Atom *system_cli_args(const CettaLibraryContext *ctx, Arena *a, Atom *hea
                                   (ctx && ctx->cmdline_arg_len ? ctx->cmdline_arg_len : 1));
     uint32_t nitems = ctx ? ctx->cmdline_arg_len : 0;
     for (uint32_t i = 0; i < nitems; i++) {
-        items[i] = ctx->cmdline_args[i][0]
-            ? atom_symbol(a, ctx->cmdline_args[i])
-            : atom_string(a, "");
+        items[i] = system_cli_text(a, ctx->cmdline_args[i]);
     }
     return atom_expr(a, items, nitems);
 }
@@ -5469,7 +5472,7 @@ static Atom *system_cli_arg(const CettaLibraryContext *ctx, Arena *a, Atom *head
         return ctx && ctx->session.language_id == CETTA_LANGUAGE_PETTA
             ? atom_petta_no_result(a) : atom_empty(a);
     }
-    return atom_symbol(a, ctx->cmdline_args[index]);
+    return system_cli_text(a, ctx->cmdline_args[index]);
 }
 
 static Atom *system_cli_arg_count(const CettaLibraryContext *ctx, Arena *a, Atom *head,
@@ -16677,8 +16680,10 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
         cetta_tar_call(ctx, a, head, args, nargs, out)) return true;
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_YAML) &&
         cetta_yaml_call(ctx, a, head, args, nargs, out)) return true;
-    if (ctx && (ctx->active_mask & CETTA_LIBRARY_FS) &&
-        cetta_fs_call(ctx, a, head, args, nargs, out)) return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_FS)) {
+        if (cetta_fs_call(ctx, a, head, args, nargs, out)) return true;
+        if (cetta_eval_fs_with_open_read(ctx, space, a, head, args, nargs, out)) return true;
+    }
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_HOST_IO) &&
         cetta_host_io_call(ctx, a, head, args, nargs, out)) return true;
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_CHROMA) &&

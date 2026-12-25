@@ -1,0 +1,10 @@
+; The judgment "applied" is about a function of functions. The steps of all inferences are checked.
+(native-binder lam)
+(telescope "z" (result "N"))
+(telescope "s" (Pi "N" (n. (result "N"))))
+(object-signature)
+(mode at (in 0) (out 1) (sorts "N" "N"))
+(mode applied (in 0) (out 1) (sorts (Arrow (Arrow "N" "N") "N") "N"))
+(infer Next (($m "N")) --- (at $m ("s" $m)))
+(infer Applied (($g (Arrow (Arrow "N" "N") "N"))) --- (applied $g (@apply $g (x. ("s" x)))))
+(derive applied (f. (@apply f ("z"))))

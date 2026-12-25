@@ -351,6 +351,63 @@ static void test_outputs_survive_drop(void) {
     free(b);
 }
 
+/* A delivered or labelled theorem stays what it was after its number is dropped,
+ * whatever is made and collected afterwards: |- x_i = x_i for each of many i,
+ * handed over and dropped, against the same theorem made anew at the end. */
+static void check_outputs_after_drop(bool label, uint64_t budget) {
+    enum { COUNT = 30000 };
+    Asm a;
+    asm_init(&a, 0, HOL_AXIOMS_OPEN);
+    uint64_t yA = TYVAR(&a, NAME(&a, "A")), first = a.n;
+    for (int i = 0; i < COUNT; i++) {
+        char text[32];
+        snprintf(text, sizeof text, "x%d", i);
+        NAME(&a, text);
+    }
+    for (int i = 0; i < COUNT; i++) {
+        uint64_t x = T2(&a, HOLR_VAR, first + (uint64_t)i, yA), r = H1(&a, HOLR_REFL, x);
+        REC1(&a, label ? HOLR_LABEL : HOLR_EMIT, r);
+        if (label) uv(&a, first + (uint64_t)i);
+        REC1(&a, HOLR_DROP_THM, r);
+        REC1(&a, HOLR_DROP_TERM, x);
+    }
+    uint64_t anew = a.h;
+    for (int i = 0; i < COUNT; i++) H1(&a, HOLR_REFL, T2(&a, HOLR_VAR, first + (uint64_t)i, yA));
+    size_t n;
+    uint8_t *b = asm_finish(&a, &n);
+    HolKernel *k = hol_kernel_new(NULL);
+    HolReplay *r = hol_replay_new(k, NULL, HOL_AXIOMS_OPEN);
+    hol_replay_feed(r, b, n, true);
+    HolReplayState st;
+    do {
+        st = hol_replay_resume(r, budget);
+        if (budget) hol_gc(k);
+    } while (st == HOL_REPLAY_RUNNING);
+    CHECK(st == HOL_REPLAY_ACCEPTED);
+    unsigned other = 0;
+    for (int i = 0; i < COUNT; i++) {
+        HolRef got, want;
+        uint64_t ord;
+        bool same = false;
+        HolStatus have = label ? hol_replay_label_thm(r, (size_t)i, &got) : hol_replay_next(r, &got, &ord);
+        if (have != HOL_OK || hol_replay_thm(r, anew + (uint64_t)i, &want) != HOL_OK ||
+            hol_thm_same_payload(k, got, want, &same) != HOL_OK || !same)
+            other++;
+    }
+    CHECK(other == 0);
+    hol_replay_free(r);
+    hol_kernel_free(k);
+    free(b);
+}
+
+static void test_outputs_stay_what_they_were(void) {
+    SECTION("outputs stay what they were");
+    for (int label = 0; label < 2; label++) {
+        check_outputs_after_drop(label, 0);
+        check_outputs_after_drop(label, 997);
+    }
+}
+
 static void test_truncation_and_prefixes(void) {
     SECTION("truncation");
     unsigned bad = 0;
@@ -1543,6 +1600,7 @@ int main(void) {
     test_reference();
     test_requested_theorem();
     test_outputs_survive_drop();
+    test_outputs_stay_what_they_were();
     test_truncation_and_prefixes();
     test_bit_flips();
     test_garbage();

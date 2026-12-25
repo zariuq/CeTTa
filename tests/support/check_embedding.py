@@ -163,7 +163,7 @@ def main():
         if profile_mode:
             command+=['--profile',profile_mode]
         result=subprocess.run(command+['-e',source],cwd=ROOT,text=True,capture_output=True,timeout=180)
-        lines=result.stdout.splitlines()[-len(cases):]
+        lines=result.stdout.splitlines()[1:]
         truth='true' if language.startswith('petta') else '[True]'
         bad=[(i,line,cases[i]) for i,line in enumerate(lines) if line!=truth]
         if result.returncode or lines!=[truth]*len(cases):

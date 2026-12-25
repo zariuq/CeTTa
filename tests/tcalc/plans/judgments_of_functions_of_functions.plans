@@ -1,0 +1,3 @@
+(inference Next (sorts checked))
+(inference Applied (sorts checked))
+(query applied (sorts checked))

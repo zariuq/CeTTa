@@ -1,0 +1,12 @@
+; A text can be a term of several sorts. Where it stands decides at which sort a rewrite goes.
+(budget 20000) (step one) (native-binder lam) (object-signature (String "T") (String "U"))
+(result-sort "T" "Sort") (result-sort "U" "Sort")
+(telescope "Prod" (Pi "Sort" (A. (Pi "Sort" (B. (result "Sort"))))))
+(telescope "pair" (Pi "Sort" (A. (Pi "Sort" (B. (Pi A (x. (Pi B (y. (result ("Prod" A B)))))))))))
+(telescope "tag" (Pi "Sort" (A. (result A))))
+; A constant with the name of the text is another term.
+(result-sort "V" "Sort") (result-sort "x" "V")
+(context "box" 0) (context "pair" 2) (context "pair" 3)
+(rewrite "Tag" (at $A "x" ~> ("tag" $A)))
+("box" ("pair" ("T") ("U") "x" "x"))
+("box" ("x"))

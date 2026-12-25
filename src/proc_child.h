@@ -97,10 +97,13 @@ static inline void cetta_proc_child_die_with_parent(pid_t parent, int report) {
 #endif
 }
 
-/* `new_group` 1 puts the child in a process group of its own, so its owner
- * can signal the whole tree; 2 makes it lead a session of its own as well,
- * apart from the caller's terminal; 0 keeps it in the caller's group, where it
- * sees the caller's terminal signals, as a plain fork does. */
+enum { CETTA_PROC_SAME_GROUP = 0, CETTA_PROC_NEW_GROUP = 1, CETTA_PROC_NEW_SESSION = 2 };
+
+/* CETTA_PROC_NEW_GROUP puts the child in a process group of its own, so its
+ * owner can signal the whole tree; CETTA_PROC_NEW_SESSION makes it lead a
+ * session of its own as well, apart from the caller's terminal;
+ * CETTA_PROC_SAME_GROUP keeps it in the caller's group, where it sees the
+ * caller's terminal signals, as a plain fork does. */
 static inline _Noreturn void cetta_proc_child_exec_group_fds(const char *program,
         char *const argv[], char *const env[], const char *cwd,
         int in, int out, int err, int report, int new_group,
@@ -124,7 +127,7 @@ static inline _Noreturn void cetta_proc_child_exec_group_fds(const char *program
         if (moved < 0) cetta_proc_child_stop(report, CETTA_PROC_CHILD_FDS, errno);
         pass4 = moved;
     }
-    if (new_group == 2 ? setsid() < 0 : new_group && setpgid(0, 0))
+    if (new_group == CETTA_PROC_NEW_SESSION ? setsid() < 0 : new_group && setpgid(0, 0))
         cetta_proc_child_stop(report, CETTA_PROC_CHILD_GROUP, errno);
     struct sigaction standard = {.sa_handler = SIG_DFL};
     sigemptyset(&standard.sa_mask);
@@ -200,10 +203,11 @@ static inline bool cetta_proc_find_program(const char *name, char *out,
     }
 }
 
-/* Launch in the caller's process group. The caller owns all descriptors
- * and the child. An exec closes the close-on-exec report descriptor. */
+/* The caller owns all descriptors and the child. An exec closes the
+ * close-on-exec report descriptor. */
 static inline pid_t cetta_proc_spawn_child(const char *program, char *const argv[],
-        char *const env[], const char *cwd, int in, int out, int err, int report) {
+        char *const env[], const char *cwd, int in, int out, int err, int report,
+        int new_group) {
     sigset_t blocked, previous;
     sigfillset(&blocked);
     int rc = pthread_sigmask(SIG_SETMASK, &blocked, &previous);
@@ -211,7 +215,7 @@ static inline pid_t cetta_proc_spawn_child(const char *program, char *const argv
     pid_t pid = fork();
     if (pid == 0)
         cetta_proc_child_exec_group(program, argv, env, cwd ? cwd : ".",
-                                    in, out, err, report, 0);
+                                    in, out, err, report, new_group);
     pthread_sigmask(SIG_SETMASK, &previous, NULL);
     return pid;
 }

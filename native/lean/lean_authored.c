@@ -292,13 +292,15 @@ static bool name_record(Export *e, Atom *a) {
         !prior(e,field(v,"pre"), &e->names,&parent)) return false;
     TcTerm name;
     if (part) {
-        const char *s = string(field(v,"str"));
-        if (!s) return malformed(e);
-        name = CON("lean:str", parent, FORM(FORM(symbol(e,"Free"),text(e,"Text")),text(e,s)));
+        const Atom *s = field(v,"str");
+        if (!s || s->kind != ATOM_GROUNDED || s->ground.gkind != GV_STRING) return malformed(e);
+        name = CON("lean:str", parent, FORM(FORM(symbol(e,"Free"),text(e,"Text")),
+                                            tc_string(e->terms,s->ground.sval,atom_string_len(s))));
     } else {
-        uint64_t k;
-        if (!natural(field(v,"i"), &k)) return malformed(e);
-        name = CON("lean:num", parent, tc_integer(e->terms,(int64_t)k));
+        char small[24];
+        const char *digits = natural_digits(field(v,"i"),small);
+        if (!digits) return malformed(e);
+        name = CON("lean:num", parent, tc_number(e->terms,digits,strlen(digits)));
     }
     TcTerm code = name ? name_code(e,name) : 0;
     if (!code) return false;
@@ -1445,11 +1447,42 @@ static bool parameters(Export *e, Atom *record) {
     e->params.size = 0;
     for (size_t i = 0; i < levels->expr.len; ++i) {
         TcTerm n;
-        if (!prior(e,levels->expr.elems[i],&e->names,&n) || n == e->names.dense.data[0]) return malformed(e);
-        for (size_t j = 0; j < i; ++j) if (e->params.data[j] == n) return malformed(e);
+        if (!prior(e,levels->expr.elems[i],&e->names,&n)) return false;
+        for (size_t j = 0; j < i; ++j)
+            if (e->params.data[j] == n) return stop(e,"rejected","duplicate-level-parameter");
         if (!append(e,&e->params,n)) return false;
     }
     return true;
+}
+
+/* A name with one component. */
+static TcTerm short_name(Export *e, const char *s) {
+    return CON("lean:str",CON("lean:anonymous"),FORM(FORM(symbol(e,"Free"),text(e,"Text")),text(e,s)));
+}
+
+/* The level of the sort into which a recursor goes: u, or the first of u_1,
+ * u_2 and so on that the type does not have. */
+static TcTerm elimination_name(Export *e, const Terms *levels) {
+    char spelling[24] = "u";
+    for (size_t i = 1;; ++i) {
+        TcTerm name = short_name(e,spelling);
+        size_t j = 0;
+        while (j < levels->size && levels->data[j] != name) ++j;
+        if (j == levels->size) return name;
+        snprintf(spelling,sizeof spelling,"u_%zu",i);
+    }
+}
+
+/* The definition of the kernel has numbers for the level parameters, and
+ * Lean also compares their names. All records of a block have the LEVELS of
+ * its first type, and a recursor can have one more in front. */
+static bool same_levels(Export *e, const Terms *levels, bool recursor) {
+    size_t own = recursor && e->params.size == levels->size + 1;
+    bool same = e->params.size == levels->size + own;
+    for (size_t i = 0; same && i < levels->size; ++i) same = e->params.data[i + own] == levels->data[i];
+    TcTerm name = same && own ? elimination_name(e,levels) : 0;
+    if (same && own && !name) return fault(e);
+    return (same && (!own || e->params.data[0] == name)) || stop(e,"refused","level-parameters");
 }
 
 /* An inductive block is one publication. The input supplies two things:
@@ -1476,11 +1509,7 @@ static TcTerm flag_field(Export *e, Atom *record, const char *key) {
 
 static TcTerm code_field(Export *e, Atom *record, const char *field_name) {
     TcTerm x;
-    if (!prior(e,field(record,field_name),&e->names,&x) || x == e->names.dense.data[0]) {
-        malformed(e);
-        return 0;
-    }
-    return name_code(e,x);
+    return prior(e,field(record,field_name),&e->names,&x) ? name_code(e,x) : 0;
 }
 
 static TcTerm names_field(Export *e, Atom *record, const char *key) {
@@ -1521,9 +1550,10 @@ static TcTerm exported_record(Export *e, Atom *a, enum BlockPart kind) {
     if (kind == TYPE_FORMER && e->version->declares_features)
         fields_for = "name type levelParams isUnsafe all ctors numParams numIndices numNested "
                      "isRec isImpredicative hasLargeElim isK hasProjections hasEta";
-    if (!fields(e,a,fields_for) || !parameters(e,a)) return 0;
+    if (!fields(e,a,fields_for)) return 0;
     TcTerm safe = flag_field(e,a,"isUnsafe");
     if (safe != flag(e,false)) { stop(e,"refused","unsafe-block"); return 0; }
+    if (!parameters(e,a)) return 0;
     TcTerm key = code_field(e,a,"name"), u = count(e,e->params.size);
     Node *type = expression(e,field(a,"type"));
     if (!type || !key || !u) return 0;
@@ -1721,7 +1751,7 @@ static bool inductive(Export *e, Atom *a) {
     uint64_t params;
     if (!natural(field(ts->expr.elems[0],"numParams"),&params) || params > UINT32_MAX)
         return malformed(e);
-    Terms records = {0}, names = {0}, types = {0}, domains = {0}, ctors = {0};
+    Terms records = {0}, names = {0}, types = {0}, domains = {0}, ctors = {0}, levels = {0};
     /* A transitional 3.1 stream can select explicit features on its
      * first block only. All families in it must use one complete layout. */
     static const char *const features[] = {
@@ -1751,6 +1781,9 @@ static bool inductive(Export *e, Atom *a) {
         for (size_t i = 0; i < parts[j]->expr.len; ++i) {
             TcTerm ci = exported_record(e,parts[j]->expr.elems[i],(enum BlockPart)j);
             if (!ci || !append(e,&records,ci) || !append(e,&names,tc_item(e->terms,ci,1))) goto done;
+            for (size_t n = 0; !j && !i && n < e->params.size; ++n)
+                if (!append(e,&levels,e->params.data[n])) goto done;
+            if (!same_levels(e,&levels,j == RECURSOR)) goto done;
         }
     }
     if (!snapshot(e,&names,&b.world) || !expand(e,&b,&records,cs->expr.len) ||
@@ -1839,7 +1872,7 @@ done:
     if (!ok) e->permissions.size = start_features;
     free(records.data); free(names.data); free_expansion(&b);
     free(public_types.data); free(public_ctors.data);
-    free(types.data); free(domains.data); free(ctors.data);
+    free(types.data); free(domains.data); free(ctors.data); free(levels.data);
     return ok;
 }
 
@@ -1864,8 +1897,7 @@ static bool quotient(Export *e, Atom *record) {
     /* Check the export spelling before erasing the binder names.
      * The kernel signature below checks the arity and bound occurrences. */
     for (size_t i = 0; i < e->params.size; ++i) {
-        TcTerm spelling = FORM(FORM(symbol(e,"Free"),text(e,"Text")),text(e,i ? "v" : "u"));
-        if (e->params.data[i] != CON("lean:str",CON("lean:anonymous"),spelling))
+        if (e->params.data[i] != short_name(e,i ? "v" : "u"))
             return stop(e,"refused","quotient-signature");
     }
     if (!e->quotient) {
@@ -1949,8 +1981,7 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
                                 "name type levelParams value isUnsafe all";
     if (!fields(e,record,allowed)) return false;
     TcTerm name;
-    if (!prior(e,field(record,"name"),&e->names,&name) || name == e->names.dense.data[0])
-        return malformed(e);
+    if (!prior(e,field(record,"name"),&e->names,&name)) return false;
     TcTerm key = name_code(e,name);
     if (!ax) {
         Atom *all = array(field(record,"all"));
@@ -1977,10 +2008,9 @@ static bool declaration(Export *e, const char *kind, Atom *record) {
     }
     if (def) {
         Atom *hints = field(record,"hints");
-        uint64_t height;
+        uint64_t unused;
         if (!is(hints,"abbrev") && !is(hints,"opaque") &&
-            (!fields(e,hints,"regular") || !natural(field(hints,"regular"),&height) ||
-             height >= UINT32_MAX)) return malformed(e);
+            (!fields(e,hints,"regular") || !height(field(hints,"regular"),&unused))) return malformed(e);
     }
     if (ax || (opaque && field(record,"isUnsafe"))) {
         bool unsafe;
@@ -2048,7 +2078,7 @@ static bool consume(void *context, Atom *value, size_t line) {
         if (!schema || !*schema) return malformed(e);
         if (strcmp(schema,"3.1.0") && strcmp(schema,"3.2.0"))
             return stop(e,"rejected","incompatible-format");
-        e->version = header_version(meta);
+        e->version = header_version(meta, NULL);
         if (!e->version || (e->version->declares_features && !e->editions))
             return decline(e,"export-version");
         e->meta = true;
@@ -2123,9 +2153,15 @@ static Atom *assumptions(Arena *arena, Export *e) {
         Atom **parts = arena_alloc(arena,depth*sizeof(*parts));
         for (size_t j = depth; j; --j, name = tc_item(t,name,1)) {
             TcTerm part = tc_item(t,name,2);
+            size_t len;
             if (tc_kind(t,part) == TC_INTEGER) parts[j-1] = atom_int(arena,tc_value(t,part));
-            else {
-                size_t len;
+            else if (tc_kind(t,part) == TC_BIG_INTEGER) {
+                const char *digits = tc_bytes(t,part,&len);
+                char *copy = arena_alloc(arena,len+1);
+                memcpy(copy,digits,len);
+                copy[len] = 0;
+                parts[j-1] = atom_bigint(arena,copy);
+            } else {
                 const char *str = tc_bytes(t,tc_item(t,part,1),&len);
                 parts[j-1] = atom_string_n(arena,str,len);
             }

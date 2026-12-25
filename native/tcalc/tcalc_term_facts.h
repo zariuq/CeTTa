@@ -17,17 +17,15 @@ enum { TC_PLAIN_SYNTAX = 1, TC_OTHER_SYNTAX = 2 };
 
 /* The facts that still hold, to be read and added to. What a question finds
  * out does not change the program, so a view of it keeps them as constant.
- * Declarations are only ever added. */
+ * Value laws are only ever added. */
 static inline TcTermFacts *tc_term_facts(const TcTerms *terms, const ProgramView *program) {
     TcTermFacts *facts = (TcTermFacts *)program->facts;
     if (!facts) return NULL;
-    size_t declarations = program->ports + program->collections + program->constructors +
-                          (program->object_signature != 0);
-    if (facts->collection != terms->collections || facts->declarations != declarations ||
+    if (facts->collection != terms->collections || facts->laws != program->collections ||
         facts->walk == UINT32_MAX) {
         facts->pages = 0;
         facts->collection = terms->collections;
-        facts->declarations = declarations;
+        facts->laws = program->collections;
         facts->walk = 0;
     }
     return facts;

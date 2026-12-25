@@ -135,27 +135,6 @@ static bool dense_table_grow(CettaDenseQuery *query) {
     return true;
 }
 
-/* Whether the atom is equal only to itself: a symbol, an integer, a truth
- * value, a string, or a ground expression of them. */
-static bool dense_exact(const TermUniverse *universe, AtomId id,
-                        unsigned depth) {
-    const CettaTermHdr *header = tu_hdr(universe, id);
-    if (!header)
-        return false;
-    if (header->tag == ATOM_SYMBOL)
-        return true;
-    if (header->tag == ATOM_GROUNDED)
-        return header->subtag == GV_INT || header->subtag == GV_BOOL ||
-            header->subtag == GV_STRING;
-    if (header->tag != ATOM_EXPR || depth > 64u || tu_has_vars(universe, id))
-        return false;
-    for (CettaExprIndex c = 0u; c < tu_arity(universe, id); c++) {
-        if (!dense_exact(universe, tu_child(universe, id, c), depth + 1u))
-            return false;
-    }
-    return true;
-}
-
 /* Number an atom of a row, which must be equal only to itself. */
 static bool dense_number(CettaDenseQuery *query, AtomId id, uint32_t *key) {
     size_t known = dense_key(query, id);
@@ -164,7 +143,7 @@ static bool dense_number(CettaDenseQuery *query, AtomId id, uint32_t *key) {
         return true;
     }
     if (query->key_count == DENSE_KEYS ||
-        !dense_exact(query->universe, id, 0u))
+        !term_universe_equals_only_itself(query->universe, id, 64u))
         return false;
     if ((query->key_count + 1u) * 2u > (query->table_ids
             ? query->table_mask + 1u : 0u) && !dense_table_grow(query))
@@ -184,22 +163,6 @@ static bool dense_number(CettaDenseQuery *query, AtomId id, uint32_t *key) {
     query->table_keys[slot] = (uint32_t)query->key_count;
     query->keys[query->key_count] = id;
     *key = (uint32_t)query->key_count++;
-    return true;
-}
-
-/* Whether an atom a pattern fixes is equal only to itself. */
-static bool dense_exact_atom(Atom *atom) {
-    if (atom->kind == ATOM_SYMBOL)
-        return true;
-    if (atom->kind == ATOM_GROUNDED)
-        return atom->ground.gkind == GV_INT || atom->ground.gkind == GV_BOOL ||
-            atom->ground.gkind == GV_STRING;
-    if (atom->kind != ATOM_EXPR)
-        return false;
-    for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
-        if (!dense_exact_atom(atom->expr.elems[i]))
-            return false;
-    }
     return true;
 }
 
@@ -531,7 +494,7 @@ bool cetta_dense_query_prepare(Space *space, Arena *scratch,
         for (CettaExprIndex c = 1u; c < 3u; c++) {
             Atom *item = pattern->expr.elems[c];
             if (item->kind != ATOM_VAR &&
-                (atom_has_vars(item) || !dense_exact_atom(item)))
+                (atom_has_vars(item) || !atom_equals_only_itself(item)))
                 return false;
         }
     }

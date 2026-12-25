@@ -1,5 +1,4 @@
-; HOL Light kernel. The native engine answers by default. With --check kernel.hol=reference the compiled
-; HOLLightKernel.module answers, and with kernel.hol=checked both run. See docs/proof_engines.txt.
+; HOL Light kernel, written in C. See docs/proof_engines.txt.
 ; Import with (import! &self holkernel).
 ; Sessions default to standard axioms; (hol:kernel open) explicitly allows user axioms.
 ; Checking does not record derivations; (hol:kernel standard record) retains them for export.

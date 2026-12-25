@@ -842,6 +842,10 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
         invoked = true;
     } else if (he_raw_case_collect(s, a, atom, fuel, &env, &raw)) {
         invoked = true;
+    } else if (head == g_builtin_syms.lib_fs_with_open_read &&
+               he_canonical_reader_schedule(s, a, atom, fuel, &env, os)) {
+        outcome_set_free(&raw);
+        return;
     } else if (atom->kind == ATOM_EXPR && atom->expr.len > 0u) {
         Atom *op = materialize_runtime_token(s, a, atom->expr.elems[0]);
         invoked = dispatch_foreign_outcomes(
@@ -867,8 +871,10 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
     }
     if (!invoked) {
         HeRawQuery query = {a, atom, &env, &raw};
-        eval_observe_program_read(s);
-        query_equations_visit(s, atom, a, he_raw_query_result, &query);
+        if (!he_operation_is_open(atom)) {
+            eval_observe_program_read(s);
+            query_equations_visit(s, atom, a, he_raw_query_result, &query);
+        }
         if (raw.len == 0u) {
             outcome_set_add(&raw,
                 atom_symbol_id(a, g_builtin_syms.not_reducible), &env);

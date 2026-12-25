@@ -1,0 +1,46 @@
+; A question and a command read what the commands before them left in the store.
+; Each copy of an atom counts once, a command takes single copies, and a command
+; that is refused changes nothing, also when some of its premises hold.
+(note c) (fact a) (fact b)
+(mode known (in $x))
+(mode noted (in $x))
+(infer known (read (fact $x)) --- (known $x))
+(infer noted (read (note $x)) --- (noted $x))
+(admit adds (read (add $x)) --- (fact $x))
+(admit drops (read (drop $x)) (take (fact $x)) --- (note $x))
+(admit keeps (read (keep $x)) (take (fact $x)) --- (fact $x))
+(admit turns (read (turn $x $y)) (take (fact $x)) (take (note $y)) --- (fact $y) (note $x))
+(admit pairs (read (pairs $x)) (take (fact $x)) (take (fact $x)) --- (pair $x))
+(admit wants (read (want $x $y)) (take (fact $x)) (read (fact $y)) (read (note $y)) --- (fact never))
+
+; The note stands before the fact in the store, and is taken after it.
+(fire turn a c)
+(query known a)
+(query known c)
+(query noted a)
+(query noted c)
+; Refused at the last premise, and at the first one.
+(fire want c b)
+(fire drop a)
+(query known c)
+(query known never)
+; What a command put is there for the next one, once.
+(fire add a)
+(query known a)
+(fire drop a)
+(fire drop a)
+(query known a)
+; An atom that is taken and put again is there once.
+(fire keep b)
+(query known b)
+(fire pairs b)
+(fire drop b)
+(fire drop b)
+; A command that takes two copies needs two of them, and takes both.
+(fire add d)
+(fire pairs d)
+(fire add d)
+(fire pairs d)
+(fire drop d)
+(query known d)
+(query known c)

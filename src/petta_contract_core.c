@@ -315,7 +315,17 @@ typedef struct {
     ContractSymbolMemo memo;
     ContractCallee *callees;
     uint32_t callee_len, callee_cap;
+    CettaEvalCStackBoundary stack;
 } ContractContext;
+
+/* A function is analysed within the analysis of the one that calls it, so a
+ * chain of functions is read down the native stack. */
+static bool contract_stack_available(const ContractContext *context) {
+    uintptr_t here = cetta_native_stack_here();
+    uintptr_t used = here > context->stack.anchor
+        ? here - context->stack.anchor : context->stack.anchor - here;
+    return (uint64_t)used <= context->stack.budget_bytes;
+}
 
 typedef struct {
     ContractContext *context;
@@ -1973,7 +1983,8 @@ static bool contract_function_version(ContractContext *context,
             return true;
         }
     }
-    if (arity == 0u || arity > PETTA_CONTRACT_MAX_ARITY)
+    if (arity == 0u || arity > PETTA_CONTRACT_MAX_ARITY ||
+        !contract_stack_available(context))
         return false;
     if (context->callee_len == context->callee_cap) {
         uint32_t cap = context->callee_cap ? context->callee_cap * 2u : 8u;
@@ -2022,6 +2033,7 @@ bool petta_contract_trusted_version(PettaProgram *program, Space *space,
     ContractContext context = {
         .program = program, .space = space, .scratch = &scratch,
     };
+    eval_c_stack_boundary_capture(&context.stack);
     ContractCallee *callee = NULL;
     bool ok = contract_function_version(&context, head, arity, &callee) &&
         callee && callee->state == 1u;

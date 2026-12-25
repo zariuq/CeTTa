@@ -177,15 +177,19 @@ struct PettaPlanNode {
      * is an unannotated adapter; its legacy canonical visit costs one. */
     uint32_t source_position;
     uint32_t source_debit;
-    /* A `(let $v (collapse X) B)` of a plan made for a whole equation or
-     * directive: $v occurs nowhere else in it (binding_local); and one more
-     * than the number of X's own variables, those occurring nowhere else
-     * (or in B too, when B spreads the list by X's template itself), when
-     * each other variable of X is a parameter of the equation, which
-     * occurs in X and the left side alone (value_variables; zero
-     * otherwise).  An instance of X holding more variables than its own
+    /* How often the variable that this `let`, or this binding of a `let*`,
+     * binds occurs in the whole equation or directive, its binding place
+     * included.  A form that finds that many occurrences among its own parts
+     * knows that nothing else reads the variable, no goal that waits for the
+     * let either.  Zero where it is not known: a translated fragment may
+     * share its variables with what surrounds it. */
+    uint8_t binder_occurrences;
+    /* In a `(let $v (collapse X) B)` one more than the number of X's own
+     * variables, those occurring nowhere else (or in B too, when B spreads
+     * the list by X's template itself), when each other variable of X is a
+     * parameter of the equation, which occurs in X and the left side alone;
+     * zero otherwise.  An instance of X holding more variables than its own
      * took one from a call's argument. */
-    bool binding_local;
     uint8_t value_variables;
     /* A unary structural producer whose input is a value. Its destination
      * and the current operation still have to be admitted at entry. */
@@ -194,7 +198,7 @@ struct PettaPlanNode {
     bool contains_cardinality_call;
     bool contains_call;
     /* A cut that commits the body this occurrence stands in may run in it.
-     * What once, collapse, catch and eval evaluate is a body of its own. */
+     * What an own body cuts stays there. */
     bool may_cut;
     /* This subtree contains an operator which transports authored child
      * occurrences across an evaluation stage.  Its positional plan must
@@ -205,6 +209,9 @@ struct PettaPlanNode {
      * count is exact whenever the evidence is present; runtime leaf values
      * and dialect authority remain independently checked before execution. */
     bool plain_scalar_tree;
+    /* The occurrence is evaluated as a body of its own
+     * (petta_semantics_own_body). */
+    bool own_body;
     uint32_t plain_scalar_tree_operations;
     /* Positive program-snapshot evidence that this occurrence's symbol head
      * names a Space relation.  Intrinsics and engine-known names remain
@@ -589,6 +596,12 @@ bool petta_program_language_has_word(SymbolId head);
  * at one of its arities, otherwise a partial application or an
  * over-application, which dispatch decides (RegisteredArity.reference). */
 bool petta_program_head_applies_at_any_arity(SymbolId head);
+/* Whether a special form keeps its expression where a pattern is written, in
+ * an equation's head and in a case arm's.  Only functions run in a pattern,
+ * and most special forms have no function of their name: `(if $a $b)` there
+ * is an expression like any other, whose parts are patterns in turn, until
+ * the program defines `if`. */
+bool petta_program_pattern_keeps_form(SymbolId head);
 
 /*
  * PeTTa parses a document before executing its directives.  Registering the
@@ -701,13 +714,29 @@ const PettaPlanNode *petta_program_plan_derived_add(
  * call-free DATA occurrence remains ordinary data. */
 bool petta_plan_match_template_is_single_data_answer(
     const PettaPlanNode *template_plan);
+/* Whether TEXT, an occurrence with PLAN whose variables have their values,
+ * reads otherwise by its atoms alone: where it is evaluated, a value that
+ * READS_AS_CALL would be taken for a call, and a call written in the list
+ * that a let spreads for an element.  What a form takes as it stands is read
+ * the same either way: a match's space and pattern, the atom an addition or a
+ * removal names, a quoted term, data without calls.  Only the head of a value
+ * is read, whatever the value's size.  A text without a plan stands as it is
+ * written. */
+bool petta_text_needs_plan(
+    const Atom *text, const PettaPlanNode *plan,
+    AtomTreePredicate reads_as_call, void *context);
 
-/* PLAN's binding_local and value_variables for LET, a
- * `(let $v (collapse X) B)` within ROOT, an equation whose left side is
- * LHS, or a directive (LHS NULL).  When B spreads the list by X's template
- * itself, the template's variables may also occur in B. */
+/* PLAN's binder_occurrences and value_variables for LET, a `(let $v X B)`
+ * within ROOT, an equation whose left side is LHS, or a directive (LHS
+ * NULL).  When B spreads the list by X's template itself, the template's
+ * variables may also occur in B. */
 void petta_plan_mark_let_scope(const Atom *root, const Atom *lhs,
                                const Atom *let, PettaPlanNode *plan);
+/* PLAN for ROOT when ROOT is the whole scope of its variables, as a
+ * directive is whose evaluation hands no binding back: a copy in ARENA with
+ * the scopes of its lets, PLAN itself when no let binds a variable. */
+const PettaPlanNode *petta_plan_of_scope(
+    Arena *arena, const Atom *root, const PettaPlanNode *plan);
 
 bool petta_program_note_add(
     PettaProgram *program, Space *space, Atom *atom,

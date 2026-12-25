@@ -1720,7 +1720,14 @@ static inline __attribute__((always_inline)) bool prime_native_parallel_publish_
     }
     while (parallel->forwarded < parallel->child->published) {
         Outcome *item = &parallel->child->output.items[parallel->forwarded];
-        if (!outcome_inflate_answer_ref(parallel->child->driver.arena, item)) {
+        CettaMatchCompletion inflated =
+            outcome_inflate_answer_ref(parallel->child->driver.arena, item);
+        if (inflated == CETTA_MATCH_REFUTED) {
+            /* An answer that contradicts its own environment is none. */
+            parallel->forwarded++;
+            continue;
+        }
+        if (inflated != CETTA_MATCH_MATCHED) {
             owner->driver.capacity_blocked = true;
             return false;
         }

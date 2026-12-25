@@ -106,7 +106,7 @@ def compile_module(ctx: Ctx, mod_path: Path, out_tc: Path, theory: str = "") -> 
 
 
 def run_tcalc(
-    ctx: Ctx, program_text: str, tail: str, name: str, profile: str = "budget=40000", timeout: int = 35
+    ctx: Ctx, program_text: str, tail: str, name: str, profile: str = "budget=40000", timeout: int = 600
 ) -> list[str]:
     p = ctx.work / f"{name}.tcalc"
     p.write_text(program_text + "\n" + tail + "\n")

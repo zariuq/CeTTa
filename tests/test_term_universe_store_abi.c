@@ -1912,6 +1912,46 @@ static void test_deep_term_universe_copy(void) {
     arena_free(&persistent);
 }
 
+/* A term comes back from the store however deeply it is nested, and a part
+ * that two places share comes back once. */
+static void test_deep_copies(void) {
+    enum { DEPTH = 200000 };
+    Arena source, persistent, result;
+    TermUniverse universe;
+    arena_init_detached(&source);
+    arena_init_detached(&persistent);
+    arena_init_detached(&result);
+    term_universe_init(&universe);
+    term_universe_set_persistent_arena(&universe, &persistent);
+    Atom *head = atom_symbol(&source, "f"), *variable = atom_var(&source, "x");
+    Atom *term = variable;
+    for (unsigned level = 0u; level < DEPTH; level++)
+        term = atom_expr3(&source, head, term, term);
+    AtomId id = term_universe_store_atom_id(&universe, &persistent, term);
+    assert(id != CETTA_ATOM_ID_NONE);
+    const CettaFrameIdentity frame = {23u};
+    Atom *copies[] = {
+        term_universe_copy_atom(&universe, &result, id),
+        term_universe_copy_atom_epoch(&universe, &result, id, frame),
+    };
+    for (unsigned renamed = 0u; renamed < 2u; renamed++) {
+        Atom *at = copies[renamed];
+        for (unsigned level = 0u; level < DEPTH; level++) {
+            assert(at && at->kind == ATOM_EXPR && at->expr.len == 3u);
+            assert(atom_is_symbol(at->expr.elems[0], "f"));
+            assert(at->expr.elems[1] == at->expr.elems[2]);
+            at = at->expr.elems[1];
+        }
+        assert(at->kind == ATOM_VAR);
+        assert(var_id_eq(at->var_id, renamed ? var_epoch_id(variable->var_id, frame)
+                                             : variable->var_id));
+    }
+    term_universe_free(&universe);
+    arena_free(&result);
+    arena_free(&persistent);
+    arena_free(&source);
+}
+
 /* Immutable callable tags retain their public role through both term-store
  * formats. Authored head spellings have no such role. */
 static void test_callable_value_store_contract(void) {
@@ -2994,6 +3034,7 @@ int main(void) {
     test_batched_integer_identity();
     test_batched_expression_identity();
     test_native_handle_id_retention();
+    test_deep_copies();
     test_callable_value_store_contract();
     test_variable_record_holds_epoch_once();
     test_arena_accounting_saturation_contract();

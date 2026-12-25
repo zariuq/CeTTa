@@ -2,10 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_session.h"
-#include "mg_compiled_kernel.h"
 
 #include "mg_library.h"
-#include "mg_paper_kernel.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -618,14 +616,7 @@ static MgStatus issue_lcf(bool stated_context, MgTheory *theory, const MgWitness
     mg_check_init(&c, env, budget, NULL);
     MgJudgment concl;
     MgStatus st;
-    bool minimal = !w->domain && !w->body &&
-                   (!!w->arg == (w->rule == MG_RULE_TERM_APP)) &&
-                   (!!w->source == (w->rule == MG_RULE_PROOF_LAM)) &&
-                   (!!w->type == (w->rule == MG_RULE_TERM_LAM || w->rule == MG_RULE_TYPE_APP));
-    if (stated_context && lazy && minimal && theory->kernel_mode == MG_KERNEL_COMPILED) {
-        MgCkState *ck = mg_ck_for_theory(theory);
-        st = ck ? mg_ck_lcf_step(ck,&c,&filled,ctx,pj,count,&concl) : MG_NOMEM;
-    } else if (stated_context && (!ctx || !mg_ctx_formed(&c,ctx))) {
+    if (stated_context && (!ctx || !mg_ctx_formed(&c,ctx))) {
         st = c.status==MG_OK ? MG_REFUSED : c.status;
     } else {
         st = lazy ? mg_step_lazy(&c, &filled, ctx, pj, count, &concl)
@@ -971,10 +962,7 @@ static MgStatus commit_claim(MgEnv env, MgThm *thm, uint32_t name, MgTm *claim,
 
 static bool claim_converts(MgCheck *check, const MgThm *thm, MgTm *claim) {
     bool same = false;
-    if (check->env.theory->kernel_mode == MG_KERNEL_PAPER) {
-        if (mg_pk_review_proposition(check, thm->judgment.prop, claim, &same) != MG_OK)
-            return false;
-    } else if (thm->lazy) {
+    if (thm->lazy) {
         if (mg_conv(check, claim, thm->judgment.prop, &same) != MG_OK)
             return false;
     } else {
@@ -1040,9 +1028,8 @@ static MgStatus publish_reviewed(MgTheory *theory, MgThm *thm, uint32_t name,
 
     MgFootprint reads;
     mg_footprint_init(&reads);
-    bool recorded = review || theory->kernel_mode == MG_KERNEL_PAPER;
     MgCheck check;
-    mg_check_init(&check, env, budget, recorded ? &reads : NULL);
+    mg_check_init(&check, env, budget, review ? &reads : NULL);
     if (!mg_check_proposition(&check, 0, NULL, claim))
         mg_fail(&check, MG_REFUSED, "claim is not a proposition");
     else if (review && review->project) {
@@ -1054,13 +1041,13 @@ static MgStatus publish_reviewed(MgTheory *theory, MgThm *thm, uint32_t name,
     } else {
         claim_converts(&check, thm, claim);
     }
-    if (check.status == MG_OK && recorded && !mg_footprint_union(&reads, &thm->footprint))
+    if (check.status == MG_OK && review && !mg_footprint_union(&reads, &thm->footprint))
         mg_fail(&check, MG_NOMEM, "publication dependencies");
     if (check.status == MG_OK && !mg_budget_poll(budget)) mg_fail(&check, budget->stop, "publication budget");
 
     MgStatus status = check.status;
     if (status == MG_OK)
-        status = commit_claim(env, thm, name, claim, recorded ? &reads : &thm->footprint, reason, out);
+        status = commit_claim(env, thm, name, claim, review ? &reads : &thm->footprint, reason, out);
     else if (reason)
         *reason = check.reason;
     mg_footprint_free(&reads);

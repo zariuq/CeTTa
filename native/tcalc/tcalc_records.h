@@ -4,11 +4,25 @@
 #define CETTA_TCALC_RECORDS_H
 
 #include "tcalc_core.h"
+#ifdef TC_MOVE_TABLES
+#include <stdlib.h>
+#include <string.h>
+#endif
+
+/* What works on a term with variables calls itself once for each list around a
+ * variable. In a program a variable stands at most TC_RULE_DEPTH lists deep, the
+ * two sides of a contextual rewrite nest at most as deep, and premises nest at
+ * most TC_PREMISE_DEPTH deep in premises. A term without variables nests as
+ * deep as memory allows. */
+enum { TC_RULE_DEPTH = 4096, TC_PREMISE_DEPTH = 1024 };
+/* While a program is read there is no question whose budget could pay for the
+ * value of an application. A sort is written with at most so many of them. */
+enum { TC_WRITTEN_STEPS = 4096 };
 
 /* One term of the table.  The kind is a TcKind (tcalc_core.h). */
 typedef struct {
     uint8_t kind;
-    uint8_t ground;   /* mentions no local and no unknown                       */
+    uint8_t ground;   /* TC_NODE_GROUND: mentions no local and no unknown       */
     uint8_t binder_flags; /* memoized by the binder walk, cleared on ID reuse */
     uint8_t binding;      /* contains a native binding form */
     uint32_t length;  /* expression: items; symbol, string: bytes              */
@@ -22,6 +36,11 @@ typedef struct {
 } TcNode;
 
 enum { TC_RECYCLED_NODE = UINT8_MAX };
+/* TcNode.ground: a number (tcalc_digits.h) is a closed expression too. */
+enum { TC_NODE_GROUND = 1, TC_NODE_NUMBER = 2 };
+/* The second item of a number stands for its half: this bit and the place of the number's entry. No term has a number
+ * of its own with this bit. */
+#define TC_HALF (UINT32_C(1) << 31)
 /* TcNode.binding bit layout (zero node size growth, propagated by single OR in intern()):
  *   bit 0 (0x01): contains a TC_BINDING native binding form
  *   bits 1..6 (0x02..0x40): contains (tracked_head, tracked_key[0..5])
@@ -93,32 +112,89 @@ struct TcTerms {
     TcTerm tracked_head;
     TcTerm tracked_keys[TC_TRACKED_SLOTS];
     unsigned tracked_count;
-    uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
-    uint64_t parent_hits, parent_inserts;
+    uint64_t hits, misses, probes, max_probe, collections, copied_bytes;
+    uint32_t declarations; /* the last number given to the declarations of a program */
+    /* What the checks of formation remember of these terms (tcalc_formation.c). */
+    void *formed;
+    void (*free_formed)(void *);
+    /* A released binder waits here for its next user. Its caches name
+     * terms of this table. */
+    void *idle_binder;
+    void (*free_binder)(void *);
     TcTermReader *readers;
     /* The solver of scoped requests, kept with the terms it has read. */
     void *solver;
     void (*free_solver)(void *);
-    /* The workspace of substitutions while none of them uses it. */
-    void *binder;
-    void (*free_binder)(void *);
+    /* The natural numbers, once a program has named their constructors (tcalc_digits.c). */
+    void *digits;
 };
 
-/* Equal tuples choose the same child. Its first parent can be indexed in
- * the child itself; further parents go through the regular content table. */
+/* The term that stands for the half of a number. It is made if the table does not have it, and then no address in the
+ * table changes: who only reads the terms can not tell. Zero without memory. */
+__attribute__((cold)) TcTerm tc_half(const TcTerms *, uint32_t item);
+
+/* The item at a place of the item table. Whoever takes a term apart that can be a number reads its items so. */
+static inline TcTerm tc_read_item(const TcTerms *t, size_t at) {
+    TcTerm item = t->item[at];
+    return item < TC_HALF ? item : tc_half(t, item);
+}
+
+static inline bool tc_is_number(const TcTerms *t, TcTerm term) { return (t->node[term].ground & TC_NODE_NUMBER) != 0; }
+
+/* The number that is a list of these two items. TC_HALF if they are none, and zero without memory. */
+__attribute__((cold)) TcTerm tc_digit_on(TcTerms *, const TcTerm *items);
+/* After a collection: the entries of numbers that are gone are free, and halves that are gone are made again when
+ * somebody looks at them. */
+void tc_digits_collected(TcTerms *);
+void tc_digits_free(void *);
+/* The node of a number that the table does not have, with this hash in the index. The table has room for the node and
+ * its items if somebody only `looked_at` a term. Zero without memory. */
+TcTerm tc_add_number(TcTerms *, TcTerm name, uint32_t half, uint32_t hash, bool looked_at);
+/* One more place in the index for a term, by another hash. */
+bool tc_index_term(TcTerms *, TcTerm, uint32_t hash);
+
+/* A setting for tests. With TC_MOVE_TABLES=N every addition gives the
+ * table another place, and its old memory is overwritten and freed. A new
+ * term moves all the tables of the terms. An address that outlives a call
+ * which can make a term is then wrong at its next use, and not only in the
+ * rare call that outgrows the allocation. What may be held across such a
+ * call is an identifier or a copy of the entry. A table of more than N
+ * entries moves at every (entries / N + 1)-th addition, so that one
+ * addition costs at most N entries of copying. No answer depends on the
+ * setting. Returns the place of the table, which stays the same without
+ * the setting or when there is no memory for another. */
+static inline void *tc_moved(void *table, size_t entries, size_t capacity, size_t width) {
+#ifdef TC_MOVE_TABLES
+    void *(*const volatile fill)(void *, int, size_t) = memset; /* a call that is not dropped before free */
+    size_t size = capacity * width;
+    void *fresh = table && size && !(entries % (entries / TC_MOVE_TABLES + 1)) ? malloc(size) : NULL;
+    if (!fresh) return table;
+    memcpy(fresh, table, size);
+    fill(table, 0xA5, size);
+    free(table);
+    return fresh;
+#else
+    (void)entries; (void)capacity; (void)width;
+    return table;
+#endif
+}
+
 static inline uint8_t tc_node_param_mask(const TcTerms *t, TcTerm id) {
     return id && id < t->nodes ? (t->node[id].binding & TC_NODE_PARAM_MASK) : TC_NODE_PARAM_OTHER;
 }
 
-static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
+static inline TcTerm tc_largest_item(const TcTerm *items, uint32_t n) {
     TcTerm largest = 0;
     for (uint32_t i = 0; i < n; ++i) if (items[i] > largest) largest = items[i];
-    return t->node[largest].kind == TC_EXPRESSION ? largest : 0;
+    return largest;
 }
 
-/* A closed instance of an expression template, with every item already
- * validated. The known head can be carried from the template. */
-TcTerm tc_ground_expression(TcTerms *terms, TcTerm head, const TcTerm *items, uint32_t count);
+/* Equal tuples choose the same child. Its first parent can be indexed in
+ * the child itself; further parents go through the regular content table. */
+static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
+    TcTerm largest = tc_largest_item(items, n);
+    return t->node[largest].kind == TC_EXPRESSION ? largest : 0;
+}
 
 /* The compiled dispatcher selects rules by authored ID. */
 bool tc_program_add_ordered_rule(TcProgram *program, const TcRule *rule);
@@ -140,22 +216,19 @@ typedef struct {
     bool contextual;
     TcDirection direction;
     TcTerm sort, target_sort;
+    bool open_sort;       /* the left side can leave a variable of the sort open */
     uint32_t products;    /* display labels indexed by make position */
 } TcStoredRule;
 
 /* What is known of one term: that it is its own normal form under the value
- * laws, that nothing in it could be a collection or a binder, and a sort that
- * it has by the declarations. */
+ * laws, and that nothing in it could be a collection or a binder. */
 typedef struct {
-    TcTerm sort;          /* zero while none is established */
-    uint32_t checking;    /* the work of checking the value at that sort */
     uint32_t assembling;  /* the work of assembling the term alone, zero while not measured */
     uint32_t walk;        /* the last walk that paid for its parts */
     TcTerm next;          /* the parts which that walk has still to open */
     uint8_t normal;       /* the laws under which it is its own normal form */
     uint8_t syntax;       /* zero while it was not looked at */
     bool carrier;         /* a collection: its members are visited and then placed */
-    bool reduces;         /* an applied abstraction occurs in it */
 } TcTermFact;
 
 enum { TC_FACTS_PAGE = 256 };
@@ -169,7 +242,7 @@ typedef struct {
     uint32_t *place; size_t places;  /* where the page of a number is, if it is in use */
     TcFactsPage *page; size_t pages, page_cap;
     uint64_t collection;  /* a collection of the table gives the numbers to other terms */
-    size_t declarations;  /* a declaration added later can change an answer */
+    size_t laws;          /* a value law added later can change an answer */
     uint32_t walk;
 } TcTermFacts;
 
@@ -184,10 +257,14 @@ typedef struct {
     const uint32_t *plan; size_t plan_len;
     const TcTerm *halt; size_t halts;
     const TcContextPort *port; size_t ports;
+    /* The declarations of one operation: a slot holds the last one with its hash + 1, a link the one before it. */
+    const uint32_t *port_slot, *port_link; size_t port_slots;
+    const uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
     const TcCollectionLaw *collection; size_t collections;
     const TcConstructor *constructor; size_t constructors;
     TcCancellation cancellation;
     TcTerm object_signature; /* zero for a partial signature */
+    uint32_t declarations;   /* the number of these ports, laws, constructors and literals, or zero */
     bool contextual;
     bool equations;
     bool binding_free;          /* closed under the initial terms and all rule products */
@@ -204,10 +281,20 @@ typedef struct {
     TcTerm proof_constructors; /* also retain the ordered fields at these heads */
     size_t proof_rank;         /* zero leaves internal proof exploration unbounded */
     const struct TcReplayIndex *replay_index;
-    const struct TcFormationTable *formed; /* closed formation facts of one proof replay */
+    const struct TcQuestionAtoms *atoms; /* the free atoms of one question, found once */
     size_t items_before;       /* in a replay: the items of the terms made before it */
     const TcTermFacts *facts;  /* what the program has found out about single terms */
 } ProgramView;
+
+static inline size_t tc_head_place(TcTerm head, size_t slots) {
+    return (size_t)(((uint64_t)head * 0x9e3779b97f4a7c15u) >> 32) & (slots - 1);
+}
+static inline uint32_t tc_last_port(const ProgramView *program, TcTerm head) {
+    return program->port_slots ? program->port_slot[tc_head_place(head, program->port_slots)] : 0;
+}
+static inline uint32_t tc_last_constructor(const ProgramView *program, TcTerm head) {
+    return program->constructor_slots ? program->constructor_slot[tc_head_place(head, program->constructor_slots)] : 0;
+}
 
 ProgramView tc_program_view(const TcProgram *program);
 bool tc_program_declare_objects(TcProgram *program, TcTerm signature);

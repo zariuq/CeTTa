@@ -13,6 +13,16 @@ def word(data, i):
     return struct.unpack_from('<I', data, i)[0]
 
 
+def last_statement(data):
+    """Where the proof stream's last statement begins."""
+    at = last = word(data, 24)
+    while data[at]:
+        width = (0, 1, 2, 4)[data[at] >> 6]
+        last = at
+        at += int.from_bytes(data[at + 1:at + 1 + width], 'little')
+    return last
+
+
 def late_descriptor(data):
     """A theorem's argument table and template may follow the proof."""
     out = bytearray(data)
@@ -41,11 +51,11 @@ def early_refusal(command, env, prefix):
                 p.wait()
 
 
-def check(binary, engine, folder):
+def check(binary, folder):
     env = dict(os.environ, PATH='')
     for key in ('CETTA_CHECK', 'CETTA_CHECK_REPORT'):
         env.pop(key, None)
-    command = [binary, '--lang', 'mm0', '--engine', engine]
+    command = [binary, '--lang', 'mm0']
     data, spec = case_mp()
     start = word(data, 24)
     path = folder / 'example.mm0'
@@ -54,7 +64,7 @@ def check(binary, engine, folder):
     def run(body, code, *options):
         p = subprocess.run([*command, *options, '-', path], input=body, env=env, capture_output=True)
         if p.returncode != code or (not code) != bool(p.stdout):
-            raise AssertionError((engine, options, code, p.returncode, p.stdout, p.stderr))
+            raise AssertionError((options, code, p.returncode, p.stdout, p.stderr))
         return p.stdout if not code else p.stderr
 
     want = run(data, 0)
@@ -68,11 +78,9 @@ def check(binary, engine, folder):
         run(data[:end], 1)
     run(data[:start + 1] + bytes([255]) * 4, 1)
     wrong, _ = case_mp_order()
-    streaming = run(wrong, 1)
-    other = 'native' if engine != 'native' else 'derived'
-    paired = run(wrong, 1, '--check', f'kernel.mm0=checked:{engine}+{other}')
-    if streaming != paired or b'MMB offset' not in streaming:
-        raise AssertionError(('error position', streaming, paired))
+    refusal = run(wrong, 1)
+    if f'statement at {last_statement(wrong)} '.encode() not in refusal:
+        raise AssertionError(('error position', refusal))
     # Keep the pipe open. The first sort disagrees with the specification.
     changed = bytearray(data[:start + 10])
     changed[40] = 0
@@ -84,7 +92,7 @@ def check(binary, engine, folder):
     def statement(body, code, *options):
         p = subprocess.run([*command, *options, mmb, '-'], input=body, env=env, capture_output=True)
         if p.returncode != code or (not code) != bool(p.stdout):
-            raise AssertionError((engine, options, code, p.returncode, p.stdout, p.stderr))
+            raise AssertionError((options, code, p.returncode, p.stdout, p.stderr))
         return p.stdout if not code else p.stderr
 
     # Semicolons within math and comments are data. Long comments force
@@ -94,21 +102,23 @@ def check(binary, engine, folder):
         body = (source + '-- $;').encode()
         if statement(body, 0) != want:
             raise AssertionError('notation changed the theory')
+    # A refused statement is named by its own line, also at the end of the text.
     full = spec.encode().rstrip()
-    for bad in (full[:-1], full + b' theorem', full + b'\n-- \x00', full+b'\n-- \xc2',
-                full + b'\n \n-- $; \t', full.replace(b'sort set;', b'sort wff;')):
+    final = full.count(b'\n') + 1
+    second_sort = full[:full.index(b'sort set;')].count(b'\n') + 1
+    for bad, line in ((full[:-1], final), (full + b' theorem', final), (full + b'\n-- \x00', final + 1),
+                      (full + b'\n-- \xc2', final + 1), (full + b'\n \n-- $; \t', final + 2),
+                      (full.replace(b'sort set;', b'sort wff;'), second_sort)):
         refusal = statement(bad, 1)
-        other_refusal = statement(bad, 1, '--check', f'kernel.mm0=checked:{engine}+{other}')
-        if refusal != other_refusal or b'.mm0 line' not in refusal:
-            raise AssertionError(('statement position', refusal, other_refusal))
+        if f'.mm0 line {line} '.encode() not in refusal:
+            raise AssertionError(('statement position', line, refusal))
     path.write_text(BASE_SPEC)
     indexed = Theory().m.build(index=True)
     if run(indexed, 0) != run(Theory().m.build(), 0):
         raise AssertionError('source index changed verification')
-    print('PASS MM0 stream', engine)
+    print('PASS MM0 stream')
 
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
-        for selected in ('native', 'metta', 'derived'):
-            check(Path(sys.argv[1]).resolve(strict=True), selected, Path(work))
+        check(Path(sys.argv[1]).resolve(strict=True), Path(work))

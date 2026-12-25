@@ -1,0 +1,11 @@
+; A derivation that rests on an absence, over a store with an atom that is not read since it has an unknown.
+; What stands behind it is not read either. There the absent thing has its reason, so this is not decided.
+(budget 100000)
+(mode marked (in $x) (out))
+(infer marked (read (mark $x)) --- (marked $x))
+(mode lacks (in $x) (out))
+(infer lacks (absent (marked $x)) --- (lacks $x))
+(mark ("a"))
+(mark $x)
+(mark ("b"))
+(read-judgment (derivation (inference (sequent 1 (arguments ("b")) (arguments) (context)) 1 (fresh 0 0) (parents) (reads) (members))))

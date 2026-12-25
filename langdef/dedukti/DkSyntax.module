@@ -18,6 +18,8 @@
      so a->b is one identifier and an arrow needs spaces around it;
      A.b is a qualified identifier (a module name, a dot, an identifier);
      {|any text on one line|} is an identifier too, alone or qualified;
+     A.{|b|}.c is no name, since no module is in a module: it is a token that
+     no production has;
      (; ... ;) is a comment.
    Two lexical features of Dedukti are not stated here yet, because a
    module's token layer has no form for them: comments nested inside
@@ -37,6 +39,10 @@ Module DkSyntax {
                    | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
       token DkSidQSid '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
                       '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
+      token DkModuleInModule
+                   ((lower | upper | digit | '_')+ | '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}')
+                   '.' '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
+                   (lower | upper | digit | ["_!?'+*~&^@"] | ["=$%/<|-\\>"] | '{' '|') ;
     }
   }
   Theory Lines(lex: Lexical) {

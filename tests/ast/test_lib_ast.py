@@ -373,6 +373,9 @@ SUITE_BODY = r'''
       (ast-test:check "abt_sig_non_expr_fields" (is-fault $f-fields-int))
       (ast-test:check "abt_sig_bad_lang" (is-fault $f-lang)))))
 
+(= (ast-test:lines LNil) "")
+(= (ast-test:lines (LCons $form $forms))
+   (let* (($line (repr $form)) ($rest (ast-test:lines $forms))) (format-args "{}\n{}" ($line $rest))))
 !(let* (($prog (ast:tcalc-program-forms
                  (LCons (step one) LNil)
                  (LCons (tcrule inc
@@ -381,7 +384,8 @@ SUITE_BODY = r'''
                           (LCons (make (done (var 0))) LNil))))
                         LNil)
                  (LCons (num 3) (LCons (num 9) LNil))))
-        ($res (tcalc:outcomes $prog "")))
+        ($text (ast-test:lines (ast:tuple->list $prog)))
+        ($res (tcalc:outcomes $text "")))
    (ast-test:check "tcalc_direct_forms"
      (== (index-atom $res 1) (outcome (done 3) (num 9)))))
 

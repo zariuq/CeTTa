@@ -10,3 +10,18 @@
 !(let (Error $formal $context) (catch (size-atom (collapse (sqrt-math -1.0)))) $formal)
 !(size-atom (collapse (catch (sqrt-math -1.0))))
 !(catch (length (quote (cons a b))))
+; A let whose value is only counted counts the elements of its list, however
+; the list was built.  A value that is no list is the observer's own error.
+(= (built $head $tail) (cons $head $tail))
+(= (count-built $head $tail) (let $v (cons $head $tail) (length $v)))
+(= (fault (Error $formal $_context)) $formal)
+!(let $v (cons 1 (2 3 4 5)) (length $v))
+!(let $v (built 1 (2 3)) (size-atom $v))
+!(let $v (append (1 2) (3)) (+ 1 (length $v)))
+!(count-built 1 (2 3))
+!(fault (catch (let $v (cons 1 a) (length $v))))
+!(fault (catch (let $v (built 1 a) (size-atom $v))))
+!(fault (catch (let $v (append (1 2) a) (length $v))))
+!(fault (catch (let $v (+ 1 2) (length $v))))
+!(fault (catch (count-built 1 a)))
+!(let $v (+ 1 2) (size-atom $v))

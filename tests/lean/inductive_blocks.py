@@ -256,6 +256,8 @@ class Document(workloads.NDJSONBuilder):
             return self.let_e(t[1], *map(self.term, t[2:]))
         if kind == 'nat':
             return self.nat_val(t[1])
+        if kind == 'str':
+            return self._expr(t, {'strVal': t[1]})
         if kind == 'proj':
             x, n = self.term(t[3]), self.name(t[1])
             return self._expr((*t[:3], x), {'proj': {'idx': t[2], 'struct': x, 'typeName': n}})
@@ -1187,22 +1189,20 @@ def main():
     parser.add_argument('checker', type=Path, help='leanchecker, whose verdict counts')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=1000)
-    parser.add_argument('--engines', default='native,metta,derived')
     args = parser.parse_args()
     binary, seen, wrong = args.binary.resolve(strict=True), [0, 0], 0
 
-    def verdicts(case):
+    def verdict(case):
         label, data, good = case
-        return label, good, {engine: subprocess.run(
-            [binary, '--lang', 'lean', '--profile', 'open', '--engine', engine, '-'],
-            input=data, capture_output=True, timeout=120).returncode for engine in args.engines.split(',')}
+        return label, good, subprocess.run([binary, '--lang', 'lean', '--profile', 'open', '-'],
+                                           input=data, capture_output=True, timeout=120).returncode
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        for label, good, codes in pool.map(verdicts, random_exports(args.seed, args.count, reference(args.checker))):
+        for label, good, code in pool.map(verdict, random_exports(args.seed, args.count, reference(args.checker))):
             seen[good] += 1
-            if any((code == 0) != good or code > 2 for code in codes.values()):
+            if (code == 0) != good or code > 2:
                 wrong += 1
-                print(f'WRONG {label}: {"valid" if good else "invalid"}, {codes}')
+                print(f'WRONG {label}: {"valid" if good else "invalid"}, exit {code}')
     print(f'{"FAIL" if wrong else "PASS"}: {seen[1]} valid and {seen[0]} invalid blocks, {wrong} wrong')
     return bool(wrong)
 

@@ -10760,7 +10760,8 @@ static void run_choice_major_payloads(
         "(= (major-drain $items $token) (major-trailing $token $token))");
     add_equation(space, persistent,
         "(= (major-drain $items $token) (major-trailing $token $token))");
-    enum { ITEM_COUNT = 65536, PAYLOAD_BYTES = 4096 };
+    /* Items enough that the older storage has to be collected. */
+    enum { ITEM_COUNT = 131072, PAYLOAD_BYTES = 4096 };
     Atom **items = cetta_malloc(ITEM_COUNT * sizeof(*items));
 #if CETTA_SYMBOL_READ_COVERAGE
     SymbolId item_id = symbol_intern_data_cstr(

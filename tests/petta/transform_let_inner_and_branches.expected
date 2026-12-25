@@ -1,0 +1,22 @@
+true
+true
+true
+ready
+(cut-not-reached ((done 2 1)))
+ready
+(without-cut ((done 2 1)))
+ready
+(changed-later ())
+true
+true
+true
+true
+(asked-first 11 11)
+true
+(in-session 11 11 22 22)
+(in-branches (11 11))
+(beside-a-let (11 11 0))
+(first-asked-in-a-branch (32 32))
+true
+(kept-from-there 32 32)
+(asked-later 43 43)

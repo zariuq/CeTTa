@@ -1,0 +1,7 @@
+(queried q undecided)
+(queried q undecided)
+(answer q arguments (evidence 1))
+(evidence 1 F3 (parents) (absent 0 given (arguments ("zero")) (context)))
+(queried q answered)
+(queried q refused)
+(queried q refused)

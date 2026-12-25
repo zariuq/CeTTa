@@ -1,0 +1,123 @@
+-- The logic of Dedukti: the lambda-Pi calculus modulo rewriting.
+--
+-- Terms, types and proofs are one kind of expression. There is one judgment,
+-- t ∈ A: the term t has the type A. A proof is a term whose type is what it
+-- proves. The context is made of the hypotheses x ∈ A assumed around a judgment.
+--
+-- The equation says how expressions compute. A == B holds of two expressions
+-- that the equations connect in any number of steps, anywhere inside, in either
+-- direction, and an expression of type A then has type B as well: Conversion.
+--
+-- Dedukti is a frame for other logics. A signature extends this theory: a
+-- constant is an expression with an inference for its type, and a rewrite rule
+-- is an equation. Two types are then the same because the logic computes them
+-- to the same type.
+Module DeduktiLogic {
+  Theory LambdaPi() {
+    Types { Expr; Universe; }
+    Terms {
+      Type . |- "Type" : Universe;
+      Kind . |- "Kind" : Universe;
+      Sort . s:Universe |- s : Expr;
+      Pi . A:Expr, ^x.B:[Expr -> Expr] |- "!" A B : Expr;
+      Lam . A:Expr, ^x.t:[Expr -> Expr] |- "\\" A t : Expr;
+      App . f:Expr, a:Expr |- f a : Expr;
+    }
+    Equations {
+      Beta . A:Expr, t:Expr -> Expr, a:Expr |-
+        (App (Lam A ^x.?t[x]) a) = ?t[a];
+    }
+    Judgments { typed(Expr,Expr); }
+    Inferences {
+      typed ::= _ ∈ _;
+
+      Universe . |- (Sort (Type)) ∈ (Sort (Kind));
+      Product . A:Expr, B:Expr -> Expr, s:Universe |
+        A ∈ (Sort (Type)), fresh x:Expr with x ∈ A in { ?B[x] ∈ (Sort s) }
+        |- (Pi A ^x.?B[x]) ∈ (Sort s);
+      Abstraction . A:Expr, t:Expr -> Expr, B:Expr -> Expr, s:Universe |
+        A ∈ (Sort (Type)), fresh x:Expr with x ∈ A in { ?B[x] ∈ (Sort s) },
+        fresh x:Expr with x ∈ A in { ?t[x] ∈ ?B[x] }
+        |- (Lam A ^x.?t[x]) ∈ (Pi A ^x.?B[x]);
+      Application . f:Expr, a:Expr, A:Expr, B:Expr -> Expr |
+        f ∈ (Pi A ^x.?B[x]), a ∈ A |- (App f a) ∈ ?B[a];
+      Conversion . t:Expr, A:Expr, B:Expr, s:Universe |
+        t ∈ A, [Expr] A == B, B ∈ (Sort s) |- t ∈ B;
+    }
+  }
+
+  -- Simple type theory as a signature. Prop is the type of propositions and Prf p
+  -- the type of the proofs of p; Set is the type of simple types and El a the
+  -- type of the terms of type a. The simple types are i for individuals, o for
+  -- propositions and arr a b for functions from a to b. The equations are all
+  -- that the signature says of the connectives: a proof of p => q is a function
+  -- from the proofs of p to the proofs of q, and a proof of all a p is a function
+  -- that takes each x of type a to a proof of p x.
+  Theory SimpleTypes(lf: LambdaPi) {
+    lf
+    Terms {
+      Prop . |- "Prop" : Expr;
+      Prf . |- "Prf" : Expr;
+      imp . |- "imp" : Expr;
+      all . |- "all" : Expr;
+      Set . |- "Set" : Expr;
+      El . |- "El" : Expr;
+      i . |- "i" : Expr;
+      o . |- "o" : Expr;
+      arr . |- "arr" : Expr;
+    }
+    Equations {
+      Prf_imp . p:Expr, q:Expr |-
+        (App (Prf) (App (App (imp) p) q)) = (Pi (App (Prf) p) ^x.(App (Prf) q));
+      Prf_all . a:Expr, p:Expr |-
+        (App (Prf) (App (App (all) a) p)) = (Pi (App (El) a) ^x.(App (Prf) (App p x)));
+      El_o . |- (App (El) (o)) = (Prop);
+      El_arr . a:Expr, b:Expr |-
+        (App (El) (App (App (arr) a) b)) = (Pi (App (El) a) ^x.(App (El) b));
+    }
+    Inferences {
+      typed ::= _ ∈ _;
+
+      Prop_type . |- (Prop) ∈ (Sort (Type));
+      Prf_type . |- (Prf) ∈ (Pi (Prop) ^p.(Sort (Type)));
+      imp_type . |- (imp) ∈ (Pi (Prop) ^p.(Pi (Prop) ^q.(Prop)));
+      all_type . |- (all) ∈
+        (Pi (Set) ^a.(Pi (Pi (App (El) a) ^x.(Prop)) ^p.(Prop)));
+      Set_type . |- (Set) ∈ (Sort (Type));
+      El_type . |- (El) ∈ (Pi (Set) ^a.(Sort (Type)));
+      i_type . |- (i) ∈ (Set);
+      o_type . |- (o) ∈ (Set);
+      arr_type . |- (arr) ∈ (Pi (Set) ^a.(Pi (Set) ^b.(Set)));
+    }
+  }
+
+  -- A symbol that is associative and commutative is a constant with two equations, and a unit adds a third.
+  -- Here max is the greater one of two levels and zero is the least level. The equations have no direction, so two
+  -- sums are the same type argument whenever they have the same parts.
+  Theory Levels(lf: LambdaPi) {
+    lf
+    Terms {
+      Level . |- "Level" : Expr;
+      zero . |- "zero" : Expr;
+      max . |- "max" : Expr;
+    }
+    Equations {
+      max_associative . a:Expr, b:Expr, c:Expr |-
+        (App (App (max) (App (App (max) a) b)) c) = (App (App (max) a) (App (App (max) b) c));
+      max_commutative . a:Expr, b:Expr |-
+        (App (App (max) a) b) = (App (App (max) b) a);
+      max_zero . a:Expr |- (App (App (max) a) (zero)) = a;
+    }
+    Inferences {
+      typed ::= _ ∈ _;
+
+      Level_type . |- (Level) ∈ (Sort (Type));
+      zero_type . |- (zero) ∈ (Level);
+      max_type . |- (max) ∈ (Pi (Level) ^a.(Pi (Level) ^b.(Level)));
+    }
+  }
+
+  Theory SimpleTypeTheory() { SimpleTypes(LambdaPi()) }
+  Theory LevelTheory() { Levels(LambdaPi()) }
+  theory LambdaPi()
+}

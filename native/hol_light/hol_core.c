@@ -6,52 +6,10 @@
  * hash-consing is structural equality; docs/CONTRACT.md discusses the one
  * place (vsubst's "s' == s") where this can change a bound name. */
 #include "hol_internal.h"
-#include "hol_compiled_kernel.h"
 
 #include <stdio.h>
 
 #define HOL_TICK_INTERVAL 1024u
-
-/* Checked execution, entry kernel.hol (src/checked.h): checked runs each
- * operation on the compiled kernel and again on the native one, and compares
- * them.  Not while an allocation fault is armed, which perturbs one kernel on
- * purpose: such an operation is counted as not covered. */
-static bool hol_diff_active(const HolKernel *k) {
-    if (k->kernel_mode != RC_KERNEL_DIFF) return false;
-    if (!k->fail_at && !k->failing) return true;
-    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION,
-                          CETTA_CHECK_CAUSE_FAULT_INJECTION);
-    return false;
-}
-
-static bool hol_diff_is_resource(HolStatus st) {
-    return st == HOL_NOMEM || st == HOL_INTERRUPTED || st == HOL_LIMIT;
-}
-
-/* Whether both kernels' outcomes say something of the operation: a resource
- * outcome on either side (memory, interruption, a limit) covers nothing. */
-static bool hol_diff_covered(HolStatus sc, HolStatus sn) {
-    if (!hol_diff_is_resource(sc) && !hol_diff_is_resource(sn)) return true;
-    cetta_check_uncovered(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION,
-                          CETTA_CHECK_CAUSE_RESOURCE);
-    return false;
-}
-
-/* The verdict of a covered operation, counted; true when the kernels differ,
- * which the caller reports with hol_diff_abort. */
-static bool hol_diff_differs(bool differ) {
-    if (differ) cetta_check_disagree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION);
-    else cetta_check_agree(CETTA_CHECK_KERNEL_HOL, CETTA_CHECK_POINT_KERNEL_HOL_OPERATION);
-    return differ;
-}
-
-static void hol_diff_abort(const char *op, HolStatus sc, HolReason rc,
-                           HolStatus sn, HolReason rn, const char *detail) {
-    fprintf(stderr,
-            "kernel.hol=checked MISMATCH in %s: compiled=(%d/%d) native=(%d/%d) %s\n",
-            op, (int)sc, (int)rc, (int)sn, (int)rn, detail ? detail : "");
-    abort();
-}
 
 /* ------------------------------------------------------------------------ */
 /* Allocation, fault injection, interruption                                 */
@@ -1093,40 +1051,13 @@ done:
     return out;
 }
 
-static HolType *hk_type_subst_native(HolKernel *k, const HolTySubst *s, HolType *ty) {
+HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty) {
     if (s->n == 0) return ty;
     memo_type_enter(k);
     uint32_t ctx = type_context(k, s->p, s->n);
     HolType *res = HOL_ERR(k) ? NULL : type_subst_rec(k, s, ty, ctx);
     memo_type_leave(k);
     return res;
-}
-
-HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_type_subst_native(k, s, ty);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolType *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolType *rc = hol_ck_type_subst(ck, k, s->p, s->n, ty);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolType *rn = hk_type_subst_native(k, s, ty);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
-            hol_diff_abort("type_subst", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1616,96 +1547,25 @@ HolTerm *hk_tm_node(HolKernel *k, int kind, HolTerm *l, HolTerm *r, HolType *typ
  *   match type_of f with
  *     Tyapp("fun",[ty;_]) when compare ty (type_of a) = 0 -> Comb(f,a)
  *   | _ -> failwith "mk_comb: types do not agree"                          */
-static HolTerm *hk_tm_comb_native(HolKernel *k, HolTerm *f, HolTerm *x) {
+HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x) {
     HolType *fty = f->type;
     if (!hk_ty_is_fun(k, fty) || fty->args[0] != x->type)
         return hk_fail(k, HOL_REFUSED, HOL_R_MK_COMB_TYPES);
     return node_term(k, HOL_TM_COMB, f, x, fty->args[1]);
 }
 
-HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_tm_comb_native(k, f, x);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolTerm *rc = hol_ck_tm_comb(ck, k, f, x);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolTerm *rn = hk_tm_comb_native(k, f, x);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || !hk_tm_equal(k, rc, rn)))
-            hol_diff_abort("mk_comb", sc, rrc, sn, rrn,
-                           !hk_tm_equal(k, rc, rn) ? "result differs" : "");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
-}
-
 /* let mk_abs(bvar,bod) =
  *   match bvar with Var(_,_) -> Abs(bvar,bod) | _ -> failwith "mk_abs: ..." */
-HolTerm *hk_tm_abs_native(HolKernel *k, HolTerm *v, HolTerm *body) {
+HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body) {
     if (v->kind != HOL_TM_VAR) return hk_fail(k, HOL_REFUSED, HOL_R_MK_ABS_NOT_VAR);
     HolType *ty = hk_ty_fun(k, v->type, body->type);
     if (!ty) return NULL;
     return hk_tm_node_fast(k, HOL_TM_ABS, v, body, ty);
 }
 
-HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_tm_abs_native(k, v, body);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolTerm *rc = hol_ck_tm_abs(ck, k, v, body);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolTerm *rn = hk_tm_abs_native(k, v, body);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || !hk_tm_equal(k, rc, rn)))
-            hol_diff_abort("mk_abs", sc, rrc, sn, rrn,
-                           !hk_tm_equal(k, rc, rn) ? "result differs" : "");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
-}
-
 HolType *hk_type_of(HolKernel *k, HolTerm *tm) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return tm->type;
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolType *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolType *rc = hol_ck_type_of(ck, k, tm);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, HOL_OK) && hol_diff_differs(sc != HOL_OK || rc != tm->type))
-            hol_diff_abort("type_of", sc, rrc, HOL_OK, HOL_R_NONE, "result differs");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
+    (void)k;
+    return tm->type;
 }
 
 /* let safe_mk_eq l r =
@@ -1713,7 +1573,7 @@ HolType *hk_type_of(HolKernel *k, HolTerm *tm) {
  *   Comb(Comb(Const("=",Tyapp("fun",[ty;Tyapp("fun",[ty;bool_ty])])),l),r) */
 HolTerm *hk_tm_eq(HolKernel *k, HolTerm *l, HolTerm *r) {
     HolType *ty = l->type;
-    if (HOL_LIKELY(k->kernel_mode == RC_KERNEL_NATIVE_ORACLE && !k->fail_at && !k->failing)) {
+    if (HOL_LIKELY(!k->fail_at && !k->failing)) {
         if (HOL_UNLIKELY(ty != r->type))
             return hk_fail(k, HOL_REFUSED, HOL_R_MK_COMB_TYPES);
         HolEqCacheEntry *ce = &k->eq_cache[ty->hash & (HOL_EQ_CACHE_SIZE - 1u)];
@@ -2023,7 +1883,7 @@ static int orda(HolKernel *k, OrdaEnv *env, HolTerm *t1, HolTerm *t2, int *out) 
     }
 }
 
-static int hk_alphaorder_native(HolKernel *k, HolTerm *a, HolTerm *b, int *out) {
+int hk_alphaorder(HolKernel *k, HolTerm *a, HolTerm *b, int *out) {
     if (a == b) { *out = 0; return 0; }
     if (HOL_LIKELY(k->fuel_per_call == 0) &&
         a->hash == b->hash && a->kind == b->kind && a->height == b->height &&
@@ -2036,36 +1896,6 @@ static int hk_alphaorder_native(HolKernel *k, HolTerm *a, HolTerm *b, int *out) 
     int r = orda(k, &env, a, b, out);
     if (env.heap) hk_dealloc(k, env.p, env.cap * sizeof(OrdaPair));
     return r;
-}
-
-int hk_alphaorder(HolKernel *k, HolTerm *a, HolTerm *b, int *out) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_alphaorder_native(k, a, b, out);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    int rc = hol_ck_alphaorder(ck, k, a, b, out);
-    if (diff) {
-        int out_c = rc == 0 ? *out : 0, out_n = 0;
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        int rn = hk_alphaorder_native(k, a, b, &out_n);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        int sgn_c = (out_c > 0) - (out_c < 0);
-        int sgn_n = (out_n > 0) - (out_n < 0);
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && sgn_c != sgn_n)))
-            hol_diff_abort("alphaorder", sc, rrc, sn, rrn, "result differs");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2129,40 +1959,13 @@ static int vfree_rec(HolKernel *k, HolTerm *v, uint64_t vbit, uint32_t stamp, Ho
     }
 }
 
-static int hk_vfree_in_native(HolKernel *k, HolTerm *v, HolTerm *tm) {
+int hk_vfree_in(HolKernel *k, HolTerm *v, HolTerm *tm) {
     uint64_t vbit = v->kind == HOL_TM_VAR ? v->fv_sig : 0;
     if (vbit && !(tm->fv_sig & vbit)) return 0;
     /* only leaves are compared with v: a combination or abstraction v is
      * not free in anything, itself included */
     if (tm->kind == HOL_TM_VAR || tm->kind == HOL_TM_CONST) return tm == v;
     return vfree_rec(k, v, vbit, next_stamp(k), tm);
-}
-
-int hk_vfree_in(HolKernel *k, HolTerm *v, HolTerm *tm) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_vfree_in_native(k, v, tm);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    int rc = hol_ck_vfree_in(ck, k, v, tm);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        int rn = hk_vfree_in_native(k, v, tm);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
-            hol_diff_abort("vfree_in", sc, rrc, sn, rrn, "result differs");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 /* let rec freesin acc tm =
@@ -2195,7 +1998,7 @@ static int freesin_rec(HolKernel *k, HolVec *acc, HolTerm *tm) {
     }
 }
 
-static int hk_freesin_native(HolKernel *k, HolTerm *const *acc, size_t n, HolTerm *tm) {
+int hk_freesin(HolKernel *k, HolTerm *const *acc, size_t n, HolTerm *tm) {
     if (n == 0 && tm->fv_sig == 0) return 1;
     HolVec v = {0};
     for (size_t i = 0; i < n; i++)
@@ -2203,33 +2006,6 @@ static int hk_freesin_native(HolKernel *k, HolTerm *const *acc, size_t n, HolTer
     int r = freesin_rec(k, &v, tm);
     hk_vec_free(k, &v);
     return r;
-}
-
-int hk_freesin(HolKernel *k, HolTerm *const *acc, size_t n, HolTerm *tm) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_freesin_native(k, acc, n, tm);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    int rc = hol_ck_freesin(ck, k, acc, n, tm);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        int rn = hk_freesin_native(k, acc, n, tm);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
-            hol_diff_abort("freesin", sc, rrc, sn, rrn, "result differs");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 static bool vec_mem(const HolVec *v, const void *p) {
@@ -2256,27 +2032,20 @@ static int vec_union_into(HolKernel *k, const HolVec *l1, HolVec *l2) {
     return 0;
 }
 
-static bool hol_diff_vec_eq(const HolVec *a, size_t base, const HolVec *b) {
-    if (a->n - base != b->n) return false;
-    for (size_t i = 0; i < b->n; i++)
-        if (a->v[base + i] != b->v[i]) return false;
-    return true;
-}
-
 /* let rec frees tm =
  *   match tm with
  *     Var(_,_) -> [tm]
  *   | Const(_,_) -> []
  *   | Abs(bv,bod) -> subtract (frees bod) [bv]
  *   | Comb(s,t) -> union (frees s) (frees t)                               */
-static int hk_frees_exact_native(HolKernel *k, HolTerm *tm, HolVec *out) {
+int hk_frees_exact(HolKernel *k, HolTerm *tm, HolVec *out) {
     if (!hk_tick(k)) return -1;
     switch (tm->kind) {
     case HOL_TM_VAR: return hk_vec_push(k, out, tm);
     case HOL_TM_CONST: return 0;
     case HOL_TM_ABS: {
         HolVec b = {0};
-        if (hk_frees_exact_native(k, tm->u.node.r, &b) < 0) { hk_vec_free(k, &b); return -1; }
+        if (hk_frees_exact(k, tm->u.node.r, &b) < 0) { hk_vec_free(k, &b); return -1; }
         for (size_t i = 0; i < b.n; i++)
             if (b.v[i] != tm->u.node.l && hk_vec_push(k, out, b.v[i]) < 0) {
                 hk_vec_free(k, &b);
@@ -2288,8 +2057,8 @@ static int hk_frees_exact_native(HolKernel *k, HolTerm *tm, HolVec *out) {
     default: {
         HolVec s = {0}, t = {0};
         int r = -1;
-        if (hk_frees_exact_native(k, tm->u.node.l, &s) == 0 &&
-            hk_frees_exact_native(k, tm->u.node.r, &t) == 0 && vec_union_into(k, &s, &t) == 0) {
+        if (hk_frees_exact(k, tm->u.node.l, &s) == 0 &&
+            hk_frees_exact(k, tm->u.node.r, &t) == 0 && vec_union_into(k, &s, &t) == 0) {
             r = 0;
             for (size_t i = 0; i < t.n && r == 0; i++) r = hk_vec_push(k, out, t.v[i]);
         }
@@ -2300,48 +2069,16 @@ static int hk_frees_exact_native(HolKernel *k, HolTerm *tm, HolVec *out) {
     }
 }
 
-int hk_frees_exact(HolKernel *k, HolTerm *tm, HolVec *out) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_frees_exact_native(k, tm, out);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    size_t base = out->n;
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    int rc = hol_ck_frees_exact(ck, k, tm, out);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolVec out_n = {0};
-        int rn = hk_frees_exact_native(k, tm, &out_n);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
-            hk_vec_free(k, &out_n);
-            hol_diff_abort("frees", sc, rrc, sn, rrn, "result differs");
-        }
-        hk_vec_free(k, &out_n);
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
-}
-
 /* let rec tyvars = function
  *     (Tyapp(_,args)) -> itlist (union o tyvars) args []
  *   | (Tyvar v as tv) -> [tv]                                              */
-static int hk_tyvars_exact_native(HolKernel *k, HolType *ty, HolVec *out) {
+int hk_tyvars_exact(HolKernel *k, HolType *ty, HolVec *out) {
     if (ty->kind == HOL_TY_VAR) return hk_vec_push(k, out, ty);
     if (!hk_tick(k)) return -1;
     HolVec acc = {0};
     for (uint32_t i = ty->nargs; i-- > 0;) {
         HolVec a = {0};
-        if (hk_tyvars_exact_native(k, ty->args[i], &a) < 0 || vec_union_into(k, &a, &acc) < 0) {
+        if (hk_tyvars_exact(k, ty->args[i], &a) < 0 || vec_union_into(k, &a, &acc) < 0) {
             hk_vec_free(k, &a);
             hk_vec_free(k, &acc);
             return -1;
@@ -2354,52 +2091,20 @@ static int hk_tyvars_exact_native(HolKernel *k, HolType *ty, HolVec *out) {
     return r;
 }
 
-int hk_tyvars_exact(HolKernel *k, HolType *ty, HolVec *out) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_tyvars_exact_native(k, ty, out);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    size_t base = out->n;
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    int rc = hol_ck_tyvars_exact(ck, k, ty, out);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolVec out_n = {0};
-        int rn = hk_tyvars_exact_native(k, ty, &out_n);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
-            hk_vec_free(k, &out_n);
-            hol_diff_abort("tyvars", sc, rrc, sn, rrn, "result differs");
-        }
-        hk_vec_free(k, &out_n);
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
-}
-
 /* let rec type_vars_in_term tm =
  *   match tm with
  *     Var(_,ty) -> tyvars ty | Const(_,ty) -> tyvars ty
  *   | Comb(s,t) -> union (type_vars_in_term s) (type_vars_in_term t)
  *   | Abs(Var(_,ty),t) -> union (tyvars ty) (type_vars_in_term t)         */
-static int hk_type_vars_in_term_exact_native(HolKernel *k, HolTerm *tm, HolVec *out) {
+int hk_type_vars_in_term_exact(HolKernel *k, HolTerm *tm, HolVec *out) {
     if (!hk_tick(k)) return -1;
     if (tm->kind == HOL_TM_VAR || tm->kind == HOL_TM_CONST)
-        return hk_tyvars_exact_native(k, tm->type, out);
+        return hk_tyvars_exact(k, tm->type, out);
     HolVec s = {0}, t = {0};
     int r = -1;
-    int rs = tm->kind == HOL_TM_ABS ? hk_tyvars_exact_native(k, tm->u.node.l->type, &s)
-                                    : hk_type_vars_in_term_exact_native(k, tm->u.node.l, &s);
-    if (rs == 0 && hk_type_vars_in_term_exact_native(k, tm->u.node.r, &t) == 0 &&
+    int rs = tm->kind == HOL_TM_ABS ? hk_tyvars_exact(k, tm->u.node.l->type, &s)
+                                    : hk_type_vars_in_term_exact(k, tm->u.node.l, &s);
+    if (rs == 0 && hk_type_vars_in_term_exact(k, tm->u.node.r, &t) == 0 &&
         vec_union_into(k, &s, &t) == 0) {
         r = 0;
         for (size_t i = 0; i < t.n && r == 0; i++) r = hk_vec_push(k, out, t.v[i]);
@@ -2409,48 +2114,16 @@ static int hk_type_vars_in_term_exact_native(HolKernel *k, HolTerm *tm, HolVec *
     return r;
 }
 
-int hk_type_vars_in_term_exact(HolKernel *k, HolTerm *tm, HolVec *out) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_type_vars_in_term_exact_native(k, tm, out);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    size_t base = out->n;
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    int rc = hol_ck_type_vars_in_term_exact(ck, k, tm, out);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolVec out_n = {0};
-        int rn = hk_type_vars_in_term_exact_native(k, tm, &out_n);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn || (rc == 0 && !hol_diff_vec_eq(out, base, &out_n)))) {
-            hk_vec_free(k, &out_n);
-            hol_diff_abort("type_vars_in_term", sc, rrc, sn, rrn, "result differs");
-        }
-        hk_vec_free(k, &out_n);
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
-}
-
 /* let rec variant avoid v =
  *   if not(exists (vfree_in v) avoid) then v else
  *   match v with
  *     Var(s,ty) -> variant avoid (Var(s^"'",ty))
  *   | _ -> failwith "variant: not a variable"                              */
-static HolTerm *hk_variant_native(HolKernel *k, HolTerm *const *avoid, size_t n, HolTerm *v) {
+HolTerm *hk_variant(HolKernel *k, HolTerm *const *avoid, size_t n, HolTerm *v) {
     for (;;) {
         bool hit = false;
         for (size_t i = 0; i < n && !hit; i++) {
-            int r = hk_vfree_in_native(k, v, avoid[i]);
+            int r = hk_vfree_in(k, v, avoid[i]);
             if (r < 0) return NULL;
             hit = r != 0;
         }
@@ -2461,33 +2134,6 @@ static HolTerm *hk_variant_native(HolKernel *k, HolTerm *const *avoid, size_t n,
         v = hk_tm_var(k, n2, v->type);
         if (!v) return NULL;
     }
-}
-
-HolTerm *hk_variant(HolKernel *k, HolTerm *const *avoid, size_t n, HolTerm *v) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_variant_native(k, avoid, n, v);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolTerm *rc = hol_ck_variant(ck, k, avoid, n, v);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolTerm *rn = hk_variant_native(k, avoid, n, v);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || rc != rn))
-            hol_diff_abort("variant", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2908,7 +2554,7 @@ int hk_vsubst_check(HolKernel *k, const HolTmPair *p, size_t n) {
     return 0;
 }
 
-static HolTerm *hk_vsubst_native(HolKernel *k, const HolTmPair *p, size_t n, HolTerm *tm) {
+HolTerm *hk_vsubst(HolKernel *k, const HolTmPair *p, size_t n, HolTerm *tm) {
     if (n == 0) return tm;
     if (hk_vsubst_check(k, p, n) < 0) return NULL;
     for (size_t i = 0; i < n; i++) {
@@ -2920,34 +2566,6 @@ static HolTerm *hk_vsubst_native(HolKernel *k, const HolTmPair *p, size_t n, Hol
     HolTerm *res = vs_rec(k, &il, tm);
     memo_term_leave(k);
     return res;
-}
-
-HolTerm *hk_vsubst(HolKernel *k, const HolTmPair *p, size_t n, HolTerm *tm) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_vsubst_native(k, p, n, tm);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolTerm *rc = hol_ck_vsubst(ck, k, p, n, tm);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolTerm *rn = hk_vsubst_native(k, p, n, tm);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || !hk_tm_equal(k, rc, rn)))
-            hol_diff_abort("vsubst", sc, rrc, sn, rrn,
-                           !hk_tm_equal(k, rc, rn) ? "result differs" : "");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -3045,8 +2663,7 @@ static int inst_rec(HolKernel *k, InstCtx *c, HolTerm *tm, HolTerm **out,
         HolTerm *res;
         if (f1 == tm->u.node.l && x1 == tm->u.node.r) {
             res = tm;
-        } else if (HOL_LIKELY(k->kernel_mode == RC_KERNEL_NATIVE_ORACLE &&
-                              hk_ty_is_fun(k, f1->type) && f1->type->args[0] == x1->type)) {
+        } else if (HOL_LIKELY(hk_ty_is_fun(k, f1->type) && f1->type->args[0] == x1->type)) {
             res = hk_tm_node_fast(k, HOL_TM_COMB, f1, x1, f1->type->args[1]);
         } else {
             res = hk_tm_comb(k, f1, x1);
@@ -3148,7 +2765,7 @@ static int inst_rec(HolKernel *k, InstCtx *c, HolTerm *tm, HolTerm **out,
 }
 
 /* fun tyin -> if tyin = [] then fun tm -> tm else inst [] tyin */
-static HolTerm *hk_inst_native(HolKernel *k, const HolTyPair *p, size_t n, HolTerm *tm) {
+HolTerm *hk_inst(HolKernel *k, const HolTyPair *p, size_t n, HolTerm *tm) {
     if (n == 0) return tm;
     for (size_t i = 0; i < n; i++) {
         HolDecl *a;
@@ -3181,34 +2798,6 @@ static HolTerm *hk_inst_native(HolKernel *k, const HolTyPair *p, size_t n, HolTe
         abort();
     }
     return NULL;
-}
-
-HolTerm *hk_inst(HolKernel *k, const HolTyPair *p, size_t n, HolTerm *tm) {
-    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
-        return hk_inst_native(k, p, n, tm);
-    HolCkState *ck = hol_ck_for_kernel(k);
-    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
-    RcKernelMode saved = k->kernel_mode;
-    bool diff = hol_diff_active(k);
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    HolTerm *rc = hol_ck_inst(ck, k, p, n, tm);
-    if (diff) {
-        HolStatus sc = k->status; HolReason rrc = k->reason;
-        k->status = HOL_OK; k->reason = HOL_R_NONE;
-        k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;
-        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
-        HolTerm *rn = hk_inst_native(k, p, n, tm);
-        HolStatus sn = k->status; HolReason rrn = k->reason;
-        k->status = sc; k->reason = rrc;
-        k->kernel_mode = saved;
-        if (hol_diff_covered(sc, sn) &&
-            hol_diff_differs(sc != sn || rrc != rrn || !hk_tm_equal(k, rc, rn)))
-            hol_diff_abort("inst", sc, rrc, sn, rrn,
-                           !hk_tm_equal(k, rc, rn) ? "result differs" : "");
-        return rc;
-    }
-    k->kernel_mode = saved;
-    return rc;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -3322,11 +2911,9 @@ HolThm *hk_thm_make(HolKernel *k, HolTerm *const *hyps, uint32_t nhyps,
     th->flags = HOL_THMF_ALIVE | HOL_THMF_YOUNG;
     th->pad = 0;
     th->nhyps = nhyps;
-    th->rc_hyps_gen = 0;
     th->concl = concl;
     th->deps = deps;
     th->anchor = anchor;
-    th->rc_hyps = NULL;
     for (uint32_t i = 0; i < nhyps; i++) th->hyps[i] = hyps[i];
     if (HOL_UNLIKELY(nhyps > HOL_THM_WIDE_MAX_HYPS))
         k->thm_overflow[k->nthm_overflow++] = th;
@@ -3386,9 +2973,9 @@ typedef HolTerm *(*TermMap)(HolKernel *k, void *ctx, HolTerm *t);
  *     h::t -> let h' = f h and t' = term_image f t in
  *             if h' == h && t' == t then l else term_union [h'] t'
  *   | [] -> l                                                              */
-static int term_image_small(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, size_t n,
-                            HolTerm **small_out, size_t small_cap, HolTerm ***out, size_t *nout,
-                            size_t *outcap) {
+static int term_image(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, size_t n,
+                      HolTerm **small_out, size_t small_cap, HolTerm ***out, size_t *nout,
+                      size_t *outcap) {
     if (n == 0) {
         *out = small_out;
         *nout = 0;
@@ -3449,51 +3036,9 @@ fail:
     return -1;
 }
 
-static int term_image(HolKernel *k, TermMap f, void *ctx, HolTerm *const *l, size_t n,
-                      HolTerm ***out, size_t *nout, size_t *outcap) {
-    return term_image_small(k, f, ctx, l, n, NULL, 0, out, nout, outcap);
-}
-
 /* ------------------------------------------------------------------------ */
 /* The ten primitive rules                                                   */
 /* ------------------------------------------------------------------------ */
-
-typedef enum {
-    HR_REFL, HR_TRANS, HR_MK_COMB, HR_ABS, HR_BETA, HR_ASSUME, HR_EQ_MP,
-    HR_DEDUCT_ANTISYM_RULE, HR_INST, HR_INST_TYPE, HR_COUNT
-} HolInference;
-
-static HolThm *hol_derive(HolKernel *, HolInference, HolTerm *, HolThm *, HolThm *,
-                          const void *, size_t);
-
-#define HOL_DISPATCH_THM(opname, ck_call, nat_call)                                    \
-    do {                                                                               \
-        if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) return nat_call;                \
-        HolCkState *ck = hol_ck_for_kernel(k);                                         \
-        if (!ck) return (HolThm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);                  \
-        RcKernelMode saved = k->kernel_mode;                                           \
-        bool diff = hol_diff_active(k);                                                \
-        k->kernel_mode = RC_KERNEL_COMPILED;                                           \
-        HolThm *rc = ck_call;                                                          \
-        if (diff) {                                                                    \
-            HolStatus sc = k->status; HolReason rrc = k->reason;                       \
-            k->status = HOL_OK; k->reason = HOL_R_NONE;                                \
-            k->fuel = k->fuel_per_call; k->tick = HOL_TICK_INTERVAL;                   \
-            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;                                  \
-            HolThm *rn = nat_call;                                                     \
-            HolStatus sn = k->status; HolReason rrn = k->reason;                       \
-            k->status = sc; k->reason = rrc;                                           \
-            k->kernel_mode = saved;                                                    \
-            if (hol_diff_covered(sc, sn) &&                                            \
-                hol_diff_differs(sc != sn || rrc != rrn ||                             \
-                                 !hk_thm_same_payload_ptr(k, rc, rn)))                 \
-                hol_diff_abort(opname, sc, rrc, sn, rrn,                               \
-                               !hk_thm_same_payload_ptr(k, rc, rn) ? "theorem differs" : ""); \
-            return rc;                                                                 \
-        }                                                                              \
-        k->kernel_mode = saved;                                                        \
-        return rc;                                                                     \
-    } while (0)
 
 /* Inline fast path for small (nhyps <= 2) theorem allocation from thm_pool free_stack. */
 HOL_ALWAYS_INLINE HolThm *hk_thm_make_small(HolKernel *k, HolTerm *const *hyps, uint32_t nhyps,
@@ -3512,11 +3057,9 @@ HOL_ALWAYS_INLINE HolThm *hk_thm_make_small(HolKernel *k, HolTerm *const *hyps, 
         th->flags = HOL_THMF_ALIVE | HOL_THMF_YOUNG;
         th->pad = 0;
         th->nhyps = nhyps;
-        th->rc_hyps_gen = 0;
         th->concl = concl;
         th->deps = deps;
         th->anchor = anchor;
-        th->rc_hyps = NULL;
         for (uint32_t i = 0; i < nhyps; i++) th->hyps[i] = hyps[i];
         k->thm_count++;
         return th;
@@ -3540,18 +3083,12 @@ HOL_ALWAYS_INLINE HolTerm *hk_tm_eq_same_ty(HolKernel *k, HolTerm *l, HolTerm *r
 }
 
 /* let REFL tm = Sequent([],safe_mk_eq tm tm) */
-HolThm *hk_REFL_native(HolKernel *k, HolTerm *tm) {
+HolThm *hk_REFL(HolKernel *k, HolTerm *tm) {
     HolTerm *eq = hk_tm_eq_same_ty(k, tm, tm);
     if (!eq) return NULL;
     HolThm *th = hk_thm_make_small(k, NULL, 0, eq, NULL, tm->anchor);
     if (HOL_LIKELY(th != NULL)) th->flags |= HOL_THMF_IS_EQ;
     return th;
-}
-
-HolThm *hk_REFL(HolKernel *k, HolTerm *tm) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_REFL, tm, NULL, NULL, NULL, 0);
-    HOL_DISPATCH_THM("REFL", hol_ck_REFL(ck, k, tm), hk_REFL_native(k, tm));
 }
 
 static inline HolThm *binary_result_anchored(HolKernel *k, const HolThm *a, const HolThm *b,
@@ -3579,7 +3116,7 @@ static inline HolThm *binary_result_anchored(HolKernel *k, const HolThm *a, cons
  *     Comb((Comb(Const("=",_),_) as eql),m1),Comb(Comb(Const("=",_),m2),r)
  *       when alphaorder m1 m2 = 0 -> Sequent(term_union asl1 asl2,Comb(eql,r))
  *   | _ -> failwith "TRANS"                                                */
-HolThm *hk_TRANS_native(HolKernel *k, HolThm *a, HolThm *b) {
+HolThm *hk_TRANS(HolKernel *k, HolThm *a, HolThm *b) {
     HolDecl *anchor;
     if (join_or_fail(k, a->anchor, b->anchor, &anchor) < 0) return NULL;
     if (!hk_thm_is_eq(k, a) || !hk_thm_is_eq(k, b))
@@ -3599,12 +3136,6 @@ HolThm *hk_TRANS_native(HolKernel *k, HolThm *a, HolThm *b) {
     return th;
 }
 
-HolThm *hk_TRANS(HolKernel *k, HolThm *a, HolThm *b) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_TRANS, NULL, a, b, NULL, 0);
-    HOL_DISPATCH_THM("TRANS", hol_ck_TRANS(ck, k, a, b), hk_TRANS_native(k, a, b));
-}
-
 /* let MK_COMB(Sequent(asl1,c1),Sequent(asl2,c2)) =
  *    match (c1,c2) with
  *      Comb(Comb(Const("=",_),l1),r1),Comb(Comb(Const("=",_),l2),r2) ->
@@ -3614,7 +3145,7 @@ HolThm *hk_TRANS(HolKernel *k, HolThm *a, HolThm *b) {
  *                       safe_mk_eq (Comb(l1,l2)) (Comb(r1,r2)))
  *        | _ -> failwith "MK_COMB: types do not agree")
  *    | _ -> failwith "MK_COMB: not both equations"                        */
-HolThm *hk_MK_COMB_native(HolKernel *k, HolThm *a, HolThm *b) {
+HolThm *hk_MK_COMB(HolKernel *k, HolThm *a, HolThm *b) {
     HolDecl *anchor;
     if (join_or_fail(k, a->anchor, b->anchor, &anchor) < 0) return NULL;
     if (!hk_thm_is_eq(k, a) || !hk_thm_is_eq(k, b))
@@ -3636,18 +3167,12 @@ HolThm *hk_MK_COMB_native(HolKernel *k, HolThm *a, HolThm *b) {
     return th;
 }
 
-HolThm *hk_MK_COMB(HolKernel *k, HolThm *a, HolThm *b) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_MK_COMB, NULL, a, b, NULL, 0);
-    HOL_DISPATCH_THM("MK_COMB", hol_ck_MK_COMB(ck, k, a, b), hk_MK_COMB_native(k, a, b));
-}
-
 /* let ABS v (Sequent(asl,c)) =
  *   match (v,c) with
  *     Var(_,_),Comb(Comb(Const("=",_),l),r) when not(exists (vfree_in v) asl)
  *        -> Sequent(asl,safe_mk_eq (Abs(v,l)) (Abs(v,r)))
  *   | _ -> failwith "ABS"                                                  */
-HolThm *hk_ABS_native(HolKernel *k, HolTerm *v, HolThm *th) {
+HolThm *hk_ABS(HolKernel *k, HolTerm *v, HolThm *th) {
     HolDecl *anchor;
     if (join_or_fail(k, v->anchor, th->anchor, &anchor) < 0) return NULL;
     if (v->kind != HOL_TM_VAR || !hk_thm_is_eq(k, th))
@@ -3671,18 +3196,12 @@ HolThm *hk_ABS_native(HolKernel *k, HolTerm *v, HolThm *th) {
     return res;
 }
 
-HolThm *hk_ABS(HolKernel *k, HolTerm *v, HolThm *th) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_ABS, v, th, NULL, NULL, 0);
-    HOL_DISPATCH_THM("ABS", hol_ck_ABS(ck, k, v, th), hk_ABS_native(k, v, th));
-}
-
 /* let BETA tm =
  *   match tm with
  *     Comb(Abs(v,bod),arg) when compare arg v = 0
  *       -> Sequent([],safe_mk_eq tm bod)
  *   | _ -> failwith "BETA: not a trivial beta-redex"                       */
-HolThm *hk_BETA_native(HolKernel *k, HolTerm *tm) {
+HolThm *hk_BETA(HolKernel *k, HolTerm *tm) {
     if (tm->kind != HOL_TM_COMB || tm->u.node.l->kind != HOL_TM_ABS ||
         tm->u.node.r != tm->u.node.l->u.node.l)
         return hk_fail(k, HOL_REFUSED, HOL_R_BETA);
@@ -3693,24 +3212,12 @@ HolThm *hk_BETA_native(HolKernel *k, HolTerm *tm) {
     return th;
 }
 
-HolThm *hk_BETA(HolKernel *k, HolTerm *tm) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_BETA, tm, NULL, NULL, NULL, 0);
-    HOL_DISPATCH_THM("BETA", hol_ck_BETA(ck, k, tm), hk_BETA_native(k, tm));
-}
-
 /* let ASSUME tm =
  *   if compare (type_of tm) bool_ty = 0 then Sequent([tm],tm)
  *   else failwith "ASSUME: not a proposition"                              */
-HolThm *hk_ASSUME_native(HolKernel *k, HolTerm *tm) {
+HolThm *hk_ASSUME(HolKernel *k, HolTerm *tm) {
     if (tm->type != k->bool_ty) return hk_fail(k, HOL_REFUSED, HOL_R_ASSUME_NOT_BOOL);
     return hk_thm_make_small(k, &tm, 1, tm, NULL, tm->anchor);
-}
-
-HolThm *hk_ASSUME(HolKernel *k, HolTerm *tm) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_ASSUME, tm, NULL, NULL, NULL, 0);
-    HOL_DISPATCH_THM("ASSUME", hol_ck_ASSUME(ck, k, tm), hk_ASSUME_native(k, tm));
 }
 
 /* let EQ_MP (Sequent(asl1,eq)) (Sequent(asl2,c)) =
@@ -3718,7 +3225,7 @@ HolThm *hk_ASSUME(HolKernel *k, HolTerm *tm) {
  *     Comb(Comb(Const("=",_),l),r) when alphaorder l c = 0
  *       -> Sequent(term_union asl1 asl2,r)
  *   | _ -> failwith "EQ_MP"                                                */
-HolThm *hk_EQ_MP_native(HolKernel *k, HolThm *a, HolThm *b) {
+HolThm *hk_EQ_MP(HolKernel *k, HolThm *a, HolThm *b) {
     HolDecl *anchor;
     if (join_or_fail(k, a->anchor, b->anchor, &anchor) < 0) return NULL;
     if (!hk_thm_is_eq(k, a)) return hk_fail(k, HOL_REFUSED, HOL_R_EQ_MP);
@@ -3733,16 +3240,10 @@ HolThm *hk_EQ_MP_native(HolKernel *k, HolThm *a, HolThm *b) {
     return binary_result_anchored(k, a, b, hk_eq_rhs(a->concl), anchor);
 }
 
-HolThm *hk_EQ_MP(HolKernel *k, HolThm *a, HolThm *b) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_EQ_MP, NULL, a, b, NULL, 0);
-    HOL_DISPATCH_THM("EQ_MP", hol_ck_EQ_MP(ck, k, a, b), hk_EQ_MP_native(k, a, b));
-}
-
 /* let DEDUCT_ANTISYM_RULE (Sequent(asl1,c1)) (Sequent(asl2,c2)) =
  *   let asl1' = term_remove c2 asl1 and asl2' = term_remove c1 asl2 in
  *   Sequent(term_union asl1' asl2',safe_mk_eq c1 c2)                       */
-HolThm *hk_DEDUCT_ANTISYM_RULE_native(HolKernel *k, HolThm *a, HolThm *b) {
+HolThm *hk_DEDUCT_ANTISYM_RULE(HolKernel *k, HolThm *a, HolThm *b) {
     HolDecl *anchor;
     if (join_or_fail(k, a->anchor, b->anchor, &anchor) < 0) return NULL;
     if (a->nhyps == 0 && b->nhyps == 0) {
@@ -3785,14 +3286,6 @@ out:
     return th;
 }
 
-HolThm *hk_DEDUCT_ANTISYM_RULE(HolKernel *k, HolThm *a, HolThm *b) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_DEDUCT_ANTISYM_RULE, NULL, a, b, NULL, 0);
-    HOL_DISPATCH_THM("DEDUCT_ANTISYM_RULE",
-                     hol_ck_DEDUCT_ANTISYM_RULE(ck, k, a, b),
-                     hk_DEDUCT_ANTISYM_RULE_native(k, a, b));
-}
-
 static HolTerm *map_inst_ctx(HolKernel *k, void *ctx, HolTerm *t) {
     InstCtx *c = (InstCtx *)ctx;
     HolTerm *out = NULL, *clash = NULL;
@@ -3808,7 +3301,7 @@ static HolTerm *map_inst_ctx(HolKernel *k, void *ctx, HolTerm *t) {
 /* let INST_TYPE theta (Sequent(asl,c)) =
  *   let inst_fn = inst theta in
  *   Sequent(term_image inst_fn asl,inst_fn c)                              */
-HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th) {
+HolThm *hk_INST_TYPE(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th) {
     HolDecl *anchor = th->anchor;
     for (size_t i = 0; i < n; i++) {
         if (join_or_fail(k, anchor, p[i].repl->anchor, &anchor) < 0) return NULL;
@@ -3835,7 +3328,7 @@ HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, HolThm *
             if (rth) rth->flags |= eq_bit;
             return rth;
         }
-        HolTerm *concl = hk_inst_native(k, p, n, th->concl);
+        HolTerm *concl = hk_inst(k, p, n, th->concl);
         if (!concl) return NULL;
         if (concl == th->concl && anchor == th->anchor) {
             th->flags &= (uint8_t)~HOL_THMF_LINEAR;
@@ -3868,7 +3361,7 @@ HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, HolThm *
     HolTerm *small_hyps[16];
     HolTerm **hyps;
     size_t nh, cap;
-    if (term_image_small(k, map_inst_ctx, &ic, th->hyps, th->nhyps, small_hyps, 16, &hyps, &nh, &cap) < 0) {
+    if (term_image(k, map_inst_ctx, &ic, th->hyps, th->nhyps, small_hyps, 16, &hyps, &nh, &cap) < 0) {
         memo_term_leave(k);
         memo_type_leave(k);
         if (ic.heap) hk_dealloc(k, ic.env, ic.cap * sizeof(InstPair));
@@ -3887,21 +3380,6 @@ HolThm *hk_INST_TYPE_native(HolKernel *k, const HolTyPair *p, size_t n, HolThm *
     return res;
 }
 
-HolThm *hk_INST_TYPE(HolKernel *k, const HolTyPair *p, size_t n, HolThm *th) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_INST_TYPE, NULL, th, NULL, p, n);
-    HOL_DISPATCH_THM("INST_TYPE",
-                     hol_ck_INST_TYPE(ck, k, p, n, th),
-                     hk_INST_TYPE_native(k, p, n, th));
-}
-
-typedef struct { const HolTmPair *p; size_t n; } VsubstCtx;
-static HolTerm *map_vsubst(HolKernel *k, void *ctx, HolTerm *t) {
-    VsubstCtx *c = (VsubstCtx *)ctx;
-    VsList il = {c->p, c->n, vs_dom_sig(c->p, c->n), 0, false};
-    return vs_rec(k, &il, t);
-}
-
 static HolTerm *map_vslist(HolKernel *k, void *ctx, HolTerm *t) {
     VsList *il = (VsList *)ctx;
     return vs_rec(k, il, t);
@@ -3911,7 +3389,7 @@ static HolTerm *map_vslist(HolKernel *k, void *ctx, HolTerm *t) {
  *   let inst_fun = vsubst theta in
  *   Sequent(term_image inst_fun asl,inst_fun c)
  * "vsubst theta" checks the substitution before touching the theorem. */
-HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th) {
+HolThm *hk_INST(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th) {
     if (n == 0) {
         th->flags &= (uint8_t)~HOL_THMF_LINEAR;
         return th;
@@ -3958,7 +3436,7 @@ HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th) {
     HolTerm *small_hyps[16];
     HolTerm **hyps;
     size_t nh, cap;
-    if (term_image_small(k, map_vslist, &il, th->hyps, th_nhyps, small_hyps, 16, &hyps, &nh, &cap) < 0) {
+    if (term_image(k, map_vslist, &il, th->hyps, th_nhyps, small_hyps, 16, &hyps, &nh, &cap) < 0) {
         memo_term_leave(k);
         return NULL;
     }
@@ -3972,14 +3450,3 @@ HolThm *hk_INST_native(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th) {
     if (cap) hk_dealloc(k, hyps, cap * sizeof(HolTerm *));
     return res;
 }
-
-HolThm *hk_INST(HolKernel *k, const HolTmPair *p, size_t n, HolThm *th) {
-    if (k->procedure || k->compare_proofs)
-        return hol_derive(k, HR_INST, NULL, th, NULL, p, n);
-    HOL_DISPATCH_THM("INST",
-                     hol_ck_INST(ck, k, p, n, th),
-                     hk_INST_native(k, p, n, th));
-}
-#undef HOL_DISPATCH_THM
-
-#include "hol_program.inc"

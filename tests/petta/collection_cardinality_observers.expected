@@ -10,3 +10,13 @@ b
 (evaluation_error undefined)
 1
 3
+5
+3
+4
+3
+(type_error list (cons 1 a))
+(type_error list (cons 1 a))
+(type_error list (cons 1 (cons 2 a)))
+(type_error list 3)
+(type_error list (cons 1 a))
+()

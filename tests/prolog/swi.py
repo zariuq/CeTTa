@@ -3,9 +3,11 @@
 import locale
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -30,7 +32,10 @@ def main():
     binary = Path(sys.argv[1]).resolve()
     probes = 0
 
-    def check(goal, source="", profile="swi", output="", error=None):
+    def check(goal, source="", profile="swi", output="", error=None, reported=None):
+        """The goal succeeds, or ends with ERROR. What REPORTED names, one thing
+        or several in this order, is wrong in the source, which is loaded
+        without it."""
         nonlocal probes
         args = [binary, "--lang", "prolog", "--profile", profile, "--query", goal + ",halt."]
         if isinstance(source, Path):
@@ -41,7 +46,12 @@ def main():
         if error:
             ok = r.returncode == 2 and error in r.stderr
         else:
-            ok = r.returncode == 0 and not r.stderr
+            ok = r.returncode == 0 and bool(reported) == bool(r.stderr)
+            rest = r.stderr
+            for fault in [reported] if isinstance(reported, str) else reported or []:
+                ok = ok and fault in rest
+                rest = rest.partition(fault)[2]
+            ok = ok and (not isinstance(reported, list) or "ERROR" not in rest)
         if not ok or r.stdout != output:
             raise SystemExit(f"{profile} {goal!r} gave {r.returncode}, {r.stdout!r}, {r.stderr!r}")
         probes += 1
@@ -94,9 +104,10 @@ def main():
     tests = (":- begin_tests(group). value(7). test(good) :- assertion(value(7)). "
              "test(no,fail) :- value(4). test(exc,throws(ball)) :- throw(ball). "
              "test(bind,X==7) :- value(X). test(bad) :- fail. :- end_tests(group).")
-    check("run_tests(group:[good,no,exc,bind])", tests, output="4 passed, 0 failed\n")
-    check(r"\+ run_tests(group:bad)", tests, output="FAILED group:bad failed\n0 passed, 1 failed\n")
-    check("true", ":- begin_tests(missing). test(x) :- true.", error="syntax_error(end_tests)")
+    check("run_tests(group:[good,no,exc,bind])", tests,
+          reported=[part for name in ("good", "no", "exc", "bind") for part in (f"group:{name} ", "passed")])
+    check(r"\+ run_tests(group:bad)", tests, reported="test group:bad: failed")
+    check("run_tests(open)", ":- begin_tests(open). test(x) :- true.", reported=["open:x ", "passed"])
     check(r"compound(f()),callable(f()),\+atom(f()),\+atomic(f()),f()\==f,"
           r"f()\=@=f,copy_term(f(),F),F==f(),\+arg(1,F,_),call(true()),"
           r"catch(functor(F,_,_),error(domain_error(compound_non_zero_arity,f()),_),true),"
@@ -179,7 +190,8 @@ def main():
     # The predicate of the same name with two fewer arguments is pure.
     check(r"B=box(old),(phrase(change(B),[miss]);true),B==box(changed)",
           "change(_). change(B) --> {nb_setarg(1,B,changed)},[hit].")
-    check('true', ':- use_module(library(missing_module)).', error="existence_error(source_sink")
+    check("a(1), a(2)", "a(1). :- use_module(library(missing_module)). a(2).",
+          reported="existence_error(source_sink,library(missing_module))")
     check("petta_lifetimes", Path(__file__).with_name("petta_lifetimes.pl"))
     check(r"setup_call_catcher_cleanup((A=first;A=second), B=ok, Why, (C=one;C=two)),"
           r"A==first,B==ok,Why==exit,C==one,call_cleanup(true,fail)")
@@ -258,6 +270,9 @@ def main():
     check(r"T=f(X),term_singletons(t(A,T,B,T,C,A),S),S==[B,C],"
           r"term_singletons(t(A,A),[]),term_singletons(Y,[V]),Y==V,\+term_singletons(f(_),[]),"
           r"R=s(R,Z),catch(term_singletons(R,_),error(representation_error(acyclic_term),_),true)")
+    # A declaration that never ends is refused.
+    check(r"D=(a/1,D),forall(member(G,[dynamic(D),table(D),meta_predicate(D)]),"
+          r"catch((G,fail),error(type_error(acyclic_term,_),_),true))")
     check(r"same_length([a,b],L),L=[_,_],\+same_length([],[_]),"
           r"must_be(list_or_partial_list,[x|V]),var(V),"
           r"catch(must_be(list_or_partial_list,[x|a]),error(type_error(list,[x|a]),_),true),"
@@ -275,12 +290,12 @@ def main():
           r"nb_setarg(1,Box,done),nb_getval(alias,box(done)),"
           r"nb_delete(k),nb_delete(k),\+nb_current(k,_),"
           r"catch(nb_getval(k,_),error(existence_error(variable,k),_),true)")
-    # A writable field may itself introduce the variable, or refer to
-    # one already held by a caller or another compound.
-    check("T=pair(X,X),nb_setarg(2,T,other),var(X),nb_setarg(1,T,a),"
-          "nb_setarg(1,T,b),X==b,T==pair(b,other)")
-    check("B=box(X),T=box(X),nb_setarg(1,T,b),var(X),B==box(X),"
-          "U=..[box,X],nb_setarg(1,U,c),var(X),nb_setarg(1,B,a),X==a")
+    # In a clause, a writable field may itself introduce the variable, or
+    # refer to one already held by a caller or another compound.
+    check("t", "t :- T=pair(X,X),nb_setarg(2,T,other),var(X),nb_setarg(1,T,a),"
+          "nb_setarg(1,T,b),X==b,T==pair(b,other).")
+    check("t", "t :- B=box(X),T=box(X),nb_setarg(1,T,b),var(X),B==box(X),"
+          "U=..[box,X],nb_setarg(1,U,c),var(X),nb_setarg(1,B,a),X==a.")
     check("via_head(X,A),via_body(X,B),nb_setarg(1,A,a),nb_setarg(1,B,b),"
           "var(X),A==box(a),B==box(b)",
           "via_head(X,box(X)). via_body(X,B):-B=box(X).")
@@ -289,11 +304,11 @@ def main():
     check("T=wide(1,2,3,4,5,6,7,8,X,10,X),copy_term(T,C),nb_setarg(11,C,z),"
           "nb_setarg(9,C,y),arg(9,C,y),arg(11,C,z),var(X),"
           "nb_setarg(9,T,original),arg(11,T,original),X==original")
-    check("T=box(X),nb_linkval(alias,T),Y=X,X=first,walk(18000),"
-          "nb_getval(alias,Q),nb_setarg(1,Q,last),Y==last,X==last,T==box(last)",
+    check("t", "t :- T=box(X),nb_linkval(alias,T),Y=X,X=first,walk(18000),"
+          "nb_getval(alias,Q),nb_setarg(1,Q,last),Y==last,X==last,T==box(last). "
           "walk(0):-!. walk(N):-M is N-1,walk(M).")
-    check("T=box(X),(X=one,nb_setarg(1,T,V),var(V),walk(18000),"
-          "nb_setarg(1,T,last),fail;T=box(Q),Q==X,var(X))",
+    check("t", "t :- T=box(X),(X=one,nb_setarg(1,T,V),var(V),walk(18000),"
+          "nb_setarg(1,T,last),fail;T=box(Q),Q==X,var(X)). "
           "walk(0):-!. walk(N):-M is N-1,walk(M).")
     check(r"Box=box([]),nb_linkval(k,Box),push(k,a),push(k,b),"
           r"Box==box([b,a]), \+nb_setarg(2,Box,skip),"
@@ -371,6 +386,23 @@ def main():
           r"group_pairs_by_key(Ps,G),G==[A-[1,2],B-[3],A-[4]],"
           r"pairs_values(Ps,[1,2,3,4]),pairs_keys(Ps,Keys),Keys==[A,A,B,A],A\==B",
           ":- use_module(library(pairs)).")
+    check(r"map_list_to_pairs(length,[[a,b],[],[X]],L),L==[2-[a,b],0-[],1-[X]],"
+          r"map_list_to_pairs(nosuch,[],[]),"
+          r"findall(P,map_list_to_pairs([A,B]>>member(B,[A,0]),[1,2],P),Ps),"
+          r"Ps==[[1-1,2-2],[1-1,0-2],[0-1,2-2],[0-1,0-2]],"
+          r"\+map_list_to_pairs(length,a,_)",
+          ":- use_module(library(pairs)).\n:- use_module(library(yall)).")
+    check("map_list_to_pairs(nosuch,[a],_)", ":- use_module(library(pairs)).",
+          error="existence_error(procedure,/(nosuch,2))")
+    check(r"transpose_pairs([a-2,b-1,c-2,d-Z],T),T==[Z-d,1-b,2-a,2-c],"
+          r"transpose_pairs([],[]),\+transpose_pairs([a],_)",
+          ":- use_module(library(pairs)).")
+    check(r"findall(X,clause(m:d(X),true),[1,2]),G=clause(m:s(3),true,R),G,clause(H,_,R),"
+          r"H==s(3),predicate_property(m:d(_),imported_from(user)),"
+          r"predicate_property(m:d(_),number_of_clauses(2)),\+retract(m:d(_)),"
+          r"assertz(m:d(4)),findall(X,clause(m:d(X),true),[4]),"
+          r"\+predicate_property(m:d(_),imported_from(_)),retract(m:d(4)),"
+          r"findall(X,d(X),[1,2])", ":- dynamic(d/1). d(1). d(2). s(3).")
     check(r"empty_nb_set(S),\+add_nb_set(a,S,false),add_nb_set(a,S,true),"
           r"\+add_nb_set(a,S,true),(add_nb_set(f(X,X),S),fail;true),X=bound,"
           r"add_nb_set(f(Y,Y),S,false),add_nb_set(f(_,_),S,true),var(Y),"
@@ -475,6 +507,12 @@ def main():
               "transaction(x). flag(a,b,c). snapshot(1). with_mutex(p,q). forall(a,b).",
               profile=profile)
 
+    # A directive knows the sentence that it is, also when a hook could rewrite it.
+    check("findall(A-O,current_predicate_option(shown/2,A,O),[2-size(_)]),shown(a,b)",
+          ":- use_module(library(predicate_options)). :- multifile user:term_expansion/2.\n"
+          "user:term_expansion(other, other).\n"
+          ":- predicate_options(shown/2, 2, [size(integer)]). shown(_, _).")
+
     with tempfile.TemporaryDirectory() as tmp:
         module = Path(tmp) / "word.pl"
         # A neighbouring directory can contain the unit's own submodules.
@@ -490,6 +528,22 @@ def main():
         check(r"source_file(word:pick(_),F),file_base_name(F,'word.pl'),"
               r"findall(M,source_file(M:hidden(_),F),[word]),"
               r"assertz(runtime(value)),\+source_file(runtime(_),_)", main_file)
+        # Whatever is wrong in a header or a declaration is left out alone.
+        main_file.write_text(
+            ":- module(faulty, [kept/1, 3, _, kept/(-1), kept/a, op(9999,xfx,high), kept/2,\n"
+            "                   op(700,xfx,[~~>,<~~]), op(700,left,low), op(_,xfx,open)]).\n"
+            ":- dynamic(4). :- dynamic((later/1, 5)). :- discontiguous(_:kept/1).\n"
+            ":- meta_predicate(kept(x)). :- table(kept/b).\n"
+            "kept(a ~~> b). kept(a, b <~~ c).\n")
+        check("faulty:(kept(A),kept(B,C)),A=..[~~>,a,b],B==a,C=..[<~~,b,c],"
+              r"\+faulty:later(_),kept(A),module_property(faulty,exported_operators(L)),"
+              "L==[op(700,xfx,[~~>,<~~])]", main_file, reported=[
+                  "type_error(predicate_indicator,3)", "instantiation_error",
+                  "domain_error(not_less_than_zero,-1)", "type_error(integer,a)",
+                  "domain_error(operator_priority,9999)", "domain_error(operator_specifier,left)",
+                  "instantiation_error", "type_error(predicate_indicator,4)",
+                  "type_error(predicate_indicator,5)", "instantiation_error",
+                  "domain_error(meta_argument_specifier,x)", "type_error(integer,b)"])
         sub = Path(tmp) / "included.pl"
         sub.write_text("\n% a comment\nincluded(X) :-\n    hidden(X).\n")
         main_file.write_text("hidden(value).\n:- include('included.pl').\n")
@@ -628,6 +682,10 @@ def main():
           r'sum_list([1,2,3],6),max_list([1,3,2],3),min_list([3,1,2],1)')
     check(r'random_between(7,7,7),random(R),R>=0,R<1,process_id(P),integer(P),P>0',
           ":- use_module(library(random)). :- use_module(library(process)).")
+    # call/N takes any number of arguments here, and up to eight in ISO.
+    many = "last(_,_,_,_,_,_,_,_,_,X,X). run(X) :- call(last,1,2,3,4,5,6,7,8,9,10,X)."
+    check("run(10),call(last,1,2,3,4,5,6,7,8,9,10,X),X==10", many)
+    check("run(10)", many, profile="iso", error="existence_error(procedure,/(call,12))")
     # Ordinary proofs keep duplicates. Opt-in tabled calls have one
     # result per variant, including missing answers on a recursive edge.
     check(r"findall(X,edge(a,X),[b,b]),findall(Y,reach(a,Y),Xs),msort(Xs,[a,b,c]),"
@@ -644,6 +702,11 @@ def main():
     check(r"findall(V,p(V),Rows),length(Rows,2),member(t(A,B),Rows),A==B,"
           r"member(t(C,D),Rows),C\==D,A\==C",
           ":- table p/1. p(t(X,X)). p(t(Y,Y)). p(t(_,_)).")
+    # The clauses of a table run again for a new answer, also where the call
+    # holds a cyclic term.
+    check(r"X=f(X),findall(N-Y,walk(X,N,Y),L),msort(L,[1-A,2-B,3-C]),"
+          r"A==X,B==X,C==X,\+walk(X,4,_),Y=g(Y,Z),walk(Y,3,W),W==Y,var(Z)",
+          ":- table walk/3. walk(X,1,X). walk(X,N,Y):-walk(X,M,Y),M<3,N is M+1.")
     check(r"open_string(':- table item/1.',S),load_files(user,[stream(S)]),close(S),"
           r"assertz(item(1)),assertz(item(1)),findall(N,item(N),[1]),"
           r"assertz(item(2)),findall(N,item(N),[1]),abolish_all_tables,"
@@ -731,8 +794,50 @@ def main():
             result = subprocess.run([binary, "--lang", "prolog", "--profile", "swi",
                                      script.name, *sep, "α β", "--silent"],
                                     cwd=base, text=True, capture_output=True, timeout=30)
-            assert (result.returncode, result.stdout, result.stderr) == (0, "nowafterprogrammain", ""), result
+            seen = result.returncode, result.stdout, result.stderr
+            assert seen == (0, "nowafterprogrammain", ""), result
             probes += 1
+        # How a program ends: its status, what cleans up behind halt/0,1, which
+        # is a ball that no recovery stops, and the goals of at_halt/1.
+        for lines, status, output in [
+                ([":- halt(256)."], 0, ""), ([":- halt(-1)."], 255, ""), ([":- halt(300)."], 44, ""),
+                ([":- halt(int)."], 130, ""), ([":- halt(term)."], 143, ""),
+                ([":- catch(halt(3), E, (print(E), nl)), write(x)."], 3, "unwind(halt(3))\n"),
+                ([":- catch(halt(3), _, halt(4)), write(x)."], 4, ""),
+                ([":- setup_call_cleanup(true, halt(3), (write(a), fail)), write(x)."], 3, "a"),
+                ([":- setup_call_cleanup(true, halt(3), halt(4)), write(x)."], 3, ""),
+                ([":- setup_call_cleanup(true, throw(x), halt(3)), write(x)."], 3, ""),
+                ([":- setup_call_catcher_cleanup(true, halt(3), C, print(C)), write(x)."], 3,
+                 "exception(unwind(halt(3)))"),
+                ([":- findall(X, (member(X, [1,2]), print(X), X == 2, halt(3)), L), print(L)."], 3, "12"),
+                ([":- \\+ halt(3), write(x)."], 3, ""),
+                ([":- with_output_to(string(S), (write(lost), halt(3))), write(S)."], 3, ""),
+                ([":- freeze(X, halt(3)), X = 1, write(x)."], 3, ""),
+                ([":- transaction((assertz(foo(1)), halt(3)))."], 3, ""),
+                (["foo :- halt(3).", ":- foo.", ":- write(x)."], 3, ""),
+                ([":- initialization(halt(3)).", ":- write(b).", ":- write(c)."], 3, "bc"),
+                ([":- initialization(halt(3)).", ":- write(b).", ":- halt(4)."], 4, "b"),
+                ([":- at_halt(write(bye)).", ":- halt(3)."], 3, "bye"),
+                ([":- at_halt(write(bye)).", ":- write(b)."], 0, "bbye"),
+                ([":- at_halt(write(one)).", ":- at_halt(write(two)).", ":- halt."], 0, "onetwo"),
+                ([":- at_halt(write(bye)).", ":- throw(unwind(abort)).", ":- write(x)."], 1, "bye"),
+                ([":- at_halt(halt(5)).", ":- halt(3)."], 3, ""),
+                ([":- at_halt((current_prolog_flag(exit_status, S), print(S))).", ":- halt(3)."], 3, "3"),
+                # An end that was cancelled is one, unless halt/1 asked for it.
+                ([":- at_halt((write(a), cancel_halt(no)))."], 0, "a"),
+                # A system goal ends the program at once.
+                (["c(G) :- setup_call_cleanup(true, catch(G, _, write(caught)), write(cleanup)).",
+                  ":- at_halt(write(bye)).", ":- c('$end'(3)).", ":- write(x)."], 3, ""),
+                ([":- module(m, [a/1]).", "a(B) :- catch(throw(unwind(abort)), B, '$unwound').",
+                  ":- a(X), print(X)."], 0, "unwind(abort)")]:
+            script.write_text("\n".join(lines) + "\n")
+            result = subprocess.run([binary, "--lang", "prolog", "--profile", "swi", script.name], cwd=base,
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
+            seen = result.returncode, result.stdout, result.stderr
+            assert seen == (status, output, ""), (lines, result)
+            probes += 1
+        # What asks for an answer goes where the answers go.
+        check(r'print_message(query,format("a~w",[1]))', output="a1\n")
         script.write_text(":- autoload(lazy,[pick/1]).\n")
         (base / "lazy.pl").write_text(
             ":- module(lazy, [pick/1,hidden/0]).\n"
@@ -741,6 +846,19 @@ def main():
               r"findall(P-X,((P=one;P=two),pick(X)),[one-a,one-b,two-a,two-b]),"
               r"predicate_property(pick(_),imported_from(lazy)),\+current_predicate(hidden/0)",
               script, output="loaded")
+        # clause/2,3 load a predicate only where a declaration names it, so
+        # a program can still define a name that a library also provides.
+        script.write_text("foo(X,Y) :- offset(X,Y).\n")
+        for read in ("(clause(offset(_,_),_)->fail;true)",
+                     "G=clause(offset(_,_),_,_),(G->fail;true)",
+                     "G=clause(other:offset(_,_),_),(G->fail;true)"):
+            check(f"{read},assertz(offset(a,b),R),foo(a,b),"
+                  "clause(offset(X,Y),true,R),X-Y==a-b", script)
+        for read in ("findall(X,clause(pick(X),true),[a,b])",
+                     "G=clause(pick(b),true,_),G",
+                     "findall(X,clause(other:pick(X),true),[a,b])"):
+            script.write_text(":- autoload(lazy,[pick/1]).\n")
+            check(f"{read},predicate_property(pick(_),static)", script, output="loaded")
         (base / "shades.pl").write_text(
             ":- module(shades,[parse/1,parse_goal/1,parse_seq/1,parse_action/1]).\n"
             "color(blue) --> [c]. tint(blue).\n"
@@ -762,6 +880,52 @@ def main():
               r'(read_line_to_string(F,"aλ"),read_line_to_string(F,""),'
               r'read_line_to_string(F,"b"),read_line_to_string(F,end_of_file)),close(F))',
               script)
+    # What waits for a variable goes along with an exception, also through the
+    # cleanups on its way.
+    trace = "w(X) :- write(woken(X)), write(' '). q(X) :- write(X), write(' ')."
+    for goal, output in [
+            ("setup_call_catcher_cleanup(true,throw(g(X)),exception(g(Y)),Y=1)", "woken(1) woken(2) "),
+            ("setup_call_cleanup(true,setup_call_cleanup(true,throw(g(X)),true),true)", "woken(2) "),
+            ("setup_call_cleanup(true,true,throw(g(X)))", "woken(2) "),
+            ("(setup_call_cleanup(true,member(_,[1,2]),throw(g(X))),!)", "woken(2) "),
+            ("setup_call_cleanup(true,throw(g(X)),garbage_collect)", "woken(2) "),
+            ("with_output_to(string(_),throw(g(X)))", "woken(2) "),
+            ("snapshot(throw(g(X)))", "woken(2) ")]:
+        check(f"freeze(X,w(X)),catch({goal},g(Z),true),Z=2", trace, output=output)
+    check("freeze(X,w(X)),catch(setup_call_catcher_cleanup(true,throw(g(X)),exception(g(Y)),"
+          "nb_setval(k,Y)),g(_),true),nb_getval(k,Z),Z=2", trace, output="woken(2) ")
+    check(r"dif(X,1),catch(setup_call_cleanup(true,throw(g(X)),true),g(Z),true),\+Z=1,Z=2")
+    # What the reason wakes runs after the cleanup, after a cut when all that
+    # it discards is gone, and not at all if the call fails or raises.
+    two = "member(_,[1,2])"
+    for waiting, goal, output in [
+            ("w(C)", "setup_call_catcher_cleanup(true,true,C,q(in)),q(out)", "in woken(exit) out "),
+            ("w(C)", "(setup_call_catcher_cleanup(true,fail,C,q(in));q(out))", "in out "),
+            ("w(C)", f"setup_call_catcher_cleanup(true,{two},C,q(in)),!,q(out)", "in woken(!) out "),
+            ("w(C)", f"once(setup_call_catcher_cleanup(true,{two},C,q(in))),q(out)", "in woken(!) out "),
+            ("w(C)", "catch(setup_call_catcher_cleanup(true,throw(a),C,q(in)),E,q(E))", "in a "),
+            ("w(C)", "setup_call_catcher_cleanup(true,true,C,(q(in),fail)),q(out)", "in woken(exit) out "),
+            ("w(C)", f"freeze(D,w(D)),setup_call_catcher_cleanup(true,setup_call_catcher_cleanup("
+                     f"true,{two},C,q(in)),D,q(out)),!,q(end)", "in out woken(!) woken(!) end "),
+            ("(w(C),fail)", "(setup_call_catcher_cleanup(true,true,C,q(in)),q(out);q(other))",
+             "in woken(exit) other "),
+            ("(w(C),fail)", f"(once(setup_call_catcher_cleanup(true,{two},C,q(in))),q(out);q(other))",
+             "in woken(!) other "),
+            ("(w(C),fail)", f"(setup_call_catcher_cleanup(true,{two},C,q(in))->q(then);q(else));q(other)",
+             "in woken(!) other "),
+            ("(w(C),fail)", "catch(setup_call_catcher_cleanup(true,throw(a),C,q(in)),E,q(E))", "in a "),
+            ("(w(C),throw(b))", "catch((setup_call_catcher_cleanup(true,true,C,q(in)),q(out)),E,q(E))",
+             "in woken(exit) b "),
+            ("(w(C),throw(b))", f"catch((setup_call_catcher_cleanup(true,{two},C,q(in)),!,q(out)),E,q(E))",
+             "in woken(!) b ")]:
+        check(f"((freeze(C,{waiting}),{goal}))", trace, output=output)
+    check("dif(C,exit),(setup_call_catcher_cleanup(true,true,C,q(in)),q(out);q(other))", trace,
+          output="in other ")
+    # The empty list is no goal, and no head either.
+    check(r"\+clause([],_),\+retract([]),retractall([]),\+clause([],_)")
+    check("""atom_length("abc",3),atom_length(12,2),atom_length([a,b],2),atom_chars("ab",[a,b]),"""
+          """atom_codes("ab",[97,98]),atom_chars(A,"ab"),A==ab,atom_codes(B,"ab"),B==ab,"""
+          """catch(char_code("a",_),error(type_error(character,"a"),_),true)""")
     for profile in ("iso", "iso-strict"):
         check(r'current_prolog_flag(bounded,true),"a"=[97],'
               r'catch((db_snapshot_scope(_,true),fail),error(existence_error(procedure,_),_),true),'
@@ -786,6 +950,34 @@ def main():
         probes += 1
     if not empty:
         print("NOTE: no installed locale with an empty day period; checked C.UTF-8 only")
+    # A signal comes while half a term has been read. Its handler runs at once, and
+    # nothing of the text is lost, whether the handler ends the reading or not.
+    for ball, first, rest, term in [(False, b"ab", b"c. def. ", "abc"), (True, b"ab", b"c. def. ", "abc"),
+                                    (True, b"a\xc3", b"\xa9. def. ", "a\u00e9")]:
+        program = ("say(X) :- write(X), nl, flush_output. "
+                   "noted(_) :- say(noted)" + (", throw(ball)" if ball else "") + ". "
+                   "wait :- say(ready), " + ("read(_)" if ball else "true") + ". "
+                   "go :- on_signal(usr1, _, noted), catch(wait, ball, true), read(X), read(Y), writeq(X-Y), nl.")
+        with subprocess.Popen([binary, "--lang", "prolog", "--profile", "swi", "--query", "go, halt.", "-e", program],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                              env={**os.environ, "LC_ALL": "C.UTF-8"}) as proc:
+            clock = threading.Timer(30, proc.kill)
+            clock.start()
+            lines = [proc.stdout.readline()]
+            proc.stdin.write(first)
+            time.sleep(0.2)
+            proc.send_signal(signal.SIGUSR1)
+            lines.append(proc.stdout.readline())
+            out, err = proc.communicate(rest)
+            clock.cancel()
+        assert (proc.returncode, lines, out.decode(), err) == (0, [b"ready\n", b"noted\n"], f"{term}-def\n", b""), (lines, out, err)
+        probes += 1
+    # A ball from the first handler does not lose the signal behind it.
+    check("on_signal(usr1,_,first),on_signal(usr2,_,noted),on_signal(usr1,_,noted),on_signal(usr2,_,first),"
+          "catch((sig_atomic(both),write(never)),ball,(write(caught),nl))",
+          "noted(S) :- write(S), nl. first(S) :- noted(S), throw(ball). "
+          "both :- current_prolog_flag(pid,P), process_kill(P,usr1), process_kill(P,usr2).",
+          output="usr2\nusr1\ncaught\n")
     print(f"PASS: {probes} native SWI profile and ISO isolation checks")
 
 

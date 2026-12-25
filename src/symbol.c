@@ -483,7 +483,7 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
             bool new_chunk = chunk < SYMBOL_ENTRY_CHUNK_COUNT &&
                 st->entry_chunks[chunk] == NULL;
             if (!symbol_table_ensure_entry_chunk(st, id)) return SYMBOL_ID_NONE;
-            char *copy = symbol_spelling_alloc(st, (size_t)len + 1);
+            char *copy = symbol_spelling_alloc(st, cetta_text_room(len));
             if (!copy) {
                 if (new_chunk) {
                     free(st->entry_chunks[chunk]);
@@ -494,7 +494,7 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
                 return SYMBOL_ID_NONE;
             }
             memcpy(copy, bytes, len);
-            copy[len] = '\0';
+            cetta_text_end(copy, len);
 
             SymbolEntry *sym = symbol_table_entry_mut(st, id);
             sym->bytes = copy;
@@ -954,7 +954,11 @@ void *symbol_publish_canonical_atom(SymbolTable *st, SymbolId id, void *atom) {
     if (!published && chunk) {
         uint32_t count=atomic_load_explicit(&st->canonical_count,memory_order_relaxed);
         if ((count % SYMBOL_CANONICAL_CHUNK_SIZE)==0u) {
-            SymbolCanonicalChunk *next=symbol_calloc(1u,sizeof(*next));
+            SymbolCanonicalChunk *next=calloc(1u,sizeof(*next));
+            if (!next) {
+                pthread_mutex_unlock(&st->write_mutex);
+                return NULL;
+            }
             if (st->canonical_last) st->canonical_last->next=next;
             else st->canonical_first=next;
             st->canonical_last=next;

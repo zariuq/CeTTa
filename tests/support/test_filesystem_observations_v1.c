@@ -18,7 +18,11 @@
 #include <unistd.h>
 
 static bool interrupted, read_fault, directory_fault, unknown_hint, allocation_fault;
+static unsigned eintr_inject;
+static bool eintr_then_interrupt;
 static unsigned reads, checks;
+static unsigned stop_at_read;
+static bool growth_fault;
 static int last_read_fd;
 static int last_directory_fd;
 static unsigned directory_reads;
@@ -86,21 +90,28 @@ int __wrap_flock(int fd, int operation) {
     if (lock_eintr) { lock_eintr = false; errno = EINTR; return -1; }
     return __real_flock(fd, operation);
 }
-ssize_t __real_read(int fd, void *bytes, size_t size);
-ssize_t __wrap_read(int fd, void *bytes, size_t size) {
+/* Whether a read stops before it reaches the system. */
+static bool read_stopped(int fd) {
     reads++;
     last_read_fd = fd;
-    if (read_fault) { errno = EIO; return -1; }
-    return __real_read(fd, bytes, size);
+    if (eintr_inject > 0u || reads == stop_at_read) {
+        if (eintr_inject > 0u) eintr_inject--;
+        if (eintr_then_interrupt || reads == stop_at_read) interrupted = true;
+        errno = EINTR;
+        return true;
+    }
+    if (read_fault) errno = EIO;
+    return read_fault;
+}
+ssize_t __real_read(int fd, void *bytes, size_t size);
+ssize_t __wrap_read(int fd, void *bytes, size_t size) {
+    return read_stopped(fd) ? -1 : __real_read(fd, bytes, size);
 }
 /* Fortified builds may lower read to the checked libc entry point. Inject
  * through that actual boundary too, without disabling the build's checks. */
 ssize_t __real___read_chk(int fd, void *bytes, size_t size, size_t available);
 ssize_t __wrap___read_chk(int fd, void *bytes, size_t size, size_t available) {
-    reads++;
-    last_read_fd = fd;
-    if (read_fault) { errno = EIO; return -1; }
-    return __real___read_chk(fd, bytes, size, available);
+    return read_stopped(fd) ? -1 : __real___read_chk(fd, bytes, size, available);
 }
 struct dirent *__real_readdir(DIR *directory);
 struct dirent *__wrap_readdir(DIR *directory) {
@@ -138,6 +149,15 @@ void *__wrap_malloc(size_t size) {
     }
     return __real_malloc(size);
 }
+void *__real_realloc(void *block, size_t size);
+void *__wrap_realloc(void *block, size_t size) {
+    if (growth_fault) {
+        growth_fault = false;
+        errno = ENOMEM;
+        return NULL;
+    }
+    return __real_realloc(block, size);
+}
 
 #define check(condition) do { \
     checks++; \
@@ -170,6 +190,237 @@ static Atom *open_reader(CettaLibraryContext *ctx, Arena *arena, const char *pat
 
 static Atom *chunk(CettaLibraryContext *ctx, Arena *arena, Atom *owner, int64_t size) {
     return call(ctx, arena, "read_chunk", (Atom *[]){owner, atom_int(arena, size)}, 2u);
+}
+
+static Atom *read_until_call(CettaLibraryContext *ctx, Arena *arena, Atom *owner,
+                             int64_t delim, int64_t max_bytes) {
+    return call(ctx, arena, "read_until",
+                (Atom *[]){owner, atom_int(arena, delim), atom_int(arena, max_bytes)}, 3u);
+}
+
+static void close_reader(CettaLibraryContext *ctx, Arena *arena, Atom *owner);
+
+static void write_all_file(const char *path, const char *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    assert(fd >= 0);
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        assert(n > 0);
+        off += (size_t)n;
+    }
+    assert(close(fd) == 0);
+}
+
+static void delimited_controls(CettaLibraryContext *ctx, Arena *arena, const char *base) {
+    char p_empty[4096], p_lines[4096], p_noterm[4096], p_big[4096], p_fifo[4096];
+    assert(snprintf(p_empty, sizeof(p_empty), "%s/delim-empty", base) < (int)sizeof(p_empty));
+    assert(snprintf(p_lines, sizeof(p_lines), "%s/delim-lines", base) < (int)sizeof(p_lines));
+    assert(snprintf(p_noterm, sizeof(p_noterm), "%s/delim-noterm", base) < (int)sizeof(p_noterm));
+    assert(snprintf(p_big, sizeof(p_big), "%s/delim-10mb", base) < (int)sizeof(p_big));
+    assert(snprintf(p_fifo, sizeof(p_fifo), "%s/delim-fifo", base) < (int)sizeof(p_fifo));
+
+    /* 1. Empty file -> immediate fs:end 0. */
+    write_all_file(p_empty, "", 0u);
+    Atom *owner = open_reader(ctx, arena, p_empty);
+    Atom *r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:end", 2u) && r->expr.elems[1]->ground.ival == 0);
+    close_reader(ctx, arena, owner);
+
+    /* 2. Empty last line vs EOF: "a\n\n" yields "a\n", "\n", end(3). */
+    write_all_file(p_lines, "a\n\n", 3u);
+    owner = open_reader(ctx, arena, p_lines);
+    /* Invalid delimiter / max-bytes do not consume input. */
+    check(headed(read_until_call(ctx, arena, owner, -1, 64), "fs:failed", 7u));
+    check(headed(read_until_call(ctx, arena, owner, 256, 64), "fs:failed", 7u));
+    check(headed(read_until_call(ctx, arena, owner, 10, 0), "fs:failed", 7u));
+    check(headed(read_until_call(ctx, arena, owner, 10, -5), "fs:failed", 7u));
+    /* Forged handle (non-owned NativeHandle with same id) must be rejected. */
+    uint64_t live_id = 0u;
+    check(cetta_native_handle_arg(owner, "file-reader", &live_id));
+    Atom *forged = cetta_native_handle_atom(arena, "file-reader", live_id);
+    Atom *f_res = read_until_call(ctx, arena, forged, 10, 64);
+    check(headed(f_res, "fs:failed", 7u) && atom_is_symbol(f_res->expr.elems[1], "fs:invalid-handle"));
+    f_res = chunk(ctx, arena, forged, 1);
+    check(headed(f_res, "fs:failed", 7u) && atom_is_symbol(f_res->expr.elems[1], "fs:invalid-handle"));
+    f_res = call(ctx, arena, "close", &forged, 1u);
+    check(headed(f_res, "fs:failed", 7u) && atom_is_symbol(f_res->expr.elems[1], "fs:invalid-handle"));
+    /* Real owned handle still reads from byte 0 cleanly. */
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_len(r->expr.elems[1]) == 2u &&
+          memcmp(r->expr.elems[1]->ground.sval, "a\n", 2u) == 0 &&
+          r->expr.elems[2]->ground.ival == 0);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_len(r->expr.elems[1]) == 1u &&
+          r->expr.elems[1]->ground.sval[0] == '\n' && r->expr.elems[2]->ground.ival == 2);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:end", 2u) && r->expr.elems[1]->ground.ival == 3);
+    close_reader(ctx, arena, owner);
+
+    /* 3. No final newline + embedded NUL + exact-bound + over-limit + sticky fault. */
+    write_all_file(p_noterm, "a\0b\ncde", 7u);
+    owner = open_reader(ctx, arena, p_noterm);
+    r = read_until_call(ctx, arena, owner, 10, 4);
+    check(headed(r, "fs:record", 3u) && atom_string_len(r->expr.elems[1]) == 4u &&
+          memcmp(r->expr.elems[1]->ground.sval, "a\0b\n", 4u) == 0 &&
+          r->expr.elems[2]->ground.ival == 0);
+    /* Remaining "cde" is exactly 3 bytes with no trailing newline -> succeeds at max=3. */
+    r = read_until_call(ctx, arena, owner, 10, 3);
+    check(headed(r, "fs:record", 3u) && atom_string_len(r->expr.elems[1]) == 3u &&
+          memcmp(r->expr.elems[1]->ground.sval, "cde", 3u) == 0 &&
+          r->expr.elems[2]->ground.ival == 4);
+    r = read_until_call(ctx, arena, owner, 10, 3);
+    check(headed(r, "fs:end", 2u) && r->expr.elems[1]->ground.ival == 7);
+    close_reader(ctx, arena, owner);
+
+    /* Over-limit (max=3 on 4-byte record "a\0b\n") -> fs:limit-exceeded & sticky fault. */
+    owner = open_reader(ctx, arena, p_noterm);
+    r = read_until_call(ctx, arena, owner, 10, 3);
+    check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:limit-exceeded"));
+    unsigned reads_after_limit = reads;
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:limit-exceeded"));
+    r = chunk(ctx, arena, owner, 1);
+    check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:limit-exceeded"));
+    check(reads == reads_after_limit);
+    close_reader(ctx, arena, owner);
+
+    /* Mixed read_until followed by read_chunk drains buffered tail cleanly. */
+    owner = open_reader(ctx, arena, p_noterm);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && r->expr.elems[2]->ground.ival == 0);
+    r = chunk(ctx, arena, owner, 2);
+    check(headed(r, "fs:chunk", 3u) && atom_string_equals_cstr(r->expr.elems[1], "cd") &&
+          r->expr.elems[2]->ground.ival == 4);
+    r = chunk(ctx, arena, owner, 10);
+    check(headed(r, "fs:chunk", 3u) && atom_string_equals_cstr(r->expr.elems[1], "e") &&
+          r->expr.elems[2]->ground.ival == 6);
+    r = chunk(ctx, arena, owner, 1);
+    check(headed(r, "fs:end", 2u) && r->expr.elems[1]->ground.ival == 7);
+    close_reader(ctx, arena, owner);
+
+    /* 4. 10 MiB line read whole through the 64 KiB cursor buffer, plus 1-byte-short refusal. */
+    const size_t ten_mb = 10u * 1024u * 1024u;
+    const size_t big_len = ten_mb + 1u + 6u; /* 10 MiB 'x' + '\n' + "after\n" */
+    char *big = malloc(big_len);
+    assert(big != NULL);
+    memset(big, 'x', ten_mb);
+    big[0] = 'A';
+    big[ten_mb - 1u] = 'Z';
+    big[ten_mb] = '\n';
+    memcpy(big + ten_mb + 1u, "after\n", 6u);
+    write_all_file(p_big, big, big_len);
+    free(big);
+
+    Arena big_arena;
+    arena_init_detached(&big_arena);
+    owner = open_reader(ctx, &big_arena, p_big);
+    r = read_until_call(ctx, &big_arena, owner, 10, (int64_t)(ten_mb + 1u));
+    check(headed(r, "fs:record", 3u) &&
+          atom_string_len(r->expr.elems[1]) == ten_mb + 1u &&
+          r->expr.elems[1]->ground.sval[0] == 'A' &&
+          r->expr.elems[1]->ground.sval[ten_mb - 1u] == 'Z' &&
+          r->expr.elems[1]->ground.sval[ten_mb] == '\n' &&
+          r->expr.elems[2]->ground.ival == 0);
+    r = read_until_call(ctx, &big_arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) &&
+          atom_string_equals_cstr(r->expr.elems[1], "after\n") &&
+          r->expr.elems[2]->ground.ival == (int64_t)(ten_mb + 1u));
+    r = read_until_call(ctx, &big_arena, owner, 10, 64);
+    check(headed(r, "fs:end", 2u) && r->expr.elems[1]->ground.ival == (int64_t)big_len);
+    close_reader(ctx, &big_arena, owner);
+
+    /* Same 10 MiB line refused by name when max-bytes is 1 byte short (10 MiB without '\n'). */
+    owner = open_reader(ctx, &big_arena, p_big);
+    r = read_until_call(ctx, &big_arena, owner, 10, (int64_t)ten_mb);
+    check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:limit-exceeded"));
+    close_reader(ctx, &big_arena, owner);
+
+    /* What stops half-way through the line loses none of it: an interruption at its third read,
+     * then no memory to hold more. The bytes read so far come first, and then the rest. */
+    owner = open_reader(ctx, &big_arena, p_big);
+    stop_at_read = reads + 3u;
+    CettaCallOutcome stopped;
+    check(cetta_fs_call(ctx, &big_arena, atom_symbol(&big_arena, "__cetta_lib_fs_read_until"),
+                        (Atom *[]){owner, atom_int(&big_arena, 10), atom_int(&big_arena, INT64_MAX)},
+                        3u, &stopped));
+    check(stopped.kind == CETTA_CALL_INTERRUPTED);
+    interrupted = false;
+    growth_fault = true;
+    r = read_until_call(ctx, &big_arena, owner, 10, INT64_MAX);
+    check(headed(r, "fs:failed", 7u) && atom_is_symbol(r->expr.elems[1], "fs:capacity") &&
+          atom_is_symbol(r->expr.elems[5]->expr.elems[2], "known-position"));
+    r = chunk(ctx, &big_arena, owner, 2);
+    check(headed(r, "fs:chunk", 3u) && atom_string_equals_cstr(r->expr.elems[1], "Ax") &&
+          r->expr.elems[2]->ground.ival == 0);
+    r = read_until_call(ctx, &big_arena, owner, 10, INT64_MAX);
+    check(headed(r, "fs:record", 3u) && r->expr.elems[2]->ground.ival == 2 &&
+          atom_string_len(r->expr.elems[1]) == ten_mb - 1u &&
+          r->expr.elems[1]->ground.sval[ten_mb - 3u] == 'Z');
+    close_reader(ctx, &big_arena, owner);
+    arena_free(&big_arena);
+    (void)unlink(p_big);
+
+    /* 5. EINTR retry (benign retries transparently; host interrupt stops immediately). */
+    owner = open_reader(ctx, arena, p_lines);
+    unsigned before_eintr = reads;
+    eintr_inject = 2u;
+    eintr_then_interrupt = false;
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_equals_cstr(r->expr.elems[1], "a\n"));
+    check(reads == before_eintr + 3u);
+    close_reader(ctx, arena, owner);
+
+    owner = open_reader(ctx, arena, p_lines);
+    eintr_inject = 1u;
+    eintr_then_interrupt = true;
+    CettaCallOutcome int_out;
+    Atom *ru_args[] = {owner, atom_int(arena, 10), atom_int(arena, 64)};
+    check(cetta_fs_call(ctx, arena, atom_symbol(arena, "__cetta_lib_fs_read_until"),
+                        ru_args, 3u, &int_out));
+    check(int_out.kind == CETTA_CALL_INTERRUPTED);
+    interrupted = false;
+    eintr_then_interrupt = false;
+    /* Nothing was consumed before the interrupt, so reading still starts at byte 0. */
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_equals_cstr(r->expr.elems[1], "a\n") &&
+          r->expr.elems[2]->ground.ival == 0);
+    close_reader(ctx, arena, owner);
+
+    /* 6. Real POSIX FIFO pipe with trickled writes and unterminated final line. */
+    (void)unlink(p_fifo);
+    assert(mkfifo(p_fifo, 0600) == 0);
+    pid_t writer = fork();
+    assert(writer >= 0);
+    if (!writer) {
+        int wfd = open(p_fifo, O_WRONLY | O_CLOEXEC);
+        if (wfd < 0) _exit(1);
+        const char *parts[] = {"hel", "lo\n", "\n", "la", "st"};
+        for (size_t i = 0u; i < 5u; i++) {
+            size_t len = strlen(parts[i]);
+            if (write(wfd, parts[i], len) != (ssize_t)len) _exit(2);
+            usleep(5000);
+        }
+        (void)close(wfd);
+        _exit(0);
+    }
+    owner = open_reader(ctx, arena, p_fifo);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_equals_cstr(r->expr.elems[1], "hello\n") &&
+          r->expr.elems[2]->ground.ival == 0);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_equals_cstr(r->expr.elems[1], "\n") &&
+          r->expr.elems[2]->ground.ival == 6);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:record", 3u) && atom_string_equals_cstr(r->expr.elems[1], "last") &&
+          r->expr.elems[2]->ground.ival == 7);
+    r = read_until_call(ctx, arena, owner, 10, 64);
+    check(headed(r, "fs:end", 2u) && r->expr.elems[1]->ground.ival == 11);
+    close_reader(ctx, arena, owner);
+    int wstatus = 0;
+    assert(waitpid(writer, &wstatus, 0) == writer);
+    check(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+    (void)unlink(p_fifo);
 }
 
 static void close_reader(CettaLibraryContext *ctx, Arena *arena, Atom *owner) {
@@ -871,6 +1122,7 @@ int main(int argc, char **argv) {
     check(fcntl(last_read_fd, F_GETFD) == -1 && errno == EBADF);
     read_fault = false;
     check(headed(call(ctx, &arena, "metadata", hash_args, 2u), "fs:hashed-v1", 3u));
+    delimited_controls(ctx, &arena, argv[1]);
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {

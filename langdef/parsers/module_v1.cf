@@ -22,6 +22,21 @@ terminator AttachedStrategy "" ;
 LocalStrategy . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ident "{" [ValueHead] "}" Ident "{" [StrategyDirective] "}" "}" ;
 NormalWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" [LocalWordRow] "}" ;
 ValuedWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ident "{" [ValueHead] "}" [LocalWordRow] "}" ;
+-- What the machine computes: the constructors that write numbers, and for a judgment the operation that finds what is
+-- written _ from the variables of the other arguments.
+--   Digits { (Zero); Even; Odd; (Off); (On); }  Arithmetic { sum(a, b, _) by sum; gives((Digitwise i j k), a, b, _) by digitwise; }
+NumberWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ident "{" [ValueHead] "}" Ident "{" [DigitForm] "}" Ident "{" [ComputedRow] "}" [LocalWordRow] "}" ;
+DigitHead . DigitForm ::= StrategyName ;
+DigitTerm . DigitForm ::= "(" StrategyName ")" ;
+terminator nonempty DigitForm ";" ;
+ComputedBy . ComputedRow ::= StrategyName "(" [ComputedArgument] ")" Ident StrategyName ;
+terminator nonempty ComputedRow ";" ;
+ArgumentFound . ComputedArgument ::= "_" ;
+ArgumentKnown . ComputedArgument ::= Ident ;
+ArgumentPattern . ComputedArgument ::= "(" StrategyName [PatternVariable] ")" ;
+separator nonempty ComputedArgument "," ;
+PatternVariable . PatternVariable ::= Ident ;
+terminator nonempty PatternVariable "" ;
 LocalWord . LocalWordRow ::= StrategyName ":" [LocalWordItem] ;
 FallbackWord . LocalWordRow ::= "*" ":" [FallbackItem] ;
 terminator LocalWordRow ";" ;
@@ -32,6 +47,7 @@ PlainVisit . LocalVisit ::= StrategyName ;
 UsingVisit . LocalVisit ::= StrategyName "@" StrategyName ;
 WordVisit . LocalWordItem ::= LocalVisit ;
 WordGuard . LocalWordItem ::= LocalVisit Ident StrategyName Ident StrategyName ;
+WordUnits . LocalWordItem ::= Integer ;
 separator LocalWordItem "," ;
 Identifier . StrategyName ::= Ident ;
 QuotedIdentifier . StrategyName ::= QuotedName ;

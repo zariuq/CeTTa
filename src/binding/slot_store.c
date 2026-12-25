@@ -547,10 +547,9 @@ static bool bindings_frame_index_spare_reserve(
     }
     if ((size_t)cap > SIZE_MAX / sizeof(*index->spares))
         return false;
-    BindingsFrameIndexEntry *spares = index->spares
-        ? cetta_realloc(index->spares,
-              (size_t)cap * sizeof(*index->spares))
-        : cetta_malloc((size_t)cap * sizeof(*index->spares));
+    /* Spares only save work, so this request may be refused: a rollback
+     * that removes a frame needs no memory. */
+    BindingsFrameIndexEntry *spares = realloc(index->spares, (size_t)cap * sizeof(*spares));
     if (!spares) return false;
     index->spares = spares;
     index->spare_cap = cap;
@@ -598,6 +597,7 @@ static bool bindings_frame_index_recycle_entry(
     entry->has_activation_write_boundary = false;
     entry->schema_complete = false;
     entry->rhs_escaped = false;
+    entry->lasting = false;
     index->spares[index->spare_len++] = *entry;
     memset(entry, 0, sizeof(*entry));
     return true;
@@ -701,8 +701,11 @@ static bool bindings_frame_index_initialize_entry(
      *     index blocking handle reuse, and same-handle collisions are rejected
      *     at bindings_frame_table_lookup);
      *   - otherwise (unowned, hand-crafted, or prematurely released epoch on a
-     *     non-empty store), start conservatively escaped (`true`). */
+     *     non-empty store), start conservatively escaped (`true`).
+     * A value that was stored for good can mention `epoch` although a rollback
+     * took its registration back. `keeps_values` stands for all such values. */
     storage.rhs_escaped = !(store_empty || storage.owns_identity);
+    storage.lasting = false;
     if (storage.cap > 0u) {
         memset(storage.values, 0,
                (size_t)storage.cap * sizeof(*storage.values));
@@ -719,6 +722,7 @@ static BindingsFrameIndex *bindings_frame_index_alloc(void) {
     atomic_init(&index->references, 1u);
     index->schema_revision = 1u;
     index->write_clock = 0u;
+    index->displaced = 0u;
     index->bound_value_count = 0u;
     index->private_value_count = 0u;
     index->list_carrier_value_count = 0u;
@@ -732,6 +736,8 @@ static BindingsFrameIndex *bindings_frame_index_alloc(void) {
     index->spares = NULL;
     index->spare_len = 0u;
     index->spare_cap = 0u;
+    index->keeps_values = false;
+    index->replaces = false;
     return index;
 }
 
@@ -822,10 +828,13 @@ static BindingsFrameIndex *bindings_frame_index_clone(
         return copy;
     copy->schema_revision = source->schema_revision;
     copy->write_clock = source->write_clock;
+    copy->displaced = source->displaced;
     copy->bound_value_count = source->bound_value_count;
     copy->private_value_count = source->private_value_count;
     copy->list_carrier_value_count = source->list_carrier_value_count;
     copy->max_schema_len = source->max_schema_len;
+    copy->keeps_values = source->keeps_values;
+    copy->replaces = source->replaces;
     if (source->len > 0u) {
         copy->frames = cetta_malloc(
             (size_t)source->len * sizeof(*copy->frames));
@@ -1024,10 +1033,8 @@ bool bindings_frame_index_write_resolved_slot(
         *version_out = 0u;
     if (authority_moved_out)
         *authority_moved_out = false;
-    if (!bindings || !bindings->frame_index || !frame || !value.skeleton ||
-        slot >= frame->slot_len) {
+    if (!bindings || !bindings->frame_index || !frame || slot >= frame->slot_len)
         return false;
-    }
     bool directory_shared = atomic_load_explicit(
         &bindings->frame_index->references, memory_order_acquire) != 1u;
     bool authority_moved =
@@ -1891,6 +1898,10 @@ bool bindings_builder_restore_frame_values(
         const BindingsFrameUndoEntry *undo = &bb->frame_undo[bb->frame_undo_len - 1u];
         if (undo->trail_mark < trail_mark)
             break;
+        if (undo->written_write_version == 0u) { /* forgotten */
+            --bb->frame_undo_len;
+            continue;
+        }
         if (!frame || !cetta_frame_identity_eq(frame->epoch, undo->frame_ref.identity)) {
             frame = bindings_frame_index_find_ref(index, undo->frame_ref);
             if (!frame || !bindings_frame_index_entry_detach(frame))
@@ -1902,9 +1913,14 @@ bool bindings_builder_restore_frame_values(
              bindings_frame_slot_source_id(frame, slot).base != undo->source_id) &&
             !bindings_frame_index_find_slot(frame, var_id_from_base(undo->source_id), &slot))
             return false;
-        if (bindings_frame_slot_version(frame, slot) != undo->written_write_version ||
+        /* A content written for good after this one has a later version. */
+        uint64_t version = bindings_frame_slot_version(frame, slot);
+        if ((frame->lasting ? version < undo->written_write_version
+                            : version != undo->written_write_version) ||
             !bindings_frame_index_replace_slot_value(index, frame, slot, undo->previous_value))
             return false;
+        if (undo->previous_value.skeleton && atom_has_vars(undo->previous_value.skeleton))
+            index->displaced++;
         frame->write_version[slot] = undo->previous_write_version;
         --bb->frame_undo_len;
     }

@@ -1,0 +1,11 @@
+{"meta":{"exporter":{"name":"lean4export","version":"3.2.0"},"format":{"version":"3.2.0"},"lean":{"githash":"","version":"4.38.0"}}}
+{"in":1,"str":{"pre":0,"str":"P"}}
+{"ie":0,"sort":0}
+{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
+{"in":2,"str":{"pre":0,"str":"first"}}
+{"in":3,"str":{"pre":0,"str":"second"}}
+{"const":{"name":1,"us":[]},"ie":1}
+{"const":{"name":2,"us":[]},"ie":2}
+{"const":{"name":3,"us":[]},"ie":3}
+{"thm":{"all":[2],"levelParams":[],"name":2,"type":1,"value":3}}
+{"thm":{"all":[3],"levelParams":[],"name":3,"type":1,"value":2}}

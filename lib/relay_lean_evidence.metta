@@ -14,6 +14,6 @@
    (let $review (lean:replay $source $mmb $policy)
       (case $review
         (((Evidence $s $p $base $chosen
-            (Checked (Root $actual) $statement $proof $count $assumptions $engine))
+            (Checked (Root $actual) $statement $proof $count $assumptions))
           (if (== $actual $requested) $review (DifferentRoot $requested $actual)))
          ($other $other)))))

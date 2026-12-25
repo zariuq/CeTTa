@@ -1,0 +1,19 @@
+true
+true
+(no-cut (two three))
+(to-come (three))
+(in-once (two three))
+(in-catch (two three))
+(in-collapse (two three))
+(in-mutex (two three))
+(in-transaction (two three))
+(in-lambda (two three))
+(in-map (two three))
+(in-branch (two three))
+(in-list (three))
+filled
+(inner-cut (4 3 4))
+(first-by-once ())
+(first-by-cut ())
+(first-of-two (()))
+(noted (a b c d e f g h i j k l m))

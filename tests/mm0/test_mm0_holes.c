@@ -1,13 +1,8 @@
 /* Proofs with holes: what a theory keeps of a proof that uses `Sorry` or a row
  * without a proof, which axioms and open holes each theorem rests on, and what
- * changes when a hole is filled.
- *
- * Built twice: with the verifier alone, and with MM0_WITH_ENGINES, where the
- * engines made from the two language definitions read the same files. */
+ * changes when a hole is filled. */
 #include "mm0.h"
 #include "mm0_internal.h"
-#include "mm0_kernel.h"
-#include "mm0_program.h"
 #include "mm0_semantic.h"
 #include "mmb_file.h"
 #include "native/rule_module/rc_hole_ledger.h"
@@ -18,12 +13,10 @@
 #include <time.h>
 
 static int checks, failures;
-static const char *engine_name = "native";
-static const CettaProofProgram *engine;      /* NULL: the verifier's own commands */
 
 #define CHECK(cond, ...) do { \
     ++checks; \
-    if (!(cond)) { ++failures; fprintf(stderr, "FAIL %s:%d (%s): ", __FILE__, __LINE__, engine_name); \
+    if (!(cond)) { ++failures; fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
         fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
 /* ---- loading and asking -------------------------------------------------- */
@@ -40,10 +33,7 @@ static Mm0Status load(Mm0Theory *th, const Buf *file, const char *spec, Mm0Error
     mm0_options_init(&options);
     options.without_spec = !spec;
     size_t size = spec ? strlen(spec) : 0;
-    if (!engine) return mm0_load_mmb(th, file->data, file->len, spec, size, &options, error);
-    return mm0_load_mmb_with((Mm0Verification){.program = engine}, th,
-                             (Mm0Source){.bytes = file->data, .size = file->len},
-                             (Mm0Source){.bytes = (const uint8_t *)spec, .size = size}, &options, error);
+    return mm0_load_mmb(th, file->data, file->len, spec, size, &options, error);
 }
 /* The same file, read piece by piece. */
 static Mm0Status load_stream(Mm0Theory *th, const Buf *file, Mm0Error *error) {
@@ -53,7 +43,7 @@ static Mm0Status load_stream(Mm0Theory *th, const Buf *file, Mm0Error *error) {
     FILE *stream = tmpfile();
     if (!stream || fwrite(file->data, 1, file->len, stream) != file->len) abort();
     rewind(stream);
-    Mm0Status status = mm0_load_mmb_with((Mm0Verification){.program = engine}, th, (Mm0Source){.stream = stream},
+    Mm0Status status = mm0_load_mmb_with((Mm0Verification){0}, th, (Mm0Source){.stream = stream},
                                          (Mm0Source){0}, &options, error);
     fclose(stream);
     return status;
@@ -849,41 +839,9 @@ static void test_growth(void) {
     CHECK(many < 24 * few, "verdicts: %.0f ticks, then %.0f", few, many);
 }
 
-/* ---- the entry kernel.mm0 of checked execution ------------------------------ */
-
-#ifndef MM0_WITH_ENGINES
-/* Runs last: it changes the entry's mode, and a mode set again starts its counts afresh. */
-static void test_mode_controls(void) {
-    RcKernelMode initial = mm0_kernel_get_mode();
-    CHECK(initial == RC_KERNEL_COMPILED || initial == RC_KERNEL_DIFF || initial == RC_KERNEL_NATIVE_ORACLE,
-          "current kernel mode is valid");
-    FILE *quiet = tmpfile();
-    CHECK(quiet != NULL, "a stream for the refusals");
-    if (!quiet) return;
-    CHECK(!cetta_check_configure("kernel.mm0=native", "test", quiet), "kernel.mm0=native refused");
-    CHECK(!cetta_check_configure("kernel.mm0=compiled", "test", quiet), "kernel.mm0=compiled refused");
-    CHECK(!cetta_check_configure("kernel.mm0=diff", "test", quiet), "kernel.mm0=diff refused");
-    CHECK(!cetta_check_configure("kernel.mm0=native-oracle", "test", quiet), "kernel.mm0=native-oracle refused");
-    CHECK(!cetta_check_configure("kernel.mm0=sampled:2", "test", quiet), "kernel.mm0 is never sampled");
-    CHECK(mm0_kernel_get_mode() == initial, "a refused setting changes nothing");
-    CHECK(cetta_check_configure("kernel.mm0=checked", "test", quiet) && mm0_kernel_get_mode() == RC_KERNEL_DIFF,
-          "kernel.mm0=checked runs both kernels");
-    CHECK(cetta_check_configure("kernel.mm0=fast", "test", quiet) &&
-          mm0_kernel_get_mode() == RC_KERNEL_NATIVE_ORACLE, "kernel.mm0=fast runs the native kernel alone");
-    CHECK(cetta_check_configure("kernel.mm0=reference", "test", quiet) &&
-          mm0_kernel_get_mode() == RC_KERNEL_COMPILED, "kernel.mm0=reference runs the compiled kernel");
-    fclose(quiet);
-    const char *restore = initial == RC_KERNEL_DIFF ? "kernel.mm0=checked"
-                        : initial == RC_KERNEL_NATIVE_ORACLE ? "kernel.mm0=fast" : "kernel.mm0=reference";
-    CHECK(cetta_check_configure(restore, "test", stderr) && mm0_kernel_get_mode() == initial,
-          "the mode the run started with is restored");
-}
-#endif
-
 /* ----------------------------------------------------------------------------- */
 
-/* What depends on reading a file; every engine gives the same answers. */
-static void test_files(void) {
+int main(void) {
     test_permission();
     test_life_of_a_hole();
     test_refusals();
@@ -892,31 +850,8 @@ static void test_files(void) {
     test_missing_conversion();
     for (uint32_t seed = 1; seed <= 20; ++seed) test_against_definition(seed);
     test_growth();
-}
-
-int main(void) {
-    test_files();
     test_rows();
     test_rows_with_dummies();
-#ifdef MM0_WITH_ENGINES
-    static const struct { CettaProofEngine engine; const char *name; } engines[] = {
-        {CETTA_ENGINE_METTA, "metta"}, {CETTA_ENGINE_DERIVED, "derived"}
-    };
-    for (size_t i = 0; i < sizeof engines / sizeof *engines; ++i) {
-        CettaProofProgram program = {0};
-        engine_name = engines[i].name;
-        if (!cetta_proof_program_open(&program, CETTA_CHECK_KERNEL_MM0, engines[i].engine, &mm0_instructions)) {
-            CHECK(false, "the engine opens");
-            continue;
-        }
-        engine = &program;
-        test_files();
-        engine = NULL;
-        cetta_proof_program_close(&program);
-    }
-#else
-    test_mode_controls();
-#endif
     printf("Mm0HolesSummary %d %d\n", checks, failures);
     return failures != 0;
 }

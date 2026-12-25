@@ -1,0 +1,27 @@
+yes
+one
+()
+()
+yes
+()
+yes
+()
+()
+yes
+()
+yes
+()
+yes
+no
+no
+yes
+no
+yes
+(2 1)
+(if-parts 7 2)
+(case-parts 7 ((7 seven)))
+(once-part 7)
+other
+(got 7 2)
+(got 7)
+no

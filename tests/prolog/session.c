@@ -253,14 +253,21 @@ static void check_memory(PlSession *p) {
         assert(!cetta_prolog_query(p, "catch((functor(T,f,256),findall(T,repeat,_)),"
                                       "error(resource_error(memory),_),true)."));
         assert(cetta_prolog_next(p, 1) == PL_PENDING);
-        fail_block = i == 0;
-        fail_vector = i != 0;
-        for (unsigned step = 0; fail_block || fail_vector; step++) {
-            assert(step < 5000);
-            assert(cetta_prolog_next(p, 1) == PL_PENDING);
+        /* The computation can do without the growth of an auxiliary table.
+         * Refuse until it asks for something that it needs. */
+        PlStatus state = PL_PENDING;
+        for (unsigned refused = 0; state == PL_PENDING; refused++) {
+            assert(refused < 100);
+            fail_block = i == 0;
+            fail_vector = i != 0;
+            for (unsigned step = 0; fail_block || fail_vector; step++) {
+                assert(step < 5000);
+                assert(cetta_prolog_next(p, 1) == PL_PENDING);
+            }
+            assert(cetta_prolog_next(p, 0) == PL_PENDING);
+            state = cetta_prolog_next(p, 20);
         }
-        assert(cetta_prolog_next(p, 0) == PL_PENDING);
-        assert(cetta_prolog_next(p, 20) == PL_ANSWER);
+        assert(state == PL_ANSWER);
         assert(cetta_prolog_next(p, 20) == PL_DONE);
         cetta_prolog_close(p);
         one_answer(p, "findall(X,edge(a,X),[b,d]).");
@@ -1057,11 +1064,12 @@ static void check_unification(void) {
     Atom *f = atom_symbol(&a, "f"), *g = atom_symbol(&a, "g"), *leaf = atom_symbol(&a, "leaf");
     Atom *fx = atom_expr3(&a, f, x, z), *fy = atom_expr3(&a, f, y, leaf);
     Atom *gx = atom_expr2(&a, g, x);
-    CettaUnifyPolicy policy = {{atom_symbol_current_id(atom_symbol(&a, "[]")), atom_symbol_current_id(atom_symbol(&a, "."))},
-                               CETTA_CYCLE_REPORT,
-                               atom_eq,
-                               NULL,
-                               0};
+    bool marked = false;
+    CettaUnifyPolicy policy = {
+        .constructors = {atom_symbol_current_id(atom_symbol(&a, "[]")), atom_symbol_current_id(atom_symbol(&a, "."))},
+        .cycles = CETTA_CYCLE_REPORT,
+        .leaf_equal = atom_eq,
+        .marked = &marked};
     ChoicePoint initial = search_context_save(&search);
     /* The last field reads a prior binding. A reportable cycle in
      * the first field still takes precedence over that disagreement. */
@@ -1088,7 +1096,7 @@ static void check_unification(void) {
     policy.cycles = CETTA_CYCLE_CLOSE;
     assert(cetta_unify_compounds(&search, x, fx, &policy) == CETTA_UNIFY_OK);
     Bindings *b = &search.bindings.current;
-    Atom *xr = bindings_apply_graph(b, &a, x);
+    Atom *xr = cetta_unify_graph(&search, x, policy.constructors);
     assert(atom_is_rational_value(xr) && !bindings_has_loop(b));
     Atom *root = term_graph_open_compound(&a, xr, policy.constructors);
     assert(root && root->expr.len == 3 && atom_is_symbol(root->expr.elems[0], "f"));
@@ -1108,29 +1116,27 @@ static void check_unification(void) {
     assert(cetta_unify_compounds(&search, x, fx, &policy) == CETTA_UNIFY_OK);
     search_context_rollback(&search, initial);
 
-    /* The first pair closes an edge. A later mismatch must retract
-     * that equation and the tentative binding together. */
-    CettaCycleEquation *edges = NULL;
-    policy.equations = &edges;
+    /* The first pair closes a cycle. A later mismatch must retract it. */
     Atom *a0 = atom_expr3(&a, f, x, leaf), *a1 = atom_expr3(&a, f, fx, g);
     ChoicePoint saved = search_context_save(&search);
     assert(cetta_unify_compounds(&search, a0, a1, &policy) == CETTA_UNIFY_MISMATCH);
-    assert(!edges && search_context_save(&search).bindings_mark == saved.bindings_mark);
+    assert(search_context_save(&search).bindings_mark == saved.bindings_mark);
     Atom *fy0 = atom_expr2(&a, f, y);
     assert(cetta_unify_compounds(&search, x, fy0, &policy) == CETTA_UNIFY_OK);
-    assert(!edges && cetta_unify_compounds(&search, y, gx, &policy) == CETTA_UNIFY_OK);
-    assert(edges && !edges->previous && edges->image == gx);
+    assert(cetta_unify_compounds(&search, y, gx, &policy) == CETTA_UNIFY_OK);
+    Atom *edge;
+    assert(cetta_unify_edge(b, y->var_id, &edge) && edge == gx && !bindings_has_loop(b));
     /* Support includes intermediate variables, even around a cycle.
        Additional roots extend the same closure. */
     CettaVarMap support = {0};
-    assert(cetta_unify_support(&support, &search.bindings.current, edges, &y, 1));
+    assert(cetta_unify_support(&support, b, &y, 1));
     assert(cetta_var_map_lookup(&support, x->var_id) &&
            cetta_var_map_lookup(&support, y->var_id) &&
            !cetta_var_map_lookup(&support, z->var_id));
-    assert(cetta_unify_support(&support, &search.bindings.current, edges, &fx, 1));
+    assert(cetta_unify_support(&support, b, &fx, 1));
     assert(cetta_var_map_lookup(&support, z->var_id));
     cetta_var_map_free(&support);
-    Atom *ring = cetta_unify_graph(&search, x, edges, policy.constructors);
+    Atom *ring = cetta_unify_graph(&search, x, policy.constructors);
     const CettaTermGraphRef *ref = atom_term_graph_ref(ring);
     assert(ref && term_graph_node_count(ref->graph) == 2);
     uint32_t child = term_graph_child(ref->graph, ref->node, 0);
@@ -1138,8 +1144,6 @@ static void check_unification(void) {
            term_graph_name(ref->graph, child) == atom_symbol_current_id(g));
     assert(term_graph_child(ref->graph, child, 0) == ref->node);
     search_context_rollback(&search, saved);
-    edges = NULL;
-    policy.equations = NULL;
     Atom *bad = atom_expr3(&a, f, x, leaf), *other = atom_expr3(&a, f, g, g);
     ChoicePoint before = search_context_save(&search);
     assert(cetta_unify_compounds(&search, bad, other, &policy) == CETTA_UNIFY_MISMATCH);
@@ -1931,7 +1935,8 @@ static const char mutable_program[] =
     "nb_setarg(1,B,t(N)),bump(M,B). "
     "run(N) :- B=box(t(0)),nb_linkval(shared,B),"
     "setup_call_cleanup(assertz(active(yes),R),bump(N,B),erase(R)),b_getval(progress,t(1)). "
-    "cycle(X):-X=cycle(X,tail). fresh(box(a)). ";
+    "cycle(X):-X=cycle(X,tail). fresh(box(a)). "
+    "one_place:-A=box(X),B=box(X),nb_linkval(first,A),nb_linkval(second,B). ";
 
 /* No budget boundary may expose an intermediate edit. A dropped or
  * exhausted execution releases the mutex as well as the database view. */
@@ -2162,7 +2167,7 @@ static void check_swi_globals(void) {
     one_answer(p, "nb_delete(key).");
     /* The order of global names may differ from the order in which the
      * two argument locations were created. Preserve both across queries. */
-    one_answer(p, "A=box(X),B=box(X),nb_linkval(first,A),nb_linkval(second,B).");
+    one_answer(p, "one_place.");
     one_answer(p, "nb_getval(first,A),nb_getval(second,B),nb_setarg(1,A,first),"
                   "A==box(first),B==box(first).");
     one_answer(p, "nb_getval(second,B),nb_getval(first,A),nb_setarg(1,B,second),"
@@ -3326,8 +3331,7 @@ static void check_reader_activation(void) {
  * answer, failing, throwing early or late, halting or canceling the
  * cursor leaves exactly the rows of the proofs reached, in proof order,
  * whether the goal is a once/1 query run with unlimited fuel or one
- * transition at a time, a directive or an initializer. Only a goal
- * without a shared implementation at its root starts on cells. */
+ * transition at a time, a directive or an initializer. */
 static const char generator[] =
     ":- dynamic(row/1). pick(a). pick(b). pick(c). gen(X) :- pick(X), assertz(row(X)).";
 static void read_rows(PlSession *p, char *out) {
@@ -3532,8 +3536,8 @@ static void check_nested_load(void) {
         assert(status == PL_DONE);
         cetta_prolog_free(p);
     }
-    /* A unit whose directive and initializer are pure, loaded from a query
-     * and from a clause body, runs them without moving to cells. */
+    /* A unit with a directive and an initializer, loaded by a query and by
+     * the body of a clause. */
     static const char pure[] = "pure_mark(a). :- pure_mark(X), X == a. "
                                ":- initialization(pure_mark(_)).\n";
     char quiet[512];
@@ -3554,8 +3558,7 @@ static void check_nested_load(void) {
     cetta_term_domain_release(d);
     unlink(path);
     unlink(quiet);
-    puts("PASS: a query that loads a unit runs its goals on the query's continuation, paused "
-         "or not, and pure loaded goals stay shared");
+    puts("PASS: a query or a clause that loads a unit runs its goals in order, paused or not");
 }
 
 /* The text and structured APIs report the same answers in order for the
@@ -3621,6 +3624,127 @@ static void check_structured_entries(void) {
            checks);
 }
 
+/* All answers of a structured query, a variable shown as an underscore.
+ * After every call the host's own names are active again. */
+static void expect_answers(PlSession *p, const Atom *goal, const Atom *projection,
+                           const char *expected) {
+    const SymbolTable *names = g_symbols;
+    char out[64] = "";
+    Arena a;
+    arena_init_detached(&a);
+    assert(cetta_prolog_query_atoms(p, goal, projection) && g_symbols == names);
+    PlStatus status;
+    while ((status = cetta_prolog_next(p, -1)) == PL_ANSWER) {
+        Atom *x = cetta_prolog_answer_atom(p, &a);
+        strcat(strcat(out, *out ? " " : ""), x->kind == ATOM_VAR ? "_" : answer_name(x));
+    }
+    assert(status == PL_DONE && g_symbols == names && !strcmp(out, expected));
+    cetta_prolog_close(p);
+    arena_free(&a);
+}
+static void expect_refused(PlSession *p, const Atom *goal, const Atom *projection) {
+    const SymbolTable *names = g_symbols;
+    assert(!cetta_prolog_query_atoms(p, goal, projection) && g_symbols == names);
+    one_answer(p, "X=ok.");
+}
+/* A host's goal can contain itself, share variables with the projection
+ * through its cycles and carry the names of another symbol table. It is
+ * answered like any other goal, alone or as a part of one. */
+static void check_structured_goals(void) {
+    static const char program[] =
+        ":- dynamic(seen/1). :- assertz(seen(directive)). f(_,done). here.";
+    const CettaProfileId profiles[] = {CETTA_PROFILE_PROLOG_ISO, CETTA_PROFILE_PROLOG_SWI};
+    size_t refusals = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        bool swi = k & 1, foreign = k & 2;
+        CettaTermDomain *d = cetta_term_domain_new_default(false);
+        CettaTermDomainScope scope = {0};
+        assert(d && cetta_term_domain_enter(d, &scope));
+        PlSession *p = foreign ? cetta_prolog_new(stdin, stdout, stderr, profiles[swi])
+                               : cetta_prolog_new_in_domain(d, stdin, stdout, stderr, profiles[swi]);
+        assert(p && !cetta_prolog_load(p, NULL, program));
+        Arena a, results;
+        arena_init_detached(&a);
+        arena_init_detached(&results);
+        Atom *x = atom_var_with_id(&a, "X", fresh_var_id()),
+             *y = atom_var_with_id(&a, "Y", fresh_var_id());
+        Atom *equal = atom_symbol(&a, "="), *f = atom_symbol(&a, "f"), *yes = atom_symbol(&a, "true");
+        Atom *both = atom_symbol(&a, ","), *either = atom_symbol(&a, ";");
+        CettaTermConstructors lists = {atom_symbol_current_id(atom_symbol(&a, "[]")),
+                                       atom_symbol_current_id(atom_symbol(&a, swi ? "[|]" : ".")), swi};
+        expect_answers(p, atom_expr2(&a, atom_symbol(&a, "seen"), x), x, "directive");
+
+        /* GOAL = f(GOAL, OPEN) */
+        Atom *equation = atom_expr3(&a, equal, x, atom_expr3(&a, f, x, y));
+        assert(cetta_prolog_query_atoms(p, equation, x));
+        assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+        Atom *goal = cetta_prolog_answer_atom(p, &a);
+        cetta_prolog_close(p);
+        assert(goal && atom_is_rational_value(goal));
+        Atom *open = term_graph_open_compound(&a, goal, lists)->expr.elems[2];
+        assert(open->kind == ATOM_VAR);
+        expect_answers(p, goal, open, "done");
+        expect_answers(p, atom_expr3(&a, both, goal, yes), open, "done");
+        expect_answers(p, atom_expr3(&a, both, yes, goal), open, "done");
+        expect_answers(p, atom_expr3(&a, either, goal, yes), open, "done _");
+        expect_answers(p, atom_expr3(&a, both, atom_expr3(&a, equal, open, atom_symbol(&a, "other")),
+                                     atom_expr3(&a, either, goal, yes)), open, "other");
+
+        /* LOOP = (true, LOOP) is no goal, and neither is a goal with it. */
+        equation = atom_expr3(&a, equal, x, atom_expr3(&a, both, yes, x));
+        assert(cetta_prolog_query_atoms(p, equation, x));
+        assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+        Atom *loop = cetta_prolog_answer_atom(p, &a);
+        cetta_prolog_close(p);
+        expect_refused(p, loop, x);
+        expect_refused(p, atom_expr3(&a, both, yes, loop), x);
+        expect_refused(p, atom_int(&a, 1), x);
+        expect_refused(p, atom_expr3(&a, both, yes, atom_int(&a, 1)), x);
+        expect_refused(p, x, x);
+
+        /* A compound without arguments calls the atom in SWI-Prolog. */
+        Atom *part = atom_expr3(&a, both, yes, atom_expr(&a, (Atom *[]){atom_symbol(&a, "here")}, 1));
+        if (swi)
+            expect_answers(p, part, x, "_");
+        else
+            expect_refused(p, part, x);
+
+        /* A name can contain a zero byte. */
+        Atom *zero = atom_symbol_id(&a, symbol_intern_bytes(g_symbols, (const uint8_t *)"a\0b", 3));
+        assert(cetta_prolog_assert_atom(p, zero, false, NULL));
+        assert(cetta_prolog_assert_atom(p, atom_expr2(&a, zero, yes), false, NULL));
+        expect_answers(p, zero, yes, "true");
+        expect_answers(p, atom_expr3(&a, both, zero, atom_expr2(&a, zero, x)), x, "true");
+
+        /* Without memory at any point the session stays usable, and the
+         * opened query needs nothing of the caller's terms. */
+        Atom *query = atom_expr3(&a, both, goal, yes);
+        for (size_t n = 1;; n++) {
+            const SymbolTable *names = g_symbols;
+            refuse_at = n;
+            bool started = cetta_prolog_query_atoms(p, query, open), fired = !refuse_at;
+            refuse_at = 0;
+            assert(started != fired && g_symbols == names);
+            cetta_prolog_close(p);
+            one_answer(p, "X=ok.");
+            if (started)
+                break;
+            refusals++;
+        }
+        assert(cetta_prolog_query_atoms(p, query, open));
+        arena_free(&a);
+        assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+        assert(!strcmp(answer_name(cetta_prolog_answer_atom(p, &results)), "done"));
+        assert(cetta_prolog_next(p, -1) == PL_DONE);
+        arena_free(&results);
+        cetta_prolog_free(p);
+        cetta_term_domain_leave(&scope);
+        cetta_term_domain_release(d);
+    }
+    assert(refusals);
+    printf("PASS: cyclic goals and goals of other symbol tables, %zu refused openings\n", refusals);
+}
+
 int main(void) {
     assert(!cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_HE_FORMAL));
     PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO_STRICT);
@@ -3666,6 +3790,7 @@ int main(void) {
     check_term_refusals("A=2+3,B=A*A,C=B+B,D=C*C,E=D+D,F=E+E,G is F+F,G=:=20000.", "arithmetic");
     check_binding_refusals();
     check_structured_refusals();
+    check_structured_goals();
     check_term_operations();
     check_collection_storage();
     check_collection_frames();

@@ -1,9 +1,9 @@
 ; A lookup by head joined with a pattern of a variable head, while removed
-; rows are still marked, over a space that keeps as many facts in relations
-; as it has marked rows: under CETTA_SPACE_DENSE=eager it keeps (R z z) and
+; atoms are still marked, over a space that keeps as many facts in relations
+; as it has marked atoms: under CETTA_SPACE_DENSE=eager it keeps (R z z) and
 ; (P z z) in relations from their first fact, and the facts of one column
-; stay rows.  Every row of (R $x) meets, (R 2) past a removed row included,
-; with relations and without.
+; stay as they are.  (R $x) meets each of its atoms, also (R 2), which stands
+; behind a removed one, with relations and without.
 !(bind! &k (new-space))
 !(add-atom &k (R z z))
 !(add-atom &k (P z z))

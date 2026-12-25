@@ -305,10 +305,23 @@ def main():
     refused = subprocess.run([binary, "--lang", "tcalc", path], text=True, capture_output=True)
     assert refused.returncode == 2 and 'bound variable is outside its binder' in refused.stderr, refused
 
-    foreign = theory + '(rewrite Foreign (at $unbound ("Zero") ~> ("Succ" ("Zero"))))\n'
-    path = write_goal(work, "unbound-endpoint", foreign, '')
-    refused = subprocess.run([binary, "--lang", "tcalc", path], text=True, capture_output=True)
-    assert refused.returncode == 2 and 'endpoint sorts use the variables of the rule' in refused.stderr, refused
+    # The place where a law is used gives the variables of its sort. All others come from the left side or a premise.
+    path = write_goal(work, "sort-of-the-place", theory + '(rewrite Empty (at ("Vector" $A ("Zero")) $x ~> ("Nil" $A)))\n', '')
+    read = subprocess.run([binary, "--lang", "tcalc", path], text=True, capture_output=True)
+    assert read.returncode == 0, read
+    for law, reason in (
+            ('(rewrite Foreign (at ("Vector" $A ("Zero")) $x ~> ("Nil" $B)))',
+             'a rewrite uses only the variables bound by its left side'),
+            ('(rewrite Foreign (at (sorts "Nat" ("Vector" ("Nat") $n)) ("Zero") ~> ("Nil" ("Nat"))))',
+             'endpoint sorts use the variables of the rule'),
+            ('(equation Foreign (at "Nat" $x = $y (when (relation "known" (sorts "Type" $A) $A $x))))',
+             'a relation premise needs a name and a declared sort for each argument'),
+            # A constant has one sort, so no law can hold for it at all of them.
+            ('(rewrite Foreign (at $A ("Zero") ~> ("Succ" ("Zero"))))',
+             'incompatible sorts in the contextual template for Foreign')):
+        path = write_goal(work, "unbound-endpoint", theory + law + '\n', '')
+        refused = subprocess.run([binary, "--lang", "tcalc", path], text=True, capture_output=True)
+        assert refused.returncode == 2 and reason in refused.stderr, (law, refused)
 
     if options.gslt_source:
         sources = options.gslt_source.resolve(strict=True)

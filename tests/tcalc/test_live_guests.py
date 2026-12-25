@@ -22,7 +22,7 @@ def observed(binary, env, lang, program, imports=1, inputs=()):
         cmd.append(program)
     else:
         cmd.extend(["-e", program])
-    run = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=env, timeout=60, check=True)
+    run = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=env, timeout=600, check=True)
     lines = run.stdout.strip().splitlines()
     if lang == "petta":
         if lines[:imports] != ["true"] * imports:

@@ -323,6 +323,7 @@ typedef struct {
     PpnType *regs;        /* per body (equation, then the root), per register */
     uint32_t width;       /* registers per body */
     uint32_t *body_of;    /* the body each code index belongs to */
+    uint32_t *head_of;    /* the head of each equation */
     bool changed;
 } Types;
 
@@ -435,12 +436,14 @@ static bool infer_match(Types *t, uint32_t body, const PpnMatchOp *ops,
     return true;
 }
 
-static uint32_t head_of_equation(const PpnView *v, size_t e) {
-    for (size_t h = 0u; h < v->head_len; h++)
-        if (e >= v->heads[h].first_equation &&
-            e < v->heads[h].first_equation + v->heads[h].equation_count)
-            return (uint32_t)h;
-    return UINT32_MAX;
+/* UINT32_MAX for an equation of no head. */
+static void assign_heads(const PpnView *v, uint32_t *head_of) {
+    for (size_t e = 0u; e < v->equation_len; e++)
+        head_of[e] = UINT32_MAX;
+    for (size_t h = v->head_len; h-- > 0u;)
+        for (uint32_t i = 0u; i < v->heads[h].equation_count; i++)
+            if ((size_t)v->heads[h].first_equation + i < v->equation_len)
+                head_of[v->heads[h].first_equation + i] = (uint32_t)h;
 }
 
 static bool infer(Types *t) {
@@ -453,14 +456,17 @@ static bool infer(Types *t) {
         t->changed = false;
         for (size_t e = 0u; e < v->equation_len; e++) {
             const PpnEquation *eq = &v->equations[e];
-            uint32_t head = head_of_equation(v, e);
+            uint32_t head = t->head_of[e];
             if (head == UINT32_MAX || eq->arity > PPN_MAX_ARITY ||
                 !infer_match(t, (uint32_t)e, &v->match_ops[eq->first_op],
                              eq->op_count,
                              &t->params[(size_t)head * PPN_MAX_ARITY], eq->arity))
                 return false;
         }
-        for (size_t c = 0u; c < v->code_len; c++) {
+        /* An argument's type goes to the functions called and a result's
+         * back to their callers, so every other round goes backwards. */
+        for (size_t turn = 0u; turn < v->code_len; turn++) {
+            size_t c = round % 2 ? v->code_len - 1u - turn : turn;
             const PpnCode *code = &v->code[c];
             uint32_t body = t->body_of[c];
             if (body == UINT32_MAX)
@@ -468,7 +474,7 @@ static bool infer(Types *t) {
             PpnType *result = body < v->equation_len
                 ? NULL : &t->results[v->head_len];
             if (body < v->equation_len) {
-                uint32_t h = head_of_equation(v, body);
+                uint32_t h = t->head_of[body];
                 if (h != UINT32_MAX)
                     result = &t->results[h];
             }
@@ -908,7 +914,7 @@ static PpnType code_value_type(const Gen *g, const PpnCode *code) {
 static PpnType body_result_type(const Gen *g) {
     if (g->body >= g->v->equation_len)
         return g->t->results[g->v->head_len];
-    uint32_t head = head_of_equation(g->v, g->body);
+    uint32_t head = g->t->head_of[g->body];
     return head == UINT32_MAX ? PPN_TYPE_UNKNOWN : g->t->results[head];
 }
 
@@ -1614,7 +1620,7 @@ static bool self_tail_walk(const PpnView *v, const Types *t, uint32_t e,
 static bool self_tail_admit(const PpnView *v, const Types *t, uint32_t e,
                             SelfTailInfo *info) {
     memset(info, 0, sizeof *info);
-    uint32_t h = head_of_equation(v, e);
+    uint32_t h = t->head_of[e];
     if (h == UINT32_MAX)
         return false;
     const PpnHead *head = &v->heads[h];
@@ -2038,13 +2044,16 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         .results = calloc(v->head_len + 1u, sizeof(PpnType)),
         .regs = calloc(bodies * width, sizeof(PpnType)),
         .body_of = calloc(v->code_len + 1u, sizeof(uint32_t)),
+        .head_of = calloc(v->equation_len + 1u, sizeof(uint32_t)),
     };
     PpnImage *im = calloc(1u, sizeof(*im));
-    bool ok = im && t.params && t.results && t.regs && t.body_of;
+    bool ok = im && t.params && t.results && t.regs && t.body_of && t.head_of;
     if (!ok)
         snprintf(why, why_size, "out of memory");
     if (ok && !(ok = assign_bodies(v, t.body_of)))
         snprintf(why, why_size, "code shared by two bodies, or out of range");
+    if (ok)
+        assign_heads(v, t.head_of);
     if (ok && !(ok = infer(&t)))
         snprintf(why, why_size, "register types do not settle");
     ok = ok && check_types(&t, why, why_size);
@@ -2091,6 +2100,7 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
     free(t.results);
     free(t.regs);
     free(t.body_of);
+    free(t.head_of);
     if (!ok) {
         ppn_free(im);
         return NULL;

@@ -5,6 +5,7 @@
 #include "tcalc_proofs.h"
 #include "tcalc_term_memo.h"
 #include "tcalc_premises.h"
+#include "tcalc_natural.h"
 
 typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_EQUATIONS } JudgmentObservation;
 
@@ -14,7 +15,19 @@ typedef struct {
     TcTerm sorts, telescope, positions;
     JudgmentObservation observation;
     bool provider, command;
+    bool first; /* one answer is wanted, the first in the order of the inferences */
+    uint32_t computed; /* the first way to compute its answers, counted from one, or zero */
 } JudgmentMode;
+/* A way to compute the answers of a judgment, see tcalc_computed.inc. */
+enum { COMPUTED_TAKEN = 3 + TC_NATURAL_IN };
+typedef struct {
+    TcNaturalOperation operation;
+    tr_term pattern;               /* of the input */
+    tr_term taken[COMPUTED_TAKEN]; /* the unknowns in it that the operation takes, digits before numbers */
+    uint32_t answer;               /* the operator of the output */
+    uint32_t next;                 /* another way for this judgment, counted from one, or zero */
+} JudgmentComputed;
+typedef struct { TcNatural in[TC_NATURAL_IN], out[TC_NATURAL_OUT]; } JudgmentNumbers;
 typedef struct { char *name; uint32_t mode; } JudgmentFamily;
 typedef struct {
     uint32_t mode;
@@ -26,14 +39,35 @@ typedef struct {
     size_t rank;
     const tc_assumption *context;
     size_t ncontext;
+    bool own_names; /* its derivation can have the steps of each question under names of its own */
+    bool only_answers; /* nobody reads the steps on which the answers rest */
 } JudgmentQuery;
-typedef struct { tr_term value; bool used; } ReceiptCell;
-typedef struct { ReceiptCell *cells; uint32_t count; } ReceiptTable;
+/* An entry in its two forms. `shows` says that its text has the parts of the
+ * value. */
+typedef struct { EntryTerm term; bool used, shows; } ReceiptCell;
+/* The entries of a derivation, numbered from one, or those of a table that was
+ * read before it, which has this name. `ready` are the parts that the present
+ * entry has in place, in their order. An entry that was released has no value,
+ * and so many of them stood before the first one. */
+typedef struct {
+    ReceiptCell *cells;
+    uint64_t first, released;
+    uint32_t count;
+    TcTerm outside;
+    const EntryTerm *ready;
+} ReceiptTable;
+typedef struct { const tc_context *value; bool used; } ReceiptContext;
+typedef struct { ReceiptContext *entries; uint32_t count; } ReceiptContexts;
+/* Whether each step by an inference is checked, or its text has not been looked at yet, or its text shows that it keeps
+ * the sorts, see judgment_text_keeps_sorts. */
+typedef enum { SORTS_CHECKED, SORTS_NOT_USED, SORTS_USED_ONCE, SORTS_KEPT } JudgmentSorts;
 typedef struct {
     char *label;
     tr_term *names;
     TcTerm telescope;
     TcSpelling result_names, request_names, scope_names, collection_names;
+    size_t allowance; /* the units before the later inferences are taken, or zero */
+    JudgmentSorts sorts;
 } JudgmentRuleInfo;
 typedef struct { uint32_t mode; tr_term input, output; } JudgmentConclusion;
 typedef struct {
@@ -41,16 +75,32 @@ typedef struct {
     const tc_assumption *context;
     size_t ncontext;
     tc_call_evidence *body;
+    const tc_context **body_contexts;
     size_t count;
     JudgmentConclusion conclusion;
     uint32_t parameters, captures;
     TcTerm telescope;
+    TcTerm label;  /* of a line of a session, in place of the name */
+    bool only_cited;   /* a line that no question looks for */
     bool parameter;
+    bool sequents;     /* a hypothesis is a sequent, see JUDGMENT_SEQUENT */
+    uint64_t deeper;   /* the hypotheses that its proof uses below more assumptions or names, see JUDGMENT_PLACE */
+    tr_term *outer;    /* names that are none of its own: whoever cites it gives them behind the others */
+    uint32_t nouter;
 } JudgmentLemma;
+
+/* A set of hypotheses has a bit for each, by its place among them. The last bit stands for all from there on. */
+#define JUDGMENT_PLACE(place) (UINT64_C(1) << ((place) < 63 ? (place) : 63))
 
 /* Lexical declarations occupy a separate part of the call context. They
  * have no callable judgment and cannot be supplied by with or reset. */
 #define JUDGMENT_BINDING TC_CALL_BINDING
+
+/* In the place of a judgment: the assumption is a sequent with names or
+ * hypotheses of its own. Its input is one term for all of it, see
+ * judgment_close_sequent, and its family is that of the conclusion. No step
+ * takes it as it stands. */
+#define JUDGMENT_SEQUENT (UINT32_MAX - 1)
 
 /* Display information belongs to one run. A read observes the
  * occurrence already inspected by its cursor, never a later store. */
@@ -62,8 +112,11 @@ typedef struct {
 
 struct TcJudgments {
     tr_ctx *context;
+    /* The laws of values. A program that writes a collection of terms with
+     * unknowns or bound names puts each instance in form again. */
     TcTerms *value_terms;
     ProgramView value_laws;
+    bool open_collections, written;   /* written: a derivation has terms that are not their own values */
     JudgmentMode *modes;
     size_t nmodes, mode_cap;
     JudgmentFamily *families;
@@ -73,19 +126,33 @@ struct TcJudgments {
     tc_call_rule *rules;
     JudgmentRuleInfo *rule_info;
     size_t nrules, rule_cap, info_cap;
+    JudgmentComputed *computed;
+    size_t ncomputed, computed_cap;
+    JudgmentNumbers *numbers; /* those with which it computes */
+    TcTerm digit[2];          /* the terms for a single digit, zero and one, or nothing */
     JudgmentQuery *queries;
     size_t nqueries, query_cap;
     JudgmentLemma *lemmas;
     size_t nlemmas, lemma_cap;
+    tc_contexts *contexts; /* of the derivations that were read */
     tc_call_evidence *receipt;
+    const tc_context **receipt_contexts;
     size_t nreceipt;
     JudgmentConclusion expected_root;
     const tc_assumption *receipt_context;
     size_t nreceipt_context;
+    bool allowances; /* some inference has one */
+    bool first_answers; /* are wanted in some mode */
+    bool first_order; /* its operations and judgments are about terms and functions of terms */
     bool proofs, check_formation, open_receipt, instances, premise_scopes, computations, definitions;
     bool computation_citations, computation_occurrences, computation_selections, check_parameters;
+    bool every_instance;   /* what is derived has to hold at all values of its names */
+    /* The lines of a session, whose inferences stand from this place on. */
+    const JudgmentLemma *lines;
+    size_t nlines, first_line;
     TcTerm computation_constructors;
     ReceiptTable *reading_terms;
+    ReceiptContexts *reading_contexts;
     bool shared_receipt;
     bool proof_question, read_question, unavailable_point;
     TcGoal listing;
@@ -93,15 +160,29 @@ struct TcJudgments {
     TcTerm suggestions, assumptions;
     TcSpelling *returned_names;
     JudgmentDisplay *display;
+    /* What a later command is read with: the word for a binder, whether
+     * decimals are numbers, and whether a value is a collection. */
+    char *binder;
+    bool doubles, collections;
 };
 
 static void *judgment_grow(void *array, size_t count, size_t *capacity, size_t width) {
-    if (count < *capacity) return array;
-    if (*capacity > SIZE_MAX / 2 / width) return NULL;
-    size_t next = *capacity ? *capacity * 2 : 8;
-    void *grown = realloc(array, next * width);
-    if (grown) *capacity = next;
-    return grown;
+    return count < *capacity ? array : tc_memory_more(array, capacity, width);
+}
+
+/* Room for a part of an answer. Where the machine has none the table says so,
+ * and the question ends with that instead of a verdict. */
+static void *judgment_room(TcTerms *terms, size_t count, size_t size) {
+    void *room = tc_memory_zero(count, size);
+    if (!room) terms->failed = true;
+    return room;
+}
+
+/* One more item of a list that an answer depends on. */
+static bool judgment_keep(TcTerms *terms, TcTerm **items, size_t *count, size_t *capacity, TcTerm item) {
+    if (tc_push_u32(tc_memory_bytes, items, count, capacity, item)) return true;
+    terms->failed = true;
+    return false;
 }
 
 static void judgment_scope_free(const tc_scope *changes, size_t count) {
@@ -121,15 +202,15 @@ static void judgment_goals_free(const tc_call_goal *goals, size_t count) {
     free((void *)goals);
 }
 
-static void judgment_free_derivation(tc_call_evidence *nodes, size_t count) {
+static void judgment_free_derivation(tc_call_evidence *nodes, const tc_context **contexts, size_t count) {
     for (size_t i = 0; i < count; ++i) {
-        free((void *)nodes[i].context);
         free(nodes[i].parents);
         free(nodes[i].reads);
         free(nodes[i].member_reads);
         free(nodes[i].bindings);
     }
     free(nodes);
+    free(contexts);
 }
 
 void tc_judgments_free(TcJudgments *program) {
@@ -151,14 +232,18 @@ void tc_judgments_free(TcJudgments *program) {
         JudgmentLemma *lemma = &program->lemmas[i];
         free(lemma->name);
         free((void *)lemma->context);
-        judgment_free_derivation(lemma->body, lemma->count);
+        judgment_free_derivation(lemma->body, lemma->body_contexts, lemma->count);
     }
     free(program->lemmas);
-    judgment_free_derivation(program->receipt, program->nreceipt);
+    judgment_free_derivation(program->receipt, program->receipt_contexts, program->nreceipt);
+    tc_contexts_free(program->contexts);
     free((void *)program->receipt_context);
     for (size_t i = 0; i < program->nqueries; ++i) free((void *)program->queries[i].context);
+    for (size_t i = 0; program->numbers && i < TC_NATURAL_IN; ++i) tc_natural_free(&program->numbers->in[i]);
+    for (size_t i = 0; program->numbers && i < TC_NATURAL_OUT; ++i) tc_natural_free(&program->numbers->out[i]);
+    free(program->numbers); free(program->computed);
     free(program->modes); free(program->families); free(program->carriers); free(program->rules);
-    free(program->rule_info); free(program->queries);
+    free(program->rule_info); free(program->queries); free(program->binder);
     tr_ctx_free(program->context);
     free(program);
 }
@@ -179,19 +264,22 @@ static uint32_t judgment_mode(const TcJudgments *program, const Form *name) {
     return UINT32_MAX;
 }
 
+/* The declared judgment that the head of a form names, quoted or not. */
+static uint32_t judgment_head_mode(const Reader *r, const TcJudgments *program, const Form *form) {
+    if (form->kind != F_LIST || !form->count) return UINT32_MAX;
+    Form name = *item_of(r, form, 0);
+    if (name.kind == F_STRING) {
+        name.text = word_text(r, &name);
+        name.kind = F_SYMBOL;
+    }
+    return judgment_mode(program, &name);
+}
+
 /* A quoted head is a declared judgment. An unquoted prove can name
  * one too, except in the actual (prove SORT LEFT RELATION RIGHT) form. */
 static uint32_t judgment_call_mode(const Reader *r, const TcJudgments *program, const Form *call) {
-    if (call->kind != F_LIST || !call->count) return UINT32_MAX;
-    const Form *head = item_of(r, call, 0);
-    if (head->kind == F_STRING) {
-        Form literal = *head;
-        literal.kind = F_SYMBOL;
-        literal.text = word_text(r, head);
-        return judgment_mode(program, &literal);
-    }
-    uint32_t declared = judgment_mode(program, head);
-    if (is_word(r, head, "prove")) {
+    uint32_t declared = judgment_head_mode(r, program, call);
+    if (form_head(r, call, "prove")) {
         const Form *op = call->count == 5 ? item_of(r, call, 3) : NULL;
         if (declared == UINT32_MAX || (op && (is_word(r, op, "=") ||
             is_word(r, op, "~>") || is_word(r, op, "~>*"))))
@@ -204,6 +292,12 @@ static uint32_t judgment_lemma_mode(const TcJudgments *program, const Form *name
     for (size_t i = 0; name->kind == F_SYMBOL && i < program->nlemmas; ++i)
         if (spelled(program->lemmas[i].name, name->text, name->length)) return (uint32_t)(program->nmodes + 1 + i);
     return UINT32_MAX;
+}
+
+/* The line that this inference cites, or NULL. */
+static const JudgmentLemma *judgment_line_at(const TcJudgments *program, size_t rule) {
+    return rule >= program->first_line && rule - program->first_line < program->nlines ?
+        &program->lines[rule - program->first_line] : NULL;
 }
 
 static const JudgmentLemma *judgment_lemma_at(const TcJudgments *program, uint32_t mode) {
@@ -295,7 +389,7 @@ static bool judgment_observation_ports(TcTerms *terms, JudgmentMode mode) {
     bool equation = mode.observation == JUDGMENT_EQUATIONS;
     if (!mode.telescope)
         return mode.sorts && mode.inputs == 1 &&
-            (!equation || tc_same_sort(terms, tc_item(terms, mode.sorts, 1), tc_item(terms, mode.sorts, 2)));
+            (!equation || tc_item(terms, mode.sorts, 1) == tc_item(terms, mode.sorts, 2));
     TcTerm type = mode.telescope, previous = 0;
     for (uint32_t i = 0; i <= mode.inputs; ++i) {
         TcTerm domain, abstraction;
@@ -306,7 +400,7 @@ static bool judgment_observation_ports(TcTerms *terms, JudgmentMode mode) {
             if (!binder) return false;
             TcTerm lifted = tc_binder_shift(binder, previous, 1);
             tc_binder_free(binder);
-            if (!lifted || !tc_same_sort(terms, lifted, domain)) return false;
+            if (!lifted || lifted != domain) return false;
         }
         previous = domain;
         type = tc_item(terms, abstraction, 1);
@@ -320,7 +414,7 @@ static bool judgment_observation_ports(TcTerms *terms, JudgmentMode mode) {
 static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
                                const Form *form, bool provider) {
     const char *shape = provider ? "a host relation is (host-rel J N) or (host-rel J (in ...) [(out ...)])"
-                                 : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|=)])";
+                                 : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|=)] [(first (NAME UNITS) ...)])";
     if (form->count < 3 || item_of(r, form, 1)->kind != F_SYMBOL)
         return fail(r, form->line, form->column, shape);
     const Form *input = item_of(r, form, 2), *output = NULL;
@@ -376,6 +470,8 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
                 .positions = positions, .observation = observation}))
             return fail(r, field->line, field->column, "a computed judgment needs one input and output at the observation's sorts");
     }
+    bool first = !provider && form->count > end && form_head(r, item_of(r, form, end), "first");
+    end += first;
     if (form->count > end) {
         const Form *extra = item_of(r, form, end);
         return fail(r, extra->line, extra->column, shape);
@@ -391,8 +487,33 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
     modes[program->nmodes++] = (JudgmentMode){
         .name = label, .inputs = inputs, .outputs = outputs, .sorts = sorts,
         .telescope = telescope, .positions = positions,
-        .observation = observation, .provider = provider};
+        .observation = observation, .provider = provider, .first = first};
+    program->first_answers |= first;
     program->check_formation |= sorts != 0 || telescope != 0;
+    return true;
+}
+
+/* The allowances in the (first ...) of a mode, once its inferences are read. */
+static bool judgment_allowances(Reader *r, TcJudgments *program, const Form *form) {
+    const Form *first = item_of(r, form, form->count - 1);
+    if (!form_head(r, first, "first")) return true;
+    uint32_t mode = judgment_mode(program, item_of(r, form, 1));
+    for (uint32_t i = 1; i < first->count; ++i) {
+        const Form *entry = item_of(r, first, i);
+        const Form *name = entry->kind == F_LIST && entry->count == 2 ? item_of(r, entry, 0) : NULL;
+        const Form *units = name ? item_of(r, entry, 1) : NULL;
+        if (!name || (name->kind != F_SYMBOL && name->kind != F_STRING) || units->kind != F_INTEGER || units->value <= 0)
+            return fail(r, entry->line, entry->column, "an allowance is (NAME UNITS), UNITS positive");
+        bool known = false;
+        for (size_t j = 0; j < program->nrules; ++j) {
+            JudgmentRuleInfo *info = &program->rule_info[j];
+            if (program->rules[j].judgment != mode || strlen(info->label) != name->end - name->begin ||
+                memcmp(info->label, r->text + name->begin, name->end - name->begin)) continue;
+            info->allowance = (uint64_t)units->value > SIZE_MAX ? SIZE_MAX : (size_t)units->value;
+            program->allowances = known = true;
+        }
+        if (!known) return fail(r, name->line, name->column, "no inference of this judgment has this name");
+    }
     return true;
 }
 
@@ -428,14 +549,14 @@ typedef struct {
     size_t ngoals, goal_cap;
     tc_scope *changes;
     size_t nchanges, change_cap;
-    uint32_t fresh;
+    uint32_t fresh, depth;   /* names opened by the rule, and the premises around the one that is read */
     TcTerm proof_sort;
 } JudgmentReader;
 
 static tr_term judgment_term(JudgmentReader *r, const Form *form) {
-    r->variables.operand_use = r->proof_sort ? TC_KEEP_SYNTAX : TC_VALUE;
+    r->variables.judgment_value = !r->proof_sort;
     TcTerm term = term_of(r->reader, r->terms, form, &r->variables, true);
-    r->variables.operand_use = TC_KEEP_SYNTAX;
+    r->variables.judgment_value = false;
     return r->proof_sort ? tr_operand_of(r->program->context, term) : tr_term_of(r->program->context, term);
 }
 
@@ -443,7 +564,7 @@ static tr_term judgment_tuple(JudgmentReader *r, const Form *form, uint32_t firs
                                const char *head) {
     tr_ctx *context = r->program->context;
     tr_term small[8];
-    tr_term *items = count <= 8 ? small : calloc(count, sizeof(*items));
+    tr_term *items = count <= 8 ? small : judgment_room(r->terms, count, sizeof(*items));
     if (!items) return TR_NONE;
     TcSpelling *labels = NULL;
     bool ok = true;
@@ -454,7 +575,7 @@ static tr_term judgment_tuple(JudgmentReader *r, const Form *form, uint32_t firs
         } else items[i] = judgment_term(r, item_of(r->reader, form, first + i));
         ok = items[i] != TR_NONE;
         if (ok && r->variables.spelling) {
-            if (!labels && count < UINT32_MAX) labels = calloc((size_t)count + 1, sizeof *labels);
+            if (!labels && count < UINT32_MAX) labels = judgment_room(r->terms, (size_t)count + 1, sizeof *labels);
             if (!labels) { ok = false; break; }
             labels[i+1] = r->variables.spelling;
         }
@@ -477,7 +598,40 @@ static TcTerm judgment_lexical_sort(JudgmentReader *r, const Form *form) {
         fail(r->reader, form->line, form->column, "the sort uses names from its enclosing scope");
         return 0;
     }
-    return sort_annotation(r->terms, sort);
+    return sort;
+}
+
+static bool judgment_has_ports(const tr_ctx *context, tr_term term, const char *head, uint32_t count) {
+    return tr_term_kind(context, term) == TR_APP && tr_term_arity(context, term) == count &&
+           !strcmp(tr_symbol_name(context, tr_term_symbol(context, term)), head);
+}
+
+/* The calculus itself reads the sort of a fresh name and the annotation of
+ * a proof question. Contexts and questions are compared by number, so both
+ * are in form there. Given an open pattern of a rule, they are written as
+ * the pattern can match them. */
+static TcDecision judgment_sort_form(TcTerms *terms, tr_ctx *context, bool question,
+                                     tr_term pattern, tr_term *value) {
+    if (question && !judgment_has_ports(context, *value, "arguments", 4)) return TC_DECIDED_ADMITTED;
+    if (question && pattern && !judgment_has_ports(context, pattern, "arguments", 4)) return TC_DECIDED_DECLINED;
+    tr_term written = question ? tr_term_arg(context, *value, 0) : *value;
+    TcTerm sort = tr_value_written(context, written), form = 0;
+    if (!sort) return TC_DECIDED_NO_MEMORY;
+    if (!pattern) form = question ? tc_endpoint_form(terms, sort) : tc_sort_form(terms, sort);
+    else if (!question) form = tc_sort_view(terms, sort, pattern, TC_NULLARY_SOLVED);
+    else {
+        TcDecision status = tc_endpoint_view(terms, sort, tr_term_arg(context, pattern, 0), TC_NULLARY_SOLVED, &form);
+        if (status != TC_DECIDED_ADMITTED) return status;
+    }
+    if (!form) return TC_DECIDED_NO_MEMORY;
+    if (form == sort) return TC_DECIDED_ADMITTED;
+    if (question) {
+        tr_term ports[4];
+        for (uint32_t i = 0; i < 4; ++i) ports[i] = tr_term_arg(context, *value, i);
+        ports[0] = tr_operand_of(context, form);
+        *value = ports[0] ? tr_app(context, tr_term_symbol(context, *value), ports) : TR_NONE;
+    } else *value = tr_term_of(context, form);
+    return *value ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
 }
 
 static bool judgment_proof_signature(JudgmentReader *r, const Form *form, tr_term *input, tr_term *output) {
@@ -495,8 +649,8 @@ static bool judgment_proof_signature(JudgmentReader *r, const Form *form, tr_ter
         !endpoint_sorts(source, r->terms, written, annotation, step, &sort, &target_sort)) return false;
     /* A proof address can refer to the caller's written representative.
      * The computation itself normalizes its operands at the cited site. */
-    r->proof_sort = annotation;
-    *input = judgment_arguments(r, form, 1, 4);
+    r->proof_sort = tc_endpoint_form(r->terms, annotation);
+    *input = r->proof_sort ? judgment_arguments(r, form, 1, 4) : TR_NONE;
     r->proof_sort = 0;
     *output = judgment_arguments(r, form, 5, 0);
     return (*input && *output) || no_memory(source);
@@ -685,7 +839,7 @@ static bool judgment_lemma_call(JudgmentReader *r, const Form *form) {
         .judgment = mode, .input = parameters, .output = output}});
 }
 
-static bool judgment_goal(JudgmentReader *r, const Form *form) {
+static bool judgment_premise(JudgmentReader *r, const Form *form) {
     Reader *source = r->reader;
     if (form->kind != F_LIST || !form->count)
         return fail(source, form->line, form->column, "expected a premise");
@@ -855,6 +1009,15 @@ static bool judgment_goal(JudgmentReader *r, const Form *form) {
     return judgment_add_call(r, goal);
 }
 
+static bool judgment_goal(JudgmentReader *r, const Form *form) {
+    if (r->depth == TC_PREMISE_DEPTH)
+        return fail(r->reader, form->line, form->column, "premises nest at most 1024 deep");
+    ++r->depth;
+    bool ok = judgment_premise(r, form);
+    --r->depth;
+    return ok;
+}
+
 static bool inference_bar(const Form *word) {
     if (word->kind != F_SYMBOL || word->length < 3) return false;
     for (size_t i = 0; i < word->length; ++i) if (word->text[i] != '-') return false;
@@ -881,8 +1044,14 @@ static bool judgment_admission_decl(Reader *source, TcJudgments *program, const 
     uint32_t found = judgment_mode(program, name);
     uint32_t inputs = command->count - 1;
     if (found != UINT32_MAX) {
-        return (program->modes[found].command && program->modes[found].inputs == inputs) ||
-            fail(source, name->line, name->column, "conflicting command mode");
+        /* A mode without outputs can say of which sorts the arguments are.
+         * They stand in the order of the declaration. */
+        JudgmentMode *mode = &program->modes[found];
+        if (mode->provider || mode->outputs || mode->first || mode->observation != JUDGMENT_RULES || mode->inputs != inputs)
+            return fail(source, name->line, name->column, "conflicting command mode");
+        mode->command = true;
+        mode->positions = 0;
+        return true;
     }
     if (program->nmodes == UINT32_MAX) return no_memory(source);
     JudgmentMode *modes = judgment_grow(program->modes, program->nmodes, &program->mode_cap, sizeof(*modes));
@@ -911,17 +1080,19 @@ static bool judgment_parameters(JudgmentReader *r, const Form *params, bool type
             }
             var = item_of(source, field, 0);
             r->variables.parameter_sort = true;
-            sorts[i] = tc_sort_form(terms, term_of(source, terms, item_of(source, field, 1), &r->variables, true));
+            sorts[i] = term_of(source, terms, item_of(source, field, 1), &r->variables, true);
             r->variables.parameter_sort = false;
             if (!sorts[i] || !premise_term_in_scope(terms, sorts[i], i, 0)) {
                 free(sorts);
                 return fail(source, field->line, field->column, "invalid parameter sort");
             }
         }
-        if (var->kind != F_VARIABLE || var->length <= 1 || spelled("$_", var->text, var->length) ||
-            scope_index(&r->variables, var->text, var->length) != i) {
+        bool named = var->kind == F_VARIABLE && var->length > 1 && !spelled("$_", var->text, var->length);
+        uint32_t slot = named ? scope_index(&r->variables, var->text, var->length) : i + 1;
+        if (slot != i) {
             free(sorts);
-            return fail(source, var->line, var->column, "expected distinct rule parameters");
+            return slot == UINT32_MAX ? no_memory(source) :
+                fail(source, var->line, var->column, "expected distinct rule parameters");
         }
         ++r->variables.declared;
     }
@@ -975,7 +1146,7 @@ static bool judgment_rule(Reader *source, TcTerms *terms, TcJudgments *program, 
         }
     } else {
         const Form *head = item_of(source, form, bar + 1);
-        uint32_t mode = head->kind == F_LIST && head->count ? judgment_mode(program, item_of(source, head, 0)) : UINT32_MAX;
+        uint32_t mode = judgment_head_mode(source, program, head);
         if (mode == UINT32_MAX || program->modes[mode].provider || program->modes[mode].command)
             ok = fail(source, head->line, head->column, "conclusion names no declared judgment");
         else if (program->modes[mode].observation != JUDGMENT_RULES)
@@ -1032,7 +1203,7 @@ static bool judgment_rule(Reader *source, TcTerms *terms, TcJudgments *program, 
             rule.ngoals = r.ngoals;
             program->rules[program->nrules] = rule;
             program->rule_info[program->nrules++] = (JudgmentRuleInfo){label, names, telescope,
-                result_names, r.request_names, r.scope_names, r.collection_names};
+                result_names, r.request_names, r.scope_names, r.collection_names, 0, SORTS_CHECKED};
             r.variables.levels = NULL;
             r.variables.parents = NULL;
             r.goals = NULL;
@@ -1107,6 +1278,20 @@ static bool judgment_call_terms(Reader *source, TcTerms *terms, TcJudgments *pro
     return true;
 }
 
+/* The arguments that were read have to be closed terms, with names only where
+ * a context can declare them. */
+static bool judgment_expect_closed(Reader *r, const Form *form, tr_ctx *context, const Scope *read,
+                                   const JudgmentConclusion *claim, bool open) {
+    const tr_term tuples[] = {claim->input, claim->output};
+    const char *wrong = read->count ? "an argument here has no unknown" : NULL;
+    for (size_t i = 0; !wrong && i < 2; ++i) {
+        uint32_t names = 0;
+        if (tuples[i] && !tr_term_closed_scope(context, tuples[i], &names)) wrong = "a term here has no loose index";
+        else if (names && !open) wrong = "a name here needs a context that declares it";
+    }
+    return !wrong || fail(r, form->line, form->column, wrong);
+}
+
 static bool judgment_closed_call(TcJudgments *program, const JudgmentConclusion *claim, bool open) {
     return judgment_closed_tuple(program->context, claim->input, open) &&
            judgment_closed_tuple(program->context, claim->output, open);
@@ -1133,9 +1318,9 @@ static bool judgment_full(Reader *source, TcTerms *terms, TcJudgments *program, 
         ok = judgment_call_terms(source, terms, program, signature, tuple, r.tuple_names,
                                  claim, input_names);
     }
-    bool closed = ok && !r.variables.count && judgment_closed_call(program, claim, open);
+    ok = ok && judgment_expect_closed(source, call, program->context, &r.variables, claim, open);
     scope_free(&r.variables);
-    return closed || fail(source, call->line, call->column, "a full judgment needs closed arguments");
+    return ok || fail(source, call->line, call->column, "a full judgment needs closed arguments");
 }
 
 static bool judgment_enqueue(Reader *source, TcJudgments *program, JudgmentQuery query) {
@@ -1173,6 +1358,8 @@ static bool judgment_form_term(Reader *source, TcTerms *terms, TcJudgments *prog
         tr_term_closed_scope(program->context, value, &names);
     scope_free(&r.variables);
     if (!closed) return fail(source, form->line, form->column, "form-term needs a closed sort and value");
+    if (judgment_sort_form(terms, program->context, false, TR_NONE, &sort) != TC_DECIDED_ADMITTED)
+        return no_memory(source);
     return judgment_enqueue_open(source, terms, program, form, (JudgmentQuery){
         .form_only = true, .mode = JUDGMENT_BINDING, .input = value, .expected = sort});
 }
@@ -1270,69 +1457,394 @@ static bool receipt_count(const Form *form, uint64_t maximum, uint64_t *value) {
     return true;
 }
 
+/* False if the table has no such entry, and no value if it was released. */
+static bool receipt_known(ReceiptTable *table, uint64_t number, EntryTerm *entry) {
+    *entry = (EntryTerm){0};
+    if (number < table->first) return table->first - number <= table->released;
+    if (number - table->first >= table->count) return false;
+    ReceiptCell *cell = &table->cells[number - table->first];
+    cell->used = true;
+    *entry = cell->term;
+    return true;
+}
+
 /* Positions in a shared receipt are one based and local to this derivation.
  * The table grows after each definition, so every edge points backwards.
  * The term universe retains sharing across all later operand reads. */
-static tr_term receipt_reference(ReceiptTable *table, const Form *form) {
-    uint64_t slot;
-    if (!receipt_count(form, table->count, &slot) || !slot) return TR_NONE;
-    ReceiptCell *cell = &table->cells[slot - 1];
-    cell->used = true;
-    return cell->value;
+static bool receipt_reference(Reader *r, ReceiptTable *table, const Form *form, EntryTerm *entry) {
+    uint64_t number;
+    if (!receipt_count(form, INT64_MAX, &number) ||
+        !(table->outside ? r->outside->entry(r->outside->data, table->outside, number, entry) :
+                           receipt_known(table, number, entry))) return false;
+    return entry->value || fail(r, form->line, form->column, "this entry was released");
 }
 
-static tr_term receipt_term_entry(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form) {
-    if (form->kind == F_INTEGER) return tr_code(context, form->value);
-    if (form->kind == F_BIG_INTEGER) return tr_number(context, form->text, form->length);
-    if (form->kind == F_STRING) return tr_string(context, word_text(r, form), form->length);
-    if (form->kind != F_LIST || form->count < 2) return TR_NONE;
-    const Form *value = item_of(r, form, 1);
-    uint64_t index;
-    if (form->count == 2) {
-        if (form_head(r, form, "name"))
-            return receipt_count(value, UINT32_MAX - 1u, &index) ? tr_name(context, (uint32_t)index) : TR_NONE;
-        if (form_head(r, form, "bound"))
-            return receipt_count(value, INT64_MAX, &index) ? tr_bvar(context, index) : TR_NONE;
-        if (form_head(r, form, "lam")) {
-            tr_term body = receipt_reference(table, value);
-            return body ? tr_lam(context, body) : TR_NONE;
-        }
+static bool receipt_entry(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *entry);
+
+/* A term by its number in the table, or written in place as an entry is. The
+ * parts of an entry are asked for in the order of its text. */
+static bool receipt_part(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *part) {
+    if (form->kind == F_INTEGER) return receipt_reference(r, table, form, part);
+    if (form->kind != F_LIST || !table->ready) return receipt_entry(r, context, table, form, part);
+    *part = *table->ready++;
+    return true;
+}
+
+static bool receipt_unfinished(Reader *r, const Form *form) {
+    return r->terms->failed || tc_memory_short() ? no_memory(r) :
+           fail(r, form->line, form->column, "the budget is too small for this entry");
+}
+
+/* The sort of a part, zero if nothing says it. If its text does not, then a
+ * constructor does. */
+static bool receipt_sort(Reader *r, tr_ctx *context, const Form *form, const EntryTerm *part, TcTerm *sort) {
+    ProgramView program = tc_program_view(r->outside->program);
+    *sort = part->sort ? part->sort :
+            tc_formation_sort(r->terms, &program, tr_term_written(context, part->value), NULL, 0, &r->work);
+    return *sort || r->work || receipt_unfinished(r, form);
+}
+
+/* A term that is written as a sort. */
+static bool receipt_sort_value(Reader *r, tr_ctx *context, const Form *form, tr_term term, TcTerm *sort) {
+    TcBinder *binder = NULL;
+    *sort = tr_term_written(context, term);
+    TcDecision status = tc_computed_sort(r->terms, &binder, sort, &r->work);
+    tc_binder_free(binder);
+    return status == TC_DECIDED_ADMITTED || receipt_unfinished(r, form);
+}
+
+/* The members of a set have no order in a value. */
+static tr_term receipt_value(Reader *r, tr_ctx *context, const Form *form, tr_term term) {
+    TcTerm written = term ? tr_value_written(context, term) : 0;
+    if (!written || tc_kind(r->terms, written) != TC_EXPRESSION || !tc_length(r->terms, written)) return term;
+    TcTerm value = collection_value(r, r->terms, form, written, NULL);
+    return value == written ? term : value ? tr_term_of(context, value) : TR_NONE;
+}
+
+/* (abstract ARGUMENT BODY) binds a new variable at each place of the closed
+ * term ARGUMENT in BODY. (at ABSTRACTION ARGUMENT) is its body with the closed
+ * term ARGUMENT at each place of its variable. Both speak of the values of
+ * their parts and make a value: the members of a set in it have no order. */
+static bool receipt_variable(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *made) {
+    bool at = form_head(r, form, "at");
+    EntryTerm first, second;
+    if (!receipt_part(r, context, table, item_of(r, form, 1), &first) ||
+        !receipt_part(r, context, table, item_of(r, form, 2), &second)) return false;
+    uint32_t names;
+    const char *wrong = at && tr_term_kind(context, first.value) != TR_LAM ? "expected an abstraction" :
+                        !tr_term_closed_scope(context, second.value, &names) ||
+                        (!at && !tr_term_closed_scope(context, first.value, &names)) ? "a term here has no loose index" : NULL;
+    if (wrong) return fail(r, form->line, form->column, wrong);
+    uint64_t unbounded = UINT64_MAX, *work = r->outside ? &r->work : &unbounded;
+    TcTerm value;
+    if (at) {
+        tr_term body = tr_subst_bvar_within(context, tr_term_arg(context, first.value, 0), 0, second.value, work);
+        value = body ? tr_value_written(context, body) : 0;
+    } else
+        value = tc_binder_abstract_within(r->terms, tr_value_written(context, first.value),
+                                          tr_value_written(context, second.value), work);
+    if (value && r->collections) {
+        r->open_collections = true;
+        if (tc_normalize_value(r->terms, value, false, &r->value_laws, &value, work) != TC_DECIDED_ADMITTED) value = 0;
     }
-    if (!form_head(r, form, "app") || value->kind != F_STRING) return TR_NONE;
-    const char *text = word_text(r, value);
-    if (!value->length || memchr(text, 0, value->length)) return TR_NONE;
-    char *head = malloc(value->length + 1);
-    if (!head) { no_memory(r); return TR_NONE; }
-    memcpy(head, text, value->length);
-    head[value->length] = 0;
-    uint32_t arity = form->count - 2;
-    tr_term local[16], *args = arity <= 16 ? local : calloc(arity, sizeof(*args));
-    tr_term term = TR_NONE;
-    if (!args) no_memory(r);
+    if (!value) return *work && !tc_memory_short() ? false : receipt_unfinished(r, form);
+    TcTerm argument, body;
+    if (at && first.sort) {
+        TcBinder *binder = NULL;
+        TcDecision status = tc_function_scope(r->terms, &binder, first.sort, tr_value_written(context, second.value),
+                                              &argument, &made->sort, work);
+        tc_binder_free(binder);
+        if (status == TC_DECIDED_INTERRUPTED) return receipt_unfinished(r, form);
+        if (status != TC_DECIDED_ADMITTED) made->sort = 0;
+    } else if (!at && r->outside) {
+        if (!receipt_sort(r, context, form, &first, &argument) || !receipt_sort(r, context, form, &second, &body)) return false;
+        TcTerm below = argument && body ?
+            tc_binder_abstract_within(r->terms, tr_value_written(context, first.value), body, work) : 0;
+        if (!below && !*work) return receipt_unfinished(r, form);
+        made->sort = below ? tc_abstraction_sort(r->terms, argument, tc_item(r->terms, below, 1)) : 0;
+    }
+    made->written = made->value = tr_term_of(context, value);
+    return made->value != TR_NONE;
+}
+
+/* What a sort is, at most so many bytes of it. */
+static void receipt_print_sort(const Reader *r, FILE *out, TcTerm sort, size_t most) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *whole = tc_text_open(&text, &length);
+    if (whole) tc_print(r->terms, sort, whole);
+    if (whole && tc_text_close(whole)) {
+        if (length <= most) fputs(text, out);
+        else fprintf(out, "%.*s...", (int)(most - 3), text);
+    }
+    free(text);
+}
+
+static bool receipt_fail_sort(Reader *r, const Form *form, TcTerm sort, const char *what) {
+    if (r->error->message[0]) return false;
+    r->error->line = form->line;
+    r->error->column = form->column;
+    FILE *out = fmemopen(r->error->message, sizeof r->error->message, "w");
+    if (!out) return no_memory(r);
+    receipt_print_sort(r, out, sort, 70);
+    fputs(what, out);
+    fclose(out);
+    return false;
+}
+
+static bool receipt_misfit(Reader *r, const Form *form, TcMisfit misfit) {
+    if (r->error->message[0]) return false;
+    r->error->line = form->line;
+    r->error->column = form->column;
+    FILE *out = fmemopen(r->error->message, sizeof r->error->message, "w");
+    if (!out) return no_memory(r);
+    if (misfit.parts != TC_NO_NUMBER) fprintf(out, "this constructor takes %" PRIu32 " part%s here", misfit.parts, misfit.parts == 1 ? "" : "s");
+    else if (!misfit.sort) fprintf(out, "the sort of part %" PRIu32 " is not known", misfit.part);
     else {
-        uint32_t i = 0;
-        for (; i < arity; ++i) {
-            args[i] = receipt_reference(table, item_of(r, form, i + 2));
-            if (!args[i]) break;
-        }
-        if (i == arity) term = tr_app(context, tr_symbol(context, head, arity), args);
+        if (misfit.part) fprintf(out, "part %" PRIu32 " has the sort ", misfit.part);
+        else fputs("a term of the sort ", out);
+        receipt_print_sort(r, out, misfit.part ? misfit.sort : misfit.wanted, 70);
+        fputs(misfit.part ? ", expected " : " cannot have the sort ", out);
+        receipt_print_sort(r, out, misfit.part ? misfit.wanted : misfit.sort, 70);
     }
+    fclose(out);
+    return false;
+}
+
+/* The constructor applied to these parts and to what their sorts show. */
+static bool receipt_constructed(Reader *r, const Form *form, const TcConstructor *constructor, const TcSortEntry *parts,
+                                uint32_t count, TcTerm expected, TcSortEntry *made) {
+    ProgramView program = tc_program_view(r->outside->program);
+    TcMisfit misfit;
+    TcDecision status = tc_construct(r->terms, &program, constructor, parts, count, expected, made, &misfit, &r->work);
+    return status == TC_DECIDED_ADMITTED ||
+           (status == TC_DECIDED_DECLINED ? receipt_misfit(r, form, misfit) : receipt_unfinished(r, form));
+}
+
+/* (construct HEAD PART ...) is the constructor applied to these parts and to
+ * what their sorts show, in the order of its fields. (construct-at SORT HEAD
+ * PART ...) has this sort, and what it shows is left out as well. */
+static bool receipt_construct(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *made) {
+    uint32_t at = form_head(r, form, "construct-at") ? 2 : 1;
+    const Form *name = form->count > at ? item_of(r, form, at) : NULL;
+    if (!name || (name->kind != F_SYMBOL && name->kind != F_STRING))
+        return fail(r, form->line, form->column, "expected (construct HEAD PART ...) or (construct-at SORT HEAD PART ...)");
+    ProgramView program = tc_program_view(r->outside->program);
+    TcTerm head = name->kind == F_STRING ? tc_string(r->terms, word_text(r, name), name->length) :
+                                           tc_symbol(r->terms, name->text, name->length);
+    const TcConstructor *constructor = head ? tc_constructor(&program, head) : NULL;
+    if (!constructor) return fail(r, name->line, name->column, "this constructor has no declaration");
+    TcTerm expected = 0;
+    if (at == 2) {
+        EntryTerm wanted;
+        if (!receipt_part(r, context, table, item_of(r, form, 1), &wanted) ||
+            !receipt_sort_value(r, context, form, wanted.value, &expected)) return false;
+    }
+    uint32_t count = form->count - at - 1;
+    TcSortEntry few[16], *parts = 2 * (uint64_t)count <= 16 ? few : calloc(2 * (size_t)count, sizeof(*parts)), term;
+    if (!parts) return no_memory(r);
+    TcSortEntry *written = parts + count;
+    bool ok = true, differ = false;
+    for (uint32_t i = 0; ok && i < count; ++i) {
+        EntryTerm part;
+        TcTerm sort;
+        ok = receipt_part(r, context, table, item_of(r, form, at + 1 + i), &part) && receipt_sort(r, context, form, &part, &sort);
+        if (!ok) break;
+        parts[i] = (TcSortEntry){.name = tr_term_written(context, part.value), .sort = sort};
+        written[i] = (TcSortEntry){.name = tr_term_written(context, part.written), .sort = sort};
+        differ |= part.written != part.value;
+    }
+    if (ok && (ok = receipt_constructed(r, form, constructor, parts, count, expected, &term))) {
+        *made = (EntryTerm){.value = tr_term_of(context, term.name), .sort = term.sort};
+        made->written = made->value;
+        if (differ && (ok = receipt_constructed(r, form, constructor, written, count, expected, &term)))
+            made->written = tr_term_of(context, term.name);
+        made->value = ok ? receipt_value(r, context, form, made->value) : TR_NONE;
+        ok = made->value != TR_NONE;
+    }
+    if (parts != few) free(parts);
+    return ok;
+}
+
+/* (name N SORT), (bound N SORT) and (lam SORT PART) say what sort the variable
+ * has. */
+static bool receipt_sorted(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *made) {
+    bool abstraction = form_head(r, form, "lam");
+    EntryTerm says, body;
+    if (!receipt_part(r, context, table, item_of(r, form, abstraction ? 1 : 2), &says)) return false;
+    ProgramView program = tc_program_view(r->outside->program);
+    TcTerm known = tc_sort_universe(r->terms, &program), universe, variable, of;
+    if (!receipt_sort(r, context, form, &says, &universe) || !receipt_sort_value(r, context, form, says.value, &variable)) return false;
+    if (known && universe && !tc_same_sort(r->terms, known, universe))
+        return fail(r, form->line, form->column, "a variable has a sort, and this is a term");
+    if (!abstraction) {
+        uint64_t index;
+        if (!receipt_count(item_of(r, form, 1), UINT32_MAX - 1u, &index)) return false;
+        made->sort = variable;
+        made->written = made->value = form_head(r, form, "name") ? tr_name(context, (uint32_t)index) : tr_bvar(context, index);
+        return true;
+    }
+    if (!receipt_part(r, context, table, item_of(r, form, 2), &body) || !receipt_sort(r, context, form, &body, &of)) return false;
+    if (of) made->sort = tc_abstraction_sort(r->terms, variable, of);
+    made->written = tr_lam(context, body.written);
+    made->value = tr_lam(context, body.value);
+    return true;
+}
+
+/* The parts under this operation, as they are written or as values. */
+static tr_term receipt_application(Reader *r, tr_ctx *context, const char *head, const EntryTerm *parts, uint32_t arity,
+                                   bool as_value) {
+    tr_term local[16], *args = arity <= 16 ? local : calloc(arity, sizeof(*args));
+    if (!args) { no_memory(r); return TR_NONE; }
+    for (uint32_t i = 0; i < arity; ++i) args[i] = as_value ? parts[i].value : parts[i].written;
+    if (arity && !strcmp(head, TR_TUPLE) && tr_term_kind(context, args[0]) == TR_APP) {
+        /* A tuple can begin with a tag, whose sort is put in form. */
+        TcTerm written = tr_value_written(context, args[0]);
+        TcTerm tag = written ? tc_tagged_head(r->terms, written, arity, 0) : 0;
+        if (tag != written) args[0] = tag ? tr_operand_of(context, tag) : TR_NONE;
+    }
+    tr_term term = !arity || args[0] ? tr_app(context, tr_symbol(context, head, arity), args) : TR_NONE;
     if (args != local) free(args);
-    free(head);
     return term;
 }
 
+static bool receipt_word(EntryTerm *entry, tr_term term) {
+    entry->written = entry->value = term;
+    return term != TR_NONE;
+}
+
+/* An entry whose parts are ready. */
+static bool receipt_one(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *entry) {
+    *entry = (EntryTerm){0};
+    if (form->kind == F_INTEGER) return receipt_word(entry, tr_code(context, form->value));
+    if (form->kind == F_BIG_INTEGER) return receipt_word(entry, tr_number(context, form->text, form->length));
+    if (form->kind == F_STRING) return receipt_word(entry, tr_string(context, word_text(r, form), form->length));
+    if (form->kind != F_LIST || form->count < 2) return false;
+    if (r->outside && form_head(r, form, "of")) return outside_entry(r, form, entry);
+    if (r->outside && (form_head(r, form, "construct") || form_head(r, form, "construct-at")))
+        return receipt_construct(r, context, table, form, entry);
+    if (form->count == 3 && (form_head(r, form, "abstract") || form_head(r, form, "at")))
+        return receipt_variable(r, context, table, form, entry);
+    if (r->outside && form->count == 3 && (form_head(r, form, "name") || form_head(r, form, "bound") || form_head(r, form, "lam")))
+        return receipt_sorted(r, context, table, form, entry);
+    const Form *value = item_of(r, form, 1);
+    uint64_t index;
+    if (form->count == 2) {
+        if (form_head(r, form, "integer"))
+            return (value->kind == F_INTEGER || value->kind == F_BIG_INTEGER) && receipt_one(r, context, table, value, entry);
+        if (form_head(r, form, "name"))
+            return receipt_count(value, UINT32_MAX - 1u, &index) && receipt_word(entry, tr_name(context, (uint32_t)index));
+        if (form_head(r, form, "bound"))
+            return receipt_count(value, INT64_MAX, &index) && receipt_word(entry, tr_bvar(context, index));
+        if (form_head(r, form, "lam")) {
+            EntryTerm body;
+            if (!receipt_part(r, context, table, value, &body)) return false;
+            *entry = (EntryTerm){.written = tr_lam(context, body.written), .value = tr_lam(context, body.value)};
+            return true;
+        }
+    }
+    if (!form_head(r, form, "app") || value->kind != F_STRING) return false;
+    const char *text = word_text(r, value);
+    if (!value->length || memchr(text, 0, value->length)) return false;
+    uint32_t arity = form->count - 2;
+    EntryTerm few[16] = {{0}}, *parts = arity <= 16 ? few : calloc(arity, sizeof(*parts));
+    char *head = malloc(value->length + 1);
+    bool ok = (parts && head) || no_memory(r), differ = false;
+    for (uint32_t i = 0; ok && i < arity; ++i) {
+        ok = receipt_part(r, context, table, item_of(r, form, i + 2), &parts[i]);
+        differ |= ok && parts[i].written != parts[i].value;
+    }
+    if (ok) {
+        memcpy(head, text, value->length);
+        head[value->length] = 0;
+        entry->written = receipt_application(r, context, head, parts, arity, false);
+        entry->value = receipt_value(r, context, form, differ ? receipt_application(r, context, head, parts, arity, true) :
+                                                                entry->written);
+    }
+    free(head);
+    if (parts != few) free(parts);
+    return ok && entry->value != TR_NONE;
+}
+
+/* The next item from `at` on that is a list. */
+static uint32_t receipt_nested(const Reader *r, const Form *form, uint32_t at) {
+    while (at < form->count && item_of(r, form, at)->kind != F_LIST) ++at;
+    return at;
+}
+
+/* Every list in an entry is an entry in place. They are read from the inside,
+ * by a loop, since they can nest deeply. */
+static bool receipt_entry(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *form, EntryTerm *entry) {
+    typedef struct { const Form *form; uint32_t at; size_t parts; } Opened;
+    if (form->kind != F_LIST || receipt_nested(r, form, 0) == form->count) return receipt_one(r, context, table, form, entry);
+    Opened *opened = NULL;
+    EntryTerm *ready = NULL;
+    size_t depth = 0, most = 0, count = 0, capacity = 0;
+    bool ok = true;
+    for (const Form *next = form; ok;) {
+        if (next) {
+            if (depth == most) {
+                Opened *more = realloc(opened, (most = most ? 2 * most : 16) * sizeof(*more));
+                if (!more) { ok = no_memory(r); break; }
+                opened = more;
+            }
+            opened[depth++] = (Opened){next, 0, count};
+        }
+        Opened *top = &opened[depth - 1];
+        top->at = receipt_nested(r, top->form, top->at);
+        if (top->at < top->form->count) { next = item_of(r, top->form, top->at++); continue; }
+        table->ready = ready ? ready + top->parts : NULL;
+        ok = receipt_one(r, context, table, top->form, entry);
+        table->ready = NULL;
+        count = top->parts;
+        next = NULL;
+        if (!ok || !--depth) break;
+        if (count == capacity) {
+            EntryTerm *more = realloc(ready, (capacity = capacity ? 2 * capacity : 16) * sizeof(*more));
+            if (!more) { ok = no_memory(r); break; }
+            ready = more;
+        }
+        ready[count++] = *entry;
+    }
+    free(opened);
+    free(ready);
+    return ok;
+}
+
+/* Whether this text has all parts of the term that it stands for, and nothing
+ * else, as the sort of a variable is. */
+static bool receipt_shows(const Reader *r, const Form *entry, TcTerm term) {
+    if (form_head(r, entry, "construct")) return tc_length(r->terms, term) == entry->count - 1;
+    if (form_head(r, entry, "construct-at")) return tc_length(r->terms, term) == entry->count - 2;
+    return !form_head(r, entry, "of") && !form_head(r, entry, "abstract") && !form_head(r, entry, "at") &&
+           !(entry->count == 3 && (form_head(r, entry, "name") || form_head(r, entry, "bound") || form_head(r, entry, "lam")));
+}
+
+static bool receipt_cell(Reader *r, tr_ctx *context, ReceiptTable *table, const Form *entry, ReceiptCell *cell) {
+    *cell = (ReceiptCell){0};
+    if (!receipt_entry(r, context, table, entry, &cell->term)) return false;
+    cell->shows = cell->term.written == cell->term.value &&
+                  receipt_shows(r, entry, tr_value_written(context, cell->term.value));
+    return true;
+}
+
 static bool receipt_terms(Reader *r, tr_ctx *context, const Form *first, ReceiptTable *table) {
+    if (r->outside && first->count == 2 && item_of(r, first, 1)->kind == F_SYMBOL) {
+        const Form *name = item_of(r, first, 1);
+        table->outside = tc_symbol(r->terms, name->text, name->length);
+        return table->outside || no_memory(r);
+    }
+    table->first = 1;
     table->cells = calloc(first->count, sizeof(*table->cells));
     if (!table->cells) return no_memory(r);
     for (uint32_t i = 1; i < first->count; ++i) {
         const Form *entry = item_of(r, first, i);
-        tr_term value = receipt_term_entry(r, context, table, entry);
-        if (!value) {
+        ReceiptCell cell;
+        if (!receipt_cell(r, context, table, entry, &cell)) {
             free(table->cells);
             return fail(r, entry->line, entry->column, "invalid term or forward reference in shared derivation");
         }
-        table->cells[table->count++].value = value;
+        table->cells[table->count++] = cell;
     }
     return true;
 }
@@ -1352,88 +1864,99 @@ static bool read_shared_claim(Reader *r, TcTerms *terms, const Form *form, TcTer
     ReceiptTable table = {0};
     bool valid = receipt_terms(r, context, first, &table);
     if (valid) {
-        tr_term root = receipt_reference(&table, item_of(r, form, 2));
+        EntryTerm root;
         uint32_t names;
-        valid = root && tr_term_closed_scope(context, root, &names) && !names;
+        valid = receipt_reference(r, &table, item_of(r, form, 2), &root) &&
+                tr_term_closed_scope(context, root.written, &names) && !names;
         if (!valid) fail(r, form->line, form->column, "a shared proof needs one closed root");
         valid = receipt_finish(r, first, &table, valid);
-        if (valid && !(*claim = tr_value_written(context, root))) valid = no_memory(r);
+        if (valid && !(*claim = tr_value_written(context, root.written))) valid = no_memory(r);
     }
     tr_ctx_free(context);
     return valid;
 }
 
-static tr_term receipt_operand(Reader *r, TcJudgments *program, const Form *form, TcOperandUse use) {
-    if (program->reading_terms) return receipt_reference(program->reading_terms, form);
+/* The value of a term, and the term as it is written. */
+static tr_term receipt_term(Reader *r, TcJudgments *program, const Form *form, tr_term *written) {
+    if (program->reading_terms) {
+        EntryTerm part;
+        if (!receipt_part(r, program->context, program->reading_terms, form, &part)) return TR_NONE;
+        if (written) *written = part.written;
+        return part.value;
+    }
     /* A submitted term has the same object syntax as the question.
      * Parsing it again as solver notation loses singleton applications
      * and bypasses the selected language's literal reading. */
-    Scope scope = {.receipt_names = true, .receipt_binders = true, .operand_use = use};
-    TcTerm value = term_of(r, r->terms, form, &scope, false);
-    bool closed = value && !scope.count;
-    scope_free(&scope);
-    return closed ? tr_term_of(program->context, value) : TR_NONE;
+    tr_term read[2] = {0};
+    for (int as_value = 1; as_value >= 0; --as_value) {
+        Scope scope = {.receipt_names = true, .receipt_binders = true, .judgment_value = as_value};
+        TcTerm term = term_of(r, r->terms, form, &scope, false);
+        bool closed = term && !scope.count, rearranged = scope.rearranged;
+        scope_free(&scope);
+        if (!closed) return TR_NONE;
+        read[as_value] = tr_term_of(program->context, term);
+        if (!written || !rearranged) break;
+    }
+    if (written) *written = read[0] ? read[0] : read[1];
+    return read[1];
 }
 
-static tr_term receipt_term(Reader *r, TcJudgments *program, const Form *form) {
-    return receipt_operand(r, program, form, TC_KEEP_SYNTAX);
-}
-
-/* The positional argument list of the proof judgment contains one
- * sort annotation and three written operands. A named argument can
- * live in a shared table, so replace only the chosen use of its sort. */
-static tr_term receipt_sort(Reader *r, TcJudgments *program, tr_term written) {
-    if (!written) return TR_NONE;
-    TcTerm sort = tr_operand_written(program->context, written);
-    TcTerm normalized = sort_annotation(r->terms, sort);
-    if (!normalized) return TR_NONE;
-    return sort == normalized ? written : tr_operand_of(program->context, normalized);
-}
-
-static tr_term receipt_proof_input(Reader *r, TcJudgments *program, tr_term input) {
+/* An instance of a lemma returns its conclusion. If that is a proof question,
+ * its annotation is put in form like that of a question that is asked. */
+static bool receipt_lemma_question(TcTerms *terms, const TcJudgments *program, uint32_t judgment, tr_term *output) {
     tr_ctx *context = program->context;
-    if (!input || tr_term_kind(context, input) != TR_APP || tr_term_arity(context, input) != 4 ||
-        strcmp(tr_symbol_name(context, tr_term_symbol(context, input)), "arguments")) return input;
-    tr_term fields[4];
-    for (uint32_t i = 0; i < 4; ++i) fields[i] = tr_term_arg(context, input, i);
-    tr_term sort = receipt_sort(r, program, fields[0]);
-    if (!sort || sort == fields[0]) return sort ? input : TR_NONE;
-    fields[0] = sort;
-    return tr_app(context, tr_term_symbol(context, input), fields);
+    const JudgmentLemma *lemma = judgment_lemma_at(program, judgment);
+    if (!lemma || lemma->conclusion.mode != program->nmodes || !judgment_has_ports(context, *output, "arguments", 2))
+        return true;
+    tr_term claim[] = {tr_term_arg(context, *output, 0), tr_term_arg(context, *output, 1)};
+    if (judgment_sort_form(terms, context, true, TR_NONE, &claim[0]) != TC_DECIDED_ADMITTED) return false;
+    *output = tr_app(context, tr_term_symbol(context, *output), claim);
+    return *output != TR_NONE;
+}
+
+/* The same for a question that a sequent states: its input and its output. */
+static bool receipt_question_form(TcTerms *terms, const TcJudgments *program, uint32_t judgment, tr_term ports[2]) {
+    if (judgment != program->nmodes) return receipt_lemma_question(terms, program, judgment, &ports[1]);
+    return judgment_sort_form(terms, program->context, true, TR_NONE, &ports[0]) == TC_DECIDED_ADMITTED;
 }
 
 /* A positional sequent is written in declaration order. The receiving mode
- * chooses how to split it into operands and results for replay. */
+ * chooses how to split it into operands and results for replay. The terms of a
+ * judgment are values. The form in which they are written is kept beside. */
 static bool receipt_ports(Reader *r, const TcTerms *terms, TcJudgments *program, uint32_t judgment,
-                          const Form *given, const Form *returned, TcOperandUse use,
-                          tr_term *input, tr_term *output) {
+                          const Form *given, const Form *returned, tr_term value[2], tr_term written[2]) {
     if (returned) {
-        bool data = judgment < program->nmodes;
-        *input = receipt_operand(r, program, given, data ? use : TC_KEEP_SYNTAX);
-        *output = receipt_operand(r, program, returned, data ? TC_VALUE : TC_KEEP_SYNTAX);
-        if (judgment == program->nmodes) *input = receipt_proof_input(r, program, *input);
-        return *input && *output;
+        value[0] = receipt_term(r, program, given, &written[0]);
+        value[1] = receipt_term(r, program, returned, &written[1]);
+        return value[0] && value[1] && receipt_question_form(r->terms, program, judgment, value) &&
+            receipt_question_form(r->terms, program, judgment, written);
     }
     if (judgment >= program->nmodes || !form_head(r, given, "arguments")) return false;
     const JudgmentMode *mode = &program->modes[judgment];
     if (!mode->telescope && !mode->sorts) return false;
     uint32_t count = mode->inputs + mode->outputs;
     if (given->count - 1 != count) return false;
-    if (!program->reading_terms)
-        return judgment_split(r, terms, program->context, mode, receipt_operand(r, program, given, use), input, output);
-    tr_term *values = calloc(count ? count : 1, sizeof(*values));
-    if (!values) return no_memory(r);
-    bool ok = true;
-    for (uint32_t i = 0; i < count; ++i) {
-        values[i] = receipt_reference(program->reading_terms, item_of(r, given, i + 1));
-        if (!values[i]) { ok = false; break; }
+    tr_term tuple = TR_NONE, text = TR_NONE;
+    if (!program->reading_terms) tuple = receipt_term(r, program, given, &text);
+    else {
+        tr_term *values = calloc(count ? 2 * (size_t)count : 1, sizeof(*values));
+        if (!values) return no_memory(r);
+        tr_term *texts = values + count;
+        bool ok = true, rearranged = false;
+        for (uint32_t i = 0; ok && i < count; ++i) {
+            values[i] = receipt_term(r, program, item_of(r, given, i + 1), &texts[i]);
+            ok = values[i] != TR_NONE;
+            rearranged |= ok && values[i] != texts[i];
+        }
+        uint32_t arguments = tr_symbol(program->context, "arguments", count);
+        if (ok) tuple = tr_app(program->context, arguments, values);
+        text = ok && rearranged ? tr_app(program->context, arguments, texts) : tuple;
+        free(values);
     }
-    if (ok) {
-        tr_term tuple = tr_app(program->context, tr_symbol(program->context, "arguments", count), values);
-        ok = judgment_split(r, terms, program->context, mode, tuple, input, output);
-    }
-    free(values);
-    return ok;
+    if (!judgment_split(r, terms, program->context, mode, tuple, &value[0], &value[1])) return false;
+    written[0] = value[0];
+    written[1] = value[1];
+    return text == tuple || judgment_split(r, terms, program->context, mode, text, &written[0], &written[1]);
 }
 
 static bool receipt_named_judgment(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form,
@@ -1444,81 +1967,377 @@ static bool receipt_named_judgment(Reader *r, TcTerms *terms, TcJudgments *progr
     return ok;
 }
 
-static bool receipt_context(Reader *r, TcTerms *terms, TcJudgments *program, const Form *context,
-                            const tc_assumption **entries, size_t *count) {
-    if (!form_head(r, context, "context")) return false;
-    if (context->count == 1) return true;
-    tc_assumption *assumptions = calloc(context->count - 1, sizeof(*assumptions));
+/* A claim with every set and bag of it in canonical form. */
+static tr_term receipt_claim_value(Reader *r, TcJudgments *program, const Form *form, tr_term claim) {
+    TcTerm written = tr_value_written(program->context, claim), value;
+    uint64_t remaining = UINT64_MAX;
+    TcDecision status = written ? tc_normalize_value(r->terms, written, false, &r->value_laws, &value, &remaining) :
+                                  TC_DECIDED_NO_MEMORY;
+    if (status == TC_DECIDED_ADMITTED) return tr_term_of(program->context, value);
+    if (status == TC_DECIDED_NO_MEMORY) no_memory(r);
+    else fail(r, form->line, form->column, "invalid collection value in judgment");
+    return TR_NONE;
+}
+
+/* A sequent below a context: bindings for its own names, its hypotheses, and
+ * its conclusion at the end. */
+typedef struct {
+    tc_assumption *entries;
+    size_t count;
+    uint32_t names;
+} JudgmentSequent;
+
+/* (sequent (given FAMILY JUDGMENT INPUT OUTPUT) ...), the conclusion last,
+ * below (Pi SORT (x. ...)) for each name of its own. So two sequents that differ
+ * in these names are one term, and the names that this term has are those of
+ * the context around it. */
+static tr_term judgment_close_sequent(TcJudgments *program, TcTerms *terms, const tc_assumption *entries, size_t count) {
+    tr_ctx *context = program->context;
+    TcSortEntry *names = judgment_room(terms, count, sizeof(*names));
+    TcTerm *says = judgment_room(terms, count + 1, sizeof(*says)), given = tc_symbol(terms, "given", 5);
+    bool ok = names && says && given && count < UINT32_MAX;
+    uint32_t bound = 0, length = 0;
+    if (ok) ok = (says[length++] = tc_symbol(terms, "sequent", 7)) != 0;
+    for (size_t i = 0; ok && i < count; ++i) {
+        TcTerm input = tr_value_written(context, entries[i].input), output = tr_value_written(context, entries[i].output);
+        ok = input && output;
+        if (!ok) break;
+        if (entries[i].family == JUDGMENT_BINDING) { names[bound++] = (TcSortEntry){input, output}; continue; }
+        TcTerm parts[] = {given, tc_integer(terms, entries[i].family), tc_integer(terms, entries[i].judgment), input, output};
+        ok = parts[1] && parts[2] && (says[length++] = tc_expression(terms, parts, 5)) != 0;
+    }
+    TcTerm closed = ok ? tc_expression(terms, says, length) : 0;
+    if (closed) closed = tc_close_telescope(terms, (TcOpenScope){names, bound}, closed);
+    free(names);
+    free(says);
+    return closed ? tr_term_of(context, closed) : TR_NONE;
+}
+
+/* The same sequent with the numbers from `first` on as its names. They are
+ * greater than those that it has from its context. */
+static bool judgment_open_sequent(TcJudgments *program, TcTerms *terms, tr_term closed, uint64_t first,
+                                  JudgmentSequent *opened) {
+    tr_ctx *context = program->context;
+    TcBinder *binder = tc_binder_new(terms);
+    TcTerm at = tr_value_written(context, closed), sort, body;
+    size_t capacity = 0;
+    *opened = (JudgmentSequent){0};
+    bool ok = binder && at, numbered = true;
+    for (uint32_t i = 1; ok;) {
+        bool bound = tc_telescope_field(terms, at, &sort, &body);
+        if (!bound && i == tc_length(terms, at)) break;
+        tc_assumption *entries = judgment_grow(opened->entries, opened->count, &capacity, sizeof(*entries));
+        if (!entries) { ok = false; break; }
+        opened->entries = entries;
+        tc_assumption *entry = &entries[opened->count++];
+        if (bound) {
+            uint64_t number = first + opened->names++;
+            if (number >= UINT32_MAX) { numbered = ok = false; break; }
+            tr_term name = tr_name(context, (uint32_t)number);
+            *entry = (tc_assumption){JUDGMENT_BINDING, JUDGMENT_BINDING, name, tr_term_of(context, sort)};
+            at = name ? tc_binder_substitute(binder, tc_item(terms, body, 1), tr_value_written(context, name)) : 0;
+        } else {
+            TcTerm says = tc_item(terms, at, i++);
+            *entry = (tc_assumption){(uint32_t)tc_value(terms, tc_item(terms, says, 1)),
+                                     (uint32_t)tc_value(terms, tc_item(terms, says, 2)),
+                                     tr_term_of(context, tc_item(terms, says, 3)), tr_term_of(context, tc_item(terms, says, 4))};
+        }
+        ok = at && entry->input && entry->output;
+    }
+    tc_binder_free(binder);
+    if (ok) return true;
+    free(opened->entries);
+    *opened = (JudgmentSequent){0};
+    if (numbered) terms->failed = true;   /* otherwise there are not enough numbers for its names */
+    return false;
+}
+
+static bool receipt_given(Reader *r, TcTerms *terms, TcJudgments *program, const Form *given, tc_assumption *assumption) {
+    if (given->kind != F_LIST || !given->count) return false;
+    uint32_t family = judgment_family(program, item_of(r, given, 0));
+    if (family == UINT32_MAX) return false;
+    uint32_t mode = program->families[family].mode;
+    tr_term input, output;
+    if (!receipt_named_judgment(r, terms, program, given, mode, &input, &output) ||
+        (mode == program->nmodes && !(input = receipt_claim_value(r, program, given, input)))) return false;
+    *assumption = (tc_assumption){family, mode, input, output};
+    return true;
+}
+
+/* The first `count` words of (hypothesis FAMILY MODE GIVEN) or
+ * (hypothesis FAMILY MODE GIVEN RETURNED). */
+static bool receipt_placed(Reader *r, TcTerms *terms, TcJudgments *program, const Form *entry, uint32_t count,
+                           tc_assumption *assumption) {
+    uint64_t family, judgment;
+    tr_term value[2], written[2];
+    if (!form_head(r, entry, "hypothesis") || (count != 4 && count != 5) ||
+        !receipt_count(item_of(r, entry, 1), UINT32_MAX, &family) || family >= program->nfamilies ||
+        !receipt_count(item_of(r, entry, 2), program->nmodes + program->nlemmas, &judgment) ||
+        program->families[family].mode != judgment ||
+        !receipt_ports(r, terms, program, (uint32_t)judgment, item_of(r, entry, 3), count == 5 ? item_of(r, entry, 4) : NULL,
+                       value, written)) return false;
+    *assumption = (tc_assumption){(uint32_t)family, (uint32_t)judgment, value[0], value[1]};
+    return true;
+}
+
+/* The context that a hypothesis has of its own: in (given (sequent CONTEXT
+ * (FAMILY ARGUMENT ...))), unless the program declares a family of this name,
+ * or behind the words of (hypothesis FAMILY MODE GIVEN CONTEXT). */
+static const Form *receipt_own_context(const Reader *r, const TcJudgments *program, const Form *entry) {
+    const Form *given = form_head(r, entry, "given") && entry->count == 2 ? item_of(r, entry, 1) : NULL;
+    if (given) return given->count == 3 && form_head(r, given, "sequent") &&
+                      judgment_family(program, item_of(r, given, 0)) == UINT32_MAX ? item_of(r, given, 1) : NULL;
+    const Form *last = form_head(r, entry, "hypothesis") && entry->count > 4 ? item_of(r, entry, entry->count - 1) : NULL;
+    return last && form_head(r, last, "context") ? last : NULL;
+}
+
+static bool receipt_note_name(uint32_t name, void *names) { return tc_memo_put(names, (uint64_t)name + 1, 1); }
+
+static bool receipt_assumption(Reader *r, TcTerms *terms, TcJudgments *program, const Form *entry, tc_assumption *assumption);
+
+/* Its context can use the names around it. A name of its own is bound once,
+ * before it is used, and stands for nothing outside. */
+static bool receipt_given_sequent(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form, const Form *around,
+                                  tc_assumption *assumption) {
+    if (!r->outside || !r->outside->hypothesis)
+        return fail(r, form->line, form->column, "only the lines of a session have a hypothesis that is a sequent");
+    if (!form_head(r, around, "context")) return false;
+    bool named = form_head(r, form, "given");
+    size_t count = 0;
+    tc_assumption *entries = calloc(around->count, sizeof(*entries));
+    if (!entries) return no_memory(r);
+    TcTermMemo used = {0};
+    bool ok = true;
+    for (uint32_t i = 1; ok && i <= around->count; ++i) {
+        const Form *part = i < around->count ? item_of(r, around, i) : form;
+        tc_assumption *entry = &entries[count++];
+        if (i < around->count && receipt_own_context(r, program, part)) {
+            ok = fail(r, part->line, part->column, "a hypothesis of a hypothesis is a judgment and no sequent");
+            break;
+        }
+        ok = i < around->count ? receipt_assumption(r, terms, program, part, entry) :
+             named ? receipt_given(r, terms, program, item_of(r, item_of(r, form, 1), 2), entry) :
+                     receipt_placed(r, terms, program, form, form->count - 1, entry);
+        if (ok && entry->family == JUDGMENT_BINDING && tc_memo_get(&used, (uint64_t)tr_term_index(program->context, entry->input) + 1))
+            ok = fail(r, part->line, part->column, "this name is bound or used before");
+        if (ok && !(tr_term_visit_names(program->context, entry->input, 0, receipt_note_name, &used) &&
+                    tr_term_visit_names(program->context, entry->output, 0, receipt_note_name, &used))) ok = no_memory(r);
+    }
+    if (ok && count == 1) *assumption = entries[0];
+    else if (ok) {
+        tr_term closed = judgment_close_sequent(program, terms, entries, count);
+        *assumption = (tc_assumption){entries[count - 1].family, JUDGMENT_SEQUENT,
+                                      closed ? receipt_claim_value(r, program, form, closed) : TR_NONE,
+                                      tr_app(program->context, tr_symbol(program->context, "arguments", 0), NULL)};
+        ok = (closed && assumption->output) || no_memory(r);
+        ok = ok && assumption->input;
+    }
+    free(used.slots);
+    free(entries);
+    return ok;
+}
+
+/* An assumption speaks of values. */
+static bool receipt_assumption(Reader *r, TcTerms *terms, TcJudgments *program, const Form *entry,
+                               tc_assumption *assumption) {
+    if (form_head(r, entry, "binding") && entry->count == 3 && program->check_formation) {
+        tr_term name = receipt_term(r, program, item_of(r, entry, 1), NULL);
+        tr_term sort = receipt_term(r, program, item_of(r, entry, 2), NULL);
+        if (sort && judgment_sort_form(r->terms, program->context, false, TR_NONE, &sort) != TC_DECIDED_ADMITTED)
+            sort = TR_NONE;
+        if (!name || !sort || tr_term_kind(program->context, name) != TR_NAME) return false;
+        *assumption = (tc_assumption){JUDGMENT_BINDING, JUDGMENT_BINDING, name, sort};
+        return true;
+    }
+    const Form *own = receipt_own_context(r, program, entry);
+    if (own) return receipt_given_sequent(r, terms, program, entry, own, assumption);
+    if (form_head(r, entry, "given") && entry->count == 2)
+        return receipt_given(r, terms, program, item_of(r, entry, 1), assumption);
+    return receipt_placed(r, terms, program, entry, entry->count, assumption);
+}
+
+/* The assumptions that a form lists from this place on. The caller frees them. */
+static bool receipt_assumptions(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form, uint32_t first,
+                                tc_assumption **entries, size_t *count) {
+    if (form->count <= first) return true;
+    tc_assumption *assumptions = calloc(form->count - first, sizeof(*assumptions));
     if (!assumptions) return no_memory(r);
     *entries = assumptions;
-    *count = context->count - 1;
-    for (uint32_t i = 1; i < context->count; ++i) {
-        const Form *entry = item_of(r, context, i);
-        if (form_head(r, entry, "binding") && entry->count == 3 && program->check_formation) {
-            tr_term name = receipt_term(r, program, item_of(r, entry, 1));
-            /* The domain may be an object supplied to the inference.
-             * Keep the instance that open_premise put in the context,
-             * including a nullary application such as ("Prop"). */
-            tr_term sort = receipt_term(r, program, item_of(r, entry, 2));
-            if (!name || !sort || tr_term_kind(program->context, name) != TR_NAME) return false;
-            assumptions[i - 1] = (tc_assumption){JUDGMENT_BINDING, JUDGMENT_BINDING, name, sort};
-            continue;
-        }
-        if (form_head(r, entry, "given") && entry->count == 2) {
-            const Form *given = item_of(r, entry, 1);
-            if (given->kind != F_LIST || !given->count) return false;
-            uint32_t family = judgment_family(program, item_of(r, given, 0));
-            if (family == UINT32_MAX) return false;
-            uint32_t mode = program->families[family].mode;
-            tr_term input, output;
-            if (!receipt_named_judgment(r, terms, program, given, mode, &input, &output)) return false;
-            assumptions[i - 1] = (tc_assumption){family, mode, input, output};
-            continue;
-        }
-        uint64_t family, judgment;
-        if (!form_head(r, entry, "hypothesis") || (entry->count != 4 && entry->count != 5) ||
-            !receipt_count(item_of(r, entry, 1), UINT32_MAX, &family) || family >= program->nfamilies ||
-            !receipt_count(item_of(r, entry, 2), program->nmodes + program->nlemmas, &judgment) ||
-            program->families[family].mode != judgment)
-            return false;
-        tr_term input, output;
-        if (!receipt_ports(r, terms, program, (uint32_t)judgment, item_of(r, entry, 3),
-                           entry->count == 5 ? item_of(r, entry, 4) : NULL, TC_VALUE, &input, &output)) return false;
-        assumptions[i - 1] = (tc_assumption){(uint32_t)family, (uint32_t)judgment, input, output};
+    *count = form->count - first;
+    for (uint32_t i = first; i < form->count; ++i)
+        if (!receipt_assumption(r, terms, program, item_of(r, form, i), &assumptions[i - first])) return false;
+    return true;
+}
+
+static bool receipt_context(Reader *r, TcTerms *terms, TcJudgments *program, const Form *context,
+                            const tc_assumption **entries, size_t *count) {
+    tc_assumption *assumptions = NULL;
+    bool ok = form_head(r, context, "context") && receipt_assumptions(r, terms, program, context, 1, &assumptions, count);
+    *entries = assumptions;
+    return ok;
+}
+
+/* Zero is the empty context, another number an earlier entry of the table. */
+static bool receipt_context_reference(TcJudgments *program, const Form *form, const tc_context **context) {
+    ReceiptContexts *table = program->reading_contexts;
+    uint64_t number;
+    if (!receipt_count(form, table ? table->count : 0, &number)) return false;
+    if (!number) *context = tc_context_of(program->contexts, NULL, NULL, 0);
+    else {
+        table->entries[number - 1].used = true;
+        *context = table->entries[number - 1].value;
+    }
+    return true;
+}
+
+/* The context of a step: a number, or its assumptions. */
+static bool receipt_step_context(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form,
+                                 const tc_context **context) {
+    if (receipt_context_reference(program, form, context)) return true;
+    const tc_assumption *entries = NULL;
+    size_t count = 0;
+    bool ok = receipt_context(r, terms, program, form, &entries, &count);
+    if (ok) *context = tc_context_of(program->contexts, NULL, entries, count);
+    free((void *)entries);
+    return ok;
+}
+
+/* (context OUTER ASSUMPTION ...) is the context OUTER with these assumptions
+ * behind its own. A name is bound once, and not further inside than where it
+ * is used, so an entry binds no name that OUTER mentions. */
+static bool receipt_context_entry(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form,
+                                  const tc_context **context) {
+    const tc_context *outer;
+    if (!form_head(r, form, "context") || form->count < 3 ||
+        !receipt_context_reference(program, item_of(r, form, 1), &outer)) return false;
+    tc_assumption *added = NULL;
+    size_t count = 0;
+    bool ok = receipt_assumptions(r, terms, program, form, 2, &added, &count);
+    for (size_t i = 0; ok && i < count; ++i)
+        ok = added[i].family != JUDGMENT_BINDING ||
+            !tc_context_mentions(program->contexts, outer, tr_term_index(program->context, added[i].input));
+    if (ok) *context = tc_context_of(program->contexts, outer, added, count);
+    free(added);
+    return ok && (*context)->distinct;
+}
+
+/* The entries of a table refer backwards, so all outer contexts are known. */
+static bool receipt_context_table(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form,
+                                  ReceiptContexts *table) {
+    table->entries = calloc(form->count, sizeof(*table->entries));
+    if (!table->entries) return no_memory(r);
+    for (uint32_t i = 1; i < form->count; ++i) {
+        const Form *entry = item_of(r, form, i);
+        const tc_context *context;
+        if (!receipt_context_entry(r, terms, program, entry, &context))
+            return fail(r, entry->line, entry->column, "invalid context or forward reference in derivation");
+        table->entries[table->count++].value = context;
     }
     return true;
 }
 
 static bool receipt_sequent(Reader *r, TcTerms *terms, TcJudgments *program,
-                            const Form *form, TcOperandUse use, tc_call_evidence *node) {
+                            const Form *form, tc_call_evidence *node, const tc_context **context) {
     uint64_t mode;
     if (!form_head(r, form, "sequent") || (form->count != 4 && form->count != 5) ||
         !receipt_count(item_of(r, form, 1), program->nmodes + program->nlemmas, &mode)) return false;
     node->judgment = (uint32_t)mode;
-    return receipt_ports(r, terms, program, node->judgment, item_of(r, form, 2),
-                         form->count == 5 ? item_of(r, form, 3) : NULL, use, &node->input, &node->output) &&
-        receipt_context(r, terms, program, item_of(r, form, form->count - 1), &node->context, &node->ncontext);
+    /* The proof of a computation counts the places in its terms as they are
+     * written, and an inference can show the parts of a collection. */
+    tr_term value[2], written[2];
+    if (!receipt_ports(r, terms, program, node->judgment, item_of(r, form, 2),
+                       form->count == 5 ? item_of(r, form, 3) : NULL, value, written) ||
+        !receipt_step_context(r, terms, program, item_of(r, form, form->count - 1), context)) return false;
+    node->input = written[0];
+    node->output = written[1];
+    program->written |= written[0] != value[0] || written[1] != value[1];
+    node->context = (*context)->entries;
+    node->ncontext = (*context)->count;
+    return true;
 }
 
 static bool judgment_parameter_conclusion(Reader *r, TcTerms *terms, TcJudgments *program,
                                           const Form *form, tc_call_evidence *claim) {
     if (form->kind != F_LIST || !form->count) return false;
     if (form_head(r, form, "sequent")) {
-        const Form *scope = item_of(r, form, form->count - 1);
-        return form_head(r, scope, "context") && scope->count == 1 &&
-               receipt_sequent(r, terms, program, form, TC_VALUE, claim);
+        const tc_context *context;
+        return receipt_sequent(r, terms, program, form, claim, &context) && !context->count;
     }
     claim->judgment = judgment_call_mode(r, program, form);
     return claim->judgment != UINT32_MAX &&
         receipt_named_judgment(r, terms, program, form, claim->judgment, &claim->input, &claim->output);
 }
 
+/* The place of a declared inference. A number behind those is none, also where
+ * a line stands. */
+static size_t receipt_rule(const Reader *r, uint64_t number) {
+    return r->outside && number >= r->outside->inferences ? TC_CALL_ASSUMED - 1 : (size_t)number;
+}
+
+/* A term that is the label of a line. All of it is written in place, so that
+ * an answer can repeat it. */
+static TcTerm receipt_label(Reader *r, const Form *form) {
+    Scope scope = {0};
+    const TcOutside *outside = r->outside;
+    r->outside = NULL;
+    TcTerm label = term_of(r, r->terms, form, &scope, false);
+    r->outside = outside;
+    bool closed = label && !scope.count;
+    scope_free(&scope);
+    if (label && !closed) fail(r, form->line, form->column, "a label has no variable");
+    return closed ? label : 0;
+}
+
+/* The values that a step gives for the names of a line, from its third word on. */
+static bool receipt_line_values(Reader *r, TcJudgments *program, const Form *site, OutsideLine line, tc_call_evidence *node) {
+    node->rule = line.place;
+    if (site->count - 2 != line.names)
+        return fail(r, site->line, site->column, "a line is cited with a value for each of its names");
+    if (line.nouter > UINT32_MAX - line.names) return no_memory(r);
+    node->nbindings = line.names + line.nouter;
+    if (!node->nbindings) return true;
+    node->bindings = calloc(node->nbindings, sizeof(*node->bindings));
+    if (!node->bindings) return no_memory(r);
+    for (uint32_t i = 0; i < node->nbindings; ++i) {
+        tr_term value = i < line.names ? receipt_term(r, program, item_of(r, site, i + 2), NULL) : line.outer[i - line.names];
+        if (!value) return false;
+        node->bindings[i] = (tc_call_binding){i, value};
+    }
+    return true;
+}
+
+/* (line LABEL VALUE ...), with a value for each name of the line, is the
+ * inference of what the line says at these values from its hypotheses. */
+static bool receipt_line(Reader *r, TcJudgments *program, const Form *site, tc_call_evidence *node) {
+    if (site->count < 2) return false;
+    const Form *form = item_of(r, site, 1);
+    TcTerm label = receipt_label(r, form);
+    if (!label) return false;
+    OutsideLine line = r->outside->line(r->outside->data, label);
+    if (line.place == SIZE_MAX) return fail(r, form->line, form->column, "no line has this label");
+    return receipt_line_values(r, program, site, line, node);
+}
+
+/* (hypothesis N VALUE ...) is the same for the entry N of the context of this
+ * step, which is a sequent. */
+static bool receipt_hypothesis(Reader *r, TcJudgments *program, const Form *site, tc_call_evidence *node) {
+    uint64_t entry;
+    if (site->count < 2 || !receipt_count(item_of(r, site, 1), node->ncontext, &entry) || !entry) return false;
+    const tc_assumption *fact = &node->context[entry - 1];
+    if (fact->judgment != JUDGMENT_SEQUENT)
+        return fail(r, site->line, site->column, "this entry of the context is no sequent");
+    OutsideLine line = r->outside->hypothesis(r->outside->data, fact->input);
+    return line.place == SIZE_MAX ? no_memory(r) : receipt_line_values(r, program, site, line, node);
+}
+
 static bool receipt_instance(Reader *r, TcJudgments *program, const Form *site, tc_call_evidence *node) {
     uint64_t index;
+    if (r->outside && form_head(r, site, "line")) return receipt_line(r, program, site, node);
+    if (r->outside && form_head(r, site, "hypothesis")) return receipt_hypothesis(r, program, site, node);
     bool applied = form_head(r, site, "instance");
     if (applied && site->count < 3) return false;
     if (!receipt_count(applied ? item_of(r, site, 1) : site, SIZE_MAX, &index)) return false;
-    node->rule = (size_t)index;
+    node->rule = receipt_rule(r, index);
     if (!applied) return true;
     node->nbindings = site->count - 2;
     node->bindings = calloc(node->nbindings, sizeof(*node->bindings));
@@ -1540,7 +2359,7 @@ static bool receipt_instance(Reader *r, TcJudgments *program, const Form *site, 
             }
             if (slot == locals) return false;
         } else if (!receipt_count(key, UINT32_MAX, &slot)) return false;
-        tr_term value = receipt_term(r, program, item_of(r, entry, 1));
+        tr_term value = receipt_term(r, program, item_of(r, entry, 1), NULL);
         if (!value) return false;
         node->bindings[i - 2] = (tc_call_binding){(uint32_t)slot, value};
     }
@@ -1559,45 +2378,58 @@ static bool receipt_parents(Reader *r, const Form *parents, tc_call_evidence *no
     return true;
 }
 
+/* The names that it opens, its parents, its reads of the store and the members
+ * that it takes follow in this order. What there is none of can be left out. */
 static bool receipt_inference(Reader *r, TcJudgments *program, const Form *form, tc_call_evidence *node) {
     uint64_t first, fresh;
-    if (form->count != 7 || !receipt_instance(r, program, item_of(r, form, 2), node)) return false;
-    const Form *opening = item_of(r, form, 3);
-    const Form *parents = item_of(r, form, 4);
-    const Form *reads = item_of(r, form, 5);
-    const Form *members = item_of(r, form, 6);
-    if (!form_head(r, opening, "fresh") || opening->count != 3 ||
-        !receipt_count(item_of(r, opening, 1), UINT32_MAX, &first) ||
-        !receipt_count(item_of(r, opening, 2), UINT32_MAX, &fresh) ||
-        !receipt_parents(r, parents, node) || !form_head(r, reads, "reads") || !form_head(r, members, "members"))
-        return false;
-    node->first_name = (uint32_t)first;
-    node->nfresh = (uint32_t)fresh;
-    node->nreads = reads->count - 1;
-    node->nmember_reads = members->count - 1;
-    if (node->nreads && !(node->reads = calloc(node->nreads, sizeof(*node->reads)))) return no_memory(r);
-    if (node->nmember_reads && !(node->member_reads = calloc(node->nmember_reads, sizeof(*node->member_reads))))
-        return no_memory(r);
-    for (uint32_t i = 1; i < reads->count; ++i) {
-        uint64_t cited;
-        if (!receipt_count(item_of(r, reads, i), UINT64_MAX, &cited)) return false;
-        node->reads[i - 1] = cited;
+    if (!receipt_instance(r, program, item_of(r, form, 2), node)) return false;
+    uint32_t next = 3;
+    const Form *part = next < form->count ? item_of(r, form, next) : NULL;
+    if (part && form_head(r, part, "fresh")) {
+        if (part->count != 3 || !receipt_count(item_of(r, part, 1), UINT32_MAX, &first) ||
+            !receipt_count(item_of(r, part, 2), UINT32_MAX, &fresh)) return false;
+        node->first_name = (uint32_t)first;
+        node->nfresh = (uint32_t)fresh;
+        part = ++next < form->count ? item_of(r, form, next) : NULL;
     }
-    for (uint32_t i = 1; i < members->count; ++i) {
-        uint64_t position;
-        if (!receipt_count(item_of(r, members, i), UINT32_MAX, &position)) return false;
-        node->member_reads[i - 1].position = (uint32_t)position;
+    if (part && form_head(r, part, "parents")) {
+        if (!receipt_parents(r, part, node)) return false;
+        part = ++next < form->count ? item_of(r, form, next) : NULL;
     }
-    return true;
+    if (part && form_head(r, part, "reads")) {
+        node->nreads = part->count - 1;
+        if (node->nreads && !(node->reads = calloc(node->nreads, sizeof(*node->reads)))) return no_memory(r);
+        for (uint32_t i = 1; i < part->count; ++i) {
+            uint64_t cited;
+            if (!receipt_count(item_of(r, part, i), UINT64_MAX, &cited)) return false;
+            node->reads[i - 1] = cited;
+        }
+        part = ++next < form->count ? item_of(r, form, next) : NULL;
+    }
+    if (part && form_head(r, part, "members")) {
+        node->nmember_reads = part->count - 1;
+        if (node->nmember_reads && !(node->member_reads = calloc(node->nmember_reads, sizeof(*node->member_reads))))
+            return no_memory(r);
+        for (uint32_t i = 1; i < part->count; ++i) {
+            uint64_t position;
+            if (!receipt_count(item_of(r, part, i), UINT32_MAX, &position)) return false;
+            node->member_reads[i - 1].position = (uint32_t)position;
+        }
+        ++next;
+    }
+    return next == form->count;
 }
 
 static bool receipt_node(Reader *r, TcTerms *terms, TcJudgments *program,
-                          const Form *form, tc_call_evidence *node) {
-    if (form->kind != F_LIST || form->count < 3) return false;
-    bool inference = form_head(r, form, "inference");
-    TcOperandUse use = inference ? TC_INFERENCE_SUBJECT : TC_VALUE;
-    if (!receipt_sequent(r, terms, program, item_of(r, form, 1), use, node)) return false;
-    if (inference) return receipt_inference(r, program, form, node);
+                          const Form *form, tc_call_evidence *node, const tc_context **context) {
+    bool computed = form_head(r, form, "computed") && form->count == 2;
+    if (form->kind != F_LIST || (form->count < 3 && !computed) ||
+        !receipt_sequent(r, terms, program, item_of(r, form, 1), node, context)) return false;
+    if (computed) {
+        node->rule = TC_CALL_COMPUTED;
+        return true;
+    }
+    if (form_head(r, form, "inference")) return receipt_inference(r, program, form, node);
     uint64_t position;
     if (!receipt_count(item_of(r, form, 2), SIZE_MAX, &position)) return false;
     if (form_head(r, form, "assumption") && form->count == 3 && position) {
@@ -1613,7 +2445,7 @@ static bool receipt_node(Reader *r, TcTerms *terms, TcJudgments *program,
                        .receipt_binders = !r->binder && form_head(r, proof, "scope")};
         TcTerm claim = term_of(r, terms, proof, &scope, false);
         scope_free(&scope);
-        node->rule = (size_t)position;
+        node->rule = receipt_rule(r, position);
         node->produced = claim ? tr_code(program->context, claim) : TR_NONE;
         return node->produced != TR_NONE;
     }
@@ -1621,31 +2453,41 @@ static bool receipt_node(Reader *r, TcTerms *terms, TcJudgments *program,
 }
 
 static bool receipt_derivation(Reader *r, TcTerms *terms, TcJudgments *program, const Form *form,
-                               tc_call_evidence **nodes, size_t *count) {
+                               tc_call_evidence **nodes, const tc_context ***contexts, size_t *count) {
     if (!form_head(r, form, "derivation") || form->count < 2)
         return fail(r, form->line, form->column, "expected a rooted derivation");
-    const Form *first = item_of(r, form, 1);
+    const Form *first = item_of(r, form, 1), *around = NULL;
     bool shared = form_head(r, first, "terms");
     uint32_t start = shared ? 2 : 1;
+    if (start < form->count && form_head(r, item_of(r, form, start), "contexts")) around = item_of(r, form, start++);
     if (form->count <= start) return fail(r, form->line, form->column, "a derivation needs a root");
     *nodes = calloc(form->count - start, sizeof(**nodes));
     if (!*nodes) return no_memory(r);
     *count = form->count - start;
+    *contexts = calloc(*count, sizeof(**contexts));
+    if (!*contexts) return no_memory(r);
     ReceiptTable table = {0};
     if (shared) {
         if (!receipt_terms(r, program->context, first, &table)) return false;
         program->reading_terms = &table;
     }
+    ReceiptContexts scopes = {0};
     bool valid = true;
-    for (uint32_t i = start; i < form->count; ++i) {
+    if (around) {
+        program->reading_contexts = &scopes;
+        valid = receipt_context_table(r, terms, program, around, &scopes);
+    }
+    for (uint32_t i = start; valid && i < form->count; ++i) {
         const Form *node = item_of(r, form, i);
-        if (!receipt_node(r, terms, program, node, &(*nodes)[i - start])) {
+        if (!receipt_node(r, terms, program, node, &(*nodes)[i - start], &(*contexts)[i - start]))
             valid = fail(r, node->line, node->column, "invalid derivation node");
-            break;
-        }
     }
     program->reading_terms = NULL;
+    program->reading_contexts = NULL;
     if (nodes == &program->receipt) program->shared_receipt = shared;
+    for (uint32_t i = 0; valid && i < scopes.count; ++i)
+        if (!scopes.entries[i].used) valid = fail(r, around->line, around->column, "unused context in derivation");
+    free(scopes.entries);
     return receipt_finish(r, first, &table, valid);
 }
 
@@ -1667,22 +2509,26 @@ static bool judgment_read_lemma(Reader *r, TcTerms *terms, TcJudgments *program,
     *lemma = (JudgmentLemma){.name = judgment_word(name), .parameter = parameter, .captures = (uint32_t)captures};
     program->check_formation = true;
     const Form *context = item_of(r, form, parameter ? 3 : 2);
-    bool ok = lemma->name && receipt_context(r, terms, program, context, &lemma->context, &lemma->ncontext);
+    bool ok = lemma->name ? receipt_context(r, terms, program, context, &lemma->context, &lemma->ncontext) : no_memory(r);
     tc_call_evidence claim = {0};
     if (ok && parameter) ok = judgment_parameter_conclusion(r, terms, program, item_of(r, form, 4), &claim);
     if (ok && (!parameter || form->count == 6))
-        ok = receipt_derivation(r, terms, program, item_of(r, form, parameter ? 5 : 3), &lemma->body, &lemma->count);
+        ok = receipt_derivation(r, terms, program, item_of(r, form, parameter ? 5 : 3), &lemma->body,
+                                &lemma->body_contexts, &lemma->count);
     uint32_t mode = (uint32_t)(program->nmodes + program->nlemmas + 1);
     ++program->nlemmas;
     if (!ok) return fail(r, form->line, form->column, "invalid lemma declaration");
     const tc_call_evidence *root = lemma->body ? &lemma->body[lemma->count - 1] : &claim;
-    if (parameter && (root->judgment != claim.judgment || root->input != claim.input || root->output != claim.output))
+    tr_term stated[] = {root->input, root->output, claim.input, claim.output};
+    for (int i = 0; i < (parameter ? 4 : 2); ++i)
+        if (!(stated[i] = receipt_claim_value(r, program, form, stated[i]))) return false;
+    if (parameter && (root->judgment != claim.judgment || stated[0] != stated[2] || stated[1] != stated[3]))
         return fail(r, form->line, form->column, "the supplied body has a different conclusion");
     if (root->judgment > program->nmodes ||
         (root->judgment < program->nmodes && (program->modes[root->judgment].provider ||
                                               program->modes[root->judgment].command)))
         return fail(r, form->line, form->column, "the lemma needs an ordinary or exact conclusion");
-    lemma->conclusion = (JudgmentConclusion){root->judgment, root->input, root->output};
+    lemma->conclusion = (JudgmentConclusion){root->judgment, stated[0], stated[1]};
     for (size_t i = 0; i < lemma->ncontext; ++i)
         lemma->parameters += lemma->context[i].family == JUDGMENT_BINDING;
     if (lemma->captures > lemma->parameters)
@@ -1751,7 +2597,8 @@ static bool judgment_read_derivation(Reader *r, TcTerms *terms, TcJudgments *pro
     program->computation_selections = computations && selections;
     program->computation_constructors = computations ? constructors : 0;
     program->definitions = computations && definitions;
-    if (!receipt_derivation(r, terms, program, derivation, &program->receipt, &program->nreceipt)) return false;
+    if (!receipt_derivation(r, terms, program, derivation, &program->receipt, &program->receipt_contexts,
+                            &program->nreceipt)) return false;
     if (program->receipt[program->nreceipt - 1].judgment == program->nmodes)
         program->proofs = program->check_formation = true;
     return true;
@@ -1787,20 +2634,58 @@ static bool judgment_open_context(const tr_ctx *terms, const tc_assumption *entr
     return true;
 }
 
+/* What the proof engine hears of an operation on the terms of a judgment
+ * that did not succeed. Memory that ran out also marks their table. */
+static tr_verdict judgment_unread(TcTerms *terms, TcDecision status) {
+    if (status == TC_DECIDED_NO_MEMORY) terms->failed = true;
+    return status == TC_DECIDED_INTERRUPTED ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
+}
+
+/* The value of a term. An atom, a proposed term or a reply can bring the
+ * first collection whose instances need another form. */
+static tr_verdict judgment_term_value(TcJudgments *program, tr_term *term, uint64_t *remaining) {
+    TcTerms *terms = program->value_terms;
+    TcTerm given = tr_term_written(program->context, *term), result;
+    if (!given) return TR_NO_VERDICT;
+    TcDecision status = tc_normalize_value(terms, given, true, &program->value_laws, &result, remaining);
+    if (status == TC_DECIDED_ADMITTED && !program->open_collections && tc_has_binding(terms, result)) {
+        status = tc_open_collection(terms, &program->value_laws, result, true, remaining);
+        if (status == TC_DECIDED_ADMITTED) program->open_collections = true;
+        if (status == TC_DECIDED_DECLINED) status = TC_DECIDED_ADMITTED;
+    }
+    if (status != TC_DECIDED_ADMITTED) return judgment_unread(terms, status);
+    if (given != result) *term = tr_term_of(program->context, result);
+    return *term ? TR_ADMITTED : TR_NO_VERDICT;
+}
+
+/* The copies that a handle of the store has left are the occurrences from
+ * `first` on. In a set the first handle that has an atom has its occurrence,
+ * and `again` leads to the next handle, from one, that repeats it. */
+typedef struct {
+    tr_occ first;
+    uint64_t copies;
+    size_t again, repeats;   /* the first handle, from one, for one that repeats it */
+} JudgmentPlace;
+
 typedef struct {
     tr_state *frame;
-    TcOccurrence *places;
+    JudgmentPlace *places; /* by handle */
     size_t count, capacity;
-    uint64_t revision;
+    tr_occ last;
+    uint64_t revision, collections;
     TcTermMemo displays;
+    /* A set has an atom once, whatever forms it is written in: the occurrence of each. */
+    TcTermMemo first;
 } JudgmentEntry;
 
 /* A prefix of the canonical entry order that was actually inspected.
  * Each run of equal rigid heads can be skipped as a unit. Other terms
- * have no head certificate. The prefix never reads ahead of demand. */
+ * have no head certificate, and a handle without copies belongs to the run
+ * before it. The prefix never reads ahead of demand. */
 typedef struct {
-    tr_occ end;
-    tr_term label;
+    tr_occ before;   /* its first copy has the next number */
+    uint64_t end;    /* the copies up to this handle */
+    tr_term label, stored;
     uint32_t head;
     size_t first, past;
 } JudgmentPosting;
@@ -1808,13 +2693,15 @@ typedef struct {
 typedef struct {
     const TcJudgmentStore *host;
     TcProgram *store;
+    TcJudgments *program;
     tr_ctx *context;
     TcTerms *terms;
     uint64_t revision, collections;
     TcTermMemo displays;
     JudgmentPosting *postings;
     size_t seen, capacity;
-    bool unindexed;
+    bool unindexed, set;
+    TcTermMemo first;   /* of a set: the first place of each atom, counted from 1 */
 } JudgmentReadView;
 
 typedef struct {
@@ -1822,8 +2709,28 @@ typedef struct {
     size_t position;
     uint64_t remaining;
     tr_occ ordinal;
-    tr_term label;
+    tr_term label, stored;   /* the value of the atom, and the atom as it is stored */
 } JudgmentOccurrenceCursor;
+
+/* A reader has read the first `count` handles of a store at the revision
+ * `then`. It follows the changes up to the revision `now`: `take` removes one
+ * copy of a handle from what it has read, and all else stays. False when it
+ * has to read every handle again, as always when the store does not promise
+ * repeatable imports or its atoms have no numbers of their own. The caller has taken `now` before this call and compares
+ * it with the store's revision when it has read the rest, so that a change in
+ * between is seen. */
+static bool judgment_follow(const TcJudgmentStore *host, uint64_t then, uint64_t now, size_t count,
+                            bool (*take)(void *reader, TcOccurrence handle), void *reader) {
+    if (!host->revision || !host->stable_imports) return false;
+    while (then != now) {
+        TcStoreChange change;
+        if (!host->number || !host->change || !host->change(host->ops.store, then, &change) || change.revision == then) return false;
+        for (size_t i = 0; i < change.ntaken; ++i)
+            if (change.taken[i] < count && !take(reader, change.taken[i])) return false;
+        then = change.revision;
+    }
+    return true;
+}
 
 static bool judgment_view_current(const JudgmentReadView *view) {
     return view->host->revision(view->host->ops.store) == view->revision;
@@ -1840,7 +2747,7 @@ static tr_verdict judgment_open_read(void *data, uint32_t space, tr_term pattern
     JudgmentReadView *view = data;
     if (!judgment_view_current(view)) return TR_NO_VERDICT;
     if (space != TR_SPACE_DEFAULT) return TR_REFUSED;
-    JudgmentOccurrenceCursor *cursor = calloc(1, sizeof(*cursor));
+    JudgmentOccurrenceCursor *cursor = judgment_room(view->terms, 1, sizeof(*cursor));
     if (!cursor) return TR_NO_VERDICT;
     cursor->view = view;
     *out = cursor;
@@ -1850,17 +2757,25 @@ static tr_verdict judgment_open_read(void *data, uint32_t space, tr_term pattern
 static void judgment_note_posting(JudgmentOccurrenceCursor *cursor, size_t position) {
     JudgmentReadView *view = cursor->view;
     if (!view->host->stable_imports || view->unindexed || position != view->seen) return;
-    if (cursor->remaining >= UINT64_MAX - cursor->ordinal) { view->unindexed = true; return; }
+    uint64_t end = position ? view->postings[position - 1].end : 0;
+    if (cursor->remaining >= UINT64_MAX - end) { view->unindexed = true; return; }
     JudgmentPosting *entries = judgment_grow(view->postings, position, &view->capacity, sizeof(*entries));
     if (!entries) { view->unindexed = true; return; }
     view->postings = entries;
     tr_term label = cursor->label;
-    uint32_t head = tc_rigid_stored_head(view->context, label);
+    uint32_t head = cursor->remaining || !position ? tc_rigid_stored_head(view->context, label)
+                                                   : entries[position - 1].head;
     size_t first = position;
     if (position && head != UINT32_MAX && entries[position - 1].head == head)
         first = entries[position - 1].first;
-    entries[position] = (JudgmentPosting){cursor->ordinal + cursor->remaining, label, head, first, position + 1};
+    entries[position] = (JudgmentPosting){cursor->ordinal, end + cursor->remaining, label, cursor->stored, head, first,
+                                          position + 1};
     entries[first].past = ++view->seen;
+}
+
+/* The copies at the places before this one. */
+static uint64_t judgment_copies_before(const JudgmentPosting *postings, size_t position) {
+    return position ? postings[position - 1].end : 0;
 }
 
 static size_t judgment_skip_read(void *data, const tr_state *world, tr_term pattern, size_t limit) {
@@ -1873,23 +2788,36 @@ static size_t judgment_skip_read(void *data, const tr_state *world, tr_term patt
     if (next->head == UINT32_MAX || !tc_rigid_read_head(world, pattern, &head) || next->head == head)
         return 0;
     size_t past = entries[next->first].past;
-    tr_occ count = entries[past - 1].end - cursor->ordinal;
+    uint64_t before = judgment_copies_before(entries, cursor->position), count = entries[past - 1].end - before;
     if (count > limit) {
         /* Find the last fully paid position. A cut in a group of copies
          * leaves its remaining copies to the ordinary cursor. */
         size_t lo = cursor->position, hi = past;
         while (lo < hi) {
             size_t mid = lo + (hi - lo) / 2;
-            if (entries[mid].end - cursor->ordinal <= limit) lo = mid + 1;
+            if (entries[mid].end - before <= limit) lo = mid + 1;
             else hi = mid;
         }
         past = lo;
         if (past == cursor->position) return 0;
-        count = entries[past - 1].end - cursor->ordinal;
+        count = entries[past - 1].end - before;
     }
     cursor->position = past;
-    cursor->ordinal += count;
+    cursor->ordinal = entries[past - 1].before + (entries[past - 1].end - judgment_copies_before(entries, past - 1));
     return (size_t)count;
+}
+
+/* Whether a place of a view, from one, still has its atom. */
+static bool judgment_view_has(const JudgmentReadView *view, size_t place) {
+    const JudgmentPosting *postings = view->postings;
+    return place && (place > view->seen || postings[place - 1].end > judgment_copies_before(postings, place - 1));
+}
+
+/* Pass over a place of a set whose atom has an earlier place. Its number is not given to another. */
+static void judgment_skip_again(JudgmentOccurrenceCursor *cursor, size_t position) {
+    if (!cursor->view->set || tc_memo_get(&cursor->view->first, cursor->label) == position + 1) return;
+    cursor->ordinal += cursor->remaining;
+    cursor->remaining = 0;
 }
 
 static tr_verdict judgment_next_read(void *data, tr_occ *occurrence, tr_term *label) {
@@ -1903,33 +2831,54 @@ static tr_verdict judgment_next_read(void *data, tr_occ *occurrence, tr_term *la
         if (cursor->position >= count) return TR_REFUSED;
         size_t position = cursor->position++;
         if (position < view->seen) {
-            cursor->label = view->postings[position].label;
-            cursor->remaining = view->postings[position].end - cursor->ordinal;
-            break;
+            const JudgmentPosting *posting = &view->postings[position];
+            cursor->label = posting->label;
+            cursor->stored = posting->stored;
+            cursor->ordinal = posting->before;
+            cursor->remaining = posting->end - judgment_copies_before(view->postings, position);
+            judgment_skip_again(cursor, position);
+            continue;
         }
         cursor->remaining = 1;
         if (host->ops.copies) {
             cursor->remaining = host->ops.copies(host->ops.store, position);
             if (!judgment_view_current(view)) return TR_NO_VERDICT;
         }
-        if (!cursor->remaining) { view->unindexed = true; continue; }
+        if (!cursor->remaining) {
+            cursor->label = TR_NONE;
+            judgment_note_posting(cursor, position);
+            continue;
+        }
+        if (host->number) {
+            cursor->ordinal = host->number(host->ops.store, position) - 1;
+            if (!judgment_view_current(view)) return TR_NO_VERDICT;
+        }
         TcTerm atom;
         TcStoreStatus status = host->ops.import(host->ops.store, NULL, view->terms, position, &atom);
+        if (status == TC_STORE_NO_MEMORY) view->terms->failed = true;
         if (status != TC_STORE_READY)
             return status == TC_STORE_INTERRUPTED ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
         if (!judgment_view_current(view)) return TR_NO_VERDICT;
-        cursor->label = tr_term_of(view->context, atom);
+        cursor->label = cursor->stored = tr_term_of(view->context, atom);
         uint32_t names = 0;
-        if (!cursor->label || !tr_term_closed_scope(view->context, cursor->label, &names) || names)
+        uint64_t remaining = UINT64_MAX;
+        if (!cursor->label || !tr_term_closed_scope(view->context, cursor->label, &names) || names ||
+            (view->program->value_terms && judgment_term_value(view->program, &cursor->label, &remaining) != TR_ADMITTED))
             return TR_NO_VERDICT;
         judgment_note_posting(cursor, position);
+        if (view->set && !judgment_view_has(view, tc_memo_get(&view->first, cursor->label)) &&
+            (position >= UINT32_MAX || !tc_memo_put(&view->first, cursor->label, (TcTerm)(position + 1)))) {
+            view->terms->failed = true;
+            return TR_NO_VERDICT;
+        }
+        judgment_skip_again(cursor, position);
     }
     if (cursor->ordinal >= UINT64_MAX - 1) return TR_NO_VERDICT;
     --cursor->remaining;
     *occurrence = ++cursor->ordinal;
     *label = cursor->label;
-    if (view->terms->spelling && !tc_memo_get(&view->displays, *occurrence))
-        tc_memo_put(&view->displays, *occurrence, cursor->label);
+    if (view->terms->spelling && !tc_memo_get(&view->displays, *occurrence) &&
+        !tc_memo_put(&view->displays, *occurrence, cursor->stored)) view->terms->failed = true;
     return TR_ADMITTED;
 }
 
@@ -1937,6 +2886,7 @@ static void judgment_entry_free(JudgmentEntry *entry) {
     if (entry->frame) tr_state_free(entry->frame);
     free(entry->places);
     free(entry->displays.slots);
+    free(entry->first.slots);
     *entry = (JudgmentEntry){0};
 }
 
@@ -1955,39 +2905,83 @@ typedef struct {
     bool exact;
 } JudgmentSource;
 
+/* What one step of a derivation asks of the steps around it: sorts for the
+ * names that it shares with them, and checks that need the sort of such a
+ * name. One name has one sort in a whole derivation exactly when it has one
+ * in each part and the parts agree on the names that they share. So each part
+ * is checked once, and a step that cites it compares sorts. A name that a
+ * part opened and does not show can have another sort elsewhere. */
+typedef struct {
+    TcInferredScope names;     /* without those that the context binds */
+    const tc_context *context;
+    TcTerm *waiting;           /* `(0 JUDGMENT INPUT OUTPUT)`, `(1 RULE VALUE ...)` */
+    size_t nwaiting, waiting_cap;
+    bool whole;                /* each part is checked or waits */
+    TcTerm *parts;             /* of the number that is being made */
+    size_t nparts, part_cap;
+} JudgmentAsking;
+
 typedef struct {
     const tc_call_rule *rules;
     size_t count, first_owned_goals;
     tc_call_rule *owned_rules;
     JudgmentSource *sources;
     uint32_t *calls;
+    TcInferenceIndex *index; /* of these inferences, for all questions over them */
     tr_verdict declarations;
     TcJudgments *program;
     JudgmentProof formation;
     TcTermSupply *proposals;
     TcTerm question;
+    const JudgmentEntry *set;   /* the store, if it is a set and commands change it */
+    const bool *instances_at;   /* the steps of a derivation that have to hold at all values of their names, if some do */
+    JudgmentAsking asking;
 } JudgmentSites;
 
-/* What the proof engine hears of an operation on the terms of a judgment
- * that did not succeed. Memory that ran out also marks their table. */
-static tr_verdict judgment_unread(TcTerms *terms, TcDecision status) {
-    if (status == TC_DECIDED_NO_MEMORY) terms->failed = true;
-    return status == TC_DECIDED_INTERRUPTED ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
+static void judgment_asking_free(JudgmentAsking *asking) {
+    free(asking->names.entry);
+    free(asking->waiting);
+    free(asking->parts);
 }
 
-/* Canonicalize data after instantiation. A computation, in contrast,
- * owns the representative in which its proof addresses are written. */
-static tr_verdict judgment_normalize(void *data, tr_term *term, size_t *work) {
+static tr_verdict judgment_value_of(void *data, tr_term *term, size_t *work) {
+    uint64_t remaining = *work;
+    tr_verdict status = judgment_term_value(((JudgmentSites *)data)->program, term, &remaining);
+    *work = remaining;
+    return status;
+}
+
+static tr_verdict judgment_grouped(void *data, tr_term pattern, bool *whole, size_t *work) {
     TcJudgments *program = ((JudgmentSites *)data)->program;
     TcTerms *terms = program->value_terms;
-    TcTerm given = tr_term_written(program->context, *term), result;
-    if (!given) return TR_NO_VERDICT;
+    TcTerm written = tr_pattern_written(program->context, pattern);
+    if (!written) return TR_NO_VERDICT;
     uint64_t remaining = *work;
-    TcDecision status = tc_normalize_value(terms, given, true, &program->value_laws, &result, &remaining);
+    TcDecision status = tc_open_collection(terms, &program->value_laws, written, false, &remaining);
     *work = remaining;
+    if (status == TC_DECIDED_DECLINED) return TR_REFUSED;
     if (status != TC_DECIDED_ADMITTED) return judgment_unread(terms, status);
-    if (given != result) *term = tr_term_of(program->context, result);
-    return *term ? TR_ADMITTED : TR_NO_VERDICT;
+    *whole = tc_collection_has_form(terms, &program->value_laws, written);
+    return TR_ADMITTED;
+}
+
+static tr_verdict judgment_alone(void *data, const char *name, tr_term value, uint32_t *members) {
+    TcJudgments *program = ((JudgmentSites *)data)->program;
+    TcTerm head = tc_symbol(program->value_terms, name, strlen(name));
+    TcTerm written = tr_term_written(program->context, value);
+    if (!head || !written) return TR_NO_VERDICT;
+    const TcCollectionLaw *law = tc_collection_law(program->value_laws.collection, program->value_laws.collections, head);
+    if (!law || (written != law->unit && !law->flatten)) return TR_REFUSED;
+    *members = written != law->unit;
+    return TR_ADMITTED;
+}
+
+static tr_verdict judgment_sorts(void *data, bool question, tr_term pattern, tr_term *value) {
+    const JudgmentSites *sites = data;
+    TcTerms *terms = sites->formation.terms;
+    TcDecision status = judgment_sort_form(terms, sites->program->context, question, pattern, value);
+    if (status == TC_DECIDED_ADMITTED) return TR_ADMITTED;
+    return status == TC_DECIDED_DECLINED ? TR_REFUSED : judgment_unread(terms, status);
 }
 
 typedef struct {
@@ -2008,18 +3002,13 @@ static tr_verdict judgment_next_view(void *data, tr_term pattern, tr_term input,
     JudgmentMatches *matches = *cursor;
     uint64_t remaining = *work;
     if (!matches) {
-        TcTerm syntax = tr_term_written(program->context, pattern);
-        if (!syntax) return TR_NO_VERDICT;
-        TcDecision simple = tc_positional_patterns(terms, &program->value_laws, syntax, 0, &remaining);
-        *work = remaining;
-        if (simple == TC_DECIDED_ADMITTED) return TR_ADMITTED;
-        if (simple != TC_DECIDED_DECLINED) return judgment_unread(terms, simple);
-        matches = calloc(1, sizeof(*matches));
-        if (!matches) return judgment_unread(terms, TC_DECIDED_NO_MEMORY);
+        matches = judgment_room(terms, 1, sizeof(*matches));
+        if (!matches) return TR_NO_VERDICT;
         *cursor = matches;
-        matches->pattern = syntax;
+        matches->search.by_value = true;
+        matches->pattern = tr_pattern_written(program->context, pattern);
         matches->subject = tr_value_written(program->context, input);
-        if (!matches->subject) return TR_NO_VERDICT;
+        if (!matches->pattern || !matches->subject) return TR_NO_VERDICT;
     }
     TcTerm aligned;
     TcDecision status = tc_collection_next(terms, &matches->search, matches->pattern, matches->subject,
@@ -2031,61 +3020,191 @@ static tr_verdict judgment_next_view(void *data, tr_term pattern, tr_term input,
     return *view ? TR_ADMITTED : TR_NO_VERDICT;
 }
 
-static bool judgment_entry(TcJudgments *program, TcProgram *store, const TcJudgmentStore *host,
-                            JudgmentEntry *entry) {
-    entry->frame = tr_state_new(program->context);
-    if (!entry->frame) return false;
-    tr_state_set_born_ledger(entry->frame, true);
+/* The occurrence of an atom in a store that is a set, or 0. */
+static tr_occ judgment_member(const JudgmentEntry *entry, tr_term atom) {
+    tr_occ at = tc_memo_get(&entry->first, atom);
+    tr_term found;
+    return at && tr_present(entry->frame, at, &found) && found == atom ? at : 0;
+}
+
+static tr_occ judgment_held(void *data, tr_term atom) {
+    return judgment_member(((const JudgmentSites *)data)->set, atom);
+}
+
+/* Room for the notes about so many atoms that a command is going to add to a set. False without memory. */
+static bool judgment_expect_made(JudgmentEntry *entry, size_t count) {
+    TcTermMemo *notes = &entry->first, larger = {.capacity = notes->capacity ? notes->capacity : 16};
+    while (larger.capacity - larger.capacity / 8 <= notes->used + count) larger.capacity *= 2;
+    if (larger.capacity == notes->capacity) return true;
+    larger.slots = tc_memory_zero(larger.capacity, sizeof *larger.slots);
+    if (!larger.slots) return false;
+    for (size_t i = 0; i < notes->capacity; ++i)
+        if (notes->slots[i].value) tc_memo_put(&larger, notes->slots[i].key, notes->slots[i].value);
+    free(notes->slots);
+    *notes = larger;
+    return true;
+}
+
+/* What a command has added to a set is found by its value from now on. */
+static void judgment_note_made(JudgmentEntry *entry, TcTerms *terms, const tc_call_commit *commit) {
+    for (size_t i = 0; i < commit->nmade; ++i) {
+        tr_term atom;
+        if (tr_present(entry->frame, commit->made[i], &atom) &&
+            (commit->made[i] > UINT32_MAX || !tc_memo_put(&entry->first, atom, (TcTerm)commit->made[i])))
+            terms->failed = true;
+    }
+}
+
+/* The last place whose occurrences begin at this one or before. */
+static const JudgmentPlace *judgment_place(const JudgmentEntry *entry, tr_occ occurrence) {
+    size_t lo = 0, hi = entry->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (entry->places[mid].first <= occurrence) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? &entry->places[lo - 1] : NULL;
+}
+
+/* The handle that has an occurrence, from one, or 0. */
+static size_t judgment_handle_of(const JudgmentEntry *entry, tr_occ occurrence) {
+    const JudgmentPlace *place = judgment_place(entry, occurrence);
+    return place && occurrence - place->first < place->copies ? (size_t)(place - entry->places) + 1 : 0;
+}
+
+/* The first place that a set has an atom at stands for all of them in a
+ * derivation, which can cite each. */
+static void judgment_cite_first(const JudgmentEntry *entry, tc_call_evidence *nodes, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        for (size_t j = 0; j < nodes[i].nreads; ++j) {
+            const JudgmentPlace *place = judgment_place(entry, nodes[i].reads[j]);
+            if (place && place->repeats && place->first == nodes[i].reads[j])
+                nodes[i].reads[j] = entry->places[place->repeats - 1].first;
+        }
+}
+
+/* Whether an earlier handle of a set has this atom. It then leads to this handle, and they leave the store together. */
+static bool judgment_repeats(JudgmentEntry *entry, TcTerms *terms, tr_term atom, size_t handle) {
+    tr_occ held = judgment_member(entry, atom);
+    size_t first = held ? judgment_handle_of(entry, held) : 0;
+    if (first) {
+        entry->places[handle].repeats = first;
+        entry->places[handle].again = entry->places[first - 1].again;
+        entry->places[first - 1].again = handle + 1;
+    } else if (entry->last >= UINT32_MAX || !tc_memo_put(&entry->first, atom, (TcTerm)(entry->last + 1)))
+        terms->failed = true;
+    return first != 0;
+}
+
+/* The next number stands for this place alone, which has no occurrence of its own. */
+static bool judgment_use_up(JudgmentEntry *entry, tr_term atom) {
+    tr_make make = {.label = atom, .id = ++entry->last};
+    tr_use use = {.pattern = atom, .occ = make.id};
+    tr_firing there = {.makes = &make, .nmakes = 1}, gone = {.takes = &use, .ntakes = 1};
+    return tr_fire(entry->frame, &there, NULL) == TR_ADMITTED && tr_fire(entry->frame, &gone, NULL) == TR_ADMITTED;
+}
+
+static bool judgment_entry_take(void *reader, TcOccurrence handle) {
+    JudgmentEntry *entry = reader;
+    JudgmentPlace *place = &entry->places[handle];
+    if (place->repeats) return true;
+    if (!place->copies) return false;
+    tr_use use = {.occ = place->first + --place->copies};
+    tr_firing take = {.takes = &use, .ntakes = 1};
+    return tr_present(entry->frame, use.occ, &use.pattern) && tr_fire(entry->frame, &take, NULL) == TR_ADMITTED;
+}
+
+/* The state that a command starts from: an occurrence for each copy of each
+ * atom of the store, made in the order of the handles. It is kept for the
+ * next command, which follows the changes since then and reads what they put.
+ * As a set for questions and commands; a derivation may cite every place. */
+static bool judgment_read_entry(TcJudgments *program, TcProgram *store, const TcJudgmentStore *host, bool set,
+                                JudgmentEntry *entry) {
     TcTerms *terms = tc_program_terms(store);
     size_t count;
     const TcTerm *atoms = tc_program_atoms(store, &count);
-    if (host && host->revision) entry->revision = host->revision(host->ops.store);
+    uint64_t revision = host && host->revision ? host->revision(host->ops.store) : 0;
+    if (!entry->frame || !host || entry->collections != terms->collections ||
+        !judgment_follow(host, entry->revision, revision, entry->count, judgment_entry_take, entry)) {
+        judgment_entry_free(entry);
+        entry->frame = tr_state_new(program->context);
+        if (!entry->frame) return false;
+        tr_state_set_born_ledger(entry->frame, true);
+        entry->collections = terms->collections;
+    }
+    entry->revision = revision;
     if (host) count = host->size(host->ops.store);
-    for (size_t i = 0; i < count; ++i) {
+    while (entry->count < count) {
+        size_t handle = entry->count;
+        JudgmentPlace *places = judgment_grow(entry->places, handle, &entry->capacity, sizeof(*places));
+        if (!places) { terms->failed = true; return false; }
+        entry->places = places;
+        JudgmentPlace *place = &places[entry->count++];
+        *place = (JudgmentPlace){.first = entry->last + 1};
+        uint64_t copies = host && host->ops.copies ? host->ops.copies(host->ops.store, handle) : 1;
+        if (!copies) continue;
+        if (host && host->number) entry->last = (place->first = host->number(host->ops.store, handle)) - 1;
         TcTerm atom;
-        uint64_t copies = 1;
-        if (host) {
-            if (host->ops.import(host->ops.store, NULL, terms, i, &atom) != TC_STORE_READY) return false;
-            if (host->ops.copies) copies = host->ops.copies(host->ops.store, i);
-        } else atom = atoms[i];
-        tr_term label = tr_term_of(program->context, atom);
+        if (!host) atom = atoms[handle];
+        else {
+            TcStoreStatus read = host->ops.import(host->ops.store, NULL, terms, handle, &atom);
+            if (read == TC_STORE_NO_MEMORY) terms->failed = true;
+            if (read != TC_STORE_READY) return false;
+        }
+        tr_term label = tr_term_of(program->context, atom), stored = label;
         uint32_t names = 0;
+        uint64_t remaining = UINT64_MAX;
         if (!label || !tr_term_closed_scope(program->context, label, &names) || names) return false;
-        for (uint64_t copy = 0; copy < copies; ++copy) {
-            tr_make make = {.label = label, .id = entry->count + 1};
+        if (program->value_terms && judgment_term_value(program, &label, &remaining) != TR_ADMITTED) return false;
+        bool repeated = set && judgment_repeats(entry, terms, label, handle);
+        if (terms->failed || (repeated && !judgment_use_up(entry, label))) return false;
+        if (repeated) continue;
+        for (; place->copies < copies; ++place->copies) {
+            tr_make make = {.label = label, .id = ++entry->last};
             tr_firing input = {.makes = &make, .nmakes = 1};
-            if (host) {
-                TcOccurrence *places = judgment_grow(entry->places, entry->count, &entry->capacity, sizeof(*places));
-                if (!places) return false;
-                entry->places = places;
-                places[entry->count] = i;
-            }
             if (tr_fire(entry->frame, &input, NULL) != TR_ADMITTED) return false;
-            ++entry->count;
-            if (terms->spelling) tc_memo_put(&entry->displays, entry->count, label);
+            if (terms->spelling && !tc_memo_put(&entry->displays, make.id, stored)) terms->failed = true;
         }
     }
     return !host || !host->revision || host->revision(host->ops.store) == entry->revision;
 }
 
-/* The plain text of a term: unknowns, names and bound indices by number.
- * The first field of a tuple is in parentheses if it would otherwise be
- * read as the head: "((a) b)". A literal keeps "(@tuple true b)", since
- * "(true)" is a tuple of its own. */
-static void judgment_print_term(FILE *out, const tr_ctx *context, tr_term t) {
+/* Of a store that cannot be read whole nothing is kept: an atom that is not in the state would be taken to be absent. */
+static bool judgment_entry(TcJudgments *program, TcProgram *store, const TcJudgmentStore *host, bool set,
+                            JudgmentEntry *entry) {
+    if (judgment_read_entry(program, store, host, set, entry)) return true;
+    judgment_entry_free(entry);
+    return false;
+}
+
+/* The store as the commands of this run have left it. */
+static bool judgment_state(TcJudgments *program, TcProgram *store, const TcJudgmentStore *host, bool set,
+                            JudgmentEntry *entry) {
+    return (!host && entry->frame) || judgment_entry(program, store, host, set, entry);
+}
+
+/* The parts of a term that is being written, and the next of them. The first field
+ * of a tuple is in parentheses if it would otherwise be read as the head:
+ * "((a) b)". A literal keeps "(@tuple true b)", since "(true)" is a tuple of
+ * its own. */
+typedef struct { tr_term term; uint32_t next; bool marked, enclosed; } OpenParts;
+
+/* Writes a term, or of one with parts what stands before them: true for that one. */
+static bool judgment_print_head(FILE *out, const tr_ctx *context, tr_term t, OpenParts *parts) {
+    *parts = (OpenParts){.term = t, .marked = true};
     switch (tr_term_kind(context, t)) {
-    case TR_CODE: fprintf(out, "%" PRId64, tr_term_code(context, t)); return;
+    case TR_CODE: fprintf(out, "%" PRId64, tr_term_code(context, t)); return false;
     case TR_BIGNAT: {
         size_t length = 0;
         const char *digits = tr_term_bignum(context, t, &length);
         fwrite(digits, 1, length, out);
-        return;
+        return false;
     }
-    case TR_NAME: fprintf(out, "@%" PRIu32, tr_term_index(context, t)); return;
-    case TR_VAR: fprintf(out, "?%" PRIu32, tr_term_index(context, t)); return;
-    case TR_LOCAL: fprintf(out, "$%" PRIu32, tr_term_index(context, t)); return;
-    case TR_FRESH: fprintf(out, "#%" PRIu32, tr_term_index(context, t)); return;
-    case TR_BVAR: fprintf(out, "^%" PRIu64, tr_bvar_index(context, t)); return;
+    case TR_NAME: fprintf(out, "@%" PRIu32, tr_term_index(context, t)); return false;
+    case TR_VAR: fprintf(out, "?%" PRIu32, tr_term_index(context, t)); return false;
+    case TR_LOCAL: fprintf(out, "$%" PRIu32, tr_term_index(context, t)); return false;
+    case TR_FRESH: fprintf(out, "#%" PRIu32, tr_term_index(context, t)); return false;
+    case TR_BVAR: fprintf(out, "^%" PRIu64, tr_bvar_index(context, t)); return false;
     case TR_STRING: {
         size_t length = 0;
         const char *text = tr_term_string(context, t, &length);
@@ -2095,51 +3214,118 @@ static void judgment_print_term(FILE *out, const tr_ctx *context, tr_term t) {
             fputc(text[i], out);
         }
         fputc('"', out);
-        return;
+        return false;
     }
     case TR_LAM:
-        fputs("(lam ", out);
-        judgment_print_term(out, context, tr_term_arg(context, t, 0));
-        fputc(')', out);
-        return;
+        fputs("(lam", out);
+        return true;
     case TR_APP: break;
+    }
+    const TcTerms *terms = tr_ctx_table(context);
+    if (tc_is_number(terms, t)) {
+        tc_digits_print(terms, t, out);
+        return false;
     }
     const char *head = tr_symbol_name(context, tr_term_symbol(context, t));
     uint32_t count = tr_term_arity(context, t);
-    bool marked = strcmp(head, TR_TUPLE) != 0, enclosed = false;
-    if (!count && marked) { fputs(head, out); return; }
-    if (!marked && count) {
-        tr_term first = tr_term_arg(context, t, 0);
-        tr_kind kind = tr_term_kind(context, first);
-        enclosed = kind == TR_VAR || kind == TR_LOCAL || (kind == TR_APP && !tr_term_arity(context, first) &&
-            strcmp(tr_symbol_name(context, tr_term_symbol(context, first)), TR_TUPLE));
-        marked = enclosed && kind == TR_APP && tc_literal_class(tr_ctx_table(context), first);
+    bool tuple = !strcmp(head, TR_TUPLE);
+    if (!count && !tuple) { fputs(head, out); return false; }
+    if (tuple) {
+        tr_term first = count ? tr_term_arg(context, t, 0) : TR_NONE;
+        tr_kind kind = count ? tr_term_kind(context, first) : TR_STRING;
+        bool symbol = kind == TR_APP && !tc_is_number(terms, first) && !tr_term_arity(context, first) &&
+            strcmp(tr_symbol_name(context, tr_term_symbol(context, first)), TR_TUPLE);
+        parts->marked = symbol && tc_literal_class(terms, first);
+        parts->enclosed = !parts->marked && (symbol || kind == TR_VAR || kind == TR_LOCAL);
     }
     fputc('(', out);
-    if (marked) fputs(head, out);
-    for (uint32_t i = 0; i < count; ++i) {
-        if (i || marked) fputc(' ', out);
-        bool open = !i && enclosed && !marked;
-        if (open) fputc('(', out);
-        judgment_print_term(out, context, tr_term_arg(context, t, i));
-        if (open) fputc(')', out);
+    if (parts->marked) fputs(head, out);
+    return true;
+}
+
+static uint32_t judgment_parts(const tr_ctx *context, tr_term t) {
+    return tr_term_kind(context, t) == TR_LAM ? 1 : tr_term_arity(context, t);
+}
+
+/* How many parts are written with the term itself: one, and of a number also
+ * its digits. These are terms only where somebody asks for them. */
+static uint64_t judgment_parts_at_once(const tr_ctx *context, tr_term t) {
+    const TcTerms *terms = tr_ctx_table(context);
+    size_t digits = 0;
+    if (tc_is_number(terms, t)) (void)tc_digits_count(terms, t, &digits);
+    return 1 + (uint64_t)digits;
+}
+
+/* The plain text of a term: unknowns, names and bound indices by number. A
+ * part that occurs often is written each time. False when the term has more
+ * parts than these. Makes no term, so what is written is whole also where the
+ * table has no room. Without memory for the parts around a place, a call for
+ * each level. */
+static bool judgment_print_within(FILE *out, const tr_ctx *context, tr_term t, uint64_t *parts) {
+    OpenParts *open = NULL, around;
+    size_t depth = 0, capacity = 0;
+    bool within = true, enclosed = false;
+    for (;;) {
+        uint64_t here = judgment_parts_at_once(context, t);
+        within = *parts >= here;
+        if (!within) break;
+        *parts -= here;
+        if (judgment_print_head(out, context, t, &around)) {
+            OpenParts *grown = judgment_grow(open, depth, &capacity, sizeof *open);
+            if (grown) (open = grown)[depth++] = around;
+            else {
+                for (uint32_t i = 0; within && i < judgment_parts(context, t); ++i) {
+                    bool alone = !i && around.enclosed;
+                    if (i || around.marked) fputc(' ', out);
+                    if (alone) fputc('(', out);
+                    within = judgment_print_within(out, context, tr_term_arg(context, t, i), parts);
+                    if (within && alone) fputc(')', out);
+                }
+                if (!within) break;
+                fputc(')', out);
+            }
+        }
+        if (enclosed) fputc(')', out);
+        while (depth && open[depth - 1].next == judgment_parts(context, open[depth - 1].term)) {
+            fputc(')', out);
+            --depth;
+        }
+        if (!depth) break;
+        OpenParts *inner = &open[depth - 1];
+        if (inner->next || inner->marked) fputc(' ', out);
+        enclosed = !inner->next && inner->enclosed;
+        if (enclosed) fputc('(', out);
+        t = tr_term_arg(context, inner->term, inner->next++);
     }
-    fputc(')', out);
+    free(open);
+    return within;
+}
+
+static void judgment_print_term(FILE *out, const tr_ctx *context, tr_term t) {
+    uint64_t parts = UINT64_MAX;
+    judgment_print_within(out, context, t, &parts);
 }
 
 #include "tcalc_judgment_names.inc"
 
 static tc_admission_status judgment_commit(TcJudgments *program, TcTerms *terms, const TcJudgmentStore *host,
-                                            const JudgmentEntry *entry, tc_admission_view proposal,
-                                            const tc_call_report *report, TcSpelling input_names, FILE *out) {
+                                            const JudgmentEntry *entry, tc_admission_view proposal) {
     const tr_firing *firing = &proposal.firing;
-    TcOccurrence *taken = calloc(firing->ntakes ? firing->ntakes : 1, sizeof(*taken));
-    TcTerm *made = calloc(firing->nmakes ? firing->nmakes : 1, sizeof(*made));
-    bool ok = taken && made;
+    TcOccurrence *taken = NULL;
+    size_t ntaken = 0, capacity = 0;
+    TcTerm *made = judgment_room(terms, firing->nmakes, sizeof(*made));
+    bool ok = made != NULL;
     for (size_t i = 0; ok && i < firing->ntakes; ++i) {
-        tr_occ occurrence = firing->takes[i].occ;
-        ok = occurrence && occurrence <= entry->count;
-        if (ok) taken[i] = entry->places[occurrence - 1];
+        size_t at = judgment_handle_of(entry, firing->takes[i].occ);
+        ok = at != 0;
+        /* an atom of a set goes from all the places that have it */
+        for (; ok && at; at = entry->places[at - 1].again) {
+            TcOccurrence *places = judgment_grow(taken, ntaken, &capacity, sizeof(*places));
+            ok = places != NULL;
+            if (!ok) { terms->failed = true; break; }
+            taken = places;
+            taken[ntaken++] = at - 1;
+        }
     }
     for (size_t i = 0; ok && i < firing->nmakes; ++i) {
         if (proposal.make_spaces && proposal.make_spaces[i] != TR_SPACE_DEFAULT) { ok = false; break; }
@@ -2150,82 +3336,66 @@ static tc_admission_status judgment_commit(TcJudgments *program, TcTerms *terms,
     if (ok) {
         if (host->revision && host->revision(host->ops.store) != entry->revision) status = TC_ADMISSION_STALE;
         else {
-            TcCommitStatus written = host->ops.commit(host->ops.store, terms, taken, firing->ntakes, made, firing->nmakes);
+            TcCommitStatus written = host->ops.commit(host->ops.store, terms, taken, ntaken, made, firing->nmakes);
             if (written == TC_COMMIT_DONE) status = TC_ADMISSION_PUBLISHED;
             else if (written == TC_COMMIT_REFUSED) status = TC_ADMISSION_REFUSED;
             else if (written == TC_COMMIT_INTERRUPTED) status = TC_ADMISSION_EXHAUSTED;
+            else if (written == TC_COMMIT_NO_MEMORY) terms->failed = true;
         }
     }
     free(taken);
     free(made);
-    TcSpelling names = status == TC_ADMISSION_PUBLISHED ?
-        judgment_answer_names(terms, program, report, 0, input_names) : 0;
-    for (size_t i = 0; status == TC_ADMISSION_PUBLISHED && i < firing->nmakes; ++i) {
-        fputs("(published ", out);
-        judgment_print_value(terms, program, firing->makes[i].label,
-                             tc_spell_child(terms, names, (uint32_t)i+1), out);
-        fputs(")\n", out);
-    }
     return status;
 }
 
-static tr_verdict judgment_formed(TcDecision status, uint64_t remaining) {
+/* The atoms of a command that was published. A set can have had some of them before. */
+static void judgment_print_published(TcJudgments *program, TcTerms *terms, const tc_call_report *report,
+                                     const TcDerivationScopes *scopes, TcSpelling input_names, FILE *out) {
+    tr_term atoms = report->evidence[report->answers[0] - 1].output;
+    TcSpelling names = judgment_answer_names(terms, program, report, scopes, 0, input_names);
+    if (terms->failed) return;
+    for (uint32_t i = 0; i < tr_term_arity(program->context, atoms); ++i) {
+        fputs("(published ", out);
+        judgment_print_value(terms, program, tr_term_arg(program->context, atoms, i),
+                             tc_spell_child(terms, names, i + 1), out);
+        fputs(")\n", out);
+    }
+}
+
+/* What the proof engine hears of a check on the terms of a judgment. No
+ * verdict says that a sort is not known yet, or that memory ran out, which
+ * also marks their table. */
+static tr_verdict judgment_formed(TcTerms *terms, TcDecision status, uint64_t remaining) {
     if (status == TC_DECIDED_ADMITTED) return TR_ADMITTED;
     if (status == TC_DECIDED_DECLINED) return TR_REFUSED;
     if (status == TC_DECIDED_INTERRUPTED && !remaining) return TR_BUDGET_EXHAUSTED;
+    if (status == TC_DECIDED_NO_MEMORY) terms->failed = true;
     return TR_NO_VERDICT;
 }
 
-static bool judgment_has_ports(const tr_ctx *context, tr_term term, const char *head, uint32_t count) {
-    return tr_term_kind(context, term) == TR_APP && tr_term_arity(context, term) == count &&
-           !strcmp(tr_symbol_name(context, tr_term_symbol(context, term)), head);
-}
-
-/* One derivation has one signature and one arena of terms. Each
- * successful closed judgment argument can be used again at its checked
- * sort. Open arguments still contribute constraints at every site. */
-typedef struct {
-    TcInferredScope names;
-    tc_assumption assumption;
-    TcTermMemo *closed;
-} JudgmentFormation;
-
 static tr_verdict judgment_fixed_ports(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
                                        tr_term tuple, TcTerm sorts, uint32_t first, uint32_t count,
-                                       JudgmentFormation *checking, uint64_t *remaining) {
+                                       TcInferredScope *names, uint64_t *remaining) {
     if (!sorts || !count) return TR_ADMITTED;
     TcTerm arguments = tr_value_written(program->context, tuple);
     if (!arguments) return TR_NO_VERDICT;
     if (tc_length(terms, arguments) != (uint64_t)count + 1) return TR_REFUSED;
-    bool share = checking && checking->closed && judgment_has_ports(program->context, tuple, "arguments", count);
     for (uint32_t i = 0; i < count; ++i) {
-        TcTerm value = tc_item(terms, arguments, i + 1);
-        TcTerm sort = tc_item(terms, sorts, first + i + 1);
-        uint32_t names;
-        bool closed = share && !tc_has_binding(terms, sort) &&
-            tr_term_closed_scope(program->context, tr_term_arg(program->context, tuple, i), &names) && !names;
-        uint64_t key = ((uint64_t)value << 32) | sort;
-        if (closed && tc_memo_get(checking->closed, key)) {
-            if (!*remaining) return TR_BUDGET_EXHAUSTED;
-            --*remaining;
-            continue;
-        }
-        TcDecision status = tc_infer_formation(terms, formation, value, sort,
-                                               checking ? &checking->names : NULL, remaining);
-        if (status != TC_DECIDED_ADMITTED) return judgment_formed(status, *remaining);
-        if (closed) tc_memo_put(checking->closed, key, sort);
+        TcDecision status = tc_infer_formation(terms, formation, tc_item(terms, arguments, i + 1),
+                                               tc_item(terms, sorts, first + i + 1), names, remaining);
+        if (status != TC_DECIDED_ADMITTED) return judgment_formed(terms, status, *remaining);
     }
     return TR_ADMITTED;
 }
 
 static tr_verdict judgment_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                     const JudgmentMode *mode, tr_term input, tr_term output, JudgmentFormation *checking,
+                                     const JudgmentMode *mode, tr_term input, tr_term output, TcInferredScope *names,
                                      uint64_t *remaining) {
     if (!mode->telescope) {
         tr_verdict result = judgment_fixed_ports(program, terms, formation, input,
-                                                 mode->sorts, 0, mode->inputs, checking, remaining);
+                                                 mode->sorts, 0, mode->inputs, names, remaining);
         return result == TR_ADMITTED && output ? judgment_fixed_ports(program, terms, formation, output,
-                                                mode->sorts, mode->inputs, mode->outputs, checking, remaining) : result;
+                                                mode->sorts, mode->inputs, mode->outputs, names, remaining) : result;
     }
     TcTerm given = mode->inputs ? tr_value_written(program->context, input) : 0;
     TcTerm returned = output && mode->outputs ? tr_value_written(program->context, output) : 0;
@@ -2234,17 +3404,16 @@ static tr_verdict judgment_formation(TcJudgments *program, TcTerms *terms, const
         (returned && tc_length(terms, returned) != (uint64_t)mode->outputs + 1)) return TR_REFUSED;
     uint32_t count = mode->inputs + mode->outputs;
     TcTerm small[16];
-    TcTerm *arguments = count <= 16 ? small : calloc(count, sizeof(*arguments));
+    TcTerm *arguments = count <= 16 ? small : judgment_room(terms, count, sizeof(*arguments));
     if (!arguments) return TR_NO_VERDICT;
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t position = judgment_port_position(terms, mode, i);
         arguments[i] = position < mode->inputs ? tc_item(terms, given, position + 1) :
             returned ? tc_item(terms, returned, position - mode->inputs + 1) : 0;
     }
-    TcDecision status = tc_telescope_formed(terms, formation, mode->telescope, arguments, count,
-                                            checking ? &checking->names : NULL, remaining);
+    TcDecision status = tc_telescope_formed(terms, formation, mode->telescope, arguments, count, names, remaining);
     if (arguments != small) free(arguments);
-    return judgment_formed(status, *remaining);
+    return judgment_formed(terms, status, *remaining);
 }
 
 #include "tcalc_relation_calls.inc"
@@ -2332,7 +3501,7 @@ static bool judgment_question(Reader *r, TcTerms *terms, const ProgramView *prog
     if (tree) {
         js->expected_root = root;
         js->read_question = form_head(r, form, "read-proof");
-        if (!receipt_derivation(r, terms, js, tree, &js->receipt, &js->nreceipt)) return false;
+        if (!receipt_derivation(r, terms, js, tree, &js->receipt, &js->receipt_contexts, &js->nreceipt)) return false;
     } else if (!judgment_enqueue(r, js, (JudgmentQuery){.mode = root.mode, .input = root.input,
                                                           .expected = root.output, .derive = true,
                                                           .rank = d->proof_rank})) return false;
@@ -2359,7 +3528,7 @@ static bool judgment_exact_goal(TcTerms *terms, TcTerm arguments, TcGoal *goal) 
                      .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES};
     return (goal->step || (!compatible && op == tc_symbol(terms, "=", 1))) &&
         tc_decode_endpoint_sorts(terms, tc_item(terms, arguments, 1), &goal->sort, &goal->target_sort) &&
-        (goal->step || tc_same_sort(terms, goal->sort, goal->target_sort));
+        (goal->step || goal->sort == goal->target_sort);
 }
 
 /* The arguments of a request as its source reads them. A proof addresses
@@ -2392,7 +3561,7 @@ static TcDecision judgment_source_goal(const JudgmentSource *source, TcTerm argu
         if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
         --*remaining;
         status = tc_function_scope(terms, &binder, type, tc_item(terms, arguments, i + 1),
-                                   &goal->sort, &type);
+                                   &goal->sort, &type, remaining);
         if (status != TC_DECIDED_ADMITTED) break;
     }
     tc_binder_free(binder);
@@ -2486,6 +3655,7 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
     } else answer = tc_proof_cursor_next(cursor->cursor, &left);
 settle:
     *work -= (size_t)(limit - left);
+    if (answer.status == TC_DECIDED_NO_MEMORY) terms->failed = true;
     if (answer.value) {
         tr_term value = source->exact ? TR_NONE : tr_term_of(context, answer.value);
         tr_term tuple = source->exact ? tr_app(context, tr_symbol(context, "arguments", 0), NULL) :
@@ -2530,7 +3700,7 @@ static tc_producer_answer judgment_source_next(const tc_producer_request *reques
                                                size_t *work, void *data) {
     JudgmentCursorState *cursor = *state;
     if (!cursor) {
-        cursor = calloc(1, sizeof(*cursor));
+        cursor = judgment_room(((const JudgmentSource *)data)->proof.terms, 1, sizeof(*cursor));
         if (!cursor) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
         cursor->allowance = 1;
         *state = cursor;
@@ -2642,52 +3812,65 @@ static void receipt_print_term(FILE *out, const tr_ctx *context, const ReceiptTe
     else judgment_print_term(out, context, value);
 }
 
+/* One entry, with each of its parts as `part` writes it. */
+static void receipt_print_entry(FILE *out, const tr_ctx *context, tr_term t,
+                                void (*part)(FILE *out, const void *data, tr_term part), const void *data) {
+    switch (tr_term_kind(context, t)) {
+    case TR_APP: {
+        const char *name = tr_symbol_name(context, tr_term_symbol(context, t));
+        fputs("(app ", out);
+        receipt_quoted(out, name, strlen(name));
+        for (uint32_t k = 0; k < tr_term_arity(context, t); ++k) {
+            fputc(' ', out);
+            part(out, data, tr_term_arg(context, t, k));
+        }
+        fputc(')', out);
+        break;
+    }
+    case TR_LAM:
+        fputs("(lam ", out);
+        part(out, data, tr_term_arg(context, t, 0));
+        fputc(')', out);
+        break;
+    case TR_BVAR: fprintf(out, "(bound %" PRIu64 ")", tr_bvar_index(context, t)); break;
+    case TR_NAME: fprintf(out, "(name %" PRIu32 ")", tr_term_index(context, t)); break;
+    case TR_STRING: {
+        size_t length;
+        const char *text = tr_term_string(context, t, &length);
+        receipt_quoted(out, text, length);
+        break;
+    }
+    default: judgment_print_term(out, context, t); break;
+    }
+}
+
+static void receipt_print_number(FILE *out, const void *data, tr_term part) {
+    fprintf(out, "%" PRIu32, tc_memo_get(&((const ReceiptTerms *)data)->number, part));
+}
+
 static void receipt_print_table(FILE *out, const ReceiptTerms *cited) {
-    const tr_ctx *context = cited->context;
     fputs("(terms", out);
     for (size_t i = 0; i < cited->count; ++i) {
-        tr_term t = cited->terms[i];
         fputc(' ', out);
-        switch (tr_term_kind(context, t)) {
-        case TR_APP: {
-            const char *name = tr_symbol_name(context, tr_term_symbol(context, t));
-            fputs("(app ", out);
-            receipt_quoted(out, name, strlen(name));
-            for (uint32_t k = 0; k < tr_term_arity(context, t); ++k) {
-                fputc(' ', out);
-                receipt_print_term(out, context, cited, tr_term_arg(context, t, k));
-            }
-            fputc(')', out);
-            break;
-        }
-        case TR_LAM:
-            fputs("(lam ", out);
-            receipt_print_term(out, context, cited, tr_term_arg(context, t, 0));
-            fputc(')', out);
-            break;
-        case TR_BVAR: fprintf(out, "(bound %" PRIu64 ")", tr_bvar_index(context, t)); break;
-        case TR_NAME: fprintf(out, "(name %" PRIu32 ")", tr_term_index(context, t)); break;
-        case TR_STRING: {
-            size_t length;
-            const char *text = tr_term_string(context, t, &length);
-            receipt_quoted(out, text, length);
-            break;
-        }
-        default: judgment_print_term(out, context, t); break;
-        }
+        receipt_print_entry(out, cited->context, cited->terms[i], receipt_print_number, cited);
     }
     fputc(')', out);
 }
 
+/* The argument written at this place of a judgment. */
+static tr_term judgment_written_port(const tr_ctx *context, const TcTerms *terms, const JudgmentMode *mode,
+                                     tr_term input, tr_term output, uint32_t i) {
+    uint32_t position = judgment_port_position(terms, mode, i);
+    return position < mode->inputs ? tr_term_arg(context, input, position) :
+                                     tr_term_arg(context, output, position - mode->inputs);
+}
+
 static void judgment_print_ordered(FILE *out, const TcJudgments *program, const TcTerms *terms,
                                    const JudgmentMode *mode, tr_term input, tr_term output, const ReceiptTerms *cited) {
-    const tr_ctx *context = program->context;
     for (uint32_t i = 0; i < mode->inputs + mode->outputs; ++i) {
-        uint32_t position = judgment_port_position(terms, mode, i);
-        tr_term value = position < mode->inputs ? tr_term_arg(context, input, position) :
-                                                tr_term_arg(context, output, position - mode->inputs);
         fputc(' ', out);
-        receipt_print_term(out, context, cited, value);
+        receipt_print_term(out, program->context, cited,
+                           judgment_written_port(program->context, terms, mode, input, output, i));
     }
 }
 
@@ -2742,11 +3925,60 @@ static size_t *judgment_derivation_positions(const tc_call_evidence *evidence, s
 }
 
 static tr_verdict judgment_call_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                          uint32_t mode, tr_term input, tr_term output, JudgmentFormation *checking,
+                                          uint32_t mode, tr_term input, tr_term output, TcInferredScope *scope,
+                                          uint64_t *remaining);
+
+static TcTerm judgment_bound_sort(TcTerms *terms, const void *around, int64_t name);
+
+typedef struct {
+    TcTerms *terms;
+    tr_ctx *context;
+    const TcInferredScope *scope;
+} JudgmentKnownNames;
+
+static bool judgment_known_name(uint32_t number, void *data) {
+    const JudgmentKnownNames *known = data;
+    tr_term name = tr_name(known->context, number);
+    return name && tc_name_sort(known->terms, known->scope, tr_value_written(known->context, name));
+}
+
+static uint64_t judgment_name_after(const TcTerms *terms, const TcInferredScope *scope) {
+    return scope->count ? (uint64_t)tc_value(terms, tc_item(terms, scope->entry[scope->count - 1].name, 1)) + 1 : 0;
+}
+
+/* A sequent is formed if it is at new names for its own. They are the greatest
+ * of the scope and leave it again. The sorts of the other names come from
+ * outside: nothing in a sequent can settle them. */
+static tr_verdict judgment_sequent_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
+                                             tr_term sequent, TcInferredScope *scope, uint64_t *remaining) {
+    tr_ctx *context = program->context;
+    JudgmentKnownNames known = {terms, context, scope};
+    if (!tr_term_visit_names(context, sequent, 0, judgment_known_name, &known)) return TR_NO_VERDICT;
+    uint64_t first = tr_term_names(context, sequent), after = judgment_name_after(terms, scope);
+    if (first < after) first = after;
+    if (scope->bound == judgment_bound_sort) {
+        const tc_context *around = ((const JudgmentSites *)scope->around)->asking.context;
+        after = around && around->nbound ? (uint64_t)around->bound[around->nbound - 1].name + 1 : 0;
+        if (first < after) first = after;
+    }
+    JudgmentSequent opened;
+    if (!judgment_open_sequent(program, terms, sequent, first, &opened)) return TR_NO_VERDICT;
+    tr_verdict result = judgment_formed(terms, judgment_bindings(terms, context, formation, opened.entries, opened.count,
+                                                                 scope, remaining), *remaining);
+    for (size_t i = opened.names; result == TR_ADMITTED && i < opened.count; ++i)
+        result = judgment_call_formation(program, terms, formation, opened.entries[i].judgment, opened.entries[i].input,
+                                         opened.entries[i].output, scope, remaining);
+    while (judgment_name_after(terms, scope) > first) --scope->count;
+    free(opened.entries);
+    return result;
+}
+
+static tr_verdict judgment_call_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
+                                          uint32_t mode, tr_term input, tr_term output, TcInferredScope *scope,
                                           uint64_t *remaining) {
-    TcInferredScope *scope = &checking->names;
+    if (mode == JUDGMENT_SEQUENT) return judgment_sequent_formation(program, terms, formation, input, scope, remaining);
     if (mode < program->nmodes)
-        return judgment_formation(program, terms, formation, &program->modes[mode], input, output, checking, remaining);
+        return judgment_formation(program, terms, formation, &program->modes[mode], input, output, scope, remaining);
     tr_ctx *context = program->context;
     const JudgmentLemma *lemma = judgment_lemma_at(program, mode);
     if (lemma) {
@@ -2762,7 +3994,7 @@ static tr_verdict judgment_call_formation(TcJudgments *program, TcTerms *terms, 
         if (!lemma->telescope || (!given && !judgment_has_ports(context, tuple, "arguments", count)) ||
             !judgment_has_ports(context, output, "arguments", given ? 0 : choice ? 1 : 2)) return TR_REFUSED;
         TcTerm small[16];
-        TcTerm *values = count <= 16 ? small : calloc(count, sizeof(*values));
+        TcTerm *values = count <= 16 ? small : judgment_room(terms, count, sizeof(*values));
         if (!values) return TR_NO_VERDICT;
         bool decoded = true;
         for (uint32_t i = 0; decoded && i < count; ++i) {
@@ -2772,17 +4004,16 @@ static tr_verdict judgment_call_formation(TcJudgments *program, TcTerms *terms, 
         TcDecision status = decoded ? tc_telescope_formed(terms, formation, lemma->telescope, values, count,
                                                           scope, remaining) : TC_DECIDED_INTERRUPTED;
         if (values != small) free(values);
-        if (given || choice || status != TC_DECIDED_ADMITTED) return judgment_formed(status, *remaining);
+        if (given || choice || status != TC_DECIDED_ADMITTED) return judgment_formed(terms, status, *remaining);
         return judgment_call_formation(program, terms, formation, lemma->conclusion.mode,
                                         tr_term_arg(context, output, 0), tr_term_arg(context, output, 1),
-                                        checking, remaining);
+                                        scope, remaining);
     }
-    if (judgment_listing(program, mode, input)) {
+    if (output && judgment_listing(program, mode, input)) {
         input = output;
         output = tr_const(context, "arguments");
     }
-    if (mode != program->nmodes || !program->proofs || tr_term_kind(context, output) != TR_APP ||
-        tr_term_arity(context, output) || strcmp(tr_symbol_name(context, tr_term_symbol(context, output)), "arguments"))
+    if (mode != program->nmodes || !program->proofs || (output && output != tr_const(context, "arguments")))
         return TR_REFUSED;
     TcGoal expected;
     TcTerm arguments = tr_operand_written(context, input);
@@ -2790,158 +4021,242 @@ static tr_verdict judgment_call_formation(TcJudgments *program, TcTerms *terms, 
     TcDecision status = tc_infer_formation(terms, formation, expected.source, expected.sort, scope, remaining);
     if (status == TC_DECIDED_ADMITTED)
         status = tc_infer_formation(terms, formation, expected.target, expected.target_sort, scope, remaining);
-    return judgment_formed(status, *remaining);
+    return judgment_formed(terms, status, *remaining);
 }
 
-static tr_verdict judgment_context_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                             const tc_assumption *context, size_t count,
-                                             JudgmentFormation *checking, uint64_t *remaining) {
-    TcInferredScope *scope = &checking->names;
-    tc_assumption *formed = &checking->assumption;
-    TcDecision bindings = judgment_bindings(terms, program->context, formation, context, count, scope, remaining);
-    if (bindings != TC_DECIDED_ADMITTED) return judgment_formed(bindings, *remaining);
-    tr_verdict result = TR_ADMITTED;
-    for (size_t i = 0; i < count; ++i) {
-        const tc_assumption *fact = &context[i];
-        if (fact->family == JUDGMENT_BINDING) continue;
-        /* Within this derivation a closed assumption of fixed sorts has
-         * the same formation under every local extension. Its citations
-         * and the contexts retaining it have already been replayed. */
-        if (formed->input && formed->family == fact->family && formed->judgment == fact->judgment &&
-            formed->input == fact->input && formed->output == fact->output) continue;
-        size_t before = scope->count;
-        tr_verdict status = judgment_call_formation(program, terms, formation, fact->judgment,
-                                                    fact->input, fact->output, checking, remaining);
-        if (status == TR_NO_VERDICT) result = status;
-        else if (status != TR_ADMITTED) return status;
-        else if (before == scope->count && fact->judgment < program->nmodes &&
-                 !program->modes[fact->judgment].telescope) {
-            uint32_t names;
-            if (tr_term_closed_scope(program->context, fact->input, &names) && !names &&
-                tr_term_closed_scope(program->context, fact->output, &names) && !names)
-                *formed = *fact;
-        }
+/* What the context of a step says of a name. */
+static TcTerm judgment_bound_sort(TcTerms *terms, const void *around, int64_t name) {
+    const JudgmentSites *sites = around;
+    const tc_assumption *binding = sites->asking.context && name <= UINT32_MAX ?
+        tc_context_binding(sites->asking.context, (uint32_t)name) : NULL;
+    TcTerm sort = binding ? tr_value_written(sites->program->context, binding->output) : 0;
+    return sort ? tc_sort_form(terms, sort) : 0;
+}
+
+/* The sorts of so many parameters of an inference, as a telescope. */
+static TcTerm judgment_parameter_telescope(const TcJudgments *program, size_t rule, uint32_t count) {
+    if (rule < program->nrules) return count == program->rules[rule].parameters ? program->rule_info[rule].telescope : 0;
+    const JudgmentLemma *line = judgment_line_at(program, rule);
+    return line && count == line->parameters ? line->telescope : 0;
+}
+
+/* The values that an inference gives to its parameters, each in the sort
+ * that the rule declares for it. The conclusion can hide a parameter, so
+ * these are checked beside it. */
+static tr_verdict judgment_values_formed(const JudgmentSites *sites, size_t rule, const tr_term *values, uint32_t count,
+                                         TcInferredScope *names, uint64_t *remaining) {
+    TcJudgments *program = sites->program;
+    TcTerms *terms = sites->formation.terms;
+    TcTerm sorts = judgment_parameter_telescope(program, rule, count);
+    if (!sorts) return TR_REFUSED;
+    ProgramView asked;
+    const ProgramView *formation = sites->formation.program;
+    if (sites->question) {
+        asked = *formation;
+        asked.question_input = sites->question;
+        asked.question_output = 0;
+        asked.reading_witness = true;
+        formation = &asked;
     }
+    TcTerm small[16] = {0};
+    TcTerm *fields = count <= 16 ? small : judgment_room(terms, count, sizeof(*fields));
+    if (!fields) return TR_NO_VERDICT;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (uint32_t i = 0; i < count && status == TC_DECIDED_ADMITTED; ++i) {
+        fields[i] = tr_value_written(program->context, values[i]);
+        if (!fields[i]) status = TC_DECIDED_INTERRUPTED;
+    }
+    if (status == TC_DECIDED_ADMITTED)
+        status = tc_telescope_formed(terms, formation, sorts, fields, count, names, remaining);
+    if (fields != small) free(fields);
+    return judgment_formed(terms, status, *remaining);
+}
+
+/* A part that waits: a statement, or the values of an inference. */
+static bool judgment_wait(JudgmentSites *sites, bool values, size_t which, const tr_term *items, uint32_t count) {
+    TcTerms *terms = sites->formation.terms;
+    TcTerm small[18];
+    if (count > UINT32_MAX - 2) return false;
+    TcTerm *part = count <= 16 ? small : judgment_room(terms, (size_t)count + 2, sizeof(*part));
+    if (!part) return false;
+    part[0] = tc_integer(terms, values);
+    part[1] = tc_integer(terms, (int64_t)which);
+    if (count) memcpy(part + 2, items, count * sizeof(*part));
+    JudgmentAsking *asking = &sites->asking;
+    TcTerm made = tc_expression(terms, part, count + 2);
+    if (part != small) free(part);
+    return made && judgment_keep(terms, &asking->waiting, &asking->nwaiting, &asking->waiting_cap, made);
+}
+
+/* A step that is cited under other names gives its parts with these. So the
+ * terms in them are read here. */
+static tr_verdict judgment_part_formed(JudgmentSites *sites, TcTerm part, uint64_t *remaining) {
+    TcTerms *terms = sites->formation.terms;
+    uint32_t count = tc_length(terms, part) - 2;
+    size_t which = (size_t)tc_value(terms, tc_item(terms, part, 1));
+    TcTerm small[16];
+    TcTerm *items = count <= 16 ? small : judgment_room(terms, count, sizeof(*items));
+    if (!items) return TR_NO_VERDICT;
+    bool read = true;
+    for (uint32_t i = 0; i < count; ++i)
+        read &= (items[i] = tr_term_of(sites->program->context, tc_item(terms, part, i + 2))) != 0;
+    tr_verdict result = !read ? TR_REFUSED : tc_value(terms, tc_item(terms, part, 0)) ?
+        judgment_values_formed(sites, which, items, count, &sites->asking.names, remaining) :
+        judgment_call_formation(sites->program, terms, sites->formation.program, (uint32_t)which, items[0],
+                                count > 1 ? items[1] : TR_NONE, &sites->asking.names, remaining);
+    if (items != small) free(items);
     return result;
 }
 
-static tr_verdict judgment_node_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                          const tc_call_evidence *node, JudgmentFormation *checking,
-                                          uint64_t *remaining) {
-    tr_verdict result = judgment_context_formation(program, terms, formation, node->context, node->ncontext,
-                                                   checking, remaining);
-    if (result != TR_ADMITTED && result != TR_NO_VERDICT) return result;
-    tr_verdict status = judgment_call_formation(program, terms, formation, node->judgment,
-                                                node->input, node->output, checking, remaining);
-    return status == TR_ADMITTED ? result : status;
-}
-
-/* A pending formation problem is determined by the sequent, independently
- * of which rule derived it. Its term identifiers belong to one query. */
-static TcTerm judgment_obligation(TcTerms *terms, const tc_call_evidence *node) {
-    if (node->ncontext > (UINT32_MAX - 3) / 4) return 0;
-    uint32_t length = 3 + 4 * (uint32_t)node->ncontext;
-    TcTerm *ids = calloc(length, sizeof *ids);
-    if (!ids) return 0;
-    ids[0] = tc_integer(terms, node->judgment);
-    ids[1] = tc_integer(terms, node->input);
-    ids[2] = tc_integer(terms, node->output);
-    for (size_t i = 0; i < node->ncontext; ++i) {
-        const tc_assumption *fact = &node->context[i];
-        ids[3 + 4*i] = tc_integer(terms, fact->family);
-        ids[4 + 4*i] = tc_integer(terms, fact->judgment);
-        ids[5 + 4*i] = tc_integer(terms, fact->input);
-        ids[6 + 4*i] = tc_integer(terms, fact->output);
+/* The check of one step, given what its context and the steps that it cites
+ * ask. A part that needs the sort of a name is looked at again as long as
+ * other parts give sorts to names. The answer is NO_VERDICT if some still
+ * wait at the end, and those stay in the list. It is NO_VERDICT too where a
+ * part could be neither checked nor kept, and then the check is not whole:
+ * the steps above must not take it for a step whose parts all wait. */
+static tr_verdict judgment_ask(JudgmentSites *sites, const TcFormationStep *step, uint64_t *remaining) {
+    TcJudgments *program = sites->program;
+    TcTerms *terms = sites->formation.terms;
+    const ProgramView *formation = sites->formation.program;
+    JudgmentAsking *asking = &sites->asking;
+    TcInferredScope *names = &asking->names;
+    asking->context = step->context;
+    asking->whole = false;
+    asking->nwaiting = 0;
+    names->count = 0;
+    names->bound = judgment_bound_sort;
+    names->around = sites;
+    for (size_t i = 0; i < step->nasked; ++i) {
+        for (uint32_t k = 0, n = tc_length(terms, step->asked[i]); k < n; ++k) {
+            TcTerm part = tc_item(terms, step->asked[i], k), first = tc_item(terms, part, 0);
+            if (tc_kind(terms, first) == TC_INTEGER) {
+                if (!judgment_keep(terms, &asking->waiting, &asking->nwaiting, &asking->waiting_cap, part))
+                    return TR_NO_VERDICT;
+                continue;
+            }
+            TcDecision status = tc_record_name(terms, names, first, tc_item(terms, part, 1));
+            if (status != TC_DECIDED_ADMITTED) return judgment_formed(terms, status, *remaining);
+        }
     }
-    TcTerm id = tc_expression(terms, ids, length);
-    free(ids);
-    return id;
+    TcDecision bindings = judgment_bindings(terms, program->context, formation, step->stated, step->nstated,
+                                            names, remaining);
+    if (bindings != TC_DECIDED_ADMITTED) return judgment_formed(terms, bindings, *remaining);
+    for (size_t i = 0; i < step->nstated; ++i) {
+        tc_assumption stated = step->stated[i];
+        if (stated.family == JUDGMENT_BINDING) continue;
+        tr_verdict status = judgment_call_formation(program, terms, formation, stated.judgment, stated.input,
+                                                    stated.output, names, remaining);
+        bool waits = status == TR_NO_VERDICT && judgment_wait(sites, false, stated.judgment,
+            (tr_term[]){stated.input, stated.output}, stated.output ? 2 : 1);
+        if (status != TR_ADMITTED && !waits) return status;
+    }
+    if (step->nvalues) {
+        tr_verdict status = judgment_values_formed(sites, step->rule, step->values, step->nvalues, names, remaining);
+        bool waits = status == TR_NO_VERDICT && judgment_wait(sites, true, step->rule, step->values, step->nvalues);
+        if (status != TR_ADMITTED && !waits) return status;
+    }
+    for (size_t known = SIZE_MAX; asking->nwaiting && known != names->count;) {
+        known = names->count;
+        size_t left = 0;
+        for (size_t i = 0; i < asking->nwaiting; ++i) {
+            TcTerm part = asking->waiting[i];
+            tr_verdict status = judgment_part_formed(sites, part, remaining);
+            if (status == TR_NO_VERDICT) asking->waiting[left++] = part;
+            else if (status != TR_ADMITTED) return status;
+        }
+        asking->nwaiting = left;
+    }
+    asking->whole = true;
+    return asking->nwaiting ? TR_NO_VERDICT : TR_ADMITTED;
 }
 
-static int judgment_obligation_order(const void *left, const void *right) {
+static bool judgment_shared_name(const TcFormationStep *step, int64_t name) {
+    return name < step->outside || (name <= UINT32_MAX && tc_numbers_has(step->numbers, step->visible, (uint32_t)name));
+}
+
+static bool judgment_ask_sort(JudgmentSites *sites, TcTerm name, TcTerm sort) {
+    TcTerms *terms = sites->formation.terms;
+    TcTerm pair = tc_expression(terms, (TcTerm[]){name, sort}, 2);
+    JudgmentAsking *asking = &sites->asking;
+    return pair && judgment_keep(terms, &asking->parts, &asking->nparts, &asking->part_cap, pair);
+}
+
+typedef struct {
+    JudgmentSites *sites;
+    const TcFormationStep *step;
+} JudgmentAsked;
+
+/* A name of a part that waits. */
+static bool judgment_ask_waiting(uint32_t number, void *data) {
+    const JudgmentAsked *asked = data;
+    JudgmentSites *sites = asked->sites;
+    TcTerm name = tr_name(sites->program->context, number);
+    TcTerm sort = name ? tc_name_sort(sites->formation.terms, &sites->asking.names, name) : 0;
+    return sort ? judgment_ask_sort(sites, name, sort) : name && judgment_shared_name(asked->step, number);
+}
+
+static int judgment_part_order(const void *left, const void *right) {
     TcTerm a = *(const TcTerm *)left, b = *(const TcTerm *)right;
     return (a > b) - (a < b);
 }
 
-/* Equal answers under a binder can impose different sorts on that binder.
- * Retain those alternatives. Private names of a finished subproof do not
- * escape. A pending check contributes its actual operands, once per sequent. */
-static TcTerm judgment_requirements(TcTerms *terms, const TcInferredScope *scope,
-                                    const uint32_t *visible, size_t count,
-                                    const tc_call_evidence *nodes, const size_t *positions, size_t root) {
-    if (count > UINT32_MAX || root > UINT32_MAX - count) return 0;
-    TcTerm *keys = calloc(count + root, sizeof *keys);
-    if (!keys) return 0;
-    size_t i = 0, j = 0;
-    uint32_t used = 0;
-    while (i < scope->count && j < count) {
-        TcSortEntry entry = scope->entry[i];
-        int64_t name = tc_value(terms, tc_item(terms, entry.name, 1));
-        if (name == visible[j]) {
-            keys[used++] = tc_expression(terms, (TcTerm[]){entry.name, entry.sort}, 2);
-            ++i;
-            ++j;
-        } else if (name < visible[j]) ++i;
-        else ++j;
+/* What the step asks, as the number of a tuple: `(NAME SORT)` for each name
+ * that it shares with the steps around it and that its context does not bind,
+ * and the parts that wait. These take the sorts of all their names along,
+ * so such a name has one sort in all of the steps above. Zero if a part waits
+ * for a name that no step around has: nothing can give it a sort. */
+static TcTerm judgment_asked(JudgmentSites *sites, const TcFormationStep *step) {
+    TcTerms *terms = sites->formation.terms;
+    JudgmentAsking *asking = &sites->asking;
+    asking->nparts = 0;
+    for (size_t i = 0; i < asking->names.count; ++i) {
+        TcSortEntry entry = asking->names.entry[i];
+        if (judgment_shared_name(step, tc_value(terms, tc_item(terms, entry.name, 1))) &&
+            !judgment_ask_sort(sites, entry.name, entry.sort)) return 0;
     }
-    uint32_t first = used;
-    for (size_t k = 0; k < root; ++k)
-        if (positions[k] == 2) keys[used++] = judgment_obligation(terms, &nodes[k]);
-    if (used > first) {
-        qsort(keys + first, used - first, sizeof *keys, judgment_obligation_order);
-        uint32_t end = first + 1;
-        for (uint32_t k = end; k < used; ++k)
-            if (keys[k] != keys[end - 1]) keys[end++] = keys[k];
-        used = end;
-    }
-    TcTerm key = tc_expression(terms, keys, used);
-    free(keys);
-    return key;
-}
-
-/* A reply is formed only if all of its cited sequents and their assumptions
- * are formed. One fresh name has one sort throughout this derivation. */
-static tr_verdict judgment_formation_under(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                            const tc_call_evidence *evidence, size_t root, uint64_t *remaining,
-                                            const uint32_t *visible, size_t count, uint32_t *key) {
-    if (!program->check_formation) return TR_ADMITTED;
-    if (!root) return TR_REFUSED;
-    size_t *positions = judgment_derivation_positions(evidence, root);
-    if (!positions) return TR_NO_VERDICT;
-    TcTermMemo closed = {0};
-    JudgmentFormation checking = {.closed = &closed};
-    tr_verdict result;
-    size_t known;
-    do {
-        known = checking.names.count;
-        result = TR_ADMITTED;
-        for (size_t i = 0; i < root; ++i) {
-            if (!positions[i]) continue;
-            tr_verdict node = judgment_node_formation(program, terms, formation, &evidence[i],
-                                                       &checking, remaining);
-            if (node == TR_REFUSED || node == TR_BUDGET_EXHAUSTED) { result = node; break; }
-            positions[i] = node == TR_NO_VERDICT ? 2 : 1;
-            if (node == TR_NO_VERDICT) result = node;
+    if (asking->nwaiting) {
+        JudgmentAsked asked = {sites, step};
+        for (size_t i = 0; i < asking->nwaiting; ++i) {
+            TcTerm part = asking->waiting[i];
+            for (uint32_t k = 2; k < tc_length(terms, part); ++k)
+                if (!tr_term_visit_names(sites->program->context, tc_item(terms, part, k), 0, judgment_ask_waiting, &asked))
+                    return 0;
+            if (!judgment_keep(terms, &asking->parts, &asking->nparts, &asking->part_cap, part)) return 0;
         }
-    } while (result == TR_NO_VERDICT && checking.names.count > known);
-    if (key && count && (result == TR_ADMITTED || result == TR_NO_VERDICT)) {
-        *key = judgment_requirements(terms, &checking.names, visible, count, evidence, positions, root);
-        if (!*key) result = TR_NO_VERDICT;
+        qsort(asking->parts, asking->nparts, sizeof(*asking->parts), judgment_part_order);
+        size_t kept = 1;
+        for (size_t i = 1; i < asking->nparts; ++i)
+            if (asking->parts[i] != asking->parts[kept - 1]) asking->parts[kept++] = asking->parts[i];
+        asking->nparts = kept;
     }
-    free(checking.names.entry);
-    free(closed.slots);
-    free(positions);
-    return result;
+    return asking->nparts <= UINT32_MAX ? tc_expression(terms, asking->parts, (uint32_t)asking->nparts) : 0;
 }
 
-static tr_verdict judgment_derivation_formation(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                                const tc_call_evidence *evidence, size_t root, uint64_t *remaining) {
-    return judgment_formation_under(program, terms, formation, evidence, root, remaining, NULL, 0, NULL);
+static tr_verdict judgment_asks(void *data, const TcFormationStep *step, size_t *work, uint32_t *number) {
+    JudgmentSites *sites = data;
+    uint64_t remaining = *work;
+    tr_verdict status = judgment_ask(sites, step, &remaining);
+    *work = (size_t)remaining;
+    *number = sites->asking.whole ? judgment_asked(sites, step) : 0;
+    return sites->asking.whole && !*number ? TR_NO_VERDICT : status;
 }
 
-/* Keep only the cited subgraph, with references in proof order.
- * The report owns the terms and contexts. Only the parent indices change. */
-static bool judgment_slice(const tc_call_report *report, size_t root, TcProofSlice *slice) {
+/* A context, and a statement in it if there is one, without a derivation. */
+static tr_verdict judgment_sequent_formed(JudgmentSites *sites, const tc_assumption *context, size_t count,
+                                          const tc_assumption *statement, uint64_t *remaining) {
+    if (!sites->program->check_formation) return TR_ADMITTED;
+    tc_assumption *stated = judgment_room(sites->formation.terms, count + 1, sizeof(*stated));
+    if (!stated) return TR_NO_VERDICT;
+    if (count) memcpy(stated, context, count * sizeof(*stated));
+    if (statement) stated[count] = *statement;
+    TcFormationStep step = {.stated = stated, .nstated = count + (statement != NULL)};
+    tr_verdict status = judgment_ask(sites, &step, remaining);
+    free(stated);
+    return status;
+}
+
+static bool judgment_slice(const tc_call_report *report, const TcDerivationScopes *scopes, size_t root,
+                           TcProofSlice *slice) {
     if (!root || root > report->nevidence) return false;
     size_t *positions = judgment_derivation_positions(report->evidence, root);
     if (!positions) return false;
@@ -2953,9 +4268,12 @@ static bool judgment_slice(const tc_call_report *report, size_t root, TcProofSli
         edges += arity;
         positions[i] = ++count;
     }
+    bool own = scopes && scopes->table;
     slice->nodes = calloc(count, sizeof(*slice->nodes));
     slice->parents = edges ? calloc(edges, sizeof(*slice->parents)) : NULL;
-    if (!slice->nodes || (edges && !slice->parents)) {
+    if (own) slice->scopes = (TcDerivationScopes){.table = scopes->table, .count = count,
+        .contexts = calloc(count, sizeof(*scopes->contexts)), .names = calloc(count, sizeof(*scopes->names))};
+    if (!slice->nodes || (edges && !slice->parents) || (own && (!slice->scopes.contexts || !slice->scopes.names))) {
         tc_proof_slice_free(slice);
         free(positions);
         return false;
@@ -2965,11 +4283,15 @@ static bool judgment_slice(const tc_call_report *report, size_t root, TcProofSli
     for (size_t i = 0; i < root; ++i) {
         if (!positions[i]) continue;
         const tc_call_evidence *old = &report->evidence[i];
-        tc_call_evidence *node = &slice->nodes[positions[i] - 1];
+        size_t at = positions[i] - 1;
+        tc_call_evidence *node = &slice->nodes[at];
         *node = *old;
         node->parents = old->nparents ? slice->parents + next : NULL;
         for (size_t p = 0; p < old->nparents; ++p)
             slice->parents[next++] = positions[old->parents[p] - 1];
+        if (!own) continue;
+        slice->scopes.contexts[at] = scopes->contexts[i];
+        slice->scopes.names[at] = scopes->names[i];
     }
     free(positions);
     return true;
@@ -2977,6 +4299,17 @@ static bool judgment_slice(const tc_call_report *report, size_t root, TcProofSli
 
 static void judgment_print_site(FILE *out, const TcJudgments *program, const tc_call_evidence *node,
                                 const ReceiptTerms *cited) {
+    const JudgmentLemma *line = judgment_line_at(program, node->rule);
+    if (line) {
+        fputs(" (line ", out);
+        judgment_print_term(out, program->context, tr_term_of(program->context, line->label));
+        for (size_t j = 0; j < node->nbindings; ++j) {
+            fputc(' ', out);
+            receipt_print_term(out, program->context, cited, node->bindings[j].value);
+        }
+        fputc(')', out);
+        return;
+    }
     if (!node->nbindings) { fprintf(out, " %zu", node->rule); return; }
     fprintf(out, " (instance %zu", node->rule);
     for (size_t j = 0; j < node->nbindings; ++j) {
@@ -3013,7 +4346,8 @@ static bool judgment_write_derivation(FILE *out, const TcJudgments *program, con
     }
     for (size_t i = 0; i < slice->count; ++i) {
         const tc_call_evidence *node = &slice->nodes[i];
-        fputs(node->assumed ? " (assumption " : node->produced ? " (computed " : " (inference ", out);
+        bool computed = node->rule == TC_CALL_COMPUTED;
+        fputs(node->assumed ? " (assumption " : node->produced || computed ? " (computed " : " (inference ", out);
         judgment_print_sequent(out, program, terms, node, cited);
         if (node->assumed) fprintf(out, " %zu", node->assumption);
         else if (node->produced) {
@@ -3024,7 +4358,7 @@ static bool judgment_write_derivation(FILE *out, const TcJudgments *program, con
                 for (size_t p = 0; p < node->nparents; ++p) fprintf(out, " %zu", node->parents[p]);
                 fputc(')', out);
             }
-        } else {
+        } else if (!computed) {
             judgment_print_site(out, program, node, cited);
             fprintf(out, " (fresh %" PRIu32 " %" PRIu32 ") (parents", node->first_name, node->nfresh);
             for (size_t p = 0; p < node->nparents; ++p) fprintf(out, " %zu", node->parents[p]);
@@ -3117,14 +4451,15 @@ static tc_producer_answer judgment_proof_arguments(const tc_producer_request *re
     uint32_t count = source->parameter->parameters, captures = source->parameter->captures;
     uint32_t missing = count - captures;
     bool defined_here = source->parameter->body && !captures;
+    TcTerms *terms = source->proof.terms;
     ProofArguments *cursor = *state;
     if (!cursor) {
-        cursor = calloc(1, sizeof(*cursor));
+        cursor = judgment_room(terms, 1, sizeof(*cursor));
         if (!cursor) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
         *state = cursor;
-        cursor->names = calloc(request->ncontext ? request->ncontext : 1, sizeof(*cursor->names));
-        cursor->choice = calloc(missing ? missing : 1, sizeof(*cursor->choice));
-        cursor->arguments = calloc(count ? count : 1, sizeof(*cursor->arguments));
+        cursor->names = judgment_room(terms, request->ncontext, sizeof(*cursor->names));
+        cursor->choice = judgment_room(terms, missing, sizeof(*cursor->choice));
+        cursor->arguments = judgment_room(terms, count, sizeof(*cursor->arguments));
         if (!cursor->names || !cursor->choice || !cursor->arguments)
             return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
         for (size_t i = request->ncontext; i > 0; --i)
@@ -3148,9 +4483,10 @@ static tc_producer_answer judgment_proof_arguments(const tc_producer_request *re
             cursor->unresolved = true;
             continue;
         }
+        if (status == TC_DECIDED_NO_MEMORY) terms->failed = true;
         if (status != TC_DECIDED_ADMITTED)
             return (tc_producer_answer){.status = *work ? TC_PRODUCER_UNDECIDED : TC_PRODUCER_EXHAUSTED};
-        TcTerm citation = tc_integer(source->proof.terms, fact ? (int64_t)selected + 1 : 0);
+        TcTerm citation = tc_integer(terms, fact ? (int64_t)selected + 1 : 0);
         tr_term tuple = tr_app(context, tr_symbol(context, "arguments", count), cursor->arguments);
         tr_term output = tuple ? tr_app(context, tr_symbol(context, "arguments", 1), &tuple) : TR_NONE;
         if (!output || !citation) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
@@ -3197,7 +4533,7 @@ static tr_verdict judgment_replay_computation(const tc_call_evidence *node, size
     uint64_t remaining = *work;
     TcDecision formed = judgment_source_goal(source, arguments, &expected, &remaining);
     *work = (size_t)remaining;
-    if (formed != TC_DECIDED_ADMITTED) return judgment_formed(formed, remaining);
+    if (formed != TC_DECIDED_ADMITTED) return judgment_formed(terms, formed, remaining);
     uint32_t fields = tr_term_arity(context, node->output);
     if ((source->exact ? fields != 0 : fields != 1) ||
         strcmp(tr_symbol_name(context, tr_term_symbol(context, node->output)), "arguments")) return TR_REFUSED;
@@ -3231,8 +4567,7 @@ static tr_verdict judgment_replay_computation(const tc_call_evidence *node, size
             if (wrapped != (expected.places == TC_COMPATIBLE_PLACES) ||
                 !tc_form_head(terms, written, "prove") || tc_length(terms, written) != 6 ||
                 !tc_decode_endpoint_sorts(terms, tc_item(terms, written, 1), &from, &to) ||
-                !tc_same_sort(terms, from, expected.sort) || !tc_same_sort(terms, to, expected.target_sort) ||
-                tc_item(terms, written, 3) != separator) {
+                from != expected.sort || to != expected.target_sort || tc_item(terms, written, 3) != separator) {
                 status = TC_DECIDED_DECLINED;
             } else {
                 TcTerm left = tc_item(terms, written, 2), right = tc_item(terms, written, 4);
@@ -3267,8 +4602,7 @@ static tr_verdict judgment_replay_computation(const tc_call_evidence *node, size
         replay->computations[node - replay->receipt] = (JudgmentComputation){checked, opened.entry, opened.count};
     else free(opened.entry);
     *work = (size_t)remaining;
-    return status == TC_DECIDED_ADMITTED ? TR_ADMITTED : status == TC_DECIDED_DECLINED ? TR_REFUSED :
-           status == TC_DECIDED_INTERRUPTED && !remaining ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
+    return judgment_formed(terms, status, remaining);
 }
 
 static tr_verdict judgment_unconditional_edge(TcTerms *terms, const ProgramView *formation, TcTerm edge) {
@@ -3329,10 +4663,10 @@ static tr_verdict judgment_structural_computation(const TcJudgments *program, Tc
 static tr_verdict judgment_structural_body(const TcJudgments *program, TcTerms *terms,
                                            const ProgramView *formation, const tc_call_rule *rules,
                                            size_t nsites, const tc_call_evidence *body, size_t count,
-                                           bool checked_apartness) {
+                                           bool checked_apartness, bool same_store) {
     for (size_t i = 0; i < count; ++i) {
         const tc_call_evidence *node = &body[i];
-        if (node->assumed) continue;
+        if (node->assumed || node->rule == TC_CALL_COMPUTED) continue; /* a number has no names */
         if (node->rule >= nsites || rules[node->rule].judgment != node->judgment) return TR_REFUSED;
         if (node->produced) {
             tr_verdict computation = judgment_structural_computation(program, terms, formation, node);
@@ -3342,7 +4676,8 @@ static tr_verdict judgment_structural_body(const TcJudgments *program, TcTerms *
         const tc_call_rule *rule = &rules[node->rule];
         for (size_t j = 0; j < rule->ngoals; ++j) {
             const tc_call_goal *goal = &rule->goals[j];
-            if (goal->kind == TC_CALL_EQUATION ||
+            /* an atom that is read has no names, so in one store it is there at all values */
+            if (goal->kind == TC_CALL_EQUATION || (same_store && goal->kind == TC_CALL_READ) ||
                 (checked_apartness && goal->kind == TC_CALL_APART)) continue;
             if (goal->kind != TC_CALL_PREMISE) return TR_NO_VERDICT;
             for (size_t k = 0; k < goal->as.call.nscope; ++k)
@@ -3350,6 +4685,47 @@ static tr_verdict judgment_structural_body(const TcJudgments *program, TcTerms *
         }
     }
     return TR_ADMITTED;
+}
+
+/* Which premises of an inference the proof behind it uses in a larger context than its own. */
+static uint64_t judgment_deeper(const TcJudgments *program, const tc_call_rule *rules, size_t rule) {
+    const JudgmentLemma *lemma = judgment_line_at(program, rule);
+    if (!lemma) lemma = judgment_lemma_at(program, rules[rule].judgment);
+    return lemma ? lemma->deeper : 0;
+}
+
+/* The hypotheses that a checked proof uses below a premise with more assumptions, or with a name of its own: a name
+ * can be the value that makes something derivable. Also through a lemma that it cites there. Such a proof does not
+ * rest on an absence itself (judgment_structural_body). False without memory. */
+static bool judgment_uses_deeper(const TcJudgments *program, const tc_call_rule *rules, const tc_call_evidence *body,
+                                 size_t count, const tc_assumption *context, size_t ncontext, uint64_t *deeper) {
+    enum { UNUSED, HERE, DEEPER };
+    *deeper = 0;
+    unsigned char *used = tc_memory_zero(count, 1);
+    if (!used) return false;
+    used[count - 1] = HERE;
+    for (size_t i = count; i--;) {
+        const tc_call_evidence *node = &body[i];
+        if (node->assumed && used[i] == DEEPER) {
+            const tc_assumption *fact = &node->context[node->assumption - 1];
+            for (size_t k = 0, place = 0; k < ncontext; place += context[k++].family != JUDGMENT_BINDING)
+                if (fact->family == context[k].family && fact->judgment == context[k].judgment &&
+                    fact->input == context[k].input && fact->output == context[k].output) *deeper |= JUDGMENT_PLACE(place);
+        }
+        if (node->assumed || !used[i] || !node->nparents) continue;
+        uint64_t behind = judgment_deeper(program, rules, node->rule);
+        const tc_call_goal *goal = node->produced ? NULL : rules[node->rule].goals;
+        for (size_t p = 0; p < node->nparents; ++p, goal += goal != NULL) {
+            while (goal && goal->kind != TC_CALL_PREMISE) ++goal;
+            bool more = used[i] == DEEPER || (goal && (goal->as.call.nscope || goal->nopenings ||
+                                                       (behind & JUDGMENT_PLACE((size_t)(goal - rules[node->rule].goals)))));
+            unsigned char *parent = &used[node->parents[p] - 1];
+            if (more) *parent = DEEPER;
+            else if (!*parent) *parent = HERE;
+        }
+    }
+    free(used);
+    return true;
 }
 
 /* A proof under schematic parameters is a rule for every instantiation.
@@ -3361,33 +4737,109 @@ static bool judgment_schematic(const TcJudgments *program, const TcTerms *terms)
            tc_length(terms, tc_item(terms, program->assumptions, 0)) > 1;
 }
 
-static tr_term judgment_abstract_parameters(tr_ctx *context, tr_term value,
-                                             const tr_term *names, const tr_term *locals, uint32_t count) {
-    for (uint32_t i = count; i > 0 && value; --i) value = tc_abstract_of(context, names[i - 1], value);
-    return count && value ? tr_beta_reduce(context, value, locals, count) : value;
+/* The value with these locals in the places of the names. */
+static tr_term judgment_abstract_parameters(tr_ctx *context, TcTerms *terms, tr_term value,
+                                             const TcTerm *names, const tr_term *locals, uint32_t count) {
+    if (!count) return value;
+    TcTerm function = tc_binder_capture(terms, names, count, tr_value_written(context, value));
+    return function ? tr_beta_reduce(context, tr_term_of(context, function), locals, count) : TR_NONE;
+}
+
+/* The names of a line and what stands for them in its inference. */
+typedef struct {
+    TcTerm *names;
+    tr_term *places;
+    uint32_t count;
+} JudgmentPlaces;
+
+/* The premise for a hypothesis that is a sequent: its names are fresh from the
+ * place `*fresh` on, its hypotheses are assumed, and its conclusion is asked.
+ * `behind` counts from the greatest name of the line. */
+static bool judgment_sequent_goal(TcJudgments *program, TcTerms *terms, tr_term sequent, const JudgmentPlaces *line,
+                                  uint64_t behind, uint32_t **parents, uint32_t *fresh, tc_call_goal *goal) {
+    tr_ctx *context = program->context;
+    JudgmentSequent says;
+    if (!judgment_open_sequent(program, terms, sequent, behind, &says)) return false;
+    size_t assumed = says.count - 1;
+    uint32_t own = says.names, first = *fresh, all = line->count + own;
+    TcTerm *names = judgment_room(terms, all, sizeof(*names));
+    tr_term *places = judgment_room(terms, all, sizeof(*places));
+    uint32_t *openings = own ? judgment_room(terms, own, sizeof(*openings)) : NULL;
+    uint32_t *more = own ? tc_memory(*parents, (size_t)first + own, sizeof(*more)) : NULL;
+    tc_scope *scope = assumed ? judgment_room(terms, assumed, sizeof(*scope)) : NULL;
+    if (more) *parents = more;
+    bool ok = names && places && (!own || (openings && more && own <= UINT32_MAX - first)) && (!assumed || scope);
+    if (ok && line->count) {
+        memcpy(names, line->names, line->count * sizeof(*names));
+        memcpy(places, line->places, line->count * sizeof(*places));
+    }
+    for (uint32_t i = 0; ok && i < own; ++i) {
+        names[line->count + i] = tr_value_written(context, says.entries[i].input);
+        places[line->count + i] = tr_fresh(context, first + i);
+        openings[i] = first + i;
+        more[first + i] = i ? first + i : 0;
+        ok = names[line->count + i] && places[line->count + i];
+    }
+    for (size_t i = 0; ok && i <= assumed; ++i) {
+        tc_assumption entry = says.entries[i];
+        entry.input = judgment_abstract_parameters(context, terms, entry.input, names, places, all);
+        entry.output = judgment_abstract_parameters(context, terms, entry.output, names, places, all);
+        ok = entry.input && entry.output;
+        if (i < assumed) scope[i] = (tc_scope){.kind = TC_SCOPE_WITH, .with = entry};
+        else *goal = (tc_call_goal){.kind = TC_CALL_PREMISE, .openings = openings, .nopenings = own, .as.call = {
+            .judgment = entry.judgment, .input = entry.input, .output = entry.output, .scope = scope, .nscope = assumed}};
+    }
+    *fresh += own;
+    free(names);
+    free(places);
+    free(says.entries);
+    if (ok) return true;
+    free(openings);
+    free(scope);
+    *goal = (tc_call_goal){0};
+    return false;
+}
+
+/* A number greater than all names of a line. */
+static uint64_t judgment_line_names(const TcJudgments *program, const JudgmentLemma *line) {
+    uint64_t names = tr_term_names(program->context, line->conclusion.input);
+    uint64_t of = tr_term_names(program->context, line->conclusion.output);
+    if (names < of) names = of;
+    for (size_t i = 0; i < line->ncontext; ++i) {
+        of = tr_term_names(program->context, line->context[i].input);
+        if (names < of) names = of;
+        of = tr_term_names(program->context, line->context[i].output);
+        if (names < of) names = of;
+    }
+    return names;
 }
 
 static bool judgment_lemma_rule(TcJudgments *program, TcTerms *terms, JudgmentLemma *lemma,
                                 uint32_t mode, tc_call_rule *rule) {
     tr_ctx *context = program->context;
-    uint32_t count = lemma->parameters;
-    tr_term *names = calloc(count ? count : 1, sizeof(*names));
-    tr_term *locals = calloc(count ? count : 1, sizeof(*locals));
-    TcSortEntry *scope = calloc(count ? count : 1, sizeof(*scope));
+    uint32_t count = lemma->parameters, all = count + lemma->nouter, fresh = 0, *parents = NULL;
+    uint64_t behind = judgment_line_names(program, lemma);
+    TcTerm *names = judgment_room(terms, all, sizeof(*names));
+    tr_term *locals = judgment_room(terms, all, sizeof(*locals));
+    TcSortEntry *scope = judgment_room(terms, count, sizeof(*scope));
     bool assumed = lemma->parameter && !lemma->body;
     size_t premises = lemma->ncontext - count + assumed;
-    tc_call_goal *goals = premises ? calloc(premises, sizeof(*goals)) : NULL;
+    tc_call_goal *goals = premises ? judgment_room(terms, premises, sizeof(*goals)) : NULL;
     bool ok = names && locals && scope && (!premises || goals);
     uint32_t parameter = 0;
     for (size_t i = 0; ok && i < lemma->ncontext; ++i) {
         const tc_assumption *entry = &lemma->context[i];
         if (entry->family != JUDGMENT_BINDING) continue;
-        names[parameter] = entry->input;
+        names[parameter] = tr_value_written(context, entry->input);
         locals[parameter] = tr_local(context, parameter);
-        scope[parameter] = (TcSortEntry){tr_value_written(context, entry->input),
-                                        tr_value_written(context, entry->output)};
-        ok = locals[parameter] && scope[parameter].name && scope[parameter].sort;
+        scope[parameter] = (TcSortEntry){names[parameter], tr_value_written(context, entry->output)};
+        ok = locals[parameter] && names[parameter] && scope[parameter].sort;
         ++parameter;
+    }
+    for (uint32_t i = count; ok && i < all; ++i) {
+        names[i] = tr_value_written(context, lemma->outer[i - count]);
+        locals[i] = tr_local(context, i);
+        ok = names[i] && locals[i];
     }
     TcTerm result[] = {tc_symbol(terms, "result", 6), tc_symbol(terms, "Proof", 5)};
     if (ok) lemma->telescope = tc_close_telescope(terms, (TcOpenScope){scope, count}, tc_expression(terms, result, 2));
@@ -3403,27 +4855,40 @@ static bool judgment_lemma_rule(TcJudgments *program, TcTerms *terms, JudgmentLe
     for (size_t i = 0; ok && i < lemma->ncontext; ++i) {
         const tc_assumption *entry = &lemma->context[i];
         if (entry->family == JUDGMENT_BINDING) continue;
-        tr_term input = judgment_abstract_parameters(context, entry->input, names, locals, count);
-        tr_term output = judgment_abstract_parameters(context, entry->output, names, locals, count);
+        if (entry->judgment == JUDGMENT_SEQUENT) {
+            JudgmentPlaces line = {names, locals, all};
+            lemma->sequents = true;
+            ok = judgment_sequent_goal(program, terms, entry->input, &line, behind, &parents, &fresh, &goals[port++]);
+            continue;
+        }
+        tr_term input = judgment_abstract_parameters(context, terms, entry->input, names, locals, all);
+        tr_term output = judgment_abstract_parameters(context, terms, entry->output, names, locals, all);
         goals[port++] = (tc_call_goal){.kind = TC_CALL_PREMISE, .as.call = {
             .judgment = entry->judgment, .input = input, .output = output}};
         ok = input && output;
     }
     if (ok) {
         tr_term claim[] = {
-            judgment_abstract_parameters(context, lemma->conclusion.input, names, locals, count),
-            judgment_abstract_parameters(context, lemma->conclusion.output, names, locals, count),
+            judgment_abstract_parameters(context, terms, lemma->conclusion.input, names, locals, all),
+            judgment_abstract_parameters(context, terms, lemma->conclusion.output, names, locals, all),
         };
-        tr_term input = tr_app(context, tr_symbol(context, "arguments", count), locals);
-        tr_term output = claim[0] && claim[1] ? tr_app(context, tr_symbol(context, "arguments", 2), claim) : TR_NONE;
+        /* A lemma is called by its own judgment, whose answer is what it says.
+         * A line is an inference of the judgment that it says. */
+        bool line = mode == lemma->conclusion.mode;
+        tr_term input = line ? claim[0] : tr_app(context, tr_symbol(context, "arguments", count), locals);
+        tr_term output = line ? claim[1] : claim[0] && claim[1] ?
+            tr_app(context, tr_symbol(context, "arguments", 2), claim) : TR_NONE;
         ok = input && output;
-        if (ok) *rule = (tc_call_rule){.judgment = mode, .locals = count, .input = input, .output = output,
-                                     .goals = goals, .ngoals = premises};
+        if (ok) *rule = (tc_call_rule){.judgment = mode, .locals = all, .input = input, .output = output,
+                                     .goals = goals, .ngoals = premises, .fresh = fresh, .fresh_parents = parents};
     }
     free(scope);
     free(locals);
     free(names);
-    if (!ok) free(goals);
+    if (!ok) {
+        if (goals) judgment_goals_free(goals, premises);
+        free(parents);
+    }
     return ok;
 }
 
@@ -3438,7 +4903,7 @@ static bool judgment_record_instance(void *data, size_t at, size_t rule,
     (void)rule;
     if (!count) return true;
     JudgmentObservationRecord *record = data;
-    tr_term *copy = calloc(count, sizeof(*copy));
+    tr_term *copy = tc_memory(NULL, count, sizeof(*copy));
     if (!copy) return false;
     memcpy(copy, values, (size_t)count * sizeof(*values));
     record->instances[at] = copy;
@@ -3451,7 +4916,7 @@ static bool judgment_record_premise(void *data, const tc_premise_instance_view *
                                                        &record->capacity, sizeof(*premises));
     if (!premises) return false;
     record->premises = premises;
-    tc_assumption *withs = view->nwiths ? calloc(view->nwiths, sizeof(*withs)) : NULL;
+    tc_assumption *withs = view->nwiths ? tc_memory(NULL, view->nwiths, sizeof(*withs)) : NULL;
     if (view->nwiths && !withs) return false;
     if (withs) memcpy(withs, view->withs, view->nwiths * sizeof(*withs));
     tc_premise_instance_view saved = *view;
@@ -3478,20 +4943,82 @@ static void judgment_reading_free(JudgmentReading *reading) {
     free(reading->computations);
 }
 
+/* The line behind `incomplete` where no larger budget helps. */
+static void judgment_write_limit(FILE *out, tr_ctx *context, tr_verdict verdict) {
+    tr_reason limit = tc_memory_short() || tr_ctx_table(context)->failed ? TR_MEMORY : tr_ctx_limit(context);
+    if (verdict == TR_BUDGET_EXHAUSTED && limit != TR_BUDGET)
+        fprintf(out, "(limit %s)\n", limit == TR_NESTING ? "nesting" : limit == TR_MEMORY ? "memory" :
+                limit == TR_NUMBER ? "number" : "size");
+    tr_ctx_set_limit(context, TR_BUDGET);
+}
+
+/* What a value keeps when the names in its arguments get values: nothing, its operation, or also the place of each
+ * argument. A collection can lose the members that are its unit, and a set those that become equal, and a flattened
+ * collection with one member is this member. Any other one stays a collection. Its members keep their places in a
+ * vector that is not flattened. */
+typedef enum { JUDGMENT_KEEPS_NOTHING, JUDGMENT_KEEPS_HEAD, JUDGMENT_KEEPS_PLACES } JudgmentStability;
+
+static JudgmentStability judgment_stability(const ProgramView *syntax, TcTerm head) {
+    const TcCollectionLaw *law = tc_collection_law(syntax->collection, syntax->collections, head);
+    if (law && (law->unit || (law->flatten && law->kind == TC_SET))) return JUDGMENT_KEEPS_NOTHING;
+    if (law) return law->kind == TC_VECTOR && !law->flatten ? JUDGMENT_KEEPS_PLACES : JUDGMENT_KEEPS_HEAD;
+    return tc_constructor(syntax, head) ? JUDGMENT_KEEPS_PLACES : JUDGMENT_KEEPS_NOTHING;
+}
+
+/* What judgment_apart looks at: pairs of terms, and above them the parts of a term that judgment_fixed looks for. */
+typedef struct {
+    TcTerms *terms;
+    tr_ctx *context;
+    size_t *work;
+    uint32_t *stack;
+    size_t size, capacity;
+    TcTermMemo parameters; /* of a term: 2 if a parameter of a schematic statement is in it, otherwise 1 */
+} JudgmentWalk;
+
+static bool judgment_walk_to(JudgmentWalk *walk, TcTerm term) {
+    return judgment_keep(walk->terms, &walk->stack, &walk->size, &walk->capacity, term);
+}
+
+/* Whether a term is the same at all values of what a statement leaves open: the names of its context and the
+ * parameters of a schematic one. Each part is looked at once for all questions of a walk. */
+static tr_verdict judgment_fixed(JudgmentWalk *walk, TcTerm term) {
+    uint32_t names;
+    tr_term read = tr_term_of(walk->context, term);
+    if (!read || !tr_term_closed_scope(walk->context, read, &names) || names) return TR_REFUSED;
+    size_t bottom = walk->size;
+    if (!judgment_walk_to(walk, term)) return TR_NO_VERDICT;
+    while (walk->size > bottom) {
+        TcTerm part = walk->stack[walk->size - 1];
+        if (tc_memo_get(&walk->parameters, part)) { --walk->size; continue; }
+        if (!*walk->work) return TR_BUDGET_EXHAUSTED;
+        --*walk->work;
+        uint32_t found = tc_free_name(walk->terms, part) ? 2 : 1;
+        size_t before = walk->size;
+        for (uint32_t i = 0; found == 1 && i < tc_length(walk->terms, part); ++i) {
+            TcTerm item = tc_item(walk->terms, part, i);
+            uint32_t known = tc_memo_get(&walk->parameters, item);
+            if (known == 2) found = 2;
+            else if (!known && !judgment_walk_to(walk, item)) return TR_NO_VERDICT;
+        }
+        if (found == 1 && walk->size > before) continue;
+        walk->size = before;
+        if (!tc_memo_put(&walk->parameters, part, found)) { walk->terms->failed = true; return TR_NO_VERDICT; }
+    }
+    return tc_memo_get(&walk->parameters, term) == 1 ? TR_ADMITTED : TR_REFUSED;
+}
+
 /* Only a stable difference can discharge an inequality for all
- * substitutions. Descend through the same ordinary constructor or a
- * native binder. A free operand, an application or a collection can
- * change shape, so a difference there needs separate evidence. */
+ * substitutions: two terms that none can change, or two operations that
+ * stay. Descend where the arguments keep their places, and through a native
+ * binder. A difference elsewhere needs separate evidence. */
 static tr_verdict judgment_apart(void *data, tr_term left, tr_term right, size_t *work) {
     JudgmentSites *sites = data;
     TcTerms *terms = sites->formation.terms;
     const ProgramView *syntax = sites->formation.program;
-    tr_ctx *ctx = sites->program->context;
-    TcTerm x = tr_value_written(ctx, left);
-    TcTerm y = tr_value_written(ctx, right);
+    JudgmentWalk walk = {.terms = terms, .context = sites->program->context, .work = work};
+    TcTerm x = tr_value_written(walk.context, left);
+    TcTerm y = tr_value_written(walk.context, right);
     if (!x || !y) return TR_NO_VERDICT;
-    uint32_t *stack = NULL;
-    size_t size = 0, capacity = 0;
     tr_verdict status = TR_NO_VERDICT;
     for (;;) {
         if (!*work) { status = TR_BUDGET_EXHAUSTED; break; }
@@ -3500,169 +5027,417 @@ static tr_verdict judgment_apart(void *data, tr_term left, tr_term right, size_t
             uint32_t n = tc_length(terms, x), m = tc_length(terms, y);
             TcTerm a = n ? tc_item(terms, x, 0) : x;
             TcTerm b = m ? tc_item(terms, y, 0) : y;
-            bool objects = tc_constructor(syntax, a) && tc_constructor(syntax, b);
+            JudgmentStability first = judgment_stability(syntax, a), second = judgment_stability(syntax, b);
             bool bodies = n == 2 && m == 2 && tc_binder_tag(terms, x) == TC_BINDER_LAMBDA &&
                           tc_binder_tag(terms, y) == TC_BINDER_LAMBDA;
-            if (objects && a != b) { status = TR_ADMITTED; break; }
-            if (bodies || (objects && n == m && !tc_element_sort(terms, syntax, a))) {
+            bool places = a == b && n == m && first == JUDGMENT_KEEPS_PLACES;
+            if (a != b && first != JUDGMENT_KEEPS_NOTHING && second != JUDGMENT_KEEPS_NOTHING) {
+                status = TR_ADMITTED;
+                break;
+            }
+            if (!places) {
+                status = judgment_fixed(&walk, x);
+                if (status == TR_ADMITTED) status = judgment_fixed(&walk, y);
+                if (status != TR_REFUSED) break;
+                status = TR_NO_VERDICT;
+            }
+            if (places || bodies) {
                 for (uint32_t i = n; i > 1; --i) {
                     if (!*work) { status = TR_BUDGET_EXHAUSTED; goto done; }
                     --*work;
-                    if (!tc_push_u32(realloc, &stack, &size, &capacity, tc_item(terms, x, i - 1)) ||
-                        !tc_push_u32(realloc, &stack, &size, &capacity, tc_item(terms, y, i - 1)))
+                    if (!judgment_walk_to(&walk, tc_item(terms, x, i - 1)) ||
+                        !judgment_walk_to(&walk, tc_item(terms, y, i - 1)))
                         goto done;
                 }
             }
         }
-        if (!size) break;
-        y = stack[--size];
-        x = stack[--size];
+        if (!walk.size) break;
+        y = walk.stack[--walk.size];
+        x = walk.stack[--walk.size];
     }
 done:
-    free(stack);
+    free(walk.stack);
+    free(walk.parameters.slots);
     return status;
 }
 
-/* The caller and its proved premise may write different orders of a set
- * or bag. Form both questions in their common scope. The proof itself
- * must still use its own addresses, its declared rule and its parents. */
-static tr_verdict judgment_answers(void *data, tr_term request, const tc_call_evidence *reply, size_t *work) {
+static bool judgment_parameter_sorts(void *data, size_t rule, tr_term *sorts) {
     const JudgmentSites *sites = data;
+    const TcJudgments *program = sites->program;
     TcTerms *terms = sites->formation.terms;
-    const ProgramView *program = sites->formation.program;
-    tr_ctx *context = sites->program->context;
-    TcTerm given = tr_operand_written(context, request);
-    TcTerm issued = tr_operand_written(context, reply->input);
-    TcGoal asked, proved;
-    if (!given || !issued || !judgment_exact_goal(terms, given, &asked) ||
-        !judgment_exact_goal(terms, issued, &proved) || asked.step != proved.step ||
-        asked.path != proved.path || asked.places != proved.places ||
-        !tc_same_sort(terms, asked.sort, proved.sort) ||
-        !tc_same_sort(terms, asked.target_sort, proved.target_sort)) return TR_REFUSED;
-
-    uint64_t remaining = *work;
-    TcInferredScope opened = {0};
-    TcDecision status = judgment_goal_scope(terms, context, program, asked, reply->context,
-                                            reply->ncontext, &opened, &remaining);
-    if (status == TC_DECIDED_ADMITTED)
-        status = tc_goal_scope(terms, program, proved, &opened, &remaining);
-    TcOpenScope scope = {opened.entry, opened.count};
-    if (status == TC_DECIDED_ADMITTED) status = tc_form_goal(terms, program, &asked, scope, &remaining);
-    if (status == TC_DECIDED_ADMITTED) status = tc_form_goal(terms, program, &proved, scope, &remaining);
-    free(opened.entry);
-    *work = (size_t)remaining;
-    if (status != TC_DECIDED_ADMITTED) return judgment_formed(status, remaining);
-    return asked.source == proved.source && asked.target == proved.target ? TR_ADMITTED : TR_REFUSED;
+    uint32_t count = sites->rules[rule].parameters;
+    TcTerm type = judgment_parameter_telescope(program, rule, count), body;
+    TcBinder *binder = type ? tc_binder_new(terms) : NULL;
+    bool known = binder != NULL;
+    for (uint32_t i = 0; known && i < count; ++i) {
+        TcTerm sort;
+        known = tc_telescope_field(terms, type, &sort, &body);
+        if (known) type = tc_binder_substitute(binder, tc_item(terms, body, 1), tr_local(program->context, i));
+        known = known && type && (sorts[i] = tr_term_of(program->context, sort));
+    }
+    tc_binder_free(binder);
+    return known;
 }
 
-static bool judgment_same_sort(void *data, tr_term left, tr_term right) {
-    const JudgmentSites *sites = data;
-    TcTerms *terms = sites->formation.terms;
-    tr_ctx *context = sites->program->context;
-    TcTerm a = tr_value_written(context, left);
-    TcTerm b = tr_value_written(context, right);
-    return a && b && tc_same_sort(terms, a, b);
+static bool judgment_wants_first(void *data, uint32_t judgment) {
+    const TcJudgments *program = ((const JudgmentSites *)data)->program;
+    return judgment < program->nmodes && program->modes[judgment].first;
 }
+
+static bool judgment_only_cited(void *data, size_t rule) {
+    const JudgmentLemma *line = judgment_line_at(((const JudgmentSites *)data)->program, rule);
+    return line && line->only_cited;
+}
+
+static bool judgment_premise_deeper(void *data, size_t rule, size_t premise) {
+    const JudgmentSites *sites = data;
+    return judgment_deeper(sites->program, sites->rules, rule) & JUDGMENT_PLACE(premise);
+}
+
+static size_t judgment_allowance(void *data, size_t rule) {
+    const TcJudgments *program = ((const JudgmentSites *)data)->program;
+    return rule < program->nrules ? program->rule_info[rule].allowance : 0;
+}
+
+/* The statements of an inference, with a name in the place of each unknown and of each name that it opens. */
+typedef struct {
+    const TcTerms *terms;
+    TcClosed *closed;
+    TcClosedPlace place;
+    tc_assumption *stated;
+    size_t nstated;
+} JudgmentSchemes;
+
+static bool judgment_scheme(tr_ctx *context, JudgmentSchemes *s, tr_term scheme, tr_term *out) {
+    uint32_t missing, number = tc_closed_scheme(s->closed, scheme);
+    return number && tc_closed_fill(s->closed, number, &s->place, out, &missing) == TC_CLOSED_YES &&
+           (*out = tr_term_of(context, *out)) != TR_NONE;
+}
+
+/* Whether each input has a sort, and one that does not depend on an output. Otherwise a question can have its sorts
+ * so far as they are known, and an answer can show that its input was wrong. */
+static bool judgment_inputs_sorted(const TcTerms *terms, const JudgmentMode *mode) {
+    if (!mode->telescope) return mode->sorts || (!mode->inputs && !mode->outputs);
+    TcTerm type = mode->telescope, domain, abstraction;
+    for (uint32_t i = 0; tc_telescope_field(terms, type, &domain, &abstraction); ++i) {
+        uint32_t range, slots;
+        if (judgment_port_position(terms, mode, i) < mode->inputs) {
+            if (!tc_loose_indices(terms, domain, &range, &slots)) return false;
+            for (uint32_t k = 0; k < i && k < range; ++k) /* the field that is k binders further out */
+                if (slots >> k % 32 & 1 && judgment_port_position(terms, mode, i - 1 - k) >= mode->inputs) return false;
+        }
+        type = tc_item(terms, abstraction, 1);
+    }
+    return true;
+}
+
+/* A statement of a judgment, or the sort of an opened name. */
+static bool judgment_scheme_stated(const TcJudgments *program, JudgmentSchemes *s, tc_assumption statement) {
+    if (statement.family != JUDGMENT_BINDING &&
+        (statement.judgment >= program->nmodes || !judgment_inputs_sorted(s->terms, &program->modes[statement.judgment]))) return false;
+    tc_assumption *made = &s->stated[s->nstated++];
+    *made = statement;
+    return judgment_scheme(program->context, s, statement.input, &made->input) &&
+           (!statement.output || judgment_scheme(program->context, s, statement.output, &made->output));
+}
+
+/* Whether some premise gives a sort to the name that the inference opens at this place. */
+static bool judgment_opened_bound(const tr_ctx *context, const tc_call_rule *rule, uint32_t opened) {
+    for (size_t i = 0; i < rule->ngoals; ++i) {
+        const tc_call_goal *goal = &rule->goals[i];
+        if (goal->kind != TC_CALL_PREMISE && goal->kind != TC_CALL_ABSENT) continue;
+        for (size_t k = 0; k < goal->as.call.nscope; ++k) {
+            const tc_scope *scope = &goal->as.call.scope[k];
+            if (scope->kind == TC_SCOPE_WITH && scope->with.family == JUDGMENT_BINDING &&
+                tr_term_kind(context, scope->with.input) == TR_FRESH &&
+                tr_term_index(context, scope->with.input) == opened) return true;
+        }
+    }
+    return false;
+}
+
+static bool judgment_asked_goal(const tc_call_goal *goal) {
+    return goal->kind == TC_CALL_PREMISE || goal->kind == TC_CALL_ABSENT;
+}
+
+/* The conclusion, what the premises and the absences ask and assume, and what the premises expect. False if the inputs
+ * of a judgment are not sorted. */
+static bool judgment_scheme_statements(const TcJudgments *program, const tc_call_rule *rule, JudgmentSchemes *s) {
+    if (!judgment_scheme_stated(program, s, (tc_assumption){.judgment = rule->judgment, .input = rule->input, .output = rule->output}))
+        return false;
+    for (size_t i = 0; i < rule->ngoals; ++i) {
+        const tc_call_goal *goal = &rule->goals[i];
+        if (!judgment_asked_goal(goal)) continue;
+        for (size_t k = 0; k < goal->as.call.nscope; ++k) {
+            const tc_scope *scope = &goal->as.call.scope[k];
+            if (scope->kind == TC_SCOPE_WITH && !judgment_scheme_stated(program, s, scope->with)) return false;
+        }
+        tr_term answer = goal->kind == TC_CALL_PREMISE ? goal->as.call.output : TR_NONE;
+        if (!judgment_scheme_stated(program, s, (tc_assumption){.judgment = goal->as.call.judgment,
+                                                                .input = goal->as.call.input, .output = answer})) return false;
+    }
+    return true;
+}
+
+/* Whether this is a premise or an absence, in which the opened names stand for terms, or a condition that looks at the
+ * values and the assumptions and finds nothing. */
+static bool judgment_first_order_goal(const TcJudgments *program, const TcTerms *terms, const tc_call_goal *goal) {
+    if (!judgment_asked_goal(goal))
+        return goal->kind == TC_CALL_APART || goal->kind == TC_CALL_GUARD || goal->kind == TC_CALL_TERM_KIND ||
+               goal->kind == TC_CALL_EMPTY;
+    for (size_t k = 0; k < goal->as.call.nscope; ++k) {
+        const tc_scope *scope = &goal->as.call.scope[k];
+        if (scope->kind == TC_SCOPE_WITH && scope->with.family == JUDGMENT_BINDING &&
+            (tr_term_kind(program->context, scope->with.input) != TR_FRESH || !tc_sort_of_terms(terms, scope->with.output)))
+            return false;
+    }
+    return true;
+}
+
+/* Whether the unknowns of an inference have declared sorts and are terms or functions of terms, its goals are premises,
+ * absences and conditions, and all names that it opens have sorts of terms. */
+static bool judgment_first_order_inference(const TcJudgments *program, const TcTerms *terms, size_t rule) {
+    const tc_call_rule *text = &program->rules[rule];
+    TcTerm unknowns = program->rule_info[rule].telescope;
+    if (text->admission || text->producer || text->locals != text->parameters ||
+        (unknowns ? !tc_first_order_telescope(terms, unknowns) : text->locals != 0)) return false;
+    for (size_t i = 0; i < text->ngoals; ++i)
+        if (!judgment_first_order_goal(program, terms, &text->goals[i])) return false;
+    for (uint32_t i = 0; i < text->fresh; ++i)
+        if (!judgment_opened_bound(program->context, text, i)) return false;
+    return true;
+}
+
+/* Which inferences are of the class that the theorem of judgment_text_keeps_sorts is about. All others are checked at
+ * each step. It is decided here for all of them, when the program is read. */
+static void judgment_find_first_order(TcJudgments *program, const TcTerms *terms, const ProgramView *formation) {
+    bool all = tc_first_order_program(terms, formation);
+    for (size_t i = 0; all && i < program->nmodes; ++i) {
+        const JudgmentMode *mode = &program->modes[i];
+        for (uint32_t k = 1; all && mode->sorts && k < tc_length(terms, mode->sorts); ++k)
+            all = tc_first_order_sort(terms, tc_item(terms, mode->sorts, k));
+        all = all && (!mode->telescope || tc_first_order_telescope(terms, mode->telescope));
+    }
+    program->first_order = all;
+    for (size_t i = 0; i < program->nrules; ++i)
+        program->rule_info[i].sorts = all && judgment_first_order_inference(program, terms, i) ? SORTS_NOT_USED : SORTS_CHECKED;
+}
+
+/* Whether the text of an inference shows that it keeps the sorts. Its unknowns get names. With their declared sorts,
+ * the question, the answer, all that the premises assume, ask and expect, and all that is asked to be absent are
+ * checked as the parts of one step. If they are formed, the values that matching finds in formed terms have the sorts
+ * of their unknowns, and all terms made of them are formed: `derives_iff_checked_under`, with `absent_iff` for
+ * absences, in Mettapedia/GSLT/Compilation/Hosting/Premises/FormedInferences.lean.
+ * The theorem is about terms and functions of terms. Which programs, inferences and questions these are is decided by
+ * judgment_find_first_order and by `sorts_of_terms` of a context. A text and a number are constants there, and an
+ * empty vector and an element in front of a vector are operations for each of the constant sorts that a vector can
+ * name. Its conditions are met as follows:
+ *   declared, input, output, premises, asks   by the check here. A question is a term with a sort there, so the sorts
+ *             of its inputs cannot depend on outputs. The text of a program has no names, so those that the check
+ *             gives are different from all others.
+ *   moded     a frame has no mark any more when it needs an unknown in order to find a value, or when it does not
+ *             compare terms as they are written.
+ *   facts     an answer that no marked inference gives is checked when it is recorded.
+ *   regular   the declarations of a program are checked when they are read.
+ * For functions that take functions, and where a function sort can be the value of an unknown, the proof needs
+ * generation and substitution for the whole calculus of sorts, as they are known for pure type systems. */
+static bool judgment_text_keeps_sorts(JudgmentSites *sites, size_t rule) {
+    TcJudgments *program = sites->program;
+    JudgmentRuleInfo *info = &program->rule_info[rule];
+    info->sorts = SORTS_CHECKED;
+    const tc_call_rule *text = &program->rules[rule];
+    TcTerms *terms = sites->formation.terms;
+    size_t statements = 1;
+    for (size_t i = 0; i < text->ngoals; ++i)
+        if (judgment_asked_goal(&text->goals[i])) statements += text->goals[i].as.call.nscope + 1;
+    tr_term *names = judgment_room(terms, (size_t)text->locals + 1, sizeof *names);
+    JudgmentSchemes s = {.terms = terms, .closed = tc_closed_new(program->context), .stated = judgment_room(terms, statements, sizeof *s.stated)};
+    bool kept = names && s.closed && s.stated && text->locals < UINT32_MAX - text->fresh;
+    for (uint32_t i = 0; kept && i < text->locals; ++i)
+        kept = (names[i] = tr_name(program->context, text->fresh + i)) != 0;
+    s.place = (TcClosedPlace){.values = names, .opened = text->fresh, .depths = text->local_depths,
+                              .parents = text->fresh_parents};
+    if (kept && judgment_scheme_statements(program, text, &s)) {
+        TcFormationStep step = {.stated = s.stated, .nstated = s.nstated, .rule = rule,
+                                .values = names, .nvalues = info->telescope ? text->parameters : 0};
+        uint64_t work = 1u << 22;
+        kept = judgment_ask(sites, &step, &work) == TR_ADMITTED;
+        if (kept && !terms->failed && !tc_free_atoms_met(terms)) info->sorts = SORTS_KEPT;
+    }
+    tc_closed_free(s.closed);
+    free(s.stated);
+    free(names);
+    if (info->sorts != SORTS_KEPT && tc_memory_short()) info->sorts = SORTS_USED_ONCE;   /* not decided yet */
+    return info->sorts == SORTS_KEPT;
+}
+
+/* Whether the steps by this inference to answers for formed questions need no check. An operation without a declaration
+ * is never admitted, so for a marked inference nothing changes when a session declares more of them. An unknown with a
+ * declared sort takes no free atom that the outermost question does not have. This is no matter of sorts, and there are
+ * no marks once an atom has been met. */
+static bool judgment_keeps_sorts(void *data, size_t rule) {
+    JudgmentSites *sites = data;
+    const TcJudgments *program = sites->program;
+    if (rule >= program->nrules || !program->first_order || tc_free_atoms_met(sites->formation.terms)) return false;
+    JudgmentSorts *sorts = &program->rule_info[rule].sorts;
+    if (*sorts == SORTS_NOT_USED) { /* to look at its text costs more than to check one step */
+        *sorts = SORTS_USED_ONCE;
+        return false;
+    }
+    return *sorts == SORTS_KEPT || (*sorts == SORTS_USED_ONCE && judgment_text_keeps_sorts(sites, rule));
+}
+
+#include "tcalc_computed.inc"
 
 static TcInputViews judgment_views(JudgmentSites *sites) {
     TcJudgments *program = sites->program;
-    TcInputViews views = {.data = sites, .computation = (uint32_t)program->nmodes,
-                          .answers = judgment_answers, .same_sort = judgment_same_sort};
+    TcInputViews views = {.data = sites, .computation = (uint32_t)program->nmodes, .sorts = judgment_sorts,
+                          .parameter_sorts = judgment_parameter_sorts, .held = sites->set ? judgment_held : NULL,
+                          .step_by_step = sites->formation.how && sites->formation.how->shortcuts != TC_SHORTCUTS_TAKEN,
+                          .lines = program->nlines, .only_cited = judgment_only_cited,
+                          .deeper = judgment_premise_deeper};
     if (program->value_terms) {
+        views.value_of = judgment_value_of;
+        views.regroups = &program->open_collections;
+        views.written = program->written;
+        views.grouped = judgment_grouped;
         views.next = judgment_next_view;
         views.close = judgment_matches_close;
-        views.normalize = judgment_normalize;
+        views.alone = judgment_alone;
     }
-    if (judgment_schematic(program, sites->formation.terms))
+    if (program->every_instance || judgment_schematic(program, sites->formation.terms))
         views.apart = judgment_apart;
+    else if ((views.apart_at = sites->instances_at)) views.apart = judgment_apart;
+    if (program->check_formation) {
+        views.asks = judgment_asks;
+        views.asks_nothing = tc_expression(sites->formation.terms, NULL, 0);
+        if (views.asks_nothing && !views.step_by_step) views.keeps_sorts = judgment_keeps_sorts;
+    }
+    views.nothing = tr_const(program->context, "arguments");
+    if (program->first_answers) {
+        uint64_t again = sites->formation.how ? sites->formation.how->again : 0;
+        views.first = judgment_wants_first;
+        views.again = again < SIZE_MAX ? (size_t)again : SIZE_MAX;
+    }
+    if (program->allowances) views.allowance = judgment_allowance;
+    if (program->ncomputed) {
+        views.computed = judgment_computed;
+        views.computes = judgment_computes;
+    }
+    views.own_names = true;
+    if (!views.step_by_step) views.index = sites->index;
     return views;
 }
 
 /* Filter an unsupported rule instance before the answer table chooses
  * its representative. A later rule can prove the same output uniformly.
  * Typed replay checks the complete prefix with its supplied rule table. */
-static tr_verdict judgment_premise_allowed(const JudgmentSites *sites, const tc_call_evidence *node) {
-    if (!sites->rules || node->judgment == sites->program->nmodes ||
-        !judgment_schematic(sites->program, sites->formation.terms)) return TR_ADMITTED;
+static tr_verdict judgment_premise_allowed(const tc_call_evidence *node, size_t *work, const void *data) {
+    const JudgmentSites *sites = data;
+    (void)work;
+    if (node->judgment == sites->program->nmodes) return TR_ADMITTED;
     return judgment_structural_body(sites->program, sites->formation.terms, sites->formation.program,
-                                    sites->rules, sites->count, node, 1, true);
-}
-
-/* A child can discard all of its arguments in its conclusion. Check its
- * sequent before sharing that answer with callers, so a badly sorted
- * suggestion cannot occupy the place of a later well-sorted witness. */
-static tr_verdict judgment_answer_formed(const tc_call_evidence *node, size_t *work, const void *data) {
-    const JudgmentSites *sites = data;
-    tr_verdict allowed = judgment_premise_allowed(sites, node);
-    if (allowed != TR_ADMITTED) return allowed;
-    JudgmentFormation checking = {0};
-    uint64_t remaining = *work;
-    tr_verdict result = judgment_node_formation(sites->program, sites->formation.terms, sites->formation.program,
-                                                node, &checking, &remaining);
-    free(checking.names.entry);
-    *work = (size_t)remaining;
-    return result;
-}
-
-static tr_verdict judgment_history(const tc_call_evidence *history, size_t root, const uint32_t *visible,
-                                   size_t nvisible, size_t *work, const void *data, uint32_t *key) {
-    const JudgmentSites *sites = data;
-    if (!root) return TR_REFUSED;
-    tr_verdict allowed = judgment_premise_allowed(sites, &history[root - 1]);
-    if (allowed != TR_ADMITTED) return allowed;
-    uint64_t remaining = *work;
-    tr_verdict status = judgment_formation_under(sites->program, sites->formation.terms, sites->formation.program,
-                                                history, root, &remaining, visible, nvisible, key);
-    *work = (size_t)remaining;
-    return status;
+                                    sites->rules, sites->count, node, 1, true, false);
 }
 
 static tc_call_formation judgment_formation_checks(const JudgmentSites *sites) {
-    if (!sites->program->check_formation) return (tc_call_formation){0};
-    return (tc_call_formation){.data = sites, .formed = judgment_answer_formed,
-                              .requirements = judgment_history};
+    if (!sites->program->check_formation || !judgment_schematic(sites->program, sites->formation.terms))
+        return (tc_call_formation){0};
+    return (tc_call_formation){.data = sites, .formed = judgment_premise_allowed};
 }
 
+/* The proof of a lemma uses a sequent that it assumes at any values of its
+ * names, and there under more assumptions. So the step that is given for this
+ * sequent, with all that it rests on, has to hold at all values of its names,
+ * as a lemma does. Marks these steps, if there are any. */
+static bool judgment_mark_instances(const TcJudgments *program, TcTerms *terms, const tc_call_rule *rules,
+                                    const tc_call_evidence *proof, size_t count, bool **marked) {
+    bool *marks = NULL;
+    for (size_t i = program->nlines ? count : 0; i--;) {
+        const tc_call_evidence *node = &proof[i];
+        const JudgmentLemma *line = node->assumed ? NULL : judgment_line_at(program, node->rule);
+        const tc_call_rule *lemma = line && line->only_cited && line->sequents ? &rules[node->rule] : NULL;
+        bool whole = marks && marks[i];
+        if (!whole && !lemma) continue;
+        if (!marks && !(marks = judgment_room(terms, count, sizeof(*marks)))) return false;
+        for (size_t p = 0; p < node->nparents; ++p) {
+            const tc_call_goal *goal = lemma && p < lemma->ngoals ? &lemma->goals[p] : NULL;
+            if (node->parents[p] && node->parents[p] <= i && (whole || (goal && goal->as.call.nscope)))
+                marks[node->parents[p] - 1] = true;
+        }
+    }
+    *marked = marks;
+    return true;
+}
+
+/* The question is that of the values that the search has chosen, or zero. The proof can use the inferences that `over`
+ * has at this moment. */
 static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                       const tr_state *frame, const tc_call_rule *rules, size_t nsites,
-                                       const tc_call_evidence *proof, size_t count, const tc_assumption *scope,
-                                       size_t nscope, uint64_t *budget, JudgmentReading *reading) {
+                                       const TcInterpretation *how, TcTerm question, const tr_state *frame,
+                                       const JudgmentSites *over, const tc_call_evidence *proof, tc_contexts *table,
+                                       const tc_context *const *contexts, TcNumberSet *const *names, size_t count,
+                                       const tc_assumption *scope, size_t nscope, uint64_t *budget,
+                                       JudgmentReading *reading) {
     tc_replay_observer observer = {0};
     if (reading) {
         reading->count = count;
-        reading->observations.instances = calloc(count, sizeof(*reading->observations.instances));
-        if (program->computations) reading->computations = calloc(count, sizeof(*reading->computations));
+        reading->observations.instances = judgment_room(terms, count, sizeof(*reading->observations.instances));
+        if (program->computations) reading->computations = judgment_room(terms, count, sizeof(*reading->computations));
         if (!reading->observations.instances || (program->computations && !reading->computations)) return TR_NO_VERDICT;
         observer = (tc_replay_observer){.observe = judgment_record_instance, .data = &reading->observations,
             .premise = program->premise_scopes ? judgment_record_premise : NULL};
     }
-    JudgmentSites sites = {.program = program, .formation = {terms, formation, NULL}};
-    observer.formation = judgment_formation_checks(&sites);
+    const tc_call_rule *rules = over->rules;
+    size_t nsites = over->count;
+    JudgmentSites sites = {.rules = rules, .count = nsites, .index = over->index, .program = program,
+                           .formation = {terms, formation, how}, .question = question};
     JudgmentReplay replay = {rules, program->context, proof, reading ? reading->computations : NULL,
                               program->computation_citations, program->computation_occurrences,
                               program->computation_selections, program->computation_constructors};
     size_t work = (size_t)*budget;
-    tr_verdict status = tc_replay_with_views(frame, rules, nsites, proof, count, scope, nscope,
+    tr_verdict status = TR_ADMITTED;
+    bool *marked = NULL;
+    if (!program->every_instance && !judgment_mark_instances(program, terms, rules, proof, count, &marked)) return TR_NO_VERDICT;
+    for (size_t i = 0; marked && status == TR_ADMITTED && i < count; ++i)
+        if (marked[i]) status = judgment_structural_body(program, terms, formation, rules, nsites, &proof[i], 1, true, true);
+    sites.instances_at = marked;
+    if (status == TR_ADMITTED)
+        status = tc_replay_with_views(frame, rules, nsites, proof, table, contexts, names, count, scope, nscope,
                           tc_set_providers, tc_set_nproviders, judgment_replay_computation,
-                          &replay, &work, &observer, judgment_views(&sites));
+                          &replay, &work, &observer, judgment_views(&sites), true);
+    free(marked);
     *budget = work;
+    judgment_asking_free(&sites.asking);
     if (status == TR_ADMITTED && count > 1 && judgment_schematic(program, terms))
-        status = judgment_structural_body(program, terms, formation, rules, nsites, proof, count - 1, true);
-    return status == TR_ADMITTED ? judgment_derivation_formation(program, terms, formation, proof, count, budget) : status;
+        status = judgment_structural_body(program, terms, formation, rules, nsites, proof, count - 1, true, false);
+    return status;
 }
 
+static TcTerm judgment_free_context(TcJudgments *program, TcTerms *terms, tr_term input, tr_term output,
+                                     const tc_assumption *context, size_t count);
+
 static tr_verdict judgment_prepare_lemmas(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                          tc_call_rule *sites, size_t *nsites, uint64_t budget,
+                                          const TcInterpretation *how, JudgmentSites *over, uint64_t budget,
                                           JudgmentReading *definitions, FILE *out) {
+    tc_call_rule *rules = over->owned_rules;
     tr_state *frame = tr_state_new(program->context);
     if (!frame) return TR_NO_VERDICT;
+    tc_memory_reserve();   /* an earlier operation can have used it up */
     tr_verdict outcome = TR_ADMITTED;
     for (size_t i = 0; i < program->nlemmas; ++i) {
         JudgmentLemma *lemma = &program->lemmas[i];
         const char *declaration = lemma->parameter ? "parameter" : "lemma";
-        tr_verdict structural = judgment_structural_body(program, terms, formation, sites, *nsites,
-                                                          lemma->body, lemma->count, false);
-        if (structural != TR_ADMITTED) {
+        /* Its body can use the free names of its own sequent. The sequent
+         * would not say that the lemma needs another one. */
+        ProgramView own = *formation;
+        own.question_input = judgment_free_context(program, terms, lemma->conclusion.input, lemma->conclusion.output,
+                                                   lemma->context, lemma->ncontext);
+        own.question_output = 0;
+        own.reading_witness = true;
+        if (!own.question_input) { outcome = TR_NO_VERDICT; break; }
+        tr_verdict structural = judgment_structural_body(program, terms, &own, rules, over->count,
+                                                          lemma->body, lemma->count, false, false);
+        if (structural != TR_ADMITTED && !terms->failed) {
             if (out) fprintf(out, "(%s %s %s)\n", declaration, lemma->name,
                              structural == TR_NO_VERDICT ? "needs-obligations" : "invalid");
             outcome = structural;
@@ -3671,27 +5446,39 @@ static tr_verdict judgment_prepare_lemmas(TcJudgments *program, TcTerms *terms, 
         tr_verdict verdict = TR_REFUSED;
         if (judgment_open_context(program->context, lemma->context, lemma->ncontext, 0)) {
             if (lemma->body) {
-                verdict = judgment_replay_typed(program, terms, formation, frame, sites, *nsites, lemma->body,
-                            lemma->count, lemma->context, lemma->ncontext, &budget, definitions ? &definitions[i] : NULL);
+                verdict = judgment_replay_typed(program, terms, &own, how, 0, frame, over, lemma->body,
+                            program->contexts, lemma->body_contexts, NULL, lemma->count, lemma->context, lemma->ncontext,
+                            &budget, definitions ? &definitions[i] : NULL);
             } else {
                 JudgmentContext context = {program->context, lemma->context, lemma->ncontext};
-                tc_call_evidence claim = {.judgment = lemma->conclusion.mode, .input = lemma->conclusion.input,
-                    .output = lemma->conclusion.output, .context = lemma->context, .ncontext = lemma->ncontext};
+                tc_assumption claim = {.judgment = lemma->conclusion.mode, .input = lemma->conclusion.input,
+                                       .output = lemma->conclusion.output};
+                JudgmentSites assumed = {.program = program, .formation = {terms, &own, NULL}};
                 if (tr_term_visit_names(program->context, claim.input, 0, judgment_declared_name, &context) &&
                     tr_term_visit_names(program->context, claim.output, 0, judgment_declared_name, &context))
-                    verdict = judgment_derivation_formation(program, terms, formation, &claim, 1, &budget);
+                    verdict = judgment_sequent_formed(&assumed, lemma->context, lemma->ncontext, &claim, &budget);
+                judgment_asking_free(&assumed.asking);
             }
         }
+        /* whatever was found: the table lacks a term, or a step has found no memory */
+        if (terms->failed || (verdict != TR_ADMITTED && tc_memory_short())) verdict = TR_BUDGET_EXHAUSTED;
         if (verdict == TR_ADMITTED) {
-            if (judgment_lemma_rule(program, terms, lemma, (uint32_t)(program->nmodes + 1 + i), &sites[*nsites])) {
-                ++*nsites;
+            /* The proof of a parameter that has none here can use its hypotheses anywhere. */
+            lemma->deeper = UINT64_MAX;
+            if ((!lemma->body || judgment_uses_deeper(program, rules, lemma->body, lemma->count, lemma->context,
+                                                      lemma->ncontext, &lemma->deeper)) &&
+                judgment_lemma_rule(program, terms, lemma, (uint32_t)(program->nmodes + 1 + i), &rules[over->count])) {
+                ++over->count;
                 if (out) fprintf(out, "(%s %s %s)\n", declaration, lemma->name, lemma->body ? "checked" : "assumed");
                 continue;
             }
-            verdict = TR_NO_VERDICT;
+            verdict = tc_memory_short() || terms->failed ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
         }
         const char *value = verdict == TR_REFUSED ? "invalid" : verdict == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
-        if (out) fprintf(out, "(%s %s %s)\n", declaration, lemma->name, value);
+        if (out) {
+            fprintf(out, "(%s %s %s)\n", declaration, lemma->name, value);
+            judgment_write_limit(out, program->context, verdict);
+        }
         outcome = verdict;
         break;
     }
@@ -3853,7 +5640,7 @@ static TcTerm judgment_free_context(TcJudgments *program, TcTerms *terms, tr_ter
     if (count > (UINT32_MAX - 3) / 2) return 0;
     TcTerm small[8];
     size_t capacity = 2 * count + 3;
-    TcTerm *values = capacity <= 8 ? small : calloc(capacity, sizeof(*values));
+    TcTerm *values = capacity <= 8 ? small : judgment_room(terms, capacity, sizeof(*values));
     if (!values) return 0;
     uint32_t length = 0;
     if (judgment_listing(program, (uint32_t)program->nmodes, input)) {
@@ -3878,10 +5665,31 @@ static TcTerm judgment_free_context(TcJudgments *program, TcTerms *terms, tr_ter
     return result;
 }
 
+/* Whether two terms of a judgment have the same value. */
+static tr_verdict judgment_agree(TcJudgments *program, tr_term a, tr_term b, uint64_t *budget) {
+    if (a == b) return TR_ADMITTED;
+    tr_verdict status = judgment_term_value(program, &a, budget);
+    if (status == TR_ADMITTED) status = judgment_term_value(program, &b, budget);
+    return status != TR_ADMITTED ? status : a == b ? TR_ADMITTED : TR_REFUSED;
+}
+
+/* The question of a proof with its endpoints formed. They then have no reduced
+ * application, and their collections are in order. */
+static tr_verdict judgment_formed_question(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
+                                           tr_term *input, uint64_t *budget) {
+    TcTerm arguments = tr_operand_written(program->context, *input);
+    TcGoal goal;
+    if (!arguments || !judgment_exact_goal(terms, arguments, &goal)) return TR_REFUSED;
+    TcDecision formed = tc_form_goal(terms, formation, &goal, (TcOpenScope){0}, budget);
+    if (formed != TC_DECIDED_ADMITTED) return judgment_formed(terms, formed, *budget);
+    *input = judgment_arguments_of_goal(terms, program->context, goal);
+    return *input ? TR_ADMITTED : TR_NO_VERDICT;
+}
+
 static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView *formation,
-                            const tc_call_rule *rules, size_t nsites, const TcJudgmentStore *host,
-                            JudgmentEntry *entry, uint64_t budget, const JudgmentReading *definitions, FILE *out) {
-    uint64_t initial = budget;
+                            const JudgmentSites *over, const TcJudgmentStore *host, JudgmentEntry *entry,
+                            const TcInterpretation *how, const JudgmentReading *definitions, FILE *out) {
+    uint64_t initial = how->budget, budget = initial;
     tr_verdict status = TR_REFUSED;
     bool stale = false;
     JudgmentReading reading = {0};
@@ -3889,32 +5697,23 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
     const tc_call_evidence *root = &program->receipt[program->nreceipt - 1];
     const JudgmentMode *mode = judgment_interface(program, root->judgment);
     const JudgmentConclusion *expected = &program->expected_root;
-    bool matches = !expected->input || root->judgment == expected->mode;
-    tr_term input = root->input, output = root->output;
-    if (expected->input && matches && root->judgment < program->nmodes && program->value_terms) {
-        JudgmentSites sites = {.program = program};
-        size_t work = (size_t)budget;
-        tr_verdict result = TR_ADMITTED;
-        if (input != expected->input) result = judgment_normalize(&sites, &input, &work);
-        if (result == TR_ADMITTED && output != expected->output)
-            result = judgment_normalize(&sites, &output, &work);
-        budget = work;
-        matches = result == TR_ADMITTED;
-        if (!matches) status = result;
+    bool matches = !expected->input;
+    if (!matches && root->judgment == expected->mode) {
+        tr_verdict agree = judgment_agree(program, root->output, expected->output, &budget);
+        if (agree == TR_ADMITTED) agree = judgment_agree(program, root->input, expected->input, &budget);
+        matches = agree == TR_ADMITTED;
+        if (!matches) status = agree;
     }
-    matches = matches && (!expected->input || output == expected->output);
-    if (expected->input && matches && input != expected->input) {
-        matches = false;
+    if (!matches && status == TR_REFUSED && root->judgment == expected->mode && root->output == expected->output) {
         /* A computed proof answers the formed question. Its endpoints
          * can have reduced applications that were present in the request.
          * The rule, scope, direction and data ports remain exact. */
         if (program->proof_question && root->judgment == program->nmodes) {
-            JudgmentSites sites = {.program = program, .formation = {terms, formation, NULL}};
-            size_t work = (size_t)budget;
-            tr_verdict result = judgment_answers(&sites, expected->input, root, &work);
-            budget = work;
-            matches = result == TR_ADMITTED;
-            if (!matches) status = result;
+            tr_term asked = expected->input, proved = root->input;
+            tr_verdict formed = judgment_formed_question(program, terms, formation, &asked, &budget);
+            if (formed == TR_ADMITTED) formed = judgment_formed_question(program, terms, formation, &proved, &budget);
+            matches = formed == TR_ADMITTED && asked == proved;
+            if (formed != TR_ADMITTED) status = formed;
         }
     }
     if (program->unavailable_point) status = TR_NO_VERDICT;
@@ -3924,7 +5723,7 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
         formation->question_output = 0;
         formation->reading_witness = true;
         if (!formation->question_input ||
-            !judgment_entry(program, store, host, entry)) status = TR_NO_VERDICT;
+            !judgment_state(program, store, host, over->set != NULL, entry)) status = TR_NO_VERDICT;
         else {
             if (program->open_receipt)
                 status = judgment_open_context(program->context, program->receipt_context, program->nreceipt_context,
@@ -3932,8 +5731,9 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
             else if (root->judgment == program->nmodes) status = TR_ADMITTED; /* typed replay checks both endpoints */
             else status = judgment_formation(program, terms, formation, mode, root->input, root->output, NULL, &budget);
             if (status == TR_ADMITTED)
-                status = judgment_replay_typed(program, terms, formation, entry->frame, rules, nsites,
-                            program->receipt, program->nreceipt, program->receipt_context, program->nreceipt_context,
+                status = judgment_replay_typed(program, terms, formation, how, 0, entry->frame, over,
+                            program->receipt, program->contexts, program->receipt_contexts, NULL, program->nreceipt,
+                            program->receipt_context, program->nreceipt_context,
                             &budget, program->instances ? &reading : NULL);
             stale = host && host->revision && host->revision(host->ops.store) != entry->revision;
         }
@@ -3985,6 +5785,7 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
         }
     }
     fputs(")\n", out);
+    judgment_write_limit(out, program->context, stale ? TR_NO_VERDICT : status);
     if (!stale && status == TR_ADMITTED && program->instances) {
         judgment_print_reading(out, program, terms, program->receipt, &reading, '\n', cited);
         if (program->definitions) {
@@ -4007,38 +5808,22 @@ static void judgment_free_readings(JudgmentReading *readings, size_t count) {
     free(readings);
 }
 
-/* A result can hide its parameters. Check every assigned field in its
- * own sort before sharing the answer, and again on independent replay. */
+/* The parameters of an inference by themselves. A search and a replay with
+ * the view `judgment_asks` check them with the rest of the step. */
 static tr_verdict judgment_parameters_formed(const void *data, size_t rule,
                                               const tc_assumption *context, size_t ncontext,
                                               const tr_term *values, uint32_t count, size_t *work) {
     const JudgmentSites *sites = data;
-    TcJudgments *program = sites->program;
-    TcTerms *terms = sites->formation.terms;
-    ProgramView local = *sites->formation.program;
-    if (sites->question) {
-        local.question_input = sites->question;
-        local.question_output = 0;
-        local.reading_witness = true;
-    }
-    const ProgramView *formation = &local;
-    if (rule >= program->nrules || count != program->rules[rule].parameters) return TR_REFUSED;
-    TcTerm type = program->rule_info[rule].telescope;
-    TcTerm *fields = calloc(count, sizeof(*fields));
-    if (!fields) return TR_NO_VERDICT;
     TcInferredScope scope = {0};
     uint64_t remaining = *work;
-    TcDecision status = judgment_bindings(terms, program->context, formation, context, ncontext, &scope, &remaining);
-    for (uint32_t i = 0; i < count && status == TC_DECIDED_ADMITTED; ++i) {
-        fields[i] = tr_value_written(program->context, values[i]);
-        if (!fields[i]) status = TC_DECIDED_INTERRUPTED;
-    }
-    if (status == TC_DECIDED_ADMITTED)
-        status = tc_telescope_formed(terms, formation, type, fields, count, &scope, &remaining);
+    TcDecision status = judgment_bindings(sites->formation.terms, sites->program->context, sites->formation.program,
+                                          context, ncontext, &scope, &remaining);
+    tr_verdict result = status == TC_DECIDED_ADMITTED ?
+        judgment_values_formed(sites, rule, values, count, &scope, &remaining) :
+        judgment_formed(sites->formation.terms, status, remaining);
     free(scope.entry);
-    free(fields);
     *work = (size_t)remaining;
-    return judgment_formed(status, remaining);
+    return result;
 }
 
 /* A ground question fixes the answer being sought. Infinite streams
@@ -4060,12 +5845,12 @@ static tr_verdict judgment_domain(void *data, size_t rule, const tr_state *world
     *sort = 0;
     if (tr_state_has_theory(world) || tr_state_rational(world) || tr_state_eta(world) ||
         tr_state_pair_eta(world) || tr_state_bubble_count(world)) return TR_ADMITTED;
-    if (rule >= program->nrules || before >= program->rules[rule].parameters) return TR_NO_VERDICT;
-    TcTerm type = program->rule_info[rule].telescope;
+    if (rule >= sites->count || before >= sites->rules[rule].parameters) return TR_NO_VERDICT;
+    TcTerm type = judgment_parameter_telescope(program, rule, sites->rules[rule].parameters);
     if (!type) return TR_ADMITTED;
     if (*work < before) return TR_BUDGET_EXHAUSTED;
     TcTerm small[16];
-    TcTerm *prefix = before <= 16 ? small : calloc(before, sizeof(*prefix));
+    TcTerm *prefix = before <= 16 ? small : judgment_room(terms, before, sizeof(*prefix));
     if (!prefix) return TR_NO_VERDICT;
     tr_verdict result = TR_ADMITTED;
     for (uint32_t i = 0; i < before; ++i) {
@@ -4083,7 +5868,7 @@ static tr_verdict judgment_domain(void *data, size_t rule, const tr_state *world
         uint64_t remaining = *work;
         TcDecision status = tc_telescope_domain(terms, type, prefix, before, sort, &remaining);
         *work = (size_t)remaining;
-        result = status == TC_DECIDED_DECLINED ? TR_NO_VERDICT : judgment_formed(status, remaining);
+        result = status == TC_DECIDED_DECLINED ? TR_NO_VERDICT : judgment_formed(terms, status, remaining);
     }
     if (prefix != small) free(prefix);
     return result;
@@ -4106,10 +5891,34 @@ static tr_verdict judgment_candidate(void *data, size_t index, TcTerm sort, bool
     TcDecision status = tc_term_at(sites->formation.terms, &local, &sites->proposals,
                                    index - 1, sort, contextual, &value, &remaining);
     *work = (size_t)remaining;
-    if (status == TC_DECIDED_DECLINED) return TR_REFUSED;
-    if (status != TC_DECIDED_ADMITTED) return remaining ? TR_NO_VERDICT : TR_BUDGET_EXHAUSTED;
-    *closed = tr_term_of(context, value);
-    return *closed ? TR_ADMITTED : TR_NO_VERDICT;
+    if (status != TC_DECIDED_ADMITTED) return judgment_formed(sites->formation.terms, status, remaining);
+    /* The grammar writes a set in every order of its members. Only its value
+     * is an argument, which has a place of its own. */
+    tr_term written = tr_term_of(context, value);
+    *closed = written;
+    tr_verdict found = written ? judgment_value_of(sites, closed, work) : TR_NO_VERDICT;
+    return found == TR_ADMITTED && *closed != written ? TR_REFUSED : found;
+}
+
+/* The question whose free atoms the values can use that the search chooses.
+ * Zero for a search that chooses none. */
+static bool judgment_chosen_atoms(TcJudgments *program, TcTerms *terms, JudgmentQuery query, TcTerm *question) {
+    *question = 0;
+    if (!query.candidates && !judgment_enumerates(program, query)) return true;
+    *question = judgment_free_context(program, terms, query.input, query.expected, query.context, query.ncontext);
+    return *question != 0;
+}
+
+/* Whether the answers are derivations of a ranked family. */
+static bool judgment_ranked(const TcJudgments *program, const JudgmentQuery *query) {
+    return query->rank || (program->listing.source && tc_observe_proofs(program->listing.observation));
+}
+
+/* The search has checked each step of its derivations. One of a ranked
+ * family joins steps of several, and one with parameters has to hold for
+ * all their values: these two are checked as a whole. */
+static bool judgment_checked_whole(const TcJudgments *program, const TcTerms *terms, const JudgmentQuery *query) {
+    return judgment_ranked(program, query) || judgment_schematic(program, terms);
 }
 
 static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sites, JudgmentQuery query,
@@ -4117,12 +5926,7 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
                                               const tc_call_provider *providers, size_t nproviders,
                                               bool (*current)(void *)) {
     bool generate = judgment_enumerates(sites->program, query);
-    sites->question = 0;
-    if (generate || query.candidates) {
-        sites->question = judgment_free_context(sites->program, sites->formation.terms, query.input,
-                                                query.expected, query.context, query.ncontext);
-        if (!sites->question) return NULL;
-    }
+    if (!judgment_chosen_atoms(sites->program, sites->formation.terms, query, &sites->question)) return NULL;
     /* A proof of each endpoint and all proofs of each endpoint are
      * different observations. The table already keeps a checked witness
      * per answer, including answers reached on different resumptions. */
@@ -4135,9 +5939,17 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
      * prefix and checking it, so even an infinite producer can return
      * checked edges. Replay receives all unspent work as well. */
     if (sites->program->listing.source) budget -= budget / 2;
-    tc_query_cursor *cursor = tc_query_open_under(frame, sites->rules, sites->count, query.mode,
-        query.input, query.context, query.ncontext, budget, reader, providers, nproviders, current, offered);
-    tc_query_input_views(cursor, judgment_views(sites));
+    TcInputViews views = judgment_views(sites);
+    views.own_names = query.own_names;
+    views.only_answers = query.only_answers && !judgment_checked_whole(sites->program, sites->formation.terms, &query);
+    views.by_inferences = judgment_beyond_numbers(sites, query.mode, query.expected);
+    if (query.rank || tc_observe_proofs(sites->program->listing.observation)) {
+        /* Each derivation counts, also of the questions inside. */
+        views.nothing = TR_NONE;
+        views.first = NULL;
+    }
+    tc_query_cursor *cursor = tc_query_open_views(frame, sites->rules, sites->count, query.mode,
+        query.input, query.context, query.ncontext, budget, reader, providers, nproviders, current, offered, views);
     if (generate && cursor) {
         /* Each query has its own support, even when the rules and
          * their judgment index are reused by the next query. */
@@ -4145,14 +5957,16 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
         sites->proposals = NULL;
         TcArgumentStream source = {.domain = judgment_domain, .at = judgment_candidate};
         tc_query_enumerate_arguments(cursor, query.expected, source, sites);
-    }
+    } else if (!offered.derivations) tc_query_expect(cursor, query.expected);
     return cursor;
 }
 
 static void judgment_sites_close(JudgmentSites *sites) {
+    judgment_asking_free(&sites->asking);
     tc_term_supply_free(sites->proposals);
     for (size_t i = sites->first_owned_goals; i < sites->count; ++i)
         free((void *)sites->owned_rules[i].goals);
+    tc_inference_index_free(sites->index);
     free(sites->calls);
     free(sites->sources);
     free(sites->owned_rules);
@@ -4199,7 +6013,12 @@ static bool judgment_sites_open(TcJudgments *program, JudgmentProof proof_view, 
     }
     *result = (JudgmentSites){.rules = sites ? sites : program->rules, .count = nsites,
                                .first_owned_goals = nsites, .owned_rules = sites, .sources = sources,
+                               .index = tc_inference_index_new(),
                                .declarations = TR_ADMITTED, .program = program, .formation = proof_view};
+    if (!result->index) {
+        judgment_sites_close(result);
+        return false;
+    }
     if (nobservations) {
         size_t ncalls = 0;
         if (!relation_dependencies(program, &proof_view, &result->calls, &ncalls)) {
@@ -4213,8 +6032,8 @@ static bool judgment_sites_open(TcJudgments *program, JudgmentProof proof_view, 
         }
     }
     if (program->nlemmas)
-        result->declarations = judgment_prepare_lemmas(program, terms, proof_view.program, sites,
-                                                        &result->count, budget, definitions, out);
+        result->declarations = judgment_prepare_lemmas(program, terms, proof_view.program, proof_view.how, result,
+                                                        budget, definitions, out);
     if (result->declarations == TR_ADMITTED && nparameters &&
         !judgment_prepare_parameter_calls(program, proof_view, sites, &result->count, sources + nobservations)) {
         judgment_sites_close(result);
@@ -4230,7 +6049,7 @@ static tr_verdict judgment_check_input(TcJudgments *program, TcTerms *terms, con
         TcInferredScope opened = {0};
         TcDecision status = tc_goal_scope(terms, formation, program->listing, &opened, remaining);
         free(opened.entry);
-        return judgment_formed(status, *remaining);
+        return judgment_formed(terms, status, *remaining);
     }
     if (!query.open && query.mode < program->nmodes)
         return judgment_formation(program, terms, formation, &program->modes[query.mode], query.input,
@@ -4240,29 +6059,23 @@ static tr_verdict judgment_check_input(TcJudgments *program, TcTerms *terms, con
         !tr_term_visit_names(program->context, query.input, 0, judgment_declared_name, &context) ||
         !tr_term_visit_names(program->context, query.expected, 0, judgment_declared_name, &context))
         return TR_REFUSED;
-    tc_call_evidence node = {.judgment = query.mode, .input = query.input, .output = query.expected,
-                             .context = query.context, .ncontext = query.ncontext};
-    JudgmentFormation checking = {0};
-    tr_verdict status;
-    if (query.mode == JUDGMENT_BINDING) {
-        status = judgment_context_formation(program, terms, formation, query.context, query.ncontext,
-                                            &checking, remaining);
-        if (status == TR_ADMITTED) {
-            TcTerm value = tr_value_written(program->context, query.input);
-            TcTerm sort = tr_value_written(program->context, query.expected);
-            TcDecision decision = value && sort ? tc_infer_formation(terms, formation, value, sort, &checking.names, remaining)
-                                                : TC_DECIDED_NO_MEMORY;
-            status = judgment_formed(decision, *remaining);
-        }
-    } else {
-        status = judgment_node_formation(program, terms, formation, &node, &checking, remaining);
+    bool term = query.mode == JUDGMENT_BINDING;
+    tc_assumption statement = {.judgment = query.mode, .input = query.input, .output = query.expected};
+    JudgmentSites asked = {.program = program, .formation = {terms, formation, NULL}};
+    tr_verdict status = judgment_sequent_formed(&asked, query.context, query.ncontext, term ? NULL : &statement, remaining);
+    if (term && status == TR_ADMITTED) {
+        TcTerm value = tr_value_written(program->context, query.input);
+        TcTerm sort = tr_value_written(program->context, query.expected);
+        TcDecision decision = value && sort ?
+            tc_infer_formation(terms, formation, value, sort, &asked.asking.names, remaining) : TC_DECIDED_NO_MEMORY;
+        status = judgment_formed(terms, decision, *remaining);
     }
-    free(checking.names.entry);
+    judgment_asking_free(&asked.asking);
     return status;
 }
 
-static void judgment_write_refusal(FILE *out, const char *name, tr_verdict formed) {
-    fprintf(out, "(queried %s %s)\n", name, formed == TR_REFUSED ? "refused" :
+static void judgment_write_refusal(FILE *out, bool command, const char *name, tr_verdict formed) {
+    fprintf(out, "(%s %s %s)\n", command ? "fired" : "queried", name, formed == TR_REFUSED ? "refused" :
             formed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided");
 }
 
@@ -4286,14 +6099,14 @@ static void judgment_write_formation(FILE *out, const TcJudgments *program, cons
  * the borrowed store. Reconstruct their original numbering when the
  * selected proof uses a read or a negative premise. */
 static tr_verdict judgment_check_slice(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                       const tr_state *frame, const JudgmentReadView *view,
-                                       const tc_call_rule *rules, size_t nrules, const TcProofSlice *slice,
+                                       const TcInterpretation *how, const tr_state *frame, const JudgmentReadView *view,
+                                       const JudgmentSites *over, const TcProofSlice *slice,
                                        JudgmentQuery query, uint64_t *remaining, bool *stale) {
     JudgmentEntry entry = {0};
     if (view) {
         for (size_t i = 0; i < slice->count; ++i) {
             if (!slice->nodes[i].nreads && !slice->nodes[i].nabsences) continue;
-            if (!judgment_view_current(view) || !judgment_entry(program, view->store, view->host, &entry) ||
+            if (!judgment_view_current(view) || !judgment_entry(program, view->store, view->host, false, &entry) ||
                 entry.revision != view->revision) {
                 *stale = !judgment_view_current(view);
                 judgment_entry_free(&entry);
@@ -4303,9 +6116,21 @@ static tr_verdict judgment_check_slice(TcJudgments *program, TcTerms *terms, con
             break;
         }
     }
-    tr_verdict status = judgment_replay_typed(program, terms, formation, frame, rules, nrules,
-                                              slice->nodes, slice->count, query.context, query.ncontext,
+    TcTerm question;
+    if (!judgment_chosen_atoms(program, terms, query, &question)) {
+        judgment_entry_free(&entry);
+        return TR_NO_VERDICT;
+    }
+    tc_contexts *written = slice->scopes.table ? NULL : tc_contexts_new(program->context);
+    const tc_context **contexts = written ? tc_contexts_of(written, slice->nodes, slice->count) : slice->scopes.contexts;
+    tr_verdict status = judgment_replay_typed(program, terms, formation, how, question, frame, over,
+                                              slice->nodes, written ? written : slice->scopes.table, contexts,
+                                              slice->scopes.names, slice->count, query.context, query.ncontext,
                                               remaining, NULL);
+    if (written) {
+        free(contexts);
+        tc_contexts_free(written);
+    }
     judgment_entry_free(&entry);
     if (view && !judgment_view_current(view)) {
         *stale = true;
@@ -4319,6 +6144,7 @@ static tr_verdict judgment_check_slice(TcJudgments *program, TcTerms *terms, con
  * Both views borrow their terms and contexts from the call report. */
 typedef struct {
     tc_call_report view;
+    const TcDerivationScopes *scopes; /* of the report's own steps */
     size_t **blocks;
     size_t roots, nodes;
     const char *extent;
@@ -4370,8 +6196,9 @@ static bool judgment_retain_proof(JudgmentSelection *selection, TcProofSlice *sl
 }
 
 static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
-                                  JudgmentQuery query, const tr_state *frame, uint64_t *remaining,
-                                  tc_call_report *result, const tc_call_rule *rules,
+                                  const TcInterpretation *how, JudgmentQuery query, const tr_state *frame,
+                                  uint64_t *remaining,
+                                  tc_call_report *result, const TcDerivationScopes *scopes, const JudgmentSites *over,
                                   const JudgmentReadView *view, bool *stale, JudgmentSelection *selection) {
     const JudgmentMode *mode = judgment_interface(program, query.mode);
     bool publish = mode->command;
@@ -4390,11 +6217,9 @@ static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const 
             node->output = empty;
         }
     }
-    bool ranked = query.rank || (listing && tc_observe_proofs(program->listing.observation));
-    bool replay = ranked || query.candidates || judgment_enumerates(program, query) ||
-                  judgment_schematic(program, terms);
+    bool ranked = judgment_ranked(program, &query), replay = judgment_checked_whole(program, terms, &query);
     if (ranked) selection->extent = "pending";
-    else { *out = *result; out->nanswers = 0; }
+    else { *out = *result; out->nanswers = 0; selection->scopes = scopes; }
     tr_verdict unchecked = TR_REFUSED;
     TcProofFamily *family = NULL;
     size_t height = query.rank ? query.rank : 1;
@@ -4426,17 +6251,10 @@ static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const 
                         tc_proof_slice_free(&slice);
                         continue;
                     }
-                } else if (replay && !judgment_slice(result, root, &slice)) return false;
-                tr_verdict formed = TR_ADMITTED;
-                if (replay)
-                    formed = judgment_check_slice(program, terms, formation, frame, view, rules, result->nrules,
-                                                   &slice, query, remaining, stale);
-                else if (program->check_formation && !publish)
-                    formed = judgment_derivation_formation(program, terms, formation, result->evidence,
-                                                           result->answers[j], remaining);
-                else if (!program->check_formation && !query.expected)
-                    formed = judgment_fixed_ports(program, terms, formation, reply->output, mode->sorts,
-                                                   mode->inputs, mode->outputs, NULL, remaining);
+                } else if (replay && !judgment_slice(result, scopes, root, &slice)) return false;
+                tr_verdict formed = replay ?
+                    judgment_check_slice(program, terms, formation, how, frame, view, over,
+                                         &slice, query, remaining, stale) : TR_ADMITTED;
                 if (formed != TR_ADMITTED) {
                     tc_proof_slice_free(&slice);
                     if (formed != TR_REFUSED && unchecked != TR_BUDGET_EXHAUSTED) unchecked = formed;
@@ -4490,7 +6308,7 @@ static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const 
 static bool judgment_print_proof(TcJudgments *program, TcTerms *terms, const tc_call_report *result,
                                  size_t root, FILE *out) {
     TcProofSlice slice = {0};
-    if (!judgment_slice(result, root, &slice)) return false;
+    if (!judgment_slice(result, NULL, root, &slice)) return false;
     bool ok = true;
     TcGoal listing = program->listing;
     bool edge = tc_lists_claims(listing);
@@ -4528,10 +6346,38 @@ static bool judgment_print_proof(TcJudgments *program, TcTerms *terms, const tc_
     return ok && !ferror(out);
 }
 
+/* The numbers of the steps on which the answers rest, in the order in which
+ * they were found. The others have none: which steps are found besides depends
+ * on the way that the search has taken. */
+static size_t *judgment_listed_steps(TcTerms *terms, const tc_call_report *result) {
+    size_t *number = judgment_room(terms, result->nevidence + 1, sizeof *number), count = 0;
+    if (!number) return NULL;
+    for (size_t i = 0; i < result->nanswers; ++i) number[result->answers[i]] = 1;
+    for (size_t j = result->nevidence; j; --j) {
+        const tc_call_evidence *step = &result->evidence[j - 1];
+        for (size_t k = 0; number[j] && k < step->nparents; ++k) number[step->parents[k]] = 1;
+    }
+    for (size_t j = 1; j <= result->nevidence; ++j) if (number[j]) number[j] = ++count;
+    return number;
+}
+
+/* The number of a step. With names it is (STEP NAME ...): the names of that
+ * step, in their order, stand for these names of the step that cites it. */
+static void judgment_print_citation(FILE *out, size_t number, const TcDerivationScopes *scopes, size_t at, size_t port) {
+    TcNumberSet names = tc_cited_names(scopes, at, port);
+    if (!names) { fprintf(out, " %zu", number); return; }
+    const TcNumbers *numbers = tc_contexts_numbers(scopes->table);
+    fprintf(out, " (%zu", number);
+    for (uint32_t i = 0, count = tc_numbers_count(numbers, names); i < count; ++i)
+        fprintf(out, " %" PRIu32, tc_numbers_at(numbers, names, i));
+    fputc(')', out);
+}
+
 static bool judgment_print_result(TcJudgments *program, TcTerms *terms, JudgmentQuery query,
-                                  const tr_state *frame, const JudgmentSelection *selection,
+                                  const JudgmentSelection *selection,
                                   const tc_call_rule *rules, bool stale, uint64_t used, FILE *out) {
     const tc_call_report *result = &selection->view;
+    if (terms->failed) return false;
     if (program->proof_question) {
         if (!stale) {
             for (size_t i = 0; i < result->nanswers; ++i)
@@ -4543,19 +6389,23 @@ static bool judgment_print_result(TcJudgments *program, TcTerms *terms, Judgment
     const JudgmentMode *mode = judgment_interface(program, query.mode);
     const char *name = mode->name;
     bool publish = mode->command;
-    TcSpelling products = 0;
     int status_code = 0;
+    size_t *number = judgment_listed_steps(terms, result);
+    if (!number) return false;
     for (size_t j = 0; j < result->nanswers; ++j) {
         const tc_call_evidence *reply = &result->evidence[result->answers[j] - 1];
         TcProofSlice slice = {0};
-        if (query.derive && !judgment_slice(result, result->answers[j], &slice)) return false;
+        TcSpelling labels = query.shared ? 0 :
+            judgment_answer_names(terms, program, result, selection->scopes, j, query.input_names);
+        if (terms->failed || (query.derive && !judgment_slice(result, NULL, result->answers[j], &slice))) {
+            free(number);
+            return false;
+        }
         fprintf(out, "(answer %s ", name);
         if (query.shared) fprintf(out, "(root %zu))\n", slice.count);
         else {
-            TcSpelling labels = judgment_answer_names(terms, program, result, j, query.input_names);
-            if (publish && !j) products = labels;
             judgment_print_value(terms, program, reply->output, labels, out);
-            fprintf(out, " (evidence %zu))\n", result->answers[j]);
+            fprintf(out, " (evidence %zu))\n", number[result->answers[j]]);
         }
         if (query.derive && (!judgment_write_derivation(out, program, terms, &slice, query.shared) ||
                              fputc('\n', out) == EOF))
@@ -4566,17 +6416,24 @@ static bool judgment_print_result(TcJudgments *program, TcTerms *terms, Judgment
         fprintf(out, "(proofs %s %s (rank %zu) (count %zu))\n", name,
                 stale ? "stale" : selection->extent, query.rank, result->nanswers);
     for (size_t j = 0; !query.shared && j < result->nevidence; ++j) {
+        if (!number[j + 1]) continue;
         const tc_call_evidence *proof = &result->evidence[j];
         const JudgmentLemma *lemma = judgment_lemma_at(program, proof->judgment);
+        const JudgmentLemma *line = proof->assumed || proof->produced ? NULL : judgment_line_at(program, proof->rule);
         const char *label = "assumption";
         if (!proof->assumed) {
-            if (proof->produced) label = judgment_name(program, proof->judgment);
+            if (proof->rule == TC_CALL_COMPUTED) label = "computed";
+            else if (proof->produced) label = judgment_name(program, proof->judgment);
+            else if (line) label = "";
             else if (lemma) label = lemma->name;
             else if (proof->rule < program->nrules) label = program->rule_info[proof->rule].label;
             else label = ((const JudgmentLemma *)rules[proof->rule].origin)->name;
         }
-        fprintf(out, "(evidence %zu %s (parents", j + 1, label);
-        for (size_t k = 0; k < proof->nparents; ++k) fprintf(out, " %zu", proof->parents[k]);
+        fprintf(out, "(evidence %zu %s", number[j + 1], label);
+        if (line) judgment_print_term(out, program->context, tr_term_of(program->context, line->label));
+        fputs(" (parents", out);
+        for (size_t k = 0; k < proof->nparents; ++k)
+            judgment_print_citation(out, number[proof->parents[k]], selection->scopes, j, k);
         fputc(')', out);
         if (proof->produced) {
             fputs(" (proof ", out);
@@ -4608,19 +6465,16 @@ static bool judgment_print_result(TcJudgments *program, TcTerms *terms, Judgment
         }
         fputs(")\n", out);
     }
-    for (size_t j = 0; j < result->commit.nmade; ++j) {
-        tr_term atom;
-        if (!tr_present(frame, result->commit.made[j], &atom)) continue;
-        fputs("(published ", out);
-        judgment_print_value(terms, program, atom, tc_spell_child(terms, products, (uint32_t)j+1), out);
-        fputs(")\n", out);
-    }
+    free(number);
     tr_verdict observed = result->verdict;
     const char *status = stale ? "stale"
                        : observed == TR_ADMITTED ? (publish ? "published" : "answered")
                        : observed == TR_REFUSED ? "refused"
                        : observed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
     fprintf(out, "(%s %s %s)\n", publish ? "fired" : "queried", name, status);
+    /* a list of proofs can be incomplete although the question is answered */
+    bool part = query.rank && !strcmp(selection->extent, "incomplete");
+    judgment_write_limit(out, program->context, stale ? TR_NO_VERDICT : part ? TR_BUDGET_EXHAUSTED : observed);
     return status_code == 0 && !ferror(out);
 }
 
@@ -4651,7 +6505,28 @@ static bool judgment_borrow_start(JudgmentBorrow *borrow, JudgmentQuery query,
 static void judgment_view_release(JudgmentReadView *view) {
     free(view->postings);
     free(view->displays.slots);
+    free(view->first.slots);
     *view = (JudgmentReadView){0};
+}
+
+static bool judgment_view_take(void *reader, TcOccurrence handle) {
+    JudgmentReadView *view = reader;
+    JudgmentPosting *postings = view->postings;
+    size_t at = (size_t)handle;
+    if (postings[at].end == judgment_copies_before(postings, at)) return false;
+    for (; at < view->seen; ++at) --postings[at].end;
+    return true;
+}
+
+/* A view that a finished read left follows the store to its present
+ * revision. */
+static bool judgment_view_follow(JudgmentReadView *view) {
+    const TcJudgmentStore *host = view->host;
+    if (view->collections != view->terms->collections) return false;
+    uint64_t revision = host->revision(host->ops.store);
+    if (!judgment_follow(host, view->revision, revision, view->seen, judgment_view_take, view)) return false;
+    view->revision = revision;
+    return true;
 }
 
 struct TcJudgmentRead {
@@ -4665,8 +6540,9 @@ struct TcJudgmentRead {
     JudgmentSites sites;
     JudgmentBorrow borrow;
     tc_call_report report;
+    TcDerivationScopes scopes;
     JudgmentSelection selected;
-    const tc_call_rule *rules;
+    const JudgmentSites *over;  /* its own sites, or those of the program */
     uint64_t remaining;
     tr_verdict formed;
     TcJudgmentReadStatus status;
@@ -4678,12 +6554,8 @@ struct TcJudgmentRead {
  * cursor owns its sites, which remain valid until its last observation. */
 static bool judgment_read_start(TcJudgmentRead *read, JudgmentSites *sites) {
     TcTerms *terms = read->borrow.view.terms;
-    /* A question can assume hypotheses. The declarations of SITES have
-     * been checked before any of those assumptions became visible. */
-    read->formation.proof_suggestions = read->program->suggestions;
-    read->formation.proof_assumptions = read->program->assumptions;
     if (read->program->display) read->program->display->reads = &read->borrow.view.displays;
-    read->rules = sites->rules;
+    read->over = sites;
     read->formed = sites->declarations;
     if (read->formed == TR_ADMITTED)
         read->formed = judgment_check_input(read->program, terms, &read->formation,
@@ -4705,8 +6577,9 @@ static void judgment_read_init(TcJudgmentRead *read, TcJudgments *program, TcPro
         .formation = tc_program_view(store), .host = *host, .remaining = how->budget};
     TcTerms *terms = tc_program_terms(store);
     read->borrow.view = (JudgmentReadView){
-        .host = &read->host, .store = store, .context = program->context, .terms = terms,
-        .revision = host->revision(host->ops.store), .collections = terms->collections};
+        .host = &read->host, .store = store, .program = program, .context = program->context, .terms = terms,
+        .revision = host->revision(host->ops.store), .collections = terms->collections,
+        .set = how->store == TC_STORE_SET};
 }
 
 static TcJudgmentRead *judgment_open_view(TcJudgments *program, TcProgram *store,
@@ -4718,13 +6591,15 @@ static TcJudgmentRead *judgment_open_view(TcJudgments *program, TcProgram *store
     read->program_view = *program;
     read->display.initial = store;
     read->program_view.display = &read->display;
-    read->program = program = &read->program_view;
+    read->program = read->borrow.view.program = program = &read->program_view;
     read->formation = *formation;
     JudgmentProof proof = {read->borrow.view.terms, &read->formation, &read->how};
     if (!judgment_sites_open(program, proof, how->budget, NULL, NULL, &read->sites)) {
         free(read);
         return NULL;
     }
+    read->formation.proof_suggestions = program->suggestions;
+    read->formation.proof_assumptions = program->assumptions;
     if (!judgment_read_start(read, &read->sites)) {
         tc_judgment_read_close(read);
         return NULL;
@@ -4744,11 +6619,19 @@ static TcJudgmentRead *judgment_read_query(TcJudgments *program, TcProgram *stor
     return judgment_open_view(program, store, how, host, query, &formation);
 }
 
+/* A derivation that is printed or counted has its steps as they stand. */
+static bool judgment_own_names(const TcJudgments *program, TcTerms *terms, const JudgmentQuery *query) {
+    return !query->derive && !query->rank && !program->listing.source && !program->proof_question &&
+           !judgment_schematic(program, terms);
+}
+
 TcJudgmentRead *tc_judgment_read_open(TcJudgments *program, TcProgram *store,
                                      const TcInterpretation *how, const TcJudgmentStore *host,
                                      size_t query_index) {
-    if (!program || query_index >= program->nqueries) return NULL;
-    return judgment_read_query(program, store, how, host, program->queries[query_index]);
+    if (!program || !store || query_index >= program->nqueries) return NULL;
+    JudgmentQuery query = program->queries[query_index];
+    query.own_names = judgment_own_names(program, tc_program_terms(store), &query);
+    return judgment_read_query(program, store, how, host, query);
 }
 
 static tr_term judgment_scoped_tuple(TcTerms *terms, tr_ctx *context, const TcTerm *args, uint32_t n) {
@@ -4781,6 +6664,10 @@ TcJudgmentRead *tc_judgment_read_goal(TcJudgments *program, TcProgram *store,
     tr_term tuple = judgment_scoped_tuple(terms, program->context, goal->arguments, goal->count);
     tr_term candidates = goal->suggestions ?
         judgment_scoped_tuple(terms, program->context, goal->suggested, goal->suggestions) : TR_NONE;
+    uint64_t remaining = UINT64_MAX;
+    if (program->value_terms &&
+        ((tuple && judgment_term_value(program, &tuple, &remaining) != TR_ADMITTED) ||
+         (candidates && judgment_term_value(program, &candidates, &remaining) != TR_ADMITTED))) return NULL;
     JudgmentConclusion claim = {.mode = mode};
     TcSpelling labels = 0;
     if (!judgment_call_terms(NULL, terms, program, signature, tuple, goal->spellings, &claim, &labels) ||
@@ -4812,10 +6699,11 @@ TcJudgmentReadStatus tc_judgment_read_advance(TcJudgmentRead *read, size_t turns
     if (status == TC_QUERY_UNAVAILABLE || read->borrow.view.terms->failed) return read->status = TC_JUDGMENT_READ_FAILED;
     if (status == TC_QUERY_STALE || !tc_query_take_report(read->borrow.cursor, &read->report))
         return read->status = TC_JUDGMENT_READ_INVALIDATED;
+    tc_query_take_scopes(read->borrow.cursor, &read->scopes);
     bool stale = false;
-    if (!judgment_select_answers(read->program, read->borrow.view.terms, &read->formation,
-            read->query, read->borrow.frame, &read->remaining, &read->report,
-            read->rules, &read->borrow.view, &stale, &read->selected) || read->borrow.view.terms->failed)
+    if (!judgment_select_answers(read->program, read->borrow.view.terms, &read->formation, &read->how,
+            read->query, read->borrow.frame, &read->remaining, &read->report, &read->scopes,
+            read->over, &read->borrow.view, &stale, &read->selected) || read->borrow.view.terms->failed)
         return read->status = TC_JUDGMENT_READ_FAILED;
     return read->status = stale || !judgment_view_current(&read->borrow.view)
         ? TC_JUDGMENT_READ_INVALIDATED : TC_JUDGMENT_READ_FINISHED;
@@ -4857,10 +6745,10 @@ bool tc_judgment_read_evidence(const TcJudgmentRead *read, size_t ordinal, TcJud
 
 bool tc_judgment_write_answer(const TcJudgmentRead *read, size_t index, FILE *out) {
     TcJudgmentResult result;
-    if (!out || !tc_judgment_read_result(read, &result) || index >= result.answers) return false;
+    if (!out || !tc_judgment_read_result(read, &result) || index >= result.answers || read->query.own_names) return false;
     const tc_call_report *report = &read->selected.view;
     TcProofSlice slice = {0};
-    if (!judgment_slice(report, report->answers[index], &slice)) return false;
+    if (!judgment_slice(report, NULL, report->answers[index], &slice)) return false;
     bool ok = judgment_write_derivation(out, read->program, read->borrow.view.terms, &slice, true);
     tc_proof_slice_free(&slice);
     return ok && tc_judgment_read_current(read);
@@ -4876,17 +6764,18 @@ bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out) {
     if (read->program->proof_question && (read->status == TC_JUDGMENT_READ_INVALIDATED || read->formed != TR_ADMITTED))
         judgment_proof_status(out, read->program, read->formed, read->status == TC_JUDGMENT_READ_INVALIDATED, false, used);
     else if (read->status == TC_JUDGMENT_READ_INVALIDATED) fprintf(out, "(queried %s stale)\n", name);
-    else if (read->formed != TR_ADMITTED) judgment_write_refusal(out, name, read->formed);
+    else if (read->formed != TR_ADMITTED) judgment_write_refusal(out, false, name, read->formed);
     else if (read->query.form_only)
         judgment_write_formation(out, read->program, read->borrow.view.terms, read->query);
     else return judgment_print_result(read->program, read->borrow.view.terms, read->query,
-                                      read->borrow.frame, &read->selected, read->rules, false, used, out);
+                                      &read->selected, read->over->rules, false, used, out);
     return !ferror(out);
 }
 
 static void judgment_read_release(TcJudgmentRead *read) {
     judgment_selection_free(&read->selected);
     tc_call_report_free(&read->report);
+    tc_derivation_scopes_free(&read->scopes);
     tc_query_close(read->borrow.cursor);
     tr_state_free(read->borrow.frame);
 }
@@ -5021,7 +6910,7 @@ bool tc_state_conditions(TcConditions *conditions, TcJudgments *declarations, Tc
         if (!judgment_sites_open(declarations, proof, how->budget, NULL, NULL, &sites)) return false;
         *commands = sites.declarations != TR_ADMITTED;
         judgment_sites_close(&sites);
-        if (*commands) return true;
+        if (*commands) return !tc_memory_short() && !proof.terms->failed;
     }
     uint32_t *calls = NULL;
     size_t ncalls = 0;
@@ -5033,178 +6922,4 @@ bool tc_state_conditions(TcConditions *conditions, TcJudgments *declarations, Tc
     }
     free(calls);
     return true;
-}
-
-/* The exit status of the questions, their answers written to `out`. A failed table has no more. */
-static int judgments_answer(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
-                            const TcJudgmentStore *host, FILE *out, FILE *err) {
-    uint64_t budget = how->budget;
-    TcTerms *terms = tc_program_terms(store);
-    TcSpelling returned = 0;
-    TcJudgments listing = *program;
-    JudgmentDisplay display = {.initial = store};
-    listing.display = &display;
-    if (listing.listing.source && !listing.returned_names) listing.returned_names = &returned;
-    program = &listing;
-    ProgramView formation = tc_program_view(store);
-    for (size_t i = 0; i < formation.rules && (program->nqueries || program->nreceipt); ++i) {
-        if (formation.rule[i].contextual) continue;
-        fputs("error: an explicit query program uses a command to advance its store\n", err);
-        return 2;
-    }
-    const tc_call_provider *providers = tc_set_providers;
-    size_t nproviders = tc_set_nproviders;
-    JudgmentReading *definitions = program->definitions && program->nlemmas ?
-        calloc(program->nlemmas, sizeof(*definitions)) : NULL;
-    if (program->definitions && program->nlemmas && !definitions) return 1;
-    JudgmentSites sites = {0};
-    if (!judgment_sites_open(program, (JudgmentProof){terms, &formation, how}, budget, definitions, out, &sites)) {
-        judgment_free_readings(definitions, program->nlemmas);
-        return 1;
-    }
-    if (sites.declarations != TR_ADMITTED) {
-        judgment_free_readings(definitions, program->nlemmas);
-        judgment_sites_close(&sites);
-        return ferror(out) ? 1 : 0;
-    }
-    /* A question can assume hypotheses. The declarations above must
-     * have been checked before any of those assumptions became visible. */
-    formation.proof_suggestions = program->suggestions;
-    formation.proof_assumptions = program->assumptions;
-    const tc_call_rule *rules = sites.rules;
-    size_t nsites = sites.count;
-    JudgmentEntry entry = {0};
-    if (program->nreceipt) {
-        judgment_replay(program, store, &formation, rules, nsites, host, &entry, budget, definitions, out);
-        judgment_free_readings(definitions, program->nlemmas);
-        judgment_entry_free(&entry);
-        judgment_sites_close(&sites);
-        return ferror(out) ? 1 : 0;
-    }
-    JudgmentReadView retained = {0};
-    int status_code = 0;
-    for (size_t i = 0; i < program->nqueries; ++i) {
-        if (host) judgment_entry_free(&entry);
-        JudgmentQuery query = program->queries[i];
-        const JudgmentMode *mode = judgment_interface(program, query.mode);
-        const char *name = mode ? mode->name : "form-term";
-        bool publish = mode && mode->command;
-        if (host && host->revision && !publish) {
-            TcJudgmentRead read;
-            judgment_read_init(&read, program, store, how, host, query);
-            /* A read batch can share validated imported terms and their
-             * ordinal index. Requests, evidence and fuel are query-local. */
-            if (retained.host && retained.revision == read.borrow.view.revision &&
-                retained.collections == terms->collections) {
-                read.borrow.view = retained;
-                retained = (JudgmentReadView){0};
-            } else judgment_view_release(&retained);
-            if (!judgment_read_start(&read, &sites)) status_code = 1;
-            else {
-                while (tc_judgment_read_advance(&read, SIZE_MAX, NULL) == TC_JUDGMENT_READ_PAUSED) {}
-                if (!tc_judgment_read_print(&read, out)) status_code = 1;
-            }
-            judgment_read_release(&read);
-            if (host->stable_imports && read.status == TC_JUDGMENT_READ_FINISHED) {
-                retained = read.borrow.view;
-                retained.host = host;
-            } else judgment_view_release(&read.borrow.view);
-            if (status_code) break;
-            continue;
-        }
-        judgment_view_release(&retained);
-        uint64_t remaining = budget;
-        tr_verdict formed = judgment_check_input(program, terms, &formation, query, &remaining);
-        if (terms->failed) break;
-        if (formed != TR_ADMITTED) {
-            if (program->proof_question) judgment_proof_status(out, program, formed, false, false, budget - remaining);
-            else judgment_write_refusal(out, name, formed);
-            continue;
-        }
-        if (query.form_only) {
-            judgment_write_formation(out, program, terms, query);
-            continue;
-        }
-        display.reads = &entry.displays;
-        if (!entry.frame && !judgment_entry(program, store, host, &entry)) {
-            if (terms->failed) break;
-            fputs("error: could not read the entry store as closed terms\n", err);
-            status_code = 2;
-            break;
-        }
-        tc_call_report result;
-        bool stale = false;
-        if (publish) {
-            sites.question = 0;
-            tc_prepared_admission *proposal = NULL;
-            tr_firing_ext authority = {.has_budget = true, .budget = budget};
-            tc_admission_options options = {
-                .formation = judgment_formation_checks(&sites),
-                .authority = host ? &authority : NULL, .providers = providers, .nproviders = nproviders,
-                .version = host && host->revision ? judgment_read_version : NULL, .version_data = (void *)host};
-            tc_admission_status status = tc_prepare_admission(entry.frame, rules, nsites,
-                query.mode, query.input, (size_t)budget, &options, &proposal, &result);
-            if (host && host->revision && host->revision(host->ops.store) != entry.revision)
-                status = TC_ADMISSION_STALE;
-            if (status == TC_ADMISSION_PREPARED) {
-                tr_verdict review = judgment_derivation_formation(program, terms, &formation, result.evidence,
-                                                                  result.answers[0], &remaining);
-                if (!host) status = tc_publish_admission(entry.frame, proposal, review, &result.commit);
-                else if (review != TR_ADMITTED)
-                    status = review == TR_REFUSED ? TC_ADMISSION_REFUSED : review == TR_BUDGET_EXHAUSTED ?
-                             TC_ADMISSION_EXHAUSTED : TC_ADMISSION_UNAVAILABLE;
-                else {
-                    tc_admission_view view;
-                    status = tc_check_admission(entry.frame, proposal);
-                    if (status == TC_ADMISSION_PREPARED)
-                        status = tc_admission_inspect(proposal, &view) ?
-                            judgment_commit(program, terms, host, &entry, view, &result, query.input_names, out) :
-                            TC_ADMISSION_UNAVAILABLE;
-                }
-            }
-            stale = status == TC_ADMISSION_STALE;
-            result.verdict = status == TC_ADMISSION_PUBLISHED ? TR_ADMITTED :
-                             status == TC_ADMISSION_REFUSED ? TR_REFUSED :
-                             status == TC_ADMISSION_EXHAUSTED ? TR_BUDGET_EXHAUSTED : TR_NO_VERDICT;
-            tc_prepared_admission_free(proposal);
-        } else {
-            size_t work = (size_t)(program->proof_question ? remaining : budget);
-            tc_query_cursor *cursor = judgment_open_search(entry.frame, &sites, query, work,
-                                                          NULL, providers, nproviders, NULL);
-            if (!cursor) { status_code = 1; break; }
-            tc_query_status progress;
-            do {
-                size_t spent;
-                progress = tc_query_advance(cursor, SIZE_MAX, &spent);
-                if (program->proof_question) remaining = spent <= remaining ? remaining - spent : 0;
-            } while (progress == TC_QUERY_PAUSED);
-            bool finished = tc_query_take_report(cursor, &result);
-            tc_query_close(cursor);
-            if (!finished) { status_code = 1; break; }
-        }
-        JudgmentSelection selected = {0};
-        if (!judgment_select_answers(program, terms, &formation, query, entry.frame, &remaining,
-                                     &result, rules, NULL, &stale, &selected) || terms->failed ||
-            !judgment_print_result(program, terms, query, entry.frame, &selected, rules, stale, budget - remaining, out))
-            status_code = 1;
-        judgment_selection_free(&selected);
-        tc_call_report_free(&result);
-    }
-    judgment_view_release(&retained);
-    judgment_entry_free(&entry);
-    judgment_sites_close(&sites);
-    judgment_free_readings(definitions, program->nlemmas);
-    return status_code ? status_code : ferror(out) ? 1 : 0;
-}
-
-int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
-                        const TcJudgmentStore *host, FILE *out, FILE *err) {
-    int status = judgments_answer(program, store, how, host, out, err);
-    if (!tc_program_terms(store)->failed) return status;
-    fputs("error: out of memory\n", err);
-    return 1;
-}
-
-int tc_judgments_run(TcJudgments *program, TcProgram *store, const TcInterpretation *how, FILE *out, FILE *err) {
-    return tc_judgments_run_on(program, store, how, NULL, out, err);
 }

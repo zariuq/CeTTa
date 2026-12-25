@@ -178,10 +178,7 @@
 ; and strings are read by their code points.
 (= (check:decoded $line) (json:parse $line))
 (= (check:numeral $text) (let true (str:is-all-in digit $text) (str:string->number $text)))
-(= (check:code-points $text) (check:list (str:codepoint-values $text)))
-(= (check:list $xs)
-   (if (== (size-atom $xs) 0) ()
-       (let* (((cons $x $more) $xs) ($ys (check:list $more))) (cons $x $ys))))
+(= (check:code-points $text) (union-atom () (str:codepoint-values $text)))
 
 ; What a source said before can be written down, one thing on each line. The source
 ; (Written I) says it again from line I on, and nothing that searches is needed. The lines are
@@ -210,9 +207,10 @@
       ((cons $line $more)
        (let $_line (add-atom $space (Line $i $line)) (check:write $space (+ $i 1) $more))))))
 
-; The whole program: say the verdict, and leave with 0 if the file is verified, 1 if it is
-; refused and 2 if something is not proved. If the evaluator stops at a fault, then there is no
-; verdict on any part of the file: that is (Failed WHY), and the program leaves with 3.
+; The whole program: say the verdict on one line with control characters escaped, and leave with
+; 0 if the file is verified, 1 if it is refused and 2 if something is not proved. If the evaluator
+; stops at a fault, then there is no verdict on any part of the file: that is (Failed WHY), and the
+; program leaves with 3.
 (= (check:main $export $witnesses)
    (check:say (collapse (catch (check:replay $export $witnesses)))))
 (= (check:say $found)
@@ -220,8 +218,63 @@
                       (((cons (Error $_call $why) ()) (Failed $why))
                        ((cons $one ()) $one)
                        ($_ (Failed Undecided)))))
-          ($_said (println! $verdict))
+          ($_said (println! (check:safe $verdict)))
           ($status (case $verdict
                      (((Verified $_n) 0) ((Verified $_n $_assuming) 0) ((Refused $_n $_line) 1)
                       ((Unproved $_n $_kind $_name) 2) ($_ 3)))))
      (system:exit $status)))
+
+; Escape C0 (0..31), DEL/C1 (127..159), Unicode line/paragraph separators (U+2028, U+2029),
+; and Unicode 15.1 General Category Cf format characters (U+00AD, U+200B..U+200F,
+; U+202A..U+202E, U+2060..U+206F, U+FEFF, ..., U+E0001, U+E0020..U+E007F) so every
+; verdict prints as one visible line. Invalid UTF-8 and lone surrogates print as InvalidUtf8.
+(= (check:safe $x)
+   (case (get-metatype $x)
+     ((Grounded (if (== (get-type $x) String) (check:safe-text $x) $x))
+      (Expression
+       (case $x
+         ((() ())
+          ((InvalidUtf8 $_line) InvalidUtf8)
+          ((cons $head $more)
+           (let* (($a (check:safe $head)) ($b (check:safe $more))) (cons $a $b))))))
+      ($_ $x))))
+(= (check:safe-text $text)
+   (case (collapse (catch (str:is-all-in print $text)))
+     (((cons true ()) $text)
+      ((cons (Error $_call $_why) ()) InvalidUtf8)
+      ($_ (case (collapse (catch (check:code-points $text)))
+            (((cons (Error $_call $_why) ()) InvalidUtf8)
+             ((cons $codes ())
+              (case (collapse (catch (str:from-codepoints (check:escape-codes $codes ()))))
+                (((cons (Error $_call2 $_why2) ()) InvalidUtf8)
+                 ((cons $escaped ()) $escaped))))))))))
+(= (check:escape-codes $codes $acc)
+   (case $codes
+     ((() (reverse $acc))
+      ((cons $c $more)
+       (check:escape-codes $more
+         (if (check:in-ranges $c (check:ranges)) (check:escape-code-rev $c $acc) (cons $c $acc)))))))
+(= (check:ranges)
+   ((0 31) (127 159) (173 173) (1536 1541) (1564 1564) (1757 1757) (1807 1807)
+    (2192 2193) (2274 2274) (6158 6158) (8203 8207) (8232 8238) (8288 8292)
+    (8294 8303) (65279 65279) (65529 65531) (69821 69821) (69837 69837)
+    (78896 78911) (113824 113827) (119155 119162) (917505 917505) (917536 917631)))
+(= (check:in-ranges $c $ranges)
+   (case $ranges
+     ((() false)
+      ((cons ($lo $hi) $more)
+       (if (<= $lo $c) (if (<= $c $hi) true (check:in-ranges $c $more)) false)))))
+(= (check:hex-digit $n)
+   (index-atom (48 49 50 51 52 53 54 55 56 57 97 98 99 100 101 102) $n))
+(= (check:hex4-rev $c $acc)
+   (cons (check:hex-digit (integer:and $c 15))
+     (cons (check:hex-digit (integer:and (integer:shift-right $c 4) 15))
+       (cons (check:hex-digit (integer:and (integer:shift-right $c 8) 15))
+         (cons (check:hex-digit (integer:and (integer:shift-right $c 12) 15)) $acc)))))
+(= (check:escape-code-rev $c $acc)
+   (if (== (integer:shift-right $c 16) 0)
+       (check:hex4-rev $c (cons 117 (cons 92 $acc)))
+       (check:hex4-rev $c
+         (cons (check:hex-digit (integer:and (integer:shift-right $c 16) 15))
+           (cons (check:hex-digit (integer:and (integer:shift-right $c 20) 15))
+             (cons 48 (cons 48 (cons 85 (cons 92 $acc)))))))))

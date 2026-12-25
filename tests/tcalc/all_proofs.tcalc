@@ -1,0 +1,35 @@
+; All derivations of a question, also where its answer is known with the first one, and all proofs up to a height.
+; A question for which the bound leaves something out is undecided. One without a proof of any height is refused
+; as soon as the bound leaves nothing out.
+(budget 100000)
+(native-binder lam)
+(result-sort "T" "Sort")
+(telescope "zero" (result "T"))
+(telescope "one" (Pi "T" (x. (result "T"))))
+(telescope "other" (result "T"))
+(object-signature)
+(mode twice (in 0) (out) (sorts "T"))
+(infer twice-here --- (twice $x))
+(infer twice-there --- (twice $x))
+(mode some (in) (out 0) (sorts "T") (first))
+(infer some-zero --- (some ("zero")))
+(infer some-one --- (some ("one" ("zero"))))
+(mode by-twice (in 0) (out) (sorts "T"))
+(infer by-twice (twice $x) --- (by-twice $x))
+(mode by-some (in) (out))
+(infer by-some (some $x) --- (by-some))
+(mode chain (in 0) (out) (sorts "T"))
+(infer chain-end --- (chain ("zero")))
+(infer chain (chain $x) --- (chain ("one" $x)))
+; two derivations, and a question that is asked for its answer only
+(derive (twice ("zero")))
+(query (twice ("zero")))
+; two proofs, by the two of a premise and by the two answers of a judgment that otherwise ends with the first one
+(derive (by-twice ("zero")) (proofs 2))
+(derive (by-some) (proofs 2))
+(query (by-some))
+; the bound
+(derive (chain ("one" ("one" ("zero")))) (proofs 2))
+(derive (chain ("one" ("one" ("zero")))) (proofs 3))
+(derive (chain ("one" ("other"))) (proofs 1))
+(derive (chain ("one" ("other"))) (proofs 2))

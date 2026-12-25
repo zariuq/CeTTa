@@ -110,13 +110,12 @@ def change_last_rule(data):
     return bytes(altered), last[0] + 1
 
 
-def check_cetta(binary, mode, proof, spec, work, expected, declarations=2, *, claims=None,
+def check_cetta(binary, proof, spec, work, expected, declarations=2, *, claims=None,
                 inventory=(10, 45, 82)):
     quote = lambda p: json.dumps(str(p), ensure_ascii=False)
     program = ('!(import! &self mm0kernel)\n'
                f'!(mm0:check-mmb {quote(proof)} {quote(spec)})')
-    args = [binary, "--check", f"kernel.mm0={mode}", "-e", program]
-    out = run(args, work)
+    out = run([binary, "-e", program], work)
     lines = out.strip().splitlines()
     if len(lines) != 2 or lines[0] != "true":
         raise RuntimeError(f"unexpected CeTTa result: {out[:400]}")
@@ -125,9 +124,9 @@ def check_cetta(binary, mode, proof, spec, work, expected, declarations=2, *, cl
             claims = 2 * declarations
         sorts, terms, axioms = inventory
         if lines[1] != f"(mm0:verified {sorts} {terms} {axioms + claims})":
-            raise RuntimeError(f"CeTTa {mode}: {lines[1]}")
+            raise RuntimeError(f"CeTTa: {lines[1]}")
     elif not lines[1].startswith('(mm0:refused "REFUSED"'):
-        raise RuntimeError(f"CeTTa {mode} did not reject the changed proof: {lines[1]}")
+        raise RuntimeError(f"CeTTa did not reject the changed proof: {lines[1]}")
 
 
 def time_readers(repeats, work, binary, proof, spec, stock, tcalc):
@@ -136,10 +135,8 @@ def time_readers(repeats, work, binary, proof, spec, stock, tcalc):
     readers = {
         "mm0-c": lambda: run([stock, proof], work, raw),
         "mmb_tcalc": lambda: run([tcalc, proof, spec], work, contains="82 axioms, 4 theorems ("),
+        "cetta": lambda: check_cetta(binary, proof, spec, binary.parent, True),
     }
-    for mode in ("reference", "fast", "checked"):
-        readers[f"cetta-{mode}"] = lambda m=mode: check_cetta(binary, m, proof, spec,
-                                                           binary.parent, True)
     names = list(readers)
     samples = {name: [] for name in readers}
     for i in range(repeats):
@@ -185,8 +182,7 @@ theorem sortAsTheorem (E: world):
     if "sortAsTheorem__prop" not in fixed.read_text():
         raise ValueError("the independent generator omitted formation")
     run([stock, proof], work, fixed.read_text(), expect=255)
-    for mode in ("reference", "fast", "checked"):
-        check_cetta(binary, mode, proof, fixed, binary.parent, False)
+    check_cetta(binary, proof, fixed, binary.parent, False)
     # Omission and substitution are different errors. Also submit the
     # right number of valid proofs with the wrong first proposition.
     wrong = work / "wrong-formation.mmb"
@@ -197,8 +193,7 @@ theorem sortAsTheorem (E: world):
     value = value_only.removeprefix(library)
     run([stock, wrong], work, library + value.replace("sortAsTheorem ", "sortAsTheorem__prop ") + value)
     run([stock, wrong], work, fixed.read_text(), expect=255)
-    for mode in ("reference", "fast", "checked"):
-        check_cetta(binary, mode, wrong, fixed, binary.parent, False)
+    check_cetta(binary, wrong, fixed, binary.parent, False)
     for option in ("--replay-claims", "--check-license"):
         run([*producer, option, proof, export], package, expect=1,
             contains="theorem count mismatch (binary=1, expected=2")
@@ -266,8 +261,7 @@ def check_variations(controls, producer, package, base, source, work, binary, st
         proof = target / "out.mmb"
         run([stock, proof], work, spec.read_text())
         run([tcalc, proof, spec], work, contains="kernel steps")
-        for mode in ("reference", "fast", "checked"):
-            check_cetta(binary, mode, proof, spec, binary.parent, True, case_count(input_file))
+        check_cetta(binary, proof, spec, binary.parent, True, case_count(input_file))
         print(f"{case}: checked against the independently generated public statements")
 
     failures = [
@@ -377,9 +371,8 @@ def main():
     run([*producer, "--replay-claims", relaxed, source], package, expect=1,
         contains="failed fixed-library MMB replay")
     run([stock, relaxed], work, spec.read_text(), expect=255, contains="sort modifiers do not match")
-    for mode in ("reference", "fast", "checked"):
-        check_cetta(binary, mode, relaxed, spec, binary.parent, False)
-    print("Relaxed sort flags refused by fixed-library replay, stock mm0-c and all CeTTa modes.")
+    check_cetta(binary, relaxed, spec, binary.parent, False)
+    print("Relaxed sort flags refused by fixed-library replay, stock mm0-c and CeTTa.")
     bad_spec = work / "wrong-binder.mm0"
     binder = "(lam x0 (univ base) (lam x1 x0 x1))"
     if spec.read_text().count(binder) < 2:
@@ -400,8 +393,7 @@ def main():
             contains="82 axioms, 4 theorems (" if ok else "FAIL")
         run([*producer, "--spec", artifact, statement, source], package, expect=0 if ok else 1,
             contains="FORMALIZED SPEC OK" if ok else "REJECT:")
-        for mode in ("reference", "fast", "checked"):
-            check_cetta(binary, mode, artifact, statement, binary.parent, ok)
+        check_cetta(binary, artifact, statement, binary.parent, ok)
         print(f"{artifact.name} + {statement.name}: {'verified' if ok else 'refused'}")
 
     check_formation(producer, package, base, source, work, binary, rs, stock)

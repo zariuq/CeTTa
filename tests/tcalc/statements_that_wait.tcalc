@@ -1,0 +1,33 @@
+; A statement about a name waits until a step says of which sort the name is. Here nine statements of one inference
+; wait for the sort of $f, which the last premise says. Each of them counts, also the ninth.
+(budget 100000)
+(native-binder lam)
+(result-sort "S" "Sort")
+(result-sort "T" "Sort")
+(result-sort "a" "S") (result-sort "b" "S") (result-sort "c" "S")
+(result-sort "d" "S") (result-sort "e" "S") (result-sort "f" "S")
+(result-sort "g" "S") (result-sort "h" "S") (result-sort "i" "S")
+(result-sort "t" "T")
+(object-signature)
+(mode holds (in 0) (telescope (Pi "S" (x. (result Claim)))))
+(mode function (in 0))
+(mode nine (in 0))
+(mode eight (in 0))
+(mode q (in $what))
+(infer holds (($x "S")) --- (holds $x))
+(infer function (($f (Arrow "S" "S"))) --- (function $f))
+(infer nine
+  (holds (@apply $f ("a"))) (holds (@apply $f ("b"))) (holds (@apply $f ("c")))
+  (holds (@apply $f ("d"))) (holds (@apply $f ("e"))) (holds (@apply $f ("f")))
+  (holds (@apply $f ("g"))) (holds (@apply $f ("h"))) (holds (@apply $f ("i")))
+  --- (nine $f))
+; ("t") is not of the sort "S"
+(infer eight
+  (holds (@apply $f ("a"))) (holds (@apply $f ("b"))) (holds (@apply $f ("c")))
+  (holds (@apply $f ("d"))) (holds (@apply $f ("e"))) (holds (@apply $f ("f")))
+  (holds (@apply $f ("g"))) (holds (@apply $f ("h"))) (holds (@apply $f ("t")))
+  --- (eight $f))
+(infer q-nine (fresh $f (nine $f) (function $f)) --- (q "nine that hold"))
+(infer q-eight (fresh $f (eight $f) (function $f)) --- (q "the ninth does not"))
+(query (q "nine that hold"))
+(query (q "the ninth does not"))

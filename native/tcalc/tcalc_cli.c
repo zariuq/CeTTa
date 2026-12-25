@@ -1,11 +1,11 @@
 /* tcalc_cli.c - runs a tcalc program and prints its interpretations. */
-#define _POSIX_C_SOURCE 200809L   /* open_memstream */
-
 #include "tcalc_cli.h"
 #include "tcalc_context.h"
 #include "tcalc_core.h"
 #include "tcalc_binder.h"
+#include "tcalc_memory.h"
 #include "tcalc_notation.h"
+#include "tcalc_pool.h"
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
 #include "../kernel/kernel.h"
@@ -25,7 +25,7 @@
 
 typedef struct {
     bool has_step, all_steps, has_ask, has_store, has_matches, has_backend, has_observe,
-        has_schedule, has_budget, has_region, has_internal;
+        has_schedule, has_budget, has_again, has_region, has_internal;
     TcInternalPolicy internal;
     TcStep step;
     TcAsk ask;
@@ -34,9 +34,18 @@ typedef struct {
     TcBackend backend;
     TcObserve observe;
     RunSchedule schedule;
-    uint64_t budget;
+    uint64_t budget, again;
     const char *region; size_t region_length;   /* NAME+NAME..., resolved later */
 } Profile;
+
+/* The number between these two places. */
+static bool units_of(const char *text, const char *end, uint64_t *units) {
+    char *stop;
+    errno = 0;
+    uintmax_t n = strtoumax(text, &stop, 10);
+    *units = (uint64_t)n;
+    return errno != ERANGE && stop == end && n <= UINT64_MAX && *text >= '0' && *text <= '9';
+}
 
 static bool parse_profile(const char *text, Profile *p, FILE *err) {
     memset(p, 0, sizeof *p);
@@ -72,13 +81,10 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
                 ok = p->has_backend = tc_backend_from_name(v, vlen, &p->backend);
             } else if (klen == 6 && memcmp(at, "budget", 6) == 0) {
                 twice = p->has_budget;
-                char *stop;
-                errno = 0;
-                uintmax_t n = strtoumax(v, &stop, 10);
-                ok = errno != ERANGE && stop == end && n > 0 && n <= UINT64_MAX &&
-                     v[0] >= '0' && v[0] <= '9';
-                if (ok) p->budget = (uint64_t)n;
-                p->has_budget = ok;
+                ok = p->has_budget = units_of(v, end, &p->budget) && p->budget;
+            } else if (klen == 5 && memcmp(at, "again", 5) == 0) {
+                twice = p->has_again;
+                ok = p->has_again = units_of(v, end, &p->again);
             } else if (klen == 6 && memcmp(at, "region", 6) == 0) {
                 twice = p->has_region;
                 p->region = v;
@@ -143,12 +149,13 @@ static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t 
 static char *term_text(const TcTerms *terms, TcTerm term, TcNotation notation, TcSpelling labels) {
     char *buf = NULL;
     size_t len = 0;
-    FILE *f = open_memstream(&buf, &len);
+    FILE *f = tc_text_open(&buf, &len);
     if (!f) return NULL;
     if (notation == TC_NOTATION_TCALC) tc_print_spelling(terms, term, labels, f);
     else tc_notation_print_atom(notation, terms, term, f);
-    fclose(f);
-    return buf;
+    if (tc_text_close(f)) return buf;
+    free(buf);
+    return NULL;
 }
 
 static int text_order(const void *a, const void *b) {
@@ -205,7 +212,9 @@ static void print_interpretation(TcProgram *program, const TcInterpretation *how
     if (how->observe == TC_OBSERVE_RUN) fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
     if (how->internal != TC_INTERNAL_PRESENTATION)
         fprintf(out, " (internal %s)", tc_internal_name(how->internal));
-    fprintf(out, " (budget %" PRIu64 ") (backend %s))\n", how->budget, tc_backend_name(how->backend));
+    fprintf(out, " (budget %" PRIu64, how->budget);
+    if (how->again) fprintf(out, " (again %" PRIu64 ")", how->again);
+    fprintf(out, ") (backend %s))\n", tc_backend_name(how->backend));
 }
 
 /* A host that counts its work (cetta's runtime statistics) learns the atoms
@@ -251,12 +260,17 @@ static void shortcuts_counted(const TcOutcomes *o) {
     }
 }
 
+static bool no_memory(FILE *err) {
+    fputs("error: out of memory\n", err);
+    return false;
+}
+
 /* Runs one interpretation and prints it.  Returns false when memory ran out. */
 static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation notation,
-                    FILE *out) {
+                    FILE *out, FILE *err) {
     print_interpretation(program, how, out);
     TcOutcomes *o = tc_explore(program, how);
-    if (!o) return false;
+    if (!o) return no_memory(err);
     if (cetta_tcalc_note_stored_atoms) cetta_tcalc_note_stored_atoms(tc_outcomes_atoms_stored(o));
     const TcTerms *terms = tc_program_terms(program);
     size_t n = tc_outcomes_count(o);
@@ -295,7 +309,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
     bool complete = tc_outcomes_complete_memory(o) && !tc_outcomes_decider_failed(o);
     shortcuts_counted(o);
     tc_outcomes_free(o);
-    return ok && complete;
+    return ok ? complete : no_memory(err);
 }
 
 /* Runs one interpretation over another store (TcalcExplorer) and prints it
@@ -303,12 +317,12 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
  * nothing there, and run_one explores the interpretation on tcalc's own
  * store.  Returns false when memory ran out. */
 static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
-                         const TcInterpretation *how, TcNotation notation, FILE *out) {
+                         const TcInterpretation *how, TcNotation notation, FILE *out, FILE *err) {
     TcalcReport r = {0};
     bool declined = false;
     if (!explorer->explore(explorer->env, program, how, &r, &declined)) {
         if (explorer->report_free) explorer->report_free(explorer->env, &r);
-        return declined && run_one(program, how, notation, out);
+        return declined ? run_one(program, how, notation, out, err) : no_memory(err);
     }
     print_interpretation(program, how, out);
     const TcTerms *terms = tc_program_terms(program);
@@ -329,7 +343,7 @@ static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
     free(text);
     bool complete = r.memory_ok;
     if (explorer->report_free) explorer->report_free(explorer->env, &r);
-    return ok && complete;
+    return ok ? complete : no_memory(err);
 }
 
 /* Reads a program in its notation: tcalc's own is read directly; another is
@@ -404,7 +418,10 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         fprintf(err, "error: this core implements tcalc@%s, not tcalc@%s\n", TCALC_VERSION, version);
         return 2;
     }
-    if (!(run->terms = tc_terms_new())) return 1;
+    if (!(run->terms = tc_terms_new())) {
+        fputs("error: out of memory\n", err);
+        return 1;
+    }
     int status;
     run->program = read_in(run->notation, run->terms, text, length, &run->d, err, &status);
     if (!run->program) {
@@ -445,6 +462,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         .schedule = profile.has_schedule ? profile.schedule
                   : d->has_schedule ? d->schedule : RUN_SCHEDULE_CANONICAL,
         .budget = profile.has_budget ? profile.budget : d->has_budget ? d->budget : TCALC_DEFAULT_BUDGET,
+        .again = profile.has_again ? profile.again : d->again,
         .region = region, .regions = regions,
         .internal = profile.internal,
         .presentations = d->presentations,
@@ -498,9 +516,8 @@ static int each_step(Run *run, bool (*action)(Run *, void *, FILE *), void *env,
     return 0;
 }
 
-static bool outcomes_action(Run *run, void *env, FILE *out) {
-    (void)env;
-    return run_one(run->program, &run->how, run->notation, out);
+static bool outcomes_action(Run *run, void *err, FILE *out) {
+    return run_one(run->program, &run->how, run->notation, out, err);
 }
 
 static int prove_goal(Run *run, FILE *out, FILE *err) {
@@ -555,9 +572,70 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
     if (status) return status;
     status = (run.d.goal.sort || run.d.proof_claim) ? prove_goal(&run, out, err) :
              run.commands ? tc_judgments_run(run.d.judgments, run.program, &run.how, out, err)
-                             : each_step(&run, outcomes_action, NULL, out);
+                             : each_step(&run, outcomes_action, err, out);
     run_close(&run);
     return status;
+}
+
+struct TcalcSession {
+    Run run;
+    TcJudgmentSession *judgments;
+};
+
+/* So many bytes of terms are worth it that a session drops those that it does not need any more. Tests set another number:
+ * with CETTA_TCALC_SESSION_ROOM=0 it does that before each operation. */
+static size_t session_room(void) {
+    const char *bytes = getenv("CETTA_TCALC_SESSION_ROOM");
+    return bytes ? (size_t)strtoull(bytes, NULL, 10) : (size_t)1 << 24;
+}
+
+TcalcSession *tcalc_session_open(const char *text, size_t length, const char *profile, FILE *out, FILE *err, int *status) {
+    TcalcSession *session = calloc(1, sizeof *session);
+    *status = 1;
+    if (!session) {
+        fputs("error: out of memory\n", err);
+        return NULL;
+    }
+    Run *run = &session->run;
+    if ((*status = run_open(run, text, length, "tcalc", profile, NULL, err))) {
+        free(session);
+        return NULL;
+    }
+    if (!run->d.judgments || run->commands || run->d.goal.sort || run->d.proof_claim) {
+        fputs("error: a session is opened on a program with judgments and without questions\n", err);
+        *status = 2;
+    } else session->judgments = tc_judgment_session_open(run->d.judgments, run->program, &run->how, NULL, out, err, status);
+    if (session->judgments && !run->terms->failed) {
+        tc_session_drops_terms(session->judgments, session_room());
+        return session;
+    }
+    if (run->terms->failed) *status = 1;
+    tc_judgment_session_close(session->judgments);
+    if (*status == 1) fputs("error: out of memory\n", err);
+    run_close(run);
+    free(session);
+    return NULL;
+}
+
+TcJudgmentSession *tcalc_session_judgments(TcalcSession *session) { return session->judgments; }
+
+int tcalc_session_command(TcalcSession *session, const char *text, size_t length, FILE *out, FILE *err) {
+    TcSyntaxError e;
+    int status = tc_session_command(session->judgments, (TcText){text, length}, out, err, &e);
+    if (e.line) fprintf(err, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
+    else if (status == 1) fputs("error: out of memory\n", err);
+    return status;
+}
+
+void tcalc_session_close(TcalcSession *session) {
+    if (!session) return;
+    const TcTerms *terms = session->run.terms;
+    if (getenv("CETTA_TCALC_POOL_STATS"))
+        fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64 ")\n", tc_terms_live(terms),
+                tc_terms_size(terms), tc_terms_collections(terms));
+    tc_judgment_session_close(session->judgments);
+    run_close(&session->run);
+    free(session);
 }
 
 /* As tcalc_run_text, each interpretation explored by another store where that
@@ -583,7 +661,7 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
     }
     if (explorer->automatic &&
         (!tc_program_has_binding(run.program) || run.every_step || !explorer->runs(explorer->env, run.program, &run.how))) {
-        status = each_step(&run, outcomes_action, NULL, out);
+        status = each_step(&run, outcomes_action, err, out);
         run_close(&run);
         return status;
     }
@@ -592,8 +670,8 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
     for (int s = first; s <= last && !status; s++) {
         run.how.step = (TcStep)s;
         bool done = explorer->runs(explorer->env, run.program, &run.how)
-            ? run_one_with(explorer, run.program, &run.how, run.notation, out)
-            : run_one(run.program, &run.how, run.notation, out);
+            ? run_one_with(explorer, run.program, &run.how, run.notation, out, err)
+            : run_one(run.program, &run.how, run.notation, out, err);
         status = done ? 0 : 1;
     }
     run_close(&run);
@@ -779,7 +857,7 @@ static char *read_file(const char *path, size_t *length, int *status) {
         if (*length == cap) {
             cap = cap ? cap * 2 : 65536;
             char *g = realloc(text, cap);
-            if (!g) { free(text); fclose(f); *status = 1; return NULL; }
+            if (!g) { free(text); fclose(f); fputs("error: out of memory\n", stderr); *status = 1; return NULL; }
             text = g;
         }
         size_t got = fread(text + *length, 1, cap - *length, f);
@@ -801,6 +879,7 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile, const char 
                               const char *syntax, const TcalcExplorer *explorer) {
     size_t length;
     int status;
+    tc_out_of_memory_status(1);
     char *text = read_file(path, &length, &status);
     if (!text) return status;
     if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
@@ -808,7 +887,9 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile, const char 
         ? tcalc_run_text_with(text, length, syntax, profile, version, explorer, stdout, stderr)
         : tcalc_run_text(text, length, syntax, profile, version, stdout, stderr);
     free(text);
-    return status;
+    if (!fflush(stdout) && !ferror(stdout)) return status;
+    fputs("error: cannot write the answers\n", stderr);
+    return 1;
 }
 
 /* ---- Printing join plans ---------------------------------------------------
@@ -890,6 +971,7 @@ int cetta_tcalc_plans_file(const char *path, const char *syntax) {
     status = words ? 0 : 1;
     if (words) plans_print(run.program, plans, stdout);
     else fprintf(stderr, "error: out of memory\n");
+    if (words && run.commands) status = tc_judgments_plans(run.d.judgments, run.program, &run.how, stdout, stderr);
     run_close(&run);
     return status;
 }

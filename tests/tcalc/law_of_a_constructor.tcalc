@@ -1,0 +1,15 @@
+; A constructor can have the name of a word of the calculus, if it is written as a text. Its law is about the terms of
+; the program and not about the judgment: (pair a b) and (pair b a) are one term, and the arguments of le keep their
+; places.
+(budget 20000)
+(result-sort "P" "Sort") (result-sort "a" "P") (result-sort "b" "P")
+(result-sort "B" "Sort") (telescope "arguments" (Pi ("P") (x. (Pi ("P") (y. (result ("B")))))))
+(collection "arguments" bag)
+(mode le (in 0 1) (out) (sorts "P" "P"))
+(mode all (in 0) (out) (sorts "B"))
+(infer le-ab --- (le ("a") ("b")))
+(infer all-ab --- (all ("arguments" ("a") ("b"))))
+(query (le ("a") ("b")))
+(query (le ("b") ("a")))
+(query (all ("arguments" ("b") ("a"))))
+(query (all ("arguments" ("b") ("b"))))

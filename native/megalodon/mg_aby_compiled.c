@@ -1,17 +1,49 @@
 /*
  * mg_aby_compiled.c - C host adapter around the rulec-compiled MegalodonAbySearch.module.
  *
- * Included by native/megalodon/mg_aby_instance.c after rc_kernel_instance.inc and
- * generated mgaby_module.c so all runtime/component/generated symbols are prefixed
- * (mgaby_*) and only mg_aby_compiled_run is exported.
+ * Included by native/megalodon/mg_aby_instance.c after the runtime, its components and the
+ * generated mgaby_module.c, so that all their symbols are prefixed (mgaby_*) and only
+ * mg_aby_compiled_run is exported.
  */
 
 #include "mg_aby_compiled.h"
 
 #include <inttypes.h>
+#include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The instance has one heap and one store of interned nodes, so one search runs at a time. A
+ * failure of the module or of this adapter returns to the setjmp of the search that runs. */
+static pthread_mutex_t aby_lock = PTHREAD_MUTEX_INITIALIZER;
+static jmp_buf aby_failure;
+static bool aby_guarded = false, aby_started = false;
+static bool aby_no_memory = false;   /* why the search that runs failed */
+
+#ifdef RC_COUNT
+static uint64_t aby_rule_counts[RC_NRULES], aby_fail_counts[RC_NCTORS];
+RC_HEAP_LOCAL uint64_t *rc_rule_count = aby_rule_counts, *rc_fail_count = aby_fail_counts;
+#endif
+
+static _Noreturn void aby_fail(const char *what) {
+    aby_no_memory = strstr(what, "memory") != NULL;
+    if (aby_guarded)
+        longjmp(aby_failure, 1);
+    abort();
+}
+
+static void aby_start(void) {
+    if (aby_started)
+        return;
+    rc_fail_hook = aby_fail;
+    rc_foreign_hook = rc_intern_safepoint;
+    rc_runtime_init((size_t)256 << 10);
+    rc_components_init();
+    rc_intern_on_collect(rc_memo_clear);
+    aby_started = true;
+}
 
 #ifdef RC_CHECK_NATIVE
 int rc_check_native = 1, rc_check_depth = 0;
@@ -96,7 +128,7 @@ static T *aby_enc_tp(const MgTp *a, uint32_t poly_levels, uint32_t binder_depth)
     case MG_TP_ALL:
         return RC_MK1_intern(C_Tp_all, aby_enc_tp(a->a, poly_levels, binder_depth + 1u));
     }
-    rc_kh_fail("unknown MgTp tag");
+    aby_fail("unknown MgTp tag");
 }
 
 static T *aby_enc_tm(const MgTm *m, uint32_t poly_levels, uint32_t binder_depth) {
@@ -132,7 +164,7 @@ static T *aby_enc_tm(const MgTm *m, uint32_t poly_levels, uint32_t binder_depth)
     case MG_TM_TALL:
         return RC_MK1_intern(C_Tm_typeAll, aby_enc_tm(m->f, poly_levels, binder_depth + 1u));
     }
-    rc_kh_fail("unknown MgTm tag");
+    aby_fail("unknown MgTm tag");
 }
 
 static T *aby_enc_pf(const MgPf *d) {
@@ -154,9 +186,9 @@ static T *aby_enc_pf(const MgPf *d) {
     case MG_PF_TPLAM:
         return RC_MK1_intern(C_Pf_typeLam, aby_enc_pf(d->p));
     case MG_PF_GPA:
-        rc_kh_fail("unsupported GPA leaf in aby proof");
+        aby_fail("unsupported GPA leaf in aby proof");
     }
-    rc_kh_fail("unknown MgPf tag");
+    aby_fail("unknown MgPf tag");
 }
 
 static MgTp *aby_dec_tp(MgStore *s, T *x) {
@@ -282,7 +314,7 @@ static T *aby_collect_defs(const MgAbyCompiledInput *in, const MgTm *m, AbyIdSet
         if (idset_has(seen, m->n))
             return defs;
         if (!idset_add(seen, m->n))
-            rc_kh_fail("out of memory collecting definitions");
+            aby_fail("out of memory collecting definitions");
         uint32_t levels = 0u;
         const MgTm *body_tm = in->delta_lookup(in->delta_ctx, m->n, &levels);
         if (!body_tm)
@@ -294,7 +326,7 @@ static T *aby_collect_defs(const MgAbyCompiledInput *in, const MgTm *m, AbyIdSet
         T *args[3] = {defs, aby_enc_name(m->n), RC_MK1_intern(C_de_def, body)};
         T *next = rc_call(C_dt_put, args);
         if (!next)
-            rc_kh_fail("dt.put failed");
+            aby_fail("dt.put failed");
         return next;
     }
     case MG_TM_AP:
@@ -318,41 +350,26 @@ MgPf *mg_aby_compiled_run(const MgAbyCompiledInput *in, MgAbyCompiledResult *out
     volatile MgAbyOutcome res_outcome = MG_ABY_ERROR;
     volatile uint64_t res_steps = 0u;
     volatile uint32_t res_depth = 0u;
-    if (!in || !in->store || !in->claim) {
-        if (out) {
-            out->outcome = MG_ABY_ERROR;
-            out->steps = 0u;
-            out->depth_reached = 0u;
-        }
-        return NULL;
-    }
-
-    AbyIdSet *volatile seen = calloc(1, sizeof(*seen));
+    AbyIdSet *volatile seen = in && in->store && in->claim ? calloc(1, sizeof(*seen)) : NULL;
     if (!seen) {
-        if (out) {
-            out->outcome = MG_ABY_ERROR;
-            out->steps = 0u;
-            out->depth_reached = 0u;
-        }
+        if (out)
+            *out = (MgAbyCompiledResult){.outcome = MG_ABY_ERROR, .no_memory = in && in->store && in->claim};
         return NULL;
     }
     MgPf *volatile candidate = NULL;
+    const uint64_t store_failures = in->store->resource_failures + in->store->capacity_failures;
 
-    rc_kh_lock();
-    static const RcKhConfig cfg = {.relation_hook = NULL, .use_tables = false};
-    rc_kh_init_locked(&cfg);
-    rc_kh_call_begin_locked();
-    rc_kh_budget_setup(NULL, 0, 0, NULL, NULL);
+    pthread_mutex_lock(&aby_lock);
+    aby_no_memory = false;
 
-    volatile bool failed = false;
-    if (setjmp(rc_kh_jmp) != 0) {
-        failed = true;
+    if (setjmp(aby_failure) != 0) {
         candidate = NULL;
         res_outcome = MG_ABY_ERROR;
         res_steps = 0u;
         res_depth = 0u;
     } else {
-        rc_kh_jmp_arm_locked();
+        aby_guarded = true;
+        aby_start();
         rc_intern_begin();
         rc_memo_clear();
         rc_runtime_reset();
@@ -402,10 +419,14 @@ MgPf *mg_aby_compiled_run(const MgAbyCompiledInput *in, MgAbyCompiledResult *out
         }
     }
 
-    rc_memo_clear();
-    rc_runtime_reset();
-    rc_intern_free();
-    rc_kh_finish_locked(failed);
+    aby_guarded = false;
+    if (aby_started) {
+        rc_memo_clear();
+        rc_runtime_reset();
+        rc_intern_free();
+    }
+    bool no_memory = aby_no_memory ||
+        in->store->resource_failures + in->store->capacity_failures != store_failures;
 
 #ifdef RC_CHECK_NATIVE
     fprintf(stderr, "[mgaby RC_CHECK_NATIVE] checked=%" PRIu64 " differed=%" PRIu64 "\n",
@@ -413,14 +434,12 @@ MgPf *mg_aby_compiled_run(const MgAbyCompiledInput *in, MgAbyCompiledResult *out
     if (mgaby_rc_differed != 0)
         abort();
 #endif
-    rc_kh_unlock();
+    pthread_mutex_unlock(&aby_lock);
 
     free(seen->ids);
     free(seen);
-    if (out) {
-        out->outcome = res_outcome;
-        out->steps = res_steps;
-        out->depth_reached = res_depth;
-    }
+    if (out)
+        *out = (MgAbyCompiledResult){.outcome = res_outcome, .steps = res_steps, .depth_reached = res_depth,
+                                     .no_memory = no_memory && res_outcome == MG_ABY_ERROR};
     return candidate;
 }

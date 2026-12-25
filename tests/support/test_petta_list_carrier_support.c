@@ -135,6 +135,13 @@ int main(void) {
     assert(!petta_semantics_match_list_values(
         &source, binding_value_from_atom(written), binding_value_from_atom(one), builder));
 
+    /* The list (support-leaf) is a sequence of one element, and the cell that
+     * spells it is not a sequence of the three parts that it is made of. */
+    Atom *const *elements;
+    CettaExprLen length;
+    assert(petta_semantics_sequence_view(one, &elements, &length) && length == 1u);
+    assert(!petta_semantics_sequence_view(cell, &elements, &length));
+
     for (unsigned trial=0; trial<2000; trial++) {
         uint32_t mark = bindings_builder_save(builder);
         assert(bindings_builder_add_var_fresh(builder, x, (trial&1) ? cell : leaf));

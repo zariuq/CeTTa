@@ -14801,21 +14801,25 @@ static inline bool ty_ann_index_answers(Space *s) {
            s->match_backend.kind != SPACE_ENGINE_SOURCE;
 }
 
-/* Whether a declaration `s` reads, its own, an overlay base's or a
- * dependency's, holds an identity-carrying value; yes where the index
- * cannot be brought up to date. */
-static bool space_declarations_hold_identity(const Space *s, uint32_t depth) {
-    if (!s || depth > 8u)
-        return true;
+static bool space_member_declarations_hold_identity(const Space *s) {
     for (const Space *view = s; view; view = view->overlay_base) {
         Space *space = (Space *)view;
         if (!ty_ann_index_answers(space) || space->native.ty_idx.has_identity_occurrences)
             return true;
     }
+    return false;
+}
+
+/* Whether a declaration `s` reads, its own, an overlay base's or a
+ * dependency's, holds an identity-carrying value; yes where the index
+ * cannot be brought up to date.  The list of `s` holds the modules of its
+ * modules too (space_equations_may_match_unnamed_head). */
+static bool space_declarations_hold_identity(const Space *s) {
+    if (!s || space_member_declarations_hold_identity(s))
+        return true;
     uint32_t count = space_dependency_count(s);
     for (uint32_t i = 0u; i < count; i++) {
-        if (space_declarations_hold_identity(space_dependency_at(s, i),
-                                             depth + 1u))
+        if (space_member_declarations_hold_identity(space_dependency_at(s, i)))
             return true;
     }
     return false;
@@ -21441,9 +21445,12 @@ static const QueryVisibleVar *query_aliases_name(QueryAliases *aliases, VarId va
     return position == SIZE_MAX ? NULL : aliases->items[position].name;
 }
 
-static Atom *rewrite_query_visible_aliases_tree(Arena *a, Atom *atom,
-                                                QueryAliases *aliases) {
-    if (!atom || aliases->visible->len == 0 || !atom_has_vars(atom))
+/* Name the variables of a term of the answer as the query does, a shared part
+ * once.  NULL where memory is refused. */
+static Atom *rewrite_query_visible_aliases_in(Arena *a, Atom *atom,
+                                              QueryAliases *aliases,
+                                              AtomPairMemory *images) {
+    if (!atom || !atom_has_vars(atom))
         return atom;
     if (atom->kind == ATOM_VAR) {
         const QueryVisibleVar *alias = query_aliases_name(aliases, atom->var_id);
@@ -21454,11 +21461,16 @@ static Atom *rewrite_query_visible_aliases_tree(Arena *a, Atom *atom,
     }
     if (atom->kind != ATOM_EXPR)
         return atom;
+    const AtomPair alone = atom_pair(atom, NULL);
+    const AtomPairKept *kept = atom_pair_memory_recall(images, alone);
+    if (kept)
+        return (Atom *)kept->result;
+    uint64_t begun = atom_pair_memory_begin(images, atom->expr.len);
 
     Atom **rewritten = NULL;
     for (CettaExprIndex i = 0; i < atom->expr.len; i++) {
         Atom *child = atom->expr.elems[i];
-        Atom *next = rewrite_query_visible_aliases_tree(a, child, aliases);
+        Atom *next = rewrite_query_visible_aliases_in(a, child, aliases, images);
         if (!next)
             return NULL;
         if (!rewritten && next != child) {
@@ -21471,8 +21483,11 @@ static Atom *rewrite_query_visible_aliases_tree(Arena *a, Atom *atom,
         if (rewritten)
             rewritten[i] = next;
     }
-    return rewritten ? bindings_retain_rebuilt_role(a, atom,
+    Atom *image = rewritten ? bindings_retain_rebuilt_role(a, atom,
         atom_expr(a, rewritten, atom->expr.len)) : atom;
+    if (image)
+        atom_pair_memory_finish_with(images, alone, begun, (uintptr_t)image);
+    return image;
 }
 
 static Atom *query_alias_graph_variable(Arena *arena, Atom *variable, void *context) {
@@ -21493,7 +21508,12 @@ static Atom *rewrite_query_visible_aliases(Arena *arena, Atom *atom,
             eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
         return result;
     }
-    return rewrite_query_visible_aliases_tree(arena, atom, aliases);
+    if (!atom || !aliases->visible->len || !atom_has_vars(atom))
+        return atom;
+    AtomPairMemory images = {0};
+    Atom *image = rewrite_query_visible_aliases_in(arena, atom, aliases, &images);
+    atom_pair_memory_end(&images);
+    return image;
 }
 
 static Atom *bindings_resolve_query_visible_var(Arena *a, const Bindings *full,
@@ -26087,7 +26107,10 @@ Atom *get_grounded_type(Arena *a, Atom *atom) {
         bool held = state_cell_snapshot_acquire && state_cell_snapshot_release &&
             state_cell_snapshot_acquire(cell, &snapshot);
         Atom *content_type = held ? snapshot.content_type : cell->content_type;
-        Atom *owned_type = held && content_type ? atom_deep_copy(a, content_type) : content_type;
+        /* The variables of a value's type are each reading's own. */
+        Atom *owned_type = content_type && atom_has_vars(content_type)
+            ? cetta_instantiate_frame_syntax(a, content_type)
+            : held && content_type ? atom_deep_copy(a, content_type) : content_type;
         Atom *result;
         /* HE types a state by its value's type, %Undefined% for a value
          * with none, which get-state's (StateMonad $t) then reads. */
@@ -27040,10 +27063,10 @@ static bool tuple_type_part_keep(Atom *type, bool is_head) {
 /* What one inference learned of the ground expressions it met.  A value
  * shares subterms, and inference reads each argument's types, so a shared
  * argument is inferred once per inference rather than once per path to it.
- * Only ground answers are kept: a polymorphic type is instantiated afresh
- * where it is read.  Nothing inference reads changes while it runs, and its
- * answers live in the arena it was given until it returns.  A budgeted
- * inference counts its steps, so it is never answered from here. */
+ * A type with variables is kept as a scheme: every later reading takes an
+ * instance with variables of its own.  Nothing inference reads changes while
+ * it runs, and its answers live in the arena it was given until it returns.
+ * A budgeted inference counts its steps, so it is never answered from here. */
 typedef struct HeTypingsMemoValue HeTypingsMemoValue;
 
 /* What a memo entry answers: the types of `get_atom_types`, with or without
@@ -27067,6 +27090,9 @@ typedef struct {
     size_t cap;
     size_t len;
     uint32_t depth;
+    /* Whether a pass types a node's descendants from the leaves up
+     * (type_stamps_type_children). */
+    bool bottom_up;
     Space *space;
     Arena *arena;
 } TypeInferenceMemo;
@@ -27189,6 +27215,26 @@ static Atom **type_inference_types_copy(Atom *const *types, uint32_t count) {
     if (copy)
         memcpy(copy, types, sizeof(*copy) * count);
     return copy;
+}
+
+/* Kept typings as a reader takes them: those with variables as an instance,
+ * in `a`, whose variables are the reader's own. */
+static Atom **type_inference_types_read(Arena *a, Atom *const *types,
+                                        uint32_t count) {
+    Atom **read = type_inference_types_copy(types, count);
+    if (read && !type_inference_types_ground(read, count) &&
+        !cetta_instantiate_frame_terms(a, read, count)) {
+        free(read);
+        return NULL;
+    }
+    return read;
+}
+
+static bool type_inference_types_stored(Atom *const *types, uint32_t count) {
+    for (uint32_t i = 0u; i < count; i++)
+        if (!types[i])
+            return false;
+    return true;
 }
 
 static uint32_t get_tuple_value_part_types(Space *s, Arena *a, Atom *atom,
@@ -27476,16 +27522,20 @@ static uint32_t get_atom_types_mode_inferred(Space *s, Arena *a, Atom *atom,
  * operator's declared occurrences, the declarations whose subject it is, and each
  * child's kind and types; none of these changes while the program's
  * declarations stand.  So a term-stable ground expression typed once keeps
- * its ground answers, keyed by its address and checked against the identity
+ * its answers, keyed by its address and checked against the identity
  * and current reset epoch of its arena, which together name one incarnation
  * of the address.  Answers are interned as states, and a node whose head no
  * declaration has as an expression subject is typed by its shape: the state
  * its head, arity and children's kinds and states give, once any node of
- * that shape was typed.  A typing whose arena the evaluator cannot vouch for
- * is not kept, and nothing is kept for a budgeted inference, whose answers
- * depend on the budget left. */
+ * that shape was typed.  Answers with variables are kept as the scheme they
+ * form: `(Cons a Nil)` has the type (List $t) where `a` has none, and each
+ * reader takes an instance of it.  A typing whose arena the evaluator cannot
+ * vouch for is not kept, and nothing is kept for a budgeted inference, whose
+ * answers depend on the budget left. */
 typedef struct {
     uint32_t count;
+    /* Whether the types have variables, numbered by their first occurrence. */
+    bool scheme;
     Atom **types;
     uint64_t hash;
 } TypeStampState;
@@ -27689,7 +27739,7 @@ static bool type_stamps_bind_scope(Space *s) {
         return true;
     /* A declaration holding a state cell is observed afresh by every
      * inference: its typings are kept for no node. */
-    if (space_declarations_hold_identity(s, 0u)) {
+    if (space_declarations_hold_identity(s)) {
         if (store->len || store->state_len || store->symbol_len)
             type_stamps_clear();
         store->space = NULL;
@@ -27725,15 +27775,30 @@ static bool type_stamps_types_ready(void) {
     return true;
 }
 
-/* The state id (index + 1) of a ground typing list, interned; 0 where the
- * list has a variable or the store cannot grow. */
-static uint32_t type_stamps_intern(Atom *const *types, uint32_t count) {
+/* A scheme's variable is named by its place among the scheme's variables and
+ * by its spelling, so that equal schemes also read alike. */
+static Atom *type_stamps_scheme_variable(Arena *dst, Atom *source,
+                                         uint32_t ordinal, void *context) {
+    (void)context;
+    return source->name_key
+        ? NULL
+        : atom_var_like(dst, source,
+              var_id_from_base(((uint64_t)atom_symbol_current_id(source) << 32u) | ordinal));
+}
+
+static Atom *type_stamps_scheme_rewrite(Arena *dst, Atom *source,
+                                        void *context) {
+    return cetta_var_map_get_or_add(context, dst, source,
+                                    type_stamps_scheme_variable, NULL);
+}
+
+/* The state of a typing list whose variables, if it has any, are a scheme's
+ * (type_stamps_intern). */
+static uint32_t type_stamps_intern_types(Atom *const *types, uint32_t count,
+                                         bool scheme) {
     uint64_t hash = type_stamps_mix(UINT64_C(0xcbf29ce484222325), count);
-    for (uint32_t i = 0u; i < count; i++) {
-        if (!types[i] || atom_has_vars(types[i]))
-            return 0u;
+    for (uint32_t i = 0u; i < count; i++)
         hash = type_stamps_mix(hash, atom_hash(types[i]));
-    }
     TypeStampStore *store = &g_type_stamps;
     if (store->state_index_cap) {
         size_t mask = store->state_index_cap - 1u;
@@ -27790,8 +27855,8 @@ static uint32_t type_stamps_intern(Atom *const *types, uint32_t count) {
             }
         }
     }
-    store->states[store->state_len] =
-        (TypeStampState){.count = count, .types = kept, .hash = hash};
+    store->states[store->state_len] = (TypeStampState){
+        .count = count, .scheme = scheme, .types = kept, .hash = hash};
     uint32_t id = ++store->state_len;
     size_t mask = store->state_index_cap - 1u;
     size_t slot = (size_t)hash & mask;
@@ -27801,12 +27866,63 @@ static uint32_t type_stamps_intern(Atom *const *types, uint32_t count) {
     return id;
 }
 
+/* The state id (index + 1) of a typing list, interned; 0 where the store
+ * cannot grow.  A list with variables is interned as the scheme it forms. */
+static uint32_t type_stamps_intern(Atom *const *types, uint32_t count) {
+    bool scheme = false;
+    for (uint32_t i = 0u; i < count; i++) {
+        if (!types[i])
+            return 0u;
+        scheme = scheme || atom_has_vars(types[i]);
+    }
+    if (!scheme)
+        return type_stamps_intern_types(types, count, false);
+    Atom **numbered = type_inference_types_copy(types, count);
+    if (!numbered)
+        return 0u;
+    Arena scratch;
+    arena_init(&scratch);
+    arena_set_runtime_kind(&scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+    arena_set_hashcons(&scratch, NULL);
+    CettaVarMap variables;
+    cetta_var_map_init(&variables);
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < count; i++) {
+        numbered[i] = cetta_atom_rewrite_vars(
+            &scratch, types[i], type_stamps_scheme_rewrite, &variables, false);
+        ok = numbered[i] != NULL;
+    }
+    cetta_var_map_free(&variables);
+    uint32_t id = ok ? type_stamps_intern_types(numbered, count, true) : 0u;
+    arena_free(&scratch);
+    free(numbered);
+    return id;
+}
+
+/* The types of `state` as a reader takes them: the store's own, or, of a
+ * scheme, an instance in `a` whose variables are the reader's; NULL where
+ * there is no room for one. */
+static Atom *const *type_stamps_read(Arena *a, const TypeStampState *state) {
+    if (!state->scheme)
+        return state->types;
+    Atom **types = arena_alloc(a, sizeof(*types) * state->count);
+    if (!types)
+        return NULL;
+    memcpy(types, state->types, sizeof(*types) * state->count);
+    return cetta_instantiate_frame_terms(a, types, state->count)
+        ? types : NULL;
+}
+
 /* State `id`'s types, copied into `a`. */
 static bool type_stamps_materialize(Arena *a, uint32_t id, Atom ***out_types,
                                     uint32_t *out_count) {
     const TypeStampState *state = &g_type_stamps.states[id - 1u];
     Atom **types = NULL;
-    if (state->count) {
+    if (state->scheme) {
+        types = type_inference_types_read(a, state->types, state->count);
+        if (!types)
+            return false;
+    } else if (state->count) {
         types = malloc(sizeof(*types) * state->count);
         if (!types)
             return false;
@@ -28104,21 +28220,25 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
                                     bool include_direct_annotations,
                                     CettaTypeInferenceBudget *budget);
 
-/* Whether no type atom of `s` or of a space it depends on can name a
- * literal: every occurrence is chained by its subject's head symbol (a symbol, or
- * an expression headed by one), none headless (a variable or a grounded
- * subject) and none open. */
-static bool type_stamps_atoms_name_no_literal(Space *s, uint32_t depth) {
-    if (!s || depth > 32u || space_has_overlay_base(s) ||
+static bool type_stamps_member_names_no_literal(Space *s) {
+    if (!s || space_has_overlay_base(s) ||
         s->match_backend.kind != SPACE_ENGINE_NATIVE)
         return false;
     ensure_ty_ann_index(s);
-    if (s->native.ty_idx_dirty || s->native.ty_idx.has_open_occurrences ||
-        s->native.ty_idx.chains.headless.count != 0u)
+    return !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_occurrences &&
+        s->native.ty_idx.chains.headless.count == 0u;
+}
+
+/* Whether no type atom of `s` or of a space it depends on can name a
+ * literal: every occurrence is chained by its subject's head symbol (a symbol, or
+ * an expression headed by one), none headless (a variable or a grounded
+ * subject) and none open.  The list of `s` holds the modules of its modules
+ * too (space_equations_may_match_unnamed_head). */
+static bool type_stamps_atoms_name_no_literal(Space *s) {
+    if (!type_stamps_member_names_no_literal(s))
         return false;
     for (uint32_t d = 0u; d < space_dependency_count(s); d++)
-        if (!type_stamps_atoms_name_no_literal(space_dependency_at(s, d),
-                                              depth + 1u))
+        if (!type_stamps_member_names_no_literal(space_dependency_at(s, d)))
             return false;
     return true;
 }
@@ -28135,7 +28255,7 @@ static uint32_t type_stamps_literal_state(Space *s, Arena *a, Atom *child) {
     uint32_t *kept = &store->literal_states[kind];
     if (*kept == 0u) {
         uint32_t id = 0u;
-        if (type_stamps_atoms_name_no_literal(s, 0u)) {
+        if (type_stamps_atoms_name_no_literal(s)) {
             Atom **types = NULL;
             uint32_t count = get_atom_types_mode(s, a, child, &types, true, NULL);
             id = type_stamps_intern(types, count);
@@ -28361,8 +28481,8 @@ int space_type_stamps_types(Space *s, Arena *a, Atom *atom,
     if (!state || !types)
         return -1;
     const TypeStampState *held = &g_type_stamps.states[state - 1u];
-    *types = held->types;
-    return (int)held->count;
+    *types = type_stamps_read(a, held);
+    return *types || held->count == 0u ? (int)held->count : -1;
 }
 
 /* A kept answer: for UNIFY, whether state `state`'s typings unify with
@@ -28380,11 +28500,43 @@ typedef struct TypeStampQuery {
 
 enum { TYPE_STAMP_QUERY_UNIFY = 1u, TYPE_STAMP_QUERY_INSTANCE = 2u };
 
+/* A hash of the first nodes of `type` that the names of its variables do not
+ * change. */
+static uint64_t type_stamps_variant_hash(const Atom *type) {
+    if (!atom_has_vars(type))
+        return atom_hash((Atom *)type);
+    enum { NODES = 32u };
+    const Atom *nodes[NODES] = {type};
+    uint32_t len = 1u;
+    uint64_t hash = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        const Atom *node = nodes[i];
+        if (node->kind != ATOM_EXPR || !atom_has_vars(node)) {
+            hash = type_stamps_mix(
+                hash, node->kind == ATOM_VAR ? 0u : atom_hash((Atom *)node));
+            continue;
+        }
+        hash = type_stamps_mix(hash, node->expr.len);
+        for (CettaExprIndex k = 0u; k < node->expr.len && len < NODES; k++)
+            nodes[len++] = node->expr.elems[k];
+    }
+    return hash;
+}
+
 static uint64_t type_stamps_query_hash(uint8_t kind, uint32_t state,
                                        const Atom *formal, const Atom *range) {
     uint64_t hash = type_stamps_mix(type_stamps_mix(kind, state),
-                                    atom_hash((Atom *)formal));
+                                    type_stamps_variant_hash(formal));
     return range ? type_stamps_mix(hash, atom_hash((Atom *)range)) : hash;
+}
+
+/* Whether two types are asked about alike: without a range, whose variables
+ * are the signature's, the names of a type's variables say nothing. */
+static bool type_stamps_query_same_type(const Atom *left, const Atom *right,
+                                        bool ranged) {
+    return ranged || !atom_has_vars(right)
+        ? atom_eq((Atom *)left, (Atom *)right)
+        : atom_alpha_eq((Atom *)left, (Atom *)right);
 }
 
 static TypeStampQuery *type_stamps_query_find(uint8_t kind, uint32_t state,
@@ -28400,7 +28552,7 @@ static TypeStampQuery *type_stamps_query_find(uint8_t kind, uint32_t state,
         TypeStampQuery *query = &store->queries[slot];
         if (query->hash == hash && query->kind == kind &&
             query->state == state &&
-            atom_eq((Atom *)query->formal, (Atom *)formal) &&
+            type_stamps_query_same_type(query->formal, formal, range != NULL) &&
             (range ? query->range &&
                          atom_eq((Atom *)query->range, (Atom *)range)
                    : !query->range))
@@ -28463,11 +28615,14 @@ int space_type_stamps_unifies(Space *s, Arena *a, Atom *atom, Atom *type) {
     if (kept)
         return kept->answer;
     const TypeStampState *held = &g_type_stamps.states[state - 1u];
+    Atom *const *types = type_stamps_read(a, held);
+    if (!types && held->count)
+        return -1;
     int answer = 0;
     for (uint32_t i = 0u; !answer && i < held->count; i++) {
         Bindings bindings;
         bindings_init(&bindings);
-        if (match_types(held->types[i], type, &bindings, a))
+        if (match_types(types[i], type, &bindings, a))
             answer = 1;
         bindings_free(&bindings);
     }
@@ -28494,12 +28649,16 @@ int space_type_stamps_instance(Space *s, Arena *a, Atom *atom, Atom *formal,
         return kept->answer;
     }
     const TypeStampState *held = &g_type_stamps.states[state - 1u];
+    /* The kept instance has variables of its own, as this reading does. */
+    Atom *const *types = type_stamps_read(a, held);
+    if (!types && held->count)
+        return -1;
     uint32_t fits = 0u;
     Atom *found = NULL;
     for (uint32_t i = 0u; fits < 2u && i < held->count; i++) {
         Bindings bindings;
         bindings_init(&bindings);
-        if (match_types(held->types[i], formal, &bindings, a) && ++fits == 1u)
+        if (match_types(types[i], formal, &bindings, a) && ++fits == 1u)
             found = bindings_apply_if_vars(&bindings, a, range);
         bindings_free(&bindings);
     }
@@ -28596,7 +28755,9 @@ void space_type_stamps_record_type(Space *s, Arena *a, Atom *atom,
     (void)a;
     uint32_t arena = 0u;
     uint64_t epoch = 0u;
-    if (!type || !type_stamps_admit(s, atom, NULL, &arena, &epoch) ||
+    /* A type with variables is the inference's to keep. */
+    if (!type || atom_has_vars(type) ||
+        !type_stamps_admit(s, atom, NULL, &arena, &epoch) ||
         (!type_stamps_children_kept(s, atom) &&
          !space_type_atoms_free_below(s, atom)))
         return;
@@ -28638,8 +28799,13 @@ static bool type_stamps_untyped_node(Space *s, const Atom *node) {
 /* Type each expression descendant of `atom` that the store admits and keeps
  * no typing for yet, from the leaves up (get_atom_types_mode records each);
  * false where none needed it.  A node whose shape the store has seen takes
- * that state without inference. */
+ * that state without inference.  One pass types them all: the store keeps no
+ * typing for some, and a pass for each of those would type everything below
+ * it again. */
 static bool type_stamps_type_children(Space *s, Arena *a, Atom *atom) {
+    if (g_type_inference_memo.bottom_up)
+        return false;
+    g_type_inference_memo.bottom_up = true;
     const Space *outer = space_type_stamps_run_enter(s);
     size_t cap = atom->expr.len > 64u ? atom->expr.len : 64u;
     size_t len = 0u, order_len = 0u, order_cap = 0u;
@@ -28716,6 +28882,7 @@ static bool type_stamps_type_children(Space *s, Arena *a, Atom *atom) {
     free(order);
     free(stack);
     space_type_stamps_run_leave(outer);
+    g_type_inference_memo.bottom_up = false;
     return order_len > 0u;
 }
 
@@ -28741,50 +28908,61 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
     uint64_t stamp_epoch = 0u;
     bool stamped = type_stamps_admit(s, atom, budget, &stamp_arena,
                                      &stamp_epoch);
-    TypeStampTransition shape;
-    bool shaped = false;
-    if (stamped) {
-        uint32_t state = type_stamps_node_state(atom, (uint32_t)question,
-                                                stamp_arena, stamp_epoch);
-        if (!state) {
-            shaped = type_stamps_shape(s, a, atom, (uint32_t)question, &shape);
-            /* A child no typing is kept for yet is typed first, bottom up,
-             * so it keeps its state: a node then reads its shape, and a
-             * spine of one shape is inferred at its first cells only. */
-            if (!shaped && atom->expr.len - 1u <= TYPE_STAMP_TRANSITION_ARITY &&
-                type_stamps_head_reads_shapes(s, atom_symbol_current_id(atom->expr.elems[0])) &&
-                type_stamps_type_children(s, a, atom))
-                shaped = type_stamps_shape(s, a, atom, (uint32_t)question,
-                                           &shape);
-            state = shaped ? type_stamps_transition_find(&shape) : 0u;
-            if (state)
-                type_stamps_record(atom, (uint32_t)question, stamp_arena,
-                                   stamp_epoch, state);
-        }
-        uint32_t stamped_count = 0u;
-        if (state && type_stamps_materialize(a, state, out_types,
-                                             &stamped_count)) {
-            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TYPE_STAMP_HIT);
-            return stamped_count;
-        }
-    }
+    uint32_t state = stamped
+        ? type_stamps_node_state(atom, (uint32_t)question, stamp_arena,
+                                 stamp_epoch)
+        : 0u;
+    /* What the open inference learned of the atom comes before its shape,
+     * which the store may not know for all below it. */
     bool keyed = type_inference_memo_applies(s, a, atom, budget);
-    if (keyed) {
+    if (keyed && !state) {
         TypeInferenceMemoEntry *known = type_inference_memo_find(atom, question);
         if (known) {
-            Atom **types = type_inference_types_copy(known->types, known->count);
+            Atom **types = type_inference_types_read(a, known->types,
+                                                     known->count);
             if (types || !known->count) {
                 *out_types = types;
                 return known->count;
             }
         }
     }
-    bool entered = type_inference_memo_enter(s, a, budget);
+    bool entered = false;
+    TypeStampTransition shape;
+    bool shaped = false;
+    if (stamped && !state) {
+        shaped = type_stamps_shape(s, a, atom, (uint32_t)question, &shape);
+        /* A child no typing is kept for yet is typed first, bottom up,
+         * so it keeps its state: a node then reads its shape, and a
+         * spine of one shape is inferred at its first cells only.  The
+         * inference is entered before, to keep what it learns of those
+         * the store keeps nothing for. */
+        if (!shaped && atom->expr.len - 1u <= TYPE_STAMP_TRANSITION_ARITY &&
+            type_stamps_head_reads_shapes(s, atom_symbol_current_id(atom->expr.elems[0]))) {
+            entered = type_inference_memo_enter(s, a, budget);
+            if (type_stamps_type_children(s, a, atom))
+                shaped = type_stamps_shape(s, a, atom, (uint32_t)question,
+                                           &shape);
+        }
+        state = shaped ? type_stamps_transition_find(&shape) : 0u;
+        if (state)
+            type_stamps_record(atom, (uint32_t)question, stamp_arena,
+                               stamp_epoch, state);
+    }
+    uint32_t stamped_count = 0u;
+    if (state && type_stamps_materialize(a, state, out_types,
+                                         &stamped_count)) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TYPE_STAMP_HIT);
+        if (entered)
+            type_inference_memo_leave();
+        return stamped_count;
+    }
+    if (!entered)
+        entered = type_inference_memo_enter(s, a, budget);
     uint32_t count = get_atom_types_mode_inferred(
         s, a, atom, out_types, include_direct_annotations, budget);
     if (keyed && !(cetta_native_memory_failed && cetta_native_memory_failed()) &&
         !g_cetta_typing_stack_fault &&
-        type_inference_types_ground(*out_types, count) &&
+        type_inference_types_stored(*out_types, count) &&
         !type_inference_memo_find(atom, question)) {
         Atom **kept = type_inference_types_copy(*out_types, count);
         TypeInferenceMemoEntry *entry = (kept || !count)
@@ -28800,7 +28978,7 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
         !(cetta_native_memory_failed && cetta_native_memory_failed()) &&
         !g_cetta_typing_stack_fault &&
         (shaped || type_stamps_children_kept(s, atom))) {
-        uint32_t state = type_stamps_intern(*out_types, count);
+        state = type_stamps_intern(*out_types, count);
         if (state) {
             type_stamps_record(atom, (uint32_t)question, stamp_arena,
                                stamp_epoch, state);
@@ -29172,11 +29350,28 @@ static bool he_typings_copy(HeTypings *dst, const HeTypings *src) {
     return true;
 }
 
-static bool he_typings_ground(const HeTypings *list) {
-    for (uint32_t i = 0u; i < list->len; i++)
-        if (!list->items[i].type || atom_has_vars(list->items[i].type))
-            return false;
-    return true;
+/* `dst` (empty) becomes `src` as a reader takes it: typings with variables
+ * as one instance, in `a`, whose variables are the reader's own. */
+static bool he_typings_read(Arena *a, HeTypings *dst, const HeTypings *src) {
+    if (!he_typings_copy(dst, src))
+        return false;
+    bool open = false;
+    for (uint32_t i = 0u; !open && i < dst->len; i++)
+        open = atom_has_vars(dst->items[i].type);
+    if (!open)
+        return true;
+    Atom **types = malloc(sizeof(*types) * dst->len);
+    if (types)
+        for (uint32_t i = 0u; i < dst->len; i++)
+            types[i] = dst->items[i].type;
+    bool ok = types && cetta_instantiate_frame_terms(a, types, dst->len);
+    if (ok)
+        for (uint32_t i = 0u; i < dst->len; i++)
+            dst->items[i].type = types[i];
+    else
+        he_typings_free(dst);
+    free(types);
+    return ok;
 }
 
 static bool he_type_is_function(const Atom *type) {
@@ -30079,12 +30274,12 @@ static void he_atom_typings(Space *s, Arena *a, Atom *atom, HeTypings *out,
         TypeInferenceMemoEntry *known =
             type_inference_memo_find(atom, TYPE_INFERENCE_MEMO_HE_TYPINGS);
         if (known && known->typings &&
-            he_typings_copy(out, &known->typings->typings))
+            he_typings_read(a, out, &known->typings->typings))
             return;
     }
     bool entered = type_inference_memo_enter(s, a, budget);
     he_atom_typings_derived(s, a, atom, out, budget, NULL);
-    if (keyed && !out->exhausted && he_typings_ground(out) &&
+    if (keyed && !out->exhausted &&
         !type_inference_memo_find(atom, TYPE_INFERENCE_MEMO_HE_TYPINGS)) {
         HeTypingsMemoValue *value = calloc(1u, sizeof(*value));
         TypeInferenceMemoEntry *entry =
@@ -30117,9 +30312,7 @@ static void he_atom_typings_derived(Space *s, Arena *a, Atom *atom,
     case ATOM_GROUNDED: {
         Atom *type = get_grounded_type(a, atom);
         if (!atom_is_symbol_id(type, g_builtin_syms.undefined_type))
-            he_typings_push(out, atom_has_vars(type)
-                ? cetta_instantiate_frame_syntax(a, type) : type,
-                false, HE_TYPING_NO_PARENT, budget);
+            he_typings_push(out, type, false, HE_TYPING_NO_PARENT, budget);
         return;
     }
     case ATOM_SYMBOL: {

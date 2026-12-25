@@ -27,11 +27,11 @@ def identity(version, release, proof):
 
 
 def exercise(binary, directory):
-    engine = directory / "cetta"
-    shutil.copy2(binary, engine)
+    cetta = directory / "cetta"
+    shutil.copy2(binary, cetta)
 
     def run(*args, expected):
-        p = subprocess.run([engine, *args], cwd=directory, env={"PATH": "", "HOME": str(directory)},
+        p = subprocess.run([cetta, *args], cwd=directory, env={"PATH": "", "HOME": str(directory)},
                            capture_output=True, timeout=30)
         if p.returncode != expected:
             raise AssertionError((args, p.returncode, p.stdout[:300], p.stderr[:300]))
@@ -45,28 +45,22 @@ def exercise(binary, directory):
 
     source = directory / "proof input.ndjson"
     for version, release in (("3.1.0", "4.36.0"), ("3.2.0", "4.38.0-rc1")):
-        roots = set()
-        for route in ("native", "metta", "derived"):
-            flags = ("--quiet", "--lang", "lean", "--profile", "open", "--engine", route)
-            for body, verdict, code in ((6, "accepted", 0), (0, "rejected", 1)):
-                data = identity(version, release, body)
-                source.write_bytes(data)
-                report = json.loads(run(*flags, "--explain", source, expected=code))
-                if (report["checker_backend"] != route or report["verdict"] != verdict
-                        or report["line"] != len(data.splitlines()) or report["axioms"]
-                        or report["has_sorryAx"] or report["has_trustCompiler"]):
+        for body, verdict, code in ((6, "accepted", 0), (0, "rejected", 1)):
+            data = identity(version, release, body)
+            source.write_bytes(data)
+            report = json.loads(run("--quiet", "--lang", "lean", "--profile", "open", "--explain", source,
+                                    expected=code))
+            if (report["verdict"] != verdict or report["line"] != len(data.splitlines()) or report["axioms"]
+                    or report["has_sorryAx"] or report["has_trustCompiler"]):
+                raise AssertionError(report)
+            if code == 0:
+                if (report["checked"] != 1 or report["root"] != "identity"
+                        or report["input_sha256"] != hashlib.sha256(data).hexdigest()
+                        or not report["root_type_hash"] or not report["root_proof_hash"]):
                     raise AssertionError(report)
-                if code == 0:
-                    if (report["checked"] != 1 or report["root"] != "identity"
-                            or report["input_sha256"] != hashlib.sha256(data).hexdigest()
-                            or not report["root_type_hash"] or not report["root_proof_hash"]):
-                        raise AssertionError(report)
-                    roots.add((report["root_type_hash"], report["root_proof_hash"]))
-                elif report.get("attempted") != "identity" or report["checked"]:
-                    raise AssertionError(report)
-        if len(roots) != 1:
-            raise AssertionError((version, roots))
-    print("PASS standalone HE, PeTTa and three Lean routes with valid and altered proofs")
+            elif report.get("attempted") != "identity" or report["checked"]:
+                raise AssertionError(report)
+    print("PASS standalone HE, PeTTa and Lean with valid and altered proofs")
 
 
 if __name__ == "__main__":

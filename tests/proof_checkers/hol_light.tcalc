@@ -1,0 +1,17 @@
+; (\x. (\y. y) x) = (\x. x)  is a theorem, and  (\x. (\y. y) x) = (\x. c)  is none.
+(budget 20000)
+(result-sort "ind" "Sort")
+(result-sort "c" ("ind"))
+(mode question (in $which) (out))
+(infer Right
+  ("equal" ("Fun" ("ind") ("ind"))
+    ("Abs" ("ind") ("ind") (x. ("Comb" ("ind") ("ind") ("Abs" ("ind") ("ind") (y. y)) x)))
+    ("Abs" ("ind") ("ind") (x. x)))
+  --- (question "right"))
+(infer Wrong
+  ("equal" ("Fun" ("ind") ("ind"))
+    ("Abs" ("ind") ("ind") (x. ("Comb" ("ind") ("ind") ("Abs" ("ind") ("ind") (y. y)) x)))
+    ("Abs" ("ind") ("ind") (x. ("c"))))
+  --- (question "wrong"))
+(query question "right")
+(query question "wrong")

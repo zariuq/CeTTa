@@ -1,0 +1,174 @@
+Checking Dedukti files by the definition of Dedukti's logic
+===========================================================
+
+  cetta --no-results --lang petta tools/check_dedukti.metta \
+        [--folder DIR]... [--budget N] PROGRAM FILE...
+
+FILE is a Dedukti file with the ending .dk. A module that it requires, or a
+name of which it uses, is read first, from the folder of the file or from a DIR.
+Dedukti itself does not have to be installed.
+
+PROGRAM is the definition of Dedukti's logic, compiled to a program of
+Transform: make proof-checkers writes it to runtime/checkers/dedukti.tcalc. The
+definition is a list of inferences, langdef/dedukti/DeduktiComputation.module
+with the file that it imports. Every step of a proof is checked by this
+program. The machine that runs it has no rule of Dedukti, so another definition
+gives another checker.
+
+What is asked
+-------------
+
+lib/dk_source.metta reads the entries of a file by the grammar
+langdef/dedukti/DkSyntax.module. make proof-checkers compiles it too, and stores
+the parser beside the program, in dedukti.parser. If there is no parser of this
+grammar beside PROGRAM, the command compiles the grammar itself, and begins
+later. Then each entry is put to the program:
+
+  c : A.              has A a sort?
+  def c : A := t.     has A a sort, and t the type A?
+  defac c [T].        has T -> T -> T a sort? Then c is associative and
+                      commutative
+  defacu c [T, e].    the same, and has e the type T? Then e is the unit of c
+  [x, y] l --> r.     does the rule keep types? That is: whenever the left side
+                      has a type, the right side has the same one
+  #ASSERT t : A.      has t the type A?
+  #ASSERT t == u.     have t and u types, and compute to the same?
+  #ASSERTNOT ...      the same question, but it has to be refused: no proof is
+                      left out of the search. It is not enough that none was
+                      found
+
+An entry is told to the program for the later ones when its question is
+answered, never before. A theorem (thm) is told without its proof. A rewrite
+rule is told as it fires: for all terms, if the arguments compute to what the
+pattern has there, the left side becomes the right side.
+
+Sums
+----
+
+If c is associative and commutative, then c a b is a sum. Its parts are those of
+a and those of b, and the unit is none of them. Two sums are the same if they
+have the same parts, and each one as often. The inferences are in the theory
+Sums of the definition. lib/dk_sums.metta tells what a file says of c.
+
+In a rule a sum stands for its patterns in any order. The rule fires when they
+can take all parts of the sum that is there.
+
+  Longer sums    If no variable can take what is left, the rule fires in a
+                 longer sum, too: c p q --> r gives c p q x --> c r x, and
+                 c p --> r gives c p x --> r x.
+  Variables      A variable that stands at one place only takes one part, or
+                 all that is left. With f (c x y) --> x the results for f of a
+                 sum are its parts. That a sum of several parts is a result,
+                 too, is not seen, and #ASSERTNOT is accepted for it, as by
+                 Dedukti. Where the rules are confluent, nothing is lost. A
+                 variable that stands in two sums, or also in a place {t}, takes
+                 several parts if it has to.
+  Units          Anything is the sum of itself and the unit, and a variable can
+                 be the unit. But in a rule like c x x --> x, which has nothing
+                 but variables, the first one is not the unit, or the rule would
+                 fire at each sum again and again.
+
+Two sums of n parts need at most n * n comparisons. With c x x --> x the steps
+grow as the fourth power of n. In billions of instructions, of which 0.39 are
+for the start:
+
+  parts                                     10     20     40     80
+  the same parts in the opposite order    0.46   0.51   0.67    1.3
+  the same with c x x --> x               0.51   0.69    2.6     31
+
+For the last row Dedukti 2.7 needs 0.1, 1.9 and 46 for 10, 20 and 40 parts.
+Where a variable has to take several parts, all sums of parts are tried for it,
+and n parts have 2^n of them.
+
+What a verdict means
+--------------------
+
+There is one line for each file, (FILE (Checked VERDICT (asked M))) with the
+number of the questions. It is one line whatever the names in the file are: a
+character that is not printable is written as its escape. The exit status is
+that of the worst line:
+
+  0  (Accepted N)              all N entries of the file are right
+
+  1  (Refused MODULE I WHY)    the entry I of this module, counted from zero,
+                               is wrong. WHY is (NotAdmitted WHAT) if there is
+                               no proof of WHAT. Any other WHY comes from the
+                               reader, for instance (Unknown NAME)
+     (Refused MODULE 0 (NoParse LINE COLUMN WHY))
+                               the file does not parse: it goes wrong at this
+                               place. WHY is a text, or (expected ...) with at
+                               most four signs or words that could stand there:
+                               Name is any name, End is the end of the file, and
+                               ... stands for more of them
+     (Refused MODULE 0 (NoToken LINE COLUMN))
+                               nothing in the language is written like that
+
+  2  Nothing is known about the file:
+     (Undecided MODULE I (NoProof WHAT END))
+                               no proof of WHAT was found, and it is not shown
+                               that there is none
+     (Limit MODULE I NAME)     this question met a limit. With budget a larger
+                               --budget can help
+     (NotRead MODULE I WHAT)   the file uses something that is not read here:
+                               a pattern of a rare kind, or a module whose file
+                               is not found. (NoText LINE COLUMN): this byte of
+                               the file is no text in UTF-8
+
+  3  (NoProgram WHY)           PROGRAM is no program for this
+     (NoFile FILE WHY)         FILE cannot be read
+     NoAnswer                  the checker itself has no answer for this file
+
+Status 1 is a refusal only if its line is there: cetta ends with 1, too, when it
+cannot write its output or cannot read the command.
+
+When a term is computed, the program takes the first result that it finds. If
+this does not decide the entry, it asks once more and looks at every result. The
+second search has a bound, and an entry that it does not decide ends Undecided.
+This happens to wrong equations between large sums, for instance if one has
+thirty parts and the other one of them twice.
+
+Where Dedukti says something else
+---------------------------------
+
+Dedukti 2.7 refuses some files that are accepted here. In each case the rules
+keep types by the definition.
+
+  Places {t}     A place {t} in a pattern says when the rule fires. If
+                 something else stands there, Dedukti ends with an error, and
+                 here the rule does not fire. The place needs no type of its
+                 own here.
+  Arguments      The right side of a rule may use a variable with fewer
+                 arguments than the left side. It stands for a function there.
+  Blanks         A vertical tab and a form feed are blanks here. Dedukti knows
+                 only the space, the tab and the ends of lines.
+  Two results    If two rules apply to one term, it is equal to both results.
+                 Dedukti computes with the first rule that applies. In the same
+                 way a rule can fire in a sum for one part or for another one.
+  Sums           A place {t} in a sum can say what any of the parts is, and a
+                 rule with such a place fires in a longer sum, too. Where a sum
+                 with a unit is wanted, each value counts as the sum of itself
+                 and the unit, in Dedukti only one without arguments.
+  Rules that never fire, or that keep types for a reason that Dedukti sees only
+  with --sr-check N or not at all.
+
+One kind of file is refused here and not always by Dedukti: a rule c --> r for a
+c that is associative and commutative. Dedukti forbids it, too, but says so only
+when c is used.
+
+The folders tests and examples of Dedukti have 230 files. dk accepts 133 of them
+as they stand. All of these are accepted here, too. The largest is
+examples/church.dk, which compares two numerals of a million applications: it
+needs 3.8 GB of memory, and the others need little. Thirteen files that dk
+refuses are accepted for one of the reasons above.
+
+What a verdict rests on
+-----------------------
+
+On the definition; on its compilation; on the machine that runs programs of
+Transform; and on the reader and lib/dk_session.metta, which puts the entries
+as questions and tells what was answered, with lib/dk_sums.metta for sums. A
+parser that stands beside PROGRAM is trusted like PROGRAM. What it shares with
+the programs for other provers is lib/checker_session.metta.
+
+make test-dedukti-computed-kernel tests all of it, and
+make test-dedukti-reader-growth that the memory to read a file grows with it.

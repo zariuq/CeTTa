@@ -3,6 +3,9 @@
 (true 3)
 (Atom 3 (Expression))
 (LNil)
+(List (3))
+(NotReducible (3))
+2
 (, 3 b)
 a
 (, a b)

@@ -137,7 +137,8 @@ def main():
         result = subprocess.run(command + ['-e', source], cwd=ROOT,
                                 capture_output=True, text=True, timeout=180)
         truth = 'true' if language.startswith('petta') else '[True]'
-        actual = result.stdout.splitlines()[-len(cases):]
+        # The import answers first; then every question has exactly one answer.
+        actual = result.stdout.splitlines()[1:]
         if result.returncode or actual != [truth]*len(cases):
             detail = [(i, row, cases[i]) for i, row in enumerate(actual) if row != truth]
             raise AssertionError((language, profile, detail, result.stdout[-3000:], result.stderr[-2000:]))

@@ -11,8 +11,8 @@
 !(answers "a numeric component" (collapse (hear "{\"in\":3,\"num\":{\"i\":7,\"pre\":1}}")) Stored)
 !(answers "a sort" (collapse (hear "{\"ie\":0,\"sort\":0}")) Stored)
 
-(= (read $text) (check:as-record (json:parse $text)))
-(= (reads $title $text $record) (verdict $title (== (collapse (read $text)) ((quote-of $record)))))
+(= (read-record $text) (check:as-record (json:parse $text)))
+(= (reads $title $text $record) (verdict $title (== (collapse (read-record $text)) ((quote-of $record)))))
 (= (quote-of $record) $record)
 (= (entry-of $tag $x) (JsonObject ((JsonPair "ie" 1) (JsonPair $tag $x))))
 (= (pairs-of $xs) (JsonObject $xs))
@@ -42,9 +42,9 @@
 
 (= (unread $title $text) (verdict $title (== (collapse (read-and-heard $text)) ())))
 ; Neither the driver nor the kernel has an answer for such a line, and neither fails.
-(= (read-and-heard $text) (let $record (read $text) (kernel:hear (Record $record))))
+(= (read-and-heard $text) (let $record (read-record $text) (kernel:hear (Record $record))))
 ; The driver alone has no answer.
-(= (not-read $title $text) (verdict $title (== (collapse (read $text)) ())))
+(= (not-read $title $text) (verdict $title (== (collapse (read-record $text)) ())))
 !(unread "no JSON" "{\"ie\":1,")
 !(unread "a list" "[1,2]")
 !(unread "a record of three things" "{\"ie\":1,\"sort\":0,\"more\":0}")

@@ -1,0 +1,50 @@
+true
+true
+ready
+(filter its-atom-gone ())
+ready
+(filter another-gone (3))
+ready
+(filter-all one-more ())
+ready
+(filter-all something-else (0))
+ready
+(filter-two its-atom-gone (4))
+ready
+(count one-more ())
+ready
+(count something-else (1))
+ready
+(groups one-more-edge ())
+ready
+(groups one-more-node ())
+ready
+(groups something-else (2))
+ready
+(joint one-more ())
+ready
+(joint something-else (1))
+ready
+(joint-three one-more ())
+ready
+(absent added ())
+ready
+(absent another-added (no))
+ready
+(present gone ())
+ready
+(present another-gone (here))
+ready
+(folded one-more ())
+ready
+(folded something-else (3))
+ready
+(folded-two first-more ())
+ready
+(folded-two second-more ())
+ready
+(folded-two second-of-another (3))
+ready
+(folded-two something-else (3))
+ready
+(either-of-two second-more ())

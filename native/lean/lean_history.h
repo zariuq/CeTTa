@@ -2,7 +2,8 @@
 #define CETTA_LEAN_HISTORY_H
 
 #include "lean_cli.h"
-#include "checked.h"
+#include <stddef.h>
+#include <stdio.h>
 
 typedef enum {
     LEAN_ACCEPT, LEAN_REFUSE, LEAN_DECLINE, LEAN_FAULT, LEAN_RESOURCE
@@ -12,10 +13,9 @@ typedef enum {
  * An observation has no authority to install a declaration. */
 typedef struct LeanHistory LeanHistory;
 typedef struct {
-    size_t size, added, procedures;
+    size_t size, added;
     uint64_t work;
     const char *reason;
-    CettaProofEngine engine;
 } LeanHistoryInfo;
 
 typedef struct {
@@ -35,7 +35,7 @@ typedef struct {
     const char *reason;
 } LeanObservation;
 
-LeanHistory *lean_history_new(const CettaLeanCliOpts *, CettaProofEngines, const char **error);
+LeanHistory *lean_history_new(const CettaLeanCliOpts *, const char **error);
 void lean_history_free(LeanHistory *);
 LeanVerdict lean_history_read(LeanHistory *, FILE *, const CettaLeanCliOpts *);
 LeanVerdict lean_history_check(LeanHistory *, FILE *, bool extend, LeanObservation *);

@@ -188,6 +188,34 @@ fail:
     return out;
 }
 
+typedef struct { uint32_t entries, definitions; } Extent;
+
+/* The size of a context is known for every context it extends once it
+ * has been asked for. Without room for the records it is counted anew. */
+static bool extent(LeanKernel *k, LeanTerm g, Extent *size) {
+    LeanTerm outer = g;
+    *size = (Extent){0};
+    for (; outer != k->nil; outer = first(k, outer)) {
+        if (tag(k, outer) != L_SCOPE) return false;
+        uint32_t entries = tc_memo_get(&k->extents, lean_key(outer, 0));
+        uint32_t definitions = tc_memo_get(&k->extents, lean_key(outer, 1));
+        if (entries && definitions) {
+            size->entries += entries;
+            size->definitions += definitions - 1;
+            break;
+        }
+        ++size->entries;
+        size->definitions += third(k, outer) != 0;
+    }
+    Extent rest = *size;
+    for (; g != outer; g = first(k, g)) {
+        tc_memo_put(&k->extents, lean_key(g, 0), rest.entries--);
+        tc_memo_put(&k->extents, lean_key(g, 1), rest.definitions + 1);
+        rest.definitions -= third(k, g) != 0;
+    }
+    return true;
+}
+
 /* Typing transport keeps the local definitions fixed. A conversion
  * without observations needs only the local entries its proof reads.
  * For either kind of lookup keep both the type and the value. Under
@@ -199,7 +227,21 @@ static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b, 
     fixed |= (used & READ_OBSERVATION) != 0;
     ReadCursor c = cursor(r, used);
     uint32_t next = next_read(r, &c), i = 0;
+    bool sized = false;
     while (a != b) {
+        /* After the last read only the number of entries matters and, if
+         * the definitions are fixed, where they stand. Different numbers
+         * of definitions cannot stand at the same places. */
+        if (next == UINT32_MAX && !sized) {
+            Extent from, to;
+            sized = true;
+            if (extent(k, a, &from) && extent(k, b, &to)) {
+                if (from.entries > to.entries) return false;
+                if (!fixed) return true;
+                if (from.definitions != to.definitions) return false;
+                if (!from.definitions) return true;
+            }
+        }
         /* Weakening at the outer end leaves every index unchanged.
          * Never discard an old binder, or introduce a definition that
          * could be forced by an observation. */
@@ -818,7 +860,7 @@ LeanProof lean_build_application(LeanKernel *k, LeanTerm g, const LeanTerm *spin
         if (!expected) return 0;
         LeanProof q = 0;
         const LeanStep *pq = NULL;
-        if (__builtin_expect(!k->program.terms && check_arg == lean_check, 1)) {
+        if (__builtin_expect(check_arg == lean_check, 1)) {
             LeanTerm arg_g = (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, arg)) ? k->nil : g;
             q = lean_memo_get(k, &k->graph.inferred, lean_key(arg_g, arg));
             pq = q ? lean_step(k, q) : NULL;

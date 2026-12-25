@@ -18,6 +18,7 @@ typedef struct {
     TcTerm description; /* original member positions for the selection reader */
     TcTerm pattern; /* original pattern of a premise before binding its inputs */
     TcTerm source_sort; /* expected sort when the selected subject itself binds */
+    bool by_value;      /* a part of the pattern without unknowns is one value */
 } TcCollectionSearch;
 typedef struct {
     TcTerm part, frame, selection;
@@ -29,6 +30,15 @@ typedef struct {
  * both patterns? A negative answer keeps the search for instances open. */
 TcDecision tc_positional_patterns(const TcTerms *terms, const ProgramView *program, TcTerm first,
                                    TcTerm second, uint64_t *remaining);
+
+/* Whether the form of this collection depends on its members, by their order,
+ * a unit, a flattened member or a remainder. That of a term that begins with a
+ * tag depends on an unknown in the sort of the tag. */
+bool tc_collection_has_form(const TcTerms *terms, const ProgramView *program, TcTerm value);
+/* Whether such a collection in this term has an unknown, or with `bound` a name
+ * or a bound index: then an instance of the term can need another form. */
+TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, TcTerm term, bool bound,
+                              uint64_t *remaining);
 
 /* A pure choice of views of a ground subject. Pattern children select in
  * order. A bag consumes a selected occurrence, a set may retain it, and a

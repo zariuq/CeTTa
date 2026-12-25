@@ -1,0 +1,37 @@
+Module QuestionStrategies {
+  Theory Adding() {
+    Types { Digits; }
+    Terms {
+      Zero . |- "zero" : Digits;
+      Succ . n:Digits |- "succ" n : Digits;
+      Ok . |- "ok" : Digits;
+    }
+    Judgments {
+      sum(Digits, Digits) -> (Digits);
+      less(Digits, Digits);
+      largest() -> (Digits);
+    }
+    Inferences {
+      AddZero . n:Digits |- sum((Zero), n, n);
+      AddSucc . m:Digits, n:Digits, k:Digits | sum(m, n, k) |- sum((Succ m), n, (Succ k));
+      LessZero . n:Digits |- less((Zero), (Succ n));
+      LessSucc . m:Digits, n:Digits | less(m, n) |- less((Succ m), (Succ n));
+      Largest . |- largest((Ok));
+    }
+  }
+  -- How the judgments are asked: which arguments are given, which are only computed, how many answers count, and
+  -- after how many units the inferences behind LessSucc are tried beside it.
+  Strategy Answers for Adding {
+    Given { sum(a, _, b); less(a, b); largest; }
+    computed: less;
+    sum: all;
+    LessSucc: 2000;
+    *: first;
+  }
+  -- A strategy for terms can have the same name.
+  Strategy Answers for Adding {
+    Value { Zero; Succ(Value); }
+    Succ: n, root;
+  }
+  theory Adding()
+}

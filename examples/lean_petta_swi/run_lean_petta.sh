@@ -1,0 +1,324 @@
+#!/bin/sh
+# Run CeTTa's unmodified PeTTa Lean kernel (lib/lean_search.metta and
+# lib/lean_check.metta) on CeTTa PeTTa, SWI-PeTTa (stable-fixed), or both
+# with cross-runtime witness replay verification.
+#
+# Exit status contract:
+#   0  only if every started run printed a complete single-line `(Verified N ...)`
+#      verdict with exit 0 (and in `both` mode, both searches and both cross-replays
+#      agreed on the exact same N and axioms);
+#   1  if every started run refused the export (`(Refused N ...)` with exit 1,
+#      excluding `(Refused 0 (Unread ...))`) and agreed on the exact verdict line
+#      in `both` mode;
+#   2  otherwise (Unproved, Unread, Failed, signals, accidents/mktemp failure,
+#      malformed/missing verdict, invalid CLI arguments, or any disagreement).
+#
+# Usage:
+#   examples/lean_petta_swi/run_lean_petta.sh [--runtime cetta|swi|both] \
+#       [--budget 155000] [--petta-dir PATH] [--witnesses FILE] EXPORT.ndjson
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd) || exit 2
+
+RUNTIME=both
+BUDGET=155000
+PETTA_DIR="${PETTA_DIR:-$REPO_ROOT/../PeTTa}"
+CETTA_BIN="${CETTA_BIN:-$REPO_ROOT/cetta}"
+WITNESSES=""
+EXPORT=""
+
+need_arg() {
+    if [ "$2" -lt 2 ]; then
+        echo "missing argument for $1" >&2
+        exit 2
+    fi
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --runtime)   need_arg "$1" $#; RUNTIME="$2"; shift 2 ;;
+        --budget)    need_arg "$1" $#; BUDGET="$2"; shift 2 ;;
+        --petta-dir) need_arg "$1" $#; PETTA_DIR="$2"; shift 2 ;;
+        --cetta)     need_arg "$1" $#; CETTA_BIN="$2"; shift 2 ;;
+        --witnesses) need_arg "$1" $#; WITNESSES="$2"; shift 2 ;;
+        -h|--help)
+            sed -n '2,20p' "$0"
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "unknown option: $1" >&2
+            exit 2
+            ;;
+        *)
+            if [ -n "$EXPORT" ]; then
+                echo "unexpected extra argument: $1" >&2
+                exit 2
+            fi
+            EXPORT="$1"
+            shift
+            ;;
+    esac
+done
+
+if [ $# -gt 0 ]; then
+    if [ -n "$EXPORT" ] || [ $# -gt 1 ]; then
+        echo "unexpected extra arguments: $*" >&2
+        exit 2
+    fi
+    EXPORT="$1"
+fi
+
+if [ -z "$EXPORT" ]; then
+    echo "usage: $0 [--runtime cetta|swi|both] [--budget N] [--witnesses FILE] EXPORT.ndjson" >&2
+    exit 2
+fi
+
+case "$BUDGET" in
+    ''|0|*[!0-9]*)
+        echo "invalid --budget (expected positive integer): $BUDGET" >&2
+        exit 2
+        ;;
+esac
+
+case "$RUNTIME" in
+    swi|cetta|both) ;;
+    *)
+        echo "unknown --runtime: $RUNTIME (expected cetta, swi, or both)" >&2
+        exit 2
+        ;;
+esac
+
+resolve_path() {
+    dir=$(dirname -- "$1") || return 1
+    base=$(basename -- "$1") || return 1
+    if [ -d "$dir" ]; then
+        abs_dir=$(CDPATH= cd -- "$dir" && pwd) || return 1
+        printf '%s/%s' "$abs_dir" "$base"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+EXPORT_ABS=$(resolve_path "$EXPORT") || exit 2
+WITNESS_ABS=""
+if [ -n "$WITNESSES" ]; then
+    WITNESS_ABS=$(resolve_path "$WITNESSES") || exit 2
+fi
+
+metta_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+REPO_ESC=$(metta_escape "$REPO_ROOT") || exit 2
+EXPORT_ESC=$(metta_escape "$EXPORT_ABS") || exit 2
+
+WORKDIR=$(mktemp -d) || exit 2
+cleanup() {
+    rm -rf "$WORKDIR"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 2' INT TERM HUP
+
+is_verified_verdict() {
+    printf '%s\n' "$1" | grep -Eq '^\(Verified [1-9][0-9]*( \(Assuming .+\))?\)$'
+}
+
+is_refused_verdict() {
+    case "$1" in
+        '(Refused 0 (Unread '*) return 1 ;;
+    esac
+    printf '%s\n' "$1" | grep -Eq '^\(Refused [0-9]+ .+\)$'
+}
+
+last_nonempty_line() {
+    awk 'NF { last = $0 } END { print last }' "$1"
+}
+
+nonempty_line_count() {
+    awk 'NF { n++ } END { print n + 0 }' "$1"
+}
+
+classify_run() {
+    rc="$1"
+    verdict="$2"
+    nlines="$3"
+    require_single="$4"
+    if [ "$require_single" = 1 ] && [ "$nlines" -ne 1 ]; then
+        echo 2
+        return
+    fi
+    if [ "$rc" -eq 0 ] && is_verified_verdict "$verdict"; then
+        echo 0
+    elif [ "$rc" -eq 1 ] && is_refused_verdict "$verdict"; then
+        echo 1
+    else
+        echo 2
+    fi
+}
+
+run_swi_file() {
+    body="$1"
+    tmp="$WORKDIR/run.metta"
+    printf '%s\n' "$body" > "$tmp" || return 2
+    (cd "$REPO_ROOT" && sh "$PETTA_DIR/run.sh" --silent "$tmp")
+}
+
+run_swi_search() {
+    aloud="$1"
+    run_swi_file "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
+!(swi:set-entry-dir \"$REPO_ESC\")
+!(import! &self \"lib/lean_search.metta\")
+!(search:main \"$EXPORT_ESC\" $BUDGET $aloud)"
+}
+
+run_swi_replay() {
+    wfile="$1"
+    wfile_esc=$(metta_escape "$wfile") || return 2
+    run_swi_file "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
+!(swi:set-entry-dir \"$REPO_ESC\")
+!(import! &self \"lib/lean_check.metta\")
+!(check:main \"$EXPORT_ESC\" \"$wfile_esc\")"
+}
+
+run_cetta_search() {
+    aloud="$1"
+    (cd "$REPO_ROOT" && "$CETTA_BIN" --lang petta --no-results -e \
+        "!(import! &self \"lib/lean_search.metta\") !(search:main \"$EXPORT_ESC\" $BUDGET $aloud)")
+}
+
+run_cetta_replay() {
+    wfile="$1"
+    wfile_esc=$(metta_escape "$wfile") || return 2
+    (cd "$REPO_ROOT" && "$CETTA_BIN" --lang petta --no-results -e \
+        "!(import! &self \"lib/lean_check.metta\") !(check:main \"$EXPORT_ESC\" \"$wfile_esc\")")
+}
+
+run_single() {
+    engine="$1"
+    out="$WORKDIR/$engine.out"
+    if [ "$engine" = swi ]; then
+        if [ -n "$WITNESS_ABS" ]; then
+            run_swi_replay "$WITNESS_ABS" > "$out"
+            rc=$?
+        else
+            run_swi_search false > "$out"
+            rc=$?
+        fi
+    else
+        if [ -n "$WITNESS_ABS" ]; then
+            run_cetta_replay "$WITNESS_ABS" > "$out"
+            rc=$?
+        else
+            run_cetta_search false > "$out"
+            rc=$?
+        fi
+    fi
+    cat "$out" || exit 2
+    verdict=$(last_nonempty_line "$out") || exit 2
+    nlines=$(nonempty_line_count "$out") || exit 2
+    exit "$(classify_run "$rc" "$verdict" "$nlines" 1)"
+}
+
+case "$RUNTIME" in
+    swi)
+        run_single swi
+        ;;
+    cetta)
+        run_single cetta
+        ;;
+    both)
+        if [ -n "$WITNESS_ABS" ]; then
+            out_swi="$WORKDIR/swi.replay.out"
+            out_cet="$WORKDIR/cet.replay.out"
+            run_swi_replay "$WITNESS_ABS" > "$out_swi"
+            rc_swi=$?
+            run_cetta_replay "$WITNESS_ABS" > "$out_cet"
+            rc_cet=$?
+            v_swi=$(last_nonempty_line "$out_swi") || exit 2
+            v_cet=$(last_nonempty_line "$out_cet") || exit 2
+            n_swi=$(nonempty_line_count "$out_swi") || exit 2
+            n_cet=$(nonempty_line_count "$out_cet") || exit 2
+            printf 'SWI-PeTTa   rc=%d  %s\n' "$rc_swi" "$v_swi" || exit 2
+            printf 'CeTTa-PeTTa rc=%d  %s\n' "$rc_cet" "$v_cet" || exit 2
+            s_swi=$(classify_run "$rc_swi" "$v_swi" "$n_swi" 1)
+            s_cet=$(classify_run "$rc_cet" "$v_cet" "$n_cet" 1)
+            if [ "$s_swi" -ne "$s_cet" ] || [ "$v_swi" != "$v_cet" ]; then
+                echo "DISAGREEMENT between SWI-PeTTa and CeTTa-PeTTa" >&2
+                exit 2
+            fi
+            exit "$s_swi"
+        fi
+
+        w_swi="$WORKDIR/swi.witnesses"
+        w_cet="$WORKDIR/cetta.witnesses"
+        out_swi="$WORKDIR/swi.out"
+        out_cet="$WORKDIR/cetta.out"
+        rep_c="$WORKDIR/replay_cetta.out"
+        rep_s="$WORKDIR/replay_swi.out"
+
+        run_swi_search true > "$out_swi"
+        rc_swi=$?
+        run_cetta_search true > "$out_cet"
+        rc_cet=$?
+
+        v_swi=$(last_nonempty_line "$out_swi") || exit 2
+        v_cet=$(last_nonempty_line "$out_cet") || exit 2
+        n_swi=$(nonempty_line_count "$out_swi") || exit 2
+        n_cet=$(nonempty_line_count "$out_cet") || exit 2
+        printf 'SWI-PeTTa   rc=%d  %s\n' "$rc_swi" "$v_swi" || exit 2
+        printf 'CeTTa-PeTTa rc=%d  %s\n' "$rc_cet" "$v_cet" || exit 2
+
+        s_swi=$(classify_run "$rc_swi" "$v_swi" "$n_swi" 0)
+        s_cet=$(classify_run "$rc_cet" "$v_cet" "$n_cet" 0)
+
+        if [ "$s_swi" -ne "$s_cet" ]; then
+            echo "DISAGREEMENT between SWI-PeTTa (class $s_swi) and CeTTa-PeTTa (class $s_cet)" >&2
+            exit 2
+        fi
+
+        if [ "$s_swi" -eq 0 ]; then
+            if [ "$v_swi" != "$v_cet" ]; then
+                echo "DISAGREEMENT on Verified verdict between SWI-PeTTa and CeTTa-PeTTa" >&2
+                exit 2
+            fi
+            sed '$d' "$out_swi" > "$w_swi" || exit 2
+            sed '$d' "$out_cet" > "$w_cet" || exit 2
+            if cmp -s "$w_swi" "$w_cet"; then
+                echo "Witness stream: BYTE-EXACT MATCH ($(wc -l < "$w_swi") lines)" || exit 2
+            else
+                echo "Witness stream: differs in wording (replaying across runtimes)" || exit 2
+            fi
+            run_cetta_replay "$w_swi" > "$rep_c"
+            rc_rc=$?
+            run_swi_replay "$w_cet" > "$rep_s"
+            rc_rs=$?
+            v_rc=$(last_nonempty_line "$rep_c") || exit 2
+            v_rs=$(last_nonempty_line "$rep_s") || exit 2
+            n_rc=$(nonempty_line_count "$rep_c") || exit 2
+            n_rs=$(nonempty_line_count "$rep_s") || exit 2
+            printf 'Cross-replay SWI->CeTTa (rc=%d): %s\n' "$rc_rc" "$v_rc" || exit 2
+            printf 'Cross-replay CeTTa->SWI (rc=%d): %s\n' "$rc_rs" "$v_rs" || exit 2
+            sc_rc=$(classify_run "$rc_rc" "$v_rc" "$n_rc" 1)
+            sc_rs=$(classify_run "$rc_rs" "$v_rs" "$n_rs" 1)
+            if [ "$sc_rc" -ne 0 ] || [ "$sc_rs" -ne 0 ] || [ "$v_rc" != "$v_swi" ] || [ "$v_rs" != "$v_cet" ]; then
+                echo "CROSS-REPLAY MISMATCH or FAILURE" >&2
+                exit 2
+            fi
+            exit 0
+        fi
+
+        if [ "$s_swi" -eq 1 ]; then
+            if [ "$v_swi" != "$v_cet" ]; then
+                echo "DISAGREEMENT on Refused verdict between SWI-PeTTa and CeTTa-PeTTa" >&2
+                exit 2
+            fi
+            exit 1
+        fi
+        exit 2
+        ;;
+esac
