@@ -422,7 +422,7 @@ static uint64_t space_map_slots_universe_id(const SpaceMapSlots *m) {
 static AtomId space_map_alpha_key(TermUniverse *universe, Atom *key,
                                         bool store) {
     Arena scratch;
-    arena_init(&scratch);
+    arena_init_detached(&scratch);
     Atom *canonical = term_universe_alpha_canonicalize_atom(&scratch, key);
     AtomId id = !canonical ? CETTA_ATOM_ID_NONE
         : store ? term_universe_store_atom_id(universe, NULL, canonical)

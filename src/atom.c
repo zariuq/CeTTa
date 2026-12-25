@@ -10399,7 +10399,11 @@ static inline bool atom_deep_copy_record(AtomDeepCopyMemo *memo, Atom *src,
     return true;
 }
 
+/* SHARE: the copy takes its numbers and texts from DST's own table.  A table keeps
+ * what it holds as long as it lives, so an arena without one, whose copies come and
+ * go, has its own leaves and puts none into the program's table. */
 static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
+    HashConsTable *table = share && g_hashcons ? dst->hashcons : NULL;
     Atom *out = NULL;
 
     switch (src->kind) {
@@ -10422,26 +10426,26 @@ static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
         switch (src->ground.gkind) {
         case GV_INT:
             out = atom_int_copy(dst, src);
-            if (share && g_hashcons)
-                out = hashcons_get(g_hashcons, out);
+            if (table)
+                out = hashcons_get(table, out);
             break;
         case GV_FLOAT:
-            out = share && g_hashcons ? hashcons_get(g_hashcons, atom_float(dst, src->ground.fval))
-                                      : atom_float(dst, src->ground.fval);
+            out = table ? hashcons_get(table, atom_float(dst, src->ground.fval))
+                        : atom_float(dst, src->ground.fval);
             break;
         case GV_BOOL:
-            out = share && g_hashcons ? hashcons_get(g_hashcons, atom_bool(dst, src->ground.bval))
-                                      : atom_bool(dst, src->ground.bval);
+            out = table ? hashcons_get(table, atom_bool(dst, src->ground.bval))
+                        : atom_bool(dst, src->ground.bval);
             break;
         case GV_STRING:
-            if ((!share || !g_hashcons) && !dst->hashcons &&
+            if (!dst->hashcons &&
                 (src->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE)) {
                 out = atom_string_retain_storage(dst, src,
                     ((const RetainedStringAtom *)src)->storage);
                 break;
             }
-            out = share && g_hashcons
-                ? hashcons_get(g_hashcons,
+            out = table
+                ? hashcons_get(table,
                                atom_string_n(dst, src->ground.sval,
                                              src->ground.slen))
                 : atom_string_n(dst, src->ground.sval, src->ground.slen);
@@ -10450,8 +10454,8 @@ static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
             out = atom_bigint_copy(dst, src);
             break;
         case GV_RATIONAL:
-            out = share && g_hashcons ? hashcons_get(g_hashcons, atom_rational(dst, atom_rational_cstr(src)))
-                                      : atom_rational(dst, atom_rational_cstr(src));
+            out = table ? hashcons_get(table, atom_rational(dst, atom_rational_cstr(src)))
+                        : atom_rational(dst, atom_rational_cstr(src));
             break;
         case GV_SPACE:
             out = atom_space(dst, src->ground.ptr);
