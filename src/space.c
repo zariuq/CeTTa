@@ -3974,7 +3974,7 @@ static int space_replayed_row_compare(const void *a, const void *b) {
 static bool space_replayed_atom_open(SpaceReplayedAtom *atom, Space *original, AtomId id) {
     CettaIndex *rows = NULL;
     CettaIndex alike = space_exact_match_indices64(
-        original, term_universe_get_atom(original->native.universe, id), &rows);
+        original, term_universe_peek_atom(original->native.universe, id), &rows);
     bool ok = alike <= UINT32_MAX;
     for (CettaIndex i = 0u; ok && i < alike; i++)
         if (space_get_atom_id_at64(original, rows[i]) == id)

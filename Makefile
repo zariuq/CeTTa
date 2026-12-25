@@ -5626,6 +5626,21 @@ test-waiting-rules: $(BIN)
 	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
 
+# A program that waits and is answered keeps what it holds, not what went by, on
+# one thread and on several.
+WAITING_MEMORY_PROGRAMS = $(wildcard tests/waiting/level/*.metta)
+.PHONY: test-waiting-memory
+SUITE_ASYMPTOTIC_GATES += test-waiting-memory
+test-waiting-memory: $(BIN) $(WAITING_MEMORY_PROGRAMS) \
+		$(WAITING_MEMORY_PROGRAMS:.metta=.expected) \
+		tests/support/check_memory_level.py
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_memory_level.py \
+		$(WAITING_MEMORY_PROGRAMS) \
+		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
+ifeq ($(ENABLE_SANITIZERS),1)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-waiting-memory
+endif
+
 .PHONY: test-transaction-steps
 SUITE_CORRECTNESS_GATES += test-transaction-steps
 test-transaction-steps: $(BIN)

@@ -1,4 +1,4 @@
-; rounds 10000 in petta
+; rounds 10000 in petta on 1 worker
 ; What a call of a declared constructor or function answers belongs to its
 ; caller, as an undeclared call's answers do, and goes with it.
 (: Letter (-> Atom Atom Atom))
@@ -20,8 +20,8 @@
    (let $_ (written $n)
      (let $_ (boxed) (let $_ (sums $n) (let $_ (collapse (halved $n)) $n)))))
 (= (rounds $n) (if (== $n 0) done (let $_ (turn $n) (rounds (- $n 1)))))
-!(written 5)
-!(boxed)
-!(sums 5)
-!(collapse (halved 5))
-!(rounds ROUNDS)
+!(println! (written 5))
+!(println! (boxed))
+!(println! (sums 5))
+!(println! (collapse (halved 5)))
+!(println! (rounds ROUNDS))

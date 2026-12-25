@@ -236,13 +236,18 @@ static inline Atom *space_match_scan_occurrence_stored(const SpaceMatchScan *sca
     CETTA_SCOPED_SPACE_OBSERVE(transition, scan->cursor.space);
     return term_universe_get_atom(scan->universe, occurrence.id);
 }
-/* The same, kept in ARENA where the occurrence is a source's, which lends it
- * only until it is asked for the next. */
+/* The same, kept in ARENA where the universe would keep it for good (an atom
+ * that holds a space or a state), or a source lends it only until it is asked
+ * for the next. */
 static inline Atom *space_match_scan_occurrence_received(const SpaceMatchScan *scan,
         SpaceMatchScanOccurrence occurrence, Arena *arena) {
-    return __builtin_expect(scan->cursor.source_ops != NULL, 0)
-        ? space_occurrence_cursor_receive_atom(&scan->cursor, occurrence.index, arena)
-        : space_match_scan_occurrence_stored(scan, occurrence);
+    if (__builtin_expect(scan->cursor.source_ops != NULL, 0))
+        return space_occurrence_cursor_receive_atom(&scan->cursor, occurrence.index, arena);
+    if (occurrence.id == CETTA_ATOM_ID_NONE)
+        return NULL;
+    CETTA_LOOK_COVER(asked_when_opened);
+    CETTA_SCOPED_SPACE_OBSERVE(transition, scan->cursor.space);
+    return term_universe_scoped_atom(scan->universe, arena, occurrence.id);
 }
 /* The space's state the scan reads: an occurrence is named across scans of one
  * state by this token and its index. */
