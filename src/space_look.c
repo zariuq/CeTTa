@@ -22,7 +22,7 @@ _Thread_local uint32_t cetta_look_covered;
 enum {
     QUESTION_NODES = 48u,  /* described of one pattern */
     SET_QUESTIONS = 64u,   /* kept apart in a set, then by head alone, and
-                              then as everything */
+                              then as everything; names are all kept */
     WATCH_PLACES = 256u,
 };
 
@@ -185,6 +185,14 @@ static Question *question_copy(const Question *q) {
     return copy;
 }
 
+/* The name with the symbol ID, as what is asked or changed of a table. */
+static void question_name(Question *q, SymbolId id) {
+    q->len = 1u;
+    q->nodes[0] = (AskNode){.kind = id != SYMBOL_ID_NONE ? ASK_SYMBOL : ASK_ANY,
+                            .value = id, .end = 1u};
+    question_close(q);
+}
+
 /* Q forgets everything but what an atom it meets begins with. */
 static void question_keep_head(Question *q) {
     if (q->nodes[0].kind == ASK_EXPR && q->nodes[0].known > 0u) {
@@ -231,26 +239,59 @@ static bool question_begins(const Question *q, const Question *head) {
 }
 
 /* Some atoms of a space: all that meet one of its questions, those that make
- * its definitions, or everything. */
+ * its definitions, or everything.  Or some NAMES of a table. */
 typedef struct {
-    bool whole, definitions;
+    bool whole, definitions, names;
     uint32_t len, cap;
     AskedWhen when;     /* where it is everything */
     Question **items;
+    uint32_t *places;   /* 2 CAP of them, once it has many: the number of the
+                           question whose key leads there, from 1 */
 } QuestionSet;
 
 static void set_free(QuestionSet *set) {
     for (uint32_t i = 0u; i < set->len; i++)
         free(set->items[i]);
     free(set->items);
-    *set = (QuestionSet){0};
+    free(set->places);
+    *set = (QuestionSet){.names = set->names};
+}
+
+/* The place of QUESTION, or the free one where it would be. */
+static uint32_t *set_place(const QuestionSet *set, const Question *question) {
+    uint32_t last = 2u * set->cap - 1u, at = (uint32_t)(question->key >> 32u) & last;
+    while (set->places[at] && !question_same(set->items[set->places[at] - 1u], question))
+        at = (at + 1u) & last;
+    return &set->places[at];
 }
 
 static Question *set_find(const QuestionSet *set, const Question *question) {
+    if (set->places) {
+        uint32_t number = *set_place(set, question);
+        return number ? set->items[number - 1u] : NULL;
+    }
     for (uint32_t i = 0u; i < set->len; i++)
         if (question_same(set->items[i], question))
             return set->items[i];
     return NULL;
+}
+
+/* Room for one more question in SET. */
+static bool set_grow(QuestionSet *set) {
+    uint32_t cap = set->cap ? set->cap * 2u : 4u;
+    Question **items = realloc(set->items, cap * sizeof(*items));
+    if (!items)
+        return false;
+    set->items = items;
+    uint32_t *places = cap > SET_QUESTIONS ? calloc(2u * (size_t)cap, sizeof(*places)) : NULL;
+    if (!places && cap > SET_QUESTIONS)
+        return false;
+    free(set->places);
+    set->places = places;
+    set->cap = cap;
+    for (uint32_t i = 0u; places && i < set->len; i++)
+        *set_place(set, items[i]) = i + 1u;
+    return true;
 }
 
 static bool set_has(const QuestionSet *set, const Question *question) {
@@ -291,7 +332,7 @@ static Question *set_everything(QuestionSet *set, SpaceWatch *waits) {
  * with everything for NULL. */
 static Question *set_add(QuestionSet *set, const Question *question,
                          SpaceWatch *waits) {
-    if (set->len == SET_QUESTIONS) {
+    if (set->len == SET_QUESTIONS && !set->names) {
         set_keep_heads(set, waits);
         Question head;
         memcpy(&head, question, question_size(question));
@@ -302,18 +343,13 @@ static Question *set_add(QuestionSet *set, const Question *question,
         if (set->len > SET_QUESTIONS / 2u)
             return set_everything(set, waits);
     }
-    if (set->len == set->cap) {
-        uint32_t cap = set->cap ? set->cap * 2u : 4u;
-        Question **grown = realloc(set->items, cap * sizeof(*grown));
-        if (!grown)
-            return set_everything(set, waits);
-        set->items = grown;
-        set->cap = cap;
-    }
-    Question *kept = question_copy(question);
+    Question *kept = set->len < set->cap || set_grow(set) ? question_copy(question) : NULL;
     if (!kept)
         return set_everything(set, waits);
-    return set->items[set->len++] = kept;
+    set->items[set->len++] = kept;
+    if (set->places)
+        *set_place(set, kept) = set->len;
+    return kept;
 }
 
 /* ── Watches ────────────────────────────────────────────────────────────────
@@ -492,15 +528,12 @@ bool space_look_awaited(const Space *s, const Atom *pattern) {
 }
 
 static void names_tell(const WatchPlace *place, const void *table, SymbolId id) {
+    Question name;
+    question_name(&name, id);
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
         const QuestionSet *asked = watch_waits(watch, table);
-        if (!asked)
-            continue;
-        bool concerns = asked->whole || (id == SYMBOL_ID_NONE && asked->len != 0u);
-        for (uint32_t i = 0u; !concerns && i < asked->len; i++)
-            concerns = asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
-                asked->items[i]->nodes[0].value == id;
-        if (concerns)
+        if (asked && (asked->whole || (id == SYMBOL_ID_NONE ? asked->len != 0u
+                                                            : set_find(asked, &name) != NULL)))
             look_tell(watch->look);
     }
 }
@@ -856,7 +889,7 @@ static SpaceWatch *look_watch(CettaLook *look, const void *subject, bool names) 
     watch->hash = subject_hash(subject);
     watch->look = look;
     watch->place = watch_place(subject);
-    watch->names = names;
+    watch->names = watch->asked.names = watch->waited.names = names;
     watch->pin = !names && !look->rule && space_lifetime_pin
         ? space_lifetime_pin((Space *)subject) : NULL;
     watch->older = look->watches;
@@ -1078,9 +1111,8 @@ void space_look_ask_definitions(const Space *s) {
 void space_look_ask_name(const void *table, SymbolId id) {
     if (!cetta_look)
         return;
-    Question question = {.len = 1u,
-        .nodes = {{.kind = ASK_SYMBOL, .value = id, .end = 1u}}};
-    question_close(&question);
+    Question question;
+    question_name(&question, id);
     (void)ask_here(table, &(Asked){.names = true,
         .question = id != SYMBOL_ID_NONE ? &question : NULL});
 }
@@ -1297,7 +1329,8 @@ static ClaimItem *claim_item(CettaClaim *claim, const void *subject, bool names)
     memmove(&claim->items[at + 1u], &claim->items[at],
             (claim->len - at) * sizeof(*claim->items));
     claim->len++;
-    claim->items[at] = (ClaimItem){.subject = subject, .names = names};
+    claim->items[at] = (ClaimItem){.subject = subject, .names = names,
+        .asked.names = names, .changed.names = names, .taken.names = names};
     if (claim->stands)
         atomic_fetch_add_explicit(&watch_place(subject)->claims, 1u, memory_order_acq_rel);
     return &claim->items[at];
@@ -1334,9 +1367,13 @@ static bool sets_meet(const QuestionSet *a, const QuestionSet *b) {
     bool any_a = a->whole || a->definitions || a->len, any_b = b->whole || b->definitions || b->len;
     bool meet = (a->whole && any_b) || (b->whole && any_a) ||
         (a->definitions && b->definitions);
-    for (uint32_t i = 0u; !meet && i < a->len; i++)
-        for (uint32_t j = 0u; !meet && j < b->len; j++)
+    if (a->names && a->len > b->len)
+        return meet || sets_meet(b, a);
+    for (uint32_t i = 0u; !meet && i < a->len; i++) {
+        meet = a->names && set_find(b, a->items[i]);
+        for (uint32_t j = 0u; !meet && !a->names && j < b->len; j++)
             meet = nodes_meet(a->items[i], 0u, b->items[j], 0u);
+    }
     return meet;
 }
 
@@ -1553,9 +1590,8 @@ static void claim_change(CettaClaim **claim, const Space *s, Question *changed,
 }
 
 void space_claim_change_name(CettaClaim **claim, const void *table, SymbolId id) {
-    Question name = {.len = 1u, .nodes = {
-        {.kind = id != SYMBOL_ID_NONE ? ASK_SYMBOL : ASK_ANY, .value = id, .end = 1u}}};
-    question_close(&name);
+    Question name;
+    question_name(&name, id);
     const ClaimItem *item = claim_find(claim_of(claim), table);
     claim_change_at(claim, table, true, &name, item &&
         set_asks(&item->asked, &(Asked){.question = id != SYMBOL_ID_NONE ? &name : NULL}));
