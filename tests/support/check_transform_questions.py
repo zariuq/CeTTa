@@ -5,8 +5,10 @@ Between a question of a transform and the firing other code can run: a later que
 the same visit, or what follows the firing of an answer before.  Where it has changed the
 program, a question that only looked is asked again, and its answers fire if it still has
 the same ones.  A space that the question evaluates in belongs to the program.  A question
-that did something is not asked twice: it has happened, and its answers stand.  What a
-question has read must still be so, except what it changed itself.
+that did something, or asked for a change that there was nothing to make, is not asked twice:
+it has happened, and its answers stand.  One that is asked again and would now do something
+does nothing: it has not the same answers.  What a question has read must still be so, except
+what it changed itself.
 
 Every program answers the same by itself, as a step of a transaction, and in a branch."""
 import argparse
@@ -89,6 +91,7 @@ OWNERS = """(= (known 0) 0)
 (= (pick) 1)
 (= (pick) 2)
 (= (drop-two $x) (let $_ (remove-atom &self (= (pick) 2)) True))
+(= (sure-or-not $x) (if (== $x 4) (unsure 3) (sure $x)))
 (= (limit) 3)
 (= (limited) (limit))
 (= (lift) (let $_ (remove-atom &self (= (limit) 3)) (let $_ (add-atom &self (= (limit) 4)) True)))
@@ -116,6 +119,8 @@ OWNED = {
         "(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (undo $x))))) $x", "3 4"),
     "a later one decides the case of one of all": (
         "(, (row 3) (all (, (row $x) (let True (sure $x)) (let True (if (== $x 4) (unsure 3) True))))) $x", ""),
+    "all ask one question, which decides another case": (
+        "(, (row 3) (all (, (row $x) (let True (sure-or-not $x))))) $x", ""),
     "a later one withdraws an answer": ("(, (let $x (pick)) (let True (drop-two $x))) $x", ""),
     "a later one lifts the limit": ("(, (row 3) (let $n (limited)) (let $_ (lift))) $n", ""),
     "the third lifts the limit of the first": (
@@ -435,11 +440,11 @@ LOOKS = [
     "(map-atom (1 2) $x (double $x))", "(foldl-atom (1 2 3) 0 $a $b (+ $a $b))", "(filter-atom (1 2 3) $x (> $x 1))",
     "(collapse (superpose (1 2)))", "(let $f double ($f 3))", "(repr (a b))", "(car-atom (a b))", "(eval (double 2))",
     "(case 3 ((3 three) ($_ other)))", "(collapse (transform &log (old) seen))",
-    "(collapse (hyperpose ((double 1) (double 2))))", "(remove-atom &log (never))", "(space-peek &pile)",
+    "(collapse (hyperpose ((double 1) (double 2))))", "(space-peek &pile)",
     "(collapse (match &code (kept $w) (work-record $w)))",
 ]
 ACTS = [
-    "(add-atom &log (new))", "(remove-atom &log (old))", "(new-space)", "(change-state! &clock 6)",
+    "(add-atom &log (new))", "(remove-atom &log (old))", "(remove-atom &log (never))", "(new-space)", "(change-state! &clock 6)",
     "(println! said)", "(io:sleep 1)", "(add-atom &self (= (other) 1))", "(add-atom &self (fact))",
     "(collapse (transform &log (take (old)) taken))",
     "(collapse (hyperpose ((add-atom &log (one)) (add-atom &log (two)))))", "(tensor:builder i64 (2))",
@@ -452,6 +457,43 @@ ONLY = {"petta": (["((|-> ($x) (* $x 2)) 3)", "(maplist (double-of) (1 2))", "(t
                   ["(random-int 1 9)", "(current-time)", "(collapse (bind! &made (new-space)))",
                    "(transaction (add-atom &log (new)))"]),
         "he": ([], ["(bind! &made (new-space))", "(new-state 5)"])}
+# A question that has looked would do this when it is asked again, and does not.
+WOULD = {
+    "both": [
+        "(add-atom-nodup &log (new))", "(collapse (match &log (old) (add-atom &log (new))))", "(let $g add-atom ($g &log (new)))",
+        "(collapse (superpose ((add-atom &log (one)) (add-atom &log (two)))))", "(add-atom &code (= (added) 1))",
+        "(collapse (transform &log (, (read (old)) (let $_ (add-atom &log (new)))) seen))", "(collapse (transform &log (old) (new) &code))",
+        "(case (add-atom &log (new)) (($_ done)))", "(let $_ (add-atom &log (new)) (double 2))", "(io:cancel 1)", "(io:forward 1 &log)",
+        "(io:submit (timer:after 0))", "(map-atom (1 2) $x (add-atom &log (n $x)))", "(collapse (await (transform &log (take (nobody)) x)))",
+        "(collapse (whenever (transform &log (read (old)) (add-atom &log (w)))))", "(collapse (transform (waiting &log) (take $rule) gone))",
+        "(import! &self dict)", "(trace! said 5)"],
+    "petta": [
+        "(change-state! named 6)", "(change-state! fresh 6)", "(add-atom &fresh (x))", "(bind! &code (new-space))",
+        "(progn (catch (transaction (progn (add-atom &log (new)) (/ 1 0)))) (add-atom &log (newer)))",
+        "(progn (catch (add-atom &log (new))) (double 2))", "(once (hyperpose ((add-atom &log (one)) (add-atom &log (two)))))",
+        "(foldall + (progn (add-atom &log (new)) 1) 0)", "(maplist (|-> ($x) (add-atom &log (n $x))) (1 2))",
+        "(foldl-atom (1 2) 0 $a $b (progn (add-atom &log (n $b)) (+ $a $b)))", "(let $c (quote (add-atom &log (new))) (eval $c))",
+        "(forall (superpose (1 2)) (|-> ($x) (add-atom &log (n $x))))", "(with_mutex m (add-atom &log (new)))", "(test 1 2)"],
+    "he": ["(chain (add-atom &log (new)) $x $x)", "(function (chain (eval (add-atom &log (new))) $x (return $x)))",
+           "(collapse-bind (add-atom &log (new)))", "(evalc (add-atom &log (new)) &self)",
+           "(metta (add-atom &log (new)) %Undefined% &self)", "(add-reduct &log (+ 1 2))"],
+}
+AGAIN = """!(import! &self waiting)
+!(let $_ (io:submit (timer:after 3600000)) ())
+!(let $_ (collapse (whenever (transform &log (read (somebody)) (add-atom &log (w))))) ())
+(= (asked) (limit))
+(= (turned) (let $_ (remove-atom &self (= (asked) (limit))) (let $_ (add-atom &self (= (asked) (let $_ WOULD (limit)))) True)))
+(= (goes-on) (case (io:status 1) (((timer:status $how $ms) $how) ($other $other))))
+(= (rows-of $space) (collapse (match $space $x (quote $x))))
+(= (named) NAMED)
+(= (is-now) (let* (($a (rows-of &log)) ($b (rows-of &pile)) ($c (rows-of &code)) ($d (rows-of (waiting &log))) ($e (get-state &clock))
+   ($f (goes-on)) ($g (named)) ($h (collapse (match &self (= (other) $x) $x))) ($i (collapse (match &self (fact) there))))
+  (now $a $b $c $d $e $f $g $h $i)))
+(= (tried) (let* (($before (is-now)) ($fired (collapse (transform &s (, (row 3) (let $n (asked)) (let $_ (turned))) (fired $n)))) ($after (is-now)))
+   (case (== $before $after) ((True (as-it-was $fired)) ($_ (changed $fired $before $after))))))
+"""
+NAMED = {"petta": "(let* (($a (get-state named)) ($b (case (catch (get-state fresh)) (((Error $x $y) none) ($z $z)))) ($c (rows-of &fresh))) ($a $b $c))",
+         "he": "none"}
 KINDS = """(: tagged Kind)
 (= (double $x) (* 2 $x))
 (= (double-of) double)
@@ -528,6 +570,10 @@ def cases(lang):
         yield f"{'it did' if did else 'it saw'} {operation}", \
             states + KINDS + f"(= (asked) (let $_ {operation} (limit)))\n", \
             within.format(work=fire("(, (row 3) (let $n (asked)) (let $_ (lift))) $n")), "3" if did else ""
+    for operation in ACTS + acts + WOULD["both"] + WOULD[lang]:
+        yield f"asked again, it would {operation}", \
+            states + KINDS + AGAIN.replace("NAMED", NAMED[lang]).replace("WOULD", operation), \
+            within.format(work="(let $_ (change-state! named 5) (tried))" if lang == "petta" else "(tried)"), "as-it-was"
     for sources, wanted in COMPUTED[lang]:
         yield f"found: {sources}", FOUND.replace("FIRST", wanted), fire(sources), wanted
     yield "a type goes", TYPES, fire("(let $t (get-type item)) (without $t)"), "Kind"
@@ -571,7 +617,8 @@ def main():
         # A list: in whatever order.
         right = flat is not None and sorted(flat) == sorted(wanted) if isinstance(wanted, list) else \
             flat == re.sub(r"[()]", "", wanted).split()
-        if done.returncode == 0 and right:
+        # (said: what a question must not have done that is asked again)
+        if done.returncode == 0 and right and not (name.startswith("asked again") and "said" in said):
             return None
         return f"FAIL: {lang}, {way}: {name}: wanted {wanted or 'nothing'}, found {found} ({done.returncode})" + \
             ("" if found else "\n" + done.stdout[-600:])

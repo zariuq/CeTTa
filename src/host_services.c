@@ -10,8 +10,8 @@
 
 static _Thread_local CettaHostScope *current;
 
-/* A question that prints has done something (eval.h). */
-void eval_note_act(void) __attribute__((weak));
+/* A question that prints does something (eval.h). */
+bool eval_may_act(void) __attribute__((weak));
 
 void cetta_host_foreign_enter(CettaHostForeignScope *scope) {
     *scope = (CettaHostForeignScope){0};
@@ -209,9 +209,9 @@ static ssize_t capture(void *pointer, const char *bytes, size_t length) {
 /* What is written between open and close stands together in the stream,
  * whatever other threads write. */
 bool cetta_host_output_open(CettaHostOutput *output, unsigned channel) {
-    if (eval_note_act)
-        eval_note_act();
     *output = (CettaHostOutput){.stream = channel ? stderr : stdout, .channel = channel};
+    if (eval_may_act && !eval_may_act())
+        return false;
     output->held = held_output;
     if (!output->held && atomic_load_explicit(&line_length, memory_order_acquire)) {
         line_take(&output->place);

@@ -163,3 +163,9 @@ true
 (function-that-calls 5)
 (function-that-calls (pair 6 (idf 3)))
 (collected-in-a-function-made (11))
+true
+(space-listed (Error (type_error predicate_indicator (/ (add-atom &made 13) $V0)) (context (: system (/ current_predicate 1)) $V1)))
+(space-listed-from-a-call (Error (type_error predicate_indicator (/ (add-atom &made 13) $V0)) (context (: system (/ current_predicate 1)) $V1)))
+(space-listed-in-body (Error (type_error predicate_indicator (/ (add-atom &made 13) $V0)) (context (: system (/ current_predicate 1)) $V1)))
+(space-counted (Error (type_error predicate_indicator (/ (add-atom &made 13) $V0)) (context (: system (/ current_predicate 1)) $V1)))
+(space-made-by-none ())

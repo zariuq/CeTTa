@@ -136,6 +136,8 @@ static Atom *work_control(EvalWork *work, Arena *a, Atom *call,
         return atom_error(a, call, atom_symbol(a, "WorkStaleTicket"));
     if (work->epoch == UINT64_MAX)
         return atom_error(a, call, atom_symbol(a, "WorkEpochCapacity"));
+    if (!eval_may_act())
+        return NULL;
     if (replacement) {
         if (!work->flow || !cetta_owned_bind_pending(&work->flow->bind) ||
             ticket->occurrence != work->flow->bind.producer.accepted + 1u ||
@@ -153,6 +155,5 @@ static Atom *work_control(EvalWork *work, Arena *a, Atom *call,
         work->selected = ticket->occurrence;
     }
     work->epoch++;
-    eval_note_act();
     return atom_unit(a);
 }

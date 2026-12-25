@@ -43,3 +43,7 @@
     (transaction (progn (add-atom &out (third $n)) (superpose ())))))
 !(superpose ((add-atom &q (go 7)) (add-atom &q (stop 7))))
 !(show in-what-follows)
+
+; what a transaction has printed is seen, whether it stands or not
+!(println! (failed (collapse (transaction (progn (println! printed) (add-atom &out written) (empty))))))
+!(show printed-and-failed)

@@ -69,7 +69,7 @@ typedef struct EvalMoment {
     Atom *row;            /* ... this rule waits, whose turn it is */
     bool stays;
     WaitingTurn *turn;    /* over once the rule has fired or found nothing */
-    bool moves;           /* the rule goes to the list where its name is now */
+    const Space *moves;   /* the rule goes to this list, where its name is now */
 } EvalMoment;
 
 static bool eval_moment_head(const Atom *form, CettaTransformName name) {
@@ -233,14 +233,13 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
     return moment->leaves && moment->answer;
 }
 
-/* The firing that takes the rule whose turn it is to the list of SPACE. */
-static Atom *eval_moment_move(EvalTransformProducer *producer, Space *space) {
+/* The firing that takes the rule whose turn it is to LIST. */
+static Atom *eval_moment_move(EvalTransformProducer *producer, Space *list) {
     Arena *a = &producer->source;
     EvalMoment *moment = producer->moment;
     Atom *parts[5] = {
         atom_symbol_id(a, cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM)),
-        moment->list, atom_unit(a), moment->row,
-        atom_space(a, eval_waiting_list(space))};
+        moment->list, atom_unit(a), moment->row, atom_space(a, list)};
     return parts[0] && parts[2] && parts[4] ? atom_expr(a, parts, 5u) : NULL;
 }
 
@@ -256,10 +255,12 @@ static bool eval_moment_run(EvalTransformProducer *producer, Atom **value) {
         return false;
     }
     WaitingRule *rule = moment->turn ? moment->turn->rule : NULL;
-    moment->moves = rule && moment->arm == 0u && space &&
-        waiting_rule_moves(rule, eval_original_space(space));
-    if (moment->moves)
-        arm = eval_moment_move(producer, space);
+    Space *to = rule && moment->arm == 0u && space &&
+        waiting_rule_moves(rule, eval_original_space(space))
+        ? eval_waiting_list(space) : NULL;
+    moment->moves = to;
+    if (to)
+        arm = eval_moment_move(producer, to);
     if (!arm || !eval_transform_producer_take(producer, arm, CETTA_TRANSFORM_ONE_FIRING))
         return false;
     *value = producer->error;
@@ -286,8 +287,10 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
             moment->settled = true;
             return *value ? CETTA_TRANSFORM_ERROR : CETTA_TRANSFORM_INTERRUPTED;
         }
+        waiting_rules_left_at(moment->moves);
         CettaTransformOutcome outcome =
             cetta_transform_run_next(producer->run, value);
+        waiting_rules_left_at(NULL);
         CettaTransformCompletion found =
             cetta_transform_run_observation(producer->run).completion;
         bool ends = found != CETTA_TRANSFORM_PENDING;
@@ -404,6 +407,29 @@ static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
     return outcome;
 }
 
+/* waiting_rule_left */
+static void eval_rule_left(void *context, uint64_t row, Space *home, bool stands) {
+    (void)context;
+    if (stands)
+        waiting_rule_left(home, (AtomId)row);
+}
+
+/* RULE is left in the list that LIST_REF is.  The error that refuses it, or NULL. */
+static Atom *eval_moment_leave_rule(EvalTransformProducer *producer, Atom *list_ref,
+                                    Atom *rule) {
+    Space *list = list_ref->ground.ptr;
+    waiting_rules_left_at(list);
+    Atom *error = producer->host.add_atom(&producer->context, list_ref, rule);
+    waiting_rules_left_at(NULL);
+    const Space *copy = error ? list : eval_transaction_space(list, false);
+    /* It is the last there, and comes to the list with the transaction. */
+    if (copy != list)
+        (void)eval_once_committed(eval_rule_left, NULL,
+            space_get_atom_id_at64(copy, space_length64(copy) - 1u),
+            space_waiting_home(list), 0u);
+    return error;
+}
+
 /* The first answer of PRODUCER's moment, as cetta_transform_run_next gives a
  * run's.  Where nothing has fired, what is to be answered instead stays in the
  * moment. */
@@ -425,8 +451,7 @@ static CettaTransformOutcome eval_moment_next(EvalTransformProducer *producer,
     Atom *list = eval_moment_list(producer, value);
     for (CettaExprIndex i = 0u;
          list && !*value && moment->leaves && i < moment->leaves->expr.len; i++)
-        *value = producer->host.add_atom(&producer->context, list,
-                                         moment->leaves->expr.elems[i]);
+        *value = eval_moment_leave_rule(producer, list, moment->leaves->expr.elems[i]);
     if (list && !moment->leaves)
         moment->answer = list;
     if (!*value)

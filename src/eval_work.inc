@@ -1622,8 +1622,9 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
                 atom_symbol(a, "WorkEpochCapacity")), &empty);
             return;
         }
+        if (!eval_may_act())
+            return;
         work->epoch++;
-        eval_note_act();
     }
     if (head == g_builtin_syms.work_route) {
         Atom *strategy = eval_work_argument(s, a, expr_arg(atom, 1), fuel);
