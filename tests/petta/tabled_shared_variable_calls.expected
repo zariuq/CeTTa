@@ -8,3 +8,5 @@ true
 (same)
 ()
 (different)
+true
+((kept (saw 18)))

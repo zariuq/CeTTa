@@ -183,8 +183,13 @@ typedef struct {
     Atom *answer_storage_key;
     size_t answer_len;
     size_t answer_cap;
+    /* The spaces that its answers were found in, each as it was when it was first read,
+     * and held by the arena of the store. */
     SpaceReadToken *space_reads;
     size_t space_read_len, space_read_cap;
+    /* The number of the first space that was made after its evaluation began, and of the
+     * question that heard what this read (eval_hearing). */
+    uint64_t first_own, heard;
     /* Allocated once the table indexes its answers or forwards. */
     struct PettaTableFactor *factor;
     PettaTableEntryState state;
@@ -3890,6 +3895,8 @@ static CettaProducerReads *petta_table_current_reads(
 static void petta_table_entry_release(PettaTableEntry *entry) {
     free(entry->answers);
     free(entry->space_reads);
+    entry->space_reads = NULL;
+    entry->space_read_len = entry->space_read_cap = 0u;
     if (entry->answer_storage)
         cetta_answer_storage_release(entry->answer_storage);
     entry->factor = NULL;
@@ -3905,18 +3912,17 @@ static bool petta_table_capture_space_read(PettaTableShared *shared, SpaceReadTo
             return false;
         }
         PettaTableEntry *entry = &shared->entries[index];
-        bool retained = false;
-        for (size_t i = 0u; i < entry->space_read_len; i++) {
-            SpaceReadToken old = entry->space_reads[i];
-            if (old.space == read.space && old.instance_id == read.instance_id &&
-                old.revision == read.revision && old.prefix_epoch == read.prefix_epoch &&
-                old.base_prefix_epoch == read.base_prefix_epoch &&
-                old.base_dependency_epoch == read.base_dependency_epoch) {
-                retained = true;
-                break;
-            }
-        }
+        /* Nobody else changes what it has made itself.  And a space that has changed since
+         * it was first read is not again as it was then. */
+        bool retained = read.instance_id >= entry->first_own;
+        for (size_t i = 0u; !retained && i < entry->space_read_len; i++)
+            retained = entry->space_reads[i].space == read.space &&
+                entry->space_reads[i].instance_id == read.instance_id;
         if (retained) continue;
+        if (!atom_space(&shared->arena, (Space *)read.space)) {
+            shared->failed = true;
+            return false;
+        }
         if (entry->space_read_len == entry->space_read_cap) {
             size_t cap = entry->space_read_cap ? entry->space_read_cap * 2u : 4u;
             if (cap <= entry->space_read_cap || cap > SIZE_MAX / sizeof(*entry->space_reads)) {
@@ -3947,41 +3953,40 @@ bool petta_machine_records_host_reads(void) {
 
 bool petta_machine_observe_host_read(SpaceReadToken read) {
     bool complete = true;
+    const PettaTableShared *before = NULL;      /* most share one, where it is noted now */
     for (PettaTableReadScope *scope = g_petta_table_read_scopes; scope; scope = scope->previous)
         for (size_t i = 0u; i < *scope->length; i++) {
             PettaTableShared *shared = (*scope->frames)[i].machine->impl->table_shared;
-            if (!petta_table_capture_space_read(shared, read)) complete = false;
+            if (shared != before && !petta_table_capture_space_read(shared, read)) complete = false;
+            before = shared;
         }
     return complete;
 }
 
+/* PATTERN, or everything, is asked of a space.  HEARD: see observe_space_read. */
 static bool petta_machine_observe_query(PettaMachineImpl *machine, SpaceReadToken read,
-                                        Atom *pattern) {
+                                        Atom *pattern, uint64_t heard) {
     if (!petta_table_capture_space_read(machine->table_shared, read) ||
         !petta_machine_observe_host_read(read)) return false;
     if (pattern && machine->host.observe_match)
         machine->host.observe_match(machine->host.context, read, pattern, NULL);
     else if (machine->host.observe_space_read)
-        machine->host.observe_space_read(machine->host.context, read);
+        machine->host.observe_space_read(machine->host.context, read, heard);
     return !machine->table_shared || !machine->table_shared->failed;
-}
-
-static bool petta_machine_observe_query_read(PettaMachineImpl *machine, SpaceReadToken read) {
-    return petta_machine_observe_query(machine, read, NULL);
 }
 
 /* PATTERN is asked of SPACE now: another branch can write to it before it is read, and
  * not while this is noted. */
 static bool petta_machine_observe_match(PettaMachineImpl *machine, Space *space, Atom *pattern) {
     CETTA_SCOPED_SPACE_ASKED(moment, space);
-    return petta_machine_observe_query(machine, space_read_token(space), pattern);
+    return petta_machine_observe_query(machine, space_read_token(space), pattern, 0u);
 }
 
 /* The patterns of the conjunction FAMILY are asked of SPACE at once. */
 static bool petta_machine_observe_legs(PettaMachineImpl *machine, Space *space,
                                        const Atom *family) {
     if (!machine->host.observe_match || !eval_observe_legs)
-        return petta_machine_observe_query_read(machine, space_read_token(space));
+        return petta_machine_observe_query(machine, space_read_token(space), NULL, 0u);
     if (!petta_table_capture_space_read(machine->table_shared, space_read_token(space)))
         return false;
     return eval_observe_legs(NULL, space, family->expr.elems + 1u,
@@ -5381,7 +5386,11 @@ static bool petta_table_shared_copy_selected(
 
         SpaceReadToken *space_reads = source->space_read_len
             ? cetta_fallible_malloc(source->space_read_len * sizeof(*space_reads)) : NULL;
-        if (source->space_read_len && !space_reads) {
+        bool held = !source->space_read_len || space_reads;
+        for (size_t i = 0u; held && i < source->space_read_len; i++)
+            held = atom_space(&replacement.arena, (Space *)source->space_reads[i].space) != NULL;
+        if (!held) {
+            free(space_reads);
             free(answers);
             if (answer_storage) cetta_answer_storage_release(answer_storage);
             ok = false;
@@ -20923,6 +20932,8 @@ static bool petta_table_begin_entry(
     /* Only active labels enter lowlink comparisons. Dense stack positions
      * preserve their order when a completed suffix is removed and reused. */
     size_t index = shared->tarjan_len;
+    entry->first_own = space_next_instance_id();
+    entry->heard = eval_hearing ? eval_hearing() : 1u;
     entry->state = PETTA_TABLE_ENTRY_EVALUATING;
     entry->tarjan_index = index;
     entry->tarjan_lowlink = index;
@@ -21238,6 +21249,8 @@ static bool petta_table_choice_begin_generator(
     /* A guarded generation's generators, and every machine they make (each
      * copies its maker's host), check each resolved call before it runs. */
     PettaMachineHost generator_host = machine->host;
+    /* A table keeps what its own call binds, not what this caller reads. */
+    generator_host.export_variables = NULL;
     if (choice->as.table.guard_installed)
         generator_host.prepare_resolved_call =
             machine->host.guard_resolved_call;
@@ -28006,7 +28019,7 @@ static bool petta_machine_start_tabled_call(
     }
     if (!inserted) {
         for (size_t i = 0u; i < entry->space_read_len; i++) {
-            if (!petta_machine_observe_query_read(machine, entry->space_reads[i])) {
+            if (!petta_machine_observe_query(machine, entry->space_reads[i], NULL, entry->heard)) {
                 cetta_var_map_free(&goal_instantiation);
                 *failure = PETTA_MACHINE_STEP_CAPACITY;
                 return false;
@@ -29514,7 +29527,7 @@ static bool petta_machine_start_match_choice_policy_resolved(
         space_look_ask_matches(space, pre_resolved_pattern);
     }
     if (!(leg_entry && leg_entry->told) &&
-        !petta_machine_observe_query(machine, space_read_token(space), pre_resolved_pattern))
+        !petta_machine_observe_query(machine, space_read_token(space), pre_resolved_pattern, 0u))
         return false;
     bool source_read = false;
     if (space->overlay_base || space->dep_count || space->module_own_view ||

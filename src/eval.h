@@ -788,16 +788,16 @@ typedef struct CettaEvalReadScope {
     /* An explicit query can depend on only part of an append-only prefix. */
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
     bool (*legs)(void *context, const CettaEvalReadLeg *legs, size_t len);
-    /* All of a space has been read for a copy that the code asks in its place.  Without
-     * this OBSERVE hears of it. */
+    /* All of a space has been read, and what the code has of it says less: it asks a copy
+     * in its place, or a table has kept the answer.  Without this OBSERVE hears of it. */
     bool (*copied)(void *context, SpaceReadToken read);
     /* The code has changed SPACE itself, an atom of it at a time. */
     bool (*written)(void *context, Space *space, const SpaceChange *change);
     /* SPACE ends, in which there is still a point to read from. */
     void (*ended)(void *context, const Space *space);
     const void *transaction;
-    /* The number of the first space that was made after it began. */
-    uint64_t next_space;
+    /* The number of the first space that was made after it began, and its own among all. */
+    uint64_t next_space, number;
     /* The outer delivery only. A read while looking for a later answer does
      * not justify an answer already in this bag. Both pointers are borrowed. */
     const ResultSet *destination;
@@ -810,6 +810,8 @@ typedef struct CettaEvalReadScope {
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
+/* The number of the question that hears what the code reads now, or 1 where none does. */
+uint64_t eval_hearing(void) __attribute__((weak));
 void eval_note_space_change(Space *space, const SpaceChange *change) __attribute__((weak));
 void eval_note_space_end(const Space *space) __attribute__((weak));
 /* The code that runs has done something that no change of a space or a state

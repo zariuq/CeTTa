@@ -578,8 +578,10 @@ typedef struct {
         Atom *reference);
     /* An actual query read, distinct from resolving a resource handle or
      * choosing a mutation destination. The host may retain this authority
-     * after the local match cursor returns. */
-    void (*observe_space_read)(void *context, SpaceReadToken read);
+     * after the local match cursor returns.  HEARD is 0 where the code asks
+     * now.  Where a table gives what it has found there since READ, it is the
+     * number of the question that has heard it then (eval_hearing). */
+    void (*observe_space_read)(void *context, SpaceReadToken read, uint64_t heard);
     /* A caller retaining individual query dependencies may also need
      * the pattern after applying the caller's bindings. An unresolved
      * location is supplied by name until it has storage. */
@@ -1301,8 +1303,8 @@ bool petta_machine_init_with_caller_return(
 PettaMachineStep petta_machine_next(
     PettaMachine *machine, Atom **answer, Bindings *environment);
 /* Synchronous host reads made during active table generators join their
- * cached read certificates. Replaying a cached value reports the original
- * tokens to its caller without executing the generator again. */
+ * cached read certificates. Replaying a cached value reports the first
+ * token of each space to its caller without executing the generator again. */
 bool petta_machine_records_host_reads(void);
 bool petta_machine_observe_host_read(SpaceReadToken read);
 

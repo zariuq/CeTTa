@@ -48,6 +48,8 @@ WAYS = {
     "in a branch": ("!(answers (collapse (hyperpose ((work)))))\n", 1, None),
     "beside others": ("(= (other $n) (if (== $n 0) () (other (- $n 1))))\n"
                       "!(answers (collapse (hyperpose ((work) (other 300) (other 300)))))\n", 4, None),
+    "in the default profile": ("!(answers (work))\n", 1, None),
+    "in the default profile, with several workers": ("!(answers (work))\n", 4, None),
 }
 
 # What follows an answer changes the program: QUESTION, what each firing does, the answers.
@@ -258,6 +260,9 @@ ELSEWHERE = {
     "a fact comes there": ("(, (row 3) (let $n (evalc (limit) &code)) (let $_ (add-atom &code (seen $n)))) $n", "3"),
     "it changes the rule there itself": (
         "(, (row 3) (let $n (let $m (evalc (limit) &code) (let $_ (teach 4) $m)))) $n", "3"),
+    **{f"its rule there, and there and here as one, and {change} comes there": (
+        "(, (row 3) (let $n (let $m (evalc (limit) &code) (let $all (collapse (match (space-union &code &s) (row $x) $x)) ($m $all))))"
+        f" (let $_ (add-atom &code {change}))) $n", wanted) for change, wanted in (("(row 4)", ""), ("(other)", "3 3"))},
     "it is typed there, and its rule changes": (
         "(, (row 3) (let $n (metta (limit) %Undefined% &code)) (let $_ (teach 4))) $n", ""),
     "a type there comes to another": (
@@ -437,13 +442,35 @@ CROWD = "(let $_ (collapse (transform &s (, (row 3) (let $holds (== 1 1)) (let $
 TABLED = f"""!(import! &self (library lib_tabling))
 (= (counted-from $z) (+ $z (length (collapse {JOIN}))))
 !(tabled (counted-from $z))
+(= (of-its-own $z) (let $n (new-space) (let $_ (add-atom $n (has $z)) (collapse (match $n (has $x) $x)))))
+!(tabled (of-its-own $z))
 """
 KEPT = {
     f"joined: a count kept in a table, {when}, and {change}": (
         f"{before}(collapse (transform &s (, (row 3) (let $n (counted-from 0)) (let True CHANGE)) $n)){')' * bool(before)}", change, wanted)
     for when, before in (("asked for here", ""), ("asked for before", "(let $_ (counted-from 0) "))
-    for change, wanted in (("-(grant 7)", ""), ("-(who 7)", ""), ("+(grant 5)", ""), ("+&b (grant 5)", "1"))
+    for change, wanted in (("-(grant 7)", ""), ("-(who 7)", ""), ("+(grant 5)", ""), ("+&b (grant 5)", "1"), ("+(other)", "1"))
 }
+# In the default profile the answers of a table stand as long as the program does, and in the others
+# until something is written.  What the space of a call's own was, nobody asks any more.
+COUNTS = "(collapse (transform &s (, (row 3) (let $n (counted-from 0)) (let True CHANGE)) $n))"
+COUNTS_AND_DOES = COUNTS.replace("(counted-from 0)", "(let $c (counted-from 0) (let $_ (add-atom &s (did)) $c))")
+KEPT.update({
+    f"kept: {name}, and {change}": (work, change, wanted) for name, work, change, wanted in (
+        ("a count", f"(let $_ (counted-from 0) {COUNTS})", "+(other)", "1"),
+        ("a count", f"(let $_ (counted-from 0) {COUNTS})", "+&self (= (counted-from $z) 9)", ""),
+        ("a count, a row comes", f"(let $_ (counted-from 0) (let $_ (add-atom &log (another)) {COUNTS}))", "+(other)", "1"),
+        ("a count, another comes to it", f"(let $_ (counted-from 0) (let $_ (add-atom &log (grant 5)) " + COUNTS.replace(
+            "(counted-from 0)", "(if (> (counted-from 0) 0) some none)") + "))", "+(other)", "some"),
+        ("a count, and it does something", f"(let $_ (counted-from 0) {COUNTS_AND_DOES})", "-(grant 7)", ""),
+        ("a count that another question has asked for, and it does something",
+         f"(let $_ {COUNTS.replace('CHANGE', 'True')} {COUNTS_AND_DOES})", "-(grant 7)", ""),
+        ("a count that it asks for itself", COUNTS, "+(other)", "1"),
+        ("a count that it asks for itself", COUNTS, "-(grant 7)", ""),
+        ("a count that it asks for twice when it has done something", COUNTS.replace(
+            "(counted-from 0)", "(let $_ (add-atom &s (did)) (let $_ (counted-from 0) (counted-from 0)))"), "+(other)", "1"),
+        ("a space of its own", f"(let $_ (of-its-own 1) {COUNTS.replace('counted-from 0', 'of-its-own 1')})", "+(other)", "(1)"))
+})
 # Each answer has a row of its own, and one of two alike goes after each firing.
 ALIKE = {
     f"rows that are {what}, one by one": (
@@ -576,6 +603,8 @@ ITSELF.update({
         f"(with-space-snapshot $z &log {does_first('(add-atom $z (grant 9))', '(collapse (match $z (grant $x) $x))')})", "7 8 9",
         ("+&s (other)",), ("+(other)", *OTHERS_DO)),
     "it asks two spaces as one": (AS_ONE, "7 8", ("+(other)", "+&s (other)"), (*OTHERS_DO, "+&s (grant 5)")),
+    "it asks two spaces as one, and then for all of one": (
+        then_does(AS_ONE, "(collapse (get-atoms &log))"), "7 8", ("+&s (other)",), ("+(other)", *OTHERS_DO, "+&s (grant 5)")),
     "it asks for what two spaces have": (IN_COMMON, "7 8", ("+(other)", "-(who 7)"), OTHERS_DO),
     **{f"{asks}, {does}": (then_does(read, act), "7 8", stands, falls)
        for asks, read in (("it asks a snapshot", AS_IT_WAS), ("it asks two spaces as one", AS_ONE),
@@ -607,6 +636,8 @@ ITSELF_IN = {
     },
     # Of equal copies its own go first.
     "he": {
+        "it asks by unify": ("(collapse (unify &self (worker $x) $x none))", "7 6",
+                             ("+&self (other)", "+&self (= (other) 1)", "+(worker 5)"), ("-&self (worker 7)", "+&self (worker 5)")),
         "it asks in what it sends": (carried("(match &log (grant $x) $x)"), "7 8", ("+(other)",), OTHERS_DO),
         "it writes in what it sends": (
             carried(does_first("(add-atom &log (grant 9))", "(match &log (grant $x) $x)")), "7 8 9",
@@ -786,7 +817,8 @@ SAID = {
     for acts in (False, True)
     for what, call, change, wanted in (
         *(("an equation", "by-equation", change, "Done") for change in ("+(other)", "+&self (other)", "+&self (= (other) 1)")),
-        ("a row", "by-row", "+(other)", "Done"), ("a row", "by-row", "-&self (tag Tagged)", ""),
+        *(("a row", "by-row", change, "Done") for change in ("+(other)", *(("+&self (other)", "+&self (= (other) 1)") if not acts else ()))),
+        ("a row", "by-row", "-&self (tag Tagged)", ""),
         ("an equation", "by-equation", "-&self (= (said $x) (Tagged $x))", "Done" if acts else ""))
 }
 TYPES = """(: item Kind)
@@ -888,7 +920,9 @@ def cases(lang, kinds=KINDS_OF_SPACE):
 
 def goes(lang, way, name):
     """Whether the case NAME goes this WAY."""
-    joined, itself = name.startswith("joined:"), name.startswith("itself:")
+    joined, itself, kept = (name.startswith(f"{one}:") for one in ("joined", "itself", "kept"))
+    if "default profile" in way:
+        return kept
     if way in ("by the reference evaluation", "without the libraries"):
         return lang == "he" and (joined or itself)
     # What a file does as it is loaded cannot be a part of a transaction yet.
@@ -920,10 +954,11 @@ def main():
     def run(case):
         lang, way, (name, setup, work, wanted) = case
         asks, workers, setting = WAYS[way]
+        profile = [] if "default profile" in way else ["--profile", "extended"]
         environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
         if setting:
             environment.update([setting.split("=")])
-        done = subprocess.run([binary, "--lang", lang, "--profile", "extended", "--num-threads", str(workers),
+        done = subprocess.run([binary, "--lang", lang, *profile, "--num-threads", str(workers),
                                "-e", FRAME.format(setup=setup, work=work,
                                                   libraries="" if way == "without the libraries" else LIBRARIES) + asks],
                               env=environment, cwd=folder.name, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

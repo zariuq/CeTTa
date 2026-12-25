@@ -134,8 +134,9 @@ static bool native_dialect_permit_operation(void *raw, Space *space,
     return false;
 }
 
-static void native_dialect_observe_space_read(void *raw, SpaceReadToken read) {
+static void native_dialect_observe_space_read(void *raw, SpaceReadToken read, uint64_t heard) {
     NativeDialectOwner *owner = raw;
+    (void)heard;
     prime_native_observe_enclosing_space_read((Space *)read.space);
     if (!prime_native_control_record_query_read(owner->control, read) &&
         !owner->control->invalidated) owner->control->driver.capacity_blocked = true;

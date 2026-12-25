@@ -158,6 +158,14 @@ thread. These rules say which answers still fire:
     that was in them: a row that another adds there or takes away makes
     its answer fall, whether or not it says anything about it.  A copy
     that a question gives is another one each time that it is asked.
+  * A tabled or memoized function can give an answer that it has found
+    before.  Its table has kept in which spaces, and not what was asked
+    of them.  A question that is given such an answer rests on these
+    spaces as if it had asked copies of them.  Asked again, it is given
+    what the table has then: in PeTTa's default profile that outlives
+    changes of the rows, for a question as for any other code.  In HE a
+    unify with a space rests on that in the same way where a space is
+    stored in it or in the pattern.
 
 Here each job gets a number of its own, although the second draw
 withdraws the equation that the first one used:

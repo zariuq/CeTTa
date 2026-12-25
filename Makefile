@@ -29946,12 +29946,12 @@ test-petta-translation-time-callability: $(BIN)
 test-petta-tabled-shared-and-runtime: $(BIN)
 	@set -eu; \
 	for case in tabled_shared_variable_calls tabled_runtime_mutual_recursion \
-			tabled_component_reaches_below; do \
+			tabled_component_reaches_below tabled_space_that_ends; do \
 		actual=runtime/test-petta-$$case.out; \
 		./$(BIN) --lang petta tests/petta/$$case.metta >"$$actual" 2>&1; \
 		diff -u tests/petta/$$case.expected "$$actual"; \
 	done
-	@echo "PASS: tabled calls with shared variables, run-time mutual recursion, and components that join an older table they read"
+	@echo "PASS: tabled calls with shared variables, run-time mutual recursion, components that join an older table they read, and spaces that a table keeps"
 
 # tabled-lattice: the results for each instance of a tabled call joined (min
 # or max) inside the fixpoint, against SWI's mode-directed tabling through the

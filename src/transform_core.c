@@ -788,7 +788,7 @@ typedef struct TfServiceRead {
     uint64_t landed;        /* where its step came to the space, or 0 */
     bool again;             /* it can ask for what those before it had asked for: what
                              * their legs rest on is held as well (tf_asked_before) */
-    bool copied;            /* all of a space, for a copy (tf_observe_copied) */
+    bool copied;            /* all of a space, for less than that (tf_observe_copied) */
 } TfServiceRead;
 
 /* What has become of a state that a question has read: the question has set it itself,
@@ -4097,10 +4097,10 @@ static bool tf_goes_by(TfFire *f, Space *space, bool copied) {
     return true;
 }
 
-/* All of a space is read for a copy that the question asks in its place.  Of what is
- * there a question that only looks needs what its answers show: it is asked again once
- * the space has changed.  One that does something rests on all of it.  What it has made
- * itself, as a union that another is made of, nobody else changes. */
+/* All of a space is read, and the question has less of it: it asks a copy in its place, or
+ * is given what a table has kept.  One that only looks needs what its answers show: it is
+ * asked again once the space has changed.  One that does something rests on all of it.  What
+ * it has made itself, as a union that another is made of, nobody else changes. */
 static bool tf_observe_copied(void *raw, SpaceReadToken read) {
     TfLetWalk *walk = raw;
     TfFire *f = walk->fire;

@@ -2692,8 +2692,17 @@ static Space *eval_space_beneath(const CettaEvalReadScope *scope, const Space *s
 static void eval_completion_child_begin(CettaEvalEpisode *child);
 static CettaEvalCompletion eval_completion_child_end(CettaEvalEpisode *child);
 
+/* 1 stands for no question. */
+static _Atomic uint64_t g_eval_next_question = 2u;
+
+uint64_t eval_hearing(void) {
+    const CettaEvalReadScope *scope = g_eval_read_scopes;
+    return scope && !scope->paused ? scope->number : 1u;
+}
+
 void eval_read_scope_enter(CettaEvalReadScope *scope) {
     assert(scope);
+    scope->number = atomic_fetch_add_explicit(&g_eval_next_question, 1u, memory_order_relaxed);
     scope->previous = g_eval_read_scopes;
     scope->transaction = eval_read_transaction();
     scope->next_space = space_next_instance_id();
@@ -51658,11 +51667,16 @@ static bool direct_outcome_walk_space_scan(
 /* The atoms of one pattern of a match under SEED, read whole: through the
  * shared scan where the space admits one, through its engine's query
  * otherwise. */
+static void match_leg_rows(Space *space, Arena *a, Atom *pattern,
+                           const Bindings *seed, BindingSet *out) {
+    if (!match_scan_atoms(space, a, pattern, seed, out))
+        space_query_conjunction(space, a, &pattern, 1u, seed, out);
+}
+
 static void match_leg_atoms(Space *space, Arena *a, Atom *pattern,
                            const Bindings *seed, BindingSet *out) {
     eval_observe_leg_read(space, a, pattern, seed);
-    if (!match_scan_atoms(space, a, pattern, seed, out))
-        space_query_conjunction(space, a, &pattern, 1u, seed, out);
+    match_leg_rows(space, a, pattern, seed, out);
 }
 
 /* Evaluate the query-connective algebra into a bag of bindings.
@@ -51993,11 +52007,14 @@ static bool he_space_query_rows(Arena *a, Atom *matcher, Atom *other, BindingSet
         }
     } else {
         /* Either side may itself contain a Space. A variable scan gives
-         * each occurrence a fresh scope before the structural descent. */
+         * each occurrence a fresh scope before the structural descent.
+         * So all of them are read, and OTHER alone is asked for. */
         Atom *slot = atom_var_with_id(a, "$held", fresh_var_id());
         __attribute__((cleanup(binding_set_free))) BindingSet held = {0};
-        if (!slot || !match_query_bindings(space, a, slot, NULL, &held))
+        if (!slot)
             return false;
+        eval_observe_copied(space);
+        match_leg_rows(space, a, slot, NULL, &held);
         for (CettaCount i = 0u; i < held.len; ++i) {
             Atom *value = bindings_apply_if_vars(&held.items[i], a, slot);
             __attribute__((cleanup(binding_set_free))) BindingSet rows = {0};
@@ -70933,21 +70950,26 @@ static void prime_native_observe_enclosing_space_read(Space *space) {
     }
 }
 
-/* A space is read because the code asks it, for a copy that the code asks in its place,
- * or for the equations and declarations that the evaluator runs by, on behalf of no query
- * of the code. */
+/* A space is read because the code asks it, for a copy that the code asks in its place or
+ * another answer that says less than was read, or for the equations and declarations that
+ * the evaluator runs by, on behalf of no query of the code. */
 typedef enum { EVAL_READ_ASKED, EVAL_READ_COPIED, EVAL_READ_PROGRAM } EvalReadAs;
 
+/* HEARD is 0 where the code asks now.  Where a table gives what it has found there since
+ * LOCAL, it is the number of the question that heard it then, which hears nothing new.  Who
+ * hears of copies goes by what the table answers, from now on.  Any other listener is told
+ * of the space as it was then, and nothing rests on that where it has changed since. */
 static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
                                      struct PettaEvalTransaction *transaction,
-                                     EvalReadAs as) {
+                                     EvalReadAs as, uint64_t heard) {
     SpaceReadToken read = local;
     if (transaction) petta_eval_transaction_read_until(transaction, NULL, local, &read);
     if (!petta_machine_observe_host_read(read))
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
-        if (scope->paused || (as == EVAL_READ_PROGRAM && scope->definitions)) continue;
+        if (scope->paused || scope->number == heard ||
+            (as == EVAL_READ_PROGRAM && scope->definitions)) continue;
         /* Table consumers outlive the private image. A Transform in the
          * transaction itself instead observes its working revision. */
         SpaceReadToken captured;
@@ -70956,7 +70978,7 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
             captured = eval_read_at_scope(scope, local);
         if (captured.space && captured.space->inner) continue;
         bool ok = as == EVAL_READ_COPIED && scope->copied
-            ? scope->copied(scope->context, captured)
+            ? scope->copied(scope->context, heard ? space_read_token(captured.space) : captured)
             : pattern && scope->match
             ? scope->match(scope->context, captured, pattern)
             : !scope->observe || scope->observe(scope->context, captured);
@@ -70999,15 +71021,15 @@ static void eval_observe_match_read(Space *space, Atom *pattern) {
     space = eval_space_asked(space);
     if (!eval_reads_observed(space)) return;
     CETTA_SCOPED_SPACE_ASKED(moment, space);
-    eval_observe_query_token(space_read_token(space), pattern, NULL, EVAL_READ_ASKED);
+    eval_observe_query_token(space_read_token(space), pattern, NULL, EVAL_READ_ASKED, 0u);
 }
 
-/* All of SPACE is read for a copy that the code asks in its place. */
+/* All of SPACE is read, and what the code has of it says less. */
 static void eval_observe_copied(Space *space) {
     space = eval_space_asked(space);
     if (!eval_reads_observed(space)) return;
     CETTA_SCOPED_SPACE_ASKED(moment, space);
-    eval_observe_query_token(space_read_token(space), NULL, NULL, EVAL_READ_COPIED);
+    eval_observe_query_token(space_read_token(space), NULL, NULL, EVAL_READ_COPIED, 0u);
 }
 
 bool eval_patterns_heard(void) {
@@ -71098,7 +71120,7 @@ static void eval_observe_program_read(Space *space) {
     if (!eval_reads_observed(space))
         return;
     eval_goes_by(space);
-    eval_observe_query_token(space_read_token(space), NULL, NULL, EVAL_READ_PROGRAM);
+    eval_observe_query_token(space_read_token(space), NULL, NULL, EVAL_READ_PROGRAM, 0u);
 }
 
 static void prime_native_observe_space_read(Space *space) {
@@ -94754,11 +94776,17 @@ static void petta_eval_machine_observe_match(void *context, SpaceReadToken read,
     }
     PettaEvalMachineContext *eval_context = context;
     eval_observe_query_token(read, pattern, eval_context ? eval_context->transaction : NULL,
-                             EVAL_READ_ASKED);
+                             EVAL_READ_ASKED, 0u);
 }
 
-static void petta_eval_machine_observe_space_read(void *context, SpaceReadToken read) {
-    petta_eval_machine_observe_match(context, read, NULL, NULL);
+static void petta_eval_machine_observe_space_read(void *context, SpaceReadToken read,
+                                                  uint64_t heard) {
+    if (!heard) {
+        petta_eval_machine_observe_match(context, read, NULL, NULL);
+        return;
+    }
+    CETTA_SCOPED_SPACE_OBSERVE(moment, read.space);
+    eval_observe_query_token(read, NULL, NULL, EVAL_READ_COPIED, heard);
 }
 
 static Atom *petta_eval_machine_activate_scope(
