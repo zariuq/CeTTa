@@ -23690,9 +23690,44 @@ static bool space_first_equal(Space *s, CettaIndex begin, CettaIndex end,
     return false;
 }
 
-/* An atom equal to ATOM goes, or else one that differs from it in the names of its
- * variables: the first, or where FIRST is false the only one. */
-static bool space_remove_one(Space *s, Atom *atom, bool first) {
+/* Whether two atoms that are alike have the same names for their variables. */
+static bool space_names_agree(const Atom *left, const Atom *right) {
+    while (left->kind == ATOM_EXPR && atom_has_vars(left) && atom_authored_len(left)) {
+        CettaExprIndex last = atom_authored_len(left) - 1u;
+        for (CettaExprIndex i = 0u; i < last; ++i)
+            if (!space_names_agree(left->expr.elems[i], right->expr.elems[i]))
+                return false;
+        left = left->expr.elems[last];
+        right = right->expr.elems[last];
+    }
+    if (left->kind != ATOM_VAR)
+        return true;
+    if (left->name_key || right->name_key)
+        return left->name_key && right->name_key && atom_eq(left->name_key, right->name_key);
+    return atom_symbol_current_id(left) == atom_symbol_current_id(right);
+}
+
+/* Which atom goes where none is equal to the one named: the only one that is alike, and with
+ * COPIES before it the first that has the same names for its variables too. */
+typedef struct {
+    bool copies;
+    bool named;
+    CettaCount count;
+} SpaceAlike;
+
+/* CANDIDATE is alike.  True: no other needs to be looked at. */
+static bool space_alike_settles(SpaceAlike *alike, const Atom *candidate, const Atom *atom) {
+    alike->named = alike->copies && space_names_agree(candidate, atom);
+    return alike->named || (++alike->count > 1u && !alike->copies);
+}
+
+/* Whether the last one that was met is the one that goes. */
+static bool space_alike_found(const SpaceAlike *alike) {
+    return alike->named || alike->count == 1u;
+}
+
+/* An atom equal to ATOM goes, or else one that is alike (SpaceAlike). */
+static bool space_remove_one(Space *s, Atom *atom, bool copies) {
     if (s && s->match_backend.kind == SPACE_ENGINE_SOURCE)
         return space_remove_checked(s, atom) == CETTA_MATCH_MATCHED;
     if (!space_proof_prepare_storage(space_mutation_target(s))) return false;
@@ -23724,7 +23759,8 @@ static bool space_remove_one(Space *s, Atom *atom, bool first) {
     if (space_has_overlay_base(s)) {
         CettaCount base_visible = space_overlay_visible_base_count(s);
         CettaIndex alpha_index = 0;
-        CettaCount alpha_count = 0;
+        SpaceAlike alike = {.copies = copies};
+        bool settled = false;
         bool alpha_in_base = false;
         for (CettaCount i = 0; i < base_visible; i++) {
             CettaIndex raw = 0;
@@ -23760,7 +23796,7 @@ static bool space_remove_one(Space *s, Atom *atom, bool first) {
          * holding a variable renames into it.  Nothing equal was found. */
         if (!atom_has_vars(atom))
             return false;
-        for (CettaCount i = 0; i < base_visible; i++) {
+        for (CettaCount i = 0; !settled && i < base_visible; i++) {
             CettaIndex raw = 0;
             Atom *candidate = NULL;
             if (!space_overlay_visible_base_raw_index(s, i, &raw) ||
@@ -23770,21 +23806,18 @@ static bool space_remove_one(Space *s, Atom *atom, bool first) {
             if (candidate && atom_alpha_eq(candidate, atom)) {
                 alpha_index = raw;
                 alpha_in_base = true;
-                if (++alpha_count > 1u || first)
-                    break;
+                settled = space_alike_settles(&alike, candidate, atom);
             }
         }
-        for (CettaIndex i = 0; alpha_count <= (first ? 0u : 1u) &&
-                 i < space_local_length64(s); i++) {
+        for (CettaIndex i = 0; !settled && i < space_local_length64(s); i++) {
             Atom *candidate = space_local_get_at64(s, i);
             if (candidate && atom_alpha_eq(candidate, atom)) {
                 alpha_index = i;
                 alpha_in_base = false;
-                if (++alpha_count > 1u)
-                    break;
+                settled = space_alike_settles(&alike, candidate, atom);
             }
         }
-        if (alpha_count != 1u)
+        if (!space_alike_found(&alike))
             return false;
         if (alpha_in_base) {
             AtomId removed_id = space_get_atom_id_at64(
@@ -23855,22 +23888,18 @@ static bool space_remove_one(Space *s, Atom *atom, bool first) {
     /* A ground atom is alpha-equivalent only to an equal one, which the
      * scan above looked for. */
     if (!found && atom_has_vars(atom)) {
-        CettaIndex alpha_idx = 0;
-        CettaCount alpha_count = 0;
+        SpaceAlike alike = {.copies = copies};
         for (CettaIndex i = own_begin; i < own_end; i++) {
             Atom *candidate = space_scoped_read_at(&reads, s, i);
             if (!candidate)
                 continue;
             if (atom_alpha_eq(candidate, atom)) {
-                alpha_idx = i;
-                if (++alpha_count > 1u || first)
+                remove_idx = i;
+                if (space_alike_settles(&alike, candidate, atom))
                     break;
             }
         }
-        if (alpha_count == 1) {
-            remove_idx = alpha_idx;
-            found = true;
-        }
+        found = space_alike_found(&alike);
     }
     if (!found)
         return false;
@@ -23895,7 +23924,7 @@ bool space_remove(Space *s, Atom *atom) {
     return space_remove_one(s, atom, false);
 }
 
-bool space_remove_one_alike(Space *s, Atom *atom) {
+bool space_remove_one_copy(Space *s, Atom *atom) {
     return space_remove_one(s, atom, true);
 }
 

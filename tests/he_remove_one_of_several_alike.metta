@@ -1,5 +1,5 @@
-; Two atoms that differ only in what their variables are called, or not even in
-; that, are two: remove-atom removes one of them, and the next one the other.
+; An atom that was added twice is there twice: remove-atom takes one of them, and the
+; next one the other.
 (= (count-of $space) (let $all (collapse (get-atoms $space)) (size-atom $all)))
 !(bind! &s (new-space))
 !(add-atom &s (row $x $y))
@@ -21,3 +21,23 @@
 !(twice-defined 1)
 !(remove-atom &self (= (twice-defined $x) $x))
 !(twice-defined 1)
+; Where the names of the variables tell atoms apart, it takes the one that has the same
+; names.  Other names mean an atom only where just one is alike.
+!(bind! &t (new-space))
+!(add-atom &t (twin $a $a))
+!(add-atom &t (twin $b $b))
+!(remove-atom &t (twin $c $c))
+!(count-of &t)
+!(remove-atom &t (twin $b $b))
+!(match &t (twin $one $one) left)
+!(remove-atom &t (twin $c $c))
+!(count-of &t)
+!(add-atom &t (at ($x (1 $y)) $x))
+!(add-atom &t (at ($y (1 $x)) $y))
+!(add-atom &t (at ($x (1 $y)) $x))
+!(remove-atom &t (at ($y (1 $x)) $y))
+!(remove-atom &t (at ($y (1 $x)) $y))
+!(count-of &t)
+!(remove-atom &t (at ($x (1 $y)) $x))
+!(remove-atom &t (at ($y (1 $x)) $y))
+!(count-of &t)

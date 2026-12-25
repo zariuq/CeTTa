@@ -13164,10 +13164,10 @@ static EvalSpaceMutationEffect eval_apply_space_removal_bounded(
          copy++) {
         bool changed = remove_id != CETTA_ATOM_ID_NONE &&
             space_remove_atom_id(target, remove_id);
-        /* Atoms that are alike are copies to HE: one of them goes. */
+        /* An atom that was added twice is there twice: HE takes one of them. */
         if (!changed)
             changed = language_id == CETTA_LANGUAGE_HE
-                ? space_remove_one_alike(target, comparison)
+                ? space_remove_one_copy(target, comparison)
                 : space_remove(target, comparison);
         if (!changed && take_copies != 0u) {
             effect.error = atom_error(
