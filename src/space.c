@@ -22250,6 +22250,8 @@ bool registry_try_init(Registry *r) {
     if (!r) { errno = EINVAL; return false; }
     atomic_init(&r->revision,1u);
     r->through = NULL;
+    r->borrowed = false;
+    r->adopts = false;
     r->origin = NULL;
     r->states = NULL;
     r->alone = false;
