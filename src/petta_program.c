@@ -1660,8 +1660,7 @@ bool petta_program_form_id_may_affect_metadata(const TermUniverse *universe,
      * They establish callability in the same declaration block as their
      * ordinary callers. Use the common syntax view for these longer forms. */
     if (arity == 4u || arity == 5u)
-        return space_equation_view(term_universe_get_atom(universe, id),
-                                   true, NULL, NULL, NULL);
+        return space_graded_equation_id(universe, id);
     if (arity != 3u)
         return false;
     SpaceTheoryAtomKind kind = space_theory_classify_head_arity(
@@ -6373,6 +6372,8 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
             sizeof(*block->plans) * (size_t)atom_count);
     }
 
+    /* Definitions are read as the program keeps them (petta_program_note_add),
+     * so that a machine that loads them makes no second copy. */
     PettaCallabilityDomain callability = {0};
     bool ok = petta_program_collect_callability(
         program, &callability);
@@ -6380,7 +6381,7 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
         if (!petta_program_form_id_may_affect_metadata(universe,
                                                        atoms[index]))
             continue;
-        Atom *atom = term_universe_get_atom(universe, atoms[index]);
+        Atom *atom = term_universe_get_pinned_atom(universe, atoms[index]);
         Atom *lhs = NULL;
         SymbolId head = SYMBOL_ID_NONE;
         if (petta_program_equation_view(program, atom, &lhs, NULL, &head)) {
@@ -6398,7 +6399,7 @@ PettaDeclarationBlock *petta_program_declaration_block_new(
         if (!petta_program_form_id_may_affect_metadata(universe,
                                                        atoms[index]))
             continue;
-        Atom *atom = term_universe_get_atom(universe, atoms[index]);
+        Atom *atom = term_universe_get_pinned_atom(universe, atoms[index]);
         if (!petta_program_admits_equation(program, atom))
             continue;
         block->plans[index] =
@@ -6624,8 +6625,12 @@ static bool petta_program_record_addition(
         return false;
     /* The program keeps its definitions for its life: a definition read as
      * one of the universe's decoded copies, which an epoch's release frees,
-     * is kept as the space's stored atom, a persistent copy. */
+     * is kept as the space's stored atom, a persistent copy.  Of a fact it
+     * keeps nothing. */
     if (term_universe_identity_is_decoded(atom->arena_id)) {
+        if (!petta_program_type_declaration_view(atom, NULL, NULL) &&
+            !petta_program_equation_view(program, atom, NULL, NULL, NULL))
+            return true;
         atom = space_store_atom(space, &program->plans, atom);
         if (!atom)
             return false;

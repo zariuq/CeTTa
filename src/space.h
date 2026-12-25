@@ -1884,6 +1884,8 @@ typedef enum {
  * as lhs/rhs. Lowering returns one canonical equation for joint freshening. */
 bool space_equation_view(Atom *row, bool include_graded,
                          Atom **lhs, Atom **rhs, Atom **grade);
+/* Whether the stored row ID is an equation with a grade, read from its record. */
+bool space_graded_equation_id(const TermUniverse *universe, AtomId id);
 Atom *space_equation_execution_view(Arena *arena, Atom *row);
 Atom *space_match_where_grade(const Atom *call);
 Atom *space_grade_admission_predicate(const Atom *descriptor);
