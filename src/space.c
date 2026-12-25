@@ -3561,7 +3561,7 @@ bool space_copy_follows(const Space *s) {
 
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
                                  SpaceEntryMisses misses, void *context) {
-    if (!entry || !entry->space || !row || (*rank && atom_is_carrier(row)))
+    if (!entry || !entry->space || !row)
         return false;
     Space *space = entry->space;
     CETTA_SCOPED_SPACE_MATCHES(observe, space, row);

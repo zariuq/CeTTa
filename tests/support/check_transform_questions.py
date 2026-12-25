@@ -378,6 +378,25 @@ PETTA = {
                                  ("folded", "(foldall + (match &log (, (who $x) (grant $x)) 1) 0)", "2"),
                                  ("each", "(collapse (match &log (, (who $x) (grant $x)) (id $x)))", "7 8"))},
 }
+# What a table has kept of its rows says no more than which spaces it has read.
+TABLED = f"""!(import! &self (library lib_tabling))
+(= (counted-from $z) (+ $z (length (collapse {JOIN}))))
+!(tabled (counted-from $z))
+"""
+KEPT = {
+    f"joined: a count kept in a table, {when}, and {change}": (
+        f"{before}(collapse (transform &s (, (row 3) (let $n (counted-from 0)) (let True CHANGE)) $n)){')' * bool(before)}", change, wanted)
+    for when, before in (("asked for here", ""), ("asked for before", "(let $_ (counted-from 0) "))
+    for change, wanted in (("-(grant 7)", ""), ("-(who 7)", ""), ("+(grant 5)", ""), ("+&b (grant 5)", "1"))
+}
+# Each answer has a row of its own, and one of two alike goes after each firing.
+ALIKE = {
+    f"rows that are {what}, one by one": (
+        "!(bind! &rows (new-space))\n" + "".join(f"!(let $p {row} (add-atom &rows $p))\n" for row in (one, one, other)) +
+        f"(= (one-less $y) (let $p {one} (let $_ (collapse (once (transform &rows (take $p) gone))) $y)))\n",
+        f"{one} {one} {other}")
+    for what, one, other in (("plain", "(r 1)", "(r 2)"), ("cells", "(cons r 1)", "(cons r 2)"))
+}
 HE = {
     "a join, unified": ("(collapse (unify &log (, (who $x) (grant $x)) $x no))", "7", "(grant 99)", *PAIR),
     "a join of named spaces": ("(collapse (match (, (&log (who $x)) (&b (grant $x))) $x))", "7", "(got 99)",
@@ -476,6 +495,10 @@ def cases(lang):
         yield name, OWNERS, fire(sources), wanted
     for name, (sources, wanted) in {**READ, **BRANCHES, **({**MADE, **TRANSACTIONS} if lang == "petta" else {})}.items():
         yield name, states + STORES + (LATER if name in MADE else ""), within.format(work=fire(sources)), wanted
+    for name, (work, change, wanted) in (KEPT if lang == "petta" else {}).items():
+        yield name, states + STORES + JOINED + TABLED, within.format(work=work.replace("True CHANGE", f"True {altered(change)}")), wanted
+    for name, (rows, wanted) in (ALIKE if lang == "petta" else {}).items():
+        yield name, rows, fire("(let $y (match &rows $p $p)) (one-less $y)"), wanted
     for name, (sources, wanted) in ELSEWHERE.items():
         yield name, RULES, fire(sources), wanted
     for name, (question, finds, own, falls, stands) in {**BOTH, **(PETTA if lang == "petta" else HE)}.items():

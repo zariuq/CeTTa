@@ -6939,6 +6939,7 @@ static bool tf_named_outside(void *host, TfEntry *e) {
 /* What the legs before READ had found in a copy of the step's is kept as rows. */
 static bool tf_waiting_legs(TfFire *f, const TfServiceRead *read) {
     bool kept = true;
+    space_look_question(true);
     for (size_t i = 0u; kept && read->legs && i < read->leg; i++) {
         TfLeg *leg = &read->legs->at[i];
         if (leg->rows || !leg->since || !leg->since->space || !leg->since->space->stands_for)
@@ -6952,6 +6953,7 @@ static bool tf_waiting_legs(TfFire *f, const TfServiceRead *read) {
             kept = (leg->rows[leg->row_len] = atom_deep_copy(f->scratch, rows[leg->row_len]));
         free(rows);
     }
+    space_look_question(false);
     return kept;
 }
 
