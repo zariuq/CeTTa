@@ -49,6 +49,10 @@ def with_each(found):
     return " ".join(f"(got ({found} {n}))" for n in (1, 2, 3))
 
 
+# A question that asks for two patterns at once, after it has written to where it reads.
+JOIN = "\n".join(f"!(add-atom &log ({row}))" for row in ("who 7", "who 8", "grant 7")) + "\n" + asks(
+    "(let $_ (add-atom &log (who 9)) (let $n (collapse (match &log (, (who $x) (grant $x)) $x)) (let $y (three) ($n $y))))")[0]
+FIRST = "(got ((7) 1))"
 # What is defined, the transform, and its answers.
 CASES = {
     # The question changes nothing: nothing is to be committed.
@@ -210,6 +214,15 @@ CASES = {
         " (length (collapse (let $x (transform $w (, (let $y (put $w (mark))) (absent (gone))) (got $y))"
         " (let $_ (others $w $n) $x))))))))",
         "(let $n (superpose (" + " ".join(map(str, range(40))) + ")) (after $n))", " ".join(["1"] * 40)),
+    **{f"a join, and who asks {what}": (
+        JOIN, f"(let $x (transform &s (let $y (q)) (got $y)) (let $_ ({act}) $x))", wanted) for what, act, wanted in (
+            ("adds a grant that nobody has asked for", "add-atom &log (grant 99)", with_each("(7)")),
+            ("adds one for whom it had found", "add-atom &log (grant 8)", FIRST),
+            ("adds one for whom it had written", "add-atom &log (grant 9)", FIRST),
+            ("adds one for anybody", "add-atom &log (grant $any)", FIRST),
+            ("removes what it had found", "remove-atom &log (grant 7)", FIRST),
+            ("adds somebody", "add-atom &log (who 5)", with_each("(7)")),
+            ("removes what it had written", "remove-atom &log (who 9)", with_each("(7)")))},
     "who asks wants one": (*(asks("(put &log (a))")[0], "(once (transform &s (let $y (q)) got))"), "got"),
     "who asks wants one in a transaction": (
         *(asks("(put &log (a))")[0], "(transaction (transform &s (let $y (q)) got))"), "got"),
@@ -288,6 +301,9 @@ AGAIN = """(= (q)
           ($sign (until CHANGED 4000)))
      (three)))"""
 OTHERS = {
+    "a join, and another branch adds a grant for whom it had written": (JOIN, asks("")[1], FIRST, "(add-atom &log (grant 9))"),
+    "a join, and another branch adds a grant that nobody has asked for": (
+        JOIN, asks("")[1], with_each("(7)"), "(add-atom &log (grant 99))"),
     "another branch changes that": (*SAW, "(got ((here) 1))", "(add-atom &log (b))"),
     "another branch removes that": (*SAW, "(got ((here) 1))", "(remove-atom &log (b))"),
     "another branch adds to what it wrote itself": (*WROTE, with_each("(here)"), "(add-atom &log (a))"),

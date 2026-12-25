@@ -3305,6 +3305,8 @@ static Space *payload_resolve_space_write(Space *sp);
 static void prime_native_observe_space_read(Space *space);
 static void eval_observe_program_read(Space *space);
 static void eval_observe_match_read(Space *space, Atom *pattern);
+static void eval_observe_leg_read(Space *space, Arena *arena, Atom *pattern, const Bindings *seed);
+static void eval_observe_conjunction(Space *space, Arena *arena, Atom *pattern, const Bindings *seed);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
 static Space *resolve_single_space_arg_write(Space *s, Arena *a, Atom *space_expr,
@@ -51267,7 +51269,7 @@ static bool direct_outcome_walk_space_scan(
  * otherwise. */
 static void match_leg_atoms(Space *space, Arena *a, Atom *pattern,
                            const Bindings *seed, BindingSet *out) {
-    eval_observe_match_read(space, pattern);
+    eval_observe_leg_read(space, a, pattern, seed);
     if (!match_scan_atoms(space, a, pattern, seed, out))
         space_query_conjunction(space, a, &pattern, 1u, seed, out);
 }
@@ -51291,6 +51293,14 @@ static bool match_query_push_seed_or_unit(BindingSet *out,
     return ok;
 }
 
+/* PATTERN, a connective, is a conjunction of patterns that are none. */
+static bool match_conjunction_is_flat(const Atom *pattern) {
+    bool flat = atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma);
+    for (CettaExprIndex i = 1u; flat && i < pattern->expr.len; i++)
+        flat = !match_pattern_is_connective(pattern->expr.elems[i]);
+    return flat;
+}
+
 static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
                                  const Bindings *seed, BindingSet *out) {
     if (!match_pattern_is_connective(pattern)) {
@@ -51303,19 +51313,13 @@ static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
     CettaExprLen arity = pattern->expr.len - 1u;
 
     if (is_conjunction) {
-        bool flat = true;
-        for (CettaExprIndex i = 1u; i < pattern->expr.len; i++) {
-            if (match_pattern_is_connective(pattern->expr.elems[i])) {
-                flat = false;
-                break;
-            }
-        }
+        bool flat = match_conjunction_is_flat(pattern);
         /* A flat conjunction is its engine's join, unless the scan reads
          * the space in an order of its own (a module's), when each factor
          * is read through the scan, below. */
         if (flat && (!space_match_scan_admits(space) ||
                      space_match_scan_reads_as_engine(space))) {
-            prime_native_observe_space_read(space);
+            eval_observe_conjunction(space, a, pattern, seed);
             space_query_conjunction(space, a, pattern->expr.elems + 1u,
                                     arity, seed, out);
             return true;
@@ -51965,7 +51969,10 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         return true;
     }
     if (!ms) ms = s;
-    prime_native_observe_space_read(ms);
+    /* Each leg of a chain, and each factor of a conjunction, says what it asks for. */
+    bool by_leg = eval_current_language_id() != CETTA_LANGUAGE_PRIME &&
+        !space_engine_uses_pathmap(ms->match_backend.kind) && eval_patterns_heard();
+    if (!by_leg) prime_native_observe_space_read(ms);
     Atom *mork_error = guard_mork_space_syntax(
         a, atom, ms, "match", "mork:match");
     if (mork_error) {
@@ -51988,6 +51995,7 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         }
         if (code_query
                 ? !prime_code_space_query(ms, a, pattern, &matches)
+                : by_leg ? !match_query_bindings(ms, a, pattern, NULL, &matches)
                 : !space_query_bindings(ms, a, pattern, NULL, &matches)) {
             match_visible_var_set_free(&visible);
             ai_publish_error(a, os,
@@ -52190,6 +52198,20 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         MatchChainCertificate certificate = {.active = nsteps > 2u};
         CettaCount answered = os->len;
 
+        /* The depth-first walk reads a leg's candidates as it reaches them:
+         * only on a certificate. */
+        bool depth_first = match_chain_join_fastpath_enabled() && !preserve_bindings &&
+            nsteps > 1 && pure_template;
+        if (by_leg && depth_first) {
+            Space *asked_of[MAX_CHAIN];
+            Atom *asked[MAX_CHAIN];
+            for (uint32_t i = 0; i < nsteps; i++) {
+                asked_of[i] = steps[i].space;
+                asked[i] = steps[i].pattern;
+            }
+            eval_observe_legs(asked_of, NULL, asked, nsteps);
+        }
+
         match_chain_order_steps(steps, &nsteps);
 
         MatchVisibleVarSet visible;
@@ -52204,10 +52226,7 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         for (uint32_t qi = 0; qi < nsteps; qi++)
             query_spaces[qi] = steps[qi].space;
 
-        /* The depth-first walk reads a leg's candidates as it reaches them:
-         * only on a certificate. */
-        if (match_chain_join_fastpath_enabled() && !preserve_bindings &&
-            nsteps > 1 && pure_template) {
+        if (depth_first && nsteps > 1) {
             certificate.active = true;
             Atom *dfs_patterns[MAX_CHAIN];
             for (uint32_t qi = 0; qi < nsteps; qi++)
@@ -52242,6 +52261,7 @@ handle_match_kernel(Space *s, Arena *a, Atom *atom, Atom **demand, int fuel,
         if (nsteps == 1u) {
             SpaceMatchScan scan;
             MatchScanReader reader;
+            if (by_leg) eval_observe_match_read(steps[0].space, steps[0].pattern);
             if (match_scan_open(steps[0].space, a, steps[0].pattern, NULL,
                                 &scan, &reader)) {
                 for (;;) {
@@ -52725,7 +52745,7 @@ eval_observe_flat_match_existence(
         pattern, environment);
     bool found = false;
     CettaIndex examined = 0u;
-    prime_native_observe_space_read(target);
+    eval_observe_leg_read(target, scratch, pattern, environment);
     if (!space_match_exists_flat_linear_view64(
             target, scratch, &view,
             CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_OBSERVED_V1,
@@ -53226,7 +53246,7 @@ static MatchPresence match_observe_presence(
         return MATCH_PRESENCE_DECLINED;
     SpaceMatchScan scan;
     MatchScanReader reader;
-    prime_native_observe_space_read(ms);
+    eval_observe_match_read(ms, pattern);
     if (!match_scan_open(ms, a, pattern, NULL, &scan, &reader))
         return MATCH_PRESENCE_DECLINED;
     Bindings solution;
@@ -53488,11 +53508,18 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
     space_ref = resolve_registry_refs(a, expr_arg(match_atom, 0));
     ms = g_registry ? resolve_registry_space_payload(g_registry, space_ref) : NULL;
     if (!ms) return false;
-    prime_native_observe_space_read(ms);
-    if (space_occurrences_in_kind_order(ms))
-        return false;
     pattern = resolve_registry_refs(a, expr_arg(match_atom, 1));
     templ = resolve_registry_refs(a, expr_arg(match_atom, 2));
+    bool joined = pattern && space_query_is_connective(pattern);
+    if (joined && eval_patterns_heard()) {
+        /* What is no flat conjunction is counted as it is read, factor by factor. */
+        if (!match_conjunction_is_flat(pattern)) return false;
+        eval_observe_conjunction(ms, a, pattern, NULL);
+    } else {
+        eval_observe_match_read(ms, joined ? NULL : pattern);
+    }
+    if (space_occurrences_in_kind_order(ms))
+        return false;
     if (!pattern || !templ)
         return false;
     SpaceObserverKind requested =
@@ -70542,14 +70569,89 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
     }
 }
 
+static bool eval_reads_followed(void) {
+    return g_prime_eval_top_authority || g_prime_eval_stack_driver ||
+        g_eval_read_scopes || petta_machine_records_host_reads();
+}
+
+/* Nobody needs to hear of a space that no program can name: nothing changes it. */
 static bool eval_reads_observed(const Space *space) {
-    return space && (g_prime_eval_top_authority || g_prime_eval_stack_driver ||
-                     g_eval_read_scopes || petta_machine_records_host_reads());
+    return space && !space->inner && eval_reads_followed();
 }
 
 static void eval_observe_match_read(Space *space, Atom *pattern) {
+    if (!eval_reads_observed(space)) return;
+    CETTA_SCOPED_SPACE_ASKED(moment, space);
+    eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+}
+
+bool eval_patterns_heard(void) {
+    for (const CettaEvalReadScope *scope = g_eval_read_scopes; scope; scope = scope->previous)
+        if (scope->match && !scope->paused) return true;
+    return false;
+}
+
+bool eval_observe_legs(Space *const *spaces, Space *space, Atom *const *patterns, size_t len) {
+    if (len == 1u) {
+        eval_observe_match_read(spaces ? spaces[0] : space, patterns[0]);
+        return !eval_native_interrupted();
+    }
+    /* What has no space finds nothing, and nothing is asked for after it. */
+    for (size_t i = 0u; spaces && i < len; i++)
+        if (!spaces[i]) len = i;
+    if (!eval_reads_followed() || !len || !(spaces || space)) return true;
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection moment = {0};
+    if (!spaces) {
+        space_guard_section_open_asked(&moment, space);
+    } else if (CETTA_COORDINATION_ACTIVE()) {
+        CETTA_LOOK_COVER(asked);
+        CettaGuardMode *modes = cetta_malloc(len * sizeof(*modes));
+        for (size_t i = 0u; i < len; i++) modes[i] = space_observation_mode(spaces[i]);
+        space_guard_section_enter_spaces(&moment, (const Space *const *)spaces, modes, len);
+        free(modes);
+    }
+    CettaEvalReadLeg *legs = cetta_malloc(len * sizeof(*legs));
+    CettaEvalReadScope *scopes = g_eval_read_scopes;
+    /* Those who are no question hear of a space, and not what is asked of it. */
+    g_eval_read_scopes = NULL;
+    for (size_t i = 0u; i < len; i++) {
+        legs[i] = (CettaEvalReadLeg){.space = spaces ? spaces[i] : space, .pattern = patterns[i]};
+        if (!i || legs[i].space != legs[i - 1u].space)
+            eval_observe_match_read(legs[i].space, NULL);
+    }
+    g_eval_read_scopes = scopes;
+    for (CettaEvalReadScope *scope = scopes; scope; scope = scope->previous) {
+        if (scope->paused) continue;
+        bool ok = true;
+        for (size_t i = 0u; ok && i < len; i++) {
+            legs[i].read = eval_read_at_scope(scope, space_read_token(legs[i].space));
+            ok = scope->legs || legs[i].space->inner || !scope->observe ||
+                scope->observe(scope->context, legs[i].read);
+        }
+        if (!ok || (scope->legs && !scope->legs(scope->context, legs, len))) {
+            scope->incomplete = true;
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        }
+    }
+    free(legs);
+    return !eval_native_interrupted();
+}
+
+/* PATTERN is asked of SPACE under what SEED has bound. */
+static void eval_observe_leg_read(Space *space, Arena *arena, Atom *pattern, const Bindings *seed) {
     if (eval_reads_observed(space))
-        eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+        eval_observe_match_read(space, seed && eval_patterns_heard()
+            ? bindings_apply_if_vars(seed, arena, pattern) : pattern);
+}
+
+/* The flat conjunction PATTERN is asked of SPACE at once under what SEED has bound. */
+static void eval_observe_conjunction(Space *space, Arena *arena, Atom *pattern, const Bindings *seed) {
+    Atom *asked = seed && eval_patterns_heard()
+        ? bindings_apply_if_vars(seed, arena, pattern) : pattern;
+    if (asked && asked->expr.len > 1u)
+        eval_observe_legs(NULL, space, asked->expr.elems + 1u, asked->expr.len - 1u);
+    else
+        eval_observe_match_read(space, NULL);
 }
 
 static void eval_observe_program_read(Space *space) {
@@ -90317,6 +90419,7 @@ static Atom *petta_grouped_count_collect(Space *source, Arena *arena,
         .pattern_count = 1u,
         .template_atom = template,
         .consumer = CETTA_NATIVE_QUERY_COLLECT,
+        .told = true,
     };
     CettaNativeQueryResult result = {0};
     if (cetta_native_query_run(&query, arena, &result) !=
@@ -90431,6 +90534,9 @@ static CettaNativeQueryStatus petta_grouped_count_run(
         if (key_at[k] == SIZE_MAX)
             return CETTA_NATIVE_QUERY_DECLINED;
     }
+    if (!eval_observe_legs((Space *[]){source, counted_source}, NULL,
+                           (Atom *[]){pattern, counted}, 2u))
+        return CETTA_NATIVE_QUERY_FAILED;
     Atom *solutions = petta_grouped_count_collect(
         source, arena, &query->expr.elems[2], outer_tuple);
     Atom *grouped = solutions
@@ -90653,8 +90759,8 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
             return transformed;
     }
     /* A frontier of a relaxation runs as one loop
-     * (petta_relaxation_region_run). */
-    if (context) {
+     * (petta_relaxation_region_run), which does not say what it asks for. */
+    if (context && !eval_patterns_heard()) {
         CettaNativeQueryStatus relaxed = petta_relaxation_region_run(
             context, root, arena, query, count_only, wrap_collection, value);
         if (relaxed != CETTA_NATIVE_QUERY_DECLINED)
@@ -90959,19 +91065,6 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
     }
 
     native.count_only = count_only;
-    /* A fused match can read several spaces. Retain each lookup before
-     * running template effects, including an empty result. A literal
-     * lookup, like its streaming counterpart, can survive unrelated
-     * appends. Listed rows are already data. */
-    if (!listed) {
-        for (size_t i = 0; i < native.pattern_count; ++i)
-            eval_observe_match_read(native.sources ? native.sources[i] : source,
-                                    native.patterns[i]);
-        if (!native.pattern_count)
-            eval_observe_match_read(source, NULL);
-    }
-    if (native.guard_space)
-        eval_observe_match_read(native.guard_space, native.guard_pattern);
     if ((!listed || native.guard_space) && eval_native_interrupted())
         return CETTA_NATIVE_QUERY_FAILED;
     native.snapshot = snapshot;

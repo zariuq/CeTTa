@@ -865,6 +865,8 @@ typedef struct PettaMachineImpl PettaMachineImpl;
  * (conjunction_handoff).  The last holder let go of closes it. */
 typedef struct PettaConjunctionEntry {
     uint32_t holders;
+    /* A question has heard at the call what all legs ask for. */
+    bool told;
     /* The space the conjunction reads, as its reference named it at the
      * call. */
     Space *space;
@@ -3970,6 +3972,25 @@ static bool petta_machine_observe_query_read(PettaMachineImpl *machine, SpaceRea
     return petta_machine_observe_query(machine, read, NULL);
 }
 
+/* PATTERN is asked of SPACE now: another branch can write to it before it is read, and
+ * not while this is noted. */
+static bool petta_machine_observe_match(PettaMachineImpl *machine, Space *space, Atom *pattern) {
+    CETTA_SCOPED_SPACE_ASKED(moment, space);
+    return petta_machine_observe_query(machine, space_read_token(space), pattern);
+}
+
+/* The patterns of the conjunction FAMILY are asked of SPACE at once. */
+static bool petta_machine_observe_legs(PettaMachineImpl *machine, Space *space,
+                                       const Atom *family) {
+    if (!machine->host.observe_match || !eval_observe_legs)
+        return petta_machine_observe_query_read(machine, space_read_token(space));
+    if (!petta_table_capture_space_read(machine->table_shared, space_read_token(space)))
+        return false;
+    return eval_observe_legs(NULL, space, family->expr.elems + 1u,
+                             (size_t)family->expr.len - 1u) &&
+        !(machine->table_shared && machine->table_shared->failed);
+}
+
 static void petta_table_root_release(PettaTableShared *shared) {
     /* Child generators have been destroyed before the root gives up its
      * lease. Partial tables are reset before another root can use them. */
@@ -5988,6 +6009,7 @@ static PettaConjunctionEntry *petta_conjunction_entry_open(
     }
     petta_machine_watch_legs(machine, space, family, 1u);
     entry->holders = 0u;
+    entry->told = false;
     entry->space = space;
     return entry;
 }
@@ -29252,7 +29274,7 @@ static bool petta_machine_match_count_weight(
          (atom_is_symbol_id(query->expr.elems[0], g_builtin_syms.comma) ||
           atom_is_symbol_id(query->expr.elems[0], g_builtin_syms.pipe))))
         return false;
-    if (!petta_machine_observe_query(machine, space_read_token(space), query))
+    if (!petta_machine_observe_match(machine, space, query))
         return false;
     if (!space_match_count_flat_linear64(
             space, &machine->heap, query,
@@ -29316,7 +29338,7 @@ static bool petta_machine_match_count_view_weight(
     /* A match that is counted reads what one that answers would. */
     Atom *asked = machine->host.observe_match ? petta_machine_apply_bindings(
         machine, environment, &machine->heap, source_pattern) : NULL;
-    if (!petta_machine_observe_query(machine, space_read_token(space), asked))
+    if (!petta_machine_observe_match(machine, space, asked))
         return false;
     if (!space_match_count_flat_linear_view64(
             space, &machine->heap, &view, open_bindings,
@@ -29446,7 +29468,8 @@ static bool petta_machine_start_match_choice_policy_resolved(
             open = petta_open_match_begin(space);
         space_look_ask_matches(space, pre_resolved_pattern);
     }
-    if (!petta_machine_observe_query(machine, space_read_token(space), pre_resolved_pattern))
+    if (!(leg_entry && leg_entry->told) &&
+        !petta_machine_observe_query(machine, space_read_token(space), pre_resolved_pattern))
         return false;
     bool source_read = false;
     if (space->overlay_base || space->dep_count || space->module_own_view ||
@@ -32905,7 +32928,7 @@ static bool petta_machine_try_match_existence_observer(
         return false;
 
     bool applicable = false;
-    if (!petta_machine_observe_query(machine, space_read_token(target), pattern))
+    if (!petta_machine_observe_match(machine, target, pattern))
         return false;
     bool found = space_match_exists_ground_exact(
         target, pattern, &applicable);
@@ -33029,7 +33052,8 @@ static bool petta_machine_try_existence_case(
     if (!target && reference->kind == ATOM_SYMBOL &&
         atom_symbol_current_id(reference) == g_builtin_syms.self)
         target = machine->space;
-    if (!target)
+    if (!target ||
+        !petta_machine_observe_match(machine, target, pattern))
         return false;
     bool applicable = false;
     bool found = space_match_exists_ground_exact(target, pattern, &applicable);
@@ -50966,7 +50990,8 @@ static Space *petta_machine_conjunction_space(PettaMachineImpl *machine,
  * ([DIFF-20]); ENTRY is that reader for a later leg.  A conjunction whose
  * whole bag of answers is taken, under a template that is data, writes
  * nothing while it runs, and reads the space as it is, unless another
- * branch may write. */
+ * branch may write.  Its legs run in any order: a question hears them as
+ * they are written, at the call. */
 static __attribute__((cold, noinline)) bool
 petta_machine_start_match_conjunction_leg(
     PettaMachineImpl *machine, Atom *reference, Atom *pattern_family,
@@ -50982,18 +51007,27 @@ petta_machine_start_match_conjunction_leg(
            machine->conjunction_handoff == entry);
     if (machine && !entry && index == 1u && pattern_family &&
         pattern_family->kind == ATOM_EXPR && pattern_family->expr.len > 2u &&
-        expected &&
-        (CETTA_COORDINATION_ACTIVE() ||
-         (!petta_machine_conjunction_order_free(machine, expected,
-                                                template_plan) &&
-          !petta_machine_is_terminal_count_observer(machine, expected,
-                                                    template_plan)))) {
-        entry = petta_conjunction_entry_open(
-            machine, petta_machine_conjunction_space(machine, reference, NULL),
-            pattern_family);
-        if (!entry) {
-            *failure = PETTA_MACHINE_STEP_CAPACITY;
-            return false;
+        expected) {
+        bool order_free = petta_machine_conjunction_order_free(
+            machine, expected, template_plan);
+        bool told = order_free && machine->host.observe_match;
+        if (CETTA_COORDINATION_ACTIVE() || told ||
+            (!order_free &&
+             !petta_machine_is_terminal_count_observer(machine, expected,
+                                                       template_plan))) {
+            Space *space = petta_machine_conjunction_space(machine, reference, NULL);
+            CETTA_SCOPED_SPACE_ASKED(moment, space);
+            entry = petta_conjunction_entry_open(machine, space, pattern_family);
+            Atom *asked = told ? petta_machine_apply_bindings(
+                machine, search_context_bindings(&machine->search),
+                &machine->heap, pattern_family) : NULL;
+            if (!entry || (told && !(entry->told = asked &&
+                    petta_machine_observe_legs(machine, space, asked)))) {
+                petta_conjunction_entry_hold(entry);
+                petta_conjunction_entry_release(entry);
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
         }
     }
     /* This call's own hold; a retired leg's hand-off is taken over. */
@@ -51056,6 +51090,7 @@ static bool petta_machine_start_match_conjunction_leg_from(
                 space, &machine->heap,
                 resolved_family->expr.elems + 1u,
                 (size_t)resolved_family->expr.len - 1u, NULL, &count) &&
+            petta_machine_observe_legs(machine, space, resolved_family) &&
             cetta_observation_count_multiply_bounded(
                 observer_weight, count, (uint64_t)INT64_MAX, &weighted)) {
             if (weighted == 0u)

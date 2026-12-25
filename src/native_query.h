@@ -180,6 +180,8 @@ typedef struct {
      * ground native world, plain first-order data and no effect/guard/filter
      * are required; other queries retain the ordinary realization. */
     bool read_protocol;
+    /* What it reads has been told (eval_observe_legs). */
+    bool told;
 } CettaNativeQuery;
 
 typedef enum {
@@ -199,6 +201,15 @@ typedef struct {
     bool read_protocol;
     bool protocol_mismatch;
 } CettaNativeQueryResult;
+
+/* Whether a question hears each pattern that is asked for, with the values it is
+ * asked for with. */
+bool eval_patterns_heard(void) __attribute__((weak));
+/* Who follows what is read hears that the LEN PATTERNS are asked for at once, each of
+ * its space in SPACES, or where that is NULL of SPACE, with the values that those
+ * before it find.  False: the evaluation ends here. */
+bool eval_observe_legs(Space *const *spaces, Space *space, Atom *const *patterns,
+                       size_t len) __attribute__((weak));
 
 /* Run the query.  Patterns and templates have the caller's bindings
  * applied; every variable of a template must occur in a pattern.  ARENA

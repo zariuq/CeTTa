@@ -723,6 +723,14 @@ Space *eval_observe_space_read(Space *space) __attribute__((weak));
  * active evaluation incomplete; it never denotes an empty result. Resource
  * owners outlive the observation and any retained validation of its tokens. */
 struct StateCellImage;
+/* One of several patterns that are asked for at once, each with the values that those
+ * before it find.  It is read in SPACE; READ says of what that is for the scope: SPACE
+ * can be the copy of a transaction inside. */
+typedef struct {
+    Space *space;
+    Atom *pattern;
+    SpaceReadToken read;
+} CettaEvalReadLeg;
 typedef struct CettaEvalReadScope {
     bool (*observe)(void *context, SpaceReadToken read);
     void *context;
@@ -743,6 +751,7 @@ typedef struct CettaEvalReadScope {
     bool (*named)(void *context, Registry *registry, const Atom *name, bool written);
     /* An explicit query can depend on only part of an append-only prefix. */
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
+    bool (*legs)(void *context, const CettaEvalReadLeg *legs, size_t len);
     /* The code has brought the atom ID to SPACE or taken it away; with
      * CETTA_ATOM_ID_NONE, no atom says how it has changed SPACE. */
     bool (*written)(void *context, Space *space, AtomId id);

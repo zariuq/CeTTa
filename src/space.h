@@ -2273,12 +2273,14 @@ bool space_entry_lost(const SpaceEntry *entry);
  * itself, and write what it changed into S afterwards. */
 bool space_copy_follows(const Space *s);
 
+/* Whether the atom CHANGED certainly does not answer PATTERN. */
+typedef bool (*SpaceEntryMisses)(void *context, Atom *pattern, Atom *changed);
 /* Has any journalled edit affected the pattern? With *RANK zero every
  * matching change counts. For a selected ground copy an ordered bag may
  * have consumed the earlier copies: *RANK then says how many are left before
  * it. An addition cannot restore a removal. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
-                                 bool (*disjoint)(Atom *pattern, Atom *changed));
+                                 SpaceEntryMisses misses, void *context);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);

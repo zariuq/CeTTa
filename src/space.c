@@ -2899,8 +2899,8 @@ struct SpaceJournal {
     /* The dependency stamp of the space when the journal last read it: a
      * change is a write the journal cannot itemize. */
     uint64_t dependency_epoch;
-    /* Of a step's copy: the serial of the space it stands for, when it was
-     * copied; 0 where nobody read there at a point. */
+    /* Of a step's copy: the generation that the space it stands for had when it
+     * was copied; 0 where nobody read there at a point. */
     uint64_t copied;
     TermUniverse *universe;
     SpaceJournalAtom *atoms;
@@ -3338,7 +3338,7 @@ static struct SpaceJournal *space_journal_of(Space *s) {
     j->generation = ++generations;
     j->serial = j->lost = j->generation << 32;
     if (s->stands_for && s->stands_for->journal)
-        j->copied = s->stands_for->journal->serial;
+        j->copied = s->stands_for->journal->generation;
     j->dependency_epoch = space_entry_dependency_stamp(s);
     s->journal = j;
     return j;
@@ -3444,17 +3444,13 @@ bool space_entry_needs_occurrences(const Space *s) {
 
 /* The point SERIAL of a space that a step has copied since, for S, its copy: the
  * beginning, where S held what that did, or 0 for none.  Whoever changed there in
- * between what the step had asked has told it. */
+ * between what the step had asked has told it.  A reader goes on in the transaction
+ * where it took its point: so the copy was made later, and also one between the two
+ * had not been written to when it was copied in turn. */
 static uint64_t space_copy_point(const Space *s, uint64_t serial) {
-    const struct SpaceJournal *j = s->journal;
-    const uint64_t begins = j ? j->generation << 32 : 0u;
-    for (; j && s->stands_for; s = s->stands_for, j = s->journal) {
-        if ((serial >> 32) == (j->copied >> 32))
-            return serial <= j->copied ? begins : 0u;
-        /* The same holds of what S was copied from, if nothing was written there. */
-        if ((uint32_t)j->copied != 0u)
-            return 0u;
-    }
+    for (const Space *of = s; of->stands_for && of->journal; of = of->stands_for)
+        if ((serial >> 32) == of->journal->copied)
+            return s->journal->generation << 32;
     return 0u;
 }
 
@@ -3564,8 +3560,8 @@ bool space_copy_follows(const Space *s) {
 }
 
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *rank,
-                                 bool (*disjoint)(Atom *pattern, Atom *changed)) {
-    if (!entry || !entry->space || !row || atom_is_carrier(row))
+                                 SpaceEntryMisses misses, void *context) {
+    if (!entry || !entry->space || !row || (*rank && atom_is_carrier(row)))
         return false;
     Space *space = entry->space;
     CETTA_SCOPED_SPACE_MATCHES(observe, space, row);
@@ -3578,8 +3574,8 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *row, size_t *ran
         uint64_t last = a->more_len ? a->more[a->more_len - 1u].serial : a->first.serial;
         if (last <= entry->serial) continue;
         Atom *changed = term_universe_get_atom(j->universe, a->id);
-        if (!changed || atom_has_vars(changed) || atom_is_carrier(changed)) return false;
-        if (disjoint(row, changed)) continue;
+        if (!changed) return false;
+        if (misses(context, row, changed)) continue;
         if (!*rank || !atom_eq(changed, row) || space->kind != SPACE_KIND_ATOM ||
             space_imported_length(space))
             return false;
