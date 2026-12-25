@@ -211,6 +211,25 @@ READ = {
         "(, (row 3) (let $i (drawn)) (let $g (granted 8)) (let $j (drawn))) ($i $g $j)", ""),
     "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
 }
+# A question can give the variables of its code a value, too.  What the rule has elsewhere is a part of
+# its answers, and what only the question has is not.  Two spaces laid together are others each time.
+ITS_NAMES = """(= (its) 1)
+(= (another) (let $_ (remove-atom &self (= (its) 1)) (let $_ (add-atom &self (= (its) 2)) True)))
+!(add-atom &code (gives $n (let $n (its) ok)))
+"""
+LAYS, ASKS_IT = "(let $u (space-union &log &s) (collapse (match $u (grant $x) $x)))", "(collapse (match $u (row $y) $y))"
+NAMES = {
+    "a name that the rule has takes another value": ("(, (row 3) (let ok (let $who (its) ok)) (let True (another))) $who", ""),
+    "a name that a later question has takes another value": (
+        "(, (row 3) (let ok (let $who (its) ok)) (let $n (+ $who 0)) (let True (another))) $n", ""),
+    "a name that has come with its code takes another value": (
+        "(, (row 3) (read &code (gives $who $code)) (let ok (eval $code)) (let True (another))) $who", ""),
+    "a name of its own takes another value": ("(, (row 3) (let $k (let $who (its) ok)) (let True (another))) $k", "ok"),
+    "two spaces have a name of its own": (f"(, (row 3) (let $k {LAYS}) (let $_ (add-atom &log (other)))) $k", "(7 8)"),
+    "a later question asks the two spaces": (f"(, (row 3) (let $k {LAYS}) (let $n {ASKS_IT})) ($k $n)", "((7 8) (3 4))"),
+    "a later question asks the two spaces, and one changes": (
+        f"(, (row 3) (let $k {LAYS}) (let $n {ASKS_IT}) (let $_ (add-atom &log (other)))) ($k $n)", ""),
+}
 # The first who writes to such a space makes it.
 LATER = """(= (missing $x) (let $all (collapse (get-atoms &later)) (let $g (collapse (match &later (grant $x) yes))
    (let $_ (add-atom &later (asked $x)) (size-atom $g)))))
@@ -448,6 +467,9 @@ HE = {
 # itself, and one that takes a row which it has not put there ends what it has read there: that is no
 # condition from then on.  The question, what it finds, what leaves its answers, and what ends them.
 GRANTS, WHOLE = "(collapse (match &log (grant $x) $x))", "(entries)"
+# By way of a space that is made for the question alone, the sources are read whole.
+AS_ONE, IN_COMMON, AS_IT_WAS = ("(collapse (match (| &log &s) (grant $x) $x))", "(collapse (match (, &log &log) (grant $x) $x))",
+                                "(with-space-snapshot $z &log (collapse (match $z (grant $x) $x)))")
 HOLDS = STORES + "!(add-atom &log (who 7))\n!(add-atom &log (who 5))\n" + "!(space-push &pile a)\n" * 2
 
 
@@ -549,12 +571,17 @@ ITSELF.update({
     "it loads a file": (
         does_first("(collapse (import! &self grants))", "(collapse (match &self (grant $x) $x))"), "11",
         ("+&self (other)", "-&self (grant 11)"), ("+&self (grant 5)",)),
-    "it asks a snapshot": ("(with-space-snapshot $z &log (collapse (match $z (grant $x) $x)))", "7 8", ("+(other)",), ()),
+    "it asks a snapshot": (AS_IT_WAS, "7 8", ("+(other)", "-(who 7)"), OTHERS_DO),
     "it asks a snapshot that it writes to": (
         f"(with-space-snapshot $z &log {does_first('(add-atom $z (grant 9))', '(collapse (match $z (grant $x) $x))')})", "7 8 9",
-        ("+(other)",), ()),
-    "it asks two spaces as one": ("(collapse (match (| &log &s) (grant $x) $x))", "7 8", ("+(other)",), ()),
-    "it asks for what two spaces have": ("(collapse (match (, &log &log) (grant $x) $x))", "7 8", ("+(other)",), ()),
+        ("+&s (other)",), ("+(other)", *OTHERS_DO)),
+    "it asks two spaces as one": (AS_ONE, "7 8", ("+(other)", "+&s (other)"), (*OTHERS_DO, "+&s (grant 5)")),
+    "it asks for what two spaces have": (IN_COMMON, "7 8", ("+(other)", "-(who 7)"), OTHERS_DO),
+    **{f"{asks}, {does}": (then_does(read, act), "7 8", stands, falls)
+       for asks, read in (("it asks a snapshot", AS_IT_WAS), ("it asks two spaces as one", AS_ONE),
+                          ("it asks for what two spaces have", IN_COMMON))
+       for does, act, stands, falls in (("and adds one", ADDS, ("-(grant 9)", "+&self (other)"), ("+(other)", "+(grant 9)", *OTHERS_DO)),
+                                        ("and takes one", TAKES, ("+(other)", *OTHERS_DO), ()))},
     "it makes two spaces, and asks the later": (
         "(let* (($one (new-space)) ($two (new-space)) ($did (add-atom $one (grant 1))) ($too (add-atom $two (grant 2)))) "
         "(collapse (match $two (grant $x) $x)))", "2", ("+(other)", "-(grant 7)"), ()),
@@ -652,6 +679,8 @@ LOOKS = [
     "(case 3 ((3 three) ($_ other)))", "(collapse (transform &log (old) seen))",
     "(collapse (hyperpose ((double 1) (double 2))))", "(space-peek &pile)",
     "(collapse (match &code (kept $w) (work-record $w)))",
+    "(collapse (match (| &log &s) (old) yes))", "(collapse (match (, &log &log) (old) yes))", "(space-union &log &pile)",
+    "(space-intersection &log &log)", "(with-space-snapshot $z &log (collapse (match $z (old) yes)))",
 ]
 ACTS = [
     "(add-atom &log (new))", "(remove-atom &log (old))", "(remove-atom &log (never))", "(new-space)", "(change-state! &clock 6)",
@@ -660,6 +689,8 @@ ACTS = [
     "(collapse (hyperpose ((add-atom &log (one)) (add-atom &log (two)))))", "(tensor:builder i64 (2))",
     "(space-push &pile b)", "(space-pop &pile)", "(space-truncate &pile 0)", "(work-new (superpose (1 2 3)))",
     "(collapse (match &code (kept $w) (work-take $w 1)))", "(collapse (match &code (kept $w) (work-count $w)))",
+    "(let $u (space-union &log &s) (add-atom $u (new)))", "(with-space-snapshot $z &log (add-atom $z (new)))",
+    "(collapse (match &code (kept $w) (work:view $w)))", "(runtime-stats!)",
 ]
 LISTED_MATCH = "(collapse (let $p (superpose (1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18)) (match &log ($p) $p)))"
 ONLY = {"petta": (["((|-> ($x) (* $x 2)) 3)", "(maplist (double-of) (1 2))", "(twice double 2)", LISTED_MATCH,
@@ -732,6 +763,32 @@ COMPUTED = {
     "he": [("(, (read &code (body $b)) (let $x (map-atom (1) $_ $b))) (hushed $x)", "(a)"),
            ("(let $x ((name-of) 1)) (hushed $x)", "a")],
 }
+# HE runs the functions that a type is said by, on a copy of the space.
+SAID_BY = """(: Tagged (-> Type Type))
+(: Kind Type)
+(: Done Type)
+(: item Kind)
+(: said (-> Type Type))
+(= (said $x) (Tagged $x))
+(type-level-function said)
+(: by-equation (-> $t (said $t)))
+(: found (-> Type Type))
+(= (found $x) (unify &self (tag $g) ($g $x) $x))
+(tag Tagged)
+(type-level-function found)
+(: by-row (-> $t (found $t)))
+(: takes (-> (Tagged Kind) Done))
+!(add-atom &s (row 3))
+"""
+SAID = {
+    f"a type said by {what}, {'asked for after a change' if acts else 'asked for'}, and then {change}": (
+        f"(get-type (takes ({call} item)))", acts, change, wanted)
+    for acts in (False, True)
+    for what, call, change, wanted in (
+        *(("an equation", "by-equation", change, "Done") for change in ("+(other)", "+&self (other)", "+&self (= (other) 1)")),
+        ("a row", "by-row", "+(other)", "Done"), ("a row", "by-row", "-&self (tag Tagged)", ""),
+        ("an equation", "by-equation", "-&self (= (said $x) (Tagged $x))", "Done" if acts else ""))
+}
 TYPES = """(: item Kind)
 (: item Sort)
 (= (without $t) (let $_ (if (== $t Kind) (remove-atom &self (: item Sort)) ()) $t))
@@ -764,6 +821,8 @@ def cases(lang, kinds=KINDS_OF_SPACE):
         yield name, OWNERS, fire(sources), wanted
     for name, (sources, wanted) in {**READ, **BRANCHES, **({**MADE, **TRANSACTIONS} if lang == "petta" else {})}.items():
         yield name, states + STORES + (LATER if name in MADE else ""), within.format(work=fire(sources)), wanted
+    for name, (sources, wanted) in (NAMES if lang == "petta" else {}).items():
+        yield name, states + STORES + ITS_NAMES, within.format(work=fire(sources)), wanted
     for name, (work, change, wanted) in (KEPT if lang == "petta" else {}).items():
         yield name, states + STORES + JOINED + TABLED, within.format(work=work.replace("True CHANGE", f"True {altered(change)}")), wanted
     for name, (one, row, wanted) in CROWDS.items():
@@ -820,6 +879,10 @@ def cases(lang, kinds=KINDS_OF_SPACE):
             within.format(work="(let $_ (change-state! named 5) (tried))" if lang == "petta" else "(tried)"), "as-it-was"
     for sources, wanted in COMPUTED[lang]:
         yield f"found: {sources}", FOUND.replace("FIRST", wanted), fire(sources), wanted
+    for name, (question, acts, change, wanted) in (SAID if lang == "he" else {}).items():
+        if acts:
+            question = f"(let $did (add-atom &log (asked)) {question})"
+        yield name, SAID_BY, fire(f"(, (row 3) (let $t {question}) (let True {altered(change)})) $t"), wanted
     yield "a type goes", TYPES, fire("(let $t (get-type item)) (without $t)"), "Kind"
 
 
@@ -834,7 +897,7 @@ def goes(lang, way, name):
     if way == "in a transaction":
         return lang == "petta" and itself
     # HE has no transactions of the program's own, and PeTTa's branches beside others no kept work.
-    if way == "as a step" if lang == "he" else way == "beside others" and "work-" in name:
+    if way == "as a step" if lang == "he" else way == "beside others" and re.search("[(]work[-:]", name):
         return False
     if joined or itself:
         return way in ("by itself", "as a step", "beside others")

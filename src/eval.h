@@ -788,6 +788,9 @@ typedef struct CettaEvalReadScope {
     /* An explicit query can depend on only part of an append-only prefix. */
     bool (*match)(void *context, SpaceReadToken read, Atom *pattern);
     bool (*legs)(void *context, const CettaEvalReadLeg *legs, size_t len);
+    /* All of a space has been read for a copy that the code asks in its place.  Without
+     * this OBSERVE hears of it. */
+    bool (*copied)(void *context, SpaceReadToken read);
     /* The code has changed SPACE itself, an atom of it at a time. */
     bool (*written)(void *context, Space *space, const SpaceChange *change);
     /* SPACE ends, in which there is still a point to read from. */

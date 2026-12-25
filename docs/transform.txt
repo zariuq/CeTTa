@@ -150,6 +150,14 @@ thread. These rules say which answers still fire:
     asking for a change that there is nothing to make, as removing an atom
     that is not there, and asking the outside: the clock, a random number
     or a file.
+  * Spaces read as one, as (| &a &b), what they have in common, as
+    (, &a &b), and a snapshot are copies.  To make one is no change:
+    the question has read the spaces that it is made of.  One that has
+    done nothing is asked again if one of these has changed, and must
+    have the same answers.  One that has done something rests on all
+    that was in them: a row that another adds there or takes away makes
+    its answer fall, whether or not it says anything about it.  A copy
+    that a question gives is another one each time that it is asked.
 
 Here each job gets a number of its own, although the second draw
 withdraws the equation that the first one used:

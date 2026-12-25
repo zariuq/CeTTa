@@ -85,6 +85,7 @@ static Atom *work_view(EvalWork *work, Arena *a) {
     Space *view = space_new_data_view(eval_current_term_universe(), rows, count);
     if (!view) return NULL;
     held_space_register(view, false);
+    eval_note_act();
     return atom_space(a, view);
 }
 

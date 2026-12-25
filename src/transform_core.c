@@ -7,6 +7,7 @@
 #include "native_query.h"
 #include "parser.h"
 #include "petta_semantics.h"
+#include "search_machine.h"
 #include "shared_transition.h"
 #include "space_match_scan.h"
 #include "state_cell.h"
@@ -284,8 +285,8 @@ typedef struct {
     Atom *expression;  /* let: the code; a part: its address pattern */
     /* A let, in the plan of one firing: */
     bool tested;       /* it has refused rows of an `all` unasked (TfPretest) */
-    Atom **variables;  /* those of EXPRESSION, once their values are kept */
-    size_t variable_len;
+    Atom **variables;  /* those of EXPRESSION, once their values are kept: */
+    size_t variable_len, shared_len;    /* first the ones that the rule has elsewhere, too */
 } TfConjunct;
 
 typedef struct {
@@ -787,6 +788,7 @@ typedef struct TfServiceRead {
     uint64_t landed;        /* where its step came to the space, or 0 */
     bool again;             /* it can ask for what those before it had asked for: what
                              * their legs rest on is held as well (tf_asked_before) */
+    bool copied;            /* all of a space, for a copy (tf_observe_copied) */
 } TfServiceRead;
 
 /* What has become of a state that a question has read: the question has set it itself,
@@ -910,12 +912,21 @@ static bool tf_knowledge_current(const TfKnowledge *saved) {
 }
 
 /* Another space by whose definitions a question has gone: a part of the program
- * that the questions find. */
+ * that the questions find.  Or one that a question has seen in a copy: it goes by all
+ * that is there. */
 typedef struct TfElsewhere {
     Space *space;            /* itself, and not its copy in a step */
-    SpaceTheoryToken theory; /* of what a question found there */
+    bool copied;
+    SpaceTheoryToken theory; /* of what a question found there, */
+    SpaceReadToken rows;     /* or saw in a copy */
     struct TfElsewhere *next;
 } TfElsewhere;
+
+/* AT is as it is in SPACE now, or, without one, as it has never been. */
+static void tf_elsewhere_now(TfElsewhere *at, const Space *space) {
+    at->theory = space_theory_token(space);
+    at->rows = space_read_token(space);
+}
 
 /* What a question that asks for SPACE finds: inside a step of the thread, its copy. */
 static Space *tf_in_step(const CettaTransformHost *host, Space *space) {
@@ -923,10 +934,12 @@ static Space *tf_in_step(const CettaTransformHost *host, Space *space) {
 }
 
 static bool tf_elsewhere_stands(const CettaTransformHost *host, const TfElsewhere *at) {
-    for (; at; at = at->next)
-        if (at->theory.space != tf_in_step(host, at->space) ||
-            !space_theory_token_is_current(at->theory))
+    for (; at; at = at->next) {
+        const Space *space = tf_in_step(host, at->space);
+        if (at->copied ? !space_read_token_unmoved(at->rows, space)
+                       : at->theory.space != space || !space_theory_token_is_current(at->theory))
             return false;
+    }
     return true;
 }
 
@@ -3465,6 +3478,7 @@ typedef struct TfOwn {
     bool joins;         /* and whether by several patterns at once */
     size_t walks;
     bool ended;         /* its step has: the rows were counted there for the last time */
+    bool happened;      /* its question has: see tf_question_happened */
 } TfOwn;
 
 typedef struct {
@@ -4017,8 +4031,8 @@ static bool tf_notes_part(const TfFire *f, const Space *space, Atom *pattern) {
 /* A service can read a space that never appeared in a source pattern.
  * Retain those reads with the discharged premise, including a failed
  * lookup. A nested continuation gets its own scope. */
-static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
-    TfLetWalk *walk = raw;
+static bool tf_question_reads(TfLetWalk *walk, SpaceReadToken read, Atom *pattern,
+                              bool copied) {
     TfFire *f = walk->fire;
     if (!read.space) return true;
     bool specific = tf_notes_part(f, read.space, pattern);
@@ -4026,10 +4040,13 @@ static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
     uint64_t hash = tf_note_hash(0u, tf_named_space(read.space), pattern);
     const TfEntry *e;
     for (size_t at = 0u; (e = tf_noted_entry(walk, hash, &at));)
-        if (tf_note_is(e, read.space, pattern)) return true;
+        if (tf_note_is(e, read.space, pattern)) {
+            e->observation->copied = e->observation->copied && copied;
+            return true;
+        }
     TfServiceRead *held = arena_alloc(f->scratch, sizeof(*held));
     if (!held || !space_retain_in_arena(read.space, f->scratch)) return false;
-    *held = (TfServiceRead){.token = read};
+    *held = (TfServiceRead){.token = read, .copied = copied};
     if (specific)
         space_look_ask_matches(read.space, pattern);
     CETTA_LOOK_COVER_WHERE(said, specific);
@@ -4055,8 +4072,46 @@ static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
         .space = (Space *)read.space, .observation = held}) && tf_entry_keep(walk, hash, 0u);
 }
 
+static bool tf_observe_match(void *raw, SpaceReadToken read, Atom *pattern) {
+    return tf_question_reads(raw, read, pattern, false);
+}
+
 static bool tf_observe_reply(void *raw, SpaceReadToken read) {
-    return tf_observe_match(raw, read, NULL);
+    return tf_question_reads(raw, read, NULL, false);
+}
+
+/* The questions of F go by SPACE from here on: by its definitions or, COPIED, by all that
+ * is there. */
+static bool tf_goes_by(TfFire *f, Space *space, bool copied) {
+    TfElsewhere *at = f->elsewhere;
+    while (at && (at->space != space || at->copied != copied))
+        at = at->next;
+    if (at)
+        return true;
+    at = arena_alloc(f->scratch, sizeof(*at));
+    if (!at || !space_retain_in_arena(space, f->scratch))
+        return false;
+    *at = (TfElsewhere){.space = space, .copied = copied, .next = f->elsewhere};
+    tf_elsewhere_now(at, tf_in_step(f->host, space));
+    f->elsewhere = at;
+    return true;
+}
+
+/* All of a space is read for a copy that the question asks in its place.  Of what is
+ * there a question that only looks needs what its answers show: it is asked again once
+ * the space has changed.  One that does something rests on all of it.  What it has made
+ * itself, as a union that another is made of, nobody else changes. */
+static bool tf_observe_copied(void *raw, SpaceReadToken read) {
+    TfLetWalk *walk = raw;
+    TfFire *f = walk->fire;
+    return (!f->asks_again || space_instance_id(read.space) >= walk->reads.next_space ||
+            tf_goes_by(f, tf_named_space(read.space), true)) &&
+        tf_question_reads(walk, read, NULL, f->asks_again);
+}
+
+/* READ is what its question, which only looked, has seen in a copy. */
+static bool tf_read_in_copy(const TfServiceRead *read) {
+    return read->copied && !read->own->happened;
 }
 
 /* The LEN patterns of ASKED are asked for at once, each with the values that those before
@@ -4451,18 +4506,7 @@ static bool tf_observe_definitions(void *raw, Space *space) {
     /* What the code lays over a space for itself, nobody else changes. */
     while (space->stands_for || (space->overlay_base && !space->lifetime.ops))
         space = space->stands_for ? space->stands_for : (Space *)space->overlay_base;
-    TfElsewhere *at = f->elsewhere;
-    while (at && at->space != space)
-        at = at->next;
-    if (at || space == f->host->program)
-        return true;
-    at = arena_alloc(f->scratch, sizeof(*at));
-    if (!at || !space_retain_in_arena(space, f->scratch))
-        return false;
-    *at = (TfElsewhere){.space = space, .next = f->elsewhere,
-        .theory = space_theory_token(tf_in_step(f->host, space))};
-    f->elsewhere = at;
-    return true;
+    return space == f->host->program || tf_goes_by(f, space, false);
 }
 
 static void tf_observe_ended(void *raw, const Space *space);
@@ -4475,6 +4519,7 @@ static void tf_question_enter(TfLetWalk *walk, CettaEvalOnlyLooks *looks) {
         return;
     walk->reads = (CettaEvalReadScope){
         .observe = tf_observe_reply, .match = tf_observe_match, .legs = tf_observe_legs,
+        .copied = tf_observe_copied,
         .context = walk, .location = tf_observe_location,
         .state = tf_observe_state, .named = tf_observe_named,
         .written = tf_observe_written, .ended = tf_observe_ended,
@@ -4492,6 +4537,8 @@ static void tf_question_leave(TfLetWalk *walk) {
     if (!walk->reads.observe)
         return;
     walk->fire->host->read_leave(&walk->reads);
+    if (walk->own)
+        walk->own->happened = tf_question_happened(walk);
     if (walk->reads.incomplete)
         walk->fire->interrupted = true;
 }
@@ -4545,7 +4592,7 @@ static size_t tf_program_now(TfFire *f) {
         !tf_elsewhere_stands(f->host, f->elsewhere)) {
         f->program = tf_knowledge(program);
         for (TfElsewhere *at = f->elsewhere; at; at = at->next)
-            at->theory = space_theory_token(tf_in_step(f->host, at->space));
+            tf_elsewhere_now(at, tf_in_step(f->host, at->space));
         f->programs++;
     }
     return f->programs;
@@ -4555,8 +4602,22 @@ static size_t tf_program_now(TfFire *f) {
 static bool tf_program_tells(const TfFire *f) {
     bool tells = space_theory_token_cacheable(f->program.theory);
     for (const TfElsewhere *at = f->elsewhere; tells && at; at = at->next)
-        tells = space_theory_token_cacheable(at->theory);
+        tells = at->copied ? space_read_token_unmoved(at->rows, at->rows.space)
+                           : space_theory_token_cacheable(at->theory);
     return tells;
+}
+
+/* Whether the rule of F has VARIABLE anywhere but in the code of its question at AT. */
+static bool tf_rule_shares(const TfFire *f, size_t at, VarId variable) {
+    bool has = cetta_observation_atom_contains_var(f->template_atom, variable);
+    for (size_t i = 0u; !has && i < f->plan.len; i++) {
+        const TfConjunct *c = &f->plan.items[i];
+        const Atom *parts[] = {c->space_ref, c->pattern, c->own ? NULL : c->collection,
+                               i == at ? NULL : c->expression};
+        for (size_t p = 0u; !has && p < sizeof(parts) / sizeof(*parts); p++)
+            has = parts[p] && cetta_observation_atom_contains_var(parts[p], variable);
+    }
+    return has;
 }
 
 /* The values of the variables of the question at AT, now. */
@@ -4567,6 +4628,12 @@ static Atom **tf_question_values(TfFire *f, size_t at) {
         if (!all) return NULL;
         c->variables = all->expr.elems;
         c->variable_len = all->expr.len;
+        for (size_t i = 0u; i < c->variable_len; i++) {
+            Atom *variable = c->variables[i];
+            if (!tf_rule_shares(f, at, variable->var_id)) continue;
+            c->variables[i] = c->variables[c->shared_len];
+            c->variables[c->shared_len++] = variable;
+        }
     }
     Atom **values = arena_alloc(f->scratch, (c->variable_len + 1u) * sizeof(*values));
     for (size_t i = 0u; values && i < c->variable_len; i++) {
@@ -4591,6 +4658,26 @@ static bool tf_asking_begin(TfLetWalk *walk) {
     return walk->asking.values || !atom_has_vars(walk->resolved);
 }
 
+/* What the rule has of an answer: RESULT, and what it has GIVEN the open variables, but
+ * for those that only the question's own code has. */
+static Atom *tf_answer_kept(const TfLetWalk *walk, Arena *arena, Atom *result, Atom *given) {
+    const TfConjunct *c = &walk->fire->plan.items[walk->at];
+    Atom **kept = given ? arena_alloc(arena, (given->expr.len + 1u) * sizeof(*kept)) : NULL;
+    if (!kept)
+        return given ? NULL : result;
+    CettaExprLen len = 0u;
+    kept[len++] = result;
+    for (CettaExprLen i = 0u; i < given->expr.len; i++) {
+        size_t own = c->shared_len;
+        while (own < c->variable_len &&
+               !var_id_eq(c->variables[own]->var_id, walk->unbound->expr.elems[i]->var_id))
+            own++;
+        if (own == c->variable_len)
+            kept[len++] = given->expr.elems[i];
+    }
+    return len > 1u ? atom_expr(arena, kept, len) : result;
+}
+
 /* RESULT, which gave the open variables what GIVEN says, is an answer.  LENT:
  * only until the next is sought. */
 static bool tf_asking_answer(TfLetWalk *walk, Atom *result, Atom *given, bool lent) {
@@ -4607,7 +4694,7 @@ static bool tf_asking_answer(TfLetWalk *walk, Atom *result, Atom *given, bool le
         asking->answers = answers;
         asking->cap = cap;
     }
-    Atom *answer = given ? atom_expr2(f->scratch, result, given) : result;
+    Atom *answer = tf_answer_kept(walk, f->scratch, result, given);
     if (answer && lent)
         answer = atom_deep_copy(f->scratch, answer);
     asking->answers[asking->len] = answer;
@@ -4721,7 +4808,7 @@ static void tf_ask_again(TfFire *f, TfAsking *asking) {
         }
     }
     for (size_t i = 0u; same && givens && i < len; i++)
-        same = !givens[i] || (results[i] = atom_expr2(&arena, results[i], givens[i]));
+        same = (results[i] = tf_answer_kept(&walk, &arena, results[i], givens[i])) != NULL;
     asking->fallen = !same || len != asking->len ||
         !tf_same_answers(&arena, asking->answers, results, len);
     size_t reads = f->entries.len - walk.slot;
@@ -5819,6 +5906,9 @@ static bool tf_read_stands(TfFire *f, const TfEntry *e, bool inside) {
         return *e->fate == TF_SET ||
             (*e->fate == TF_RESTS && (e->access == TF_NAMED ? tf_named_stands(f->host, e->named)
                                                             : tf_state_stands(e->cell, e->image)));
+    /* Its question has the answers that it had: nothing has changed since it was asked. */
+    if (tf_read_in_copy(e->observation))
+        return tf_elsewhere_stands(f->host, f->elsewhere) || !tf_program_tells(f);
     size_t rank;
     bool stands = tf_probe_stands(f, e, inside, &rank);
     if (transform_trace() && !f->interrupted)
@@ -7492,6 +7582,8 @@ static bool tf_waiting_asked(void *context, TfEntry *e) {
         return false;
     if (read)
         tf_own_ends(f, read->own);
+    if (read && tf_read_in_copy(read))
+        return true;
     Space *space = read ? (Space *)read->token.space : NULL;
     CettaTransformCopy own = {0};
     if (!space || (space->stands_for
@@ -7590,7 +7682,7 @@ static bool tf_waiting_lands(void *context) {
     pending->read_clock = 0u;
     pending->program = w->knows ? tf_knowledge(w->fire.host->program) : (TfKnowledge){0};
     for (TfElsewhere *at = pending->elsewhere; at; at = at->next)
-        at->theory = w->knows ? space_theory_token(at->space) : (SpaceTheoryToken){0};
+        tf_elsewhere_now(at, w->knows ? at->space : NULL);
     return true;
 }
 

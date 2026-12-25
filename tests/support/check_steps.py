@@ -58,6 +58,7 @@ RELATIONS = TOKENS + f"""
 (= (looked-up $value) (let $r (system:getenv-or-default "NO_SUCH_NAME" (set $x)) (let $x $value $r)))"""
 
 
+LAID = "\n!(add-atom &b (tok 2))\n!(add-atom &b (tok 3))"
 PAIRS = "((1 1) (1 2) (2 1) (2 2))"
 
 
@@ -144,6 +145,11 @@ STEPS = {
     "all of it in a transaction within, after a write": (
         TOKENS, f"(let $_ (add-atom &s (tok 3)) (transaction {pairs('(add-atom &s (seen $x $y))')}))",
         "(add-atom &s (cap 9))", False, "((1 1) (1 2) (1 3) (2 1) (2 2) (2 3) (3 1) (3 2) (3 3))"),
+    # What is laid together, or kept as it was at one moment, was read as a whole.
+    "two spaces are read as one, and one more comes": (
+        TOKENS + LAID, "(msort (collapse (match (space-union &s &b) (tok $x) $x)))", "(add-atom &b (tok 9))", True, "(1 2 2 3 9)"),
+    "what two spaces have is read, and one goes": (
+        TOKENS + LAID, "(collapse (match (space-intersection &s &b) (tok $x) $x))", "(remove-atom &b (tok 2))", True, "()"),
     # The match itself, that there is none, and what comes after it, are used.
     "the match goes": (TOKENS, "(once (match &s (tok $x) $x))", "(remove-atom &s (tok 1))", True, "2"),
     "there was none": (TOKENS, "(case (once (match &s (none $x) $x)) (($x some) (Empty none)))",

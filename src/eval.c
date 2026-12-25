@@ -3442,6 +3442,7 @@ static void prime_native_observe_space_read(Space *space);
 static void eval_observe_program_read(Space *space);
 static void eval_goes_by(Space *space);
 static void eval_observe_match_read(Space *space, Atom *pattern);
+static void eval_observe_copied(Space *space);
 static void eval_observe_leg_read(Space *space, Arena *arena, Atom *pattern, const Bindings *seed);
 static void eval_observe_conjunction(Space *space, Arena *arena, Atom *pattern, const Bindings *seed);
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
@@ -28601,7 +28602,8 @@ static bool held_space_set_push(TempSpaceSet *set, EvalTrackedSpace tracked) {
     return true;
 }
 
-/* SPACE, malloc'd, lives while an arena holds an atom of it. */
+/* SPACE, malloc'd, lives while an arena holds an atom of it.  To make one is no act of a
+ * question where all that it holds has been read: it can be made again. */
 static void held_space_register(Space *space, bool published_as_copy) {
     PettaProgram *program =
         g_library_context ? g_library_context->petta_program : NULL;
@@ -28627,8 +28629,6 @@ static void held_space_register(Space *space, bool published_as_copy) {
     if (!held_space_set_push(&g_made_spaces, (EvalTrackedSpace){
             .space = space, .petta_program = program}))
         hold->pinned = true;
-    if (g_eval_read_scopes)
-        eval_note_act();
 }
 
 Atom *eval_new_managed_space(Space *source, Arena *arena) {
@@ -28639,6 +28639,7 @@ Atom *eval_new_managed_space(Space *source, Arena *arena) {
         return NULL;
     }
     held_space_register(space, false);
+    eval_note_act();
     return atom_space(arena, space);
 }
 
@@ -29905,6 +29906,12 @@ static Space *space_algebra_adopt_result(Arena *a, Space *ns) {
     return petta_eval_private_space_image(ns);
 }
 
+/* What SA and SB make together holds what they held: all of it is read. */
+static void space_algebra_reads(Space *sa, Space *sb) {
+    eval_observe_copied(sa);
+    eval_observe_copied(sb);
+}
+
 static Space *space_algebra_fresh_result(Arena *a) {
     return space_algebra_adopt_result(a, space_algebra_private_result());
 }
@@ -29938,6 +29945,7 @@ static Space *space_algebra_union_result(Arena *a, Space *sa, Space *sb) {
     CettaGuardSection moment;
     space_guard_section_open2(&moment, sa, space_observation_mode(sa),
                               sb, space_observation_mode(sb));
+    space_algebra_reads(sa, sb);
     SpaceAdditiveCopyResult result = space_heap_additive_copy(
         eval_new_space_universe(), sa, sb, &ns);
     if (result == SPACE_ADDITIVE_COPY_UNSUPPORTED) {
@@ -29959,8 +29967,10 @@ static Space *space_algebra_union_result(Arena *a, Space *sa, Space *sb) {
 
 /* Bag meet keeps the minimum multiplicity of each alpha-equivalence class. */
 static void space_algebra_add_meet(Space *ns, Space *sa, Space *sb) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     CETTA_SCOPED_SPACES2(moment, sa, space_observation_mode(sa),
                          sb, space_observation_mode(sb));
+    space_algebra_reads(sa, sb);
     CettaCount la = space_length64(sa);
     CettaCount lb = space_length64(sb);
     for (CettaIndex i = 0; i < la; i++) {
@@ -31002,7 +31012,17 @@ static Space *space_snapshot_clone(Space *src, Arena *a) {
     return clone;
 }
 
+/* For code that goes by the definitions in SRC. */
 Space *eval_space_snapshot_clone(Space *src, Arena *a) {
+    CETTA_SCOPED_SPACE_OBSERVE(moment, src);
+    eval_observe_program_read(src);
+    return space_snapshot_clone(src, a);
+}
+
+/* For code that reads SRC. */
+static Space *space_read_snapshot(Space *src, Arena *a) {
+    CETTA_SCOPED_SPACE_OBSERVE(moment, src);
+    eval_observe_copied(src);
     return space_snapshot_clone(src, a);
 }
 
@@ -31376,6 +31396,7 @@ static __attribute__((noinline, cold)) Atom *runtime_stats_inventory_atom(
     CettaRuntimeStats stats;
     space_init_with_universe(inventory, eval_new_space_universe());
     held_space_register(inventory, true);
+    eval_note_act();            /* what it counts is no atom of a space */
     cetta_runtime_stats_snapshot(&stats);
     stats.counters[CETTA_RUNTIME_COUNTER_SPACE_TRACKED_COUNT] =
         eval_tracked_space_count();
@@ -70912,18 +70933,21 @@ static void prime_native_observe_enclosing_space_read(Space *space) {
     }
 }
 
-/* PROGRAM: the evaluator reads the space for the equations and declarations it
- * runs by, on behalf of no query of the code. */
+/* A space is read because the code asks it, for a copy that the code asks in its place,
+ * or for the equations and declarations that the evaluator runs by, on behalf of no query
+ * of the code. */
+typedef enum { EVAL_READ_ASKED, EVAL_READ_COPIED, EVAL_READ_PROGRAM } EvalReadAs;
+
 static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
                                      struct PettaEvalTransaction *transaction,
-                                     bool program) {
+                                     EvalReadAs as) {
     SpaceReadToken read = local;
     if (transaction) petta_eval_transaction_read_until(transaction, NULL, local, &read);
     if (!petta_machine_observe_host_read(read))
         eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
     for (CettaEvalReadScope *scope = g_eval_read_scopes; scope;
          scope = scope->previous) {
-        if (scope->paused || (program && scope->definitions)) continue;
+        if (scope->paused || (as == EVAL_READ_PROGRAM && scope->definitions)) continue;
         /* Table consumers outlive the private image. A Transform in the
          * transaction itself instead observes its working revision. */
         SpaceReadToken captured;
@@ -70931,7 +70955,9 @@ static void eval_observe_query_token(SpaceReadToken local, Atom *pattern,
                 transaction, scope->transaction, local, &captured))
             captured = eval_read_at_scope(scope, local);
         if (captured.space && captured.space->inner) continue;
-        bool ok = pattern && scope->match
+        bool ok = as == EVAL_READ_COPIED && scope->copied
+            ? scope->copied(scope->context, captured)
+            : pattern && scope->match
             ? scope->match(scope->context, captured, pattern)
             : !scope->observe || scope->observe(scope->context, captured);
         if (!ok) {
@@ -70973,7 +70999,15 @@ static void eval_observe_match_read(Space *space, Atom *pattern) {
     space = eval_space_asked(space);
     if (!eval_reads_observed(space)) return;
     CETTA_SCOPED_SPACE_ASKED(moment, space);
-    eval_observe_query_token(space_read_token(space), pattern, NULL, false);
+    eval_observe_query_token(space_read_token(space), pattern, NULL, EVAL_READ_ASKED);
+}
+
+/* All of SPACE is read for a copy that the code asks in its place. */
+static void eval_observe_copied(Space *space) {
+    space = eval_space_asked(space);
+    if (!eval_reads_observed(space)) return;
+    CETTA_SCOPED_SPACE_ASKED(moment, space);
+    eval_observe_query_token(space_read_token(space), NULL, NULL, EVAL_READ_COPIED);
 }
 
 bool eval_patterns_heard(void) {
@@ -71064,7 +71098,7 @@ static void eval_observe_program_read(Space *space) {
     if (!eval_reads_observed(space))
         return;
     eval_goes_by(space);
-    eval_observe_query_token(space_read_token(space), NULL, NULL, true);
+    eval_observe_query_token(space_read_token(space), NULL, NULL, EVAL_READ_PROGRAM);
 }
 
 static void prime_native_observe_space_read(Space *space) {
@@ -87374,7 +87408,7 @@ static bool he_machine_match_instances(void *context, Space *space, Arena *arena
 static Atom *petta_eval_machine_snapshot_space(void *context, Space *space,
                                                Arena *arena) {
     (void)context;
-    Space *snapshot = space ? space_snapshot_clone(space, arena) : NULL;
+    Space *snapshot = space ? space_read_snapshot(space, arena) : NULL;
     return snapshot ? atom_space(arena, snapshot) : NULL;
 }
 
@@ -94720,7 +94754,7 @@ static void petta_eval_machine_observe_match(void *context, SpaceReadToken read,
     }
     PettaEvalMachineContext *eval_context = context;
     eval_observe_query_token(read, pattern, eval_context ? eval_context->transaction : NULL,
-                             false);
+                             EVAL_READ_ASKED);
 }
 
 static void petta_eval_machine_observe_space_read(void *context, SpaceReadToken read) {
@@ -110560,6 +110594,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             /* The space lives while an arena holds an atom of it: this
                answer's, then any copy that keeps it. */
             held_space_register(ns, false);
+            eval_note_act();
         }
         ns = petta_eval_private_space_image(ns);
         if (!ns) {
@@ -111147,7 +111182,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             outcome_set_add(os, (*call), empty);
             return METTA_DISPATCH_HANDLED;
         }
-        Space *snapshot = space_snapshot_clone(target, a);
+        Space *snapshot = space_read_snapshot(target, a);
         if (!snapshot) {
             outcome_set_add(os,
                 space_backend_or_symbol_error(
