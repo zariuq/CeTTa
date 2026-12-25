@@ -1,4 +1,4 @@
-; rounds 8000 in he on 1 worker
+; rounds 16000 in he on 1 worker
 ; One evaluation goes on and on.  What it notes, reads and takes out again is gone while
 ; it goes on, and so are the texts that it writes and the spaces that it makes on the way.
 !(bind! &notes (new-space))
