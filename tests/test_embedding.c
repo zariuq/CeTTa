@@ -405,12 +405,47 @@ static void public_spaces(const cetta_engine_config_t *config) {
     cetta_embed_atom_release(bindings);
 }
 
+static void only(cetta_result_t *result, const char *expected) {
+    cetta_atom_t *answer = NULL;
+    assert(cetta_embed_result_count(result) == 1);
+    assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
+    formatted(answer, expected);
+    cetta_embed_atom_release(answer);
+    cetta_embed_result_release(result);
+}
+
+/* A rule left by one call has its turn at the end of the call that brings what it
+ * waits for.  Its error is reported there, after that call's own answers. */
+static void waiting_rules(const char *language, bool raises) {
+    cetta_engine_config_t config = {sizeof(config), CETTA_EMBED_ABI_VERSION, language, "extended", NULL};
+    cetta_engine_t *engine = NULL;
+    assert(cetta_embed_engine_new(&config, &engine) == CETTA_OK);
+    cetta_embed_result_release(run(engine, "!(import! &self waiting) "
+        "!(whenever (transform &self (take (order $n)) (served $n) &self))"));
+    cetta_embed_result_release(run(engine, "!(add-atom &self (order 1)) !(add-atom &self (order 2))"));
+    only(run(engine, "!(collapse (match &self (served $n) $n))"), "(1 2)");
+    cetta_embed_result_release(run(engine,
+        "!(await (transform &self (take (share $n)) (/ 1 $n)))"));
+    const char *share = "!(add-atom &self (share 0))";
+    cetta_result_t *result = NULL;
+    assert(cetta_embed_run(engine, share, strlen(share), NULL, &result) ==
+           (raises ? CETTA_LANGUAGE_RAISED : CETTA_OK));
+    assert(cetta_embed_result_group_count(result) == 2);
+    cetta_embed_result_release(result);
+    only(run(engine, "!(collapse (match &self (share $n) $n))"), "()");
+    /* The standing rule still waits when the engine goes. */
+    only(run(engine, "!(match (waiting &self) (whenever $rule) standing)"), "standing");
+    cetta_embed_engine_release(engine);
+}
+
 int main(void) {
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
     he_profile_default();
     relay_delivery();
     he_profile_delivery();
+    waiting_rules("petta", true);
+    waiting_rules("he", false);
     ready_calls();
     document_contracts();
     public_queries(NULL);

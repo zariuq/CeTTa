@@ -56232,6 +56232,7 @@ $(EMBED_TEST): tests/test_embedding.c $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE
 	mv "$$tmp_out" "$@"
 
 .PHONY: embedding test-embedding-api
+SUITE_CORRECTNESS_GATES += test-embedding-api
 embedding:
 	$(MAKE) --no-print-directory BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_PIC=1 embedding-native
 .PHONY: embedding-native
