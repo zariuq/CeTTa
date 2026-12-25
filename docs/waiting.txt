@@ -90,7 +90,9 @@ and io:forward sends it elsewhere.
 
 A transaction that has to start again begins its requests once.  Their answers go where
 it said when it has ended.  One that fails undoes what it wrote and where it sent answers
-on, not what it has begun: that is answered where it was asked for.
+on, not what it has printed or begun: a request is answered where it was asked for.
+A request of its own a transaction cancels at once and for good.  Any other is cancelled
+when the transaction is committed, and goes on if it fails.
 
 What it has done outside cannot be undone.  So nobody else gets what it took before that,
 or sets a state that it read and set, until it has ended: take first, and act then.  Where

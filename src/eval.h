@@ -692,17 +692,23 @@ bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
  * begin again.  Outside one these answer false, and the caller does it at once.
  *
  * DEED is done when that transaction is committed and all those around it are, in the
- * order in which they were put off; where one of them fails, it is undone with the rest.
- * BEGUN: it belongs to something that has begun outside, and is done there, too. */
-typedef void EvalDeed(void *context, uint64_t subject, Space *space);
+ * order in which they were put off.  Where one of them fails or begins again it is not, and
+ * is told so: STANDS is false.  SINCE: the transaction in which that has begun outside which
+ * it is about, or 0; where that one fails, or one around it, DEED is done, too. */
+typedef void EvalDeed(void *context, uint64_t subject, Space *space, bool stands);
 bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space *space,
-                         bool begun) __attribute__((weak));
+                         uint64_t since) __attribute__((weak));
+/* The transaction that the caller is in, and the outermost one around it, by number: what
+ * begins later has a greater one, and what begins again keeps its own.  0: there is none. */
+uint64_t eval_transaction_number(uint64_t *outermost) __attribute__((weak));
 /* LET_GO is called after all of those, once the outermost transaction is over, however it
  * has ended and however often it had to start again. */
 bool eval_once_over(CettaOutsideLetGo *let_go, void *context,
                     uint64_t subject) __attribute__((weak));
-/* The space of the last deed about SUBJECT that has been put off here, or NULL. */
-Space *eval_space_put_off(const void *context, uint64_t subject) __attribute__((weak));
+/* Whether DEED has been put off here for SUBJECT; then SPACE, unless it is NULL, gets the
+ * space of the last one. */
+bool eval_put_off(EvalDeed *deed, const void *context, uint64_t subject,
+                  Space **space) __attribute__((weak));
 /* What SPACE is to the transaction that the caller is in: the copy that it
  * has written, which is made now if it WRITES, or SPACE itself. */
 Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));

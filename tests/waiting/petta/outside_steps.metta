@@ -42,3 +42,12 @@
 !(println! (gave-up (collapse (hyperpose ((gives-up a) (gives-up b) (gives-up c))))))
 !(println! (written (collapse (match &here (undone $id) $id))))
 !(println! (letters (how-many (collapse (match &letters (io:event $_ $what) $what)))))
+
+; A rule's question that says no is asked in the step of the look once more: it begins its request once.
+!(bind! &work (new-space))
+!(bind! &bell (new-space))
+(= (rings) (let $_ (io:submit (timer:after 0) &bell) no))
+!(whenever (transform &work (, (read (job $n)) (let yes (rings))) (println! never)))
+!(add-atom &work (job 1))
+!(io:sleep 1)
+!(println! (rang (how-many (collapse (get-atoms &bell)))))

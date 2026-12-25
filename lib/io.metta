@@ -111,6 +111,7 @@
 (: __cetta_lib_io_cancel (-> Atom Atom))
 (: __cetta_lib_io_cancel (-> Atom Atom Atom))
 (: __cetta_lib_io_address (-> Atom Atom Atom))
+(: __cetta_lib_io_retract (-> Atom Atom))
 (: __cetta_lib_io_retract (-> Atom Atom Atom))
 (: __cetta_lib_io_forward (-> Atom Atom Atom))
 (: __cetta_lib_io_signal (-> Atom Atom Atom))
@@ -153,13 +154,17 @@
 (= (io:http-head $id)
    (function (chain (eval (__cetta_lib_io_http_head $id)) $result (return $result))))
 
+; What a transaction has begun itself it ends at once.  Any other request ends when the
+; transaction is committed, and goes on if it fails.
 (= (io:cancel $id)
-   (function (chain (eval (__cetta_lib_io_cancel $id)) $result (return $result))))
-; What has ended is taken from the space again, if nobody has taken it yet.
+   (case (__cetta_lib_io_cancel $id)
+     ((() ())
+      ($later (__cetta_lib_io_retract $id)))))
+; An answer that has come is taken from the space again, if nobody has taken it yet.
 (= (io:cancel $id $space)
    (case (__cetta_lib_io_cancel $id $space)
-     (((io:unknown $ended) (__cetta_lib_io_retract $id $space))
-      ($said $said))))
+     ((() ())
+      ($later (__cetta_lib_io_retract $id $space)))))
 (= (io:forward $id $space)
    (case (__cetta_lib_io_forward $id $space)
      ((() (__cetta_lib_io_address $id $space))

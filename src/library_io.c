@@ -105,6 +105,9 @@ typedef struct CettaIoRequest {
     void *to_pin;
     uint32_t deciding;       /* transactions that may change TO: until they are over the
                               * answer stays here, where only those get it who ask for ID */
+    uint32_t ending;         /* transactions that have ended it, and may fail: it rests until
+                              * they are over, and nobody gets its answer */
+    uint64_t begun_in, begun_around;    /* eval_transaction_number */
     char *refusal;           /* why nothing was begun */
     Atom *event;             /* the answer that TO has refused: it can be made but once */
     Arena kept;
@@ -595,7 +598,7 @@ static void io_ready_append(CettaIoRuntime *runtime, CettaIoRequest *request) {
     request->ready = true;
     io_sleepers_tell(runtime, request);
     request->ready_next = NULL;
-    if (request->deciding)
+    if (request->deciding || request->ending)
         return;
     if (*tail)
         (*tail)->ready_next = request;
@@ -659,6 +662,16 @@ static CettaIoRequest *io_request_find(CettaIoRuntime *runtime, uint64_t id) {
         if (request->id == id) return request;
     }
     return NULL;
+}
+
+static void io_end_now(void *context, uint64_t id, Space *none, bool stands);
+
+/* The request ID as the program knows it here: what its transaction has ended it does not
+ * know any more. */
+static CettaIoRequest *io_request_known(CettaIoRuntime *runtime, uint64_t id) {
+    CettaIoRequest *request = io_request_find(runtime, id);
+    return request && request->ending && eval_put_off &&
+        eval_put_off(io_end_now, runtime, id, NULL) ? NULL : request;
 }
 
 static CettaIoWs *io_ws_find(CettaIoRuntime *runtime, uint64_t id) {
@@ -2089,7 +2102,7 @@ static Atom *io_http_read(CettaIoRuntime *runtime, Arena *arena,
         (uint64_t)signed_max > CETTA_HTTP_READ_MAX_BYTES)
         return io_error(arena, head, args, nargs,
             "expected (io:http-read positive-id nonnegative-byte-offset positive-max-bytes<=65536)");
-    CettaIoRequest *request = io_request_find(runtime, (uint64_t)signed_id);
+    CettaIoRequest *request = io_request_known(runtime, (uint64_t)signed_id);
     if (!request)
         return atom_expr2(arena, atom_symbol(arena, "io:unknown"),
                           atom_int(arena, signed_id));
@@ -2528,7 +2541,7 @@ static void io_pump(CettaIoRuntime *runtime) {
     for (CettaIoWsListener *listener = runtime->listeners; listener; listener = listener->next)
         cetta_ws_listener_pump(listener->listener);
     for (CettaIoRequest *r = runtime->requests; r; r = r->next) {
-        if (r->ready) continue;
+        if (r->ready || r->ending) continue;
         if (r->provider == IO_SIWC && cetta_siwc_ready(r->siwc)) io_ready_append(runtime, r);
         if (r->provider == IO_WS) io_ws_pump(runtime, r);
 #ifndef __EMSCRIPTEN__
@@ -4178,6 +4191,8 @@ static void io_request_link(CettaIoRuntime *runtime, CettaIoRequest *request, bo
     request->next = runtime->requests;
     runtime->requests = request;
     request->deciding = deciding;
+    if (eval_transaction_number)
+        request->begun_in = eval_transaction_number(&request->begun_around);
 }
 
 static CettaIoRequest *io_begin(CettaIoRuntime *runtime, Atom *input, bool deciding,
@@ -4500,16 +4515,20 @@ static Space *io_space_arg(CettaIoRuntime *runtime, Space *self, Arena *arena,
 /* What a program that names a space for a request's answer does outside happens once,
  * and what it does inside, in a step that runs again, as often as the step does.  So
  * these are two calls: io_submit, io_forward and io_cancel are the first, io_address and
- * io_retract the second.  Outside a transaction the first of io_submit and io_forward
- * does it all. */
+ * io_retract the second.  Outside a transaction the first does it all, but for taking an
+ * answer back that has come. */
 
-/* Whoever was DECIDING about the answer of REQUEST has done so. */
-static void io_request_decided(CettaIoRuntime *runtime, CettaIoRequest *request) {
-    if (--request->deciding) return;
+/* REQUEST goes on: somebody gets its answer, or it is watched again. */
+static void io_request_on(CettaIoRuntime *runtime, CettaIoRequest *request) {
     if (request->ready) io_ready_append(runtime, request);
 #ifndef __EMSCRIPTEN__
     else io_watch_also(runtime, request);
 #endif
+}
+
+/* Whoever was DECIDING about the answer of REQUEST has done so. */
+static void io_request_decided(CettaIoRuntime *runtime, CettaIoRequest *request) {
+    if (!--request->deciding) io_request_on(runtime, request);
 }
 
 static void io_let_go(void *context, uint64_t id) {
@@ -4559,7 +4578,8 @@ static Atom *io_submit(CettaIoRuntime *runtime, Space *self, Arena *arena,
                    : io_error(arena, head, args, nargs, why.text);
 }
 
-static void io_address_now(void *context, uint64_t id, Space *to) {
+static void io_address_now(void *context, uint64_t id, Space *to, bool stands) {
+    if (!stands) return;
     CettaIoRuntime *runtime = context;
     CETTA_SCOPED_OUTSIDE_OPERATION(telling);
     cetta_io_turn_take(runtime);
@@ -4579,8 +4599,10 @@ static Atom *io_address(CettaIoRuntime *runtime, Space *self, Arena *arena,
     if (!to || !io_nonnegative_int_arg(begun ? args[0]->expr.elems[1] : args[0], &id) || !id)
         return io_error(arena, head, args, nargs,
                         "expected a positive request ID and a space that can be written");
+    uint64_t outermost;
     if (eval_once_committed)
-        (void)eval_once_committed(io_address_now, runtime, (uint64_t)id, to, begun);
+        (void)eval_once_committed(io_address_now, runtime, (uint64_t)id, to,
+                                  begun ? eval_transaction_number(&outermost) : 0u);
     return atom_unit(arena);
 }
 
@@ -4610,7 +4632,7 @@ static Atom *io_http_head(CettaIoRuntime *runtime, Arena *arena, Atom *head, Ato
     int64_t id;
     if (nargs != 1 || !io_nonnegative_int_arg(args[0], &id) || !id)
         return io_error(arena, head, args, nargs, "expected an owned HTTP request id");
-    CettaIoRequest *request = io_request_find(runtime, (uint64_t)id);
+    CettaIoRequest *request = io_request_known(runtime, (uint64_t)id);
     if (!request) return atom_expr2(arena, atom_symbol(arena, "io:unknown"), atom_int(arena, id));
     if (request->provider != IO_HTTP)
         return io_error(arena, head, args, nargs, "expected an HTTP request handle");
@@ -4763,12 +4785,12 @@ static Atom *io_poll(CettaIoRuntime *runtime, Arena *arena,
     io_http_pump(runtime, selected ? selected_id : 0u);
     if (runtime) io_pump(runtime);
     CettaIoRequest *request = selected
-        ? io_request_find(runtime, (uint64_t)selected_id)
+        ? io_request_known(runtime, (uint64_t)selected_id)
         : runtime ? runtime->ready_head : NULL;
     if (selected && !request)
         return atom_expr2(arena, atom_symbol(arena, "io:unknown"),
                           atom_int(arena, selected_id));
-    if (request && !request->ready) request = NULL;
+    if (request && (!request->ready || request->ending)) request = NULL;
     if (!request) {
         Atom *idle = atom_symbol(arena, "io:idle");
         return atom_expr(arena, &idle, 1u);
@@ -4815,7 +4837,7 @@ static Atom *io_status(CettaIoRuntime *runtime, Arena *arena,
     int64_t id;
     if (nargs!=1u || !io_nonnegative_int_arg(args[0],&id) || !id)
         return io_error(arena,head,args,nargs,"expected (io:status positive-id)");
-    CettaIoRequest *request=io_request_find(runtime,(uint64_t)id);
+    CettaIoRequest *request=io_request_known(runtime,(uint64_t)id);
     if (!request) return atom_expr2(arena,atom_symbol(arena,"io:unknown"),atom_int(arena,id));
     if (request->provider == IO_SIWC) {
         char *status = cetta_siwc_status(request->siwc);
@@ -4937,7 +4959,7 @@ static const char *io_sleep(CettaIoRuntime *runtime, CettaIoSleeper *sleeper,
     }
     size_t capacity = 1;
     for (CettaIoRequest *r = runtime->requests; r; r = r->next) {
-        if (r->ready) continue;
+        if (r->ready || r->ending) continue;
         if (r->ipc || r->provider == IO_FILE) ++capacity;
         else if (r->provider == IO_TCP_DIRECT) {
             if (r->direct_op == DIRECT_ACCEPT || r->direct_op == DIRECT_RECEIVE || r->direct_op == DIRECT_SEND)
@@ -4951,7 +4973,7 @@ static const char *io_sleep(CettaIoRuntime *runtime, CettaIoSleeper *sleeper,
     if (!fds) return "out of memory preparing socket wait";
     size_t n = 1; fds[0] = (struct pollfd){runtime->wakeup[0], POLLIN, 0};
     for (CettaIoRequest *r = runtime->requests; r; r = r->next) {
-        if (r->ready) continue;
+        if (r->ready || r->ending) continue;
         if (r->provider == IO_TIMER && r->timer_due < due) due = r->timer_due;
         if (r->ipc) {
             fds[n++] = (struct pollfd){cetta_ipc_client_fd(r->ipc), cetta_ipc_client_events(r->ipc), 0};
@@ -5091,11 +5113,12 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
             return atom_expr(arena, (Atom *[]){ atom_symbol(arena, "io:idle") }, 1);
         uint32_t bell = atomic_load_explicit(&sleeper.bell, memory_order_acquire);
         io_sleeper_pump(runtime, &sleeper);
-        CettaIoRequest *target = selected && !ids ? io_request_find(runtime, selected_id) : runtime->ready_head;
+        CettaIoRequest *target = selected && !ids ? io_request_known(runtime, selected_id) : runtime->ready_head;
         if (ids) {
             while (target && !io_selected(&sleeper, target)) target = target->ready_next;
         }
-        if ((selected && !ids && !target) || (target && target->ready) || io_now_ms() >= deadline) {
+        if ((selected && !ids && !target) || (target && target->ready && !target->ending) ||
+            io_now_ms() >= deadline) {
             if (readiness) {
                 if (selected && !ids && !target) return atom_expr2(arena, atom_symbol(arena, "io:unknown"), atom_int(arena, selected_id));
                 size_t count = 0;
@@ -5127,7 +5150,7 @@ static Atom *io_signal(CettaIoRuntime *runtime, Arena *arena, Atom *head, Atom *
         !io_nonnegative_int_arg(args[1], &number) || number > INT_MAX)
         return io_error(arena, head, args, nargs, "expected (io:signal process-id signal-number)");
 #ifndef __EMSCRIPTEN__
-    CettaIoRequest *r = io_request_find(runtime, id);
+    CettaIoRequest *r = io_request_known(runtime, id);
     if (!r || r->provider != IO_PROCESS || !cetta_proc_owner_signal(runtime->process_owner, r->id, (int)number))
         return io_error(arena, head, args, nargs, "process signal failed or process already ended");
     return atom_unit(arena);
@@ -5146,21 +5169,42 @@ static void io_request_drop(CettaIoRuntime *runtime, CettaIoRequest *request) {
     io_request_free(runtime, request);
 }
 
+/* REQUEST, which a transaction has ended, ends if that STANDS, and goes on otherwise. */
+static void io_end_now(void *context, uint64_t id, Space *none, bool stands) {
+    (void)none;
+    CettaIoRuntime *runtime = context;
+    CETTA_SCOPED_OUTSIDE_OPERATION(telling);
+    cetta_io_turn_take(runtime);
+    CettaIoRequest *request = io_request_find(runtime, id);
+    if (request && stands) io_request_drop(runtime, request);
+    else if (request && !--request->ending) io_request_on(runtime, request);
+}
+
 static Atom *io_unknown(Arena *arena, int64_t id) {
     return atom_expr2(arena, atom_symbol(arena, "io:unknown"), atom_int(arena, id));
 }
 
-/* Whether the answer of REQUEST goes to SPACE, as the program has it here; or it has come
- * there and was refused. */
-static bool io_request_goes_to(const CettaIoRuntime *runtime, const CettaIoRequest *request,
-                               const Space *space) {
-    const Space *to = eval_space_put_off ? eval_space_put_off(runtime, request->id) : NULL;
-    if (!to) to = request->to;
-    return to ? to == space : request->event != NULL;
+/* The request ID if its answer goes to SPACE, as the program has it here, or has come there
+ * and was refused; or if SPACE is NULL. */
+static CettaIoRequest *io_request_to(CettaIoRuntime *runtime, uint64_t id, const Space *space) {
+    CettaIoRequest *request = io_request_known(runtime, id);
+    if (!request || !space) return request;
+    Space *to = request->to;
+    if (eval_put_off) (void)eval_put_off(io_address_now, runtime, id, &to);
+    return (to ? to == space : request->event != NULL) ? request : NULL;
 }
 
-/* (io:cancel ID), or the first half of (io:cancel ID SPACE) where the answer goes to
- * SPACE: the request ends now, or it is unknown there, and then io_retract follows. */
+/* In which transaction REQUEST has begun, if that is within the outermost one that the
+ * program is in HERE, or 0. */
+static uint64_t io_request_since(const CettaIoRequest *request, uint64_t *here) {
+    uint64_t outermost = 0u;
+    *here = eval_transaction_number ? eval_transaction_number(&outermost) : 0u;
+    return *here && request->begun_around == outermost ? request->begun_in : 0u;
+}
+
+/* (io:cancel ID), or (io:cancel ID SPACE) where the answer goes to SPACE: the request ends
+ * now, if it has begun in the transaction that the program is in, or if there is none.
+ * Otherwise it ends with that, or it is unknown there, and io_retract follows. */
 static Atom *io_cancel(CettaIoRuntime *runtime, Space *self, Arena *arena,
                        Atom *head, Atom **args, uint32_t nargs) {
     int64_t signed_id;
@@ -5171,9 +5215,11 @@ static Atom *io_cancel(CettaIoRuntime *runtime, Space *self, Arena *arena,
     Space *to = nargs == 2u ? io_space_arg(runtime, self, arena, args[1]) : NULL;
     if (nargs == 2u && !to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
-    CettaIoRequest *request =
-        io_request_find(runtime, (uint64_t)signed_id);
-    if (request && (!to || io_request_goes_to(runtime, request, to))) {
+    CettaIoRequest *request = io_request_to(runtime, (uint64_t)signed_id, to);
+    uint64_t here;
+    if (request && io_request_since(request, &here) < here)
+        return atom_expr(arena, (Atom *[]){ atom_symbol(arena, "io:undecided") }, 1u);
+    if (request) {
         io_request_drop(runtime, request);
         return atom_unit(arena);
     }
@@ -5182,16 +5228,34 @@ static Atom *io_cancel(CettaIoRuntime *runtime, Space *self, Arena *arena,
                          "unknown or already-consumed request ID");
 }
 
-/* The other half: the answer of a request that has ended is taken from SPACE again.  If
- * somebody has already taken it, (io:unknown ID). */
+/* The other half: the request ends if the transaction stands.  The answer of one that has
+ * ended is taken from SPACE again; if somebody has already taken it, (io:unknown ID). */
 static Atom *io_retract(CettaIoRuntime *runtime, Space *self, Arena *arena,
                         Atom *head, Atom **args, uint32_t nargs) {
     int64_t id;
-    if (nargs != 2u || !io_nonnegative_int_arg(args[0], &id) || !id)
-        return io_error(arena, head, args, nargs, "expected (io:cancel positive-id space)");
-    Space *to = io_space_arg(runtime, self, arena, args[1]);
-    if (!to)
+    if ((nargs != 1u && nargs != 2u) || !io_nonnegative_int_arg(args[0], &id) || !id)
+        return io_error(arena, head, args, nargs, "expected a positive request ID");
+    Space *to = nargs == 2u ? io_space_arg(runtime, self, arena, args[1]) : NULL;
+    if (nargs == 2u && !to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
+    CettaIoRequest *request = io_request_to(runtime, (uint64_t)id, to);
+    if (request) {
+        uint64_t here, since = io_request_since(request, &here);
+        if (!eval_once_committed ||
+            !eval_once_committed(io_end_now, runtime, request->id, NULL, since)) {
+            io_request_drop(runtime, request);
+            return atom_unit(arena);
+        }
+        if (request->ready) {
+            io_ready_remove(runtime, request);
+            request->ready = true;
+        }
+        request->ending++;
+        return atom_unit(arena);
+    }
+    if (!to)
+        return io_error(arena, head, args, nargs,
+                        "unknown or already-consumed request ID");
     Atom *error = NULL;
     if (eval_space_take &&
         eval_space_take(self, arena, to, io_event_of(arena, (uint64_t)id), &error))
@@ -5209,7 +5273,7 @@ static Atom *io_forward(CettaIoRuntime *runtime, Space *self, Arena *arena,
     Space *to = io_space_arg(runtime, self, arena, args[1]);
     if (!to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
-    CettaIoRequest *request = io_request_find(runtime, (uint64_t)id);
+    CettaIoRequest *request = io_request_known(runtime, (uint64_t)id);
     if (!request)
         return io_unknown(arena, id);
     bool ready = request->ready;

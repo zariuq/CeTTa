@@ -387,16 +387,21 @@ static void petta_eval_transaction_put_off(PettaEvalTransaction *transaction,
 }
 
 bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space *space,
-                         bool begun) {
+                         uint64_t since) {
     eval_note_act();
     PettaEvalTransaction *transaction = petta_eval_open_transaction();
     if (!transaction)
         return false;
-    petta_eval_transaction_put_off(
-        begun ? petta_eval_outermost_transaction(transaction) : transaction,
+    petta_eval_transaction_put_off(transaction,
         &(PettaEvalDeed){.deed = deed, .context = context, .subject = subject, .space = space,
-                         .pin = space_lifetime_pin(space), .begun = begun});
+                         .pin = space ? space_lifetime_pin(space) : NULL, .since = since});
     return true;
+}
+
+uint64_t eval_transaction_number(uint64_t *outermost) {
+    PettaEvalTransaction *transaction = petta_eval_open_transaction();
+    *outermost = transaction ? petta_eval_outermost_transaction(transaction)->number : 0u;
+    return transaction ? transaction->number : 0u;
 }
 
 bool eval_once_over(CettaOutsideLetGo *let_go, void *context, uint64_t subject) {
@@ -408,47 +413,61 @@ bool eval_once_over(CettaOutsideLetGo *let_go, void *context, uint64_t subject) 
     return true;
 }
 
-Space *eval_space_put_off(const void *context, uint64_t subject) {
+bool eval_put_off(EvalDeed *deed, const void *context, uint64_t subject, Space **space) {
     for (const PettaEvalTransaction *transaction = petta_eval_open_transaction(); transaction;
          transaction = transaction->parent)
         for (size_t i = transaction->deed_len; i; i--) {
-            const PettaEvalDeed *deed = &transaction->deeds[i - 1u];
-            if (deed->context == context && deed->subject == subject)
-                return deed->space;
+            const PettaEvalDeed *at = &transaction->deeds[i - 1u];
+            if (at->deed != deed || at->context != context || at->subject != subject)
+                continue;
+            if (space)
+                *space = at->space;
+            return true;
         }
-    return NULL;
+    return false;
 }
 
-/* TRANSACTION, which holds nothing, has ended, and what it has put off is done.  One that
- * STANDS inside another leaves that to it. */
-static void petta_eval_transaction_do(PettaEvalTransaction *transaction, bool stands) {
+/* TRANSACTION, which holds nothing, is over.  What it has put off counts if it is about
+ * something that has begun SINCE a transaction: all of it does where this one stands (0),
+ * where it fails what is about something begun in it (its own number), and nothing where it
+ * begins again (EVAL_NOTHING_SINCE).  One inside another leaves what counts to that. */
+#define EVAL_NOTHING_SINCE UINT64_MAX
+static void petta_eval_transaction_do(PettaEvalTransaction *transaction, uint64_t since) {
     for (size_t i = 0u; i < transaction->deed_len; i++) {
         const PettaEvalDeed *deed = &transaction->deeds[i];
-        if (stands && transaction->parent) {
+        bool counts = deed->since >= since;
+        if (counts && transaction->parent) {
             petta_eval_transaction_put_off(transaction->parent, deed);
             continue;
         }
-        if (stands || deed->begun)
-            deed->deed(deed->context, deed->subject, deed->space);
+        deed->deed(deed->context, deed->subject, deed->space, counts);
         space_lifetime_unpin(deed->pin);
     }
     transaction->deed_len = 0u;
 }
 
-/* LOST, which another branch came before, counts for nothing, and this is what
- * the next try is to know of it.  Whatever it made since it last acted ends. */
-static CettaOutsideRecord petta_eval_step_hand_over(PettaEvalTransaction *lost) {
-    CettaOutsideRecord outside = lost->outside;
-    lost->outside = (CettaOutsideRecord){0};
-    size_t from = outside.acted_len > outside.given ? outside.acted_len : outside.given;
-    for (size_t i = from; i < outside.len; i++) {
-        const Atom *reply = outside.entries[i].reply.term;
+/* LOST counts for nothing: what it has put off is not done, and whatever it made since it
+ * last acted ends. */
+static void petta_eval_step_forget(PettaEvalTransaction *lost) {
+    petta_eval_transaction_do(lost, EVAL_NOTHING_SINCE);
+    const CettaOutsideRecord *outside = &lost->outside;
+    size_t from = outside->acted_len > outside->given ? outside->acted_len : outside->given;
+    for (size_t i = from; i < outside->len; i++) {
+        const Atom *reply = outside->entries[i].reply.term;
         if (reply && reply->kind == ATOM_EXPR && reply->expr.len == 2u &&
             atom_is_symbol(reply->expr.elems[0], "io:pending"))
             cetta_library_forget_request(g_library_context, reply->expr.elems[1]);
     }
-    cetta_outside_record_again(&outside);
     if (lost->maker.made)
         cetta_native_handle_close_made_by(g_library_context, lost->maker.number);
+}
+
+/* What the next try is to know of LOST, which another branch came before. */
+static CettaOutsideRecord petta_eval_step_hand_over(PettaEvalTransaction *lost) {
+    petta_eval_step_forget(lost);
+    CettaOutsideRecord outside = lost->outside;
+    lost->outside = (CettaOutsideRecord){0};
+    cetta_outside_record_again(&outside);
+    outside.step = lost->number;
     return outside;
 }

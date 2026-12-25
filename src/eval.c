@@ -79538,7 +79538,7 @@ typedef struct {
     uint64_t subject;
     Space *space;
     void *pin;
-    bool begun;             /* it is done where the transaction fails, too */
+    uint64_t since;
 } PettaEvalDeed;
 
 typedef struct {
@@ -79554,6 +79554,7 @@ typedef struct {
 } PettaEvalTransactionClause;
 
 typedef struct PettaEvalTransaction {
+    uint64_t number;        /* eval_transaction_number */
     struct PettaEvalTransaction *parent;
     struct PettaEvalTransaction *context_previous;
     PettaProgram *program;
@@ -81357,7 +81358,7 @@ static void petta_eval_transaction_destroy(
     transaction->look.claim = NULL;
     space_claim_end(&transaction->claim);
     petta_eval_step_leave(transaction);
-    petta_eval_transaction_do(transaction, false);
+    petta_eval_transaction_do(transaction, transaction->number);
     free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
@@ -81703,6 +81704,8 @@ static bool petta_eval_transaction_begin(
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_BEGIN);
     memset(transaction, 0, sizeof(*transaction));
+    static _Atomic uint64_t last;
+    transaction->number = atomic_fetch_add_explicit(&last, 1u, memory_order_relaxed) + 1u;
     transaction->program = eval_context->library_context
         ? eval_context->library_context->petta_program
         : (g_library_context ? g_library_context->petta_program : NULL);
@@ -82624,7 +82627,7 @@ static bool petta_eval_machine_transaction_commit(
     cetta_guard_section_close(&shared_publication);
     petta_eval_transaction_settle_clauses(transaction, true);
     (void)cetta_host_output_write(&transaction->output);
-    petta_eval_transaction_do(transaction, true);
+    petta_eval_transaction_do(transaction, 0u);
     petta_eval_transaction_destroy(transaction);
     return true;
 }
@@ -82662,7 +82665,7 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
         petta_eval_step_give_names(transaction);
         cetta_guard_section_close(&now);
         (void)cetta_host_output_write(&transaction->output);
-        petta_eval_transaction_do(transaction, false);
+        petta_eval_transaction_do(transaction, transaction->number);
     }
     return true;
 }
@@ -82724,6 +82727,8 @@ static void petta_eval_step_go_on(PettaEvalTransaction *step,
                                   CettaOutsideRecord *outside, CettaClaim **claim) {
     step->outside = *outside;
     *outside = (CettaOutsideRecord){0};
+    if (step->outside.step)
+        step->number = step->outside.step;
     step->claim = *claim;
     *claim = NULL;
     /* This thread has gone on with the step already. */
@@ -82928,6 +82933,7 @@ static void eval_transform_step_take_over(void *opaque, void *dropped) {
         if (to->claim)
             space_claim_look(&to->claim, &to->look);
     }
+    petta_eval_step_forget(gone);
     cetta_outside_record_absorb(&to->outside, &gone->outside);
 }
 
