@@ -669,8 +669,9 @@ static CettaIoRequest *io_request_find(CettaIoRuntime *runtime, uint64_t id) {
 static void io_end_now(void *context, uint64_t id, Space *none, bool stands);
 
 /* The request ID as the program knows it here: what its transaction has ended it does not
- * know any more. */
+ * know any more.  A transaction rests on that. */
 static CettaIoRequest *io_request_known(CettaIoRuntime *runtime, uint64_t id) {
+    if (eval_outside_asked) eval_outside_asked(runtime, id);
     CettaIoRequest *request = io_request_find(runtime, id);
     return request && request->ending && eval_put_off &&
         eval_put_off(io_end_now, runtime, id, NULL) ? NULL : request;
@@ -4799,6 +4800,8 @@ static Atom *io_poll(CettaIoRuntime *runtime, Arena *arena,
                         "expected: (io:poll) or (io:poll positive-id)");
     io_http_pump(runtime, selected ? selected_id : 0u);
     if (runtime) io_pump(runtime);
+    if (!selected && eval_outside_asked)
+        eval_outside_asked(runtime, (uint64_t)SYMBOL_ID_NONE);
     CettaIoRequest *request = selected
         ? io_request_known(runtime, (uint64_t)selected_id)
         : runtime ? runtime->ready_head : NULL;
@@ -5121,6 +5124,15 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
     }
 #ifndef __EMSCRIPTEN__
     if (!runtime) return io_error(arena, head, args, nargs, "I/O runtime is unavailable");
+    if (ids && eval_outside_asked) {
+        for (size_t i = 1; i < ids->expr.len; ++i) {
+            int64_t id = 0;
+            (void)io_nonnegative_int_arg(ids->expr.elems[i], &id);
+            eval_outside_asked(runtime, (uint64_t)id);
+        }
+    } else if (!selected && eval_outside_asked) {
+        eval_outside_asked(runtime, (uint64_t)SYMBOL_ID_NONE);
+    }
     uint64_t deadline = io_now_ms() + (uint64_t)timeout, observation = 0;
     bool observed = progress[0] || cetta_service_notify_open();
     __attribute__((cleanup(io_sleeper_end))) CettaIoSleeper sleeper = {
@@ -5204,7 +5216,6 @@ static Atom *io_unknown(Arena *arena, int64_t id) {
 /* The request ID if its answer goes to SPACE, as the program has it here, or has come there
  * and was refused; or if SPACE is NULL.  A transaction rests on that. */
 static CettaIoRequest *io_request_to(CettaIoRuntime *runtime, uint64_t id, const Space *space) {
-    if (eval_outside_asked) eval_outside_asked(runtime, id);
     CettaIoRequest *request = io_request_known(runtime, id);
     if (!request || !space) return request;
     Space *to = request->to;
