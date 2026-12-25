@@ -32149,6 +32149,7 @@ test-petta-live-reading-fast-paths: $(BIN) tests/petta/live_reading_fast_paths.m
 		tests/petta/live_reading_fast_paths_import.metta \
 		tests/petta/live_reading_fast_paths_import.expected \
 		tests/petta/live_reading_fast_paths_module.metta \
+		tests/petta/live_reading_fast_paths_forms.metta \
 		tests/petta/live_reading_fast_paths_prolog.metta \
 		tests/petta/live_reading_fast_paths_prolog.expected \
 		tests/test_live_reading_compiled_he.metta \

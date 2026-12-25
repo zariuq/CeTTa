@@ -124788,6 +124788,7 @@ static void eval_top_with_registry_core(
     g_prime_need_answer_observer_context = prev_observer_context;
     g_petta_source_plan = prev_petta_source_plan;
     g_petta_source_plan_atom = prev_petta_source_plan_atom;
+    petta_machine_live_end();
     if (prime_need_episode_ready && !top && !payload && !storage.local)
         arena_free(episode_arena);
     g_prime_top_storage_owner=storage.previous;
