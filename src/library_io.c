@@ -667,12 +667,16 @@ static CettaIoRequest *io_request_find(CettaIoRuntime *runtime, uint64_t id) {
 }
 
 static void io_end_now(void *context, uint64_t id, Space *none, bool stands);
+static uint64_t io_request_since(const CettaIoRequest *request, uint64_t *here);
 
 /* The request ID as the program knows it here: what its transaction has ended it does not
- * know any more.  A transaction rests on that. */
+ * know any more.  A transaction rests on that, but not where it has begun the request
+ * itself: nobody else knows that one yet. */
 static CettaIoRequest *io_request_known(CettaIoRuntime *runtime, uint64_t id) {
-    if (eval_outside_asked) eval_outside_asked(runtime, id);
     CettaIoRequest *request = io_request_find(runtime, id);
+    uint64_t here;
+    if (eval_outside_asked && !(request && io_request_since(request, &here)))
+        eval_outside_asked(runtime, id);
     return request && request->ending && eval_put_off &&
         eval_put_off(io_end_now, runtime, id, NULL) ? NULL : request;
 }
@@ -5129,7 +5133,7 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
         for (size_t i = 1; i < ids->expr.len; ++i) {
             int64_t id = 0;
             (void)io_nonnegative_int_arg(ids->expr.elems[i], &id);
-            eval_outside_asked(runtime, (uint64_t)id);
+            (void)io_request_known(runtime, (uint64_t)id);
         }
     } else if (!selected && eval_outside_asked) {
         eval_outside_asked(runtime, (uint64_t)SYMBOL_ID_NONE);
