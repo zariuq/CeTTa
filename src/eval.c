@@ -86853,6 +86853,11 @@ static bool he_machine_match_instances(void *context, Space *space, Arena *arena
         .vars = cetta_malloc((slots ? slots : 1u) * sizeof(VarId)),
         .values = cetta_malloc((slots ? slots : 1u) * sizeof(Atom *)),
     };
+    /* Said before it is read, as match_query_bindings does where this declines. */
+    if (conjunction)
+        eval_observe_conjunction(space, arena, pattern, NULL);
+    else
+        eval_observe_match_read(space, pattern);
     bool ok = conjuncts > 0u && he_instance_join(&join, 0u);
     free(join.vars);
     free(join.values);
