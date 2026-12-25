@@ -57336,6 +57336,21 @@ test-managed-resource-cycles: $(MANAGED_RESOURCE_CYCLES_TEST_BIN)
 SUITE_CORRECTNESS_GATES += test-managed-resource-cycles
 -include $(MANAGED_RESOURCE_CYCLES_TEST_OBJ:.o=.d)
 
+# A second thread works through the released spaces at every moment at which the
+# thread that ends them gives a mutex back.
+SPACE_HOLDS_THREADS_TEST_OBJ = runtime/bootstrap/test_space_holds_threads.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
+SPACE_HOLDS_THREADS_TEST_BIN = runtime/test_space_holds_threads-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+$(SPACE_HOLDS_THREADS_TEST_OBJ): tests/test_space_holds_threads.c $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime/bootstrap
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(SPACE_HOLDS_THREADS_TEST_BIN): $(SPACE_HOLDS_THREADS_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CFLAGS) -Wl,--wrap=pthread_mutex_unlock,--wrap=free -o $@ $(SPACE_HOLDS_THREADS_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
+.PHONY: test-space-holds-threads
+test-space-holds-threads: $(SPACE_HOLDS_THREADS_TEST_BIN)
+	@$(call cetta_exec,./$(SPACE_HOLDS_THREADS_TEST_BIN))
+SUITE_CORRECTNESS_GATES += test-space-holds-threads
+-include $(SPACE_HOLDS_THREADS_TEST_OBJ:.o=.d)
+
 PETTA_NATIVE_PRESSURE_TEST_OBJ = runtime/bootstrap/test_petta_native_pressure.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PETTA_NATIVE_PRESSURE_TEST_BIN = runtime/test_petta_native_pressure-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 $(PETTA_NATIVE_PRESSURE_TEST_OBJ): tests/support/test_petta_native_pressure.c src/state_cell.h src/petta_search_machine.h $(BUILD_CONFIG_HEADER)

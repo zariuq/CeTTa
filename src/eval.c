@@ -28577,12 +28577,17 @@ static void *space_hold_detach(Space *space) {
     space_hold_leave_home(hold);
     hold->space = NULL;
     bool forget = hold->holds == 0u && !hold->queued;
+    void *base_hold = NULL;
+    if (!keeps_universe) {
+        base_hold = hold->base_hold;
+        hold->base_hold = NULL;
+    }
     pthread_mutex_unlock(&g_space_hold_mutex);
+    /* A record that is queued, or held, is from here on the one's who empties the
+     * queue or lets go of it last: he frees it. */
     space->arena_hold = NULL;
     if (keeps_universe)
         return (void *)((uintptr_t)hold | 2u);
-    void *base_hold = hold->base_hold;
-    hold->base_hold = NULL;
     if (forget)
         space_hold_free(hold);
     return base_hold;
