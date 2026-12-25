@@ -52,7 +52,7 @@ static void pause_one_ms(void) {
 
 static Atom *dispatch(CettaIoRuntime *runtime, Arena *arena,
                       const char *head_name, Atom **args, uint32_t nargs) {
-    return cetta_io_dispatch(runtime, arena, atom_symbol(arena, head_name),
+    return cetta_io_dispatch(runtime, NULL, arena, atom_symbol(arena, head_name),
                              args, nargs);
 }
 

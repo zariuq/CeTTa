@@ -213,6 +213,9 @@
 (: tf:part-step (-> Atom Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:inst-part (-> Atom Atom Atom Atom %Undefined%))
 (: tf:copies-valid (-> Atom Atom Atom %Undefined%))
+(: tf:all-kept (-> Atom Atom %Undefined%))
+(: tf:none-taken (-> Atom Atom %Undefined%))
+(: tf:is-taken (-> Atom Atom Atom %Undefined%))
 (: tf:edit-paths (-> Atom Atom Atom Atom %Undefined%))
 (: tf:occurrences-of (-> Atom Atom %Undefined%))
 (: tf:part-reads (-> Atom Atom Atom %Undefined%))
@@ -965,7 +968,9 @@
      (let $fp (tf:footprint $firings $kernel)
        (if (tf:distinct-ground $fp)
            (tf:ok True $fp $firings)
-           (if (tf:valid $fp $fp) (tf:ok False $fp $firings) (empty))))))
+           (if (tf:all-kept $firings $fp)
+               (if (tf:valid $fp $fp) (tf:ok False $fp $firings) (empty))
+               (empty))))))
 
 ; A candidate validated against the store as it is now, code having run since its
 ; walk: every atom it reads is still stored, each taken atom is stored with the
@@ -973,7 +978,9 @@
 (= (tf:try-now $candidate)
    (let (tf:batch $kernel $firings) $candidate
      (let $fp (tf:footprint $firings $kernel)
-       (if (tf:valid-now $fp $fp) (tf:ok False $fp $firings) (empty)))))
+       (if (tf:all-kept $firings $fp)
+           (if (tf:valid-now $fp $fp) (tf:ok False $fp $firings) (empty))
+           (empty)))))
 
 (= (tf:first-ok $candidates)
    (if (tf:nil $candidates) (empty)
@@ -1032,6 +1039,30 @@
            (let $read (tf:triple read $s $w)
              (let $reads (+ (tf:count $read $all) (tf:part-reads $s $w $all))
                (>= (tf:stored $s $w) (+ (+ $takes $edits) (if (> $reads 0) 1 0))))))))))
+
+; An all reads every copy there is: of an atom that one of its firings reads, whole or
+; a part of it, none is taken, however many are stored.
+(= (tf:all-kept $firings $fp)
+   (if (tf:nil $firings) True
+     (let ($firing $more) (decons-atom $firings)
+       (let (tf:firing $reads $_i) $firing
+         (if (tf:none-taken $reads $fp) (tf:all-kept $more $fp) False)))))
+
+(= (tf:none-taken $reads $fp)
+   (if (tf:nil $reads) True
+     (let ($e $more) (decons-atom $reads)
+       (let (tf:p3 $mode $s $a) (tf:parts $e)
+         (let $taken (if (== $mode read) (tf:is-taken $s $a $fp)
+                       (if (== $mode tf:part-read)
+                           (let ($w $_path) $a (tf:is-taken $s $w $fp))
+                           False))
+           (if $taken False (tf:none-taken $more $fp)))))))
+
+(= (tf:is-taken $s $w $fp)
+   (let $take (tf:triple take $s $w)
+     (if (> (tf:count $take $fp) 0) True
+         (let $paths (tf:edit-paths $s $w $fp ())
+           (if (tf:nil $paths) False True)))))
 
 ; The paths of ALL's takes of parts of W in S, in footprint order.
 (= (tf:edit-paths $s $w $all $acc)

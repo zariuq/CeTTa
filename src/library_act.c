@@ -207,6 +207,7 @@ Atom *cetta_act_dispatch(CettaLibraryContext *ctx, Arena *a, Atom *head,
   if (!p)
     return error(a, head, CETTA_ACT_CORRUPT);
   if (load) {
+    if (eval_transaction_space) space=eval_transaction_space(space,true);
     CettaActStatus status=cetta_act_space_load(space,eval_current_persistent_arena(),p,maximum);
     return status==CETTA_ACT_OK ? atom_bool(a,true) : error(a,head,status);
   }

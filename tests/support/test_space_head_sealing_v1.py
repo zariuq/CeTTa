@@ -21,8 +21,8 @@ Verifies that:
      extends it.
   7. A refusal's error term names the space as the program does, by the
      token bound to it, never by an address.
-  8. PeTTa's transaction writes to a copy of the space first: the copy is
-     sealed as the space is, and unsealed heads take the write.
+  8. A transaction, which may write a copy of the space, is refused what the
+     space refuses, and a seal it makes holds once it commits.
   9. A refused write answers its error on every way the program can reach it,
      under `eval` and in the value of a `chain` too, and changes nothing.
  10. Writes of several atoms, transfers between spaces and what an ordered
@@ -304,6 +304,60 @@ def test_sealed_module_under_prefix(cetta: Path, work: Path, label: str,
     )
 
 
+def test_transactions_keep_seals(cetta: Path, work: Path, label: str,
+                                 flags: list, is_he: bool):
+    """A transaction may write the space through a copy of its own.  A seal
+    holds there as in the space: only the facet's holder writes the sealed
+    head, and a seal made inside a transaction holds once it commits."""
+    catch = (lambda call: call) if is_he else (lambda call: f"(catch {call})")
+
+    def guarded(call: str, tag: str) -> str:
+        return (f"!(case {catch(f'(transaction {call})')}\n"
+                f"   (((Error $c (SealFault $why)) ({tag}-fault $why)) ($r ({tag}-ok))))\n")
+
+    main = (
+        "!(import! &self seal)\n"
+        "(= (secret 1) initial)\n"
+        "(= (open-fn 1) open)\n"
+        "!(let $w (seal:seal-head &self secret secret-brand)\n"
+        "   (bind! &secret-writer (new-state $w)))\n"
+        + guarded("(add-atom &self (= (secret 2) hijacked))", "add")
+        + "!(collapse (secret 2))\n"
+        + guarded("(remove-atom &self (= (secret 1) initial))", "remove")
+        + "!(secret 1)\n"
+        + guarded("(add-atom &self (= (open-fn 2) open-too))", "open")
+        + "!(open-fn 2)\n"
+        + guarded("(seal:head-add (get-state &secret-writer) &self"
+                  " (= (secret 2) authorized))", "holder")
+        + "!(secret 2)\n"
+        + guarded("(let $w (seal:seal-head &self open-fn open-brand) sealed)", "seal")
+        + guarded("(add-atom &self (= (open-fn 3) late))", "late")
+        + "!(seal:head-sealed? &self open-fn)\n"
+    )
+    for threads in ("1", "4"):
+        rc, lines, err = run_case(
+            cetta, work, {"main.metta": main}, [*flags, "--num-threads", threads])
+        check_eq(f"{label} transactions rc on {threads}", (rc, err), (0, ""))
+        tail = [strip_brackets(ln, is_he) for ln in lines[-11:]]
+        check_eq(
+            f"{label} transactions on {threads}",
+            tail,
+            [
+                "(add-fault head-sealed)",
+                "((secret 2))" if is_he else "()",
+                "(remove-fault head-sealed)",
+                "initial",
+                "(open-ok)",
+                "open-too",
+                "(holder-ok)",
+                "authorized",
+                "(seal-ok)",
+                "(late-fault head-sealed)",
+                "True" if is_he else "true",
+            ],
+        )
+
+
 def test_refusal_terms_name_spaces(cetta: Path, work: Path, label: str,
                                    flags: list, is_he: bool):
     def attempt(call):
@@ -485,6 +539,12 @@ def main() -> int:
         )
         test_sealed_module_under_prefix(
             cetta, work, "PeTTa-linked", ["--lang", "petta", "--petta-linked-import"], is_he=False
+        )
+        test_transactions_keep_seals(
+            cetta, work, "HE", ["--lang", "he", "--profile", "extended"], is_he=True
+        )
+        test_transactions_keep_seals(
+            cetta, work, "PeTTa", ["--lang", "petta"], is_he=False
         )
         test_refusal_terms_name_spaces(
             cetta, work, "HE", ["--lang", "he"], is_he=True

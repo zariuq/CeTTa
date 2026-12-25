@@ -9,6 +9,7 @@
 (ran d)
 (csaid 2)
 (joined 3)
+(ran (got 1 (yes)))
 true
 true
 (3)
@@ -62,3 +63,7 @@ true
 (3)
 (3)
 (3)
+true
+true
+((got 1 (yes)))
+((got 1 (yes)))

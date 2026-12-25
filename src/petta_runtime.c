@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "petta_runtime.h"
 
+#include "eval.h"
 #include "library.h"
 #include "petta_arithmetic.h"
 #include "petta_numeric.h"
@@ -771,6 +772,11 @@ static bool petta_runtime_random_float(
     return true;
 }
 
+static bool petta_runtime_evaluate(
+    CettaLibraryContext *context, PettaRuntimeOp op,
+    Arena *arena, Atom *expression,
+    Atom **result, bool *recognized);
+
 bool cetta_petta_runtime_call(
     CettaLibraryContext *context,
     Arena *arena, Atom *expression,
@@ -785,24 +791,46 @@ bool cetta_petta_runtime_call(
         return false;
     }
     SymbolId head = atom_symbol_current_id(expression->expr.elems[0]);
-    switch (petta_runtime_op(context, head)) {
+    PettaRuntimeOp op = petta_runtime_op(context, head);
+    if (op == PETTA_RUNTIME_OP_NONE)
+        return false;
+    *recognized = true;
+    /* A step that runs again is given the time and the numbers that it has
+     * acted on. */
+    CettaOutsideCall outside;
+    CettaCallOutcome kept = cetta_call_failure();
+    if (!cetta_eval_outside_call_begin)
+        return petta_runtime_evaluate(context, op, arena, expression, result, recognized);
+    if (!cetta_eval_outside_call_begin(&outside, arena, expression->expr.elems[0],
+            expression->expr.elems + 1, (uint32_t)(expression->expr.len - 1u), NULL, &kept)) {
+        *result = kept.term;
+        return true;
+    }
+    bool completed = petta_runtime_evaluate(context, op, arena, expression,
+                                            result, recognized);
+    if (completed && *result)
+        kept = cetta_call_value(*result);
+    cetta_eval_outside_call_end(&outside, completed && *result ? &kept : NULL);
+    return completed;
+}
+
+static bool petta_runtime_evaluate(
+    CettaLibraryContext *context, PettaRuntimeOp op,
+    Arena *arena, Atom *expression,
+    Atom **result, bool *recognized) {
+    switch (op) {
     case PETTA_RUNTIME_OP_ARGV:
-        *recognized = true;
         return petta_runtime_argv(context, arena, expression, result);
     case PETTA_RUNTIME_OP_CURRENT_TIME:
-        *recognized = true;
         return expression->expr.len == 1u
             ? petta_runtime_current_time(arena, result) : true;
     case PETTA_RUNTIME_OP_FORMAT_TIME:
-        *recognized = true;
         return petta_runtime_format_time(
             arena, expression, result, recognized);
     case PETTA_RUNTIME_OP_RANDOM_INT:
-        *recognized = true;
         return petta_runtime_random_int(
             context, arena, expression, result, recognized);
     case PETTA_RUNTIME_OP_RANDOM_FLOAT:
-        *recognized = true;
         return petta_runtime_random_float(
             context, arena, expression, result, recognized);
     case PETTA_RUNTIME_OP_NONE:

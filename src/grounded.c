@@ -3114,10 +3114,7 @@ static Atom *grounded_sha256(Arena *a, Atom *head, Atom **args,
     }
     cetta_native_sha256_hex((const uint8_t *)args[0]->ground.sval,
                             args[0]->ground.slen, digest);
-    /* The portable digest doubles as a cheap process-local interned handle.
-       Hash-consing is performed only when sha256 is explicitly invoked. */
-    Atom *result = atom_string(a, digest);
-    return g_hashcons ? hashcons_get(g_hashcons, result) : result;
+    return atom_string(a, digest);
 }
 
 /* Text parsing deliberately has two syntax forms:
@@ -3346,15 +3343,17 @@ static Atom *grounded_space_replace_first(Arena *a, Atom *head,
                                           Atom **args, uint32_t nargs) {
     if (nargs != 3u)
         return grounded_incorrect_arity(a, head, args, nargs);
-    Atom *space_arg = atom_prime_held_payload(args[0]);
-    if (!(space_arg && space_arg->kind == ATOM_GROUNDED &&
-          space_arg->ground.gkind == GV_SPACE))
+    Space *space = eval_operand_space(atom_prime_held_payload(args[0]), true);
+    if (!space)
         return grounded_bad_arg_type(a, head, args, nargs, 1,
                                      atom_symbol(a, "SpaceType"), args[0]);
     Atom *old_atom = atom_prime_held_payload(args[1]);
     Atom *new_atom = atom_prime_held_payload(args[2]);
-    bool replaced = space_replace_first_atom_in_place(
-        (Space *)space_arg->ground.ptr, old_atom, new_atom);
+    /* All it reads there is whether the space holds the old atom. */
+    space_look_ask_matches(space, old_atom);
+    CETTA_LOOK_COVER(asked);
+    CETTA_SCOPED_SPACE_WRITE(replacing, space);
+    bool replaced = space_replace_first_atom_in_place(space, old_atom, new_atom);
     return grounded_current_language_is_petta()
         ? petta_semantics_boolean_value(a, replaced)
         : atom_bool(a, replaced);
@@ -4773,6 +4772,25 @@ Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     return grounded_dispatch_with_operand_types(a, head, args, nargs, false);
 }
 
+/* The term on the next line of the standard input. */
+static Atom *grounded_read_line(Arena *a, Atom *head) {
+    char *line = NULL;
+    size_t capacity = 0u;
+    ssize_t length = getline(&line, &capacity, stdin);
+    if (length < 0) {
+        free(line);
+        return atom_symbol(a, "end_of_file");
+    }
+    while (length > 0 &&
+           (line[length - 1] == '\n' ||
+            line[length - 1] == '\r')) {
+        line[--length] = '\0';
+    }
+    Atom *text = atom_string_n(a, line, (size_t)length);
+    free(line);
+    return text ? grounded_parse_text(a, head, &text, 1u, true) : NULL;
+}
+
 static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
                                     uint32_t nargs, bool checked) {
     Atom *tensor = cetta_dense_tensor_v1_dispatch(a, head, args, nargs);
@@ -4951,25 +4969,19 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     if (head_id == g_builtin_syms.readln_bang) {
         if (nargs != 0)
             return grounded_incorrect_arity(a, head, args, nargs);
-        char *line = NULL;
-        size_t capacity = 0u;
-        ssize_t length = getline(&line, &capacity, stdin);
-        if (length < 0) {
-            free(line);
-            return atom_symbol(a, "end_of_file");
+        if (!cetta_eval_outside_call_begin)
+            return grounded_read_line(a, head);
+        CettaOutsideCall outside;
+        CettaCallOutcome line;
+        if (cetta_eval_outside_call_begin(&outside, a, head, args, nargs, NULL, &line)) {
+            Atom *read = grounded_read_line(a, head);
+            line = g_grounded_raised && read ? cetta_call_raised(read)
+                                             : cetta_call_value(read);
+            cetta_eval_outside_call_end(&outside, read ? &line : NULL);
+        } else if (line.kind == CETTA_CALL_RAISED) {
+            g_grounded_raised = true;
         }
-        while (length > 0 &&
-               (line[length - 1] == '\n' ||
-                line[length - 1] == '\r')) {
-            line[--length] = '\0';
-        }
-        Atom *text = atom_string_n(a, line, (size_t)length);
-        free(line);
-        if (!text)
-            return NULL;
-        Atom *parse_args[1] = {text};
-        return grounded_parse_text(
-            a, head, parse_args, 1u, true);
+        return line.term;
     }
 
     if (head_id == g_builtin_syms.flush_output_bang) {

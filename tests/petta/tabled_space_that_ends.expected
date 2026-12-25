@@ -1,0 +1,17 @@
+(it-gives (7))
+(its-space-is-gone done ((gave (7))))
+(its-store-is-smaller done ((gave (7))))
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+(2 4 6 8 10)
+true

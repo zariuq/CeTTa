@@ -8,3 +8,7 @@
 ((got 5 a 1) (got other a 1))
 ((got 5 a 1) (got other a 1))
 ((got 5 a 1) (got other a 1))
+(partial add3 ((a b) (c d)))
+((front (a b) back (c d)))
+(112)
+(Error (domain_error (function_input_arities add3 (3)) 4) none)

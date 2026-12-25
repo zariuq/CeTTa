@@ -1,0 +1,5 @@
+(two-paid ((paid ann 30) (paid bob 50)) balance (20) asked () tellers 2)
+(cat-waits () balance (20) asked (40) tellers 2)
+(dan-does-not ((paid dan 5)) balance (15) asked (40) tellers 2)
+(cat-is-paid ((paid cat 40)) balance (25) asked () tellers 2)
+(five ((paid 1 1) (paid 2 1) (paid 3 1) (paid 4 1) (paid 5 1)) balance (20) asked () tellers 2)

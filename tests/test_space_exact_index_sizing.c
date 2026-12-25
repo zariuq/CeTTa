@@ -16,6 +16,7 @@
 
 #include "checkpoint_compare.h"
 #include "space.h"
+#include "space_match_backend.h"
 #include "term_universe.h"
 
 static Arena g_arena;
@@ -49,6 +50,23 @@ static void check_query(Space *s, Atom *query) {
     assert(n == expected);
     assert(space_contains_exact(s, query) == (expected != 0u));
     free(indexed);
+}
+
+/* The matcher answers a ground query of symbols from the exact index: by live
+ * position, each occurrence once, in order. */
+static void check_matches(Space *s, Atom *query) {
+    SubstMatchSet found;
+    space_subst_query(s, &g_arena, query, &found);
+    CettaIndex expected = 0u;
+    for (CettaIndex i = 0u; i < space_length64(s); i++) {
+        if (atom_eq(space_get_at64(s, i), query)) {
+            assert(expected < found.len && found.items[expected].exact &&
+                   found.items[expected].atom_idx == i);
+            expected++;
+        }
+    }
+    assert(found.len == expected);
+    smset_free(&found);
 }
 
 /* The table never runs past its bound, and only the smallest table is
@@ -162,6 +180,52 @@ static void collisions_and_removals(TermUniverse *universe) {
     assert(space_length64(&s) == 0u);
     assert(space_exact_index_test_current(&s));
     assert(space_exact_index_test_slots(&s) == 16u);
+    space_free(&s);
+}
+
+/* A space that keeps insertion order marks what it removes and closes the
+ * gaps later, all at once.  The index answers around the marks, by live
+ * position, and leaves them there: were each lookup to close them first, a
+ * removal followed by a lookup would cost the whole space. */
+static void order_kept_around_marks(TermUniverse *universe) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    s.kind = SPACE_KIND_QUEUE;
+    enum { WORDS = 23, STEPS = 6000 };
+    Atom *words[WORDS];
+    for (int k = 0; k < WORDS; k++) {
+        char name[] = {'w', (char)('a' + k), 0};
+        words[k] = atom_expr2(&g_arena, g_head, atom_symbol(&g_arena, name));
+    }
+    static Atom *model[STEPS];
+    size_t length = 0u, around = 0u;
+    uint64_t state = 0x9E3779B97F4A7C15u;
+    for (int step = 0; step < STEPS; step++) {
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+        Atom *word = words[state % WORDS];
+        bool fill = (step / 1000) % 2 == 0;
+        if (fill ? (state >> 32) % 4u != 0u : (state >> 32) % 8u == 0u) {
+            space_add(&s, word);
+            model[length++] = word;
+        } else {
+            size_t at = 0u;
+            while (at < length && model[at] != word)
+                at++;
+            assert(space_remove(&s, word) == (at < length));
+            if (at < length)
+                memmove(model + at, model + at + 1u,
+                        (--length - at) * sizeof *model);
+        }
+        bool marked = space_has_marks(&s);
+        check_query(&s, word);
+        assert(space_has_marks(&s) == marked);
+        around += marked;
+        check_matches(&s, word);
+        assert(space_length64(&s) == length);
+        for (size_t i = step % 97 ? length : 0u; i < length; i++)
+            assert(atom_eq(space_get_at64(&s, i), model[i]));
+    }
+    assert(around > STEPS / 2);
     space_free(&s);
 }
 
@@ -435,6 +499,7 @@ int main(void) {
     promotion_boundaries(&universe);
     duplicates_in_order(&universe);
     collisions_and_removals(&universe);
+    order_kept_around_marks(&universe);
     no_oscillation(&universe);
     allocation_failure(&universe);
     overlays(&universe);

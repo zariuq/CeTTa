@@ -214,6 +214,12 @@ typedef struct {
     size_t gc_fast_threshold;
     bool gc_threshold_ready;
     bool retained;
+    /* What a run that this thread began here has decoded of the program's store
+     * (he_canonical_run), whether no other run is under way around it, and the step
+     * at which it looks next whether it can let go of something. */
+    TermUniverseDecodeHolder *reads;
+    bool outermost;
+    uint64_t let_go_at;
 } HeCanonicalDriver;
 
 static __thread HeCanonicalDriver *g_he_canonical_driver;
@@ -3132,9 +3138,10 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
         outcome_set_free(&pending);
         return;
     }
-    /* An equation whose body is NotReducible leaves this call unreduced:
-     * the return sequencer answers that alternative with the call, as
-     * when no equation applies, and the marker never runs as a body. */
+    /* An equation whose body is NotReducible, or a function form that
+     * returns it, leaves this call unreduced: the return sequencer answers
+     * that alternative with the call, as when no equation applies, and the
+     * marker never runs as a body. */
     if (frame->typed && pending.len == 1u &&
         !(eval_failure_values() &&
           (ai_outcome_raised(&pending.items[0]) ||
@@ -3164,9 +3171,13 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
     /* Save this complete producer frontier in a child return sequencer. */
     for (CettaCount i = 0u; i < pending.len; i++) {
         Outcome *seed = &pending.items[i];
-        if (!variant_instance_present(&seed->variant))
-            he_canonical_body_environment(frame, source,
-                outcome_preview_atom(seed), return_type, &seed->env);
+        Atom *body = outcome_preview_atom(seed);
+        if (!he_not_reducible(body) && !variant_instance_present(&seed->variant) &&
+            !he_canonical_body_environment(frame, source, body, return_type,
+                                           &seed->env)) {
+            outcome_set_free(&pending);
+            return;
+        }
     }
     he_canonical_results_schedule(frame->space, a, source, frame->atom,
         return_type, frame->fuel, frame->preserve_bindings, !frame->selected,
@@ -4526,6 +4537,114 @@ static void he_canonical_gc_refresh_threshold(HeCanonicalDriver *driver) {
         cetta_gc_budget_add(driver->gc_anchor_bytes, floor_budget);
 }
 
+/* Between two steps the frames and the other roots have all that the run needs. */
+static bool he_canonical_can_collect(const HeCanonicalDriver *driver) {
+    return g_eval_gc.region_arena == driver->arena &&
+        g_eval_gc.external_owner_depth == 0u &&
+        eval_gc_root_chain_is_precise(g_eval_gc.roots);
+}
+
+typedef struct {
+    void **pins;
+    size_t len, cap;
+    Space *last;
+} HeCanonicalKeptSpaces;
+
+static void he_canonical_keep_space(HeCanonicalKeptSpaces *kept, Space *space) {
+    if (!space || space == kept->last)
+        return;
+    kept->last = space;
+    void *pin = space_lifetime_pin(space);
+    if (!pin)
+        return;
+    if (kept->len == kept->cap) {
+        kept->cap = kept->cap ? kept->cap * 2u : 16u;
+        kept->pins = cetta_realloc(kept->pins, kept->cap * sizeof(*kept->pins));
+    }
+    kept->pins[kept->len++] = pin;
+}
+
+/* After a collection the spaces end that no atom names any more.  A frame names by
+ * address alone the space it works in and those it reads, and keeps them meanwhile. */
+static void he_canonical_end_spaces(const HeCanonicalDriver *driver) {
+    HeCanonicalKeptSpaces kept = {0};
+    for (CettaOwnedFrameLink *link = driver->stack.top; link; link = link->next) {
+        const HeCanonicalFrame *frame = (const HeCanonicalFrame *)link;
+        he_canonical_keep_space(&kept, frame->space);
+        for (CettaExprIndex i = 0u; frame->match_spaces && i < frame->registers->len; i++)
+            he_canonical_keep_space(&kept, frame->match_spaces[i]);
+        for (CettaCount i = 0u; i < frame->deferred_spaces.len; i++)
+            he_canonical_keep_space(&kept, frame->deferred_spaces.items[i]);
+        for (CettaOwnedFrameLink *inner = frame->instructions.top; inner; inner = inner->next)
+            he_canonical_keep_space(&kept, ((const HeInstructionFrame *)inner)->space);
+    }
+    (void)space_reclaim_unheld();
+    for (size_t i = 0u; i < kept.len; i++)
+        space_lifetime_unpin(kept.pins[i]);
+    free(kept.pins);
+}
+
+static void he_canonical_collect(HeCanonicalDriver *driver) {
+    uint64_t before = g_eval_gc.collections;
+    /* New observation guards save these current roots. Keep their
+     * addresses current when a collection moves the observed terms,
+     * as well as the older roots already owned by saved guards. */
+    EvalGcRootFrame observation_root = {0};
+    EvalGcRootFrame prefix_root = {0};
+    eval_gc_root_frame_enter_evaluation_retry(
+        &observation_root, &g_eval_observation_root);
+    eval_gc_root_frame_enter_evaluation_retry(
+        &prefix_root, &g_prime_prefix_demand.root);
+    eval_gc_collect(driver->arena, driver->gc_anchor, NULL, NULL, NULL,
+        g_prime_need_episode_owner, &g_prime_need_active,
+        &g_prime_need_branch_state_active
+#if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
+        , &g_prime_need_receipt_active
+#endif
+        );
+    eval_gc_root_frame_leave(&prefix_root);
+    eval_gc_root_frame_leave(&observation_root);
+    if (g_eval_gc.collections != before) {
+        driver->gc_survivor_floor_bytes =
+            arena_accounted_live_bytes(&g_eval_gc.survivor);
+        /* The roots have copies now of what the run has decoded. */
+        if (driver->reads && term_universe_decode_innermost == driver->reads) {
+            TermUniverseDecodeMark nothing = term_universe_decode_mark_now();
+            nothing.held = 0u;
+            term_universe_decode_restore(nothing);
+        }
+        if (driver->outermost && space_reclamation_due())
+            he_canonical_end_spaces(driver);
+    }
+    he_canonical_gc_refresh_threshold(driver);
+}
+
+static TermUniverse *he_canonical_universe(void) {
+    return g_library_context ? cetta_library_context_universe(g_library_context) : NULL;
+}
+
+/* A run that goes on and on lets go now and then of what it has decoded, and what the
+ * program's store has kept for it goes.  Between two steps of the outermost run no
+ * dispatch is under way: there are atoms, and whoever holds an id is a listed provider,
+ * as between two forms of the program. */
+#define HE_CANONICAL_STEPS_APART 1024u
+static __attribute__((noinline)) void he_canonical_let_go(HeCanonicalDriver *driver) {
+    driver->let_go_at = driver->advances + HE_CANONICAL_STEPS_APART;
+    if (driver->reads && term_universe_decode_innermost == driver->reads &&
+        term_universe_decode_detach_due(driver->reads,
+            arena_accounted_live_bytes(&g_eval_gc.survivor)) &&
+        he_canonical_can_collect(driver))
+        he_canonical_collect(driver);
+    TermUniverse *universe = driver->outermost ? he_canonical_universe() : NULL;
+    if (!universe)
+        return;
+    if (universe->collection_eager)
+        driver->let_go_at = driver->advances + 1u;
+    if (!cetta_look && !cetta_shared_transition_scope_active() &&
+        petta_machine_steps_open() == 0u)
+        (void)term_universe_collect_at_safe_point(universe, NULL);
+}
+
 static CettaHeAdvance he_canonical_advance(HeCanonicalDriver *driver) {
     assert(driver && g_he_canonical_driver == driver);
     if (!driver->stack.top)
@@ -4535,35 +4654,12 @@ static CettaHeAdvance he_canonical_advance(HeCanonicalDriver *driver) {
     Arena *a = driver->arena;
     if (!driver->gc_threshold_ready) he_canonical_gc_refresh_threshold(driver);
     if (arena_accounted_live_bytes(a) >= driver->gc_fast_threshold &&
-        g_eval_gc.region_arena == a &&
-        g_eval_gc.external_owner_depth == 0u &&
         eval_gc_budget_reached_with_floor(a, driver->gc_anchor,
             driver->gc_survivor_floor_bytes) &&
-        eval_gc_root_chain_is_precise(g_eval_gc.roots)) {
-        uint64_t before = g_eval_gc.collections;
-        /* New observation guards save these current roots. Keep their
-         * addresses current when a collection moves the observed terms,
-         * as well as the older roots already owned by saved guards. */
-        EvalGcRootFrame observation_root = {0};
-        EvalGcRootFrame prefix_root = {0};
-        eval_gc_root_frame_enter_evaluation_retry(
-            &observation_root, &g_eval_observation_root);
-        eval_gc_root_frame_enter_evaluation_retry(
-            &prefix_root, &g_prime_prefix_demand.root);
-        eval_gc_collect(a, driver->gc_anchor, NULL, NULL, NULL,
-            g_prime_need_episode_owner, &g_prime_need_active,
-            &g_prime_need_branch_state_active
-#if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
-            , &g_prime_need_receipt_active
-#endif
-            );
-        eval_gc_root_frame_leave(&prefix_root);
-        eval_gc_root_frame_leave(&observation_root);
-        if (g_eval_gc.collections != before)
-            driver->gc_survivor_floor_bytes =
-                arena_accounted_live_bytes(&g_eval_gc.survivor);
-        he_canonical_gc_refresh_threshold(driver);
-    }
+        he_canonical_can_collect(driver))
+        he_canonical_collect(driver);
+    if (__builtin_expect(driver->advances >= driver->let_go_at, 0))
+        he_canonical_let_go(driver);
     HeCanonicalFrame *top = (HeCanonicalFrame *)driver->stack.top;
     HeCanonicalFrame *owner = top->target_owner;
     if (!driver->answer_limit) {
@@ -5234,18 +5330,26 @@ static void he_canonical_run(HeCanonicalKind kind, Space *s, Arena *a,
         return;
     }
     EvalGcRegionGuard region = {0};
+    TERM_UNIVERSE_DECODE_RUN_SCOPE(reads);
     HeCanonicalDriver driver = {
         .root_target = target,
         .arena = a,
         .gc_anchor = eval_gc_region_enter(&region, a),
+        .reads = &reads,
+        .outermost = !g_he_canonical_driver,
+        .let_go_at = HE_CANONICAL_STEPS_APART,
         .answer_limit = answer_limit,
         .root_seen = target->len,
     };
     const EvalAlternatives sought = eval_alternatives_begin(target);
     HeCanonicalDriver *enclosing = g_he_canonical_driver;
     g_he_canonical_driver = &driver;
-    if (!enclosing)
+    if (!enclosing) {
         he_value_index_open(a);
+        const TermUniverse *universe = he_canonical_universe();
+        if (universe && universe->collection_eager)
+            driver.let_go_at = 0u;
+    }
     HeCanonicalFrame *frame = he_canonical_push(kind, s, a, atom, type,
         fuel, env, preserve, target);
     if (frame)
@@ -5328,6 +5432,7 @@ static void he_canonical_deliver_ready(Space *s, Arena *a, Atom *call,
         .root_target = target,
         .arena = a,
         .gc_anchor = eval_gc_region_enter(&region, a),
+        .let_go_at = UINT64_MAX,
     };
     HeCanonicalDriver *enclosing = g_he_canonical_driver;
     g_he_canonical_driver = &driver;

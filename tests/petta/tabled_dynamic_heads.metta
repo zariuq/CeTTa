@@ -132,3 +132,12 @@
 !(collapse (outer-best a))
 !(collapse (outer-best a))
 !(collapse (loud-best a))
+
+;; A call that has read a space when it reaches the effect: the abandoned
+;; table has noted the read.
+!(bind! &read (new-space))
+!(add-atom &read (old))
+!(tabled (read-first $x))
+(= (read-first $x) (let $a (collapse (match &read (old) yes)) (let $f shout ($f (got $x $a)))))
+!(collapse (read-first 1))
+!(collapse (read-first 1))

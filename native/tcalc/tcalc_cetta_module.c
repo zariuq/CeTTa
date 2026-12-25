@@ -925,14 +925,26 @@ static void tcalc_space_cache_free(void *raw) {
 
 static TcalcSpaceCache *tcalc_space_cache_get(CettaLibraryContext *ctx) {
     if (!ctx) return NULL;
-    if (!ctx->tcalc_space_cache) {
-        TcalcSpaceCache *cache = calloc(1u, sizeof(*cache));
-        if (!cache) return NULL;
-        pthread_mutex_init(&cache->lock, NULL);
-        ctx->tcalc_space_cache = cache;
-        ctx->tcalc_space_cache_free = tcalc_space_cache_free;
+    void *shared = __atomic_load_n(&ctx->tcalc_space_cache, __ATOMIC_ACQUIRE);
+    if (shared) return shared;
+    /* Of two branches that make one, the first one's stays. */
+    TcalcSpaceCache *cache = calloc(1u, sizeof(*cache));
+    if (!cache) return NULL;
+    pthread_mutex_init(&cache->lock, NULL);
+    if (!__atomic_compare_exchange_n(&ctx->tcalc_space_cache, &shared, cache,
+            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        tcalc_space_cache_free(cache);
+        return shared;
     }
-    return (TcalcSpaceCache *)ctx->tcalc_space_cache;
+    ctx->tcalc_space_cache_free = tcalc_space_cache_free;
+    return cache;
+}
+
+/* The cache is locked before any space is: a caller that holds a space or the
+ * world already does not wait for it. */
+static bool tcalc_space_cache_lock(TcalcSpaceCache *cache) {
+    return (cetta_guard_any_held() ? pthread_mutex_trylock(&cache->lock)
+                                   : pthread_mutex_lock(&cache->lock)) == 0;
 }
 
 static int tcalc_sym_cmp(const void *a, const void *b) {
@@ -1016,9 +1028,10 @@ static bool tcalc_discovery_push(TcalcDiscoveryStack *walk, const Atom *atom) {
 }
 
 /* Whether no dependency head of a compiled PeTTa definition has come to
- * name a function the engine serves, such as a foreign function imported
- * after the compile.  Such a name moves no head clock, only the program
- * clock, so the heads are read again once that clock has moved. */
+ * name a function the engine serves, such as a foreign function or a
+ * library's form imported after the compile.  Such a name moves no head
+ * clock, only the program clock, so the heads are read again once that clock
+ * has moved. */
 static bool tcalc_entry_extensions_unchanged(TcalcSpaceCacheEntry *e) {
     if (e->language_id != CETTA_LANGUAGE_PETTA)
         return true;
@@ -1026,7 +1039,8 @@ static bool tcalc_entry_extensions_unchanged(TcalcSpaceCacheEntry *e) {
     if (e->extension_clock == clock)
         return true;
     for (uint32_t i = 0u; i < e->rule_dep_len; i++) {
-        if (cetta_petta_head_names_extension(e->rule_dep_heads[i]))
+        if (cetta_petta_head_names_extension(e->rule_dep_heads[i]) ||
+            petta_semantics_native_library_head(e->rule_dep_heads[i]))
             return false;
     }
     e->extension_clock = clock;
@@ -3820,12 +3834,10 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
 }
 
 static Space *tcalc_resolve_space_arg(Space *current, Atom *arg) {
-    if (!arg) return NULL;
-    if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_SPACE)
-        return (Space *)arg->ground.ptr;
-    if (arg->kind == ATOM_SYMBOL && atom_symbol_current_id(arg) == g_builtin_syms.self)
-        return current;
-    return NULL;
+    if (arg && arg->kind == ATOM_SYMBOL && atom_symbol_current_id(arg) == g_builtin_syms.self)
+        return current && eval_transaction_space ? eval_transaction_space(current, false)
+                                                 : current;
+    return eval_operand_space(arg, false);
 }
 
 /* Compact open-addressed map over (call_id, val) keys for exact O(V+E)
@@ -4640,7 +4652,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
     Atom *ready_call = call;
     bool was_already_compiled = false;
     if (!all_inert) {
-        pthread_mutex_lock(&cache->lock);
+        if (!tcalc_space_cache_lock(cache)) return false;
         uint64_t inst = space_instance_id(space);
         for (size_t i = 0u; i < cache->len; i++) {
             TcalcSpaceCacheEntry *e = &cache->entries[i];
@@ -4670,8 +4682,8 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
     }
 
     bool handled = false;
+    if (!tcalc_space_cache_lock(cache)) return false;
     g_tcalc_space_eval_depth++;
-    pthread_mutex_lock(&cache->lock);
     if (all_inert) {
         uint64_t inst = space_instance_id(space);
         for (size_t i = 0u; i < cache->len; i++) {

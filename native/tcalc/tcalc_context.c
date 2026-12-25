@@ -445,6 +445,14 @@ static TcStoreStatus judgment_fact(TcTerms *terms, PartCursor *read, TcTerm goal
     return *fact ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 
+/* A premise at a sort whose variables have no values yet is not decided: it
+ * can hold at some of them. */
+static TcStoreStatus open_sort(const PartStore *store) {
+    if (!store->table) return TC_STORE_INTERRUPTED;
+    tc_premise_unresolved(store->table);
+    return TC_STORE_END;
+}
+
 /* A term as the table of the judgments has it. An opened name is no term there, so the scope is closed again. */
 static uint32_t judged_term(TcTerms *terms, const TcJudgmentPremises *calls, TcTerm value, TcOpenScope scope) {
     value = tc_close_premise_scope(terms, value, scope);
@@ -752,8 +760,11 @@ static TcStoreStatus premise_collection(TcTerms *terms, PartStore *store, TcTerm
     TcDecision formed = tc_unknown_sort(terms, store->program, *value, &unknown, remaining);
     if (formed != TC_DECIDED_ADMITTED)
         return formed == TC_DECIDED_INTERRUPTED ? TC_STORE_INTERRUPTED : TC_STORE_NO_MEMORY;
-    if (tc_length(terms, sort) != 2 || !tc_builtin_collection_kind(terms, sort) || !tc_length(terms, *value) ||
-        !tc_same_sort(terms, unknown ? unknown : tc_item(terms, *value, 0), sort)) return TC_STORE_END;
+    if (!tc_length(terms, *value)) return TC_STORE_END;
+    TcTerm actual = unknown ? unknown : tc_item(terms, *value, 0);
+    TcCollectionKind kind = tc_builtin_collection_kind(terms, sort);
+    if (!tc_ground(terms, sort) && (!kind || kind == tc_builtin_collection_kind(terms, actual))) return open_sort(store);
+    if (tc_length(terms, sort) != 2 || !kind || !tc_same_sort(terms, actual, sort)) return TC_STORE_END;
     ProgramView algebra = *store->program;
     algebra.cancellation = (TcCancellation){0};
     formed = tc_normalize_value(terms, *value, true, &algebra, value, remaining);
@@ -1463,6 +1474,7 @@ static TcStoreStatus premise_answers(TcTerms *terms, PartCursor *read, TcTerm go
                                      TcOpenScope ambient, uint64_t *remaining) {
     if (!tc_form_head(terms, goal, "scope"))
         return premise_answers_in(terms, read, goal, proof, (PremiseScope){.open = ambient}, remaining);
+    if (!tc_ground(terms, tc_item(terms, goal, 1))) return open_sort(read->store);
     TcSortEntry *names;
     size_t count;
     TcDecision fresh = tc_fresh_proof_scope(terms, goal, &names, &count);
@@ -2256,6 +2268,15 @@ static TcDecision wanted_part(TcTerms *terms, const ProgramView *program, const 
     return status;
 }
 
+/* A product that is refused or not decided says nothing about the others. */
+static bool leaves_out(TcDecision *decision, bool *incomplete, uint64_t remaining) {
+    if (*decision == TC_DECIDED_INTERRUPTED && remaining) {
+        *incomplete = true;
+        *decision = TC_DECIDED_DECLINED;
+    }
+    return *decision == TC_DECIDED_DECLINED;
+}
+
 static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                 const TcInterpretation *how, TcTerm part, const TcCollectionCut *cut,
                                 const Focus *focus,
@@ -2429,7 +2450,7 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
             TcSpelling spelling = product ? product[PRODUCT_NAMES] : tc_spell_get(terms, store.image.output_names, 0, 0, 0);
             if (scoped) {
                 decision = instance_source(terms, program, focus, part, &instance, nested, remaining);
-                if (decision == TC_DECIDED_DECLINED) continue;
+                if (leaves_out(&decision, &incomplete, *remaining)) continue;
                 if (decision != TC_DECIDED_ADMITTED) break;
             }
             TcTerm value;
@@ -2438,7 +2459,7 @@ static TcDecision contract_part(TcTerms *terms, const ProgramView *program, uint
             if (decision != TC_DECIDED_ADMITTED) break;
             if (instance.target) {
                 decision = tc_formed_in(terms, program, value, instance.target, focus->scope, remaining);
-                if (decision == TC_DECIDED_DECLINED) continue;
+                if (leaves_out(&decision, &incomplete, *remaining)) continue;
                 if (decision != TC_DECIDED_ADMITTED) break;
             }
             TcTerm written = 0;

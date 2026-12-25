@@ -1,0 +1,63 @@
+; What a rule's own questions change, where it is done in another way than by one
+; add-atom or remove-atom of the question itself.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(bind! &log (new-space))
+!(bind! &out (new-space))
+!(add-atom &q (go))
+!(add-atom &q (lamp on))
+
+(= (note $x) (let $_ (add-atom &log $x) noted))
+(= (count $what) (size-atom (collapse (match &log $what $what))))
+(= (nobody-waits) (let $_ (collapse (transform (waiting &q) (take $x) taken)) done))
+(= (lamps) (size-atom (collapse (match &q (lamp $x) $x))))
+
+; a transaction that is undone, one that stands, and one whose change is taken back
+(= (switch-off-in-vain)
+   (let* (($_ (note vain))
+          ($all (collapse (transaction (let $_ (remove-atom &q (lamp on)) (empty))))))
+     (size-atom $all)))
+!(whenever (transform &q (, (read (lamp $x)) (let 1 (switch-off-in-vain))) (add-atom &out never)))
+!(println! (in-vain (count vain) (lamps)))
+!(nobody-waits)
+(= (off-and-on)
+   (let* (($_ (note both)) ($a (transaction (let $_ (remove-atom &q (lamp on)) off)))
+          ($b (transaction (let $_ (add-atom &q (lamp on)) on))))
+     neither))
+!(whenever (transform &q (, (read (lamp $x)) (let yes (off-and-on))) (add-atom &out never)))
+!(println! (switched (count both) (lamps)))
+!(nobody-waits)
+(= (brighter)
+   (let $_ (note brighter)
+     (transaction (let* (($a (remove-atom &q (lamp $any))) ($b (add-atom &q (lamp bright)))) no))))
+!(whenever (transform &q (, (read (lamp $x)) (let yes (brighter))) (add-atom &out never)))
+!(println! (lit (count brighter) (collapse (match &q (lamp $x) $x))))
+!(nobody-waits)
+
+; by a transform in the question
+(= (turn-round)
+   (let* (($_ (note round)) ($all (collapse (transform &q (take (lamp $x)) (lamp $x) &q)))) no))
+!(whenever (transform &q (, (read (lamp $x)) (let yes (turn-round))) (add-atom &out never)))
+!(println! (turned-round (count round) (lamps)))
+!(nobody-waits)
+
+; a definition, and a state
+(= (learn) (let* (($_ (note learned)) ($a (add-atom &self (= (known) 1)))) no))
+!(whenever (transform &q (, (read (go)) (let yes (learn))) (add-atom &out never)))
+!(println! (learned (count learned)))
+!(nobody-waits)
+!(bind! &counter (new-state 0))
+(= (count-up)
+   (let* (($n (get-state &counter)) ($m (+ $n 1)) ($_ (change-state! &counter $m))) $m))
+!(whenever (transform &q (, (read (go)) (let 0 (count-up))) (add-atom &out never)))
+!(println! (counter (get-state &counter)))
+!(nobody-waits)
+
+; a hundred at once, all of them taken back
+(= (fill $n) (if (== $n 0) filled (let $_ (add-atom &q (row $n)) (fill (- $n 1)))))
+(= (clear $n) (if (== $n 0) cleared (let $_ (remove-atom &q (row $n)) (clear (- $n 1)))))
+(= (busy) (let* (($_ (note busy)) ($a (fill 100)) ($b (clear 100))) done))
+!(add-atom &q (row 0))
+!(whenever (transform &q (, (read (row $x)) (let yes (busy))) (add-atom &out never)))
+!(println! (rows (count busy) (collapse (match &q (row $x) $x))))
+!(println! (never (collapse (match &out $x $x))))

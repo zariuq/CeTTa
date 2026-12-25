@@ -89,7 +89,10 @@ finish:
 #undef TRANSACTION_STATE_REQUIRE
 }
 
-/* A commit that cannot hand on the structural name must refuse every part of
+extern bool cetta_test_refuse_name_table;
+extern unsigned cetta_test_refused_name_tables;
+
+/* A receiver unable to admit the structural name must refuse every part of
  * the transaction, including an earlier symbolic bind and a dirty space. */
 void cetta_test_transaction_registry_publication(Space *root, Arena *arena) {
     Registry outer;
@@ -110,14 +113,12 @@ void cetta_test_transaction_registry_publication(Space *root, Arena *arena) {
         assert(space_admit_atom(working, arena, symbol));
         registry_bind_id(&tx->registry, atom_symbol_register_id(symbol), fresh);
         assert(registry_bind_name(&tx->registry, key, fresh));
-        NameKeyTable *names = tx->registry.name_keys;
-        if (!retry) tx->registry.name_keys = NULL;
+        cetta_test_refuse_name_table = !retry;
         bool published = petta_eval_machine_transaction_commit(&context, handle);
+        cetta_test_refuse_name_table = false;
         assert(published == (retry != 0));
-        if (!published) {
-            tx->registry.name_keys = names;
-            petta_eval_machine_transaction_rollback(&context, handle);
-        }
+        assert(cetta_test_refused_name_tables == 1u);
+        if (!published) petta_eval_machine_transaction_rollback(&context, handle);
         assert(space_length64(root) == before + retry);
         assert(atom_eq(registry_lookup_id(&outer, atom_symbol_register_id(symbol)), retry ? fresh : old));
         Atom *bound = registry_lookup_name(&outer, key);
@@ -493,6 +494,7 @@ typedef struct {
     pthread_barrier_t barrier;
     size_t baseline;
     CettaNameContext names;
+    EvalLent lent;
 } CettaTestWorkerResourceLeases;
 
 static void cetta_test_resource_barrier(CettaTestWorkerResourceLeases *test) {
@@ -504,7 +506,8 @@ static void *cetta_test_resource_owner_thread(void *argument) {
     CettaTestWorkerResourceLeases *test = argument;
     CettaNameContext previous = cetta_name_context_current();
     cetta_name_context_install(&test->names);
-    hyperpose_worker_enter(NULL, NULL);
+    EvalWorker worker;
+    eval_worker_begin(&worker, &test->lent, 2u, NULL);
     Arena source;
     arena_init_detached(&source);
     {
@@ -540,7 +543,7 @@ static void *cetta_test_resource_owner_thread(void *argument) {
         CETTA_SCOPED_SPACE_WRITE(make_adopted, test->root);
         void *previous_scope = arena_set_resource_scope(branch.storage);
         adopted = cetta_test_new_managed_space(test->root, &source);
-        assert(hyperpose_adopt_tracked_spaces(&branch));
+        assert(hyperpose_adopt_tracked_spaces(branch.storage));
         arena_set_resource_scope(previous_scope);
         assert(branch.storage->made_spaces.len == 1u && g_made_spaces.len == 0u &&
                adopted->arena_hold->home == NULL);
@@ -554,7 +557,7 @@ static void *cetta_test_resource_owner_thread(void *argument) {
         hyperpose_thread_branch_free(&branch);
     }
     assert(test->root->native.universe->root_provider_len == test->baseline);
-    hyperpose_worker_leave(NULL, NULL);
+    eval_worker_end(&worker);
     cetta_name_context_install(&previous);
     return NULL;
 }
@@ -563,7 +566,8 @@ static void *cetta_test_resource_reader_thread(void *argument) {
     CettaTestWorkerResourceLeases *test = argument;
     CettaNameContext previous = cetta_name_context_current();
     cetta_name_context_install(&test->names);
-    hyperpose_worker_enter(NULL, NULL);
+    EvalWorker worker;
+    eval_worker_begin(&worker, &test->lent, 2u, NULL);
     Arena lease;
     arena_init_detached(&lease);
     cetta_test_resource_barrier(test);
@@ -592,7 +596,7 @@ static void *cetta_test_resource_reader_thread(void *argument) {
         test->root->native.universe, test->kept) == 2u);
     cetta_test_resource_barrier(test);
     cetta_test_resource_barrier(test);
-    hyperpose_worker_leave(NULL, NULL);
+    eval_worker_end(&worker);
     cetta_name_context_install(&previous);
     return NULL;
 }
@@ -607,12 +611,17 @@ bool cetta_test_worker_resource_leases(Space *root, Arena *persistent) {
     test.fact[2] = test.fact[0];
     test.pattern = atom_var_with_id(persistent, "$worker-resource-fact", fresh_var_id());
     assert(pthread_barrier_init(&test.barrier, NULL, 2u) == 0);
+    Registry program;
+    registry_init(&program);
+    eval_lent_init(&test.lent, &program, root->native.universe);
     pthread_t owner, reader;
     assert(pthread_create(&owner, NULL, cetta_test_resource_owner_thread, &test) == 0);
     assert(pthread_create(&reader, NULL, cetta_test_resource_reader_thread, &test) == 0);
     assert(pthread_join(owner, NULL) == 0);
     assert(pthread_join(reader, NULL) == 0);
     assert(pthread_barrier_destroy(&test.barrier) == 0);
+    eval_lent_free(&test.lent);
+    registry_free(&program);
     assert(root->native.universe->root_provider_len == test.baseline);
     return true;
 }
@@ -718,7 +727,7 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
     AtomId private_capture = term_universe_store_atom_id(
         &owner->term_universe, &owner->persistent_arena, capture);
     assert(private_capture != CETTA_ATOM_ID_NONE);
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(branch.storage));
     assert(g_made_spaces.len == 0u && g_listed_spaces.len == 0u &&
            g_new_space_track.len == 0u);
     eval_term_universe_scope_leave(&universe_scope);
@@ -875,7 +884,7 @@ static bool cetta_test_worker_storage_owner_constructor_failure(Space *root) {
     EvalTrackedSpace *inventory = g_made_spaces.items;
     CettaCount inventory_len = g_made_spaces.len;
     assert(inventory && inventory_len == 1u);
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(branch.storage));
     assert(!g_made_spaces.items && branch.storage->made_spaces.items == inventory &&
            branch.storage->made_spaces.len == inventory_len);
     g_eval_root_space = previous_root;
@@ -905,7 +914,7 @@ static bool cetta_test_worker_overlay_owner_order(Space *root) {
     Space *base = cetta_test_new_managed_space(root, &base_branch.storage->eval_arena);
     assert(space_admit_atom(base, &base_branch.storage->persistent_arena,
         atom_int(&base_branch.storage->persistent_arena, 31)));
-    assert(hyperpose_adopt_tracked_spaces(&base_branch));
+    assert(hyperpose_adopt_tracked_spaces(base_branch.storage));
     eval_term_universe_scope_leave(&base_universe);
     arena_set_resource_scope(overlay_branch.storage);
     EvalTermUniverseScope overlay_universe = {0};
@@ -918,7 +927,7 @@ static bool cetta_test_worker_overlay_owner_order(Space *root) {
     assert(overlay->native.universe == &base_branch.storage->term_universe &&
            space_lifetime_pin_keeps_storage(overlay->arena_hold->base_hold));
     assert(space_length64(overlay) == 1u);
-    assert(hyperpose_adopt_tracked_spaces(&overlay_branch));
+    assert(hyperpose_adopt_tracked_spaces(overlay_branch.storage));
     SpaceHold *detached = overlay->arena_hold;
     space_hold_retain(detached);
     eval_term_universe_scope_leave(&overlay_universe);
@@ -1005,7 +1014,7 @@ static bool cetta_test_foreign_state_update_mode(Space *root, Arena *persistent,
         assert(peer_kept && peer_kept->ground.ptr == peer_cell);
         result_set_free(&created);
     }
-    assert(hyperpose_adopt_tracked_spaces(&first));
+    assert(hyperpose_adopt_tracked_spaces(first.storage));
     eval_term_universe_scope_leave(&first_universe);
     arena_set_resource_scope(previous);
     hyperpose_thread_branch_free(&first);
@@ -1156,7 +1165,7 @@ static bool cetta_test_foreign_state_update_mode(Space *root, Arena *persistent,
         }
     }
     bindings_free(&empty);
-    assert(hyperpose_adopt_tracked_spaces(&writer));
+    assert(hyperpose_adopt_tracked_spaces(writer.storage));
     eval_term_universe_scope_leave(&writer_universe);
     arena_set_resource_scope(previous);
     hyperpose_thread_branch_free(&writer);
@@ -1255,7 +1264,7 @@ bool cetta_test_worker_state_receipt_lifetime(Space *root, unsigned route,
             initial.value, &receipt));
     }
     state_cell_snapshot_release(&initial);
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(branch.storage));
     eval_term_universe_scope_leave(&universe_scope);
     arena_set_resource_scope(previous);
 
@@ -1415,7 +1424,7 @@ bool cetta_test_worker_private_collection(Space *root) {
     arena_free(&answers);
     arena_free(&retained);
     assert(space_reclaim_unheld());
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(branch.storage));
     cetta_shared_transition_scope_leave();
     eval_term_universe_scope_leave(&allocation);
     arena_set_resource_scope(previous_scope);
@@ -1454,7 +1463,7 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
         assert(space_admit_atom(source, &source_owner->eval_arena, fact));
     }
     assert(atom_space(&source_keep, source));
-    assert(hyperpose_adopt_tracked_spaces(&source_branch));
+    assert(hyperpose_adopt_tracked_spaces(source_branch.storage));
     eval_term_universe_scope_leave(&source_scope);
     arena_set_resource_scope(previous);
     hyperpose_thread_branch_free(&source_branch);
@@ -1504,7 +1513,7 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
     Atom *copy = atom_deep_copy(&surviving_copy, wrapper);
     assert(copy && copy->ground.gkind == GV_SPACE && copy->ground.ptr == snapshot);
     if (in_worker) {
-        assert(hyperpose_adopt_tracked_spaces(&clone_branch));
+        assert(hyperpose_adopt_tracked_spaces(clone_branch.storage));
         if (clone_route == 2u)
             assert(clone_branch.storage->made_spaces.len == 2u);
         eval_term_universe_scope_leave(&clone_scope);
@@ -1602,7 +1611,7 @@ static bool cetta_test_worker_machine_root_space_lifetime(Space *root) {
     arena_init_detached(&holder);
     Atom *escaped = atom_space(&holder, space);
     assert(escaped && escaped->ground.ptr == space);
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(branch.storage));
     eval_term_universe_scope_leave(&allocation);
     arena_set_resource_scope(previous);
     hyperpose_thread_branch_free(&branch);
@@ -1662,7 +1671,7 @@ bool cetta_test_worker_machine_scope_lifetime(Space *root) {
     PettaMachine machine = {0};
     assert(petta_machine_init(&machine, root, &answers,
         atom_int(&answers, 42), &empty, &host));
-    assert(hyperpose_adopt_tracked_spaces(&branch));
+    assert(hyperpose_adopt_tracked_spaces(branch.storage));
     eval_term_universe_scope_leave(&allocation);
     arena_set_resource_scope(previous);
     hyperpose_thread_branch_free(&branch);

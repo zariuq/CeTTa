@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library_host_io.h"
 #include "library.h"
 #include "eval.h"
@@ -239,6 +240,18 @@ static Atom *terminal_open(CettaLibraryContext *ctx, Arena *a, const char *path)
     ++terminal_users;
     pthread_mutex_unlock(&terminal_lock);
     return own_fd(ctx, a, f);
+}
+/* A branch may wait for a new size while another reads the size. */
+static bool terminal_resized(HostFd *f, const struct winsize *now) {
+    pthread_mutex_lock(&terminal_lock);
+    bool resized = now->ws_col != f->size.ws_col || now->ws_row != f->size.ws_row;
+    pthread_mutex_unlock(&terminal_lock);
+    return resized;
+}
+static void terminal_seen(HostFd *f, const struct winsize *now) {
+    pthread_mutex_lock(&terminal_lock);
+    f->size = *now;
+    pthread_mutex_unlock(&terminal_lock);
 }
 static Atom *terminal_raw(Arena *a, HostFd *f, bool enabled) {
     if (f->kind != HOST_TERMINAL) return failure(a, "terminal-mode", ENOTTY);
@@ -514,14 +527,14 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
         if (!strcmp(interest, "resize")) {
             struct winsize size;
             if (f->kind != HOST_TERMINAL || ioctl(f->fd, TIOCGWINSZ, &size)) { code = ENOTTY; break; }
-            if (size.ws_col != f->size.ws_col || size.ws_row != f->size.ws_row) resized_now = true;
+            if (terminal_resized(f, &size)) resized_now = true;
         }
     }
     if (!code) {
         struct timespec start; clock_gettime(CLOCK_MONOTONIC, &start);
         int remaining = resized_now ? 0 : timeout;
         for (;;) {
-            int result = poll(fds, (nfds_t)count, remaining > 100 ? 100 : remaining);
+            int result = cetta_outside_poll(fds, count, remaining > 100 ? 100 : remaining);
             if (result < 0 && errno != EINTR) { code = errno; break; }
             if (result || remaining <= 100 || requested_signal || eval_native_interrupted()) break;
             struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -537,8 +550,7 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
         bool available = fds[i].revents != 0;
         if (!strcmp(interest, "resize")) {
             struct winsize size;
-            available = !ioctl(f->fd, TIOCGWINSZ, &size) &&
-                (size.ws_col != f->size.ws_col || size.ws_row != f->size.ws_row);
+            available = !ioctl(f->fd, TIOCGWINSZ, &size) && terminal_resized(f, &size);
         }
         if (available) ready[found++] = pair;
     }
@@ -576,7 +588,7 @@ static Atom *wait_reply(CettaLibraryContext *ctx, Arena *a, Atom *listener_atom,
         free(fds); free(uses); free(ready); return failure(a, "wait-reply", ENOMEM);
     }
     CettaNativeHandleUse listener_use = {0};
-    HostFd *listener = acquire_fd(ctx, listener_atom, &listener_use, CETTA_NATIVE_HANDLE_USE_EXCLUSIVE);
+    HostFd *listener = acquire_fd(ctx, listener_atom, &listener_use, CETTA_NATIVE_HANDLE_USE_LIFETIME);
     int code = listener && listener->kind == HOST_LISTENER ? 0 : EBADF;
     for (size_t i = 0; !code && i < count; ++i) {
         Atom *pair = requests->expr.elems[i];
@@ -596,7 +608,7 @@ static Atom *wait_reply(CettaLibraryContext *ctx, Arena *a, Atom *listener_atom,
         int remaining = left <= 0 ? 0 : (int)((left + 999999) / 1000000);
         fds[count] = (struct pollfd){.fd = incoming, .events = POLLIN};
         bool had_incoming = incoming >= 0;
-        int polled = poll(fds, (nfds_t)(count + had_incoming), remaining > 100 ? 100 : remaining);
+        int polled = cetta_outside_poll(fds, count + had_incoming, remaining > 100 ? 100 : remaining);
         if (polled < 0 && errno != EINTR) { code = errno; break; }
         for (size_t i = 0; i < count; ++i)
             if (!cetta_native_handle_use_is_current(&uses[i])) { code = ESTALE; break; }
@@ -1053,7 +1065,7 @@ bool cetta_host_io_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **a
         else if (!strcmp(operation, "terminal-size") && nargs == 2u) {
             struct winsize size;
             if (f->kind != HOST_TERMINAL || ioctl(f->fd, TIOCGWINSZ, &size)) answer = failure(a, operation, ENOTTY);
-            else { f->size = size; answer = term(a, "HostSize", (Atom *[]){atom_int(a, size.ws_col), atom_int(a, size.ws_row)}, 2u); }
+            else { terminal_seen(f, &size); answer = term(a, "HostSize", (Atom *[]){atom_int(a, size.ws_col), atom_int(a, size.ws_row)}, 2u); }
         }
     }
     if (answer) goto completed;

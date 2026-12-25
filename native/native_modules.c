@@ -1334,10 +1334,6 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
 
 bool cetta_native_module_catalog_valid(CettaLibraryMask authored_mask) {
     CettaLibraryMask seen = authored_mask;
-    const CettaLibraryMask crypto = UINT64_C(1) << 34;
-    if (seen & crypto)
-        return false;
-    seen |= crypto;
     for (size_t i = 0; i < sizeof(g_native_modules) / sizeof(g_native_modules[0]); ++i) {
         const CettaNativeBuiltinModule *module = &g_native_modules[i];
         if (!module->name || !module->name[0])

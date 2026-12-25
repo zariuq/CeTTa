@@ -3255,7 +3255,7 @@ static bool group_of_rule(const Solver *s, uint32_t r, IVec *atoms) {
     return atoms->len > 0u;
 }
 
-static const uint32_t *g_degree_of;
+static _Thread_local const uint32_t *g_degree_of;
 /* more exclusions first; ties by atom number */
 static int by_degree(const void *x, const void *y) {
     uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;

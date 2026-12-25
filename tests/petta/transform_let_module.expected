@@ -4,4 +4,4 @@ true
 (values ((done 2) (done 3) (done 4)))
 (in-a-transaction (((done 4) (done 5) (done 6))))
 (evaluated-there ((done 9)))
-(equation ())
+(equation ((done 7)))

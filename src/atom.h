@@ -1149,6 +1149,9 @@ typedef struct Arena {
     /* Copies into this arena make symbols of their own instead of taking
      * the symbol table's one atom for each.  Opt-in. */
     bool own_symbols;
+    /* What this arena holds is read by branches other than the one that
+     * writes it: a value kept in a store or a state of theirs. */
+    bool read_elsewhere;
     /* Retired full-size blocks go to the thread's stock for its next
      * recycling arena instead of back to the allocator.  Opt-in, for owners
      * that create and retire many short-lived arenas. */
@@ -1572,10 +1575,11 @@ bool atom_eq_fast(Atom *a, Atom *b);
 /* Compute structural hash of an atom */
 uint32_t atom_hash(Atom *a);
 
-/* Concurrent readers may use hashes published before their episode, but must
- * not mutate the lazy cache on a shared Atom or any recursively hashed child.
- * These nested, thread-local scopes require quiescent publication of the
- * borrowed graph; they do not synchronize an unscoped writer. */
+/* A term's structural hash is kept in the term.  It depends only on the
+ * term, which does not change, and is loaded and stored atomically, so
+ * threads sharing a term may each keep it.  Inside these nested,
+ * thread-local scopes nothing is kept: a comparison of the terms' physical
+ * state leaves that state as it was. */
 void atom_hash_read_scope_enter(void);
 void atom_hash_read_scope_leave(void);
 
@@ -1696,10 +1700,11 @@ uint32_t atom_symbol_length(const Atom *atom);
 uint64_t atom_symbol_spelling_hash(const Atom *atom);
 /* Current lookup does not mutate an atom or insert a missing spelling. */
 SymbolId atom_symbol_lookup_spelling_id(const Atom *atom);
-static inline SymbolId atom_symbol_current_id(const Atom *atom) {
+static inline __attribute__((always_inline)) SymbolId atom_symbol_current_id(
+        const Atom *atom) {
     if (!atom) return SYMBOL_ID_NONE;
 #if CETTA_MANAGED_SYMBOLS
-    if (atom->kind == ATOM_SYMBOL && atom->symbol_number == SYMBOL_ID_NONE &&
+    if (atom->symbol_number == SYMBOL_ID_NONE && atom->kind == ATOM_SYMBOL &&
         atom->spelling)
         return atom_symbol_lookup_spelling_id(atom);
 #endif
@@ -2294,9 +2299,20 @@ bool atom_is_number(const Atom *atom);
 bool atom_is_empty_or_error(Atom *a);
 bool atom_is_var(Atom *a);
 bool atom_is_expr(Atom *a);
-bool atom_is_symbol_id(Atom *a, SymbolId id);
+/* Every step of an evaluation asks these two. */
+static inline bool atom_is_symbol_id(const Atom *a, SymbolId id) {
+    if (!a || a->kind != ATOM_SYMBOL) return false;
+    return a->symbol_number != SYMBOL_ID_NONE
+        ? a->symbol_number == id
+        : atom_symbol_current_id(a) == id &&
+          (id != SYMBOL_ID_NONE || !atom_symbol_is_spelled(a));
+}
 const char *atom_name_cstr(Atom *a);
-SymbolId atom_head_symbol_id(const Atom *a);
+static inline SymbolId atom_head_symbol_id(const Atom *a) {
+    if (a && a->kind == ATOM_EXPR)
+        a = a->expr.len > 0 ? a->expr.elems[0] : NULL;
+    return a && a->kind == ATOM_SYMBOL ? atom_symbol_current_id(a) : SYMBOL_ID_NONE;
+}
 static inline bool atom_has_identity_grounded(const Atom *atom) {
     return atom &&
            (atom->flags & ATOM_FLAG_HAS_IDENTITY_GROUNDED) != 0u;
@@ -2897,8 +2913,9 @@ bool atom_deep_copy_session_install_inventory(AtomDeepCopySession *session,
     const void *kind, void *inventory, AtomDeepCopyInventoryRelease release,
     CettaStorageVisitor storage);
 /* Deep-copy with structural sharing for immutable atoms, also preserving source
-   pointer sharing within one copy episode.
-   Safe only for arenas whose contents outlive the global hash-cons table. */
+   pointer sharing within one copy episode.  An arena with a hash-cons table
+   takes the leaves from it, and the table must last as long as the copy; an
+   arena with none owns them. */
 Atom *atom_deep_copy_shared(Arena *dst, Atom *src);
 
 static inline bool atom_has_vars(const Atom *atom) {

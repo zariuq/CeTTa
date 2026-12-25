@@ -11,7 +11,7 @@
  * its beginning gave and the uses found before it. */
 typedef struct {
     const Atom *atom;
-    bool executable;
+    CettaArgumentUse use;
     uint64_t begun, uses;
 } CettaObservationUseWork;
 
@@ -130,15 +130,15 @@ bool cetta_observation_environment_var_is_private(
 }
 
 static AtomPair cetta_observation_use_pair(CettaObservationUseWork item) {
-    return (AtomPair){(uint64_t)(uintptr_t)item.atom, item.executable, 0u, 0u};
+    return (AtomPair){(uint64_t)(uintptr_t)item.atom, item.use, 0u, 0u};
 }
 
 bool cetta_observation_variable_uses_only_unary_consumers(
-        const Atom *root, VarId variable,
+        const Atom *root, CettaArgumentUse root_use, VarId variable,
         CettaObservationUnaryConsumerPredicate is_consumer,
-        CettaObservationExecutableChildrenPredicate children_executable,
+        CettaArgumentUseJudgment argument_use,
         void *context, uint64_t *uses) {
-    if (!root || var_id_is_none(variable) || !is_consumer || !uses)
+    if (!root || var_id_is_none(variable) || !is_consumer || !argument_use || !uses)
         return false;
     if (!atom_variable_bloom_may_contain(root, variable))
         return true;
@@ -156,7 +156,7 @@ bool cetta_observation_variable_uses_only_unary_consumers(
     }
     work[length++] = (CettaObservationUseWork){
         .atom = root,
-        .executable = true,
+        .use = root_use,
     };
     while (length > 0u) {
         CettaObservationUseWork item = work[--length];
@@ -179,7 +179,7 @@ bool cetta_observation_variable_uses_only_unary_consumers(
                         atom->expr.elems[0]->kind == ATOM_SYMBOL
             ? atom_symbol_current_id(atom->expr.elems[0]) : SYMBOL_ID_NONE;
         bool direct_consumer =
-            item.executable && atom->expr.len == 2u &&
+            item.use == CETTA_ARGUMENT_RUNS && atom->expr.len == 2u &&
             head != SYMBOL_ID_NONE && is_consumer(context, head) &&
             atom->expr.elems[1]->kind == ATOM_VAR &&
             var_id_eq(atom->expr.elems[1]->var_id, variable);
@@ -195,10 +195,6 @@ bool cetta_observation_variable_uses_only_unary_consumers(
         if (marked && atom_pair_memory_knows(
                 &unused, cetta_observation_use_pair(item)))
             continue;
-
-        bool executable = item.executable &&
-            (!children_executable ||
-             children_executable(context, head));
         if ((uint64_t)atom->expr.len >
                 (uint64_t)(SIZE_MAX - 2u - length) ||
             !cetta_observation_work_reserve(
@@ -214,9 +210,17 @@ bool cetta_observation_variable_uses_only_unary_consumers(
              index > 0u; index--) {
             const Atom *child = atom->expr.elems[index - 1u];
             if (atom_variable_bloom_may_contain(child, variable)) {
+                CettaArgumentUse use = CETTA_ARGUMENT_HELD;
+                if (item.use == CETTA_ARGUMENT_RUNS)
+                    use = argument_use(context, atom, index - 1u);
+                else if (item.use == CETTA_ARGUMENT_PAIRS)
+                    use = CETTA_ARGUMENT_PAIR;
+                else if (item.use == CETTA_ARGUMENT_PAIR &&
+                         atom->expr.len == 2u && index == 2u)
+                    use = CETTA_ARGUMENT_RUNS;
                 work[length++] = (CettaObservationUseWork){
                     .atom = child,
-                    .executable = executable,
+                    .use = use,
                 };
             }
         }

@@ -914,6 +914,9 @@ int main(void) {
     check_read_view_checkpoint_currency(&universe);
     check_read_view_without_transition_lock(&universe);
     check_composed_read(&universe, base_ids, optional_id, optional);
+    check_read_view_lifetimes(&universe, optional_id);
+    check_read_view_checkpoint_currency(&universe);
+    check_read_view_without_transition_lock(&universe);
     check_read_view_topology_race(&universe);
     query = atom_query(&persistent, atom_symbol, value_spelling);
     stable_exact_pattern = term_universe_get_atom(&universe, base_ids[0]);
@@ -940,6 +943,10 @@ int main(void) {
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, true);
 
+    /* Beside a trie the readers' queries pay for the tree: they meet it
+     * absent, and stale after a write. */
+    space_match_native_ensure_trie(&concurrent_space);
+    assert(concurrent_space.match_backend.native.stree == NULL);
     assert(pthread_barrier_init(&start, NULL, READER_COUNT + 1u) == 0);
     for (size_t i = 0u; i < READER_COUNT; i++) {
         reader_tasks[i] = (ReaderTask){

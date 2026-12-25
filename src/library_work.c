@@ -137,6 +137,7 @@ static Atom *request_commit_epoch(struct CettaLibraryContext *ctx, Arena *arena,
         cetta_work_commit_epoch_release(receipt);
         return work_fault(arena, "CommitEpochCapacity");
     }
+    (void)cetta_native_handle_set_turn(ctx, commit_epoch_kind, id, NULL);
     Atom *handle = cetta_native_handle_owned_atom(ctx, arena, commit_epoch_kind, id);
     if (!handle) {
         cetta_native_handle_close(ctx, commit_epoch_kind, id);

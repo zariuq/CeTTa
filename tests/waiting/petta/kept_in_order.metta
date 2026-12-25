@@ -1,0 +1,37 @@
+; A queue gives its atoms in their order.  While a transaction that has acted outside keeps the first
+; of them nobody passes it over: a rule rests, and whoever asks at once waits.
+!(import! &self waiting)
+!(import! &self io)
+!(import! &self fs)
+!(bind! &line (new-space queue))
+!(bind! &go (new-space))
+(= (file $what $n) (atom_concat "STORE_PATH/" (atom_concat $what $n)))
+(= (gives $what $n) (fs:append-text (file $what $n) "x"))
+(= (sees $what $n $left)
+   (if (== $left 0) never
+       (if (fs:exists (file $what $n)) seen (progn (io:sleep 5) (sees $what $n (- $left 1))))))
+(= (when $n) (if (fs:exists (file over $n)) after-that while-it-is-kept))
+
+!(whenever (transform &go (take (keeper $n $ends))
+   (let $r (collapse (catch (transaction
+              (let* (($_ (once (transform &line (take (job $x)) taken)))
+                     ($_ (gives kept $n)) ($_ (sees told $n 40)) ($_ (gives over $n)))
+                (if (== $ends stands) stands (empty))))))
+     (add-atom &go (ended $n $r)))))
+(= (then $n opens) (let* (($_ (add-atom &go (open $n))) ($_ (io:sleep 40))) (gives told $n)))
+(= (then $n asks)
+   (let* (($x (once (transform &line (take (job $j)) $j))) ($when (when $n))) (println! (asked $n got $x $when))))
+!(whenever (transform &go (take (news $n $what)) (let $_ (sees kept $n 1000) (then $n $what))))
+(= (show $n)
+   (let* (($r (once (transform &go (take (ended $n $x)) $x))) ($left (collapse (get-atoms &line))))
+     (println! (keeper $n $r in-line $left))))
+
+!(progn (add-atom &line (job a)) (add-atom &line (job b)) (add-atom &line (job c)) (add-atom &line (job d)))
+!(await (transform &line (, (take (job $x)) (read &go (open 1))) (let $when (when 1) (println! (did $x $when)))))
+!(progn (add-atom &go (keeper 1 fails)) (add-atom &go (news 1 opens)))
+!(show 1)
+!(await (transform &line (, (take (job $x)) (read &go (open 2))) (let $when (when 2) (println! (did $x $when)))))
+!(progn (add-atom &go (keeper 2 stands)) (add-atom &go (news 2 opens)))
+!(show 2)
+!(progn (add-atom &go (keeper 3 fails)) (add-atom &go (news 3 asks)))
+!(show 3)

@@ -1,0 +1,6 @@
+(nothing-there ((case-of (no (r 1)))))
+(then-that ((case-of (no (z 1)))))
+(as-it-is ((case-of (z 1))))
+(in-a-name ((no (z 1))))
+(within ((no (z 1 (z 2)))))
+(left ())

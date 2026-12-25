@@ -173,14 +173,16 @@ typedef struct {
     PettaProgram *program;
     SymbolId source;
     SymbolId specialized;
-    PettaSpecializationBinding *selectors;
+    /* What the name stands for (PettaDerivation), and with it, for a lifted
+     * relation, how its calls are taken apart. */
+    const PettaSpecializationBinding *selectors;
     size_t selector_len;
+    bool lifted;
     PettaSpecializationArtifact *artifacts;
     size_t artifact_len;
     size_t artifact_cap;
     bool productive;
     bool negative;
-    bool invalidating;
     /* The heads whose equations let the specialization call a selected
      * callee directly, since none of them raises; a change to any of them
      * invalidates it. */
@@ -195,17 +197,13 @@ typedef struct {
     uint64_t *sightings;
     uint32_t sighting_len;
     uint32_t sighting_next;
-    /* A lifted relation (petta_materialize_lifted): its selectors are closure
-     * shapes, each at one argument position, and its head takes the parts
-     * their holes stand for there instead of the closure. */
-    bool lifted;
 } PettaSpecializationRecord;
 
-typedef struct {
+struct PettaSpecializationRecords {
     PettaSpecializationRecord *items;
     size_t len;
     size_t cap;
-} PettaSpecializationRecords;
+};
 
 typedef struct {
     SymbolId *items;
@@ -314,6 +312,8 @@ typedef struct {
 
 static _Thread_local PettaSpecializationRecords
     g_petta_specializations = {0};
+/* In a worker, the records of the thread that waits for it. */
+static _Thread_local const PettaSpecializationRecords *g_petta_lent;
 
 enum {
     PETTA_CALLABLE_CACHE_SLOTS = 4096,
@@ -1003,36 +1003,6 @@ static bool petta_specialization_key_atom(
     return rendered && petta_string_append(builder, rendered);
 }
 
-static SymbolId petta_specialized_symbol(
-    PettaSpecializerContext *context, SymbolId source,
-    const PettaSpecializationBindings *bindings, const char *infix) {
-    if (!context || source == SYMBOL_ID_NONE || !bindings ||
-        bindings->len == 0u) {
-        return SYMBOL_ID_NONE;
-    }
-    PettaStringBuilder builder = {0};
-    bool ok =
-        petta_string_append_span(
-            &builder, symbol_bytes(g_symbols, source),
-            symbol_len(g_symbols, source)) &&
-        petta_string_append(&builder, infix);
-    for (size_t index = 0u; ok && index < bindings->len; index++) {
-        ok = (index == 0u ||
-              petta_string_append(&builder, ",")) &&
-             petta_specialization_key_atom(
-                 &builder, &context->scratch,
-                 bindings->items[index].value, 0u);
-    }
-    ok = ok && petta_string_append(&builder, "]");
-    SymbolId result = ok
-        ? symbol_intern_cstr(g_symbols, builder.bytes)
-        : SYMBOL_ID_NONE;
-    free(builder.bytes);
-    if (result == SYMBOL_ID_NONE)
-        context->capacity = true;
-    return result;
-}
-
 static bool petta_atom_contains_variable(
     Atom *root, VarId variable) {
     /* The occurrence summary can prove absence. A possible occurrence
@@ -1095,6 +1065,32 @@ static bool petta_variable_is_direct_callable(
     }
     free(stack.items);
     return false;
+}
+
+/* Whether `variable` heads an application in the pattern of a case.  PeTTa takes that
+ * for data, and the name of a function that is written there for a call: a version of the
+ * equation with the name in the variable's place would answer otherwise. */
+static bool petta_variable_heads_case_pattern(Atom *root, VarId variable) {
+    PettaAtomVector stack = {0};
+    bool found = !petta_atom_vector_push(&stack, root);
+    while (!found && stack.len > 0u) {
+        Atom *atom = stack.items[--stack.len];
+        if (atom->kind != ATOM_EXPR || !atom_variable_bloom_may_contain(atom, variable))
+            continue;
+        Atom *arms = atom->expr.len == 3u &&
+                atom_head_symbol_id(atom) == g_builtin_syms.case_text
+            ? atom->expr.elems[2] : NULL;
+        for (CettaExprIndex index = 0u; !found && arms && arms->kind == ATOM_EXPR &&
+             index < arms->expr.len; index++) {
+            Atom *arm = arms->expr.elems[index];
+            found = arm->kind == ATOM_EXPR && arm->expr.len == 2u &&
+                petta_variable_is_direct_callable(arm->expr.elems[0], variable);
+        }
+        for (CettaExprIndex index = 0u; !found && index < atom->expr.len; index++)
+            found = !petta_atom_vector_push(&stack, atom->expr.elems[index]);
+    }
+    free(stack.items);
+    return found;
 }
 
 static PettaSpecializerSemanticCache *
@@ -2967,57 +2963,169 @@ static bool petta_selector_may_equal(
     return !observation->known || observation->fingerprint == selector->fingerprint;
 }
 
-static bool petta_record_set_selectors(
-    PettaSpecializerContext *context,
-    PettaSpecializationRecord *record,
-    const PettaSpecializationBindings *candidates) {
-    if (!context || !record || !candidates ||
-        candidates->len == 0u ||
-        candidates->len >
-            SIZE_MAX / sizeof(*record->selectors)) {
+/* ── Derived names ───────────────────────────────────────────────────────
+ *
+ * What a name made here stands for: `f_Spec_[v]` is `f` with the values V at
+ * its selectors' positions, `f_Lift_[s]` is `f` with each closure of shape S
+ * taken apart into the parts the shape's holes stand for.  The text prints the
+ * values alone, and two selections can print alike (one value at two
+ * positions, two shapes), so a name is given to one of them only
+ * (petta_derived_name).  It keeps that meaning for good, while its equations
+ * may leave a space and come back: the table only grows, an entry never
+ * changes, and every thread may read it. */
+typedef struct {
+    uint64_t table; /* the symbol table the names belong to */
+    SymbolId name, source;
+    bool lifted;
+    PettaSpecializationBinding *selectors;
+    size_t selector_len;
+} PettaDerivation;
+
+static struct {
+    pthread_mutex_t lock;
+    Arena values;            /* the selectors' */
+    PettaDerivation **slots; /* open addressing, at most half full */
+    size_t slot_count, used;
+} g_petta_derivations = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static PettaDerivation **petta_derivation_slot(uint64_t table, SymbolId name) {
+    size_t mask = g_petta_derivations.slot_count - 1u;
+    size_t slot = (size_t)(((table << 32 ^ name) * UINT64_C(0x9e3779b97f4a7c15)) >> 32) & mask;
+    PettaDerivation **slots = g_petta_derivations.slots;
+    while (slots[slot] && (slots[slot]->name != name || slots[slot]->table != table))
+        slot = (slot + 1u) & mask;
+    return &slots[slot];
+}
+
+static const PettaDerivation *petta_derivation_of(SymbolId name) {
+    if (!symbol_names_derived_relation(name))
+        return NULL;
+    pthread_mutex_lock(&g_petta_derivations.lock);
+    const PettaDerivation *derivation =
+        *petta_derivation_slot(symbol_table_instance_id(g_symbols), name);
+    pthread_mutex_unlock(&g_petta_derivations.lock);
+    return derivation;
+}
+
+/* Give NAME, which means nothing yet, to a selection.  The caller holds the
+ * lock. */
+static bool petta_derivation_add(SymbolId name, SymbolId source,
+                                 const PettaSpecializationBindings *selectors, bool lifted) {
+    if (g_petta_derivations.used * 2u >= g_petta_derivations.slot_count) {
+        PettaDerivation **old = g_petta_derivations.slots;
+        size_t old_count = g_petta_derivations.slot_count;
+        size_t count = old_count ? old_count * 2u : 64u;
+        PettaDerivation **slots = calloc(count, sizeof(*slots));
+        if (!slots)
+            return false;
+        if (!old) {
+            arena_init(&g_petta_derivations.values);
+            arena_set_runtime_kind(&g_petta_derivations.values, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
+            arena_set_hashcons(&g_petta_derivations.values, NULL);
+        }
+        g_petta_derivations.slots = slots;
+        g_petta_derivations.slot_count = count;
+        for (size_t i = 0u; i < old_count; i++)
+            if (old[i])
+                *petta_derivation_slot(old[i]->table, old[i]->name) = old[i];
+        free(old);
+    }
+    PettaDerivation *derivation = cetta_malloc(sizeof(*derivation));
+    *derivation = (PettaDerivation){
+        .table = symbol_table_instance_id(g_symbols), .name = name, .source = source,
+        .lifted = lifted, .selector_len = selectors->len,
+        .selectors = cetta_malloc(selectors->len * sizeof(*derivation->selectors))};
+    bool ok = true;
+    for (size_t at = 0u; at < selectors->len; at++) {
+        const PettaSpecializationBinding *given = &selectors->items[at];
+        PettaSpecializationBinding *kept = &derivation->selectors[at];
+        *kept = (PettaSpecializationBinding){
+            .variable = given->variable, .path_len = given->path_len, .positional = given->positional,
+            .value = atom_deep_copy(&g_petta_derivations.values, given->value)};
+        if (given->path_len) {
+            kept->path = cetta_malloc(given->path_len * sizeof(*kept->path));
+            memcpy(kept->path, given->path, given->path_len * sizeof(*kept->path));
+        }
+        ok = ok && kept->value;
+        /* A shape's holes take any value, which no fingerprint states. */
+        kept->fingerprint_known = kept->value && !atom_has_vars(kept->value) &&
+            petta_selector_fingerprint(kept->value, &kept->fingerprint);
+    }
+    if (!ok) {
+        for (size_t at = 0u; at < selectors->len; at++)
+            free(derivation->selectors[at].path);
+        free(derivation->selectors);
+        free(derivation);
         return false;
     }
-    record->selectors = cetta_malloc(
-        sizeof(*record->selectors) * candidates->len);
-    memset(
-        record->selectors, 0,
-        sizeof(*record->selectors) * candidates->len);
-    record->selector_len = candidates->len;
-    for (size_t index = 0u;
-         index < candidates->len; index++) {
-        const PettaSpecializationBinding *candidate =
-            &candidates->items[index];
-        PettaSpecializationBinding *selector =
-            &record->selectors[index];
-        selector->variable = candidate->variable;
-        selector->value = atom_deep_copy(
-            context->persistent, candidate->value);
-        selector->path_len = candidate->path_len;
-        selector->positional = candidate->positional;
-        if (candidate->path_len > 0u) {
-            if (candidate->path_len >
-                SIZE_MAX / sizeof(*selector->path)) {
-                context->capacity = true;
-                return false;
-            }
-            selector->path = cetta_malloc(
-                sizeof(*selector->path) *
-                candidate->path_len);
-            memcpy(
-                selector->path, candidate->path,
-                sizeof(*selector->path) *
-                    candidate->path_len);
-        }
-        if (!selector->value) {
-            context->capacity = true;
-            return false;
-        }
-        /* A shape's holes take any value, which no fingerprint states. */
-        selector->fingerprint_known = !atom_has_vars(selector->value) &&
-            petta_selector_fingerprint(
-                selector->value, &selector->fingerprint);
-    }
+    *petta_derivation_slot(derivation->table, name) = derivation;
+    g_petta_derivations.used++;
+    symbol_table_add_flags(g_symbols, name, CETTA_SYMBOL_FLAG_DERIVED_RELATION);
     return true;
+}
+
+static bool petta_derivation_is(const PettaDerivation *derivation, SymbolId source,
+                                const PettaSpecializationBindings *selectors, bool lifted) {
+    bool same = derivation->source == source && derivation->lifted == lifted &&
+        derivation->selector_len == selectors->len;
+    for (size_t at = 0u; same && at < selectors->len; at++) {
+        const PettaSpecializationBinding *kept = &derivation->selectors[at];
+        const PettaSpecializationBinding *given = &selectors->items[at];
+        same = kept->positional == given->positional && kept->path_len == given->path_len &&
+            (!kept->path_len ||
+             memcmp(kept->path, given->path, kept->path_len * sizeof(*kept->path)) == 0) &&
+            atom_alpha_eq(kept->value, given->value);
+    }
+    return same;
+}
+
+/* The name of SOURCE specialized to SELECTORS, or lifted over their shapes:
+ * its text and, where that already names another selection, a number. */
+static SymbolId petta_derived_name(
+    PettaSpecializerContext *context, SymbolId source,
+    const PettaSpecializationBindings *selectors, bool lifted) {
+    if (!context || source == SYMBOL_ID_NONE || !selectors ||
+        selectors->len == 0u) {
+        return SYMBOL_ID_NONE;
+    }
+    PettaStringBuilder builder = {0};
+    bool ok =
+        petta_string_append_span(
+            &builder, symbol_bytes(g_symbols, source),
+            symbol_len(g_symbols, source)) &&
+        petta_string_append(&builder, lifted ? "_Lift_[" : "_Spec_[");
+    for (size_t index = 0u; ok && index < selectors->len; index++) {
+        ok = (index == 0u ||
+              petta_string_append(&builder, ",")) &&
+             petta_specialization_key_atom(
+                 &builder, &context->scratch,
+                 selectors->items[index].value, 0u);
+    }
+    ok = ok && petta_string_append(&builder, "]");
+    size_t text = builder.len;
+    SymbolId result = SYMBOL_ID_NONE;
+    pthread_mutex_lock(&g_petta_derivations.lock);
+    for (unsigned number = 2u; ok && result == SYMBOL_ID_NONE; number++) {
+        SymbolId name = symbol_intern_cstr(g_symbols, builder.bytes);
+        const PettaDerivation *known = name != SYMBOL_ID_NONE && symbol_names_derived_relation(name)
+            ? *petta_derivation_slot(symbol_table_instance_id(g_symbols), name) : NULL;
+        if (known && !petta_derivation_is(known, source, selectors, lifted)) {
+            char suffix[16];
+            snprintf(suffix, sizeof(suffix), "#%u", number);
+            builder.len = text;
+            ok = petta_string_append(&builder, suffix);
+            continue;
+        }
+        ok = known || (name != SYMBOL_ID_NONE &&
+                       petta_derivation_add(name, source, selectors, lifted));
+        if (ok)
+            result = name;
+    }
+    pthread_mutex_unlock(&g_petta_derivations.lock);
+    free(builder.bytes);
+    if (result == SYMBOL_ID_NONE)
+        context->capacity = true;
+    return result;
 }
 
 static PettaSpecializationRecord *
@@ -3048,7 +3156,7 @@ petta_find_record_for_call(
         for (size_t selector_index = 0u;
              selector_index < record->selector_len;
              selector_index++) {
-            PettaSpecializationBinding *selector =
+            const PettaSpecializationBinding *selector =
                 &record->selectors[selector_index];
             /* A selector read through a `cons` pattern is not a position of
              * the call; only the full analysis matches it. */
@@ -3154,11 +3262,11 @@ static bool petta_artifact_head_possible(SymbolId head) {
         cetta_symbol_index_find(&g_petta_artifact_heads, head) != SIZE_MAX;
 }
 
+/* A record of what the space's program gives for NAME (petta_derived_name). */
 static PettaSpecializationRecord *petta_create_record(
-    PettaSpecializerContext *context, SymbolId source,
-    SymbolId specialized,
-    const PettaSpecializationBindings *candidates) {
-    if (!petta_reserve(
+    PettaSpecializerContext *context, SymbolId name) {
+    const PettaDerivation *derivation = petta_derivation_of(name);
+    if (!derivation || !petta_reserve(
             (void **)&g_petta_specializations.items,
             &g_petta_specializations.cap,
             g_petta_specializations.len + 1u,
@@ -3169,19 +3277,17 @@ static PettaSpecializationRecord *petta_create_record(
     PettaSpecializationRecord *record =
         &g_petta_specializations.items[
             g_petta_specializations.len++];
-    memset(record, 0, sizeof(*record));
-    record->space = context->space;
-    record->space_instance =
-        space_instance_id(context->space);
-    record->program = context->program;
-    record->source = source;
-    record->specialized = specialized;
-    petta_artifact_head_added(specialized);
-    if (!petta_record_set_selectors(
-            context, record, candidates)) {
-        context->capacity = true;
-        return NULL;
-    }
+    *record = (PettaSpecializationRecord){
+        .space = context->space,
+        .space_instance = space_instance_id(context->space),
+        .program = context->program,
+        .source = derivation->source,
+        .specialized = name,
+        .selectors = derivation->selectors,
+        .selector_len = derivation->selector_len,
+        .lifted = derivation->lifted,
+    };
+    petta_artifact_head_added(name);
     return record;
 }
 
@@ -4206,6 +4312,47 @@ static Atom *petta_lifted_call(
     return lifted;
 }
 
+/* SHAPE with each hole filled by the next of CALL's elements from *NEXT on,
+ * which petta_shape_holes read there. */
+static Atom *petta_shape_filled(Arena *arena, Atom *shape, Atom *call,
+                                CettaExprIndex *next, uint32_t depth) {
+    if (shape->kind == ATOM_VAR)
+        return *next < call->expr.len ? call->expr.elems[(*next)++] : NULL;
+    if (!atom_has_vars(shape))
+        return atom_deep_copy(arena, shape);
+    if (depth > 64u || shape->kind != ATOM_EXPR ||
+        !cetta_expr_len_mul_fits_size(shape->expr.len, sizeof(Atom *)))
+        return NULL;
+    Atom **elements = arena_alloc(arena, sizeof(*elements) * (size_t)shape->expr.len);
+    for (CettaExprIndex index = 0u; index < shape->expr.len; index++) {
+        elements[index] = petta_shape_filled(arena, shape->expr.elems[index], call, next, depth + 1u);
+        if (!elements[index])
+            return NULL;
+    }
+    return atom_sequence_like(arena, shape, elements, shape->expr.len);
+}
+
+Atom *petta_specializer_source_call(Arena *arena, Atom *call) {
+    const PettaDerivation *derivation = call && call->kind == ATOM_EXPR && call->expr.len
+        ? petta_derivation_of(atom_head_symbol_id(call)) : NULL;
+    if (!derivation)
+        return NULL;
+    PettaAtomVector elements = {0};
+    bool ok = petta_atom_vector_push(&elements, atom_symbol_id(arena, derivation->source));
+    for (CettaExprIndex next = 1u; ok && next < call->expr.len;) {
+        Atom *shape = NULL;
+        for (size_t at = 0u; derivation->lifted && !shape && at < derivation->selector_len; at++)
+            if (derivation->selectors[at].path[0] == elements.len)
+                shape = derivation->selectors[at].value;
+        Atom *argument = shape ? petta_shape_filled(arena, shape, call, &next, 0u)
+                               : call->expr.elems[next++];
+        ok = argument && petta_atom_vector_push(&elements, argument);
+    }
+    Atom *source = ok ? atom_expr(arena, elements.items, (CettaExprLen)elements.len) : NULL;
+    free(elements.items);
+    return source;
+}
+
 /* Whether a call's closures lift, and their shapes, each selecting at its
  * position: every selected value is a closure whose shape has a hole,
  * passed as an argument of its own; the relation is untyped at the call's
@@ -4271,13 +4418,13 @@ static bool petta_materialize_lifted(
     PettaSpecializerContext *context, SymbolId source,
     SymbolId specialized, const PettaAtomVector *equations,
     const PettaSpecializationBindings *shapes, CettaExprLen arity) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     if (petta_find_record(context->space, source, specialized))
         return true;
     PettaSpecializationRecord *record =
-        petta_create_record(context, source, specialized, shapes);
+        petta_create_record(context, specialized);
     if (!record)
         return false;
-    record->lifted = true;
     /* The equation, then the shapes its body holds as values. */
     Atom **terms = cetta_malloc(sizeof(*terms) * (shapes->len + 1u));
     bool ok = true;
@@ -4381,13 +4528,13 @@ static bool petta_materialize_specialization(
     PettaSpecializerContext *context, SymbolId source,
     SymbolId specialized, const PettaAtomVector *equations,
     const PettaSpecializationBindings *candidates) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     if (petta_find_record(
             context->space, source, specialized)) {
         return true;
     }
     PettaSpecializationRecord *record =
-        petta_create_record(
-            context, source, specialized, candidates);
+        petta_create_record(context, specialized);
     if (!record)
         return false;
 
@@ -4698,7 +4845,7 @@ static bool petta_specializer_first_sight(
     }
     bool first = false;
     SymbolId symbol = abstracted
-        ? petta_specialized_symbol(context, source, &shapes, "_Spec_[")
+        ? petta_derived_name(context, source, &shapes, false)
         : SYMBOL_ID_NONE;
     if (symbol != SYMBOL_ID_NONE) {
         PettaSpecializationRecord *record =
@@ -4708,7 +4855,7 @@ static bool petta_specializer_first_sight(
          * whose equations passes the closure on. */
         if (!record &&
             !petta_relation_passes_selectors(context, equations, candidates)) {
-            record = petta_create_record(context, source, symbol, &shapes);
+            record = petta_create_record(context, symbol);
             if (record) {
                 record->negative = true;
                 record->sightings = cetta_malloc(
@@ -4873,7 +5020,8 @@ static bool petta_specializer_analyze_call(
                 &forwarded, &downstream);
             if (!ok)
                 break;
-            if (!direct && !forwarded)
+            if ((!direct && !forwarded) ||
+                petta_variable_heads_case_pattern(rhs, binding->var_id))
                 continue;
             CettaExprIndex *path = NULL;
             size_t path_len = 0u;
@@ -4922,9 +5070,8 @@ static bool petta_specializer_analyze_call(
             context, source, call, &equations, &candidates, &shapes);
         ok = !context->capacity;
         specialized = ok
-            ? petta_specialized_symbol(
-                  context, source, lift ? &shapes : &candidates,
-                  lift ? "_Lift_[" : "_Spec_[")
+            ? petta_derived_name(
+                  context, source, lift ? &shapes : &candidates, lift)
             : SYMBOL_ID_NONE;
         ok = specialized != SYMBOL_ID_NONE;
     }
@@ -4976,14 +5123,12 @@ static bool petta_specializer_analyze_call(
          * Source mutation removes this record through the same dependency
          * closure as a productive specialization.
          */
-        PettaSpecializationRecord *negative = petta_create_record(
-            context, source, specialized, lift ? &shapes : &candidates);
-        if (!negative) {
+        PettaSpecializationRecord *negative =
+            petta_create_record(context, specialized);
+        if (!negative)
             ok = false;
-        } else {
+        else
             negative->negative = true;
-            negative->lifted = lift;
-        }
     }
 
     for (size_t index = 0u; index < candidates.len; index++)
@@ -5134,11 +5279,6 @@ static void petta_record_release_owned(
          artifact < record->artifact_len; artifact++) {
         petta_pattern_free(record->artifacts[artifact].pattern);
     }
-    for (size_t selector = 0u;
-         selector < record->selector_len; selector++) {
-        free(record->selectors[selector].path);
-    }
-    free(record->selectors);
     free(record->artifacts);
     free(record->direct_dependencies);
     free(record->sightings);
@@ -5176,25 +5316,26 @@ typedef struct {
     size_t len, cap;
 } PettaWithdrawals;
 
+/* Withdraw a record's equations from SPACE, the one they were made in or a
+ * copy of it, with the rest of WITHDRAWALS. */
+static bool petta_withdraw_rows(PettaWithdrawals *withdrawals,
+                                const PettaSpecializationRecord *record, Space *space) {
+    if (!petta_reserve((void **)&withdrawals->items, &withdrawals->cap,
+                       withdrawals->len + record->artifact_len, sizeof(*withdrawals->items)))
+        return false;
+    for (size_t artifact = 0u; artifact < record->artifact_len; artifact++)
+        withdrawals->items[withdrawals->len++] = (PettaWithdrawal){
+            .space = space, .program = record->program, .atom = record->artifacts[artifact].atom};
+    return true;
+}
+
 /* Discard a record and withdraw its equations with the rest of WITHDRAWALS. */
 static void petta_withdraw_record_at(PettaWithdrawals *withdrawals, size_t index) {
     PettaSpecializationRecord *record = &g_petta_specializations.items[index];
-    if (record->space && record->space_instance == space_instance_id(record->space)) {
-        size_t needed = withdrawals->len + record->artifact_len;
-        if (needed > withdrawals->cap) {
-            size_t cap = needed > 2u * withdrawals->cap ? needed : 2u * withdrawals->cap;
-            PettaWithdrawal *grown = cap <= SIZE_MAX / sizeof(*grown)
-                ? realloc(withdrawals->items, cap * sizeof(*grown)) : NULL;
-            if (!grown) {
-                petta_remove_record_at(index);
-                return;
-            }
-            withdrawals->items = grown;
-            withdrawals->cap = cap;
-        }
-        for (size_t artifact = 0u; artifact < record->artifact_len; artifact++)
-            withdrawals->items[withdrawals->len++] = (PettaWithdrawal){
-                .space = record->space, .program = record->program, .atom = record->artifacts[artifact].atom};
+    if (record->space && record->space_instance == space_instance_id(record->space) &&
+        !petta_withdraw_rows(withdrawals, record, record->space)) {
+        petta_remove_record_at(index);
+        return;
     }
     petta_discard_record_at(index);
 }
@@ -5202,6 +5343,7 @@ static void petta_withdraw_record_at(PettaWithdrawals *withdrawals, size_t index
 /* Take the withdrawn equations out, a space at a time. */
 static void petta_withdrawals_apply(PettaWithdrawals *withdrawals) {
     CETTA_SCOPED_THEORY_KEPT(derivations);
+    CETTA_SPACE_CHANGES_UNTOLD(told);
     for (size_t from = 0u; from < withdrawals->len; ) {
         Space *space = withdrawals->items[from].space;
         size_t to = from;
@@ -5230,20 +5372,24 @@ static void petta_withdrawals_apply(PettaWithdrawals *withdrawals) {
     *withdrawals = (PettaWithdrawals){0};
 }
 
+/* Take a record's equations out of SPACE one by one, the last made first. */
+static void petta_remove_rows(const PettaSpecializationRecord *record, Space *space) {
+    CETTA_SPACE_CHANGES_UNTOLD(told);
+    for (size_t artifact = record->artifact_len; artifact > 0u; artifact--) {
+        Atom *atom = record->artifacts[artifact - 1u].atom;
+        if (space_remove(space, atom) && record->program)
+            petta_program_note_remove_one(record->program, space, atom);
+    }
+}
+
 static void petta_remove_record_at(size_t index) {
     CETTA_SCOPED_THEORY_KEPT(derivation);
     PettaSpecializationRecord *record =
         &g_petta_specializations.items[index];
     if (record->space &&
         record->space_instance ==
-            space_instance_id(record->space)) {
-        for (size_t artifact = record->artifact_len;
-             artifact > 0u; artifact--) {
-            Atom *atom = record->artifacts[artifact - 1u].atom;
-            if (space_remove(record->space, atom) && record->program)
-                petta_program_note_remove_one(record->program, record->space, atom);
-        }
-    }
+            space_instance_id(record->space))
+        petta_remove_rows(record, record->space);
     petta_discard_record_at(index);
 }
 
@@ -5272,9 +5418,64 @@ void petta_specializer_note_mutation(
     petta_specializer_invalidate(space, source, open_equation);
 }
 
-/* Invalidate every specialization derived from `source`, or, after an
- * equation whose head is not a symbol, every one that calls a callee
- * directly, with every specialization derived from those, recursively. */
+/* Mark in ENDS the records of TABLE made in SPACE that end with a change of
+ * the definitions of SOURCE: every specialization derived from it, or, after
+ * an equation whose head is not a symbol, every one that calls a callee
+ * directly, with every specialization derived from those, recursively.  With
+ * neither (an import), all of them end.  Returns how many. */
+static size_t petta_records_ended(const PettaSpecializationRecords *table,
+                                  const Space *space, SymbolId source,
+                                  bool open_equation, bool *ends) {
+    uint64_t instance = space_instance_id(space);
+    bool all = source == SYMBOL_ID_NONE && !open_equation;
+    PettaSymbolVector invalid_heads = {0};
+    if (source != SYMBOL_ID_NONE)
+        all = !petta_symbol_vector_push_unique(&invalid_heads, source);
+    size_t here = 0u;
+    for (size_t index = 0u; index < table->len; index++) {
+        const PettaSpecializationRecord *record = &table->items[index];
+        ends[index] = false;
+        if (record->space != space || record->space_instance != instance)
+            continue;
+        here++;
+        /* A failed derivation can depend on callees absent from the
+         * productive artifact graph, so any changed definition clears it; the
+         * dependency closure below handles productive records precisely. */
+        ends[index] = record->negative ||
+            (open_equation && record->direct_dependency_len != 0u);
+        if (ends[index] && !record->negative && !all)
+            all = !petta_symbol_vector_push_unique(
+                &invalid_heads, record->specialized);
+    }
+    for (size_t cursor = 0u; here && !all && cursor < invalid_heads.len; cursor++) {
+        SymbolId invalid_head = invalid_heads.items[cursor];
+        for (size_t index = 0u; !all && index < table->len; index++) {
+            const PettaSpecializationRecord *record = &table->items[index];
+            if (record->space != space || record->space_instance != instance || ends[index] ||
+                (record->source != invalid_head && record->specialized != invalid_head &&
+                 !petta_record_depends_on(record, invalid_head)))
+                continue;
+            ends[index] = true;
+            all = !petta_symbol_vector_push_unique(
+                &invalid_heads, record->specialized);
+        }
+    }
+    free(invalid_heads.items);
+    size_t count = 0u;
+    for (size_t index = 0u; index < table->len; index++) {
+        ends[index] = ends[index] ||
+            (all && table->items[index].space == space &&
+             table->items[index].space_instance == instance);
+        count += ends[index];
+    }
+    return count;
+}
+
+/* Take what a change of SPACE's definitions ends (petta_records_ended) out of
+ * SPACE.  The records go with their equations where both are this thread's.
+ * A transaction's own copy loses the equations while the space keeps them,
+ * and a worker takes them out of the shared space before the thread that
+ * waits for it retires the records. */
 static void petta_specializer_invalidate(
     Space *space, SymbolId source, bool open_equation) {
     /* Any equation or type mutation can make a nested symbol callable, so the
@@ -5282,103 +5483,41 @@ static void petta_specializer_invalidate(
      * additions never reach this path, and the program-clock key
      * independently prevents stale reuse. */
     petta_relation_relevance_cache_clear();
-    uint64_t instance = space_instance_id(space);
-    /* A failed derivation can depend on callees absent from the productive
-     * artifact graph. Clear completed failures for this space whenever a
-     * definition changes; the dependency closure below still handles
-     * productive records precisely. */
+    const PettaSpecializationRecords *table =
+        g_petta_lent ? g_petta_lent : &g_petta_specializations;
+    if (table->len == 0u)
+        return;
+    Space *made_in = eval_original_space ? eval_original_space(space) : space;
+    bool *ends = cetta_malloc(table->len * sizeof(*ends));
+    size_t left = petta_records_ended(table, made_in, source, open_equation, ends);
     PettaWithdrawals withdrawals = {0};
-    for (size_t index = 0u; index < g_petta_specializations.len;) {
-        PettaSpecializationRecord *record =
-            &g_petta_specializations.items[index];
-        if (record->negative && record->space == space &&
-            record->space_instance == instance) {
-            petta_withdraw_record_at(&withdrawals, index);
-        } else {
-            index++;
-        }
-    }
-    PettaSymbolVector invalid_heads = {0};
-    bool invalidate_all =
-        source != SYMBOL_ID_NONE &&
-        !petta_symbol_vector_push_unique(
-            &invalid_heads, source);
-    for (size_t index = 0u;
-         open_equation && !invalidate_all &&
-         index < g_petta_specializations.len;
-         index++) {
-        PettaSpecializationRecord *record =
-            &g_petta_specializations.items[index];
-        if (record->space != space ||
-            record->space_instance != instance ||
-            record->direct_dependency_len == 0u)
+    for (size_t index = table->len; left && index-- > 0u;) {
+        if (!ends[index])
             continue;
-        record->invalidating = true;
-        invalidate_all = !petta_symbol_vector_push_unique(
-            &invalid_heads, record->specialized);
-    }
-
-    for (size_t cursor = 0u;
-         !invalidate_all && cursor < invalid_heads.len;
-         cursor++) {
-        SymbolId invalid_head = invalid_heads.items[cursor];
-        for (size_t index = 0u;
-             index < g_petta_specializations.len;
-             index++) {
-            PettaSpecializationRecord *record =
-                &g_petta_specializations.items[index];
-            if (record->space != space ||
-                record->space_instance != instance ||
-                record->invalidating ||
-                (record->source != invalid_head &&
-                 record->specialized != invalid_head &&
-                 !petta_record_depends_on(record, invalid_head))) {
-                continue;
-            }
-            record->invalidating = true;
-            if (!petta_symbol_vector_push_unique(
-                    &invalid_heads,
-                    record->specialized)) {
-                invalidate_all = true;
-                break;
-            }
-        }
-    }
-    free(invalid_heads.items);
-
-    for (size_t index = 0u;
-         index < g_petta_specializations.len;) {
-        PettaSpecializationRecord *record =
-            &g_petta_specializations.items[index];
-        if (record->space == space &&
-            record->space_instance == instance &&
-            (invalidate_all || record->invalidating)) {
+        left--;
+        if (!g_petta_lent && made_in == space)
             petta_withdraw_record_at(&withdrawals, index);
-            continue;
-        }
-        record->invalidating = false;
-        index++;
+        else if (!petta_withdraw_rows(&withdrawals, &table->items[index], space))
+            petta_remove_rows(&table->items[index], space);
     }
+    free(ends);
     petta_withdrawals_apply(&withdrawals);
 }
 
 void petta_specializer_note_import(Space *space) {
-    if (!space)
-        return;
-    petta_relation_relevance_cache_clear();
-    uint64_t instance = space_instance_id(space);
-    PettaWithdrawals withdrawals = {0};
-    for (size_t index = 0u; index < g_petta_specializations.len;) {
-        PettaSpecializationRecord *record =
-            &g_petta_specializations.items[index];
-        if (record->space == space &&
-            record->space_instance == instance) {
-            petta_withdraw_record_at(&withdrawals, index);
-            continue;
-        }
-        index++;
-    }
-    petta_withdrawals_apply(&withdrawals);
+    if (space)
+        petta_specializer_invalidate(space, SYMBOL_ID_NONE, false);
+}
+
+const PettaSpecializationRecords *petta_specializer_lend(void) {
+    return g_petta_lent ? g_petta_lent : &g_petta_specializations;
+}
+
+const PettaSpecializationRecords *petta_specializer_borrow(
+    const PettaSpecializationRecords *records) {
+    const PettaSpecializationRecords *before = g_petta_lent;
+    g_petta_lent = records;
+    return before;
 }
 
 bool petta_specializer_capture_publications(PettaProgram *program,

@@ -1,0 +1,18 @@
+; What is no firing cannot wait, and is refused where it is written, not later.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(println! (catch (await 7)))
+!(println! (catch (await (transform &q (take a)))))
+!(println! (catch (whenever (choose))))
+!(println! (catch (await (choose (transform &q (take a) 1) 7))))
+!(println! (catch (await (else (transform &q (take a) 1) 2))))
+!(println! (catch (choose (transform &q (take a) 1) 7)))
+!(println! (catch (else 7 8)))
+!(println! (catch (await (transform &q (take) 1))))
+!(println! (catch (await (transform 7 (take a) 1))))
+!(println! (catch (waiting 7)))
+; a name that no space has yet is given one, as by add-atom
+!(println! (catch (await (transform &new (take a) (println! fired)))))
+!(add-atom &new a)
+!(add-atom &q a)
+!(println! (left (collapse (get-atoms &q)) rules (length (collapse (get-atoms (waiting &q))))))

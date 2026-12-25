@@ -1,9 +1,20 @@
 #include "space_match_scan.h"
 
 #include "petta_semantics.h"
+#include "shared_transition.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+void space_source_wait_finish(SpaceSourceWait *wait) {
+    bool parks = !cetta_guard_any_space_held();
+    unsigned parked = parks ? cetta_shared_transition_park() : 0u;
+    if (wait->wait)
+        wait->wait(wait->context);
+    space_source_wait_clear(wait);
+    if (parks)
+        cetta_shared_transition_resume(parked);
+}
 
 /* Module order over a space with an imported prefix reads the space's own
  * occurrences, then its imported prefix, then the dependencies' occurrences. */
@@ -37,7 +48,7 @@ void space_match_scan_init_empty(SpaceMatchScan *scan) {
 }
 
 static bool space_match_scan_engine_native(const Space *space) {
-    return space && !space->overlay_base &&
+    return space && (!space->overlay_base || space_layer_has_cursor(space)) &&
            (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
             space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT);
 }
@@ -48,7 +59,7 @@ bool space_match_scan_admits(const Space *space) {
     uint32_t dependencies = space_dependency_count(space);
     for (uint32_t d = 0u; d < dependencies; d++) {
         const Space *dependency = space_dependency_at(space, d);
-        if (!space_match_scan_engine_native(dependency) ||
+        if (!space_match_scan_engine_native(dependency) || dependency->overlay_base ||
             dependency->native.universe != space->native.universe)
             return false;
     }
@@ -86,6 +97,9 @@ SpaceMatchCursorStatus space_match_scan_open(
         *selector_out = selector;
     if (!selector)
         return SPACE_MATCH_CURSOR_FAILED;
+    space_look_ask_matches(space, selector);
+    CETTA_LOOK_COVER(asked);
+    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
     /* In module order the occurrence-ordered cursor already reads the own occurrences,
      * then each dependency's; only an imported prefix, read after the own
      * occurrences, needs the module's phases. */
@@ -141,6 +155,7 @@ SpaceMatchCursorStatus space_match_scan_open_positions(
     SpaceMatchScan *scan, Space *space, CettaIndex *positions,
     CettaCount count) {
     space_match_scan_init_empty(scan);
+    CETTA_SCOPED_SPACE_OBSERVE(moment, space);
     if (!space_occurrence_cursor_init_positions(space, positions, count,
                                                 &scan->cursor)) {
         space_occurrence_cursor_release(&scan->cursor);
@@ -338,7 +353,25 @@ Atom *space_match_scan_occurrence_atom(const SpaceMatchScan *scan, Arena *arena,
 }
 
 bool space_match_scan_lends_kept(const SpaceMatchScan *scan) {
-    return scan && space_occurrence_cursor_lends_kept(&scan->cursor);
+    return scan && (scan->cursor.source_ops ||
+                    space_occurrence_cursor_lends_kept(&scan->cursor));
+}
+
+bool space_match_scan_wait(const SpaceMatchScan *scan) {
+    const SpaceSourceCursorOps *source = scan->cursor.source_ops;
+    SpaceSourceWait wait = {0};
+    if (!source || !source->pending_wait ||
+        !source->pending_wait(scan->cursor.source_state, &wait))
+        return false;
+    space_source_wait_finish(&wait);
+    return true;
+}
+
+bool space_match_scan_may_wait(const Space *space) {
+    const SpaceMatchBackendOps *ops =
+        space && space->match_backend.kind == SPACE_ENGINE_SOURCE
+        ? space->match_backend.ops : NULL;
+    return ops && ops->occurrence_ops && ops->occurrence_ops->pending_wait;
 }
 
 size_t space_match_scan_accounted_bytes(const SpaceMatchScan *scan,

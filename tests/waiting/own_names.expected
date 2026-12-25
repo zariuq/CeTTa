@@ -1,0 +1,5 @@
+(one 1)
+(two (slept 3))
+(three (always 4))
+(four (asleep 5))
+(five (else 6 7))

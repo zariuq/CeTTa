@@ -6,6 +6,7 @@
 #include "atom.h"
 #include "grounded.h"
 #include "match.h"
+#include "search_machine.h"
 #include "generated/cetta_execution_contracts.generated.h"
 
 struct Space;
@@ -221,10 +222,14 @@ typedef enum {
     PETTA_COUNT_CONSUMER_BUILTIN,
 } PeTTaCountConsumer;
 PeTTaCountConsumer petta_semantics_count_consumer(SymbolId head);
-/* Whether the arguments of an operation `head` are evaluated, so that a
- * counting operation among them consumes its argument's value: not under a
- * quotation, a `return`, a lambda or a predicate. */
-bool petta_semantics_count_use_children_executable(SymbolId head);
+/* What CALL does with its element ARGUMENT in SPACE's program: held, unless it
+ * certainly runs.  A counting operation that is held shows its reader the
+ * collection itself. */
+CettaArgumentUse petta_semantics_argument_use(
+    struct Space *space, const Atom *call, CettaExprIndex argument);
+/* The same in HE, where the types a head declares say which arguments run. */
+CettaArgumentUse petta_semantics_typed_argument_use(
+    struct Space *space, const Atom *call, CettaExprIndex argument);
 /* `(== () (R (once (match S P T))))`, in either order, where `R` is
  * `reify`, `collapse` or `primary_reify`: the equality observes only whether
  * the match has an atom, which the search machine may answer by membership.
@@ -835,6 +840,8 @@ bool petta_semantics_match_lowered_head_epoch(
  */
 Atom *petta_semantics_lower_shared_atom(Arena *arena, Atom *atom);
 bool petta_semantics_is_value_let(SymbolId head);
+/* The head of a let that evaluates its value before the pattern meets it. */
+Atom *petta_semantics_value_let_symbol(Arena *arena);
 bool petta_semantics_is_value_chain(SymbolId head);
 
 /*

@@ -1,0 +1,8 @@
+((sold 6 12) (sold 7 14) (sold 8 16))
+((sold 4 12) (sold 5 15) (sold 6 12) (sold 7 14) (sold 8 16))
+((sold 4 12) (sold 4 12) (sold 5 15) (sold 5 15) (sold 6 12) (sold 7 14) (sold 8 16))
+(left ((offer 1) (offer 2) (offer 3) (offer 3)))
+((n 1 1) (n 2 2) (n 3 3) (n 4 4) (n 5 50) (n 6 60) (n 7 70) (n 8 80))
+((fib 10 55) (fib 11 89) (fib 12 144) (fib 13 233) (fib 14 377) (fib 15 610) (fib 16 987) (fib 17 1597) (fib 18 2584) (fib 19 4181) (fib 20 6765))
+((job 1 (1 4 9)) (job 2 (4 9 16)) (job 3 (9 16 25)) (job 4 (16 25 36)) (job 5 (25 36 49)) (job 6 (36 49 64)))
+(won true)

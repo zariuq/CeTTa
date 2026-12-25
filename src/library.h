@@ -80,6 +80,9 @@ typedef struct {
 typedef struct {
     Space *space;
     bool loading;
+    /* The transaction that has loaded it, by its number, until that is decided;
+     * 0: it is the program's (cetta_library_settle_files). */
+    uint64_t loader;
     /* How many source folders are open while the file is read. */
     uint32_t depth;
     char path[PATH_MAX];
@@ -191,6 +194,19 @@ typedef struct CettaHEModuleRunScope {
     struct CettaHEModuleFailure *failures;
 } CettaHEModuleRunScope;
 
+/* What the evaluator has compiled of a program and keeps from one request to the
+ * next.  One thread at a time uses it: the library context has what the thread
+ * that runs the program uses, and every worker has its own. */
+typedef struct {
+    /* Closed calls' prepared programs. */
+    void *pure;
+    void (*pure_free)(void *cache);
+    /* The search machine's match decisions, per space. */
+    void *decisions;
+    void (*decisions_free)(void *decisions);
+} CettaPreparedPrograms;
+void cetta_prepared_programs_free(CettaPreparedPrograms *prepared);
+
 typedef struct CettaLibraryContext {
     CettaEvalSession session;
     struct CettaPrimeInterpretationSelection *prime_interpretation;
@@ -212,10 +228,14 @@ typedef struct CettaLibraryContext {
     struct CettaAuthoredParserV1 *parser_cache;
     uint64_t fixed_source_plan_anchor;
     TermUniverse term_universe;
-    CettaLibraryMask active_mask;
+    /* A branch's import adds to it while others read. */
+    _Atomic CettaLibraryMask active_mask;
     /* Trusted host policy, selected before program loading/evaluation and
      * retained by private child contexts. It grants no storage authority. */
     size_t value_byte_limit;
+    /* What the last look at the transform library's definitions found, which
+     * any branch renews. */
+    CettaLeafRwLock transform_program_lock;
     SpaceTheoryToken transform_program;
     SpaceTheoryToken *transform_views;
     size_t transform_view_count;
@@ -225,7 +245,7 @@ typedef struct CettaLibraryContext {
     SpaceReadToken transform_read;
     uint64_t transform_modules_epoch;
     CettaCount transform_scanned_atoms;
-    bool transform_program_valid;
+    atomic_bool transform_program_valid;
     char root_dir[4096];
     char working_dir[PATH_MAX];
     char script_path[PATH_MAX];
@@ -265,11 +285,13 @@ typedef struct CettaLibraryContext {
     /* Initializers retain their module record across nested loads. Grow
        the pointer inventory without moving those active records. */
     CettaLoadedModule **loaded_modules;
-    uint32_t loaded_module_len, loaded_module_cap;
+    _Atomic uint32_t loaded_module_len;
+    uint32_t loaded_module_cap;
     /* The native modules (native/native_modules.c) that a loaded module
        names, one bit per descriptor: brought up to date wherever a record
-       joins or leaves loaded_modules (cetta_native_modules_note_loaded). */
-    uint32_t native_modules_loaded;
+       joins or leaves loaded_modules (cetta_native_modules_note_loaded),
+       while other branches ask. */
+    _Atomic uint32_t native_modules_loaded;
     /* The tokens of the HE module being loaded, read into each statement
        as it is reached; NULL outside a module load. */
     Registry *module_token_scope;
@@ -277,6 +299,8 @@ typedef struct CettaLibraryContext {
     CettaHEModuleRunScope *he_module_run_scope;
     struct CettaImportFailureScope *import_failure_scope;
     struct CettaDocumentSourceScope *document_source_scope;
+    /* The program's own space as long as a file is being loaded, else NULL. */
+    const Space *loads_for;
     CettaLibraryResourceScope *resource_scope;
     /* HE's top module space, named `top`. */
     const Space *top_module_space;
@@ -307,15 +331,19 @@ typedef struct CettaLibraryContext {
      * its operations make are plain data, kept until closed, since no arena reference follows a
      * handle compiled code holds */
     bool retain_handles;
+    /* What the program declared of its functions: the translator's rule
+     * heads, the tabled, joined and memoized relations and the memo policy.
+     * Branches read them at every call, and any of them may declare more. */
+    CettaLeafRwLock petta_declarations;
     SymbolId *petta_translator_rules;
     uint32_t petta_translator_rule_len;
     uint32_t petta_translator_rule_cap;
     uint64_t petta_translator_symbol_table_instance;
-    uint64_t petta_translator_rule_revision;
+    _Atomic uint64_t petta_translator_rule_revision;
     /* Advances whenever membership changes in the translator, tabled or memo
      * relations, or in the imported memo controls: the facts that decide how
      * a relation call is dispatched. */
-    uint64_t petta_admission_revision;
+    _Atomic uint64_t petta_admission_revision;
     CettaPettaRelationKey *petta_tabled_relations;
     uint32_t petta_tabled_relation_len;
     uint32_t petta_tabled_relation_cap;
@@ -327,7 +355,10 @@ typedef struct CettaLibraryContext {
     uint32_t petta_lattice_cap;
     uint64_t petta_tabled_symbol_table_instance;
     CettaPettaMemoState petta_memo;
+    /* The session's memo table, and whether a branch, which has a table of
+     * its own, asked for it to be cleared (cetta_library_petta_memo_table). */
     struct PettaMachineTable *petta_shared_table;
+    atomic_bool petta_shared_table_stale;
     /* The open equation tier's compiled programs, kept for the session:
      * each serves while its Space program and the admission facts it was
      * compiled under are current.  Owned by the evaluator, which frees it
@@ -339,20 +370,11 @@ typedef struct CettaLibraryContext {
      * through `module_pure_programs_free`. */
     void *module_pure_programs;
     void (*module_pure_programs_free)(void *programs);
-    /* Session-owned prepared-pure closed-call program cache, serial per
-     * session lease.  Owned by the evaluator, freed through
-     * `prepared_pure_programs_free`. */
-    void *prepared_pure_programs;
-    void (*prepared_pure_programs_free)(void *cache);
+    CettaPreparedPrograms prepared;
     /* Space-compiled tcalc programs guarded by per-head version counters.
      * Owned by the tcalc module, freed through `tcalc_space_cache_free`. */
     void *tcalc_space_cache;
     void (*tcalc_space_cache_free)(void *cache);
-    /* The search machine's compiled match decisions, kept for the session
-     * per space; owned by the evaluator, which frees them through
-     * `petta_match_decisions_free`. */
-    void *petta_match_decisions;
-    void (*petta_match_decisions_free)(void *decisions);
     /* What static-import! loaded in the session, owned by the evaluator,
      * which frees it through `petta_static_imports_free`. */
     void *petta_static_imports;
@@ -476,6 +498,19 @@ Space *cetta_library_import_execution_space(const CettaLibraryContext *ctx,
                                            Space *space);
 /* Public module identity, never the temporary storage of an inline load. */
 Space *cetta_library_logical_module_space(CettaLibraryContext *ctx, Space *space);
+/* The space of the program that SPACE is there for: a file is loaded into that one by way
+ * of SPACE, or SPACE is a transaction's copy of it.  What is kept for later names it. */
+Space *cetta_library_program_space(CettaLibraryContext *ctx, Space *space);
+/* Whether SPACE is what a file that is being loaded calls &self, and nobody will once it
+ * is loaded, since it is not the program's own. */
+bool cetta_library_loads_elsewhere(const CettaLibraryContext *ctx, const Space *space);
+/* The space that a file is loaded into while SPACE holds what it is to be, or NULL. */
+Space *cetta_library_loaded_into(const CettaLibraryContext *ctx, const Space *space);
+/* TRANSACTION is over, and the caller holds the world.  The files it has loaded are now
+ * what INTO has loaded, the transaction around it, or the program for 0, which every
+ * step is told that has asked for one; where it does not STAND they are not loaded. */
+void cetta_library_settle_files(CettaLibraryContext *ctx, uint64_t transaction,
+                                uint64_t into, bool stands);
 
 bool cetta_library_register_module(CettaLibraryContext *ctx, const char *path,
                                    Arena *eval_arena, Arena *persistent_arena,
@@ -772,6 +807,16 @@ bool cetta_library_print_loaded_modules(CettaLibraryContext *ctx, FILE *out,
 /* Explicit top-level administration, outside speculative evaluation. The
  * runner passes literal data; callbacks within evaluation must not call it. */
 Atom *cetta_library_durable_admin(CettaLibraryContext *ctx, Arena *arena, Atom *form);
+/* CALL of a library operation as the program that SPACE holds writes it, in
+ * ARENA; NULL: there is no one way. */
+Atom *cetta_library_call_presented(CettaLibraryContext *ctx, Space *space,
+                                   Arena *arena, Atom *call);
+/* An error a library call answered while its caller held the spaces it named
+ * shows the call as the program wrote it once they are let go. */
+void cetta_library_present_error(CettaLibraryContext *ctx, Space *space,
+                                 Arena *a, Atom *head, CettaCallOutcome *out);
+/* Nobody will wait for the request ID (io:submit) any more. */
+void cetta_library_forget_request(CettaLibraryContext *ctx, const Atom *id);
 /* A native operation of an active library, and what it did
  * (call_outcome.h): a library operation's value, or a foreign call's
  * outcome, whose failure PeTTa raises.  False when no active library
@@ -848,6 +893,13 @@ bool cetta_library_petta_tabled_relation_join_set(
 bool cetta_library_petta_tabled_relation_set(
     CettaLibraryContext *ctx, SymbolId head, CettaExprLen arity,
     bool enabled);
+/* The declarations of CTX, held for a read or a change of several of them. */
+#define CETTA_PETTA_DECLARATIONS(ctx, mode)                               \
+    CETTA_SCOPED_LEAF_RW(petta_declarations_section,                      \
+                         &(ctx)->petta_declarations, mode, CETTA_LEAF_RANK_REGISTRY)
+/* The memo table a machine outside the branches leases, cleared first when a
+ * branch asked for it. */
+struct PettaMachineTable *cetta_library_petta_memo_table(CettaLibraryContext *ctx);
 bool cetta_library_petta_memo_contains(
     CettaLibraryContext *ctx, SymbolId head, CettaExprLen arity);
 bool cetta_library_petta_memo_enable(

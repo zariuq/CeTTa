@@ -92,3 +92,37 @@
 !(test
     (kept-by over-six (1 0 2 3))
     (1 2))
+
+; A condition written in place runs with an open answer, which is then
+; tested: one that ends in False has run for every item.
+(= (rejects $item)
+   (let $written (add-atom &filter-log (rejected $item)) False))
+(= (keeps-even $item)
+   (if (== (% $item 2) 0)
+       (let $written (add-atom &filter-log (even $item)) True)
+       (let $written (add-atom &filter-log (odd $item)) False)))
+(= (rejected-in-place $items) (filter-atom $items $item (rejects $item)))
+!(test
+    (filter-atom (1 2 3) $item (rejects $item))
+    ())
+!(test
+    (rejected-in-place (4 5))
+    ())
+!(test
+    (sort-atom (collapse (match &filter-log (rejected $item) $item)))
+    (sort-atom (1 2 3 4 5)))
+!(test
+    (filter-atom (1 2 3) $item (keeps-even $item))
+    (2))
+!(test
+    (sort-atom (collapse (match &filter-log (odd $item) $item)))
+    (sort-atom (1 3)))
+
+; A predicate given by name is asked for True, and an equation that ends in
+; False has no such answer.
+!(test
+    (filter-atom (6 7) rejects)
+    ())
+!(test
+    (collapse (match &filter-log (rejected 6) $item))
+    ())

@@ -63,7 +63,7 @@ EM_JS(void, publish_result, (unsigned total, unsigned failed), {
 });
 
 static Atom *dispatch(const char *head_name, Atom **args, uint32_t nargs) {
-    return cetta_io_dispatch(runtime, &arena, atom_symbol(&arena, head_name),
+    return cetta_io_dispatch(runtime, NULL, &arena, atom_symbol(&arena, head_name),
                              args, nargs);
 }
 

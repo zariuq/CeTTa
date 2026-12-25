@@ -1,0 +1,28 @@
+; Rules that are kept in one list, whatever spaces they wait at.  A rule put into a
+; list by hand stays there, and one act cancels the group.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(bind! &r (new-space))
+!(bind! &team (new-space))
+!(bind! &out (new-space))
+
+(= (show $label)
+   (let* (($made (collapse (transform &out (take $x) $x))) ($out (sort-atom $made))
+          ($team (collapse (get-atoms (waiting &team)))) ($here (collapse (get-atoms (waiting &q)))))
+     (println! ($label made $out team (size-atom $team) here (size-atom $here)))))
+
+!(add-atom (waiting &team) (await (transform &q (take (a $x)) (add-atom &out (away $x)))))
+!(add-atom (waiting &team) (whenever (transform &q (take (b $x)) (add-atom &out (each $x)))))
+!(add-atom (waiting &team) (whenever (transform &r (take (b $x)) (add-atom &out (over $x)))))
+!(await (transform &q (take (c $x)) (add-atom &out (last-one $x))))
+!(show four)
+!(add-atom &q (a 1))
+!(add-atom &q (a 2))
+!(add-atom &q (b 3))
+!(add-atom &r (b 4))
+!(show fired)
+!(let $gone (collapse (transform (waiting &team) (take $rule) gone)) (println! (cancelled $gone)))
+!(add-atom &q (b 5))
+!(add-atom &r (b 6))
+!(add-atom &q (c 7))
+!(show cancelled)

@@ -3,6 +3,7 @@
 #include "stats.h"
 #include "symbol.h"
 
+#include <pthread.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stddef.h>
@@ -2589,11 +2590,11 @@ static bool regular_type_irrelevant(Atom *type) {
  * computes only on terms it has typed.  Raw runtime calls keep their own
  * endpoint comparison in the evaluator.  No policy adds a computation rule
  * for uniqueness of identity proofs. */
-static Atom *regular_language_rules(void) {
+static Atom *g_regular_language_rules;
+
+static void regular_language_rules_build(void) {
     static Arena arena;
-    static Atom *rules = NULL;
-    if (rules) return rules;
-    arena_init(&arena);
+    arena_init_detached(&arena);
     Atom *variables[6];
     for (int64_t index = 0; index < 6; index++)
         variables[index] = atom_expr2(
@@ -2604,10 +2605,15 @@ static Atom *regular_language_rules(void) {
     Atom *rule_items[5] = {
         atom_symbol(&arena, "PrimeRule"), atom_symbol(&arena, "id:eliminate"),
         atom_int(&arena, 6), atom_expr(&arena, patterns, 6u), variables[3]};
-    rules = atom_expr3(
+    g_regular_language_rules = atom_expr3(
         &arena, atom_symbol(&arena, "LCons"),
         atom_expr(&arena, rule_items, 5u), atom_symbol(&arena, "LNil"));
-    return rules;
+}
+
+static Atom *regular_language_rules(void) {
+    static pthread_once_t built = PTHREAD_ONCE_INIT;
+    (void)pthread_once(&built, regular_language_rules_build);
+    return g_regular_language_rules;
 }
 
 static Atom *regular_rule_step_observing(Arena *arena, Atom *spine, bool *ok,

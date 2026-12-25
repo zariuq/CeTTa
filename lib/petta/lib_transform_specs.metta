@@ -841,6 +841,32 @@
        (let $reads (+ (tfs:count (tfs:triple read $s $w) $all) (tfs:part-reads $s $w $all))
          (>= (tfs:stored $s $w) (+ (+ $takes $edits) (if (> $reads 0) 1 0)))))))
 
+; A candidate's footprint FP validates, and what an all of its reads is left: an all
+; reads every copy there is, so of an atom that one of its firings reads, whole or a
+; part of it, none is taken, however many are stored.
+(= (tfs:candidate-valid $firings $fp)
+   (if (tfs:all-kept $firings $fp) (tfs:valid $fp $fp) False))
+
+(= (tfs:all-kept $firings $fp)
+   (if (== $firings ()) True
+     (let ($firing $more) (decons-atom $firings)
+       (let (tfs:firing $reads $_i) $firing
+         (if (tfs:none-taken $reads $fp) (tfs:all-kept $more $fp) False)))))
+
+(= (tfs:none-taken $reads $fp)
+   (if (== $reads ()) True
+     (let ($e $more) (decons-atom $reads)
+       (let ($mode $s $a) $e
+         (let $taken (case $mode
+                       ((read (tfs:is-taken $s $a $fp))
+                        (tf:part-read (let ($w $_path) $a (tfs:is-taken $s $w $fp)))
+                        ($_other False)))
+           (if $taken False (tfs:none-taken $more $fp)))))))
+
+(= (tfs:is-taken $s $w $fp)
+   (if (> (tfs:count (tfs:triple take $s $w) $fp) 0) True
+       (not (== (tfs:edit-paths $s $w $fp) ()))))
+
 ; The paths of ALL's takes of parts of W in S, in footprint order.
 (= (tfs:edit-paths $s $w $all)
    (if (== $all ()) ()
@@ -992,7 +1018,7 @@
      (let ($candidate $more) (decons-atom $candidates)
        (let (tfs:cand $kernel $firings) $candidate
          (let $fp (tfs:footprint $firings $kernel)
-           (if (tfs:valid $fp $fp)
+           (if (tfs:candidate-valid $firings $fp)
                (let $groups (tfs:groups-of $fp $fp ())
                  (let $instances (tfs:firing-instances $firings)
                    (let $edits (tfs:edits $fp $instances $into $template)

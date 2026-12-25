@@ -1,0 +1,6 @@
+(did a after-that)
+(keeper 1 () in-line ((job b) (job c) (job d)))
+(did c after-that)
+(keeper 2 (stands) in-line ((job d)))
+(asked 3 got d after-that)
+(keeper 3 () in-line ())

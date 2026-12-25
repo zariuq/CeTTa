@@ -1,0 +1,66 @@
+; What a file leaves belongs to the space that it is loaded into: a rule that waits, the
+; answer of a request that it has begun, and a row that it keeps the handle of.
+!(import! &self waiting)
+!(import! &self io)
+(= (answer-at $space) (await (transform $space (take (io:event $id $answer)) (println! (answered $answer)))))
+(= (rules-at $space) (length (collapse (get-atoms (waiting $space)))))
+(= (erase-at $space)
+   (let* (($rows (collapse (match $space (kept $n) $n)))
+          ($_ (match $space (handle $row) (callPredicate (Predicate (erase $row))))))
+     (println! (kept $rows then (collapse (match $space (kept $n) $n))))))
+
+!(import! &self ../parts/leaves)
+!(import! &self ../parts/keeps)
+!(add-atom &self (order 1))
+!(answer-at &self)
+!(erase-at &self)
+; by way of another file, into another space
+!(import! &second ../parts/brings)
+!(add-atom &second (order 2))
+!(answer-at &second)
+!(erase-at &second)
+!(transaction (import! &third ../parts/brings))
+!(add-atom &third (order 3))
+!(answer-at &third)
+!(erase-at &third)
+!(collapse (hyperpose ((transaction (import! &fourth ../parts/brings)) (transaction (import! &fourth ../parts/leaves)))))
+!(add-atom &fourth (order 4))
+!(answer-at &fourth)
+!(erase-at &fourth)
+!(println! (rules (rules-at &self) (rules-at &second) (rules-at &third) (rules-at &fourth)))
+
+; nothing where the transaction fails
+!(collapse (transaction (progn (import! &fifth ../parts/brings) (empty))))
+!(add-atom &fifth (order 5))
+!(println! (undone (rules-at &fifth) (collapse (get-atoms &fifth))))
+
+; Where the file fails, the rules are again those that have been there.  The request goes on.
+!(let $_ (catch (import! &second ../parts/leaves_and_fails)) (println! (rules (rules-at &second))))
+!(add-atom &second (order 6))
+!(answer-at &second)
+!(let $_ (catch (import! &sixth ../parts/leaves_and_fails)) (println! (rules (rules-at &sixth))))
+!(add-atom &sixth (order 7))
+!(answer-at &sixth)
+!(println! (left (collapse (get-atoms &sixth))))
+!(let $_ (transaction (progn (catch (import! &second ../parts/leaves_and_fails)) (println! (inside (rules-at &second))))) (println! (rules (rules-at &second))))
+!(add-atom &second (order 8))
+!(answer-at &second)
+!(let $_ (transaction (progn (catch (import! &seventh ../parts/leaves_and_fails)) (println! (inside (rules-at &seventh))))) (println! (rules (rules-at &seventh))))
+!(add-atom &seventh (order 9))
+!(answer-at &seventh)
+!(println! (left (collapse (get-atoms &seventh))))
+
+; They are the same rules: each keeps its place, and does not fire again on what it has read.
+!(whenever (transform &eighth (read (task $n)) (println! (did $n))))
+!(whenever (transform &eighth (take (job $n)) (println! (early $n))))
+!(whenever (transform &eighth (take (job $n)) (println! (late $n))))
+!(add-atom &eighth (task 1))
+!(add-atom &eighth (job 1))
+!(let $_ (catch (import! &eighth ../parts/leaves_and_fails)) (println! (rules (rules-at &eighth))))
+!(add-atom &eighth (task 2))
+!(add-atom &eighth (job 2))
+
+; the new name is the space's while the file is loaded
+!(import! &tenth ../parts/names_it)
+!(add-atom &tenth (order 10))
+!(println! (rows (collapse (match &tenth (row $n) $n)) (rules-at &tenth)))

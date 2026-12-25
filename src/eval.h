@@ -7,6 +7,7 @@
 #include "eval_completion.h"
 #include "native_handle.h"
 #include "read_log.h"
+#include "outside_record.h"
 #include "search_machine.h"
 #include "space.h"
 #include "term_canon.h"
@@ -38,6 +39,8 @@ void eval_cancellation_enter(CettaEvalCancellationScope *, _Atomic bool *);
  * A nested independent engine still establishes its own root scope. */
 void eval_cancellation_enter_query(CettaEvalCancellationScope *, _Atomic bool *);
 void eval_cancellation_leave(CettaEvalCancellationScope *);
+/* Whether anything around SCOPE asks the evaluation to stop. */
+bool eval_cancellation_requested_around(const CettaEvalCancellationScope *scope);
 /* Opaque revision of a live owned retained computation; NULL if not owned. */
 Atom *eval_current_work_epoch(Arena *arena, Atom *handle);
 /* Diagnostic hit counter / reset for the thread-local head-scoped counted-match
@@ -427,8 +430,39 @@ void eval_prime_owned_region_storage_census(const EvalOutcome *outcome,
 
 void eval_outcome_init(EvalOutcome *outcome);
 /* Explicit experiment boundary. Ordinary evaluation does not install it. */
+/* The guards of every space an operation's arguments name, taken together
+ * (nothing for an operation that takes them itself). */
+void cetta_eval_operand_spaces_hold(CettaGuardSection *section, Atom *head,
+                                    Atom **args, uint32_t nargs);
 bool cetta_eval_outcome_kernel_call(struct CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *out);
+
+/* A call to the world outside the program.  Where the caller is in a step that
+ * may turn out not to have happened, the call is made once, however often the
+ * step runs, and its reply is kept (outside_record.h). */
+typedef struct CettaOutsideCall {
+    struct CettaOutsideCall *around;
+    void *step;             /* NULL: nothing is kept of the call */
+    Arena *arena;
+    Atom *head, **args, *told;
+    uint32_t nargs;
+    CettaOutsideKind kind;
+    Atom *call;             /* ends in TOLD, unless that is NULL */
+    size_t question, made;
+    bool acts, waits, moves, spaces, ran_code;
+    bool polls;             /* it takes what has come, if anything has: only then it acts */
+    /* What the step's news is kept from while it acts. */
+    _Atomic bool *asked, *news;
+} CettaOutsideCall;
+/* Before HEAD is called with ARGS, with nothing held.  False: it is not to be
+ * called, and *OUT is its reply.  Otherwise _end follows the call, with its
+ * reply or with NULL where HEAD turned out to be no operation.  TOLD is NULL for an
+ * operation; a relation of another system is told more than ARGS. */
+bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *arena,
+    Atom *head, Atom **args, uint32_t nargs, Atom *told, CettaCallOutcome *out)
+    __attribute__((weak));
+void cetta_eval_outside_call_end(CettaOutsideCall *call,
+    const CettaCallOutcome *out) __attribute__((weak));
 void eval_outcome_free(EvalOutcome *outcome);
 /* Derived, deliberately lossy projections of the exact occurrence bag.  The
    projected ResultSets borrow their Atom payloads from `outcome`; callers own
@@ -562,6 +596,30 @@ bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
 /* Reclaim completed top-level temporaries. During a callback into an active
  * evaluator this defers cleanup to that caller's completion boundary. */
 void eval_release_temporary_spaces(void);
+/* The rules that are ready have their turns (waiting_rules.h), each as a form of
+ * the program in SPACE.  What follows from a firing answers nobody, so OBSERVE is
+ * given only a turn that has failed: incomplete, with an error, or in the
+ * program's exit, its atoms made in KEEP.  It says what becomes of the others: they
+ * GO ON; they REST for now, and what has begun on other threads is finished; or the
+ * program ENDS, and that is stopped too.
+ * _turn: a form has been evaluated, and one rule has its turn, or all have where
+ * there are several threads for it; none where that was inside another form.
+ * _turns: until no rule is ready, false where OBSERVE did not let them go on.
+ * _turns_inside: the form that is being evaluated waits for something outside; none
+ * in a branch, in a transaction, or while a space is held, where the others could
+ * not see what the turns do. */
+typedef enum { EVAL_TURNS_GO_ON, EVAL_TURNS_REST, EVAL_TURNS_END } EvalTurnsThen;
+typedef EvalTurnsThen (*EvalTurnObserver)(void *context, const EvalOutcome *outcome);
+typedef enum { EVAL_TURN_NONE, EVAL_TURN_GIVEN, EVAL_TURN_STOPS } EvalTurnGiven;
+EvalTurnGiven eval_waiting_turn(Space *space, Registry *registry, Arena *keep,
+                                Arena *persistent, EvalTurnObserver observe,
+                                void *context);
+bool eval_waiting_turns(Space *space, Registry *registry, Arena *keep,
+                        Arena *persistent, EvalTurnObserver observe, void *context);
+bool eval_waiting_turns_inside(Arena *keep, EvalTurnObserver observe, void *context);
+/* No rule is ready, and this thread sleeps until something has come from outside.
+ * False: nothing is due there that a rule waits for, or the wait was interrupted. */
+bool eval_waiting_rest(void);
 void eval_reset_form_gc_survivor(void);
 void eval_set_default_fuel(int fuel);
 /* The symbols whose type declarations are written in HE (the standard
@@ -594,6 +652,11 @@ bool eval_current_builtin_symbol_allowed(SymbolId head) __attribute__((weak));
  * session offers come from its profile, which does not change, and from
  * these modules, so they change only when this mask does. */
 uint64_t eval_current_module_mask(void) __attribute__((weak));
+/* COPY, which only the calling thread's transaction reaches, got a definition. */
+void eval_note_copied_definitions(Space *copy) __attribute__((weak));
+/* A step that changed what SPACES define ends, still holding them. */
+void eval_settle_definitions(Space *const *spaces, size_t count)
+    __attribute__((weak));
 /* Non-space authority inputs consulted by PeTTa source-plan revalidation
  * (host context, imported foreign capabilities, native/memo admissions,
  * active profile, and symbol table instance). */
@@ -616,12 +679,81 @@ static inline bool petta_program_plan_authority_eq(
         left->profile_identity == right->profile_identity;
 }
 void eval_current_petta_plan_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
+/* The same for what a question goes by: it is asked while no space is held, and
+ * whether it still goes by the same is asked while some are. */
+void eval_current_question_authority(CettaPettaPlanAuthority *out) __attribute__((weak));
 bool eval_current_pattern_module_enabled(void) __attribute__((weak));
 uint32_t eval_current_pattern_control_arity(SymbolId head) __attribute__((weak));
 uint32_t eval_current_pattern_operation_arity(SymbolId head) __attribute__((weak));
 uint64_t eval_current_native_observer_mask(void) __attribute__((weak));
 SymbolId eval_current_pattern_head(SymbolId head) __attribute__((weak));
 Space *eval_resolve_space_read(Space *space) __attribute__((weak));
+/* The space that SPACE_REF names in ROOT, for those who will write there later on;
+ * a name gets one now where the language gives names their spaces like that.  NULL:
+ * there is none, or none that can be written. */
+Space *eval_space_to_write(Space *root, Arena *arena, Atom *space_ref) __attribute__((weak));
+/* ATOM comes to SPACE as add-atom puts it there.  The error that refuses it, or NULL. */
+Atom *eval_space_put(Space *root, Arena *arena, Space *space, Atom *atom) __attribute__((weak));
+/* One atom of SPACE that matches PATTERN is taken, as remove-atom takes it: whether
+ * there was one, or an ERROR. */
+bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
+                     Atom **error) __attribute__((weak));
+/* What is put off until the transaction that the caller is in has ended, which may fail or
+ * begin again.  Outside one these answer false, and the caller does it at once.
+ *
+ * DEED is done when that transaction is committed and all those around it are, in the
+ * order in which they were put off.  Where one of them fails or begins again it is not, and
+ * is told so: STANDS is false.  SINCE: the transaction in which that has begun outside which
+ * it is about, or 0; where that one fails, or one around it, DEED is done, too.  TURN,
+ * unless it is NULL, is that of the thing outside which CONTEXT is: whoever commits has it
+ * until DEED is done, and SUBJECT changes with the commit (eval_outside_changed). */
+typedef void EvalDeed(void *context, uint64_t subject, Space *space, bool stands);
+bool eval_once_committed(EvalDeed *deed, CettaTurn *turn, void *context, uint64_t subject,
+                         Space *space, uint64_t since) __attribute__((weak));
+/* A step has asked CONTEXT, a thing outside whose turn the caller has, about SUBJECT, or
+ * that changes there: whoever had asked begins again, as with a name. */
+void eval_outside_asked(const void *context, uint64_t subject) __attribute__((weak));
+void eval_outside_changed(const void *context, uint64_t subject) __attribute__((weak));
+/* The transaction that the caller is in, and the outermost one around it, by number: what
+ * begins later has a greater one, and what begins again keeps its own.  0: there is none. */
+uint64_t eval_transaction_number(uint64_t *outermost) __attribute__((weak));
+/* The number of the transaction that the caller is in, or 0, which has a file loaded in it
+ * from now on: it tells how it has ended (cetta_library_settle_files). */
+uint64_t eval_transaction_loads(void) __attribute__((weak));
+/* Whether the caller is in the transaction with this NUMBER, or in one inside it. */
+bool eval_transaction_around(uint64_t number) __attribute__((weak));
+/* LET_GO is called after all of those, once the transaction that the caller is in has failed
+ * or the outermost one around it is over, however often that had to start again; if
+ * OUTERMOST, only then. */
+bool eval_once_over(CettaOutsideLetGo *let_go, void *context,
+                    uint64_t subject, bool outermost) __attribute__((weak));
+/* Whether DEED has been put off here for SUBJECT; then SPACE, unless it is NULL, gets the
+ * space of the last one. */
+bool eval_put_off(EvalDeed *deed, const void *context, uint64_t subject,
+                  Space **space) __attribute__((weak));
+/* What SPACE is to the transaction that the caller is in: the copy that it
+ * has written, which is made now if it WRITES, or SPACE itself. */
+Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));
+/* Every space among ARGS is one whose rows are all its own: a transaction's that lies over
+ * another becomes a copy.  False: there was no memory for it. */
+bool eval_operand_spaces_fill(Atom **args, uint32_t nargs) __attribute__((weak));
+/* The space that ATOM names where a name is a value of its own, as in PeTTa. */
+Space *eval_named_space(const Atom *atom, bool writes) __attribute__((weak));
+/* The space that SPACE is a transaction's own copy of, or SPACE itself. */
+Space *eval_original_space(Space *space) __attribute__((weak));
+/* The rules that wait at SPACE, as a space that the caller may change; NULL where none
+ * ever has. */
+Space *eval_waiting_rules(Space *space) __attribute__((weak));
+/* The space that ATOM is or names, as an operation reads or writes it that is
+ * given ATOM; NULL: there is none. */
+static inline Space *eval_operand_space(const Atom *atom, bool writes) {
+    if (atom && atom->kind == ATOM_SYMBOL)
+        return eval_named_space ? eval_named_space(atom, writes) : NULL;
+    Space *space = atom && atom->kind == ATOM_GROUNDED &&
+        atom->ground.gkind == GV_SPACE ? atom->ground.ptr : NULL;
+    return space && eval_transaction_space ? eval_transaction_space(space, writes)
+                                           : space;
+}
 /* Resolve the captured transactional state view. This supplies neither an
  * owner lifetime nor permission to mutate the returned resource. */
 StateCell *eval_resolve_state_read(StateCell *cell) __attribute__((weak));
@@ -639,11 +771,23 @@ typedef struct {
     CettaReadPath *items;
     size_t len, cap;
 } CettaEvalAnswerPaths;
+/* The run of code that may only look.  It is stopped where it would do something, and
+ * that stays undone. */
+typedef struct {
+    _Atomic bool stopped;
+    CettaEvalCancellationScope cancellation;
+    CettaEvalEpisode episode;
+} CettaEvalOnlyLooks;
 typedef struct CettaEvalReadScope {
     bool (*observe)(void *context, SpaceReadToken read);
     void *context;
     struct CettaEvalReadScope *previous;
     bool incomplete;
+    /* The code has done something: it has changed a space or a state, made one,
+     * printed, or asked outside what may be otherwise the next time.  Or it
+     * has asked for a change of a space or a state, whether or not there was
+     * anything to change.  An observer of several questions clears both. */
+    bool acted, wrote;
     /* A symbolic location may have no backing Space yet. */
     bool (*location)(void *context, Atom *name, Atom *pattern, SpaceReadToken created);
     /* IMAGE was read, or this invocation replaced it by WRITTEN. */
@@ -668,7 +812,14 @@ typedef struct CettaEvalReadScope {
      * distinguishes a write to the observed state from a later write
      * following an intervening change by another evaluator. */
     bool (*written)(void *context, Space *space, uint64_t before);
+    /* CHANGE, of which the journal of SPACE says so, is a part of the mutation
+     * that WRITTEN hears of next. */
+    void (*stepped)(void *context, Space *space, const SpaceChange *change);
+    /* SPACE ends, in which there is still a point to read from. */
+    void (*ended)(void *context, const Space *space);
     const void *transaction;
+    /* The number of the first space that was made after it began, and its own among all. */
+    uint64_t next_space, number;
     /* The payload the observation began in, or NULL. One that began later
      * reads through views of its own, which are freed with it: here they
      * stand for what they were made of. */
@@ -689,10 +840,19 @@ typedef struct CettaEvalReadScope {
     /* The value set the answers are received in, and their paths; borrowed. */
     const ResultSet *destination;
     CettaEvalAnswerPaths *received;
+    /* Where this is given, the code may only look. */
+    CettaEvalOnlyLooks *looks;
 } CettaEvalReadScope;
 void eval_read_scope_enter(CettaEvalReadScope *scope);
 void eval_read_scope_leave(CettaEvalReadScope *scope);
 void eval_note_space_write(Space *space, uint64_t before) __attribute__((weak));
+void eval_note_space_change(Space *space, const SpaceChange *change) __attribute__((weak));
+void eval_note_space_end(const Space *space) __attribute__((weak));
+/* The code that runs has done something that no change of a space or a state
+ * tells. */
+void eval_note_act(void) __attribute__((weak));
+/* It is about to: false where it may only look, and then it must not. */
+bool eval_may_act(void) __attribute__((weak));
 /* Evaluate the stored code of an interaction request through the ordinary
  * complete-frontier host boundary. The caller owns its request and observer. */
 bool eval_interaction_values(Space *space, Arena *arena, Atom *expression,

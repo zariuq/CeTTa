@@ -7082,7 +7082,7 @@ static uint8_t prime_scope_shape_role(SymbolId sym, CettaExprIndex index,
  * storage cannot be prepared refuses the document without publishing it. */
 static PrimeScopeShapeRead prime_scope_shape_read(TermUniverse *u, AtomId id,
                                                  PrimeScopeShape *out) {
-    if (tu_kind(u, id) != ATOM_EXPR) return PRIME_SCOPE_SHAPE_DATA;
+    if (!u || tu_kind(u, id) != ATOM_EXPR) return PRIME_SCOPE_SHAPE_DATA;
     CettaExprLen n = tu_arity(u, id);
     if (n != 2u && n != 3u) return PRIME_SCOPE_SHAPE_DATA;
     AtomId head = tu_child(u, id, 0u);

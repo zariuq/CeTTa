@@ -61,6 +61,7 @@ static Atom *own(CettaLibraryContext *ctx,Arena *a,const char *kind,void *value,
   uint64_t id;
   if (!cetta_native_handle_alloc(ctx,kind,value,close,&id)) {close(value);return NULL;}
   if (!cetta_native_handle_set_storage(ctx,kind,id,storage)) {cetta_native_handle_close(ctx,kind,id);return NULL;}
+  if (kind==root_kind) (void)cetta_native_handle_set_turn(ctx,kind,id,NULL);
   Atom *out=cetta_native_handle_owned_atom(ctx,a,kind,id);
   if (!out) cetta_native_handle_close(ctx,kind,id);
   return out;

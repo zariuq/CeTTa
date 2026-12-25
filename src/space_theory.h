@@ -565,6 +565,8 @@ void space_head_authority_seals_free(struct SpaceHeadAuthoritySeals *seals);
  * A failed partial copy must be discarded with its destination. */
 bool space_head_authority_copy_snapshot(Space *dst, const Space *src);
 bool space_has_local_write_seals(const Space *space);
+/* Whether a head is sealed in SPACE itself that OTHER leaves open. */
+bool space_has_write_seals_beyond(const Space *space, const Space *other);
 bool space_prepare_write_seals(const Space *dst, const Space *src,
                                struct SpaceHeadClocks **prepared);
 
@@ -725,6 +727,11 @@ static inline SpaceRegionGuard space_region_guard_with_discovery(
     return guard;
 }
 
+/* A look asks for what GUARD stands for before it trusts it. */
+void space_region_guard_ask(const SpaceRegionGuard *guard,
+                            const Space *live_theory, const Space *live_data,
+                            const Space *live_discovery);
+
 /* Check whether `guard` remains valid at a later snapshot `(live_theory,
  * live_data, live_discovery)` for a caller observing `requested`. */
 static inline bool space_region_guard_valid(
@@ -735,9 +742,10 @@ static inline bool space_region_guard_valid(
         !space_observer_licenses(guard->proved_observer, requested)) {
         return false;
     }
+    if (__builtin_expect(cetta_look != NULL, 0))
+        space_region_guard_ask(guard, live_theory, live_data, live_discovery);
     if (guard->has_discovery &&
-        !space_read_token_matches_live_space(guard->discovery,
-                                             live_discovery)) {
+        !space_read_token_unmoved(guard->discovery, live_discovery)) {
         return false;
     }
     if (guard->footprint == SPACE_FOOTPRINT_HEAD_SCOPED) {
@@ -760,7 +768,7 @@ static inline bool space_region_guard_valid(
     if (guard->has_data_head) {
         if (space_theory_head_clock_current(live_data, &guard->data_head))
             return true;
-    } else if (space_read_token_matches_live_space(guard->data, live_data)) {
+    } else if (space_read_token_unmoved(guard->data, live_data)) {
         return true;
     }
     /* A positive witness survives append-only data growth when its source

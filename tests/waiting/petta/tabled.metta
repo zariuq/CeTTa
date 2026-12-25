@@ -1,0 +1,15 @@
+; A table has found its answers in its spaces: a rule that goes by such an answer rests until
+; one of them changes.
+!(import! &self (library lib_tabling))
+!(import! &self waiting)
+!(bind! &log (new-space))
+!(add-atom &log (old))
+(= (granted $x) (collapse (match &log (grant $x) yes)))
+!(tabled (granted $x))
+!(let $before (granted 7)
+   (let $_ (await (transform &log (, (read (old)) (let (yes) (granted 7))) (println! (a grant of 7 is here))))
+     (println! (before $before))))
+!(add-atom &log (other))
+!(println! still)
+!(add-atom &log (grant 7))
+!(println! done)

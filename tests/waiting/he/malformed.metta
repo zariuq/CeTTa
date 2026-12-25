@@ -1,0 +1,18 @@
+; What is no firing cannot wait, and is refused where it is written, not later.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(chain (metta (await 7) %Undefined% &self) $e (println! $e))
+!(chain (metta (await (transform &q (take a))) %Undefined% &self) $e (println! $e))
+!(chain (metta (whenever (choose)) %Undefined% &self) $e (println! $e))
+!(chain (metta (await (choose (transform &q (take a) 1) 7)) %Undefined% &self) $e (println! $e))
+!(chain (metta (await (else (transform &q (take a) 1) 2)) %Undefined% &self) $e (println! $e))
+!(chain (metta (choose (transform &q (take a) 1) 7) %Undefined% &self) $e (println! $e))
+!(chain (metta (else 7 8) %Undefined% &self) $e (println! $e))
+!(chain (metta (await (transform &q (take) 1)) %Undefined% &self) $e (println! $e))
+!(chain (metta (await (transform 7 (take a) 1)) %Undefined% &self) $e (println! $e))
+!(chain (metta (waiting 7) %Undefined% &self) $e (println! $e))
+; nor does a name that no space has
+!(chain (metta (await (transform &nowhere (take a) 1)) %Undefined% &self) $e (println! $e))
+!(add-atom &q a)
+!(let* (($left (collapse (get-atoms &q))) ($rules (collapse (get-atoms (waiting &q)))) ($n (size-atom $rules)))
+   (println! (left $left rules $n)))

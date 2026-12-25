@@ -59,7 +59,8 @@
 !(writes-in-an-argument (collapse (transform &rules (let $v (superpose ((last-of (let $_ (add-atom &box (item 1)) 1) (get-state clock)) (let $_ (tick) (empty))))) (done $v))) (collapse (get-atoms &box)))
 
 ; Evaluation reads the equations and declarations of its space. A fact that
-; another path notes there changes neither.
+; another path notes there changes neither. A premise that has done something
+; ran by the program of its time.
 (= (note $x) (let $_ (add-atom &self (noted $x)) $x))
 !(start () ())
 !(facts (collapse (transform &rules (let $v (note (superpose (1 2 3)))) (done $v))))

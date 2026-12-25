@@ -1,0 +1,20 @@
+; Many atoms can leave a space at once, when a stack or a queue is cut short. The
+; rule that waits until none is left hears of it.
+!(import! &self waiting)
+!(bind! &out (new-space))
+!(bind! &plates (new-space stack))
+!(bind! &callers (new-space queue))
+(= (show $label) (let $made (collapse (match &out $x $x)) (println! ($label $made))))
+
+!(add-atom &plates (plate 1))
+!(add-atom &plates (plate 2))
+!(add-atom &callers (caller 1))
+!(add-atom &callers (caller 2))
+!(await (transform &plates (absent (plate $n)) (add-atom &out all-washed)))
+!(await (transform &callers (absent (caller $n)) (add-atom &out all-served)))
+!(show before)
+!(let $_ (space-truncate &plates 1) (show one-is-left))
+!(let $_ (space-truncate &plates 0) ())
+!(show no-plate)
+!(let $_ (space-truncate &callers 0) ())
+!(show no-caller)

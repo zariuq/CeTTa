@@ -60,7 +60,8 @@ class Fixture:
             arguments += ["--shared-socket", self.shared_socket,
                           "--shared-group", grp.getgrgid(os.getgid()).gr_name]
         for name, value in self.options.items():
-            arguments += ["--" + name.replace("_", "-"), str(value)]
+            for each in value if isinstance(value, tuple) else (value,):
+                arguments += ["--" + name.replace("_", "-"), str(each)]
         self.process = subprocess.Popen(arguments, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=self.log)
         until = time.monotonic() + 20
         while time.monotonic() < until:
@@ -185,6 +186,55 @@ class ServiceTests(unittest.TestCase):
         space = self.client.open("ordered", "native-ordered")
         space.remove(E("row", 1))
         self.assertEqual(space.match(E("row", Var(0)), Var(0)), [2, 4, 5])
+
+    def test_a_named_native_space_can_keep_insertion_order(self):
+        row = E("row", Var(0))
+        def rows(space):
+            return space.match(row, Var(0))
+        def reopened(crash=False, **options):
+            self.client.close()
+            self.fixture.stop(crash)
+            self.fixture.options = options
+            self.fixture.start()
+            self.client = Client(self.fixture.socket)
+            self.addCleanup(self.client.close)
+            return self.client.open("mail", "native")
+        space = self.client.open("mail", "native")
+        other, second = self.client.open("other", "native"), self.client.open("second", "native")
+        for n in range(6):
+            space.batch(E("add", E("row", n)), E("add", E("body", n, "text")))
+            second.add(E("row", n))
+        space.remove(E("row", 0))
+        self.assertEqual(sorted(rows(space)), [1, 2, 3, 4, 5])
+        # The spaces are named when the service starts. Their journal is replayed
+        # in order, their clients open them as before and are told of the order.
+        space = reopened(keep_order=("mail", "second"))
+        self.assertEqual(rows(space), [1, 2, 3, 4, 5])
+        second = self.client.open("second", "native")
+        second.remove(E("row", 0))
+        self.assertEqual(rows(second), [1, 2, 3, 4, 5])
+        self.assertEqual(second.describe()[4], S("native-ordered"))
+        self.assertEqual(space.describe()[4:6], (S("native-ordered"), S("bag")))
+        self.assertEqual(self.client.open("mail", "native-ordered").id, space.id)
+        self.assertEqual(self.client.open("other", "native").describe()[4], S("native"))
+        self.denied("backend-mismatch", self.client.open, "other", "native-ordered")
+        self.denied("backend-mismatch", self.client.open, "mail", "pathmap")
+        since = self.client.call("project-since", space.uuid, space.id, 100, 30000, S("none"), S("row"), S("none"))
+        self.assertEqual(since[3][4], S("native-ordered"))
+        space.remove(E("row", 2))
+        space.add(E("row", 6))
+        self.assertEqual(rows(space), [1, 3, 4, 5, 6])
+        space = reopened(crash=True, keep_order="mail")
+        self.assertEqual(rows(space), [1, 3, 4, 5, 6])
+        self.client.call("compact", space.uuid)
+        space.remove(E("row", 1))
+        space = reopened(crash=True, keep_order="mail")
+        self.assertEqual(rows(space), [3, 4, 5, 6])
+        # Nothing the option did is needed later: without it the space is the
+        # unordered one its clients created, with the same contents.
+        space = reopened()
+        self.assertEqual(space.describe()[4], S("native"))
+        self.assertEqual(sorted(rows(space)), [3, 4, 5, 6])
 
     def test_scoped_independent_channels_do_not_conflict(self):
         space = self.client.open("channels", "native-ordered")
@@ -2271,6 +2321,65 @@ class PrincipalTests(unittest.TestCase):
         for message_id in ("!c", '"@'):
             self.assertEqual(post(letter(message_id, "receiver", "writer", "hi")), S("appended"))
             self.assertEqual(post(letter(message_id, "receiver", "writer", "hi")), S("duplicate"))
+
+    def test_a_variable_of_a_shape_stands_for_a_plain_value(self):
+        owner = self.connect()
+        mail, pairs = owner.open("mail"), owner.open("pairs")
+        owner.call("grant", mail.uuid, mail.id, E("account", MEMBER), E("rights", S("append")), SHAPE, UNIQUE)
+        owner.call("grant", pairs.uuid, pairs.id, E("account", MEMBER), E("rights", S("append")),
+                   E("bundle", E("fact", E("pair", Var(0), Var(1)))), S("none"))
+        member = self.as_member()
+
+        def post(space, *facts):
+            return member.call("append", space.uuid, space.id, E("bundle", *facts))
+
+        call = E("println!", "run")
+        for parts in ((call, "receiver", "writer", "text"), ("m1", call, "writer", "text"),
+                      ("m1", "receiver", call, "text"), ("m1", "receiver", "writer", call),
+                      ("m1", "receiver", "writer", ())):
+            self.denied("shape-mismatch", post, mail, *letter(*parts))
+        for ident, text in (("m1", "(println! run)"), ("m2", 7), ("m3", S("println!"))):
+            self.assertEqual(post(mail, *letter(ident, "receiver", "writer", text)), S("appended"))
+        # What the shape itself spells out may be an expression.
+        self.assertEqual(post(pairs, E("fact", E("pair", 1, "two"))), S("appended"))
+        self.denied("shape-mismatch", post, pairs, E("fact", E("pair", 1, call)))
+        self.denied("shape-mismatch", post, pairs, E("fact", call))
+
+    @unittest.skipUnless(CETTA, "provide cetta for the MeTTa mailbox client")
+    def test_a_letter_is_data_to_its_reader(self):
+        """The owner's programs may write expressions. Taking and acknowledging
+        such a letter runs none, and leaves its parts as they were written."""
+        owner = self.connect()
+        call = E("println!", "run")
+        parts = {"text": ("m", "writer", call), "sender": ("m", call, "text"), "ident": (call, "writer", "text")}
+        for lang in ("petta", "he", "prime"):
+            for part, (ident, sender, body) in parts.items():
+                with self.subTest(lang=lang, part=part):
+                    name = f"{lang}-{part}"
+                    mail = owner.open(name)
+                    mail.batch(E("add", E("MailboxMessage", 1, ident, "reader", "", sender, body)),
+                               E("add", E("MailboxPending", 1, "reader", "", sender, ident)))
+                    box = f'"{self.fixture.socket}" "{name}" "reader"'
+                    path = self.fixture.root / "reader.metta"
+                    path.write_text(f"""!(import! &self mailbox)
+                        !(mailbox:next {box})
+                        !(case (mailbox:next {box})
+                           (((mailbox:delivery $id $sender $body)
+                             ((mailbox:delivery $id $sender $body) (mailbox:ack {box} $id)))))
+                        !(mailbox:next {box})
+                        """)
+                    process = subprocess.run([CETTA, "--lang", lang, "--quiet", str(path)], cwd=ROOT,
+                                             text=True, capture_output=True, timeout=60)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    lines = [line.strip('"') for line in process.stdout.splitlines()]
+                    self.assertNotIn("run", lines)
+                    self.assertEqual(sum("mailbox:delivery" in line and '(println! "run")' in line
+                                         for line in lines), 2, process.stdout)
+                    self.assertIn("settled", process.stdout)
+                    self.assertIn("mailbox:idle", lines[-1])
+                    self.assertEqual(owner.open(name).match(
+                        E("MailboxSettled", 1, Var(0), "reader", 0, Var(1)), E("settled", Var(0), Var(1))),
+                        [E("settled", ident, ident)])
 
     @unittest.skipUnless(CETTA, "provide cetta for the MeTTa mailbox client")
     def test_mailbox_post_from_another_account_reaches_the_owner(self):

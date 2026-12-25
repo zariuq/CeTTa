@@ -299,7 +299,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
                                            work->fuel,
                                            g_prime_need_rule_use_observed))
             return false;
-        CETTA_SCOPED_SPACE_OBSERVE(work_admission, space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(work_admission, space);
         if (!he_shared_execution_admit(space, scratch, source, false,
                                        &work->he_plan))
             return false;
@@ -753,7 +753,7 @@ static bool eval_work_rearm_native_authority(EvalWork *work) {
     arena_init_detached(&scratch);
     bool current;
     {
-        CETTA_SCOPED_SPACE_OBSERVE(work_native_readmission, work->space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(work_native_readmission, work->space);
         current = he_native_contracts_rearm(work->space, &scratch,
                                             work->he_plan.native_contracts);
     }
@@ -822,12 +822,15 @@ static void eval_work_take_general(EvalWork *work, Arena *a, uint64_t limit,
     if (!eval_work_rearm_native_authority(work))
         return;
     EvalWorkScope saved = eval_work_enter(work);
+    PettaEvalMachineScope scope;
+    petta_eval_machine_scope_enter(&scope, work->context);
     ArenaMark mark = arena_mark(&work->answers);
     if (work->hub_ready)
         eval_work_take_frontier(work, a, limit, out, out_len, out_cap);
     else
         eval_work_take_depth_first(work, a, limit, out, out_len, out_cap);
     arena_reset(&work->answers, mark);
+    petta_eval_machine_scope_leave(&scope);
     eval_work_leave(&saved);
 }
 
@@ -1326,6 +1329,7 @@ static Atom *eval_work_allocate(Space *space, Arena *a, Atom *source, int fuel,
         cetta_native_handle_close(g_library_context, eval_work_kind, work_id);
         return NULL;
     }
+    eval_note_act();
     return handle;
 }
 
@@ -1618,6 +1622,8 @@ static void eval_work_call(Space *s, Arena *a, Atom *atom, SymbolId head,
                 atom_symbol(a, "WorkEpochCapacity")), &empty);
             return;
         }
+        if (!eval_may_act())
+            return;
         work->epoch++;
     }
     if (head == g_builtin_syms.work_route) {

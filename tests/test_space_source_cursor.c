@@ -28,6 +28,9 @@ typedef struct {
     size_t waits, polls;
     const PettaMachine *measured_machine;
     size_t peak_machine_bytes;
+    /* A pause can be waited for; how often it was. */
+    bool waitable;
+    size_t waited;
 } Source;
 
 typedef struct {
@@ -193,9 +196,20 @@ static void source_storage(const void *raw, CettaStorageCensus *census) {
     cetta_storage_object(census,cursor->key.data,cursor->key.size ? cursor->key.size : 1,CETTA_STORAGE_BLOCK);
     arena_storage_census(&cursor->row,census);
 }
+static void source_wait(void *raw) {
+    Source *owner = raw;
+    owner->waited++;
+}
+static bool source_pending_wait(const void *raw, SpaceSourceWait *out) {
+    const SourceCursor *cursor = raw;
+    if (!cursor->owner->waitable) return false;
+    *out = (SpaceSourceWait){.context = cursor->owner, .wait = source_wait};
+    return true;
+}
 static const SpaceSourceCursorOps source_ops = {
     .clone=source_clone, .select=source_select, .next=source_next,
-    .atom=source_atom, .identity=source_identity, .free=source_free, .storage=source_storage,
+    .atom=source_atom, .identity=source_identity, .pending_wait=source_pending_wait,
+    .free=source_free, .storage=source_storage,
 };
 static void source_owner_storage(const Space *space, CettaStorageCensus *census) {
     /* Source is fixture-owned on the stack. Its snapshot descriptor is
@@ -329,35 +343,43 @@ static void paused_source(Space *source,Source *input,Arena *arena,const PettaMa
     CettaTransformHost tf={.context=source,.resolve_space=tf_source,.remove_atom=tf_unused_edit,
         .add_atom=tf_unused_edit,.evaluate=tf_unused_eval};Atom *result=NULL;
     Atom *absent=parse(arena,"(tf:fire &self ((absent (missing $x))) witness)");
-    input->waits=1;size_t polls=input->polls,opened=input->opened;
-    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && input->waits==1 && !input->live && input->polls==polls && input->opened==opened);
-    input->waits=0;
+    /* A transform reads a source to its end: a pause it can wait for it
+     * waits for, and one it cannot, or a failure, leaves it undecided. */
+    size_t opened=input->opened;
+    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_FIRED && result && !input->live && input->opened>opened);
+    input->waitable=true;input->waits=3;input->waited=0;
+    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_FIRED && result && !input->live);
+    assert(!input->waits && input->waited==3);
+    input->waitable=false;input->waits=1;
+    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live && !input->waits && input->waited==3);
     input->fail_open=true;
-    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live && input->polls==polls && input->opened==opened);
-    input->fail_open=false;
-    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live && input->polls==polls && input->opened==opened);
-    /* Read-only Transform dispatch must also let the resumable source
-     * consumer handle the query, even for an apparently empty answer. */
+    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live);
+    input->fail_open=false;input->fail_next=true;
+    assert(cetta_transform_fire(source,arena,absent,&tf,&result)==CETTA_TRANSFORM_DECLINED && !input->live);
+    input->fail_next=false;
     Atom *ref = parse(arena, "&self");
     Atom *pattern = parse(arena, "(p 1 $y)");
     Atom *answer = parse(arena, "witness");
-    input->waits = 1;
+    input->waitable = true;
     for (int mode = CETTA_STEP_READS_ORDERED; mode <= CETTA_STEP_READS_ENGINE; ++mode) {
         uint64_t count = 0u;
-        assert(cetta_transform_reads(&tf, arena, ref, pattern, answer, (CettaStepReads)mode,
-                false, &result, &count) == CETTA_TRANSFORM_DECLINED);
-        assert(!result && !count && input->waits == 1 && !input->live &&
-               input->polls == polls && input->opened == opened);
+        input->waits = 2;
+        CettaTransformOutcome read = cetta_transform_reads(&tf, arena, ref, pattern, answer,
+            (CettaStepReads)mode, false, &result, &count);
+        /* The engine's own index holds no source's rows. */
+        bool reads = mode != CETTA_STEP_READS_ENGINE;
+        assert(read == (reads ? CETTA_TRANSFORM_FIRED : CETTA_TRANSFORM_DECLINED));
+        assert(count == (reads ? 4u : 0u) && input->waits == (reads ? 0u : 2u));
+        assert(!input->live);
     }
+    input->waits = 0;
     DeferredSource deferred = {.space = source};
     tf.context = &deferred;
     tf.resolve_space = tf_deferred_source;
-    assert(cetta_transform_fire(source, arena, absent, &tf, &result) ==
-           CETTA_TRANSFORM_DECLINED);
-    assert(deferred.lookups > 1 && !result && input->waits == 1 && !input->live &&
-           input->polls == polls && input->opened == opened);
-    input->waits = 0;
-    puts("PASS: source polls yield, resume, clone and suspend match/pat; synchronous transforms hand off before polling");
+    assert(cetta_transform_fire(source, arena, absent, &tf, &result) == CETTA_TRANSFORM_FIRED);
+    assert(deferred.lookups > 1 && result && !input->live);
+    input->waitable = false;
+    puts("PASS: source polls yield, resume, clone and suspend match/pat; a transform waits for its source and reads it to the end");
 }
 
 static void need_product_sharing(Space *source) {

@@ -2,6 +2,7 @@
 #define CETTA_NATIVE_HANDLE_H
 
 #include "atom.h"
+#include "shared_transition.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -43,6 +44,18 @@ bool cetta_native_handle_set_storage(struct CettaLibraryContext *ctx, const char
 bool cetta_native_handle_alloc_sized(struct CettaLibraryContext *ctx, const char *kind,
     void *resource, CettaNativeHandleFreeFn free_resource, size_t payload_bytes,
     uint64_t *id_out);
+/* Beside other branches an operation on a handle keeps its resource until the
+ * operation ends, also when another branch closes the handle, and has its
+ * turn at it (shared_transition.h): one operation at a time.  Handles that
+ * stand for one thing share its TURN.  A resource that never changes, or that
+ * orders the operations on it itself, needs none (NULL). */
+bool cetta_native_handle_set_turn(struct CettaLibraryContext *ctx,
+                                  const char *kind, uint64_t id,
+                                  CettaTurn *turn);
+/* The turns of the handles among an operation's arguments, all of them before
+ * it looks at any. */
+void cetta_native_handle_arguments_take(struct CettaLibraryContext *ctx,
+                                        Atom **args, uint32_t nargs);
 void *cetta_native_handle_get(struct CettaLibraryContext *ctx, const char *kind,
                               uint64_t id);
 /* Resolve only a holder belonging to this exact live registry owner. Equal
@@ -59,6 +72,13 @@ bool cetta_native_handle_read_owned(struct CettaLibraryContext *ctx, Atom *value
                                     void *context);
 bool cetta_native_handle_close(struct CettaLibraryContext *ctx, const char *kind,
                                uint64_t id);
+/* Whether ATOM is a handle; *MADE_BY: the number of the step that made what it
+ * stands for (CettaMaker), 0 where none did or it stands for nothing. */
+bool cetta_native_handle_made_by(struct CettaLibraryContext *ctx, Atom *atom,
+                                 uint64_t *made_by);
+/* Close whatever carries that number. */
+void cetta_native_handle_close_made_by(struct CettaLibraryContext *ctx,
+                                       uint64_t made_by);
 /* Counts committed live resources, independently of retained stale holders. */
 size_t cetta_native_handle_count(const struct CettaLibraryContext *ctx);
 CettaNativeHandleStats cetta_native_handle_stats(const struct CettaLibraryContext *ctx);

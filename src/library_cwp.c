@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "shared_transition.h"
 #include "library_cwp.h"
 #include "symbol.h"
 #include <errno.h>
@@ -48,7 +49,7 @@ static bool ready(int fd, short events, uint64_t deadline) {
         uint64_t now = now_ms();
         if (now >= deadline) return false;
         struct pollfd p = {fd, events, 0};
-        int n = poll(&p, 1, (int)(deadline - now));
+        int n = cetta_outside_poll(&p, 1, (int)(deadline - now));
         if (n > 0) return true;
         if (n < 0 && errno != EINTR) return false;
     }

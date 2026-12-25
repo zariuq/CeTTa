@@ -229,6 +229,25 @@ typedef enum {
 ParserBareDollarMode parser_set_bare_dollar_mode(ParserBareDollarMode mode);
 ParserBareDollarMode parser_bare_dollar_mode(void);
 
+/* How a thread reads text: the installed document reader, which several
+ * threads may use at once, and every syntax option above.  A worker that runs
+ * a part of a program reads as the thread that started it does. */
+typedef struct {
+    ParserDocumentIdsBackend document;
+    const CettaRawSourceReader *raw_source;
+    ParserBareDollarMode bare_dollar;
+    uint8_t he_numbers;
+    bool document_active;
+    bool rational_literals;
+    bool runtime_data_symbols;
+    bool universal_names;
+    bool lists;
+    bool namespace_sugar;
+    bool petta_scalars;
+} ParserSettings;
+ParserSettings parser_settings_current(void);
+void parser_settings_install(const ParserSettings *settings);
+
 typedef enum {
     PARSER_SYNTAX_QUOTE,
     PARSER_SYNTAX_UNQUOTE,

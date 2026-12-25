@@ -134,7 +134,15 @@ AnswerPlaces.module:
     Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
     Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. T)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  (Lam (fun. (#1 #0))) : T
         with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
-  Members: not installed: no formed reading for Go
+  Members: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Coll.Vec T), (Pi Name. (Coll.HashBag T))] |- (Lam (fun. (Bag (#1 #0)))) : T  ~>  Ok : T
+        with [y, xs] when new $$slot0. [each xs c. $c ~> $y]
+    Go: parameters [(Coll.Vec Name), (Pi Name. (Coll.HashBag T))] |- (Lam (fun. (Bag (#1 #0)))) : T  ~>  Ok : T
+        with [y, xs] when new $$slot0. [each xs c. $c ~> $y]
   MembersRight: installed
     AB: parameters [] |- A : T  ~>  B : T
     Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
@@ -144,7 +152,13 @@ AnswerPlaces.module:
         with [y, xs] when new $$slot0. [each xs c. $c ~> $y]
     Go: parameters [Name, (Pi Name. (Coll.HashBag T))] |- (Lam (fun. (Bag (#1 #0)))) : T  ~>  #1 : Name
         with [y, xs] when new $$slot0. [each xs c. $c ~> $y]
-  MembersOwn: not installed: no formed reading for Go
+  MembersOwn: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. (Coll.HashBag T)), (Coll.Vec (Pi Name. T))] |- (Lam (fun. (Bag (#2 #0)))) : T  ~>  Ok : T
+        with [xs, p] when new $$slot0. [each xs c. $c ~> (Lam (\w0. (@ $p w0)))]
   TwoPlaces: installed
     AB: parameters [] |- A : T  ~>  B : T
     Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
@@ -189,7 +203,9 @@ BareSides.module:
         with [c, x] when ok($c)
     Go: parameters [T, S] |- #0  =  #0 : S
         with [c, x] when ok($c)
-  LawTwoAsk: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  LawTwoAsk: installed
+    Go: parameters [T, T] |- #1  =  #0 : T
+        with [x, y] when ok($x)
   LawStep: installed
     Go: parameters [T, T] |- #1  =  #1 : T
         with [x, z] when $x ~> $z
@@ -1505,73 +1521,122 @@ TestedNames.module:
   Words: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
-  Tested: not installed: undetermined variable m in Go
+  Tested: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec Name)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, m] when each xs x. $$nnT#1 # (Pair $x (Var $m))
   TestedDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
         with [m, xs] when each xs x. $$nnT#1 # (Pair $x (Var $m))
-  Twice: not installed: undetermined variable y in Go
+  Twice: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec T), (Coll.Vec Name)] |- (Bag #2) : T  ~>  Ok : T
+        with [xs, y, m] when each xs x. $$nnT#1 # (Pair (Pair $x $y) (Pair (Var $m) $y))
   TwiceDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [(Coll.Vec T), (Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
         with [y, m, xs] when each xs x. $$nnT#1 # (Pair (Pair $x $y) (Pair (Var $m) $y))
-  Rest: not installed: undetermined variable ys in Go
+  Rest: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec (Coll.HashBag T))] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, ys] when each xs x. $$nnT#1 # (Bag {$x, ...ys})
   RestDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [(Coll.Vec (Coll.HashBag T)), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
         with [ys, xs] when each xs x. $$nnT#1 # (Bag {$x, ...ys})
-  Below: not installed: undetermined variable y in Go
+  Below: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec T)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, y] when each xs x. $$nnT#1 # (Lam (\z0. (Pair $x $y)))
   BelowDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
         with [y, xs] when each xs x. $$nnT#1 # (Lam (\z0. (Pair $x $y)))
-  Empty: not installed: undetermined variable v in Go
+  Empty: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec Void)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, v] when each xs x. $$nnT#1 # (Pair $x (Of $v))
   EmptyDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
         with [v, xs] when each xs x. $$nnT#1 # (Pair $x (Of $v))
-  Alone: not installed: undetermined variable m in Go
+  Alone: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T, Name] |- ((Pair #1) A) : T  ~>  Ok : T
+        with [x, m] when $$nnT#1 # (Pair $x (Var $m))
   AloneDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [Name, T] |- ((Pair #0) A) : T  ~>  Ok : T
         with [m, x] when $$nnT#1 # (Pair $x (Var $m))
-  AloneTwice: not installed: undetermined variable m in Go
+  AloneTwice: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T, Name] |- ((Pair #1) A) : T  ~>  Ok : T
+        with [x, m] when $$nnT#1 # (Pair $x (Var $m)) and $$nkT#1 # (Var $m)
   AloneTwiceDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [Name, T] |- ((Pair #0) A) : T  ~>  Ok : T
         with [m, x] when $$nnT#1 # (Pair $x (Var $m)) and $$nkT#1 # (Var $m)
-  Left: not installed: unresolved dependent movement or inference
+  Left: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T] |- #0 : T  ~>  Zero : U
+        with [x] when $$nnT#1 # (Make $x)
   LeftDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [T] |- #0 : T  ~>  Zero : U
         with [x] when $$nnT#1 # (Make $x)
-  Right: not installed: unresolved dependent movement or inference
+  Right: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T] |- Zero : U  ~>  #0 : T
+        with [x] when $$nnT#1 # (Make $x)
   RightDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [T] |- Zero : U  ~>  #0 : T
         with [x] when $$nnT#1 # (Make $x)
-  Other: not installed: undetermined variable y in Go
+  Other: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [U, T] |- #1 : U  ~>  Zero : U
+        with [x, y] when $$nnT#1 # (Make $y)
   OtherDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [U, T] |- #1 : U  ~>  Zero : U
         with [x, y] when $$nnT#1 # (Make $y)
-  Both: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  Both: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T, T] |- #1 : T  ~>  #0 : T
+        with [x, y] when $$nnT#1 # (Make $x)
   BothDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
     Go: parameters [T, T] |- #1 : T  ~>  #0 : T
         with [x, y] when $$nnT#1 # (Make $x)
-  Known: not installed: Eq: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  Known: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    OkA: parameters [] |- judgment 0
+    Eq: parameters [T, T] |- #1  =  #0 : T
+        with [x, y] when ok($x)
   KnownDeclared: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
@@ -1589,8 +1654,16 @@ TestedNames.module:
         with [y, xs] when each xs x. $x ~> $y
     Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
         with [y, xs] when each xs x. $x ~> $y
-  Without: not installed: no formed reading for Go
-  WithoutDeclared: not installed: no formed reading for Go
+  Without: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec T)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, p] when each xs c. $c ~> (Lam (\x0. $p))
+  WithoutDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
+        with [p, xs] when each xs c. $c ~> (Lam (\x0. $p))
   WithoutBesideOwn: installed
     AB: parameters [] |- A : T  ~>  B : T
     Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
@@ -1764,11 +1837,15 @@ TestedValues.module:
   OneTest: installed
     Go: parameters [(Coll.Vec Void), (Coll.HashBag Term)] |- (Bag #0) : Term  ~>  Ok : Term
         with [v, xs] when each xs c. $$nnName#1 # (Pair $c (Of $v))
-  OneTestFree: not installed: undetermined variable v in Go
+  OneTestFree: installed
+    Go: parameters [(Coll.HashBag Term), (Coll.Vec Void)] |- (Bag #1) : Term  ~>  Ok : Term
+        with [xs, v] when each xs c. $$nnName#1 # (Pair $c (Of $v))
   TwoTests: installed
     Go: parameters [Void, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
         with [v, xs, ys] when each xs c. $$nnName#1 # (Pair $c (Of $v)) and each ys d. $$nkName#1 # (Pair $d (Of $v))
-  TwoTestsFree: not installed: undetermined variable v in Go
+  TwoTestsFree: installed
+    Go: parameters [(Coll.HashBag Term), (Coll.HashBag Term), Void] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [xs, ys, v] when each xs c. $$nnName#1 # (Pair $c (Of $v)) and each ys d. $$nkName#1 # (Pair $d (Of $v))
   TwoTestsKnown: installed
     Go: parameters [Term, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
         with [v, xs, ys] when each xs c. $$nnName#1 # (Pair $c $v) and each ys d. $$nkName#1 # (Pair $d $v)
@@ -2092,3 +2169,33 @@ AbsentBelow.module:
   ApartTurned: installed
     Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
         with [k, l, xs, ys] when each ys c. l # $c and each xs c. k # $c
+RestsOfScopes.module:
+  Words: installed
+  Extrude: installed
+    Go: parameters [Proc, (Pi Name. (Coll.HashBag Proc))] |- (New (fun. (Par (((CollCons.HashBag Proc) #2) (#1 #0))))) : Proc  ~>  (Par (((CollCons.HashBag Proc) #1) (((CollCons.HashBag Proc) (New (fun. (Par (#1 #0))))) (CollNil.HashBag Proc)))) : Proc
+  TwoNames: installed
+    Go: parameters [Proc, (Pi Name. (Pi Name. (Coll.HashBag Proc)))] |- (New (fun. (New (fun. (Par (((CollCons.HashBag Proc) #3) ((#2 #0) #1))))))) : Proc  ~>  (Par (((CollCons.HashBag Proc) #1) (((CollCons.HashBag Proc) (New (fun. (New (fun. (Par ((#2 #0) #1))))))) (CollNil.HashBag Proc)))) : Proc
+  Unused: installed
+    Go: parameters [(Coll.HashBag Proc)] |- (New (fun. (Par #1))) : Proc  ~>  (Par #0) : Proc
+  UnusedInner: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Proc))] |- (New (fun. (New (fun. (Par (#2 #1)))))) : Proc  ~>  (New (fun. (Par (#1 #0)))) : Proc
+  Turned: installed
+    Go: parameters [(Pi Name. (Pi Name. (Coll.HashBag Proc)))] |- (New (fun. (New (fun. (Par ((#2 #0) #1)))))) : Proc  ~>  (New (fun. (New (fun. (Par ((#2 #1) #0)))))) : Proc
+  Comm: installed
+    Go: parameters [(Pi Name. Name), (Pi Name. (Pi Name. Proc)), (Pi Name. (Coll.HashBag Proc))] |- (New (fun. (Par (((CollCons.HashBag Proc) ((Send #0) (#3 #0))) (((CollCons.HashBag Proc) ((Recv #0) (fun. ((#3 #0) #1)))) (#1 #0)))))) : Proc  ~>  (New (fun. (Par (((CollCons.HashBag Proc) ((#2 (#3 #0)) #0)) (#1 #0))))) : Proc
+  Fill: installed
+    Go: parameters [Name, (Pi Name. (Coll.HashBag Proc))] |- ((Open #1) (fun. (Par (((CollCons.HashBag Proc) (Use #0)) (#1 #0))))) : Proc  ~>  (Par (#0 #1)) : Proc
+  Enter: installed
+    Go: parameters [Name, Name, Proc, (Coll.HashBag Proc), (Coll.HashBag Proc), (Coll.HashBag Proc)] |- (Par (((CollCons.HashBag Proc) ((Amb #5) (Par (((CollCons.HashBag Proc) ((In #4) #3)) #2)))) (((CollCons.HashBag Proc) ((Amb #4) (Par #1))) #0))) : Proc  ~>  (Par (((CollCons.HashBag Proc) ((Amb #4) (Par (((CollCons.HashBag Proc) ((Amb #5) (Par (((CollCons.HashBag Proc) #3) #2)))) #1)))) #0)) : Proc
+  EnterBelow: installed
+    Go: parameters [(Pi Name. Name), (Pi Name. Proc), (Pi Name. (Coll.HashBag Proc)), (Pi Name. (Coll.HashBag Proc)), (Pi Name. (Coll.HashBag Proc))] |- (New (fun. (Par (((CollCons.HashBag Proc) ((Amb #0) (Par (((CollCons.HashBag Proc) ((In (#5 #0)) (#4 #0))) (#3 #0))))) (((CollCons.HashBag Proc) ((Amb (#5 #0)) (Par (#2 #0)))) (#1 #0)))))) : Proc  ~>  (New (fun. (Par (((CollCons.HashBag Proc) ((Amb (#5 #0)) (Par (((CollCons.HashBag Proc) ((Amb #0) (Par (((CollCons.HashBag Proc) (#4 #0)) (#3 #0))))) (#2 #0))))) (#1 #0))))) : Proc
+  Function: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.illSorted
+  "rest"
+  (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.arrow
+    (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.base "Name")
+    (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.collection
+      (Mettapedia.OSLF.MeTTaIL.Syntax.CollType.hashBag)
+      (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.base "Proc")))
+  (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.collection
+    (Mettapedia.OSLF.MeTTaIL.Syntax.CollType.hashBag)
+    (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.base "Proc"))

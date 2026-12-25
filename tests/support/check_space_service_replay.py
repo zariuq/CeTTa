@@ -3,14 +3,15 @@
 
 check_space_service_replay.py SPACE_SERVICE
 
-A store gains N rows, then loses every other one, each removal its own
-journal record; the service is restarted, opens the store and stops. Its
+A store, unordered or keeping its order, gains N rows, then loses every other
+one, each removal its own journal record; the service is restarted, opens the store and stops. Its
 processor time for that run is the cost: unlike the time until it accepts,
 it does not grow while the machine is loaded or swapping. Symbols decoded
 from the journal are new to the service, as a real store's are, so with
 managed symbols they stay spelled. Replaying four times the records must
 cost less than eight times as much: linear replay costs about four, and a
-replay that rebuilds the match index on every removal about sixteen.
+replay that rebuilds the match index or closes the gap on every removal
+about sixteen.
 """
 import atexit
 import importlib.util
@@ -83,12 +84,12 @@ def row(i):
     return E("replay-row", S("row-%d" % i), "text %d" % i)
 
 
-def replay_seconds(count):
+def replay_seconds(count, kind):
     with tempfile.TemporaryDirectory(prefix="cetta-replay-") as directory:
         socket, data = str(Path(directory) / "s.sock"), str(Path(directory) / "data")
         process, _ = start(socket, data)
         with Client(socket) as client:
-            space = client.open("replay", "native")
+            space = client.open("replay", kind)
             for first in range(0, count, 250):
                 space.batch(*(E("add", row(i)) for i in range(first, min(count, first + 250))))
             for i in range(0, count, 2):
@@ -97,7 +98,7 @@ def replay_seconds(count):
         before = children_cpu()
         process, _ = start(socket, data)
         with Client(socket) as client:
-            space = client.open("replay", "native")
+            space = client.open("replay", kind)
             space.describe()
             kept = space.count
         stop(process)
@@ -107,13 +108,14 @@ def replay_seconds(count):
     return seconds
 
 
-small = replay_seconds(SMALL)
-large = replay_seconds(LARGE)
-# Below a twentieth of a second the small run is mostly the service starting:
-# it is read as 0.05 s, so a fast large replay always passes.
-ratio = large / max(small, 0.05)
-print("replay: %d rows and %d removals %.3f s, %d rows and %d removals %.3f s of processor time, ratio %.1f (limit %.1f)"
-      % (SMALL, SMALL // 2, small, LARGE, LARGE // 2, large, ratio, LIMIT))
-if ratio > LIMIT:
-    raise SystemExit("FAIL: replay grows faster than its journal")
+for kind in ("native", "native-ordered"):
+    small = replay_seconds(SMALL, kind)
+    large = replay_seconds(LARGE, kind)
+    # Below a twentieth of a second the small run is mostly the service starting:
+    # it is read as 0.05 s, so a fast large replay always passes.
+    ratio = large / max(small, 0.05)
+    print("replay of a %s space: %d rows and %d removals %.3f s, %d rows and %d removals %.3f s of processor time, ratio %.1f (limit %.1f)"
+          % (kind, SMALL, SMALL // 2, small, LARGE, LARGE // 2, large, ratio, LIMIT))
+    if ratio > LIMIT:
+        raise SystemExit("FAIL: replay grows faster than its journal")
 print("PASS: space service replay")

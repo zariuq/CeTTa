@@ -12,7 +12,7 @@ true
 (closure-reaches (6 2))
 (running-binding-unreached (7 3))
 true
-(outer-unreached-in-transaction (8 7))
+(outer-unreached-in-transaction (8 4))
 (removed-unreached-after-commit (8 3))
 rows
 ((between-answers 1 (11 3)) (between-answers 2 (11 3)))

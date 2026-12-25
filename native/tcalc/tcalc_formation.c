@@ -847,6 +847,7 @@ typedef struct {
     TcTerm local, atom;
     TcTerm parameters, name;
     bool literal, schematic_name, closed;
+    bool found;         /* the name was found, so it is not absent */
     bool *reduces;
 } Absent;
 
@@ -1345,6 +1346,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 frame->covered = known == TC_DECIDED_ADMITTED;
             }
             if (absent.local && absent.local == frame->value) {
+                absent.found = true;
                 status = TC_DECIDED_DECLINED;
                 break;
             }
@@ -1500,6 +1502,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                             const char *name = tc_bytes(terms, tc_item(terms, frame->value, 1), &length);
                             const char *forbidden = tc_bytes(terms, absent.atom, &expected);
                             if (length == expected && !memcmp(name, forbidden, length)) {
+                                absent.found = true;
                                 status = TC_DECIDED_DECLINED;
                                 break;
                             }
@@ -1645,6 +1648,9 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     }
     tc_binder_free(substitute);
     if (stack != small) free(stack);
+    /* A sort with a variable is compared as it is written. A term that has not
+     * that sort can still have it at some value of the variable. */
+    if (status == TC_DECIDED_DECLINED && sort && !tc_ground(terms, sort) && !absent.found) return TC_DECIDED_INTERRUPTED;
     return status;
 }
 

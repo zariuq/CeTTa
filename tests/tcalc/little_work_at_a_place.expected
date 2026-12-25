@@ -1,0 +1,2 @@
+(witness (rewrite "All" (at) ((HashBag "U") ("mark" ("U") "a")) (premises (each-proof (step "U" ("id" ("U") "b") "b" (witness (rewrite "Return" (at) "b"))) (step "U" ("id" ("U") "c") "c" (witness (rewrite "Return" (at) "c")))))))
+(proof proved (work 239))

@@ -8,16 +8,17 @@ import sys
 import tempfile
 
 
-def run(binary, folder, mode):
+def run(binary, folder, mode, threads=1):
     fixture = Path(__file__).with_name("space_workspace_fixture.metta").resolve()
     source = folder / (mode.lower() + ".metta")
     source.write_text(
         f"!(import! &self {json.dumps(str(fixture))})\n"
         f"!(workspace-fixture:run ({mode} {json.dumps(str(folder / 'store'))}))\n"
     )
-    result = subprocess.run([str(binary), "--lang", "petta", str(source)], capture_output=True, text=True)
+    result = subprocess.run([str(binary), "--lang", "petta", "--num-threads", str(threads), str(source)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     marker = {"Write": "WORKSPACE_WRITE_OK", "Read": "WORKSPACE_REOPEN_OK",
+              "Transform": "WORKSPACE_TRANSFORM_OK",
               "Remove": "WORKSPACE_REMOVE_OK", "ReadAfter": "WORKSPACE_REMOVE_REOPEN_OK"}[mode]
     assert marker in result.stdout, result.stdout + result.stderr
     assert "SHOULD_NOT_EXECUTE" not in result.stdout, result.stdout
@@ -35,6 +36,8 @@ if __name__ == "__main__":
         (folder / "store").mkdir(mode=0o700)
         run(binary, folder, "Write")
         run(binary, folder, "Read")
+        for threads in (1, 2, 4):
+            run(binary, folder, "Transform", threads)
         samples = []
         if args.worker:
             sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -60,4 +63,4 @@ if __name__ == "__main__":
                                               "lifecycle_samples": samples}, indent=2) + "\n")
         if samples:
             print(json.dumps({"lifecycle_samples": samples}, indent=2))
-    print("PASS: ordinary MeTTa workspace edits, replay, view validation, closure and fresh-process reopen")
+    print("PASS: ordinary MeTTa workspace edits, transforms and transactions on 1, 2 and 4 threads, replay, view validation, closure and fresh-process reopen")

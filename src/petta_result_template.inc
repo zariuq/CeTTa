@@ -143,7 +143,7 @@ static bool petta_result_order_free(const Atom *a, unsigned depth, unsigned *roo
 static bool petta_result_observer_program(PettaMachineImpl *m) {
     unsigned room = 32768u;
     if (!petta_result_order_free(m->query, PETTA_TEMPLATE_DEPTH, &room)) return false;
-    CETTA_SCOPED_SPACE_OBSERVE(program, m->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(program, m->space);
     if (space_length64(m->space) > room) return false;
     SpaceEquationCursor cursor;
     if (!space_rule_cursor_init(m->space, SYMBOL_ID_NONE,

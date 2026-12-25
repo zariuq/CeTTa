@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include "langdef_pack.h"
 
 /* HE small-step rule table — the hand-authored, generator-shaped coarse
@@ -192,20 +193,22 @@ static const CettaLangdefRuleDef he_small_step_rules[] = {
     },
 };
 
-const CettaLangdefPack *cetta_langdef_pack_he_small_step(void) {
-    static CettaLangdefPack pack;
-    static bool initialized = false;
+static CettaLangdefPack g_he_small_step_pack;
 
-    if (!initialized) {
-        pack.language_id = "HE";
-        pack.profile_id = "extended";
-        pack.granularity = "small-step";
-        pack.schema_version = 2;
-        pack.rules = he_small_step_rules;
-        pack.rule_count =
-            (uint32_t)(sizeof he_small_step_rules / sizeof he_small_step_rules[0]);
-        cetta_langdef_pack_finalize(&pack);
-        initialized = true;
-    }
-    return &pack;
+static void he_small_step_pack_build(void) {
+    CettaLangdefPack *pack = &g_he_small_step_pack;
+    pack->language_id = "HE";
+    pack->profile_id = "extended";
+    pack->granularity = "small-step";
+    pack->schema_version = 2;
+    pack->rules = he_small_step_rules;
+    pack->rule_count =
+        (uint32_t)(sizeof he_small_step_rules / sizeof he_small_step_rules[0]);
+    cetta_langdef_pack_finalize(pack);
+}
+
+const CettaLangdefPack *cetta_langdef_pack_he_small_step(void) {
+    static pthread_once_t built = PTHREAD_ONCE_INIT;
+    (void)pthread_once(&built, he_small_step_pack_build);
+    return &g_he_small_step_pack;
 }

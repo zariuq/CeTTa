@@ -2727,15 +2727,17 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
 
 /* A run reads its sources and its guard, asks which heads can be applied,
  * and makes its effects while it enumerates: the guards of every space it
- * touches are taken at one instant, before any is read. */
+ * touches are taken at one instant, before any is read.  So its answers are
+ * one moment's, and another branch reads its effects all or none. */
 static void native_query_spaces_open(CettaGuardSection *section,
                                      const CettaNativeQuery *query) {
-    if (!cetta_shared_transition_scope_active())
+    if (!CETTA_COORDINATION_ACTIVE())
         return;
     const Space *local[12];
     CettaGuardMode modes_local[12];
-    size_t most = 3u + query->effect_count +
-        (query->sources ? query->pattern_count : 0u);
+    const size_t legs = query->atoms ? 0u : query->sources ? query->pattern_count : 1u;
+    const size_t effects = query->effects ? query->effect_count : 0u;
+    const size_t most = legs + 2u + effects;
     const Space **spaces = most <= 12u ? local
                                        : malloc(most * sizeof(*spaces));
     CettaGuardMode *modes = most <= 12u ? modes_local
@@ -2745,28 +2747,39 @@ static void native_query_spaces_open(CettaGuardSection *section,
         abort();
     }
     size_t count = 0u;
-    spaces[count++] = query->source;
+    for (size_t i = 0u; i < legs; i++)
+        spaces[count++] = query->sources ? query->sources[i] : query->source;
     spaces[count++] = query->guard_space;
-    spaces[count++] = query->head_space;
-    for (size_t i = 0u; query->sources && i < query->pattern_count; i++)
-        spaces[count++] = query->sources[i];
-    if (query->effect_count == 0u) {
-        space_guard_section_observe_spaces(section, spaces, count);
-    } else {
-        for (size_t i = 0u; i < count; i++)
-            modes[i] = space_observation_mode(spaces[i]);
-        for (size_t i = 0u; i < query->effect_count; i++) {
-            spaces[count] = query->effects[i].target;
-            modes[count++] = CETTA_GUARD_WRITE;
-        }
+    spaces[count++] = query->inert_head_count ? query->head_space : NULL;
+    for (size_t i = 0u; i < count; i++)
+        modes[i] = spaces[i] ? space_observation_mode(spaces[i]) : CETTA_GUARD_READ;
+    for (size_t i = 0u; i < effects; i++) {
+        spaces[count] = query->effects[i].target;
+        modes[count++] = CETTA_GUARD_WRITE;
+    }
+    {
+        CETTA_LOOK_COVER(asked);
         space_guard_section_enter_spaces(section, spaces, modes, count);
     }
     if (spaces != local)
         free(spaces);
     if (modes != modes_local)
         free(modes);
+    if (__builtin_expect(cetta_look == NULL, 1))
+        return;
+    /* A look asks for the atoms the legs, the guard and the removals may
+     * meet. */
+    for (size_t i = 0u; !query->atoms && i < query->pattern_count; i++)
+        space_look_ask_matches(query->sources ? query->sources[i]
+                                              : query->source,
+                               query->patterns[i]);
+    space_look_ask_matches(query->guard_space, query->guard_pattern);
+    if (query->inert_head_count)
+        space_look_ask_definitions(query->head_space);
+    for (size_t i = 0u; i < effects; i++)
+        space_look_ask_matches(query->effects[i].target,
+                               query->effects[i].data);
 }
-
 CettaNativeQueryStatus cetta_native_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result) {
@@ -2782,6 +2795,8 @@ CettaNativeQueryStatus cetta_native_query_run(
         !query->patterns || query->pattern_count == 0u ||
         !query->template_atom || !cetta_native_query_enabled() ||
         query->effect_count > NATIVE_QUERY_EFFECTS ||
+        (CETTA_COORDINATION_ACTIVE() &&
+         query->pattern_count > NATIVE_QUERY_LEGS) ||
         (query->consumer == CETTA_NATIVE_QUERY_EFFECTS &&
          (query->effect_count == 0u || !query->effects || !query->apply)))
         return CETTA_NATIVE_QUERY_DECLINED;

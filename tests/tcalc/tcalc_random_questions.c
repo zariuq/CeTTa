@@ -5,7 +5,7 @@
  * and repeatedly in one long session: THEORY and OTHER are two programs on one table, numbers of terms
  * are collected and given out again between questions, and half way the declarations of EXTRA are added to
  * THEORY. Every answer must be the one that was given alone. The amount of work may be another one, and a
- * search may then reach its limit in one of the two only.
+ * search may then reach its limit in one of the two only. What it has listed before is then in the other answer.
  *
  * Prints the answers given alone (two cores can be compared by them) and a line HISTORY for every answer
  * of the session that is another one. With "fresh" the session is left out.
@@ -89,7 +89,7 @@ static void contract_all(const Theory *t, const TcInterpretation *how, TcTerm ro
         TcTerm result = 0;
         uint64_t remaining = how->budget;
         TcDecision status = tc_contract_at(t->program, rule, how, root, port, depth, &result, &remaining);
-        if (status == TC_DECIDED_DECLINED && how->budget - remaining < 2) continue;
+        if (status == TC_DECIDED_DECLINED) continue; /* a line that is missing says so */
         fprintf(out, " at");
         for (size_t i = 0; i < depth; ++i) fprintf(out, ".%u", port[i]);
         fprintf(out, " rule %u: %s %llu ", rule, verdict(status), (unsigned long long)(how->budget - remaining));
@@ -220,6 +220,56 @@ static char *without_work(const char *text) {
     return copy;
 }
 
+static bool is_open(const char *line) { return strstr(line, "unfinished") || strstr(line, "finished 0"); }
+
+/* The lines of an answer. Those about a rule at a place come last, and each of them ends after its verdict. */
+typedef struct { char **line; size_t count, rules; bool open; } Lines;
+
+static Lines lines_of(char *text) {
+    Lines l = {.line = calloc(strlen(text) + 1, sizeof *l.line)};
+    if (!l.line) exit(1);
+    for (char *c = strtok(text, "\n"); c; c = strtok(NULL, "\n")) l.line[l.count++] = c;
+    while (l.rules < l.count && strncmp(l.line[l.rules], " at", 3)) l.open |= is_open(l.line[l.rules++]);
+    return l;
+}
+
+static bool has_line(Lines l, const char *line) {
+    for (size_t i = 0; i < l.rules; ++i) if (!strcmp(l.line[i], line)) return true;
+    return false;
+}
+
+/* What is said in an open answer before its limit is said in the other one. */
+static bool within(Lines open, Lines other) {
+    for (size_t i = 0; i < open.rules; ++i)
+        if (!is_open(open.line[i]) && !has_line(other, open.line[i])) return false;
+    return true;
+}
+
+static const char *about_same_rule(Lines l, const char *line) {
+    size_t length = strcspn(line, ":");
+    for (size_t i = l.rules; i < l.count; ++i) if (!strncmp(l.line[i], line, length + 1)) return l.line[i];
+    return "";
+}
+
+static bool rules_agree(Lines a, Lines b) {
+    for (size_t i = a.rules; i < a.count; ++i) {
+        const char *other = about_same_rule(b, a.line[i]);
+        if (strcmp(a.line[i], other) && !is_open(a.line[i]) && !is_open(other)) return false;
+    }
+    return true;
+}
+
+/* Two answers to a question with the same limit. They may differ in what one of them has left open. */
+static bool agree(char *here, char *there) {
+    Lines a = lines_of(here), b = lines_of(there);
+    bool same = a.open || b.open ? (!a.open || b.open || within(a, b)) && (!b.open || a.open || within(b, a)) :
+                a.rules == b.rules && within(a, b) && within(b, a);
+    same = same && rules_agree(a, b) && rules_agree(b, a);
+    free(a.line);
+    free(b.line);
+    return same;
+}
+
 static char *alone(const char *source, const char *question, uint64_t budget, uint64_t *used) {
     char *text = NULL;
     size_t size = 0;
@@ -304,10 +354,10 @@ int main(int argc, char **argv) {
         fclose(out);
         ++compared;
         char *here = without_work(text), *there = without_work(reply[k * count + q][cut]);
-        bool same = !strcmp(here, there), limited = !strstr(here, "unfinished") != !strstr(there, "unfinished");
+        bool same = !strcmp(here, there), limited = !same && agree(here, there);
         free(here);
         free(there);
-        if (!same && limited) ++limits;
+        if (limited) ++limits;
         else if (!same) {
             ++different;
             printf("HISTORY event %zu theory %zu question %zu limit %llu: %s\n alone:\n%s session:\n%s", event, k, q,

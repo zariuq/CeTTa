@@ -13,8 +13,9 @@ answer can be used if no one but its own path changed, since then, what it read:
     earlier failed alternative of once / case Empty had read or written,
   - in PeTTa, what earlier alternatives read and wrote while a cut that could
     drop the current alternative was still to come,
-  - the equations and declarations of the rule's own program (a committed
-    transaction writing only facts to the program's space is not a change),
+  - the equations and declarations of the rule's own program, for a premise that
+    has not done anything by then (a committed transaction writing only facts to
+    the program's space is not a change),
   - the session's memo/table cache epoch whenever a cached function was called
     (cleared by any equation added to any space, even in a failed transaction).
 An atom that the path had put there itself, after a premise of the rule first
@@ -25,8 +26,9 @@ named-state scope before handing on its first answer; the next branch starts
 only when another answer is asked for.
 The path goes on from one premise of a rule to the next, and for each stored
 atom that the rule meets in between it is another one. A premise whose reads no
-longer hold is asked again, if its code changes nothing, and has to give the
-same answer. The matches of a rule fire in the order they were found; a rule
+longer hold is asked again, if it had done nothing by then. It may only look
+now, and has to give the same answer. One that has written, or asked for a
+change that there was nothing to make, has happened. The matches of a rule fire in the order they were found; a rule
 that begins with stored atoms is done with one before it takes up the next, and
 takes and reads of the same atom require sufficient multiplicity.
 PeTTa searches depth first. HE collects the answers of an expression before it
@@ -860,6 +862,7 @@ class World:
         self.prog_ver = {'p': 0}
         self.version = 2
         self.closed = False        # a write is refused
+        self.deeds = 0             # how often one was asked for
         self.work = 0
         self.trail = []            # every event, in its order
         self.trail_seqs = []       # parallel monotone seq per trail entry
@@ -993,6 +996,7 @@ class World:
     def write(self, path, state, new):
         if self.closed:
             raise Refused
+        self.deeds += 1
         key = (self.state_scope, state)
         old = self.states[key][1] if key in self.states else None
         self.version += 1
@@ -1002,6 +1006,7 @@ class World:
     def edit(self, path, box, atom, delta, single=False):
         if self.closed:
             raise Refused
+        self.deeds += 1
         if delta < 0:
             atoms = self.boxes[box]
             if single:
@@ -1614,7 +1619,7 @@ class World:
                 atom_prefix = atom_tracker.snapshot()
                 exec_tracker = CutTracker(caller, track_seqs=True)
                 self.trackers.append(exec_tracker)
-                pver = self.prog_ver['p']
+                pver, deeds = self.prog_ver['p'], self.deeds
                 saved_caller_cut = caller.active_cut
                 saved_caller_raise = caller.active_raise
                 caller.active_cut = after_cut
@@ -1636,6 +1641,7 @@ class World:
                         ]
                         found.append((ans, ans_seq, inner_ranges, causal_exec))
                     t_end_seq = self.trail_seq
+                    did = self.deeds != deeds
                 except CaughtError as err:
                     ev = ('nested_chosen', b, h, None, at_step, atom, max(0, stored_before - 1), cid, k)
                     raise CaughtError(path + atom_prefix + (ev,) + err.path) from None
@@ -1662,10 +1668,11 @@ class World:
                             prev_causal_exec = causal_exec
                             continue
                         reads = (('prog_read', 'p', pver),) + ans_path
-                        if self.usable(ans_path, reads):
+                        if self.usable(ans_path, reads, did):
                             use_path = ans_path
                         else:
-                            ok_again, fresh_path = self.again_path(body, sub_env, y_val)
+                            ok_again, fresh_path = (False, ()) if did else \
+                                self.again_path(body, sub_env, y_val)
                             if not ok_again:
                                 prev_causal_exec = causal_exec
                                 continue
@@ -1744,6 +1751,7 @@ class World:
             b, eid, val_e, rest, _ = e[1:]
             if self.closed:
                 raise Refused
+            self.deeds += 1
             val = self.look(val_e, env)
             self.cache.clear()
             self.cache_epoch += 1
@@ -1856,15 +1864,16 @@ class World:
         finally:
             self.trackers.remove(tracker)
 
-    def usable(self, path, part):
-        """Whether what PART of the path has read still holds."""
+    def usable(self, path, part, did):
+        """Whether what PART of the path has read still holds. A premise that DID
+        something ran by the program of its time."""
         own = {event[1] for event in path if event[0] == 'step'}
         replaced = {event[2] for event in path if event[0] == 'sw' and event[2] is not None}
         left = {event[3] for event in path if event[0] == 'sw'}
         for event in part:
             if event[0] == 'prog_read':
                 _, b, ver = event
-                if self.prog_ver[b] != ver:
+                if not did and self.prog_ver[b] != ver:
                     return False
             elif event[0] == 'cache_read':
                 if self.cache_epoch != event[1]:
@@ -1925,10 +1934,7 @@ class World:
             self.steps[last[-1]][2] > 0 and copies == 1
 
     def again_path(self, e, env, value):
-        """Whether E gives VALUE now (and its fresh path). PeTTa asks no code
-        that could write, HE none that tries to."""
-        if petta and self.changes(e):
-            return False, ()
+        """Whether E gives VALUE now (and its fresh path), before it would write."""
         saved_scopes = self.scopes
         saved_trackers = self.trackers
         saved_future = self.future_trail_ranges
@@ -1963,20 +1969,24 @@ class World:
     def again(self, e, env, value):
         return self.again_path(e, env, value)[0]
 
-    def changes(self, e, seen=None):
-        if e[0] in ('set', 'tick', 'rem', 'add', 'take1', 'add_eq', 'fold',
-                    'tx', 'tf', 'tf_let', 'cut', 'mutex', 'catch', 'lam'):
-            return True
-        if e[0] in ('call', 'ask', 'apply'):
-            idx = e[1]
-            if seen is None:
-                seen = set()
-            if idx not in seen:
-                seen2 = seen | {idx}
-                if any(self.changes(b, seen2) for b in self.functions[idx][1]):
-                    return True
-        return any(self.changes(x, seen) for part in e[1:] for x in (part if isinstance(part, list) else [part])
-                   if isinstance(x, tuple))
+    def with_deeds(self, answers, one_by_one):
+        """The ANSWERS of a premise, and whether its code had done something by
+        then: what follows an answer is no part of it. All answers together come
+        when all is done."""
+        own = 0
+        if not one_by_one:
+            before = self.deeds
+            found = list(answers)
+            yield from ((value, after, self.deeds != before) for value, after in found)
+            return
+        while True:
+            before = self.deeds
+            try:
+                value, after = next(answers)
+            except StopIteration:
+                return
+            own += self.deeds - before
+            yield value, after, own != 0
 
     def matches(self, rule, env=None, path=(), asked=(), met=(), since_let=()):
         """The matches of RULE: bindings, path, asked premises, and stored claims."""
@@ -2013,15 +2023,14 @@ class World:
         answers = None
         try:
             answers = self.run(code_e, env, path, False)
-            seq = answers if rest else list(answers)
-            for value, after in seq:
+            for value, after, did in self.with_deeds(answers, bool(rest)):
                 saved = scope.active_cut
                 scope.active_cut = False
                 self.scopes.pop()
                 try:
                     reads = (('prog_read', 'p', pver),) + after[len(path):]
                     yield from self.matches(rest, {**env, tval: value}, after,
-                                            asked + ((code_e, env, value, reads),), met, ())
+                                            asked + ((code_e, env, value, reads, did),), met, ())
                 finally:
                     self.scopes.append(scope)
                     scope.active_cut = saved
@@ -2074,7 +2083,8 @@ def expected(case):
                 raise TooLarge
         for env, path, asked, met in found:
             if not has_multiplicity(world.boxes['r'], met) or \
-                    not all(world.usable(path, reads) or world.again(*question) for *question, reads in asked):
+                    not all(world.usable(path, reads, did) or not did and world.again(*question)
+                            for *question, reads, did in asked):
                 refused += 1
                 continue
             for kind, atom in met:

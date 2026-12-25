@@ -75,6 +75,27 @@ static bool ground_begin(Ground *g) {
                     : parser_host_projection_v1_begin_form(g->host);
 }
 
+/* The name of the symbol or variable ID.  A symbol that is only data has a
+ * name and no number. */
+static const char *name_text(const TermUniverse *u, AtomId id, size_t *n) {
+    const Atom *named = term_universe_get_atom(u, id);
+    *n = atom_symbol_length(named);
+    return atom_symbol_bytes(named);
+}
+
+static bool same_text(const char *a, size_t an, const char *b, size_t bn) {
+    return an == bn && memcmp(a, b, an) == 0;
+}
+
+/* The child K of the expression ID.  One that holds such a name is stored as
+ * it is, and its children have no place of their own yet. */
+static AtomId child_of(TermUniverse *u, AtomId id, CettaExprIndex k) {
+    if (tu_hdr(u, id)) return tu_child(u, id, k);
+    const Atom *whole = term_universe_get_atom(u, id);
+    return whole && whole->kind == ATOM_EXPR && k < whole->expr.len
+        ? term_universe_store_atom_id(u, NULL, whole->expr.elems[k]) : CETTA_ATOM_ID_NONE;
+}
+
 static AtomId ground_word(Ground *g, const uint8_t *b, size_t n) {
     return g->petta ? petta_grounding_v1_word(g->petta, b, n)
                     : parser_host_projection_v1_word_bytes(g->host, b, n);
@@ -986,7 +1007,7 @@ static bool val_list(Rd *r, Val v, uint32_t *head, uint32_t *len) {
     CettaExprLen n = tu_arity(r->u, id);
     uint32_t h = NIL;
     for (CettaExprLen k = n; k > 0; k--) {
-        Val e = {V_ATOM, tu_child(r->u, id, (CettaExprIndex)(k - 1)), 0, 0};
+        Val e = {V_ATOM, child_of(r->u, id, (CettaExprIndex)(k - 1)), 0, 0};
         if (!cell_push(r, e, h, &h)) return false;
     }
     *head = h;
@@ -1748,7 +1769,7 @@ static uint32_t pt_len(const Pr *p, PT t) {
     return (uint32_t)tu_arity(p->u, t.id);
 }
 static PT pt_item(const Pr *p, PT t, uint32_t k) {
-    PT out = {P_ATOM, tu_child(p->u, t.id, (CettaExprIndex)((t.kind == P_SLICE ? t.off : 0u) + k)), 0};
+    PT out = {P_ATOM, child_of(p->u, t.id, (CettaExprIndex)((t.kind == P_SLICE ? t.off : 0u) + k)), 0};
     return out;
 }
 
@@ -1908,7 +1929,10 @@ static const char *leaf_text(Pr *p, AtomId id) {
 }
 
 static bool reads_back(Pr *p, const char *word, size_t n, AtomId id) {
-    return ground_word(&p->g, (const uint8_t *)word, n) == id;
+    AtomId back = ground_word(&p->g, (const uint8_t *)word, n);
+    return back == id || (back != CETTA_ATOM_ID_NONE &&
+        tu_kind(p->u, back) == tu_kind(p->u, id) &&
+        term_universe_atom_id_eq(p->u, back, term_universe_get_atom(p->u, id)));
 }
 
 /* the shortest digits that read back to the same double, written with a
@@ -1963,9 +1987,8 @@ static bool render_leaf(Pr *p, PT t, int fam) {
     if (t.kind != P_ATOM) return false;
     AtomKind kind = tu_kind(p->u, t.id);
     if (kind == ATOM_VAR) {
-        SymbolId sym = tu_sym(p->u, t.id);
-        const char *name = symbol_bytes(g_symbols, sym);
-        size_t n = symbol_len(g_symbols, sym);
+        size_t n;
+        const char *name = name_text(p->u, t.id, &n);
         char *s = arena_alloc(&p->arena, n + 2);
         s[0] = '$';
         memcpy(s + 1, name, n);
@@ -2135,7 +2158,10 @@ static bool is_arg_item(const GSLTPresentationTablesV1 *tb, int prod, int k) {
 
 static bool same_head(Pr *p, AtomId a, AtomId b) {
     if (a == b) return true;
-    return tu_kind(p->u, a) == ATOM_SYMBOL && tu_kind(p->u, b) == ATOM_SYMBOL && tu_sym(p->u, a) == tu_sym(p->u, b);
+    if (tu_kind(p->u, a) != ATOM_SYMBOL || tu_kind(p->u, b) != ATOM_SYMBOL) return false;
+    size_t an, bn;
+    const char *at = name_text(p->u, a, &an), *bt = name_text(p->u, b, &bn);
+    return same_text(at, an, bt, bn);
 }
 
 /* The roles of a call's N arguments: the document's own declaration of its
@@ -2156,8 +2182,7 @@ static Role call_args_role(Pr *p, PT head, uint32_t n) {
     size_t len = 0;
     AtomKind kind = tu_kind(p->u, head.id);
     if (kind == ATOM_SYMBOL) {
-        name = symbol_bytes(g_symbols, tu_sym(p->u, head.id));
-        len = symbol_len(g_symbols, tu_sym(p->u, head.id));
+        name = name_text(p->u, head.id, &len);
     } else if (kind == ATOM_GROUNDED && tu_ground_kind(p->u, head.id) != GV_STRING) {
         name = leaf_text(p, head.id);
         len = name ? strlen(name) : 0;
@@ -2648,21 +2673,30 @@ static size_t var_ordinal(VarOrder *vo, VarId v) {
     return vo->n++;
 }
 
+static bool symbol_named(const TermUniverse *u, AtomId a, const char *name) {
+    if (tu_kind(u, a) != ATOM_SYMBOL) return false;
+    size_t n;
+    const char *text = name_text(u, a, &n);
+    return same_text(text, n, name, strlen(name));
+}
+
 static void canonical_atom(TermUniverse *u, Arena *a, AtomId id, SB *out, VarOrder *vo) {
     switch (tu_kind(u, id)) {
     case ATOM_VAR: {
-        SymbolId s = tu_sym(u, id);
+        size_t n;
+        const char *name = name_text(u, id, &n);
         char num[32];
         sb_put(out, "(var ", 5);
-        put_quoted(out, symbol_bytes(g_symbols, s), symbol_len(g_symbols, s));
+        put_quoted(out, name, n);
         snprintf(num, sizeof num, " %zu)", var_ordinal(vo, tu_var_id(u, id)));
         sb_put(out, num, strlen(num));
         return;
     }
     case ATOM_SYMBOL: {
-        SymbolId s = tu_sym(u, id);
+        size_t n;
+        const char *name = name_text(u, id, &n);
         sb_put(out, "(sym ", 5);
-        put_quoted(out, symbol_bytes(g_symbols, s), symbol_len(g_symbols, s));
+        put_quoted(out, name, n);
         sb_put(out, ")", 1);
         return;
     }
@@ -2688,7 +2722,7 @@ static void canonical_atom(TermUniverse *u, Arena *a, AtomId id, SB *out, VarOrd
         sb_put(out, "(", 1);
         for (CettaExprLen k = 0; k < n; k++) {
             if (k) sb_put(out, " ", 1);
-            canonical_atom(u, a, tu_child(u, id, (CettaExprIndex)k), out, vo);
+            canonical_atom(u, a, child_of(u, id, (CettaExprIndex)k), out, vo);
         }
         sb_put(out, ")", 1);
         return;
@@ -2704,8 +2738,7 @@ char *gslt_presentation_v1_canonical_ids(TermUniverse *universe, const AtomId *i
     VarOrder vo = {0};
     for (size_t i = 0; i < n; i++) {
         vo.n = 0; /* a statement is a variable scope */
-        if (tu_kind(universe, ids[i]) == ATOM_SYMBOL && symbol_len(g_symbols, tu_sym(universe, ids[i])) == 1 &&
-            symbol_bytes(g_symbols, tu_sym(universe, ids[i]))[0] == '!' && i + 1 < n) {
+        if (symbol_named(universe, ids[i], "!") && i + 1 < n) {
             sb_put(&out, "(run ", 5);
             canonical_atom(universe, &a, ids[++i], &out, &vo);
             sb_put(&out, ")\n", 2);
@@ -2767,13 +2800,6 @@ static char *print_ids_internal(const GSLTPresentationTablesV1 *tb, GSLTPresenta
 
 static bool g_soft_keywords = true;
 
-static bool symbol_named(TermUniverse *u, AtomId a, const char *name) {
-    if (tu_kind(u, a) != ATOM_SYMBOL) return false;
-    SymbolId s = tu_sym(u, a);
-    size_t n = strlen(name);
-    return symbol_len(g_symbols, s) == n && memcmp(symbol_bytes(g_symbols, s), name, n) == 0;
-}
-
 /* The document's own declarations (: f (-> A1 .. An R)) give the positions
    of f's arguments: Ai = Atom or (Data T) holds, every other type runs. */
 static bool collect_doc_sigs(Pr *p, const AtomId *ids, size_t n, AtomId bang) {
@@ -2782,10 +2808,10 @@ static bool collect_doc_sigs(Pr *p, const AtomId *ids, size_t n, AtomId bang) {
     for (size_t i = 0; i < n; i++) {
         if (ids[i] == bang && i + 1 < n) { i++; continue; }
         AtomId d = ids[i];
-        if (tu_kind(u, d) != ATOM_EXPR || tu_arity(u, d) != 3 || !symbol_named(u, tu_child(u, d, 0), ":"))
+        if (tu_kind(u, d) != ATOM_EXPR || tu_arity(u, d) != 3 || !symbol_named(u, child_of(u, d, 0), ":"))
             continue;
-        AtomId ty = tu_child(u, d, 2);
-        if (tu_kind(u, ty) != ATOM_EXPR || tu_arity(u, ty) < 2 || !symbol_named(u, tu_child(u, ty, 0), "->"))
+        AtomId ty = child_of(u, d, 2);
+        if (tu_kind(u, ty) != ATOM_EXPR || tu_arity(u, ty) < 2 || !symbol_named(u, child_of(u, ty, 0), "->"))
             continue;
         size_t na = (size_t)tu_arity(u, ty) - 2u;
         if (na > 32) continue;
@@ -2796,18 +2822,17 @@ static bool collect_doc_sigs(Pr *p, const AtomId *ids, size_t n, AtomId bang) {
             p->sigs = s;
         }
         DocSig *s = &p->sigs[p->n_sigs++];
-        s->head = tu_child(u, d, 1);
+        s->head = child_of(u, d, 1);
         s->n = (uint8_t)na;
         for (size_t j = 0; j < na; j++) {
             /* one rule with the builtins' declarations */
-            AtomId a = tu_child(u, ty, (CettaExprIndex)(1u + j));
+            AtomId a = child_of(u, ty, (CettaExprIndex)(1u + j));
             bool expr = tu_kind(u, a) == ATOM_EXPR;
-            AtomId h = expr && tu_arity(u, a) > 0 ? tu_child(u, a, 0) : a;
+            AtomId h = expr && tu_arity(u, a) > 0 ? child_of(u, a, 0) : a;
             const char *hn = NULL;
             size_t hl = 0;
             if (tu_kind(u, h) == ATOM_SYMBOL) {
-                hn = symbol_bytes(g_symbols, tu_sym(u, h));
-                hl = symbol_len(g_symbols, tu_sym(u, h));
+                hn = name_text(u, h, &hl);
             }
             s->roles[j] = gslt_presentation_v1_role_of_type(hn, hl, expr ? (size_t)tu_arity(u, a) : 0u);
         }

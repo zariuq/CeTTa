@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -155,6 +156,39 @@ static void copy_setting_string(char *dst, size_t dst_size, const char *src) {
         return;
     }
     snprintf(dst, dst_size, "%s", src);
+}
+
+/* The settings of a session are the program's: `pragma!` on one thread sets
+ * one while others evaluate.  A setting changes under this lock, which takes
+ * no other, and the count of changes moves with it; another thread reads the
+ * copy it made at the count it last saw. */
+static pthread_mutex_t g_session_settings_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_session_settings_changes = 1u;
+
+static void session_settings_changed(int *unused) {
+    (void)unused;
+    atomic_fetch_add_explicit(&g_session_settings_changes, 1u,
+                              memory_order_release);
+    pthread_mutex_unlock(&g_session_settings_lock);
+}
+
+#define SESSION_SETTINGS_CHANGE()                                         \
+    __attribute__((cleanup(session_settings_changed))) int settings_change = \
+        pthread_mutex_lock(&g_session_settings_lock)
+
+uint64_t cetta_eval_session_settings_changes(void) {
+    return atomic_load_explicit(&g_session_settings_changes,
+                                memory_order_acquire);
+}
+
+uint64_t cetta_eval_session_settings_copy(const CettaEvalSession *session,
+                                          CettaEvaluatorOptions *out) {
+    pthread_mutex_lock(&g_session_settings_lock);
+    *out = session->options;
+    uint64_t at = atomic_load_explicit(&g_session_settings_changes,
+                                       memory_order_relaxed);
+    pthread_mutex_unlock(&g_session_settings_lock);
+    return at;
 }
 
 static CettaEvalOptionEntry *cetta_eval_option_entry(CettaEvaluatorOptions *options,
@@ -916,6 +950,7 @@ const CettaEvalOptionEntry *cetta_evaluator_options_find(const CettaEvaluatorOpt
 
 bool cetta_eval_session_set_type_check_auto(CettaEvalSession *session, bool enabled) {
     if (!session) return false;
+    SESSION_SETTINGS_CHANGE();
     session->options.type_check_auto = enabled;
     return cetta_eval_option_store(&session->options, "type-check",
                                    CETTA_EVAL_OPTION_VALUE_SYMBOL,
@@ -925,6 +960,7 @@ bool cetta_eval_session_set_type_check_auto(CettaEvalSession *session, bool enab
 bool cetta_eval_session_set_interpreter_mode(CettaEvalSession *session,
                                              CettaInterpreterMode mode) {
     if (!session) return false;
+    SESSION_SETTINGS_CHANGE();
     session->options.interpreter_mode = mode;
     return cetta_eval_option_store(&session->options, "interpreter",
                                    CETTA_EVAL_OPTION_VALUE_SYMBOL,
@@ -937,6 +973,7 @@ bool cetta_eval_session_set_interpreter_mode(CettaEvalSession *session,
 bool cetta_eval_session_set_max_stack_depth(CettaEvalSession *session, int depth) {
     char repr[32];
     if (!session || depth < 0) return false;
+    SESSION_SETTINGS_CHANGE();
     session->options.max_stack_depth = depth;
     snprintf(repr, sizeof(repr), "%d", depth);
     return cetta_eval_option_store(&session->options, "max-stack-depth",
@@ -948,6 +985,7 @@ bool cetta_eval_session_set_relative_module_policy(CettaEvalSession *session,
     if (!session) {
         return false;
     }
+    SESSION_SETTINGS_CHANGE();
     session->module_policy.relative_module_policy = policy;
     return cetta_eval_option_store(&session->options, "import-mode",
                                    CETTA_EVAL_OPTION_VALUE_SYMBOL,
@@ -964,6 +1002,7 @@ cetta_eval_session_relative_module_policy(const CettaEvalSession *session) {
 
 void cetta_eval_session_set_fuel_limit(CettaEvalSession *session, int fuel_limit) {
     if (!session) return;
+    SESSION_SETTINGS_CHANGE();
     session->options.fuel_limit = fuel_limit > 0 ||
         (fuel_limit == 0 && cetta_session_allows_experiments(session)) ? fuel_limit : -1;
 }
@@ -974,13 +1013,17 @@ bool cetta_eval_session_record_generic_setting(CettaEvalSession *session,
                                                const char *repr,
                                                int64_t int_value) {
     if (!session || !key) return false;
+    SESSION_SETTINGS_CHANGE();
     return cetta_eval_option_store(&session->options, key, kind, repr, int_value);
 }
 
 void cetta_eval_session_clear_process_exit(CettaEvalSession *session) {
     if (!session)
         return;
-    session->process_control.exit_requested = false;
+    atomic_store_explicit(&session->process_control.exit_requested, false,
+                          memory_order_relaxed);
+    atomic_store_explicit(&session->process_control.exit_claimed, false,
+                          memory_order_relaxed);
     session->process_control.exit_code = 0;
     session->process_control.answer_policy = CETTA_EXIT_DISCARD_ANSWER_DISPLAY;
 }
@@ -991,22 +1034,30 @@ void cetta_eval_session_request_process_exit(CettaEvalSession *session,
         session, exit_code, CETTA_EXIT_DISCARD_ANSWER_DISPLAY);
 }
 
+/* A question that only looks ends no program (eval.h). */
+bool eval_may_act(void) __attribute__((weak));
+
 void cetta_eval_session_request_process_exit_with_answer_policy(
     CettaEvalSession *session, int exit_code, CettaExitAnswerPolicy policy) {
-    if (!session || session->process_control.exit_requested)
+    if (eval_may_act && !eval_may_act())
         return;
-    session->process_control.exit_requested = true;
+    if (!session || atomic_exchange_explicit(
+            &session->process_control.exit_claimed, true, memory_order_relaxed))
+        return;
     session->process_control.exit_code = exit_code;
     session->process_control.answer_policy = policy;
+    atomic_store_explicit(&session->process_control.exit_requested, true,
+                          memory_order_release);
 }
 
 bool cetta_eval_session_process_exit_requested(
     const CettaEvalSession *session) {
-    return session && session->process_control.exit_requested;
+    return session && atomic_load_explicit(
+        &session->process_control.exit_requested, memory_order_acquire);
 }
 
 int cetta_eval_session_process_exit_code(const CettaEvalSession *session) {
-    return session && session->process_control.exit_requested
+    return cetta_eval_session_process_exit_requested(session)
         ? session->process_control.exit_code
         : 0;
 }

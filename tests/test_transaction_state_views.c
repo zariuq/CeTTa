@@ -22,6 +22,19 @@ CettaProofAtomStatus __wrap_cetta_proof_atom_materialize(TermUniverse *u, const 
     }
     return __real_cetta_proof_atom_materialize(u, layout, word, retain, ctx, out, work);
 }
+#include "name_key.h"
+
+/* A receiver of names prepares them in a table of its own. */
+bool cetta_test_refuse_name_table;
+unsigned cetta_test_refused_name_tables;
+NameKeyTable *__real_name_key_table_new(size_t bucket_count);
+NameKeyTable *__wrap_name_key_table_new(size_t bucket_count) {
+    if (cetta_test_refuse_name_table) {
+        ++cetta_test_refused_name_tables;
+        return NULL;
+    }
+    return __real_name_key_table_new(bucket_count);
+}
 #include "seal.h"
 #include "library.h"
 

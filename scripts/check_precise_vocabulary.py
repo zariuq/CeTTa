@@ -65,6 +65,7 @@ NOT_SCANNED = {
     "VERSION": "the version number",
     "_archive": "frozen earlier work",
     "cesta": "Cesta's sources; their words are Cesta's",
+    "vendor": "pinned copies of other projects' sources",
     "ext": "upstream libraries",
     "parity_logs": "recorded program output",
     "reorg_path_mapping.tsv": "a record of earlier paths",

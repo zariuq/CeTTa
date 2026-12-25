@@ -177,8 +177,9 @@
 
 ; The owner sets what one account may do on a store: (rights observe read
 ; append write), an optional (bundle ...) shape that its appends must match,
-; with (caller) standing for its authenticated account, and an optional
-; uniqueness pattern over the shape's variables. (rights) removes the grant.
+; with (caller) standing for its authenticated account and a variable for one
+; plain value, never an expression, and an optional uniqueness pattern over the
+; shape's variables. (rights) removes the grant.
 (= (space:grant $socket (space $uuid $id $name $backend $kind $rev $count)
        $account $rights $shape $unique)
    (let $rid (space:request-id)

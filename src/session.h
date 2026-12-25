@@ -284,7 +284,10 @@ typedef enum {
 } CettaExitAnswerPolicy;
 
 typedef struct {
-    bool exit_requested;
+    /* Any branch may ask the process to exit, and every branch reads whether
+     * one did; the first request stands. */
+    atomic_bool exit_requested;
+    atomic_bool exit_claimed;
     int exit_code;
     CettaExitAnswerPolicy answer_policy;
 } CettaProcessControl;
@@ -430,6 +433,12 @@ int cetta_evaluator_options_effective_fuel_limit(const CettaEvaluatorOptions *op
 const CettaEvalOptionEntry *cetta_evaluator_options_find(const CettaEvaluatorOptions *options,
                                                          const char *key);
 bool cetta_eval_session_set_type_check_auto(CettaEvalSession *session, bool enabled);
+/* How often a setting of a session was changed, and the settings of SESSION
+ * with that count, for a thread that reads them while another may set one:
+ * its copy is current while the count stands. */
+uint64_t cetta_eval_session_settings_changes(void);
+uint64_t cetta_eval_session_settings_copy(const CettaEvalSession *session,
+                                          CettaEvaluatorOptions *out);
 bool cetta_eval_session_set_interpreter_mode(CettaEvalSession *session,
                                              CettaInterpreterMode mode);
 bool cetta_eval_session_set_max_stack_depth(CettaEvalSession *session, int depth);

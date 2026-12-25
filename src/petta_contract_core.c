@@ -227,7 +227,9 @@ bool petta_contract_memo_symbol(PettaContractMemo *memo, Space *program_space,
 
 bool petta_contract_memo_space(PettaContractMemo *memo, Space *program_space,
                                Space *data) {
-    if (!memo || !program_space || !data)
+    /* A verdict licenses every read of DATA until the version returns, and
+     * another thread may write it meanwhile. */
+    if (!memo || !program_space || !data || CETTA_COORDINATION_ACTIVE())
         return false;
     contract_memo_refresh(memo, program_space);
     uint64_t instance = space_instance_id(data);

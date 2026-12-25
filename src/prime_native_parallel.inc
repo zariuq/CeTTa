@@ -203,7 +203,6 @@ static void prime_native_parallel_storage(const PrimeNativeParallel *parallel,
     if (parallel->world.storage) {
         arena_storage_census(&parallel->world.storage->persistent_arena, census);
         arena_storage_census(&parallel->world.storage->eval_arena, census);
-        hashcons_storage_census(&parallel->world.storage->hashcons, census);
         term_universe_storage_census(&parallel->world.storage->term_universe, census);
     }
     registry_storage_census(&parallel->world.registry, census);
@@ -406,8 +405,8 @@ static bool prime_native_parallel_read_service_admitted(PrimeNativeControl *chil
     /* This admits the retained read-only type service, not the relation's
      * body effects. The current borrowed source and actual-call guard above
      * establish its caller; subsequent body calls retain their own guards.
-     * A relation-safety cache miss in a shared scope has no compiled plans
-     * and cannot decide this service's authority. */
+     * What is known of the relation's safety does not decide this service's
+     * authority. */
     SymbolId head = atom_head_symbol_id(call);
     if (head != SYMBOL_ID_NONE && !symbol_id_is_builtin_for(head, eval_current_language_id()) &&
         prime_native_guest_call(space, arena, call) == PRIME_NATIVE_GUEST_REQUIRED &&
@@ -642,7 +641,7 @@ static bool prime_native_parallel_prepare(PrimeNativeControl *owner,
         symbol_source.admission != prime_scoped_judgment_admission_epoch()) {
         prime_native_parallel_destroy(parallel); return false;
     }
-    g_hashcons = &parallel->world.storage->hashcons;
+    g_hashcons = NULL;
     /* This successful preparation actually copied (or retained) task->space.
      * Keep its logical source coordinates, including a prior worker copy's
      * coordinates. The copied Need heap already uses those cell identities.
@@ -1442,7 +1441,8 @@ static inline __attribute__((always_inline)) bool prime_native_parallel_task_ker
         ? parallel->resource_universe : &parallel->world.storage->term_universe);
     g_registry = resource_execution ? registry : &parallel->world.registry;
     g_eval_root_space = resource_execution ? root : parallel->world.space;
-    g_hashcons = parallel->world.storage ? &parallel->world.storage->hashcons : hashcons;
+    if (parallel->world.storage)
+        g_hashcons = NULL;
     g_eval_completion_tracker = &completion;
     eval_swap_library_context(run->library);
     eval_context_restore(&parallel->context);

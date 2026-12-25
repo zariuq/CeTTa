@@ -15,6 +15,7 @@ int cetta_dense_tensor_v1_compare(const CettaDenseTensorV1 *, const CettaDenseTe
 #include "symbol.h"
 #include "term_graph.h"
 #include "term_universe.h"
+#include "transform_core.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -121,6 +122,9 @@ typedef struct {
 enum {
     PETTA_RUNTIME_HEAD_VALUE_MASK = 3u,
     PETTA_RUNTIME_HEAD_NATIVE_LIBRARY = 4u,
+    /* The same of a library whose names are any program's until it is
+     * imported (cetta_transform_waits_name). */
+    PETTA_RUNTIME_HEAD_WAITING_LIBRARY = 8u,
 };
 
 typedef struct {
@@ -461,11 +465,20 @@ static void petta_runtime_heads_build(PeTTaSymbolIds *ids) {
         "tf:fire-into", "tf:run", "tf:saturate", "saturate", "tf:prepare-view", "support:open", "support:assert",
         "support:retract", "support:why", "view:assert", "view:retract", "view:why",
     };
+    static const char *const waiting_library[] = {
+        "await", "whenever", "choose", "else", "waiting", "par", "tf:wake",
+    };
     for (size_t index = 0u;
          index < sizeof(native_library) / sizeof(native_library[0]); index++) {
         petta_runtime_head_note(ids,
             symbol_intern_cstr(g_symbols, native_library[index]),
             (PeTTaRuntimeHead)PETTA_RUNTIME_HEAD_NATIVE_LIBRARY);
+    }
+    for (size_t index = 0u;
+         index < sizeof(waiting_library) / sizeof(waiting_library[0]); index++) {
+        petta_runtime_head_note(ids,
+            symbol_intern_cstr(g_symbols, waiting_library[index]),
+            (PeTTaRuntimeHead)PETTA_RUNTIME_HEAD_WAITING_LIBRARY);
     }
 }
 
@@ -756,18 +769,23 @@ PeTTaRuntimeHead petta_semantics_runtime_head(SymbolId head) {
                               PETTA_RUNTIME_HEAD_VALUE_MASK);
 }
 
+static bool petta_runtime_head_is_library(uint8_t raw, SymbolId head) {
+    return (raw & PETTA_RUNTIME_HEAD_NATIVE_LIBRARY) != 0u ||
+        ((raw & PETTA_RUNTIME_HEAD_WAITING_LIBRARY) != 0u &&
+         cetta_transform_waits_name && cetta_transform_waits_name(head));
+}
+
 bool petta_semantics_native_library_head(SymbolId head) {
-    return (petta_runtime_head_raw(petta_symbol_ids(), head) &
-            PETTA_RUNTIME_HEAD_NATIVE_LIBRARY) != 0u;
+    return petta_runtime_head_is_library(
+        petta_runtime_head_raw(petta_symbol_ids(), head), head);
 }
 
 PeTTaForm petta_semantics_form_and_native_library(
     SymbolId head, bool *native_library_out) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
     if (native_library_out)
-        *native_library_out =
-            (petta_runtime_head_raw(ids, head) &
-             PETTA_RUNTIME_HEAD_NATIVE_LIBRARY) != 0u;
+        *native_library_out = petta_runtime_head_is_library(
+            petta_runtime_head_raw(ids, head), head);
     return petta_form_in_language(petta_form_lookup_ids(ids, head), head);
 }
 
@@ -4742,13 +4760,110 @@ PeTTaCountConsumer petta_semantics_count_consumer(SymbolId head) {
     return PETTA_COUNT_CONSUMER_NONE;
 }
 
-bool petta_semantics_count_use_children_executable(SymbolId head) {
-    PeTTaForm form = head == SYMBOL_ID_NONE
-        ? PETTA_FORM_NONE : petta_semantics_form(head);
-    return head != g_builtin_syms.quote &&
-           head != g_builtin_syms.return_text &&
-           form != PETTA_FORM_LAMBDA &&
-           form != PETTA_FORM_PREDICATE;
+/* Nothing HEAD is or gives can be applied: what it heads is a tuple. */
+static bool petta_semantics_heads_tuple(const Atom *head) {
+    if (head->kind == ATOM_GROUNDED)
+        return atom_is_number(head) || head->ground.gkind == GV_STRING;
+    return head->kind == ATOM_EXPR &&
+        (head->expr.len == 0u ||
+         (head->expr.len == 2u &&
+          petta_semantics_count_consumer(atom_head_symbol_id(head)) !=
+              PETTA_COUNT_CONSUMER_NONE));
+}
+
+/* What the control forms PeTTa and HE share do with an argument; false of any
+ * other head.  A pattern is held in both. */
+static bool petta_semantics_control_argument_use(
+    SymbolId head, CettaExprLen arity, CettaExprIndex argument,
+    CettaArgumentUse *use) {
+    if (head == g_builtin_syms.quote || head == g_builtin_syms.return_text)
+        *use = CETTA_ARGUMENT_HELD;
+    else if (head == g_builtin_syms.let && arity == 3u)
+        *use = argument == 1u ? CETTA_ARGUMENT_HELD : CETTA_ARGUMENT_RUNS;
+    else if (head == g_builtin_syms.let_star && arity == 2u)
+        *use = argument == 1u ? CETTA_ARGUMENT_PAIRS : CETTA_ARGUMENT_RUNS;
+    else if (head == g_builtin_syms.case_text && arity == 2u)
+        *use = argument == 2u ? CETTA_ARGUMENT_PAIRS : CETTA_ARGUMENT_RUNS;
+    else if ((head == g_builtin_syms.if_text && (arity == 2u || arity == 3u)) ||
+             ((head == g_builtin_syms.collapse || head == g_builtin_syms.once) &&
+              arity == 1u))
+        *use = CETTA_ARGUMENT_RUNS;
+    else
+        return false;
+    return true;
+}
+
+CettaArgumentUse petta_semantics_argument_use(
+    Space *space, const Atom *call, CettaExprIndex argument) {
+    Atom *head = call->expr.elems[0];
+    CettaExprLen arity = call->expr.len - 1u;
+    if (atom_is_list_form(call))
+        return CETTA_ARGUMENT_HELD;     /* a value, whatever stands in it */
+    if (argument == 0u)
+        return CETTA_ARGUMENT_RUNS;
+    if (head->kind != ATOM_SYMBOL)
+        return petta_semantics_heads_tuple(head)
+            ? CETTA_ARGUMENT_RUNS : CETTA_ARGUMENT_HELD;
+    SymbolId id = atom_symbol_current_id(head);
+    CettaArgumentUse use;
+    if (petta_semantics_control_argument_use(id, arity, argument, &use))
+        return use;
+    /* The atom a space is given or loses, and the pattern it is asked. */
+    if (id == g_builtin_syms.add_atom || id == g_builtin_syms.remove_atom ||
+        id == g_builtin_syms.match)
+        return argument == 2u ? CETTA_ARGUMENT_HELD : CETTA_ARGUMENT_RUNS;
+    if (petta_semantics_grounded_type_pure(id))
+        return CETTA_ARGUMENT_RUNS;
+    bool library = false;
+    PeTTaForm form = petta_semantics_form_and_native_library(id, &library);
+    if (library || form == PETTA_FORM_LAMBDA || form == PETTA_FORM_PREDICATE)
+        return CETTA_ARGUMENT_HELD;
+    if (!space_head_has_arrow_signature(space, id, arity))
+        return CETTA_ARGUMENT_RUNS;
+    Arena scratch;
+    arena_init_detached(&scratch);
+    use = petta_semantics_parameter_declared_atom(
+              space, &scratch, head, arity, argument - 1u)
+        ? CETTA_ARGUMENT_HELD : CETTA_ARGUMENT_RUNS;
+    arena_free(&scratch);
+    return use;
+}
+
+CettaArgumentUse petta_semantics_typed_argument_use(
+    Space *space, const Atom *call, CettaExprIndex argument) {
+    Atom *head = call->expr.elems[0];
+    CettaExprLen arity = call->expr.len - 1u;
+    if (head->kind != ATOM_SYMBOL)
+        return petta_semantics_heads_tuple(head)
+            ? CETTA_ARGUMENT_RUNS : CETTA_ARGUMENT_HELD;
+    if (argument == 0u)
+        return CETTA_ARGUMENT_HELD;
+    CettaArgumentUse use;
+    if (petta_semantics_control_argument_use(
+            atom_symbol_current_id(head), arity, argument, &use))
+        return use;
+    Arena scratch;
+    arena_init_detached(&scratch);
+    Atom **types = NULL;
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, &scratch, head, &types);
+    use = CETTA_ARGUMENT_RUNS;
+    for (uint32_t t = 0u; t < count && use == CETTA_ARGUMENT_RUNS; t++) {
+        const Atom *type = types[t];
+        if (type->kind != ATOM_EXPR || type->expr.len < 2u ||
+            !atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
+            continue;
+        Atom *domain = type->expr.len == arity + 2u
+            ? type->expr.elems[argument] : NULL;
+        if (domain && domain->kind == ATOM_EXPR && domain->expr.len == 3u &&
+            atom_is_symbol_id(domain->expr.elems[0], g_builtin_syms.colon))
+            domain = domain->expr.elems[2];
+        if (!domain || atom_is_meta_type(domain))
+            use = CETTA_ARGUMENT_HELD;
+    }
+    free(types);
+    arena_free(&scratch);
+    return use;
 }
 
 bool petta_semantics_match_existence_observer_shape(
@@ -4907,7 +5022,7 @@ Atom *petta_semantics_lower_shared_atom(
     return petta_semantics_lower_shared_atom_rec(arena, atom);
 }
 
-static Atom *petta_value_let_symbol(Arena *arena) {
+Atom *petta_semantics_value_let_symbol(Arena *arena) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
     return atom_symbol_id(arena, ids->value_let);
 }
@@ -4928,7 +5043,7 @@ static Atom *petta_sequence_lower(
     for (CettaExprIndex child = return_first ? nargs : nargs - 1u; child > 0u; child--) {
         Atom *destination = return_first && child == 1u
             ? saved : atom_var_with_id(arena, "__petta_sequence", fresh_var_id());
-        Atom *fields[] = {petta_value_let_symbol(arena), destination,
+        Atom *fields[] = {petta_semantics_value_let_symbol(arena), destination,
             form->expr.elems[child], body};
         body = atom_expr(arena, fields, 4u);
     }
@@ -5016,14 +5131,14 @@ static Atom *petta_eager_binary_lower(
     Atom *call = atom_expr3(
         arena, atom_symbol_id(arena, target), left, right);
     Atom *right_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         right,
         form->expr.elems[2],
         call,
     };
     Atom *right_let = atom_expr(arena, right_let_elems, 4u);
     Atom *left_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         left,
         form->expr.elems[1],
         right_let,
@@ -5040,7 +5155,7 @@ static Atom *petta_eager_unary_lower(
     Atom *call = atom_expr2(
         arena, atom_symbol_id(arena, target), value);
     Atom *let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         value,
         form->expr.elems[1],
         call,
@@ -5055,7 +5170,7 @@ static Atom *petta_stream_emit_value(
     Atom *emit = atom_expr2(
         arena, atom_symbol_id(arena, g_builtin_syms.superpose), items);
     Atom *let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         items,
         computation,
         emit,
@@ -5107,7 +5222,7 @@ static Atom *petta_stream_binary_lower(
         arena, atom_symbol_id(arena, aggregate), left, right);
     Atom *emit = petta_stream_emit_value(arena, combined);
     Atom *right_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         right,
         right_computation,
         emit,
@@ -5115,7 +5230,7 @@ static Atom *petta_stream_binary_lower(
     Atom *right_let = atom_expr(
         arena, right_let_elems, 4u);
     Atom *left_let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         left,
         left_computation,
         right_let,
@@ -5133,7 +5248,7 @@ static Atom *petta_second_from_pair_lower(
         arena, atom_symbol_id(arena, g_builtin_syms.index_atom),
         pair, atom_int(arena, 1));
     Atom *let_elems[4] = {
-        petta_value_let_symbol(arena),
+        petta_semantics_value_let_symbol(arena),
         pair,
         form->expr.elems[1],
         index,

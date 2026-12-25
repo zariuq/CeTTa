@@ -728,11 +728,10 @@ static void prepared_append_controls(Arena *a) {
     Atom *subject = atom_symbol(a, "subject");
     CHECK(!space_declaration_may_match_subject(&open, subject));
     Atom *unknown = atom_var(a, "open_row");
-    append = space_native_bag_append_prepare(&open, a, &unknown, 1u);
-    CHECK(append && space_native_bag_append_reserve(append) &&
-          space_native_bag_append_publish(append));
+    /* An open row may be a definition: it is added in the ordinary way. */
+    CHECK(!space_native_bag_append_prepare(&open, a, &unknown, 1u));
+    CHECK(space_admit_atom(&open, a, unknown));
     CHECK(space_declaration_may_match_subject(&open, subject));
-    space_native_bag_append_free(append);
     space_free(&open);
 }
 

@@ -559,7 +559,7 @@ static Arena *agenda_arena_new(void) {
 
 static bool agenda_world_init(CettaSpaceAgenda *a) {
     if (!a->world_ready) {
-        space_init_with_universe(&a->world,a->space->universe);
+        space_init_inner(&a->world,a->space->universe);
         a->world_ready=true;
     }
     if (!a->trace) a->trace=atom_expr(a->owner,NULL,0u);
@@ -814,7 +814,7 @@ static void replacement_discard(CettaSpaceAgenda *a) {
 static void replacement_begin(CettaSpaceAgenda *a) {
     replacement_discard(a);
     memset(&a->replacement,0,sizeof(a->replacement));
-    space_init_with_universe(&a->replacement,a->space->universe);
+    space_init_inner(&a->replacement,a->space->universe);
     a->replacement.kind=a->space->kind;
     a->replacement_ready=true;a->build_index=0u;
 }

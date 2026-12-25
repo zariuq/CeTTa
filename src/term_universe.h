@@ -273,8 +273,12 @@ struct TermUniverse {
      * scoped reader can keep an image after its entry is reclaimed. */
     struct TermUniverseFallbackSlots *fallbacks;
     uint64_t fallback_bytes;
-    /* Called only at an exclusive universe collection boundary. */
-    void (*resource_collector)(TermUniverse *);
+    /* The rules that are ready in the program whose atoms these are
+     * (waiting_rules.h); NULL until one waits. */
+    _Atomic(struct WaitingLine *) waiting;
+    /* Called only at an exclusive universe collection boundary; every space
+     * that joins the universe names the same one. */
+    _Atomic(void (*)(TermUniverse *)) resource_collector;
     _Atomic(struct CettaTermVariableSupportBlock *)
         *variable_support_blocks;
     size_t variable_support_block_cap;
@@ -321,7 +325,7 @@ struct TermUniverse {
     uint64_t collection_live_after;
     /* Occurrences released since the last collection (spaces report them): an
      * estimate of the garbage made since. */
-    uint64_t collection_released;
+    _Atomic uint64_t collection_released;
     /* A collection is due once the entries made since the last reach
      * collection_due, the occurrences released reach collection_due_released, or
      * the record bytes held exceed those held after the last by
@@ -541,6 +545,12 @@ static inline bool tu_entry_has_blob_at(const TermUniverse *universe,
            CETTA_TERM_ENTRY_BLOB_NONE;
 }
 
+/* Whether any entry has an image instead of a record.  Another thread may
+ * be making the first one; who has the id of an image sees it. */
+static inline bool tu_has_images(const TermUniverse *universe) {
+    return universe && __atomic_load_n(&universe->fallbacks, __ATOMIC_ACQUIRE);
+}
+
 _Static_assert(sizeof(AtomId) == 8, "AtomId must remain 64-bit");
 _Static_assert(sizeof(TermEntry) == 8, "a term entry is eight bytes");
 _Static_assert(CETTA_ATOM_ID_NONE == UINT64_MAX, "AtomId sentinel must stay all-ones");
@@ -614,9 +624,13 @@ uint64_t term_universe_decode_clock(void);
 bool term_universe_atom_in_decode_epoch(const Atom *atom);
 
 /* A safe point: collect when the trigger asks for it.  The trigger keeps a
- * collection's work proportional to the entries made since the last one. */
+ * collection's work proportional to the entries made since the last one.  What was
+ * kept for threads that might still read it goes in any case, and an epoch that has
+ * outgrown its budget closes: inside a concurrent scope neither can. */
 bool term_universe_collect_at_safe_point(TermUniverse *universe,
                                          TermUniverseCollectionReport *out);
+/* The same; false where something still waits for such a moment. */
+bool term_universe_clear(TermUniverse *universe);
 
 /* ── Decoded-copy epochs ────────────────────────────────────────────────
  *
@@ -790,12 +804,10 @@ bool term_universe_decode_detach_due(const TermUniverseDecodeHolder *holder,
 void term_universe_decode_holder_emptied(TermUniverseDecodeHolder *holder);
 /* The thread's base forgets what it kept (term_universe_decode_top_level_begin). */
 void term_universe_decode_base_clear(void);
-/* A top-level form begins on this thread: its earlier results are dead. */
-static inline void term_universe_decode_top_level_begin(void) {
-    const TermUniverseDecodeHolder *innermost = term_universe_decode_innermost;
-    if (innermost && !innermost->below && innermost->held)
-        term_universe_decode_base_clear();
-}
+/* A top-level form begins on this thread: its earlier results are dead.  If it
+ * read UNIVERSE only inside concurrent scopes, the current epoch can have
+ * outgrown its budget and closes now. */
+void term_universe_decode_top_level_begin(TermUniverse *universe);
 /* A parallel worker leaves: what it published has been copied out of the
  * epochs, so its thread keeps none of them. */
 void term_universe_decode_worker_leave(void);
@@ -803,7 +815,8 @@ void term_universe_decode_worker_leave(void);
 static inline void term_universe_collection_note_released(
     TermUniverse *universe, uint64_t count) {
     if (universe)
-        universe->collection_released += count;
+        atomic_fetch_add_explicit(&universe->collection_released, count,
+                                  memory_order_relaxed);
 }
 
 /* A counted holder takes or drops one reference to ID. */
@@ -889,8 +902,14 @@ static inline bool term_universe_collection_due(const TermUniverse *universe) {
                universe->collection_due;
     return (uint64_t)universe->len - universe->collection_len_after >=
                universe->collection_due ||
-           universe->collection_released >= universe->collection_due_released;
+           atomic_load_explicit(&universe->collection_released,
+                                memory_order_relaxed) >=
+               universe->collection_due_released;
 }
+/* Whether something waits for a moment in which one thread has the universe to itself:
+ * a collection, or decoded copies that have outgrown their epoch.  Asked while other
+ * threads may write into it. */
+bool term_universe_clearing_due(const TermUniverse *universe);
 uint64_t term_universe_atom_id_capacity(const TermUniverse *universe);
 bool term_universe_migrate_store_format(TermUniverse *universe,
                                         TermUniverseStoreFormat format);
@@ -1011,6 +1030,8 @@ bool term_universe_copy_decoded_source_ids(
 bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
                               Atom *src);
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id);
+/* Memory that lives as long as the universe, from any thread. */
+void *term_universe_alloc(TermUniverse *universe, size_t size);
 /* Like the getter for record-backed terms, but retaining an opaque image
  * in DST rather than for the universe's whole lifetime. */
 Atom *term_universe_scoped_atom(const TermUniverse *universe, Arena *dst,

@@ -18,6 +18,8 @@
 (: LangDefinitionV1 (-> Atom Atom))
 (: LangDefinitionUnadmittedV1 (-> Atom Atom Atom))
 (: SourceSubmissionRejectedV1 (-> Atom Atom))
+(: WaitingRuleFailedV1 (-> Atom Atom))
+(: WaitingRulesFailedV1 (-> Atom Atom))
 (: lang:def (-> %Undefined% %Undefined%))
 (: lang:module (-> %Undefined% %Undefined%))
 (: LangPageV1 (-> Atom Atom Atom Atom Atom Atom))

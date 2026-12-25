@@ -4138,6 +4138,8 @@ static TcDecision match_place(Explorer *x, const TcStoredRule *r, TcTerm place) 
     if (unify(x, r->sort, 0, view, 0)) return TC_DECIDED_ADMITTED;
     if (x->solver.failed || x->terms->failed) return TC_DECIDED_NO_MEMORY;
     if (!x->solver.incomplete) return TC_DECIDED_DECLINED;
+    /* Without work left nothing was found out, and the premises can find out nothing either. */
+    if (x->budget.spent >= x->budget.limit) return TC_DECIDED_INTERRUPTED;
     undo(&x->solver, before);
     x->solver.incomplete = false;
     return TC_DECIDED_ADMITTED;

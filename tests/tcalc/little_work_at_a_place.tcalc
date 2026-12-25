@@ -1,0 +1,14 @@
+; The sort of the place gives the variable of the rule's sort its value, and the
+; premise about the members is asked at it. When the work ends in between, the
+; value is not known. That is no refusal: with any budget the claim is proved or
+; unfinished (check_small_budgets.py).
+(step one) (native-binder lam)
+(object-signature (String "T") (String "U"))
+(result-sort "T" "Sort") (result-sort "U" "Sort")
+(result-sort HashBag "Sort") (congruence HashBag 0 "Sort")
+(telescope "mark" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(telescope "id" (Pi "Sort" (A. (Pi A (x. (result A))))))
+(rewrite "Return" (at $A ("id" $A $x) ~> $x))
+(rewrite "All" (at (HashBag $A) $xs ~> ((HashBag $A) ("mark" $A "a"))
+  (when (each (HashBag $A) $xs (x. (step $A ("id" $A x) x))))))
+(prove (HashBag ("U")) ((HashBag ("U")) "b" "c") ~> ((HashBag ("U")) ("mark" ("U") "a")))

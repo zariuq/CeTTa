@@ -175,7 +175,7 @@ static bool path_directory_current(const Space *space, CettaCount source_len) {
     return universe && directory->universe == universe &&
         directory->universe_instance == universe->instance_id &&
         directory->universe_epoch == universe->storage_epoch &&
-        directory->prefix_epoch == space->prefix_epoch &&
+        directory->prefix_epoch == space_own_prefix_epoch(space) &&
         directory->source_len == source_len;
 }
 
@@ -347,7 +347,7 @@ static void path_directory_add(Space *space, CettaSpacePathIndex *index) {
             .universe = space->native.universe,
             .universe_instance = space->native.universe->instance_id,
             .universe_epoch = space->native.universe->storage_epoch,
-            .prefix_epoch = space->prefix_epoch,
+            .prefix_epoch = space_own_prefix_epoch(space),
             .source_len = space->native.len,
             .bytes = sizeof(*directory),
             .budget = path_cache_budget(space->native.len),
@@ -2981,7 +2981,7 @@ void space_path_indexes_adopt_prefix_epoch(Space *space, uint64_t followed) {
     CettaSpacePathDirectory *directory = space->match_backend.native.path_directory;
     if (directory && directory->prefix_epoch == followed &&
         directory->source_len == space->native.len)
-        directory->prefix_epoch = space->prefix_epoch;
+        directory->prefix_epoch = space_own_prefix_epoch(space);
     space_head_index_adopt_prefix_epoch(space, followed);
     path_budget_trim(space);
 }
@@ -3274,7 +3274,7 @@ static bool head_index_current(const Space *space,
     return index->universe == space->native.universe &&
         index->universe_instance == space->native.universe->instance_id &&
         index->universe_epoch == space->native.universe->storage_epoch &&
-        index->prefix_epoch == space->prefix_epoch &&
+        index->prefix_epoch == space_own_prefix_epoch(space) &&
         index->source_len == space->native.len;
 }
 
@@ -3283,7 +3283,7 @@ static bool head_index_extend(Space *space, CettaSpaceHeadIndex *index) {
         index->universe != space->native.universe ||
         index->universe_instance != space->native.universe->instance_id ||
         index->universe_epoch != space->native.universe->storage_epoch ||
-        index->prefix_epoch != space->prefix_epoch ||
+        index->prefix_epoch != space_own_prefix_epoch(space) ||
         index->source_len > space->native.len)
         return false;
     size_t width = cetta_atom_id_storage_width_bytes_from_bits(space->native.atom_id_width_bits);
@@ -3310,7 +3310,7 @@ static CettaSpaceHeadIndex *head_index_build(Space *space) {
         .universe = space->native.universe,
         .universe_instance = space->native.universe->instance_id,
         .universe_epoch = space->native.universe->storage_epoch,
-        .prefix_epoch = space->prefix_epoch,
+        .prefix_epoch = space_own_prefix_epoch(space),
     };
     if (head_posting_push(index, 0u) == HEAD_NONE) goto fail;
     /* The occurrences as they stand.  An occurrence removed by mark is left out: its
@@ -3429,20 +3429,11 @@ void space_head_index_open_captured(CettaSpaceHeadIndex *index, SymbolId head,
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_CURSOR);
 }
 
-bool space_head_index_open(Space *space, const Atom *pattern,
-                           CettaSpaceHeadCursor *cursor) {
-    SPACE_MAINTAIN(maintenance, space);
-    space_dense_settle_for_pattern(space, pattern);
-    memset(cursor, 0, sizeof(*cursor));
-    return space_head_index_admits(pattern) && space_head_index_open_key(
-        space, atom_symbol_current_id(pattern->expr.elems[0]), pattern->expr.len, cursor);
-}
-
-bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
-                               CettaSpaceHeadCursor *cursor) {
-    memset(cursor, 0, sizeof(*cursor));
-    if (head == SYMBOL_ID_NONE || length == 0u || length > UINT32_MAX)
-        return false;
+/* HEAD is SYMBOL_ID_NONE for a symbol no row names: only the rows that may
+ * begin with any head are its candidates. */
+static bool space_head_index_open_length(Space *space, SymbolId head,
+                                         CettaExprLen length,
+                                         CettaSpaceHeadCursor *cursor) {
     SPACE_MAINTAIN(maintenance, space);
     space_dense_settle_for_head(space, head, length);
     CettaSpaceHeadIndex *index = space_head_index_prepare(space);
@@ -3455,6 +3446,22 @@ bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
         ? index->postings[cursor->open].front : 0u;
     cursor->every_next = index->postings[HEAD_EVERY].front;
     return true;
+}
+
+bool space_head_index_open(Space *space, const Atom *pattern,
+                           CettaSpaceHeadCursor *cursor) {
+    SPACE_MAINTAIN(maintenance, space);
+    space_dense_settle_for_pattern(space, pattern);
+    memset(cursor, 0, sizeof(*cursor));
+    return space_head_index_admits(pattern) && space_head_index_open_length(
+        space, atom_symbol_current_id(pattern->expr.elems[0]), pattern->expr.len, cursor);
+}
+
+bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
+                               CettaSpaceHeadCursor *cursor) {
+    memset(cursor, 0, sizeof(*cursor));
+    return head != SYMBOL_ID_NONE && length != 0u && length <= UINT32_MAX &&
+        space_head_index_open_length(space, head, length, cursor);
 }
 
 static inline CettaIndex head_posting_peek(const CettaSpaceHeadIndex *index,
@@ -3627,7 +3634,7 @@ void space_head_index_note_swap_remove(Space *space, CettaIndex removed_occurren
         index->universe != space->native.universe ||
         index->universe_instance != space->native.universe->instance_id ||
         index->universe_epoch != space->native.universe->storage_epoch ||
-        index->prefix_epoch != space->prefix_epoch ||
+        index->prefix_epoch != space_own_prefix_epoch(space) ||
         space->match_backend.native.match_trie_pins != 0u)
         goto retire;
     removed = head_index_occurrence_posting(index, removed_id, false, &meets);
@@ -3653,7 +3660,7 @@ void space_head_index_note_add(Space *space, AtomId id, CettaIndex slot) {
     CettaSpaceHeadIndex *index = space->match_backend.native.head_index;
     if (!index)
         return;
-    if (index->source_len != slot || index->prefix_epoch != space->prefix_epoch) {
+    if (index->source_len != slot || index->prefix_epoch != space_own_prefix_epoch(space)) {
         space_head_index_retire(space);
         return;
     }
@@ -3665,7 +3672,7 @@ void space_head_index_adopt_prefix_epoch(Space *space, uint64_t followed) {
     CettaSpaceHeadIndex *index = space->match_backend.native.head_index;
     if (index && index->prefix_epoch == followed &&
         index->source_len == space->native.len)
-        index->prefix_epoch = space->prefix_epoch;
+        index->prefix_epoch = space_own_prefix_epoch(space);
 }
 
 void space_head_index_free(CettaSpaceHeadIndex *index) {

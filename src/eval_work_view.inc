@@ -85,6 +85,7 @@ static Atom *work_view(EvalWork *work, Arena *a) {
     Space *view = space_new_data_view(eval_current_term_universe(), rows, count);
     if (!view) return NULL;
     held_space_register(view, false);
+    eval_note_act();
     return atom_space(a, view);
 }
 
@@ -136,6 +137,8 @@ static Atom *work_control(EvalWork *work, Arena *a, Atom *call,
         return atom_error(a, call, atom_symbol(a, "WorkStaleTicket"));
     if (work->epoch == UINT64_MAX)
         return atom_error(a, call, atom_symbol(a, "WorkEpochCapacity"));
+    if (!eval_may_act())
+        return NULL;
     if (replacement) {
         if (!work->flow || !cetta_owned_bind_pending(&work->flow->bind) ||
             ticket->occurrence != work->flow->bind.producer.accepted + 1u ||

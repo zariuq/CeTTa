@@ -11868,6 +11868,17 @@ static unsigned ordered_pattern_plan_controls(void) {
         metta_eval_outcome(&space, &arena, NULL, call, allowances[slice], &reference);
         assert(setenv("CETTA_HE_MATCH_DECISION", "1", 1) == 0);
         metta_eval_outcome(&space, &arena, NULL, call, allowances[slice], &planned);
+        if (reference.completion != planned.completion ||
+            reference.results.len != planned.results.len ||
+            reference.steps_spent != planned.steps_spent ||
+            reference.budget_remaining != planned.budget_remaining)
+            fprintf(stderr, "ordered guard branch=%u allowance=%d: completion %u/%u answers %"
+                PRIu64 "/%" PRIu64 " steps %" PRIu64 "/%" PRIu64 " remaining %d/%d\n",
+                branch, allowances[slice], (unsigned)reference.completion,
+                (unsigned)planned.completion, (uint64_t)reference.results.len,
+                (uint64_t)planned.results.len, (uint64_t)reference.steps_spent,
+                (uint64_t)planned.steps_spent, (int)reference.budget_remaining,
+                (int)planned.budget_remaining);
         assert(reference.completion == planned.completion &&
             reference.results.len == planned.results.len &&
             reference.steps_spent == planned.steps_spent &&
@@ -12939,7 +12950,7 @@ static unsigned session_prepared_pure_cache_controls(void) {
             assert(atom_eq(outcome.results.items[0], atom_int(&persistent, 1100)));
             eval_outcome_free(&outcome);
             PreparedPureProgramCache *cache =
-                (PreparedPureProgramCache *)library->prepared_pure_programs;
+                (PreparedPureProgramCache *)library->prepared.pure;
             assert(cache && cache->session_persistent);
             assert(cache->program_entry_count == 1u);
             CettaPreparedPureProgram *current =
@@ -12971,7 +12982,7 @@ static unsigned session_prepared_pure_cache_controls(void) {
                atom_eq(before1.results.items[0], atom_int(&persistent, 10)));
         eval_outcome_free(&before1);
         PreparedPureProgramCache *cache =
-            (PreparedPureProgramCache *)library->prepared_pure_programs;
+            (PreparedPureProgramCache *)library->prepared.pure;
         CettaPreparedPureProgram *live_p1 =
             session_cache_find_entry(cache, live_head, 1u, lang, profile);
         uint64_t live_gen = cache->entry_generation;
@@ -13050,7 +13061,7 @@ static unsigned session_prepared_pure_cache_controls(void) {
                    atom_eq(outcome.results.items[0], atom_int(&persistent, 42)));
             eval_outcome_free(&outcome);
             PreparedPureProgramCache *cache =
-                (PreparedPureProgramCache *)library->prepared_pure_programs;
+                (PreparedPureProgramCache *)library->prepared.pure;
             assert(cache);
             programs[m] = session_cache_find_entry(
                 cache, dial_head, 1u, modes[m].lang, modes[m].profile);
@@ -13058,7 +13069,7 @@ static unsigned session_prepared_pure_cache_controls(void) {
             assert(cache->program_entry_count == (size_t)(m + 1u));
         }
         PreparedPureProgramCache *cache =
-            (PreparedPureProgramCache *)library->prepared_pure_programs;
+            (PreparedPureProgramCache *)library->prepared.pure;
         assert(cache->program_entry_count == 4u);
         for (unsigned i = 0u; i < 4u; i++) {
             for (unsigned j = i + 1u; j < 4u; j++)
@@ -13125,7 +13136,7 @@ static unsigned session_prepared_pure_cache_controls(void) {
             eval_outcome_free(&outcome);
         }
         PreparedPureProgramCache *cache =
-            (PreparedPureProgramCache *)library->prepared_pure_programs;
+            (PreparedPureProgramCache *)library->prepared.pure;
         assert(cache && cache->program_entry_count == PREPARED_PURE_CACHE_PROGRAM_CAP);
         CettaPreparedPureProgram *p0 = session_cache_find_entry(
             cache, heads[0], 1u, CETTA_LANGUAGE_PETTA, profile);
@@ -13221,7 +13232,7 @@ static unsigned session_prepared_pure_cache_controls(void) {
             eval_outcome_free(&out1);
         }
         PreparedPureProgramCache *cache =
-            (PreparedPureProgramCache *)library->prepared_pure_programs;
+            (PreparedPureProgramCache *)library->prepared.pure;
         assert(cache && cache->session_persistent);
         CettaPreparedPureProgram *shared = session_cache_find_entry(
             cache, pair_head, 2u, CETTA_LANGUAGE_PETTA, profile);

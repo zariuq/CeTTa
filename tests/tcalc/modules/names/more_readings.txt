@@ -1,10 +1,16 @@
 Readings for theories that the printer of readings.txt does not install or
 reads less fully. They are written by hand in its form, or they name another
-theory of the page that is read in the same way. The lines above each theory
+theory of the page that is read in the same way. A theory that the compiler
+refuses on purpose is entered as not installed. The lines above each theory
 give the reason. An entry that agrees with readings.txt has no use, and the
 comparison reports it.
 
 AnswerPlaces.module:
+  The definition reads these two rules, and the printer installs them. The
+  compiler refuses them: it chooses a value for each member where the test
+  runs, and such a value cannot leave out a binder around the test.
+  Members: not installed: a value for each member cannot leave out a binder around the test
+  MembersOwn: not installed: a value for each member cannot leave out a binder around the test
   The sorts of an answer below a binder of two names have to be found: every
   sort that a step from the sort of b can reach. The printer finds them below a
   binder of one name. It reads the same rule with a declared answer as here.
@@ -26,12 +32,6 @@ AnswerPlaces.module:
         with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s1)
     Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. Name)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  Ok : T
         with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s1)
-
-BareSides.module:
-  The declared judgment gives x its sort, and an equation has one sort.
-  LawTwoAsk: installed
-    Go: parameters [T, T] |- #1  =  #0 : T
-        with [x, y] when ok($x)
 
 Blocks.module:
   The printer reads the value of the first of several names on a side, see
@@ -115,39 +115,6 @@ PlacesMore.module:
   Applied: installed
     Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Wrap #0) : Term
         with [f] when $$naName#1 # $f
-
-TestedNames.module:
-  The printer takes no sort from a freshness test, so it refuses a name that
-  has one only there. The field around the name gives the sort. The printer
-  reads the same rule with the name declared.
-  Tested: read as TestedDeclared
-  Twice: read as TwiceDeclared
-  Rest: read as RestDeclared
-  Below: read as BelowDeclared
-  Empty: read as EmptyDeclared
-  Alone: read as AloneDeclared
-  AloneTwice: read as AloneTwiceDeclared
-  Left: read as LeftDeclared
-  Right: read as RightDeclared
-  Other: read as OtherDeclared
-  Both: read as BothDeclared
-  It takes no sort for an equation from a declared judgment either.
-  Known: read as KnownDeclared
-  It reads these rules if another rule of the theory has a value for each
-  member, see WithoutBesideOwn. The exclusion only takes a binder from p, so
-  p stands in one test and has a value for each member here too.
-  Without: installed
-    AB: parameters [] |- A : T  ~>  B : T
-    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
-    Go: parameters [(Coll.HashBag T), (Coll.Vec T)] |- (Bag #1) : T  ~>  Ok : T
-        with [xs, p] when each xs c. $c ~> (Lam (\x0. $p))
-  WithoutDeclared: read as Without
-
-TestedValues.module:
-  The printer takes no sort from a freshness test. The field around the name
-  gives the sort, and the same rule with a declared name is read.
-  OneTestFree: read as OneTest
-  TwoTestsFree: read as TwoTests
 
 WrittenValues.module:
   The printer reads a rule only if a variable stands below a binder outside

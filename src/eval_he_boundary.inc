@@ -815,8 +815,12 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
         } else {
             OutcomeSet solutions;
             outcome_set_init(&solutions);
-            if (!match_query_outcomes(target, a, expr_arg(atom, 1), &env, &solutions))
+            if (!match_query_outcomes(target, a, expr_arg(atom, 1), &env, &solutions)) {
+                outcome_set_free(&solutions);
+                outcome_set_free(&raw);
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                return;
+            }
             MatchVisibleVarSet visible;
             match_visible_var_set_init(&visible);
             collect_match_visible_vars_for_policy(atom, &visible);
@@ -1537,11 +1541,12 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
             target = g_registry ? resolve_single_space_arg(
                 s, a, expr_arg(atom, 1), child_fuel) : NULL;
         frame->phase = HE_INSTRUCTION_DONE;
-        if (target)
+        if (target) {
+            eval_observe_program_read(target);
             he_instruction_push(stack, HE_INSTRUCTION_RAW, target, a,
                 expr_arg(frame->atom, control.operation == CETTA_CONTROL_FORCE
                     ? control.source : 0u), child_fuel, &frame->env, os, NULL, NULL);
-        else
+        } else
             ai_publish_error(a, os, call_signature_error(a, frame->syntax,
                 "(evalc <atom> <space>)"), &frame->env);
     } else if (control.operation == CETTA_CONTROL_SEQUENCE) {

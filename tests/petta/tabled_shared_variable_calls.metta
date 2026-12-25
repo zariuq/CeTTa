@@ -34,3 +34,10 @@
 ;; Negative: distinct values that no equation pairs.
 !(collapse (pair-of b a))
 !(collapse (pair-of a b))
+
+;; A branch of hyperpose in an argument reports its own variables with every
+;; answer.  The table that it asks has none of them.
+(= (doubled $x) (* 2 $x))
+!(tabled (doubled $x))
+(= (seen $x) (saw $x))
+!(collapse (kept (hyperpose ((let $a (doubled 9) (seen $a)) (empty)))))

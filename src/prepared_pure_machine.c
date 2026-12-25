@@ -1277,7 +1277,7 @@ static bool prepared_pure_typed_build_holds(CettaPreparedPureProgram *program,
                                             Arena *arena, Atom *built) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
-    CETTA_SCOPED_SPACE_OBSERVE(typing, program->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
     /* A child typed with %Undefined% below its top is HE's to read. */
     for (CettaExprIndex i = 1u; built && built->kind == ATOM_EXPR &&
              i < built->expr.len; i++)
@@ -1369,7 +1369,7 @@ static bool prepared_pure_he_value_has_type(
     Atom *formal) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
-    CETTA_SCOPED_SPACE_OBSERVE(typing, program->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
     if (!value || !formal ||
         prepared_pure_value_typing_nests_undefined(program, arena, value))
         return false;
@@ -1566,7 +1566,7 @@ static __attribute__((cold, noinline)) void prepared_pure_read_heads_finish(Cett
     /* Only arm per-head version counters eagerly when this space already has
      * head clocks active; 1-shot programs keep `head_clocks == NULL`. */
     if (program->space && !program->space->overlay_base &&
-        program->space->head_clocks != NULL) {
+        __atomic_load_n(&program->space->head_clocks, __ATOMIC_ACQUIRE)) {
         (void)space_theory_head_set_clock_capture(
             program->space, program->read_heads, program->read_head_len,
             SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS |
@@ -4626,7 +4626,7 @@ static Atom *prepared_pure_he_range_instance(
     Atom *const *arguments, uint32_t arity) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
-    CETTA_SCOPED_SPACE_OBSERVE(typing, program->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
     const PreparedPureHead *head = &program->heads[head_index];
     Atom *range = head->range_formal;
     if (arity != head->typed_arity)
@@ -4753,7 +4753,7 @@ static bool prepared_pure_structural_arguments_accepted(
     uint8_t discharged) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
-    CETTA_SCOPED_SPACE_OBSERVE(typing, program->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
     const PreparedPureHead *head = &program->heads[head_index];
     if (head->he_structural) {
         if (arity != head->typed_arity)
@@ -14449,13 +14449,16 @@ static CettaPreparedPureProgram *prepared_pure_program_new(
     }
     program->references = 1u;
     program->space = space;
-    /* Read clock before token via SpaceTheoryAtomicClockGuard. */
-    space_theory_atomic_clock_guard_capture(&program->source_theory, space);
-    program->equation_projection = space_equation_token(space);
-    program->source_atoms = space_read_token(space);
-    program->source_atom_count = space_rule_occurrences64(space);
-    program->source_module_dep_epoch =
-        atomic_load_explicit(&space->module_dependency_epoch, memory_order_relaxed);
+    {
+        CETTA_SCOPED_SPACE_DEFINITIONS(moment, space);
+        /* Read clock before token via SpaceTheoryAtomicClockGuard. */
+        space_theory_atomic_clock_guard_capture(&program->source_theory, space);
+        program->equation_projection = space_equation_token(space);
+        program->source_atoms = space_read_token(space);
+        program->source_atom_count = space_rule_occurrences64(space);
+        program->source_module_dep_epoch = atomic_load_explicit(
+            &space->module_dependency_epoch, memory_order_relaxed);
+    }
     program->read_heads = program->read_heads_inline;
     program->read_head_cap = 16u;
     program->read_heads_complete = true;
@@ -19388,6 +19391,7 @@ bool cetta_prepared_pure_program_refresh(
                 program->owned_sources[i].arity))
             return false;
     }
+    CETTA_SCOPED_SPACE_DEFINITIONS(moment, space);
     if (!program->read_heads_complete || !program->read_heads ||
         program->read_head_len == 0u || space->overlay_base ||
         space->match_backend.kind != SPACE_ENGINE_NATIVE ||
@@ -19454,7 +19458,7 @@ bool cetta_prepared_pure_program_refresh(
             &next_stamp);
     }
     SpaceEquationToken projection = space_equation_token(space);
-    if (!space_read_token_matches_live_space(now_atoms, space) ||
+    if (!space_read_token_unmoved(now_atoms, space) ||
         !space_theory_token_matches_live_space(now_theory, space) ||
         !prepared_pure_refresh_selectors(program, projection))
         return false;
@@ -19477,7 +19481,7 @@ bool cetta_prepared_pure_program_refresh(
  * takes its guard; outside a concurrent scope the guard is inert. */
 static bool prepared_pure_program_current_observed(
     CettaPreparedPureProgram *program) {
-    CETTA_SCOPED_SPACE_OBSERVE(authority, program ? program->space : NULL);
+    CETTA_SCOPED_SPACE_DEFINITIONS(authority, program ? program->space : NULL);
     return cetta_prepared_pure_program_is_current(program);
 }
 
@@ -19748,7 +19752,7 @@ struct CettaPreparedPureAnswerCursor {
  * observation of the shared space. */
 static bool prepared_pure_answer_cursor_authority_current(
     const CettaPreparedPureAnswerCursor *cursor) {
-    CETTA_SCOPED_SPACE_OBSERVE(authority, cursor && cursor->program ? cursor->program->space : NULL);
+    CETTA_SCOPED_SPACE_DEFINITIONS(authority, cursor && cursor->program ? cursor->program->space : NULL);
     return cetta_prepared_pure_program_is_current(cursor->program) &&
         (!cursor->continuation_current ||
          cursor->continuation_current(cursor->continuation_context));
@@ -26585,7 +26589,7 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_internal(
      * shared space. */
     const Space *outer_scope;
     {
-        CETTA_SCOPED_SPACE_OBSERVE(typing_scope, program ? program->space : NULL);
+        CETTA_SCOPED_SPACE_DEFINITIONS(typing_scope, program ? program->space : NULL);
         outer_scope = space_type_stamps_run_enter(
             program ? program->space : NULL);
     }

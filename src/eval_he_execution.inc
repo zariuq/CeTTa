@@ -1653,7 +1653,7 @@ static bool he_execution_push_pattern(HeExecutionAdmission *admission,
 static bool he_execution_term_computes(Space *space, const Atom *term);
 
 static bool he_query_receiver_ready(Space *program, Space *data, bool local) {
-    return data && (local || space_match_scan_reads_as_engine(data)) &&
+    return data && (local || (!data->overlay_base && space_match_scan_reads_as_engine(data))) &&
         data->native.universe == program->native.universe &&
         !space_reads_type_evidence(data) &&
         !space_equations_may_match_unnamed_head(program);

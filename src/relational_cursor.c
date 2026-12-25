@@ -393,7 +393,7 @@ bool cetta_relational_count_cursor_storage(const CettaRelationalCountCursor *cur
 
 bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *space,
     uint64_t *count, CettaRelationalWork *work) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
+    CETTA_SCOPED_SPACE_ASKED(shared_read, space);
     if (!count || !cetta_relational_plan_valid_for(plan, space) ||
         plan->tuples_unsorted)
         return false;
@@ -447,7 +447,7 @@ static bool relational_part_visit(void *context, const AtomId *values,
 bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     const Space *space, CettaRelationalVisit visit, void *context,
     uint64_t *count, CettaRelationalWork *work) {
-    CETTA_SCOPED_SPACE_OBSERVE(shared_read, space);
+    CETTA_SCOPED_SPACE_ASKED(shared_read, space);
     if (!visit || !count || !cetta_relational_plan_valid_for(plan, space))
         return false;
     if (plan->tuples_unsorted) {

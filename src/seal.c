@@ -1,4 +1,5 @@
 #include "seal.h"
+#include "shared_transition.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -37,6 +38,7 @@ typedef struct {
     struct CettaSealObject base;
     atomic_size_t holders;
     uint64_t identity;
+    uint64_t made_by;     /* the step that made it (CettaMaker) */
     SealBrand *brand;
     bool has_arena;
     Arena arena;          /* owns `atom` */
@@ -414,6 +416,11 @@ static CettaSealStatus seal_facet_for_sealing(CettaSealObject *object,
     return CETTA_SEAL_OK;
 }
 
+uint64_t cetta_seal_made_by(CettaSealObject *object) {
+    const SealCapsule *capsule = as_capsule(object);
+    return capsule ? capsule->made_by : 0u;
+}
+
 static CettaSealStatus capsule_new(SealFacet *facet, SealCapsule **out) {
     SealCapsule *capsule = seal_alloc(sizeof(*capsule));
     if (!capsule)
@@ -427,6 +434,7 @@ static CettaSealStatus capsule_new(SealFacet *facet, SealCapsule **out) {
     capsule->base.kind = CETTA_SEAL_OBJECT_CAPSULE;
     atomic_init(&capsule->holders, 1u);
     capsule->identity = identity;
+    capsule->made_by = cetta_made();
     capsule->brand = facet->brand;
     seal_brand_retain(facet->brand);
     atomic_fetch_add(&g_seal_live_objects, 1u);

@@ -1142,7 +1142,7 @@ static bool tftc_witnesses_current(const CettaTransformFiring *firing) {
     for (size_t i = 0u; i < firing->port_count; i++) {
         const CettaTransformPort *port = &firing->ports[i];
         if (!port->witness || port->witness->space != port->space ||
-            !space_read_token_matches_live_space(port->witness->view, port->space)) return false;
+            !space_read_token_unmoved(port->witness->view, port->space)) return false;
     }
     return true;
 }

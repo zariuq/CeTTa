@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "term_domain.h"
 #include "shared_return_producer.h"
 #include "owned_return_image.h"
 #include "grounded.h"
@@ -3200,7 +3201,7 @@ static Atom *ai_native_source(Arena *arena, const char *source, CettaLanguageId 
     return language == CETTA_LANGUAGE_HE ? ai_native_rebind_source(arena, syntax) : syntax;
 }
 
-static void test_ai_native_return_boundary(CettaLanguageId language) {
+static void test_ai_native_return_boundary(CettaLanguageId language, const char *program) {
     const char *source[] = {
         "(readln!)",
         "(let $x (readln!) (Box $x))",
@@ -3218,10 +3219,18 @@ static void test_ai_native_return_boundary(CettaLanguageId language) {
         "(Box (Error native datum))", "((Error native datum) 7)",
     };
     for (unsigned dialect = 0u; dialect < 1u; dialect++) {
+        /* A delayed goal is woken by a provider that shares the program's
+         * terms and loads the shipped library: the context owns the domain
+         * and knows the root, as a program's does. */
+        CettaTermDomain *domain = cetta_term_domain_new_default(true);
+        CettaTermDomainScope domain_scope = {0};
+        assert(domain && cetta_term_domain_enter(domain, &domain_scope));
         CettaLibraryContext *context = calloc(1u, sizeof(*context));
         assert(context);
         cetta_library_context_init_for_language_profile(context, language,
             cetta_profile_from_name_for_language(language, "ai"));
+        assert(cetta_library_context_set_term_domain(context, domain));
+        cetta_library_context_set_exec_path(context, program);
         assert(cetta_session_enable_experiment(&context->session, "failure-values") ==
             CETTA_EXPERIMENT_ENABLED);
         eval_set_library_context(context);
@@ -3288,8 +3297,6 @@ static void test_ai_native_return_boundary(CettaLanguageId language) {
             assert(result.completion == CETTA_EVAL_COMPLETE && native_calls == 1u);
             eval_outcome_free(&result);
         }
-        bool delayed_provider = language != CETTA_LANGUAGE_PETTA ||
-            cetta_lib_prolog_runtime_available(context->lib_prolog);
         const unsigned terminal_modes[] = {3u, 4u, 5u, 6u, 7u, 10u, 11u, 12u, 13u, 18u, 23u, 24u};
         for (unsigned i = 0u; i < sizeof(terminal_modes) / sizeof(*terminal_modes); i++) {
             native_mode = terminal_modes[i];
@@ -3298,12 +3305,9 @@ static void test_ai_native_return_boundary(CettaLanguageId language) {
             eval_top_with_registry_outcome(&space, &arena, &arena, &registry,
                 ai_native_source(&arena, "(readln!)", language), &result, NULL, NULL);
             /* The canonical native adapter validates the entire packet
-             * before publication, including a malformed suffix. In PeTTa
-             * without a Prolog runtime, waking a Prolog delayed goal exhausts
-             * the branch (matching test_native_conditional_context). */
+             * before publication, including a malformed suffix. */
             bool prefix = false;
-            bool empty_mode = native_mode == 3u || native_mode == 13u ||
-                (native_mode == 18u && !delayed_provider);
+            bool empty_mode = native_mode == 3u || native_mode == 13u;
             bool matches = native_mode == 6u
                 ? result.results.len == 1u && result.completion == CETTA_EVAL_COMPLETE &&
                     atom_eq(result.results.items[0], atom_int(&arena, 9))
@@ -3337,6 +3341,8 @@ static void test_ai_native_return_boundary(CettaLanguageId language) {
         registry_free(&registry); space_free(&space); term_universe_free(&universe);
         cetta_library_context_free(context); eval_set_library_context(NULL);
         free(context); arena_free(&arena);
+        cetta_term_domain_leave(&domain_scope);
+        cetta_term_domain_release(domain);
     }
     puts(language == CETTA_LANGUAGE_HE
         ? "PASS: 35 HE AI native value/failure contexts, 2 duplicate-frontier controls and 12 terminal controls preserve provenance, zero, faults and pending conditions without replay"
@@ -3367,7 +3373,8 @@ int main(int argc, char **argv) {
     if (ai_native) {
         if (he_ai_native)
             test_he_grounded_failure_provenance();
-        test_ai_native_return_boundary(he_ai_native ? CETTA_LANGUAGE_HE : CETTA_LANGUAGE_PETTA);
+        test_ai_native_return_boundary(he_ai_native ? CETTA_LANGUAGE_HE : CETTA_LANGUAGE_PETTA,
+            argv[0]);
     } else if (disposition_only) {
         test_declined_packet_ownership();
         test_native_disposition();

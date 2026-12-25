@@ -1,0 +1,13 @@
+(committed made ((went 1)) left ((other)) rules 0)
+(failed made () left () rules 1)
+(after-it made ((went 3)) left () rules 0)
+(left-and-served made ((went 4)) left () rules 0)
+(never-left made () left () rules 0)
+(left made () left () rules 1)
+(still-there made ((went 5)) left () rules 0)
+(inside 1)
+(afterwards made ((went 6)) left () rules 0)
+(in-what-follows made ((first 7) (second 7)) left () rules 0)
+printed
+(failed ())
+(printed-and-failed made () left () rules 0)

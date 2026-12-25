@@ -285,6 +285,11 @@ none, the law is undecided there, and the run says that it is not finished.
 If a premise finds another value than the place has, the law does not apply
 there.
 
+Several functions can fit a sort such as `(@apply $f ("T"))` at a place of the
+sort `T`, and then the place does not decide `$f`. The law and its premises
+are undecided there, too: they can hold for one of these functions. Only what
+fails for each of them is refused.
+
 The right side of a rewrite can use these variables, too. "A term of a
 product is a pair" is such a law. Alone it goes at its own result again and
 again. So it takes only a term that is not written as a pair, which a
@@ -1063,12 +1068,15 @@ the binders of that body, and so do the names in a test of the members of
 a body. The place with the fewest binders decides on which of them the
 name depends, without those that a freshness test takes away. For
 example, the premise `p ~> q` of `"Lam"(^x.p) ~> "Lam"(^x.q)` can lead to
-a `q` that contains `x`. With `x # q` as a second premise it cannot. At
-the other places the binders with the same names supply the arguments, and
-a field without a name for its binder takes the one at the same distance
-from the root of the rule. If they do not supply every argument, the rule
-is refused. A name with a value for each member of a body cannot leave
-out a binder of that body.
+a `q` that contains `x`. With `x # q` as a second premise it cannot. The
+rest of a collection is such a name too: the members of `rest` in
+`"New"(^k."New"(^l."Par"({...rest})))` can use `k` and `l`, and with
+`l # rest` only `k`. At the other places the binders with the same names
+supply the arguments, and a field without a name for its binder takes the
+one at the same distance from the root of the rule. If they do not supply
+every argument, the rule is refused. A name with a value for each member
+of a body cannot leave out a binder of that body. The formal definition in
+Lean reads such a rule; the compiler refuses it.
 
 In a premise about a body the name of a binder means that binder. So the
 rule `Go . p:Term | p ~> "Var"(w) |- "Lam"(^w.p) ~> "Ok"();` asks for a
@@ -2423,6 +2431,9 @@ receipts separated by `;` nest, as in f1r3lang.
 **Where CHR's reading differs.**
 * A head is unified with an atom, so a head can decide an unknown of the atom
   (`chr_knowledge`); CHR's head matching never binds a constraint's variables.
+* Two kept heads of a rule may meet the same atom, as two reads may; in CHR
+  each head meets a constraint of its own. So `r @ tok(X), tok(Y) \ w <=> yes`
+  fires here with one `tok`, and there only with two.
 * CHR fires a propagation rule once per match, by keeping a propagation
   history. tcalc keeps none: under a multiset store a propagation rule fires
   again on the same atoms. Under a set store a firing that only makes atoms

@@ -21,8 +21,8 @@ ready
 (writes-in-an-argument () ((item 1)))
 ready
 (facts ((done 1) (done 2) (done 3)))
-(equation-removed ())
+(equation-removed ((done 1)))
 true
 (facts-there ((done 1)))
-(equation-there ())
+(equation-there ((done 1)))
 (own-equation-there ((done 3)))

@@ -29,7 +29,9 @@ static uint64_t closing_watch_identity;
 #define check(test) do { ++checks; if (!(test)) { \
     fprintf(stderr,"store authority failed at line %d: %s\n",__LINE__,#test);exit(1); \
 } } while (0)
-Space *__wrap_eval_current_root_space(void) {
+Space *__wrap_eval_current_root_space(void) { return program_root; }
+bool __real_petta_program_read_barrier_current(const PettaProgramReadBarrier *,const Space *);
+bool __wrap_petta_program_read_barrier_current(const PettaProgramReadBarrier *barrier,const Space *root) {
     if (closing_watch_context) {
         /* Validation asks for the live root. A logical close at that moment
          * must not free the barrier while this invocation still owns its
@@ -37,7 +39,7 @@ Space *__wrap_eval_current_root_space(void) {
         CettaLibraryContext *ctx=closing_watch_context;closing_watch_context=NULL;
         check(cetta_native_handle_close(ctx,"program-watch",closing_watch_identity));
     }
-    return program_root;
+    return __real_petta_program_read_barrier_current(barrier,root);
 }
 static void *edit_program(void *unused) {
     /* Names are thread-local: the editor borrows the test's engine names. */

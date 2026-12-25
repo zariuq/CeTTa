@@ -1312,6 +1312,7 @@ bool arena_try_init(Arena *a) {
     a->frame_identities = NULL;
     a->scalar_cache = false;
     a->own_symbols = false;
+    a->read_elsewhere = false;
     a->recycle_blocks = false;
     a->block_growth = false;
     a->ledger_tag_named = false;
@@ -2445,6 +2446,7 @@ void arena_reset_for_reuse(Arena *a, size_t keep_spare_bytes,
     }
     a->state_root_acquisition_generation = 0u;
     a->resource_scope = NULL;
+    a->read_elsewhere = false;
     arena_runtime_note_usage(a);
     arena_runtime_note_spare(a);
 }
@@ -5327,6 +5329,7 @@ static Atom *atom_symbol_spelled_new(
         Arena *a, const char *bytes, uint32_t len, uint64_t hash) {
     size_t size = sizeof(Atom) + sizeof(CettaSymbolSpelling) + (size_t)len + 1u;
     Atom *atom = arena_alloc(a, size);
+    if (!atom) return NULL;
     *atom = (Atom){.kind = ATOM_SYMBOL, .arena_id = a->identity,
                   .flags = ATOM_FLAG_HASH_STABLE | ATOM_FLAG_ARENA_CLOSED,
                   .structural_facts = ATOM_STRUCTURAL_FACTS_VALID |
@@ -8620,26 +8623,12 @@ bool atom_is_empty_or_error(Atom *a) {
 bool atom_is_var(Atom *a)  { return a->kind == ATOM_VAR; }
 bool atom_is_expr(Atom *a) { return a->kind == ATOM_EXPR; }
 
-bool atom_is_symbol_id(Atom *a, SymbolId id) {
-    return a && a->kind == ATOM_SYMBOL && atom_symbol_current_id(a) == id &&
-           (id != SYMBOL_ID_NONE || !atom_symbol_is_spelled(a));
-}
-
 const char *atom_name_cstr(Atom *a) {
     if (!a) return "";
     if (a->kind == ATOM_SYMBOL ||
         (a->kind == ATOM_VAR && !a->name_key))
         return atom_symbol_bytes(a);
     return "";
-}
-
-SymbolId atom_head_symbol_id(const Atom *a) {
-    if (!a) return SYMBOL_ID_NONE;
-    if (a->kind == ATOM_SYMBOL) return atom_symbol_current_id(a);
-    if (a->kind == ATOM_EXPR && a->expr.len > 0 &&
-        a->expr.elems[0]->kind == ATOM_SYMBOL)
-        return atom_symbol_current_id(a->expr.elems[0]);
-    return SYMBOL_ID_NONE;
 }
 
 static size_t atom_visit_slot(const Atom *atom, size_t cap) {
@@ -10521,8 +10510,8 @@ static inline bool atom_deep_copy_region_dying(
 }
 
 /* The copy already made of `src` in this episode, or NULL. */
-static inline Atom *atom_deep_copy_lookup(const AtomDeepCopyMemo *memo,
-                                          Atom *src) {
+static inline __attribute__((always_inline)) Atom *atom_deep_copy_lookup(
+    const AtomDeepCopyMemo *memo, Atom *src) {
     const AtomDeepCopyRegion *region = memo->region;
     if (region) {
         if (src->arena_id == ATOM_ARENA_ID_FORWARDED)
@@ -10554,7 +10543,11 @@ static inline bool atom_deep_copy_record(AtomDeepCopyMemo *memo, Atom *src,
     return true;
 }
 
+/* SHARE: the copy takes its numbers and texts from DST's own table.  A table keeps
+ * what it holds as long as it lives, so an arena without one, whose copies come and
+ * go, has its own leaves and puts none into the program's table. */
 static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
+    HashConsTable *table = share && g_hashcons ? dst->hashcons : NULL;
     Atom *out = NULL;
 
     switch (src->kind) {
@@ -10577,26 +10570,26 @@ static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
         switch (src->ground.gkind) {
         case GV_INT:
             out = atom_int_copy(dst, src);
-            if (share && g_hashcons)
-                out = hashcons_get(g_hashcons, out);
+            if (table)
+                out = hashcons_get(table, out);
             break;
         case GV_FLOAT:
-            out = share && g_hashcons ? hashcons_get(g_hashcons, atom_float(dst, src->ground.fval))
-                                      : atom_float(dst, src->ground.fval);
+            out = table ? hashcons_get(table, atom_float(dst, src->ground.fval))
+                        : atom_float(dst, src->ground.fval);
             break;
         case GV_BOOL:
-            out = share && g_hashcons ? hashcons_get(g_hashcons, atom_bool(dst, src->ground.bval))
-                                      : atom_bool(dst, src->ground.bval);
+            out = table ? hashcons_get(table, atom_bool(dst, src->ground.bval))
+                        : atom_bool(dst, src->ground.bval);
             break;
         case GV_STRING:
-            if ((!share || !g_hashcons) && !dst->hashcons &&
+            if (!dst->hashcons &&
                 (src->structural_facts & ATOM_STRUCTURAL_STRING_STORAGE)) {
                 out = atom_string_retain_storage(dst, src,
                     ((const RetainedStringAtom *)src)->storage);
                 break;
             }
-            out = share && g_hashcons
-                ? hashcons_get(g_hashcons,
+            out = table
+                ? hashcons_get(table,
                                atom_string_n(dst, src->ground.sval,
                                              src->ground.slen))
                 : atom_string_n(dst, src->ground.sval, src->ground.slen);
@@ -10605,8 +10598,8 @@ static Atom *atom_deep_copy_leaf(Arena *dst, Atom *src, bool share) {
             out = atom_bigint_copy(dst, src);
             break;
         case GV_RATIONAL:
-            out = share && g_hashcons ? hashcons_get(g_hashcons, atom_rational(dst, atom_rational_cstr(src)))
-                                      : atom_rational(dst, atom_rational_cstr(src));
+            out = table ? hashcons_get(table, atom_rational(dst, atom_rational_cstr(src)))
+                        : atom_rational(dst, atom_rational_cstr(src));
             break;
         case GV_SPACE:
             out = atom_space(dst, src->ground.ptr);
@@ -10804,6 +10797,7 @@ static void atom_deep_copy_stack_free(AtomDeepCopyFrame *stack, size_t capacity)
  * context stable until completion or cancellation. */
 struct AtomDeepCopyCursor {
     AtomDeepCopyFrame *stack;
+    const AtomDeepCopyFrame *first;  /* the first STACK, where its caller keeps that */
     size_t stack_len, stack_cap;
     Arena *destination;
     Atom *source, *result;
@@ -10954,19 +10948,22 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
         copy_elems = arena_alloc(copy_destination, (size_t)prefix_len * sizeof(Atom *)); \
     } \
     if (stack_len == stack_cap) { \
-        size_t next_cap = stack_cap ? stack_cap * 2u : 64u; \
+        AtomDeepCopyFrame *own_stack = stack == cursor->first ? NULL : stack; \
+        size_t next_cap = own_stack ? stack_cap * 2u : 64u; \
         if (next_cap < stack_cap || \
             next_cap > SIZE_MAX / sizeof(AtomDeepCopyFrame)) \
             cetta_oom(SIZE_MAX); \
         AtomDeepCopyFrame *grown_stack=(memo->arenas || memo->snapshot) \
-            ? realloc(stack,next_cap*sizeof(*stack)) \
-            : cetta_realloc(stack,next_cap*sizeof(*stack)); \
+            ? realloc(own_stack,next_cap*sizeof(*stack)) \
+            : cetta_realloc(own_stack,next_cap*sizeof(*stack)); \
         if(!grown_stack) { goto failed; } \
-        stack=grown_stack; \
+        if (!own_stack && stack_len) \
+            memcpy(grown_stack, stack, stack_len * sizeof(*stack)); \
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES, \
             next_cap * sizeof(AtomDeepCopyFrame)); \
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES, \
-            stack_cap * sizeof(AtomDeepCopyFrame)); \
+            own_stack ? stack_cap * sizeof(AtomDeepCopyFrame) : 0u); \
+        stack=grown_stack; \
         stack_cap = next_cap; \
     } \
     stack[stack_len++] = (AtomDeepCopyFrame) { \
@@ -11138,11 +11135,15 @@ static Atom *atom_deep_copy_impl(
     AtomDeepCopyResolver resolver, void *resolver_context,
     AtomDeepCopyLeafMap map, void *map_context,
     AtomDeepCopyNodeView view, void *view_context) {
-    AtomDeepCopyCursor cursor = {0};
+    /* Most atoms are not deep, and ask for no memory to be copied. */
+    AtomDeepCopyFrame first[8];
+    AtomDeepCopyCursor cursor = {
+        .stack = first, .first = first, .stack_cap = sizeof(first) / sizeof(first[0])};
     AtomDeepCopyStep step = atom_deep_copy_run(dst, src, share, memo,
         resolver, resolver_context, map, map_context, view, view_context,
         &cursor, 0u, NULL);
-    atom_deep_copy_stack_free(cursor.stack, cursor.stack_cap);
+    if (cursor.stack != first)
+        atom_deep_copy_stack_free(cursor.stack, cursor.stack_cap);
     return step == ATOM_DEEP_COPY_COMPLETE ? cursor.result : NULL;
 }
 

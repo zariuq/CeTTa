@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "library_tar.h"
 #include "eval.h"
+#include "library_fs.h"
+#include "shared_transition.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -9,6 +11,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <pwd.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -94,26 +97,6 @@ static const char *tar_path_arg(Atom *atom) {
         !memchr(atom->ground.sval, '\0', atom_string_len(atom)))
         return atom->ground.sval;
     return NULL;
-}
-
-static int tar_open_fd(const char *path, int flags, mode_t mode) {
-    flockfile(stdout);
-    flockfile(stderr);
-    int fd;
-    do fd = open(path, flags | O_CLOEXEC, mode);
-    while (fd < 0 && errno == EINTR && !eval_native_interrupted());
-    if (fd >= 0 && fd < 3) {
-        int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-        int saved = errno;
-        (void)close(fd);
-        fd = moved;
-        errno = saved;
-    }
-    int saved = errno;
-    funlockfile(stderr);
-    funlockfile(stdout);
-    errno = saved;
-    return fd;
 }
 
 static ssize_t tar_read_fd(int fd, uint8_t *buf, size_t len) {
@@ -685,7 +668,10 @@ static void tar_member_free(TarMember *m) {
 }
 
 typedef struct {
-    uint32_t refs;
+    _Atomic uint32_t refs;
+    /* A reader and the streams made from it read one archive, one operation
+     * at a time. */
+    CettaTurn turn;
     bool closed;
     TarInStream in;
     TarPax global_pax;
@@ -698,8 +684,7 @@ typedef struct {
 
 static void tar_reader_drop(TarReader *r) {
     if (!r) return;
-    if (r->refs > 0u) r->refs--;
-    if (r->refs > 0u) return;
+    if (atomic_fetch_sub_explicit(&r->refs, 1u, memory_order_acq_rel) > 1u) return;
     tar_in_close(&r->in);
     tar_pax_clear(&r->global_pax);
     for (size_t i = 0u; i < r->count; i++) tar_member_free(&r->members[i]);
@@ -708,11 +693,7 @@ static void tar_reader_drop(TarReader *r) {
 }
 
 static void release_tar_reader(void *resource) {
-    TarReader *r = resource;
-    if (!r) return;
-    r->closed = true;
-    tar_in_close(&r->in);
-    tar_reader_drop(r);
+    tar_reader_drop(resource);
 }
 
 typedef struct {
@@ -727,7 +708,6 @@ typedef struct {
 static void release_tar_stream(void *resource) {
     TarMemberStream *s = resource;
     if (!s) return;
-    s->closed = true;
     if (s->reader) {
         tar_reader_drop(s->reader);
         s->reader = NULL;
@@ -1505,7 +1485,7 @@ static bool tar_writer_add_path(TarWriter *w, const char *src_path,
 
     int src_fd = -1;
     if (typeflag == '0') {
-        src_fd = tar_open_fd(src_path, O_RDONLY, 0);
+        src_fd = cetta_fs_open_owned(src_path, O_RDONLY, 0);
         if (src_fd < 0) {
             free(linkname);
             tar_err_set(err, TAR_ERR_OS, errno, strerror(errno));
@@ -1618,7 +1598,7 @@ static Atom *op_open_read(CettaLibraryContext *ctx, Arena *arena,
     if (!req_gz && !req_none && !req_auto)
         return tar_failed(arena, "tar:invalid-argument", 0, "expected compression gz, none, or auto");
 
-    int fd = tar_open_fd(path, O_RDONLY, 0);
+    int fd = cetta_fs_open_owned(path, O_RDONLY, 0);
     if (fd < 0) return tar_failed(arena, "tar:os", errno, strerror(errno));
     struct stat st;
     if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -1654,7 +1634,7 @@ static Atom *op_open_read(CettaLibraryContext *ctx, Arena *arena,
         (void)close(fd);
         return tar_failed(arena, "tar:capacity", ENOMEM, "out of memory");
     }
-    r->refs = 1u;
+    atomic_init(&r->refs, 1u);
     TarErr err;
     memset(&err, 0, sizeof(err));
     if (!tar_in_init(&r->in, fd, comp, &err)) {
@@ -1691,6 +1671,7 @@ static Atom *op_open_read(CettaLibraryContext *ctx, Arena *arena,
         tar_reader_drop(r);
         return tar_failed(arena, "tar:capacity", ENOMEM, "failed to allocate tar reader handle");
     }
+    (void)cetta_native_handle_set_turn(ctx, tar_reader_kind, id, &r->turn);
     Atom *handle = cetta_native_handle_owned_atom(ctx, arena, tar_reader_kind, id);
     if (!handle) {
         (void)cetta_native_handle_close(ctx, tar_reader_kind, id);
@@ -1792,7 +1773,7 @@ static Atom *op_extract_open(CettaLibraryContext *ctx, Arena *arena,
 
     TarMemberStream *s = calloc(1u, sizeof(*s));
     if (!s) return tar_failed(arena, "tar:capacity", ENOMEM, "out of memory");
-    r->refs++;
+    atomic_fetch_add_explicit(&r->refs, 1u, memory_order_relaxed);
     s->reader = r;
     s->member_index = target_idx;
     s->data_offset = m->offset_data;
@@ -1805,6 +1786,7 @@ static Atom *op_extract_open(CettaLibraryContext *ctx, Arena *arena,
         release_tar_stream(s);
         return tar_failed(arena, "tar:capacity", ENOMEM, "failed to allocate tar stream handle");
     }
+    (void)cetta_native_handle_set_turn(ctx, tar_stream_kind, sid, &r->turn);
     Atom *handle = cetta_native_handle_owned_atom(ctx, arena, tar_stream_kind, sid);
     if (!handle) {
         (void)cetta_native_handle_close(ctx, tar_stream_kind, sid);
@@ -1878,7 +1860,7 @@ static Atom *op_open_write(CettaLibraryContext *ctx, Arena *arena,
 #endif
 
     int flags = O_WRONLY | O_CREAT | (excl_mode ? O_EXCL : O_TRUNC);
-    int fd = tar_open_fd(path, flags, 0666);
+    int fd = cetta_fs_open_owned(path, flags, 0666);
     if (fd < 0) return tar_failed(arena, "tar:os", errno, strerror(errno));
 
     TarWriter *w = calloc(1u, sizeof(*w));

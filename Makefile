@@ -212,6 +212,11 @@ CETTA_PROVENANCE_ASSERT ?= 0
 # 1: the interaction commit protocol observes each fact again where a step
 # requires it (src/interaction_core.c, ia_commit_run_CHECKED).
 CETTA_INTERACTION_COMMIT_CHECKED ?= 0
+# 1: beside other branches, every read and change of a space that another
+# branch uses too must hold the space's guard, and every guard is taken in the
+# lock order; a place that does not is named on standard error with its call
+# stack (src/shared_transition.c).
+CETTA_GUARD_CHECKS ?= 0
 # 1 compiles checked execution (src/checked.h) out: each observation point costs nothing, every
 # entry runs as built, and a CETTA_CHECK or --check naming an entry is refused.
 CETTA_CHECKED_EXECUTION_OFF ?= 0
@@ -296,6 +301,9 @@ $(error ENABLE_LANGDEF_DIAGNOSTIC_BACKENDS must be 0 or 1)
 endif
 ifneq ($(filter $(CETTA_PROVENANCE_ASSERT),0 1),$(CETTA_PROVENANCE_ASSERT))
 $(error CETTA_PROVENANCE_ASSERT must be 0 or 1)
+endif
+ifneq ($(filter $(CETTA_GUARD_CHECKS),0 1),$(CETTA_GUARD_CHECKS))
+$(error CETTA_GUARD_CHECKS must be 0 or 1)
 endif
 ifneq ($(filter $(CETTA_INTERACTION_COMMIT_CHECKED),0 1),$(CETTA_INTERACTION_COMMIT_CHECKED))
 $(error CETTA_INTERACTION_COMMIT_CHECKED must be 0 or 1)
@@ -885,6 +893,9 @@ endif
 ifeq ($(ENABLE_LANGDEF_DIAGNOSTIC_BACKENDS),1)
 BUILD_CANONICAL_OBJ_TAG := $(BUILD_CANONICAL_OBJ_TAG).langdef-diagnostics
 endif
+ifeq ($(CETTA_GUARD_CHECKS),1)
+BUILD_CANONICAL_OBJ_TAG := $(BUILD_CANONICAL_OBJ_TAG).guard-checks
+endif
 ifeq ($(ENABLE_MANAGED_SYMBOLS),1)
 BUILD_CANONICAL_OBJ_TAG := $(BUILD_CANONICAL_OBJ_TAG).managed-symbols
 endif
@@ -980,6 +991,9 @@ ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 CHECKED_EXECUTION_CPPFLAGS = -DCETTA_CHECKED_EXECUTION_OFF=1
 endif
 CPPFLAGS = -Isrc -I. -Iexperiments/gslt2parse_foundation/native $(BRIDGE_CFLAGS) $(PY_CFLAGS) $(GMP_CFLAGS) $(LIB_PROLOG_CFLAGS) $(HTTP_CFLAGS) $(SIWC_CFLAGS) $(DURABLE_CFLAGS) $(CHROMA_CFLAGS) $(ZLIB_CFLAGS) $(YAML_CFLAGS) $(PROVENANCE_CPPFLAGS) $(PRIME_RECEIPT_INDEX_CPPFLAGS) $(PRIME_NEED_HEAP_INDEX_CPPFLAGS) $(PRIME_NEED_CLOSURE_CAPTURE_CPPFLAGS) $(PRIME_EVAL_STACK_CPPFLAGS) $(PROC_FORK_SPAWN_CPPFLAGS) -DCETTA_MANAGED_SYMBOLS=$(ENABLE_MANAGED_SYMBOLS) -DCETTA_SYMBOL_READ_COVERAGE=$(ENABLE_SYMBOL_READ_COVERAGE) $(CHECKED_EXECUTION_CPPFLAGS) $(PREPARED_RULEC_CPPFLAGS) -include $(BUILD_CONFIG_HEADER)
+ifeq ($(CETTA_GUARD_CHECKS),1)
+CPPFLAGS += -DCETTA_GUARD_CHECKS=1
+endif
 ifeq ($(CETTA_INTERACTION_COMMIT_CHECKED),1)
 CPPFLAGS += -Dia_commit_run_CHECKED=1
 endif
@@ -1173,6 +1187,8 @@ SRC += src/byte_run_sort.c src/space_source_snapshot.c src/source_owner.c src/ac
 SRC += src/proof_language_region.c src/proof_producer.c src/proof_atom.c src/proof_batches.c
 SRC += src/space_dense.c src/space_theory.c src/space_alias.c
 SRC += src/space_tuples.c
+SRC += src/space_look.c src/waiting_rules.c src/rule_memory.c
+SRC += src/outside_record.c
 SRC += src/space_skeleton.c
 SRC += src/term_molecule.c src/native_open_query.c
 SRC += src/space_path_index.c
@@ -2579,7 +2595,7 @@ SHARED_TRANSITION_STANDALONE_SRC = src/shared_transition.c
 SPACE_PROOF_STANDALONE_SRC = src/proof_language_region.c src/proof_producer.c src/proof_atom.c src/proof_batches.c src/u64_index.c src/gslt_u32_index_v1.c src/fallible_alloc.c
 # A space gives back its generated name's block when it is freed, so the
 # name supply comes with it; its readers read its atoms through its scan.
-SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/registered_symbols.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
+SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/registered_symbols.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_look.c src/waiting_rules.c src/rule_memory.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
 SPACE_STANDALONE_SRC += native/smt/euf_cc_v1.c
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
 SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
@@ -5586,6 +5602,44 @@ SUITE_CORRECTNESS_GATES += test-persistent-space-api
 test-persistent-space-api: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_persistent_space_api.py ./$(BIN)
 
+.PHONY: test-waiting-rules
+SUITE_CORRECTNESS_GATES += test-waiting-rules
+test-waiting-rules: $(BIN)
+	@$(PYTHON) tools/library_spelling.py lib/waiting.metta lib/petta/waiting.metta --check
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_rules.py $(CETTA_SCRIPT_BIN)
+
+# A program that waits and is answered keeps what it holds, not what went by, on
+# one thread and on several.
+WAITING_MEMORY_PROGRAMS = $(wildcard tests/waiting/level/*.metta)
+.PHONY: test-waiting-memory
+SUITE_ASYMPTOTIC_GATES += test-waiting-memory
+test-waiting-memory: $(BIN) $(WAITING_MEMORY_PROGRAMS) \
+		$(WAITING_MEMORY_PROGRAMS:.metta=.expected) \
+		tests/support/check_memory_level.py
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_memory_level.py \
+		$(WAITING_MEMORY_PROGRAMS) \
+		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
+ifeq ($(ENABLE_SANITIZERS),1)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-waiting-memory
+endif
+
+.PHONY: test-transaction-steps
+SUITE_CORRECTNESS_GATES += test-transaction-steps
+test-transaction-steps: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_steps.py $(CETTA_SCRIPT_BIN)
+
+# A transaction that lays its changes over a space answers as one that copies it
+# (CETTA_TRANSACTION_COPY_REFERENCE=1), and costs no more when the space is long.
+.PHONY: test-transaction-layers
+SUITE_CORRECTNESS_GATES += test-transaction-layers
+test-transaction-layers: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_transaction_layers.py $(CETTA_SCRIPT_BIN)
+
+.PHONY: test-waiting-answers
+SUITE_CORRECTNESS_GATES += test-waiting-answers
+test-waiting-answers: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_waiting_answers.py $(CETTA_SCRIPT_BIN)
+
 .PHONY: test-durable-space-transactions
 SUITE_CORRECTNESS_GATES += test-durable-space-transactions
 test-durable-space-transactions: $(BIN)
@@ -6135,7 +6189,8 @@ SUITE_CORRECTNESS_GATES += test-symbol-holder-census-unit
 SUITE_COMPREHENSIVE_GATES += test-symbol-holder-census
 test-symbol-holder-census: $(BIN)
 	@python3 scripts/check_symbol_lifetimes.py --clang $(LLVM_CLANG) --jobs $(CETTA_SUITE_FIXTURE_JOBS) \
-		--cppflags='$(CPPFLAGS) -DCETTA_PARSER_COMPILER' --sources $(SRC)
+		--cppflags='$(CPPFLAGS) $(sort -I$(TCALC_REF_DIR) $(KERNEL_PRIVATE_INCLUDES) $(LEAN_TCALC_INCLUDES)) -DCETTA_PARSER_COMPILER' \
+		--sources $(SRC)
 test-symbol-holder-census-unit:
 	@python3 tests/test_symbol_holder_census.py $(LLVM_CLANG)
 
@@ -6167,11 +6222,12 @@ test-symbol-id-shift: $(BIN) $(SYMBOL_SHIFT_TEST_BIN)
 	fi; \
 	echo "PASS: shifted symbol IDs preserve reader, type, data and foreign-value observations"
 
-$(NATIVE_HANDLE_OWNERSHIP_TEST_BIN): tests/test_native_handle_ownership.c src/native_handle.c src/native_handle.h src/atom.c src/binding/frame_identity.c src/atom.h src/library.h $(SYMBOL_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(BUILD_CONFIG_HEADER)
+$(NATIVE_HANDLE_OWNERSHIP_TEST_BIN): tests/test_native_handle_ownership.c src/native_handle.c src/native_handle.h src/atom.c src/binding/frame_identity.c src/atom.h src/library.h $(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_NATIVE_HANDLE_TEST_HOOKS=1 -DCETTA_NATIVE_HANDLE_ALLOCATION_TEST=1 -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -Wl,--gc-sections -o $@ tests/test_native_handle_ownership.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_NATIVE_HANDLE_TEST_HOOKS=1 -DCETTA_NATIVE_HANDLE_ALLOCATION_TEST=1 -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -Wl,--gc-sections -o $@ tests/test_native_handle_ownership.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) $(STANDALONE_LDFLAGS)
 
 .PHONY: test-native-handle-ownership
+SUITE_CORRECTNESS_GATES += test-native-handle-ownership
 test-native-handle-ownership: $(NATIVE_HANDLE_OWNERSHIP_TEST_BIN)
 	@$(call cetta_exec,./$(NATIVE_HANDLE_OWNERSHIP_TEST_BIN))
 
@@ -8584,18 +8640,39 @@ test-space-dense: $(SPACE_DENSE_TEST_BIN) $(SPACE_DENSE_LEAVES_TEST_BIN) \
 # them, so from one number of rewrites to four times it the loop's peak memory
 # grows by at most an eighth of what it grows with epochs off, also while
 # older copies stay live through the loop (an atom read before it, a suspended
-# generator).
+# generator), and when an atom holds a value that only its image can keep (a
+# space) and a match index files it.
 DECODED_COPY_FLAT_REWRITES ?= 100000
 DECODED_COPY_FLAT_PROGRAMS = tests/petta/decoded_copy_rewrite_loop.metta \
-	tests/petta/decoded_copy_rewrite_held.metta
+	tests/petta/decoded_copy_rewrite_held.metta \
+	tests/petta/decoded_copy_rewrite_handle.metta
+# And one that has no copy made: a transform that only looks at what its
+# question writes.
+DECODED_COPY_NONE_PROGRAMS = tests/petta/decoded_copy_question_writes.metta
 .PHONY: test-decoded-copy-flat
 test-decoded-copy-flat: $(BIN) $(DECODED_COPY_FLAT_PROGRAMS) \
-		tests/support/check_decoded_copy_flat.py
+		$(DECODED_COPY_NONE_PROGRAMS) tests/support/check_decoded_copy_flat.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_decoded_copy_flat.py \
 		$(DECODED_COPY_FLAT_REWRITES) $(DECODED_COPY_FLAT_PROGRAMS) \
+		--no-copies $(DECODED_COPY_NONE_PROGRAMS) \
 		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
 ifeq ($(ENABLE_SANITIZERS),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-decoded-copy-flat
+endif
+
+# A program that goes round keeps what it holds, not what went by: twice as
+# many rounds answer the same in the same memory.
+MEMORY_LEVEL_PROGRAMS = $(wildcard tests/memory_level/*.metta)
+.PHONY: test-memory-level
+SUITE_ASYMPTOTIC_GATES += test-memory-level
+test-memory-level: $(BIN) $(MEMORY_LEVEL_PROGRAMS) \
+		$(MEMORY_LEVEL_PROGRAMS:.metta=.expected) \
+		tests/support/check_memory_level.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_memory_level.py \
+		$(MEMORY_LEVEL_PROGRAMS) \
+		$(if $(filter 1,$(ENABLE_SANITIZERS)),--answers-only)
+ifeq ($(ENABLE_SANITIZERS),1)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) ENABLE_SANITIZERS=0 test-memory-level
 endif
 
 # Decoded-copy epochs free memory and change nothing a program does: every
@@ -21470,6 +21547,8 @@ NORMAL_TEST_TARGETS := \
 	test-lang-chr \
 	test-provenance \
 	test-petta-hyperpose-named-state \
+	test-petta-hyperpose-answers \
+	test-petta-hyperpose-errors \
 	test-prepared-pure-refusal-growth \
 	test-python-exit-finalization \
 	test-petta-translator-expansion \
@@ -24775,6 +24854,7 @@ bench-index:
 	done; } > benchmarks/INDEX.tsv
 	@wc -l benchmarks/INDEX.tsv
 
+SUITE_CORRECTNESS_GATES += test-manifest-check
 test-manifest test-manifest-check:
 	@./scripts/sync_test_manifest.py --check
 
@@ -24816,7 +24896,8 @@ test-prime-public-judgment-vocabulary:
 		'prime-judge|PrimeVerdict|show-native-status|\((Synth|Check|Analyze|Convert|Form|Refine|May|Must)([[:space:]]|\))' \
 		examples/prime tests/prime tests/prime_02_completion_resources.metta \
 		tests/prime_02_completion_resources.expected $$prime_files \
-		--glob '*.metta' --glob '*.expected' --glob '*.py'; then \
+		--glob '*.metta' --glob '*.expected' --glob '*.py' \
+		--glob '!check_atp_*.py' --glob '!check_equality_proofs.py'; then \
 		echo 'FAIL: retired Prime executable judgment vocabulary remains'; \
 		exit 1; \
 	fi
@@ -29750,12 +29831,12 @@ test-petta-translation-time-callability: $(BIN)
 test-petta-tabled-shared-and-runtime: $(BIN)
 	@set -eu; \
 	for case in tabled_shared_variable_calls tabled_runtime_mutual_recursion \
-			tabled_component_reaches_below; do \
+			tabled_component_reaches_below tabled_space_that_ends; do \
 		actual=runtime/test-petta-$$case.out; \
 		./$(BIN) --lang petta tests/petta/$$case.metta >"$$actual" 2>&1; \
 		diff -u tests/petta/$$case.expected "$$actual"; \
 	done
-	@echo "PASS: tabled calls with shared variables, run-time mutual recursion, and components that join an older table they read"
+	@echo "PASS: tabled calls with shared variables, run-time mutual recursion, components that join an older table they read, and spaces that a table keeps"
 
 # tabled-lattice: the results for each instance of a tabled call joined (min
 # or max) inside the fixpoint, against SWI's mode-directed tabling through the
@@ -31549,8 +31630,13 @@ test-petta-body-policy-arity: $(BIN) tests/petta/body_policy_arity_local.metta t
 # passes a value when some answer of its test is true and stops at the first
 # value that fails.  foldall folds its generator's answers as the values they
 # are, runs a match, a let or a let* inside the fold, and evaluates the
-# arguments of any other generator before it.  The expected answers are
-# SWI-PeTTa's.
+# arguments of any other generator before it.  A call with too many or too few
+# operands, a space, a predicate and the template of a query read a value as
+# one; so does a query that a collapse answers as a whole, where a value that
+# reads as a write would otherwise write; and the body of a function does with
+# what is given to it and what it found around it.  A call written in the
+# pattern of a let or a case is evaluated under a match and over a list too.
+# The expected answers are SWI-PeTTa's.
 test-petta-semantics: test-petta-value-stays-a-value
 test-petta-value-stays-a-value: $(BIN) tests/petta/value_stays_a_value.metta tests/petta/value_stays_a_value.expected
 	@set -e; \
@@ -31979,6 +32065,7 @@ test-petta-live-reading-fast-paths: $(BIN) tests/petta/live_reading_fast_paths.m
 		tests/petta/live_reading_fast_paths_import.metta \
 		tests/petta/live_reading_fast_paths_import.expected \
 		tests/petta/live_reading_fast_paths_module.metta \
+		tests/petta/live_reading_fast_paths_forms.metta \
 		tests/petta/live_reading_fast_paths_prolog.metta \
 		tests/petta/live_reading_fast_paths_prolog.expected \
 		tests/test_live_reading_compiled_he.metta \
@@ -33552,6 +33639,15 @@ test-transform-guard-reference: $(BIN) tests/support/check_transform_guard_refer
 
 SUITE_CORRECTNESS_GATES += test-transform-guard-reference
 test-petta-transform: test-transform-guard-reference
+
+.PHONY: test-transform-questions
+# An answer fires while its question would still be answered the same; a question
+# that did something is not asked twice.
+test-transform-questions: $(BIN) tests/support/check_transform_questions.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_questions.py ./$(BIN) $(if $(filter 1,$(ENABLE_PATHMAP_SPACE)),--pathmap)
+
+SUITE_CORRECTNESS_GATES += test-transform-questions
+test-petta-transform test-transform-he: test-transform-questions
 
 .PHONY: test-space-readers-differential
 # A reader left on a space's atoms by a removal answers as a reader given its
@@ -36574,6 +36670,15 @@ test-petta-error-outcomes: $(BIN)
 			fi; \
 		done; \
 	done; \
+	said=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/error_uncaught_static.metta 2>&1 >/dev/null || :); \
+	for display in --no-results --count-only; do \
+		actual=$$($(CETTA_BIN_INVOKE) --lang petta $$display \
+			tests/petta/error_uncaught_static.metta 2>&1 >/dev/null || :); \
+		if [ -z "$$said" ] || [ "$$actual" != "$$said" ]; then \
+			echo "FAIL: the text of an uncaught error with $$display: $$actual"; \
+			exit 1; \
+		fi; \
+	done; \
 	echo "PASS: errors raise where they occur, on the tier and in the machine"
 ifeq ($(ENABLE_CPYTHON),1)
 	@set -eu; \
@@ -36936,6 +37041,18 @@ test-petta-cardinality-observers: $(BIN)
 			fi; \
 		done; \
 	done; \
+	for case in 'petta 0' 'petta 1' 'he 0' 'he he-dtt' 'he extended'; do \
+		set -- $$case; profile=; \
+		case $$2 in he-*|extended) profile="--profile $$2";; esac; \
+		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$${2%%[!01]*} $(CETTA_BIN_INVOKE) \
+			--lang $$1 $$profile tests/counted_collection_data.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/counted_collection_data.$$1.expected)" ]; then \
+			echo "FAIL: a counted collection kept as data ($$case)"; \
+			diff <(cat tests/counted_collection_data.$$1.expected) \
+				<(printf '%s\n' "$$actual") | head -20; \
+			exit 1; \
+		fi; \
+	done; \
 	echo "PASS: cardinality preserves occurrences, effects, data and caught faults"
 
 .PHONY: test-petta-partial-applications
@@ -37065,7 +37182,7 @@ test-petta-rational-terms: $(BIN)
 	echo "PASS: rational terms cross from Prolog, compare and unify by their unfoldings, and have no text, on the tier and in the machine"
 
 .PHONY: test-petta-hyperpose-answers
-test-petta-semantics: test-petta-hyperpose-answers test-petta-hyperpose-named-state test-petta-identity-forwarding
+test-petta-semantics: test-petta-hyperpose-answers test-petta-hyperpose-errors test-petta-hyperpose-named-state test-petta-identity-forwarding
 
 # Hyperpose branches answer with decoded copies of a space's atoms.  A branch's
 # answers are copied out as it publishes them, so the epochs the workers read
@@ -37147,6 +37264,29 @@ test-petta-hyperpose-answers: $(BIN)
 		fi; \
 	done; \
 	echo "PASS: hyperpose answers bind the caller's variables, on one thread and on several"
+
+# An error in a branch ends the group and goes on after the answers given
+# before it, and where one answer is enough no branch is asked for more.  A
+# group whose earlier branch never ends needs several threads to err.
+.PHONY: test-petta-hyperpose-errors
+test-petta-hyperpose-errors: $(BIN)
+	@set -eu; \
+	check() { \
+		status=0; \
+		actual=$$(timeout 60 $(CETTA_BIN_INVOKE) --num-threads $$2 --lang petta \
+			tests/petta/$$1.metta 2>&1) || status=$$?; \
+		if [ "$$status" != "$$3" ] || \
+				[ "$$actual" != "$$(cat tests/petta/$$1.expected)" ]; then \
+			echo "FAIL: $$1 on $$2 threads, exit $$status"; \
+			diff <(cat tests/petta/$$1.expected) \
+				<(printf '%s\n' "$$actual") | head -20; \
+			exit 1; \
+		fi; \
+	}; \
+	for threads in 1 2 4 8; do check hyperpose_errors $$threads 0; done; \
+	for threads in 2 4 8; do check hyperpose_error_ends_group $$threads 2; done; \
+	for threads in 2 4 8; do check hyperpose_first_answer $$threads 0; done; \
+	echo "PASS: a hyperpose gives its answers and then its error, as on SWI-Prolog"
 
 # A step reads a space handle out of &self and writes the space it names
 # while other branches write both spaces: the handle is read under &self's
@@ -37284,6 +37424,28 @@ test-he-hyperpose-parallel-branches: $(BIN) \
 		fi; \
 	done; \
 	echo "PASS: HE parallel-branch nested races and Transform premise reads hold"
+
+# The answers of these programs do not depend on the number of threads: what
+# one branch defines or takes back holds for every branch, and for the calls
+# already on their way.
+PETTA_THREADS_STEMS := hyperpose_definitions hyperpose_first_call \
+	search_machine_specializer_invalidation
+.PHONY: test-petta-threads
+test-petta-semantics: test-petta-threads
+test-petta-threads: $(BIN)
+	@set -eu; \
+	for stem in $(PETTA_THREADS_STEMS); do \
+		for threads in 1 2 4; do \
+			actual=$$($(CETTA_BIN_INVOKE) --num-threads $$threads --lang petta \
+				tests/petta/$$stem.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/petta/$$stem.expected)" ]; then \
+				echo "FAIL: $$stem on $$threads threads"; \
+				diff tests/petta/$$stem.expected <(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
+	done; \
+	echo "PASS: definitions changed by one branch hold for all, on one thread and on several"
 
 .PHONY: test-petta-constraints
 test-petta-semantics: test-petta-constraints
@@ -39978,9 +40140,9 @@ test-effects-v1: $(BIN) lib/proc.metta tests/support/check_effects_v1.py \
 	@python3 tests/support/check_effects_v1.py ./$(BIN)
 
 FILESYSTEM_NATIVE_TEST_V1 = runtime/test-filesystem-observations-v1-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats)
-$(FILESYSTEM_NATIVE_TEST_V1): tests/support/test_filesystem_observations_v1.c src/library_fs.c src/library_fs.h src/tensor.c src/native_sha256.c src/native_sha256.h src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) src/stats.h tests/test_runtime_stats_stubs.h $(BUILD_CONFIG_HEADER)
+$(FILESYSTEM_NATIVE_TEST_V1): tests/support/test_filesystem_observations_v1.c src/library_fs.c src/library_fs.h src/tensor.c src/native_sha256.c src/native_sha256.h src/native_handle.c src/shared_transition.c src/shared_transition.h src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) src/stats.h tests/test_runtime_stats_stubs.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ tests/support/test_filesystem_observations_v1.c src/library_fs.c src/tensor.c src/native_sha256.c src/native_handle.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(STANDALONE_LDFLAGS) -Wl,--gc-sections,--wrap=read,--wrap=__read_chk,--wrap=readdir,--wrap=malloc,--wrap=realloc,--wrap=strdup,--wrap=fstatat,--wrap=closedir,--wrap=rename,--wrap=write,--wrap=fsync,--wrap=flock,--wrap=openat
+	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ tests/support/test_filesystem_observations_v1.c src/library_fs.c src/tensor.c src/native_sha256.c src/native_handle.c src/shared_transition.c src/atom.c src/binding/frame_identity.c $(SYMBOL_STANDALONE_SRC) $(STANDALONE_LDFLAGS) -Wl,--gc-sections,--wrap=read,--wrap=__read_chk,--wrap=readdir,--wrap=malloc,--wrap=realloc,--wrap=strdup,--wrap=fstatat,--wrap=closedir,--wrap=rename,--wrap=write,--wrap=fsync,--wrap=flock,--wrap=openat
 
 .PHONY: test-fs-changed-v1
 SUITE_CORRECTNESS_GATES += test-fs-changed-v1
@@ -53435,6 +53597,7 @@ $(ACTIVITY_SERVICE_OBJ): examples/durable-activities/service.c $(BUILD_CONFIG_HE
 $(ACTIVITY_SERVICE_BIN): $(ACTIVITY_SERVICE_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 activity-service: $(ACTIVITY_SERVICE_BIN)
+SUITE_CORRECTNESS_GATES += test-durable-activity
 test-durable-activity: $(ACTIVITY_SERVICE_BIN)
 	CETTA_ACTIVITY_SERVICE=./$(ACTIVITY_SERVICE_BIN) python3 tests/test_durable_activity.py
 else
@@ -53579,7 +53742,7 @@ SUITE_CORRECTNESS_GATES += test-value-byte-policy
 
 STORE_AUTHORITY_TEST_BIN = runtime/test-store-authority-$(BUILD_OBJ_TAG)
 $(STORE_AUTHORITY_TEST_BIN): tests/support/test_store_authority.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cetta_native_handle_alloc,--wrap=eval_current_root_space,--wrap=cetta_disk_store_commit
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDFLAGS) -Wl,--wrap=cetta_native_handle_alloc,--wrap=eval_current_root_space,--wrap=cetta_disk_store_commit,--wrap=petta_program_read_barrier_current
 .PHONY: test-store-authority
 test-store-authority: $(STORE_AUTHORITY_TEST_BIN)
 	$<
@@ -53704,6 +53867,7 @@ $(TELEGRAM_SERVICE_BIN): $(TELEGRAM_SERVICE_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) 
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 telegram-service: $(TELEGRAM_SERVICE_BIN)
 	@echo "Built $(TELEGRAM_SERVICE_BIN)"
+SUITE_CORRECTNESS_GATES += test-telegram-service test-telegram-channel-service
 test-telegram-service: $(TELEGRAM_SERVICE_BIN)
 	python3 tests/test_telegram_service.py $(TELEGRAM_SERVICE_BIN)
 test-telegram-channel-service: $(TELEGRAM_SERVICE_BIN)
@@ -54511,9 +54675,10 @@ test-registered-symbols: $(REGISTERED_SYMBOL_TEST_BIN)
 
 REGISTERED_REGISTRY_TEST_OBJ = runtime/bootstrap/test_registered_registry.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 REGISTERED_REGISTRY_TEST_BIN = runtime/test_registered_registry-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+-include $(REGISTERED_REGISTRY_TEST_OBJ:.o=.d)
 $(REGISTERED_REGISTRY_TEST_OBJ): tests/test_registered_registry.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime/bootstrap
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 $(REGISTERED_REGISTRY_TEST_BIN): $(REGISTERED_REGISTRY_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(REGISTERED_REGISTRY_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 .PHONY: test-registered-registry
@@ -56344,6 +56509,7 @@ $(EMBED_TEST): tests/test_embedding.c $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE
 	mv "$$tmp_out" "$@"
 
 .PHONY: embedding test-embedding-api
+SUITE_CORRECTNESS_GATES += test-embedding-api
 embedding:
 	$(MAKE) --no-print-directory BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_PIC=1 embedding-native
 .PHONY: embedding-native
@@ -57311,7 +57477,7 @@ $(TRANSACTION_STATE_VIEWS_EVAL_OBJ): src/eval.c tests/support/eval_transaction_s
 	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
 
 $(TRANSACTION_STATE_VIEWS_TEST_BIN): $(TRANSACTION_STATE_VIEWS_TEST_OBJ) $(TRANSACTION_STATE_VIEWS_EVAL_OBJ) $(TRANSACTION_STATE_VIEWS_TEST_LINK_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $(TRANSACTION_STATE_VIEWS_TEST_OBJ) $(TRANSACTION_STATE_VIEWS_EVAL_OBJ) $(TRANSACTION_STATE_VIEWS_TEST_LINK_OBJ) -Wl,--wrap=cetta_proof_atom_materialize,--wrap=cetta_fallible_calloc,--wrap=cetta_fallible_realloc $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(TRANSACTION_STATE_VIEWS_TEST_OBJ) $(TRANSACTION_STATE_VIEWS_EVAL_OBJ) $(TRANSACTION_STATE_VIEWS_TEST_LINK_OBJ) -Wl,--wrap=name_key_table_new,--wrap=cetta_proof_atom_materialize,--wrap=cetta_fallible_calloc,--wrap=cetta_fallible_realloc $(LDFLAGS)
 
 .PHONY: test-transaction-state-views
 test-transaction-state-views: $(TRANSACTION_STATE_VIEWS_TEST_BIN)
@@ -57444,6 +57610,36 @@ test-managed-resource-cycles: $(MANAGED_RESOURCE_CYCLES_TEST_BIN)
 	@$(call cetta_exec,./$(MANAGED_RESOURCE_CYCLES_TEST_BIN))
 SUITE_CORRECTNESS_GATES += test-managed-resource-cycles
 -include $(MANAGED_RESOURCE_CYCLES_TEST_OBJ:.o=.d)
+
+# A second thread works through the released spaces at every moment at which the
+# thread that ends them gives a mutex back.
+SPACE_HOLDS_THREADS_TEST_OBJ = runtime/bootstrap/test_space_holds_threads.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
+SPACE_HOLDS_THREADS_TEST_BIN = runtime/test_space_holds_threads-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+$(SPACE_HOLDS_THREADS_TEST_OBJ): tests/test_space_holds_threads.c $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime/bootstrap
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(SPACE_HOLDS_THREADS_TEST_BIN): $(SPACE_HOLDS_THREADS_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CFLAGS) -Wl,--wrap=pthread_mutex_unlock,--wrap=free -o $@ $(SPACE_HOLDS_THREADS_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
+.PHONY: test-space-holds-threads
+test-space-holds-threads: $(SPACE_HOLDS_THREADS_TEST_BIN)
+	@$(call cetta_exec,./$(SPACE_HOLDS_THREADS_TEST_BIN))
+SUITE_CORRECTNESS_GATES += test-space-holds-threads
+-include $(SPACE_HOLDS_THREADS_TEST_OBJ:.o=.d)
+
+# A second thread gives a rule its turn at every moment at which the thread that keeps
+# what the rule wants gives a lock back.
+SPACE_CLAIMS_TEST_OBJ = runtime/bootstrap/test_space_claims.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
+SPACE_CLAIMS_TEST_BIN = runtime/test_space_claims-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+$(SPACE_CLAIMS_TEST_OBJ): tests/test_space_claims.c $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime/bootstrap
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(SPACE_CLAIMS_TEST_BIN): $(SPACE_CLAIMS_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	$(CC) $(CFLAGS) -Wl,--wrap=cetta_leaf_section_leave,--wrap=waiting_rule_wake -o $@ $(SPACE_CLAIMS_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
+.PHONY: test-space-claims
+test-space-claims: $(SPACE_CLAIMS_TEST_BIN)
+	@$(call cetta_exec,./$(SPACE_CLAIMS_TEST_BIN))
+SUITE_CORRECTNESS_GATES += test-space-claims
+-include $(SPACE_CLAIMS_TEST_OBJ:.o=.d)
 
 PETTA_NATIVE_PRESSURE_TEST_OBJ = runtime/bootstrap/test_petta_native_pressure.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PETTA_NATIVE_PRESSURE_TEST_BIN = runtime/test_petta_native_pressure-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
@@ -57695,8 +57891,8 @@ test-petta-swi-arithmetic: $(BIN) tests/petta/swi_arithmetic.metta \
 	echo "PASS: PeTTa arithmetic off the fast path answers as SWI's is/2 ($$(wc -l < tests/petta/swi_arithmetic.expected) rows, default and extended)"
 
 # The reference prelude's exp, implies, =? and CLP(FD) functions and
-# relations answer as SWI-PeTTa's do, with Prolog and without; without, a
-# CLP(FD) argument left unbound raises instantiation_error (no solver).
+# relations answer as SWI-PeTTa's do, with Prolog and without; without, the
+# engine's own integer constraints hold a CLP(FD) argument left unbound.
 .PHONY: test-petta-reference-functions
 SUITE_CORRECTNESS_GATES += test-petta-reference-functions
 test-petta-reference-functions: $(BIN) tests/petta/reference_functions.metta \
@@ -57714,7 +57910,7 @@ test-petta-reference-functions: $(BIN) tests/petta/reference_functions.metta \
 	if [ "$(LIB_PROLOG_ENABLED)" != 1 ]; then \
 		actual=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/clpfd_unbound_core.metta 2>&1); \
 		if [ "$$actual" != "$$(cat tests/petta/clpfd_unbound_core.expected)" ]; then \
-			echo "FAIL: an unbound CLP(FD) argument without a solver"; \
+			echo "FAIL: an unbound CLP(FD) argument under the native constraints"; \
 			diff -u tests/petta/clpfd_unbound_core.expected <(printf '%s\n' "$$actual") | head -20; \
 			exit 1; \
 		fi; \

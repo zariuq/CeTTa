@@ -151,8 +151,8 @@ static bool rel_add(Rel *r, const uint32_t *tuple, uint32_t *id, bool *fresh) {
     return true;
 }
 
-static const Rel *sort_rel;
-static uint32_t sort_pos;
+static _Thread_local const Rel *sort_rel;
+static _Thread_local uint32_t sort_pos;
 
 static int cmp_view(const void *x, const void *y) {
     uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;

@@ -293,6 +293,32 @@ def main():
             [expected_probe, expected_same, expected_match2],
         )
 
+    # 5. An equation needs no symbol to take effect, and names read from text
+    # are related as written ones are.
+    got = run_cetta(
+        cetta_bin,
+        ["--lang", "petta", "--profile", "extended"],
+        """
+        !(let* (($s (new-space)) ($_ (add-atom $s (=e (1 2) (3 4)))))
+           (numbers (eq:norm $s (3 4)) (eq:norm $s (1 2)) (eq:same $s (1 2) (3 4))
+                    (eq:same $s (1 2) (3 5))))
+        !(let* (($s (new-space)) ($_ (add-atom $s (=e ("a" 1) ("b" ())))))
+           (strings (eq:norm $s (f ("b" ())))))
+        !(let* (($a (parse "read-a")) ($b (parse "read-b")) ($s (new-space))
+                ($_ (add-atom $s (likes $a tea))) ($_1 (add-atom $s (=e $a $b)))
+                ($_2 (add-atom $s (=e (w $a) (w $b 1)))))
+           (names (eq:norm $s $b) (eq:same $s $a $b) (collapse (eq:class $s $b))
+                  (eq:norm $s (w (parse "read-b") 1))
+                  (collapse (eq:match $s (likes $b $x) $x))))
+        """,
+    )
+    expect_lines(
+        "values-and-names-read-from-text",
+        got,
+        ["(numbers (1 2) (1 2) true false)", '(strings (f ("a" 1)))',
+         "(names read-a true (read-a read-b) (w read-a) (tea))"],
+    )
+
     print("PASS: scoped equational alias (=e / eq:norm / eq:same / eq:match) v1")
 
 

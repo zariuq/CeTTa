@@ -38,6 +38,9 @@ typedef enum {
     SPACE_MATCH_SCAN_INVALIDATED,
     /* The matcher could not try an occurrence (SPACE_MATCH_OCCURRENCE_FAILED). */
     SPACE_MATCH_SCAN_FAILED,
+    /* The space's source has no occurrence ready: the scan stands where it
+     * stood, and reads on once it is (space_match_scan_wait). */
+    SPACE_MATCH_SCAN_WAITS,
 } SpaceMatchScanStep;
 
 /* An occurrence the scan read: its atom's id in the scan's universe and its index
@@ -120,8 +123,14 @@ static inline SpaceMatchScanStep space_match_scan_step(
     SpaceOccurrenceCursorStep step) {
     return step == SPACE_OCCURRENCE_CURSOR_ITEM ? SPACE_MATCH_SCAN_OCCURRENCE
         : step == SPACE_OCCURRENCE_CURSOR_END   ? SPACE_MATCH_SCAN_END
+        : step == SPACE_OCCURRENCE_CURSOR_PROGRESS ? SPACE_MATCH_SCAN_WAITS
                                                 : SPACE_MATCH_SCAN_INVALIDATED;
 }
+/* Wait until SCAN, which WAITS, may be read on; the reader holds no space
+ * meanwhile.  False where its source has no way to be waited for. */
+bool space_match_scan_wait(const SpaceMatchScan *scan);
+/* Whether a read of SPACE may have to wait for its source. */
+bool space_match_scan_may_wait(const Space *space);
 /* The next occurrence of a scan in module order (space_match_scan.c). */
 SpaceMatchScanStep space_match_scan_next_in_module_order(
     SpaceMatchScan *scan, SpaceMatchScanOccurrence *occurrence);
@@ -223,8 +232,22 @@ static inline Atom *space_match_scan_occurrence_stored(const SpaceMatchScan *sca
                                                 SpaceMatchScanOccurrence occurrence) {
     if (occurrence.id == CETTA_ATOM_ID_NONE)
         return NULL;
+    CETTA_LOOK_COVER(asked_when_opened);
     CETTA_SCOPED_SPACE_OBSERVE(transition, scan->cursor.space);
     return term_universe_get_atom(scan->universe, occurrence.id);
+}
+/* The same, kept in ARENA where the universe would keep it for good (an atom
+ * that holds a space or a state), or a source lends it only until it is asked
+ * for the next. */
+static inline Atom *space_match_scan_occurrence_received(const SpaceMatchScan *scan,
+        SpaceMatchScanOccurrence occurrence, Arena *arena) {
+    if (__builtin_expect(scan->cursor.source_ops != NULL, 0))
+        return space_occurrence_cursor_receive_atom(&scan->cursor, occurrence.index, arena);
+    if (occurrence.id == CETTA_ATOM_ID_NONE)
+        return NULL;
+    CETTA_LOOK_COVER(asked_when_opened);
+    CETTA_SCOPED_SPACE_OBSERVE(transition, scan->cursor.space);
+    return term_universe_scoped_atom(scan->universe, arena, occurrence.id);
 }
 /* The space's state the scan reads: an occurrence is named across scans of one
  * state by this token and its index. */

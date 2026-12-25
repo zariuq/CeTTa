@@ -1,0 +1,4 @@
+(aborted-inner ready)
+(committed-inner ((io:idle)) (got))
+(double-forward (win))
+(begun-again (stands) (acted "x") (at-the-old ()) (ends-at-the-new true))

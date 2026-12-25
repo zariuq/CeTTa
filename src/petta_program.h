@@ -662,6 +662,9 @@ const PettaPlanNode *petta_program_plan_current_in(
 typedef struct {
     const Arena *const *source_arenas;
     size_t source_arena_count;
+    /* The body of a callable that the term opens at fresh parameters, or
+     * NULL.  Every opening of it is the same code. */
+    const Atom *opened;
     const void *host_identity;
     uint64_t foreign_instance;
     uint64_t foreign_revision;
@@ -816,6 +819,15 @@ bool petta_program_transfer_space_roles(
 void petta_program_forget_space(
     PettaProgram *program, const Space *space);
 
+/* What the program's spaces define is kept per space, so that deciding a
+ * plan takes no space and waits for no writer.  A step that changed what
+ * SPACES define brings their tables up to date while it still holds them
+ * (cetta_step_note_change). */
+void petta_program_settle(
+    PettaProgram *program, Space *const *spaces, size_t count);
+/* Branches on other threads are about to share the program. */
+void petta_program_begin_sharing(PettaProgram *program);
+
 /* Capture program-projection revisions from registered, evaluator-owned
  * Spaces. Callers free the returned vector. Validating a borrowed identity
  * first checks catalog membership, without dereferencing an unregistered
@@ -854,6 +866,13 @@ void petta_program_transaction_catalog_storage(
 bool petta_program_transaction_reserve_publication(PettaProgram *program, size_t count);
 void petta_program_transaction_catalog_publish(
     PettaProgram *program, Space *destination, PettaTransactionCatalog *catalog);
+/* DESTINATION took the last COUNT rows that the copy IMAGE describes gained:
+ * the copy holds them as HELD, the destination as TAKEN.  Their equations run
+ * as they were planned where they were written; planned again here, a call the
+ * program has come to define since would change its meaning. */
+bool petta_program_transaction_catalog_publish_gained(PettaProgram *program,
+    const PettaTransactionCatalog *image, Space *destination,
+    Atom *const *held, Atom *const *taken, size_t count);
 
 /*
  * Return a declaration-ordered snapshot for one call head.  The caller owns
@@ -936,12 +955,6 @@ bool petta_program_revision_projection_is_source(
     const PettaProgramRevisionProjection *projection, const Space *target);
 bool petta_program_revision_projection_targets_source(
     const PettaProgramRevisionProjection *projection, const Space *target);
-/* Current live catalog after a same-source revision change. The caller holds
- * the source transition guard; this cannot authorize a cross-universe copy. */
-bool petta_program_revision_source_live_lease(
-    PettaProgram *program, const PettaProgramRevisionProjection *projection,
-    Space *space, SymbolId head, PettaCandidateSnapshotLease *lease,
-    PettaCandidateSnapshotStats *stats);
 /* The program and source remain owned by the caller. This validates the
  * extra dependencies needed to borrow this view's compiled source plans. */
 bool petta_program_revision_view_source_plans_current(
@@ -1010,9 +1023,9 @@ bool petta_program_occurrence_may_change_program(
     const PettaPlanNode *plan, CettaExprIndex before_child);
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call);
-/* Whether running TERM, which the machine reaches with no plan (the body of
- * an applied lambda), can reach no effect: planned against the live program,
- * as such an occurrence is decided when it is reached, the table-safety scan
+/* Whether running TERM, the body of an applied lambda, can reach no effect:
+ * planned against the live program, as such a body is translated when it is
+ * reached, the table-safety scan
  * finds no effect in it and no application whose head is decided at run
  * time, and every relation it calls is free of effects but those of the
  * calls its heads resolve to, which a guard reads where they stand. */

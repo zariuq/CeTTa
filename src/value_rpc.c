@@ -1,7 +1,6 @@
 #define _GNU_SOURCE
 #include "value_rpc.h"
 #include "atom_wire.h"
-#include "shared_transition.h"
 #include "storage_census.h"
 #include <errno.h>
 #include <limits.h>
@@ -84,7 +83,6 @@ CettaValueRpcStatus cetta_value_rpc_new(CettaValueChannel *c,Atom *body,CettaVal
     Arena request;arena_init_detached(&request);
     CettaAtomWireStatus status;
     {
-        CETTA_SCOPED_SHARED_TRANSITION(encode);
         Atom *items[]={atom_symbol(&request,"request"),atom_string(&request,r->identifier),body,
             atom_int(&request,c->maximum>INT64_MAX ? INT64_MAX : (int64_t)c->maximum)};
         Atom *packet=atom_expr(&request,items,atomic_load(&c->send_limit) ? 4 : 3);
@@ -139,7 +137,6 @@ static void step_locked(CettaValueRpc *r,uint64_t work) {
 }
 CettaValueRpcStatus cetta_value_rpc_step(CettaValueRpc *r,uint64_t work) {
     if(!r)return CETTA_RPC_INVALID;
-    CETTA_SCOPED_SHARED_TRANSITION(decode);
     CettaValueChannel *c=r->channel;pthread_mutex_lock(&c->gate);
     while(c->first && !atomic_load(&c->first->references)) {
         CettaValueRpc *dead=c->first;cetta_ipc_exchange_cancel(dead->exchange);finish(dead,CETTA_RPC_UNAVAILABLE,"cancelled");
@@ -180,7 +177,6 @@ CettaValueRpcStatus cetta_value_channel_negotiate_limit(CettaValueChannel *c) {
     Arena a;arena_init_detached(&a);CettaValueRpc *rpc=NULL;
     CettaValueRpcStatus status;
     {
-        CETTA_SCOPED_SHARED_TRANSITION(encode);
         Atom *body=atom_expr2(&a,atom_symbol(&a,"RequestLimitV1"),
             atom_int(&a,c->maximum>INT64_MAX ? INT64_MAX : (int64_t)c->maximum));
         status=cetta_value_rpc_new(c,body,&rpc);
@@ -189,7 +185,6 @@ CettaValueRpcStatus cetta_value_channel_negotiate_limit(CettaValueChannel *c) {
     if(status!=CETTA_RPC_PENDING)return status;
     status=cetta_value_rpc_await(rpc);
     {
-        CETTA_SCOPED_SHARED_TRANSITION(decode);
         Atom *result=cetta_value_rpc_result(rpc);
         if(status==CETTA_RPC_OK) {
             if(result && result->kind==ATOM_EXPR && result->expr.len==2 &&

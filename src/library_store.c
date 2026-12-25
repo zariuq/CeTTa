@@ -279,6 +279,9 @@ static Atom *own(CettaLibraryContext *ctx,Arena *a,const char *kind,void *p,Cett
     if (visitor && !cetta_native_handle_set_storage(ctx,kind,id,visitor)) {
         cetta_native_handle_close(ctx,kind,id);return NULL;
     }
+    /* A view and a body never change; a remote store has a gate of its own. */
+    if (kind==view_kind || kind==reader_kind || kind==remote_kind)
+        (void)cetta_native_handle_set_turn(ctx,kind,id,NULL);
     Atom *handle=cetta_native_handle_owned_atom(ctx,a,kind,id);
     if (!handle) cetta_native_handle_close(ctx,kind,id);
     return handle;
@@ -1601,7 +1604,7 @@ Atom *cetta_store_dispatch(CettaLibraryContext *ctx,Arena *a,Atom *head,Atom **a
     }
     if (atom_is_symbol(head,"__cetta_lib_store_view_clone")) {
         CettaNativeHandleUse use={0};
-        if (n!=1 || !acquire(ctx,view_kind,args[0],CETTA_NATIVE_HANDLE_USE_EXCLUSIVE,&use)) return refused(a,"closed-view");
+        if (n!=1 || !acquire(ctx,view_kind,args[0],CETTA_NATIVE_HANDLE_USE_LIFETIME,&use)) return refused(a,"closed-view");
         CettaDiskStoreView *copy=NULL;
         CettaDiskStoreStatus status=cetta_disk_store_view_clone(cetta_native_handle_use_resource(&use),&copy);
         cetta_native_handle_use_release(&use);

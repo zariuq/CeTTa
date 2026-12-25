@@ -1,0 +1,16 @@
+blocked
+gone
+done
+(alike there 2 here 2)
+(alike there 0 here 2)
+(alike ((fired 1)) left ())
+(turn there 0 here 1)
+(turn there 0 0 here 1)
+(turn ((fired 2)) left ())
+(step ())
+(step there 0 here 1)
+(step ((fired 3)) left ())
+(gone there 0 cancelled (one))
+(gone () left ((k 4)))
+(hand there 0 team 1 here 0)
+(hand ((fired 5)) left ())

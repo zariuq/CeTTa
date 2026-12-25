@@ -5832,6 +5832,11 @@ uint64_t petta_libpl_capability_revision(
                                memory_order_acquire);
 }
 
+uint64_t petta_libpl_namespace_revision(const CettaLibPrologRuntime *runtime) {
+    return runtime ? atomic_load_explicit(&runtime->capability_revision,
+                                          memory_order_acquire) : 0u;
+}
+
 CettaLibPrologReadToken petta_libpl_capability_token(
     const CettaLibPrologRuntime *runtime) {
     CettaLibPrologReadToken token = {0};

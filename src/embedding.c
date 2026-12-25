@@ -1169,6 +1169,32 @@ static bool observe_document(void *context, const EvalOutcome *outcome) {
     return append_outcome(context, outcome) == CETTA_OK;
 }
 
+/* A turn that has failed is one more group of the result.  The first failure is
+ * the call's. */
+static EvalTurnsThen observe_turn(void *context, const EvalOutcome *outcome) {
+    cetta_result_t *result = context;
+    cetta_status_t before = result->status;
+    cetta_status_t status = append_outcome(result, outcome);
+    if (before != CETTA_OK) result->status = before;
+    return status == CETTA_OK || status == CETTA_LANGUAGE_RAISED ? EVAL_TURNS_GO_ON
+                                                                 : EVAL_TURNS_REST;
+}
+
+/* The host's call is over, as a form of a program is: the rules it has made ready
+ * have their turns (eval_waiting_turns).  RESULT may be NULL. */
+static cetta_status_t after_call(cetta_engine_t *engine, cetta_result_t *result,
+                                 cetta_status_t status) {
+    if (status != CETTA_OK && status != CETTA_LANGUAGE_RAISED) return status;
+    cetta_result_t *turns = result ? result : result_new(engine);
+    if (!turns) return CETTA_OUT_OF_MEMORY;
+    turns->status = status;
+    eval_waiting_turns(&engine->session.space, &engine->session.registry,
+        &turns->owner->arena, &engine->persistent, observe_turn, turns);
+    status = turns->status;
+    if (!result) cetta_embed_result_release(turns);
+    return status;
+}
+
 static bool options_valid(const cetta_eval_options_t *options) {
     return !options || (options->size == sizeof(*options) && options->semantic_fuel >= -1 && options->semantic_fuel <= INT_MAX);
 }
@@ -1184,16 +1210,18 @@ cetta_status_t cetta_embed_eval(cetta_engine_t *engine, const cetta_atom_t *atom
     cetta_result_t *result = result_new(engine);
     int previous_fuel = engine->session.libraries.session.options.fuel_limit;
     engine->session.libraries.session.options.fuel_limit = options ? (int)options->semantic_fuel : -1;
-    status = result ? evaluate(engine, atom->value, NULL, result) : CETTA_OUT_OF_MEMORY;
+    status = result ? after_call(engine, result, evaluate(engine, atom->value, NULL, result))
+        : CETTA_OUT_OF_MEMORY;
     engine->session.libraries.session.options.fuel_limit = previous_fuel;
     *output = result;
     engine_leave(engine, &scope);
     return status;
 }
 
-cetta_status_t cetta_embed_call(cetta_engine_t *engine, const cetta_atom_t *head,
+/* TURNS: the rules it makes ready have their turns before it returns. */
+static cetta_status_t engine_call(cetta_engine_t *engine, const cetta_atom_t *head,
         cetta_atom_t *const *arguments, size_t count, const cetta_eval_options_t *options,
-        cetta_result_t **output) {
+        bool turns, cetta_result_t **output) {
     if (!output || !head || (count && !arguments) || !options_valid(options) ||
         count >= SIZE_MAX / sizeof(Atom *)) return CETTA_INVALID_ARGUMENT;
     *output = NULL;
@@ -1214,6 +1242,7 @@ cetta_status_t cetta_embed_call(cetta_engine_t *engine, const cetta_atom_t *head
         int previous_fuel = engine->session.libraries.session.options.fuel_limit;
         engine->session.libraries.session.options.fuel_limit = options ? (int)options->semantic_fuel : -1;
         status = evaluate(engine, NULL, &invocation, result);
+        if (turns) status = after_call(engine, result, status);
         engine->session.libraries.session.options.fuel_limit = previous_fuel;
     } else status = CETTA_OUT_OF_MEMORY;
     if (result) result->status = status;
@@ -1221,6 +1250,12 @@ cetta_status_t cetta_embed_call(cetta_engine_t *engine, const cetta_atom_t *head
     free(values);
     engine_leave(engine, &scope);
     return status;
+}
+
+cetta_status_t cetta_embed_call(cetta_engine_t *engine, const cetta_atom_t *head,
+        cetta_atom_t *const *arguments, size_t count, const cetta_eval_options_t *options,
+        cetta_result_t **output) {
+    return engine_call(engine, head, arguments, count, options, true, output);
 }
 
 static cetta_status_t run_document_locked(cetta_engine_t *engine, const char *text,
@@ -1254,6 +1289,7 @@ static cetta_status_t run_document_locked(cetta_engine_t *engine, const char *te
                 eval_outcome_free(&rejected);
             }
         }
+        status = after_call(engine, result, status);
     }
     engine->session.libraries.session.options.fuel_limit = previous_fuel;
     if (cetta_native_memory_failed()) status = CETTA_OUT_OF_MEMORY;
@@ -1538,6 +1574,10 @@ cetta_status_t cetta_embed_query_step(cetta_query_t *query, uint64_t allowance,
         }
         query->stepping = false;
         if (atomic_load_explicit(&query->closed, memory_order_acquire)) query_release_core(query);
+        if (result) {
+            status = after_call(engine, result, status);
+            result->status = status;
+        }
     }
     engine_leave(engine, &scope);
     cetta_embed_query_release(query);
@@ -1629,8 +1669,10 @@ static cetta_status_t space_mutate(cetta_space_t *space, const cetta_atom_t *fac
     cetta_result_t *result = NULL;
     status = cetta_embed_atom_symbol(engine, remove ? "remove-atom" : "add-atom", &head);
     cetta_atom_t *arguments[] = {space->value, (cetta_atom_t *)fact};
-    if (status == CETTA_OK) status = cetta_embed_call(engine, head, arguments, 2, NULL, &result);
+    if (status == CETTA_OK)
+        status = engine_call(engine, head, arguments, 2, NULL, false, &result);
     if (status == CETTA_OK && removed) *removed = space_length64(target) < before;
+    status = after_call(engine, result, status);
     cetta_embed_atom_release(head);
     cetta_embed_result_release(result);
     engine_leave(engine, &scope);

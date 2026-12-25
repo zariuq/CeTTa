@@ -69,6 +69,11 @@ uint64_t petta_libpl_capability_revision(
     const CettaLibPrologRuntime *runtime);
 CettaLibPrologReadToken petta_libpl_capability_token(
     const CettaLibPrologRuntime *runtime);
+/* The same identity as one number wherever it is asked.  Whoever holds a space may read
+ * only what the engine has published, and petta_libpl_capability_revision counts that
+ * then: such a number says nothing beside one that was taken before.  This one is for what
+ * is asked first, and compared while spaces are held. */
+uint64_t petta_libpl_namespace_revision(const CettaLibPrologRuntime *runtime);
 
 /* A native continuation can move between an observer under a space guard
  * and the thread running the engine. Pin both clocks across that move.
@@ -226,17 +231,6 @@ bool petta_libpl_evaluate_arithmetic(
  * overflow rules. The result is a PeTTa truth value or a raised payload. */
 bool petta_libpl_compare_arithmetic(
     Arena *arena, const char *relation, Atom **args, CettaCallOutcome *out);
-
-/* Builds without Prolog only (petta_swi_arith.c): the reference's CLP(FD)
- * function or relation NAME (#+ ... #\\=), whose arithmetic OPERATION
- * is + - * min max div // mod, or < > =:= =\\= for a RELATION, on two
- * arguments. Bound integers decide at once, as library(clpfd)'s propagation
- * does: an integer, or true/false. Another bound argument raises SWI's
- * domain_error(clpfd_expression, Arg); a zero divisor has no answer. An
- * unbound argument would need the solver, which this build does not have:
- * it raises instantiation_error in context NAME/3. False where declined. */
-bool petta_libpl_clpfd(Arena *arena, const char *name, const char *operation,
-                       bool relation, Atom **args, CettaCallOutcome *out);
 
 /* SWI's prefer_rationals flag in the embedded Prolog: whether PeTTa's /
  * gives a rational for integers that do not divide. */

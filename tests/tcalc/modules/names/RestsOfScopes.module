@@ -1,0 +1,78 @@
+-- The rest of a collection below binders depends on all of them, and an
+-- exclusion such as `l # rest` takes one away. The rules are those of
+-- processes with private names.
+Module RestsOfScopes {
+  Theory Words() {
+    Types { Name; Proc; }
+    Terms {
+      "Use" . n:Name |- "use" n : Proc;
+      "Log" . |- "log" : Proc;
+      "Send" . n:Name, m:Name |- "send" n m : Proc;
+      "Recv" . n:Name, ^y.p:[Name -> Proc] |- "recv" n p : Proc;
+      "Open" . n:Name, ^k.p:[Name -> Proc] |- "open" n p : Proc;
+      "Amb" . n:Name, p:Proc |- "amb" n p : Proc;
+      "In" . n:Name, p:Proc |- "in" n p : Proc;
+      "New" . ^k.p:[Name -> Proc] |- "new" p : Proc;
+      "Par" . ps:HashBag(Proc) |- "par" "{" ps sep("|") "}" : Proc;
+    }
+  }
+  -- One process leaves the scope of the name, the others keep it.
+  Theory Extrude() {
+    Words()
+    Rewrites { "Go" . | k # p |- "New"(^k."Par"({p, ...rest})) ~> "Par"({p, "New"(^k."Par"({...rest}))}); }
+  }
+  Theory TwoNames() {
+    Words()
+    Rewrites {
+      "Go" . | k # p, l # p
+        |- "New"(^k."New"(^l."Par"({p, ...rest}))) ~> "Par"({p, "New"(^k."New"(^l."Par"({...rest})))});
+    }
+  }
+  -- Nothing uses the name, so it goes.
+  Theory Unused() {
+    Words()
+    Rewrites { "Go" . | k # rest |- "New"(^k."Par"({...rest})) ~> "Par"({...rest}); }
+  }
+  Theory UnusedInner() {
+    Words()
+    Rewrites { "Go" . | l # rest |- "New"(^k."New"(^l."Par"({...rest}))) ~> "New"(^k."Par"({...rest})); }
+  }
+  Theory Turned() {
+    Words()
+    Rewrites { "Go" . |- "New"(^k."New"(^l."Par"({...rest}))) ~> "New"(^l."New"(^k."Par"({...rest}))); }
+  }
+  -- The name itself can be sent, and the receiver can use it.
+  Theory Comm() {
+    Words()
+    Rewrites {
+      "Go" . |- "New"(^k."Par"({"Send"(k, m), "Recv"(k, ^y.p), ...rest})) ~> "New"(^k."Par"({(subst ^y.p m), ...rest}));
+    }
+  }
+  Theory Fill() {
+    Words()
+    Rewrites { "Go" . |- "Open"(n, ^k."Par"({"Use"(k), ...rest})) ~> (subst ^k."Par"({...rest}) n); }
+  }
+  -- Three rests at two depths.
+  Theory Enter() {
+    Words()
+    Rewrites {
+      "Go" . |- "Par"({"Amb"(n, "Par"({"In"(m, p), ...q})), "Amb"(m, "Par"({...r})), ...s})
+        ~> "Par"({"Amb"(m, "Par"({"Amb"(n, "Par"({p, ...q})), ...r})), ...s});
+    }
+  }
+  Theory EnterBelow() {
+    Words()
+    Rewrites {
+      "Go" . |- "New"(^k."Par"({"Amb"(k, "Par"({"In"(m, p), ...q})), "Amb"(m, "Par"({...r})), ...s}))
+        ~> "New"(^k."Par"({"Amb"(m, "Par"({"Amb"(k, "Par"({p, ...q})), ...r})), ...s}));
+    }
+  }
+  -- A rest has the sort of its collection. Its binders are not part of it.
+  Theory Function() {
+    Words()
+    Rewrites {
+      "Go" . rest:Name -> HashBag(Proc) |- "Open"(n, ^k."Par"({"Use"(k), ...rest})) ~> (subst ^k."Par"({...rest}) n);
+    }
+  }
+  theory Words()
+}

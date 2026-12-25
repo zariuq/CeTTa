@@ -18,6 +18,7 @@
 #include "space_tuples.h"
 #include "space_skeleton.h"
 #include "shared_transition.h"
+#include "space_look.h"
 
 /* ── Discrimination Trie (à la Vampire SubstitutionTree) ───────────────── */
 
@@ -472,6 +473,9 @@ typedef struct Space {
        folds the stamps of its actual base chain into projection currency,
        so unrelated Spaces cannot invalidate its equation view. */
     _Atomic uint64_t prefix_epoch;
+    /* prefix_epoch as the space's own atoms last ended it: a cursor over them
+     * reads on while a linked module changes. */
+    _Atomic uint64_t own_prefix_epoch;
     /* Space engine state is explicit so native, PathMap, and MORK lanes can
        share one runtime seam without confusing storage with execution. */
     SpaceMatchBackend match_backend;
@@ -480,6 +484,9 @@ typedef struct Space {
     CettaIndex *overlay_removed_base_indices;
     CettaIndex overlay_removed_base_len;
     CettaIndex overlay_removed_base_cap;
+    /* What being a layer has cost: the occurrences beneath that were passed over because
+     * it shows them no more, and what else that took, in these terms. */
+    _Atomic uint64_t layer_detours;
     uint64_t payload_owner_epoch;
     uint64_t payload_export_owner_epoch;
     /* The first imported_len logical atoms belong to modules this space
@@ -554,11 +561,29 @@ typedef struct Space {
      * holds its record here: a write addressed to the view is made to the
      * instance, in the instance's names.  NULL for every other space. */
     void (*change_observer)(struct Space *s, void *context);
+    struct Space *(*change_follower)(void *context, size_t index);
     void *change_observer_context;
     void *renamed_view;
     /* Which occurrences reach a term through their parts (space_parts.h);
      * NULL until first asked, and no write of the space tends it. */
     struct SpaceContainment *containment;
+    /* The engine's own, which no program can name: what comes to it or leaves
+     * it is nobody's act, and what is read there is nobody's condition; where it is
+     * laid over another space, it is read of that one. */
+    bool inner;
+    /* A transaction's, laid over the space that it stands for there: who is in the
+     * transaction asks it for itself, and who is outside hears of that space. */
+    bool laid_by_transaction;
+    /* A step's copy, which nobody else sees, of this space: what is asked of
+     * the copy is asked of the space (space_look_follow). */
+    struct Space *stands_for;
+    /* The list of the rules that wait at this space, NULL until one is asked
+     * for; and what this space keeps of its rules if it is such a list
+     * (waiting_rules.h). */
+    _Atomic(struct Space *) waiting;
+    struct WaitingList *rules;
+    /* Its atoms that some rule remembers, their copies counted (rule_memory.h). */
+    struct SpaceCopies *copies;
 } Space;
 
 /* NativeFlatWorldV1. Source headers, their TermUniverse generation and the
@@ -616,18 +641,11 @@ void space_exact_index_test_refuse(size_t allocations);
  * discovered by reading the space under its guard and taken in key order
  * (shared_transition.h); a section that had to take its set again reads
  * those links again before it returns.  Inside a concurrent scope only;
- * elsewhere a section is one thread-local load and a branch.
- *
- * A section that changes a space also shares the isolation of transactions
- * (shared_transition.h).  An observation may need its guard exclusively
- * (space_observation_mode) and is still no change. */
+ * elsewhere a section is one thread-local load and a branch. */
 void space_guard_section_enter(CettaGuardSection *section, const Space *s,
                                CettaGuardMode mode);
-void space_guard_section_enter_change(CettaGuardSection *section,
-                                      const Space *s);
 /* Several spaces at one instant: every guard is taken before anything is
- * read, so the section observes one joint cut.  CETTA_GUARD_WRITE says that
- * the section changes the space. */
+ * read, so the section observes one joint cut. */
 void space_guard_section_enter_spaces(CettaGuardSection *section,
                                       const Space *const *spaces,
                                       const CettaGuardMode *modes,
@@ -645,15 +663,22 @@ CettaGuardAcquire space_guard_section_add(CettaGuardSection *section,
                                           CettaGuardMode mode);
 /* Whether the calling thread holds `s`'s guard (any mode). */
 bool space_guard_held(const Space *s);
+/* Whether the calling thread may hold `s` in MODE now: it holds it, or takes it
+ * after all it holds.  A space over a source is held by who holds the world. */
+bool space_guard_admits(const Space *s, CettaGuardMode mode);
 /* Exclusive physical access to `s`'s derived state: nothing under the
  * space's write guard, the space's maintenance lock under its read guard. */
 void space_maintenance_enter(CettaLeafRwSection *section, const Space *s);
 
+static inline void space_guard_expect(const Space *s, CettaGuardMode mode);
+
 static inline void space_maintenance_open(CettaLeafRwSection *section,
                                           const Space *s) {
     section->held = false;
-    if (CETTA_COORDINATION_ACTIVE() && s)
+    if (CETTA_COORDINATION_ACTIVE() && s) {
+        space_guard_expect(s, CETTA_GUARD_READ);
         space_maintenance_enter(section, s);
+    }
 }
 
 #define SPACE_MAINTAIN(name, space)                                       \
@@ -661,19 +686,27 @@ static inline void space_maintenance_open(CettaLeafRwSection *section,
     CettaLeafRwSection name;                                              \
     space_maintenance_open(&(name), (space))
 
+/* The writer of a module notes its change at a space that imports it, whose
+ * own guard it does not hold: whoever reads that space holds the module for
+ * reading, and the writers of two modules of one importer take turns here. */
+static inline void space_importer_maintenance_open(CettaLeafRwSection *section,
+                                                   const Space *importer) {
+    section->held = false;
+    if (CETTA_COORDINATION_ACTIVE() && importer)
+        space_maintenance_enter(section, importer);
+}
+
+#define SPACE_MAINTAIN_IMPORTER(name, importer)                           \
+    __attribute__((cleanup(cetta_leaf_rw_section_close)))                 \
+    CettaLeafRwSection name;                                              \
+    space_importer_maintenance_open(&(name), (importer))
+
 static inline void space_guard_section_open(CettaGuardSection *section,
                                             const Space *s,
                                             CettaGuardMode mode) {
     section->held = false;
     if (CETTA_COORDINATION_ACTIVE())
         space_guard_section_enter(section, s, mode);
-}
-
-static inline void space_guard_section_open_change(CettaGuardSection *section,
-                                                   const Space *s) {
-    section->held = false;
-    if (CETTA_COORDINATION_ACTIVE())
-        space_guard_section_enter_change(section, s);
 }
 
 static inline void space_guard_section_open2(CettaGuardSection *section,
@@ -698,14 +731,6 @@ static inline void space_guard_section_open2(CettaGuardSection *section,
 #define CETTA_SCOPED_SPACE_WRITE(name, space)                             \
     __attribute__((cleanup(cetta_guard_section_close)))                   \
     CettaGuardSection name;                                               \
-    space_guard_section_open_change(&(name), (space))
-
-/* The same atoms in another arrangement, or an index built on demand: the
- * guard is held exclusively, but the space holds what it held, so a
- * transaction need not be waited for.  A reader may do it. */
-#define CETTA_SCOPED_SPACE_SETTLE(name, space)                            \
-    __attribute__((cleanup(cetta_guard_section_close)))                   \
-    CettaGuardSection name;                                               \
     space_guard_section_open(&(name), (space), CETTA_GUARD_WRITE)
 /* A read of a space through its engine.  The native engine's readers build
  * derived state under the space's maintenance lock and share the guard;
@@ -719,6 +744,13 @@ static inline CettaGuardMode space_observation_mode(const Space *s) {
            kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT
         ? CETTA_GUARD_READ : CETTA_GUARD_WRITE;
 }
+
+/* Add to SECTION a reader's hold of `s` and of every space its links reach,
+ * each only if it is free now: false where one is being written, what was
+ * taken staying the section's.  A reader under a leaf lock, which may not
+ * wait for a space, asks this. */
+bool space_guard_section_try_observe(CettaGuardSection *section,
+                                     const Space *s);
 
 static inline void space_guard_section_open_observe(CettaGuardSection *section,
                                                     const Space *s) {
@@ -746,6 +778,52 @@ static inline void space_guard_section_open_observe2(
     CettaGuardSection name;                                               \
     space_guard_section_open_observe2(&(name), (first), (second))
 
+/* A reader that says which part of the space it reads (space_look.h) opens its
+ * section with one of these: a look asks for that part alone.  What it calls
+ * asks for itself. */
+static inline void space_guard_section_open_asked(CettaGuardSection *section,
+                                                  const Space *s) {
+    section->held = false;
+    if (CETTA_COORDINATION_ACTIVE()) {
+        CETTA_LOOK_COVER(asked);
+        space_guard_section_enter(section, s, space_observation_mode(s));
+    }
+}
+
+static inline void space_guard_section_open_definitions(
+        CettaGuardSection *section, const Space *s) {
+    space_guard_section_open_asked(section, s);
+    if (__builtin_expect(cetta_look != NULL, 0))
+        space_look_ask_definitions(s);
+}
+
+static inline void space_guard_section_open_matches(
+        CettaGuardSection *section, const Space *s, Atom *const *patterns,
+        size_t count) {
+    space_guard_section_open_asked(section, s);
+    if (__builtin_expect(cetta_look != NULL, 0))
+        for (size_t i = 0u; i < count; i++)
+            space_look_ask_matches(s, patterns[i]);
+}
+
+/* The equations and declarations, whose change moves the program's clock. */
+#define CETTA_SCOPED_SPACE_DEFINITIONS(name, space)                       \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_definitions(&(name), (space))
+/* The atoms PATTERN, or one of the COUNT PATTERNS, may meet. */
+#define CETTA_SCOPED_SPACE_MATCHES_EACH(name, space, patterns, count)     \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_matches(&(name), (space), (patterns), (count))
+#define CETTA_SCOPED_SPACE_MATCHES(name, space, pattern)                  \
+    CETTA_SCOPED_SPACE_MATCHES_EACH(name, space,                          \
+                                    ((Atom *const[]){(Atom *)(pattern)}), 1u)
+/* Nothing new: what it reads was asked for when its cursor was opened. */
+#define CETTA_SCOPED_SPACE_ASKED(name, space)                             \
+    __attribute__((cleanup(cetta_guard_section_close)))                   \
+    CettaGuardSection name;                                               \
+    space_guard_section_open_asked(&(name), (space))
 /* Two spaces at one instant (a copy reads one and writes the other). */
 #define CETTA_SCOPED_SPACES2(name, first, first_mode, second, second_mode) \
     __attribute__((cleanup(cetta_guard_section_close)))                   \
@@ -756,6 +834,9 @@ static inline void space_guard_section_open_observe2(
 /* A new native bag initialized from ordered, ground data. */
 Space *space_new_data_view(TermUniverse *universe, Atom **rows, CettaCount count);
 void space_init_with_universe(Space *s, TermUniverse *universe);
+/* The same for a space of the engine's own (Space.inner). */
+void space_init_inner(Space *s, TermUniverse *universe);
+void space_init_inner_overlay(Space *s, const Space *base);
 /* Space atoms and captured views retain this owner through existing arena
  * finalizers. Closing an owner may revoke operations while holds keep its
  * header address valid. A stale owned Space never resolves as an empty one. */
@@ -775,23 +856,31 @@ bool space_init_overlay_local(Space *s, const Space *base);
  * let owner teardown detach it; the view never owns that owner's storage. */
 bool space_init_module_own_view(Space *s, Space *module);
 /* Tell OBSERVER, with CONTEXT, after each change of S is published (NULL
- * removes it). */
+ * removes it).  FOLLOWER gives the spaces the observer writes then, by index
+ * until NULL: whoever holds S for writing holds them for writing too. */
 void space_set_change_observer(Space *s,
                                void (*observer)(Space *s, void *context),
+                               Space *(*follower)(void *context, size_t index),
                                void *context);
 /* Select observed storage without changing the view's identity. Transaction
    storage is watched until release; its previous storage remains watched so
    restoring that selection requires no allocation. */
 bool space_module_own_view_select(Space *view, Space *storage);
 void space_module_own_view_release(Space *view, Space *storage);
+/* Whether what S stands for is storage that takes no writes: a view of a
+ * snapshot, or a source without edits of its own. */
+static inline bool space_is_read_only(const Space *s) {
+    s = s && s->module_own_view ? s->overlay_base : s;
+    return s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
+           (!s->match_backend.ops || !s->match_backend.ops->source_edits);
+}
 static inline Space *space_mutation_target(Space *s) {
     s = s && s->module_own_view ? (Space *)s->overlay_base : s;
     if (s && !space_owner_is_current(s)) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_READ_ONLY);
         return NULL;
     }
-    if (s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
-        (!s->match_backend.ops || !s->match_backend.ops->source_edits)) {
+    if (space_is_read_only(s)) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_READ_ONLY);
         return NULL;
     }
@@ -827,15 +916,34 @@ static inline void space_settle_marks(Space *s) {
    there.  False on allocation failure or for a space importing itself.  A
    change of the list advances the importer's revisions. */
 bool space_add_dependency(Space *importer, Space *dependency);
+/* The space `s` is an overlay of, NULL for none: asked with or without the
+ * guard of `s`. */
+static inline const Space *space_base(const Space *s) {
+    return __atomic_load_n(&s->overlay_base, __ATOMIC_ACQUIRE);
+}
+/* A read or a change of `s` itself (cetta_guard_expect).  A source's space is
+ * the world's. */
+static inline void space_guard_expect(const Space *s, CettaGuardMode mode) {
+#ifdef CETTA_GUARD_CHECKS
+    if (s && !(__atomic_load_n(&s->match_backend.kind, __ATOMIC_RELAXED) ==
+                   SPACE_ENGINE_SOURCE && cetta_world_held()))
+        cetta_guard_expect(&s->guard, mode);
+#else
+    (void)s;
+    (void)mode;
+#endif
+}
+
 /* The dependencies a read composes after `s`'s own atoms: an overlay reads
    through those of the space at the bottom of its overlay chain. */
 static inline uint32_t space_dependency_count(const Space *s) {
-    while (s && s->overlay_base) {
+    const Space *base;
+    while (s && (base = space_base(s))) {
         if (s->module_own_view)
             return 0u;
-        s = s->overlay_base;
+        s = base;
     }
-    return s ? s->dep_count : 0u;
+    return s ? __atomic_load_n(&s->dep_count, __ATOMIC_RELAXED) : 0u;
 }
 static inline Space *space_dependency_at(const Space *s, uint32_t index) {
     while (s && s->overlay_base) {
@@ -843,6 +951,7 @@ static inline Space *space_dependency_at(const Space *s, uint32_t index) {
             return NULL;
         s = s->overlay_base;
     }
+    space_guard_expect(s, CETTA_GUARD_READ);
     return s && index < s->dep_count ? s->deps[index] : NULL;
 }
 /* The occurrences a query of `s` reads, as one sequence: `s`'s logical atoms, then
@@ -1279,6 +1388,8 @@ bool space_prepare_replacements(SpaceReplacement *, size_t,
 void space_commit_replacement(SpaceReplacement *);
 void space_discard_replacement(SpaceReplacement *);
 bool space_replace_contents(Space *dst, Space *src);
+/* Makes S a space like MADE, with the atoms it holds, in UNIVERSE. */
+bool space_init_like(Space *s, const Space *made, TermUniverse *universe);
 /* Replace the first local occurrence matching `old_atom` with `new_atom` in
  * place, preserving row order.  Returns false when absent or unsupported. */
 bool space_replace_first_atom_in_place(Space *s, Atom *old_atom, Atom *new_atom);
@@ -1298,6 +1409,9 @@ void space_set_instance_retired_hook(SpaceInstanceRetiredHook hook);
 const char *space_kind_name(SpaceKind kind);
 bool space_kind_from_name(const char *name, SpaceKind *out);
 void space_set_strict(Space *s, bool strict);
+/* DST, still empty, becomes the kind of space SRC is: its kind, what a map
+ * does with a key it holds, and whether it is strict. */
+void space_copy_kind(Space *dst, const Space *src);
 /* The plan of S's kind; the atom kind's for no space. */
 static inline const SpaceKindPlan *space_plan(const Space *s) {
     return &space_kind_plans[s ? s->kind : SPACE_KIND_ATOM];
@@ -1519,6 +1633,10 @@ bool space_length_u32_checked(const Space *s, uint32_t *out_len);
 static inline uint64_t space_revision(const Space *s) {
     return s ? atomic_load_explicit(&s->revision, memory_order_relaxed) : 0u;
 }
+static inline uint64_t space_own_prefix_epoch(const Space *s) {
+    return s ? atomic_load_explicit(&s->own_prefix_epoch, memory_order_relaxed)
+             : 0u;
+}
 static inline uint64_t space_prefix_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->prefix_epoch, memory_order_relaxed)
              : 0u;
@@ -1556,6 +1674,8 @@ static inline uint64_t space_equational_revision(const Space *s) {
                                     memory_order_relaxed)
              : 0u;
 }
+/* Spaces made from now on have this identity or a later one. */
+uint64_t space_next_instance_id(void);
 static inline uint64_t space_instance_id(const Space *s) {
     return s ? atomic_load_explicit(&s->instance_id, memory_order_relaxed) : 0u;
 }
@@ -1581,6 +1701,10 @@ static inline uint64_t space_global_mutation_epoch(void) {
  * registered) advances the clock as a mutation does, and the program clock
  * below, so that a reader keyed on either sees the change. */
 void space_global_mutation_epoch_advance(void);
+/* The space's equations, declarations or aliases changed, or it joined a
+ * program: what programs derive from it is settled when the calling thread's
+ * step ends (cetta_step_note_change). */
+void space_note_definitions_changed(Space *s);
 /* A clock of programs: it advances when any Space's equations or declarations
  * change, when a Space gains a dependency, when a Space that held a program
  * ends, and with every change of meaning outside the spaces (imports, module
@@ -1697,6 +1821,9 @@ typedef struct {
 uint64_t space_overlay_dependency_epoch(const Space *s);
 SpaceReadToken space_read_token(const Space *s);
 bool space_read_token_is_current(SpaceReadToken token);
+/* The same comparison for a reader that has asked for what the token stands
+ * for: definitions, or the patterns of an open cursor. */
+bool space_read_token_unmoved(SpaceReadToken token, const Space *live_space);
 /* Instance live and prefix not rewritten.  Data-only appends that bump
  * `revision` remain intact. */
 bool space_read_token_prefix_intact(SpaceReadToken token);
@@ -1817,6 +1944,8 @@ typedef enum {
  * as lhs/rhs. Lowering returns one canonical equation for joint freshening. */
 bool space_equation_view(Atom *row, bool include_graded,
                          Atom **lhs, Atom **rhs, Atom **grade);
+/* Whether the stored row ID is an equation with a grade, read from its record. */
+bool space_graded_equation_id(const TermUniverse *universe, AtomId id);
 Atom *space_equation_execution_view(Arena *arena, Atom *row);
 Atom *space_match_where_grade(const Atom *call);
 Atom *space_grade_admission_predicate(const Atom *descriptor);
@@ -1978,6 +2107,11 @@ typedef struct {
      * each cursor over one state of the store names an occurrence alike, whatever
      * its pattern.  NULL without dependencies. */
     struct SpaceOccurrenceComposition *composition;
+    /* A layer is read as what lies beneath it, less what the layer has taken away,
+     * and then as its own occurrences, by the positions that its view gives them.
+     * What lies beneath has a cursor of its own, opened and pinned with this one.
+     * NULL in a space that is no layer. */
+    struct SpaceOccurrencesBeneath *beneath;
 } SpaceOccurrenceCursor;
 
 /* The copy CURSOR lent at INDEX, of the term ID, copied into DST with the
@@ -2169,17 +2303,40 @@ void space_entry_watch(Space *s, const Atom *pattern);
 void space_entry_watch_head(Space *s, SymbolId head);
 /* Hold the point ENTRY began at again, for a read of S, the space its
  * pattern names: false, counted as lost, when S is not the space it began
- * on or its journal no longer keeps every write since. */
+ * on or its journal no longer keeps every write since.  In a copy of that space
+ * that a step has made since, the point is where the copy begins. */
 bool space_entry_reacquire(Space *s, SpaceEntry *entry);
 /* Let go of a hold of the space S (an entry's `space`), which holds one
  * more of the same while a copy of a continuation does. */
 void space_entry_hold_again(Space *s);
 void space_entry_release(Space *s);
 void space_entry_close(SpaceEntry *entry);
+/* The same where the space ends, which nobody else has any more. */
+void space_entry_end(SpaceEntry *entry);
 /* ENTRY's point as data, its serial as a number, and back; the point read
  * back holds nothing. */
 Atom *space_entry_point(Arena *arena, const SpaceEntry *entry);
 bool space_entry_from_point(const Atom *point, SpaceEntry *entry);
+/* How many questions of the thread are to hear, through eval_note_space_change, of
+ * each atom that the thread itself brings to a space or takes from it. */
+extern _Thread_local uint32_t space_changes_told;
+/* What they hear. */
+typedef struct SpaceChange {
+    AtomId id;          /* CETTA_ATOM_ID_NONE: no atom says how the space has changed */
+    int64_t delta;      /* so many copies have come, or, below zero, have left */
+    uint64_t serial;    /* the number of this step in the space's journal, or 0 */
+    uint64_t kept;      /* where the journal could not note which atom it was: from
+                         * which serial on it had known all until then; else 0 */
+} SpaceChange;
+static inline void cetta_space_changes_told_again(const uint32_t *told) {
+    space_changes_told = *told;
+}
+/* To the end of the block no question hears what the thread does: it fills a
+ * copy, or writes what only follows from the program. */
+#define CETTA_SPACE_CHANGES_UNTOLD(name) \
+    __attribute__((cleanup(cetta_space_changes_told_again))) const uint32_t name = \
+        space_changes_told; \
+    space_changes_told = 0u
 /* Whether the space was written since the reader began. */
 bool space_entry_written(const SpaceEntry *entry);
 /* The same of a point not held, for a read of S, the space its pattern
@@ -2189,6 +2346,28 @@ bool space_entry_written_at(Space *s, const SpaceEntry *entry);
 /* An unitemized rewrite, a changed overlay base or an allocation failure
  * can make the original observation unavailable. */
 bool space_entry_lost(const SpaceEntry *entry);
+/* Whether a step may read a copy of S while others write S, each atom for
+ * itself, and write what it changed into S afterwards. */
+bool space_copy_follows(const Space *s);
+/* Whether a transaction may lay its changes over S, which nobody then changes as long
+ * as the layer is there. */
+bool space_can_lie_beneath(Space *s);
+/* Whether a cursor reads S, a layer: its own occurrences and all that lies beneath. */
+bool space_layer_has_cursor(const Space *s);
+/* Give a layer rows of its own, all that it shows, in their order: it says the
+ * same as before, to who has read it already too, and needs what lies beneath no more. */
+bool space_layer_fill(Space *s);
+/* A transaction's layer that has cost as much by now as a whole copy becomes one, and so
+ * do those that it lies over: a transaction never costs much more for its layers. */
+void space_layer_settle(Space *s);
+static inline bool space_has_base(const Space *s) { return s->overlay_base != NULL; }
+/* Whether S is a layer that a transaction has laid: it is asked as the copy that it stands
+ * for would be.  The candidates of any other layer are its own atoms alone, and who asks
+ * for them reads what lies beneath by itself. */
+static inline bool space_is_transaction_layer(const Space *s) {
+    return s->laid_by_transaction && s->overlay_base != NULL;
+}
+
 /* Writes a reader made itself: the journal's steps (AFTER, LAST]. */
 typedef struct {
     uint64_t after, last;
@@ -2196,17 +2375,23 @@ typedef struct {
 /* The number of the journal's last step, 0 while the space keeps none. */
 uint64_t space_entry_serial(Space *s);
 /* Whether no one but the reader changed, since it began, an atom that
- * PATTERN could match.  OWN are its own writes, the latest first. */
+ * PATTERN could match, or for NULL any atom.  Others may take what the reader
+ * has brought itself: it is as it was before.  DISJOINT, asked with CONTEXT,
+ * says that the atom CHANGED certainly does not match.  OWN are the reader's
+ * own writes, the latest first. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *pattern,
                                  const SpaceEntrySteps *own, size_t own_len,
-                                 bool (*disjoint)(Atom *pattern, Atom *changed));
-/* Whether the NEEDED copies of the atom ID that had BEFORE equal ones before
+                                 bool (*disjoint)(void *context, Atom *pattern,
+                                                  Atom *changed),
+                                 void *context);
+/* Whether the *NEEDED copies of the atom ID that had *BEFORE equal ones before
  * them when the reader began were the reader's to use: no one else removed
  * one of them, or not before the reader had removed them itself.  A removal
- * takes the first copy, and an addition brings none back. */
-bool space_entry_copies_current(const SpaceEntry *entry, AtomId id, size_t before,
-                                size_t needed,
-                              const SpaceEntrySteps *own, size_t own_len);
+ * takes the first copy, and an addition brings none back.  Both numbers are
+ * then those of now. */
+bool space_entry_copies_current(const SpaceEntry *entry, AtomId id, size_t *before,
+                                size_t *needed,
+                                const SpaceEntrySteps *own, size_t own_len);
 /* Whether the last write of the atom ID before the reader began added it and
  * is one of OWN.  *SINCE is how many copies the space gained afterwards. */
 bool space_entry_copy_added(const SpaceEntry *entry, AtomId id,
@@ -2230,6 +2415,58 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
  * a consistent view must propagate the refusal. */
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
+/* What the space changed since ENTRY began, a copy at a time: the atoms it
+ * holds fewer copies of, and the rows that hold the copies it gained, in
+ * their order.  The atoms of the modules linked since, its dependencies from
+ * FIRST_LINK on, are the modules' and stay out.  False, holding nothing, when
+ * a write was not itemized or memory ran out. */
+typedef struct {
+    AtomId id;
+    CettaIndex row;
+} SpaceGainedRow;
+typedef struct {
+    AtomId *lost;
+    SpaceGainedRow *gained;
+    size_t lost_len, gained_len;
+} SpaceChanges;
+bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
+                         SpaceChanges *out);
+void space_changes_free(SpaceChanges *changes);
+/* The same as what another space has to go through to hold its atoms as this
+ * one does, order included: ROWS of that space, ascending, leave it or are
+ * written over where they stand, and GAINED, rows of this one, come to its
+ * end. */
+typedef struct {
+    CettaIndex row;
+    AtomId was, is; /* IS is CETTA_ATOM_ID_NONE where the row leaves */
+} SpaceReplayedRow;
+typedef struct {
+    SpaceReplayedRow *rows;
+    SpaceGainedRow *gained;
+    size_t row_len, gained_len;
+    /* The writes themselves, one after another, by the atoms of the journal
+     * that COPY keeps. */
+    const Space *copy;
+    uint64_t since;
+    uint32_t *steps;
+    size_t step_len;
+    /* Atoms COPY holds that others know as another, and as which, ascending. */
+    AtomId (*renamed)[2];
+    size_t renamed_len;
+} SpaceReplay;
+/* The replay for ORIGINAL, whose copies of every atom that left stand in the
+ * order they had here when ENTRY began.  The caller holds it.  False, holding
+ * nothing, as for space_entry_changes, and where a row cannot be written over
+ * in ORIGINAL. */
+bool space_entry_replay(const SpaceEntry *entry, uint32_t first_link,
+                        Space *original, SpaceReplay *out);
+void space_replay_free(SpaceReplay *replay);
+/* The atom HELD of the copy is KNOWN where the replay takes place.  The caller
+ * names the rows itself. */
+bool space_replay_rename(SpaceReplay *replay, AtomId held, AtomId known);
+/* Take S through REPLAY.  Where S is itself a copy of the calling thread's,
+ * the writes of the replay are its own from now on, in their order. */
+bool space_replay_onto(Space *s, const SpaceReplay *replay);
 
 /* Whether an occurrence of the space is ATOM, equal to it variables by name:
  * for any atom, the terms the exact index files and the others alike (an
@@ -2287,6 +2524,11 @@ bool space_exact_frontier_certified_head(Space *s, SymbolId head,
  * without settling the facts kept in relations, which are ground.  False when
  * the index cannot answer, or the space has imports. */
 bool space_exact_head_certified(Space *s, SymbolId head);
+/* The positions, in order, of the atoms that the ground PATTERN meets in LAYER, which a
+ * transaction has laid over a space, as equal atoms are looked up: all of them, or those
+ * that EQUAL it where no more is asked.  False where a lookup does not say it. */
+bool space_layer_ground_positions(Space *layer, Atom *pattern, bool equal,
+                                  CettaIndex **positions, CettaIndex *len);
 /* Remove every occurrence equal to one of the ground atoms IDS, all of head HEAD,
  * in one pass through the exact index.  False, having removed nothing, when
  * the index cannot answer for them: no current index, an occurrence under HEAD or
@@ -2314,6 +2556,8 @@ bool space_remove_exact_ids_immediate(Space *s, SymbolId head,
 bool space_take_exact_id(Space *s, SymbolId head, AtomId id, Atom *dense_atom,
                          CettaCount copies, CettaCount *out_removed,
                          CettaCount *out_occurrences);
+/* The rule ROW leaves S, the waiting list that holds it. */
+void space_take_row(Space *s, AtomId row);
 /* The occurrences holding a ground pattern, ascending, read from a current exact
  * index without settling marks: physical slots while occurrences are marked.  The
  * pattern is one the index files (space_atom_is_exact_indexable): the index
@@ -2446,7 +2690,12 @@ uint32_t space_he_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
                              Atom ***types);
 uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
                                  Atom ***types);
+/* Whether an equation may answer a call of HEAD: one that stands in S or in a
+ * module it imports, or, for a name derived from another relation, one of that
+ * relation's (symbol_names_derived_relation). */
 bool space_equations_may_match_known_head(Space *s, SymbolId head);
+/* The first of these alone. */
+bool space_equations_stand_for_head(Space *s, SymbolId head);
 bool space_equations_may_match_unnamed_head(Space *s);
 /* A clean local equation index is already a maintained absence certificate.
  * Mutations dirty or update it; composed/overlay views need their full reader. */
@@ -2626,12 +2875,41 @@ typedef struct {
        borrow owns the key until this entry is removed or its registry dies. */
     RegisteredSymbolBorrow text_key;
     Atom *value;  /* Usually a grounded space atom, but can be anything */
+    bool given;   /* bound in this table, not taken over from another */
 } RegistryEntry;
 
 struct RegistryStates;
 
-typedef struct {
+/* The names branches on worker threads give while they run.  The spaces of
+ * the reference's threads are one database's: a space one branch names is
+ * every branch's by that name, and the program's once they have joined.
+ * Records are added under the world lock and read without one. */
+typedef struct SharedName {
+    const struct SharedName *earlier;
+    Atom *symbol;               /* the name */
+    struct Space *space;
+    uint64_t count;             /* how many there are up to this one */
+    bool renames;               /* the name leaves the space it had */
+    bool made;                  /* for the name: the program frees it so */
+} SharedName;
+
+typedef struct SharedNames {
+    _Atomic(const SharedName *) latest;
+    const void *subject;        /* the program's names: who asks a branch's
+                                   names, asks those (space_look.h) */
+    TermUniverse *universe;     /* the program's, which their spaces are in */
+    Arena arena;                /* owns the records */
+} SharedNames;
+
+typedef struct Registry {
     _Atomic uint64_t revision;
+    /* The table this one reads in its place until a name is given here
+     * (registry_borrow); a name given here stays, whatever a sibling gives. */
+    const struct Registry *through;
+    bool borrowed;
+    /* This one began as a copy of that, where a look asks what it asks here
+     * and is told when a name is given another value (space_look.h). */
+    const void *origin;
     RegistryEntry *entries;
     uint32_t len, cap;
     /* Bindings not beginning with `&`. HE reads both kinds as tokens;
@@ -2652,14 +2930,47 @@ typedef struct {
     uint32_t index_cap;
     uint32_t inline_index_slots[32];
     /* PeTTa's named state, a namespace beside the bindings; NULL until a
-       state is first set. */
-    struct RegistryStates *states;
+       state is first set.  ALONE: one thread uses it, so nobody is told of it. */
+    _Atomic(struct RegistryStates *) states;
+    bool alone;
+    /* A branch's table: the names it shares, the latest it has taken as its
+       own, and the arena its bindings of them live in. */
+    SharedNames *shared;
+    const SharedName *shared_taken;
+    Arena *shared_owner;
+    /* The program's table takes over what its branches have shared: whoever had
+       asked for those names was told when they were given. */
+    bool adopts;
 } Registry;
 
 void registry_init(Registry *r);
 /* Failure releases its incomplete name-key owner. */
 bool registry_try_init(Registry *r);
 void registry_free(Registry *r);
+/* R, all zero, reads SOURCE, which outlives it.  The first name given in it
+ * makes it a table of its own, with SOURCE's names as they are then. */
+void registry_borrow(Registry *r, const Registry *source);
+/* R, just made, is to begin with SOURCE's names. */
+void registry_follow(Registry *r, const Registry *source);
+/* R, all zero, is a branch's table that begins with SOURCE's names.  What it
+ * and its siblings give a name to is in SHARED, and R's bindings of those are
+ * made in OWNER. */
+bool registry_share(Registry *r, const Registry *source, struct SharedNames *shared,
+                    Arena *owner);
+/* No names yet, for branches of the program with the names PROGRAM, whose atoms
+ * UNIVERSE has. */
+void shared_names_init(struct SharedNames *shared, const Registry *program,
+                       TermUniverse *universe);
+void shared_names_free(struct SharedNames *shared);
+/* The table whose entries R's are. */
+static inline const Registry *registry_table(const Registry *r) {
+    while (__builtin_expect(r && r->through, 0))
+        r = r->through;
+    return r;
+}
+/* Whether the entry at INDEX says something else than AROUND does. */
+bool registry_entry_given(const Registry *r, uint32_t index,
+                          const Registry *around);
 uint64_t registry_revision(const Registry *r);
 void registry_bind_id(Registry *r, SymbolId key, Atom *value);
 bool registry_bind_id_checked(Registry *r, SymbolId key, Atom *value);
@@ -2689,14 +3000,26 @@ void registry_binding_publication_storage(const RegistryBindingPublication *publ
  * the index it found.  A key has one entry and an entry keeps its index, so
  * an entry still holding the key is its binding. */
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint);
+/* The names given after TAKEN, in the order they were given; NULL when there
+ * are none or no memory for them. */
+const SharedName **shared_names_since(const SharedNames *shared,
+                                      const SharedName *taken, uint64_t *count);
+/* Take the names branches gave since; false when there are none.  A lookup
+ * does this itself; a reader of the whole table does it first. */
+bool registry_take_shared_names(Registry *r);
+/* From one to the other each name stands, for the calling thread, for what it
+ * stands for now: names given meanwhile wait. */
+void registry_hold_names(Registry *r);
+void registry_release_names(void);
+/* The name R's branch has just given, taken also while its names are held: it
+ * has kept the world since then, so no other name came between. */
+bool registry_take_given_name(Registry *r);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);
 /* Both key graph and value are independently owned until registry disposal. */
 bool registry_bind_snapshot_name(Registry *r, const AtomDeepCopySession *snapshot,
     const Arena *destination, const Atom *source_key, Atom *value);
-/* Non-null values select source bindings. The caller serializes publication. */
-bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values);
 Atom *registry_lookup_name(Registry *r, Atom *name_key);
 const Atom *registry_entry_name_key(const Registry *r, uint32_t index);
 
@@ -2738,10 +3061,20 @@ void registry_read_view_leave(RegistryReadView *previous);
    independent of the names bound above.  Each state owns its value's
    storage, and setting a state copies the value in and releases the value
    it replaces, so a reader copies a stored value out before the state can
-   next change, and never keeps it. */
+   next change, and never keeps it.  Where several workers use one table,
+   registry_state_read is that copy, made by COPY; it answers whether there
+   is such a state, and *VALUE is NULL where there was no memory. */
+bool registry_state_read(const Registry *r, const Atom *name, Arena *arena,
+                         Atom *(*copy)(Arena *, Atom *), Atom **value);
 Atom *registry_state_lookup(const Registry *r, SymbolId key);
 bool registry_state_set(Registry *r, SymbolId key, Atom *value);
 Atom *registry_state_lookup_symbol(const Registry *r, const Atom *name);
+/* As what R's states are asked and told of (space_look.h). */
+static inline const void *registry_states_subject(const Registry *r) {
+    return &r->states;
+}
+/* The symbol of the state at INDEX, or SYMBOL_ID_NONE for a name nobody numbers. */
+SymbolId registry_state_symbol(const Registry *r, uint32_t index);
 /* Zero denotes an absent state. A saturated revision cannot certify reuse. */
 uint64_t registry_state_revision(const Registry *r, const Atom *name);
 bool registry_state_set_symbol(Registry *r, const Atom *name, Atom *value);
@@ -2759,6 +3092,9 @@ Space *resolve_space(Registry *r, Atom *ref);
 
 /* Remove an atom from a space (by structural equality). Returns true if found. */
 bool space_remove(Space *s, Atom *atom);
+/* The same, where atoms written alike, with the same names for their variables, are copies: one
+ * of them goes. */
+bool space_remove_one_copy(Space *s, Atom *atom);
 CettaMatchCompletion space_remove_checked(Space *s, Atom *atom);
 /* Interpret comparisons while retaining the original mutable occurrence and
  * the ordinary exact-then-unique-alpha removal policy. Comparisons borrow
@@ -2773,6 +3109,10 @@ CettaMatchCompletion space_remove_compared(Space *s, Atom *atom,
  * Native positional stores retain their existing removal APIs. */
 CettaMatchCompletion space_remove_all_compared(Space *s, Atom *pattern,
     SpaceAtomComparison matches, CettaCount *removed);
+/* COPIES occurrences that are ATOM leave an editable source space, or none:
+ * REFUTED where it holds fewer. */
+CettaMatchCompletion space_take_compared(Space *s, Atom *atom,
+        SpaceAtomComparison same, CettaCount copies);
 CettaMatchCompletion space_remove_up_to_compared(Space *s, Atom *pattern,
     SpaceAtomComparison matches, CettaCount maximum, CettaCount *removed);
 CettaMatchCompletion space_contains_compared(Space *s, Atom *atom, SpaceAtomComparison equal);
@@ -3029,6 +3369,10 @@ SpaceStorePublishResult space_store_effect_publish(
    For small spaces (< MATCH_TRIE_THRESHOLD), returns all indices.
    Caller must free(*out). Returns count. */
 CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out);
+/* POSITIONS in what lies beneath the layer S, turned into the layer's own; those
+ * that S doesn't show are left out.  Returns how many are left. */
+CettaIndex space_layer_positions(const Space *s, CettaIndex *positions,
+                                 CettaIndex count);
 /* Candidates for a flat pattern given by ids of UNIVERSE, the space's own:
  * COLUMNS[0] the head, a symbol, and each later column a value's id, or
  * CETTA_ATOM_ID_NONE where the pattern holds a variable.  True when the

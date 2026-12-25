@@ -5,6 +5,7 @@
 #include "space.h"
 #include "native_query.h"
 #include "read_log.h"
+#include "rule_memory.h"
 #include "symbol.h"
 #include "generated/transform_engine.generated.h"
 
@@ -22,6 +23,17 @@ typedef enum {
     CETTA_TRANSFORM_NAME_SATURATE,
     CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE,
     CETTA_TRANSFORM_NAME_PREPARE_VIEW,
+    /* When a firing is to happen, and the rules that wait for it: the names of
+     * the library waiting (waiting_rules.h), which are a program's own until
+     * it imports the library. */
+    CETTA_TRANSFORM_NAME_AWAIT,
+    CETTA_TRANSFORM_NAME_WHENEVER,
+    CETTA_TRANSFORM_NAME_CHOOSE,
+    CETTA_TRANSFORM_NAME_ELSE,
+    CETTA_TRANSFORM_NAME_WAITING,
+    CETTA_TRANSFORM_NAME_PAR,
+    CETTA_TRANSFORM_NAME_WAKE,
+    CETTA_TRANSFORM_NAMES
 } CettaTransformName;
 
 /* Symbol ids are cached per thread and per symbol-table incarnation.  Builtin
@@ -36,8 +48,19 @@ bool cetta_transform_name_head_slow(SymbolId head);
 Atom *cetta_transform_bind_code(Arena *arena, Atom *parameters,
                                  Atom *values, Atom *body);
 
+/* Set once a program of the process has imported the library waiting, some of
+ * whose names take one argument or any number. */
+extern bool cetta_transform_waiting_names;
+/* Whether the calling thread's program has. */
+bool cetta_library_waiting_imported(void) __attribute__((weak));
+
+static inline bool cetta_transform_arity(CettaExprLen arity) {
+    return (arity >= 2u && arity <= 4u) ||
+        __builtin_expect(cetta_transform_waiting_names, 0);
+}
+
 static inline bool cetta_transform_call_head(SymbolId head, CettaExprLen arity) {
-    return arity >= 2u && arity <= 4u && head != SYMBOL_ID_NONE &&
+    return cetta_transform_arity(arity) && head != SYMBOL_ID_NONE &&
         !symbol_id_is_builtin(head) &&
         !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME) &&
         cetta_transform_call_head_slow(head, arity);
@@ -45,7 +68,7 @@ static inline bool cetta_transform_call_head(SymbolId head, CettaExprLen arity) 
 
 static inline bool cetta_transform_native_call_head(SymbolId head,
                                                     CettaExprLen arity) {
-    return arity >= 2u && arity <= 4u && head != SYMBOL_ID_NONE &&
+    return cetta_transform_arity(arity) && head != SYMBOL_ID_NONE &&
         !symbol_id_is_builtin(head) &&
         !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME) &&
         cetta_transform_native_call_head_slow(head, arity);
@@ -59,9 +82,23 @@ static inline bool cetta_transform_run_call_head(SymbolId head,
         cetta_transform_run_call_head_slow(head, arity);
 }
 
+/* CALL is (await F), (whenever F), (choose F ...), (else F K), (par P ...),
+ * (waiting S) or (tf:wake LIST RULE), in a program that has imported the library
+ * waiting. */
+bool cetta_transform_waits_head_slow(SymbolId head, CettaExprLen arity);
+/* HEAD is a name of the library waiting in such a program. */
+bool cetta_transform_waits_name(SymbolId head) __attribute__((weak));
+static inline bool cetta_transform_waits_head(SymbolId head, CettaExprLen arity) {
+    return __builtin_expect(cetta_transform_waiting_names, 0) &&
+        cetta_transform_waits_head_slow(head, arity);
+}
+
 static inline bool cetta_transform_is_run_call(const Atom *call) {
-    if (!call || call->kind != ATOM_EXPR ||
-        (call->expr.len != 4u && call->expr.len != 5u))
+    if (!call || call->kind != ATOM_EXPR || call->expr.len == 0u)
+        return false;
+    if (cetta_transform_waits_head(atom_head_symbol_id(call), call->expr.len - 1u))
+        return true;
+    if (call->expr.len != 4u && call->expr.len != 5u)
         return false;
     SymbolId head = atom_head_symbol_id(call);
     return head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_TRANSFORM) ||
@@ -231,6 +268,64 @@ typedef bool (*CettaTransformReply)(void *data, Atom *value, Atom *given);
 
 struct CettaEvalReadScope;
 
+/* What became of a step (CettaTransformSteps.commit). */
+typedef enum {
+    CETTA_TRANSFORM_STEP_STANDS = 0, /* all it did is done, at one moment */
+    CETTA_TRANSFORM_STEP_LOST,       /* what it read had changed: nothing is */
+    CETTA_TRANSFORM_STEP_BROKEN,     /* the evaluation is ending: nothing is */
+} CettaTransformStepFate;
+
+/* A search for candidates, or a firing, whose questions run code, as one step
+ * among other branches.  From enter to rest the thread is inside it: what the
+ * code writes, names and prints is the step's own, seen by what the step reads
+ * afterwards and by nobody else, until commit does all of it at one moment or
+ * none of it.  A step that another branch came before is begun again, and so
+ * no code's effect is seen more often than a decided step asked for it. */
+typedef struct {
+    /* A new step, not entered yet; NULL where the call needs none of its own:
+     * no other branch runs, or the thread is inside a transaction, whose step
+     * this belongs to.  GOES_ON: its code runs to its end even once the step
+     * has been told, since what it finds is of use all the same. */
+    void *(*open)(void *context, bool goes_on);
+    /* Inside from here on, where it is not already.  False where the host
+     * cannot begin the step, which it has recorded. */
+    bool (*enter)(void *step);
+    void (*rest)(void *step);
+    /* What the step has asked so far; it has been entered. */
+    CettaLook *(*look)(void *step);
+    /* Whether another branch has changed an answer, and nothing else is
+     * ending the evaluation. */
+    bool (*told)(void *step);
+    /* Whether it did anything that others do not see yet. */
+    bool (*acted)(void *step);
+    /* The step is decided, with the thread holding nothing, and at rest.  One
+     * that is BROKEN and yet no end of the evaluation has an *ERROR, in ARENA,
+     * that names SOURCE.  LANDED, where it is given, is called with CONTEXT if
+     * the step stands: all of it is done, its copies are still there, and
+     * nobody can change yet what the step asked.  False: out of memory. */
+    CettaTransformStepFate (*commit)(void *step, Atom *source, Arena *arena,
+                                     Atom **error, bool (*landed)(void *context),
+                                     void *context);
+    /* Nothing of it has happened, and enter begins it anew. */
+    void (*again)(void *step);
+    /* DROPPED, a step begun inside this one, will not be committed; what it
+     * has done where no step can take it back is this one's now. */
+    void (*take_over)(void *step, void *dropped);
+    /* The step is over; what was not committed has not happened. */
+    void (*close)(void *step);
+} CettaTransformSteps;
+
+/* What stands for a space in a step that has written to it
+ * (CettaTransformHost.step_copy). */
+typedef struct {
+    Space *space;
+    const SpaceEntry *changes;   /* all of them, since it was as the space is */
+    bool changed;
+    /* How often the program of the space has changed in it, and in those that
+     * it is a copy of within the step. */
+    uint64_t program;
+} CettaTransformCopy;
+
 typedef struct {
     void *context;
     CettaTransformDialect dialect;
@@ -277,6 +372,22 @@ typedef struct {
      * that names no space; true with *space_out NULL for a location that
      * holds no space yet, which reads as empty. */
     bool (*resolve_space)(void *context, Atom *space_ref, Space **space_out);
+    /* Optional. While HOLD is in force resolve_space answers each name as it
+     * did when the hold began, whatever another branch names meanwhile. */
+    void (*hold_names)(void *context, bool hold);
+    /* Optional. The space a write addressed to SPACE lands in, where that is
+     * another one, as for a name import-as! gave a module. */
+    Space *(*write_lands)(void *context, Space *space);
+    /* Optional: the steps of a search or a firing whose code can act while
+     * other branches do. */
+    const CettaTransformSteps *steps;
+    /* Optional. What stands for SPACE in the step or the transaction that the
+     * thread is inside: what it reads there, or, where it WRITES, the copy its
+     * writes go to, made now if there is none.  NULL where none can be made. */
+    Space *(*step_space)(void *context, Space *space, bool writes);
+    /* Optional. Whether a *COPY, which is not SPACE itself, stands for SPACE in
+     * the thread's step; for NULL, whether the thread is in a step. */
+    bool (*step_copy)(void *context, Space *space, CettaTransformCopy *copy);
     /* Use the caller's remove-atom and add-atom operations. Each returns
      * NULL on success or the error raised by the builtin. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
@@ -351,10 +462,10 @@ typedef struct {
                         CettaTransformReply reply, void *data, Atom **error_out);
     /* Optional. Ask a let's code again, as visit_bound asked it, when its
      * firing is about to commit and something it read has changed: call
-     * REPLY for each answer it has now, until REPLY returns false. Code
-     * that may change anything must not run twice: the host then calls
-     * REPLY for no answer. False, with *error_out set, only when the
-     * evaluation was interrupted. */
+     * REPLY for each answer it has now, until REPLY returns false. The
+     * question asked may only look (CettaEvalReadScope.looks): where the
+     * code would do something it is stopped, and has no answer. False, with
+     * *error_out set, only when the evaluation was interrupted. */
     bool (*ask_again)(void *context, Arena *a, Atom *expression,
                       const Bindings *bindings, Atom *variables,
                       CettaTransformReply reply, void *data, Atom **error_out);
@@ -390,9 +501,14 @@ typedef struct {
     Space *program;
     void (*read_enter)(struct CettaEvalReadScope *);
     void (*read_leave)(struct CettaEvalReadScope *);
+    /* Optional.  Asked before a firing takes or makes anything: false where the code
+     * around it may only look. */
+    bool (*may_write)(void);
     /* A nested Transform is a query of its source spaces, even when
      * no row is returned to its enclosing service. */
     void (*observe_query)(Space *space, Atom *ref, Atom *pattern);
+    /* The table that the thread's named states are set in: its step's own until
+     * that is decided, and no other thread's. */
     Registry *(*named_registry)(void);
     /* Where what functions remember stands (CettaEvalReadScope.remembered). */
     uint64_t (*memory)(void);
@@ -454,6 +570,12 @@ void cetta_transform_candidate_cursor_close(
  * data into the parts it takes, as a destination receives its atoms, so its
  * template is not protected for the caller (cetta_transform_prepare). */
 bool cetta_transform_sources_take_parts(const Atom *sources);
+/* A firing of SOURCES may take something. */
+bool cetta_transform_sources_take(const Atom *sources);
+
+/* The one of SOURCES that no transform reads, such as (take); NULL where each is
+ * well formed. */
+Atom *cetta_transform_malformed_source(Arena *work, Atom *sources);
 
 /* Prepare a public transform for the native step.  `work` owns the returned
  * conjuncts and template. PeTTa protects caller templates and syntax-only
@@ -478,6 +600,8 @@ typedef enum {
     /* A directly observed PeTTa take or destination gets one firing.
      * The consumer can still ask for the first answer of that firing. */
     CETTA_TRANSFORM_FIRST_FIRING,
+    /* One firing, whether it takes anything or not. */
+    CETTA_TRANSFORM_ONE_FIRING,
 } CettaTransformDemand;
 
 typedef enum {
@@ -491,11 +615,28 @@ typedef struct {
     CettaTransformDemand demand;
     CettaTransformCompletion completion;
     CettaTransformOutcome stop;
+    bool undecided;   /* nothing fires, but something may yet of what others claim: who
+                       * looks around the run looks again */
 } CettaTransformObservation;
 
 CettaTransformRun *cetta_transform_run_open(
     Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
     const CettaTransformHost *host, CettaTransformDemand demand);
+/* RUN, which has not begun, is the turn of a rule that waits as ATOM, which is
+ * ROW of LIST: each of its firings also takes that very atom, or reads it where
+ * the rule STAYS, so a rule that has been taken away does not fire, and one that
+ * fires once is gone with its firing.  One that stays has a MEMORY of the
+ * firings that took nothing, if it has its turn: none of them happens a second
+ * time, and a run that takes nothing at all goes on to every one that is new. */
+void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *atom,
+                              AtomId row, bool stays, RuleMemory *memory);
+/* Whoever runs RUN, which has not begun, looks again himself, as often as LOOK, the look
+ * of a rule or NULL, is told: the search does not stay for what another step keeps. */
+void cetta_transform_run_rests(CettaTransformRun *run, CettaLook *look);
+/* Whether RUN, asked to fire once, goes on after its first firing. */
+bool cetta_transform_run_goes_on(const CettaTransformRun *run);
+/* Whether the answer that RUN gave last is known to be its last. */
+bool cetta_transform_run_has_answered(const CettaTransformRun *run);
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);
 /* Observe the requested completion without advancing the cursor or spending
  * source work. An exhausted iteration retains its actual terminal reason. */

@@ -9,6 +9,5 @@
 !(in-a-transaction (collapse (transaction (collapse (transform &rules (let $v (noted (superpose (4 5 6)))) (done $v))))))
 !(evaluated-there (collapse (transform &rules (let $v (evalc (noted 9) &self)) (done $v))))
 
-; An equation that the function adds does change the program of the rule,
-; and the rule is not fired.
+; An equation that the function adds is a change of the rule's own.
 !(equation (collapse (transform &rules (let $v (learned 7)) (done $v))))

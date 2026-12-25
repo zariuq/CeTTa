@@ -250,6 +250,36 @@ ParserBareDollarMode parser_bare_dollar_mode(void) {
     return g_bare_dollar_mode;
 }
 
+ParserSettings parser_settings_current(void) {
+    return (ParserSettings){
+        .document = g_document_ids_backend,
+        .raw_source = g_raw_source_reader,
+        .bare_dollar = g_bare_dollar_mode,
+        .he_numbers = g_he_numbers,
+        .document_active = g_document_ids_backend_active,
+        .rational_literals = g_rational_literals_enabled,
+        .runtime_data_symbols = g_runtime_data_symbols,
+        .universal_names = g_universal_name_syntax_enabled,
+        .lists = g_list_syntax_enabled,
+        .namespace_sugar = g_namespace_sugar_enabled,
+        .petta_scalars = g_petta_scalar_policy,
+    };
+}
+
+void parser_settings_install(const ParserSettings *settings) {
+    g_document_ids_backend = settings->document;
+    g_raw_source_reader = settings->raw_source;
+    g_bare_dollar_mode = settings->bare_dollar;
+    g_he_numbers = settings->he_numbers;
+    g_document_ids_backend_active = settings->document_active;
+    g_rational_literals_enabled = settings->rational_literals;
+    g_runtime_data_symbols = settings->runtime_data_symbols;
+    g_universal_name_syntax_enabled = settings->universal_names;
+    g_list_syntax_enabled = settings->lists;
+    g_namespace_sugar_enabled = settings->namespace_sugar;
+    g_petta_scalar_policy = settings->petta_scalars;
+}
+
 bool parser_set_document_ids_backend(
     const ParserDocumentIdsBackend *backend) {
     if (!backend || !backend->context || !backend->parse_text_ids ||
@@ -831,7 +861,7 @@ static ParserSynLowerStatus parser_lower_syn_expression_id(
 
     if (is_ref) {
         if (tu_kind(universe, arg) == ATOM_SYMBOL) {
-            const char *name = symbol_bytes(g_symbols, tu_sym(universe, arg));
+            const char *name = atom_symbol_bytes(term_universe_get_atom(universe, arg));
             size_t len = strlen(name);
             char *legacy = arena_alloc(scratch, len + 2u);
             legacy[0] = '&';

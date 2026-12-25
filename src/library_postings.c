@@ -220,6 +220,7 @@ static Atom *own_table_reference(CettaLibraryContext *context, Arena *arena,
         release_table(table);
         return fault(arena, "allocation-failure");
     }
+    (void)cetta_native_handle_set_turn(context, table_kind, id, NULL);
     Atom *value = cetta_native_handle_owned_atom(
         context, arena, table_kind, id);
     if (!value) {
@@ -244,6 +245,7 @@ static Atom *own_reference(CettaLibraryContext *context,Arena *arena,Atom *group
     if(!cetta_native_handle_alloc(context,index_kind,index,release_index,&id)) {
         release_index(index); return fault(arena,"allocation-failure");
     }
+    (void)cetta_native_handle_set_turn(context,index_kind,id,NULL);
     Atom *value=cetta_native_handle_owned_atom(context,arena,index_kind,id);
     if(!value) { (void)cetta_native_handle_close(context,index_kind,id); return fault(arena,"allocation-failure"); }
     return value;
@@ -310,6 +312,7 @@ static Atom *publish_flat_table(CettaLibraryContext *context, Arena *arena,
         release_table(table);
         return fallback(arena);
     }
+    (void)cetta_native_handle_set_turn(context, table_kind, id, NULL);
     Atom *result = cetta_native_handle_owned_atom(
         context, arena, table_kind, id);
     if (!result)
@@ -673,6 +676,7 @@ static Atom *prepare_events(CettaLibraryContext *context, Arena *arena, Atom *ev
     if (!cetta_native_handle_alloc(context, index_kind, index, release_index, &id)) {
         release_index(index); return fallback(arena);
     }
+    (void)cetta_native_handle_set_turn(context, index_kind, id, NULL);
     Atom *result = cetta_native_handle_owned_atom(context, arena, index_kind, id);
     if (!result) (void)cetta_native_handle_close(context, index_kind, id);
     return result ? result : fallback(arena);
@@ -737,6 +741,7 @@ static Atom *prepare(CettaLibraryContext *context, Arena *arena, Atom *groups) {
     if (!cetta_native_handle_alloc(context, index_kind, index, release_index, &id)) {
         release_index(index); return fallback(arena);
     }
+    (void)cetta_native_handle_set_turn(context, index_kind, id, NULL);
     Atom *value = cetta_native_handle_owned_atom(context, arena, index_kind, id);
     if (!value) {
         (void)cetta_native_handle_close(context, index_kind, id);

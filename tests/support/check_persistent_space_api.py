@@ -10,7 +10,7 @@ import tempfile
 
 
 binary = str(Path(sys.argv[1]).resolve())
-imports = "!(import! &self (library store))\n!(import! &self pat)\n!(import! &self (library lib_he))\n"
+imports = "!(import! &self (library store))\n!(import! &self pat)\n!(import! &self (library lib_he))\n!(import! &self (library lib_transform))\n"
 
 
 def program(root, name, source):
@@ -77,7 +77,11 @@ reader = '''
  ($_ (assertEqual (foldall + (match $s (edge alice $who) 1) 0) 2))
  ($_ (assertEqual (size-atom (collapse (match $s (, (edge alice $x) (edge alice $y)) ($x $y)))) 4))
  ($_ (assertEqual (let (Error $add_call ReadOnlySpace) (catch (add-atom $s (edge alice carol))) refused) refused))
- ($_ (assertEqual (let (Error $remove_call ReadOnlySpace) (catch (remove-atom $s (edge alice bob))) refused) refused)))
+ ($_ (assertEqual (let (Error $remove_call ReadOnlySpace) (catch (remove-atom $s (edge alice bob))) refused) refused))
+ ($_ (assertEqual (let (Error $scoped_call ReadOnlySpace) (catch (transaction (remove-atom $s (edge alice bob)))) refused) refused))
+ ($_ (assertEqual (collapse (transform $s (edge alice $read) (seen $read))) ((seen bob) (seen bob))))
+ ($_ (assertEqual (let (Error $take_call ReadOnlySpace) (catch (transform $s (take (edge alice $taken)) (took $taken))) refused) refused))
+ ($_ (assertEqual (let (Error $make_call ReadOnlySpace) (catch (transform $s (edge alice $made) (seen $made) $s)) refused) refused)))
  (collapse (let (pat:hit ((pat:atom (pat:occurrence $instance $revision $identity) $original $instantiated)) $w)
                  (pat:query $s match% (edge alice $who))
                  (println! (IDENTITY $identity)))))

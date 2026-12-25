@@ -1,0 +1,10 @@
+; A module whose rules wait at a space of its own and ask its own definitions.
+!(import! &self waiting)
+!(bind! &jobs (new-space))
+!(bind! &done (new-space))
+(= (price $n) (* $n 10))
+(= (serve-once)
+   (await (transform &jobs (, (take (job $n)) (let $p (price $n))) (add-atom &done (done $n $p)))))
+(= (offer $n) (add-atom &jobs (job $n)))
+(= (done) (collapse (match &done (done $n $p) (did $n for $p))))
+(= (servers) (let $rules (collapse (get-atoms (waiting &jobs))) (size-atom $rules)))

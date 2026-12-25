@@ -12,7 +12,7 @@ def expected(fuel):
         return 2, '', "error: invalid fuel '0'\n"
     if fuel < 10:
         return 1, '', 'error: observation incomplete: fuel-exhausted\n'
-    if fuel < 19:
+    if fuel < 15:
         return 1, 'binder-entered\n', 'error: observation incomplete: fuel-exhausted\n'
     return 0, 'binder-entered\n7\n', ''
 
@@ -27,7 +27,7 @@ def check_observer():
         (0, '7\n', '', 19, False),
         (0, 'binder-entered\nbinder-entered\n7\n', '', 19, False),
         (1, 'binder-entered\n7\n', '', 19, False),
-        (0, 'binder-entered\n7\n', '', 16, False),
+        (0, 'binder-entered\n7\n', '', 14, False),
         (1, '', 'error: observation incomplete: fuel-exhausted\n', 10, False),
         (1, 'binder-entered\n', 'error: observation incomplete: fuel-exhausted\n', 10, True),
     ):

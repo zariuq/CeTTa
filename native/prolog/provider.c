@@ -122,6 +122,9 @@ uint64_t petta_libpl_capability_revision(const CettaLibPrologRuntime *r) {
 CettaLibPrologReadToken petta_libpl_capability_token(const CettaLibPrologRuntime *r) {
     return r ? (CettaLibPrologReadToken){r->id, r->revision} : (CettaLibPrologReadToken){0};
 }
+uint64_t petta_libpl_namespace_revision(const CettaLibPrologRuntime *r) {
+    return petta_libpl_capability_revision(r);
+}
 uint64_t petta_libpl_live_table_revision(const CettaLibPrologRuntime *r) {
     return petta_libpl_capability_revision(r);
 }

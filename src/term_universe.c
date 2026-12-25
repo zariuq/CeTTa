@@ -3351,24 +3351,28 @@ static void term_universe_decode_clear_slot(TermUniverse *universe,
 
 static void term_universe_decode_close(TermUniverse *universe);
 
-/* Close the current epoch when it has outgrown its budget (one test of its
- * size otherwise).  Called at the top of a read, never inside a decode. */
-static inline void term_universe_decode_maybe_close(TermUniverse *universe) {
+/* Whether the current epoch has outgrown its budget and no decode is under
+ * way. */
+static inline bool term_universe_decode_outgrown(const TermUniverse *universe) {
     const TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
-    if (__builtin_expect(
-            epochs != NULL && epochs->decoding == 0u &&
-            arena_accounted_live_bytes(epochs->current) >= epochs->budget_bytes,
-            0))
+    return epochs != NULL && epochs->decoding == 0u &&
+        arena_accounted_live_bytes(epochs->current) >= epochs->budget_bytes;
+}
+
+/* Close the current epoch when it has outgrown its budget (one test of its
+ * size otherwise).  Called at the top of a read, never inside a decode.  Never
+ * while a concurrent scope may read the slots: a thread that has the universe
+ * to itself closes it then (term_universe_collect_at_safe_point). */
+static inline void term_universe_decode_maybe_close(TermUniverse *universe) {
+    if (__builtin_expect(term_universe_decode_outgrown(universe), 0) &&
+        !cetta_shared_transition_any_scope_active())
         term_universe_decode_close(universe);
 }
 
 /* Close the current epoch: clear every slot holding one of its atoms, then
- * start the next epoch.  Never while a concurrent scope may read the slots.
- * The next epoch's bit names no unfreed epoch. */
+ * start the next epoch.  The next epoch's bit names no unfreed epoch. */
 static void term_universe_decode_close(TermUniverse *universe) {
     TermUniverseDecodeEpochs *epochs = universe->decode_epochs;
-    if (cetta_shared_transition_any_scope_active())
-        return;
     if (epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u) {
         term_universe_decode_epochs_release();
         if (epochs->closed_len == TERM_UNIVERSE_DECODE_WINDOW - 1u)
@@ -3420,6 +3424,16 @@ static void term_universe_decode_close(TermUniverse *universe) {
     atomic_store_explicit(&g_decode_waiting, true, memory_order_release);
     term_universe_decode_release_locked();
     pthread_mutex_unlock(&g_decode_epoch_mutex);
+}
+
+void term_universe_decode_top_level_begin(TermUniverse *universe) {
+    const TermUniverseDecodeHolder *innermost = term_universe_decode_innermost;
+    if (innermost && !innermost->below && innermost->held)
+        term_universe_decode_base_clear();
+    if (universe && universe->decode_epochs) {
+        TU_SECTION(universe);
+        term_universe_decode_maybe_close(universe);
+    }
 }
 
 static bool term_universe_entry_has_blob(const TermEntry *entry) {
@@ -8176,6 +8190,8 @@ static TermUniverseFallbackImage *term_universe_fallback_new(
     /* Classification follows the destination owner, including an explicit
      * independent NULL domain, before constructors acquire native leases. */
     image->syntax.resource_scope = universe ? universe->resource_scope : NULL;
+    image->syntax.read_elsewhere =
+        image->syntax.resource_scope != arena_current_resource_scope();
     arena_set_block_growth(&image->syntax, 256u);
     image->root = term_universe_atom_contains_epoch_var(src)
         ? term_universe_canonicalize_atom(&image->syntax, src)
@@ -9297,6 +9313,12 @@ static Atom *term_universe_get_atom_at(TermUniverse *universe, AtomId id,
 static Atom *term_universe_pin_at(TermUniverse *universe, AtomId id,
                                   uint32_t depth) {
     return term_universe_atom_at(universe, id, depth, true);
+}
+
+void *term_universe_alloc(TermUniverse *universe, size_t size) {
+    TU_SECTION(universe);
+    return universe && universe->persistent_arena
+        ? arena_alloc(universe->persistent_arena, size) : NULL;
 }
 
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id) {
@@ -10991,8 +11013,10 @@ bool term_universe_collect(TermUniverse *universe,
         if (!universe->counting)
             return false;
     }
-    if (universe->counting && universe->resource_collector)
-        universe->resource_collector(universe);
+    void (*collect_resources)(TermUniverse *) = atomic_load_explicit(
+        &universe->resource_collector, memory_order_relaxed);
+    if (universe->counting && collect_resources)
+        collect_resources(universe);
     bool collected = universe->counting
         ? term_universe_collect_counted(universe, &report)
         : term_universe_collect_traced(universe, &report);
@@ -11041,18 +11065,37 @@ bool term_universe_collect(TermUniverse *universe,
     return true;
 }
 
+bool term_universe_clearing_due(const TermUniverse *universe) {
+    TU_SECTION(universe);
+    return universe->collection_eager || term_universe_collection_due(universe) ||
+        term_universe_decode_outgrown(universe);
+}
+
 bool term_universe_collect_at_safe_point(TermUniverse *universe,
                                          TermUniverseCollectionReport *out) {
     /* Collection runs where no other thread reads this universe: outside
      * a concurrent scope, or on a branch's private universe. */
     if (out)
         *out = (TermUniverseCollectionReport){0};
-    if (!universe || universe->collection_mode == TERM_UNIVERSE_COLLECTION_OFF)
+    if (!universe)
+        return false;
+    for (size_t i = 0u; i < universe->retired_len; i++)
+        free(universe->retired[i]);
+    universe->retired_len = 0u;
+    if (term_universe_decode_outgrown(universe))
+        term_universe_decode_close(universe);
+    if (universe->collection_mode == TERM_UNIVERSE_COLLECTION_OFF)
         return false;
     /* An eager universe collects at every safe point a caller offers. */
     if (!universe->collection_eager && !term_universe_collection_due(universe))
         return false;
     return term_universe_collect(universe, out);
+}
+
+bool term_universe_clear(TermUniverse *universe) {
+    (void)term_universe_collect_at_safe_point(universe, NULL);
+    return !term_universe_collection_due(universe) &&
+        !term_universe_decode_outgrown(universe);
 }
 
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS

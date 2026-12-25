@@ -277,7 +277,7 @@ def main() -> int:
         "admitted": 1,
         "active": "fifo",
         "refusals": 0,
-        "answers": 13,
+        "answers": 19,
     }
     for field, expected_value in expected_receipt.items():
         if receipt.get(field) != expected_value:

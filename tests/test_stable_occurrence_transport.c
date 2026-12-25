@@ -4149,16 +4149,24 @@ static void assert_declarations_match_atoms(Space *space, Arena *scratch,
         free(reference);
         free(types);
     }
-    /* A local index belongs to local storage. The view's independent scan
-     * above, rather than a flattened index, specifies inherited answers. */
+    /* A view's index holds the rows of its own, which are its last; what it
+     * inherits is found in its base's. */
+    Space own;
+    space_init_with_universe(&own, space->native.universe);
     if (space->overlay_base) {
-        space_free(&rebuilt);
-        return;
+        for (CettaIndex i = space_length64(space) - space_match_backend_logical_len64(space);
+             i < space_length64(space); i++)
+            space_add(&own, space_get_at64(space, i));
+        space_mark_derived_state_dirty(&own);
+        Atom **types = NULL;
+        space_declared_types(&own, SPACE_TYPES_SCHEMATIC_IN_ORDER, scratch, subjects[0], &types);
+        free(types);
     }
-    assert(space->native.ty_idx.has_open_occurrences == rebuilt.native.ty_idx.has_open_occurrences);
-    assert(space->native.ty_idx.has_non_symbol_subjects == rebuilt.native.ty_idx.has_non_symbol_subjects);
+    const Space *same = space->overlay_base ? &own : &rebuilt;
+    assert(space->native.ty_idx.has_open_occurrences == same->native.ty_idx.has_open_occurrences);
+    assert(space->native.ty_idx.has_non_symbol_subjects == same->native.ty_idx.has_non_symbol_subjects);
     const SpaceHeadChains *actual = &space->native.ty_idx.chains;
-    const SpaceHeadChains *reference = &rebuilt.native.ty_idx.chains;
+    const SpaceHeadChains *reference = &same->native.ty_idx.chains;
     assert(actual->len == reference->len);
     for (CettaIndex j = 0u; j < actual->len; j++) {
         assert(reference_position(space, actual->atom_indices[j]) ==
@@ -4179,6 +4187,7 @@ static void assert_declarations_match_atoms(Space *space, Arena *scratch,
         assert(twin);
         assert_head_chain_reads_equal(space, actual, chain, reference, twin);
     }
+    space_free(&own);
     space_free(&rebuilt);
 }
 

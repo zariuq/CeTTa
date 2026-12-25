@@ -1,0 +1,2 @@
+(tenth 2)
+error: uncaught PeTTa error: (Error (evaluation_error zero_divisor) (context (/ / 2) $V0))

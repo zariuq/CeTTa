@@ -35,6 +35,8 @@ enum {
      * IDs are never reused, so the flag cannot outlive its symbol. */
     CETTA_SYMBOL_FLAG_NOT_TRANSFORM_NAME = 1u << 9,
     CETTA_SYMBOL_FLAG_PRIME_SYNTAX = 1u << 10,
+    /* A name the PeTTa specializer made for calls of another relation. */
+    CETTA_SYMBOL_FLAG_DERIVED_RELATION = 1u << 11,
 };
 
 /* Imported evaluation forms only acquire a coordinate when their
@@ -332,6 +334,11 @@ uint64_t symbol_hash_value(const SymbolTable *st, SymbolId id);
 uint32_t symbol_flags(const SymbolTable *st, SymbolId id);
 /* Classification flags are monotonic within a table incarnation. */
 void symbol_table_add_flags(SymbolTable *st, SymbolId id, uint32_t flags);
+/* Whether ID stands for calls of another relation, whose equations answer
+ * them when none stands under ID itself (petta_specializer_source_call). */
+static inline bool symbol_names_derived_relation(SymbolId id) {
+    return (symbol_flags(g_symbols, id) & CETTA_SYMBOL_FLAG_DERIVED_RELATION) != 0u;
+}
 uint32_t symbol_builtin_policy(const SymbolTable *st, SymbolId id);
 /* The value depends only on the name, so concurrent callers record the same. */
 void symbol_set_builtin_policy(SymbolTable *st, SymbolId id, uint32_t value);

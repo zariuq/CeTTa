@@ -1,0 +1,92 @@
+; A rule that stays and takes nothing fires once for each choice of the atoms it
+; reads, each copy counting by itself, and forgets a choice that is gone.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(bind! &out (new-space))
+
+(= (show $label)
+   (let* (($made (collapse (transform &out (take $x) $x))) ($out (sort-atom $made)))
+     (println! ($label $out))))
+(= (count $label)
+   (let $made (collapse (transform &out (take $x) $x)) (println! ($label (size-atom $made)))))
+(= (nobody-waits) (let $a (collapse (transform (waiting &q) (take $x) taken)) done))
+
+; one that was there, one that comes, an equal one, one that goes and comes again
+!(add-atom &q (alert a))
+!(whenever (transform &q (read (alert $x)) (add-atom &out (saw $x))))
+!(show there)
+!(add-atom &q (alert b))
+!(show comes)
+!(add-atom &q (alert b))
+!(show an-equal-one)
+!(add-atom &q (other))
+!(show something-else)
+!(remove-atom &q (alert a))
+!(add-atom &q (alert a))
+!(show comes-again)
+!(let $i (superpose (1 2 3 4 5 6 7 8 9 10)) (add-atom &q (alert $i)))
+!(count ten-at-once)
+; two equal rules are two rules
+!(whenever (transform &q (read (alert $x)) (add-atom &out (saw $x))))
+!(count another-sees-all-thirteen)
+!(add-atom &q (alert c))
+!(show both-see)
+!(nobody-waits)
+
+; two atoms: each pair of copies
+!(let $x (superpose ((a 1) (b 1) (b 1))) (add-atom &q $x))
+!(whenever (transform &q (, (read (a $x)) (read (b $y))) (add-atom &out (pair $x $y))))
+!(count two-pairs)
+!(add-atom &q (a 1))
+!(count two-more)
+!(let $a (collapse (transform &q (once (take (b 1))) gone)) gone)
+!(count one-less-is-nothing-new)
+!(add-atom &q (b 1))
+!(count with-each-a)
+!(nobody-waits)
+
+; a condition that ends and holds again is met anew
+!(add-atom &q (server s))
+!(add-atom &q (alive s))
+!(whenever (transform &q (, (read (server $s)) (absent (alive $s))) (add-atom &out (down $s))))
+!(show alive)
+!(remove-atom &q (alive s))
+!(show down)
+!(add-atom &q (server t))
+!(show another)
+!(add-atom &q (alive s))
+!(remove-atom &q (alive s))
+!(show down-again)
+!(nobody-waits)
+
+; a collection by what it holds, and `once` by whether there is any
+!(whenever (transform &q (collect (task $t) $ts) (let $n (size-atom $ts) (add-atom &out (tasks $n)))))
+!(add-atom &q (task 1))
+!(add-atom &q (task 2))
+!(show collections)
+!(nobody-waits)
+!(whenever (transform &q (once (read (fire $where))) (add-atom &out alarm)))
+!(add-atom &q (fire here))
+!(add-atom &q (fire there))
+!(show one-alarm)
+!(let $a (collapse (transform &q (take (fire $where)) out)) out)
+!(add-atom &q (fire here))
+!(show another-alarm)
+!(nobody-waits)
+
+; a question decides, and is asked again when its answer may have changed:
+; in one step, what stays true is nothing new
+(= (large $x) (> $x 10))
+!(whenever (transform &q (, (read (n $x)) (let True (large $x))) (add-atom &out (n $x))))
+!(add-atom &q (n 5))
+!(add-atom &q (n 15))
+!(show fifteen)
+!(let $a (remove-atom &self (= (large $x) (> $x 10))) (add-atom &self (= (large $x) (> $x 1))))
+!(show five-too)
+!(nobody-waits)
+
+; a rule that makes what it reads: the ways of a ring, each found once
+!(whenever (transform &q (, (read (edge $a $b)) (absent (path $a $b))) (path $a $b) &q))
+!(whenever (transform &q (, (read (path $a $b)) (read (edge $b $c)) (absent (path $a $c))) (path $a $c) &q))
+!(let $e (superpose ((edge 1 2) (edge 2 3) (edge 3 4) (edge 4 1))) (add-atom &q $e))
+!(let $paths (collapse (match &q (path $a $b) p)) (println! (paths (size-atom $paths))))

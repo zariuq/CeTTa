@@ -74,7 +74,6 @@ static void resource_release(Resource *r) {
  * allocated at admission; a destructor never allocates or performs socket IO.
  * Final channel close lets the server collect any remaining connection state. */
 static CettaValueRpcStatus cleanup(CettaRemoteDb *d) {
-    CETTA_SCOPED_SHARED_TRANSITION(encode);
     pthread_mutex_lock(&d->gate);
     DiscardedRpc **at=&d->discarded;
     while(*at) {
@@ -107,7 +106,6 @@ static CettaValueRpcStatus cleanup(CettaRemoteDb *d) {
     pthread_mutex_unlock(&d->gate);return status;
 }
 static CettaValueRpcStatus request_mode(CettaRemoteDb *d,const char *token,bool linear,const char *operation,Atom *argument,CettaValueRpc **out) {
-    CETTA_SCOPED_SHARED_TRANSITION(encode);
     CettaValueRpcStatus status=cleanup(d);if(status!=CETTA_RPC_OK)return status;
     Arena a;arena_init_detached(&a);
     Atom *body=token ? atom_expr(&a,(Atom *[]){atom_symbol(&a,linear ? "UseValueV1" : "UseV1"),atom_string(&a,token),atom_symbol(&a,operation),argument},4)
@@ -122,7 +120,6 @@ static CettaValueRpcStatus call(CettaRemoteDb *d,const char *token,const char *o
     if(status!=CETTA_RPC_PENDING)return status;
     status=cetta_value_rpc_await(rpc);
     if(status==CETTA_RPC_OK || status==CETTA_RPC_REMOTE_ERROR) {
-        CETTA_SCOPED_SHARED_TRANSITION(receive);
         *out=atom_deep_copy(arena,cetta_value_rpc_result(rpc));if(!*out)status=CETTA_RPC_CAPACITY;
     }
     cetta_value_rpc_release(rpc);return status;
@@ -136,7 +133,6 @@ CettaValueRpcStatus cetta_remote_db_open(CettaIpcSession *session,size_t maximum
     Atom *caps=NULL,*unit=atom_expr(&d->metadata,NULL,0);
     CettaValueRpcStatus status=call(d,NULL,"DbCapabilities",unit,&d->metadata,&caps);uint64_t server_limit;
     if(status==CETTA_RPC_OK) {
-        CETTA_SCOPED_SHARED_TRANSITION(capabilities);
         if(!tagged(caps,"DbCapabilitiesV1",6) || atom_has_vars(caps) || !natural(caps->expr.elems[5],&server_limit) || !server_limit || server_limit>SIZE_MAX ||
             !(atom_is_symbol(caps->expr.elems[3],"directory") || atom_is_symbol(caps->expr.elems[3],"act")) ||
             !(atom_is_symbol(caps->expr.elems[4],"ReadWrite") || atom_is_symbol(caps->expr.elems[4],"ReadOnly"))) status=CETTA_RPC_INVALID;
@@ -150,7 +146,6 @@ CettaValueRpcStatus cetta_remote_db_open(CettaIpcSession *session,size_t maximum
     }
     if(status==CETTA_RPC_OK) {
         Atom *protocol=NULL;status=call(d,NULL,"DbProtocolInfo",unit,&d->metadata,&protocol);
-        CETTA_SCOPED_SHARED_TRANSITION(negotiation);
         uint64_t version=0;bool originals=false,positions=false,domains=false,retained=false;
         if(status==CETTA_RPC_OK) {
             if(!tagged(protocol,"DbProtocolV1",3) || !natural(protocol->expr.elems[1],&version) || version!=1 ||
@@ -267,15 +262,11 @@ static CettaValueRpcStatus capture_on(CettaRemoteDb *d,CettaRemoteCapture *origi
     CettaRemoteCapture *s=calloc(1,sizeof(*s));if(!s)return CETTA_RPC_CAPACITY;
     atomic_init(&s->references,1);arena_init_detached(&s->metadata);
     Atom *answer=NULL,*argument=NULL;
-    {
-        CETTA_SCOPED_SHARED_TRANSITION(encode);
-        s->collection=atom_deep_copy(&s->metadata,collection);
-        argument=atom_expr2(&s->metadata,atom_symbol(&s->metadata,"DbCaptureV1"),s->collection);
-    }
+    s->collection=atom_deep_copy(&s->metadata,collection);
+    argument=atom_expr2(&s->metadata,atom_symbol(&s->metadata,"DbCaptureV1"),s->collection);
     CettaValueRpcStatus status=call(d,origin ? origin->resource->token : NULL,
         origin ? "DbCaptureRelated" : "DbCapture",argument,&s->metadata,&answer);uint64_t limit;
     if(status==CETTA_RPC_OK) {
-        CETTA_SCOPED_SHARED_TRANSITION(metadata);
         if(capture_refused(answer)) {
             status=CETTA_RPC_INVALID;
             if(arena && refusal){*refusal=atom_deep_copy(arena,answer);if(!*refusal)status=CETTA_RPC_CAPACITY;}
@@ -292,7 +283,6 @@ static CettaValueRpcStatus capture_on(CettaRemoteDb *d,CettaRemoteCapture *origi
             }
         }
     } else if(status==CETTA_RPC_REMOTE_ERROR && arena && refusal) {
-        CETTA_SCOPED_SHARED_TRANSITION(metadata);
         if(capture_refused(answer)){*refusal=atom_deep_copy(arena,answer);if(!*refusal)status=CETTA_RPC_CAPACITY;}
     }
     if(status!=CETTA_RPC_OK){cetta_remote_capture_release(s);return status;}*out=s;return status;
@@ -392,7 +382,6 @@ done:
     arena_free(&a);return status;
 }
 static void future_step(Future *f) {
-    CETTA_SCOPED_SHARED_TRANSITION(receive);
     pthread_mutex_lock(&f->gate);
     if(f->status!=F_PENDING)goto done;
     if(!f->rpc) {

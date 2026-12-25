@@ -1,0 +1,12 @@
+; What a rule imports is the program's: names, what is in their spaces, and functions.
+!(import! &self waiting)
+!(bind! &q (new-space))
+!(await (transform &q (take (load)) (import! &self ../parts/tool)))
+!(println! before)
+!(add-atom &q (load))
+!(let $all (collapse (match &tool $x $x)) (println! (tool $all)))
+!(let $all (collapse (match &shed $x $x)) (println! (shed $all)))
+!(println! (use saw))
+!(await (transform &q (take (more $tool)) (add-atom &tool ($tool))))
+!(add-atom &q (more axe))
+!(let* (($all (collapse (match &tool $x $x))) ($tools (sort-atom $all))) (println! (tool $tools)))

@@ -5508,7 +5508,7 @@ static void rho_async_take_census(RhoAsyncExecutor *executor) {
         census.regions_stocked += executor->workers ? executor->workers[i].stock_len : 0u;
         if (executor->parallel.workers)
             census.scratch_reserved +=
-                executor->parallel.workers[i].arena.reserved_bytes;
+                executor->parallel.workers[i]->arena.reserved_bytes;
     }
     for (RhoChannelBucket *bucket = executor->channels.head; bucket;
          bucket = bucket->next)

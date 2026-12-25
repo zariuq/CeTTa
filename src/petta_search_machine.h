@@ -310,6 +310,23 @@ typedef struct {
      * that the machine raises it under its own handlers, as it raises a
      * host application's error.  NULL when the host raised none. */
     Atom *(*take_raised)(void *context);
+    /* Said before a call is handed over: WRITTEN is the call before the
+     * values of its variables were put in their places.  An operand that
+     * stands as a variable there is a value, whether the program has written
+     * the variable or the machine has put it in place of what it has
+     * computed; with COMPUTED every operand is one. */
+    void (*handing_over)(void *context, const Atom *written, bool computed);
+    /* Whether the call has come back: no operation takes it as it is written
+     * and an operand is still to be computed.  Nothing of it has run.  The
+     * machine computes the operands, which tells a value from a call, and
+     * hands the call over once more. */
+    bool (*given_back)(void *context);
+    /* The plan of EXPRESSION, which opens the body CLOSED of a callable at
+     * fresh parameters, as translate_source makes it.  Every opening is the
+     * same code, so the plan is remembered with CLOSED. */
+    const PettaPlanNode *(*translate_opened)(
+        void *context, Space *space, Atom *expression, const Atom *closed,
+        const Arena *const *source_arenas, size_t source_arena_count);
 } PettaMachineOptionalServices;
 
 typedef struct {
@@ -1105,6 +1122,27 @@ typedef struct {
     void (*transaction_rollback)(
         void *context, void *transaction);
     /*
+     * A host whose transactions run beside other writers says here whether
+     * what TRANSACTION, or for NULL the one the thread is inside of, has read
+     * still stands.  When it does not, whatever the body came to counts for
+     * nothing, and transaction_again puts a new transaction in the place of
+     * the old one, for the body to run again.  ENDED: the body has come to
+     * an end that keeps nothing, so a transaction that stands is over.  Both
+     * hooks or neither.
+     */
+    bool (*transaction_stands)(
+        void *context, void *transaction, bool ended);
+    bool (*transaction_again)(
+        void *context, Space *space, Arena *arena,
+        void **transaction, Space **transaction_space);
+    /*
+     * With them: the error, in ARENA, with which TRANSACTION ends in the
+     * place of what its BODY came to, where the body did something outside
+     * the program before it ran again and then went another way; or NULL.
+     */
+    Atom *(*transaction_error)(
+        void *context, void *transaction, Atom *body, Arena *arena);
+    /*
      * A begun transaction's working state may hold atoms of the machine heap
      * (the registry values and state cells it works on).  A heap collection
      * copies them through its own session into staged storage, then
@@ -1324,14 +1362,17 @@ bool petta_machine_init_with_caller_return(
 PettaMachineStep petta_machine_next(
     PettaMachine *machine, Atom **answer, Bindings *environment);
 /* Synchronous host reads made during active table generators join their
- * cached read certificates. Replaying a cached value reports the original
- * tokens to its caller without executing the generator again. */
+ * cached read certificates. Replaying a cached value reports the first
+ * token of each space to its caller without executing the generator again. */
 bool petta_machine_records_host_reads(void);
 bool petta_machine_observe_host_read(SpaceReadToken read);
 
 /* The first incomplete cause reported by an entered provider. COMPLETE
  * here is neutral metadata, not a certificate that the machine exhausted. */
 CettaEvalCompletion petta_machine_entered_completion(const PettaMachine *machine);
+
+/* How many steps of machines are under way on this thread, one inside another. */
+uint32_t petta_machine_steps_open(void);
 
 /* Work of a table store since a root machine leased it.  Forwarding: a
  * table whose generator ends in a call of a complete table delivers that

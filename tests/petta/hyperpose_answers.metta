@@ -11,12 +11,13 @@
 !(msort (collapse (let $v (hyperpose ((let ($p $q) (a b) ok) (let ($p $q) (c d) ok))) ($p $q))))
 
 ; An error that is raised in a branch is the hyperpose's error, however deep in
-; the branch; an Error that a branch answers is an answer.
+; the branch; an Error that a branch answers is an answer. What another branch
+; answers may come before the error or not at all, so there is none here.
 (= (boom $n) (seen (/ $n 0)))
 (= (outcome $o) (case $o (((Error $what $where) raised) ($answer (gave $answer)))))
-(= (branches $n) (hyperpose ((boom $n) 2)))
+(= (branches $n) (hyperpose ((boom $n) (empty))))
 (= (branches-of-forms $n) (hyperpose ((case $n ((1 (boom $n)) (2 fine))) (let $x (boom $n) $x))))
-!(collapse (outcome (catch (let $x (hyperpose ((boom 1) 2)) (after $x)))))
+!(collapse (outcome (catch (let $x (hyperpose ((boom 1) (empty))) (after $x)))))
 !(collapse (outcome (catch (let $x (branches 1) (after $x)))))
 !(collapse (outcome (catch (let $x (branches-of-forms 1) (after $x)))))
 !(outcome (catch (collapse (branches 1))))

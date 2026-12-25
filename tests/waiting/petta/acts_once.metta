@@ -1,0 +1,80 @@
+; What a step has done outside stays done, so whatever it rests on stays its own until it
+; is decided: here every number that is drawn is written down in a file, and each only once.
+!(import! &self waiting)
+!(import! &self (library fs))
+(= (written-in $file $what) (fs:append-text $file (atom_concat $what "\n")))
+(= (lines-of $file)
+   (let $lines (fs:read-lines $file) (lines (size-atom $lines) different (size-atom (unique-atom $lines)))))
+
+; Branches draw from a space.  Each of them is late, since it also adds to a space that is
+; looked through all the while.
+!(bind! &counter (new-space))
+!(bind! &notes (new-space))
+!(add-atom &counter (next 0))
+(= (filled $n) (if (== $n 0) () (let $_ (add-atom &notes (old $n)) (filled (- $n 1)))))
+!(filled 3000)
+(= (draw)
+   (transaction
+     (match &counter (next $n)
+       (let* (($_1 (remove-atom &counter (next $n))) ($m (+ $n 1)) ($_2 (add-atom &counter (next $m)))
+              ($_3 (add-atom &notes (drew $n))) ($_4 (written-in "STORE_PATH/late" $n)))
+         drew))))
+(= (look-through $n)
+   (if (== $n 0) looked (let $_ (length (collapse (match &notes (old $x) $x))) (look-through (- $n 1)))))
+!(println! (branches (length (collapse (hyperpose ((look-through 30) (look-through 30)
+     (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw)
+     (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw) (draw)))))))
+!(println! (counter (collapse (match &counter $what $what))))
+!(println! (lines-of "STORE_PATH/late"))
+
+; A question reads the counter, writes it down and says no.  The rule does not fire, and
+; what the question has done stands, and so must what it had read, while others draw on.
+!(bind! &work (new-space))
+!(add-atom &work (task a))
+(= (noted-and-no $n) (let $_ (written-in "STORE_PATH/refused" $n) no))
+(= (asks) (collapse (transform &work (, (read (task $t)) (let yes (match &counter (next $n) (noted-and-no $n)))) (done $t) &work)))
+(= (draw-only $left)
+   (if (== $left 0) over
+       (let $_ (transaction (match &counter (next $n)
+                 (let* (($_1 (remove-atom &counter (next $n))) ($m (+ $n 1))) (add-atom &counter (next $m)))))
+         (draw-only (- $left 1)))))
+!(println! (branches (length (collapse (hyperpose ((draw-only 500) (draw-only 500)
+     (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks)
+     (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks) (asks)))))))
+!(println! (work (collapse (get-atoms &work)) counter (collapse (match &counter $what $what))))
+!(println! (written (size-atom (fs:read-lines "STORE_PATH/refused"))))
+
+; Rules draw from a named state.  Each has also read another one, which other rules go on
+; setting: by itself, and in transactions that fail, whose states stay set.
+!(bind! &jobs (new-space))
+!(bind! &out (new-space))
+!(change-state! drawn 0)
+!(change-state! seen 0)
+(= (looked-at $n $s) (length (collapse (match &notes (old $x) ($s $n)))))
+(= (draw-named)
+   (let* (($s (get-state seen)) ($n (get-state drawn)) ($m (+ $n 1)) ($_1 (change-state! drawn $m))
+          ($_2 (written-in "STORE_PATH/named" $n)) ($_3 (looked-at $n $s)))
+     $n))
+(= (draws $k) (whenever (transform &jobs (, (take (job $k $x)) (let $n (draw-named))) (did $n) &out)))
+(= (sets) (whenever (transform &jobs (take (set $x)) (change-state! seen $x))))
+(= (sets-and-fails)
+   (whenever (transform &jobs (take (set-in-vain $x))
+     (collapse (transaction (let $_ (change-state! seen $x) (empty)))))))
+!(let $k (superpose (0 1 2 3)) (draws $k))
+!(sets)
+!(sets-and-fails)
+(= (jobs $i)
+   (if (== $i 0) ()
+       (let* (($k (% $i 4)) ($_1 (add-atom &jobs (job $k $i))) ($_2 (add-atom &jobs (set $i)))
+              ($_3 (add-atom &jobs (set-in-vain $i))))
+         (jobs (- $i 1)))))
+!(jobs 100)
+!(println! (jobs-left (length (collapse (get-atoms &jobs))) out (length (collapse (get-atoms &out)))))
+!(println! (drawn (get-state drawn)))
+!(println! (lines-of "STORE_PATH/named"))
+
+; So does a state that is set before the same step is the first to name a space.
+!(change-state! kept-one none)
+!(await (transform &work (, (take (name-it)) (let $_ (change-state! kept-one set))) (named) &first-named))
+!(add-atom &work (name-it))
+!(println! (state (get-state kept-one) space (collapse (match &first-named $what $what))))
