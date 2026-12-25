@@ -8493,18 +8493,21 @@ static inline void space_note_rows_left(Space *s, bool non_exact_left) {
 
 static TermUniverse g_space_default_universe = {0};
 static Arena g_space_default_arena = {0};
-static bool g_space_default_universe_ready = false;
 
+static void space_make_default_universe(void) {
+    arena_init_detached(&g_space_default_arena);
+    arena_set_runtime_kind(&g_space_default_arena,
+                           CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
+    term_universe_init(&g_space_default_universe);
+    term_universe_set_persistent_arena(&g_space_default_universe,
+                                       &g_space_default_arena);
+}
+
+/* Any thread can be the first that needs it, since whoever frees a space does, and
+ * all of them use it: so it is made once, and keeps no thread's table of terms. */
 static TermUniverse *space_default_universe(void) {
-    if (!g_space_default_universe_ready) {
-        arena_init(&g_space_default_arena);
-        arena_set_runtime_kind(&g_space_default_arena,
-                               CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
-        term_universe_init(&g_space_default_universe);
-        term_universe_set_persistent_arena(&g_space_default_universe,
-                                           &g_space_default_arena);
-        g_space_default_universe_ready = true;
-    }
+    static pthread_once_t made = PTHREAD_ONCE_INIT;
+    (void)pthread_once(&made, space_make_default_universe);
     return &g_space_default_universe;
 }
 
