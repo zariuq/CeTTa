@@ -207,6 +207,19 @@ whose question waits for something outside, a request or a process, steps aside
 meanwhile.  A question is asked again each time its rule looks, so what is to happen
 once, printing too, belongs after the firing.
 
+A rule that has looked and not fired rests while everything that kept it from firing is
+still so.  What others change is news wherever the rule has read it.  What its own
+questions change is news for its patterns, where one of them would now find something else
+than it did, and not for its questions.  So a question that draws a number or keeps a log
+is asked once in each look, and one that puts another job in the place of this one is
+followed by a look at that job.  An atom taken out and put back is no news, unless the
+rule has fired for it: it is another atom then, and the rule fires for that one, too.
+But two rules whose questions both change what the other's have read, as two that draw
+numbers from one counter, look again and again.
+Where every question has said yes and the rule still cannot fire, since one of them has
+changed what another had read, the match is tried once more.  If it is spoilt again, the
+rule waits for news from others.
+
 What follows from a firing
 --------------------------
 

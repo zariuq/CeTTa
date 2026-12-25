@@ -36,6 +36,7 @@ struct SpaceCopies {
 };
 
 _Atomic uint64_t g_space_copies;
+static _Atomic uint64_t g_copies_gone;  /* how many have left */
 static CettaLeafLock g_copies_lock;
 
 #define COPIES_SECTION(name)                                              \
@@ -157,8 +158,10 @@ static void copies_left(Space *s, AtomId id, uint64_t count) {
         return;
     COPIES_SECTION(section);
     CettaCopies *copies = copies_find(s->copies, id);
-    if (copies)
+    if (copies) {
         copies->oldest += count;
+        atomic_fetch_add_explicit(&g_copies_gone, count, memory_order_relaxed);
+    }
 }
 
 void space_copies_left(Space *s, AtomId id, uint64_t count) {
@@ -277,13 +280,32 @@ static void memory_resize(RuleMemory *memory, size_t cap) {
 
 void rule_memory_turn(RuleMemory *memory) {
     memory->turn = memory->looks + 1u;
+    memory->gone = atomic_load_explicit(&g_copies_gone, memory_order_relaxed);
 }
 
 void rule_memory_look(RuleMemory *memory) {
     memory->looks++;
 }
 
-void rule_memory_looked(RuleMemory *memory) {
+/* The firings of this turn that have ended since, an atom that they chose having
+ * left, count as not met.  Whether there are any. */
+static bool memory_unmeet(RuleMemory *memory) {
+    COPIES_SECTION(section);
+    bool any = false;
+    for (size_t i = 0u; i < memory->cap; i++)
+        for (RuleFiring *firing = memory->slots[i]; firing; firing = firing->next)
+            for (uint32_t k = 0u; k < firing->reads && firing->met >= memory->turn; k++)
+                if (firing->chosen[k].number < firing->chosen[k].copies->oldest) {
+                    firing->met = 0u;
+                    any = true;
+                }
+    return any;
+}
+
+bool rule_memory_looked(RuleMemory *memory) {
+    bool ended = memory->gone !=
+        atomic_load_explicit(&g_copies_gone, memory_order_relaxed) &&
+        memory_unmeet(memory);
     for (size_t i = 0u; i < memory->cap; i++)
         for (RuleFiring **at = &memory->slots[i]; *at;) {
             RuleFiring *firing = *at;
@@ -297,6 +319,7 @@ void rule_memory_looked(RuleMemory *memory) {
         }
     if (memory->cap > 64u && memory->len < memory->cap / 8u)
         memory_resize(memory, memory->cap / 4u);
+    return ended;
 }
 
 void rule_memory_drop(RuleMemory *memory) {

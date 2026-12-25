@@ -2803,6 +2803,9 @@ typedef struct Registry {
     SharedNames *shared;
     const SharedName *shared_taken;
     Arena *shared_owner;
+    /* The program's table takes over what its branches have shared: whoever had
+       asked for those names was told when they were given. */
+    bool adopts;
 } Registry;
 
 void registry_init(Registry *r);

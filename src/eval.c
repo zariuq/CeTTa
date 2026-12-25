@@ -13078,16 +13078,16 @@ static void prime_native_trace_own_write(Space *target, const char *phase);
 static void prime_native_adopt_own_data_publication(
     Space *target, uint64_t revision_before, uint64_t equation_before,
     uint64_t declaration_before, uint64_t prefix_before, bool published);
-/* A change of a step's own copy asks here for what it reads there, and then
- * for nothing more: an atom that defines nothing comes to a bag whatever is in
- * it, and one leaves for what the pattern of its removal meets. */
-static inline bool eval_space_change_asks(Space *copy, Atom *payload, bool remove,
+/* A change of a space, or of a step's copy of it, asks here for what it reads
+ * there, and then for nothing more: an atom that defines nothing comes to a bag
+ * whatever is in it, and one leaves for what the pattern of its removal meets. */
+static inline bool eval_space_change_asks(Space *target, Atom *payload, bool remove,
                                           bool add_nodup) {
-    if (__builtin_expect(cetta_look == NULL, 1) || !cetta_guard_alone(&copy->guard) ||
-        !space_copy_follows(copy) || !space_theory_atom_is_guaranteed_data(payload))
+    if (__builtin_expect(cetta_look == NULL, 1) || !space_copy_follows(target) ||
+        !space_theory_atom_is_guaranteed_data(payload))
         return false;
-    if (remove || add_nodup || copy->kind != SPACE_KIND_ATOM)
-        space_look_ask_matches(copy, payload);
+    if (remove || add_nodup || target->kind != SPACE_KIND_ATOM)
+        space_look_ask_matches(target, payload);
     return true;
 }
 
@@ -29831,10 +29831,12 @@ static bool petta_adopt_shared_names(Arena *storage, SharedNames *shared) {
     uint64_t count;
     const SharedName **names = shared_names_since(shared, NULL, &count);
     bool ok = names || !count;
+    g_registry->adopts = true;
     for (uint64_t i = 0u; names && i < count; i++)
         ok = (!names[i]->made || eval_track_new_space(names[i]->space)) &&
              petta_bind_named_space(storage, names[i]->symbol, names[i]->space) &&
              ok;
+    g_registry->adopts = false;
     free(names);
     return ok;
 }
