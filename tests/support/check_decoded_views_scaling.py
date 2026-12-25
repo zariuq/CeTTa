@@ -13,6 +13,11 @@ set as it was.  At N and 4 N atoms the answers are the expected ones, and the
 entries the universe decodes are the atoms of the alphabet and the parts
 many atoms share, read often enough to be kept, not the atoms: decoded entries
 an atom fall by a quarter or more from N to 4 N.
+
+A file of N facts and two equations that a program imports, in PeTTa and in
+HE, is stored as it was read: a program keeps the equations, and the facts
+are not decoded for it, nor for a library that looks for definitions among
+them.
 """
 import os
 import subprocess
@@ -52,18 +57,35 @@ def program(atoms):
     return "\n".join(lines) + "\n", answers
 
 
-def run(binary, work, atoms):
-    text, answers = program(atoms)
+def imported(atoms, work):
+    """A program that imports a file of ATOMS facts, half of them of four parts, and
+    then the library of transform, which looks through the program's definitions."""
+    path = os.path.join(work, f"facts_{atoms}.metta")
+    with open(path, "w") as f:
+        for index in range(atoms // 2):
+            f.write(f"(seen {index} (at {index}))\n"
+                    f"(met {index} (at {index}) {index})\n")
+        f.write("(= (twice $x) (+ $x $x))\n(= (first) (match &self (seen 1 $p) $p))\n(job 1)\n")
+    text = (f"!(import! &self {path})\n"
+            "!(import! &self (library lib_transform))\n"
+            "!(let (at $n) (match &self (met 7 $p 7) $p) $n)\n"
+            f"!(let (at $n) (match &self (seen {atoms // 2 - 1} $p) $p) $n)\n"
+            "!(let $l (collapse (transform &self (take (job $n)) (done $n))) (size-atom $l))\n")
+    return text, ["7", str(atoms // 2 - 1), "1"]
+
+
+def run(binary, work, atoms, lang="petta", make=lambda atoms, work: program(atoms)):
+    text, answers = make(atoms, work)
     path = os.path.join(work, f"views_{atoms}.metta")
     with open(path, "w") as f:
         f.write(text)
     p = subprocess.run([binary, "--emit-runtime-stats", "--profile", "extended",
-                        "--lang", "petta", path],
+                        "--lang", lang, path],
                        cwd=ROOT, capture_output=True, text=True, timeout=600)
-    printed = [l for l in p.stdout.splitlines()
-               if not l.startswith("runtime-") and l.strip().isdigit()]
+    printed = [l.strip("[]") for l in p.stdout.splitlines()
+               if not l.startswith("runtime-") and l.strip("[]").isdigit()]
     if p.returncode != 0 or printed != answers:
-        print(f"FAIL: over {atoms} atoms the matches answered {printed}, "
+        print(f"FAIL: {lang}: over {atoms} atoms the matches answered {printed}, "
               f"expected {answers}")
         return None
     for line in (p.stdout + p.stderr).splitlines():
@@ -90,6 +112,18 @@ def main():
         return 1
     print(f"PASS: matches read stored atoms in place: {small} and {large} "
           f"entries decoded over {SIZES[0]} and {SIZES[1]} atoms")
+    with tempfile.TemporaryDirectory(prefix="cetta-decoded-views-") as work:
+        for lang in ("petta", "he"):
+            small, large = [run(binary, work, atoms, lang, imported)
+                            for atoms in SIZES]
+            if small is None or large is None:
+                return 1
+            if large > small + SIZES[0] // 10:
+                print(f"FAIL: {lang}: importing {SIZES[0]} facts decoded {small} "
+                      f"entries, importing {SIZES[1]} decoded {large}")
+                return 1
+            print(f"PASS: {lang}: a file of facts is stored as it was read: {small} "
+                  f"and {large} entries decoded for {SIZES[0]} and {SIZES[1]} facts")
     return 0
 
 

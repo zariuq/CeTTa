@@ -14702,38 +14702,43 @@ Atom *space_match_execution_view(Arena *arena, Atom *call) {
     return atom_expr(arena, match, scoped ? 5u : 4u);
 }
 
-static bool space_atom_id_is_graded(const Space *s, AtomId id, Atom *atom) {
-    if (s && s->native.universe && id != CETTA_ATOM_ID_NONE) {
-        const TermUniverse *universe = s->native.universe;
-        if (tu_hdr(universe, id)) {
-            if (tu_kind(universe, id) != ATOM_EXPR) return false;
-            CettaExprLen arity = tu_arity(universe, id);
-            if (arity != 4u && arity != 5u) return false;
-            const SpaceGradeSymbols *ids = space_grade_symbols();
-            SymbolId head = tu_head_sym(universe, id);
-            AtomId admission = CETTA_ATOM_ID_NONE;
-            if (head == ids->equation) {
-                if (arity == 4u) return true;
-                admission = tu_child(universe, id, 4u);
-            } else if (head == g_builtin_syms.equals && arity == 4u) {
-                AtomId clause = tu_child(universe, id, 3u);
-                if (tu_kind(universe, clause) != ATOM_EXPR ||
-                    tu_head_sym(universe, clause) != ids->where) return false;
-                CettaExprLen fields = tu_arity(universe, clause);
-                if (fields == 2u) return true;
-                if (fields != 3u) return false;
-                admission = tu_child(universe, clause, 2u);
-            } else return false;
-            return tu_kind(universe, admission) == ATOM_EXPR &&
-                tu_arity(universe, admission) == 2u &&
-                tu_head_sym(universe, admission) == ids->admit;
-        }
-        /* A borrowed read: classifying the row must not keep an opaque
-         * image alive for the universe's whole lifetime. */
-        if (!atom) atom = term_universe_peek_atom(s->native.universe, id);
-    }
+static bool space_atom_is_graded(Atom *atom) {
     Atom *grade = NULL;
     return space_equation_view(atom, true, NULL, NULL, &grade) && grade;
+}
+
+bool space_graded_equation_id(const TermUniverse *universe, AtomId id) {
+    /* A borrowed read: classifying the row must not keep an opaque
+     * image alive for the universe's whole lifetime. */
+    if (!tu_hdr(universe, id))
+        return space_atom_is_graded(term_universe_peek_atom(universe, id));
+    if (tu_kind(universe, id) != ATOM_EXPR) return false;
+    CettaExprLen arity = tu_arity(universe, id);
+    if (arity != 4u && arity != 5u) return false;
+    const SpaceGradeSymbols *ids = space_grade_symbols();
+    SymbolId head = tu_head_sym(universe, id);
+    AtomId admission = CETTA_ATOM_ID_NONE;
+    if (head == ids->equation) {
+        if (arity == 4u) return true;
+        admission = tu_child(universe, id, 4u);
+    } else if (head == g_builtin_syms.equals && arity == 4u) {
+        AtomId clause = tu_child(universe, id, 3u);
+        if (tu_kind(universe, clause) != ATOM_EXPR ||
+            tu_head_sym(universe, clause) != ids->where) return false;
+        CettaExprLen fields = tu_arity(universe, clause);
+        if (fields == 2u) return true;
+        if (fields != 3u) return false;
+        admission = tu_child(universe, clause, 2u);
+    } else return false;
+    return tu_kind(universe, admission) == ATOM_EXPR &&
+        tu_arity(universe, admission) == 2u &&
+        tu_head_sym(universe, admission) == ids->admit;
+}
+
+static bool space_atom_id_is_graded(const Space *s, AtomId id, Atom *atom) {
+    const TermUniverse *universe = s ? s->native.universe : NULL;
+    return universe && id != CETTA_ATOM_ID_NONE && (!atom || tu_hdr(universe, id))
+        ? space_graded_equation_id(universe, id) : space_atom_is_graded(atom);
 }
 
 static inline SpaceMutationEquationProjection

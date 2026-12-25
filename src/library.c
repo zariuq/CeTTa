@@ -10933,7 +10933,12 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 declaration_index++;
                 continue;
             }
-            Atom *declaration = term_universe_get_atom(
+            if (!petta_program_form_id_may_affect_metadata(
+                    work_space->native.universe, declaration_id))
+                continue;
+            /* The program keeps its definitions: the copy it keeps is the one
+             * that is read. */
+            Atom *declaration = term_universe_get_pinned_atom(
                 work_space->native.universe, declaration_id);
             if (petta_program_admits_equation(ctx->petta_program, declaration) &&
                 !petta_program_predeclare_equation(
@@ -11167,10 +11172,18 @@ static bool cetta_library_petta_execute_listed_document_ids(
             /* A reader finds a rule with its plan or not at all. */
             CETTA_SCOPED_SPACE_WRITE(row, work_space);
             AtomId block_atom_id = atom_ids[block_index];
+            /* A fact is only stored: the program reads equations and type
+             * declarations, so nothing else is decoded for it. */
+            bool kept = block && petta_program_form_id_may_affect_metadata(
+                work_space->native.universe, block_atom_id);
+            if (block && !kept && !space_theory_any_head_authority_seals_active()) {
+                space_add_atom_id(work_space, block_atom_id);
+                continue;
+            }
             Atom *source = NULL;
             const PettaPlanNode *source_plan = NULL;
             if (block) {
-                source = term_universe_get_atom(
+                source = (kept ? term_universe_get_pinned_atom : term_universe_get_atom)(
                     work_space->native.universe,
                     block_atom_id);
                 source_plan =
@@ -12338,6 +12351,15 @@ static bool transform_native_atom(Atom *atom) {
            transform_native_head(atom_symbol_current_id(atom->expr.elems[1]));
 }
 
+/* Row I of SPACE, or NULL where it is a fact, as its record says: a walk that
+ * looks for definitions decodes no facts. */
+static Atom *transform_definition_at(const Space *space, CettaIndex i) {
+    AtomId id = space_get_atom_id_at64(space, i);
+    return id == CETTA_ATOM_ID_NONE ||
+           petta_program_form_id_may_affect_metadata(space->native.universe, id)
+        ? space_get_at64(space, i) : NULL;
+}
+
 /* An overlay's read token changes when base facts are removed. Its program
  * remains the same when every view's equation and declaration revisions do.
  * Store those semantic coordinates, without retaining facts or comparing
@@ -12370,7 +12392,7 @@ static bool transform_definitions_continue(const Space *member, CettaIndex from,
                                            const Atom *saved, CettaExprLen *at) {
     CettaCount occurrences = space_rule_occurrences64(member);
     for (CettaIndex i = from; i < occurrences; i++) {
-        Atom *atom = space_get_at64(member, i);
+        Atom *atom = transform_definition_at(member, i);
         if (!transform_native_atom(atom))
             continue;
         if (*at == saved->expr.len ||
@@ -12402,7 +12424,7 @@ static CettaCount transform_definition_count(const Space *space) {
     CettaCount definitions = 0u;
     CettaCount occurrences = space_rule_occurrences64(space);
     for (CettaIndex i = 0u; i < occurrences; i++)
-        definitions += transform_native_atom(space_get_at64(space, i));
+        definitions += transform_native_atom(transform_definition_at(space, i));
     return definitions;
 }
 
@@ -12419,7 +12441,7 @@ static bool transform_record_definitions(CettaLibraryContext *ctx, Space *space,
     result_set_init(&atoms);
     CettaCount count = space_rule_occurrences64(space);
     for (CettaIndex i = 0u; i < count; i++) {
-        Atom *atom = space_get_at64(space, i);
+        Atom *atom = transform_definition_at(space, i);
         bool definition = transform_native_atom(atom);
         if (definition && before != 0u) {
             before--;
@@ -12470,7 +12492,7 @@ bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *sp
         atom_count >= ctx->transform_scanned_atoms;
     if (appended) {
         for (CettaIndex index = ctx->transform_scanned_atoms; index < atom_count; index++)
-            if (transform_native_atom(space_get_at64(space, index)))
+            if (transform_native_atom(transform_definition_at(space, index)))
                 return false;
     } else if (!transform_definitions_match(ctx, space)) {
         return false;
@@ -14924,7 +14946,9 @@ static bool library_register_petta_ids(CettaLibraryContext *ctx, Space *target,
         return true;
     TermUniverse *u = target->native.universe;
     for (uint32_t i = 0u; i < count; i++) {
-        Atom *decl = term_universe_get_atom(u, ids[i]);
+        if (!petta_program_form_id_may_affect_metadata(u, ids[i]))
+            continue;
+        Atom *decl = term_universe_get_pinned_atom(u, ids[i]);
         if (decl && petta_program_admits_equation(ctx->petta_program, decl) &&
             !petta_program_predeclare_equation(ctx->petta_program, target, decl)) {
             *error_out = atom_symbol(eval_arena, "ModuleCompilePlanFailed");
@@ -14938,7 +14962,9 @@ static bool library_register_petta_ids(CettaLibraryContext *ctx, Space *target,
         return false;
     }
     for (uint32_t i = 0u; i < count; i++) {
-        Atom *src = term_universe_get_atom(u, ids[i]);
+        if (!petta_program_form_id_may_affect_metadata(u, ids[i]))
+            continue;
+        Atom *src = term_universe_get_pinned_atom(u, ids[i]);
         const PettaPlanNode *plan_node =
             petta_program_declaration_block_plan_at(block, (int)i);
         if (!src || !cetta_library_petta_publish(ctx, target, NULL, NULL, src, CETTA_ATOM_ID_NONE, plan_node)) {
