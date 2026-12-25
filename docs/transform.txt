@@ -138,12 +138,16 @@ thread. These rules say which answers still fire:
     program has changed, the question is asked again. Its answers fire if
     they are the same and as many as before. Otherwise none of them does.
     A space that a question evaluates in, as (evalc (plan) &rules) does,
-    belongs to the program.
+    belongs to the program. Asked again, a question only looks. Where it
+    would now do something, it does nothing, and its answers are not the
+    same.
   * A question that did something has happened. It is not asked again, and
     later changes of the program leave its answers alone. Writing to a
     space, making a space, setting a state, adding or withdrawing an
     equation, printing and waiting all count as doing something. So does
-    asking the outside: the clock, a random number or a file.
+    asking for a change that there is nothing to make, as removing an atom
+    that is not there, and asking the outside: the clock, a random number
+    or a file.
 
 Here each job gets a number of its own, although the second draw
 withdraws the equation that the first one used:

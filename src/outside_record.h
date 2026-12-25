@@ -74,6 +74,7 @@ typedef struct {
 
 /* All zero at first. */
 typedef struct {
+    uint64_t step;          /* the number that its tries share */
     CettaOutsideKept *holds;
     size_t hold_len, hold_capacity;
     Arena arena;

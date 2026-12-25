@@ -8,3 +8,6 @@
 (inside 1)
 (afterwards made ((went 6)) left () rules 0)
 (in-what-follows made ((first 7) (second 7)) left () rules 0)
+printed
+(failed ())
+(printed-and-failed made () left () rules 0)

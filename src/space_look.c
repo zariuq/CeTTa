@@ -496,7 +496,7 @@ static void names_tell(const WatchPlace *place, const void *table, SymbolId id) 
         const QuestionSet *asked = watch_waits(watch, table);
         if (!asked)
             continue;
-        bool concerns = asked->whole || id == SYMBOL_ID_NONE;
+        bool concerns = asked->whole || (id == SYMBOL_ID_NONE && asked->len != 0u);
         for (uint32_t i = 0u; !concerns && i < asked->len; i++)
             concerns = asked->items[i]->nodes[0].kind != ASK_SYMBOL ||
                 asked->items[i]->nodes[0].value == id;

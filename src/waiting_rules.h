@@ -128,6 +128,12 @@ RuleMemory *waiting_rule_memory(WaitingRule *rule);
 /* RULE's first transform names AT.  Whether that name meant the home of its list
  * and means another space now, so that the rule belongs there. */
 bool waiting_rule_moves(WaitingRule *rule, const struct Space *at);
+/* Until this is called with NULL, whatever rule this thread brings to LIST names the home
+ * of LIST.  One that comes there in another way, put there by hand, stays in that list, as
+ * long as no turn finds that it names that home. */
+void waiting_rules_left_at(const struct Space *list);
+/* The same of the rule ROW of the list of HOME, which a transaction has brought there. */
+void waiting_rule_left(struct Space *home, AtomId row);
 /* RULE is to look again: it has fired, or something it asked has changed. */
 void waiting_rule_wake(WaitingRule *rule);
 /* UNIVERSE's program ends, and none of its rules has another turn.  A list that is

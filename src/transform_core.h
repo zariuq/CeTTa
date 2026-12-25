@@ -488,6 +488,9 @@ typedef struct {
     Space *program;
     void (*read_enter)(struct CettaEvalReadScope *);
     void (*read_leave)(struct CettaEvalReadScope *);
+    /* Optional.  Asked before a firing takes or makes anything: false where the code
+     * around it may only look. */
+    bool (*may_write)(void);
     /* A nested Transform is a query of its source spaces, even when
      * no row is returned to its enclosing service. */
     void (*observe_query)(Space *space, Atom *ref, Atom *pattern);
