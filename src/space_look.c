@@ -248,9 +248,12 @@ static void set_keep_heads(QuestionSet *set) {
 }
 
 static void set_add(QuestionSet *set, const Question *question) {
+    /* A question that is kept has room for no more nodes than it has. */
+    size_t size = offsetof(Question, nodes) + question->len * sizeof(AskNode);
     if (set->len == SET_QUESTIONS) {
         set_keep_heads(set);
-        Question head = *question;
+        Question head;
+        memcpy(&head, question, size);
         question_keep_head(&head);
         if (set_has(set, &head))
             return;
@@ -269,7 +272,6 @@ static void set_add(QuestionSet *set, const Question *question) {
         set->items = grown;
         set->cap = cap;
     }
-    size_t size = offsetof(Question, nodes) + question->len * sizeof(AskNode);
     Question *kept = malloc(size);
     if (!kept) {
         set->whole = true;
