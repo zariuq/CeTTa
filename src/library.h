@@ -284,8 +284,9 @@ typedef struct CettaLibraryContext {
     uint32_t loaded_module_cap;
     /* The native modules (native/native_modules.c) that a loaded module
        names, one bit per descriptor: brought up to date wherever a record
-       joins or leaves loaded_modules (cetta_native_modules_note_loaded). */
-    uint32_t native_modules_loaded;
+       joins or leaves loaded_modules (cetta_native_modules_note_loaded),
+       while other branches ask. */
+    _Atomic uint32_t native_modules_loaded;
     /* The tokens of the HE module being loaded, read into each statement
        as it is reached; NULL outside a module load. */
     Registry *module_token_scope;

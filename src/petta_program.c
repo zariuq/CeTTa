@@ -7045,7 +7045,8 @@ static __attribute__((cold, noinline)) bool petta_program_other_spaces_digest(
         const PettaProgramSpace *other = &program->spaces[i];
         if (other == exclude)
             continue;
-        if (!petta_program_space_is_live(other) || other->space->overlay_base)
+        /* Another branch may be ending it, and nothing holds its guard here. */
+        if (!petta_program_space_is_live(other) || space_base(other->space))
             return false;
         if (CETTA_COORDINATION_ACTIVE()) {
             /* What another step has changed and not settled is no part of

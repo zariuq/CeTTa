@@ -28729,6 +28729,7 @@ static TypeStampSymbol *type_stamps_symbol(SymbolId symbol) {
 bool space_type_atoms_only_declare(Space *s, SymbolId head) {
     if (!s || head == SYMBOL_ID_NONE)
         return false;
+    CETTA_SCOPED_SPACE_DEFINITIONS(declarations, s);
     ensure_ty_ann_index(s);
     bool ok = !s->native.ty_idx_dirty && !s->native.ty_idx.has_open_occurrences &&
         s->native.ty_idx.chains.headless.count == 0u;
@@ -28741,7 +28742,10 @@ bool space_type_atoms_only_declare(Space *s, SymbolId head) {
 }
 
 bool space_type_atoms_type_no_expression_of(Space *s, SymbolId head) {
-    if (!s || head == SYMBOL_ID_NONE || space_has_dependencies(s))
+    if (!s || head == SYMBOL_ID_NONE)
+        return false;
+    CETTA_SCOPED_SPACE_DEFINITIONS(declarations, s);
+    if (space_has_dependencies(s))
         return false;
     ensure_ty_ann_index(s);
     if (s->native.ty_idx_dirty || s->native.ty_idx.has_open_occurrences ||
