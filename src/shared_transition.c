@@ -1019,13 +1019,8 @@ void cetta_maker_renew(CettaMaker *maker) {
     maker->number = atomic_fetch_add_explicit(&last, 1u, memory_order_relaxed) + 1u;
 }
 
-void cetta_turn_take(CettaTurn *turn) {
-    CettaOutsideOperation *operation = g_operation;
-    if (!operation || turn_mine(turn))
-        return;
-    if (g_held_len != 0u || g_leaf_ranks != 0u)
-        guard_fatal("an operation's turn taken under a space guard or leaf lock",
-                    held_max_key(0u, g_held_len), (uint64_t)g_leaf_ranks);
+/* The place of TURN among those that OPERATION has: there is room for it. */
+static uint32_t operation_turn_place(CettaOutsideOperation *operation, const CettaTurn *turn) {
     if (operation->turn_count == operation->turn_capacity) {
         uint32_t capacity = operation->turn_capacity * 2u;
         bool first = operation->turns == operation->first_turns;
@@ -1043,17 +1038,40 @@ void cetta_turn_take(CettaTurn *turn) {
     uint32_t at = operation->turn_count;
     while (at && (uintptr_t)operation->turns[at - 1u] > (uintptr_t)turn)
         at--;
-    bool taken = mutex_try_lock(&turn->word);
-    if (taken)
-        atomic_store_explicit(&turn->holder, turn_self(), memory_order_relaxed);
-    else if (operation->turn_count)
-        operation_turns_give(operation);
+    return at;
+}
+
+static void operation_turn_add(CettaOutsideOperation *operation, CettaTurn *turn) {
+    const uint32_t at = operation_turn_place(operation, turn);
     memmove(operation->turns + at + 1u, operation->turns + at,
             (operation->turn_count - at) * sizeof(*operation->turns));
     operation->turns[at] = turn;
     operation->turn_count++;
-    if (!taken)
-        operation_turns_take(operation);
+}
+
+bool cetta_turn_try(CettaTurn *turn) {
+    if (!g_operation || turn_mine(turn))
+        return true;
+    if (!mutex_try_lock(&turn->word))
+        return false;
+    atomic_store_explicit(&turn->holder, turn_self(), memory_order_relaxed);
+    operation_turn_add(g_operation, turn);
+    return true;
+}
+
+void cetta_turn_take(CettaTurn *turn) {
+    CettaOutsideOperation *operation = g_operation;
+    if (!operation || turn_mine(turn))
+        return;
+    if (g_held_len != 0u || g_leaf_ranks != 0u)
+        guard_fatal("an operation's turn taken under a space guard or leaf lock",
+                    held_max_key(0u, g_held_len), (uint64_t)g_leaf_ranks);
+    if (cetta_turn_try(turn))
+        return;
+    if (operation->turn_count)
+        operation_turns_give(operation);
+    operation_turn_add(operation, turn);
+    operation_turns_take(operation);
 }
 
 _Thread_local CettaRest *cetta_rest;

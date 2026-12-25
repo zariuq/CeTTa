@@ -667,9 +667,9 @@ WOULD = {
         "(collapse (superpose ((add-atom &log (one)) (add-atom &log (two)))))", "(add-atom &code (= (added) 1))",
         "(collapse (transform &log (, (read (old)) (let $_ (add-atom &log (new)))) seen))", "(collapse (transform &log (old) (new) &code))",
         "(case (add-atom &log (new)) (($_ done)))", "(let $_ (add-atom &log (new)) (double 2))", "(io:cancel 1)", "(io:forward 1 &log)",
-        "(io:submit (timer:after 0))", "(map-atom (1 2) $x (add-atom &log (n $x)))", "(collapse (await (transform &log (take (nobody)) x)))",
+        "(__cetta_lib_io_retract 1)", "(io:submit (timer:after 0))", "(map-atom (1 2) $x (add-atom &log (n $x)))", "(collapse (await (transform &log (take (nobody)) x)))",
         "(collapse (whenever (transform &log (read (old)) (add-atom &log (w)))))", "(collapse (transform (waiting &log) (take $rule) gone))",
-        "(import! &self dict)", "(trace! said 5)"],
+        "(import! &self dict)", "(trace! said 5)", '(__cetta_lib_system_write stdout "said")'],
     "petta": [
         "(change-state! named 6)", "(change-state! fresh 6)", "(add-atom &fresh (x))", "(bind! &code (new-space))",
         "(progn (catch (transaction (progn (add-atom &log (new)) (/ 1 0)))) (add-atom &log (newer)))",

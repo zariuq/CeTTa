@@ -424,7 +424,7 @@ static Atom *eval_moment_leave_rule(EvalTransformProducer *producer, Atom *list_
     const Space *copy = error ? list : eval_transaction_space(list, false);
     /* It is the last there, and comes to the list with the transaction. */
     if (copy != list)
-        (void)eval_once_committed(eval_rule_left, NULL,
+        (void)eval_once_committed(eval_rule_left, NULL, NULL,
             space_get_atom_id_at64(copy, space_length64(copy) - 1u),
             space_waiting_home(list), 0u);
     return error;

@@ -15,6 +15,7 @@ typedef struct {
 } OutsideKindRow;
 
 #define FREE CETTA_OUTSIDE_FREE
+#define KEPT CETTA_OUTSIDE_KEPT
 #define LOOKS CETTA_OUTSIDE_LOOKS
 #define OWN CETTA_OUTSIDE_OWN
 #define WAITS CETTA_OUTSIDE_WAITS
@@ -45,8 +46,8 @@ static const OutsideKindRow outside_kinds[] = {
     {OWN, "tar/", "close extract-open extract-read members"},
 
     /* What it writes the step keeps until it is decided. */
-    {FREE, "system_", "write"},
-    {FREE, "module_", "install_definitions_v1 link_space_v1 populate_v1"},
+    {KEPT, "system_", "write"},
+    {KEPT, "module_", "install_definitions_v1 link_space_v1 populate_v1"},
     {FREE, "system_", "arg* has_args is_flag_arg cpu_count entry_directory "
                       "getpid redact_secrets runtime_root uname"},
     {LOOKS, "system_host/", "*"},
@@ -56,9 +57,9 @@ static const OutsideKindRow outside_kinds[] = {
     {LOOKS, "system_", "cwd environ env_nonempty getenv_or_default monotonic_ns"},
     {WAITS, "", "system_read_line readln!"},
 
-    {FREE, "io_", "address retract"},
-    {LOOKS, "io_", "capabilities forward status"},
-    {OWN, "io_", "cancel http_head http_read poll wait*"},
+    {KEPT, "io_", "address retract"},
+    {LOOKS, "io_", "capabilities forward http_head status wait_ready"},
+    {OWN, "io_", "cancel http_read poll wait"},
     {FREE, "proc_", "abort_signal"},
     {LOOKS, "proc_", "status"},
     {LOOKS, "host_io/", "graphemes identity json-file json-open markdown-parse "
@@ -383,9 +384,10 @@ void cetta_outside_record_hold(CettaOutsideRecord *record, CettaOutsideLetGo *le
     record->holds[record->hold_len++] = (CettaOutsideKept){let_go, context, subject};
 }
 
-bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id) {
-    size_t from = record->acted_len > record->given ? record->acted_len
-                                                    : record->given;
+bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id,
+                               bool ever) {
+    size_t from = ever ? 0u : record->acted_len > record->given ? record->acted_len
+                                                                : record->given;
     for (size_t at = record->len; at > from; at--) {
         const Atom *reply = record->entries[at - 1u].reply.term;
         if (reply && reply->kind == ATOM_EXPR && reply->expr.len == 2u &&

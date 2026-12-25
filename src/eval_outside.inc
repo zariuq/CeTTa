@@ -93,9 +93,9 @@ static bool eval_outside_requests_own(const PettaEvalTransaction *step,
     if (!named)
         return false;
     if (args[0]->kind != ATOM_EXPR)
-        return cetta_outside_record_made(&step->outside, args[0]);
+        return cetta_outside_record_made(&step->outside, args[0], false);
     for (CettaExprIndex i = 1u; i < args[0]->expr.len; i++)
-        if (!cetta_outside_record_made(&step->outside, args[0]->expr.elems[i]))
+        if (!cetta_outside_record_made(&step->outside, args[0]->expr.elems[i], false))
             return false;
     return true;
 }
@@ -107,8 +107,9 @@ static void eval_outside_call_describe(CettaOutsideCall *call) {
     const char *name = atom_name_cstr(call->head);
     bool requests = strncmp(name, "__cetta_lib_io_", 15u) == 0;
     bool submits = requests && strcmp(name + 15u, "submit") == 0;
-    bool addresses = submits || (requests && (strcmp(name + 15u, "forward") == 0 ||
-                                              strcmp(name + 15u, "cancel") == 0));
+    bool cancels = requests && strcmp(name + 15u, "cancel") == 0;
+    bool addresses = submits || cancels ||
+        (requests && strcmp(name + 15u, "forward") == 0);
     /* The space of a request's answer is no concern of the outside here: what the
      * program does with it is done by another call (lib/io.metta). */
     uint32_t nargs = addresses && call->nargs == 2u ? 1u : call->nargs;
@@ -117,10 +118,13 @@ static void eval_outside_call_describe(CettaOutsideCall *call) {
     call->spaces = things.space;
     call->acts = call->kind == CETTA_OUTSIDE_ACTS || call->kind == CETTA_OUTSIDE_WAITS;
     if (call->kind == CETTA_OUTSIDE_OWN) {
-        call->acts = requests
-            ? !eval_outside_requests_own(step, name, call->args, call->nargs)
-            : things.foreign;
-        call->moves = !call->acts && (requests || things.handle);
+        bool own = requests
+            ? eval_outside_requests_own(step, name, call->args, call->nargs)
+            : !things.foreign;
+        /* A request that the step has not begun goes on until it is committed. */
+        call->acts = !own && !(cancels && nargs &&
+            !cetta_outside_record_made(&step->outside, call->args[0], true));
+        call->moves = own && (requests || things.handle);
     } else if (submits && nargs == 1u &&
                call->args[0]->kind == ATOM_EXPR && call->args[0]->expr.len &&
                atom_is_symbol(call->args[0]->expr.elems[0], "timer:after")) {
@@ -289,7 +293,7 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
     *call = (CettaOutsideCall){
         .around = g_outside_call, .step = step, .arena = a, .head = head,
         .args = args, .told = told, .nargs = nargs, .made = step->maker.made,
-        .kind = kind};
+        .kind = kind == CETTA_OUTSIDE_KEPT ? CETTA_OUTSIDE_FREE : kind};
     if (call->kind != CETTA_OUTSIDE_FREE || step->outside.given) {
         eval_outside_call_describe(call);
         const CettaOutsideEntry *entry = step->parted
@@ -386,16 +390,27 @@ static void petta_eval_transaction_put_off(PettaEvalTransaction *transaction,
     transaction->deeds[transaction->deed_len++] = *deed;
 }
 
-bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space *space,
-                         uint64_t since) {
+bool eval_once_committed(EvalDeed *deed, CettaTurn *turn, void *context, uint64_t subject,
+                         Space *space, uint64_t since) {
     eval_note_act();
     PettaEvalTransaction *transaction = petta_eval_open_transaction();
     if (!transaction)
         return false;
     petta_eval_transaction_put_off(transaction,
-        &(PettaEvalDeed){.deed = deed, .context = context, .subject = subject, .space = space,
-                         .pin = space ? space_lifetime_pin(space) : NULL, .since = since});
+        &(PettaEvalDeed){.deed = deed, .turn = turn, .context = context, .subject = subject,
+                         .space = space, .pin = space ? space_lifetime_pin(space) : NULL,
+                         .since = since});
+    if (turn)
+        petta_eval_step_sets(context, eval_outside_name(subject));
     return true;
+}
+
+void eval_outside_asked(const void *context, uint64_t subject) {
+    space_look_ask_name(context, eval_outside_name(subject));
+}
+
+void eval_outside_changed(const void *context, uint64_t subject) {
+    space_look_name_changed(context, eval_outside_name(subject));
 }
 
 uint64_t eval_transaction_number(uint64_t *outermost) {

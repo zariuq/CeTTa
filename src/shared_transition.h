@@ -318,6 +318,8 @@ CettaOutsideHold *cetta_outside_operation_holds(void);
  * wait for a second one it gives away those it has, so the state of every
  * thing is read once all turns are taken. */
 void cetta_turn_take(CettaTurn *turn);
+/* The same where it is free now, also for one who holds spaces.  False: it is not. */
+bool cetta_turn_try(CettaTurn *turn);
 
 /* A thread that reads what others change for a long time, as one that has a rule's
  * turn (eval_turns.inc), can let go of it now and then: between the steps of its

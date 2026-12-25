@@ -79696,12 +79696,18 @@ typedef struct {
 /* What is done once a transaction is committed (eval_once_committed). */
 typedef struct {
     EvalDeed *deed;
+    CettaTurn *turn;
     void *context;
     uint64_t subject;
     Space *space;
     void *pin;
     uint64_t since;
 } PettaEvalDeed;
+
+/* What a thing outside says of SUBJECT is a name of its own (eval_outside_asked). */
+static inline SymbolId eval_outside_name(uint64_t subject) {
+    return (SymbolId)subject;
+}
 
 typedef struct {
     uint64_t registry_id;
@@ -82416,6 +82422,10 @@ static void petta_eval_step_claim_changes(PettaEvalTransaction *step,
         space_claim_change_name(&step->claim, registry_states_subject(step->named_states),
                                 registry_state_symbol(&step->registry, i));
     for (; transaction; transaction = transaction->parent) {
+        for (size_t i = 0u; i < transaction->deed_len; i++)
+            if (transaction->deeds[i].turn)
+                space_claim_change_name(&step->claim, transaction->deeds[i].context,
+                                        eval_outside_name(transaction->deeds[i].subject));
         for (size_t i = 0u; i < transaction->state_len; i++)
             if (petta_eval_transaction_state_dirty(&transaction->states[i]))
                 space_claim_change_name(&step->claim, transaction->states[i].identity,
@@ -82444,6 +82454,8 @@ static void petta_eval_step_claim_changes(PettaEvalTransaction *step,
 static bool petta_eval_step_meets_claims(const PettaEvalTransaction *step) {
     bool claimed = petta_eval_step_states(step) != 0u &&
         space_claimed(registry_states_subject(step->named_states));
+    for (size_t i = 0u; !claimed && i < step->deed_len; i++)
+        claimed = step->deeds[i].turn && space_claimed(step->deeds[i].context);
     for (size_t i = 0u; !claimed && i < step->state_len; i++)
         claimed = petta_eval_transaction_state_dirty(&step->states[i]) &&
             space_claimed(step->states[i].identity);
@@ -82470,21 +82482,53 @@ static bool petta_eval_step_waits(PettaEvalTransaction *step, bool waited) {
     return space_claim_waits(step->claim, waited);
 }
 
+/* The turn of a thing outside about which STEP has put something off, and which the
+ * operation of the thread has not and cannot have now.  NULL: it has them all. */
+static CettaTurn *petta_eval_step_turn_missing(const PettaEvalTransaction *step) {
+    for (size_t i = 0u; i < step->deed_len; i++)
+        if (step->deeds[i].turn && !cetta_turn_try(step->deeds[i].turn))
+            return step->deeds[i].turn;
+    return NULL;
+}
+
 /* The moment of STEP (petta_eval_step_hold), when it is its turn.  False where it
- * was told before that, or the evaluation stops: it begins again, and stops there. */
+ * was told before that, or the evaluation stops: it begins again, and stops there.
+ * DECIDING, unless it is NULL, gets the turns of what it changes outside: nobody waits
+ * for those while he holds the world, nor for the world while he has them. */
 static bool petta_eval_step_hold_in_turn(CettaGuardSection *section,
-                                         PettaEvalTransaction *step) {
-    for (bool waited = false;; waited = true) {
+                                         PettaEvalTransaction *step,
+                                         CettaOutsideOperation *deciding) {
+    for (bool waited = false;;) {
         petta_eval_step_hold(section, step);
         petta_eval_transaction_tell_changes(step);
-        if (!cetta_guard_section_alone(section) || !petta_eval_step_waits(step, waited))
-            return true;
-        cetta_guard_section_close(section);
-        if (!space_claim_wait(step->claim, &step->look)) {
-            atomic_store_explicit(&step->look.told, true, memory_order_release);
-            return false;
+        const bool alone = cetta_guard_section_alone(section);
+        if (alone && petta_eval_step_waits(step, waited)) {
+            cetta_guard_section_close(section);
+            if (!space_claim_wait(step->claim, &step->look)) {
+                atomic_store_explicit(&step->look.told, true, memory_order_release);
+                return false;
+            }
+            waited = true;
+            continue;
         }
+        if (!deciding || !step->deed_len)
+            return true;
+        cetta_outside_operation_open(deciding);
+        CettaTurn *missing = petta_eval_step_turn_missing(step);
+        if (!missing || !alone)
+            return true;
+        cetta_outside_operation_close(deciding);
+        cetta_guard_section_close(section);
+        CETTA_SCOPED_OUTSIDE_OPERATION(waits);
+        cetta_turn_take(missing);
     }
+}
+
+/* What STEP has put off about things outside, whose turns it has, changes now. */
+static void petta_eval_step_tell_outside(const PettaEvalTransaction *step) {
+    for (size_t i = 0u; i < step->deed_len; i++)
+        if (step->deeds[i].turn)
+            eval_outside_changed(step->deeds[i].context, step->deeds[i].subject);
 }
 
 /* LOST, which another branch came before, is to begin again: what it asked and
@@ -82526,6 +82570,8 @@ static bool petta_eval_machine_transaction_commit(
        transaction's working values were prepared branch-locally; this
        guard makes their all-or-nothing publication linearizable without
        restricting which PeTTa programs may request a transaction. */
+    __attribute__((cleanup(cetta_outside_operation_close)))
+    CettaOutsideOperation deciding = {0};
     __attribute__((cleanup(cetta_guard_section_close)))
     CettaGuardSection shared_publication = {0};
     if (!transaction->step) {
@@ -82539,10 +82585,10 @@ static bool petta_eval_machine_transaction_commit(
          * nothing has its moment where it sees that it was told nothing. */
         bool holds = petta_eval_step_writes(transaction, &outside) ||
             transaction->state_len || petta_eval_step_states(transaction) ||
-            transaction->loads || transaction->landed;
+            transaction->loads || transaction->landed || transaction->deed_len;
         if (!holds)
             petta_eval_transaction_tell_changes(transaction);
-        else if (!petta_eval_step_hold_in_turn(&shared_publication, transaction))
+        else if (!petta_eval_step_hold_in_turn(&shared_publication, transaction, &deciding))
             return false;
         if (!petta_eval_step_reads_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
@@ -82557,6 +82603,7 @@ static bool petta_eval_machine_transaction_commit(
         transaction->settled = true;
         petta_eval_step_set_named_states(transaction);
         petta_eval_step_give_names(transaction);
+        petta_eval_step_tell_outside(transaction);
     } else {
         petta_eval_transaction_tell_changes(transaction);
     }
@@ -82872,7 +82919,7 @@ static bool petta_eval_machine_transaction_stands(void *context, void *handle,
     if (ended && !transaction->settled &&
         (transaction->state_len || transaction->given_len ||
          petta_eval_step_states(transaction))) {
-        if (petta_eval_step_hold_in_turn(&now, transaction) &&
+        if (petta_eval_step_hold_in_turn(&now, transaction, NULL) &&
             !petta_eval_step_states_current(transaction))
             atomic_store_explicit(&transaction->look.told, true, memory_order_release);
     }

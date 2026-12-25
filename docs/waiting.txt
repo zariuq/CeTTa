@@ -92,7 +92,9 @@ A transaction that has to start again begins its requests once.  Their answers g
 it said when it has ended.  One that fails undoes what it wrote and where it sent answers
 on, not what it has printed or begun: a request is answered where it was asked for.
 A request of its own a transaction cancels at once and for good.  Any other is cancelled
-when the transaction is committed, and goes on if it fails.
+when the transaction is committed, and goes on if it fails.  Of two that cancel the same
+request, or send its answer on, the one that is committed first does it, and the other
+finds it as that has left it.
 
 What it has done outside cannot be undone.  So nobody else gets what it took before that,
 or sets a state that it read and set, until it has ended: take first, and act then.  Where

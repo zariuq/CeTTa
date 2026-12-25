@@ -694,10 +694,16 @@ bool eval_space_take(Space *root, Arena *arena, Space *space, Atom *pattern,
  * DEED is done when that transaction is committed and all those around it are, in the
  * order in which they were put off.  Where one of them fails or begins again it is not, and
  * is told so: STANDS is false.  SINCE: the transaction in which that has begun outside which
- * it is about, or 0; where that one fails, or one around it, DEED is done, too. */
+ * it is about, or 0; where that one fails, or one around it, DEED is done, too.  TURN,
+ * unless it is NULL, is that of the thing outside which CONTEXT is: whoever commits has it
+ * until DEED is done, and SUBJECT changes with the commit (eval_outside_changed). */
 typedef void EvalDeed(void *context, uint64_t subject, Space *space, bool stands);
-bool eval_once_committed(EvalDeed *deed, void *context, uint64_t subject, Space *space,
-                         uint64_t since) __attribute__((weak));
+bool eval_once_committed(EvalDeed *deed, CettaTurn *turn, void *context, uint64_t subject,
+                         Space *space, uint64_t since) __attribute__((weak));
+/* A step has asked CONTEXT, a thing outside whose turn the caller has, about SUBJECT, or
+ * that changes there: whoever had asked begins again, as with a name. */
+void eval_outside_asked(const void *context, uint64_t subject) __attribute__((weak));
+void eval_outside_changed(const void *context, uint64_t subject) __attribute__((weak));
 /* The transaction that the caller is in, and the outermost one around it, by number: what
  * begins later has a greater one, and what begins again keeps its own.  0: there is none. */
 uint64_t eval_transaction_number(uint64_t *outermost) __attribute__((weak));

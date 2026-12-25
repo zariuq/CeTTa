@@ -1,0 +1,6 @@
+(two-cancel (((done gone) gone) ((done gone) gone) ((done gone) gone) ((done gone) gone) ((done gone) gone)))
+(one-cancels-one-sends-on (fits fits fits))
+(another-way (skipped) goes-on)
+(outer-fails goes-on)
+(outer-stands (() gone) gone)
+(left (io:ids))

@@ -30,8 +30,8 @@
 
 typedef enum {
     CETTA_OUTSIDE_FREE = 0, /* its reply follows from its arguments, or all it
-                             * does is done by code of the program it runs, or
-                             * the step keeps to itself what it does */
+                             * does is done by code of the program it runs */
+    CETTA_OUTSIDE_KEPT,     /* the step keeps to itself what it does */
     CETTA_OUTSIDE_LOOKS,    /* it changes nothing, and may answer otherwise the
                              * next time */
     CETTA_OUTSIDE_OWN,      /* it changes at most what its handles stand for */
@@ -120,8 +120,9 @@ static inline bool cetta_outside_record_acted(const CettaOutsideRecord *record) 
     return record->acted_len != 0u;
 }
 /* Whether this try, after its last call that acted, made a call whose reply
- * names ID: (NAME ID). */
-bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id);
+ * names ID: (NAME ID); or, for EVER, it or one before it did at any time. */
+bool cetta_outside_record_made(const CettaOutsideRecord *record, const Atom *id,
+                               bool ever);
 
 /* The try is lost, and another one begins. */
 void cetta_outside_record_again(CettaOutsideRecord *record);
