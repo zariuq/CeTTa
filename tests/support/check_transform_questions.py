@@ -156,6 +156,7 @@ STORES = """(= (counted) (let $n (match &log (count $n) $n) (let $_ (remove-atom
 (= (learn $n) (let $seen (collapse (match &log (known $v) $v)) (let $_ (fill $n) (size-atom $seen))))
 (= (both) (collapse (hyperpose ((granted 7) (granted 8)))))
 (= (free-before $x) (let $free (collapse (match &log (grant $y) $y)) (let $_ (remove-atom &log (grant $x)) (size-atom $free))))
+(= (drawn) (let $free (collapse (match &log (grant $y) $y)) (let $x (car-atom $free) (let $_ (remove-atom &log (grant $x)) $x))))
 !(add-atom &log (grant 7))
 !(add-atom &log (grant 8))
 !(add-atom &s (row 3))
@@ -202,6 +203,12 @@ READ = {
     # itself, no question can still have it when the rule fires.
     "how many are free, and it takes one, twice": (
         "(, (row 3) (let $i (free-before 8)) (let $j (free-before 7))) ($i $j)", "(2 1)"),
+    "it draws one of all that are free, twice": ("(, (row 3) (let $i (drawn)) (let $j (drawn))) ($i $j)", "(7 8)"),
+    # What is left is a condition where a question only looks.
+    "it draws one, and a look at what is left": (
+        "(, (row 3) (let $i (drawn)) (let $g (granted 8))) ($i $g)", "(7 (yes))"),
+    "it draws one, a look at what is left, and another draw": (
+        "(, (row 3) (let $i (drawn)) (let $g (granted 8)) (let $j (drawn))) ($i $g $j)", ""),
     "many entries, twice": ("(, (row 3) (let $i (learn 300)) (let $j (learn 300))) ($i $j)", "(0 0)"),
 }
 # The first who writes to such a space makes it.

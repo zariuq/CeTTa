@@ -132,8 +132,10 @@ thread. These rules say which answers still fire:
     there or by setting a state that it has read, cannot also be so when
     the rule fires. The answer stands as it was given, and only what others
     had changed there before that counts. A service can read a counter,
-    advance it, and keep the number. Asking for the same once more is no
-    new condition.
+    advance it, and keep the number, and it may read the new number back.
+    Asking for the same once more is no new condition. Taking one of several
+    atoms that it has found is a draw from them all: the others may go or
+    more may come before the rule fires.
   * A question that only looked must still have the same answers. If the
     program has changed, the question is asked again. Its answers fire if
     they are the same and as many as before. Otherwise none of them does.
@@ -163,9 +165,15 @@ a question has ended itself cannot also hold in that moment, and what it
 has not ended must. So two numbers in one firing need a counter that is
 taken and put back. Whoever counts the rows of a log and adds a row gets
 one number per firing: a second question of that kind makes the log longer
-than the first has counted, and the rule does not fire. An answer that
-says which places are free, from a question that has taken one of them,
-stands although a later question takes another.
+than the first has counted, and the rule does not fire.
+
+Two questions that each look at all places that are free and take one get
+two different places, and the rule fires. Each has drawn from what was
+there, so what it saw is not a list of what is free now. A rule that also
+needs the rest as it was asks for that in a premise of its own, which only
+looks:
+
+    (, (guest $g) (let $p (take-place)) (let $free (places)))
 
 Write a check that must hold at the firing as a premise of its own. In
 (, (job $x) (let True (allowed $x)) (let $_ (note $x))) withdrawing the
