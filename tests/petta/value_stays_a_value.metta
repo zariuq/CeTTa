@@ -216,3 +216,13 @@
 !(function-that-collects (let $e (quote (add-atom &made 12)) (let $f (|-> ($v) (collapse (match &facts (k 5) $e))) ($f 1))))
 !(function-that-calls (let $e (quote (idf 3)) (let $f (|-> ($v) (case $v ((1 (idf 5)) ($o (pair (idf 6) $e))))) (superpose (($f 1) ($f 2))))))
 !(collected-in-a-function-made (collapse (match &made $x $x)))
+; Where a space is wanted, a value that is a call names none, and is not run to find one.
+!(bind! &boxed (new-space))
+!(let $x (quote (add-atom &made 13)) (add-atom &boxed (box $x)))
+(= (unboxed) (match &boxed (box $v) $v))
+(= (all-of $space) (collapse (get-atoms $space)))
+!(space-listed (catch (let $x (unboxed) (collapse (get-atoms $x)))))
+!(space-listed-from-a-call (catch (collapse (get-atoms (unboxed)))))
+!(space-listed-in-body (catch (let $x (unboxed) (all-of $x))))
+!(space-counted (catch (let $x (unboxed) (length (collapse (get-atoms $x))))))
+!(space-made-by-none (collapse (match &made 13 $x)))

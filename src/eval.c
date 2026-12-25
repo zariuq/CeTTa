@@ -29358,7 +29358,8 @@ static bool petta_collect_space_reads(
     PettaSpaceReadOccurrence direct =
         petta_classify_space_read(root, space_expression);
     if (direct.kind != PETTA_SPACE_READ_INVALID ||
-        space_expression->kind != ATOM_EXPR) {
+        space_expression->kind != ATOM_EXPR ||
+        petta_is_handed_value(space_expression)) {
         return petta_space_read_set_push(reads, direct);
     }
 
