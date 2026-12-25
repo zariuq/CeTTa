@@ -3386,10 +3386,13 @@ static struct SpaceJournal *space_journal_of(Space *s) {
     }
     j->generation = ++generations;
     j->serial = j->lost = j->generation << 32;
-    if (s->stands_for && s->stands_for->journal)
-        j->copied = s->stands_for->journal->generation;
+    /* Another reader may be giving the original its first journal now. */
+    const struct SpaceJournal *of = s->stands_for
+        ? __atomic_load_n(&s->stands_for->journal, __ATOMIC_ACQUIRE) : NULL;
+    if (of)
+        j->copied = of->generation;
     j->dependency_epoch = space_entry_dependency_stamp(s);
-    s->journal = j;
+    __atomic_store_n(&s->journal, j, __ATOMIC_RELEASE);
     return j;
 }
 
