@@ -287,6 +287,11 @@ CASES |= {
         ALIKE + FILLS, then(TWICE, "(fills &s 30)", "(one-less (r 1))"), " ".join(["(got (1 1))"] * 3)),
     "one of the rows alike goes, and many others come": (
         ALIKE + FILLS, then(TWICE, "(one-less (r 1))", "(fills &s 30)"), " ".join(["(got (1 1))"] * 3)),
+    # What has gone before a read was judged is not counted again when something else goes.
+    "two of the rows alike go, and then one of others": (
+        ALIKE + "".join(f"\n!(add-atom &s (z {n}))" for n in (1, 2, 3)) + FILLS
+        + "\n(= (goes) (if (> (length (collapse (match &s (r 1) here))) 1) (one-less (r 1)) (one-less (z $any))))",
+        then(TWICE, "(goes)"), "(got (1 1)) (got (1 1)) (got (1 1)) (got (1 2)) (got (1 3))"),
     "a row for any among others, and another comes": (
         "!(add-atom &s (r 1))\n!(add-atom &s (r $any))\n!(add-atom &s (r 2))" + FILLS,
         then("(transform &s (, (let $_ (add-atom &s (used))) (let $x (match &s (r $z) $z))) (got $x))",

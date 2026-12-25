@@ -384,8 +384,10 @@ CROWDS = {f"asked for a grant of {one}, and many rows come with each answer, fir
           for one, row, wanted in (
               ("7", "(z 0)", "1 2 3"), ("7", "(grant 8)", "1 2 3"), ("7", "(grant (7))", "1 2 3"),
               ("7", "(grant 7)", "1"), ("7", "(grant $any)", "1"),
-              ("7", "(grant 7.0)", {"petta": "1 2 3", "he": "1"}), ("7.0", "(grant 7)", {"petta": "1 2 3", "he": "1"}))}
-CROWD = "(let $_ (collapse (transform &s (, (row 3) (let $g (granted ONE)) (let $y (superpose (1 2 3))))" \
+              ("7", "(grant 7.0)", {"petta": "1 2 3", "he": "1"}), ("7.0", "(grant 7)", {"petta": "1 2 3", "he": "1"}),
+              ("True", "(grant True)", "1"), ("True", "(grant $holds)", "1"), ("(== 1 1)", "(grant True)", "1"),
+              ("(== 1 1)", "(grant $holds)", "1"), ("(== 1 2)", "(grant $holds)", "1 2 3"), ("True", '(grant "True")', "1 2 3"))}
+CROWD = "(let $_ (collapse (transform &s (, (row 3) (let $holds (== 1 1)) (let $g (granted ONE)) (let $y (superpose (1 2 3))))" \
     f" (, (got $y) ROW {' '.join(f'(z {n})' for n in range(1, 31))}) &log)) (collapse (match &log (got $y) $y)))"
 # What a table has kept of its rows says no more than which spaces it has read.
 TABLED = f"""!(import! &self (library lib_tabling))
