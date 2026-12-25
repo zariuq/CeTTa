@@ -380,6 +380,27 @@ static bool petta_handed_operands_are_values(const Atom *call) {
     return true;
 }
 
+/* CALL, which was handed over with its values, where no operation has taken it: it is what
+ * it is.  The name of a space in it, written there or held by a variable, is read. */
+static Atom *petta_handed_call_itself(Arena *a, Atom *call) {
+    const Atom *written = g_petta_handed_call.written;
+    Atom **elems = NULL;
+    for (CettaExprIndex i = 1u; i < call->expr.len; ++i) {
+        Atom *operand = call->expr.elems[i];
+        if (operand->kind != ATOM_SYMBOL || written->expr.elems[i]->kind == ATOM_EXPR)
+            continue;
+        Atom *value = eval_read_registry_words(g_registry, a, operand);
+        if (value == operand)
+            continue;
+        if (!elems) {
+            elems = arena_alloc(a, sizeof(*elems) * call->expr.len);
+            memcpy(elems, call->expr.elems, sizeof(*elems) * call->expr.len);
+        }
+        elems[i] = value;
+    }
+    return elems ? atom_expr(a, elems, call->expr.len) : call;
+}
+
 /* Whether OPERAND, an operand of the call handed over, is a value. */
 static bool petta_is_handed_value(const Atom *operand) {
     const Atom *call = g_petta_handed_call.call;
@@ -59656,7 +59677,7 @@ query_done:
             return true;
         }
         /* No operation has taken the call as it is written.  Its operands are computed by the
-         * machine, which tells a value from a call; a call over values is what it is. */
+         * machine, which tells a value from a call (petta_handed_call_itself). */
         bool handed_over = petta_call_is_handed_over(atom) &&
             atom->expr.elems[0]->kind == ATOM_SYMBOL;
         if (handed_over && !petta_handed_operands_are_values(atom)) {
@@ -59666,7 +59687,7 @@ query_done:
         }
         Atom *dispatch_continuation_atoms[2] = {atom, etype};
         if (handed_over) {
-            rb_set_add(&tuples, atom, &empty_ctx);
+            rb_set_add(&tuples, petta_handed_call_itself(a, atom), &empty_ctx);
         } else if (head_ready && eval_current_language_id() == CETTA_LANGUAGE_PRIME) {
             __attribute__((cleanup(eval_gc_external_owner_guard_leave)))
             EvalGcExternalOwnerGuard borrowed_heads = {0};
