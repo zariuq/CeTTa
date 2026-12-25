@@ -7387,29 +7387,76 @@ done:
     return out;
 }
 
+/* An atom of which some of the parts are copied already. */
 typedef struct {
     AtomId id;
+    bool name_key, rename_epoch_vars;
+    CettaExprLen next, count;
     Atom **target;
     Atom **children;
-    bool rename_epoch_vars;
-    bool finish;
 } TermUniverseCopyFrame;
 
-static bool term_universe_copy_frame_push(TermUniverseCopyFrame **frames,
-                                          size_t *len, size_t *cap,
+/* The first of them lie where they are used: most atoms ask for no memory to be
+ * copied. */
+typedef struct {
+    TermUniverseCopyFrame *items;
+    size_t len, cap;
+    TermUniverseCopyFrame first[8];
+} TermUniverseCopyFrames;
+
+static bool term_universe_copy_frame_push(TermUniverseCopyFrames *frames,
                                           TermUniverseCopyFrame frame) {
-    if (*len == *cap) {
-        size_t next = *cap ? *cap * 2u : 64u;
-        if (next < *cap || next > SIZE_MAX / sizeof(**frames))
+    if (frames->len == frames->cap) {
+        const bool first = frames->items == frames->first;
+        size_t next = first ? 64u : frames->cap * 2u;
+        if (next < frames->cap || next > SIZE_MAX / sizeof(frame))
             return false;
-        *frames = cetta_realloc(*frames, next * sizeof(**frames));
-        *cap = next;
+        TermUniverseCopyFrame *grown =
+            cetta_realloc(first ? NULL : frames->items, next * sizeof(frame));
+        if (!grown)
+            return false;
+        if (first)
+            memcpy(grown, frames->first, sizeof(frames->first));
+        frames->items = grown;
+        frames->cap = next;
     }
-    (*frames)[(*len)++] = frame;
+    frames->items[frames->len++] = frame;
     return true;
 }
 
-/* Postorder copying uses a heap work stack, so a deep closed proof article
+/* The atom ID goes to TARGET: at once where it has no parts, else when the frame that
+ * is put on FRAMES has them all. */
+static inline bool term_universe_copy_atom_begin(
+    const TermUniverse *universe, Arena *dst, AtomId id, CettaFrameIdentity epoch,
+    bool rename_epoch_vars, TermUniverseCopyMemo *memo, TermUniverseCopyFrames *frames,
+    Atom **target) {
+    if (id == CETTA_ATOM_ID_NONE)
+        return false;
+    const CettaTermHdr *hdr = tu_hdr(universe, id);
+    bool name_key = hdr && hdr->tag == ATOM_VAR &&
+        hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY;
+    CettaExprLen count = name_key ? (memo->read_symbol ? 0u : 1u) :
+        (hdr && hdr->tag == ATOM_EXPR ? tu_arity(universe, id) : 0u);
+    if (!count) {
+        *target = term_universe_copy_atom_finish(universe, dst, id, epoch,
+            rename_epoch_vars, memo, NULL);
+        return *target != NULL;
+    }
+    Atom *cached = term_universe_copy_memo_lookup(memo, id);
+    if (cached) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_MEMO_HIT);
+        *target = cached;
+        return true;
+    }
+    if (!cetta_expr_len_mul_fits_size(count, sizeof(Atom *)))
+        return false;
+    Atom **children = arena_alloc(dst, (size_t)count * sizeof(Atom *));
+    return children && term_universe_copy_frame_push(frames, (TermUniverseCopyFrame){
+        .id = id, .name_key = name_key, .rename_epoch_vars = rename_epoch_vars,
+        .count = count, .target = target, .children = children});
+}
+
+/* Postorder copying has a work stack of its own, so a deep closed proof article
  * does not consume the C call stack. The existing memo still preserves DAG
  * sharing, and structural variable name keys remain outside epoch renaming. */
 static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
@@ -7419,56 +7466,32 @@ static Atom *term_universe_copy_atom_impl(const TermUniverse *universe,
                                           TermUniverseCopyMemo *memo) {
     if (!universe || !dst || id == CETTA_ATOM_ID_NONE)
         return NULL;
-    TermUniverseCopyFrame *frames = NULL;
-    size_t len = 0, cap = 0;
+    TermUniverseCopyFrames frames;
+    frames.items = frames.first;
+    frames.len = 0u;
+    frames.cap = sizeof(frames.first) / sizeof(frames.first[0]);
     Atom *out = NULL;
-    if (!term_universe_copy_frame_push(&frames, &len, &cap,
-            (TermUniverseCopyFrame){id, &out, NULL, rename_epoch_vars, false}))
-        return NULL;
-    while (len) {
-        TermUniverseCopyFrame frame = frames[--len];
-        if (frame.id == CETTA_ATOM_ID_NONE)
-            goto failed;
-        Atom *cached = term_universe_copy_memo_lookup(memo, frame.id);
-        if (cached) {
-            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_COPY_MEMO_HIT);
-            *frame.target = cached;
+    bool copied = term_universe_copy_atom_begin(universe, dst, id, epoch,
+        rename_epoch_vars, memo, &frames, &out);
+    while (copied && frames.len) {
+        TermUniverseCopyFrame *frame = &frames.items[frames.len - 1u];
+        if (frame->next < frame->count) {
+            const CettaExprLen at = frame->next++;
+            copied = term_universe_copy_atom_begin(universe, dst,
+                frame->name_key ? tu_var_name_key_id(universe, frame->id)
+                                : tu_child(universe, frame->id, at),
+                epoch, !frame->name_key && frame->rename_epoch_vars, memo, &frames,
+                &frame->children[at]);
             continue;
         }
-        const CettaTermHdr *hdr = tu_hdr(universe, frame.id);
-        bool name_key = hdr && hdr->tag == ATOM_VAR &&
-            hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY;
-        CettaExprLen count = name_key ? (memo->read_symbol ? 0u : 1u) :
-            (hdr && hdr->tag == ATOM_EXPR ? tu_arity(universe, frame.id) : 0u);
-        if (!frame.finish && count) {
-            if (!cetta_expr_len_mul_fits_size(count, sizeof(Atom *)))
-                goto failed;
-            frame.children = arena_alloc(dst, (size_t)count * sizeof(Atom *));
-            if (!frame.children)
-                goto failed;
-            frame.finish = true;
-            if (!term_universe_copy_frame_push(&frames, &len, &cap, frame))
-                goto failed;
-            for (CettaExprLen i = count; i > 0u; --i) {
-                AtomId child = name_key ? tu_var_name_key_id(universe, frame.id) :
-                    tu_child(universe, frame.id, i - 1u);
-                if (!term_universe_copy_frame_push(&frames, &len, &cap,
-                        (TermUniverseCopyFrame){child, &frame.children[i - 1u], NULL,
-                            !name_key && frame.rename_epoch_vars, false}))
-                    goto failed;
-            }
-            continue;
-        }
-        *frame.target = term_universe_copy_atom_finish(universe, dst, frame.id,
-            epoch, frame.rename_epoch_vars, memo, frame.children);
-        if (!*frame.target)
-            goto failed;
+        *frame->target = term_universe_copy_atom_finish(universe, dst, frame->id,
+            epoch, frame->rename_epoch_vars, memo, frame->children);
+        copied = *frame->target != NULL;
+        --frames.len;
     }
-    free(frames);
-    return out;
-failed:
-    free(frames);
-    return NULL;
+    if (frames.items != frames.first)
+        free(frames.items);
+    return copied ? out : NULL;
 }
 
 static Atom *term_universe_copy_atom_locked(const TermUniverse *universe,

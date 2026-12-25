@@ -11459,6 +11459,9 @@ static CettaLanguageId active_language_id(void) {
 CettaLanguageId eval_current_language_id(void) {
     return active_language_id();
 }
+/* From here on the language is read in place: the exported function is weak, so a
+ * compiler has to call it. */
+#define eval_current_language_id() active_language_id()
 
 CettaLanguageId eval_set_active_language_id(CettaLanguageId next) {
     CettaLanguageId prev = g_active_language_id;
@@ -37360,12 +37363,12 @@ static bool prime_need_known_non_function(Space *s, Arena *a, Atom *value) {
     return informative && !inconclusive;
 }
 
-static bool prime_need_form_is(const Atom *atom, SymbolId head,
-                               CettaExprLen nargs) {
-    return atom && atom->kind == ATOM_EXPR &&
+static inline __attribute__((always_inline)) bool prime_need_form_is(
+        const Atom *atom, SymbolId head, CettaExprLen nargs) {
+    return eval_current_language_id() == CETTA_LANGUAGE_PRIME &&
+           atom && atom->kind == ATOM_EXPR &&
            atom->expr.len == nargs + 1u &&
-           atom_is_symbol_id(atom->expr.elems[0], head) &&
-           eval_current_language_id() == CETTA_LANGUAGE_PRIME;
+           atom_is_symbol_id(atom->expr.elems[0], head);
 }
 
 static bool prime_need_interaction_arity(SymbolId head,CettaExprLen nargs) {

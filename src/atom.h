@@ -1698,10 +1698,11 @@ uint32_t atom_symbol_length(const Atom *atom);
 uint64_t atom_symbol_spelling_hash(const Atom *atom);
 /* Current lookup does not mutate an atom or insert a missing spelling. */
 SymbolId atom_symbol_lookup_spelling_id(const Atom *atom);
-static inline SymbolId atom_symbol_current_id(const Atom *atom) {
+static inline __attribute__((always_inline)) SymbolId atom_symbol_current_id(
+        const Atom *atom) {
     if (!atom) return SYMBOL_ID_NONE;
 #if CETTA_MANAGED_SYMBOLS
-    if (atom->kind == ATOM_SYMBOL && atom->symbol_number == SYMBOL_ID_NONE &&
+    if (atom->symbol_number == SYMBOL_ID_NONE && atom->kind == ATOM_SYMBOL &&
         atom->spelling)
         return atom_symbol_lookup_spelling_id(atom);
 #endif
@@ -2290,9 +2291,20 @@ bool atom_is_number(const Atom *atom);
 bool atom_is_empty_or_error(Atom *a);
 bool atom_is_var(Atom *a);
 bool atom_is_expr(Atom *a);
-bool atom_is_symbol_id(Atom *a, SymbolId id);
+/* Every step of an evaluation asks these two. */
+static inline bool atom_is_symbol_id(const Atom *a, SymbolId id) {
+    if (!a || a->kind != ATOM_SYMBOL) return false;
+    return a->symbol_number != SYMBOL_ID_NONE
+        ? a->symbol_number == id
+        : atom_symbol_current_id(a) == id &&
+          (id != SYMBOL_ID_NONE || !atom_symbol_is_spelled(a));
+}
 const char *atom_name_cstr(Atom *a);
-SymbolId atom_head_symbol_id(const Atom *a);
+static inline SymbolId atom_head_symbol_id(const Atom *a) {
+    if (a && a->kind == ATOM_EXPR)
+        a = a->expr.len > 0 ? a->expr.elems[0] : NULL;
+    return a && a->kind == ATOM_SYMBOL ? atom_symbol_current_id(a) : SYMBOL_ID_NONE;
+}
 static inline bool atom_has_identity_grounded(const Atom *atom) {
     return atom &&
            (atom->flags & ATOM_FLAG_HAS_IDENTITY_GROUNDED) != 0u;

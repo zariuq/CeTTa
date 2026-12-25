@@ -361,7 +361,11 @@ static EvalTurnGiven eval_turns(Space *space, Registry *registry, Arena *keep,
                                 void *context) {
     CettaLibraryContext *program = g_library_context;
     TermUniverse *universe = program ? cetta_library_context_universe(program) : NULL;
-    if (!universe || !space || program->session.speculative ||
+    /* Between most forms no rule is ready, and nothing outside has an answer to give. */
+    if (!universe || (!waiting_rules_ready(universe) &&
+                      !cetta_io_addressed(eval_outside_requests())))
+        return EVAL_TURN_NONE;
+    if (!space || program->session.speculative ||
         cetta_shared_transition_scope_active() || cetta_guard_any_held() ||
         petta_eval_active_transaction())
         return EVAL_TURN_NONE;

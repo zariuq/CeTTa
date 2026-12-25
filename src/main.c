@@ -482,7 +482,7 @@ static void prime_need_trace_answer(
 #endif
 
 static void prime_need_trace_printer_free(PrimeNeedTracePrinter *trace) {
-    if (!trace)
+    if (!trace || !trace->out)
         return;
     free(trace->events);
     free(trace->state_events);
