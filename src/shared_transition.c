@@ -892,12 +892,27 @@ void cetta_leaf_section_leave(CettaLeafSection *section) {
     mutex_unlock(&section->lock->word);
 }
 
+static _Thread_local CettaOutsideOperation *g_operation;
+
+#ifdef CETTA_GUARD_CHECKS
+static bool outside_turn_held(void) {
+    for (const CettaOutsideOperation *op = g_operation; op; op = op->enclosing)
+        if (op->turn_count && !op->waiting)
+            return true;
+    return false;
+}
+#endif
+
 void cetta_world_section_enter(CettaGuardSection *section) {
     if (!section->held)
         cetta_guard_section_begin(section);
     if (section->world)
         return;
     if (g_world_depth == 0u) {
+#ifdef CETTA_GUARD_CHECKS
+        if (outside_turn_held())
+            guard_fatal("world channel taken under an operation's turn", 1u, 0u);
+#endif
         /* The world channel precedes every space guard. */
         if (g_held_len != 0u || g_leaf_ranks != 0u) {
 #if CETTA_GUARD_CHECKED
@@ -942,8 +957,6 @@ void cetta_shared_transition_resume(unsigned depth) {
 }
 
 /* ── Operations outside the program ─────────────────────────────────────── */
-
-static _Thread_local CettaOutsideOperation *g_operation;
 
 /* The calling thread, as the holder of a turn. */
 static const void *turn_self(void) {

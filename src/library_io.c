@@ -4564,11 +4564,14 @@ static Atom *io_submit(CettaIoRuntime *runtime, Space *self, Arena *arena,
     if (nargs != 1u && nargs != 2u)
         return io_error(arena, head, args, nargs,
                         "expected: (io:submit request) or (io:submit request space)");
-    if (!runtime || !runtime->next_id || runtime->next_id > (uint64_t)INT64_MAX)
+    if (!runtime)
         return io_error(arena, head, args, nargs, "I/O runtime or request identity is unavailable");
     Space *to = nargs == 2u ? io_space_arg(runtime, self, arena, args[1]) : NULL;
     if (nargs == 2u && !to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
+    cetta_io_turn_take(runtime);
+    if (!runtime->next_id || runtime->next_id > (uint64_t)INT64_MAX)
+        return io_error(arena, head, args, nargs, "I/O runtime or request identity is unavailable");
     CettaIoRefusal why = {0};
     CettaIoRequest *request = io_begin(runtime, args[0], to != NULL, &why);
     if (!request && to && why.refused && (request = calloc(1, sizeof(*request)))) {
@@ -5230,6 +5233,7 @@ static Atom *io_cancel(CettaIoRuntime *runtime, Space *self, Arena *arena,
     Space *to = nargs == 2u ? io_space_arg(runtime, self, arena, args[1]) : NULL;
     if (nargs == 2u && !to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
+    cetta_io_turn_take(runtime);
     CettaIoRequest *request = io_request_to(runtime, (uint64_t)signed_id, to);
     uint64_t here;
     if (request && io_request_since(request, &here) < here)
@@ -5253,21 +5257,25 @@ static Atom *io_retract(CettaIoRuntime *runtime, Space *self, Arena *arena,
     Space *to = nargs == 2u ? io_space_arg(runtime, self, arena, args[1]) : NULL;
     if (nargs == 2u && !to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
-    CettaIoRequest *request = io_request_to(runtime, (uint64_t)id, to);
-    if (request) {
-        uint64_t here, since = io_request_since(request, &here);
-        if (!eval_once_committed ||
-            !eval_once_committed(io_end_now, io_turn(runtime), runtime, request->id, NULL,
-                                 since)) {
-            io_request_drop(runtime, request);
+    {
+        CETTA_SCOPED_OUTSIDE_OPERATION(retracting);
+        cetta_io_turn_take(runtime);
+        CettaIoRequest *request = io_request_to(runtime, (uint64_t)id, to);
+        if (request) {
+            uint64_t here, since = io_request_since(request, &here);
+            if (!eval_once_committed ||
+                !eval_once_committed(io_end_now, io_turn(runtime), runtime, request->id, NULL,
+                                     since)) {
+                io_request_drop(runtime, request);
+                return atom_unit(arena);
+            }
+            if (request->ready) {
+                io_ready_remove(runtime, request);
+                request->ready = true;
+            }
+            request->ending++;
             return atom_unit(arena);
         }
-        if (request->ready) {
-            io_ready_remove(runtime, request);
-            request->ready = true;
-        }
-        request->ending++;
-        return atom_unit(arena);
     }
     if (!to)
         return io_error(arena, head, args, nargs,
@@ -5289,6 +5297,7 @@ static Atom *io_forward(CettaIoRuntime *runtime, Space *self, Arena *arena,
     Space *to = io_space_arg(runtime, self, arena, args[1]);
     if (!to)
         return io_error(arena, head, args, nargs, "expected a space that can be written");
+    cetta_io_turn_take(runtime);
     CettaIoRequest *request = io_request_to(runtime, (uint64_t)id, NULL);
     if (!request)
         return io_unknown(arena, id);

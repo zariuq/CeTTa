@@ -16815,8 +16815,17 @@ static void library_turns_take(CettaLibraryContext *ctx, Atom *head,
     const char *name = head && head->kind == ATOM_SYMBOL ? atom_name_cstr(head) : NULL;
     if (name && strncmp(name, "__cetta_lib_", 12u) == 0) {
         name += 12;
-        if (strncmp(name, "io_", 3u) == 0 && ctx)
+        if (strncmp(name, "io_", 3u) == 0 && ctx) {
+            /* Space-taking I/O calls resolve their space before taking the request
+             * table's turn, so naming a space cannot wait for the world under it. */
+            if (strcmp(name, "io_submit") == 0 ||
+                strcmp(name, "io_address") == 0 ||
+                strcmp(name, "io_cancel") == 0 ||
+                strcmp(name, "io_retract") == 0 ||
+                strcmp(name, "io_forward") == 0)
+                return;
             cetta_io_turn_take(ctx->io_runtime);
+        }
         else if (strcmp(name, "system_read_line") == 0)
             cetta_turn_take(&g_stdin_lines.turn);
         else if (strncmp(name, "mork_", 5u) == 0 || strncmp(name, "mm2_", 4u) == 0)
