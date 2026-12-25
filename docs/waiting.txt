@@ -97,10 +97,11 @@ request, or send its answer on, the one that is committed first does it, and the
 finds it as that has left it.
 
 What it has done outside cannot be undone.  So nobody else gets what it took before that,
-or sets a state that it read and set, until it has ended: take first, and act then.  Where
-two have acted and only afterwards take the same atom, neither can have come first, and
-one of them ends with the error OutsideEffectRemains, which says what it had done.  The
-questions of a rule that is having its turn are a transaction in this respect.
+or sets a state that it read and set, until it has ended: take first, and act then.  A rule
+that wants it rests meanwhile, and looks again when it has ended; whoever asks for it at
+once waits.  Where two have acted and only afterwards take the same atom, neither can have
+come first, and one of them ends with the error OutsideEffectRemains, which says what it had
+done.  The questions of a rule that is having its turn are a transaction in this respect.
 
 Processes
 ---------
@@ -219,9 +220,9 @@ can wait for that up to 20 milliseconds, at most twice a second.
 
 While a rule's question is answered, the others at its space wait, so long work belongs
 after the firing: take first, and work then.  In PeTTa a rule whose question waits for
-something outside, a request or a process, steps aside meanwhile.  A question is asked
-again each time its rule looks, so what is to happen once, printing too, belongs after
-the firing.
+something outside, a request or a process, or for what a transaction keeps, steps aside
+meanwhile.  A question is asked again each time its rule looks, so what is to happen once,
+printing too, belongs after the firing.
 
 A rule that has looked and not fired rests while everything that kept it from firing is
 still so.  What others change is news wherever the rule has read it.  What its own

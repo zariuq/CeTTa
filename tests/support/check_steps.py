@@ -314,11 +314,160 @@ TRIES = WORKERS + """
 (= (tries $n) (let $_ (fs:append-text NOTES (atom_concat $n "\\n")) (if (== $n 2) ok no)))
 """
 REMAINS = r"\(Error .*OutsideEffectRemains.*\)"
+# One that has the job 1 and has acted STAYS until CHANGED is there, or for a second or two: the
+# others give the sign while that job is kept.
+STAYS = """!(import! &self (library fs))
+!(import! &self (library io))
+!(import! &self waiting)
+!(add-atom &jobs (job 1))
+!(add-atom &marks (mark 0))
+(= (until $sign $left)
+   (if (== $left 0) never
+       (if (fs:exists $sign) seen (progn (io:sleep 5) (until $sign (- $left 1))))))
+(= (stays)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 1)) 1))) ($_ (fs:append-text READ "x")) ($sign (until CHANGED 200)))
+       (stayed $n $sign))))
+(= (gets) (case (once (transform &jobs (take (job $n)) $n)) (($n $n) (Empty none))))
+(= (tells $what)
+   (let* (($_ (until READ 4000)) ($_ (io:sleep 100)) ($_ (add-atom &jobs $what)) ($_ (io:sleep 50))
+          ($_ (fs:append-text CHANGED "x")))
+     told))
+"""
 KEPT = r"^\(\(read 2\) \(kept 1\) \(found none seen\)\)$"
 QUESTIONS = """(let $late (collapse (match &late (is $x) $x)))
      (let $_ (fs:append-text NOTES (atom_concat $n "\\n"))) (let $_ (add-atom &s (tok 7)))"""
+# And two queues, where one that STAYS has the first job of the one.
+ORDERED = """!(bind! &one (new-space queue))
+!(bind! &two (new-space queue))
+!(progn (add-atom &one (job 3)) (add-atom &one (job 4)) (add-atom &two (job 5)))
+!(progn (add-atom &desks (at &one)) (add-atom &desks (at &two)))
+(= (stays-first)
+   (transaction
+     (let* (($n (once (transform &one (take (job $x)) $x))) ($_ (fs:append-text READ "x")) ($sign (until CHANGED 200)))
+       (stayed $n $sign))))
+"""
 # All branches of these run at once.
 AT_ONCE = {
+    # A search that has waited for it does not go before the one who keeps it, whatever has
+    # come, and is answered when it is known.
+    "the second alternative wants what another keeps, and the first can happen": (STAYS + """
+(= (looks)
+   (let* (($_ (until READ 4000))
+          ($r (else (choose (transform &jobs (take sign) signed) (transform &jobs (take (job $n)) (got $n))) nothing)))
+     (looked $r)))
+!(collapse (hyperpose ((catch (stays)) (looks) (tells sign))))""",
+        r"^\(\(stayed 1 seen\) \(looked signed\) told\)$", []),
+    "another job comes while it waits for what another keeps": (STAYS + """
+(= (takes) (let* (($_ (until READ 4000)) ($n (gets))) (took $n)))
+!(collapse (hyperpose ((catch (stays)) (takes) (tells (job 2)))))""",
+        r"^\(\(stayed 1 seen\) \(took 2\) told\)$", []),
+    # The question is told of the mark and asks on.  So neither ends before the other, and the
+    # one that comes last goes on.
+    "a question asks for ever for what another keeps, who wants what it keeps": (STAYS + """
+!(add-atom &jobs (job 2))
+!(add-atom &marks (cap 1))
+(= (asks-on) (case (once (transform &jobs (take (job 1)) 1)) (($n $n) (Empty (asks-on)))))
+(= (inside)
+   (let* (($n (once (transform &jobs (take (job 2)) 2))) ($all (collapse (match &marks (mark $m) $m)))
+          ($_ (fs:append-text NOTES "x")) ($_ (until READ 4000)) ($_ (io:sleep 100)))
+     (asks-on)))
+(= (asks) (once (transform &marks (, (read (cap 1)) (let $n (inside))) (asked $n))))
+(= (wants)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 1)) 1))) ($_ (fs:append-text READ "x")) ($_ (io:sleep 300))
+            ($m (case (once (transform &jobs (take (job 2)) 2)) (($m $m) (Empty none)))))
+       (has $n $m))))
+(= (marks) (let* (($_ (until READ 4000)) ($_ (io:sleep 50)) ($_ (add-atom &marks (mark 1)))) marked))
+!(collapse (hyperpose ((asks) (wants) (marks))))""", r"^\(\(has 1 2\) marked\)$", ["x"]),
+    # It looks again once one of them has ended, whichever it found first, and also where that
+    # one ends while it still looks: the question about the third takes longer.
+    **{f"a rule wants what two others keep, and the {which} ends": (STAYS + f"""
+!(add-atom &there (job 2))
+!(add-atom &third (job 3))
+!(progn {" ".join(f"(add-atom &desks (at {space}))" for space in spaces)})
+(= (slowly $n) (if (== $n 3) (progn (fs:append-text NOTES "slowly\\n") (io:sleep 250) no) ok))
+(= (fails)
+   (transaction
+     (let* (($_ (once (transform &there (take (job 2)) 2))) ($_ (fs:append-text NOTES "acted\\n")) ($_ (io:sleep 400)))
+       (empty))))
+!(await (transform &desks (, (read (at $s)) (take $s (job $n)) (read open) (let ok (slowly $n)))
+                          (progn (println! (did $n)) (fs:append-text CHANGED "x"))))
+!(await (transform &go (take one) (println! (catch (stays)))))
+!(await (transform &go (take two) (let $r (collapse (fails)) (println! (failed $r)))))
+!(await (transform &go (take news) (let* (($_ (until READ 4000)) ($_ (until NOTES 4000)) ($_ (add-atom &desks open))) ())))
+!(progn (add-atom &go one) (add-atom &go two) (add-atom &go news))
+!(collapse (get-atoms &there))""",
+        r"(?s)\A(?=.*^\(failed \(\)\)$).*^\(did 2\)\n.*^\(stayed 1 seen\)\n.*^\(\)$", wanted)
+       for which, spaces, wanted in (("first it finds", ("&there", "&jobs"), ["acted"]),
+                                     ("second it finds", ("&jobs", "&there"), ["acted"]),
+                                     ("second it has found", ("&jobs", "&there", "&third"), ["acted", "slowly"]))},
+    # Only that queue stands still, and only for the atoms it gives.
+    "a rule wants what is first in one of two queues, and another keeps it": (STAYS + ORDERED + """
+!(await (transform &desks (, (read (at $s)) (take $s (job $n)) (read open)) (progn (println! (did $n)) (fs:append-text CHANGED "x"))))
+!(await (transform &go (take keeper) (println! (catch (stays-first)))))
+!(await (transform &go (take news) (let* (($_ (until READ 4000)) ($_ (add-atom &desks open))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &one))""", r"(?s)^\(did 5\)\n.*^\(stayed 3 seen\)\n.*^\(\(job 4\)\)$", []),
+    "a rule reads the queue whose first another keeps, and wants what is first in one of two": (STAYS + ORDERED + """
+!(await (transform &desks (, (read &one (job $k)) (read (at $s)) (take $s (job $n)) (read open)) (progn (println! (did $k $n)) (fs:append-text CHANGED "x"))))
+!(await (transform &go (take keeper) (println! (catch (stays-first)))))
+!(await (transform &go (take news) (let* (($_ (until READ 4000)) ($_ (add-atom &desks open))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &one))""", r"(?s)^\(did 3 5\)\n.*^\(stayed 3 seen\)\n.*^\(\(job 4\)\)$", []),
+    "a rule wants a job that another keeps, and what is first in a queue": (STAYS + ORDERED + """
+!(add-atom &jobs (job 2))
+!(await (transform &jobs (, (take (job $n)) (take &one (job $k)) (read open)) (progn (println! (did $n $k)) (fs:append-text CHANGED "x"))))
+!(await (transform &go (take keeper) (println! (catch (stays)))))
+!(await (transform &go (take news) (let* (($_ (until READ 4000)) ($_ (add-atom &jobs open))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &one))""", r"(?s)^\(did 2 3\)\n.*^\(stayed 1 seen\)\n.*^\(\(job 4\)\)$", []),
+    # One who has only read the queue stands in the line before the one who keeps its first.
+    "a search wants what is first in a queue, which one has read and another keeps": (STAYS + ORDERED + """
+(= (reads) (transaction (let* (($all (collapse (match &one (job $x) $x))) ($_ (fs:append-text NOTES "read\\n")) ($_ (io:sleep 600))) (saw $all))))
+(= (takes) (let* (($_ (until READ 4000)) ($n (once (transform &one (take (job $x)) $x)))) (took $n)))
+!(collapse (hyperpose ((catch (reads)) (let $_ (until NOTES 4000) (catch (stays-first))) (takes))))""",
+        rf"^\((?:\(saw \(3 4\)\)|{REMAINS}) \(stayed 3 never\) \(took 4\)\)$", ["read"]),
+    # What it does itself is no news to it: its question is asked once before the job goes, and
+    # once more since it has gone.
+    "a rule wants what another keeps, and has asked in vain about another job": (STAYS + """
+!(add-atom &jobs (job 3))
+(= (asks $n) (if (== $n 3) (progn (fs:append-text NOTES "asked\\n") no) ok))
+!(await (transform &jobs (, (take (job $n)) (read open) (let ok (asks $n))) (println! (did $n))))
+!(await (transform &go (take keeper) (println! (catch (stays)))))
+!(await (transform &go (take news)
+   (let* (($_ (until READ 4000)) ($_ (add-atom &jobs open)) ($_ (until NOTES 4000)) ($_ (io:sleep 200))
+          ($_ (fs:append-text CHANGED "x"))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &jobs))""", r"(?s)^\(stayed 1 seen\)\n.*^\(\(job 3\) open\)$", ["asked", "asked"]),
+    # The other's turn is over soon, and that is said to nobody but those who wait for it.
+    **{f"{what} finds one job kept, and somebody whose turn it is for the other": (STAYS + """
+!(add-atom &jobs (job 2))
+(= (fails)
+   (let $_ (until READ 4000)
+     (transaction
+       (let* (($_ (once (transform &jobs (take (job 2)) 2))) ($all (collapse (match &marks (mark $m) $m))) ($_ (io:sleep 200)))
+         (empty)))))
+(= (marks) (let* (($_ (until READ 4000)) ($_ (io:sleep 100)) ($_ (add-atom &marks (mark 1))) ($_ (io:sleep 200))) marked))
+""" + rest, answer, [])
+       for what, rest, answer in (
+           ("a search", """(= (takes) (let* (($_ (marks)) ($n (gets)) ($_ (fs:append-text CHANGED "x"))) (took $n)))
+!(collapse (hyperpose ((catch (stays)) (collapse (fails)) (takes))))""", r"^\(\(stayed 1 seen\) \(\) \(took 2\)\)$"),
+           ("a rule", """!(await (transform &jobs (, (take (job $n)) (read open)) (progn (println! (did $n)) (fs:append-text CHANGED "x"))))
+!(await (transform &go (take keeper) (println! (catch (stays)))))
+!(await (transform &go (take other) (let $r (collapse (fails)) (println! (failed $r)))))
+!(await (transform &go (take news) (let* (($_ (marks)) ($_ (add-atom &jobs open))) ())))
+!(progn (add-atom &go keeper) (add-atom &go other) (add-atom &go news))
+!(collapse (get-atoms &jobs))""", r"(?s)\A(?=.*^\(failed \(\)\)$).*^\(did 2\)\n.*^\(stayed 1 seen\)\n.*^\(open\)$"))},
+    # Its question waits, and its thread with it.  The others at its space have their turns.
+    "a rule asks for what another keeps, and one beside it wants something else": (STAYS + """
+!(await (transform &go (, (take ask) (let $n (gets))) (println! (asked $n))))
+!(await (transform &go (take sign) (fs:append-text CHANGED "x")))
+!(await (transform &go (take keeper) (println! (catch (stays)))))
+!(await (transform &go (take news)
+   (let* (($_ (until READ 4000)) ($_ (add-atom &go ask)) ($_ (io:sleep 100)) ($_ (add-atom &go sign))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &jobs))""", r"(?s)\A(?=.*^\(stayed 1 seen\)$).*^\(asked none\)\n.*^\(\)$", []),
     "what waits for its next try is kept": (KEEPS.replace("KEEPS", """(transaction
      (let* (($n (work)) ($late (collapse (match &late (is $x) $x)))
             ($_ (fs:append-text NOTES (atom_concat $n "\\n"))) ($_ (add-atom &s (tok 7))) ($_ (io:sleep 100)))
@@ -352,6 +501,49 @@ AT_ONCE = {
 }
 # Whole programs, and what they print.
 PROGRAMS = {
+    # A rule does not stay for what another keeps, and the others at its space have their turns.
+    "a rule wants what another keeps, and one beside it something else": (STAYS + """
+!(await (transform &jobs (, (take (job $n)) (read open)) (println! (did $n))))
+!(await (transform &jobs (take sign) (fs:append-text CHANGED "x")))
+!(await (transform &go (take keeper) (println! (catch (stays)))))
+!(await (transform &go (take news)
+   (let* (($_ (until READ 4000)) ($_ (add-atom &jobs open)) ($_ (io:sleep 100)) ($_ (add-atom &jobs sign))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &jobs))""", r"(?s)^\(stayed 1 seen\)\n.*^\(open\)$", []),
+    # It waits for the end of the other's turn, who then acts and keeps the job.
+    "a rule wants what another comes to keep, and one beside it something else": (STAYS + """
+(= (keeps)
+   (transaction
+     (let* (($n (once (transform &jobs (take (job 1)) 1))) ($all (collapse (match &marks (mark $m) $m))) ($_ (io:sleep 200))
+            ($_ (fs:append-text READ "x")) ($sign (until CHANGED 200)))
+       (stayed $n $sign))))
+!(await (transform &jobs (, (take (job $n)) (read open)) (println! (did $n))))
+!(await (transform &jobs (take sign) (fs:append-text CHANGED "x")))
+!(await (transform &go (take keeper) (println! (catch (keeps)))))
+!(await (transform &go (take news)
+   (let* (($_ (io:sleep 100)) ($_ (add-atom &marks (mark 1))) ($_ (io:sleep 150)) ($_ (add-atom &jobs open))
+          ($_ (add-atom &jobs sign))) ())))
+!(progn (add-atom &go keeper) (add-atom &go news))
+!(collapse (get-atoms &jobs))""", r"(?s)^\(stayed 1 seen\)\n.*^\(open\)$", []),
+    "an await wants what another keeps": (STAYS + """
+(= (leaves)
+   (let* (($_ (until READ 4000)) ($_ (await (transform &jobs (take (job $n)) (println! (did $n)))))
+          ($_ (fs:append-text CHANGED "x")))
+     left))
+!(collapse (hyperpose ((catch (stays)) (leaves))))
+!(add-atom &jobs (job 2))""", r"(?s)\A\(did 2\)\n.*^\(\(stayed 1 seen\) left\)$", []),
+    # Who holds the world, as a file that is loaded does, never waits.  So this one goes on, and
+    # the other can come to nothing.
+    "a file takes what another keeps": (STAYS + """
+(= (loads)
+   (let* (($_ (until READ 4000)) ($_ (import! &self parts/takes)) ($_ (fs:append-text CHANGED "x"))) loaded))
+!(collapse (hyperpose ((catch (stays)) (loads))))""".replace("parts", str(PARTS)),
+        rf"^\((?:\(stayed 1 seen\)|{REMAINS}) loaded\)$", []),
+    "a file leaves a rule for what another keeps": (STAYS + """
+(= (leaves)
+   (let* (($_ (until READ 4000)) ($_ (import! &self parts/wants)) ($_ (fs:append-text CHANGED "x"))) left))
+!(collapse (hyperpose ((catch (stays)) (leaves))))
+!(add-atom &jobs (job 2))""".replace("parts", str(PARTS)), r"(?s)\A\(did 2\)\n.*^\(\(stayed 1 seen\) left\)$", []),
     # The second begins again while the first waits for it: the job of the first is not
     # free, and there is its own.
     "what another keeps is left to it": (WORKERS.replace("JOBS", "1 2") + """
@@ -477,7 +669,8 @@ def start(binary, workers, text, folder):
     for file in ("read", "changed", "notes"):
         text = text.replace(file.upper(), f'"{folder}/{file}"')
     program.write_text(text)
-    done = subprocess.run([binary, "--lang", "petta", "--num-threads", str(workers), str(program)],
+    profile = ["--profile", "extended"] if "(new-space queue)" in text else []
+    done = subprocess.run([binary, "--lang", "petta", *profile, "--num-threads", str(workers), str(program)],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, timeout=120)
     notes = Path(folder) / "notes"

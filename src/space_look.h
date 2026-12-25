@@ -33,6 +33,7 @@ struct SharedName;
 struct SharedNames;
 struct SpaceWatch;
 struct CettaClaim;
+struct LookRest;
 struct WaitingRule;
 
 typedef struct CettaLook {
@@ -45,6 +46,8 @@ typedef struct CettaLook {
     struct CettaClaim *claim;     /* what it asks is claimed from here on */
     struct WaitingRule *rule;     /* the rule that is ready once this is told,
                                    * and that keeps no space from ending */
+    struct LookRest *rests;       /* what others keep that the rule wants */
+    bool goes_on;                 /* the code it is of goes on even once it is told */
     uint64_t began;               /* when it first read, in nanoseconds */
     uint32_t asks;                /* questions of the rule that run now, one within
                                    * another, */
@@ -201,7 +204,12 @@ static inline void space_look_uncover(uint32_t *cover) {
  *
  * Who holds a guard goes on at once.  In a circle of waiting one goes on too: one
  * that does not wait for what another keeps, and only where all of them do the one
- * that would close it. */
+ * that would close it.
+ *
+ * A rule (waiting_rules.h) does not stay for what another keeps, since that can take
+ * long: its turn is over, and so the others at its space have theirs.  It rests as after
+ * any look in vain, and looks again once one of those who kept something from it does so
+ * no longer. */
 
 typedef struct CettaClaim CettaClaim;
 
@@ -235,6 +243,21 @@ bool space_claim_waits(const CettaClaim *claim, bool waited);
 bool space_claim_wait(CettaClaim *claim, CettaLook *look);
 /* The same until its step may act outside. */
 bool space_claim_act(CettaClaim *claim, CettaLook *look);
+/* How the match that CLAIM would take stands for a search, which can go on to another
+ * one: free, or CLAIMED by somebody for his turn (space_claim_waits), or KEPT by one that
+ * has acted outside.  From then on RULE, the look of a rule or NULL, is told once that one
+ * keeps nothing any more. */
+typedef enum { CETTA_MATCH_FREE, CETTA_MATCH_CLAIMED, CETTA_MATCH_KEPT } CettaMatchStands;
+CettaMatchStands space_claim_match(const CettaClaim *claim, bool waited, CettaLook *rule);
+/* The same as space_claim_wait for that search, which waits on whatever LOOK is told where
+ * the code around it goes on all the same.  One that RESTS looks again, too, once another
+ * keeps what it waits for. */
+typedef enum {
+    CETTA_SEARCH_GOES_ON,         /* and looks again */
+    CETTA_SEARCH_ENDS,            /* undecided: whoever looks around it looks again */
+    CETTA_SEARCH_STOPS,           /* with the evaluation */
+} CettaSearchWait;
+CettaSearchWait space_claim_search(CettaClaim *claim, CettaLook *look, bool rests);
 /* The step of CLAIM is laid aside, or the calling thread goes on with it. */
 void space_claim_aside(CettaClaim *claim, bool aside);
 /* What the step of *FROM, which ends, has done outside is another's, a step of the

@@ -595,6 +595,8 @@ typedef struct {
     CettaTransformDemand demand;
     CettaTransformCompletion completion;
     CettaTransformOutcome stop;
+    bool undecided;   /* nothing fires, but something may yet of what others claim: who
+                       * looks around the run looks again */
 } CettaTransformObservation;
 
 CettaTransformRun *cetta_transform_run_open(
@@ -608,6 +610,9 @@ CettaTransformRun *cetta_transform_run_open(
  * time, and a run that takes nothing at all goes on to every one that is new. */
 void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *atom,
                               AtomId row, bool stays, RuleMemory *memory);
+/* Whoever runs RUN, which has not begun, looks again himself, as often as LOOK, the look
+ * of a rule or NULL, is told: the search does not stay for what another step keeps. */
+void cetta_transform_run_rests(CettaTransformRun *run, CettaLook *look);
 /* Whether RUN, asked to fire once, goes on after its first firing. */
 bool cetta_transform_run_goes_on(const CettaTransformRun *run);
 /* Whether the answer that RUN gave last is known to be its last. */

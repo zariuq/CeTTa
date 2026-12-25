@@ -62,6 +62,7 @@ typedef struct EvalMoment {
     size_t arm;           /* the one that is tried; its run is the producer's */
     bool fired;
     bool settled;         /* an arm has been chosen, or none */
+    bool undecided;       /* the arm may still fire (CettaTransformObservation) */
     Atom *call;
     Atom *home;           /* names the space whose list is asked for, or where */
     Atom *leaves;         /* ... these rules are left if nothing has fired */
@@ -274,11 +275,13 @@ static bool eval_moment_run(EvalTransformProducer *producer, Atom **value) {
         cetta_transform_run_rule(producer->run, moment->list, moment->row,
                                  waiting_rule_row(rule),
                                  moment->stays && !moment->moves, memory);
+    if (rule || moment->leaves)
+        cetta_transform_run_rests(producer->run, rule ? waiting_rule_look(rule) : NULL);
     return true;
 }
 
 /* Look at the arms in turn until one fires, and after a firing that is not to
- * be the last, on from there. */
+ * be the last, on from there.  None is tried after one that may still fire. */
 static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
                                              Atom **value) {
     EvalMoment *moment = producer->moment;
@@ -291,11 +294,11 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
         CettaTransformOutcome outcome =
             cetta_transform_run_next(producer->run, value);
         waiting_rules_left_at(NULL);
-        CettaTransformCompletion found =
-            cetta_transform_run_observation(producer->run).completion;
-        bool ends = found != CETTA_TRANSFORM_PENDING;
-        if (moment->moves && (outcome == CETTA_TRANSFORM_FIRED ||
-                              outcome == CETTA_TRANSFORM_NONE)) {
+        CettaTransformObservation found = cetta_transform_run_observation(producer->run);
+        bool ends = found.completion != CETTA_TRANSFORM_PENDING;
+        moment->undecided = outcome == CETTA_TRANSFORM_NONE && found.undecided;
+        if (moment->moves && !moment->undecided &&
+            (outcome == CETTA_TRANSFORM_FIRED || outcome == CETTA_TRANSFORM_NONE)) {
             /* It went, or had been cancelled: nothing more is its. */
             cetta_transform_run_close(producer->run);
             producer->run = NULL;
@@ -311,12 +314,14 @@ static CettaTransformOutcome eval_moment_try(EvalTransformProducer *producer,
                                        !cetta_transform_run_goes_on(producer->run));
             return outcome;
         }
-        if (found == CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE) {
+        if (found.completion == CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE) {
             moment->fired = moment->settled = true;
             return outcome;
         }
         cetta_transform_run_close(producer->run);
         producer->run = NULL;
+        if (moment->undecided)
+            break;
     }
     return CETTA_TRANSFORM_NONE;
 }
@@ -398,7 +403,8 @@ static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
     if (rule && moment->settled && outcome != CETTA_TRANSFORM_ERROR)
         waiting_rule_wake(rule);
     else if (rule && !moment->settled && outcome == CETTA_TRANSFORM_NONE &&
-             !space_look_told(look) && rule_memory_looked(waiting_rule_memory(rule)))
+             !moment->undecided && !space_look_told(look) &&
+             rule_memory_looked(waiting_rule_memory(rule)))
         waiting_rule_wake(rule);
     if (rule && (moment->settled || outcome == CETTA_TRANSFORM_NONE)) {
         waiting_turn_end(moment->turn);

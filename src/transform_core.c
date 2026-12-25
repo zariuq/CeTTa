@@ -8912,7 +8912,12 @@ struct CettaTransformRun {
     TfRefused *refused;   /* within a step, which goes on when the run looks again */
     CettaClaim *turn;     /* of the first match somebody else claims, */
     bool passed;          /* which the search has left for later, */
+    bool kept;            /* since he keeps it, and so with all of them, */
+    bool stands;          /* and it goes on to no other, that being first in its order, */
+    bool waited;          /* but once it has waited only where that one acts, */
     bool impatient;       /* unless it is not to wait */
+    bool rests;           /* cetta_transform_run_rests */
+    CettaLook *rule_look;
     bool within;          /* a step, which rests on what fires, and on all that */
     CettaLook search;     /* was asked to find it only once nothing more fires */
 };
@@ -8949,6 +8954,11 @@ void cetta_transform_run_rule(CettaTransformRun *run, Atom *list, Atom *atom,
     run->memory = memory;
     run->rule = (TfConjunct){.kind = access, .access = access, .space_ref = list,
         .space = list->ground.ptr, .pattern = atom, .own = true, .row = row};
+}
+
+void cetta_transform_run_rests(CettaTransformRun *run, CettaLook *look) {
+    run->rests = true;
+    run->rule_look = look;
 }
 
 void cetta_transform_run_close(CettaTransformRun *run) {
@@ -9153,36 +9163,55 @@ static void tf_run_again(CettaTransformRun *run) {
     run->matches = NULL;
     run->proposal_position = 0u;
     arena_reset(&run->proposals, run->asked);
-    run->initialized = run->passed = run->repeats = run->again = false;
+    run->initialized = run->passed = run->kept = run->stands = false;
+    run->repeats = run->again = run->observation.undecided = false;
 }
 
 /* Whether the match SELECTED is left for later: one firing is wanted, and
  * somebody else claims what this one would take or change.  Where a space
  * gives its atoms in an order, the first of them is not to be passed over,
- * whoever may be about to take it. */
+ * whoever may be about to take it: the firing waits for him, and the search
+ * for one who has acted, and may keep it for long. */
 static bool tf_run_passes(CettaTransformRun *run, Atom *selected) {
-    if (run->demand != CETTA_TRANSFORM_FIRST || run->published || run->impatient ||
-        !space_claims_any())
+    if (run->demand != CETTA_TRANSFORM_FIRST || run->published ||
+        (run->impatient && !run->rests) || !space_claims_any())
         return false;
     TfPlanner planner = {run->host, run->propose->expr.elems[1]};
     TfPlan plan = {0};
-    CettaClaim *turn = NULL;
-    bool any = tf_plan_select(&planner, &plan, &run->plan, selected, &run->attempt);
-    for (size_t i = 0u; any && i < plan.len; i++)
-        any = !plan.items[i].space || !space_is_ordered(plan.items[i].space);
-    if (any) {
-        tf_plan_claim(run->host, &plan, &turn);
-        tf_makes_claim(run->host, run->target, run->propose->expr.elems[3], &turn);
+    CettaClaim *turn = NULL, *first = NULL;
+    const bool any = tf_plan_select(&planner, &plan, &run->plan, selected, &run->attempt);
+    bool always = false;      /* every other match takes from that space, too */
+    for (size_t i = 0u; any && i < plan.len; i++) {
+        const TfConjunct *each = &plan.items[i];
+        if (!each->space || !tf_writes(each->access))
+            continue;
+        const bool ordered = space_is_ordered(each->space);
+        tf_claim_change(ordered ? &first : &turn, run->host, each->space, each->pattern,
+                        true);
+        for (size_t k = 0u; ordered && !always && k < run->plan.len; k++)
+            always = tf_writes(run->plan.items[k].access) &&
+                run->plan.items[k].space == each->space;
     }
-    bool waits = space_claim_waits(turn, false);
+    if (any)
+        tf_makes_claim(run->host, run->target, run->propose->expr.elems[3], &turn);
+    const bool stays = space_claim_match(first, true, run->rule_look) == CETTA_MATCH_KEPT;
+    const CettaMatchStands stands = space_claim_match(turn, run->waited, run->rule_look);
+    const bool kept = stays || stands == CETTA_MATCH_KEPT;
+    const bool passes = kept || (stands == CETTA_MATCH_CLAIMED && !run->impatient);
+    space_claim_end(&first);
     space_claim_end(&turn);
-    if (waits && !run->passed) {
+    run->stands = run->stands || (stays && always);
+    /* What another keeps can take long: it is waited for only where that is so with all. */
+    if (passes && (!run->passed || (run->kept && !kept))) {
+        if (run->passed)
+            space_claim_end(&run->turn);
         tf_plan_claim(run->host, &plan, &run->turn);
         tf_makes_claim(run->host, run->target, run->propose->expr.elems[3], &run->turn);
         run->passed = true;
+        run->kept = kept;
     }
     free(plan.items);
-    return waits;
+    return passes;
 }
 
 /* Whether the thread is in a step.  A rule's turn is none: its rule is to know
@@ -9203,12 +9232,24 @@ static void tf_run_searches(CettaTransformRun *run, bool searches) {
 }
 
 /* No other match has fired: wait until it is the turn of the first that was
- * left for later, and look again. */
-static void tf_run_wait(CettaTransformRun *run, TfSection *step) {
+ * left for later, and look again.  False where the search ends, and *OUTCOME says how:
+ * it is undecided, or the evaluation stops.  At no time does it take what another keeps. */
+static bool tf_run_wait(CettaTransformRun *run, TfSection *step,
+                        CettaTransformOutcome *outcome) {
     tf_step_close(step);
-    (void)space_claim_wait(run->turn, run->within ? run->search.enclosing : cetta_look);
-    run->impatient = !space_claim_settled(run->turn);
+    CettaSearchWait wait = run->rests && run->kept ? CETTA_SEARCH_ENDS
+        : space_claim_search(run->turn, run->rests ? run->rule_look
+              : run->within ? run->search.enclosing : cetta_look, run->rests);
+    if (wait != CETTA_SEARCH_GOES_ON) {
+        run->observation.undecided = true;
+        if (wait == CETTA_SEARCH_STOPS)
+            *outcome = CETTA_TRANSFORM_INTERRUPTED;
+        return false;
+    }
+    run->waited = !space_claim_settled(run->turn);
+    run->impatient = cetta_guard_any_held();
     tf_run_again(run);
+    return true;
 }
 
 /* The search answers OUTCOME and *VALUE, which is no firing: it is so at this
@@ -9344,7 +9385,8 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
             run->repeats = false;
         } else if (!resuming) {
             arena_reset(&run->attempt, run->empty_attempt);
-            outcome = tf_run_candidate(run, &candidate);
+            outcome = run->stands ? CETTA_TRANSFORM_NONE
+                                  : tf_run_candidate(run, &candidate);
             run->candidate = candidate;
             run->again = false;
         }
@@ -9354,10 +9396,9 @@ static CettaTransformOutcome tf_run_next(CettaTransformRun *run, Atom **value) {
             continue;
         if (raised)
             outcome = CETTA_TRANSFORM_ERROR;
-        if (outcome == CETTA_TRANSFORM_NONE && run->passed) {
-            tf_run_wait(run, &step);
+        if (outcome == CETTA_TRANSFORM_NONE && run->passed &&
+            tf_run_wait(run, &step, &outcome))
             continue;
-        }
         if (outcome != CETTA_TRANSFORM_FIRED) {
             if (!tf_run_settle(run, &outcome, &candidate))
                 continue;

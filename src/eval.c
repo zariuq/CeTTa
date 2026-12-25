@@ -82113,7 +82113,7 @@ static bool petta_eval_transaction_begin(
     PettaEvalTransaction *around = eval_context->transaction
         ? eval_context->transaction : petta_eval_active_transaction();
     transaction->step = around ? around->step : petta_eval_transactions_are_steps();
-    transaction->goes_on = goes_on;
+    transaction->goes_on = transaction->look.goes_on = goes_on;
     transaction->root = space;
     transaction->root_copied = root_copied;
     /* Transactions run one at a time: a transaction reads what the one

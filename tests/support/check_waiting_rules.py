@@ -21,7 +21,8 @@ PROFILES = {
 }
 # Only these profiles have HE's branches, stacks and queues, snapshots, and a bind! in PeTTa
 # that gives a name that has a space another.
-ONLY = {program: ("extended", "ai") for program in ("he/branches", "petta/renamed", "emptied", "laid_together")}
+ONLY = {program: ("extended", "ai")
+        for program in ("he/branches", "petta/renamed", "petta/kept_in_order", "emptied", "laid_together")}
 # An uncaught error of PeTTa's ends the run with status 2.
 STATUS = {"petta/failing": 2}
 
