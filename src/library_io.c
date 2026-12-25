@@ -669,14 +669,19 @@ static CettaIoRequest *io_request_find(CettaIoRuntime *runtime, uint64_t id) {
 static void io_end_now(void *context, uint64_t id, Space *none, bool stands);
 static uint64_t io_request_since(const CettaIoRequest *request, uint64_t *here);
 
-/* The request ID as the program knows it here: what its transaction has ended it does not
- * know any more.  A transaction rests on that, but not where it has begun the request
- * itself: nobody else knows that one yet. */
-static CettaIoRequest *io_request_known(CettaIoRuntime *runtime, uint64_t id) {
-    CettaIoRequest *request = io_request_find(runtime, id);
+/* The program is told of the request ID, which is REQUEST or none.  A transaction rests on
+ * that, but not where it has begun the request itself: nobody else knows that one yet. */
+static void io_request_told(CettaIoRuntime *runtime, uint64_t id, const CettaIoRequest *request) {
     uint64_t here;
     if (eval_outside_asked && !(request && io_request_since(request, &here)))
         eval_outside_asked(runtime, id);
+}
+
+/* The request ID as the program knows it here: what its transaction has ended it does not
+ * know any more. */
+static CettaIoRequest *io_request_known(CettaIoRuntime *runtime, uint64_t id) {
+    CettaIoRequest *request = io_request_find(runtime, id);
+    io_request_told(runtime, id, request);
     return request && request->ending && eval_put_off &&
         eval_put_off(io_end_now, runtime, id, NULL) ? NULL : request;
 }
@@ -4795,6 +4800,8 @@ static Atom *io_event(CettaIoRuntime *runtime, Arena *arena, CettaIoRequest *req
     return event;
 }
 
+/* Without an ID it takes whichever answer has come.  A transaction does not rest on that:
+ * what it has taken nobody else can change, and that there was none is so for a moment. */
 static Atom *io_poll(CettaIoRuntime *runtime, Arena *arena,
                      Atom *head, Atom **args, uint32_t nargs) {
     int64_t selected_id = 0;
@@ -4805,8 +4812,6 @@ static Atom *io_poll(CettaIoRuntime *runtime, Arena *arena,
                         "expected: (io:poll) or (io:poll positive-id)");
     io_http_pump(runtime, selected ? selected_id : 0u);
     if (runtime) io_pump(runtime);
-    if (!selected && eval_outside_asked)
-        eval_outside_asked(runtime, (uint64_t)SYMBOL_ID_NONE);
     CettaIoRequest *request = selected
         ? io_request_known(runtime, (uint64_t)selected_id)
         : runtime ? runtime->ready_head : NULL;
@@ -5135,8 +5140,6 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
             (void)io_nonnegative_int_arg(ids->expr.elems[i], &id);
             (void)io_request_known(runtime, (uint64_t)id);
         }
-    } else if (!selected && eval_outside_asked) {
-        eval_outside_asked(runtime, (uint64_t)SYMBOL_ID_NONE);
     }
     uint64_t deadline = io_now_ms() + (uint64_t)timeout, observation = 0;
     bool observed = progress[0] || cetta_service_notify_open();
@@ -5160,8 +5163,11 @@ static Atom *io_wait(CettaIoRuntime *runtime, Arena *arena,
                     if (io_selected(&sleeper, r)) ++count;
                 if (!count) return atom_expr(arena, (Atom *[]){ atom_symbol(arena, "io:idle") }, 1);
                 Atom **ready_ids = cetta_malloc(count * sizeof(*ready_ids)); size_t n = 0;
-                for (CettaIoRequest *r = runtime->ready_head; r; r = r->ready_next)
-                    if (io_selected(&sleeper, r)) ready_ids[n++] = atom_int(arena, (int64_t)r->id);
+                for (CettaIoRequest *r = runtime->ready_head; r; r = r->ready_next) {
+                    if (!io_selected(&sleeper, r)) continue;
+                    io_request_told(runtime, r->id, r);
+                    ready_ids[n++] = atom_int(arena, (int64_t)r->id);
+                }
                 Atom *result = atom_expr2(arena, atom_symbol(arena, "io:ready"), atom_expr(arena, ready_ids, count));
                 free(ready_ids); return result;
             }

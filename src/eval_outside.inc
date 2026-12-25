@@ -94,10 +94,16 @@ static bool eval_outside_requests_own(const PettaEvalTransaction *step,
         return false;
     if (args[0]->kind != ATOM_EXPR)
         return cetta_outside_record_made(&step->outside, args[0], false);
-    for (CettaExprIndex i = 1u; i < args[0]->expr.len; i++)
-        if (!cetta_outside_record_made(&step->outside, args[0]->expr.elems[i], false))
-            return false;
-    return true;
+    bool own = args[0]->expr.len > 1u;      /* () names none, too */
+    for (CettaExprIndex i = 1u; own && i < args[0]->expr.len; i++)
+        own = cetta_outside_record_made(&step->outside, args[0]->expr.elems[i], false);
+    return own;
+}
+
+/* Whether an operation that takes the answer of a request has found none: (io:idle). */
+static bool eval_outside_found_none(const Atom *reply) {
+    return reply && reply->kind == ATOM_EXPR && reply->expr.len == 1u &&
+        atom_is_symbol(reply->expr.elems[0], "io:idle");
 }
 
 /* What CALL is to its step: whether it acts, what it is about, and where. */
@@ -131,6 +137,7 @@ static void eval_outside_call_describe(CettaOutsideCall *call) {
         call->acts = false;     /* the step sleeps */
     }
     call->waits = call->acts || (requests && strncmp(name + 15u, "wait", 4u) == 0);
+    call->polls = requests && strcmp(name + 15u, "poll") == 0;
     CettaExprLen len = (CettaExprLen)nargs + 1u;
     Atom **parts = arena_alloc(call->arena, (size_t)(len + 1u) * sizeof(*parts));
     parts[0] = call->head;
@@ -323,7 +330,8 @@ bool cetta_eval_outside_call_begin(CettaOutsideCall *call, Arena *a, Atom *head,
             *out = cetta_call_interrupted();
             return false;
         }
-        petta_eval_step_show(step);
+        if (!call->polls)
+            petta_eval_step_show(step);
         call->asked = g_eval_cancel_requested;
         call->news = step->stop.pair.query;
         step->stop.pair.query = NULL;
@@ -353,17 +361,21 @@ void cetta_eval_outside_call_end(CettaOutsideCall *call, const CettaCallOutcome 
         (g_eval_completion_tracker && g_eval_completion_tracker->interrupted);
     /* What it read or did in the program is not told by its reply. */
     bool inside = call->spaces || call->ran_code;
-    if (call->acts ? interrupted && call->kind == CETTA_OUTSIDE_WAITS
-                   : interrupted || inside)
+    bool none = call->kind == CETTA_OUTSIDE_OWN && eval_outside_found_none(out->term);
+    bool acted = call->acts && !none;
+    if (acted ? interrupted && call->kind == CETTA_OUTSIDE_WAITS
+              : interrupted || inside)
         return;
+    if (acted && call->polls)
+        petta_eval_step_show(step);
     cetta_outside_record_keep(&step->outside, &(CettaOutsideEntry){
         .call = call->call, .relation = call->told != NULL,
         .question = (uint32_t)call->question,
         .reply = g_petta_pending_raise ? cetta_call_raised(g_petta_pending_raise) : *out,
-        .acts = call->acts, .moves = call->moves,
-        .spent = call->acts && (interrupted || inside)});
+        .acts = acted, .moves = call->moves && !none,
+        .spent = acted && (interrupted || inside)});
     /* What it made until now may be known outside. */
-    if (call->acts)
+    if (acted)
         cetta_maker_renew(&step->maker);
 }
 

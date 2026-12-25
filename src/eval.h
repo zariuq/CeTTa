@@ -444,6 +444,7 @@ typedef struct CettaOutsideCall {
     Atom *call;             /* ends in TOLD, unless that is NULL */
     size_t question, made;
     bool acts, waits, moves, spaces, ran_code;
+    bool polls;             /* it takes what has come, if anything has: only then it acts */
     /* What the step's news is kept from while it acts. */
     _Atomic bool *asked, *news;
 } CettaOutsideCall;

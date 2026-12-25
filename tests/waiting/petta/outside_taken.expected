@@ -1,0 +1,6 @@
+(late (changed (took 1)) left 9)
+(handled 200 once-each 200 left 0)
+(poll ((io:idle) asked-meanwhile))
+(wait-ready ((io:idle) asked-meanwhile))
+goes-home
+(another-way (at-home called))
