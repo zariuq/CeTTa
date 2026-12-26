@@ -66,14 +66,17 @@ enum {
     PPN_STATE_VALUE = 24, PPN_STATE_SCRATCH = 32, PPN_STATE_HEAP_TOP = 40,
     PPN_STATE_COUNT = 48, PPN_STATE_CHOSEN = 56, PPN_STATE_MARK = 64, PPN_STATE_ARGS = 72,
     PPN_STATE_MATCH = PPN_STATE_ARGS + 8 * PPN_MAX_ARITY,
-    PPN_STATE_BYTES = PPN_STATE_MATCH + 8 * PPN_MATCH_REGISTERS,
+    PPN_STATE_PREFIX = PPN_STATE_MATCH + 8 * PPN_MATCH_REGISTERS,
+    PPN_STATE_LAST = PPN_STATE_PREFIX + 8,
+    PPN_STATE_FIELD = PPN_STATE_LAST + 8,
+    PPN_POSITION_BYTES = PPN_STATE_FIELD + 8 - PPN_STATE_PREFIX,
     PPN_SLICE = 1u << 20,
 };
 #define PPN_ROOT_RETURN UINT64_C(0xFFFFFFFF)
 
 /* The run's codes, in ret_val. */
 enum { PPN_CODE_ANSWER = 0, PPN_CODE_EMPTY, PPN_CODE_DECLINE, PPN_CODE_ROOM,
-       PPN_CODE_YIELD, PPN_CODE_HEAP, PPN_CODE_OPEN };
+       PPN_CODE_YIELD, PPN_CODE_HEAP, PPN_CODE_OPEN, PPN_CODE_PIECE };
 
 /* t-ISA registers. */
 enum { R1 = 1, R2, R3, R4, R_PC, R_GO, R_I, R_N, R_FRAME, R_STATE, R_FRAMES };
@@ -85,6 +88,7 @@ struct PpnImage {
     size_t chunk_len, chunk_used;
     uint32_t frame_bytes;
     uint32_t root_code, root_registers, root_argument_base, root_arguments;
+    uint32_t piece_results;
     PpnType root_type;
     PpnType argument_types[PPN_MAX_ARITY];
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
@@ -446,7 +450,8 @@ static void find_live(const PpnView *v, const uint32_t *body_of, uint32_t width,
             for (uint32_t k = 0u; k < op_count; k++)
                 if (ops[k].kind == PPN_MATCH_SAME)
                     live_operand(now, width, (PpnOperand){.reg = ops[k].operand});
-            if (code->kind == PPN_BUILD || code->kind == PPN_CALL || code->kind == PPN_TAIL_CALL) {
+            if (code->kind == PPN_BUILD || code->kind == PPN_EXTEND ||
+                code->kind == PPN_CALL || code->kind == PPN_TAIL_CALL) {
                 for (uint32_t i = 0u; i < code->argc; i++)
                     live_operand(now, width, v->args[code->first_arg + i]);
             } else if (code->kind != PPN_JUMP && code->kind != PPN_FAIL &&
@@ -555,6 +560,9 @@ static bool infer(Types *t) {
             case PPN_BUILD:
                 value = PPN_TYPE_TERM;
                 break;
+            case PPN_EXTEND:
+                join(t, result, PPN_TYPE_TERM);
+                break;
             case PPN_MATCH: {
                 PpnType matched = operand_type(t, body, code->a);
                 if (!infer_match(t, body, &v->match_ops[code->first_op],
@@ -630,6 +638,21 @@ static bool check_types(const Types *t, char *why, size_t why_size) {
             if (code->op == PPN_SAME_TYPED)
                 ok = ok && a == b2 && a != PPN_TYPE_TERM;
             break;
+        case PPN_EXTEND: {
+            const PpnCode *next = c + 1u < v->code_len ? code + 1 : NULL;
+            bool followed = next && (next->kind == PPN_EXTEND
+                ? code->position < next->position
+                : next->kind == PPN_TAIL_CALL && next->callee == 0u &&
+                  next->argc == v->root_arguments);
+            if (code->dst >= code->argc || code->returns ||
+                code->position >= v->piece_results || !followed ||
+                body >= v->equation_len || t->head_of[body] != 0u ||
+                v->heads[0].range != PPN_CLASS_ANY || v->heads[0].range_from_parameter) {
+                snprintf(why, why_size, "code %zu: invalid result position", c);
+                return false;
+            }
+        }
+        /* fall through */
         case PPN_BUILD:
         case PPN_CALL:
         case PPN_TAIL_CALL:
@@ -1223,7 +1246,7 @@ static uint64_t block_heap_bytes(const Gen *g, uint32_t c) {
     uint64_t bytes = 0u;
     for (; c < g->v->code_len; c++) {
         const PpnCode *code = &g->v->code[c];
-        if (code->kind == PPN_BUILD)
+        if (code->kind == PPN_BUILD || code->kind == PPN_EXTEND)
             bytes += 8u * (code->argc + 1u);
         bool ends = code->returns || code->kind == PPN_BRANCH ||
             code->kind == PPN_BRANCH_BINARY || code->kind == PPN_JUMP ||
@@ -1255,6 +1278,46 @@ static const TcIsaStmt *build(Gen *g, const PpnCode *code) {
            seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_HEAP_TOP, R_PC),
            seq(b, imm(b, R_PC, PPN_WORD_EXPRESSION),
                bin(b, TISA_BIN_OR, TISA_TYPE_U64, R3, R1, R_PC))))));
+}
+
+/* The output under construction never appears in an input register. Only
+ * this instruction can extend it, immediately before a tail jump. Keep the
+ * two ends as ordinary term words so collection can move either record. */
+static const TcIsaStmt *extend(Gen *g, const PpnCode *code) {
+    Builder *b = g->b;
+    const PpnCode *next = code + 1;
+    int32_t offset = PPN_POSITION_BYTES * code->position;
+    /* A nested call owes its result to a waiting frame. It cannot publish
+     * a prefix of the root's answer. */
+    const TcIsaStmt *s = seq(b, cmp_imm(b, TISA_CMP_NE, R3, R_FRAME, 0),
+                              when(b, R3, decline(g), NULL));
+    s = seq(b, s, build(g, code)); /* R3 is the fresh constructor */
+    const TcIsaStmt *link =
+        seq(b, load(b, PPN_REGION_STATE, R2, R_STATE, PPN_STATE_FIELD + offset),
+        seq(b, bin(b, TISA_BIN_ADD, TISA_TYPE_U64, R1, R1, R2),
+        seq(b, base(b, R2, PPN_REGION_HEAP),
+        seq(b, addr(b, PPN_REGION_HEAP, R2, R2, R1, 0),
+               store(b, PPN_REGION_HEAP, R2, 0, R3)))));
+    s = seq(b, s, load(b, PPN_REGION_STATE, R1, R_STATE, PPN_STATE_LAST + offset));
+    s = seq(b, s, cmp_imm(b, TISA_CMP_EQ, R2, R1, 0u));
+    s = seq(b, s, when(b, R2, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_PREFIX + offset, R3), link));
+    s = seq(b, s, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_LAST + offset, R3));
+    s = seq(b, s, imm(b, R1, 8u * (code->dst + 1u) - PPN_WORD_EXPRESSION));
+    s = seq(b, s, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_FIELD + offset, R1));
+    if (next->kind == PPN_EXTEND || !g->v->piece_bytes)
+        return s;
+
+    /* A piece ends between calls, never in the middle of an equation.
+     * Export the new arguments in a uniform representation for the host. */
+    const TcIsaStmt *give = NULL;
+    for (uint32_t i = 0; i < next->argc; ++i) {
+        give = seq(b, give, value(g, R3, g->v->args[next->first_arg + i], PPN_TYPE_TERM, R_PC));
+        give = seq(b, give, store(b, PPN_REGION_STATE, R_STATE,
+                                  (int32_t)(PPN_STATE_ARGS + 8u * i), R3));
+    }
+    s = seq(b, s, load(b, PPN_REGION_STATE, R1, R_STATE, PPN_STATE_HEAP_TOP));
+    s = seq(b, s, cmp_imm(b, TISA_CMP_ULT, R2, R1, g->v->piece_bytes));
+    return seq(b, s, when(b, R2, NULL, seq(b, give, leave(b, PPN_CODE_PIECE))));
 }
 
 /* Back to the host at code c, whose block has not begun, with `code`. */
@@ -1357,6 +1420,9 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
             return seq(b, s, seq(b, room, when(b, R3, resume_at(g, c, PPN_CODE_ROOM),
                                                seq(b, stage(g, code), push))));
         }
+        case PPN_EXTEND:
+            s = seq(b, s, extend(g, code));
+            break;
         case PPN_TAIL_CALL:
             return seq(b, s, seq(b, stage(g, code),
                                  set_pc(g, entry_id(g, code->callee))));
@@ -2089,7 +2155,7 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     p->regions[0] = (TcIsaRegionDecl){.region_id = PPN_REGION_FRAMES, .mode = TISA_CAP_RW,
                                       .min_byte_len = 8u, .align_bytes = 8u, .name = "frames"};
     p->regions[1] = (TcIsaRegionDecl){.region_id = PPN_REGION_STATE, .mode = TISA_CAP_RW,
-                                      .min_byte_len = PPN_STATE_BYTES,
+                                      .min_byte_len = im->state_len,
                                       .align_bytes = 8u, .name = "state"};
     p->regions[2] = (TcIsaRegionDecl){.region_id = PPN_REGION_HEAP, .mode = TISA_CAP_RW,
                                       .min_byte_len = 8u, .align_bytes = 8u, .name = "heap"};
@@ -2156,7 +2222,7 @@ static bool transports_expressions(const PpnView *v) {
 
 PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
     if (!v || v->code_len == 0u || v->root_code >= v->code_len ||
-        v->root_arguments > PPN_MAX_ARITY) {
+        v->root_arguments > PPN_MAX_ARITY || v->piece_results > PPN_MAX_ARITY) {
         snprintf(why, why_size, "no code");
         return NULL;
     }
@@ -2213,6 +2279,8 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         im->root_registers = v->root_registers;
         im->root_argument_base = v->root_argument_base;
         im->root_arguments = v->root_arguments;
+        im->piece_results = v->piece_results;
+        im->state_len = PPN_STATE_PREFIX + PPN_POSITION_BYTES * v->piece_results;
         im->root_type = t.results[v->head_len];
         for (uint32_t i = 0u; i < v->root_arguments; i++)
             im->argument_types[i] =
@@ -2460,6 +2528,13 @@ static bool collect(PpnImage *im) {
         return false;
     memcpy(to.words, im->heap.words, 8u * im->constant_words);
     to.len = im->constant_words;
+    for (uint32_t i = 0; i < im->piece_results; ++i) {
+        uint64_t *place = state + i * (PPN_POSITION_BYTES / 8u);
+        if (place[PPN_STATE_PREFIX / 8u]) {
+            forward(&place[PPN_STATE_PREFIX / 8u], &im->heap, &to, im->constant_words, false);
+            forward(&place[PPN_STATE_LAST / 8u], &im->heap, &to, im->constant_words, false);
+        }
+    }
     uint64_t pc = state[PPN_STATE_PC / 8u];
     uint64_t frame = state[PPN_STATE_FRAME / 8u];
     if (pc >= im->code_len) {
@@ -2509,6 +2584,52 @@ static bool collect(PpnImage *im) {
 
 /* ---- runs ---------------------------------------------------------------- */
 
+const uint64_t *ppn_finish_piece(PpnImage *im, uint64_t *results, uint32_t count) {
+    if (!im || !im->state || !results || !count || count != im->piece_results)
+        return NULL;
+    uint64_t *state = (uint64_t *)im->state;
+    bool filled = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t *place = state + i * (PPN_POSITION_BYTES / 8u);
+        if (!place[PPN_STATE_LAST / 8u])
+            continue;
+        size_t at = (place[PPN_STATE_LAST / 8u] + place[PPN_STATE_FIELD / 8u]) / 8u;
+        if (at >= im->heap.len)
+            return NULL;
+        im->heap.words[at] = results[i];
+        results[i] = place[PPN_STATE_PREFIX / 8u];
+        place[PPN_STATE_LAST / 8u] = 0;
+        filled = true;
+    }
+    return filled ? state + PPN_STATE_ARGS / 8u : NULL;
+}
+
+/* Preserve the callee's tuple. Its components may be shared terms. */
+static bool finish_answer(PpnImage *im, PpnType type, uint64_t *value) {
+    uint64_t *state = (uint64_t *)im->state;
+    for (uint32_t i = 0; i < im->piece_results; ++i) {
+        if (!state[(PPN_STATE_PREFIX + i * PPN_POSITION_BYTES) / 8u])
+            continue;
+        if (type != PPN_TYPE_TERM)
+            return false;
+        if (im->piece_results == 1)
+            return ppn_finish_piece(im, value, 1) != NULL;
+        const uint64_t *tuple;
+        uint32_t n;
+        if (!ppn_heap_read(&im->heap, *value, &n, &tuple) || n != im->piece_results)
+            return false;
+        size_t words = im->heap.len + n + 1u;
+        if ((im->most_bytes && words > im->most_bytes / 8u) ||
+            (im->most_heap && words > im->most_heap / 8u))
+            return false;
+        uint64_t results[PPN_MAX_ARITY];
+        memcpy(results, tuple, n * sizeof(*tuple));
+        return ppn_finish_piece(im, results, n) &&
+               ppn_heap_expression(&im->heap, n, results, value);
+    }
+    return true;
+}
+
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
 static PpnRunResult ppn_run_entry(PpnImage *im, uint32_t head, const uint64_t *arguments,
 #else
@@ -2546,7 +2667,6 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         im->frames_len = want;
     }
     if (!im->state) {
-        im->state_len = PPN_STATE_BYTES;
         im->state = calloc(1u, im->state_len);
         if (!im->state)
             return PPN_RUN_DECLINED;
@@ -2573,6 +2693,8 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
     }
     state[PPN_STATE_FRAME / 8u] = 0u;
     state[PPN_STATE_MARK / 8u] = 0u;
+    if (im->piece_results)
+        memset(state + PPN_STATE_PREFIX / 8u, 0, im->piece_results * PPN_POSITION_BYTES);
     state[PPN_STATE_TOP / 8u] = im->frame_bytes > root_bytes ? im->frame_bytes : root_bytes;
     state[PPN_STATE_HEAP_TOP / 8u] = 8u * im->heap.len;
     /* A cancellation already pending wins, as before the register code's
@@ -2603,6 +2725,10 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
             return PPN_RUN_DECLINED;
         }
         switch (f.ret_val) {
+        case PPN_CODE_PIECE:
+            *value_out = 0; /* prefixes become readable together in ppn_finish_piece */
+            *type_out = PPN_TYPE_TERM;
+            return PPN_RUN_PIECE;
         case PPN_CODE_ANSWER:
             *value_out = state[PPN_STATE_VALUE / 8u];
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
@@ -2610,6 +2736,8 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
 #else
             *type_out = im->root_type;
 #endif
+            if (im->piece_results && !finish_answer(im, *type_out, value_out))
+                return PPN_RUN_DECLINED;
             return PPN_RUN_ANSWER;
         case PPN_CODE_EMPTY:
             return PPN_RUN_EMPTY;

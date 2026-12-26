@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <fenv.h>
 
 /* A cursor can be entered from a source initializer. A guard owns only
  * transient C buffers acquired inside it. Session vectors (choices and
@@ -22,6 +23,7 @@ void pl_enter(Pl *p, PlGuard *g) {
     g->selected = pl_select_memory(p, &g->memory);
     g->outer = active;
     g->base = buffers;
+    g->rounding = fegetround();
     active = g;
 }
 void pl_keep(void *ptr) {
@@ -69,8 +71,12 @@ void pl_leave(PlGuard *g) {
         cetta_native_memory_leave(&g->memory);
 }
 _Noreturn void pl_exhausted(void) {
-    if (active)
+    if (active) {
+        /* An allocation refusal can bypass a nested roundtoward/2. */
+        if (active->rounding >= 0)
+            fesetround(active->rounding);
         longjmp(active->jump, 1);
+    }
     cetta_oom(0);
 }
 void *pl_grow(void *old, size_t *capacity, size_t size, bool transient) {
@@ -566,10 +572,11 @@ Term *pl_list(Pl *p, Term *const *items, size_t n) {
 Term *pl_indicator(Pl *p, Name name, unsigned n) {
     return binary(p, "/", atom(p, name), integer(p, n));
 }
-/* SWI-Prolog names these two for calls of others: a goal run by
- * setup_call_cleanup/3, and numbervars/1 and numbervars/3. */
+/* Some errors identify the system operation underlying a public call. */
 static bool names_system(Pl *p) {
     return pl_reserved(p, p->context, p->context_arity) || !strcmp(p->context, "sig_atomic") ||
+           (!strcmp(p->context, "$inference_limit") && p->context_arity == 2) ||
+           (!strcmp(p->context, "$depth_limit") && p->context_arity == 3) ||
            (!strcmp(p->context, "numbervars") && p->context_arity == 4);
 }
 bool pl_fault(Pl *p, Term *formal) {

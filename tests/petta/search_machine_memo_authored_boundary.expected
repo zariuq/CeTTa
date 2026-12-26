@@ -3,4 +3,4 @@ true
 42
 42
 ()
-()
+((cache_hit 1) (cache_miss 1))

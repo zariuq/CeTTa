@@ -85,14 +85,12 @@ right_lower(<, K, V, t(P,U,B,L,M), R, New, Lower) :- raise_left(B, P, U, L, M, K
 
 del_min_assoc(Assoc, Key, Value, New) :- del_min(Assoc, Key, Value, New, _).
 del_max_assoc(Assoc, Key, Value, New) :- del_max(Assoc, Key, Value, New, _).
-del_min(t(K,V,_,t,R), Key, Value, New, Lower) => Key = K, Value = V, New = R, Lower = yes.
-del_min(t(K,V,B,L,R), Key, Value, New, Lower) =>
-    del_min(L, Key, Value, X, S), left_shrunk(S, B, K, V, X, R, New, Lower).
-del_min(t, _, _, _, _) => fail.
-del_max(t(K,V,_,L,t), Key, Value, New, Lower) => Key = K, Value = V, New = L, Lower = yes.
-del_max(t(K,V,B,L,R), Key, Value, New, Lower) =>
-    del_max(R, Key, Value, X, S), right_shrunk(S, B, K, V, L, X, New, Lower).
-del_max(t, _, _, _, _) => fail.
+del_min(t(K,V,B,L,R), Key, Value, New, Lower) :-
+    ( L = t -> Key = K, Value = V, New = R, Lower = yes
+    ; del_min(L, Key, Value, X, S), left_shrunk(S, B, K, V, X, R, New, Lower) ).
+del_max(t(K,V,B,L,R), Key, Value, New, Lower) :-
+    ( R = t -> Key = K, Value = V, New = L, Lower = yes
+    ; del_max(R, Key, Value, X, S), right_shrunk(S, B, K, V, L, X, New, Lower) ).
 
 min_assoc(t(K,V,_,L,_), Key, Value) => ( L == t -> Key = K, Value = V ; min_assoc(L, Key, Value) ).
 min_assoc(t, _, _) => fail.

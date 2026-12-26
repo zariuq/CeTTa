@@ -2,6 +2,7 @@
 
 #include "petta_semantics.h"
 #include "symbol.h"
+#include "utf8.h"
 
 #include <float.h>
 #include <math.h>
@@ -103,9 +104,10 @@ static Atom *pa_unbound(Arena *arena) {
     return atom_var_with_id(arena, "_", fresh_var_id());
 }
 
-/* context(Name/Arity, _), or context(system:Name/Arity, _). */
+/* context(Name/Arity, _), or context(system:Name/Arity, _), with MESSAGE in
+ * the last place where SWI gives one. */
 static Atom *pa_context(Arena *arena, bool system, const char *name,
-                        int64_t arity) {
+                        int64_t arity, const char *message) {
     Atom *indicator = pa_compound(arena, "/",
                                   atom_symbol(arena, name),
                                   atom_int(arena, arity));
@@ -113,7 +115,8 @@ static Atom *pa_context(Arena *arena, bool system, const char *name,
         indicator = pa_compound(arena, ":",
                                 atom_symbol(arena, "system"), indicator);
     return pa_compound(arena, "context", indicator,
-                       pa_unbound(arena));
+                       message ? atom_symbol(arena, message)
+                               : pa_unbound(arena));
 }
 
 static bool pa_raise(PaEval *ev, Atom *formal, Atom *context) {
@@ -128,8 +131,8 @@ static bool pa_raise_in_is(PaEval *ev, Atom *formal) {
         return pa_raise(ev, formal, pa_context(ev->arena, false,
                                                symbol_bytes(g_symbols,
                                                             ev->clause->op),
-                                               ev->clause->arity));
-    return pa_raise(ev, formal, pa_context(ev->arena, true, "is", 2));
+                                               ev->clause->arity, NULL));
+    return pa_raise(ev, formal, pa_context(ev->arena, true, "is", 2, NULL));
 }
 
 static bool pa_evaluation_error(PaEval *ev, const char *what,
@@ -138,7 +141,8 @@ static bool pa_evaluation_error(PaEval *ev, const char *what,
                                atom_symbol(ev->arena, what), NULL);
     if (!function)
         return pa_raise_in_is(ev, formal);
-    return pa_raise(ev, formal, pa_context(ev->arena, false, function, 2));
+    return pa_raise(ev, formal,
+                    pa_context(ev->arena, false, function, 2, NULL));
 }
 
 /* ── Conversion between atoms and numbers ───────────────────────────── */
@@ -514,10 +518,64 @@ static bool pa_constant(PaEval *ev, Atom *atom, PaNumber *out) {
     return true;
 }
 
-/* metta.pl's arith_arg/1: a string or an expression (a Prolog list) is
- * not evaluable, whatever SWI would make of it.  Its error is PeTTa's own
- * (petta_semantics_arithmetic_operand_error), raised before is/2 runs. */
+/* SWI's error for CULPRIT, which should be one character: a string or a list
+ * as a WHOLE, or what a list of one holds. */
+static bool pa_no_character(PaEval *ev, Atom *culprit, bool whole) {
+    return pa_raise(
+        ev,
+        pa_compound(ev->arena, "type_error",
+                    atom_symbol(ev->arena, "character"), culprit),
+        pa_context(ev->arena, true, "is", 2,
+                   whole ? "\"x\" must hold one character" : NULL));
+}
+
+/* The code of the character that BYTES are, when they are one. */
+static bool pa_one_character(const char *bytes, size_t length, PaNumber *out) {
+    uint32_t code = 0u, width = 0u;
+    if (!cetta_utf8_decode_one((const uint8_t *)bytes, length, 0u, &code,
+                               &width) || width != length)
+        return false;
+    pa_set_int(out, code);
+    return true;
+}
+
+/* A string or a list that is/2 itself is called with.  SWI reads what a list
+ * holds first, a character or a code, and then whether that is all. */
+static bool pa_character_operand(PaEval *ev, Atom *atom, PaNumber *out) {
+    if (atom->kind == ATOM_GROUNDED)
+        return pa_one_character(atom->ground.sval, atom->ground.slen, out) ||
+               pa_no_character(ev, atom, true);
+    if (atom->expr.len == 0u)
+        return pa_raise_in_is(ev, pa_compound(
+            ev->arena, "type_error", atom_symbol(ev->arena, "evaluable"),
+            atom));
+    bool open = petta_semantics_is_open_cons_value(atom);
+    Atom *first = atom->expr.elems[open ? 1u : 0u];
+    bool one = false;
+    if (first->kind == ATOM_VAR) {
+        return pa_raise_in_is(ev, atom_symbol(ev->arena,
+                                              "instantiation_error"));
+    } else if (first->kind == ATOM_SYMBOL) {
+        one = pa_one_character(symbol_bytes(g_symbols, first->sym_id),
+                               symbol_len(g_symbols, first->sym_id), out);
+    } else if (first->kind == ATOM_GROUNDED &&
+               first->ground.gkind == GV_INT) {
+        one = first->ground.ival >= 0 && first->ground.ival <= 0x10ffff &&
+              cetta_utf8_scalar_valid((uint32_t)first->ground.ival);
+        pa_set_int(out, first->ground.ival);
+    }
+    if (!one)
+        return pa_no_character(ev, first, false);
+    return (!open && atom->expr.len == 1u) || pa_no_character(ev, atom, true);
+}
+
+/* metta.pl's arith_arg/1, which reads an operation's operands: a string or
+ * an expression (a Prolog list) is not evaluable, whatever SWI would make of
+ * it.  Its error is PeTTa's own (petta_semantics_arithmetic_operand_error),
+ * raised before is/2 runs. */
 static bool pa_arith_arg_ok(PaEval *ev, Atom *atom) {
+    if (!ev->clause)
+        return true;
     bool rejected = atom->kind == ATOM_EXPR ||
         (atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_STRING);
     if (!rejected)
@@ -536,8 +594,12 @@ static bool pa_operand(PaEval *ev, Atom *atom, PaNumber *out) {
                                               "instantiation_error"));
     case ATOM_SYMBOL:
         return pa_constant(ev, atom, out);
+    case ATOM_EXPR:
+        return pa_character_operand(ev, atom, out);
     case ATOM_GROUNDED:
         switch (atom->ground.gkind) {
+        case GV_STRING:
+            return pa_character_operand(ev, atom, out);
         case GV_INT:
             pa_set_int(out, atom->ground.ival);
             return true;
@@ -780,7 +842,7 @@ static bool pa_integer_operand(PaEval *ev, PaNumber *n,
     Atom *formal = pa_compound(ev->arena, "type_error",
                                atom_symbol(ev->arena, "integer"), value);
     return pa_raise(ev, formal,
-                    pa_context(ev->arena, false, function, 2));
+                    pa_context(ev->arena, false, function, 2, NULL));
 }
 
 typedef enum {
@@ -981,8 +1043,12 @@ static bool pa_power_fits(PaEval *ev, const mpz_t base, uint64_t power) {
 }
 #else
 static bool pa_power_fits(PaEval *ev, const CettaDecInt *base, uint64_t power) {
+    uint64_t bits;
+    /* Without room to count its bits there is none for its power. */
+    if (!cetta_decint_bit_length(base, &bits))
+        bits = UINT64_MAX;
     return pa_power_fits_bits(ev, base->len == 0u || (base->len == 1u && base->limb[0] == 1u),
-                              cetta_decint_bit_length(base), power);
+                              bits, power);
 }
 
 /* A positive decimal integer as a machine word, or 0 when it is none. */

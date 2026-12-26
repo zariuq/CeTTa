@@ -4,6 +4,20 @@
 
 :- create_prolog_flag(flags_own, 1, []).
 :- create_prolog_flag(flags_fixed, 1, [access(read_only)]).
+:- create_prolog_flag(flags_choice, n, [type(oneof([n,y]))]).
+
+law(('$current_prolog_flag'(flags_choice, V, Scope, A, T), var(Scope)),
+    V-A-T, [n-write-oneof([n,y])]).
+law('$current_prolog_flag'(flags_fixed, _, _, write, _), x, []).
+law(( findall(N-S-V-A-T, ('$current_prolog_flag'(N,V,S,A,T),
+                            memberchk(N, [flags_choice,flags_fixed])), L), msort(L, R) ), R,
+    [[flags_choice-global-n-write-oneof([n,y]),flags_fixed-global-1-read-integer]]).
+law(( set_prolog_flag(flags_preset, wrong),
+      setup_call_cleanup(asserta((user:thread_message_hook(E,warning,_) :-
+                         E = prolog_flag_invalid_preset(flags_preset,_,_,_), nb_setval(seen_flag,E)), Ref),
+                         create_prolog_flag(flags_preset, 3, [type(integer), keep(true)]), erase(Ref)),
+      nb_getval(seen_flag, Message), current_prolog_flag(flags_preset, Value) ), Message-Value,
+    [prolog_flag_invalid_preset(flags_preset,wrong,integer,3)-3]).
 
 value(Flag, Value) :- current_prolog_flag(Flag, Value).
 
@@ -169,13 +183,38 @@ law((member(F-V, [double_quotes-atom, back_quotes-symbol_char, unknown-error, oc
 endless(N, S) :- M is N+1, endless(M, T), S is T+1.
 grows(L) :- grows([x|L]).
 limited(Goal, E) :-
+    limited(10000000, Goal, E).
+limited(Bytes, Goal, E) :-
     current_prolog_flag(stack_limit, Before),
-    setup_call_cleanup(set_prolog_flag(stack_limit, 10000000), catch(Goal, error(E, _), true),
+    setup_call_cleanup(set_prolog_flag(stack_limit, Bytes), catch(Goal, error(E, _), true),
                        set_prolog_flag(stack_limit, Before)).
 law(current_prolog_flag(stack_limit, L), L, [1073741824]).
 law(( member(G, [endless(1, _), grows([]), endless(1, _)]), limited(G, E) ), E,
     [resource_error(stack), resource_error(stack), resource_error(stack)]).
 law(( limited(numlist(1, 5000, L), _), length(L, N) ), N, [5000]).
+% A single constructor can exceed the available space before the
+% next recursive goal. Neither the partial list nor the text escapes.
+law(( limited(1000000, length(L, 10000000), E), var(L), length([a,b], N) ),
+    E-N, [resource_error(stack)-2]).
+law(( limited(1000000, format(string(S), "~txx~1000000|", []), E), var(S),
+      limited(1000000, format(string(T), "~tOK~5|", []), _),
+      limited(1000000, format(string(U), "~1000000c", [0'a]), F), var(U) ),
+    E-T-F, [resource_error(stack)-"   OK"-resource_error(stack)]).
+law(( limited(1000000,
+              (between(1,20,I), trim_stacks, N is 1<<I, length(X,N), numbervars(X,0,_), fail),
+              E), var(X) ), E, [resource_error(stack)]).
+
+% A generator may keep answering without another recursive call. An overflow
+% drops its partial result, runs cleanup once and leaves the caller usable.
+:- dynamic cleaned/0.
+law(( retractall(cleaned),
+      limited(1000000, call_cleanup(findall(t(I), between(1,50000,I), L), assertz(cleaned)), E),
+      var(L), findall(ok, cleaned, Seen), findall(J, between(1,3,J), Small) ),
+    E-Seen-Small, [resource_error(stack)-[ok]-[1,2,3]]).
+law(( limited(1000000, findall(L, (between(1,3000,_), findall(Y,between(1,100,Y),L)), All), E),
+      var(All) ), E, [resource_error(stack)]).
+law(( limited(1000000, aggregate_all(count, between(1,500000,_), N), E), var(E) ),
+    N, [500000]).
 law(( member(V, [foo, 1000, -5, 1180591620717411303424]), catch(set_prolog_flag(stack_limit, V), error(E, _), true) ), E,
     [type_error(integer, foo), permission_error(limit, stacks, 1000), domain_error(not_less_than_zero, -5),
      representation_error(int64_t(1180591620717411303424))]).
@@ -185,5 +224,28 @@ law(( member(F, [qcompile, agc_margin, table_space, shared_table_space, epilog, 
      packs-true, xdg-true, debugger_show_context-false]).
 law(( current_prolog_flag(qcompile, V), set_prolog_flag(qcompile, auto), current_prolog_flag(qcompile, W), set_prolog_flag(qcompile, V) ),
     W, [auto]).
+
+under_limit(Bytes, Goal) :-
+    setup_call_cleanup(set_prolog_flag(max_integer_size, Bytes), call(Goal),
+                       set_prolog_flag(max_integer_size, infinite)).
+law(( under_limit(10, current_prolog_flag(max_integer_size, N)),
+      \+ current_prolog_flag(max_integer_size, _) ), N, [1000]).
+law(under_limit(1200, '$current_prolog_flag'(max_integer_size, N, _, Access, Type)),
+    N-Access-Type, [1200-write-integer]).
+law(( create_prolog_flag(max_integer_size, 500, []), current_prolog_flag(max_integer_size,N),
+      set_prolog_flag(max_integer_size, infinite) ), N, [1000]).
+law(set_prolog_flag(max_integer_size,-1), x, raises(domain_error(not_less_than_zero,-1))).
+law(set_prolog_flag(max_integer_size,none), x, raises(type_error(integer,none))).
+law(set_prolog_flag(max_integer_size,_), x, raises(instantiation_error)).
+law(under_limit(1000, (X is (1<<6000)>>6000, Y is 0<<10000)), X-Y, [1-0]).
+law(under_limit(1000, _ is (1<<10000)+1), x, raises(resource_error(tripwire(max_integer_size,1000)))).
+law(under_limit(1000, _ is 3^10000), x, raises(resource_error(tripwire(max_integer_size,1000)))).
+law(under_limit(1000, _ is (2^5000)*(2^5000)), x,
+    raises(resource_error(tripwire(max_integer_size,1000)))).
+law(under_limit(1000, _ is 1 rdiv (1<<10000)), x,
+    raises(resource_error(tripwire(max_integer_size,1000)))).
+law(( X is 1<<10000, under_limit(1000, _ is X+1) ), x,
+    raises(resource_error(tripwire(max_integer_size,1000)))).
+law(( \+ current_prolog_flag(max_integer_size,_), A is 1<<10000, X is msb(A) ), X, [10000]).
 
 :- initialization(( check_laws(flags), halt )).

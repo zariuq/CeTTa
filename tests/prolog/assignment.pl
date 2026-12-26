@@ -118,6 +118,27 @@ case(nb_linkarg) :- big(20,T), big(12,V), nb_linkarg(1,T,V), arg(1,T,W), W == V.
 case(count) :- C = c(0), ( member(_,[a,b,c,d,e]), arg(1,C,N), M is N+1, nb_setarg(1,C,M), fail ; true ), C == c(5).
 case(push) :- S = s([]), ( member(X,[a,b(_),c]), arg(1,S,L), nb_setarg(1,S,[X|L]), fail ; true ), arg(1,S,[c,b(_),a]).
 case(nb_setval) :- big(15,T), nb_setval(k1,T), nb_getval(k1,V), V = f(15,f(14,_,_),_).
+% A target found only at the write may already have aliases, a waiting
+% goal and an older alternative. A copy must still be independent.
+case(closed_alias) :-
+    string_codes("abc", A), A = [_|Tail], duplicate_term(A, Other),
+    freeze(X, write_first(Tail, X)), garbage_collect, X = 120,
+    A == [97,120,99], Other == [97,98,99].
+case(closed_retry) :-
+    string_codes("abc", A),
+    findall(A, (member(K,[7,8]), replace_first(A,K), garbage_collect), Seen),
+    Seen == [[7,98,99],[8,98,99]], A == [97,98,99].
+case(closed_link) :-
+    string_codes("abc", A), A = [_|Tail], nb_linkval(linked_codes,A),
+    garbage_collect, write_first(Tail,7), nb_getval(linked_codes,B),
+    B == [97,7,99], same_term(A,B).
+case(closed_result) :-
+    upto(1,360,L), L = [_|Tail], write_first(Tail,7),
+    L = [1,7,3|_], last(L,360).
+case(owned_argument) :-
+    T = an_argument(X), X = earlier, garbage_collect, write_first(T,later), X == later.
+case(older_variable) :-
+    keep(X), T = other_argument(X), garbage_collect, write_first(T,later), var(X).
 case(b_setval) :- big(15,T), b_setval(k2,T), b_getval(k2,V), V == T, \+ ( b_setval(k2,no), fail ), b_getval(k2,W), W == T.
 case(linkval) :- big(15,T), nb_linkval(k3,T), nb_getval(k3,V), V == T.
 case(copy) :- big(20,T), copy_term(T,U), U = f(20,_,_), T = f(_,_,V), var(V).
@@ -181,6 +202,9 @@ case(kept_free) :- \+ \+ ( nb_getval(left,f(_,V)), nb_getval(free,W), V == W, V 
 case(kept_waiting) :- \+ \+ ( nb_getval(waits,w(X,Y)), \+ X = 0, var(Y), X = 1, Y == 1, \+ ( big(9,T), b_setval(waits,T), fail ) ).
 case(kept_more) :- big(12,T), nb_getval(left,L), nb_setval(more,m(T,L)), nb_getval(more,M), nb_linkval(same,M), nb_setarg(2,M,[]), nb_getval(same,S), arg(2,S,[]).
 letters([a,b]) --> [a,b].
+write_first(T,X) :- nb_setarg(1,T,X).
+replace_first(T,X) :- setarg(1,T,X).
+keep(_).
 sum([],S,S).
 sum([X|Xs],A,S) :- B is A+X, sum(Xs,B,S).
 :- table path/2.

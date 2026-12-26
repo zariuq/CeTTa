@@ -84,4 +84,42 @@ law(( ek2_text(T), open_string(T, S), load_files(ek2, [stream(S)]), member(K-B, 
     [ours-is(_), ours-no, mine-no, mine-is(_), mine-no, pair-is(existence_error(exception_type, pair)),
      shop-is(_)]).
 
+/* The condition of an attributed catcher sees the bindings at the
+ * throw. Recovery sees the bindings from the start of the protected
+ * call. A rejected handler must not see the ball again. */
+law(( freeze(C, X=2), catch(catch((X=3,throw(a)), C, fail), B, true),
+      var(C), var(X) ), B, [a]).
+law(( freeze(C,throw(secondary)), catch(catch(atom_concat(_,_,_), C, fail), error(E,_), true) ),
+    E, [instantiation_error]).
+law(( freeze(C,throw(error(new,b))), catch(catch(throw(error(old,a)), C, fail), B, true) ),
+    B, [error(new,b)]).
+law(( freeze(C,(garbage_collect,throw(error(secondary,x)))),
+      catch(catch(throw(error(resource_error(stack),ctx)), C, fail), B, true) ),
+    B, [error(resource_error(stack),ctx)]).
+law(( freeze(C,throw(time_limit_exceeded)), catch(catch(throw(ordinary), C, fail), B, true) ),
+    B, [time_limit_exceeded]).
+law(( freeze(C,true), catch(catch(throw(error(first,x)), C, throw(recovery)), B, true) ),
+    B, [recovery]).
+law(( freeze(C,(write(test),throw(other))),
+      with_output_to(string(Log),
+                     catch(catch(call_cleanup(throw(error(e,x)),write(clean)),C,fail), B, true)) ),
+    B-Log, [error(e,x)-"testclean"]).
+law(( freeze(C,(write(w),Y=bound)),
+      with_output_to(string(Log),
+                     (catch(throw(a),C,(write(r),garbage_collect,write(Y))),write(done))) ),
+    Log-Y, ["wrwbounddone"-bound]).
+law(( freeze(C,write(w)),
+      with_output_to(string(Log),catch(throw(a),C,(fail ; write(s)))) ),
+    Log, ["wsw"]).
+law(( freeze(C,write(w)),
+      with_output_to(string(Log),catch(throw(a),C,once(write(s)))) ),
+    Log, ["wws"]).
+% When a condition throws, matching can still continue through an
+% ordinary catcher without re-entering another condition.
+law(( freeze(X,throw(b)), freeze(Y,throw(error(secondary,x))),
+      catch(catch(catch(throw(a),X,true),Y,true), B, true), var(X), var(Y) ),
+    B, [b]).
+law(( freeze(X,fail), freeze(Y,true),
+      catch(catch(throw(a),X,fail),Y,true), var(X) ), Y, [a]).
+
 :- initialization(( check_laws(exception_kinds), halt )).

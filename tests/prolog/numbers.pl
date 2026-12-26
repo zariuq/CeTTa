@@ -293,4 +293,25 @@ law((large(G), reading(infinity, G, R)), R,
      number_string(1.0Inf, "1e400"), atom_number('1e-400', 0.0), term_to_atom(0.0, '1e-400'),
      atom_number('1.5NaN', 1.5NaN), no, 1.0Inf is 1.0e+300*1.0e+300, two_terms(f(1.0Inf), behind)]).
 
+% Signed fractional zeros and bounds under a local rounding direction.
+law(( member(X,[-0.0,-1.0,0.0,1.0]), R is float_fractional_part(X) ),
+    R, [-0.0,-0.0,0.0,0.0]).
+law(( member(X,[-8.0**1r3, -8.0**2r3, -8.0**(-1r3), 0.125**1r3, 0.125**(-1r3)]),
+      Lo is roundtoward(X,to_negative), Hi is roundtoward(X,to_positive), Y is round(X*8)/8,
+      Lo =< Y, Y =< Hi, Lo < Hi ), X,
+    [-8.0**1r3, -8.0**2r3, -8.0**(-1r3), 0.125**1r3, 0.125**(-1r3)]).
+law(( member(X,[pi,e]), U is roundtoward(X,to_positive), N is X,
+      L is roundtoward(X,to_negative), L =:= N, N < U ), X, [pi,e]).
+law(( A is roundtoward(1.0/3,to_negative), B is roundtoward(1.0/3,to_positive),
+      C is roundtoward(roundtoward(1.0/3,to_negative),to_positive),
+      D is roundtoward(roundtoward(1.0/3,to_positive),to_negative),
+      A == C, B == D, A < B ), x, [x]).
+law(( current_prolog_flag(float_overflow,Old),
+      setup_call_cleanup(set_prolog_flag(float_overflow,infinity),
+                         ( N is 1<<1024, current_prolog_flag(float_max,Max),
+                           Max is roundtoward(float(N-1),to_zero),
+                           1.0Inf is roundtoward(float(N),to_zero),
+                           -1.0Inf is roundtoward(float(-N),to_positive) ),
+                         set_prolog_flag(float_overflow,Old)) ), x, [x]).
+
 :- initialization(( check_laws(numbers), halt )).

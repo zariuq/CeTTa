@@ -124,6 +124,10 @@ void pl_module_text(Pl *p, Name name, Name file, unsigned line, bool library) {
 /* The text that made the module is gone. */
 void pl_module_unloaded(Pl *p, Name name) {
     PlModule *m = pl_module(p, name);
+    if (name && name == p->normalizer_module) {
+        p->normalize_hook = false;
+        p->normalizer_module = NULL;
+    }
     m->file = NULL;
     exports_nothing(p, m);
 }

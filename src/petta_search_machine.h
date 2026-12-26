@@ -121,10 +121,10 @@ typedef enum {
      * reference's tables keep theirs.  Work in flight when the program
      * changes finishes on the tables it is building. */
     PETTA_TABLE_MUTATION_PROGRAM_GUARDED = 0,
-    /* CeTTa's extended policy treats a table as a derived view of one Space
-     * revision: a call reached after any mutation computes its table afresh.
-     * A call already entered replays its own table, and memo entries follow
-     * the program alone, under either policy. */
+    /* Extended tables publish after their own effects. Intervening writes
+     * from outside the computation or data changes after publication make
+     * a new call recompute, for memo and table declarations alike.
+     * Entered calls keep their alternatives. */
     PETTA_TABLE_MUTATION_REVISION_GUARDED,
 } PettaTableMutationPolicy;
 
@@ -504,10 +504,15 @@ typedef struct {
      * occurrence when evaluation crosses a host-owned boundary.  The plan is
      * positional metadata for `expression`; NULL means that this boundary
      * has no earlier translation event to transport.  Hosts which do not
-     * model staged callability may omit this callback and use `evaluate`. */
+     * model staged callability may omit this callback and use `evaluate`.
+     * An operation may leave its last evaluation to the machine: `end` is
+     * then VALUE with the expression whose answers are the operation's, and
+     * `plan` is its plan.  The machine solves it in the operation's place,
+     * under the bindings of the one outcome.  `expression` itself is data:
+     * the machine evaluates its elements. */
     bool (*evaluate_planned)(
         void *context, Space *space, Arena *arena, Atom *expression,
-        const PettaPlanNode *plan,
+        const PettaPlanNode **plan,
         const Bindings *environment, OutcomeSet *outcomes,
         CettaCallOutcome *end, const CettaDelayView *delay);
     /* A strict application whose arguments the machine has computed.  The
@@ -601,8 +606,8 @@ typedef struct {
         void *context, Space *space, Arena *arena,
         Atom *items, Atom *item_binder, Atom *predicate_expression,
         const PettaPlanNode *body_plan, const Bindings *environment, Atom **result_out);
-    /* Pull a determinate, effect-free collection without materializing its
-     * spine.  The callback is the consumer algebra; length is only its first
+    /* Give the answers of a collapse one by one, without building their
+     * list.  The callback is the consumer algebra; length is only its first
      * use.  NOT_APPLICABLE leaves canonical evaluation authoritative. */
     PettaMachineFoldResult (*pull_collection_single_result)(
         void *context, Space *space, Atom *producer,
@@ -644,26 +649,25 @@ typedef struct {
         void *context, Space *space, Arena *arena,
         Atom *call, Atom **result);
     /*
-     * A match a collection takes whole, `query` with its bindings applied
-     * and `plan` its plan when known, answered at once by the native query
-     * path when the host admits it: DONE sets `*value` to the collection, or
-     * under `count_only` to its count; DECLINED has done nothing; FAILED may
-     * have made some of the match's effects.
+     * A match a collection takes whole, `query` with its bindings applied,
+     * answered at once by the native query path when the host admits it: DONE
+     * sets `*value` to the collection, or under `count_only` to its count;
+     * DECLINED has done nothing; FAILED may have made some of the match's
+     * effects.  The path reads a query by its atoms alone, and declines one
+     * whose plan says otherwise.
      */
     CettaNativeQueryStatus (*native_collect)(
-        void *context, Space *space, Arena *arena, Atom *query,
-        const PettaPlanNode *plan, bool count_only, bool wrap_collection,
-        Atom **value);
+        void *context, Space *space, Arena *arena, PettaText query,
+        bool count_only, bool wrap_collection, Atom **value);
     /* The same for a query whose source reads everything before it makes
      * anything (a collection spread by superpose). */
     CettaNativeQueryStatus (*native_collect_snapshot)(
-        void *context, Space *space, Arena *arena, Atom *query,
-        const PettaPlanNode *plan, bool count_only, bool wrap_collection,
-        Atom **value);
+        void *context, Space *space, Arena *arena, PettaText query,
+        bool count_only, bool wrap_collection, Atom **value);
     /* The same for `(match S P (let PAT T E))` answered once for each
      * distinct instance of T (a collection's unique-atom spread). */
     CettaNativeQueryStatus (*native_collect_distinct_snapshot)(
-        void *context, Space *space, Arena *arena, Atom *query,
+        void *context, Space *space, Arena *arena, PettaText query,
         bool count_only, Atom **value);
     /* `(match S P (if TEST DATA (empty)))`, either branch empty, with its
      * bindings applied: P one pattern, TEST comparisons of the solutions'
@@ -672,7 +676,7 @@ typedef struct {
      * passes, read on the occurrences of S visible now; it reads no other
      * space and makes no effect.  DECLINED has done nothing.  Optional. */
     CettaNativeQueryStatus (*native_filter)(
-        void *context, Space *space, Arena *arena, Atom *query,
+        void *context, Space *space, Arena *arena, PettaText query,
         Atom **value);
     PettaSpecializeResult (*prepare_call)(
         void *context, Space *space, Arena *result_arena,
@@ -822,13 +826,10 @@ typedef struct {
     bool (*equation_result_payload_observed)(void *context);
     bool (*translator_rule_contains)(
         void *context, SymbolId head);
+    /* A declaration fixes the call's answer semantics even when its
+     * generator has effects. Reusing an unfinished round is separate. */
     bool (*tabled_relation_contains)(
         void *context, SymbolId head, CettaExprLen arity);
-    /* Language-owned table admission. Static-world profiles may permit
-     * effectful generators; admission alone never licenses skipping rounds. */
-    bool (*tabled_relation_admissible)(
-        void *context, Space *space,
-        SymbolId head, CettaExprLen arity);
     /* Deep candidate selection (MatchDecision) for a call of a named
      * relation.  Selection omits only the equations whose left-hand sides
      * cannot match the call; it binds nothing and runs nothing, so a
@@ -837,20 +838,10 @@ typedef struct {
     bool (*selection_relation_admissible)(
         void *context, Space *space,
         SymbolId head, CettaExprLen arity);
-    /* A table the admission above refuses only because a head of the
-     * relation is decided at run time (PETTA_RELATION_SAFETY_GUARDED_DYNAMIC)
-     * is kept behind a guard: every generator of its generation runs with
-     * `prepare_resolved_call` set to `guard_resolved_call`, which checks each
-     * resolved call before it runs, as the Prime relational plan checks its
-     * own.  A refused call abandons the open generation before any effect of
-     * it; the calls whose tables were open then run untabled.  Absent either
-     * callback, such a relation is not tabled. */
-    bool (*tabled_relation_guarded)(
-        void *context, Space *space,
-        SymbolId head, CettaExprLen arity);
-    bool (*guard_resolved_call)(
-        void *context, Space *space, Arena *arena,
-        Atom *resolved_call, Atom **prepared_call);
+    /* The earliest program revision whose interpretation of this relation
+     * is still equivalent. Absence keeps global invalidation. */
+    uint64_t (*tabled_relation_unchanged_since)(
+        void *context, Space *space, SymbolId head, CettaExprLen arity);
     /* A generator's complete observation depends only on the pinned Space
      * and the table answers it reads. Refusal preserves ordinary rounds.
      * The machine captures that Space version, withdraws the license after

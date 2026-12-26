@@ -249,11 +249,31 @@ def main():
     assert partial[-1] == '(queried interleaved incomplete)' and answers(partial, "interleaved") == {f'(arguments {one})'}, partial
     assert growth[-1] == '(queried equationClass answered)', growth
 
-    finite_exact, unfinished_exact = observe(binary, work, "fair-exact", program,
+    # Exact equality can disprove a join by closing either component.
+    # Const(Nat) has no incident equation even though the other side grows.
+    finite_exact, disjoint_exact = observe(binary, work, "fair-exact", program,
         f'(query exactInterleaved {zero} (out {one}))', f'(query exactInterleaved {zero} (out {nat}))', budget=2000)
     assert finite_exact[-1] == '(queried exactInterleaved answered)', finite_exact
-    assert unfinished_exact[-1] == '(queried exactInterleaved incomplete)', unfinished_exact
+    assert disjoint_exact[-1] == '(queried exactInterleaved refused)', disjoint_exact
     assert any('ChooseOne' in claim for claim in claims(finite_exact, "prove")), finite_exact
+
+    # Restore a genuinely unfinished branch. Both components can now
+    # grow without bound. The other alternative must still be found.
+    other_pump = f'("Pump" {one})'
+    test = f'= {nat}) --- (exactInterleaved'
+    assert program.count(test) == 1
+    growing = program.replace(test, f'= {other_pump}) --- (exactInterleaved')
+    success, unfinished = observe(binary, work, "fair-unbounded", growing,
+        f'(query exactInterleaved {zero} (out {one}))', f'(query exactInterleaved {zero} (out {nat}))', budget=2000)
+    assert success[-1] == '(queried exactInterleaved answered)', success
+    assert any('ChooseOne' in claim for claim in claims(success, "prove")), success
+    assert unfinished[-1] == '(queried exactInterleaved incomplete)', unfinished
+    for start, finish in [(pump, other_pump), (other_pump, pump)]:
+        row = execute(binary, program, f'(prove "Expr" {start} = {finish})', 2000)
+        assert row[-1].startswith("(proof unfinished "), row
+    for start, finish in [(pump, nat), (nat, pump)]:
+        row = execute(binary, program, f'(prove "Expr" {start} = {finish})', 2000)
+        assert row[-1].startswith("(proof refused "), row
 
     negative = program + '''
 (mode noStep (in $a))
@@ -263,14 +283,16 @@ def main():
 (mode noExactProof (in $a $b))
 (infer NoExact (absent (prove "Expr" $a = $b)) --- (noExactProof $a $b))
 '''
-    absent, present, open_search, exact_no, exact_yes, exact_open = observe(binary, work, "absent", negative,
+    absent, present, open_search, exact_no, exact_yes, exact_closed, exact_open = observe(binary, work, "absent", negative,
         f'(query noStep {zero})', f'(query noStep {choice})', f'(query outsideClass {pump} {nat})',
         f'(query noExactProof {zero} {nat})', f'(query noExactProof {zero} {zero})',
-        f'(query noExactProof {pump} {nat})', budget=2000)
+        f'(query noExactProof {pump} {nat})', f'(query noExactProof {pump} {other_pump})', budget=2000)
     assert absent[-1] == '(queried noStep answered)' and present[-1] == '(queried noStep refused)', (absent, present)
     assert open_search[-1] == '(queried outsideClass incomplete)', open_search
     assert exact_no[-1] == '(queried noExactProof answered)' and any('(absent 0 prove ' in line for line in exact_no), exact_no
     assert exact_yes[-1] == '(queried noExactProof refused)', exact_yes
+    assert exact_closed[-1] == '(queried noExactProof answered)', exact_closed
+    assert any('(absent 0 prove ' in line for line in exact_closed), exact_closed
     assert exact_open[-1] == '(queried noExactProof incomplete)', exact_open
 
     witnesses = claims(opened, "stepOf") + claims(heterogeneous, "payloadStep") + claims(eq, "equationClass")

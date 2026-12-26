@@ -148,6 +148,12 @@ body_layout(Goal, Body, _, Place, Layout) :- var(Goal), !,
     ->  ( nonvar(Place), Place = From-To -> Layout = term_position(From, To, From, To, [Place]) ; true )
     ;   Goal = Body, Layout = Place
     ).
+body_layout(Goal, Body, _, Place, Layout) :-
+    Goal = Inner:_, var(Inner), nonvar(Body), Body = call(Goal1), alike(Goal, Goal1), !,
+    (   compound(Place), arg(1, Place, From), arg(2, Place, To)
+    ->  Layout = term_position(From, To, From, To, [Place])
+    ;   true
+    ).
 body_layout(Goal, Body, Module, Place, Layout) :-
     inside(Place, Inner, Layout, InnerLayout),
     body_layout(Goal, Body, Module, Inner, InnerLayout).

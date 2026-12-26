@@ -1,0 +1,84 @@
+-- Languages that write brackets themselves for some of their terms, and terms
+-- that are functions but have no word of their own.
+Module Brackets {
+  -- An expression keeps its brackets, a type is only grouped by them.
+  Theory Annotated() {
+    Types { Expr; Type; }
+    Terms {
+      X . |- "x" : Expr;
+      Group . e:Expr |- "(" e ")" : Expr;
+      Apply . f:Expr, e:Expr |- f "@" e : Expr;
+      Has . e:Expr, t:Type |- e ":" t : Expr;
+      Int . |- "int" : Type;
+      To . a:Type, b:Type |- a "->" b : Type;
+      priorities right To > left Apply > left Has;
+    }
+  }
+  -- The same with an operator that begins with the name it binds.
+  Theory Arrows() { Annotated() Terms { Fun . ^y.e:[Expr -> Expr] |- y "=>" e : Expr; } }
+  -- The brackets of expressions hold a list.
+  Theory Listed() {
+    Types { Expr; Type; }
+    Terms {
+      X . |- "x" : Expr;
+      Tuple . es:Vec(Expr) |- "(" es sep(",") ")" : Expr;
+      Has . e:Expr, t:Type |- e ":" t : Expr;
+      Int . |- "int" : Type;
+      To . a:Type, b:Type |- a "->" b : Type;
+      priorities right To > left Has;
+    }
+  }
+  -- A word in brackets does not take them from other terms.
+  Theory Sections() {
+    Types { Expr; }
+    Terms {
+      X . |- "x" : Expr;
+      Plus . |- "(" "+" ")" : Expr;
+      Add . a:Expr, b:Expr |- a "+" b : Expr;
+      priorities left Add;
+    }
+  }
+  -- A function is a term as it is.
+  Theory Functions() {
+    Types { Term; }
+    Terms {
+      Fun . ^x.f:[Term -> Term] |- f : Term;
+      Apply . f:Term, a:Term |- f a : Term;
+      priorities left Apply;
+    }
+  }
+  Theory TwoFunctions() { Functions() Terms { Map . ^x.f:[Term -> Term] |- f : Term; } }
+  -- Brackets around a function group, around a term they do not.
+  Theory Handed() {
+    Types { Term; }
+    Terms {
+      Group . t:Term |- "(" t ")" : Term;
+      Hand . ^x.f:[Term -> Term], a:Term |- f "@" a : Term;
+    }
+  }
+  -- What stands between guillemets is a name, also on a page that writes them itself.
+  Theory Guillemets() {
+    Types { Term; }
+    Terms { One . |- "one" : Term; Quote . a:Term |- "«" a "»" : Term; }
+  }
+  -- In brackets a point separates the members of a list.
+  Theory Points() {
+    Types { Term; }
+    Terms {
+      One . |- "one" : Term;
+      Fun . ^x.f:[Term -> Term] |- "fun" f : Term;
+      Path . ts:Vec(Term) |- "(" ts sep(".") ")" : Term;
+    }
+  }
+  -- Constructors without a word lead from every sort to every other one.
+  Theory Circle() {
+    Types { Word; Phrase; Text; }
+    Terms {
+      A . |- "a" : Word;
+      Phrase . w:Word |- w : Phrase;
+      Text . p:Phrase |- p : Text;
+      Quote . t:Text |- t : Word;
+    }
+  }
+  theory Annotated()
+}

@@ -1065,13 +1065,6 @@ static bool ldpp_name_valid(const CettaLdTextV1 *name) {
     return name && name->len && name->bytes && !memchr(name->bytes, 0, name->len);
 }
 
-static bool ldpp_rule_is_internal(const CettaLdParserProfileV1 *profile, uint32_t index) {
-    if (!profile->tokens) return false;
-    Atom *row = profile->tokens->productions;
-    while (index--) row = row->expr.elems[2];
-    return atom_is_symbol(row->expr.elems[1]->expr.elems[2], "ParserInternalV1");
-}
-
 bool cetta_language_def_parser_pack_v1_validate_structure(
     const CettaLanguageDefCoreV1 *language,
     const CettaLdParserProfileV1 *profile, uint32_t work_limit,
@@ -1079,6 +1072,7 @@ bool cetta_language_def_parser_pack_v1_validate_structure(
     LdppWorkV1 work = {.limit = work_limit};
     uint8_t *reachable = NULL;
     uint32_t *queue = NULL, head = 0u, len = 0u;
+    uint32_t *first_rule = NULL, *next_rule = NULL;
     bool ok = false;
     if (error && error_size) error[0] = '\0';
     if (status) *status = CETTA_LD_PARSER_PACK_V1_BAD_ARGUMENT;
@@ -1127,18 +1121,33 @@ bool cetta_language_def_parser_pack_v1_validate_structure(
      * internal rules do not contribute executable productions. */
     reachable = calloc(language->type_len, 1u);
     queue = calloc(language->type_len, sizeof(*queue));
-    if (!reachable || !queue) {
+    first_rule = calloc(language->type_len, sizeof(*first_rule));
+    next_rule = calloc(language->term_len, sizeof(*next_rule));
+    if (!reachable || !queue || !first_rule || !next_rule) {
         if (status) *status = CETTA_LD_PARSER_PACK_V1_ALLOCATION_FAILURE;
         ldpp_error(error, error_size, "cannot allocate parser declaration closure");
         goto done;
+    }
+    /* The rules of each sort, by their numbers from 1. */
+    Atom *metadata = profile->tokens ? profile->tokens->productions : NULL;
+    for (uint32_t i = 0u; i < language->term_len; ++i) {
+        bool internal = metadata &&
+            atom_is_symbol(metadata->expr.elems[1]->expr.elems[2], "ParserInternalV1");
+        if (metadata) metadata = metadata->expr.elems[2];
+        if (internal) continue;
+        const CettaLdTypeDeclV1 *type = ldpp_type_find(language, &language->terms[i].category);
+        uint32_t id = (uint32_t)(type - language->types);
+        next_rule[i] = first_rule[id];
+        first_rule[id] = i + 1u;
     }
     const CettaLdTypeDeclV1 *start = ldpp_type_find(language, &profile->start_sort);
     uint32_t start_id = (uint32_t)(start - language->types);
     reachable[start_id] = 1u;
     queue[len++] = start_id;
     while (head < len) {
-        const CettaLdTextV1 *sort = &language->types[queue[head++]].name;
-        bool defined = false;
+        uint32_t sort_id = queue[head++];
+        const CettaLdTextV1 *sort = &language->types[sort_id].name;
+        bool defined = first_rule[sort_id] != 0u;
         for (uint32_t i = 0u; i < profile->state_len; ++i)
             if (ldpp_text_equal(sort, &profile->states[i].sort)) defined = true;
         if (profile->tokens) {
@@ -1167,12 +1176,9 @@ bool cetta_language_def_parser_pack_v1_validate_structure(
                 }
             }
         }
-        for (uint32_t i = 0u; i < language->term_len; ++i) {
-            const CettaLdGrammarRuleV1 *rule = &language->terms[i];
+        for (uint32_t i = first_rule[sort_id]; i; i = next_rule[i - 1u]) {
+            const CettaLdGrammarRuleV1 *rule = &language->terms[i - 1u];
             if (!ldpp_take_work(&work, 1u, status, error, error_size)) goto done;
-            if (!ldpp_text_equal(sort, &rule->category) || ldpp_rule_is_internal(profile, i))
-                continue;
-            defined = true;
             for (uint32_t j = 0u; j < rule->param_len; ++j) {
                 const CettaLdTypeDeclV1 *type = ldpp_type_find(language, &rule->params[j].type.as.base);
                 uint32_t id = (uint32_t)(type - language->types);
@@ -1188,6 +1194,8 @@ bool cetta_language_def_parser_pack_v1_validate_structure(
     if (status) *status = CETTA_LD_PARSER_PACK_V1_OK;
     ok = true;
 done:
+    free(next_rule);
+    free(first_rule);
     free(queue);
     free(reachable);
     return ok;

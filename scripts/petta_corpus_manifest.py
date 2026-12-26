@@ -1251,13 +1251,15 @@ def run_example(
             assert executable is not None
             main = workspace / "src" / "main.pl"
             if not main.is_file():
-                main = (clone_root or root) / "src" / "main.pl"
+                # The local Git fixture supplies a clone source, while the
+                # translator belongs to the same snapshot as the examples.
+                main = root / "src" / "main.pl"
             return [str(executable), *arguments, "--lang", "prolog", "--profile", "swi",
                     str(main), "--", program, "--silent"]
         if engine == "swi":
             run_sh = workspace / "run.sh"
             if not run_sh.is_file():
-                run_sh = (clone_root or root) / "run.sh"
+                run_sh = root / "run.sh"
             return ["sh", str(run_sh), program, "--silent"]
         raise ValueError(f"unknown engine {engine!r}")
 

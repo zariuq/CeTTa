@@ -91,6 +91,7 @@ typedef struct {
     size_t room;
     char number[24];  /* a component of a name in digits, if it is small */
     bool meta;
+    bool explicit_safety; /* applies to opaque declarations in this input dialect */
 } Lines;
 
 static bool bad(Lines *l) { return lean_malformed(l->source.kernel); }
@@ -99,6 +100,10 @@ static bool fields(Lines *l, Atom *a, const char *allowed) {
     int valid = lean_json_fields(a, allowed);
     return valid > 0 || (valid < 0 ? bad(l) :
         lean_fail(l->source.kernel, LEAN_DECLINE, "unknown field"));
+}
+
+static bool object_fields(Lines *l, Atom *a, const char *required, const char *allowed) {
+    return lean_json_has_all(a, required) ? fields(l, a, allowed) : bad(l);
 }
 
 static bool materialize_index(LeanKernel *k, InputTable *t) {
@@ -205,7 +210,8 @@ static bool read_number(Lines *l, const Atom *v, LeanEntry *e) {
 static bool read_name(Lines *l, Atom *a, LeanEntry *e) {
     Atom *s = field(a, "str");
     Atom *v = s ? s : field(a, "num");
-    if (!fields(l, v, s ? "pre str" : "pre i")) return false;
+    const char *req = s ? "pre str" : "pre i";
+    if (!object_fields(l, v, req, req)) return false;
     e->tag = s ? L_NAME : L_NUMBER;
     return (e->left = name_at(l, field(v, "pre"))) &&
         (s ? read_text(l, field(v, "str"), e) : read_number(l, field(v, "i"), e));
@@ -264,7 +270,7 @@ static bool read_expr(Lines *l, Atom *a, LeanEntry *e) {
     if ((v = field(a, "const"))) {
         LeanSpan us;
         e->tag = L_CONST;
-        if (!fields(l, v, "name us") || !(e->name = name_at(l, field(v, "name"))) ||
+        if (!object_fields(l, v, "name us", "name us") || !(e->name = name_at(l, field(v, "name"))) ||
             !vector(l, field(v, "us"), &l->levels, &us)) return false;
         e->levels = l->source.refs + us.at;
         e->count = us.count;
@@ -272,13 +278,20 @@ static bool read_expr(Lines *l, Atom *a, LeanEntry *e) {
     }
     if ((v = field(a, "app"))) {
         e->tag = L_APP;
-        return fields(l, v, "fn arg") && (e->left = expr_at(l, field(v, "fn"))) &&
+        return object_fields(l, v, "fn arg", "fn arg") && (e->left = expr_at(l, field(v, "fn"))) &&
             (e->right = expr_at(l, field(v, "arg")));
     }
     if ((v = field(a, "proj"))) {
         e->tag = L_PROJ;
-        return fields(l, v, "typeName idx struct") && small_nat(l, field(v, "idx"), &e->index) &&
+        return object_fields(l, v, "typeName idx struct", "typeName idx struct") &&
+            small_nat(l, field(v, "idx"), &e->index) &&
             (e->name = name_at(l, field(v, "typeName"))) && (e->left = expr_at(l, field(v, "struct")));
+    }
+    if ((v = field(a, "mdata"))) {
+        if (!object_fields(l, v, "data expr", "data expr")) return false;
+        if (!body(field(v, "data"), "JsonObject")) return bad(l);
+        e->alias = true;
+        return (e->left = expr_at(l, field(v, "expr"))) != 0;
     }
     if ((v = field(a, "natVal"))) {
         e->tag = L_NAT;
@@ -299,7 +312,8 @@ static bool read_expr(Lines *l, Atom *a, LeanEntry *e) {
     bool lambda = field(a, "lam") != NULL;
     e->tag = let ? L_LET : lambda ? L_LAM : L_PI;
     v = field(a, let ? "letE" : lambda ? "lam" : "forallE");
-    if (!fields(l, v, let ? "name type value body nondep" : "name type body binderInfo")) return false;
+    const char *req = let ? "name type value body nondep" : "name type body binderInfo";
+    if (!object_fields(l, v, req, req)) return false;
     if (let ? !boolean(field(v, "nondep"), &e->nondep) : !binder_info(field(v, "binderInfo"), &e->binder))
         return bad(l);
     return (e->name = name_at(l, field(v, "name"))) && (e->left = expr_at(l, field(v, "type"))) &&
@@ -322,6 +336,16 @@ static bool declaration(Lines *l, LeanDeclKind kind, Atom *obj) {
         [LD_REC] = "name levelParams type isUnsafe numParams numIndices numMotives numMinors all rules k",
         [LD_QUOT] = "name levelParams type kind"
     };
+    static const char *const required_keys[] = {
+        [LD_DEF] = "name levelParams type value safety hints all",
+        [LD_THM] = "name levelParams type value all",
+        [LD_OPAQUE] = "name levelParams type value all",
+        [LD_AXIOM] = "name levelParams type isUnsafe",
+        [LD_FAMILY] = "name levelParams type isUnsafe numParams numIndices numNested all ctors isRec",
+        [LD_CTOR] = "name levelParams type isUnsafe numParams cidx numFields induct",
+        [LD_REC] = "name levelParams type isUnsafe numParams numIndices numMotives numMinors all rules k",
+        [LD_QUOT] = "name levelParams type kind"
+    };
     LeanKernel *k = l->source.kernel;
     LeanDeclForm *d = lean_add_form(&l->source, kind);
     if (!d) return false;
@@ -331,9 +355,15 @@ static bool declaration(Lines *l, LeanDeclKind kind, Atom *obj) {
         for (size_t i = 0; i < required; ++i) count += field(obj, declared[i].key) != NULL;
         if (count && (count != required || field(obj, "isReflexive"))) return bad(l);
         d->declares = count != 0;
+        if (d->declares) l->explicit_safety = true;
     }
-    if (!fields(l, obj, d->declares ? "name levelParams type isUnsafe numParams numIndices numNested all ctors isRec "
-                                      "isImpredicative isK hasProjections hasEta hasLargeElim" : keys[kind])) return false;
+    /* Read the version from the stream. An encoder has no checking environment. */
+    const char *required = kind == LD_OPAQUE && l->explicit_safety
+        ? "name levelParams type value all isUnsafe" : required_keys[kind];
+    if (!object_fields(l, obj, required,
+                       d->declares ? "name levelParams type isUnsafe numParams numIndices numNested all ctors isRec "
+                                     "isImpredicative isK hasProjections hasEta hasLargeElim" : keys[kind]))
+        return false;
     if (!(d->name = name_at(l, field(obj, "name"))) ||
         !vector(l, field(obj, "levelParams"), &l->names, &d->params) ||
         !(d->type = expr_at(l, field(obj, "type")))) return false;
@@ -345,17 +375,20 @@ static bool declaration(Lines *l, LeanDeclKind kind, Atom *obj) {
     }
     if (kind == LD_DEF) {
         Atom *safety = field(obj, "safety");
+        if (!string(safety)) return bad(l);
         if (is(safety, "unsafe")) d->safety = LEAN_UNSAFE;
         else if (is(safety, "partial")) d->safety = LEAN_PARTIAL;
         else if (!is(safety, "safe")) return lean_fail(k, LEAN_DECLINE, "unknown definition safety");
         Atom *hints = field(obj, "hints");
         if (is(hints, "abbrev")) d->height = LEAN_ABBREVIATION;
         else if (!is(hints, "opaque")) {
-            if (!fields(l, hints, "regular") || !height(field(hints, "regular"), &d->height)) return bad(l);
+            if (!object_fields(l, hints, "regular", "regular")) return false;
+            if (!height(field(hints, "regular"), &d->height)) return bad(l);
             d->regular = true;
         }
     } else if (kind != LD_THM) {
-        /* Some exporters leave the flag out of an opaque constant. */
+        /* Opaque declarations acquired a mandatory flag in Lean 4.38.
+         * The edition also covers transitional files under a 3.1 header. */
         Atom *flag = field(obj, "isUnsafe");
         bool unsafe = false;
         if ((flag || kind != LD_OPAQUE) && !boolean(flag, &unsafe)) return bad(l);
@@ -391,7 +424,8 @@ static bool declaration(Lines *l, LeanDeclKind kind, Atom *obj) {
         Atom *rule = rules->expr.elems[i];
         uint32_t count;
         LeanRef constructor, value;
-        if (!fields(l, rule, "ctor nfields rhs") || !small_nat(l, field(rule, "nfields"), &count) ||
+        if (!object_fields(l, rule, "ctor nfields rhs", "ctor nfields rhs") ||
+            !small_nat(l, field(rule, "nfields"), &count) ||
             !(constructor = name_at(l, field(rule, "ctor"))) || !(value = expr_at(l, field(rule, "rhs"))) ||
             !lean_add_ref(&l->source, constructor) || !lean_add_ref(&l->source, count) ||
             !lean_add_ref(&l->source, value)) return false;
@@ -467,6 +501,7 @@ static bool look_ahead_line_general(Document *d, const uint8_t *p, const uint8_t
         if (p >= end || *p != ':') continue;
         ++p;
         if (escaped) return false;
+        if (n == 5 && !memcmp(key, "mdata", 5)) return false;
         if (n == 2 && key[0] == 'i' && (key[1] == 'n' || key[1] == 'l' || key[1] == 'e'))
             published = true;
         while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) ++p;
@@ -775,7 +810,7 @@ static bool read_block(Lines *l, const char *kind, Atom *value) {
         return publish(l, 0, 0, 0);
     }
     if (strcmp(kind, "inductive")) return lean_fail(l->source.kernel, LEAN_DECLINE, "declaration kind");
-    if (!fields(l, value, "types ctors recs")) return false;
+    if (!object_fields(l, value, "types ctors recs", "types ctors recs")) return false;
     Atom *parts[] = {array(field(value, "types")), array(field(value, "ctors")), array(field(value, "recs"))};
     size_t n = 0;
     for (size_t i = 0; i < 3; ++i) {
@@ -801,12 +836,14 @@ static bool read_record(Lines *l, Atom *a) {
         const LeanVersion *version = header_version(meta, &release);
         if (!version) return lean_fail(k, LEAN_DECLINE, "export version");
         l->meta = true;
+        l->explicit_safety = version->declares_features;
         return s->receiver.header(s->receiver.to, string(field(field(meta, "format"), "version")), release, version);
     }
     if (obj->expr.len == 1) {
         Atom **kv = obj->expr.elems[0]->expr.elems;
         const char *kind = string(kv[1]);
-        if (!kind || !strcmp(kind, "meta")) return bad(l);
+        if (!kind || !strcmp(kind, "meta") || !strcmp(kind, "in") ||
+            !strcmp(kind, "il") || !strcmp(kind, "ie")) return bad(l);
         return read_block(l, kind, kv[2]) || bad(l);
     }
     uint64_t id;
@@ -821,7 +858,7 @@ static bool read_record(Lines *l, Atom *a) {
         ok = fields(l, a, "il param succ max imax") && read_level(l, a, &e);
     } else if (natural(field(a, "ie"), &id)) {
         table = &l->exprs;
-        ok = fields(l, a, "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal") &&
+        ok = fields(l, a, "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal mdata") &&
             read_expr(l, a, &e);
     } else return bad(l);
     LeanRef x = ok ? s->receiver.entry(s->receiver.to, &e) : 0;

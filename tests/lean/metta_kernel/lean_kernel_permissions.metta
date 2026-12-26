@@ -28,14 +28,19 @@
 
 !(hear-entry "in" 1 "str" (JsonObject ((JsonPair "pre" 0) (JsonPair "str" "F"))))
 !(hear-entry "ie" 0 "sort" 0)
-(= (read-features $eta)
-   (kernel:do ReadFeatures (JsonObject
+(= (read-features $eta) (kernel:do ReadFeatures (feature-record $eta)))
+(= (feature-record $eta)
+   (JsonObject
      ((JsonPair "name" 1) (JsonPair "levelParams" (JsonArray ())) (JsonPair "type" 0)
       (JsonPair "all" (JsonArray (1))) (JsonPair "ctors" (JsonArray ()))
       (JsonPair "numParams" 0) (JsonPair "numIndices" 0) (JsonPair "numNested" 0)
       (JsonPair "isRec" false) (JsonPair "isImpredicative" false) (JsonPair "isK" false)
       (JsonPair "hasProjections" false) (JsonPair "hasEta" $eta)
-      (JsonPair "hasLargeElim" true) (JsonPair "isUnsafe" false)))))
+      (JsonPair "hasLargeElim" true) (JsonPair "isUnsafe" false))))
+!(refused "a block without its recursor fails before any Types witness"
+  (collapse (kernel:families (JsonObject
+    ((JsonPair "types" (JsonArray ((feature-record false))))
+     (JsonPair "ctors" (JsonArray ())) (JsonPair "recs" (JsonArray ())))))))
 !(holds "read the actual bits"
    (collapse (let (Type $_n $_d () (Says $_cs 0 0 0 false (Features false false false false true)))
                (read-features false) true)))
@@ -72,9 +77,19 @@
 !(add-atom &kernel:inductives (Inductive 21 (Says (21) 0 0 0 false (Features false true false false false)) (22)))
 !(answers "a primary family" (collapse (kernel:computes (10) 0 (container))) true)
 !(answers "the first nested family is already guarded" (collapse (kernel:computes (10) 1 (container))) false)
-!(refused "a container must agree about K"
-   (collapse (kernel:do (ContainerFeatures false false) (Family h (container) 0 Zero))))
-!(holds "matching K" (collapse (kernel:do (ContainerFeatures false true) (Family h (container) 0 Zero))))
+!(answers "a container must agree about K"
+   (collapse (kernel:do (ContainerFeatures (plain)) (Family h (container) 0 Zero))) false)
+!(holds "matching K" (collapse (kernel:do (ContainerFeatures (bits false true false false false))
+                                        (Family h (container) 0 Zero))))
+!(add-atom &kernel:inductives (Inductive 25 (Says (25) 1 0 0 false (Features false false true true true)) (26)))
+!(answers "the restored projection cannot observe an impredicative block"
+   (collapse (kernel:container-allows (bits true false false false false) 25 0)) false)
+!(answers "the same projection at an ordinary data block"
+   (collapse (kernel:container-allows (plain) 25 0)) true)
+!(answers "the restored projection needs an unindexed type"
+   (collapse (kernel:container-allows (plain) 25 1)) false)
+!(answers "the historical check has no declared permissions"
+   (collapse (kernel:container-allows false 25 1)) true)
 (= (one) (Built 0 0 () () () () ()))
 (= (test-permissions $families $built $flags)
    (kernel:permissions Zero $families ((row $flags)) () $built false $flags))
@@ -107,4 +122,38 @@
           ($_right (add-atom &kernel:lines (Line 12 () $c $c $a))))
      (kernel:derive (Rebuild 11 12))))
 !(refused "Rebuild requires zero indices" (collapse (indexed)))
+; Structural refusals do not depend on a particular candidate proof.
+(= (shape $flags $ctors $recs)
+   (let true (kernel:block-shape ((row $flags)) $ctors $recs) true))
+(= (descriptor $nt) (Recursor 3 text () (Says (1) 0 $nt 1 0 false)))
+!(holds "consistent block" (collapse (shape (plain) (ctor) ((descriptor 1)))))
+!(refused "orphan constructor" (collapse (shape (plain) (ctor extra) ((descriptor 1)))))
+!(refused "missing recursor" (collapse (shape (plain) (ctor) ())))
+!(refused "wrong motive count" (collapse (shape (plain) (ctor) ((descriptor 2)))))
+!(refused "large and impredicative" (collapse (shape (bits true false false false true) (ctor) ((descriptor 1)))))
+!(refused "eta without projections" (collapse (shape (bits false false false true false) (ctor) ((descriptor 1)))))
+!(holds "nested family adds a motive and a recursor"
+  (collapse (kernel:block-shape ((Type 1 constant (2) (Says (1) 0 0 1 true false))) (ctor)
+    ((descriptor 2) (Recursor 4 text () (Says (1) 0 2 2 0 false))))))
+!(refused "K needs one constructor record"
+   (collapse (let true (kernel:block-shape
+      ((Type 1 constant () (Says (1) 0 0 0 false (bits false true false false false))))
+      () ((descriptor 1))) true)))
+!(refused "K excludes nested families"
+   (collapse (let true (kernel:block-shape
+      ((Type 1 constant (2) (Says (1) 0 0 1 true (bits false true false false false))))
+      (ctor) ((descriptor 2) (descriptor 2))) true)))
+(= (pair-shape $names $np $nested $flag)
+   (kernel:block-shape ((Type 1 c () (Says (1 2) 1 0 0 true false))
+                        (Type 2 d () (Says $names $np 0 $nested $flag false)))
+      () ((Recursor 3 t () (Says (1 2) 1 2 0 0 false)) (Recursor 4 t () (Says (1 2) 1 2 0 0 false)))))
+!(holds "common metadata in a mutual block" (collapse (pair-shape (1 2) 1 0 true)))
+!(refused "inconsistent order" (collapse (pair-shape (2 1) 1 0 true)))
+!(refused "inconsistent parameters" (collapse (pair-shape (1 2) 0 0 true)))
+!(refused "inconsistent nested count" (collapse (pair-shape (1 2) 1 1 true)))
+!(refused "inconsistent recursion flag" (collapse (pair-shape (1 2) 1 0 false)))
+!(refused "recursor names a different block"
+   (collapse (shape (plain) (ctor) ((Recursor 3 text () (Says (2) 0 1 1 0 false))))))
+!(refused "recursor and block disagree on parameter count"
+   (collapse (shape (plain) (ctor) ((Recursor 3 text () (Says (1) 1 1 1 0 false))))))
 !(summary permissions)

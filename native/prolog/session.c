@@ -119,6 +119,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
 }
 void pl_free_execution(Pl *p) {
     pl_finish_query(p);
+    pl_drop_undos(p);
     pl_prune(p, 0);
     pl_free_delays(p);
     pl_drop(p->run.vars.items);
@@ -181,6 +182,7 @@ void cetta_prolog_close(Pl *p) {
     drop_loads(p, NULL);
     pl_recall(p);
     pl_finish_query(p);
+    pl_drop_undos(p);
     pl_prune(p, 0);
     p->labels.count = 0;
     /* Accepting an answer keeps its bindings. A failed query has no root
@@ -538,8 +540,11 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
     } else if (pl_swi(p) && u)
         *local_flags(u, pred) |= pred->defined ? kind : kind | INTRODUCED;
     pl_define(p, pred);
-    if (kind == DYNAMIC)
+    if (kind == DYNAMIC) {
+        if (open->kept & (PL_CURRENT | PL_UNFOLLOWED))
+            pred->source_modes = open->kept & PL_CURRENT;
         pl_dynamic(p, pred);
+    }
     pl_enclose(pred);
     if (pl_swi(p) && kind == MULTIFILE)
         pred->multifile = true;
@@ -944,7 +949,8 @@ static FILE *open_source(Pl *p, Name origin, Name name, bool lib, Name *found) {
     memcpy(path, lib ? p->library_root : origin, length);
     strcpy(path + length, name);
     *found = path;
-    if (lib && !strcmp(name, "pcre") && !pl_has_regex()) {
+    if (lib && ((!strcmp(name, "pcre") && !pl_has_regex()) ||
+                (!strcmp(name, "unicode") && !pl_has_unicode()))) {
         errno = ENOENT;
         return NULL;
     }
@@ -3120,12 +3126,16 @@ int pl_begin_autoload(Pl *p, Name module, Name name, unsigned arity, Term ***goa
     Autoload *a = provider(p, &module, &name, arity);
     if (!a)
         return p->error ? -1 : 0;
-    module = importer(p, a, module);
+    /* A qualified call can load the defining module for a predicate
+     * that is not exported. The system imports the library's exports,
+     * but this call is resolved in the module it named. */
+    Name target = importer(p, a, module);
+    Name lookup = a->defines == module ? module : target;
     *goals = pl_raw(p->saved, sizeof(**goals));
-    if (!begin_load(p, module, a->origin, autoload_request(p, a, name, arity), *goals))
+    if (!begin_load(p, target, a->origin, autoload_request(p, a, name, arity), *goals))
         return -1;
     *n = **goals != NULL;
-    return *n || provided(p, module, name, arity);
+    return *n || provided(p, lookup, name, arity);
 }
 static int read_query(Pl *p, Input *in, bool single) {
     if (p->active)

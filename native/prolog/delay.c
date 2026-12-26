@@ -2,6 +2,7 @@
 
 #include "activation.h"
 #include "delay_service.h"
+#include "library_csp.h"
 #include "petta_clpfd.h"
 #include "term_canon.h"
 
@@ -298,6 +299,18 @@ static void make_locals(Scan *s) {
  * A plain variable refers to one that waits, and of two that wait the younger
  * to the older, whichever way the store joined them. Neither depends on a
  * plain variable in between, which can be assigned later. */
+static Goal **deliver(Pl *p, Goal **next, Goal *after) {
+    Delays *d = &p->run.delays;
+    while (cetta_delay_has_woken(d->service)) {
+        CettaDelayGoal item;
+        if (!cetta_delay_take_woken(d->service, event(d), &item))
+            pl_exhausted();
+        *next = woken(p, held(p, &item), after);
+        next = &(*next)->next;
+    }
+    return next;
+}
+
 static void wake_atoms(Pl *p) {
     Delays *d = &p->run.delays;
     Scan *s = p->run.scan;
@@ -338,13 +351,7 @@ static void wake_atoms(Pl *p) {
         }
         if (!cetta_delay_bound(d->service, event(d), v))
             pl_exhausted();
-        while (cetta_delay_has_woken(d->service)) {
-            CettaDelayGoal item;
-            if (!cetta_delay_take_woken(d->service, event(d), &item))
-                pl_exhausted();
-            *next = woken(p, held(p, &item), after);
-            next = &(*next)->next;
-        }
+        next = deliver(p, next, after);
     }
     pl_drop(bound.vars);
     s->woken = bindings_builder_write_mark(bb);
@@ -828,7 +835,8 @@ static Atom *difference(Pl *p, Atom *t, const PlEquation *e, size_t n) {
         Atom *all = f ? atom_expr_builder_begin(pool, n + 1) : NULL;
         if (!all)
             pl_exhausted();
-        all->expr.elems[0] = atom_symbol_canonical(f);
+        if (!(all->expr.elems[0] = atom_symbol_canonical(f)))
+            pl_exhausted();
         for (size_t j = 0; j < n; ++j)
             if (!(all->expr.elems[j + 1] =
                       i ? e[j].value : atom_var_with_literal(pool, "_", e[j].var)))
@@ -916,8 +924,23 @@ static Atom *residual_goals(Pl *p, Atom *term, bool conjunction, bool *described
             }
             if (item->var_len > 1 && !pl_first_visit(p, &others, item, NULL))
                 continue;
-            if (!attribution(t))
-                PUSH_TEMP(goals, used, room, named(t, ":", 2) ? field(t, 1) : t);
+            if (named(t, "$clpfd", 1)) {
+                /* The suspended call is private. Replay the public relation
+                 * in the same variable context as the other residuals. */
+                Atom *relation = pl_scan_resolve(p, field(t, 0));
+                if (named(relation, "#=", 2)) {
+                    Atom *x = pl_scan_resolve(p, field(relation, 0));
+                    Atom *y = pl_scan_resolve(p, field(relation, 1));
+                    if (x->kind == ATOM_VAR && y->kind == ATOM_EXPR)
+                        relation = make(p, "#=", y, x, NULL);
+                }
+                PUSH_TEMP(goals, used, room,
+                          make(p, ":", pl_symbol_atom(p, "clpfd"), relation, NULL));
+            } else if (!attribution(t)) {
+                if (named(t, ":", 2) && atom_is_symbol(pl_scan_resolve(p, field(t, 0)), "when"))
+                    t = field(t, 1);
+                PUSH_TEMP(goals, used, room, t);
+            }
             else if (!atom_is_symbol(field(t, 1), "freeze") ||
                      !refreeze(p, field(t, 0), pl_scan_resolve(p, field(t, 2)), &goals, &used, &room)) {
                 Pred *own = pl_lookup_procedure(p, pl_symbol_spelling(p, field(t, 1)->sym_id),
@@ -1008,7 +1031,7 @@ static Atom *constraint_side(Pl *p, Atom *a, unsigned depth) {
         pl_exhausted();
     return body;
 }
-static bool constrain(Pl *p, Atom *call) {
+static bool constrain(Pl *p, Atom *call, Goal **next) {
     Scan *s = p->run.scan;
     Atom *goal = pl_open_term(s, pl_scan_resolve(p, field(call, 0)));
     if (goal->kind != ATOM_EXPR || goal->expr.len != 3 ||
@@ -1026,6 +1049,17 @@ static bool constrain(Pl *p, Atom *call) {
         return pl_domain(p, "clpfd_expression", culprit(p, goal));
     if (!petta_clpfd_decide(&s->terms, form, &decision))
         pl_exhausted();
+    /* A bare equality identifies the variables. One open side and a
+     * constant describe a domain, which also survives variable aliases. */
+    if ((x->kind == ATOM_VAR && y->kind == ATOM_VAR && named(goal, "#=", 2)) ||
+        (decision.kind == PETTA_CLPFD_RESIDUAL &&
+         ((x->kind == ATOM_VAR && (pl_is_int64(y) || pl_is_bigint(y))) ||
+          (y->kind == ATOM_VAR && (pl_is_int64(x) || pl_is_bigint(x)))))) {
+        Atom *bound = make(p, "bound", goal, NULL, NULL);
+        Atom *qualified = make(p, ":", pl_symbol_atom(p, "clpfd"), bound, NULL);
+        *next = pl_syntax_goal(p, qualified, *next, p->run.depth);
+        return true;
+    }
     switch (decision.kind) {
     case PETTA_CLPFD_HOLDS: return true;
     case PETTA_CLPFD_FAILS: return false;
@@ -1036,6 +1070,94 @@ static bool constrain(Pl *p, Atom *call) {
     PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, goal));
     suspend_atom(p, call, vars->slots, vars->count, NULL);
     return true;
+}
+
+/* Lists of candidate integer values. A finite list is required at this
+ * boundary. Ranges kept symbolic by the caller never enter this graph. */
+static bool menu_size(Pl *p, Atom *list, uint32_t *count) {
+    PlListWalk walk = pl_walk_list(list);
+    PlListPart end = pl_list_end(p, &walk);
+    if (end != PL_LIST_END)
+        return end == PL_LIST_OPEN ? pl_instantiation(p) : pl_atom_type(p, "list", list);
+    if (walk.count >= UINT32_MAX)
+        pl_exhausted();
+    *count = (uint32_t)walk.count;
+    return true;
+}
+
+bool pl_distinct_domains(Pl *p, const PlCall *call) {
+    uint32_t count = 0;
+    if (!menu_size(p, call->args[0], &count))
+        return false;
+    ArenaMark mark = arena_mark(&p->scratch);
+    size_t room = (size_t)count + 1;
+    CettaDistinctRow *rows = pl_raw(&p->scratch, room * sizeof(*rows));
+    PlListWalk outer = pl_walk_list(call->args[0]);
+    size_t total = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        Atom *row;
+        if (pl_next_item(p, &outer, &row) != PL_ITEM || !menu_size(p, row, &rows[i].count))
+            return false;
+        total += rows[i].count;
+        if (total >= UINT32_MAX)
+            pl_exhausted();
+        Atom **items = pl_raw(&p->scratch, ((size_t)rows[i].count + 1) * sizeof(*items));
+        PlListWalk inner = pl_walk_list(row);
+        for (uint32_t j = 0; j < rows[i].count; ++j) {
+            Atom *value;
+            if (pl_next_item(p, &inner, &value) != PL_ITEM)
+                return false;
+            items[j] = pl_scan_resolve(p, value);
+            if (!pl_is_int64(items[j]) && !pl_is_bigint(items[j]))
+                return pl_atom_type(p, "integer", items[j]);
+        }
+        rows[i].items = items;
+    }
+    CettaDistinctProjection out = {
+        .values = pl_raw(&p->scratch, room * sizeof(*out.values)),
+        .supported = pl_raw(&p->scratch, total + 1),
+    };
+    CettaDistinctStatus status = cetta_distinct_project(NULL, rows, count, NULL, &out);
+    if (status == CETTA_DISTINCT_INTERRUPTED)
+        pl_exhausted();
+    if (status != CETTA_DISTINCT_DOMAINS) {
+        arena_reset(&p->scratch, mark);
+        return false;
+    }
+    Atom **kept = pl_raw(&p->scratch, room * sizeof(*kept));
+    Atom **items = pl_raw(&p->scratch, (total + 1) * sizeof(*items));
+    size_t at = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        size_t used = 0;
+        for (uint32_t j = 0; j < rows[i].count; ++j)
+            if (out.supported[at++])
+                items[used++] = rows[i].items[j];
+        kept[i] = pl_atom_list(p, items, used, NULL);
+        if (!kept[i])
+            pl_exhausted();
+    }
+    Atom *reduced = pl_atom_list(p, kept, count, NULL);
+    Atom *reserved = pl_atom_list(p, out.values, out.nvalues, NULL);
+    arena_reset(&p->scratch, mark);
+    if (!reduced || !reserved)
+        pl_exhausted();
+    return meet(p, call->args[1], reduced) && meet(p, call->args[2], reserved);
+}
+
+typedef struct {
+    Pl *p;
+    SymbolId module;
+} Notification;
+
+/* Notify only the named module's suspended calls. In particular a
+ * narrower domain is no reason to thaw a goal waiting for a value. */
+static bool observes_change(void *context, const CettaDelayGoal *item) {
+    Notification *notice = context;
+    Atom *t = held(notice->p, item);
+    if (!named(t, ":", 2))
+        return false;
+    Atom *module = pl_scan_resolve(notice->p, field(t, 0));
+    return module->kind == ATOM_SYMBOL && module->sym_id == notice->module;
 }
 
 /* The open variables that something has waited for since the mark. */
@@ -1190,6 +1312,18 @@ Goal *pl_suspension_goal(Pl *p, Goal *g, Atom *call) {
         if (!named(pl_scan_resolve(p, body), ":", 2))
             body = make(p, ":", make(p, "user", NULL, NULL, NULL), body, NULL);
         give_attribute(p, v, make(p, "freeze", NULL, NULL, NULL), body, true);
+    } else if (!strcmp(name, "$notify")) {
+        Atom *x = pl_scan_resolve(p, field(call, 0));
+        Atom *module = pl_scan_resolve(p, field(call, 1));
+        if (module->kind != ATOM_SYMBOL)
+            ok = pl_atom_type(p, "atom", module);
+        else if (pl_is_awaited(p, x)) {
+            Delays *d = &p->run.delays;
+            Notification notice = {p, module->sym_id};
+            if (!cetta_delay_notify(d->service, event(d), x->var_id, observes_change, &notice))
+                pl_exhausted();
+            deliver(p, &next, next);
+        }
     } else if (pl_tries_unification(name, p->context_arity))
         next = pl_syntax_goal(p, trial(p, name, field(call, 0), field(call, 1)), next,
                               p->run.depth);
@@ -1214,7 +1348,7 @@ Goal *pl_suspension_goal(Pl *p, Goal *g, Atom *call) {
             ok = meet(p, args[1], goals);
     }
     else if (!strcmp(name, "$clpfd"))
-        ok = constrain(p, call);
+        ok = constrain(p, call, &next);
     else
         ok = attribute_operation(p, name, call->expr.elems + 1);
 done:

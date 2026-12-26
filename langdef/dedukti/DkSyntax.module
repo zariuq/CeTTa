@@ -1,8 +1,8 @@
-{- Dedukti's source syntax: the .dk files read by Dedukti 2.7 (commit 0b67dab),
+{- Dedukti's source syntax: the .dk files read by Dedukti (commit b828866),
    whose grammar is parsing/menhir_parser.mly and whose tokens are
    parsing/lexer.mll.  One production here for each alternative there, in the
    same order; the labels name the alternatives.  Menhir's %inline definibility
-   is written out as five declaration rows, so that the grammar is LALR(1).
+   is written out as five declarations, so that the grammar is LALR(1).
 
      nat : Type.                         a declaration
      def plus : nat -> nat -> nat.       a definable symbol
@@ -28,21 +28,22 @@ Module DkSyntax {
   Theory Lexical() {
     Empty Terms {
       comment "(;" ";)" ;
-      token DkId (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit
-                  | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
-      token DkQid (lower | upper | digit | '_')+ '.' (lower | upper | digit | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
+      token DkId (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | ["_!?'+*~&^@=$%/<|-\\>"])+ ;
+      token DkQid (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | '_')+
+                  '.' (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | ["_!?'+*~&^@=$%/<|-\\>"])+ ;
       token DkSid '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
-      token DkQSid (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit | '_')+
+      token DkQSid (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | '_')+
                    '.' '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
-      token DkSidQ '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
-                   (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit
-                   | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
-      token DkSidQSid '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
-                      '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
+      token DkSidQ '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}'
+                   '.' (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | ["_!?'+*~&^@=$%/<|-\\>"])+ ;
+      token DkSidQSid '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}'
+                      '.' '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
       token DkModuleInModule
-                   ((lower | upper | digit | '_')+ | '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}')
+                   ((["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | '_')+
+                    | '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}')
                    '.' '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
-                   (lower | upper | digit | ["_!?'+*~&^@"] | ["=$%/<|-\\>"] | '{' '|') ;
+                   (["abcdefghijklmnopqrstuvwxyz"] | ["ABCDEFGHIJKLMNOPQRSTUVWXYZ"] | digit | ["_!?'+*~&^@=$%/<|-\\>"]
+                    | '{' '|') ;
     }
   }
   Theory Lines(lex: Lexical) {
@@ -93,13 +94,15 @@ Module DkSyntax {
   }
   Theory Rules(lex: Lexical) {
     lex Terms {
-      DkRuleAnon  . DkRule ::= "[" [DkContextDecl] "]" DkTopPattern "-->" DkTerm ;
-      DkRuleNamed . DkRule ::= "{" DkName "}" "[" [DkContextDecl] "]" DkTopPattern "-->" DkTerm ;
+      DkRuleAnon  . DkRule ::= DkContext DkTopPattern "-->" DkTerm ;
+      DkRuleNamed . DkRule ::= "{" DkName "}" DkContext DkTopPattern "-->" DkTerm ;
       separator nonempty DkRule "" ;
 
+      DkContextNone . DkContext ::= "[" "]" ;
+      DkContextSome . DkContext ::= "[" [DkContextDecl] "]" ;
       DkContextTyped . DkContextDecl ::= DkIdent ":" DkTerm ;
       DkContextBare  . DkContextDecl ::= DkIdent ;
-      separator DkContextDecl "," ;
+      separator nonempty DkContextDecl "," ;
 
       DkTopHead   . DkTopPattern ::= DkName [DkPatternWp] ;
       DkTopParens . DkTopPattern ::= "(" DkTopPattern ")" [DkPatternWp] ;

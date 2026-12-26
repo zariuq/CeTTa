@@ -28,6 +28,8 @@
  *   (tcalc:line SESSION LABEL)                   (line LABEL STATEMENT), or none for it
  *   (tcalc:ask SESSION TABLE QUESTION)           (asked VERDICT (terms TABLE FIRST ENTRY ...)
  *                                                ANSWER ...), values as entries
+ *   (tcalc:refusals SESSION TABLE QUESTION)      (refusals VERDICT (terms TABLE FIRST ENTRY ...)
+ *                                                QUESTION ...), what is refused on the way
  *   (tcalc:fire SESSION TABLE COMMAND)           the same for a command: (fired ...)
  *   (tcalc:command SESSION FORM)                 (ANSWER ...) of a question or a command
  *   (tcalc:facts SESSION)                        (ATOM ...), the store
@@ -4928,12 +4930,12 @@ static SessionHandle *session_of(const Atom *a) {
 }
 
 typedef enum { SESSION_OPEN, SESSION_TERMS, SESSION_RELEASE, SESSION_GIVEN, SESSION_EXTEND, SESSION_LEMMA, SESSION_PROVE,
-               SESSION_SUBMIT, SESSION_LINE, SESSION_ASK, SESSION_FIRE, SESSION_COMMAND, SESSION_FACTS,
+               SESSION_SUBMIT, SESSION_LINE, SESSION_ASK, SESSION_REFUSALS, SESSION_FIRE, SESSION_COMMAND, SESSION_FACTS,
                SESSION_OPERATIONS } SessionOperation;
 static const struct { const char *name; uint32_t arity; } session_operations[SESSION_OPERATIONS] = {
     [SESSION_OPEN] = {"open", 2}, [SESSION_TERMS] = {"terms", 4}, [SESSION_RELEASE] = {"release", 3}, [SESSION_GIVEN] = {"given", 3},
     [SESSION_EXTEND] = {"extend", 3}, [SESSION_LEMMA] = {"lemma", 3}, [SESSION_PROVE] = {"prove", 3}, [SESSION_SUBMIT] = {"submit", 4},
-    [SESSION_LINE] = {"line", 2}, [SESSION_ASK] = {"ask", 3}, [SESSION_FIRE] = {"fire", 3},
+    [SESSION_LINE] = {"line", 2}, [SESSION_ASK] = {"ask", 3}, [SESSION_REFUSALS] = {"refusals", 3}, [SESSION_FIRE] = {"fire", 3},
     [SESSION_COMMAND] = {"command", 2}, [SESSION_FACTS] = {"facts", 1}};
 
 static SessionOperation session_operation(const char *name) {
@@ -5038,6 +5040,7 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *se
         break;
     case SESSION_FACTS:
     case SESSION_ASK:
+    case SESSION_REFUSALS:
     case SESSION_FIRE:
     case SESSION_COMMAND:
         out = tc_text_open(&written, &length);
@@ -5045,9 +5048,10 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *se
         if (out && err)
             ok = (op == SESSION_FACTS ? tc_session_facts(session, out, err) :
                   op == SESSION_COMMAND ? tc_session_command(session, text[1], out, err, &fault) :
-                  tc_session_ask(session, text[1], text[2], op == SESSION_FIRE, out, err, &fault)) == 0;
+                  tc_session_ask(session, text[1], text[2], op == SESSION_ASK ? TC_ASK_ANSWERS :
+                                 op == SESSION_REFUSALS ? TC_ASK_REFUSED : TC_ASK_ATOMS, out, err, &fault)) == 0;
         if (out && tc_text_close(out) && ok)
-            answer = op == SESSION_ASK || op == SESSION_FIRE ? output_atom(a, written, length) :
+            answer = op == SESSION_ASK || op == SESSION_REFUSALS || op == SESSION_FIRE ? output_atom(a, written, length) :
                      output_atoms(a, written, length);
         if (err && tc_text_close(err) && !ok) snprintf(error, capacity, "%s", refused);
         break;

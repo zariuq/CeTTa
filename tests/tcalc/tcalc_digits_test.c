@@ -432,6 +432,34 @@ static size_t memory_of_dropped(uint32_t rounds) {
     return used;
 }
 
+/* The size of a table counts the digits of its numbers, for whoever wants to know when it is worth to drop some: each
+ * run of digits once, however many numbers have it, and not any more when it is gone. The kept ones have the same size. */
+static void check_size(void) {
+    enum { WORDS = 4096, NUMBERS = 40 };
+    begin(0);
+    REQUIRE(declare(&told));
+    TcTerms *t = told.terms;
+    TcTerm kept[] = {told.zero, told.name[0], told.name[1], 0};
+    static uint64_t word[WORDS];
+    memset(word, 0x5a, sizeof word);
+    REQUIRE(tc_terms_collect(t, 1, kept, 3));
+    size_t before = tc_terms_size(t);
+    for (uint32_t i = 0; i < NUMBERS; ++i) {
+        word[0] = UINT64_C(1) << 63 | i;
+        kept[3] = tc_digits_term(t, word, WORDS);
+        size_t size = tc_terms_size(t) - before;
+        REQUIRE(kept[3] && size >= (i + 1) * sizeof word && size <= 2 * (i + 1) * sizeof word);
+    }
+    TcTerm half = tc_item(t, tc_item(t, kept[3], 1), 1);
+    size_t all = tc_terms_size(t) - before;
+    REQUIRE(half && all <= 2 * NUMBERS * sizeof word); /* the same digits without the last two */
+    REQUIRE(tc_terms_collect(t, 1, kept, 4));
+    size_t one = tc_terms_size(t) - before;
+    REQUIRE(one >= sizeof word && one <= 2 * sizeof word);
+    REQUIRE(tc_terms_collect(t, 1, kept, 3) && tc_terms_size(t) <= before);
+    end();
+}
+
 static void check_growth(void) {
     enum { SIZE = 16384 };
     REQUIRE(memory_of_dropped(100) <= 2 * memory_of_dropped(4));
@@ -449,6 +477,7 @@ int main(void) {
         for (int round = 0; round < 12; ++round) check_walk(names, 60 + 60 * (uint32_t)round);
     }
     check_declarations();
+    check_size();
     check_growth();
     puts("PASS natural numbers in the table of terms");
     return 0;

@@ -1,9 +1,11 @@
 # The programs that check proofs, compiled from the modules that define five logics (langdef). A program is the text
 # of a module, compiled to the Transform calculus. Questions are appended to it, or a session loads it.
 #
-#   make proof-checkers               all programs, in runtime/checkers, and the parsers of the files that they check
+#   make proof-checkers               all programs, in runtime/checkers, and what reads the files that they check
 #   make test-proof-checkers          a right and a wrong question to each of them
 #   make test-proof-checker-session   what the commands share that check files
+#   make test-proof-checker-reading   how they read a text, by a parser and by a program of the calculus
+#   make test-proof-checker-texts     the grammars of these files as programs that derive the trees of texts
 #   make test-proof-checker-modules   the modules are those of MeTTapedia, where theorems are proved about them;
 #                                     needs METTAPEDIA_LEAN_ROOT
 #
@@ -30,33 +32,52 @@ $(PROOF_CHECKER_DIR)/$(1).tcalc: $(wildcard $(dir $(firstword $(PROOF_CHECKER_$(
 endef
 $(foreach name,$(PROOF_CHECKERS),$(eval $(call proof_checker_rule,$(name))))
 
-# The grammar of the files that a program checks: its module in langdef, the theory, and the category of a text. Its
-# parser is stored beside the program. A session that finds no parser of this grammar there compiles the grammar.
-PROOF_CHECKER_GRAMMARS := megalodon dedukti mm0
+# The grammar of the files that a program checks: its module in langdef, the theory, and the category of a text. Beside
+# the program there is the grammar as a program of the calculus, NAME.reader, and as a parser, NAME.parser. The option
+# --reader of the commands chooses one of them. A session that does not find it there, made from this grammar, compiles
+# the grammar.
+PROOF_CHECKER_GRAMMARS := lean megalodon dedukti hol_light mm0
+PROOF_CHECKER_GRAMMAR_lean := json/JsonSyntax.module Texts JsonValue
 PROOF_CHECKER_GRAMMAR_megalodon := megalodon/MgSyntax.module Records MgRecord
 PROOF_CHECKER_GRAMMAR_dedukti := dedukti/DkSyntax.module Syntax DkFile
+PROOF_CHECKER_GRAMMAR_hol_light := hol_light/HolSyntax.module Records HolRecord
 PROOF_CHECKER_GRAMMAR_mm0 := mm0/MmuSyntax.module Library MmuFile
-PROOF_CHECKER_PARSERS := $(PROOF_CHECKER_GRAMMARS:%=$(PROOF_CHECKER_DIR)/%.parser)
+PROOF_CHECKER_PARSERS := $(foreach name,$(PROOF_CHECKER_GRAMMARS),$(PROOF_CHECKER_DIR)/$(name).parser $(PROOF_CHECKER_DIR)/$(name).reader)
 define proof_checker_parser_rule
-$(PROOF_CHECKER_DIR)/$(1).parser: langdef/$(firstword $(PROOF_CHECKER_GRAMMAR_$(1))) tools/compile_grammar.metta \
-		lib/checker_session.metta lib/lib_module.metta $(BIN)
+$(PROOF_CHECKER_DIR)/$(1).$(2): langdef/$(firstword $(PROOF_CHECKER_GRAMMAR_$(1))) tools/compile_grammar.metta \
+		lib/checker_session.metta lib/lib_module.metta $(PROOF_CHECKER_COMPILER) $(BIN)
 	@mkdir -p $(PROOF_CHECKER_DIR)
-	$(abspath $(BIN)) --no-results --lang petta tools/compile_grammar.metta $$@.part $(PROOF_CHECKER_GRAMMAR_$(1))
+	$(abspath $(BIN)) --no-results --lang petta tools/compile_grammar.metta --reader $(3) $$@.part $(PROOF_CHECKER_GRAMMAR_$(1))
 	@mv $$@.part $$@
 endef
-$(foreach name,$(PROOF_CHECKER_GRAMMARS),$(eval $(call proof_checker_parser_rule,$(name))))
+$(foreach name,$(PROOF_CHECKER_GRAMMARS),$(eval $(call proof_checker_parser_rule,$(name),parser,parser)))
+$(foreach name,$(PROOF_CHECKER_GRAMMARS),$(eval $(call proof_checker_parser_rule,$(name),reader,transform)))
 
-.PHONY: proof-checkers test-proof-checkers test-proof-checker-modules test-proof-checker-session
+.PHONY: proof-checkers test-proof-checkers test-proof-checker-modules test-proof-checker-session test-proof-checker-reading \
+	test-proof-checker-texts
 proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PARSERS)
-test-all: test-proof-checkers test-proof-checker-session
+test-all: test-proof-checkers test-proof-checker-session test-proof-checker-reading test-proof-checker-texts
 test-proof-checkers: $(PROOF_CHECKER_PROGRAMS)
 	@sh tests/proof_checkers/run.sh "$(abspath $(BIN))" $(PROOF_CHECKER_DIR) $(PROOF_CHECKERS)
 
-# What the commands share that check files: the stored parsers and the verdicts.
+# What the commands share that check files.
 test-proof-checker-session: $(PROOF_CHECKER_PARSERS)
 	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/proof_checkers/session.metta \
 		"$(abspath $(PROOF_CHECKER_DIR))") || { printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
 	echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of what the proof checkers share"
+
+test-proof-checker-reading: $(PROOF_CHECKER_PARSERS)
+	@set -eu; for reader in parser transform; do \
+		out=$$("$(abspath $(BIN))" --no-results --lang petta tests/proof_checkers/reading.metta \
+			"$(abspath $(PROOF_CHECKER_DIR))" $$reader) || { printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
+		echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of how texts are read ($$reader)"; \
+	done
+
+# A grammar as a program of the calculus (lib/tcalc_gslt_texts.metta) derives the trees that the parser of the grammar has.
+test-proof-checker-texts: $(BIN)
+	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/proof_checkers/texts.metta) || \
+		{ printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
+	echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of grammars as programs"
 
 # The grammars of the files that are checked belong to the readers.
 PROOF_CHECKER_MODULES := $(filter-out %Syntax.module,$(wildcard \
@@ -75,7 +96,7 @@ PROOF_FILE_TESTS := $(sort $(patsubst tests/%/computed_kernel/,%,$(dir $(wildcar
 define proof_file_test
 .PHONY: test-$(1)-computed-kernel
 test-all: test-$(1)-computed-kernel
-test-$(1)-computed-kernel: $(PROOF_CHECKER_DIR)/$(1).tcalc $(filter %/$(1).parser,$(PROOF_CHECKER_PARSERS))
+test-$(1)-computed-kernel: $(PROOF_CHECKER_DIR)/$(1).tcalc $(filter %/$(1).parser %/$(1).reader,$(PROOF_CHECKER_PARSERS))
 	@set -eu; cd tests/$(1)/computed_kernel; for part in *_computed_kernel.metta check_*.metta; do \
 		out=$$$$("$(abspath $(BIN))" --no-results --lang petta $$$$part \
 			"$(abspath $(PROOF_CHECKER_DIR))/$(1).tcalc" "$(abspath $(BIN))") || \
@@ -86,11 +107,39 @@ endef
 $(foreach name,$(PROOF_FILE_TESTS),$(eval $(call proof_file_test,$(name))))
 test-lean-computed-kernel: | $(LEAN_BUILD_DIR)
 
+# The same files once more, for the languages with a grammar, where a program of the calculus reads them:
+#
+#   make test-NAME-read-by-transform
+#
+# The files of Lean are JSON texts. test-lean-computed-kernel has a few of them read in each way, and
+# test-hol_light-computed-kernel has all lines of its records read in each way.
+define read_by_transform_test
+.PHONY: test-$(1)-read-by-transform
+test-all: test-$(1)-read-by-transform
+test-$(1)-read-by-transform: $(PROOF_CHECKER_DIR)/$(1).tcalc $(PROOF_CHECKER_DIR)/$(1).reader
+	@set -eu; cd tests/$(1)/computed_kernel; for part in *_computed_kernel.metta; do \
+		out=$$$$("$(abspath $(BIN))" --no-results --lang petta ../../proof_checkers/read_by_transform.metta $$$$part \
+			"$(abspath $(PROOF_CHECKER_DIR))/$(1).tcalc" "$(abspath $(BIN))") || \
+			{ printf '%s\n' "$$$$out" | grep '^is ' | tail -n 5; exit 1; }; \
+		echo "PASS $$$${part%.metta}: $$$$(printf '%s\n' "$$$$out" | grep -c '^is ') tests with files read by Transform"; \
+	done
+endef
+$(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(call read_by_transform_test,$(name))))
+
 # What the kernel of Lean costs does not grow with the digits of the numbers in a file.
 .PHONY: test-lean-number-growth
 test-all: test-lean-number-growth
 test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
 	@python3 -B tests/lean/computed_kernel/check_number_growth.py "$(abspath $(BIN))" $(PROOF_CHECKER_DIR)/lean.tcalc
+
+# The reader of Dedukti's files is there in HE, too.
+.PHONY: test-dedukti-source
+test-all: test-dedukti-source
+test-dedukti-source: $(BIN)
+	@for language in he petta; do \
+		$(abspath $(BIN)) --quiet --lang $$language tests/dedukti/source.metta | \
+			diff tests/dedukti/source.$$language.expected - || exit 1; \
+	done; echo "PASS: Dedukti's reader in HE and in PeTTa"
 
 # The memory to read a file of Dedukti grows with the file.
 .PHONY: test-dedukti-reader-growth

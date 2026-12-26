@@ -16,8 +16,8 @@ lib/proof/StandardAxioms.metta and lib/lean_check.metta:
                    each other, the kernel, what the model knows, and the three functions of tests/lean/decoded.metta.
   no made calls    No expression that is evaluated has a variable at its head. So nothing that a file or a witness
                    says is ever called.
-  counted queries  Every match stands in a collapse of its own, which is read by its number of answers. The one that
-                   takes all answers is in COMPLETE.
+  counted queries  Every match stands in a collapse of its own, which is read by its number of answers. The two that
+                   enumerate all answers are identified by their exact queries in COMPLETE.
   known variables  Every variable that is used was given a value before. So a call with known arguments has a known answer.
 
 For the search, lean_search.metta and what it loads besides these files:
@@ -64,7 +64,13 @@ DATA = {'lit'}
 PROTOCOL = ['check:verdict', 'check:header', 'check:version', 'check:first', 'check:lines', 'check:end', 'check:proof', 'check:after', 'check:kind',
             'check:name', 'check:spelled', 'check:spelled-all']
 # The queries whose whole answer is wanted, in any number.
-COMPLETE = {('kernel:answer', '&kernel:assumptions')}
+# A file collects all extra assumptions. A search may consult all
+# observed run lengths for one function and seed. Repeated still
+# requires exactly one result for the specified length.
+COMPLETE = {
+    ('kernel:answer', '(match &kernel:assumptions (Assumption $c) $c)'),
+    ('kernel:iterations', '(match &kernel:file (At "repeat" (Iteration $fn $w $n) $y) (Last $n $y))'),
+}
 # Functions with equations in the trusted files and in those of the search.
 SHARED = {'witness:next'}
 
@@ -235,7 +241,7 @@ class Walk:
                 self.fault(e, f'the answer {shown(answer)} of a query is a call')
             for v in variables(answer):
                 self.known(v, inside)
-            if not self.counted(around) and (self.name, str(space)) not in COMPLETE:
+            if not self.counted(around) and (self.name, shown(inner)) not in COMPLETE:
                 self.fault(e, f'nothing asks how many answers {shown(inner)[:60]} has')
         else:
             self.walk(inner, bound, None)
@@ -351,12 +357,16 @@ RIGHT = """
 (= (kind (Foo $x)) $x)
 (= (kind (Bar $x)) (cons $x ()))
 (= (look $k) (let (cons $x ()) (collapse (match &space (Entry $k $x) $x)) $x))
+(= (kernel:iterations $fn $w)
+  (collapse (match &kernel:file (At "repeat" (Iteration $fn $w $n) $y) (Last $n $y))))
 (= (next-of $n) (+ $n 1))
 (= (width $n) (integer:bit-length $n))
 (= (half-even $n) (/ (- $n (% $n 2)) 2))
 (= (find $k) (case (collapse (match &space (Entry $k $x) $x)) (((cons $x ()) $x) (() None))))
 """
 FAULTS = [
+    ('dropping the function key in the enumeration', '(Iteration $fn $w $n)', '(Iteration $_other $w $n)'),
+    ('omitting the observed length', '(Last $n $y)', '(Last 1 $y)'),
     ('unknown punctuation', '(/ (- $n (% $n 2)) 2)', '(// (- $n (% $n 2)) 2)'),
     ('unknown arithmetic operator', '(+ $n 1)', '(++ $n 1)'),
     ('division without a divisor', '(/ (- $n (% $n 2)) 2)', '(/ $n)'),

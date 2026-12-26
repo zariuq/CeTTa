@@ -129,7 +129,7 @@ static uint64_t dependencies(LeanClaim *c) {
     return world_names;
 }
 
-static bool arguments(LeanClaim *c, MmbArgument *vars, char names[][8], uint32_t bound) {
+static bool arguments(LeanClaim *c, MmbArgument *vars, char names[][12], uint32_t bound) {
     uint32_t world;
     if (!mm0_names_get(&c->history->book.base->sort_names, "world", 5, &world))
         return outside(c, "MMB world sort");
@@ -168,7 +168,7 @@ static bool abstract_equation(LeanClaim *c, const LeanClaim *caller, LeanLemma *
     uint32_t bound = highest(c->ambient_names | receipt_names(c, a) | receipt_names(c, b) |
                              receipt_names(c, t));
     MmbArgument vars[2 + MMB_MAX_BOUND];
-    char names[MMB_MAX_BOUND][8];
+    char names[MMB_MAX_BOUND][12];
     uint32_t scope_sort;
     Mm0NameMap *sorts = &c->history->book.base->sort_names;
     if (!mm0_names_get(sorts, "scope", 5, &scope_sort))
@@ -221,7 +221,7 @@ static bool certify(LeanClaim *c, LeanLaw *law, unsigned op) {
     if (!receipt_dependencies(c, k->nil, subject, mono(k, k->nat), 0)) return false;
     law->bound = highest(dependencies(c));
     MmbArgument vars[1 + MMB_MAX_BOUND];
-    char names[MMB_MAX_BOUND][8];
+    char names[MMB_MAX_BOUND][12];
     if (!arguments(c, vars, names, law->bound)) return false;
     Form required[MMB_MAX_HYPOTHESES];
     c->required = required;
@@ -280,7 +280,7 @@ static bool statement(LeanClaim *c, const char *label, LeanTerm ctx, LeanTerm va
     Form conclusion = equality(c, g, v, v, t);
     uint32_t bound = highest(world_names | receipt_names(c, conclusion));
     MmbArgument vars[1 + MMB_MAX_BOUND];
-    char names[MMB_MAX_BOUND][8];
+    char names[MMB_MAX_BOUND][12];
     if (!arguments(c, vars, names, bound)) return false;
     Form bundled = c->nfacts > 200 ? receipt_bundle(c, 0, c->nfacts) : 0;
     MmbStatement s = {label, vars, bound+1, bundled ? &bundled : c->facts,

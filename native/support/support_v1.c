@@ -12,6 +12,8 @@ typedef struct {
 
 static bool u32_push(U32s *x, uint32_t a) {
     if (x->len == x->cap) {
+        if (x->cap > UINT32_MAX / 2u)
+            return false;
         uint32_t cap = x->cap ? 2u * x->cap : 4u;
         uint32_t *v = realloc(x->v, sizeof(*v) * cap);
         if (!v)
@@ -55,8 +57,11 @@ bool support_grow(SupportGraph *g, uint32_t natoms) {
         return true;
     if (natoms > g->capatoms) {
         uint32_t cap = g->capatoms ? g->capatoms : 16u;
-        while (cap < natoms)
+        while (cap < natoms) {
+            if (cap > UINT32_MAX / 2u)
+                return false;
             cap *= 2u;
+        }
         uint32_t *source = realloc(g->source, sizeof(*source) * cap);
         if (source)
             g->source = source;
@@ -131,12 +136,14 @@ uint32_t support_atoms(const SupportGraph *g) {
 
 uint32_t support_add(SupportGraph *g, uint32_t head, const uint32_t *body,
                      uint32_t nbody) {
-    if (head >= g->natoms)
+    if (head >= g->natoms || nbody > UINT32_MAX - g->nbody)
         return UINT32_MAX;
     for (uint32_t k = 0u; k < nbody; k++)
         if (body[k] >= g->natoms)
             return UINT32_MAX;
     if (g->njust == g->capjust) {
+        if (g->capjust > UINT32_MAX / 2u)
+            return UINT32_MAX;
         uint32_t cap = g->capjust ? 2u * g->capjust : 16u;
         uint32_t *jhead = realloc(g->jhead, sizeof(*jhead) * cap);
         if (jhead)
@@ -159,8 +166,11 @@ uint32_t support_add(SupportGraph *g, uint32_t head, const uint32_t *body,
     }
     if (g->nbody + nbody > g->capbody) {
         uint32_t cap = g->capbody ? g->capbody : 64u;
-        while (cap < g->nbody + nbody)
+        while (cap < g->nbody + nbody) {
+            if (cap > UINT32_MAX / 2u)
+                return UINT32_MAX;
             cap *= 2u;
+        }
         uint32_t *jbody = realloc(g->jbody, sizeof(*jbody) * cap);
         if (!jbody)
             return UINT32_MAX;
@@ -183,6 +193,103 @@ uint32_t support_add(SupportGraph *g, uint32_t head, const uint32_t *body,
     if (g->invalid[head] && !activate(g, head))
         return UINT32_MAX;
     return j;
+}
+
+/* A comparator of Boolean wires emits their disjunction and conjunction.
+ * The padding wire is false. Equal inputs need no new justification. */
+static bool compare_wires(SupportGraph *g, uint32_t *high, uint32_t *low) {
+    uint32_t a = *high, b = *low;
+    if (b == SUPPORT_NONE || a == b)
+        return true;
+    if (a == SUPPORT_NONE) {
+        *high = b;
+        *low = SUPPORT_NONE;
+        return true;
+    }
+    uint32_t h = g->natoms;
+    if (h > UINT32_MAX - 2 || !support_grow(g, h + 2) ||
+        support_add(g, h, &a, 1) == SUPPORT_NONE ||
+        support_add(g, h, &b, 1) == SUPPORT_NONE ||
+        support_add(g, h + 1, (uint32_t[]){a, b}, 2) == SUPPORT_NONE)
+        return false;
+    *high = h;
+    *low = h + 1;
+    return true;
+}
+
+/* Bitonic sort, true first. Wire i then states that at least i+1
+ * inputs hold. The length of W is a power of two. */
+static bool sort_wires(SupportGraph *g, uint32_t *w, size_t n) {
+    for (size_t block = 2; block <= n; block *= 2)
+        for (size_t step = block / 2; step; step /= 2)
+            for (size_t i = 0; i < n; i += step * 2)
+                for (size_t j = i; j < i + step; j++) {
+                    uint32_t *a = &w[j], *b = &w[j + step];
+                    if (!(i & block ? compare_wires(g, b, a) : compare_wires(g, a, b)))
+                        return false;
+                }
+    return true;
+}
+
+/* With R the sum above the low bit, C the low bits and incoming carries,
+ * 2R+C >= L iff R+floor((C+(L mod 2))/2) >= ceil(L/2). Each second
+ * sorted wire is a carry, starting at the first wire for an odd bound.
+ * This uses O(n log²(n+1) log(L+1)) rules, independent of the unary size
+ * of the weights. All new dependencies between wires are positive. */
+bool support_threshold(SupportGraph *g, uint32_t head,
+                       const SupportTerm *terms, uint32_t count, uint64_t bound) {
+    if (!g || head >= g->natoms || (count && !terms))
+        return false;
+    uint64_t shortfall = bound;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (terms[i].atom >= g->natoms)
+            return false;
+        uint64_t w = terms[i].weight;
+        shortfall -= w < shortfall ? w : shortfall;
+    }
+    if (shortfall)
+        return true;
+    if (!bound)
+        return support_add(g, head, NULL, 0) != SUPPORT_NONE;
+
+    /* At most count carries enter a bit and count more wires join them. */
+    size_t capacity = 1;
+    while (capacity < (uint64_t)count * 2) {
+        if (capacity > SIZE_MAX / 2 / sizeof(uint32_t))
+            return false;
+        capacity *= 2;
+    }
+    uint32_t *w = malloc(sizeof(*w) * capacity);
+    if (!w)
+        return false;
+    size_t n = 0;
+    unsigned bit = 0;
+    bool ok = true;
+    while (ok && bound > 1) {
+        for (uint32_t i = 0; i < count; ++i)
+            if ((terms[i].weight >> bit) & 1u)
+                w[n++] = terms[i].atom;
+        size_t width = 1;
+        while (width < n)
+            width *= 2;
+        for (size_t i = n; i < width; ++i)
+            w[i] = SUPPORT_NONE;
+        ok = sort_wires(g, w, width);
+        size_t take = 0;
+        for (size_t i = 1u - (bound & 1u); i < n; i += 2)
+            w[take++] = w[i];
+        n = take;
+        bound = (bound >> 1) + (bound & 1u);
+        bit++;
+    }
+    /* The final bound is one. Any carry or remaining high bit suffices. */
+    for (uint32_t i = 0; bit < 64 && i < count; ++i)
+        if (terms[i].weight >> bit)
+            w[n++] = terms[i].atom;
+    for (size_t i = 0; ok && i < n; ++i)
+        ok = support_add(g, head, &w[i], 1) != SUPPORT_NONE;
+    free(w);
+    return ok;
 }
 
 static bool lose_source(SupportGraph *g, uint32_t a) {
@@ -221,11 +328,10 @@ static int cmp_u32(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
-bool support_recheck(SupportGraph *g, support_enabled_fn enabled,
-                     support_excluded_fn excluded, void *context,
-                     uint32_t **unsupported, uint32_t *count) {
-    *unsupported = NULL;
-    *count = 0u;
+/* The active set left by repair is exactly the unsupported frontier.
+ * Clients that consume it in place need no sorted copy. */
+static void repair(SupportGraph *g, support_enabled_fn enabled,
+                   support_excluded_fn excluded, void *context) {
     uint32_t head = 0u, tail = 0u;
     uint32_t kept = 0u;
     for (uint32_t i = 0u; i < g->active.len; i++) {
@@ -265,7 +371,6 @@ bool support_recheck(SupportGraph *g, support_enabled_fn enabled,
         }
     }
     kept = 0u;
-    uint32_t n = 0u;
     for (uint32_t i = 0u; i < g->active.len; i++) {
         uint32_t a = g->active.v[i];
         if (!g->invalid[a]) {
@@ -273,9 +378,17 @@ bool support_recheck(SupportGraph *g, support_enabled_fn enabled,
             continue;
         }
         g->active.v[kept++] = a;
-        n++;
     }
     g->active.len = kept;
+}
+
+bool support_recheck(SupportGraph *g, support_enabled_fn enabled,
+                     support_excluded_fn excluded, void *context,
+                     uint32_t **unsupported, uint32_t *count) {
+    *unsupported = NULL;
+    *count = 0u;
+    repair(g, enabled, excluded, context);
+    uint32_t n = g->active.len;
     if (n == 0u)
         return true;
     uint32_t *out = malloc(sizeof(*out) * n);
@@ -296,4 +409,123 @@ bool support_has_source(const SupportGraph *g, uint32_t a) {
 
 uint32_t support_source(const SupportGraph *g, uint32_t a) {
     return a < g->natoms ? g->source[a] : SUPPORT_NONE;
+}
+
+static bool available(void *context, uint32_t j) {
+    return !((const uint8_t *)context)[j];
+}
+
+/* Certain atoms grow. Possible atoms are the positive closure of the
+ * justifications still available. Hence a new certainty can only remove
+ * sources. Each newly impossible atom discharges the negative premises
+ * that mention it, without inspecting other premises again.
+ * See Program.supportedStep_batch and Program.supportedStep_complete. */
+bool support_well_founded(const SupportGraph *g, const SupportGuard *guards,
+                          uint32_t count, SupportTruth *out) {
+    if (!g || (count && !guards) || (g->natoms && !out))
+        return false;
+    uint32_t n = g->natoms, m = g->njust;
+    if (!n)
+        return count == 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if (guards[i].atom >= n || guards[i].justification >= m)
+            return false;
+
+    /* Share the incidence lists. The two worklists and every mutable
+     * mark belong to this observation, including on early return. */
+    SupportGraph w = *g;
+    w.source = calloc(n, sizeof(*w.source));
+    w.invalid = calloc(n, 1);
+    w.in_active = calloc(n, 1);
+    w.active = (U32s){.v = calloc(n, sizeof(uint32_t)), .len = n, .cap = n};
+    w.stack = (U32s){.v = calloc(n, sizeof(uint32_t)), .cap = n};
+    w.need = calloc(m ? m : 1, sizeof(*w.need));
+    w.queue = calloc(m ? m : 1, sizeof(*w.queue));
+    uint32_t *start = calloc((size_t)n + 1, sizeof(*start));
+    uint32_t *negative = calloc(count ? count : 1, sizeof(*negative));
+    uint32_t *remaining = calloc(m ? m : 1, sizeof(*remaining));
+    uint8_t *disabled = calloc(m ? m : 1, 1);
+    uint32_t *ready = calloc(n, sizeof(*ready));
+    bool ok = false;
+    if (!w.source || !w.invalid || !w.in_active || !w.active.v || !w.stack.v ||
+        !w.need || !w.queue || !start || !negative || !remaining || !disabled || !ready)
+        goto done;
+    for (uint32_t j = 0; j < m; ++j)
+        remaining[j] = g->jlen[j];
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t j = guards[i].justification;
+        if (remaining[j] == UINT32_MAX)
+            goto done;
+        remaining[j]++;
+        start[guards[i].atom]++;
+    }
+    for (uint32_t a = 1; a <= n; ++a)
+        start[a] += start[a - 1];
+    for (uint32_t i = 0; i < count; ++i)
+        negative[--start[guards[i].atom]] = guards[i].justification;
+
+    for (uint32_t a = 0; a < n; ++a) {
+        w.source[a] = SUPPORT_NONE;
+        w.invalid[a] = w.in_active[a] = 1;
+        w.active.v[a] = a;
+        out[a] = SUPPORT_UNDECIDED;
+    }
+    uint32_t next = 0, end = 0;
+    for (uint32_t j = 0; j < m; ++j) {
+        uint32_t h = g->jhead[j];
+        if (!remaining[j] && out[h] == SUPPORT_UNDECIDED) {
+            out[h] = SUPPORT_TRUE;
+            ready[end++] = h;
+        }
+    }
+    for (;;) {
+        while (next < end) {
+            uint32_t a = ready[next++];
+            bool proved = out[a] == SUPPORT_TRUE;
+            if (proved)
+                for (uint32_t i = start[a]; i < start[a + 1]; ++i) {
+                    uint32_t j = negative[i];
+                    if (!disabled[j]) {
+                        disabled[j] = 1;
+                        if (!support_lose(&w, j))
+                            goto done;
+                    }
+                }
+            const uint32_t *occ = proved ? g->occurs[a].v : negative + start[a];
+            uint32_t len = proved ? g->occurs[a].len : start[a + 1] - start[a];
+            for (uint32_t i = 0; i < len; ++i) {
+                uint32_t j = occ[i], h = g->jhead[j];
+                if (!--remaining[j] && out[h] == SUPPORT_UNDECIDED) {
+                    out[h] = SUPPORT_TRUE;
+                    ready[end++] = h;
+                }
+            }
+        }
+        repair(&w, available, NULL, disabled);
+        if (!w.active.len)
+            break;
+        /* Lost support is permanent. No later batch adds a source. */
+        for (uint32_t i = 0; i < w.active.len; ++i) {
+            uint32_t a = w.active.v[i];
+            w.in_active[a] = 0;
+            out[a] = SUPPORT_FALSE;
+            ready[end++] = a;
+        }
+        w.active.len = 0;
+    }
+    ok = true;
+done:
+    free(ready);
+    free(disabled);
+    free(remaining);
+    free(negative);
+    free(start);
+    free(w.queue);
+    free(w.need);
+    free(w.stack.v);
+    free(w.active.v);
+    free(w.in_active);
+    free(w.invalid);
+    free(w.source);
+    return ok;
 }

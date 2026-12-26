@@ -113,7 +113,7 @@ def nested_permissions():
         yield 'nested equation', declared_records(doc, small=small), large
 
 
-def byte_fields():
+def byte_fields(*, eliminators=False):
     """A literal exposes its payload. Constructor equality additionally needs eta."""
     doc = blocks.Library().need('Nat', 'Eq', 'List')
     const, call = blocks.const, blocks.call
@@ -136,7 +136,8 @@ def byte_fields():
         return doc._expr(('data', term), {'proj': {'idx': 0, 'struct': term, 'typeName': doc.name(family)}})
 
     equal('read', call(array, byte), data_field('ByteArray', literal), doc.term(empty))
-    yield 'byte data without eta', declared_records(doc, no_eta='ByteArray'), True
+    if not eliminators:
+        yield 'byte data without eta', declared_records(doc, no_eta='ByteArray'), True
 
     char, text = const('Char'), const('String')
     doc.define('Char', blocks.TYPE, blocks.NAT)
@@ -148,6 +149,19 @@ def byte_fields():
     doc.define('String.ofList', blocks.arrow(chars, text), blocks.fun(chars, body=lambda _: word))
     string = doc._expr(('text', ''), {'strVal': ''})
     equal('utf8', data, data_field('String', string), literal)
+    if eliminators:
+        # Projecting a field and eliminating the complete literal have
+        # different permissions. Only the feature on the major changes.
+        for family, ty, view, lit, target in (
+                ('ByteArray', data, call(array, byte), literal, doc.term(empty)),
+                ('String', text, data, string, literal)):
+            motive = doc.term(blocks.fun(ty, body=lambda _: view))
+            branch = doc.term(blocks.fun(view, body=lambda x: x))
+            answer = doc.apps(doc.const(family + '.rec', [doc.level(blocks.ONE)]), motive, branch, lit)
+            equal('case' + family, view, answer, target)
+            yield family + ' recursor with eta', declared_records(doc), True
+            yield family + ' recursor without eta', declared_records(doc, no_eta=family), False
+        return
     for name in ('ByteArray', 'String'):
         yield 'UTF-8 view without ' + name + ' eta', declared_records(doc, no_eta=name), True
     equal('restore', text, string, doc.term(word))
@@ -170,6 +184,109 @@ def byte_fields():
     if changed == correct:
         raise ValueError('missing byte payload')
     yield 'changed byte data', changed, False
+
+
+def metadata_declarations():
+    """Use the last metadata alias as a type in an actual declaration."""
+    for name, payload, depth in (('empty', {}, 1), ('integer', {'k': 123}, 1),
+                                 ('nested', {'x': [[['tag']]]}, 1), ('retained', {}, 77)):
+        doc = blocks.Document()
+        rows = [json.loads(doc.lines[0]), {'ie': 0, 'sort': 0}]
+        rows.extend({'ie': i, 'mdata': {'data': payload, 'expr': i - 1}} for i in range(1, depth + 1))
+        rows.extend([{'in': 1, 'str': {'pre': 0, 'str': 'sample'}},
+                     {'axiom': {'name': 1, 'type': depth, 'levelParams': [], 'isUnsafe': False}}])
+        yield f'metadata used by a declaration, {name}', encode(rows), True
+
+
+def opaque_safety():
+    """Only historical editions allow an opaque declaration to omit isUnsafe."""
+    for lean, fmt in (('4.36.0', '3.1.0'), ('4.37.0', '3.1.0'), ('4.37.1', '3.1.0'),
+                      ('4.38.0-rc1', '3.1.0'), ('4.38.0-rc1', '3.2.0')):
+        doc = blocks.Document()
+        doc.opaque('sample', blocks.TYPE, blocks.PROP)
+        rows = list(map(json.loads, doc.lines))
+        rows[0]['meta']['lean']['version'] = lean
+        rows[0]['meta']['format']['version'] = fmt
+        del rows[-1]['opaque']['isUnsafe']
+        yield f'opaque safety omission in {lean}, format {fmt}', encode(rows), not lean.startswith('4.38.')
+
+
+def recursor_prefixes():
+    """The minor binders have the same domains in the equation and its type."""
+    for change in ('rename', 'domain', 'motive'):
+        doc = blocks.Library().need('Bool')
+        rows = list(map(json.loads, declared_records(doc).decode().splitlines()))
+        rec = next(r['inductive']['recs'][0] for r in rows if 'inductive' in r)
+        nodes = {r['ie']: r for r in rows if 'ie' in r}
+        motive = nodes[rec['rules'][0]['rhs']]['lam']
+        minor = nodes[motive['body']]['lam']
+        if change == 'rename':
+            minor['name'] = rec['name']
+        elif change == 'domain':
+            minor['type'] = motive['type']
+        else:
+            motive['type'] = rec['type']
+        yield f'recursor prefix {change}', encode(rows), change == 'rename'
+
+
+def iterated_addition():
+    """Changing the seed function or the repeated call invalidates the shortcut."""
+    b = blocks
+    nat, fun, app, lit, const = b.NAT, b.fun, b.call, b.numeral, b.const
+    unary, binary = b.arrow(nat, nat), b.arrow(nat, nat, nat)
+
+    def recur(ty, base, step, n):
+        return app(const('Nat.rec', b.ONE), fun(nat, body=lambda _: ty), base, fun(nat, ty, body=step), n)
+
+    for d, n, x, change, error in (
+            (1, 0, 3, '', 0), (3, 4, 5, '', 0), (0, 3, 7, '', 0), (1, 5, 0, '', 1),
+            (1, 2, 4, 'double-seed', 0), (3, 3, 1, 'single-call', 0)):
+        doc = b.Library().need('Nat', 'Eq')
+        doc.define('Nat.add', binary, fun(nat, nat, body=lambda a, k: recur(
+            nat, a, lambda _, z: app(const('Nat.succ'), z), k)))
+
+        def seed(y):
+            arg = app(const('Nat.add'), y, y) if change == 'double-seed' else y
+            return app(const('Nat.add'), arg, lit(d))
+
+        def step(_, f):
+            return fun(nat, body=lambda y: app(f, y if change == 'single-call' else app(f, y)))
+
+        doc.define('repeat', binary, fun(nat, body=lambda i: recur(unary, fun(nat, body=seed), step, i)))
+        doc.define('result', nat, app(const('repeat'), lit(n), lit(x)))
+        answer = lit(x + (d << n) + error)
+        doc.theorem('observe', app(const('Eq', b.ONE), nat, const('result'), answer),
+                    app(const('Eq.refl', b.ONE), nat, answer))
+        yield f'iteration {d}, {n}, {x}, {change or "twice"}, error {error}', declared_records(doc), not (change or error)
+
+
+def repeated_bindings():
+    """Equal open bodies, an unused intermediate, and the same index under a lambda."""
+    b = blocks
+    for n, index, nested, change in (
+            (6, 0, False, ''), (7, 0, False, ''), (6, 0, True, ''), (7, 0, True, ''),
+            (6, 1, False, ''), (7, 1, True, ''), (7, 6, True, ''), (7, 7, False, ''),
+            (7, 8, False, ''), (7, 8, True, ''), (7, 0, True, 'type'), (7, 0, False, 'answer')):
+        doc = b.Library().need('Bool', 'Eq')
+        result = b.BOOL
+        typ = doc.term(result)
+        yes, no = doc.const('Bool.true'), doc.const('Bool.false')
+        motive = doc.term(b.fun(result, body=lambda _: result))
+        ls = [doc.level(b.ONE)]
+        flip = doc.apps(doc.const('Bool.rec', ls), motive, yes, no, doc.bvar(0))
+        body = doc.bvar(index + int(nested))
+        if nested:
+            body = doc.app(doc.lam('z', typ, body), yes)
+        for i in range(n):
+            domain = doc.sort(doc.level(b.ONE)) if change == 'type' and i == n // 2 else typ
+            body = doc.let_e('x', domain, flip, body)
+        doc.add_def('run', typ, doc.let_e('x', typ, no, body))
+        if change != 'type' and index <= n:
+            value = yes if bool((n - index) % 2) != (change == 'answer') else no
+            doc.add_thm('observed', doc.apps(doc.const('Eq', ls), typ, doc.const('run'), value),
+                        doc.apps(doc.const('Eq.refl', ls), typ, value))
+        label = f'let run {n}, index {index}, lambda {nested}, {change or "original"}'
+        yield label, declared_records(doc), index <= n and not change
 
 
 def quotient_package(doc, data):
@@ -474,6 +591,23 @@ def metadata_indices():
     yield 'opaque expression index in header', encode(rows), True
     rows[-1]["axiom"]["type"] = 0
     yield 'metadata cannot define an expression', encode(rows), False
+    # mdata aliases an expression across declaration blocks and ignores arbitrary keys in data.
+    mdata_rows = [
+        {"meta": {"format": {"version": "3.1.0"}}},
+        {"in": 1, "str": {"pre": 0, "str": "P"}},
+        {"in": 2, "str": {"pre": 0, "str": "hp"}},
+        {"in": 3, "str": {"pre": 0, "str": "q"}},
+        {"ie": 0, "sort": 0},
+        {"axiom": {"name": 1, "levelParams": [], "type": 0, "isUnsafe": False}},
+        {"ie": 1, "const": {"name": 1, "us": []}},
+        {"axiom": {"name": 2, "levelParams": [], "type": 1, "isUnsafe": False}},
+        {"ie": 2, "const": {"name": 2, "us": []}},
+        {"ie": 3, "mdata": {"data": {"type": 999, "ie": 999, "const": {"name": 999}}, "expr": 1}},
+        {"ie": 4, "mdata": {"data": {"nested": [1, True, None, "v"]}, "expr": 3}},
+        {"ie": 5, "mdata": {"data": {}, "expr": 2}},
+        {"thm": {"name": 3, "levelParams": [], "type": 4, "value": 5, "all": [3]}},
+    ]
+    yield 'mdata across declaration blocks', encode(mdata_rows), True
 
 
 def indexed_fields():
@@ -566,6 +700,13 @@ def version_cases(*, derivable=False):
     for value, valid in (('00ff', True), ('', True), ('a0c', False), ('z1', False), ('\0b', False)):
         yield 'byte literal encoding', encode([*rows, dict(ie=doc.next_e, byteArrayVal=value)]), valid
 
+    yield from byte_fields(eliminators=True)
+    yield from repeated_bindings()
+    yield from recursor_prefixes()
+    yield from iterated_addition()
+    yield from opaque_safety()
+    yield from metadata_declarations()
+
 
 def conversion_cases():
     """One use each of proof irrelevance, eta and beta, and the same use where it does not hold."""
@@ -645,6 +786,319 @@ def diagnosis_cases():
     for flag in ('unsafe', 'partial', 'future'):
         yield flag, b.encode().replace(b'"safe"', json.dumps(flag).encode()), 'declined', (
             'unknown definition safety' if flag == 'future' else 'unsafe or partial declaration')
+    rows = [*map(json.loads, b.lines)]
+    missing = {**rows[-1], 'def': {k: v for k, v in rows[-1]['def'].items() if k != 'safety'}}
+    yield 'missing safety', encode([*rows[:-1], missing]), 'rejected', 'malformed export'
+    for label, value in (('non-string safety', 0), ('NUL safety', 'safe\x00unsafe')):
+        changed = {**rows[-1], 'def': {**rows[-1]['def'], 'safety': value}}
+        yield label, encode([*rows[:-1], changed]), 'rejected', 'malformed export'
+    for key, idx in (('in', 1), ('il', 1), ('ie', 0)):
+        yield f'lone {key}', encode([rows[0], {key: idx}]), 'rejected', 'malformed export'
+    # Metadata annotations erase to their underlying expression, including chained mdata,
+    # deep JSON data objects, and projections over constructors; malformed mdata refuses and
+    # extra unknown fields on a complete mdata object stay declined.
+    mbase = [
+        {"meta": {"format": {"version": "3.1.0"}}},
+        {"ie": 0, "sort": 0},
+    ]
+    deep = 0
+    for _ in range(300):
+        deep = [deep]
+    yield 'mdata empty object', encode([*mbase, {"ie": 1, "mdata": {"data": {}, "expr": 0}}]), 'accepted', 'checked'
+    yield 'mdata integer payload', encode([*mbase, {"ie": 1, "mdata": {"data": {"k": 123}, "expr": 0}}]), 'accepted', 'checked'
+    yield 'mdata deep nested payload', encode([*mbase, {"ie": 1, "mdata": {"data": {"x": deep}, "expr": 0}}]), 'accepted', 'checked'
+    yield 'mdata extra key declines', encode([*mbase, {"ie": 1, "mdata": {"data": {}, "expr": 0, "extra": 1}}]), 'declined', 'unknown field'
+    for label, payload in (
+            ('mdata not object', 0),
+            ('mdata missing data', {"expr": 0}),
+            ('mdata missing expr', {"data": {}}),
+            ('mdata typo data', {"date": {}, "expr": 0}),
+            ('mdata typo expr', {"data": {}, "exps": 0}),
+            ('mdata array data', {"data": [], "expr": 0}),
+            ('mdata null data', {"data": None, "expr": 0}),
+            ('mdata string data', {"data": "x", "expr": 0})):
+        yield label, encode([*mbase, {"ie": 1, "mdata": payload}]), 'rejected', 'malformed export'
+    yield 'mdata unknown expr', encode([*mbase, {"ie": 1, "mdata": {"data": {}, "expr": 99}}]), 'rejected', 'unknown or forward reference'
+    yield 'mdata self reference', encode([mbase[0], {"ie": 0, "mdata": {"data": {}, "expr": 0}}]), 'rejected', 'unknown or forward reference'
+    yield 'mdata forward cycle', encode([
+        mbase[0],
+        {"ie": 0, "mdata": {"data": {}, "expr": 1}},
+        {"ie": 1, "mdata": {"data": {}, "expr": 0}},
+    ]), 'rejected', 'unknown or forward reference'
+    yield 'mdata hides loose bvar', encode([
+        mbase[0],
+        {"in": 1, "str": {"pre": 0, "str": "bad"}},
+        {"ie": 0, "bvar": 0},
+        {"ie": 1, "mdata": {"data": {}, "expr": 0}},
+        {"axiom": {"name": 1, "levelParams": [], "type": 1, "isUnsafe": False}},
+    ]), 'rejected', 'loose variable'
+    yield 'mdata hides bad level', encode([
+        mbase[0],
+        {"in": 1, "str": {"pre": 0, "str": "u"}},
+        {"in": 2, "str": {"pre": 0, "str": "bad"}},
+        {"il": 1, "param": 1},
+        {"ie": 0, "sort": 1},
+        {"ie": 1, "mdata": {"data": {}, "expr": 0}},
+        {"axiom": {"name": 2, "levelParams": [], "type": 1, "isUnsafe": False}},
+    ]), 'rejected', 'unbound universe parameter'
+    # Projection over an mdata-wrapped constructor reduces normally.
+    d = blocks.Library().need('Nat', 'Eq')
+    d.family('Pair', blocks.TYPE, [('mk', [blocks.NAT, blocks.NAT])])
+    p_val = blocks.call(blocks.const('Pair.mk'), blocks.const('Nat.zero'), blocks.numeral(1))
+    d.theorem('projMdata',
+              blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                          blocks.project('Pair', 1, p_val), blocks.numeral(1)),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.numeral(1)))
+    p_rows = list(map(json.loads, d.lines))
+    proj_idx = next(i for i, r in enumerate(p_rows) if 'proj' in r)
+    wrapped_ie = p_rows[proj_idx]['proj']['struct']
+    new_ie = max((r['ie'] for r in p_rows if 'ie' in r)) + 1
+    p_rows[proj_idx]['proj']['struct'] = new_ie
+    p_rows.insert(proj_idx, {'ie': new_ie, 'mdata': {'data': {'tag': 'pair'}, 'expr': wrapped_ie}})
+    yield 'projection over mdata-wrapped constructor', encode(p_rows), 'accepted', 'checked'
+    # Alias lifetime across table/buffer growth: empty first string, large string, wide universe-level const,
+    # and chained/repeated mdata forcing reallocations in InputTable and Copy lists.
+    g_rows = [
+        {"meta": {"format": {"version": "3.2.0"}}},
+        {"in": 1, "str": {"pre": 0, "str": "C"}},
+        {"ie": 0, "strVal": ""},
+        {"ie": 1, "mdata": {"data": {}, "expr": 0}},
+        {"ie": 2, "strVal": "x" * 16384},
+        {"ie": 3, "mdata": {"data": {"big": True}, "expr": 2}},
+        {"ie": 4, "const": {"name": 1, "us": [0] * 64}},
+        {"ie": 5, "mdata": {"data": {}, "expr": 4}},
+    ]
+    nxt = 6
+    for prev in (1, 3, 5):
+        cur = prev
+        for _ in range(24):
+            g_rows.append({"ie": nxt, "mdata": {"data": {"step": nxt}, "expr": cur}})
+            cur = nxt
+            nxt += 1
+    yield 'mdata alias lifetime across buffer growth', encode(g_rows), 'accepted', 'checked'
+    # Missing mandatory 3.1/3.2 keys refuse as malformed even with a misspelled key,
+    # while complete objects with an extra unknown field preserve forward-compatible decline.
+    yield 'str missing pre with typo', encode([mbase[0], {"in": 1, "str": {"Pre": 0, "str": "a"}}]), 'rejected', 'malformed export'
+    yield 'num missing i with typo', encode([mbase[0], {"in": 1, "num": {"pre": 0, "I": 1}}]), 'rejected', 'malformed export'
+    yield 'lam missing binderInfo with typo', encode([*mbase, {"ie": 1, "lam": {"name": 0, "type": 0, "body": 0, "binderinfo": "default"}}]), 'rejected', 'malformed export'
+    yield 'letE missing nondep with typo', encode([*mbase, {"ie": 1, "letE": {"name": 0, "type": 0, "value": 0, "body": 0, "nonDep": False}}]), 'rejected', 'malformed export'
+    yield 'proj missing typeName with typo', encode([*mbase, {"ie": 1, "proj": {"typename": 0, "idx": 0, "struct": 0}}]), 'rejected', 'malformed export'
+    yield 'axiom missing isUnsafe with typo', encode([
+        *mbase,
+        {"in": 1, "str": {"pre": 0, "str": "ax"}},
+        {"axiom": {"name": 1, "levelParams": [], "type": 0, "isunsafe": False}},
+    ]), 'rejected', 'malformed export'
+    bad_def = {**rows[-1], 'def': {('levelparams' if k == 'levelParams' else k): v for k, v in rows[-1]['def'].items()}}
+    yield 'def missing levelParams with typo', encode([*rows[:-1], bad_def]), 'rejected', 'malformed export'
+    bad_hints = {**rows[-1], 'def': {**rows[-1]['def'], 'hints': {'abbrev': 0}}}
+    yield 'def hints object missing regular', encode([*rows[:-1], bad_hints]), 'rejected', 'malformed export'
+    extra_def = {**rows[-1], 'def': {**rows[-1]['def'], 'futureField': 1}}
+    yield 'def complete with extra field declines', encode([*rows[:-1], extra_def]), 'declined', 'unknown field'
+    extra_hints = {**rows[-1], 'def': {**rows[-1]['def'], 'hints': {'regular': 0, 'futureField': 1}}}
+    yield 'def hints complete with extra field declines', encode([*rows[:-1], extra_hints]), 'declined', 'unknown field'
+    yield 'lam complete with extra field declines', encode([
+        *mbase,
+        {"ie": 1, "lam": {"name": 0, "type": 0, "body": 0, "binderInfo": "default", "futureField": 1}},
+    ]), 'declined', 'unknown field'
+    d = blocks.Document()
+    d.family('Box', blocks.TYPE, [('mk', [blocks.PROP])], large=True)
+    irows = list(map(json.loads, d.lines))
+    for label, section, old_key, new_key in (
+            ('family missing numParams with typo', 'types', 'numParams', 'numparams'),
+            ('ctor missing numFields with typo', 'ctors', 'numFields', 'numfields')):
+        mod = json.loads(json.dumps(irows))
+        entry = mod[-1]['inductive'][section][0]
+        entry[new_key] = entry.pop(old_key)
+        yield label, encode(mod), 'rejected', 'malformed export'
+    mod = json.loads(json.dumps(irows))
+    rule = mod[-1]['inductive']['recs'][0]['rules'][0]
+    rule['nFields'] = rule.pop('nfields')
+    yield 'rec rule missing nfields with typo', encode(mod), 'rejected', 'malformed export'
+    mod = json.loads(json.dumps(irows))
+    fam = mod[-1]['inductive']['types'][0]
+    del fam['isReflexive']
+    fam['futureFeature'] = True
+    yield 'family transitional future feature declines', encode(mod), 'declined', 'unknown field'
+    mod = json.loads(json.dumps(irows))
+    mod[-1]['inductive']['types'][0]['futureFeature'] = True
+    yield 'family complete 3.1 with extra field declines', encode(mod), 'declined', 'unknown field'
+    d = blocks.Document()
+    d.opaque('optOp', blocks.TYPE, blocks.PROP)
+    orows = list(map(json.loads, d.lines))
+    del orows[-1]['opaque']['isUnsafe']
+    yield 'opaque omitting optional isUnsafe accepts', encode(orows), 'accepted', 'checked'
+    orows[-1]['opaque']['futureField'] = True
+    yield 'opaque complete with extra field declines', encode(orows), 'declined', 'unknown field'
+    # An opaque constant never unfolds to a function type or non-eta data constructor,
+    # while proof irrelevance and structure eta still equate it when the type permits.
+    d = blocks.Library()
+    prop_id = blocks.every(blocks.PROP, lambda p: p, body=lambda p, _: p)
+    d.opaque('secret', blocks.PROP, prop_id)
+    d.theorem('badOpaquePi', blocks.const('secret'), blocks.fun(blocks.PROP, lambda p: p, body=lambda _, h: h))
+    yield 'opaque constant against function type', d.encode(), 'rejected', 'function type'
+    d = blocks.Library().need('Nat', 'Eq')
+    d.opaque('hidden', blocks.NAT, blocks.const('Nat.zero'))
+    d.theorem('badOpaqueCtor', blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                                           blocks.const('hidden'), blocks.const('Nat.zero')),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.const('Nat.zero')))
+    yield 'opaque constant against data constructor', d.encode(), 'rejected', 'does not reduce to constructor'
+    d = blocks.Library().need('Eq', 'True', 'Nat')
+    d.family('Unit', blocks.TYPE, [('mk', [])])
+    d.define('MyUnit', blocks.TYPE, blocks.const('Unit'))
+    d.opaque('u', blocks.const('MyUnit'), blocks.const('Unit.mk'))
+    d.theorem('opaqueUnitEta', blocks.call(blocks.const('Eq', blocks.ONE), blocks.const('MyUnit'),
+                                           blocks.const('u'), blocks.const('Unit.mk')),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.const('MyUnit'), blocks.const('u')))
+    d.define('MyProp', blocks.PROP, blocks.const('True'))
+    d.opaque('p', blocks.const('MyProp'), blocks.const('True.intro'))
+    d.theorem('opaqueProofIrr', blocks.call(blocks.const('Eq', blocks.ZERO), blocks.const('MyProp'),
+                                            blocks.const('p'), blocks.const('True.intro')),
+              blocks.call(blocks.const('Eq.refl', blocks.ZERO), blocks.const('MyProp'), blocks.const('p')))
+    d.opaque('P', blocks.PROP, blocks.const('True'))
+    d.axiom('pa', blocks.const('P'))
+    d.axiom('pb', blocks.const('P'))
+    d.theorem('opaquePropIrr', blocks.call(blocks.const('Eq', blocks.ZERO), blocks.const('P'),
+                                           blocks.const('pa'), blocks.const('pb')),
+              blocks.call(blocks.const('Eq.refl', blocks.ZERO), blocks.const('P'), blocks.const('pa')))
+    u_fn = blocks.arrow(blocks.NAT, blocks.const('Unit'))
+    d.opaque('fu', u_fn, blocks.fun(blocks.NAT, body=lambda _: blocks.const('Unit.mk')))
+    d.theorem('opaqueFunUnit', blocks.call(blocks.const('Eq', blocks.ONE), u_fn,
+                                           blocks.const('fu'), blocks.fun(blocks.NAT, body=lambda _: blocks.const('Unit.mk'))),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), u_fn, blocks.const('fu')))
+    p_fn = blocks.arrow(blocks.NAT, blocks.const('True'))
+    d.opaque('fp', p_fn, blocks.fun(blocks.NAT, body=lambda _: blocks.const('True.intro')))
+    d.theorem('opaqueFunProp', blocks.call(blocks.const('Eq', blocks.ZERO), p_fn,
+                                           blocks.const('fp'), blocks.fun(blocks.NAT, body=lambda _: blocks.const('True.intro'))),
+              blocks.call(blocks.const('Eq.refl', blocks.ZERO), p_fn, blocks.const('fp')))
+    d.family('Wrap', blocks.TYPE, [('mk', [blocks.const('Unit'), blocks.const('True')])])
+    d.opaque('w', blocks.const('Wrap'), blocks.call(blocks.const('Wrap.mk'), blocks.const('Unit.mk'), blocks.const('True.intro')))
+    d.theorem('opaqueWrapEta', blocks.call(blocks.const('Eq', blocks.ONE), blocks.const('Wrap'),
+                                           blocks.const('w'), blocks.call(blocks.const('Wrap.mk'), blocks.const('Unit.mk'), blocks.const('True.intro'))),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.const('Wrap'), blocks.const('w')))
+    d.define('K', blocks.arrow(blocks.PROP, blocks.NAT), blocks.fun(blocks.PROP, body=lambda _: blocks.const('Nat.zero')))
+    d.theorem('discardedOpaquePi', blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                                               blocks.call(blocks.const('K'), blocks.const('P')),
+                                               blocks.call(blocks.const('K'), blocks.every(blocks.PROP, body=lambda q: q))),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.const('Nat.zero')))
+    yield 'opaque constant under eta, proof irrelevance and discarding', d.encode(), 'accepted', 'checked'
+    # A 1-constructor structure without eta in 3.2 refuses an opaque value; with eta it stays accepted (or declined if fields differ).
+    d = blocks.Library().need('Eq')
+    d.family('Unit', blocks.TYPE, [('mk', [])])
+    d.opaque('u', blocks.const('Unit'), blocks.const('Unit.mk'))
+    d.theorem('uEq', blocks.call(blocks.const('Eq', blocks.ONE), blocks.const('Unit'),
+                                 blocks.const('u'), blocks.const('Unit.mk')),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.const('Unit'), blocks.const('u')))
+    yield 'opaque constant of structure without eta', declared_records(d, no_eta='Unit'), 'rejected', 'does not reduce to constructor'
+    # Stock Lean reduces Nat.* / ByteArray.* by name even when opaque or axiom; preserve decline rather than falsely refusing stock-accepted files,
+    # including through def aliases and mdata expression aliases, while non-builtin opaque aliases still refuse.
+    for kind in ('opaque', 'axiom'):
+        d = blocks.Library().need('Nat', 'Eq')
+        getattr(d, kind)('Nat.add', blocks.arrow(blocks.NAT, blocks.NAT, blocks.NAT),
+                         *([blocks.fun(blocks.NAT, blocks.NAT, body=lambda _x, _y: blocks.const('Nat.zero'))] if kind == 'opaque' else []))
+        d.theorem('addStock', blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                                          blocks.call(blocks.const('Nat.add'), blocks.numeral(1), blocks.numeral(1)),
+                                          blocks.numeral(2)),
+                  blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.numeral(2)))
+        yield f'{kind} Nat.add preserves decline', declared_records(d), 'declined', 'value typing'
+        d = blocks.Library().need('Nat', 'Eq')
+        getattr(d, kind)('Nat.add', blocks.arrow(blocks.NAT, blocks.NAT, blocks.NAT),
+                         *([blocks.fun(blocks.NAT, blocks.NAT, body=lambda _x, _y: blocks.const('Nat.zero'))] if kind == 'opaque' else []))
+        d.define('myAdd', blocks.arrow(blocks.NAT, blocks.NAT, blocks.NAT), blocks.const('Nat.add'))
+        d.theorem('addAliasStock', blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                                               blocks.call(blocks.const('myAdd'), blocks.numeral(1), blocks.numeral(1)),
+                                               blocks.numeral(2)),
+                  blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.numeral(2)))
+        yield f'{kind} Nat.add def alias preserves decline', declared_records(d), 'declined', 'value typing'
+        # Wrap Nat.add itself and the Nat.add 1 1 call in mdata.
+        d = blocks.Library().need('Nat', 'Eq')
+        getattr(d, kind)('Nat.add', blocks.arrow(blocks.NAT, blocks.NAT, blocks.NAT),
+                         *([blocks.fun(blocks.NAT, blocks.NAT, body=lambda _x, _y: blocks.const('Nat.zero'))] if kind == 'opaque' else []))
+        d.theorem('addMdataStock', blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                                               blocks.call(blocks.const('Nat.add'), blocks.numeral(1), blocks.numeral(1)),
+                                               blocks.numeral(2)),
+                  blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.numeral(2)))
+        m_rows = list(map(json.loads, declared_records(d).decode().splitlines()))
+        add_name = next(r['in'] for r in m_rows if 'str' in r and r['str']['str'] == 'add')
+        add_ie = next(r['ie'] for r in m_rows if 'const' in r and r['const']['name'] == add_name)
+        app_idx = next(i for i, r in enumerate(m_rows) if 'app' in r and r['app']['fn'] == add_ie)
+        new_ie = max(r['ie'] for r in m_rows if 'ie' in r) + 1
+        m_rows[app_idx]['app']['fn'] = new_ie
+        m_rows.insert(app_idx, {'ie': new_ie, 'mdata': {'data': {'alias': 'add'}, 'expr': add_ie}})
+        yield f'{kind} Nat.add mdata alias preserves decline', encode(m_rows), 'declined', 'value typing'
+    d = blocks.Library().need('Nat', 'Bool', 'Eq')
+    d.opaque('Nat.beq', blocks.arrow(blocks.NAT, blocks.NAT, blocks.BOOL),
+             blocks.fun(blocks.NAT, blocks.NAT, body=lambda _x, _y: blocks.const('Bool.false')))
+    d.define('myBeq', blocks.arrow(blocks.NAT, blocks.NAT, blocks.BOOL), blocks.const('Nat.beq'))
+    d.theorem('beqStock', blocks.call(blocks.const('Eq', blocks.ONE), blocks.BOOL,
+                                      blocks.call(blocks.const('Nat.beq'), blocks.numeral(1), blocks.numeral(1)),
+                                      blocks.const('Bool.true')),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.BOOL, blocks.const('Bool.true')))
+    yield 'opaque Nat.beq preserves decline', declared_records(d), 'declined', 'value typing'
+    d = blocks.Library().need('Nat', 'Bool', 'Eq')
+    d.opaque('Nat.beq', blocks.arrow(blocks.NAT, blocks.NAT, blocks.BOOL),
+             blocks.fun(blocks.NAT, blocks.NAT, body=lambda _x, _y: blocks.const('Bool.false')))
+    d.define('myBeq', blocks.arrow(blocks.NAT, blocks.NAT, blocks.BOOL), blocks.const('Nat.beq'))
+    d.theorem('beqAliasStock', blocks.call(blocks.const('Eq', blocks.ONE), blocks.BOOL,
+                                           blocks.call(blocks.const('myBeq'), blocks.numeral(1), blocks.numeral(1)),
+                                           blocks.const('Bool.true')),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.BOOL, blocks.const('Bool.true')))
+    yield 'opaque Nat.beq def alias preserves decline', declared_records(d), 'declined', 'value typing'
+    d = blocks.Library().need('Nat', 'Eq')
+    d.opaque('hidden', blocks.NAT, blocks.const('Nat.zero'))
+    d.define('myHidden', blocks.NAT, blocks.const('hidden'))
+    d.theorem('badHiddenAlias', blocks.call(blocks.const('Eq', blocks.ONE), blocks.NAT,
+                                            blocks.const('myHidden'), blocks.const('Nat.zero')),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.NAT, blocks.const('Nat.zero')))
+    yield 'opaque non-builtin def alias still refuses', declared_records(d), 'rejected', 'does not reduce to constructor'
+    # Opaque String.ofList / Char.ofNat: matching character codes accept, distinct codes refuse,
+    # and Unit-eta on String or Char or a discarding def String.ofList still accept.
+    for tag, code, verdict, reason in (
+            ('opaque String.ofList matching char', 97, 'accepted', 'checked'),
+            ('opaque String.ofList differing char', 98, 'rejected', 'different natural numbers')):
+        d = blocks.Library().need('Nat', 'List', 'Eq')
+        d.define('Char', blocks.TYPE, blocks.NAT)
+        d.opaque('Char.ofNat', blocks.arrow(blocks.NAT, blocks.const('Char')), blocks.fun(blocks.NAT, body=lambda x: x))
+        chars = blocks.call(blocks.const('List', blocks.ZERO), blocks.const('Char'))
+        d.define('String', blocks.TYPE, chars)
+        d.opaque('String.ofList', blocks.arrow(chars, blocks.const('String')), blocks.fun(chars, body=lambda cs: cs))
+        rhs = blocks.call(blocks.const('String.ofList'),
+                          blocks.call(blocks.const('List.cons', blocks.ZERO), blocks.const('Char'),
+                                      blocks.call(blocks.const('Char.ofNat'), blocks.numeral(code)),
+                                      blocks.call(blocks.const('List.nil', blocks.ZERO), blocks.const('Char'))))
+        d.theorem('strEq', blocks.call(blocks.const('Eq', blocks.ONE), blocks.const('String'), ('str', 'a'), rhs),
+                  blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.const('String'), ('str', 'a')))
+        yield tag, d.encode(), verdict, reason
+    for unit_target in ('String', 'Char'):
+        d = blocks.Library().need('Nat', 'List', 'Eq')
+        d.family('Unit', blocks.TYPE, [('mk', [])])
+        d.define('Char', blocks.TYPE, blocks.const('Unit') if unit_target == 'Char' else blocks.NAT)
+        d.opaque('Char.ofNat', blocks.arrow(blocks.NAT, blocks.const('Char')),
+                 blocks.fun(blocks.NAT, body=lambda x: blocks.const('Unit.mk') if unit_target == 'Char' else x))
+        chars = blocks.call(blocks.const('List', blocks.ZERO), blocks.const('Char'))
+        d.define('String', blocks.TYPE, blocks.const('Unit') if unit_target == 'String' else chars)
+        d.opaque('String.ofList', blocks.arrow(chars, blocks.const('String')),
+                 blocks.fun(chars, body=lambda cs: blocks.const('Unit.mk') if unit_target == 'String' else cs))
+        rhs = blocks.call(blocks.const('String.ofList'),
+                          blocks.call(blocks.const('List.cons', blocks.ZERO), blocks.const('Char'),
+                                      blocks.call(blocks.const('Char.ofNat'), blocks.numeral(98)),
+                                      blocks.call(blocks.const('List.nil', blocks.ZERO), blocks.const('Char'))))
+        d.theorem('strUnit', blocks.call(blocks.const('Eq', blocks.ONE), blocks.const('String'), ('str', 'a'), rhs),
+                  blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.const('String'), ('str', 'a')))
+        yield f'opaque String.ofList with {unit_target} as Unit', d.encode(), 'accepted', 'checked'
+    d = blocks.Library().need('Nat', 'List', 'Eq')
+    d.define('Char', blocks.TYPE, blocks.NAT)
+    d.opaque('Char.ofNat', blocks.arrow(blocks.NAT, blocks.const('Char')), blocks.fun(blocks.NAT, body=lambda x: x))
+    chars = blocks.call(blocks.const('List', blocks.ZERO), blocks.const('Char'))
+    d.define('String', blocks.TYPE, chars)
+    d.define('String.ofList', blocks.arrow(chars, blocks.const('String')),
+             blocks.fun(chars, body=lambda _: blocks.call(blocks.const('List.nil', blocks.ZERO), blocks.const('Char'))))
+    rhs = blocks.call(blocks.const('String.ofList'),
+                      blocks.call(blocks.const('List.cons', blocks.ZERO), blocks.const('Char'),
+                                  blocks.call(blocks.const('Char.ofNat'), blocks.numeral(98)),
+                                  blocks.call(blocks.const('List.nil', blocks.ZERO), blocks.const('Char'))))
+    d.theorem('strConst', blocks.call(blocks.const('Eq', blocks.ONE), blocks.const('String'), ('str', 'a'), rhs),
+              blocks.call(blocks.const('Eq.refl', blocks.ONE), blocks.const('String'), ('str', 'a')))
+    yield 'def String.ofList ignoring its argument', d.encode(), 'accepted', 'checked'
     # Such a declaration is no part of the logic. One that uses it is wrong,
     # and a mistake after it is still found.
     for flag, later, verdict, reason in (
@@ -2238,7 +2692,7 @@ def main():
     for label, data, good in blocks.changed_records():
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data, good in constant_cases():
-        check(label, data, good)
+        check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data, good in (*name_cases(), *anonymous_cases()):
         check(label, data, good)
         check_verdict(label + ', turned', turned(data), good)
@@ -2332,6 +2786,49 @@ def main():
                      workloads.gen_a3_nat_lit_add, workloads.gen_a4_let_chain):
         for size in (8, 100, 1000):
             check(generate.__name__, generate(size), True)
+    # Multi-threaded wave checking must match single-threaded verdicts, theorem
+    # reuse across waves, and exact earliest-line failure reporting (both NDJSON
+    # and compact LEANB001; total work/proofs across threads may vary).
+    def run_mt(data, jobs, expect_rc):
+        p = subprocess.run([*base, '--profile', 'open', '-j', str(jobs), '-'],
+                           input=data, capture_output=True, env=env)
+        if p.returncode != expect_rc or p.stderr:
+            raise AssertionError(('mt run', jobs, expect_rc, p.returncode, p.stdout, p.stderr))
+        return json.loads(p.stdout)
+
+    mt_data = many_proofs(200, 12)
+    r1 = check('parallel theorem waves -j 1', mt_data, True, '-j', '1')
+    r4 = run_mt(mt_data, 4, 0)
+    for key in ('verdict', 'line', 'checked', 'decl_count', 'root', 'root_type_hash', 'root_proof_hash', 'axioms'):
+        if r1.get(key) != r4.get(key):
+            raise AssertionError(('parallel theorem waves', key, r1, r4))
+    # Two failures in the same parallel wave (both thm/thm and def/thm) must
+    # always report the strictly earlier declaration and roll back checked count.
+    for kind in ('thm', 'def'):
+        d = blocks.Library().need('True', 'False')
+        for i in range(12):
+            d.theorem(f'okBefore{i}', blocks.TRUE, blocks.const('True.intro'))
+        if kind == 'thm':
+            d.theorem('badEarly', blocks.FALSE, blocks.const('True.intro'))
+        else:
+            d.define('badEarly', blocks.FALSE, blocks.const('True.intro'))
+        for i in range(12):
+            d.theorem(f'okMid{i}', blocks.TRUE, blocks.const('True.intro'))
+        d.theorem('badLate', blocks.FALSE, blocks.const('True.intro'))
+        data = d.encode()
+        r1 = check(f'earliest wave failure ({kind}) -j 1', data, False, '-j', '1', verdict='rejected')
+        r4 = run_mt(data, 4, 1)
+        for key in ('verdict', 'line', 'checked', 'decl_count', 'attempted', 'reason', 'comparison_heads'):
+            if r1.get(key) != r4.get(key):
+                raise AssertionError((f'earliest wave failure ({kind})', key, r1, r4))
+        if r4['attempted'] != 'badEarly' or r4['checked'] != r1['checked']:
+            raise AssertionError((f'earliest wave failure ({kind})', r1, r4))
+        if write_compact(f'earliest wave failure ({kind})', data, r1['line'], r1.get('reason')):
+            q = subprocess.run([*base, '--profile', 'open', '-j', '4', compact], capture_output=True, env=env)
+            r4c = json.loads(q.stdout)
+            for key in ('verdict', 'line', 'checked', 'decl_count', 'attempted', 'reason', 'comparison_heads'):
+                if r1.get(key) != r4c.get(key):
+                    raise AssertionError((f'earliest wave failure compact ({kind})', key, r1, r4c))
     if args.fresh:
         project = args.mettapedia.resolve() / 'lean/mettapedia'
         tools = args.tools or Path(subprocess.check_output(

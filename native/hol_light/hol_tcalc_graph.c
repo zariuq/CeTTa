@@ -3,6 +3,7 @@
 #include "hol_graph_store.h"
 #include "seal.h"
 #include "../kernel/proof_worker.h"
+#include "../open_memstream_v1.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -231,7 +232,7 @@ static Result request(GraphSession *w, HolGraphOp op, const char *name, HolGraph
     if (!w->channel.input) return DOWN;
     char *text = NULL;
     size_t len = 0;
-    FILE *mem = open_memstream(&text, &len);
+    FILE *mem = cetta_open_memstream_v1(&text, &len, NULL);
     if (!mem) return NO_MEMORY;
     bool ok = fputs(wire_ops[op], mem) != EOF && (!name || fprintf(mem, " %s", name) >= 0);
     for (size_t i = 0; ok && i < n; ++i) ok = fprintf(mem, " %" PRIu32, args[i]) >= 0;

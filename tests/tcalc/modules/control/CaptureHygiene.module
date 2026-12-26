@@ -7,6 +7,7 @@ Module CaptureHygiene {
       "Lam" . ^body:[Term] |- "lam" body : Term;
       "App" . function:Term, argument:Term |- function argument : Term;
       "Ok" .  |- "ok" : Term;
+      priorities left App;
     }
     Equations {
     }

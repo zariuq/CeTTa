@@ -51,3 +51,18 @@
 (= (part-owner-target $x) 7)
 !(collapse ((progn (part-owner-source 1) part-owner-target) "bad"))
 !(collapse ((progn (part-owner-target 1) (part-owner-source 1)) "ok"))
+; A value that stands in such a form, or beside it, is a value: it is never
+; run there.
+(: part-add (-> Number Number Number))
+(= (part-add $x $y) (+ $x $y))
+(= (part-progn-value $v) ((progn $v (part-add 1)) 2))
+(= (part-let-value $v) ((let $w $v (part-add 1)) 2))
+(= (part-later-value $v) ((once (part-add 1)) (progn $v 2)))
+!(collapse (part-progn-value (quote (empty))))
+!(collapse (part-let-value (quote (empty))))
+!(collapse (part-later-value (quote (empty))))
+!(collapse (part-progn-value (quote (superpose (1 2)))))
+; A call that is written there runs, and its answers multiply.
+!(collapse ((progn (empty) (part-add 1)) 2))
+!(collapse ((progn (superpose (1 2)) (part-add 1)) 2))
+!(collapse ((progn 1 (part-add (superpose (1 5)))) 2))

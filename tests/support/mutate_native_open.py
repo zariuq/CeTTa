@@ -7,8 +7,8 @@ source_path, kind, output_path = sys.argv[1:]
 source = Path(source_path).read_text()
 mutations = {
     # Bindings without the occurs check.
-    "occurs-unchecked": ("    CettaMolResult occurs = mol_occurs(store, cell, x, base);\n",
-                         "    CettaMolResult occurs = CETTA_MOL_FAIL;\n    (void)mol_occurs;\n"),
+    "occurs-unchecked": ("    CettaMolResult occurs = mol_find_cell(store, cell, x, base);\n",
+                         "    CettaMolResult occurs = CETTA_MOL_FAIL;\n    (void)mol_find_cell;\n"),
     # A kept fact's holes each read under a frame of its own, not one
     # variable scope across the fact.
     "frame-per-hole": ("                store, part, (CettaMol){holes[h++], frame});",

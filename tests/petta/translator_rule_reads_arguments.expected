@@ -1,0 +1,17 @@
+is (head a), should (head a). ✅ 
+is (head 4), should (head 4). ✅ 
+is (pair (head a) (head 10)), should (pair (head a) (head 10)). ✅ 
+is ((head 2) (head 3)), should ((head 2) (head 3)). ✅ 
+is (some 4 (some b (some 6 none))), should (some 4 (some b (some 6 none))). ✅ 
+is (8 4), should (8 4). ✅ 
+is (10 5), should (10 5). ✅ 
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

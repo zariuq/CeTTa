@@ -3,14 +3,19 @@
 Suites about calls run with every call compiled at once. For programs made by chance, what a cleanup
 sees is compared with and without compiled calls.
 """
-from concurrent.futures import ThreadPoolExecutor
+import argparse
 import os
 from pathlib import Path
 import subprocess
 import sys
+from case_workers import add_jobs, ordered_cases
 
 ROOT = Path(__file__).resolve().parent
-CETTA = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("cetta", type=Path)
+add_jobs(parser)
+args = parser.parse_args()
+CETTA = args.cetta.resolve()
 SUITES = """assignment clauses counters determinism functions often_called often_called_changing
 random_clauses random_functions woken""".split()
 PROGRAMS = [("random_cleanups", "1", "80"), ("random_cleanups", "185", "225"), ("random_cleanups", "250", "270"),
@@ -44,8 +49,7 @@ def cleanups(programs):
 jobs = [(suite, name) for name in SUITES if (ROOT / f"{name}.pl").exists()]
 assert len(jobs) == len(SUITES), "a suite is missing"
 jobs += [(cleanups, programs) for programs in PROGRAMS]
-with ThreadPoolExecutor(4) as pool:
-    results = list(pool.map(lambda job: job[0](job[1]), jobs))
+results = list(ordered_cases(lambda job: job[0](job[1]), jobs, args.jobs))
 for right, text in results:
     print("PASS" if right else "FAIL", text)
 sys.exit(not all(right for right, _ in results))

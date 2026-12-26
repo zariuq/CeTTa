@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "activation.h"
+#include "utf8.h"
 #include <locale.h>
 #include <wchar.h>
 
@@ -23,6 +24,10 @@ typedef struct {
     const PlLocale *locale;
 } Format;
 
+/* The SWI format language limits precision, repeats and the final
+ * column independently of the memory available to the query. */
+enum { FORMAT_MAX = 1000000 };
+
 static PlPosition here(Format *f) {
     pl_advance(&f->at, f->out->bytes + f->seen, f->out->len - f->seen);
     f->seen = f->out->len;
@@ -33,37 +38,58 @@ static void put_code(PlText *out, uint32_t c) {
     pl_utf8(bytes, c);
     pl_put(out, c ? bytes : "", c ? strlen(bytes) : 1);
 }
-static void column_stop(Format *f, int64_t n, bool relative) {
+static void fill_codes(char *dst, const uint8_t bytes[4], size_t width, size_t count) {
+    if (width == 1) {
+        memset(dst, bytes[0], count);
+        return;
+    }
+    for (size_t j = 0; j < count; ++j)
+        memcpy(dst + j * width, bytes, width);
+}
+static bool repeat_code(Format *f, uint32_t code, uint64_t count) {
+    uint8_t bytes[4];
+    size_t width = cetta_utf8_encode(code, bytes);
+    if (!pl_result_fits(f->p, f->out->len, count, width))
+        return false;
+    if (count)
+        fill_codes(pl_extend_text(f->out, count * width), bytes, width, count);
+    return true;
+}
+static bool column_stop(Format *f, int64_t n, bool relative) {
     PlText *out = f->out;
     PlPosition at = here(f);
     if (at.line != f->line)
         f->stop = 0;
-    uint64_t target = relative ? f->stop + (n < 0 ? 8 : (uint64_t)n) : n < 0 ? 0 : (uint64_t)n;
+    uint64_t target = n < 0 ? (relative ? 8 : 0) : (uint64_t)n;
+    if ((relative && __builtin_add_overflow(target, f->stop, &target)) || target > FORMAT_MAX)
+        return pl_error(f->p, "format", "column too large", NULL);
     if (target > at.column) {
         uint64_t missing = target - at.column;
         if (!f->n_gaps)
             PUSH_TEMP(f->gaps, f->n_gaps, f->gap_cap, ((Gap){out->len, ' '}));
         size_t n_gaps = f->n_gaps, from = out->len;
-        for (size_t i = 0; i < n_gaps; i++)
-            for (uint64_t j = missing / n_gaps + (i >= n_gaps - missing % n_gaps); j; j--)
-                put_code(out, f->gaps[i].fill);
-        /* The filling now follows the text. Bring each piece to its place. */
-        size_t to = out->len;
-        char *fill = pl_raw(f->p->heap, to - from + 1);
-        memcpy(fill, out->bytes + from, to - from);
-        size_t filled = to - from;
+        /* Reserve the final extent once. Moving from right to left
+         * preserves every unread piece of the original text. */
+        size_t to = from;
+        uint64_t each = missing / n_gaps, extra = n_gaps - missing % n_gaps;
+        uint8_t bytes[4];
+        for (size_t i = 0; i < n_gaps; ++i) {
+            uint64_t count = each + (i >= extra);
+            size_t width = cetta_utf8_encode(f->gaps[i].fill, bytes);
+            if (!pl_result_fits(f->p, to, count, width))
+                return false;
+            to += count * width;
+        }
+        pl_extend_text(out, to - from);
         for (size_t i = n_gaps; i; i--) {
             Gap gap = f->gaps[i - 1];
-            char bytes[5];
-            pl_utf8(bytes, gap.fill);
-            size_t width = (gap.fill ? strlen(bytes) : 1) *
-                           (missing / n_gaps + (i > n_gaps - missing % n_gaps));
+            size_t width = cetta_utf8_encode(gap.fill, bytes);
+            size_t count = each + (i > extra);
             size_t text = from - gap.place;
             to -= text;
             memmove(out->bytes + to, out->bytes + gap.place, text);
-            to -= width;
-            filled -= width;
-            memcpy(out->bytes + to, fill + filled, width);
+            to -= count * width;
+            fill_codes(out->bytes + to, bytes, width, count);
             from = gap.place;
         }
         f->at.column = target;
@@ -73,6 +99,7 @@ static void column_stop(Format *f, int64_t n, bool relative) {
     f->line = f->at.line;
     f->stop = f->at.column;
     f->n_gaps = 0;
+    return true;
 }
 
 static Term *value_of(Pl *p, Term *t) {
@@ -316,21 +343,28 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
             return false;
         }
     }
+    if (n > FORMAT_MAX) {
+        if (c == 'c' || c == 'n')
+            return pl_error(p, "format", "repeat count too large", NULL);
+        if (c == 's')
+            return pl_error(p, "format", "column too large", NULL);
+        if (c == 'd' || c == 'D')
+            return pl_error(p, "format", "precision too large", NULL);
+    }
     switch (c) {
     case '~': pl_put(out, "~", 1); return true;
-    case 'n':
-        for (n = n < 0 ? 1 : n; n; n--)
-            pl_put(out, "\n", 1);
-        return true;
+    case 'n': return repeat_code(f, '\n', n < 0 ? 1 : (uint64_t)n);
     case 'N':
         if (here(f).column)
             pl_put(out, "\n", 1);
         return true;
     case 't':
+        if (n >= 0 && (n > 0x10ffff || !cetta_utf8_scalar_valid((uint32_t)n)))
+            return pl_error(p, "representation_error", "character_code", NULL);
         PUSH_TEMP(f->gaps, f->n_gaps, f->gap_cap, ((Gap){out->len, n < 0 ? ' ' : (uint32_t)n}));
         return true;
     case '|':
-    case '+': column_stop(f, n, c == '+'); return true;
+    case '+': return column_stop(f, n, c == '+');
     }
     if (c < 0 || c > 127 || !strchr("waqpkWidDIeEfgGhHrRsc@", c))
         return unknown(p, c);
@@ -377,24 +411,21 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
         }
         for (; *text && n; n--)
             put_code(out, (uint32_t)pl_code(&text));
-        for (; n > 0; n--)
-            pl_put(out, " ", 1);
-        return true;
+        return n <= 0 || repeat_code(f, ' ', (uint64_t)n);
     }
     case 'c': {
-        char bytes[5];
         if (pl_tag(t) != INTEGER || pl_i64(t) < 0 || pl_i64(t) > 0x10ffff ||
-            !pl_utf8(bytes, (uint32_t)pl_i64(t)))
+            !cetta_utf8_scalar_valid((uint32_t)pl_i64(t)))
             return wrong(p, 'c', t);
-        for (n = n < 0 ? 1 : n; n; n--)
-            put_code(out, (uint32_t)pl_i64(t));
-        return true;
+        return repeat_code(f, (uint32_t)pl_i64(t), n < 0 ? 1 : (uint64_t)n);
     }
     }
     bool shortest = c == 'h' || c == 'H';
     x = value_of(p, shortest ? unary(p, "float", t) : t);
     if (!x)
         return false;
+    if (n > FORMAT_MAX && (shortest || strchr("eEfgG", c)))
+        return pl_error(p, "format", "precision too large", NULL);
     if (shortest) {
         char text[700];
         pl_float_string(pl_f64(x), n < 0 ? 3 : n > 320 ? 320 : (int)n, text);

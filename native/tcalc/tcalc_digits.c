@@ -19,6 +19,7 @@ enum { WORD = 64 };
 typedef struct {
     size_t users;
     size_t used, room; /* the digits that some number has, and the digits there is place for */
+    uint64_t counted;  /* the last count that they were in (tc_digits_of) */
     uint64_t word[];
 } Run;
 
@@ -37,6 +38,8 @@ typedef struct TcDigits {
     TcTerm zero, zero_name, name[2];
     Number *number;
     size_t numbers, capacity;
+    size_t bytes;    /* the runs take so many, and the entries that have a number */
+    uint64_t counts; /* so often somebody has begun to count those of some numbers */
     uint32_t unused; /* one more than the first entry without a number */
     TcOldPlaces left; /* what the tables of the terms have left for somebody who looked at a half */
     /* The hash of a number follows from that of its half and back, and from the bytes of its words. */
@@ -90,15 +93,33 @@ static bool same_digits(const uint64_t *a, const uint64_t *b, uint32_t count) {
     return a == b || (!memcmp(a, b, whole * sizeof *a) && (!rest || !((a[whole] ^ b[whole]) >> (WORD - rest))));
 }
 
-static void release(Number *n) {
-    if (n->count > WORD && n->digits.run && !--n->digits.run->users) free(n->digits.run);
+static size_t run_bytes(const Run *run) { return sizeof *run + run->room / WORD * sizeof *run->word; }
+
+static void release(TcDigits *d, Number *n) {
+    if (n->count <= WORD || !n->digits.run || --n->digits.run->users) return;
+    d->bytes -= run_bytes(n->digits.run);
+    free(n->digits.run);
 }
 
-static Run *new_run(size_t words) {
+static Run *new_run(TcDigits *d, size_t words) {
     Run *run = words > (SIZE_MAX - sizeof *run) / sizeof *run->word ? NULL
                                                                     : tc_memory_bytes(NULL, sizeof *run + words * sizeof *run->word);
-    if (run) *run = (Run){.users = 1, .room = words * WORD};
+    if (!run) return NULL;
+    *run = (Run){.users = 1, .room = words * WORD};
+    d->bytes += run_bytes(run);
     return run;
+}
+
+size_t tc_digits_size(const TcTerms *t) { return t->digits ? digits_in(t)->bytes : 0; }
+
+void tc_digits_begin_count(TcTerms *t) { if (t->digits) ++digits_in(t)->counts; }
+
+size_t tc_digits_of(const TcTerms *t, TcTerm number) {
+    const Number *n = entry_of(t, number);
+    Run *run = n->count > WORD ? n->digits.run : NULL;
+    if (!run || run->counted == digits_in(t)->counts) return sizeof *n;
+    run->counted = digits_in(t)->counts;
+    return sizeof *n + run_bytes(run);
 }
 
 /* The number of so many digits, if the table has it: with the digits of `word`, or with those of `half` and one more.
@@ -155,12 +176,13 @@ static TcTerm add(TcTerms *t, Number n, bool looked_at) {
         }
     }
     if (!term) {
-        release(&n);
+        release(d, &n);
         t->failed = true;
         return 0;
     }
     if (d->unused) d->unused = d->number[at].half;
     else ++d->numbers;
+    d->bytes += sizeof n;
     n.term = term;
     d->number[at] = n;
     return term;
@@ -192,7 +214,7 @@ static void put_digit(uint64_t *word, size_t count, unsigned digit) {
 }
 
 /* The digits of a number that fill a word at least, and one more, for one user more. */
-static Run *longer_run(const Number *half, unsigned digit) {
+static Run *longer_run(TcDigits *d, const Number *half, unsigned digit) {
     size_t count = half->count, words = count / WORD + 1;
     Run *run = count > WORD ? half->digits.run : NULL;
     if (run && run->used > count && digit_at(run->word, count) == digit) {
@@ -208,7 +230,7 @@ static Run *longer_run(const Number *half, unsigned digit) {
         }
         words *= 2; /* it grows digit by digit */
     }
-    Run *fresh = new_run(words);
+    Run *fresh = new_run(d, words);
     if (!fresh) return NULL;
     memcpy(fresh->word, digits_of(half), (count + WORD - 1) / WORD * sizeof *fresh->word);
     put_digit(fresh->word, count, digit);
@@ -232,8 +254,8 @@ static bool number_of(const TcTerms *t, const TcTerm items[2], Number *n, Number
 }
 
 /* False without memory, or where a number would have more digits than an entry can count. */
-static bool fill_digits(Number *n, const Number *half, unsigned digit) {
-    if (n->count > WORD) return (n->digits.run = longer_run(half, digit)) != NULL;
+static bool fill_digits(TcDigits *d, Number *n, const Number *half, unsigned digit) {
+    if (n->count > WORD) return (n->digits.run = longer_run(d, half, digit)) != NULL;
     if (n->count) n->digits.word = half->digits.word | (uint64_t)digit << (WORD - n->count);
     return n->count != 0;
 }
@@ -245,7 +267,7 @@ TcTerm tc_digit_on(TcTerms *t, const TcTerm *items) {
     TcTerm number = known_number(t, n.hash, n.count, digits_of(&half), n.half);
     if (number) {
         entry_of(t, number)->half = n.half;
-    } else if (fill_digits(&n, &half, items[0] == digits_in(t)->name[1])) {
+    } else if (fill_digits(t->digits, &n, &half, items[0] == digits_in(t)->name[1])) {
         number = add(t, n, false);
     } else {
         t->failed = true;
@@ -280,7 +302,7 @@ static bool adopt_numbers(TcTerms *t) {
                 other[term] = 1;
             } else {
                 n.term = term;
-                ok = fill_digits(&n, &half, items[0] == digits_in(t)->name[1]) && add(t, n, false);
+                ok = fill_digits(t->digits, &n, &half, items[0] == digits_in(t)->name[1]) && add(t, n, false);
             }
         }
     }
@@ -373,7 +395,7 @@ TcTerm tc_digits_term(TcTerms *t, const uint64_t *words, size_t count) {
     for (size_t i = count; i--;) n.hash = n.hash * d->power[WORD] + word_hash(d, words[i]);
     uint64_t *to = &n.digits.word;
     if (count > 1) {
-        n.digits.run = new_run(count);
+        n.digits.run = new_run(d, count);
         if (!n.digits.run) { t->failed = true; return 0; }
         n.digits.run->used = n.count;
         to = n.digits.run->word;
@@ -381,7 +403,7 @@ TcTerm tc_digits_term(TcTerms *t, const uint64_t *words, size_t count) {
     for (size_t i = count; i--;) *to++ = words[i] << spare | (spare && i ? words[i - 1] >> (WORD - spare) : 0);
     TcTerm known = known_number(t, n.hash, n.count, digits_of(&n), 0);
     if (!known) return add(t, n, false);
-    release(&n);
+    release(d, &n);
     return known;
 }
 
@@ -423,7 +445,8 @@ void tc_digits_collected(TcTerms *t) {
         Number *n = &d->number[at];
         if (!n->term) continue;
         if (gone(t, n->term)) {
-            release(n);
+            release(d, n);
+            d->bytes -= sizeof *n;
             *n = (Number){.half = d->unused};
             d->unused = (uint32_t)at + 1;
         } else if (n->half && gone(t, n->half)) {
@@ -436,7 +459,7 @@ void tc_digits_free(void *digits) {
     TcDigits *d = digits;
     if (!d) return;
     for (size_t at = 0; at < d->numbers; ++at)
-        if (d->number[at].term) release(&d->number[at]);
+        if (d->number[at].term) release(d, &d->number[at]);
     tc_memory_forget(&d->left);
     free(d->number);
     free(d);

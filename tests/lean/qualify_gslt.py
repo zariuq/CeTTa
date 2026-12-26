@@ -15,10 +15,7 @@ import tempfile
 import time
 
 import conversion_paths
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tools'))
-from lean_gslt import Reader, require
+from lean_test_support import Reader, require
 
 
 def arena(directories):
@@ -78,11 +75,10 @@ def observe(reader, case, args):
     row = dict(id=label, cat=category, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     start = time.monotonic()
     try:
-        row.update(asdict(reader.check_file(path, timeout=args.timeout, policy='open',
-                                            fuel=args.fuel, work=args.work)))
+        row.update(asdict(reader.check_file(path, timeout=args.timeout, work=args.work)))
     except subprocess.TimeoutExpired:
         row.update(status='timeout', reason='wall')
-    except (AssertionError, UnicodeError, OSError, ValueError) as err:
+    except (AssertionError, UnicodeError, OSError, TypeError, ValueError) as err:
         row.update(status='fault', reason=str(err)[-320:])
     row['elapsed'] = round(time.monotonic() - start, 4)
     # A missing premise, resource limit, or unimplemented feature never
@@ -102,14 +98,13 @@ def main():
     parser.add_argument('--conversions', action='store_true')
     parser.add_argument('--versions', action='store_true')
     parser.add_argument('--jobs', type=int, default=1)
-    parser.add_argument('--work', type=int, default=160000000)
-    parser.add_argument('--fuel', type=int, default=160)
+    parser.add_argument('--work', type=int, default=10**12)
     parser.add_argument('--timeout', type=float, default=120)
     parser.add_argument('--output', type=Path, required=True, help='new JSON lines report')
     args = parser.parse_args()
     if not (args.arena or args.hostile or args.conversions or args.versions):
         parser.error('select one or more suites')
-    if args.jobs < 1 or min(args.work, args.fuel) < 0 or not 0 < args.timeout < float('inf'):
+    if args.jobs < 1 or args.work <= 0 or not 0 < args.timeout < float('inf'):
         parser.error('invalid job count or limits')
     repository = args.mettapedia.resolve(strict=True)
     binary = args.binary.resolve(strict=True)
@@ -133,11 +128,11 @@ def main():
         require(len({label for label, _, _ in cases}) == len(cases), 'duplicate case')
         identity = dict(binary=hashlib.sha256(binary.read_bytes()).hexdigest(), timeout=args.timeout)
         start = time.monotonic()
-        reader = Reader(binary, repository / 'metta/gslt/module', tmp,
-                        cache=ROOT / 'runtime/lean/gslt-cache')
+        reader = Reader(binary, tmp)
         print('Preparation seconds', round(time.monotonic() - start, 3), flush=True)
-        identity.update(program=hashlib.sha256(reader.kernel.read_bytes()).hexdigest(),
-                        fuel=args.fuel, allowance=args.work)
+        identity.update(program=hashlib.sha256(reader.program.read_bytes()).hexdigest(),
+                        reader=hashlib.sha256(reader.program.with_suffix('.reader').read_bytes()).hexdigest(),
+                        allowance=args.work)
         with args.output.open('x') as out, ThreadPoolExecutor(args.jobs) as pool:
             pending = [pool.submit(observe, reader, case, args) for case in cases]
             for future in as_completed(pending):

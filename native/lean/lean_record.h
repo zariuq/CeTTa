@@ -22,6 +22,7 @@ typedef struct {
     LeanRef value;           /* of a let */
     uint8_t binder;          /* default, implicit, strict implicit, instance */
     bool nondep;             /* of a let */
+    bool alias;              /* erases metadata by repeating the earlier expression in left */
     uint32_t index;          /* of a variable or a field */
     const char *text;        /* a component of a name, digits, characters or bytes; a number is its digits */
     size_t length;

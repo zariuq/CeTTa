@@ -61,7 +61,9 @@ def without_errors(text):
 
 
 def without_steps(ask, page, forms):
-    """These questions have the answers and verdicts with which the program answers them when the steps are not asked for."""
+    """These questions have the answers and verdicts with which the program answers them when the steps are not asked for.
+    With an allowance the units say which of several answers comes first, and after other questions one can need fewer.
+    Then only the verdicts are the same after others, and the answers in a session that has just begun."""
     if not forms:
         return 0
     questions, answers = [Question(form) for form in forms], Answers()
@@ -77,10 +79,15 @@ def without_steps(ask, page, forms):
                 reply = []
         return found
 
-    asked = ask(page, [question.command for question in questions])[0].splitlines()[-len(questions):]
-    alone = replies(line for question, said in zip(questions, asked) for line in answers.write(question, said))
-    whole = replies(ask(page, forms)[0].splitlines())
-    assert alone == whole and len(whole) == len(forms), next((q.command, a, b) for q, a, b in zip(questions, alone, whole) if a != b)
+    def session(questions):
+        asked = ask(page, [question.command for question in questions])[0].splitlines()[-len(questions):]
+        return replies(line for question, said in zip(questions, asked) for line in answers.write(question, said))
+
+    whole, said = replies(ask(page, forms)[0].splitlines()), session(questions)
+    if "(first (" in page:
+        assert [verdict for _, verdict in said] == [verdict for _, verdict in whole], (page, said, whole)
+        said = [reply for question in questions for reply in session([question])]
+    assert said == whole and len(whole) == len(forms), next((q.command, a, b) for q, a, b in zip(questions, said, whole) if a != b)
     return len(forms)
 
 

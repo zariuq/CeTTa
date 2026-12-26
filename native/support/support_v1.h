@@ -47,6 +47,16 @@ uint32_t support_atoms(const SupportGraph *g);
 uint32_t support_add(SupportGraph *g, uint32_t head, const uint32_t *body,
                      uint32_t nbody);
 
+typedef struct {
+    uint32_t atom;
+    uint64_t weight;
+} SupportTerm;
+
+/* Add a source for head when the weights of the supported terms sum
+ * to at least bound. May append internal atoms. On failure discard g. */
+bool support_threshold(SupportGraph *g, uint32_t head,
+                       const SupportTerm *terms, uint32_t count, uint64_t bound);
+
 /* Justification j stopped being usable: the sources resting on it are lost. */
 bool support_lose(SupportGraph *g, uint32_t j);
 
@@ -64,5 +74,25 @@ bool support_recheck(SupportGraph *g, support_enabled_fn enabled,
 bool support_has_source(const SupportGraph *g, uint32_t a);
 /* The justification that is a's source, or UINT32_MAX. */
 uint32_t support_source(const SupportGraph *g, uint32_t a);
+
+/* A negative premise disables its justification when its atom becomes
+ * true. It permits a conclusion only when the atom is known false.
+ * The graph supplies all positive premises, with repeats allowed. */
+typedef struct {
+    uint32_t justification, atom;
+} SupportGuard;
+
+typedef enum {
+    SUPPORT_UNDECIDED,
+    SUPPORT_FALSE,
+    SUPPORT_TRUE
+} SupportTruth;
+
+/* Well-founded meaning of a finite family of signed justifications.
+ * This reads the graph's incidence relation independently of any
+ * maintained sources or exclusions. OUT has one entry per atom.
+ * Invalid guards and allocation refusal leave OUT untouched. */
+bool support_well_founded(const SupportGraph *g, const SupportGuard *guards,
+                          uint32_t count, SupportTruth *out);
 
 #endif

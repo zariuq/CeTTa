@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Compare .dk sources read by the CeTTa GSLT and issued in a live session with stock Dedukti."""
+"""Compare .dk sources read by the CeTTa GSLT and issued in a live session with stock Dedukti.
+
+Stock Dedukti means its commit b828866 (11 November 2026) or a later one. Release 2.7 cannot read `require`, and it
+computes wrongly if a variable of a rule stands twice below a binder."""
 import argparse
 import hashlib
 import json

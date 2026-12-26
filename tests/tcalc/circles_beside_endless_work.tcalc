@@ -1,0 +1,85 @@
+; An inference that comes back to its own question, by way of others, gives it nothing. The question goes on with its next one,
+; and it does so in time, whatever goes on beside it: here that has no end, and there is a circle at each of sixteen steps.
+; Every number that ends in z has an answer. None that ends in y has one, and that is not found out where something goes on.
+(budget 64000)
+
+(mode up (in $n))
+(infer up (up ("s" $n)) --- (up $n))
+(mode beside (in $n))
+(infer beside-a (up ("a" $n)) --- (beside $n))
+(infer beside-b (up ("b" $n)) --- (beside $n))
+(infer beside-c (up ("c" $n)) --- (beside $n))
+(infer beside-d (up ("d" $n)) --- (beside $n))
+(infer beside-e (up ("e" $n)) --- (beside $n))
+(infer beside-f (up ("f" $n)) --- (beside $n))
+(infer beside-g (up ("g" $n)) --- (beside $n))
+(infer beside-h (up ("h" $n)) --- (beside $n))
+(infer beside-i (up ("i" $n)) --- (beside $n))
+(infer beside-j (up ("j" $n)) --- (beside $n))
+(infer beside-k (up ("k" $n)) --- (beside $n))
+(infer beside-l (up ("l" $n)) --- (beside $n))
+
+; The circle goes through the question that has another inference.
+(mode a (in $n) (first))
+(mode a-again (in $n) (first))
+(infer a-again (a $n) --- (a-again $n))
+(infer a-back (a-again ("s" $n)) --- (a ("s" $n)))
+(infer a-down (a $n) --- (a ("s" $n)))
+(infer a-end --- (a ("z")))
+(infer beside-a (a $n) --- (beside ("a" $n)))
+(query (beside ("a" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z"))))))))))))))))))))
+(query (beside ("a" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("y"))))))))))))))))))))
+(query (a ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("y")))))))))))))))))))
+
+; It goes through two others, and the question waits for them.
+(mode b (in $n) (first))
+(mode one (in $n)) (mode two (in $n))
+(infer one-two (two $n) --- (one $n))
+(infer two-one (one $n) --- (two $n))
+(infer b-back (one ("s" $n)) --- (b ("s" $n)))
+(infer b-down (b $n) --- (b ("s" $n)))
+(infer b-end --- (b ("z")))
+(infer beside-b (b $n) --- (beside ("b" $n)))
+(query (beside ("b" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z"))))))))))))))))))))
+(query (beside ("b" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("y"))))))))))))))))))))
+(query (b ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("y")))))))))))))))))))
+
+; The question has laid something aside, which has no end either.
+(mode c (in $n) (first (c-up 20)))
+(mode c-again (in $n) (first))
+(infer c-again (c $n) --- (c-again $n))
+(infer c-up (up ("c" $n)) --- (c ("s" $n)))
+(infer c-back (c-again ("s" $n)) --- (c ("s" $n)))
+(infer c-down (c $n) --- (c ("s" $n)))
+(infer c-end --- (c ("z")))
+(infer beside-c (c $n) --- (beside ("c" $n)))
+(query (beside ("c" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z"))))))))))))))))))))
+(query (beside ("c" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("y"))))))))))))))))))))
+(query (c ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("y")))))))))))))))))))
+
+; A circle can go through hundreds of questions: each of them asks two others, and the last ones come back to the first.
+(mode wide (in $back $depth $place))
+(infer wide-left (wide $back $depth ("l" $place)) --- (wide $back ("s" $depth) $place))
+(infer wide-right (wide $back $depth ("r" $place)) --- (wide $back ("s" $depth) $place))
+
+; The question in it has laid something aside, which has no end.
+(mode d (in $n) (first (d-up 20)))
+(infer d-up (up ("d" $n)) --- (d $n))
+(infer d-wide (wide ("d" $n) ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z"))))))))) ("top")) --- (d $n))
+(infer d-end --- (d ("z")))
+(infer wide-d (d $n) --- (wide ("d" $n) ("z") $place))
+(infer beside-d (d $n) --- (beside ("d" $n)))
+(query (beside ("d" ("z"))))
+(query (beside ("d" ("y"))))
+
+; The circle has been laid aside itself, and what goes on has no end.
+(mode e (in $n) (first (e-round 20)))
+(infer e-round (round $n) --- (e $n))
+(infer e-up (up ("e" $n)) --- (e $n))
+(mode round (in $n) (first))
+(infer round-wide (wide ("round" $n) ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z"))))))))) ("top")) --- (round $n))
+(infer round-end --- (round ("z")))
+(infer wide-round (round $n) --- (wide ("round" $n) ("z") $place))
+(query (e ("z")))
+(query (e ("y")))
+(query (round ("y")))

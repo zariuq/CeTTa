@@ -19,6 +19,14 @@
 ;                                 asks for its optimal stable models, the costs
 ;                                 least lexicographically, the highest priority
 ;                                 first
+;   (asp:well-founded P)
+;                   (well-founded (true (T ...)) (false (F ...))
+;                                 (undecided (STATEMENT ...)))
+;                   Facts settled by the rules and the residual program.
+;                   Add T to each stable model of the residual to recover
+;                   the stable models of P. A constraint can still rule out
+;                   every completion. Dropping constant costs preserves the
+;                   optimal models. Ask asp:solve on P for absolute costs.
 ;   (asp:solve P)   (model (A ...)) for a stable model, or
 ;                   (unsat (certificate STEP ...)) when there is none; with
 ;                   minimize statements (optimum (A ...) ((PRIORITY COST) ...)
@@ -97,6 +105,7 @@
 ;                  ground groups stays as written.
 (: __cetta_lib_asp_solve (-> Atom Atom))
 (: __cetta_lib_asp_models (-> Atom Atom))
+(: __cetta_lib_asp_well_founded (-> Atom Atom))
 (: __cetta_lib_asp_trace (-> Atom Atom))
 (: __cetta_lib_asp_distinct (-> Atom Atom))
 (: __cetta_lib_asp_start (-> Atom Atom))
@@ -110,6 +119,7 @@
 (: __cetta_lib_asp_nogoods (-> Atom Atom))
 (: asp:solve (-> Atom Expression))
 (: asp:models (-> Atom Expression))
+(: asp:well-founded (-> Atom Expression))
 (: asp:trace (-> Atom Expression))
 (: asp:distinct (-> Atom Expression))
 (: asp:start (-> Atom Expression))
@@ -118,6 +128,7 @@
 (: asp:close (-> Atom Expression))
 (= (asp:solve $program) (__cetta_lib_asp_solve $program))
 (= (asp:models $program) (__cetta_lib_asp_models $program))
+(= (asp:well-founded $program) (__cetta_lib_asp_well_founded $program))
 (= (asp:trace $program) (__cetta_lib_asp_trace $program))
 (= (asp:distinct $groups) (__cetta_lib_asp_distinct $groups))
 (= (asp:start $program) (__cetta_lib_asp_start $program))

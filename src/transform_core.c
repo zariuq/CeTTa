@@ -4568,9 +4568,9 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
     CettaTransformEquation small_equations[8];
     CettaTransformCheck small_checks[8];
     bool allocated = capacity > 8u;
-    CettaTransformPort *ports = allocated ? calloc(capacity, sizeof(*ports)) : small_ports;
-    CettaTransformEquation *equations = allocated ? calloc(capacity, sizeof(*equations)) : small_equations;
-    CettaTransformCheck *checks = allocated ? calloc(capacity, sizeof(*checks)) : small_checks;
+    CettaTransformPort *ports = allocated ? cetta_malloc(capacity * sizeof(*ports)) : small_ports;
+    CettaTransformEquation *equations = allocated ? cetta_malloc(capacity * sizeof(*equations)) : small_equations;
+    CettaTransformCheck *checks = allocated ? cetta_malloc(capacity * sizeof(*checks)) : small_checks;
     if (!ports || !equations || !checks) {
         if (allocated) { free(ports); free(equations); free(checks); }
         *status = f->effects ? TF_ERROR : TF_FAIL;
@@ -5835,9 +5835,10 @@ struct CettaTransformRun {
 CettaTransformRun *cetta_transform_run_open(
     Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
     const CettaTransformHost *host, CettaTransformDemand demand) {
-    CettaTransformRun *run = calloc(1u, sizeof(*run));
+    CettaTransformRun *run = cetta_malloc(sizeof(*run));
     if (!run)
         return NULL;
+    *run = (CettaTransformRun){0};
     arena_init_detached(&run->proposals);
     arena_init_detached(&run->attempt);
     run->empty_attempt = arena_mark(&run->attempt);

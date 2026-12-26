@@ -1,7 +1,7 @@
 :- module(system_terms, [
     sort/4, numbervars/1, numbervars/4, var_number/2, is_most_general_term/1, functor/4,
     term_variables/3, nonground/2,
-    (?=)/2, size_abstract_term/3, term_hash/4, variant_sha1/2, blob/2, '$skip_list'/3,
+    (?=)/2, size_abstract_term/3, variant_sha1/2, blob/2, '$skip_list'/3,
     current_atom/1, '$open_length'/3, '$memberchk'/2
 ]).
 :- autoload(library(error)).
@@ -22,13 +22,19 @@ sort(Key, Order, List, Sorted) :-
     must_be(atom, Order),
     ( direction(Order, Way, Copies) -> true ; domain_error(order, Order) ),
     sort_key(Key),
-    must_be(list, List),
     ( Key == 0 -> whole(Way, Copies, List, Result)
-    ; keyed(List, Key, Pairs),
+    ; sort_input(Copies, List, Input), keyed(Input, Key, Pairs),
       ( Way == up -> keysort(Pairs, Ordered)
       ; reverse(Pairs, Turned), keysort(Turned, Up), reverse(Up, Ordered) ),
       values(Copies, Ordered, Result) ),
     Sorted = Result.
+
+% In a periodic input each key's first occurrence precedes the repeated
+% suffix. Keeping every occurrence still requires a finite list.
+sort_input(one, List, Input) :-
+    \+ is_list(List), '$skip_list'(N, List, Tail), nonvar(Tail), Tail = [_|_], !,
+    length(Input, N), append(Input, _, List).
+sort_input(_, List, List) :- must_be(list, List).
 
 direction(@<, up, one).      direction(<, up, one).
 direction(@=<, up, all).     direction(=<, up, all).
@@ -74,20 +80,26 @@ numbervars(Term) :- numbervars(Term, 0, _).
 
 /* Name the variables of a term by numbers from Start. */
 numbervars(Term, Start, End, Options) :-
-    must_be(list, Options), must_be(integer, Start),
-    choice(functor_name(Name), Options, '$VAR'), must_be(atom, Name),
-    choice(singletons(Single), Options, false),
-    ( Single == true -> true ; Single == false -> true ; must_be(nonvar, Single), type_error(bool, Single) ),
-    choice(attvar(Action), Options, error),
+    (   nonvar(Options), Options = [_|_], \+ is_list(Options),
+        '$skip_list'(_, Options, Tail), nonvar(Tail), Tail = [_|_]
+    ->  type_error(list, Options)
+    ;   true
+    ),
+    '$option_values'(Options, [functor_name-atom, singletons-bool, attvar-atom],
+                     [Name, Single, Action], numbervars/4),
+    must_be(integer, Start),
+    ( var(Name) -> Name = '$VAR' ; true ),
+    ( var(Action) -> Action = error ; true ),
     ( memberchk(Action, [error, skip, bind]) -> true ; domain_error(numbervar_option, Options) ),
-    ( Single == true -> term_singletons(Term, Once), number_once(Once, Action, Term, Name) ; true ),
+    % In a cyclic term SWI numbers every free variable, even those
+    % outside the cycle. term_singletons/2 itself requires a finite tree.
+    ( Single == true, acyclic_term(Term)
+    -> term_singletons(Term, Once), number_once(Once, Action, Term, Name)
+    ;  true
+    ),
     term_variables(Term, Variables),
     number_variables(Variables, Action, Term, Name, Start, Next),
     End = Next.
-
-choice(Option, Options, Default) :-
-    arg(1, Option, Value), functor(Option, Name, 1), functor(Found, Name, 1),
-    ( memberchk(Found, Options) -> arg(1, Found, Value) ; Value = Default ).
 
 number_once([], _, _, _).
 number_once([Variable|Variables], Action, Term, Name) :-
@@ -158,23 +170,7 @@ cut(Term, Depth, Below, Result) :-
 cut_all([], _, []).
 cut_all([Arg|Args], Depth, [Part|Parts]) :- cut(Arg, Depth, _, Part), cut_all(Args, Depth, Parts).
 
-/* The hash of the upper levels of a term, which is unbound if they have variables. */
-term_hash(Term, Depth, Range, Hash) :-
-    must_be(integer, Depth), must_be(integer, Range),
-    ( Range < 1 -> domain_error(not_less_than_one, Range) ; true ),
-    ( Depth < 0 -> Part = Term ; levels(Depth, Term, Part) ),
-    ( ground(Part) -> term_hash(Part, Whole), H is Whole mod Range, Hash = H ; true ).
-
-levels(0, _, []) :- !.
-levels(Depth, Term, Part) :- compound(Term), !,
-    D is Depth-1,
-    compound_name_arguments(Term, Name, Args), all_levels(Args, D, Parts),
-    compound_name_arguments(Part, Name, Parts).
-levels(_, Term, Term).
-all_levels([], _, []).
-all_levels([Arg|Args], Depth, [Part|Parts]) :- levels(Depth, Arg, Part), all_levels(Args, Depth, Parts).
-
-/* The same for terms that differ only in their variables' names. */
+/* Give variants the same text by numbering variables on a copy. */
 variant_sha1(Term, Hash) :- variant_text(Term, Text), sha_hash(Text, Bytes, []), hash_atom(Bytes, Hash).
 
 variant_text(Term, Text) :-
@@ -201,7 +197,11 @@ blob_type(Reference, Type) :-
  * follows the last cell. In a list that returns to itself it is a cell that
  * comes again. The cell to compare with moves on after 1, 2, 4, ... steps, so
  * that it gets into the cycle and the next one is far enough away. */
-'$skip_list'(Length, List, End) :- skip_list(List, none, 1, 1, 0, N, Rest), Length = N, End = Rest.
+'$skip_list'(Length, List, End) :-
+    (   nonvar(List), List = [_|Next] -> skip_list(Next, List, 1, 1, 1, N, Rest)
+    ;   N = 0, Rest = List
+    ),
+    Length = N, End = Rest.
 skip_list(List, Seen, Left, Power, N0, N, End) :-
     (   nonvar(List), List = [_|Next], \+ same_term(List, Seen)
     ->  N1 is N0+1,

@@ -1,8 +1,12 @@
 Checking theorems of HOL Light by the definition of HOL Light's logic
 =====================================================================
 
-  cetta --no-results --lang petta tools/check_hol_light.metta \
-        [--budget N] PROGRAM FILE...
+  make proof-checkers
+  ./cetta --no-results --lang petta tools/check_hol_light.metta \
+        [--budget N] [--reader NAME] PROGRAM FILE...
+
+make proof-checkers builds ./cetta, the compiled logic in
+runtime/checkers/hol_light.tcalc, and its stored readers beside it.
 
 FILE is a record of theorems of HOL Light with their proofs. HOL Light itself
 keeps no proofs. So it is run once with a kernel that writes down each inference
@@ -18,17 +22,37 @@ trusted. If a step were left out or said something else, the record would be
 refused.
 
 PROGRAM is the definition of HOL Light's logic, compiled to a program of
-Transform: make proof-checkers writes it to runtime/checkers/hol_light.tcalc.
-The definition is a list of ten inferences, langdef/hol_light/HOLLogic.module
-(theory HOL). Every step of a proof is checked by this program. The machine that
-runs it has no rule of HOL Light, so another definition gives another checker.
+Transform: runtime/checkers/hol_light.tcalc. The definition is a list of ten
+inferences, langdef/hol_light/HOLLogic.module (theory HOL). Every step of a
+proof is checked by this program. The machine that runs it has no rule of HOL
+Light, so another definition gives another checker.
 
 What is asked
 -------------
 
-lib/hol_light_source.metta reads the record line by line and says what each line
-means. Types, terms and theorems have numbers, and the lines behind mention them
-by these numbers. lib/hol_light_session.metta puts the lines to a session of the
+lib/hol_light_source.metta reads the record line by line, by the grammar
+langdef/hol_light/HolSyntax.module, and says what each line means. make
+proof-checkers stores the grammar beside hol_light.tcalc as a Transform program
+(hol_light.reader) and as a parser (hol_light.parser). If the chosen reader is
+not beside PROGRAM, the command compiles the grammar itself, and begins later.
+--reader chooses how lines are read:
+
+  --reader transform   hol_light.reader, the grammar compiled to Transform
+                       (default), for small records. The machine that
+                       checks the proofs reads them, too
+  --reader parser      hol_light.parser, CeTTa's parser from the same grammar.
+                       About 3x faster than transform
+  --reader lines       cuts lines at their signs without the grammar. Take it
+                       for large records such as the core library
+
+For the records that hol_light_proofs.py writes the verdicts are the same. A
+line with extra spaces is right by the grammar and can be refused by --reader
+lines. On malformed lines the refusal reason can differ, and invalid UTF-8
+gives NotRead (exit 2) under transform and parser but Refused (exit 1) under
+lines.
+
+Types, terms and theorems have numbers, and the lines behind mention them by
+these numbers. lib/hol_light_session.metta puts the lines to a session of the
 calculus, one after the other:
 
   b a v c t  is this a type, a type variable, a variable, a constant or a term?
@@ -96,22 +120,31 @@ status is that of the worst line:
                                a definition breaks one of its conditions
      (NotInOrder WHY)          something is mentioned that does not stand
                                before, or something new has a name that is taken
+     (NamedTwice NAME)         another theorem has this name
      NoEnd, (NotTheEnd N)      the record is cut off
+     (NoParse LINE COLUMN (expected WORDS)), (NoToken LINE COLUMN)
+                               the line does not follow the grammar, from this
+                               column on
                                Any other WHY comes from the reader too:
                                lib/hol_light_session.metta lists them
 
   2  Nothing is known about the line:
-     (Limit LINE NAME)         a proof met a limit. With budget a larger
-                               --budget can help
+     (Limit LINE NAME)         a proof or the reading of a line met a limit:
+                               budget (a larger --budget can help), memory,
+                               depth, size or number
      (Undecided LINE WHY)      the program has no answer to this line
-     (NotRead LINE (Arity N))  a type of more than 1000 arguments is declared,
-                               which is not read here
+     (NotRead LINE WHAT)       the line is not read here: (Arity N) for a type
+                               of more than 1000 arguments, or (NoText LINE
+                               COLUMN) for invalid UTF-8 under --reader
+                               transform or parser
 
   3  There is no verdict:
      (NoProgram WHY)           PROGRAM is no program for this logic
      (NoFile FILE WHY)         FILE cannot be read
      (NoAnswer LINE)           the checker itself has no answer for this line.
                                NoAnswer alone: it has none for the file
+     wrong arguments           prints the usage line to stderr, with no verdict
+                               line
 
 Status 1 is a refusal only if its line is there: cetta ends with 1, too, when it
 cannot write its output or cannot read the command.
@@ -122,8 +155,13 @@ What a verdict rests on
 On the definition; on its compilation; on the machine that runs programs of
 Transform; and on the reader and lib/hol_light_session.metta, which puts the
 lines as questions, tells what was answered, and has the conditions for
-definitions, type definitions and axioms. What it shares with the programs for
-other provers is lib/checker_session.metta.
+definitions, type definitions and axioms. The reader is the grammar, its
+compilation (lib/gslt/compilation/texts.metta), lib/tcalc_texts.metta, which
+gives the characters to the machine and takes the parts of the line from it, and
+lib/hol_light_source.metta. What stands beside PROGRAM is trusted like PROGRAM.
+With --reader parser CeTTa's parser is trusted in the place of the compilation,
+and with --reader lines only lib/hol_light_source.metta is the reader. What the
+command shares with the programs for other provers is lib/checker_session.metta.
 
 Performance
 -----------
@@ -131,17 +169,20 @@ Performance
 The core library of HOL Light is all that it loads when it starts. It has 3,001
 theorems with a name, 263 definitions, 19 type definitions and the three axioms.
 FILE has 336 MB then, with 1,128,609 proofs of 11,652,106 steps. To check it
-takes 1,525 G instructions and 226 s. This is 4,500 instructions for a byte, for
-small parts of the library, too.
+with --reader lines takes 1,337 G instructions and 196 s. This is 4,000
+instructions for a byte, for small parts of the library, too.
 
-The program holds up to 5,300 MiB for this, since it keeps every term of the
-proofs until the end. So the machine should have 6 GB of memory for it. Where it
-has less, a part goes to its swap space. Where the program may not take as much,
-it ends with (Limit LINE memory), with a limit of 2 GB for example.
+To read a byte takes the program of the grammar about 140,000 instructions, and
+the parser about 50,000. So they are for records of some hundred kilobytes.
+
+The program holds up to 1,514 MiB for this. Where it may not take as much, there
+is no verdict: it says (Limit LINE memory), or cetta ends because it is out of
+memory.
 
 HOL Light needs 19 minutes to write its inferences. To write FILE from them
 takes hol_light_proofs.py 180 s and less than 3 GB.
 
-make test-hol_light-computed-kernel tests all of it, and
-make test-tcalc-hol-library HOL_LIGHT_ROOT=DIRECTORY checks the library of a
-built HOL Light.
+make test-hol_light-computed-kernel tests all of it, and that the three readers
+find the same in a line. make test-tcalc-hol-library HOL_LIGHT_ROOT=DIRECTORY
+(or HOL_LIGHT_RECORD=FILE) checks the library of a built HOL Light, with
+--reader lines.

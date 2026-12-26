@@ -15,7 +15,7 @@
  *   module(Module), module_class(Classes), clauses(References)   which clauses
  *   trace_reference(Goal), trace_condition(Condition)            which calls are reported
  *   on_edge(Report), on_trace(Report)                            to whom; else a message is printed
- *   undefined(error), autoload(Boolean)                          a call of nothing is an error
+ *   undefined(error), undefined(trace)                           report an unresolved call
  *   walk_meta_predicates(Boolean), infer_meta_predicates(Which)  goals that are arguments
  *   source(Boolean)                                              whether the exact places are wanted */
 prolog_walk_code(Module:Options) :-
@@ -60,7 +60,8 @@ in_clause(Reference, Head0, Body0, Walk) :-
     strip_module(Head0, Module, Head),
     ( arg(7, Walk, true), catch(clause_info(Reference, _, Layout, _), _, fail) -> true ; true ),
     ( parts(Layout, [_, Place]) -> true ; true ),
-    in_goal(Body0, Module, Place, from(Module:Head, clause(Reference), Module), Walk).
+    ( clause_property(Reference, module(Text)) -> true ; Text = Module ),
+    in_goal(Body0, Module, Place, from(Module:Head, clause(Reference), Text), Walk).
 
 in_initialization(Goal0, Where, Walk) :-
     strip_module(Goal0, Module, Goal),
@@ -154,7 +155,11 @@ marks_of(Goal, Walk, Specification) :-
 /* from(Caller, Origin, Module): whose text the call is in. */
 call_of(Goal, Place, From, Walk) :-
     arg(4, Walk, Undefined),
-    ( Undefined == ignore -> true ; exists(Goal) -> true ; unknown(Goal, Place, From) ),
+    (   Undefined == ignore -> true
+    ;   exists(Goal) -> true
+    ;   Undefined == trace -> arg(3, Walk, Reporter), report(Reporter, Goal, Place, From, Walk)
+    ;   unknown(Goal, Place, From)
+    ),
     arg(1, Walk, Wanted),
     (   Wanted = some(Pattern), meant(Goal, Pattern, Callee), condition(Walk, Callee, From)
     ->  arg(3, Walk, Report), report(Report, Callee, Place, From, Walk)

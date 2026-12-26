@@ -31,6 +31,7 @@
    ("a budget that is enough" 0 ("--budget" "1000000" PROGRAM "files/theorems.ndjson"))
    ("a budget that is not enough" 2 ("--budget" "1" PROGRAM "files/theorems.ndjson"))
    ("a budget that is no number" 3 ("--budget" "much" PROGRAM "files/theorems.ndjson"))
+   ("a reader that is none" 3 ("--reader" "none" PROGRAM "files/theorems.ndjson"))
    ("a file that is not there" 3 (PROGRAM "files/none.ndjson"))
    ("a program that is not there" 3 ("none.tcalc" "files/theorems.ndjson"))
    ("a program that is none" 3 ("Conversion.lean" "files/theorems.ndjson"))
@@ -39,7 +40,22 @@
 (= (status-of-each)
    (let* (($table (statuses)) (($what $status $given) (superpose $table)) (($is $_lines) (check $given)))
      (if (== $is $status) right ($what $is))))
-!(test (tally (collapse (status-of-each))) (10 ()))
+!(test (tally (collapse (status-of-each))) (11 ()))
+; A cetta that does not stand beside the folder lib names the file that the command then lacks. The libraries that the
+; command imports are found all the same: they are looked for in the present folder too.
+(= (by-a-cetta-elsewhere $file)
+   (let* ((($program $cetta) (get-state &arguments)) ($root (system:runtime-root))
+          ($elsewhere (str:concat $root "/runtime/lean/elsewhere"))
+          ($command (str:join " && " ("cd \"$1\"" "mkdir -p \"$2\"" "cp \"$3\" \"$2/cetta\""
+             "\"$2/cetta\" --no-results --lang petta tools/check_lean_export.metta \"$4\" \"$5\"")))
+          ((proc:result (proc:exited $status) $_cause $printed $_errors $_capture)
+           (proc:run ("/bin/sh" "-c" $command "sh" $root $elsewhere $cetta $program $file) ()))
+          ($_removed (fs:remove (str:concat $elsewhere "/cetta"))) ($_gone (fs:remove-directory $elsewhere)))
+     ($status $printed)))
+!(test (let* ((($status $printed) (by-a-cetta-elsewhere "tests/lean/computed_kernel/files/theorems.ndjson"))
+              ((Checked (Undecided 0 0 (NoFile $file $_why)) $_asked $_computed $_axioms $_aside) (sread $printed)))
+         ($status (str:ends-with $file "/elsewhere/lib/lean_session.tcalc")))
+       (3 true))
 ; The same for a file with this text.
 (= (check-text $text)
    (let* (($file (str:concat (system:runtime-root) "/runtime/lean/check_lean_export.ndjson"))
@@ -90,3 +106,22 @@
 !(test (let ($status $lines) (check ("--progress" PROGRAM "files/theorems.ndjson"))
          (let ($first $second $third $_verdict $_end) $lines ($status $first $second $third)))
        (0 "(Asking 0 4)" "(Asking 1 13)" "(Asking 2 14)"))
+
+; What reads the lines makes no difference: a program of the calculus or a parser, both made from the grammar of JSON
+; texts, or the JSON library. The answers that are not the same as without the option.
+(= (by-each-reader $file)
+   (let* (($usual (check (PROGRAM $file))) ($reader (superpose ("transform" "parser" "json")))
+          ($said (check ("--reader" $reader PROGRAM $file))))
+     (if (== $said $usual) (empty) ($file $reader $said))))
+!(test (collapse (by-each-reader (superpose ("files/theorems.ndjson" "../statements/files/older.ndjson"
+                                             "../statements/files/nested.ndjson" "../statements/files/records.ndjson"))))
+       ())
+; A line that is no JSON text. By the grammar it is said where it goes wrong.
+(= (with-a-wrong-line $reader)
+   (let* (($lines (fs:read-lines "files/theorems.ndjson")) ($new (with-text $lines 3 "{\"in\":2,}")) ($text (text-of $new))
+          ($file (str:concat (system:runtime-root) "/runtime/lean/check_lean_export.ndjson")) ($_written (fs:write $file $text))
+          (($status (cons $line $_end)) (check ("--reader" $reader PROGRAM $file))) ($_removed (fs:remove $file))
+          ((Checked $verdict $_asked $_computed $_axioms $_aside) (sread $line)))
+     ($status $verdict)))
+!(test (map-atom ("transform" "parser" "json") $reader (with-a-wrong-line $reader))
+       ((1 (Refused 0 3 (NoParse 3 9 (expected Text)))) (1 (Refused 0 3 (NoParse 3 9 (expected Text)))) (1 (Refused 0 3 Form))))

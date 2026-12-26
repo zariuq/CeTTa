@@ -52,6 +52,19 @@ true
 7
 24
 24
+(3 4)
+(3 4)
+(2)
+(2)
+fits
+fits
+()
+()
+(pair 4 4)
+((got 1) (got 2))
+((got 1) (got 2))
+dense
+(tensor:layout (unknown 2))
 (7 8)
 (7 8)
 ()

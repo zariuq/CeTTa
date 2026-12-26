@@ -1,0 +1,11 @@
+true
+(own &box 3)
+9
+(Error (domain_error (function_input_arities get-state (1 2)) 3) none)
+(partial get-state ())
+(space-of set)
+true
+(1)
+(Error (domain_error (function_input_arities new-space (0 1)) 2) none)
+(own &box 4)
+9

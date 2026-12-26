@@ -7,7 +7,6 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "lean_cetta_module.h"
-#include "lean_authored.h"
 #include "lean_history.h"
 #include "seal.h"
 #include "eval.h"
@@ -138,7 +137,7 @@ static Atom *mk_hash(Arena *a, uint64_t hash) {
 
 /* The hashes of the statement and, when there is one, of the proof. */
 static Atom *mk_statement(Arena *a, const LeanDeclaration *d) {
-    return mk_expr2(a, "Statement", mk_hash(a, d->type));
+    return mk_expr2(a, "Statement", d->name ? mk_hash(a, d->type) : atom_symbol(a, "None"));
 }
 
 static Atom *mk_proof(Arena *a, const LeanDeclaration *d) {
@@ -148,7 +147,7 @@ static Atom *mk_proof(Arena *a, const LeanDeclaration *d) {
 static Atom *mk_checked_atom(Arena *a, const LeanObservation *o) {
     Atom *items[6] = {
         atom_symbol(a, "Checked"),
-        mk_expr2(a, "Root", atom_string(a, o->root.name)),
+        mk_expr2(a, "Root", o->root.name ? atom_string(a, o->root.name) : atom_symbol(a, "None")),
         mk_statement(a, &o->root),
         mk_proof(a, &o->root),
         mk_expr2(a, "Declarations", atom_int(a, (int64_t)o->added)),
@@ -233,7 +232,7 @@ static Atom *load(Arena *a, LeanTheory *t, const char *path, const char *data,
     if (mode == LOAD_ENV) return NULL;
     size_t n = info.added;
     if (mode == LOAD_ADD) {
-        Atom **items = arena_alloc(a, n*sizeof(*items));
+        Atom **items = n ? arena_alloc(a, n*sizeof(*items)) : NULL;
         for (size_t j = 0; j < n; ++j) {
             char *name = lean_history_name(h, info.size-n+j);
             if (!name) return mk_verdict_err(a, LEAN_FAULT, path, "reading declaration name");
@@ -453,8 +452,8 @@ static Atom *check_receipt(Arena *a, Atom **args, uint32_t nargs) {
     else if (status != LEAN_ACCEPT) out = mk_verdict_err(a, status, op, info.reason);
     else {
         LeanObservation result = {.added=info.added};
-        if (lean_history_lookup(h, NULL, &result.root) &&
-            lean_history_axioms(h, NULL, &result.axioms, &result.naxioms)) {
+        if (!info.size || (lean_history_lookup(h, NULL, &result.root) &&
+                           lean_history_axioms(h, NULL, &result.axioms, &result.naxioms))) {
             const LeanReceiptBasis *base = lean_receipt_basis();
             Atom *items[] = {
                 atom_symbol(a, "Replayed"), atom_string(a, policy),
@@ -488,20 +487,6 @@ Atom *cetta_lean_dispatch(struct CettaLibraryContext *ctx, Space *space,
     const char *op = name + (sizeof(prefix) - 1u);
 
     if (!strcmp(op, "check-receipt")) return check_receipt(arena, args, nargs);
-    bool writing = !strcmp(op, "write-derivations") && nargs == 7;
-    if (writing || (!strcmp(op, "check-authored") && nargs == 6)) {
-        const char *path = text_arg(args[0]), *kernel = text_arg(args[1]);
-        const char *logic = text_arg(args[2]), *policy = text_arg(args[3]);
-        const char *output = writing ? text_arg(args[6]) : NULL;
-        uint64_t fuel, budget;
-        CettaLeanProfile admission;
-        if (!path || !kernel || !logic || !policy || (writing && (!output || !*logic)) ||
-            !profile(policy,&admission) ||
-            !uint_arg(args[4],&fuel) || !uint_arg(args[5],&budget))
-            return mk_verdict_err(arena, LEAN_FAULT, op,
-                                  "expected input, kernel, logic, policy, fuel, work and optional output");
-        return cetta_lean_authored(arena,path,kernel,logic,admission,fuel,budget,output);
-    }
     if (strcmp(op, "theory") == 0)           return op_theory(arena, args, nargs);
     if (strcmp(op, "environment") == 0)      return open_file(arena, args, nargs, LOAD_ENV);
     if (strcmp(op, "check-file") == 0)       return open_file(arena, args, nargs, LOAD_CHECK);

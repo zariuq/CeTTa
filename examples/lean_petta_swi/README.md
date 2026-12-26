@@ -69,7 +69,7 @@ python3 examples/lean_petta_swi/verify_swi_shim.py
 
 Checks include:
 1. Static + runtime completeness and arity guard for every library call across
-   `lib/lean_*.metta`, `lib/proof/{LiteralLaws,StandardAxioms}.metta`, and
+   the transitive import closure of `lib/lean_{kernel,check,search}.metta` and
    `tests/lean/metta_kernel/*.metta`, plus fresh-output wrapper coverage across
    every public shim function (with a planted uncovered-function control).
 2. 139-case differential stdlib suite covering `integer:`, `str:`, `json:`,

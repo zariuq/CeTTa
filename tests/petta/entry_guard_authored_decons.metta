@@ -4,5 +4,5 @@
 (= (decons-atom ()) (nil ()))
 (= (cnt ()) 0)
 (= (cnt $xs) (let ($h $t) (decons-atom $xs) (+ 1 (cnt $t))))
-!(println! (collapse (cnt ())))
-!(println! (collapse (cnt (a))))
+!(println! (once (cnt ())))
+!(println! (once (cnt (a))))

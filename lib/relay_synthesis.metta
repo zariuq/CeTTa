@@ -62,7 +62,7 @@
    (case (theory:request $name $inputs $budget Infer)
       (((Outside $reason) (Outside $reason))
        ((Pending $reason) (Pending $reason))
-       ($trace (case (theory:last $trace)
+       ($trace (case (theory:verdict $trace)
           (((queried $j answered)
              (let* (($proofs (filter-atom $trace $row (== (car-atom $row) derivation)))
                     ($article (superpose $proofs)))

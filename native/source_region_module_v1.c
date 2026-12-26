@@ -9,11 +9,25 @@
 #include <unistd.h>
 #include <signal.h>
 #include <pthread.h>
+#include <sys/select.h>
+#include <termios.h>
 
 static pthread_mutex_t submission_lock=PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t submission_cancelled;
 static void cancel_submission(int signal_number) {
     (void)signal_number;submission_cancelled=1;
+}
+
+/* Waits until the terminal has a line.  The wait itself lets an interrupt in,
+ * so one that comes between the prompt and the wait ends it, too. */
+static void wait_for_line(void) {
+    struct termios terminal;
+    if(tcgetattr(STDIN_FILENO,&terminal)!=0||!(terminal.c_lflag&ICANON))return;
+    sigset_t interrupt,before;sigemptyset(&interrupt);sigaddset(&interrupt,SIGINT);
+    if(pthread_sigmask(SIG_BLOCK,&interrupt,&before)!=0)return;
+    fd_set input;FD_ZERO(&input);FD_SET(STDIN_FILENO,&input);
+    if(!submission_cancelled)(void)pselect(STDIN_FILENO+1,&input,NULL,NULL,NULL,&before);
+    (void)pthread_sigmask(SIG_SETMASK,&before,NULL);
 }
 
 typedef struct {Arena *arena;Atom **items;size_t count;} Regions;
@@ -43,12 +57,14 @@ Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanc
     action.sa_handler=cancel_submission;sigemptyset(&action.sa_mask);
     submission_cancelled=0;
     bool installed=sigaction(SIGINT,&action,&previous)==0;
-    char *source=NULL,*line=NULL;size_t length=0,line_capacity=0;bool tty=isatty(STDIN_FILENO);
+    char *source=NULL,*line=NULL;size_t length=0,capacity=0,line_capacity=0;bool tty=isatty(STDIN_FILENO);
+    CettaSourceDocument document={0};
     Atom *result=NULL;
     bool block=false;
     for(;;) {
         if(tty){fputs(length||block?"... ":"cetta> ",stdout);fflush(stdout);}
-        errno=0;ssize_t n=getline(&line,&line_capacity,stdin);
+        wait_for_line();
+        errno=0;ssize_t n=submission_cancelled?-1:getline(&line,&line_capacity,stdin);
         if(submission_cancelled){clearerr(stdin);result=atom_symbol(a,"SourceCancelledV1");break;}
         if(n<0) {
             if(errno==EINTR){clearerr(stdin);result=atom_symbol(a,"SourceCancelledV1");}
@@ -68,20 +84,24 @@ Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanc
             result=app(a,"SourceSubmissionV1",v,2u);
             break;
         }
-        if((size_t)n>SIZE_MAX-length-1u)break;
-        char *grown=realloc(source,length+(size_t)n+1u);if(!grown)break;
-        source=grown;memcpy(source+length,line,(size_t)n);length+=(size_t)n;source[length]=0;
+        if((size_t)n>=SIZE_MAX/2u-length)break;
+        if(length+(size_t)n>=capacity) {
+            size_t next=(length+(size_t)n+1u)*2u;
+            char *grown=realloc(source,next);if(!grown)break;
+            source=grown;capacity=next;
+        }
+        memcpy(source+length,line,(size_t)n);length+=(size_t)n;source[length]=0;
         size_t offset=0;
         if(block)continue;
         CettaSourceDocumentStatus status=balanced?
-            cetta_source_document_scan((const uint8_t *)source,length,raw_enabled,NULL,NULL,&offset):
+            cetta_source_document_read(&document,(const uint8_t *)source,length,raw_enabled,NULL,NULL,&offset):
             CETTA_SOURCE_DOCUMENT_COMPLETE;
         if(status==CETTA_SOURCE_DOCUMENT_INCOMPLETE)continue;
         Atom *v[]={atom_string_n(a,source,length),atom_int(a,offset)};
         result=app(a,status==CETTA_SOURCE_DOCUMENT_COMPLETE?"SourceSubmissionV1":"SourceInputInvalidV1",v,2u);
         break;
     }
-    free(source);free(line);
+    free(source);free(line);cetta_source_document_close(&document);
     if(installed)sigaction(SIGINT,&previous,NULL);
     pthread_mutex_unlock(&submission_lock);
     return result?result:atom_error(a,atom_symbol(a,"read-submission"),atom_string(a,"source allocation failed"));

@@ -70,7 +70,7 @@ static bool petta_scan_digits(
 
 static char *petta_copy_without_separators(
     const char *text, size_t length) {
-    char *copy = malloc(length + 1u);
+    char *copy = cetta_malloc(length + 1u);
     size_t output = 0u;
     if (!copy)
         return NULL;
@@ -100,7 +100,7 @@ static char *petta_based_integer_text(
     if (sign_end && text[0] == '-')
         mpz_neg(value, value);
     size_t capacity = mpz_sizeinbase(value, 10) + 3u;
-    char *canonical = malloc(capacity);
+    char *canonical = cetta_malloc(capacity);
     if (canonical)
         (void)mpz_get_str(canonical, 10, value);
     mpz_clear(value);
@@ -135,7 +135,7 @@ static char *petta_based_integer_text(
         written = snprintf(buffer, sizeof(buffer), "%" PRId64, (int64_t)value);
     }
     return written > 0 && (size_t)written < sizeof(buffer)
-        ? strdup(buffer) : NULL;
+        ? petta_copy_without_separators(buffer, (size_t)written) : NULL;
 #endif
 }
 
@@ -203,7 +203,7 @@ static char *petta_codepoint_integer_text(
     char buffer[64];
     int written = snprintf(buffer, sizeof(buffer), "%" PRId64, signed_value);
     return written > 0 && (size_t)written < sizeof(buffer)
-        ? strdup(buffer) : NULL;
+        ? petta_copy_without_separators(buffer, (size_t)written) : NULL;
 }
 
 static bool petta_parse_quoted_integer(
@@ -268,7 +268,7 @@ static bool petta_parse_number(
     memset(parsed, 0, sizeof(*parsed));
     if (!bytes || length == 0u || memchr(bytes, '\0', length))
         return false;
-    char *text = malloc(length + 1u);
+    char *text = cetta_malloc(length + 1u);
     if (!text)
         return false;
     memcpy(text, bytes, length);
@@ -447,13 +447,14 @@ Atom *cetta_petta_number_parse_atom(
     return result;
 }
 
-AtomId cetta_petta_number_parse_id(
+bool cetta_petta_number_parse_id(
     TermUniverse *universe, const uint8_t *bytes, size_t length,
-    CettaPeTTaNumberGrammar grammar) {
+    CettaPeTTaNumberGrammar grammar, AtomId *id) {
     PeTTaParsedNumber parsed;
-    if (!universe || !petta_parse_number(bytes, length, grammar, &parsed))
-        return CETTA_ATOM_ID_NONE;
     AtomId result = CETTA_ATOM_ID_NONE;
+    *id = result;
+    if (!universe || !petta_parse_number(bytes, length, grammar, &parsed))
+        return false;
     switch (parsed.kind) {
     case PETTA_PARSED_INTEGER: {
         int64_t value;
@@ -472,5 +473,6 @@ AtomId cetta_petta_number_parse_id(
         break;
     }
     petta_parsed_number_clear(&parsed);
-    return result;
+    *id = result;
+    return true;
 }

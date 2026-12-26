@@ -391,6 +391,17 @@ static TcStoreStatus offer_hypothesis(TcTerms *terms, PartCursor *read, TcTerm g
         }
         return offer_answer(terms, read, goal, answer, 0, scope, remaining);
     }
+    if (tc_form_head(terms, goal, "inhabited") && tc_length(terms, goal) == 3) {
+        TcTerm sort = tc_item(terms, goal, 1), value = tc_item(terms, statement, 2);
+        if (!tc_same_sort(terms, tc_item(terms, statement, 1), sort)) return TC_STORE_READY;
+        TcDecision status = tc_formed_in(terms, program, value, sort, scope.open, remaining);
+        if (status == TC_DECIDED_DECLINED) return TC_STORE_READY;
+        if (status != TC_DECIDED_ADMITTED)
+            return status == TC_DECIDED_INTERRUPTED ? TC_STORE_INTERRUPTED : TC_STORE_NO_MEMORY;
+        TcTerm fields[] = {tc_item(terms, goal, 0), sort, value};
+        answer.statement = tc_expression(terms, fields, 3);
+        return offer_concrete(terms, read, goal, answer, 2, scope, remaining);
+    }
     if (statement != goal) {
         if (!tc_ground(terms, goal)) return TC_STORE_READY;
         TcStoreStatus status = read_guard(terms, read->store, &goal, remaining);
@@ -832,6 +843,61 @@ static TcStoreStatus inhabitant_answer(TcTerms *terms, PartCursor *read, TcTerm 
     return guard_answer(read, value, proof, 0);
 }
 
+static TcStoreStatus offer_inhabitant(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm value, TcTerm proof,
+                                      PremiseScope scope, uint64_t *remaining) {
+    PartStore *store = read->store;
+    TcTerm sort = tc_item(terms, goal, 1);
+    TcDecision formed = tc_inhabitant_formed(terms, store->program, value, sort, scope.open, remaining);
+    if (formed == TC_DECIDED_DECLINED) return TC_STORE_END;
+    if (formed == TC_DECIDED_INTERRUPTED) return TC_STORE_INTERRUPTED;
+    if (formed != TC_DECIDED_ADMITTED) return TC_STORE_NO_MEMORY;
+    if (!proof && store->witness) {
+        TcTerm marker[] = {tc_symbol(terms, "inhabitant", 10), tc_close_premise_scope(terms, value, scope.open)};
+        proof = marker[0] && marker[1] ? tc_expression(terms, marker, 2) : 0;
+        if (!proof) return TC_STORE_NO_MEMORY;
+    }
+    if (tc_ground(terms, tc_item(terms, goal, 2))) return guard_answer(read, value, proof, 0);
+    TcTerm fields[] = {tc_item(terms, goal, 0), sort, value};
+    TcPremiseAnswer answer = {.statement = tc_expression(terms, fields, 3), .proof = proof};
+    return offer_concrete(terms, read, goal, answer, 2, scope, remaining);
+}
+
+/* A parameter that only the result of a rule names stands for every
+ * value of its sort. Offer the values in rounds, as for the open input
+ * of a call. The premise never says that it has offered them all. */
+static TcStoreStatus inhabitant_answers(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
+                                        PremiseScope scope, uint64_t *remaining) {
+    PartStore *store = read->store;
+    TcTerm value = tc_item(terms, goal, 2);
+    bool given = tc_ground(terms, value);
+    if (given) {
+        TcStoreStatus status = premise_input(terms, store, &value, remaining);
+        if (status != TC_STORE_READY) return status;
+    }
+    if (proof) {
+        TcTerm cited;
+        if (!tc_form_head(terms, proof, "inhabitant") || tc_length(terms, proof) != 2) return TC_STORE_END;
+        TcDecision open = tc_open_premise_proof(terms, tc_item(terms, proof, 1), scope.open, &cited);
+        if (open != TC_DECIDED_ADMITTED) return open == TC_DECIDED_DECLINED ? TC_STORE_END : TC_STORE_NO_MEMORY;
+        return given && cited != value ? TC_STORE_END :
+            offer_inhabitant(terms, read, goal, cited, proof, scope, remaining);
+    }
+    if (given) return offer_inhabitant(terms, read, goal, value, 0, scope, remaining);
+    if (!store->table) return TC_STORE_INTERRUPTED;
+    TcOpenScope caller = {scope.open.name, scope.open.count - scope.local.count};
+    TcTerm *values = NULL;
+    size_t count = 0;
+    TcStoreStatus status = tc_premise_values(terms, store->program, store->table, caller, goal, read->later,
+                                             &values, &count, remaining);
+    for (size_t i = 0; i < count && status == TC_STORE_READY; ++i) {
+        if (!values[i]) continue;
+        status = offer_inhabitant(terms, read, goal, values[i], 0, scope, remaining);
+        if (status == TC_STORE_END || (status == TC_STORE_INTERRUPTED && *remaining)) status = TC_STORE_READY;
+    }
+    free(values);
+    return status;
+}
+
 static TcStoreStatus freshness_answer(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
                                        PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
@@ -870,6 +936,66 @@ static TcDecision member_matches(TcTerms *terms, PartStore *store, TcTerm goal, 
     proof.terms = 1;
     uint64_t count;
     return tc_find_firings_in_view(terms, &proof, 0, store->how, &ops, false, &count, remaining, NULL);
+}
+
+/* Several premises about one member are the premises of a rule that takes
+ * and makes nothing. A value found by one is used by the next. Each firing
+ * is an answer, and it cites the evidence of its premises. */
+static TcStoreStatus member_premises(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
+                                     PremiseScope scope, uint64_t *remaining) {
+    const PartStore *caller = read->store;
+    uint32_t reads = tc_length(terms, goal) - 1;
+    if (proof && (!tc_form_head(terms, proof, "premises") || tc_length(terms, proof) != reads + 1))
+        return TC_STORE_END;
+    TcTerm nothing = tc_expression(terms, NULL, 0);
+    TcTerm *term = calloc((size_t)reads + 2, sizeof(*term)), *written = calloc((size_t)reads + 1, sizeof(*written));
+    TcPremiseAnswer *selected = calloc(reads, sizeof(*selected));
+    if (!nothing || !term || !written || !selected) {
+        free(term);
+        free(written);
+        free(selected);
+        return TC_STORE_NO_MEMORY;
+    }
+    bool same = tc_form_head(terms, read->pattern, "when") && tc_length(terms, read->pattern) == reads + 1;
+    term[0] = written[0] = term[reads + 1] = nothing;
+    for (uint32_t i = 1; i <= reads; ++i) {
+        term[i] = tc_item(terms, goal, i);
+        written[i] = same ? tc_item(terms, read->pattern, i) : term[i];
+    }
+    PartStore store = {.part = nothing, .selected = selected, .reads = reads, .program = caller->program,
+                       .table = caller->table, .scope = scope.open, .replay = proof, .how = caller->how,
+                       .locals = caller->locals, .witness = caller->witness, .read = caller->read,
+                       .patterns = written};
+    TcStoreOps ops = {.store = &store, .open = part_open, .next = part_next, .close = part_close,
+                      .import = part_import, .commit = part_commit};
+    TcStoredRule rule = {.takes = 1, .reads = reads, .makes = 1, .locals = caller->locals};
+    ProgramView about = *caller->program;
+    about.rule = &rule;
+    about.rules = 1;
+    about.term = term;
+    about.terms = (size_t)reads + 2;
+    uint64_t count;
+    TcDecision found = tc_find_firings_in_view(terms, &about, 0, caller->how, &ops, true, &count, remaining, NULL);
+    TcStoreStatus status = found == TC_DECIDED_NO_MEMORY || found == TC_DECIDED_HOST_ERROR ||
+        found == TC_DECIDED_INVALIDATED ? TC_STORE_NO_MEMORY :
+        store.produced ? TC_STORE_READY : found == TC_DECIDED_INTERRUPTED ? TC_STORE_INTERRUPTED : TC_STORE_END;
+    for (size_t i = 0; status == TC_STORE_READY && i < store.produced; ++i) {
+        TcTerm *product = store.products + i * ((size_t)reads + PRODUCT_PREMISES), citation = proof;
+        if (caller->witness) {
+            TcTerm *evidence = product + PRODUCT_PREMISES - 1;
+            uint32_t height = (uint32_t)product[PRODUCT_HEIGHT];
+            evidence[0] = tc_symbol(terms, "premises", 8);
+            citation = tc_expression(terms, evidence, reads + 1);
+            status = citation ? guard_answer(read, goal, citation, height) : TC_STORE_NO_MEMORY;
+        } else status = guard_answer(read, goal, citation, (uint32_t)product[PRODUCT_HEIGHT]);
+    }
+    /* Other proofs of the same premises can still be missing. */
+    if (status == TC_STORE_READY && found == TC_DECIDED_INTERRUPTED && caller->table) tc_premise_unresolved(caller->table);
+    free(store.products);
+    free(selected);
+    free(written);
+    free(term);
+    return status;
 }
 
 static TcStoreStatus each_answers(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
@@ -973,7 +1099,8 @@ static TcStoreStatus premise_answers_in(TcTerms *terms, PartCursor *read, TcTerm
     PartStore *store = read->store;
     if (tc_form_head(terms, proof, "matched")) {
         if (tc_length(terms, proof) != 3 ||
-            (!tc_transition_premise(terms, goal, NULL) && !tc_form_head(terms, goal, "relation")))
+            (!tc_transition_premise(terms, goal, NULL) && !tc_form_head(terms, goal, "relation") &&
+             !tc_form_head(terms, goal, "inhabited")))
             return TC_STORE_END;
         read->choices = tc_item(terms, proof, 1);
         if (!tc_form_head(terms, read->choices, "choose")) return TC_STORE_END;
@@ -1005,8 +1132,11 @@ static TcStoreStatus premise_answers_in(TcTerms *terms, PartCursor *read, TcTerm
     /* An explicit assumption may supply this domain in an open proof. */
     if (tc_form_head(terms, goal, "inhabited") && tc_length(terms, goal) == 2)
         return inhabitant_answer(terms, read, goal, proof, scope, remaining);
+    if (tc_form_head(terms, goal, "inhabited") && tc_length(terms, goal) == 3)
+        return inhabitant_answers(terms, read, goal, proof, scope, remaining);
     if (tc_form_head(terms, goal, "each") && tc_length(terms, goal) == 4)
         return each_answers(terms, read, goal, proof, scope, remaining);
+    if (tc_form_head(terms, goal, "when")) return member_premises(terms, read, goal, proof, scope, remaining);
     if (tc_length(terms, goal) == 4 &&
         (tc_form_head(terms, goal, "fresh") || tc_form_head(terms, goal, "fresh-literal")))
         return freshness_answer(terms, read, goal, proof, scope, remaining);

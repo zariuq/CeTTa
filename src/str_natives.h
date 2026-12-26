@@ -46,6 +46,10 @@ typedef struct {
 /* The operation lib/str calls `name`, without the str: prefix, or NULL. */
 const CettaStrNative *cetta_str_native(const char *name);
 
+/* Numeric value of a Unicode decimal digit, or -1. The caller chooses
+ * whether a token can combine digits from different sets. */
+int cetta_str_decimal_value(uint32_t code_point);
+
 /* A code point's lowercase (UPPER false) or uppercase first code point, where
  * it is not the code point: the first of its full case mapping, which is the
  * simple mapping unless a special casing gives more (CPython's

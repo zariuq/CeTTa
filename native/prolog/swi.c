@@ -42,6 +42,11 @@ static const PlSignature extra[] = {
     {"$watch", 3, PL_COMMAND, .holds = pl_watch},
     {"$take_out", 1, PL_COMMAND, .holds = pl_take_out},
     {"$unwound", 0, PL_COMMAND, .holds = unwound},
+    {"$undo", 1, PL_COMMAND, .holds = pl_register_undo},
+    {"undo", 1, PL_COMMAND, .holds = pl_register_undo, .named = 1},
+    {"call_with_inference_limit", 3, PL_PAUSES, .holds = pl_inference_limit, .named = 1},
+    {"call_with_depth_limit", 3, PL_PAUSES, .holds = pl_depth_limit, .named = 1},
+    {"$with_time_limit", 3, PL_PAUSES, .holds = pl_time_limit},
     {"$index_library", 3, PL_COMMAND, .holds = pl_index_library},
     {"$declared_files", 1, PL_COMMAND, .holds = pl_declared_files},
     {"$forget_index", 0, PL_COMMAND, .holds = pl_forget_index},
@@ -67,6 +72,7 @@ static const PlSignature extra[] = {
     {"fast_read", 2, PL_COMMAND},
     {"fast_write", 2, PL_COMMAND},
     {"term_hash", 2, PL_COMMAND, .holds = pl_term_hash},
+    {"term_hash", 4, PL_COMMAND, .holds = pl_term_hash},
     {"numbervars", 3, PL_COMMAND, .holds = pl_number_variables},
     {":", 2},
     {"format", 1},
@@ -83,6 +89,7 @@ static const PlSignature extra[] = {
     {"del_attrs", 1, PL_ATTRIBUTES},
     {"attvar", 1, PL_ATTRIBUTES},
     {"copy_term_nat", 2, PL_ATTRIBUTES},
+    {"$copy_selected", 3, PL_COMMAND, .holds = pl_copy_selected},
     {"unifiable", 3},
     {"same_term", 2},
     {"copy_term", 3, PL_ATTRIBUTES},
@@ -96,6 +103,7 @@ static const PlSignature extra[] = {
     {"$current_functor", 2, PL_ANSWERS, .holds = pl_current_functor},
     {"$current_flag", 1, PL_ANSWERS, .holds = pl_flag_keys},
     {"$remove_flag", 1, PL_COMMAND, .holds = pl_remove_flag},
+    {"$current_prolog_flag", 5, PL_ANSWERS, .holds = pl_current_flags},
     {"trim_heap", 0, PL_COMMAND, .holds = trim_heap},
     {"current_arithmetic_function", 1, PL_ANSWERS, .holds = pl_arithmetic_functions},
     {"garbage_collect_clauses", 0, PL_PAUSES, .holds = collect_clauses},
@@ -106,11 +114,21 @@ static const PlSignature extra[] = {
     {"shift", 1, PL_SUSPENDS},
     {"shift_for_copy", 1, PL_SUSPENDS},
     {"$commit", 2, PL_SUSPENDS},
+    {"prolog_current_choice", 1, PL_PAUSES, .holds = pl_choice_operation},
+    {"prolog_cut_to", 1, PL_PAUSES, .holds = pl_choice_operation},
+    {"prolog_choice_attribute", 3, PL_PAUSES, .holds = pl_choice_operation},
     {"$looks_ahead", 0, PL_COMMAND, .holds = pl_look_ahead},
     {"$tables", 3, PL_COMMAND, .holds = pl_table_list},
+    {"$invalid_tables", 3, PL_COMMAND, .holds = pl_table_list, .variant = 1},
+    {"$incremental_calls", 3, PL_COMMAND, .holds = pl_table_list, .variant = 2},
+    {"$table_inputs", 3, PL_COMMAND, .holds = pl_table_inputs},
+    {"$invalidate_table", 1, PL_COMMAND, .holds = pl_table_invalidate},
+    {"$table_variant", 3, PL_COMMAND, .holds = pl_table_variant},
     {"$abolish_table", 1, PL_COMMAND, .holds = pl_table_abolish},
     {"$dif", 2, PL_SUSPENDS},
     {"$clpfd", 1, PL_SUSPENDS},
+    {"$distinct_domains", 3, PL_COMMAND, .holds = pl_distinct_domains},
+    {"$notify", 2, PL_SUSPENDS},
     {"$suspend", 2, PL_SUSPENDS},
     {"$waiting", 2, PL_ATTRIBUTES},
     {"$residue_mark", 1, PL_SUSPENDS},
@@ -769,7 +787,7 @@ enum {
     INTERPRETED, VISIBLE, BUILT_IN, EXPORTED, FOREIGN, STATIC_PREDICATE, DYNAMIC_PREDICATE,
     VOLATILE, THREAD_LOCAL, IMPORTED_FROM, MULTIFILE_PREDICATE, DISCONTIGUOUS_PREDICATE,
     TRANSPARENT, META_PREDICATE, PUBLIC, NOPROFILE, NOTRACE, DETERMINISTIC,
-    SOURCE_FILE, SOURCE_LINE, CLAUSE_COUNT, RULE_COUNT, GENERATION, ISO_BUILTIN, DEFINED, TABLED,
+    SOURCE_FILE, SOURCE_LINE, INDEXED, CLAUSE_COUNT, RULE_COUNT, GENERATION, ISO_BUILTIN, DEFINED, TABLED,
     TABLED_HOW, TABLED_SHARED, TABLED_INCREMENTAL, TABLED_MONOTONIC, INCREMENTAL, MONOTONIC,
     OPAQUE, LAZY, ABSTRACT, NON_TERMINAL, SINGLE_SIDED, SIZE, WRAPPED, ENUMERATED,
     AUTOLOADED = ENUMERATED, UNDEFINED, IMPLEMENTATION, PROPERTIES
@@ -784,6 +802,7 @@ static const PlSignature property_names[PROPERTIES] = {
     [PUBLIC] = {"public", 0}, [NOPROFILE] = {"noprofile", 0},
     [NOTRACE] = {"notrace", 0}, [DETERMINISTIC] = {"det", 0},
     [SOURCE_FILE] = {"file", 1}, [SOURCE_LINE] = {"line_count", 1},
+    [INDEXED] = {"indexed", 1},
     [CLAUSE_COUNT] = {"number_of_clauses", 1}, [RULE_COUNT] = {"number_of_rules", 1},
     [GENERATION] = {"last_modified_generation", 1}, [ISO_BUILTIN] = {"iso", 0},
     [DEFINED] = {"defined", 0}, [TABLED] = {"tabled", 0}, [TABLED_HOW] = {"tabled", 1},
@@ -793,6 +812,75 @@ static const PlSignature property_names[PROPERTIES] = {
     [ABSTRACT] = {"abstract", 1}, [NON_TERMINAL] = {"non_terminal", 0}, [SINGLE_SIDED] = {"ssu", 0}, [SIZE] = {"size", 1},
     [AUTOLOADED] = {"autoload", 1}, [WRAPPED] = {"wrapped", 1},
     [UNDEFINED] = {"undefined", 0}, [IMPLEMENTATION] = {"implementation_module", 1}};
+/* Describe materialised auxiliary indexes. Estimate the number of
+ * candidates by asking for the key of a uniformly chosen rigid row.
+ * A wildcard must be visited for every such key. A hash collision
+ * between unequal keys only costs a bucket probe. */
+static Atom *hash_property(Pl *p, const Postings *index, Atom *arguments, Atom *position) {
+    size_t collisions = 0, wild = 0, rigid = 0;
+    double squared = 0.0;
+    for (size_t j = 0; j < index->capacity; j++) {
+        for (const Bucket *b = index->slots[j]; b; b = b->next) {
+            collisions += b->next != NULL;
+            size_t n = b->rows.count;
+            if (!(uint32_t)b->key)
+                wild += n;
+            else {
+                rigid += n;
+                squared += (double)n * (double)n;
+            }
+        }
+    }
+    double speedup = rigid ? (double)(rigid + wild) / (squared / rigid + wild) : 1.0;
+    size_t bytes = sizeof(*index) + index->capacity * sizeof(Bucket *) +
+                   index->used * sizeof(Bucket) + (rigid + wild) * sizeof(Link);
+    /* A dictionary contains its tag followed by value-key pairs in key order. */
+    return pl_term(p, PL_DICT, pl_symbol_atom(p, "hash"),
+        arguments, pl_symbol_atom(p, "arguments"),
+        pl_integer_atom(p, index->capacity), pl_symbol_atom(p, "buckets"),
+        pl_integer_atom(p, collisions), pl_symbol_atom(p, "collisions"),
+        pl_symbol_atom(p, "false"), pl_symbol_atom(p, "list"),
+        position, pl_symbol_atom(p, "position"),
+        pl_symbol_atom(p, "true"), pl_symbol_atom(p, "realised"),
+        pl_integer_atom(p, bytes), pl_symbol_atom(p, "size"),
+        pl_float_atom(p, speedup), pl_symbol_atom(p, "speedup"));
+}
+
+static Atom *indexes(Pl *p, const Pred *pred) {
+    if (!pred || (!pred->columns && !pred->joint && !pred->projection))
+        return NULL;
+    pl_open_rows(p, (Pred *)pred);
+    Atom **list = pl_raw(&p->scratch, (pred->arity + 2u) * sizeof(*list));
+    Atom *empty = pl_atom_list(p, NULL, 0, NULL);
+    size_t n = 0;
+    for (unsigned j = 0; pred->columns && j < pred->arity; j++) {
+        const PlColumn *col = &pred->columns[j];
+        if (cetta_projection_retained(col->observed, pred->all.count)) {
+            Atom *arg = pl_integer_atom(p, j + 1);
+            list[n++] = hash_property(p, &col->index, pl_atom_list(p, &arg, 1, NULL), empty);
+        }
+    }
+    if (pred->joint) {
+        Atom *args[32];
+        size_t used = 0;
+        for (unsigned j = 0; j < 32; ++j)
+            if (pred->rent.columns & pl_column(j))
+                args[used++] = pl_integer_atom(p, j + 1);
+        list[n++] = hash_property(p, pred->joint, pl_atom_list(p, args, used, NULL), empty);
+    }
+    if (pred->projection) {
+        const CettaExprIndex *ports;
+        size_t depth;
+        const Postings *index = pl_part_index(pred, &ports, &depth);
+        Atom **path = pl_raw(&p->scratch, depth * sizeof(*path));
+        for (size_t j = 0; j < depth; j++)
+            path[j] = pl_integer_atom(p, ports[j] + 1);
+        list[n++] = hash_property(p, index, pl_atom_list(p, path + depth - 1, 1, NULL),
+                                 pl_atom_list(p, path, depth - 1, NULL));
+    }
+    return n ? pl_atom_list(p, list, n, NULL) : NULL;
+}
+
 /* The clauses that a call sees, or only the rules among them. */
 static int64_t count_clauses(Pl *p, const Pred *pred, bool rules) {
     Cursor cur = pl_open_rows(p, (Pred *)pred);
@@ -857,6 +945,7 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
                 value = i == SOURCE_FILE ? pl_symbol_atom(p, l->clause->source->file)
                                          : pl_integer_atom(p, l->clause->source->line);
         break;
+    case INDEXED: value = indexes(p, pred); break;
     case CLAUSE_COUNT:
     case RULE_COUNT:
         if (pred && (pred->dynamic || pred->all.count))

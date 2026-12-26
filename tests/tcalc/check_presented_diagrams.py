@@ -37,7 +37,7 @@ EXTRA = r'''
 (= (growing:fragment $i)
    (fragment (stages (growing:stage 0)) growing:edge (indices)
      (cone (growing:stage $i)
-       (routes (cons-atom word (gslt:list-to-tuple (growing:route 0 $i)))))))
+       (let $route (gslt:list-to-tuple (growing:route 0 $i)) (routes (cons-atom word $route))))))
 (= (growing:offer $i) (some (growing:fragment $i)))
 (= (growing:first) (at (growing:stage 0) "Term" ("Start" ("Seed"))))
 (= (growing:last) (at (growing:stage 0) "Term" ("Ready" ("Seed"))))
@@ -314,7 +314,7 @@ def test_members(evaluate):
     wrong = renamed.replace("DerivedTemplate 1", "DerivedTemplate 2")
     bare, whole, fixed, short, carried, long, bad, unary = evaluate(
         "member-arity", action(constructor("(members bare)")), action(wrapped),
-        action(constructor("(collect bag bare)")), image(0), action(renamed, packed),
+        action(constructor("(gathered bag bare)")), image(0), action(renamed, packed),
         image(7), action(wrong, packed), action(renamed))
     assert bare == '(Ok (variadic "Group" (HashBag "Item")))' and whole == f'(Ok {packed})', (bare, whole)
     assert fixed == unary == '(TransportPending carrier-image "Group")', (fixed, unary)

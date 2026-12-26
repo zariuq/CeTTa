@@ -1,12 +1,15 @@
 /* The names of terms, their ranks and back, against names that are written out as bits. First few terms among many have
- * a name, then most of them. The table of terms grows all the time, and many terms are first asked for as a part. */
+ * a name, then most of them. The table of terms grows all the time, and many terms are first asked for as a part. At last
+ * it drops terms again and again, and new ones with other names get their numbers. */
 #include "tcalc_binder.h"
 #include "tcalc_names.h"
+#include "tcalc_pool.h"
+#include "tcalc_records.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { NAMES = 12, WITHOUT = 60000, FEW = 300, MANY = 200000 };
+enum { NAMES = 12, WITHOUT = 60000, FEW = 300, MANY = 200000, TIMES = 5 };
 
 typedef struct { TcTerm term; uint32_t names; } known;
 
@@ -70,6 +73,25 @@ static size_t make(known *made, size_t count, size_t more, uint32_t one_in) {
   return count;
 }
 
+typedef struct { const known *made; size_t count; } list;
+
+/* The names themselves, and a third of the others. */
+static bool keep_some(TcRetainer *kept, const void *data) {
+  const list *all = data;
+  for (size_t i = 0; i < all->count; ++i)
+    if ((i <= NAMES || !draw(3)) && !tc_retain_term(kept, all->made[i].term)) return false;
+  return true;
+}
+
+/* So many are still there, with the parts of those that were kept. */
+static size_t drop(known *made, size_t count) {
+  size_t there = 0;
+  REQUIRE(tc_terms_collect_from(terms, 1, keep_some, &(list){made, count}));
+  for (size_t i = 0; i < count; ++i)
+    if (made[i].term < terms->nodes && terms->node[made[i].term].kind != TC_RECYCLED_NODE) made[there++] = made[i];
+  return there;
+}
+
 int main(void) {
   terms = tc_terms_new();
   numbers = tc_numbers_new();
@@ -92,9 +114,16 @@ int main(void) {
   for (size_t i = 0; i < count; ++i) if (made[i].names || !draw(100)) check(made[i]);
   count = make(made, count, MANY, 2);
   for (size_t i = 0; i < count; ++i) if (!draw(3)) check(made[i]);
-  size_t some = 0;
+  size_t some = 0, all = count;
   for (size_t i = 0; i < count; ++i) some += made[i].names != 0;
-  printf("PASS: the names of %zu terms, %zu of them with names, their ranks and back\n", count, some);
+  for (int time = 0; time < TIMES; ++time) {
+    size_t before = count;
+    count = drop(made, count);
+    REQUIRE(count < before);
+    count = make(made, count, (before - count) / 2, 2 + (uint32_t)time);
+    for (size_t i = 0; i < count; ++i) if (!draw(3)) check(made[i]);
+  }
+  printf("PASS: the names of %zu terms, %zu of them with names, their ranks and back, also of new ones in the place of others\n", all, some);
   free(made);
   tc_names_free(names);
   tc_numbers_free(numbers);

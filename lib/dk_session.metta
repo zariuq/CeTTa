@@ -327,7 +327,8 @@
                (if (== (checker:wrong) none) (dk-session:rules $m $more $all) wrong)))
             ($stop $stop))))))))
 (= (dk-session:rule-parts $rule)
-   (case $rule (((DkRuleAnon $c $p $r) (Rule $c $p $r)) ((DkRuleNamed $_n $c $p $r) (Rule $c $p $r)))))
+   (case $rule (((DkRuleAnon $c $p $r) (let $declared (dk:context $c) (Rule $declared $p $r)))
+                ((DkRuleNamed $_n $c $p $r) (let $declared (dk:context $c) (Rule $declared $p $r))))))
 (= (dk-session:tell-lines $lines)
    (case $lines
      ((() true)

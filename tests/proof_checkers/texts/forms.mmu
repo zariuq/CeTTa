@@ -1,0 +1,11 @@
+-- Every production of langdef/mm0/MmuSyntax.module has a part of this text, which means nothing else.
+(sort wff strict provable) (sort nat pure free)--| (sort none)
+(term al ((x nat) (p wff (x))) (wff ()))
+(axiom gen ((x nat) (p wff (x - -a))) (p (al x p)) (al x p))
+(def ex ((x nat) (p wff (x))) (wff (x)) ((y nat)) (not (al x (not p))))
+(pub theorem a1i ((a wff ())) ((h a)) (im a a) () (:let l (ax_mp (a (im a a)) (ax_1 (a a)) h) ?))
+(local theorem b ((a wff ())) () (a) ((x nat) (y nat))
+  (:conv a (:unfold ex (x p) (y) (:sym (im a (im b)))) h))
+(input string) (output string)
+(term sort () (term ())) (term axiom () (def ())) (term theorem () (pub ())) (term local () (input ()))
+(term output () (string ())) (term pure () (strict ())) (term provable () (free ()))

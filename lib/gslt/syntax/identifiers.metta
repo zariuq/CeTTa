@@ -42,6 +42,8 @@
 
 ; Give the built-in Ident declaration a new alphabet and origin. Preserve
 ; custom tokens, layout, productions, comments and their declaration sites.
+; A Sign, in a text that is read later, is a character that begins no name and no number.
+; A Hole, a variable of the program in a text, is what the grammar gives and a name after it; a HoleCall has a bracket too.
 (= (gslt:module-token-classes LNil) LNil)
 (= (gslt:module-token-classes (LCons $decl $rest))
    (case $decl
@@ -49,11 +51,23 @@
        (LCons (RegularTokenDeclV1 "Ident" (bnfc-builtin-token "Ident")
                 (rx-seq (gslt:id-initial) (rx-star (gslt:id-suffix))) TokenIdentV1
                 (SyntaxOriginV1 "ModuleV1:identifier-alphabet" "Ident"))
-              $rest))
+              (gslt:module-token-classes $rest)))
+      ((RegularTokenDeclV1 "Sign" $tag $any $kind $origin)
+       (LCons (RegularTokenDeclV1 "Sign" $tag (rx-minus $any (rx-alt (gslt:id-initial) (rx-range (cp 48) (cp 57)))) $kind $origin)
+              (gslt:module-token-classes $rest)))
+      ((RegularTokenDeclV1 "Hole" $tag2 $begin $kind2 $origin2)
+       (LCons (RegularTokenDeclV1 "Hole" $tag2 (rx-seq $begin (rx-seq (gslt:id-initial) (rx-star (gslt:id-suffix)))) $kind2 $origin2)
+              (gslt:module-token-classes $rest)))
+      ((RegularTokenDeclV1 "HoleCall" $tag3 $begin3 $kind3 $origin3)
+       (LCons (RegularTokenDeclV1 "HoleCall" $tag3
+                (rx-seq $begin3 (rx-seq (gslt:id-initial) (rx-seq (rx-star (gslt:id-suffix)) (rx-char (cp 91))))) $kind3 $origin3)
+              (gslt:module-token-classes $rest)))
       ($other (LCons $other (gslt:module-token-classes $rest))))))
 
+; A word of the grammar is a name wherever the grammar cannot take the word.
 (= (gslt:module-syntax $document $start)
-   (let $syntax (lbnf:lower-document $document "ModuleV1" $start (SyntaxLexicalPolicyV1 bnfc-documented))
+   (let* (($plain (lbnf:lower-document $document "ModuleV1" $start (SyntaxLexicalPolicyV1 bnfc-documented)))
+          ($syntax (langdef:words-as-names $plain)))
      (case $syntax
        (((SyntaxGSLTAdmittedV1 $_entry)
          (let (SyntaxGSLTInspectionV1 $language

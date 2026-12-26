@@ -7558,7 +7558,7 @@ static void test_typed_data_purity_boundary(
         "     (id $left)))");
     add_compiled_program_equation(
         program, &typed_space, persistent,
-        "(= (let-star-pattern-is-data $x)"
+        "(= (effectful-let-star-pattern $state $x)"
         "   (let* (((change-state! $state $value)"
         "            (pair inert $x)))"
         "     ok))");
@@ -7580,10 +7580,11 @@ static void test_typed_data_purity_boundary(
     assert(petta_program_relation_table_safe(
         program, &typed_space,
         symbol_intern_cstr(g_symbols, "safe-let-star"), 1u));
-    assert(petta_program_relation_table_safe(
+    /* A call in the pattern runs, too. */
+    assert(!petta_program_relation_table_safe(
         program, &typed_space,
         symbol_intern_cstr(
-            g_symbols, "let-star-pattern-is-data"), 1u));
+            g_symbols, "effectful-let-star-pattern"), 2u));
     assert(!petta_program_relation_table_safe(
         program, &typed_space,
         symbol_intern_cstr(g_symbols, "effectful-let-star"), 2u));
@@ -12915,6 +12916,7 @@ static void test_sequence_projection_views(Arena *arena) {
  * violates the producer protocol. Budget suspension retains that same entry. */
 typedef struct {
     unsigned mode, attempts, effects, host_evaluations;
+    Space *root;
     CettaOpenEquationCursor *cursor;
     const CettaOpenEquationProgram *program;
     CettaOpenEquationRead read;
@@ -12958,10 +12960,12 @@ static bool test_service_admit(void *opaque, Space *root, Space *target,
     return test_service_effect(opaque, target, arena, result);
 }
 
-static bool test_service_state(void *opaque, Space *root, Arena *arena,
-                                 Atom *call, Atom **result) {
-    (void)call;
-    return test_service_effect(opaque, root, arena, result);
+static bool test_service_state(void *opaque, Arena *arena, SymbolId name,
+                               Atom *value, Atom **result) {
+    (void)name;
+    (void)value;
+    return test_service_effect(opaque, ((ServiceReturnFixture *)opaque)->root,
+                               arena, result);
 }
 
 static bool test_service_ordinary_admit(void *opaque, Space *space,
@@ -13028,7 +13032,7 @@ static void test_entered_service_returns(TermUniverse *universe, Arena *arena) {
                 Arena answers;
                 arena_init(&answers);
                 ServiceReturnFixture fixture = {
-                    .mode = mode, .program = compiled,
+                    .mode = mode, .root = &space, .program = compiled,
                     .read = cetta_open_equation_program_read(compiled),
                 };
                 CettaOpenEquationRuntime runtime = {

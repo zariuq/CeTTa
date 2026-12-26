@@ -324,6 +324,17 @@ def main():
         assert trace.startswith(f"(judgment-proof {status}"), (label, trace[:300])
         return trace
 
+    # The outermost binder closes index 65535. One index farther is
+    # loose. A closed term still has to be a proof to earn acceptance.
+    def deeply_bound(index):
+        depth = 1 << 16
+        bodies = ' '.join(f'(lam {k})' for k in range(1, depth + 1))
+        return ('(step one) (native-binder lam) '
+                f'(check-proof (shared (terms (bound {index}) {bodies}) {depth + 1}))')
+
+    assert "(proof invalid-witness " in run("deep-bound", deeply_bound(65535))
+    run("deep-loose", deeply_bound(65536), malformed=True)
+
     x = "(x. (Pair x 99999999999999999999))"
     y = '"99999999999999999999"'
     goal = f"pair {x} {y}"

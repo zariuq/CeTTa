@@ -4,6 +4,12 @@
 (= (gslt:str-map-build $pairs)
    (let (AstStrMap $cap $buckets) (ast:str-map-build-skip $pairs)
      (StrMap $cap $buckets)))
-(= (gslt:str-map-get (StrMap $cap $buckets) $key)
-   (ast:str-map-get-all (AstStrMap $cap $buckets) $key))
+; A map is built above and nowhere else, so a lookup trusts its shape.
+(= (gslt:str-map-get $map $key) (if (langdef:host-value? "string" $key) (gslt:text-map-get $map $key) LNil))
+; The same for a key that is known to be a string
+(= (gslt:text-map-get (StrMap $cap $buckets) $text)
+   (gslt:bucket-get $text (index-atom $buckets (ast-internal:slot $text $cap))))
+(= (gslt:bucket-get $key LNil) LNil)
+(= (gslt:bucket-get $key (LCons ($k $values) $bucket))
+   (if (== $k $key) $values (gslt:bucket-get $key $bucket)))
 (= (gslt:str-map-buckets (StrMap $cap $buckets)) $buckets)

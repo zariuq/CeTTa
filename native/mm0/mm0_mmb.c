@@ -537,7 +537,7 @@ static bool definition_instance(Mmb *v, MbExpr *e, MbExpr *body) {
 }
 
 static bool match_body(Mmb *v, MbExpr *definition, MbExpr *body) {
-    const uint8_t *pattern;
+    const uint8_t *pattern = NULL;
     CHECK(body_of(v, definition, &pattern) && definition_instance(v, definition, body));
     int64_t saved = v->command;
     bool ok = run_pattern(v, U_DEF, pattern);

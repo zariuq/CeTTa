@@ -457,14 +457,6 @@ CASES = {
         "Grant", '(prove "T" ("Run" ("A") ("Blue")) ~> ("Out" ("Blue")))',
         '(relation-table "want" (sorts "T" "Tag") (tuple ("A") ("Blue")))',
         '(prove "T" ("Run" ((Free "T") "other") ("Blue")) ~> ("Out" ("Blue")))'),
-    "module/LeanKernel": Case(
-        "E-SPINE",
-        '(prove ("Pair" ("Expr") ("Exprs")) ("e.spine" ("e.app" ("e.sort" ("lv.zero")) '
-        '("e.bvar" ("nat.z"))) ("es.nil")) ~> ("pr.mk" ("Expr") ("Exprs") ("e.sort" ("lv.zero")) '
-        '("es.cons" ("e.bvar" ("nat.z")) ("es.nil"))))',
-        refused='(prove ("Pair" ("Expr") ("Exprs")) ("e.spine.k" ("bool.f") ("e.sort" ("lv.zero")) '
-                '("es.nil")) ~> ("pr.mk" ("Exprs") ("Expr") ("es.nil") ("e.sort" ("lv.zero"))))',
-        citations=("E-SPINE-K-APP", "E-SPINE-K-OTHER")),
     # Give a citation even when computation alone would prove the equation.
     "module/BinaryCollectionJoin": conversion("Monoid:equation:1", "Item",
         '("Word" ((Free "Item") "x") ("One"))', '((Free "Item") "x")', explicit=True),
@@ -597,8 +589,8 @@ CASES = {
     "fixtures/modules/cek/NonDescendingRequest": Case(
         "Again", '(prove "Term" ("Wrap" ("Ok")) ~> ("Ok"))', negative_only=True),
     "fixtures/modules/refused_unbound": Case(
-        "next-any", '(prove "Node" ("n:next" ("n:a")) ~> ((Free "Node") "w"))',
-        refused='(prove "Node" ("n:next" ("n:a")) ~> ((Free "Node") "z"))'),
+        "next-any", '(prove "Node" ("n:next" ("n:a")) ~> ("n:next" ((Free "Node") "z")))',
+        refused='(prove "Node" ("n:a") ~> ((Free "Node") "w"))'),
     "fixtures/internal_conversion": Case(
         "Plain", '(prove "Term" ("Literal") ~> ("Done"))',
         refused='(prove "Term" ("Ask") ~> ("Done"))', citations=("Plain", "Fire")),

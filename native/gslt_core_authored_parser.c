@@ -29,6 +29,33 @@ bool authored_parser_instance_predictive(const CettaParserInstanceV1 *instance) 
         instance->owner->predictive.status == CETTA_LP_NATIVE_PREDICTIVE_ELIGIBLE;
 }
 
+/* The names a grammar gives its states, productions and terminals. The tokens of
+ * a tokenized grammar extend the pack; what has no name keeps its number. */
+static Atom *authored_parser_state_name(Arena *arena, const CettaAuthoredParserV1 *owner, uint32_t id) {
+    const PPNativeV1ForestExtension *tokens = &owner->compiled.token_bindings.extension;
+    if (id < owner->compiled.pack.state_len) return atom_deep_copy(arena, owner->compiled.pack.states[id].identity);
+    for (uint32_t i = 0u; i < tokens->state_len; ++i)
+        if (tokens->states[i].state_id == id) return atom_deep_copy(arena, tokens->states[i].identity);
+    return atom_int(arena, id);
+}
+
+static Atom *authored_parser_production_name(Arena *arena, const CettaAuthoredParserV1 *owner, uint32_t id) {
+    const PPNativeV1ForestExtension *tokens = &owner->compiled.token_bindings.extension;
+    if (id < owner->compiled.pack.production_len)
+        return atom_deep_copy(arena, owner->compiled.pack.productions[id].identity);
+    for (uint32_t i = 0u; i < tokens->production_len; ++i)
+        if (tokens->productions[i].production_id == id) return atom_deep_copy(arena, tokens->productions[i].identity);
+    return atom_int(arena, id);
+}
+
+static Atom *authored_parser_terminal_name(Arena *arena, const CettaAuthoredParserV1 *owner, uint32_t id) {
+    const PPNativeV1ForestExtension *tokens = &owner->compiled.token_bindings.extension;
+    if (id < owner->compiled.pack.terminal_len) return atom_deep_copy(arena, owner->compiled.pack.terminals[id].identity);
+    for (uint32_t i = 0u; i < tokens->terminal_len; ++i)
+        if (tokens->terminals[i].terminal_id == id) return atom_deep_copy(arena, tokens->terminals[i].identity);
+    return atom_int(arena, id);
+}
+
 Atom *authored_parser_predictive_witness(Arena *arena, const CettaAuthoredParserV1 *owner) {
     if (!owner->predictive_ready) return atom_symbol(arena, "ParserLegacyGeneralProgramV1");
     const CettaLpNativePredictiveProgram *program = &owner->predictive;
@@ -38,14 +65,16 @@ Atom *authored_parser_predictive_witness(Arena *arena, const CettaAuthoredParser
         Atom **items = arena_alloc(arena, (size_t)program->cycle_len * sizeof(*items));
         if (!items) return NULL;
         for (uint32_t i = 0u; i < program->cycle_len; ++i)
-            items[i] = atom_int(arena, program->cycle_productions[i]);
-        Atom *args[] = {atom_int(arena, program->conflict_nonterminal),
+            items[i] = authored_parser_production_name(arena, owner, program->cycle_productions[i]);
+        Atom *args[] = {authored_parser_state_name(arena, owner, program->conflict_nonterminal),
             atom_expr(arena, items, program->cycle_len)};
         return langdef_expr(arena, "ParserZeroProgressCycleV1", args, 2u);
     }
-    Atom *args[] = {atom_int(arena, program->conflict_nonterminal),
-        atom_int(arena, program->conflict_productions[0]), atom_int(arena, program->conflict_productions[1]),
-        atom_int(arena, program->conflict_terminals[0]), atom_int(arena, program->conflict_terminals[1]),
+    Atom *args[] = {authored_parser_state_name(arena, owner, program->conflict_nonterminal),
+        authored_parser_production_name(arena, owner, program->conflict_productions[0]),
+        authored_parser_production_name(arena, owner, program->conflict_productions[1]),
+        authored_parser_terminal_name(arena, owner, program->conflict_terminals[0]),
+        authored_parser_terminal_name(arena, owner, program->conflict_terminals[1]),
         atom_int(arena, program->conflict_scalar)};
     return langdef_expr(arena, "ParserSelectConflictV1", args, 6u);
 }
@@ -289,7 +318,7 @@ static bool authored_parser_build_predictive(
         PPNativeV1PreparedView view;
         ok = ppnative_v1_prepared_immutable_view(&resource->prepared, &view) &&
             cetta_lp_native_predictive_build(view.gll, view.terminal_plan->terminals,
-                view.terminal_plan->len, false, UINT32_MAX, &resource->predictive, error, error_size);
+                view.terminal_plan->len, false, UINT32_MAX, UINT32_MAX, &resource->predictive, error, error_size);
     }
     resource->predictive_ready = ok;
     return ok;

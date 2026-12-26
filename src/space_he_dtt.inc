@@ -3950,11 +3950,18 @@ bool space_he_convert_types(Space *s, Arena *a, Atom **left, Atom **right,
     Atom *l = bindings ? bindings_apply_if_vars(bindings, a, *left) : *left;
     Atom *r = bindings ? bindings_apply_if_vars(bindings, a, *right) : *right;
     if (!l || !r) return false;
+    /* A type in which no call computes is its own normal form. */
+    bool every = space_he_dtt_active();
+    bool left_computes = every || he_type_may_compute(s, l, false);
+    bool right_computes = every || he_type_may_compute(s, r, false);
+    if (!left_computes && !right_computes) return false;
+    TypeInferenceMemo around = type_inference_set_aside();
     dtt_query_begin();
     Dtt d = {.space = s, .arena = a, .budget = NULL};
-    l = dtt_type_normal_form(&d, l);
-    r = dtt_type_normal_form(&d, r);
+    if (left_computes) l = dtt_type_normal_form(&d, l);
+    if (right_computes) r = dtt_type_normal_form(&d, r);
     dtt_query_end();
+    type_inference_resume(around);
     if (atom_eq(l, *left) && atom_eq(r, *right)) return false;
     *left = l;
     *right = r;

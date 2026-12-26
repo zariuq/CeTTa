@@ -161,9 +161,11 @@ enum { DIRECTORY = 1 };
 /* file_directory_name(Path, Directory) and file_base_name(Path, Name) */
 static bool path_part(Pl *p, const PlCall *call) {
     Name path = pl_system_text(p, call->args[0], PL_TEXT_LIST | PL_TEXT_NUMBER, "string");
-    return path && gives(p, call->args[1],
-                         call->signature->variant == DIRECTORY ? directory(p, path)
-                                                               : last_name(p, path));
+    if (!path)
+        return false;
+    Name part = call->signature->variant == DIRECTORY ? directory(p, path) : last_name(p, path);
+    return strlen(part) >= PATH_MAX ? pl_error(p, "representation_error", "max_path_length", NULL)
+                                    : gives(p, call->args[1], part);
 }
 /* The dot before the extension of the file NAME, or NULL. */
 static Name extension_dot(Name name) {

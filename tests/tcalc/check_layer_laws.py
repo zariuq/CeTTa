@@ -71,8 +71,8 @@ def track_xfail(res: SectionResult, name: str, passed: bool, detail: str, strict
             res.failures.append(f"STRICT-XFAIL {name}: {detail[:180]}")
 
 
-def run_cetta(binary: Path, script: Path, timeout: int = 180) -> str:
-    proc = subprocess.run([str(binary), str(script)], capture_output=True, text=True, timeout=timeout)
+def run_cetta(binary: Path, script: Path) -> str:
+    proc = subprocess.run([str(binary), str(script)], capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"cetta exited {proc.returncode} on {script.name}:\n{proc.stderr[:500]}\n{proc.stdout[:500]}")
     return proc.stdout

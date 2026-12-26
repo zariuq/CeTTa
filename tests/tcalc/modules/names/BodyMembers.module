@@ -1,0 +1,80 @@
+-- A test of all members of a collection that stands below a binder. The
+-- members and the answers of the test can use the binder.
+Module BodyMembers {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory Shared() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> y) |- "Lam"(^a."Bag"({...xs})) ~> "Lam"(^a.y);
+    }
+  }
+  Theory SharedRoot() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> y) |- "Lam"(^a."Bag"({...xs})) ~> y; }
+  }
+  Theory SharedLeft() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> y) |- "Lam"(^a."Pair"("Bag"({...xs}),y)) ~> "Ok"();
+    }
+  }
+  Theory OwnReply() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> y) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory OwnPair() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> "Pair"(y,y)) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory Other() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), p:Term | forAll(xs, x, x ~> p) |- "Lam"(^a."Pair"("Bag"({...xs}),p)) ~> "Ok"();
+    }
+  }
+  Theory Asked() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), p:Term | forAll(xs, x, related(x,p)) |- "Lam"(^a."Pair"("Bag"({...xs}),p)) ~> "Ok"();
+    }
+  }
+  Theory AskedOne() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term) | forAll(xs, x, related(x)) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory Closed() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), p:Term | forAll(xs, x, p ~> x) |- "Pair"("Lam"(^a."Bag"({...xs})),p) ~> "Ok"();
+    }
+  }
+  Theory BodySource() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), p:Term | forAll(xs, x, p ~> x) |- "Lam"(^a."Pair"("Bag"({...xs}),p)) ~> "Ok"();
+    }
+  }
+  Theory Rest() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | "Bag"({...xs}) ~> y |- "Lam"(^a."Bag"({...xs})) ~> "Lam"(^a.y);
+    }
+  }
+  theory Words()
+}

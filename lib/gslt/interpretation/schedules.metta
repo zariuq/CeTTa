@@ -103,6 +103,7 @@
                      ((each-at
                        (let (LCons $_4 $members) (gslt:receipt-fields each-at $claim)
                          (gslt:tagged each-proof (schedule:ports $layout $members))))
+                      (premises (gslt:tagged premises (schedule:ports $layout (gslt:receipt-fields premises $claim))))
                       ($_5 $claim))))))))))
 
 ; A local firing uses the declarations named by its proof, recursively.
@@ -144,6 +145,7 @@
              (none (let $kind (car-atom $proof)
                      (case $kind
                        ((each-proof (schedule:needed-many $scan (gslt:receipt-fields each-proof $proof) $used))
+                        (premises (schedule:needed-many $scan (gslt:receipt-fields premises $proof) $used))
                         (presented-fact (schedule:needed-many $scan (gslt:receipt-fields presented-fact $proof) $used))
                         ($_23 (if (or (== $kind rewrite) (or (== $kind forward) (== $kind reverse)))
                                 (schedule:cited $scan $kind $proof $used)
@@ -667,15 +669,30 @@
            (((Ok $item) (Ok (at-member $i $item))) ($bad $bad))))
         ($bad $bad)))))
 
-(= (schedule:each $check (LCons $carrier $proofs) $images $profile)
-   (let* (((Check $_ $_2 $_3 $_4 $_5 $_6 $_7 $links $permissions) $check)
-          ($n (gslt:length $proofs)))
+(= (schedule:child-links $check $n)
+   (let (Check $_ $_2 $_3 $_4 $_5 $_6 $_7 $links $permissions) $check
      (case (schedule:valid-at joins (schedule:join-list $links) LNil $n LNil)
-       (((Ok)
-         (case (schedule:valid-at permissions $permissions LNil $n LNil)
-           (((Ok) (schedule:each-member $check (LCons $carrier $proofs) $images $profile))
-            ($bad $bad))))
+       (((Ok) (schedule:valid-at permissions $permissions LNil $n LNil))
         ($bad $bad)))))
+
+(= (schedule:each $check (LCons $carrier $proofs) $images $profile)
+   (case (schedule:child-links $check (gslt:length $proofs))
+     (((Ok) (schedule:each-member $check (LCons $carrier $proofs) $images $profile))
+      ($bad $bad))))
+
+; The premises about one member keep their written order.
+(= (schedule:listed $count (At $n $transfer $received))
+   (let $proofs (if (gslt:map-section premises $received) (gslt:receipt-fields premises $received) LNil)
+     (if (== (gslt:length $proofs) $count) (Ok (At $n $transfer (Numbered $proofs none)))
+         (gslt:refused "a member of a quantified premise lost a proof" $n))))
+(= (schedule:several $check $proofs $images)
+   (let $n (gslt:length $proofs)
+     (case (Pair (schedule:child-links $check $n) (schedule:map schedule:listed $n $images))
+       (((Pair (Ok) (Ok $groups))
+         (case (schedule:map schedule:member (Members $check $proofs $groups) (gslt:range-from 0 $n))
+           (((Ok $items) (Ok (schedule:tuple premises $items))) ($bad $bad))))
+        ((Pair (Ok) $bad) $bad)
+        ((Pair $bad $_) $bad)))))
 
 (= (schedule:each-member $check (LCons $carrier $proofs) $images $profile)
    (let $n (gslt:length $proofs)
@@ -894,6 +911,7 @@
         ($other
          (case (car-atom $claim)
            ((each-at (schedule:each $check (gslt:receipt-fields each-at $claim) $images $profile))
+            (premises (schedule:several $check (gslt:receipt-fields premises $claim) $images))
             (fact (schedule:query $view $before $after $claim $images $profile))
             (presented-fact (schedule:query $view $before $after $claim $images $profile))
             ($_ (case (schedule:call $claim)

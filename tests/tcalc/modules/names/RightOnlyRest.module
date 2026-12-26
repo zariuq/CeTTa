@@ -1,0 +1,23 @@
+-- Rests of collections that only the result of a rule uses.
+Module RightOnlyRest {
+  Theory Words() {
+    Types { T; Items; }
+    Terms {
+      "Zero" . |- "0" : T;
+      "Items" . items:HashBag(T) |- "{" items sep(",") "}" : Items;
+      "Wrap" . i:Items |- "wrap" i : T;
+    }
+  }
+  Theory Bound() { Words() Rewrites { "Same" . xs:HashBag(T) |- "Wrap"({...xs}) ~> "Wrap"({...xs}); } }
+  Theory Declared() {
+    Words()
+    Rewrites { "Lose" . xs:HashBag(T), ys:HashBag(T) |- "Wrap"({...xs}) ~> "Wrap"({...ys}); }
+  }
+  Theory Undeclared() { Words() Rewrites { "Lose" . |- "Wrap"({...xs}) ~> "Wrap"({...ys}); } }
+  Theory Whole() { Words() Rewrites { "Lose" . i:Items, j:Items |- "Wrap"(i) ~> "Wrap"(j); } }
+  Theory Member() {
+    Words()
+    Rewrites { "Lose" . x:T, xs:HashBag(T) |- "Wrap"({...xs}) ~> "Wrap"({x,...xs}); }
+  }
+  theory Words()
+}

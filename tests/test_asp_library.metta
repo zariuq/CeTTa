@@ -1,5 +1,15 @@
 ; The asp library: ground answer-set programs as MeTTa data.
 !(import! &self asp)
+; Partial decisions. The rules left open can still have zero, one or
+; several stable completions. A constraint alone cannot prove its premise.
+!(asp:well-founded ((rule (win a) () ((win b))) (rule (win b) () ((win a)))
+                    (rule (win b) () ((win c))) (rule (win c) () ((win d)))))
+!(asp:well-founded ((rule f (x) (f)) (rule x () (y)) (rule y () (x))))
+!(asp:well-founded ((rule p (q) ()) (rule q (p) ()) (rule r () (p))))
+!(asp:well-founded ((rule p () ()) (choice a (p) ()) (constraint (p) (a))))
+!(asp:well-founded ((rule p () ()) (constraint (p) ())))
+!(asp:well-founded ((rule p () ()) (weight-rule q 9223372036854775807 ((p 9223372036854775807)) ())))
+!(asp:well-founded ((rule p () ()) (disjunction (x y) (p) ()) (minimize 2 ((x 1) (p 4)) ((z 6)))))
 ; an even loop has two stable models
 !(asp:solve ((rule p () (q)) (rule q () (p))))
 !(asp:models ((rule p () (q)) (rule q () (p))))

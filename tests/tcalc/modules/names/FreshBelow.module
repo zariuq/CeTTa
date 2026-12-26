@@ -1,0 +1,33 @@
+-- Exclusions of declared names and of binders. The name that is tested
+-- stands at the root, below the binder, or only in the result.
+Module FreshBelow {
+  Theory Words() {
+    Types { T; }
+    Terms {
+      "A" . |- "a" : T;
+      "Tag" . x:T |- "tag" x : T;
+      "Pair" . x:T, y:T |- "pair" x y : T;
+      "Lam" . ^x.b:[T -> T] |- "lam" b : T;
+    }
+  }
+  Theory TestedBelow() { Words() Rewrites { "Go" . x:T, n:T | n # x |- "Tag"(x) ~> "Lam"(^y.n); } }
+  Theory TestedBelowLaw() { Words() Equations { "Go" . x:T, n:T | n # x |- "Tag"(x) = "Lam"(^y.n); } }
+  Theory OtherBelow() {
+    Words()
+    Rewrites { "Go" . x:T, n:T, z:T | n # x |- "Pair"(n,x) ~> "Pair"(x,"Lam"(^y.z)); }
+  }
+  Theory OtherBelowLaw() {
+    Words()
+    Equations { "Go" . x:T, n:T, z:T | n # x |- "Pair"(n,x) = "Pair"(x,"Lam"(^y.z)); }
+  }
+  Theory OtherRoot() { Words() Rewrites { "Go" . x:T, n:T, z:T | n # x |- "Pair"(n,x) ~> "Pair"(x,z); } }
+  Theory OtherRootLaw() {
+    Words()
+    Equations { "Go" . x:T, n:T, z:T | n # x |- "Pair"(n,x) = "Pair"(x,z); }
+  }
+  Theory BoundExcluded() { Words() Rewrites { "Go" . z:T | w # z |- "A"() ~> "Lam"(^w.z); } }
+  Theory BoundExcludedLaw() { Words() Equations { "Go" . z:T | w # z |- "A"() = "Lam"(^w.z); } }
+  Theory BoundExcludedBack() { Words() Rewrites { "Go" . z:T | w # z |- "Lam"(^w.z) ~> "A"(); } }
+  Theory BoundExcludedUndeclared() { Words() Rewrites { "Go" . | w # z |- "A"() ~> "Lam"(^w.z); } }
+  theory Words()
+}

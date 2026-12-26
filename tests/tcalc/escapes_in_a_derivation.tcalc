@@ -1,0 +1,9 @@
+; The text in this derivation is the one that a question about the same text writes (escapes_in_texts.tcalc), and it is
+; the text that the conclusion names in another spelling.
+(mode eq (in $a $b))
+(infer eq --- (eq $x $x))
+(mode same (in $a) (out $b))
+(infer same --- (same $x $x))
+(read-judgment (derivation (terms "a \"b\" \\n \n \\q \\q" (app "arguments" 1))
+    (inference (sequent 1 2 2 (context)) 1 (fresh 0 0) (parents) (reads) (members)))
+  (conclusion (same "a \x22b\x22 \x5cn \x0a \q \q" "a \u0022b\u0022 \u005cn \u000a \\q \\q")))

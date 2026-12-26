@@ -22,7 +22,7 @@ static size_t looked_at(const Input *in) {
  * stays in the buffer. */
 void pl_note_start(Pl *p, Input *in) {
     PlBuffer *b = in->buffer;
-    b->heeding = p && p->heeded && in->file && in->direct ? p : NULL;
+    b->heeding = p && (p->heeded || pl_wake_deadline(p)) && in->file && in->direct ? p : NULL;
     b->began = in->taken - looked_at(in);
     b->from = in->at;
 }
@@ -374,7 +374,7 @@ void pl_operators(Pl *p) {
 }
 
 enum {
-    END = 256, STOP, NAME, VAR_NAME, NUM, DOUBLE_QUOTE, BACK_QUOTE, MIN_MAG, LARGE_MAG,
+    END = 256, STOP, NAME, VAR_NAME, NUM, DOUBLE_QUOTE, BACK_QUOTE, MIN_MAG, LARGE_MAG, FRACTION_MAG,
     OPENING, /* a bracket beyond ASCII. TEXT is the name of its pair */
     QUOTED   /* a text between a pair of quotation marks beyond ASCII */
 };
@@ -601,8 +601,14 @@ static bool comment(Reader *r) {
     if (whole && r->note) {
         put(r, 0);
         r->len = 0;
-        *r->note = cons(p, binary(p, "-", in->term_text ? atom(p, "-") : pl_position(p, at),
-                                  pl_string_text(p, r->buf)), nil(p));
+        /* Text positions are relative to the string. A caller asking
+         * only for the comments gets no source position for a string. */
+        if (in->term_text) {
+            at[1]--;
+            at[3] = 0;
+        }
+        Term *where = in->term_text && !r->asked->places ? atom(p, "-") : pl_position(p, at);
+        *r->note = cons(p, binary(p, "-", where, pl_string_text(p, r->buf)), nil(p));
         r->note = pl_arg_slot(*r->note, 1);
     }
     return whole;
@@ -833,6 +839,10 @@ static void number(Reader *r) {
         int radix = digit(r->buf[0]);
         if (r->len == 2)
             radix = 10 * radix + digit(r->buf[1]);
+        if (radix <= 36 && r->in->term_text && peek(r, 1) == EOF) {
+            endless(r, spot(r), atom(r->p, "end_of_file"));
+            return;
+        }
         if (radix > 1 && radix <= 36 && digit(peek(r, 1)) < radix) {
             take(r);
             r->len = 0;
@@ -902,11 +912,9 @@ static void number(Reader *r) {
             r->buf[den - 1] = '/';
             digits(r, 10);
             put(r, 0);
-            if (r->buf[den + strspn(r->buf + den, "0")])
-                r->number = pl_fraction(r->p, r->buf, false);
-            else
+            if (!r->buf[den + strspn(r->buf + den, "0")])
                 syntax(r, "illegal_number");
-            r->kind = NUM;
+            r->kind = FRACTION_MAG;
         }
     }
 }
@@ -961,6 +969,35 @@ static void mark_token(Reader *r) {
 static bool closed_by(Reader *r, Name pair) {
     return r->kind == NAME && r->solitary && pl_code(&pair) >= 0 && !strcmp(r->text, pair);
 }
+/* Atom content policies apply to unquoted word atoms. Quoted data,
+ * variables and symbolic punctuation keep their spelling. */
+static Name word_name(Reader *r) {
+    Name mode = r->syntax.unicode_atoms;
+    if (mode && *mode != 'a' && r->kind == NAME) {
+        Name s = r->buf;
+        while (*s && (unsigned char)*s < 128)
+            s++;
+        if (*s) {
+            if (*mode == 'r')
+                syntax(r, "non_ascii_atom");
+            else if (*mode == 'e' && !r->p->normalizer_module) {
+                while (*s)
+                    if (!pl_character_width(pl_code(&s))) {
+                        syntax(r, "non_nfc_atom");
+                        break;
+                    }
+            } else {
+                Name nfc = pl_nfc(r->p, r->buf);
+                if (!nfc)
+                    return intern(r->p, r->buf);
+                if (*mode == 'e' && strcmp(r->buf, nfc))
+                    syntax(r, "non_nfc_atom");
+                return nfc;
+            }
+        }
+    }
+    return intern(r->p, r->buf);
+}
 /* The token that begins here. */
 static void scan(Reader *r) {
     int c = peek(r, 0);
@@ -998,7 +1035,8 @@ static void scan(Reader *r) {
             put_character(r, take(r));
         put(r, 0);
         if (!r->recovering)
-            r->text = intern(r->p, r->buf);
+            r->text = first == CHAR_CAPITAL || first == CHAR_LETTER
+                          ? word_name(r) : intern(r->p, r->buf);
         return;
     }
     bool mapped_quote = (c == 39 || c == '"' || c == '`') && look(r, 0) != c;
@@ -1041,7 +1079,8 @@ static void scan(Reader *r) {
     }
     put(r, 0);
     if (!r->recovering)
-        r->text = intern(r->p, r->buf);
+        r->text = !r->quote && (pl_small_letter(c) || pl_variable_start(c))
+                      ? word_name(r) : intern(r->p, r->buf);
     r->literal = r->kind == NAME && r->quote && pl_swi(r->p) && strcmp(r->buf, "[]") &&
                  (pl_plain_name(r->p, r->buf) || !strcmp(r->buf, "."));
     r->in->assigns |= r->kind == NAME && pl_assigning(r->buf);
@@ -1123,15 +1162,17 @@ static void unexpected(Reader *r) {
         syntax(r, closing ? "cannot_start_term" : "operator_expected");
 }
 static bool numeric_token(Reader *r) {
-    return r->kind == NUM || r->kind == MIN_MAG || r->kind == LARGE_MAG;
+    return r->kind == NUM || r->kind == MIN_MAG || r->kind == LARGE_MAG || r->kind == FRACTION_MAG;
 }
 static Term *read_numeric(Reader *r, bool negative) {
+    /* Apply the sign before normalisation can turn N/D into a large
+     * integer, whose canonical spelling no longer contains a slash. */
+    if (r->kind == FRACTION_MAG)
+        return pl_fraction(r->p, r->buf, negative);
     if (r->kind == NUM) {
         Term *t = r->number;
         if (!negative)
             return t;
-        if (pl_exact_leaf(pl_tag(t)))
-            return pl_fraction(r->p, pl_big_text(t), true);
         return pl_tag(t) == INTEGER ? integer(r->p, -pl_i64(t)) : real(r->p, -pl_f64(t));
     }
     if (r->kind == MIN_MAG && negative)
@@ -1418,6 +1459,7 @@ static Term *start(Reader *r, Parser *s) {
         return t;
     }
     case NUM:
+    case FRACTION_MAG:
     case MIN_MAG:
     case LARGE_MAG:
         t = read_numeric(r, false);
@@ -1775,6 +1817,7 @@ static void recover(Reader *r) {
 }
 PlSyntax pl_plain_syntax(Pl *p) {
     return (PlSyntax){.double_quotes = intern(p, pl_swi(p) ? "string" : "codes"),
+                      .unicode_atoms = "accept",
                       .back_quotes = intern(p, "codes")};
 }
 Term *pl_read(Pl *p, Input *in, Vars *vars) {
@@ -1857,6 +1900,9 @@ Term *pl_read_number(Pl *p, Name text) {
     /* Character lists supply literal digits. Leave the session flag
      * untouched even if the numeric reader exhausts its workspace. */
     Reader r = {.in = &in, .p = p};
+    /* SWI converts the literal character after 0' in a number string.
+     * Escapes belong to the enclosing source text, already read once. */
+    r.syntax.no_escapes = pl_swi(p);
     if (!wrong)
         advance(&r);
     bool negative = r.kind == NAME && !strcmp(r.text, "-");

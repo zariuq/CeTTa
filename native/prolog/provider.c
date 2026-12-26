@@ -225,6 +225,32 @@ bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *runtime, SymbolId id, size_
  * Prolog calls back. */
 enum { PREFER_RATIONALS = 2 * PL_FLOAT_UNDERFLOW, ONE_WORKER = 2 * PREFER_RATIONALS };
 
+/* Only the provider holds its predicate directory. A table directive may
+ * precede the first clause, so declaration and definition are distinct. */
+static bool publish_tables(Provider *r) {
+    CettaLibraryContext *ctx = eval_current_library_context();
+    Pl *p = r->p;
+    if (!p || !p->table_declarations_changed || !ctx || ctx->lib_prolog != r->owner ||
+        !cetta_library_petta_tabling_enabled(ctx))
+        return true;
+    uint32_t count = 0;
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pred->tabled && !pred->module && pred->arity)
+            ++count;
+    CettaPettaRelationKey *keys = count ? calloc(count, sizeof(*keys)) : NULL;
+    if (count && !keys)
+        return false;
+    uint32_t i = 0;
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pred->tabled && !pred->module && pred->arity)
+            keys[i++] = (CettaPettaRelationKey){
+                symbol_intern_cstr(g_symbols, pred->name), pred->arity - 1u
+            };
+    cetta_library_petta_prolog_tables(ctx, keys, count);
+    p->table_declarations_changed = false;
+    return true;
+}
+
 static void publish_flags(Provider *r) {
     if (!r->p)
         return;
@@ -685,11 +711,13 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
         expression->kind != ATOM_EXPR || !expression->expr.len ||
         expression->expr.elems[0]->kind != ATOM_SYMBOL)
         return true;
-    if (!eval_current_profile_enables_cetta_extensions() &&
-        !cetta_library_petta_lib_import_enabled(eval_current_library_context()))
-        return true;
     SymbolId id = expression->expr.elems[0]->sym_id;
     PeTTaForm form = petta_semantics_form(id);
+    CettaLibraryContext *ctx = eval_current_library_context();
+    if (!eval_current_profile_enables_cetta_extensions() &&
+        !cetta_library_petta_lib_import_enabled(ctx) &&
+        !(form == PETTA_FORM_TRANSLATE_PREDICATE && cetta_library_petta_tabling_enabled(ctx)))
+        return true;
     if (form != PETTA_FORM_CALL_PREDICATE && form != PETTA_FORM_ASSERTA_PREDICATE &&
         form != PETTA_FORM_ASSERTZ_PREDICATE && form != PETTA_FORM_RETRACT_PREDICATE &&
         form != PETTA_FORM_TRANSLATE_PREDICATE && form != PETTA_FORM_IMPORT_PROLOG_FUNCTION &&
@@ -713,6 +741,8 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
     Request request = {r, a, expr, dest, out, known, end};
     bool ok = r->p && r->p->active ? pl_nested_query(r->p, serve, &request) : serve(&request);
     publish_flags(r);
+    if (!publish_tables(r))
+        ok = false;
     serving = previous;
     r->delay = prev;
     r->answers = outer;

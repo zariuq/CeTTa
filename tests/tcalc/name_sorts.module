@@ -1,0 +1,83 @@
+-- A name without a declaration takes its sort from the places where it
+-- stands: a field, the argument of a premise, the other side of a step
+-- or equation.
+Module NameSorts {
+  Theory Words() {
+    Types { T; U; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Ok . |- "ok" : T;
+      Box . x:T |- "box" x : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+      Wrap . u:U |- "wrap" u : T;
+      Zero . |- "zero" : U;
+      One . |- "one" : U;
+      Make . x:T |- "make" x : U;
+      Sum . us:HashBag(U) |- "sum" "{" us sep(",") "}" : U;
+    }
+  }
+
+  -- The subject of a freshness test gives the sort of a side.
+  Theory Left() { Words() Rewrites { Go . | n # "Make"(x) |- x ~> "Zero"(); } }
+  Theory LeftDeclared() { Words() Rewrites { Go . x:T | n # "Make"(x) |- x ~> "Zero"(); } }
+  Theory Right() { Words() Rewrites { Go . | n # "Make"(x) |- "Zero"() ~> x; } }
+  Theory RightDeclared() { Words() Rewrites { Go . x:T | n # "Make"(x) |- "Zero"() ~> x; } }
+
+  -- The test speaks about another name, or about one of two bare sides.
+  Theory LeftOther() { Words() Rewrites { Go . | n # "Make"(y) |- x ~> "Zero"(); } }
+  Theory BothSides() { Words() Rewrites { Go . | n # "Make"(x) |- x ~> y; } }
+
+  -- A step gives the collection on the right.
+  Theory Unpacked() { Words() Rewrites { Give . |- "A"() ~> "Bag"({"B"(), "B"()});
+    Go . | a ~> "Bag"({...cs}) |- "Box"(a) ~> cs; } }
+  Theory UnpackedDeclared() { Words() Rewrites { Give . |- "A"() ~> "Bag"({"B"(), "B"()});
+    Go . a:T, cs:HashBag(T) | a ~> "Bag"({...cs}) |- "Box"(a) ~> cs; } }
+
+  -- Nothing says which kind of collection the left side is.
+  Theory AnyCollection() { Words() Rewrites { Go . | forAll(cs, c, c ~> "Ok"()) |- cs ~> "A"(); } }
+  Theory BagOnly() { Words() Rewrites { Give . |- "B"() ~> "Ok"();
+    Go . cs:HashBag(T) | forAll(cs, c, c ~> "Ok"()) |- cs ~> "A"(); } }
+
+  -- Bare sides of a rewrite are read at every sort, and a right side of
+  -- its own stands for every value.
+  Theory Stay() { Words() Rewrites { Go . |- x ~> x; } }
+  Theory Any() { Words() Rewrites { Go . |- x ~> y; } }
+
+  -- A step can lead to another sort. The place where a rule uses the
+  -- result decides which one it is.
+  Theory Steps() { Words() Rewrites { Toss . |- "A"() ~> "Zero"(); Spare . |- "B"() ~> "One"(); } }
+  Theory Result() { Steps() Rewrites { Go . | forAll(cs, c, c ~> s) |- "Bag"({...cs}) ~> "Wrap"(s); } }
+  Theory ResultDeclared() { Steps() Rewrites { Go . cs:HashBag(T), s:U | forAll(cs, c, c ~> s) |- "Bag"({...cs}) ~> "Wrap"(s); } }
+  Theory ResultGiven() { Steps() Rewrites { Go . | "A"() ~> s, forAll(cs, c, c ~> s) |- "Bag"({...cs}) ~> "Wrap"(s); } }
+  Theory ResultGivenLast() { Steps() Rewrites { Go . | forAll(cs, c, c ~> s), "A"() ~> s |- "Bag"({...cs}) ~> "Wrap"(s); } }
+  Theory ResultOwn() { Steps() Rewrites { Go . | forAll(cs, c, c ~> s) |- "Bag"({...cs}) ~> "Ok"(); } }
+  Theory ResultOwnDeclared() { Steps() Rewrites { Go . s:U | forAll(cs, c, c ~> s) |- "Bag"({...cs}) ~> "Ok"(); } }
+
+  -- A side that a step gives has every sort. A side that nothing gives
+  -- has the sort of the other side.
+  Theory Passes() { Steps() Rewrites { Go . | c ~> s |- "Box"(c) ~> s; } }
+  Theory Becomes() { Steps() Rewrites { Go . |- "Ok"() ~> s; } }
+  Theory Falls() { Steps() Rewrites { Go . |- s ~> "Ok"(); } }
+
+  -- An equation between two names needs a sort. The same name is equal
+  -- to itself at every sort.
+  Theory Two() { Words() Equations { Eq . |- x = y; } }
+  Theory TwoTested() { Words() Equations { Eq . | n # x |- x = y; } }
+  Theory Self() { Words() Equations { Eq . |- x = x; } Rewrites { Go . |- "A"() ~> "B"(); } }
+  Theory TwoKnown() { Words() Judgments { ok(T); } Inferences { OkA . |- ok("A"()); }
+    Equations { Eq . | ok(x) |- x = y; } }
+
+  -- The rest of a collection may stand on one side of an equation. A
+  -- rewrite cannot make one up.
+  Theory Absorb() { Words() Equations { Eq . |- "Zero"() = "Sum"({"Zero"(), ...us}); } }
+  Theory Invent() { Words() Rewrites { Go . |- "Zero"() ~> "Sum"({"Zero"(), ...us}); } }
+
+  -- Left of # stands a name of the sort of the parameter.
+  Theory NameOnly() { Words() Rewrites { Go . x:T, p:T | x # p |- "Pair"(x, p) ~> "Ok"(); } }
+  Theory NameOnlyRight() { Words() Rewrites { Go . | x # "B"() |- "A"() ~> x; } }
+  Theory NameOnlyBoth() { Words() Rewrites { Go . | x # "A"() |- x ~> x; } }
+
+  theory Words()
+}

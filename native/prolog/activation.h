@@ -7,6 +7,20 @@
 #include "term_unify.h"
 #include "answer_storage.h"
 
+/* Registration captures the goal independently of the reversible store.
+ * The top of this arena is the newest action not yet dispatched. Marks
+ * retain the prefix that the restored branch still owns. */
+typedef struct PlUndo {
+    struct PlUndo *previous;
+    ArenaMark before;
+    Atom *goal;
+    bool waits;
+} PlUndo;
+typedef struct PlUndoLog {
+    Arena store;
+    PlUndo *top;
+} PlUndoLog;
+
 /* A state of the store that the query can return to. */
 typedef struct {
     ChoicePoint point;
@@ -245,11 +259,13 @@ static inline bool supply(Pl *p, Atom *dest, Atom *value, CettaCyclePolicy cycle
     return pl_meet(p, dest, value, cycles);
 }
 bool pl_match_catcher(Pl *, Goal *, Atom *);
-bool pl_try_catcher(Pl *, const Goal *, Atom *);
+bool pl_try_catcher(Pl *, const Goal *, Atom *, Atom **condition);
 bool pl_atom_arithmetic(Pl *, Name, Atom *const *);
 Name pl_symbol_spelling(Pl *, SymbolId);
 Atom *pl_ordered_image(Pl *, Atom *);
 Atom *pl_fresh_image(Pl *, Atom *);
+Atom *pl_read_image(Pl *, Atom *, const CettaAnswerStorage *);
+Atom *pl_table_instance(Pl *, Atom *call, Atom *answer);
 Atom *pl_fresh_pair(Pl *, Atom *);
 Atom *pl_copied_term(Pl *, Atom *, bool duplicate, bool waits);
 void pl_build_images(Pl *, Atom **, size_t, size_t listed);
@@ -276,7 +292,8 @@ static inline bool pl_run_direct(Pl *p, const Code *code, PlFrame *f) {
 }
 /* Runs a call as a function: 1 if it has succeeded, 0 if it fails, and -1 if the search
  * has to run it. */
-int pl_run_function(Pl *, Pred *, Atom *const *args);
+int pl_run_function(Pl *, Pred *, Atom *const *args, Atom ***remaining);
+bool pl_result_call_due(Pl *, Pred *);
 bool pl_alternatives_show(const Pl *);
 bool pl_can_wake(Pl *, Atom *const *inputs, unsigned arity);
 bool pl_identical(Pl *, Atom *, Atom *);
@@ -317,6 +334,18 @@ int pl_signal_number(const Atom *);
 struct pollfd;
 int pl_wait(Pl *, struct pollfd *, size_t, double seconds);
 double pl_seconds(void); /* by a clock that nobody sets */
+static inline bool pl_alarm_due(const Pl *p) {
+    return p->run.deadline && pl_seconds() >= p->run.deadline;
+}
+static inline double pl_wake_deadline(const Pl *p) {
+    double local = p->run.deadline;
+    double parent = p->run.lender ? p->run.lender->deadline : 0;
+    return parent && (!local || parent < local) ? parent : local;
+}
+static inline bool pl_waiting_event(const Pl *p) {
+    double deadline = pl_wake_deadline(p);
+    return pl_waiting_signals(p) || (deadline && pl_seconds() >= deadline);
+}
 /* GOAL and then the call again, which is marked as one that has asked. */
 bool pl_run_before(Pl *, const PlCall *, Atom *goal);
 bool pl_run_first(Pl *, const PlCall *, Name goal); /* whatever comes of it */
@@ -346,6 +375,7 @@ Atom *pl_with_waiting(Pl *, Atom *term, Atom *known);
 
 Atom *pl_without_waiting(Pl *, Atom *pair, Atom **list);
 Atom *pl_residual_goals(Pl *, Atom *);
+bool pl_distinct_domains(Pl *, const PlCall *);
 /* Its answer can depend on the hooks that a unification calls. */
 bool pl_tries_unification(Name, unsigned);
 Goal *pl_each_argument(Pl *, Goal *, const Code *, Goal *rest);
@@ -445,6 +475,7 @@ typedef struct {
     size_t count, room;
 } PlAnswers;
 void pl_answer(Pl *, const PlCall *, PlAnswers *, Atom *, Atom *, Atom *);
+void pl_answer_row(const PlCall *, PlAnswers *, Atom *const *);
 bool pl_answers(Pl *, const PlCall *, PlAnswers *);
 /* The library that defines this predicate is loaded first, and then the call is
  * made again. FALSE if there is none to load. */

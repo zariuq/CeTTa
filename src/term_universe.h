@@ -271,7 +271,7 @@ struct TermUniverse {
     struct TermUniverseFallbackSlots *fallbacks;
     uint64_t fallback_bytes;
     /* Called only at an exclusive universe collection boundary. */
-    void (*resource_collector)(TermUniverse *);
+    _Atomic(void (*)(TermUniverse *)) resource_collector;
     _Atomic(struct CettaTermVariableSupportBlock *)
         *variable_support_blocks;
     size_t variable_support_block_cap;

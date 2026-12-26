@@ -1,0 +1,112 @@
+-- A binder of several names takes its values one after another. Nested
+-- substitutions give them to the names from left to right.
+Module Blocks {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Three" . ^[x,y,z].p:[Name -> Name -> Name -> Term] |- "three" p : Term;
+      "Four" . ^[x,y,z,w].p:[Name -> Name -> Name -> Name -> Term] |- "four" p : Term;
+    }
+  }
+  Theory Swap() {
+    Words()
+    Equations { "Go" . p:Term |- "Two"(^[y,x].p) = "Two"(^[a,b].(subst (subst ^[y,x].p a) b)); }
+  }
+  Theory Cross() {
+    Words()
+    Equations { "Go" . p:Term |- "Two"(^[x,y].p) = "Two"(^[a,b].(subst (subst ^[y,x].p a) b)); }
+  }
+  Theory Both() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, a:Name, b:Name
+        |- "Pair"("Two"(^[y,x].p), "Pair"("Var"(a), "Var"(b))) ~> (subst (subst ^[y,x].p a) b);
+    }
+  }
+  Theory BothPlain() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, a:Name, b:Name
+        |- "Pair"("Two"(^y.^x.p), "Pair"("Var"(a), "Var"(b))) ~> (subst (subst ^y.^x.p a) b);
+    }
+  }
+  Theory Part() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name |- "Pair"("Three"(^[x,y,z].p), "Var"(n)) ~> "Two"(^[y,z].(subst ^x.p n)); }
+  }
+  Theory PartBlock() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name |- "Pair"("Three"(^[x,y,z].p), "Var"(n)) ~> "Two"((subst ^[x,y,z].p n)); }
+  }
+  Theory PartInner() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name |- "Pair"("Three"(^[x,y,z].p), "Var"(n)) ~> "Two"(^[x,y].(subst ^z.p n)); }
+  }
+  Theory Mixed() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name, m:Name
+        |- "Pair"("Three"(^[x,y,z].p), "Pair"("Var"(n), "Var"(m))) ~> "Lam"(^z.(subst (subst ^[x,y].p n) m));
+    }
+  }
+  Theory MixedTurn() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name, m:Name
+        |- "Pair"("Three"(^[x,y,z].p), "Pair"("Var"(n), "Var"(m))) ~> "Lam"(^x.(subst (subst ^[z,y].p n) m));
+    }
+  }
+  Theory TestInner() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, m:Name, n:Name | k # (subst (subst ^[y,x].p m) n)
+        |- "Pair"("Three"(^[x,y,z].p), "Pair"("Var"(m), "Var"(n))) ~> "Ok"();
+    }
+  }
+  Theory TestOuter() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, m:Name, n:Name | k # (subst (subst ^[z,x].p m) n)
+        |- "Pair"("Three"(^[x,y,z].p), "Pair"("Var"(m), "Var"(n))) ~> "Ok"();
+    }
+  }
+  Theory TestBlock() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name | k # "Two"((subst ^[x,y,z].p n)) |- "Pair"("Three"(^[x,y,z].p), "Var"(n)) ~> "Ok"();
+    }
+  }
+  Theory TestPart() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name | k # "Lam"((subst ^[z,x].p n)) |- "Pair"("Three"(^[x,y,z].p), "Var"(n)) ~> "Ok"();
+    }
+  }
+  Theory TestRest() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name | k # "Two"((subst ^[w,x,z].p n)) |- "Pair"("Four"(^[x,y,z,w].p), "Var"(n)) ~> "Ok"();
+    }
+  }
+  Theory TestAll() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, a:Name, b:Name, c:Name, d:Name | k # (subst (subst (subst (subst ^[x,y,z,w].p a) b) c) d)
+        |- "Pair"("Four"(^[x,y,z,w].p), "Pair"("Pair"("Var"(a), "Var"(b)), "Pair"("Var"(c), "Var"(d)))) ~> "Ok"();
+    }
+  }
+  Theory TestMost() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, a:Name, b:Name, c:Name | k # (subst (subst (subst ^[w,y,x].p a) b) c)
+        |- "Pair"("Four"(^[x,y,z,w].p), "Pair"("Var"(a), "Pair"("Var"(b), "Var"(c)))) ~> "Ok"();
+    }
+  }
+  theory Words()
+}

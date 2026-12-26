@@ -55,11 +55,20 @@
      (((Ok (RewriteImages $_ $images))
        (case (gslt:find-rule-image $from $images)
          (((some (ConditionalImage $from $_2 $_3 $_4)) (classes:assigned-proof $from $to $rest $result))
-          ((some (ReadingImages $from $_5)) (classes:assigned-proof $from $to $rest $result))
+          ((some (ReadingImages $from $sites))
+           (if (classes:all-assigned $from $to $sites) (classes:assigned $rest $result)
+               (classes:assigned-proof $from $to $rest $result)))
           ((some (GuardedImage $from $to $_6 $_7)) (classes:assigned $rest $result))
           ((some (LiftImage $from $to $_8 $_9 $_10)) (classes:assigned $rest $result))
           ($_11 (gslt:bad "the selected rule has no direct contraction image" ($from $to))))))
       ($bad $bad))))
+
+; A rule with several readings has an image for each of them.
+(= (classes:all-assigned $from $to LNil) True)
+(= (classes:all-assigned $from $to (LCons $image $images))
+   (case $image
+     (((GuardedImage $from $to $_ $_2) (classes:all-assigned $from $to $images))
+      ($_3 False))))
 
 (= (classes:assigned-proof $from $to $rest $result)
    (case $to
@@ -99,16 +108,18 @@
       ((form (LCons (token $_5) (LCons $body LNil))) (grade:call $types $body))
       ($_6 none))))
 
-(= (grade:dependencies $types $ps $goals)
-   (case (Pair $ps $goals)
-     (((Pair LNil LNil) (some LNil))
+; The goals follow the calls of the rule. Goals behind them only ask for
+; inhabitants.
+(= (grade:dependencies $types $calls $goals)
+   (case (Pair $calls $goals)
+     (((Pair LNil $_) (some LNil))
       ((Pair (LCons $p $ps1) (LCons $goal $rest))
        (let $dependency (if (== $p (gslt:as-path-premise $p))
                            (some ordinary) (grade:call $types $goal))
          (case (Pair $dependency (grade:dependencies $types $ps1 $rest))
-           (((Pair (some $rel) (some $more)) (some (LCons $rel $more)))
-            ($_ none)))))
-      ($_2 none))))
+           (((Pair (some $rel) (some $more)) (some (LCons ($p $rel) $more)))
+            ($_2 none)))))
+      ($_3 none))))
 
 ; A declaration can have multiple readings. They must agree on
 ; the relation of its conclusion and each directed premise.
@@ -128,13 +139,14 @@
 ; For a frame, read the very same formation as a rule to recover
 ; the argument and result relations. Keep its actual frame proof.
 (= (grade:rows $source $types $rule (Readings $frames $cases))
-   (let* (((rewrite $_ $_2 $ps $_3 $_4 $_5) $rule)
+   (let* (((rewrite $_ $ctx $ps $lhs $rhs $_2) $rule)
+          ($calls (gslt:rule-calls rewrite $ctx $ps $lhs $rhs))
           ($ordinary (== $frames LNil))
           ($instances (if $ordinary $cases
                          (if (== $cases LNil)
                              (gslt:tuple-list (collapse (gslt:rewrite-reading as-rule $source $rule)))
                              LNil))))
-     (case (grade:readings $types $ps $instances none)
+     (case (grade:readings $types $calls $instances none)
        (((some $rel $deps) (some (Row $rel $deps (if $ordinary $rule (FrameRule $rule)))))
         (none none)))))
 
@@ -146,13 +158,14 @@
           (none none))))
       (none none))))
 
-(= (grade:premises $paths LNil LNil) LNil)
-(= (grade:premises $paths (LCons $rel $deps) (LCons $p $ps))
-   (LCons (if (grade:may-widen $rel $paths) (gslt:as-path-premise $p) $p)
+(= (grade:premises $paths $deps LNil) LNil)
+(= (grade:premises $paths $deps (LCons $p $ps))
+   (LCons (case (gslt:lookup-type $deps $p)
+            (((some $rel) (if (grade:may-widen $rel $paths) (gslt:as-path-premise $p) $p)) (none $p)))
           (grade:premises $paths $deps $ps)))
 
 (= (grade:image (Grading $map $source $target $text $comparison $profile) $paths $mode
-      (LCons $child LNil) (FrameRule $rule))
+      (LCons ($_ $child) LNil) (FrameRule $rule))
    (if (and (== $mode steps) (grade:may-widen $child $paths))
        (TransportPending context-premise $child)
        (gslt:check-frame (if (== $mode steps) ~> ~>*) $map $source $target $text $rule $profile)))
@@ -160,8 +173,8 @@
 (= (grade:image (Grading $map $source $target $text $comparison $profile) $paths $mode $deps
       (rewrite $label $ctx $ps $lhs $rhs $binding))
    (let* (($guards (grade:premises $paths $deps $ps))
-          ((Comparison $prefix $_ $_2 $_3) $comparison)
-          ($index (if (== $guards $ps) $comparison (Comparison $prefix False none $profile)))
+          ((Comparison $prefix $_ $_2 $_3 $receivers) $comparison)
+          ($index (if (== $guards $ps) $comparison (Comparison $prefix False none $profile $receivers)))
           ($decl (drewrite (rewrite $label $ctx $guards $lhs $rhs $binding))))
      (let $image (gslt:guarded-declaration-image $mode $map (SourceReading $source LNil)
                   $target $text $index rewrite-premises $profile $label $decl)
@@ -436,14 +449,11 @@
           ($bad $bad)))
        (Ok (gslt:tagged each-proof $images))))
 
-; Replay the source first. A selection keeps every authored call
-; and draws the additional witnesses from the checked source receipt.
-(= (gslt:map-guard-premises $map $laws $rules $binders (DomainSelection $grades $arity $slots) $proofs $profile)
-   (if (and (== (gslt:length $proofs) $arity)
-            (gslt:all-member $slots (gslt:range-from (gslt:length $grades) $arity)))
-       (let $selected (gslt:append (gslt:take (gslt:length $grades) $proofs)
-                                    (gslt:select-ports $slots $proofs))
-         (gslt:map-guard-premises $map $laws $rules $binders $grades $selected $profile))
+; Replay the source first. A selection takes the proofs of the
+; receiver's premises from the checked source receipt.
+(= (gslt:map-guard-premises $map $laws $rules $binders (gslt:premise-selection $grades $arity $slots) $proofs $profile)
+   (if (and (== (gslt:length $proofs) $arity) (gslt:all-member $slots (gslt:range-from 0 $arity)))
+       (gslt:map-guard-premises $map $laws $rules $binders $grades (gslt:select-ports $slots $proofs) $profile)
        (gslt:bad "invalid citation positions for the selected source reading" $proofs)))
 
 ; The remaining citations establish inhabitation of omitted parameters.
@@ -539,6 +549,12 @@
                      (((Ok $images) (gslt:map-guard-each $map (gslt:read-carrier $carrier) $images $profile))
                       ($bad $bad)))))
                 (presented-fact (gslt:map-presented-query $map $laws $rules $binders $fields $profile))
+                ; the premises about one member of a collection
+                (premises
+                 (let $uses (gslt:tuple-list $fields)
+                   (case (gslt:map-guard-premises $map $laws $rules $binders
+                            (gslt:replicate (gslt:length $uses) $grade LNil) $uses $profile)
+                     (((Ok $images) (Ok (gslt:tagged premises $images))) ($bad $bad)))))
                 ($leaf
                  (let $image (gslt:stage-citation $map $proof $binders)
                    (case (gslt:bad-in $image) (((some $bad) $bad) (none (Ok $image))))))))))))))))
@@ -1098,16 +1114,19 @@
            (gslt:provider-status $text $declarations $answer)))
         ($bad $bad)))))
 
-; Accept either an atom or the explicit reading of a literal.
+; Accept either an atom or the explicit reading of a literal. Nothing
+; may evaluate the claim before it is known to hold no call.
 (: gslt:computation-input (-> Atom %Undefined%))
 (= (gslt:computation-input $claim)
-   (if (and (== (get-metatype $claim) Expression) (not (== $claim ())))
-       (let ($head $args) (decons-atom $claim)
-         (if (== $head parse)
-             (case $args
-               ((($text) (if (== (get-metatype $text) Grounded) (parse $text) $claim))
-                ($other $claim)))
-             $claim))
+   (if (== (get-metatype $claim) Expression)
+       (if (== (size-atom $claim) 0) $claim
+           (let ($head $args) (decons-atom $claim)
+             (if (== (quote $head) (quote parse))
+                 (case (gslt:as-data $args)
+                   ((($text) (if (== (get-metatype $text) Grounded)
+                                 (let $read (parse $text) (gslt:given-data $read)) (gslt:given-data $claim)))
+                    ($other (gslt:given-data $claim))))
+                 (gslt:given-data $claim))))
        $claim))
 
 (: gslt:transport-theory-path (-> %Undefined% Atom %Undefined% %Undefined%))

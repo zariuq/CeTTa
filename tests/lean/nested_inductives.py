@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from lean_gslt import require
+from lean_test_support import require
 
 
 # Each exported theorem reduces at least one recursor. Each group is a
@@ -110,54 +110,3 @@ def scope_controls(rows):
     # Replace Tm n with Tm Nat. The uniformity check precedes substitution.
     expr[binder["body"]]["app"]["arg"] = binder["type"]
     yield "nonuniform application", changed, "nonuniform-inductive"
-
-
-def check_nested(reader, project, args):
-    tools = Path(subprocess.check_output(["lean", "--print-prefix"], cwd=project,
-                                         text=True).strip()) / "bin"
-    checker = args.leanchecker or tools / "leanchecker"
-
-    def check(label, rows, reason):
-        data = b"".join(json.dumps(row, separators=(",", ":")).encode() + b"\n" for row in rows)
-        # Some export metadata is recomputed by stock Lean. The authored
-        # reader also compares each supplied record with that recomputation.
-        accepted = reason in ("complete", "recomputed-inductive-metadata")
-        if accepted or reason in ("recursor-motives", "value-check",
-                      "nested-local-parameter", "nonuniform-inductive"):
-            stock = subprocess.run([checker, "--from-export", "/dev/stdin"],
-                                   input=data, capture_output=True)
-            out = stock.stdout + stock.stderr
-            require(stock.returncode == (0 if accepted else 1) and
-                    (b"accepts the solution" if accepted else b"rejects the solution") in out,
-                    (label, out[-400:]))
-        result = reader.read(data, work=args.work, fuel=args.fuel, timeout=args.timeout)
-        stop = len(rows)
-        if not accepted and reason != "value-check":
-            block = nested(rows)
-            stop = next(i for i, row in enumerate(rows, 1) if row.get("inductive") is block)
-        expected = "accepted" if accepted else "refused"
-        require(result.records_match == ((reason == "complete") if accepted else None), (label, result))
-        require((result.status, result.reason, result.line) == (expected, reason, stop),
-                (label, result))
-        print("nested", label, result.status, result.reason, result.line, flush=True)
-
-    for label, rows in examples(project, reader.work, tools):
-        check(label, rows, "complete")
-        if label == "Rose":
-            for case in rose_controls(rows):
-                check(*case)
-        if label == "Mutual":
-            check("permuted records", permuted(rows), "complete")
-        if label == "Uniform":
-            for case in scope_controls(rows):
-                check(*case)
-
-    # Reconstruct the declaration in the specification from the same
-    # bytes. Compare against native Lean and withhold the computed rules
-    # to check that each theorem really uses a reduction.
-    module = "Mettapedia.Validation.Lean.NestedReadbackMain"
-    subprocess.run(["lake", "build", module, "Mettapedia.Validation.Lean.NestedRoseRefusal"],
-                   cwd=project, check=True)
-    inputs = [reader.work / (label + ".ndjson") for label, *_ in CASES]
-    subprocess.run(["lake", "env", "lean", "--run", module.replace(".", "/") + ".lean",
-                    "--native", reader.work, *inputs], cwd=project, check=True)

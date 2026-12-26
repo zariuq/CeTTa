@@ -98,6 +98,8 @@ typedef enum {
     PPN_FAIL,         /* no answer */
     PPN_DECLINE,      /* the register code declines */
     PPN_MARK,         /* the run has been here: ppn_marked says so */
+    PPN_EXTEND,       /* build at one open result position, leaving field dst
+                         for a root tail call after this group of extensions */
 } PpnKind;
 #define PPN_NO_TARGET UINT32_MAX
 
@@ -119,6 +121,7 @@ typedef struct {
     uint8_t kind;   /* PpnKind */
     uint8_t op;     /* PpnOp, for BINARY and BRANCH_BINARY */
     bool returns;   /* a value instruction that answers for its body */
+    uint8_t position; /* zero-based result of EXTEND */
     uint32_t dst;
     uint32_t target;
     uint32_t callee;     /* a head */
@@ -262,6 +265,11 @@ typedef struct {
     /* The most that the frames of a run may take, and its heap: with more it
      * declines.  0: a limit of this module. */
     size_t most_bytes;
+    /* With a nonzero bound the host can resume between tail calls with
+     * a prefix and new arguments. Zero keeps the result private until
+     * the final call returns. Both modes observe most_bytes. */
+    size_t piece_bytes;
+    uint32_t piece_results; /* independently extensible components of the answer */
 } PpnView;
 
 typedef struct PpnImage PpnImage;
@@ -311,7 +319,13 @@ typedef enum {
     PPN_RUN_EMPTY,
     PPN_RUN_DECLINED,
     PPN_RUN_INTERRUPTED,
+    PPN_RUN_PIECE,
 } PpnRunResult;
+
+/* After PPN_RUN_PIECE, fill each open position with the corresponding
+ * word. On return RESULTS holds the prefixes, with unchanged words for
+ * positions passed through. The returned arguments share their heap. */
+const uint64_t *ppn_finish_piece(PpnImage *image, uint64_t *results, uint32_t count);
 
 /* Runs the root on its entry arguments, each in its type's representation
  * (an integer, 0 or 1, or a term word).  An answer is in the representation

@@ -236,8 +236,31 @@ static void explain(const char *what, tr_term scheme, tr_term term) {
 
 typedef struct { long yes, no, open, solver_yes, solver_no, solver_open, left_yes, left_no, filled, unfilled; } counts;
 
-/* The table counts the binders that a term needs around it only up to a bound. Beyond it nothing is decided: here
- * the innermost variable belongs to the outermost of the binders. */
+/* The outermost binder closes exactly one more index. Both the exact
+ * range and the closedness test must survive the compact range boundary. */
+static void deep_scope(void) {
+  const uint32_t frontier = UINT16_MAX;
+  uint32_t names = 0;
+  tr_term far = tr_bvar(terms, frontier);
+  tr_term near = tr_bvar(terms, frontier - 1);
+  tr_term body = operation("two", 2, (tr_term[]){near, far});
+  REQUIRE(tr_term_loose(terms, body) == frontier + 1);
+  REQUIRE(tr_term_loose(terms, near) == frontier);
+  for (uint32_t i = 0; i < frontier; ++i) {
+    body = tr_lam(terms, body);
+    REQUIRE(body && tr_term_loose(terms, body) == frontier - i);
+  }
+  REQUIRE(!tr_term_closed_scope(terms, body, &names));
+  tr_term bound = tr_lam(terms, body);
+  REQUIRE(tr_term_closed_scope(terms, bound, &names) && !names);
+  REQUIRE(tr_term_loose(terms, bound) == 0);
+  REQUIRE(tr_term_loose(terms, tr_lam(terms, bound)) == 0);
+  tr_term term = operation("two", 2, (tr_term[]){bound, tr_name(terms, 2)});
+  REQUIRE(tr_term_closed_scope(terms, term, &names) && names == 3);
+  REQUIRE(!tr_term_closed_scope(terms, tr_lam(terms, tr_bvar(terms, INT64_MAX)), &names));
+}
+
+/* The innermost variable belongs to the outermost of the binders. */
 static bool many_binders(TcClosed *closed) {
   enum { MANY = 70000 };
   tr_term inner = tr_bvar(terms, MANY - 1), value = TR_NONE;
@@ -376,6 +399,7 @@ int main(int argc, char **argv) {
   printf("matches: yes %ld, no %ld, open %ld; solver: yes %ld, no %ld, open %ld\n", n.yes, n.no, n.open, n.solver_yes,
          n.solver_no, n.solver_open);
   printf("left to the solver, which decides it without a choice: yes %ld, no %ld\n", n.left_yes, n.left_no);
+  deep_scope();
   if (!many_binders(closed)) {
     printf("tcalc_closed_test: a term with many binders\n");
     ++faults;

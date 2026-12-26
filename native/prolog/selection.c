@@ -717,6 +717,10 @@ static Atom *control_tree(Pl *p, Atom *a, bool resolve, bool *guards) {
         if (a->kind != ATOM_VAR) {
             bool cyclic = atom_is_rational_value(a);
             Atom *goal = goal_form(p, a);
+            if (goal && goal->kind == ATOM_EXPR && !pl_procedure_arity(p, goal->expr.len - 1)) {
+                a = NULL;
+                break;
+            }
             Op op = goal ? syntax_opcode(p, goal) : CALL;
             unsigned only = goal ? only_goal(p, goal, op) : 0;
             *guards |= op == DETERMINE_REST;
@@ -1089,13 +1093,16 @@ static Goal *integer_call(Pl *p, Pred *pred, Atom *const *args, Goal *rest,
     return pl_goal(p, SUCCEED, body, p->run.step_handler, p->run.depth);
 }
 
-static inline int function_call(Pl *p, Pred *pred, Atom *const *inputs) {
-    return pred->rules && !p->run.finishing ? pl_run_function(p, pred, inputs) : -1;
+static inline int function_call(Pl *p, Pred *pred, Atom *const *inputs, Atom ***remaining) {
+    return pred->rules && !p->run.finishing ? pl_run_function(p, pred, inputs, remaining) : -1;
 }
 static Goal *invoke_inputs(Pl *p, Pred *pred, Atom *const *inputs, Goal *rest) {
-    int how = function_call(p, pred, inputs);
+    Atom **remaining = NULL;
+    int how = function_call(p, pred, inputs, &remaining);
     if (how >= 0)
         return pl_goal(p, how ? SUCCEED : FAIL, rest, p->run.step_handler, p->run.depth);
+    if (remaining)
+        inputs = remaining;
     if (pred->all.first && pred->all.first->clause->integer_rule) {
         Goal *selected = integer_call(p, pred, inputs, rest, 1);
         if (selected)
@@ -1638,7 +1645,7 @@ static Atom *callable(Pl *p, Atom *value, Atom *const *extra, unsigned n, bool i
     if (n) {
         bool symbol = value->kind == ATOM_SYMBOL;
         size_t used = symbol ? 1 : value->expr.len;
-        if (used + n > PL_MAX_ARITY + 1)
+        if (!pl_procedure_arity(p, used - 1 + n))
             return NULL;
         Atom *call = atom_expr_builder_begin(&s->terms, used + n);
         if (!call)
@@ -1671,18 +1678,22 @@ static Atom *meta_head(Pl *, Atom *, uint64_t, Atom *);
 static Goal *enclosed_goal(Pl *, Pred *, const Goal *, Atom *);
 static Goal *checked_goal(Pl *, Pred *, const Goal *, Atom *);
 /* Whether a call of PRED is more than one of its clauses. */
-static bool surrounded(Pl *p, Pred *pred) {
+static bool surrounded(Pl *p, Pred *pred, Atom *goal, const Goal *source) {
     if (!pred->enclosed)
         return false;
-    if (p->run.producer && pred->dynamic && pred->kept & PL_CURRENT)
-        pl_table_reads(p, pred);
+    if (p->run.producer && !pred->tabled && pred->dynamic && pred->source_modes) {
+        if (!goal)
+            goal = pl_frame_atom(p, &p->run.scan->terms, source->compiled.code->term,
+                                 source->compiled.frame);
+        pl_table_reads(p, pred, goal);
+    }
     return pred->wrapping || pred->tabled || (pred->marks & PL_DET);
 }
 /* The call VALUE of PRED. What follows it is added when it starts. */
 static Goal *own_call(Pl *p, Pred *pred, Atom *value) {
     if (pred->meta_arguments)
         value = meta_head(p, value, pred->meta_arguments, NULL);
-    if (surrounded(p, pred))
+    if (surrounded(p, pred, value, NULL))
         return enclosed_goal(p, pred, &(Goal){.handler = p->run.step_handler}, value);
     Atom **inputs = NULL;
     if (pred->arity) {
@@ -2221,12 +2232,20 @@ static void frame_inputs(Pl *p, PlFrame *frame, Term *term, Atom **args) {
 static Goal *frame_call(Pl *p, Pred *pred, Goal *g, Term *term, Goal *outcome) {
     Scan *s = p->run.scan;
     uint32_t n = pred->arity;
+    /* A recursive call still counts when it has a direct result slot.
+     * Reconnect the caller before a run can publish its answer. */
+    if (g->compiled.frame->delivery && g->compiled.frame->delivery != PL_OWN_PLACE &&
+        pl_result_call_due(p, pred))
+        expose_locals(p, g);
     Atom *local[PL_INPUT_LIMIT];
     Atom **args = n <= PL_INPUT_LIMIT ? local : pl_raw(&s->terms, (size_t)n * sizeof(*args));
     frame_inputs(p, g->compiled.frame, term, args);
-    int how = g->compiled.frame->delivery ? -1 : function_call(p, pred, args);
+    Atom **remaining = NULL;
+    int how = g->compiled.frame->delivery ? -1 : function_call(p, pred, args, &remaining);
     if (how >= 0)
         return completed(outcome, g, how);
+    if (remaining)
+        args = remaining;
     if (pred->all.first && pred->all.first->clause->integer_rule) {
         PlFrame *f = g->compiled.frame;
         uint32_t link = 1;
@@ -2426,12 +2445,14 @@ static bool next_tuple(Pl *p, const PlCall *call, Atom *all) {
             return false;
     return true;
 }
+void pl_answer_row(const PlCall *call, PlAnswers *found, Atom *const *values) {
+    for (unsigned i = 0; i < call->signature->arity; ++i)
+        PUSH_TEMP(found->values, found->count, found->room, values[i] ? values[i] : call->args[i]);
+}
 void pl_answer(Pl *p, const PlCall *call, PlAnswers *found, Atom *a, Atom *b, Atom *c) {
     Atom *values[] = {a, b, c};
-    unsigned arity = call->signature->arity;
-    assert(arity && arity <= sizeof(values) / sizeof(*values));
-    for (unsigned i = 0; i < arity; ++i)
-        PUSH_TEMP(found->values, found->count, found->room, values[i] ? values[i] : call->args[i]);
+    assert(call->signature->arity && call->signature->arity <= sizeof(values) / sizeof(*values));
+    pl_answer_row(call, found, values);
 }
 bool pl_answers(Pl *p, const PlCall *call, PlAnswers *found) {
     if (!found->count)
@@ -3392,6 +3413,8 @@ static Goal *enter_syntax(Pl *p, Goal *g, Atom *goal) {
         return refuse(p, g, goal, NULL, 0);
     bool symbol = plain->kind == ATOM_SYMBOL;
     unsigned arity = symbol ? 0 : plain->expr.len - 1;
+    if (!pl_procedure_arity(p, arity))
+        return pl_goal(p, FAIL, g->next, g->handler, g->cut);
     Name name = pl_symbol_spelling(p, symbol ? plain->sym_id : plain->expr.elems[0]->sym_id);
     bool named = !context || context->kind == ATOM_SYMBOL;
     if (!named && !pl_in_place(pl_name_opcode(p, name, arity)))
@@ -3409,7 +3432,7 @@ static Goal *enter_syntax(Pl *p, Goal *g, Atom *goal) {
     if (pred && pred->defined) {
         if (pred->meta_arguments)
             goal = meta_head(p, goal, pred->meta_arguments, context);
-        if (surrounded(p, pred))
+        if (surrounded(p, pred, goal, NULL))
             return enclosed_goal(p, pred, g, goal);
         return pl_invoke_clauses(p, pred, goal, g->next);
     }
@@ -3554,7 +3577,7 @@ typedef enum {
  * no age from a plain one, nor lends it any. APART: on the way to the one that
  * stands for it, one refers to the other. */
 typedef struct {
-    Atom *image, *end, *moved;
+    Atom *source, *image, *end, *moved;
     uint32_t bound, later, to, joined, next, after, low, high, change, waits;
     bool closes, dated, seen, hidden, met, read, settled, listed, lends, mentioned;
     bool numbered, place, own, apart;
@@ -3646,13 +3669,17 @@ typedef struct {
     size_t handled;
     uint32_t last;
     Held *held;
+    size_t after_entry;
     struct PlProducer *producer;
     Atom **todo;
     size_t pending, todo_room;
     /* Variables of the old store have numbers. A content is INNER to one of
      * them, or to a binding. */
     bool numbered, inner;
-    CettaVarMap vars, own;
+    CettaVarMap own;
+    CettaVarIndex other_index;
+    CettaVarIndexSlot *other;
+    size_t other_count, other_room;
     Reached *state;
     size_t states, state_room, undated, unlisted;
     /* The numbers and the changes, the latest first. KNOWN and LINKED count
@@ -4038,10 +4065,17 @@ static void move_goal(Collection *c, const Goal *g, Goal *m, Handler *entered) {
             root(c, &m->once.call);
         return;
     case REST_END: borrow(c, g->compiled.code); return;
+    case UNDO_NEXT:
     case PROPAGATE:
         root(c, &m->propagation.ball);
         root(c, &m->propagation.notice);
         return;
+    case LIMIT_RESULT:
+    case DEPTH_ANSWER:
+    case DEPTH_FAILED:
+        root(c, &m->limit.result);
+        return;
+    case DEPTH_RETURN:
     case CLEANUP_EXIT:
     case CLEANUP_DONE:
     case SCOPE_SUCCEED:
@@ -4083,6 +4117,7 @@ static Handler *move_handlers(Collection *c, Handler *innermost) {
         Handler *h = r->handler = pl_raw(&c->fresh->terms, sizeof(*h));
         *h = *r->source;
         h->outer = known ? known->handler : NULL;
+        h->limit = h->limit == r->source ? h : h->outer ? h->outer->limit : NULL;
         *c->levels[h->depth].end = r;
         c->levels[h->depth].end = &r->next;
         *c->found_end = r;
@@ -4266,6 +4301,11 @@ static void move_readers(Collection *c, Goal *current) {
     if (current) {
         alternatives[depth].snapshot = move_snapshots(c, p->run.snapshot);
         follow(c, &alternatives[depth], current);
+        if (p->run.after_entry) {
+            Reader ready = {0};
+            follow(c, &ready, p->run.after_entry);
+            c->after_entry = ready.goals;
+        }
         chain_cleanups(c);
         c->producer = pl_move_producers(p, &c->fresh->terms);
     }
@@ -4297,6 +4337,8 @@ static void move_readers(Collection *c, Goal *current) {
         Reader *r = c->readers[i];
         if (!r->base && c->waiting[r->goals].epoch > epoch)
             epoch = c->waiting[r->goals].epoch;
+        if (i == c->last && c->after_entry && c->waiting[c->after_entry].epoch > epoch)
+            epoch = c->waiting[c->after_entry].epoch;
         for (const Snapshot *s = r->snapshot; s; s = s->outer)
             if (s->boundary.epoch > epoch)
                 epoch = s->boundary.epoch;
@@ -4326,11 +4368,25 @@ static Atom *written(const Collection *c, const Atom *a, bool *closes) {
     return content(c, bindings_lookup_value_id(&c->old->search.bindings.current, a->var_id),
                    closes);
 }
+/* Numbered variables already have an index for their change history.
+ * The frame identity decides which coordinates belong to it. Only
+ * variables outside that frame need a separate lookup. */
+static size_t variable_position(const Collection *c, VarId id) {
+    if (c->fields && cetta_frame_identity_eq(id.epoch, c->old->fields)) {
+        uint32_t at = id.base <= c->old->placed ? c->fields[id.base].at : NOWHERE;
+        return at == NOWHERE ? SIZE_MAX : (size_t)at;
+    }
+    size_t i = cetta_var_index_find_records(&c->other_index, c->other, sizeof(*c->other),
+                                             c->other_count, id);
+    return i == SIZE_MAX ? i : c->other[i].position;
+}
 static uint32_t reached(Collection *c, Atom *a) {
-    size_t at = cetta_var_map_position(&c->vars, a->var_id);
+    size_t at = variable_position(c, a->var_id);
     if (at != SIZE_MAX)
         return (uint32_t)at;
-    Reached v = {.to = NOWHERE, .joined = NOWHERE, .next = NOWHERE, .after = NOWHERE,
+    if (c->states >= NOWHERE)
+        pl_exhausted();
+    Reached v = {.source = a, .to = NOWHERE, .joined = NOWHERE, .next = NOWHERE, .after = NOWHERE,
                  .change = NOWHERE, .waits = NOWHERE, .high = c->last};
     v.image = written(c, a, &v.closes);
     v.numbered = pl_is_field(c->old, a);
@@ -4339,12 +4395,19 @@ static uint32_t reached(Collection *c, Atom *a) {
     v.own = v.numbered ? c->renames && v.waits != NOWHERE
                        : c->own.len && cetta_var_map_position(&c->own, a->var_id) != SIZE_MAX;
     c->undated += v.image && !v.numbered;
-    if (!cetta_var_map_add(&c->vars, a->var_id, a))
-        pl_exhausted();
+    uint32_t index = (uint32_t)c->states;
+    if (v.numbered) {
+        if (!c->fields || a->var_id.base > c->old->placed)
+            pl_exhausted();
+        c->fields[a->var_id.base].at = index;
+    } else {
+        PUSH_TEMP(c->other, c->other_count, c->other_room, ((CettaVarIndexSlot){a->var_id, index}));
+        if (!cetta_var_index_note_records(&c->other_index, c->other, sizeof(*c->other),
+                                          c->other_count))
+            pl_exhausted();
+    }
     PUSH_TEMP(c->state, c->states, c->state_room, v);
-    if (v.numbered && c->fields)
-        c->fields[a->var_id.base].at = (uint32_t)(c->states - 1);
-    return (uint32_t)(c->states - 1);
+    return index;
 }
 /* A variable waits for the level at which a walk looks at it again. */
 static void look_again(Collection *c, uint32_t at, uint32_t level) {
@@ -4356,7 +4419,7 @@ static void look_again(Collection *c, uint32_t at, uint32_t level) {
  * the next level where it has another one. */
 static Atom *held_here(Collection *c, uint32_t at) {
     Reached *v = &c->state[at];
-    const Number *n = &c->fields[c->vars.items[at].source_id.base];
+    const Number *n = &c->fields[c->state[at].source->var_id.base];
     const Change *all = c->changes;
     uint32_t i = v->change;
     if (c->direction == UPWARD) {
@@ -4379,7 +4442,7 @@ static Atom *held_here(Collection *c, uint32_t at) {
  * the variable AT reads all that it has held up to then. */
 static Atom *held_so_far(Collection *c, uint32_t at) {
     Atom *here = c->state[at].image;
-    uint32_t i = c->fields[c->vars.items[at].source_id.base].newest;
+    uint32_t i = c->fields[c->state[at].source->var_id.base].newest;
     for (; i != NOWHERE && c->changes[i].level > c->level; i = c->changes[i].older)
         here = c->changes[i].before;
     for (; i != NOWHERE; i = c->changes[i].older)
@@ -4393,7 +4456,7 @@ static Atom *held_so_far(Collection *c, uint32_t at) {
  * that can stay is the result. If WALKS, the reader sees them all now. */
 static uint32_t shown_until(Collection *c, uint32_t at, uint32_t level, bool walks) {
     const Reached *v = &c->state[at];
-    uint32_t i = c->fields[c->vars.items[at].source_id.base].oldest;
+    uint32_t i = c->fields[c->state[at].source->var_id.base].oldest;
     for (; i != NOWHERE; i = c->changes[i].newer) {
         const Change *w = &c->changes[i];
         if (w->level <= level)
@@ -4409,7 +4472,7 @@ static uint32_t shown_until(Collection *c, uint32_t at, uint32_t level, bool wal
 }
 static bool knew(const Collection *c, uint32_t level, uint32_t at) {
     return level == c->last ||
-           c->vars.items[at].source_id.base <= c->readers[level]->saved->state.placed;
+           c->state[at].source->var_id.base <= c->readers[level]->saved->state.placed;
 }
 static void read_later(Collection *c, Atom *a) {
     PUSH_TEMP(c->todo, c->pending, c->todo_room, a);
@@ -4462,7 +4525,7 @@ static Atom *visit(Collection *c, uint32_t at) {
         for (uint32_t i = v->waits; i != NOWHERE; i = c->on[i].next)
             meet_version(c, &c->versions[c->on[i].version]);
         if (v->numbered && c->changed)
-            for (uint32_t i = c->fields[c->vars.items[at].source_id.base].newest; i != NOWHERE;
+            for (uint32_t i = c->fields[c->state[at].source->var_id.base].newest; i != NOWHERE;
                  i = c->changes[i].older)
                 if (c->changes[i].before)
                     PUSH_TEMP(c->todo, c->pending, c->todo_room, c->changes[i].before);
@@ -4477,7 +4540,7 @@ static Atom *visit(Collection *c, uint32_t at) {
                 shown_until(c, at, c->level, true);
                 return NULL;
             }
-            v->change = c->fields[c->vars.items[at].source_id.base].oldest;
+            v->change = c->fields[c->state[at].source->var_id.base].oldest;
             return held_here(c, at);
         }
         if (v->bound <= c->level)
@@ -4515,7 +4578,7 @@ static bool first_visit(Collection *c, const Atom *a) {
 static bool places_in(Collection *c, const Atom *a, size_t known) {
     return a->expr.len > 1 && a->expr.elems[0]->kind == ATOM_SYMBOL && !atom_is_rational_value(a) &&
            pl_assigned_before(c->p, known, pl_symbol_spelling(c->p, a->expr.elems[0]->sym_id),
-                              a->expr.len - 1) &&
+                              a->expr.len - 1, atom_has_vars(a)) &&
            !pl_lookup(&c->fixed, a);
 }
 /* A closed term, too, can have arguments to assign from now on. */
@@ -4619,7 +4682,7 @@ static void walk_cleanups(Collection *c) {
  * of two that wait the older one stays free, whichever the store has bound. */
 static bool date_write(void *context, VarId id) {
     Collection *c = context;
-    size_t at = cetta_var_map_position(&c->vars, id);
+    size_t at = variable_position(c, id);
     if (at == SIZE_MAX || !c->state[at].image || c->state[at].dated || c->state[at].numbered)
         return true;
     Reached *v = &c->state[at];
@@ -4719,7 +4782,7 @@ static void judge_numbered(Collection *c) {
             v->low = 0;
         if (!v->numbered || !v->met || v->low > v->high)
             continue;
-        uint32_t at = c->changed ? c->fields[c->vars.items[i].source_id.base].newest : NOWHERE;
+        uint32_t at = c->changed ? c->fields[c->state[i].source->var_id.base].newest : NOWHERE;
         for (; at != NOWHERE && c->changes[at].level > v->high; at = c->changes[at].older) {
             v->image = c->changes[at].before;
             v->closes = c->changes[at].closes;
@@ -4825,6 +4888,12 @@ static void index_versions(Collection *c) {
 static void walk_down(Collection *c, Direction how) {
     c->direction = how;
     c->level = c->last;
+    /* A goal which cannot succeed can still print a term or report a
+     * culprit using the query names. Include the projection in the
+     * current view even when no continuation reaches an answer. */
+    walk_goals(c, 0);
+    if (c->after_entry)
+        walk_goals(c, c->after_entry);
     walk_cleanups(c);
     for (size_t i = (size_t)c->last + 1; i-- > 0;) {
         c->level = (uint32_t)i;
@@ -4981,7 +5050,7 @@ static void list_variable(Collection *c, uint32_t at, uint64_t label) {
 static void list_name(Collection *c, const Atom *a, uint64_t label) {
     if (!a || a->kind != ATOM_VAR)
         return;
-    size_t at = cetta_var_map_position(&c->vars, a->var_id);
+    size_t at = variable_position(c, a->var_id);
     if (at == SIZE_MAX) {
         BindingValue v = bindings_lookup_value_id(&c->old->search.bindings.current, a->var_id);
         if (!v.skeleton || v.skeleton->kind != ATOM_VAR)
@@ -5166,7 +5235,7 @@ static uint32_t *date_grown(Collection *c) {
                 at = c->state[at].to;
             }
             if (at != NOWHERE && c->state[at].numbered)
-                level = first_to_know(c, level, c->vars.items[at].source_id.base);
+                level = first_to_know(c, level, c->state[at].source->var_id.base);
         }
         t->lasts = level > t->level;
         t->next = first[level];
@@ -5239,7 +5308,7 @@ static Atom *successor(Collection *c, Atom *a, uint32_t at) {
             continue;
         }
         if (!c->state[at].moved)
-            c->state[at].moved = copied(c, c->vars.items[at].mapped_var);
+            c->state[at].moved = copied(c, c->state[at].source);
         c->state[at].mentioned |= c->copied || c->inner;
         return c->state[at].moved;
     }
@@ -5377,6 +5446,9 @@ static void publish_names(Collection *c) {
         return;
     for (size_t i = 0; i < c->delays.mark.count; ++i)
         hold_names(c, c->delays.atoms[i]);
+    if (p->run.undo_log)
+        for (const PlUndo *u = p->run.undo_log->top; u; u = u->previous)
+            hold_names(c, u->goal);
     size_t bytes = (c->names_end / 64 + 1) * sizeof(*c->names);
     uint64_t *held = realloc(p->names.held, bytes);
     if (!held)
@@ -5384,6 +5456,8 @@ static void publish_names(Collection *c) {
     memcpy(held, c->names, bytes);
     p->names.held = held;
     p->names.since = c->names_end;
+    if (p->names.swept)
+        ++p->names.sweeps;
     p->names.swept = 0;
     p->names.wanted = false;
 }
@@ -5403,7 +5477,7 @@ static Atom *moved_content(Collection *c, Atom *a, bool closes) {
 }
 static void move_values(Collection *c) {
     Scan *old = c->old, *s = c->fresh;
-    c->minor = old->survivor && !c->p->names.wanted &&
+    c->minor = old->survivor && !c->p->names.wanted && !c->p->names.swept &&
                cetta_gc_keep_survivors(old->survivor->live_bytes, old->last_full);
     if (c->minor)
         c->destination = old->survivor;
@@ -5434,7 +5508,7 @@ static void move_values(Collection *c) {
         if (what == REPLACED)
             continue;
         if (!c->state[i].moved)
-            c->state[i].moved = copied(c, c->vars.items[i].mapped_var);
+            c->state[i].moved = copied(c, c->state[i].source);
         if (what != RECORDED)
             continue;
         if (c->state[i].numbered) {
@@ -5547,7 +5621,7 @@ static void open_frames(Collection *c) {
     for (size_t i = 0; i < c->ordered + others; ++i) {
         size_t at = i < c->ordered ? c->order[i].variable : i - c->ordered;
         const Reached *v = &c->state[at];
-        VarId id = c->vars.items[at].mapped_var->var_id;
+        VarId id = c->state[at].source->var_id;
         if (fate(v) == REPLACED || v->numbered || (i >= c->ordered && v->listed) ||
             cetta_frame_identity_is_none(var_epoch_suffix(id)))
             continue;
@@ -5571,7 +5645,7 @@ static void open_frames(Collection *c) {
     CettaFrameIdentity known = CETTA_FRAME_IDENTITY_NONE;
     for (size_t i = 0; i < c->states; ++i) {
         const Reached *v = &c->state[i];
-        CettaFrameIdentity frame = var_epoch_suffix(c->vars.items[i].source_id);
+        CettaFrameIdentity frame = var_epoch_suffix(c->state[i].source->var_id);
         if (!v->mentioned || v->numbered || cetta_frame_identity_eq(frame, known))
             continue;
         known = frame;
@@ -5811,12 +5885,16 @@ static Goal *install(Collection *c) {
         Mark *m = r->handler ? &r->handler->mark : &p->run.choices[depth].mark;
         uint64_t epoch = c->stores ? r->epoch : m->epoch;
         size_t assignments = c->history[m->assignments];
+        struct PlUndo *undos = m->undos;
+        PlNesting nesting = m->nesting;
         *m = start;
         if (c->states_at)
             m->wake = waited(c, i, r->wake.count);
         m->snapshot = r->snapshot;
         m->epoch = epoch;
         m->assignments = assignments;
+        m->undos = undos;
+        m->nesting = nesting;
         if (r->handler)
             r->handler->checkpoint = r->checkpoint;
         else
@@ -5832,6 +5910,7 @@ static Goal *install(Collection *c) {
     pl_each_value(p->globals, install_moved, NULL);
     p->run.linked = 0; /* a linked term has moved out of the clause store */
     p->run.producer = c->producer;
+    p->run.after_entry = c->after_entry ? c->waiting[c->after_entry].moved : NULL;
     p->run.step_handler = current ? current->handler : NULL;
     p->run.todo = current;
     p->run.scan = s;
@@ -5847,7 +5926,7 @@ static Goal *install(Collection *c) {
     return current;
 }
 static void release(Collection *c) {
-    cetta_var_map_free(&c->vars);
+    cetta_var_index_free(&c->other_index);
     cetta_var_map_free(&c->own);
     cetta_var_map_free(&c->watched);
     atom_deep_copy_session_free(c->copy);
@@ -5858,6 +5937,8 @@ static size_t scan_held(const Pl *p, const Scan *s) {
     size_t held = s->terms.live_bytes + s->retained + (s->kept ? s->kept->live_bytes : 0);
     if (p->run.delays.capacity)
         held += pl_delay_bytes(&p->run.delays);
+    if (p->run.undo_log)
+        held += pl_undo_bytes(&p->run);
     if (p->globals)
         held += p->globals->assignments * sizeof(*p->globals->history);
     if (!cetta_frame_identity_is_none(s->fields))
@@ -5867,6 +5948,34 @@ static size_t scan_held(const Pl *p, const Scan *s) {
 }
 size_t pl_terms_held(const Pl *p) {
     return p->run.scan ? scan_held(p, p->run.scan) : 0;
+}
+/* The active search owns its terms, answer stores, goals, rollback records
+ * and choices. Charge shared answer arenas once through the scan's account.
+ * The database, spare choice slots and temporary collection space do not
+ * belong to this live stack. This inventory is not on the per-goal path. */
+size_t pl_stack_bytes(const Pl *p) {
+    size_t bytes = cetta_gc_budget_add(pl_scan_bytes(p->run.scan),
+                                      arena_accounted_live_bytes(p->heap));
+    bytes = cetta_gc_budget_add(bytes, cetta_gc_budget_product(p->run.depth, sizeof(Choice)));
+    bytes = cetta_gc_budget_add(bytes, cetta_gc_budget_product(p->run.trailed, sizeof(Term *)));
+    if (p->run.collecting)
+        bytes = cetta_gc_budget_add(bytes, pl_collected_bytes(p->run.collecting));
+    if (p->run.undo_log)
+        bytes = cetta_gc_budget_add(bytes, pl_undo_bytes(&p->run));
+    if (p->run.delays.capacity)
+        bytes = cetta_gc_budget_add(bytes, pl_delay_bytes(&p->run.delays));
+    if (p->globals)
+        bytes = cetta_gc_budget_add(bytes, cetta_gc_budget_product(
+            p->globals->assignments, sizeof(*p->globals->history)));
+    return bytes;
+}
+bool pl_stack_exhausted(Pl *p) {
+    /* A handler may discard the entire overflowing branch. Revisit
+     * retained generations when the next goal has a consistent store. */
+    if (p->run.scan)
+        pl_ask_collection(p);
+    p->error = binary(p, "error", unary(p, "resource_error", atom(p, "stack")), variable(p));
+    return false;
 }
 /* Every goal is entered here with no transition under way. Without a goal G
  * the query has ended, and only the values of global variables stay. */
@@ -5946,9 +6055,10 @@ static Goal *reclaim(Pl *p, Goal *g) {
         cetta_gc_budget_product(held, waiting ? 3 : 2),
         cetta_gc_budget_add(extra < most ? extra : most, 1u << 20));
     /* A query that goes beyond the limit does not do so for long. */
-    size_t limit = pl_most_held(p), soon = held + held / 4 + (1u << 20);
-    if (p->collect_after > limit)
-        p->collect_after = limit > soon ? limit : soon;
+    if (p->collect_after > p->stack_limit) {
+        size_t soon = cetta_gc_budget_add(held, held / 4);
+        p->collect_after = p->stack_limit > soon ? p->stack_limit : soon;
+    }
     s->budget = 0;
     return g;
 }
@@ -5956,14 +6066,15 @@ static Goal *reclaim(Pl *p, Goal *g) {
  * that is an error. */
 static bool collected(Pl *p, Goal **g) {
     *g = reclaim(p, *g);
-    if (p->statistics.left > pl_most_held(p) && p->run.scan->last_full != p->run.scan->retained) {
+    if (p->stack_limit == SIZE_MAX || pl_stack_bytes(p) <= p->stack_limit)
+        return true;
+    if (p->run.scan->last_full != p->run.scan->retained) {
         p->run.scan->last_full = 0;
         *g = reclaim(p, *g);
+        if (pl_stack_bytes(p) <= p->stack_limit)
+            return true;
     }
-    if (p->statistics.left <= pl_most_held(p))
-        return true;
-    p->error = binary(p, "error", unary(p, "resource_error", atom(p, "stack")), variable(p));
-    return false;
+    return pl_stack_exhausted(p);
 }
 
 /* Whether V is none of the variables with a number up to the LAST one. */
@@ -6230,7 +6341,7 @@ Goal *pl_scan_prepare(Pl *p, Goal *g, Goal *outcome) {
         (has(t, ":", 2) || (pred && pred->defined && pred->meta_arguments)))
         return enter_syntax(p, g, pl_frame_atom(p, &s->terms, t, f));
     if (pred && pred->defined) {
-        if (surrounded(p, pred))
+        if (surrounded(p, pred, NULL, g))
             return enclosed_goal(p, pred, g, pl_frame_atom(p, &s->terms, t, f));
         return frame_call(p, pred, g, t, outcome);
     } else if (pred && pledged(p, pred))
@@ -6498,9 +6609,12 @@ static bool look_ahead(Pl *p, Cursor *rows, Atom *const *inputs, bool called) {
             uint32_t looks = to_see(rows, c);
             unsigned nodes = 32;
             bool out = called && test_refuses(p, c, inputs);
-            for (unsigned i = 0; looks && !out && i < c->owner->arity; ++i)
+            for (unsigned i = 0; looks && !out && i < c->owner->arity; ++i) {
                 out = (looks & pl_column(i)) &&
                       refuted(p, raw_arg(pl_pattern(c), i), inputs[i], &nodes);
+                if (out)
+                    pl_refuted_column(c->owner, rows, i);
+            }
             if (!out)
                 return true;
         }
@@ -6529,9 +6643,17 @@ static Atom *catcher(Pl *p, const Goal *scope) {
                                 scope->compiled.frame)
                 : scope->compiled.syntax->expr.elems[2];
 }
-/* A trial leaves the search as it was. */
-bool pl_try_catcher(Pl *p, const Goal *scope, Atom *ball) {
+/* A pure trial leaves the search as it was. A pattern with attributes
+ * can wake arbitrary goals, so let the ordinary search run that test. */
+bool pl_try_catcher(Pl *p, const Goal *scope, Atom *ball, Atom **condition) {
     Scan *s = p->run.scan;
+    if (pl_waits(p)) {
+        Atom *pattern = catcher(p, scope);
+        if (pl_can_wake(p, &pattern, 1)) {
+            *condition = pl_term(p, "=", pattern, ball);
+            return false;
+        }
+    }
     Goal *before = save_scan(p, s, NULL, false);
     bool matches = meet(p, catcher(p, scope), ball);
     pl_scan_restore(p, before);
@@ -7094,6 +7216,18 @@ static bool start_output(Pl *p, Goal *g, Clause *c, Atom *const *args) {
     next->build = b;
     descend(p, next, b, source);
     return true;
+}
+
+/* Observe the next candidate without resuming the call or advancing
+ * its generation-pinned cursor. Top-level scans own their cursor. */
+Clause *pl_choice_clause(const Pl *p, const Goal *g) {
+    if (!g || g->op != MATCH_ATOMS)
+        return NULL;
+    const Scan *s = p->run.scan;
+    if (!g->invocation && (!s->pred || !s->indexed))
+        return NULL;
+    Cursor cursor = g->invocation ? g->invocation->cursor : s->cursor;
+    return pl_take(&cursor);
 }
 
 bool pl_scan_step(Pl *p, Goal *g) {

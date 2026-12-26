@@ -85,10 +85,11 @@ check :-
     ratio(aliases, 1000, Aliases),
     ratio(parts, 128, Parts),
     ratio(spines, 32, Spines),
+    ratio(page, 128, Page),
     ratio(nrev, 100, Quadratic),
     write(growth(len(Linear), aliases(Aliases), parts(Parts), spines(Spines),
-                 bound(Bound), nrev(Quadratic))), nl,
-    Linear < Bound, Aliases < Bound, Parts < Bound, Spines < Bound.
+                 page(Page), bound(Bound), nrev(Quadratic))), nl,
+    Linear < Bound, Aliases < Bound, Parts < Bound, Spines < Bound, Page < Bound.
 
 :- statistics(cputime, T), assertz(clock(T)).
 :- work(len, 1000), assertz(done(len, 1000)).  :- lap(len, 1000).
@@ -143,4 +144,25 @@ check :-
 :- work(spines, 1024), assertz(done(spines, 1024)). :- lap(spines, 1024).
 :- work(spines, 32), assertz(done(spines, 32)).     :- lap(spines, 32).
 :- work(spines, 1024), assertz(done(spines, 1024)). :- lap(spines, 1024).
-:- check -> write('PASS: recursion, aliases and nested lookups meet the growth bound'), nl ; halt(1).
+% Tabled self-read with a long common prefix. Observe a fixed-size
+% page of answers and check every observed suffix is a proper list.
+:- use_module(library(solution_sequences),[call_nth/2]).
+:- table residual/2.
+residual([start|S],S).
+residual(Input,T) :- residual(Input,S), S=[a|T].
+letters(0,[]) :- !.
+letters(N,[a|L]) :- K is N-1, letters(K,L).
+work_page(N) :-
+    abolish_all_tables, letters(N,L), call_nth((residual([start|L],R),is_list(R)),10).
+:- retract(clock(_)), statistics(cputime,T), assertz(clock(T)).
+:- work_page(128), assertz(done(page,128)).   :- lap(page,128).
+:- work_page(4096), assertz(done(page,4096)). :- lap(page,4096).
+:- work_page(128), assertz(done(page,128)).   :- lap(page,128).
+:- work_page(4096), assertz(done(page,4096)). :- lap(page,4096).
+:- work_page(128), assertz(done(page,128)).   :- lap(page,128).
+:- work_page(4096), assertz(done(page,4096)). :- lap(page,4096).
+:- work_page(128), assertz(done(page,128)).   :- lap(page,128).
+:- work_page(4096), assertz(done(page,4096)). :- lap(page,4096).
+:- work_page(128), assertz(done(page,128)).   :- lap(page,128).
+:- work_page(4096), assertz(done(page,4096)). :- lap(page,4096).
+:- check -> write('PASS: recursion, aliases, tabled reads and nested lookups meet the growth bound'), nl ; halt(1).

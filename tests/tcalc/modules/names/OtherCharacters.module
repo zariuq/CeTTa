@@ -1,0 +1,80 @@
+-- A name can contain a prime, a subscript or a Greek letter. Two such names
+-- are two names, wherever they stand.
+Module OtherCharacters {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "B" . |- "b" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Tag" . x:Term |- "tag" x : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory Source() {
+    Words()
+    Rewrites { "BA" . |- "B"() ~> "A"(); "Go" . z':Term, x':Term | x' ~> "A"() |- "Tag"(z') ~> "Ok"(); }
+  }
+  Theory SourcePlain() {
+    Words()
+    Rewrites { "BA" . |- "B"() ~> "A"(); "Go" . z:Term, x:Term | x ~> "A"() |- "Tag"(z) ~> "Ok"(); }
+  }
+  Theory SourceUndeclared() {
+    Words()
+    Rewrites { "BA" . |- "B"() ~> "A"(); "Go" . | x' ~> "A"() |- "Tag"(z') ~> "Ok"(); }
+  }
+  Theory TwoSources() {
+    Words()
+    Rewrites {
+      "BA" . |- "B"() ~> "A"();
+      "OkB" . |- "Ok"() ~> "B"();
+      "Go" . | x₁ ~> "A"(), x₂ ~> "B"() |- "Tag"(z₁) ~> "Pair"(x₁, x₂);
+    }
+  }
+  Theory TwoSourcesPlain() {
+    Words()
+    Rewrites {
+      "BA" . |- "B"() ~> "A"();
+      "OkB" . |- "Ok"() ~> "B"();
+      "Go" . | x ~> "A"(), w ~> "B"() |- "Tag"(z) ~> "Pair"(x, w);
+    }
+  }
+  Theory Tested() { Words() Rewrites { "Go" . α:Term, β:Term | α # β |- "A"() ~> "B"(); } }
+  Theory TestedPlain() { Words() Rewrites { "Go" . a:Term, b:Term | a # b |- "A"() ~> "B"(); } }
+  Theory Member() {
+    Words()
+    Rewrites {
+      "AP" . |- "A"() ~> "Pair"("B"(), "B"());
+      "OkP" . |- "Ok"() ~> "Pair"("A"(), "A"());
+      "Go" . ys':HashBag(Term) | forAll(ys', c', c' ~> "Pair"(q', q')) |- "Bag"({...ys'}) ~> "Ok"();
+    }
+  }
+  Theory MemberPlain() {
+    Words()
+    Rewrites {
+      "AP" . |- "A"() ~> "Pair"("B"(), "B"());
+      "OkP" . |- "Ok"() ~> "Pair"("A"(), "A"());
+      "Go" . ys:HashBag(Term) | forAll(ys, c, c ~> "Pair"(q, q)) |- "Bag"({...ys}) ~> "Ok"();
+    }
+  }
+  Theory Binder() {
+    Words()
+    Rewrites {
+      "Copy" . t:Term |- "Tag"(t) ~> "Pair"(t, t);
+      "Go" . p':Term | p' ~> "Pair"("Var"(x'), q') |- "Lam"(^x'.p') ~> "Lam"(^y'.(subst ^x'.q' y'));
+    }
+  }
+  Theory BinderPlain() {
+    Words()
+    Rewrites {
+      "Copy" . t:Term |- "Tag"(t) ~> "Pair"(t, t);
+      "Go" . p:Term | p ~> "Pair"("Var"(x), q) |- "Lam"(^x.p) ~> "Lam"(^y.(subst ^x.q y));
+    }
+  }
+  Theory Law() { Words() Equations { "Go" . α':Term, β':Term |- "Pair"(α', β') = "Pair"(β', α'); } }
+  Theory LawPlain() { Words() Equations { "Go" . a:Term, b:Term |- "Pair"(a, b) = "Pair"(b, a); } }
+  theory Words()
+}

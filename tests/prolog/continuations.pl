@@ -210,4 +210,31 @@ other_module:own :- shift(own).
 law(( with_state(resumed(other_module:twice(increase), own), 0, S) ), S, [2]).
 law(call_continuation([]), x, [x]).
 
+% Inspecting a choice twice, even across collection, must not take it.
+:- dynamic choice_item/1.
+choice_item(a).
+choice_item(b).
+choice_item(c).
+next_item(X, Next) :-
+    choice_item(X), prolog_current_choice(C),
+    ( prolog_choice_attribute(C, type, clause)
+    -> prolog_choice_attribute(C, clause, R), garbage_collect,
+       prolog_choice_attribute(C, clause, S), R == S, clause(choice_item(Next), true, R)
+    ;  Next = end
+    ).
+law(next_item(X, Y), X-Y, [a-b, b-c, c-end]).
+law(( between(1,2,X), prolog_current_choice(C), between(1,3,Y),
+      prolog_current_choice(D), prolog_choice_attribute(D,parent,C),
+      prolog_choice_attribute(D,type,foreign), prolog_cut_to(C) ), X-Y, [1-1,2-1]).
+law(( prolog_current_choice(C), (X = a ; X = b), prolog_current_choice(D),
+      prolog_choice_attribute(D,type,jump), prolog_cut_to(C) ), X, [a]).
+law(( prolog_current_choice(C), call_cleanup(between(1,3,X),Flag=closed),
+      garbage_collect, var(Flag), prolog_cut_to(C) ), X-Flag, [1-closed]).
+law(( prolog_current_choice(C), catch((call_cleanup(between(1,3,X),throw(ball)),
+                                      prolog_cut_to(C)), ball, X = caught) ), X, [caught]).
+law(prolog_cut_to(_), x, raises(instantiation_error)).
+law(prolog_choice_attribute(no, type, _), x, raises(type_error(choice,no))).
+law(( prolog_current_choice(C), prolog_choice_attribute(C,other,_) ), x,
+    raises(domain_error(key,other))).
+
 :- initialization(( check_laws(continuations), halt )).

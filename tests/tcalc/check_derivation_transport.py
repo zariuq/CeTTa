@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from check_authored_judgments import compile_theory
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def main():
@@ -61,6 +61,9 @@ def main():
     assert unrelocated.returncode == 2 and "invalid derivation node" in unrelocated.stderr, unrelocated
 
     dependent_path, collection_path = map(lambda path: json.dumps(str(path)), (dependent, collection))
+    refuses_calls(binary, work / "proof-call.metta", f'''{opening}
+(= (route) (gslt:compile-transform-route {dependent_path} "ComputingLF" "RelocateProofs" LNil))''',
+                  '(gslt:transport-transform-proof (route) (parse $record) "")', original, '(parents 2 9)')
     driver = work / "transport-derivations.metta"
     driver.write_text(f'''{opening}
 (= (original) {original})

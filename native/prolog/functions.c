@@ -14,7 +14,9 @@
  * clause of its predicate. Whatever a run can't decide makes it decline: an
  * error, a number that is no machine word, a goal that is not compiled, a second
  * answer. Until then it has changed nothing, so the search runs the call itself, from
- * the beginning.
+ * the beginning of the current piece. A final recursive call can pass
+ * independently constructed results to the search, each with its own
+ * unobserved position where construction can continue.
  *
  * An input can have parts that a run hands on but can't look at: a variable without a
  * value, a number that is no machine word, a term that the program can assign. The
@@ -96,6 +98,7 @@ typedef struct {
     bool dead;      /* no way leads to this place */
     bool failed;    /* something is too large */
     bool returns;   /* a run comes back from a last call, which the search doesn't */
+    bool extends;   /* a self-call can fill positions of the result */
 } Lowering;
 
 /* What the place of a goal asks of it. */
@@ -211,9 +214,10 @@ static uint32_t constructor(Lowering *l, Term *t) {
 static bool compound(const Term *t) {
     return pl_tag(t) == FUNCTOR && pl_arity(t);
 }
-/* A run can neither look at a term that the program can assign nor make one. */
+/* Equations construct closed values. An unknown write target can use
+ * such a value after its constructor acquires locations. */
 static bool assignable(const Lowering *l, const Term *t) {
-    return pl_assigned(l->p, pl_name(t), pl_arity(t));
+    return pl_assigned_before(l->p, pl_assigned_by_now(l->p), pl_name(t), pl_arity(t), false);
 }
 
 static Known variables(Lowering *l, const Clause *c) {
@@ -631,7 +635,73 @@ static bool hands_on(Lowering *l, Known *w, Slot *const *outputs, uint32_t count
     }
     return k == count;
 }
-static void call(Lowering *l, Known *w, const Code *code, Label *no, Place at) {
+/* The open field occurs exactly once. All its siblings must already
+ * be values, so no other result can inspect or share this position. */
+static bool result_field(Lowering *l, Known *w, Slot *output, Term *result,
+                         uint32_t position, PpnCode *extend) {
+    if (!compound(result) || assignable(l, result) || pl_arity(result) >= MOST_PARTS)
+        return false;
+    uint32_t n = pl_arity(result), field = 0;
+    for (uint32_t k = 0; k < n; ++k) {
+        Term *part = raw_arg(result, k);
+        if (pl_tag(part) == VARIABLE && variable_slot(w, part) == output) {
+            if (field)
+                return false;
+            field = k + 1;
+        }
+    }
+    PpnView *v = &l->view;
+    if (!field || v->arg_len + n + 1 > MOST_CODE)
+        return false;
+    uint32_t base = (uint32_t)v->arg_len;
+    v->arg_len += n + 1;
+    v->args[base] = symbol(constructor(l, result));
+    v->args[base + field] = whole(0); /* unobservable until filled */
+    unsigned parts = MOST_PARTS;
+    for (uint32_t k = 1; k <= n; ++k)
+        if (k != field && !value_of(l, w, raw_arg(result, k - 1), &v->args[base + k], &parts))
+            return false;
+    *extend = (PpnCode){.kind = PPN_EXTEND, .dst = field, .position = (uint8_t)position,
+                        .first_arg = base, .argc = n + 1};
+    return true;
+}
+
+/* Callee outputs are distinct and in the order of the caller's results.
+ * Each either passes straight through or fills its own constructor. Build
+ * all known siblings before extending any of the private prefixes. */
+static bool extend_results(Lowering *l, Known *w, Slot *const *outputs, uint32_t count,
+                           Term *const *shapes) {
+    PpnView *v = &l->view;
+    size_t code = v->code_len, args = v->arg_len;
+    uint32_t registers = l->registers;
+    PpnCode pending[PPN_MAX_ARITY];
+    uint32_t made = 0, k = 0;
+    for (uint32_t i = 0; i < l->now->pred->arity; ++i) {
+        if (!(l->now->results & pl_column(i)))
+            continue;
+        Term *t = shapes && shapes[i] ? shapes[i] : raw_arg(l->clause->head, i);
+        if (k == count)
+            goto decline;
+        if (pl_tag(t) != VARIABLE || variable_slot(w, t) != outputs[k]) {
+            if (!result_field(l, w, outputs[k], t, k, &pending[made]))
+                goto decline;
+            ++made;
+        }
+        ++k;
+    }
+    if (k != count || !made)
+        goto decline;
+    for (uint32_t i = 0; i < made; ++i)
+        emit(l, pending[i]);
+    l->extends = true;
+    return true;
+decline:
+    v->arg_len = args;
+    v->code_len = code;
+    l->registers = registers;
+    return false;
+}
+static void call(Lowering *l, Known *w, const Code *code, Label *no, Place at, Term *const *shapes) {
     Pred *pred = procedure(l, code);
     if (!pred || (at.seen && !all_in_view(pred))) {
         decline(l);
@@ -668,9 +738,16 @@ static void call(Lowering *l, Known *w, const Code *code, Label *no, Place at) {
                    .argc = given};
     view->arg_len += given;
     if (at.tail && v.first == l->now->first && v.told == l->now->told &&
-        v.seen == l->now->seen && hands_on(l, w, outputs, count)) {
+        v.seen == l->now->seen &&
+        ((!shapes && hands_on(l, w, outputs, count)) ||
+         (!callee && l->now == l->versions && count && !l->undecided &&
+          extend_results(l, w, outputs, count, shapes)))) {
         ins.kind = PPN_TAIL_CALL;
         emit(l, ins);
+        return;
+    }
+    if (shapes) {
+        decline(l);
         return;
     }
     l->returns |= at.last;
@@ -853,12 +930,94 @@ static void goal(Lowering *l, Known *w, Code *code, Label *no, Place at) {
         if (code->supply.kind == PL_SUPPLY_TEST)
             type_test(l, w, code, no);
         else
-            call(l, w, code, no, at);
+            call(l, w, code, no, at, NULL);
         return;
     default: break;
     }
     decline(l);
 }
+/* In a body equation immediately before the final call the head's
+ * output can have the same shape as if written in the head itself.
+ * The output cannot be used again as an input or as the open field. */
+static Term *output_shape(Known *w, Slot *out, const Code *equation) {
+    if (equation->op != UNIFY || out->lost || out->known)
+        return NULL;
+    for (unsigned i = 0; i < 2; ++i) {
+        Term *a = raw_arg(equation->term, i), *b = raw_arg(equation->term, 1 - i);
+        if (pl_tag(a) == VARIABLE && variable_slot(w, a) == out && compound(b)) {
+            for (unsigned j = 0; j < pl_arity(b); ++j) {
+                Term *field = raw_arg(b, j);
+                if (pl_tag(field) == VARIABLE && !variable_slot(w, field)->known)
+                    return b;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Inspect the final group of equations, or lower it if SHAPES is
+ * supplied. Only a fresh result can be deferred. Ordinary equations,
+ * including aliases of two fresh variables, keep their original order. */
+static bool result_equations(Lowering *l, Known *w, Code *code, Term **shapes,
+                             bool *found, Label *no) {
+    while (code->op == BOTH) {
+        if (!result_equations(l, w, code->left, shapes, found, no))
+            return false;
+        code = code->right;
+    }
+    if (code->op != UNIFY)
+        return false;
+    for (uint32_t i = 0; i < l->now->pred->arity; ++i) {
+        if (!(l->now->results & pl_column(i)))
+            continue;
+        Term *dest = raw_arg(l->clause->head, i);
+        if (pl_tag(dest) != VARIABLE)
+            continue;
+        Slot *out = variable_slot(w, dest);
+        Term *shape = output_shape(w, out, code);
+        if (shape) {
+            *found = true;
+            if (shapes) {
+                shapes[i] = shape;
+                out->lost = true;
+            }
+            return true;
+        }
+    }
+    if (shapes)
+        goal(l, w, code, no, (Place){0});
+    return true;
+}
+
+static bool result_tail(Lowering *l, Known *w, Code *first, Code *rest, Label *no, Place at) {
+    bool found = false;
+    if (first->op == EITHER && first->left->op == IF && rest->op == CALL &&
+        pl_names_procedure(rest) &&
+        result_equations(l, w, first->left->right, NULL, &found, no) &&
+        result_equations(l, w, first->right, NULL, &found, no) && found) {
+        /* The two branches can extend different positions. Only the
+         * final call is duplicated, never the condition. */
+        Code yes = {.op = BOTH, .left = first->left->right, .right = rest};
+        Code other = {.op = BOTH, .left = first->right, .right = rest};
+        either(l, w, first->left->left, &yes, &other, no, at);
+        return true;
+    }
+    if (!result_equations(l, w, first, NULL, &found, no) || !found)
+        return false;
+    Code *tail = rest;
+    while (tail->op == BOTH && tail->left->op == UNIFY)
+        tail = tail->right;
+    if (tail->op != CALL || !pl_names_procedure(tail))
+        return false;
+    Term *shapes[PPN_MAX_ARITY] = {0};
+    result_equations(l, w, first, shapes, &found, no);
+    for (; rest != tail && !l->dead && !l->failed; rest = rest->right)
+        result_equations(l, w, rest->left, shapes, &found, no);
+    if (!l->dead && !l->failed)
+        call(l, w, tail, no, at, shapes);
+    return true;
+}
+
 /* A conjunction. Its last goal has the PLACE of the whole. */
 static void goals(Lowering *l, Known *w, Code *code, Label *no, Place at) {
     while (!l->dead && !l->failed) {
@@ -869,6 +1028,9 @@ static void goals(Lowering *l, Known *w, Code *code, Label *no, Place at) {
                 answer(l, w);
             return;
         }
+        if (at.tail && !l->undecided && l->now == l->versions && l->now->results &&
+            result_tail(l, w, code->left, rest, no, at))
+            return;
         const Code *next = rest->op == BOTH ? rest->left : rest;
         goal(l, w, code->left, no,
              (Place){.first = next->op == CUT, .inner = at.inner, .branch = at.branch,
@@ -1194,6 +1356,19 @@ static bool can_afford(const Pl *p) {
     return ADVANCE + STEP / SHARE * (int64_t)p->run.steps >= p->run.lent || eager();
 }
 
+/* Saturation lets a pending result check the threshold and then enter
+ * the ordinary compiler without charging the same call twice. */
+static bool warm(Pl *p, Pred *pred) {
+    uint32_t threshold = (uint32_t)WARM_CALLS << pred->changes;
+    if (pred->warmth < threshold)
+        ++pred->warmth;
+    return (pred->warmth >= threshold || eager()) && can_afford(p);
+}
+bool pl_result_call_due(Pl *p, Pred *pred) {
+    return pred->warmth && !pred->functions && !p->run.counted && p->budget < 0 &&
+           ppn_auto_mode() != PPN_AUTO_OFF && warm(p, pred);
+}
+
 /* A compiled call. Without an IMAGE it is none. Either holds as long as the names of its
  * goals mean the same predicates, and these have the same clauses. */
 typedef struct {
@@ -1205,7 +1380,7 @@ struct PlFunction {
     PpnImage *image;
     uint32_t results, inputs;
     uint32_t wide; /* these inputs are not always integers */
-    bool seen, copies, returns;
+    bool seen, copies, returns, extends;
     int64_t saved; /* so many turns has it made in runs that worked out, less those of others */
     uint64_t definitions;
     size_t assigned; /* so many constructors could be assigned then */
@@ -1261,9 +1436,6 @@ typedef struct {
 static Atom *lent(const PpnHeap *heap, uint64_t word) {
     return (Atom *)(uintptr_t)(ppn_heap_lent(heap, word) << 1);
 }
-static bool can_assign(Pl *p, SymbolId name, uint64_t length) {
-    return pl_assigned(p, pl_symbol_spelling(p, name), (unsigned)length - 1);
-}
 static bool word_of(Loans *l, PpnHeap *heap, Atom *a, uint64_t *word) {
     if (a->kind == ATOM_VAR)
         a = (Atom *)pl_scan_resolve(l->p, a);
@@ -1277,12 +1449,13 @@ static bool word_of(Loans *l, PpnHeap *heap, Atom *a, uint64_t *word) {
     }
     return true;
 }
-/* A run can't look at a variable without a value, at a number that is no machine word, or
- * at a term that the program can assign, now or later. */
+/* Never lend the contents of a writable location. */
 static bool can_open(Pl *p, const Atom *a) {
     return a->kind == ATOM_EXPR && a->expr.len > 1 && !atom_is_rational_value(a) &&
            a->expr.elems[0]->kind == ATOM_SYMBOL &&
-           !can_assign(p, a->expr.elems[0]->sym_id, a->expr.len);
+           !pl_assigned_before(p, pl_assigned_by_now(p),
+                               pl_symbol_spelling(p, a->expr.elems[0]->sym_id),
+                               a->expr.len - 1, atom_has_vars(a));
 }
 /* The term A as an expression, and MORE of the terms that are the last part of one before. */
 static bool open_term(Loans *l, PpnHeap *heap, const Atom *a, Walk *walk, uint64_t more,
@@ -1368,8 +1541,12 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     v->root_end = (uint32_t)v->code_len;
     v->root_arguments = v->root_registers = inputs;
     v->open = open_loan;
+    /* A mutable argument can own a fresh variable. Deliver a closed
+     * result together so that no private tail variable escapes. */
+    v->piece_bytes = pl_assigns(p) ? 0 : MOST_BUILT / 8;
     v->most_bytes = p->stack_limit < PL_STACK_LIMIT ? p->stack_limit : PL_STACK_LIMIT;
     lower(&l);
+    v->piece_results = l.extends ? (uint32_t)__builtin_popcount(results) : 0;
     char why[256] = "too large";
     bool useful = !l.failed && answers(&l) && (!seen || all_in_view(pred));
     PpnImage *image = useful ? ppn_compile(v, why, sizeof(why)) : NULL;
@@ -1386,7 +1563,7 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     }
     *f = (struct PlFunction){.next = pred->functions, .later = p->compiled_calls, .image = image,
                              .results = results, .inputs = inputs, .wide = wide, .seen = seen,
-                             .copies = copies(p, pred, results), .returns = l.returns,
+                             .copies = copies(p, pred, results), .returns = l.returns, .extends = l.extends,
                              .definitions = p->definitions, .assigned = pl_assigned_by_now(p),
                              .count = count};
     f->reads[0] = (Read){{NULL, pred, false}, pred->revision};
@@ -1404,7 +1581,7 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
 static Atom *decode(Loans *l, PpnHeap *heap, uint64_t word) {
     typedef struct {
         uint64_t *record;
-        Atom **parts;
+        Atom *draft;
         uint32_t next, length;
     } Open;
     static const uint64_t DONE = UINT64_C(1) << 63;
@@ -1430,20 +1607,25 @@ static Atom *decode(Loans *l, PpnHeap *heap, uint64_t word) {
             if (depth == depth_room)
                 open = pl_spill(open, few, &depth_room, sizeof(*open));
             uint32_t length = (uint32_t)*record;
-            Atom **parts = pl_raw(pool, length * sizeof(*parts));
-            parts[0] = atom_symbol_canonical(ppn_word_symbol(record[1]));
-            open[depth++] = (Open){record, parts, 1, length};
+            Atom *head = atom_symbol_canonical(ppn_word_symbol(record[1]));
+            Atom *draft = head ? atom_expr_builder_begin(pool, length) : NULL;
+            if (!draft)
+                break;
+            draft->expr.elems[0] = head;
+            open[depth++] = (Open){record, draft, 1, length};
             word = record[2];
             continue;
         }
         while (a && depth) {
             Open *top = &open[depth - 1];
-            top->parts[top->next++] = a;
+            top->draft->expr.elems[top->next++] = a;
             if (top->next < top->length) {
                 word = top->record[top->next + 1u];
                 break;
             }
-            a = atom_expr(pool, top->parts, top->length);
+            a = atom_expr_builder_finish(pool, top->draft);
+            if (!a)
+                break;
             *top->record = (uint64_t)(uintptr_t)a | DONE;
             --depth;
         }
@@ -1456,7 +1638,31 @@ static Atom *decode(Loans *l, PpnHeap *heap, uint64_t word) {
 }
 
 static bool interrupted(void *loans) {
-    return pl_waiting_signals(((Loans *)loans)->p) != 0;
+    return pl_waiting_event(((Loans *)loans)->p);
+}
+
+/* A finished piece may still have open fields filled by the next
+ * piece. Follow singleton supports, charging at most
+ * the work of this run. A larger support, cycle or scoped skeleton can
+ * always be left to the ordinary call. */
+static bool independent(Scan *s, const Atom *input, Atom *const *open, uint32_t outputs,
+                        uint64_t *work) {
+    while (atom_has_vars(input)) {
+        VarId id = atom_single_variable_id(input);
+        if (!*work || var_id_is_none(id))
+            return false;
+        for (uint32_t j = 0; j < outputs; ++j)
+            if (var_id_eq(id, open[j]->var_id))
+                return false;
+        --*work;
+        BindingValue next = bindings_lookup_value_id(&s->search.bindings.current, id);
+        if (binding_value_is_contextual(next))
+            return false;
+        if (!next.skeleton)
+            break;
+        input = next.skeleton;
+    }
+    return true;
 }
 /* The search runs the call, and so many of the next ones without a question. */
 static int refused(Pred *pred) {
@@ -1474,9 +1680,9 @@ bool pl_alternatives_show(const Pl *p) {
         m = m->cleanup.outer;
     return p->run.determined || (m ? m->op != SCOPE_FAIL : p->prompts);
 }
-/* Calls PRED with ARGS as a function: 1 if it has succeeded, 0 if it fails, and -1 if
- * the search has to run the call. */
-int pl_run_function(Pl *p, Pred *pred, Atom *const *args) {
+/* A finished call returns 1 for success or 0 for failure. On -1 the
+ * search runs the remaining self-call, or the original if nothing was built. */
+int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     uint32_t arity = pred->arity, results = 0, inputs = 0, outputs = 0;
     if (pred->pause) {
         --pred->pause;
@@ -1498,10 +1704,12 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args) {
         } else
             given[inputs++] = a;
     }
-    /* With the occurs check no output can get a value in which it occurs itself. */
-    for (uint32_t i = 0; p->cycles != CETTA_CYCLE_CLOSE && outputs && i < inputs; ++i)
-        if (atom_has_vars(given[i]))
-            return refused(pred);
+    /* A possible write to an unknown shape requires a closed result
+     * throughout. An input containing an output can also form a cycle. */
+    if (outputs && (p->cycles != CETTA_CYCLE_CLOSE || p->assigned.open_from))
+        for (uint32_t i = 0; i < inputs; ++i)
+            if (atom_has_vars(given[i]))
+                return refused(pred);
     bool seen = pl_alternatives_show(p);
     if (seen && pl_can_wake(p, args, arity)) /* the search looks at no test then */
         return refused(pred);
@@ -1533,8 +1741,7 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args) {
             forget(p, f);
             pred->changes += pred->changes < MOST_CHANGES;
         }
-        bool warm = ++pred->warmth >= (uint32_t)WARM_CALLS << pred->changes || eager();
-        if (!warm || !can_afford(p))
+        if (!warm(p, pred))
             return -1;
         pred->warmth = 0;
         f = compiled(p, pred, results, seen, given, inputs, wide);
@@ -1566,6 +1773,43 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args) {
     }
     PpnRunResult how = ok ? ppn_run(f->image, words, inputs, interrupted, &loans, &word, &type)
                           : PPN_RUN_DECLINED;
+    /* Check freedom beside the inputs before publishing anything, even
+     * when the entire result fits in one piece. The run is still private. */
+    if (f->extends && (how == PPN_RUN_PIECE || how == PPN_RUN_ANSWER || how == PPN_RUN_EMPTY)) {
+        uint64_t work = ppn_turns(f->image);
+        for (uint32_t i = 0; i < inputs; ++i)
+            if (!independent(p->run.scan, given[i], open, outputs, &work)) {
+                how = PPN_RUN_DECLINED;
+                break;
+            }
+    }
+    Atom **more = NULL;
+    uint64_t prefixes[PPN_MAX_ARITY];
+    if (how == PPN_RUN_PIECE) {
+        how = PPN_RUN_DECLINED;
+        if (outputs && !pl_assigns(p) && !pl_waits(p)) {
+            Arena *pool = &p->run.scan->terms;
+            Atom *holes[PPN_MAX_ARITY];
+            PlMade made = {0};
+            for (uint32_t j = 0; j < outputs; ++j) {
+                holes[j] = pl_new_variable(p, pool, &made);
+                if (!ppn_heap_loan(heap, (uint64_t)(uintptr_t)holes[j] >> 1u, &prefixes[j]))
+                    pl_exhausted();
+            }
+            const uint64_t *next = ppn_finish_piece(f->image, prefixes, outputs);
+            if (next) {
+                more = pl_raw(pool, arity * sizeof(*more));
+                how = PPN_RUN_ANSWER;
+                for (uint32_t i = 0, j = 0, k = 0; i < arity; ++i) {
+                    more[i] = results & pl_column(i) ? holes[j++] : decode(&loans, heap, next[k++]);
+                    if (!more[i]) {
+                        how = PPN_RUN_DECLINED;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     Atom *values[PPN_MAX_ARITY];
     if (how == PPN_RUN_ANSWER && outputs) {
         const uint64_t *elements = &word;
@@ -1573,7 +1817,9 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args) {
         if (type == PPN_TYPE_INT)
             values[0] = pl_integer_atom(p, (int64_t)word);
         else {
-            if (outputs > 1 && (!ppn_heap_read(heap, word, &length, &elements) || length != outputs))
+            if (more)
+                elements = prefixes;
+            else if (outputs > 1 && (!ppn_heap_read(heap, word, &length, &elements) || length != outputs))
                 how = PPN_RUN_DECLINED;
             for (uint32_t i = 0; how == PPN_RUN_ANSWER && i < outputs; ++i)
                 if (type != PPN_TYPE_TERM || !(values[i] = decode(&loans, heap, elements[i])))
@@ -1601,5 +1847,9 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args) {
     for (uint32_t i = 0; i < outputs; ++i)
         if (!meet(p, open[i], values[i]))
             return 0;
+    if (more) {
+        *remaining = more;
+        return -1;
+    }
     return 1;
 }

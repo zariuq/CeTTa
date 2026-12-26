@@ -25,3 +25,22 @@
 !(msort (collapse (outcome (catch (let $x (hyperpose ((Error a b) 2)) (after $x))))))
 !(msort (collapse (hyperpose ((case 1 ((1 (Error a b)))) 2))))
 !(collapse (hyperpose ((outcome (catch (boom 1))) (outcome (catch (seen 1))))))
+
+; A collection has a copy of each answer: two answers have no variable in
+; common, though the branches are one value or name one variable of the caller.
+; Inside one answer a variable stays one, and an answer that nothing collects
+; keeps the caller's variables.
+(= (stored) (quote (k $own)))
+(= (two $x) (superpose ((k $x) (k $x))))
+(= (apart $answers) (let ($a $b) $answers (let $a (k 1) (let $b (k 2) ($a $b)))))
+!(apart (collapse (hyperpose ((k $x) (k $x)))))
+!(apart (collapse (hyperpose ((two $x)))))
+!(apart (collapse (hyperpose ((hyperpose ((k $x) (k $x)))))))
+!(let $v (stored) (apart (collapse (hyperpose ($v $v)))))
+!(hyperpose ((let $v (stored) (apart (collapse (hyperpose ($v $v)))))))
+!(let $v (stored) (apart (transaction (collapse (hyperpose ($v $v))))))
+!(let $v (stored) (apart (collapse (hyperpose ((progn (fs:exists "nothing") $v) $v)))))
+!(let ($a) (collapse (hyperpose ((k $x)))) (let $x 1 (let $a (k 2) ($x $a))))
+!(let (($a $b)) (collapse (hyperpose ((let $y $x ($x $y))))) (let $a 1 ($a $b)))
+!(let $a (hyperpose ((k $x))) (let $x 1 $a))
+!(let $a (once (hyperpose ((k $x)))) (let $x 1 $a))

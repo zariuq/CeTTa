@@ -25,6 +25,13 @@
           ($facts ((Constant $x () $a))) ((true) (kernel:declare $facts)))
      (kernel:declare $facts)))
 !(refused "the name is no longer fresh" (collapse (same-name)))
+; Freshness of each individual name is insufficient for a mutual block.
+(= (batch)
+   (let* (($x (kernel:name ("Duplicate"))) ($a (kernel:node (Sort Zero)))
+          ($u (kernel:node (Sort (Succ Zero)))))
+     (kernel:declare ((Constant $x () $a) (Constant $x () $u)))))
+!(refused "a block cannot publish two entries at one name" (collapse (batch)))
+!(holds "a failed block installs neither entry" (collapse (kernel:do Fresh (kernel:name ("Duplicate")))))
 !(answers "numbering starts at the offset and visits every item"
   (collapse (kernel:numbered 1 (A B C))) ((Pair 1 A) (Pair 2 B) (Pair 3 C)))
 ; Universe instantiation preserves the two different connectives.

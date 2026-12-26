@@ -593,6 +593,11 @@ bool cetta_syntax_module_call(CettaLibraryContext *context, struct Space *space,
         value = eval_current_language_id() == CETTA_LANGUAGE_PETTA
             ? petta_semantics_boolean_value(arena, intrinsic) : atom_bool(arena, intrinsic);
     }
+    else if (!strcmp(name, "syntax:inert?")) {
+        bool inert = eval_value_is_inert(space, arguments[0]);
+        value = eval_current_language_id() == CETTA_LANGUAGE_PETTA
+            ? petta_semantics_boolean_value(arena, inert) : atom_bool(arena, inert);
+    }
     else return false;
     *out = eval_native_interrupted() ? cetta_call_interrupted() : cetta_call_completed_value(value);
     return true;

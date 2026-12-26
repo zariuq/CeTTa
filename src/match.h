@@ -1464,5 +1464,9 @@ bool match_types_builder(Atom *actual, Atom *expected, BindingsBuilder *bb,
 /* SpaceType and concrete (Space discipline) value types form one runtime
  * space class; negative-decision paths must not refute across it. */
 bool type_match_uses_space_class_bridge(Atom *actual, Atom *expected);
+/* The same of what type variables stand for under `bindings`, in a profile
+ * that types a space by its discipline. */
+bool type_match_shares_space_class(Atom *actual, Atom *expected,
+                                   const Bindings *bindings);
 
 #endif /* CETTA_MATCH_H */

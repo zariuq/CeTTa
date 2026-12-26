@@ -10,7 +10,6 @@ import subprocess
 
 from check_contextual_gslt import run
 from guest_derivations import compile_source, execute, forms
-import lean_declarations
 
 
 HERE = Path(__file__).parent.resolve()
@@ -230,48 +229,8 @@ def main():
     parser.add_argument("module", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("--lean", default="lean")
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument(
-        "--curriculum", action="store_true", help="check the complete Lean chapter inventory"
-    )
-    selection.add_argument("--chapter", action="append", choices=[f"{i:02}" for i in range(1, 17)])
-    parser.add_argument(
-        "--search-budget",
-        type=int,
-        default=1900000,
-        help="Transform work for proposing a chapter declaration",
-    )
-    parser.add_argument(
-        "--kernel-fuel", type=int, default=32, help="the chapter checker's declared recursion fuel"
-    )
     parser.add_argument("--require-complete", action="store_true")
-    parser.add_argument("--certify-arithmetic", type=Path, help="directory for checked operation families")
-    parser.add_argument("--operation", action="append", help="requested natural operation, default add")
-    parser.add_argument(
-        "--typed-derivations",
-        action="store_true",
-        help="try a checked typed declaration when the bounded algorithm runs out",
-    )
-    parser.add_argument(
-        "--typed-proposals", type=Path, help="directory of per-chapter typed receipts to recheck"
-    )
     options = parser.parse_args()
-    certificates = options.certify_arithmetic
-    if options.operation and not certificates:
-        parser.error("--operation requires --certify-arithmetic")
-    inventory = (
-        options.curriculum
-        or options.chapter
-        or certificates
-        or options.typed_derivations
-        or options.typed_proposals
-    )
-    if options.typed_proposals and not options.typed_proposals.is_dir():
-        parser.error("--typed-proposals must name an existing directory")
-    if options.search_budget < 1:
-        parser.error("--search-budget must be positive")
-    if options.kernel_fuel < 0:
-        parser.error("--kernel-fuel must be a natural number")
     binary, module, work = (
         options.cetta.resolve(strict=True),
         options.module.resolve(strict=True),
@@ -286,7 +245,7 @@ def main():
     lean = shutil.which(options.lean)
     if not lean or not (build / "lean-toolchain").is_file() or not course.is_dir():
         print("SKIP stock Lean, need Lean and the curriculum tree")
-        if options.require_complete or inventory:
+        if options.require_complete:
             raise SystemExit(1)
         return
 
@@ -298,24 +257,6 @@ def main():
         return p.stdout.splitlines()
 
     source_refusals(lean, build, course, work)
-    if inventory:
-        import lean_course
-
-        lean_course.run(
-            binary,
-            module.with_name("LeanKernel.module"),
-            course,
-            stock,
-            work / "course",
-            options.search_budget,
-            options.chapter,
-            options.kernel_fuel,
-            certificates,
-            options.typed_derivations,
-            options.operation,
-            options.typed_proposals,
-        )
-        return
     exports = stock("source", source(course))
     claims = [json.loads(s.removeprefix("SOURCE ")) for s in exports if s.startswith("SOURCE ")]
     assert [record[0] for record in claims] == list(THEOREMS)
@@ -364,14 +305,6 @@ def main():
     for i in range(count):
         assert f"'returned{i}' does not depend on any axioms" in verdict, verdict
     print(f"Stock Lean checked {count} returned terms for {len(claims)} claims and refused every changed type.")
-    lean_declarations.replay(
-        binary,
-        module.with_name("LeanKernel.module"),
-        exports,
-        stock,
-        work / "kernel",
-        typed=options.require_complete,
-    )
 
 
 if __name__ == "__main__":

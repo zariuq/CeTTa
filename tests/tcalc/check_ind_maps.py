@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 from check_family_observers import run as check_family_observers
 
 
@@ -213,6 +213,10 @@ def driver(binary, work, extra=""):
         assert lines[0] == "true" and len(lines) == len(commands) + 1, (label, lines[:7])
         return lines[1:]
 
+    def submit(label, request, record, part):
+        refuses_calls(binary, work / f"{label}-call.metta", prelude + extra, request, record, part)
+
+    evaluate.submit = submit
     return evaluate
 
 
@@ -292,6 +296,10 @@ def test_cones(evaluate):
 
     [located] = evaluate("discovery", "(gslt:search-transform-cone (ind-test:shape) LNil (rounds 1 1 3000))")
     assert located.startswith("(found (cone ") and "(routes (word 0))" in located, located
+    [diagram] = evaluate("diagram", "(ind-test:loop (word 0))")
+    evaluate.submit("diagram", "(gslt:check-transform-cone (parse $record) LNil 6000)", diagram, "(word 0)")
+    evaluate.submit("cone", "(gslt:check-transform-cone (ind-test:shape) $record LNil 5000)",
+                    located, "(word 0)")
     valid, removed = evaluate(
         "discovery-read",
         f"(gslt:check-transform-cone (ind-test:shape) {located} LNil 5000)",
@@ -372,6 +380,10 @@ def test_cones(evaluate):
     [proof] = evaluate("typed", "(gslt:derive-transform-image (ind-test:typed) (ind-test:question) LNil (rounds 0 0 15000))")
     assert proof.startswith("(found ") and '("Bind" (lam ("Step" ("Step" ("Nil")))))' in proof, proof
     assert re.search(r"\(parents (\d+) \1\)", proof), proof
+    evaluate.submit("image", "(gslt:check-transform-image (ind-test:paths) (ind-test:begin) (ind-test:ready) "
+                    "$record LNil 7000)", path, '("Start" ^0)')
+    evaluate.submit("typed", "(gslt:check-transform-image-derivation (ind-test:typed) (ind-test:question) "
+                    "$record LNil 20000)", proof, '("Nil")')
     [read] = evaluate("typed-read", f"(gslt:check-transform-image-derivation (ind-test:typed) (ind-test:question) {proof} LNil 20000)")
     assert read.startswith("(Ok (copyScoped "), read
     print("Filtered syntax actions, a finite fragment, an idempotent identification and mapped proofs replayed.")
@@ -400,6 +412,11 @@ def test_transport(evaluate):
     assert '(parents 4 4)' in copied and copied.count('(inference ') == 5, copied
     assert '("Bind" (lam ("Step" ("Step" ("Nil")))))' in copied, copied
     assert '(witness))' in collapsed and '(rewrite ' not in collapsed, collapsed
+
+    evaluate.submit("carried-path", "(gslt:transport-transform-image (ind-test:paths) $record LNil 10000)",
+                    path, '("Start" ^0)')
+    evaluate.submit("carried-proof", f"(gslt:transport-transform-at (ind-test:identify-path) {between} $record LNil 10000)",
+                    local, '("Start" ^0)')
 
     # A derivable target cannot rescue a malformed proof sent to the map.
     wrong = typed.replace("(parents 2 2)", "(parents 1 1)")
@@ -445,6 +462,8 @@ def test_transport(evaluate):
           for i in [0, 1]),
     )
     assert early == "(not-yet 1)" and later.startswith("(found (probe-at 1 8000)"), (early, later)
+    evaluate.submit("family", f"(gslt:check-transform-family ind-test:pieces {between} $record LNil 10000)",
+                    later, '("Start" ^0)')
     valid, removed = evaluate(
         "family-read",
         f"(gslt:check-transform-family ind-test:pieces {between} {later} LNil 10000)",
@@ -455,6 +474,8 @@ def test_transport(evaluate):
     # Both maps offered at rank 1 are in the listing. Retain the one
     # actually used, including the empty image of a proper source step.
     identity = '(ind-test:one (ind-test:d "Right"))'
+    evaluate.submit("carried-family", f"(gslt:transport-transform-family ind-test:pieces {between} $record {identity} "
+                    "LNil 22000)", later, '("Start" ^0)')
     moved = transport_family(evaluate, "nonzero", "ind-test:pieces", between, later, identity)
     assert "(probe-at 1 " in moved and "(instance 1 0 (then-map " in moved and "(witness)" in moved, moved
     [absent] = evaluate("nonzero-unlisted",
@@ -485,6 +506,9 @@ def test_family_transport(evaluate):
     [proof] = evaluate("caller-source",
         f"(gslt:search-transform-family {source} {question} LNil (rounds 0 0 16000))")
     assert proof.startswith("(found ") and re.search(r"\(parents (\d+) \1\)", proof), proof
+    [listing] = evaluate("caller-listing", source)
+    evaluate.submit("listing", f"(gslt:check-transform-family (parse $record) {question} {proof} LNil 24000)",
+                    listing, '"UnderBinder"')
     moved = transport_family(evaluate, "caller-image", source, question, proof, "(ind-test:typed)")
     assert '(binding @0 "Nat")' in moved and '("Bind" (lam ("Step" ("Step" @0))))' in moved, moved
     assert moved.count("(assumption ") == 1 and re.search(r"\(parents (\d+) \1\)", moved), moved

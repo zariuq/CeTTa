@@ -1,0 +1,8 @@
+; The names in the table of a proof are read like every other text, so an escape stands for the character it names.
+(step one)
+(result-sort "T" "Sort")
+(result-sort "A" "T")
+(result-sort "B" "T")
+(rewrite "r" (at "T" ("A") ~> ("B")))
+(check-proof (shared (terms "T" "\x41" "\u0042" "\u{72}" (app "at") (app "@tuple" 5) (app "@tuple" 2) (app "@tuple" 3)
+  (app "rewrite" 4 6 8) (app "witness" 9) (app "~>") (app "prove" 1 7 11 8 10)) 12))

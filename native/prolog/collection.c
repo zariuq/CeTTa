@@ -25,7 +25,7 @@ static const char *const folds[] = {[COUNT] = "count",       [SUM] = "sum",
 struct PlCollector {
     Collector *parent, *next;
     Arena saved;
-    size_t depth;
+    size_t depth, charged;
     CettaAnswerStorage *answers;
     union {
         /* The result, for findall/4 what follows the answers in it, and
@@ -68,6 +68,7 @@ static Collector *open_collection(Pl *p) {
     c->retry = NULL;
     c->fact = NULL;
     c->depth = p->run.depth + 1;
+    c->charged = 0;
     c->records = c->representatives = c->waiting = (Vector){0};
     c->lists = NULL;
     c->fold = NO_FOLD;
@@ -89,12 +90,17 @@ static void close_answers(Collector *c) {
     }
 }
 void pl_prune(Pl *p, size_t depth) {
+    /* A cancellation can cross a suspended depth observation without
+     * running either its success continuation or its last alternative. */
+    while (p->run.nesting.observer > depth)
+        p->run.nesting = p->run.choices[p->run.nesting.observer - 1].mark.nesting;
     if (p->run.work_depth > depth)
         pl_work_end(p);
     if (p->run.producer)
         pl_tables_prune(p, depth);
     while (p->run.collecting && p->run.collecting->depth > depth) {
         Collector *c = p->run.collecting;
+        p->run.captured -= c->charged;
         close_answers(c);
         if (p->error == p->memory_error)
             arena_reset_for_reuse(&c->saved, 0, false);
@@ -360,7 +366,7 @@ static Atom *free_key(Pl *p, Atom *generator, Atom *hidden) {
     return key;
 }
 
-static void capture(Pl *p, Collector *c, Atom *pattern);
+static bool capture(Pl *p, Collector *c, Atom *pattern);
 static bool fold(Pl *p, Collector *c, Atom *x);
 /* What the collector's FACT gives for X, which is a variable of the call or closed. */
 static Atom *in_fact(const Collector *c, Atom *x) {
@@ -425,9 +431,12 @@ static bool each_fact(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
             arena_reset(&p->scratch, before);
         }
         bool fits = fact != NULL;
-        for (unsigned i = 0; fits && i < n; ++i)
+        for (unsigned i = 0; fits && i < n; ++i) {
             fits = !(closed & pl_column(i)) || pl_identical(p, args[i], fact->expr.elems[i + 1]);
-        if (!fact || (!(++seen & 1023) && pl_waiting_signals(p))) {
+            if (!fits)
+                pl_refuted_column(pred, &facts, i);
+        }
+        if (!fact || (!(++seen & 1023) && pl_waiting_event(p))) {
             c->records.len = 0;
             c->some = c->whole = c->fold == COUNT || c->fold == SUM;
             c->number = 0;
@@ -436,9 +445,10 @@ static bool each_fact(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
         if (!fits)
             continue;
         c->fact = fact;
-        if (!c->fold)
-            capture(p, c, pattern);
-        else {
+        if (!c->fold) {
+            if (!capture(p, c, pattern))
+                break;
+        } else {
             Atom *x = in_fact(c, pattern);
             c->fact = NULL;
             if (!fold(p, c, x))
@@ -681,7 +691,7 @@ static Atom *without_goals(Pl *p, Collector *c, Atom *value) {
     return keyed ? atom_expr3(pool, keyed->expr.elems[0], keyed->expr.elems[1], w->record)
                  : w->record;
 }
-static void capture(Pl *p, Collector *c, Atom *pattern) {
+static bool capture(Pl *p, Collector *c, Atom *pattern) {
     cetta_answer_storage_prepare(c->answers);
     Atom *value;
     if (c->fact) {
@@ -699,6 +709,18 @@ static void capture(Pl *p, Collector *c, Atom *pattern) {
     if (!value)
         pl_exhausted();
     append(c, &c->records, value);
+    /* A generator can keep answering without another call or GC safe
+     * point. Every active record is live. Replace this collection's
+     * charge even when a nested collection is waiting for its next group. */
+    if (p->stack_limit != SIZE_MAX) {
+        size_t used = cetta_gc_budget_add(c->saved.live_bytes, c->answers->arena.live_bytes);
+        size_t others = p->run.captured - c->charged;
+        if (used > p->stack_limit || others > p->stack_limit - used)
+            return pl_stack_exhausted(p);
+        p->run.captured = others + used;
+        c->charged = used;
+    }
+    return true;
 }
 static Atom *total(Pl *p, const Collector *c) {
     return c->whole ? pl_integer_atom(p, c->number) : c->total;
@@ -738,8 +760,7 @@ static bool fold(Pl *p, Collector *c, Atom *x) {
         if (!(c->answers = cetta_answer_storage_new(&p->run.scan->answers)))
             pl_exhausted();
         c->records.len = c->waiting.len = 0;
-        capture(p, c, pl_term(p, "-", value, pair->expr.elems[2]));
-        return true;
+        return capture(p, c, pl_term(p, "-", value, pair->expr.elems[2]));
     }
     x = pl_scan_resolve(p, x);
     int64_t sum;
@@ -899,7 +920,7 @@ bool pl_collection(Pl *p, Goal *g) {
                 return true;
             }
         } else
-            capture(p, c, g->capture);
+            ok = capture(p, c, g->capture);
         p->run.todo = c->retry;
         c->retry = NULL;
         return ok && p->run.todo != NULL;

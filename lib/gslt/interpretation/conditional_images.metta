@@ -19,7 +19,7 @@
    (let* (((Pair $args $values) (gslt:rigid-formals $rule $env $rest))
           ($scope (gslt:get-or (gslt:premise-dependencies $rule $name) LNil))
           ($domain (gslt:edit-type $env 0 (gslt:spine-type $scope $type))))
-     (Pair (LCons (token (gslt:transform-metavariable $name $rule)) $args)
+     (Pair (LCons (token (gslt:transform-metavariable $name)) $args)
            (LCons (gslt:free-object $domain $name) $values))))
 
 (= (gslt:guarded-open-rule (Instance $sort $from $to $goals $schema))
@@ -292,6 +292,9 @@
               ((each-at (gslt:discharge-members $given $sorts $claim))
                (each-proof
                 (gslt:tagged each-proof (gslt:discharge-premises $given $sorts
+                  (gslt:tuple-list (cdr-atom $claim)))))
+               (premises
+                (gslt:tagged premises (gslt:discharge-premises $given $sorts
                   (gslt:tuple-list (cdr-atom $claim)))))
                ($_4 (let $proof (gslt:inside-premise $given $sorts $sorts declared $claim)
                      (if (gslt:member $head (LCons step (LCons prove (LCons compatible (LCons scope (LCons fact LNil))))))

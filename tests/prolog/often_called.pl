@@ -501,4 +501,88 @@ law(often(yes, ( output_within(f(Z), Z), Z = g(Y), Y == Z ), L), L, [[yes]]).
 law(( other_module:assertz(( fib(N, F) :- F = other(N) )), often(A, other_module:fib(12, A), L),
      often(B, fib(12, B), M) ), L-M, [[other(12)]-[144]]).
 
+% Result construction can leave any one field to the last call.
+chain(0, stop) :- !.
+chain(N, node(N, T, tag(N))) :- M is N-1, chain(M, T).
+check_chain(0, stop) :- !.
+check_chain(N, node(N, T, tag(N))) :- M is N-1, check_chain(M, T).
+law((chain(10000, T), check_chain(10000, T)), ok, [ok]).
+
+emit_down(0, []) :- !.
+emit_down(N, [N|T]) :- M is N-1, emit_down(M, T).
+even_values([], []).
+even_values([X|Xs], S) :-
+    ( X mod 2 =:= 0 -> S = [X|Ys] ; S = Ys ), even_values(Xs, Ys).
+law(( emit_down(12001, L), even_values(L, E), length(E, N), E = [A,B|_], last(E, Z),
+      sum_list(E, Sum) ), [N,A,B,Z,Sum], [[6000,12000,11998,2,36006000]]).
+
+% A prefix handed back to the search has the original tail's choices.
+paths_down(0, [a]).
+paths_down(0, [b]).
+paths_down(N, [N|T]) :- N > 0, M is N-1, paths_down(M, T).
+law((call_cleanup(paths_down(6000, L), Done = closed), last(L, X),
+     (var(Done) -> Status = open ; Status = Done)), X-Status, [a-open,b-open]).
+law((once(paths_down(6000, L)), last(L, X)), X, [a]).
+law(( (emit_down(6000, L), fail ; true), var(L) ), ok, [ok]).
+law(( freeze(L, (L = [_|T], var(T))), emit_down(6000, L), last(L, X) ), X, [1]).
+break_down(0, _) :- throw(bottom).
+break_down(N, [N|T]) :- N > 0, M is N-1, break_down(M, T).
+law(( catch(break_down(6000, L), bottom, var(L)), var(L) ), ok, [ok]).
+
+% A shared result field cannot be filled as if it occurred just once.
+shared_tail(0, leaf) :- !.
+shared_tail(N, fork(T,T)) :- M is N-1, shared_tail(M, T).
+law(( shared_tail(12, fork(A,B)), same_term(A,B) ), ok, [ok]).
+
+% A turn can extend either result, both or neither. An unchanged output
+% and the open fields of the other must remain independent on retry.
+parities([], [], []).
+parities([X|Xs], A, B) :-
+    ( X mod 2 =:= 0 -> A = [X|As], B = Bs ; A = As, B = [X|Bs] ),
+    parities(Xs, As, Bs).
+two_copies([], [], []).
+two_copies([X|Xs], [X|As], [X|Bs]) :- two_copies(Xs, As, Bs).
+both_fields(0, done, done) :- !.
+both_fields(N, A, B) :- M is N-1, A = fork(N,As), B = fork(Bs,N), both_fields(M,As,Bs).
+suffixes(0,[a],[1]).
+suffixes(0,[b],[2]).
+suffixes(N,[N|As],[N|Bs]) :- N > 0, M is N-1, suffixes(M,As,Bs).
+fail_at_end(0,_,_) :- throw(bottom).
+fail_at_end(N,[N|A],[N|B]) :- N > 0, M is N-1, fail_at_end(M,A,B).
+law(often(A-B, parities([1,2,3,4],A,B), L), L, [[ [2,4]-[1,3] ]]).
+law(( emit_down(15001,X), parities(X,A,B), length(A,NA), length(B,NB),
+      A=[E|_], B=[O|_], last(A,EA), last(B,OB), sum_list(A,SA), sum_list(B,SB) ),
+    [NA,NB,E,O,EA,OB,SA,SB], [[7500,7501,15000,15001,2,1,56257500,56265001]]).
+law(( emit_down(9000,X), even_values(X,Y), parities(Y,A,B), A == Y ), B, [[]]).
+law(( emit_down(9000,X), two_copies(X,A,B), A == X, B == X ), ok, [ok]).
+law(often(A-B, both_fields(2,A,B), L), L,
+    [[fork(2,fork(1,done))-fork(fork(done,1),2)]]).
+law(( suffixes(6000,A,B), last(A,X), last(B,Y) ), X-Y, [a-1,b-2]).
+law(( catch(fail_at_end(6000,A,B),bottom,(var(A),var(B))),var(A),var(B) ), ok, [ok]).
+law(( (two_copies([a,b],A,B),fail;true), var(A),var(B) ), ok, [ok]).
+law(often(ok, parities([1,2],A,A), L), L, [[]]).
+law(( two_copies([X],A,X), A=[X], cyclic_term(X) ), ok, [ok]).
+law(( set_prolog_flag(occurs_check,true), often(ok,two_copies([X],_,X),L),
+      set_prolog_flag(occurs_check,false) ), L, [[]]).
+law(( freeze(B,(B=[_|Xs],var(Xs))), two_copies([a,b],A,B) ), A-B, [[a,b]-[a,b]]).
+
+% Recursive guards with a pending addition in every caller, a tail
+% recurrence, and two local results consumed by one expression.
+triangular(N, S) :- N =:= 0, S = 0.
+triangular(N, S) :- N > 0, M is N-1, triangular(M, T), S is T+N.
+incremental_sum(N, A, S) :- N =:= 0, S = A.
+incremental_sum(N, A, S) :- N > 0, M is N-1, B is A+N, incremental_sum(M, B, S).
+branches(N, X) :- N < 2, X = 1.
+branches(N, X) :- N >= 2, I is N-1, J is N-2, branches(I,U), branches(J,V), X is U+V.
+law(triangular(4096, X), X, [8390656]).
+law(incremental_sum(4096, 3, X), X, [8390659]).
+law(branches(16, X), X, [1597]).
+law(incremental_sum(1024, 4611686018427387904, 0), ok, []).
+law(( incremental_sum(1200, 9223372036854775807, N), N > 9223372036854775807,
+      N =:= 9223372036854775807+720600 ), ok, [ok]).
+law(( triangular(800, X), fail ; var(X), triangular(12, X) ), X, [78]).
+law(( freeze(X, Y = X), triangular(555, X) ), Y, [154290]).
+law(( call_cleanup(triangular(400, S), Done = yes), (var(Done) -> K = later ; K = Done) ),
+    S-K, [80200-later]).
+
 :- initialization(( check_laws(often_called), halt )).

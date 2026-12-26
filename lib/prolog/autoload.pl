@@ -7,6 +7,7 @@ library(assoc).
 library(aggregate).
 library(yall).
 library(solution_sequences).
+library(time).
 library(gensym).
 library(system/graphs).
 library(system/terms).
@@ -23,6 +24,7 @@ library(hashtable).
 library(nb_set).
 library(listing).
 library(prolog_source).
+library(prolog_xref).
 library(prolog_clause).
 library(prolog_versions).
 library(prolog_evaluable).
@@ -33,6 +35,7 @@ library(pure_input).
 library(lazy_lists).
 library(strings).
 library(utf8).
+library(unicode).
 library(process).
 library(pcre).
 library(date).
@@ -82,11 +85,14 @@ library(persistency).
 library(macros).
 library(prolog_metainference).
 library(prolog_codewalk).
+library(check).
+library(make).
 library(system/expansion).
 library(system/program).
 library(system/database).
 library(system/continuations).
 library(system/tables).
+library(increval).
 library(system/names).
 library(system/flags).
 library(system/messages).
@@ -113,6 +119,7 @@ library(system/terminal).
 library(system/toplevel).
 library(system/interrupts).
 library(system/answers).
+library(system/prolog).
 library(system/themes).
 library(system/corrections).
 library(system/prompt_variables).

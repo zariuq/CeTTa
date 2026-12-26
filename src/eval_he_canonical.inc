@@ -517,7 +517,7 @@ static void he_canonical_frontier_publish(HeCanonicalFrame *frame, OutcomeSet *s
     if (frontier->finished) return;
     if (invocation && frame->answers_as_expression && source == &frame->paths &&
         frontier->seen < source->len)
-        he_require_expression_answers(frame->space, frame->arena, source, frontier->seen);
+        he_require_expression_answers(frame->space, frame->arena, NULL, source, frontier->seen);
     for (CettaCount i = frontier->seen; i < source->len; ++i) {
         bool empty = normalize && outcome_atom_is_empty_result(frame->arena, &source->items[i]);
         bool error = normalize && outcome_atom_is_error(frame->arena, &source->items[i]);
@@ -1479,8 +1479,28 @@ static bool he_canonical_state_schedule(Space *s, Arena *a, Atom *atom,
     return true;
 }
 
+/* new-state on code: its answers, each a state (he_new_state_apply). */
+static void he_canonical_resume_new_state(HeCanonicalFrame *frame) {
+    if (!frame->phase) {
+        frame->phase = 1u;
+        he_canonical_push(HE_CANONICAL_BIND, frame->space, frame->arena,
+            expr_arg(frame->atom, 0u), NULL, frame->fuel, NULL, true, &frame->child);
+    } else if (frame->index < frame->child.len) {
+        Outcome *answer = &frame->child.items[frame->index++];
+        he_new_state_answer(frame->space, frame->arena, frame->atom,
+            outcome_atom_materialize(frame->arena, answer), &answer->env,
+            &frame->env, frame->preserve_bindings, frame->target);
+    } else {
+        he_canonical_pop();
+    }
+}
+
 static void he_canonical_resume_state(HeCanonicalFrame *frame) {
     Arena *a = frame->arena;
+    if (atom_head_symbol_id(frame->atom) == g_builtin_syms.new_state) {
+        he_canonical_resume_new_state(frame);
+        return;
+    }
     if (!frame->phase) {
         frame->phase = 1u;
         /* The single literal answer has no child environment. Preserve
@@ -2141,8 +2161,8 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
     Atom *return_type = frame->selected ? frame->live[1] : frame->type;
     if (return_type)
         return_type = bindings_apply_if_vars(env, a, return_type);
-    if (frame->selected && he_typed_state_write(frame->space, a, source, env,
-            frame->preserve_bindings, sink))
+    if (frame->selected && he_typed_state_operation(frame->space, a, source,
+            frame->fuel, env, frame->preserve_bindings, sink))
         return;
     if (frame->selected && (he_minimal_instruction(source) ||
         atom_head_symbol_id(source) == g_builtin_syms.superpose) &&
@@ -2360,7 +2380,16 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
                 frame->types, frame->type_count, NULL, NULL);
         ApplicabilityErrors all_errors;
         applicability_errors_init(&all_errors);
-        for (uint32_t i = 0u; i < frame->type_count; i++) {
+        /* With several function types the first that applies is looked for
+         * before anything is said of those that do not. */
+        bool saying = frame->type_count < 2u || eval_he_dtt_active();
+        for (uint32_t i = 0u;; i++) {
+            if (i == frame->type_count) {
+                if (saying || !frame->has_functions)
+                    break;
+                saying = true;
+                i = 0u;
+            }
             if (!is_function_type(frame->types[i])) {
                 frame->has_non_functions = true;
                 continue;
@@ -2378,7 +2407,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             bool ok = check_function_applicable(frame->atom, fresh,
                 frame->type ? frame->type : atom_undefined_type(a),
                 frame->space, a, frame->fuel, frame->type_count > 1u,
-                &errors, &contracts, &frame->work);
+                saying ? &errors : NULL, &contracts, &frame->work);
             g_he_dtt_call_since_set = false;
             applicability_types_free(&contracts);
             if (ok) {
@@ -2432,7 +2461,9 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
         outcome_set_free(&frame->child);
         outcome_set_init(&frame->child);
         frame->phase = 2u;
-        he_canonical_argument_schedule(frame->space, a, frame->live[0],
+        he_canonical_argument_schedule(frame->space, a,
+            he_head_demand(a, frame->live[0], &frame->work.items[frame->path_index],
+                           frame->type_count),
             frame->atom->expr.elems[0], frame->fuel, &frame->env, &frame->child);
         return;
     }
@@ -2461,9 +2492,8 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY); return;
         }
         for (CettaExprIndex i = 0u; i < nargs; i++) {
-            domains[i] = function_domain_refine(
-                &frame->work.items[frame->path_index].env, a,
-                frame->live[0]->expr.elems[i + 1u]);
+            domains[i] = function_argument_domain(
+                &frame->work.items[frame->path_index].env, a, frame->live[0], i);
             if (!domains[i]) {
                 free(domains);
                 eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY); return;
@@ -2559,7 +2589,7 @@ static void he_canonical_resume_dispatch(HeCanonicalFrame *frame) {
     }
     if (frame->phase == 7u) {
         if (frame->answers_as_expression && !he_retained_execution_active())
-            he_require_expression_answers(frame->space, a, &frame->paths, 0u);
+            he_require_expression_answers(frame->space, a, NULL, &frame->paths, 0u);
         he_relay_finish(frame, &frame->paths, true, false);
         he_canonical_pop();
     } else if (frame->phase == 8u) {

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from check_authored import require
+from lean_test_support import require
 
 
 MODULE = "Mettapedia.Validation.Lean.InductiveTelescope"
@@ -114,60 +114,3 @@ def cases(root, rows):
     require(subject["arg"] != default, subject)
     subject["arg"] = default
     yield sample("wrong bit", "value-check")
-
-
-def check_telescopes(reader, project, args):
-    tools = Path(subprocess.check_output(["lean", "--print-prefix"], cwd=project,
-                                         text=True).strip()) / "bin"
-    checker = args.leanchecker or tools / "leanchecker"
-    failures = []
-    for root, rows in exports(project, reader.work / "telescopes", tools):
-        for label, data, reason in cases(root, rows):
-            stock = subprocess.run([checker, "--from-export", "/dev/stdin"],
-                                   input=data, capture_output=True)
-            out = stock.stdout + stock.stderr
-            if reason == "complete":
-                status, message = "accepted", b"accepts the solution"
-            elif reason == "malformed-export":
-                status, message = "rejected", b"Name not found"
-            else:
-                status, message = "refused", b"rejects the solution"
-            require(stock.returncode == int(status != "accepted") and message in out,
-                    (label, stock.returncode, out[-400:]))
-            stop = len(rows)
-            if reason in ("type-telescope", "field-sort", "recursor-rules"):
-                stop = max(i for i, row in enumerate(rows, 1) if "inductive" in row)
-            prefix = rows[:stop - int(status != "accepted")]
-            count = sum(bool({"inductive", "def", "opaque", "thm"}.intersection(r)) for r in prefix)
-            result = reader.read(data, work=args.work, fuel=args.fuel, timeout=args.timeout)
-            expected = (status, reason, count, stop)
-            if (result.status, result.reason, result.declarations, result.line) != expected:
-                failures.append((label, result, expected))
-            print("telescope", label, result.status, result.reason, result.line, flush=True)
-    require(not failures, failures)
-
-
-if __name__ == "__main__":
-    import argparse
-    import tempfile
-    from check_authored import Reader
-
-    class Prepared(Reader):
-        """Use an already compiled CheckedCalls program for independent replay."""
-        def __init__(self, binary, kernel, work):
-            self.binary = binary.resolve(strict=True)
-            self.kernel = kernel.resolve(strict=True)
-            self.work = work
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    parser.add_argument("mettapedia", type=Path)
-    parser.add_argument("kernel", type=Path)
-    parser.add_argument("--leanchecker", type=Path)
-    parser.add_argument("--fuel", type=int, default=160)
-    parser.add_argument("--work", type=int, default=160000000)
-    parser.add_argument("--timeout", type=float)
-    options = parser.parse_args()
-    with tempfile.TemporaryDirectory() as folder:
-        prepared = Prepared(options.binary, options.kernel, Path(folder))
-        check_telescopes(prepared, options.mettapedia / "lean/mettapedia", options)

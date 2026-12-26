@@ -64,3 +64,13 @@ bool petta_libpl_standard_function_current(CettaLibPrologRuntime *runtime, Symbo
     (void)arity;
     return false;
 }
+
+/* The native provider may install new clauses for an imported name.
+ * A pure observer must never grant it the authority of the prelude. */
+PeTTaNamedArity petta_libpl_effect_free_named_arity(
+    CettaLibPrologRuntime *runtime, SymbolId head, CettaExprLen supplied) {
+    (void)runtime;
+    (void)head;
+    (void)supplied;
+    return (PeTTaNamedArity){0};
+}

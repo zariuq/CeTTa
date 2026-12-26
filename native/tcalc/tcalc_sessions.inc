@@ -59,6 +59,7 @@ struct TcJudgmentSession {
     tr_state *nothing;      /* a store without atoms */
     size_t permanent;       /* the terms before this place stay. Zero: all terms do */
     size_t least, room;     /* the size of the table at which terms are dropped: at first, and the next time */
+    TcTermRoom inside;      /* for the terms that a question makes and that nobody needs before it is answered */
 };
 
 /* ---- Tables and lines ------------------------------------------------------ */
@@ -579,8 +580,8 @@ static int session_answer(TcJudgmentSession *session, FILE *out, FILE *err) {
     if (program->nreceipt) {
         if (session_state(session)) judgment_cite_first(&session->entry, program->receipt, program->nreceipt);
         else if (terms->failed || tc_memory_short()) return 1;
-        judgment_replay(&session->view, session->store, &session->formation, &session->sites, session->host,
-                        &session->entry, &session->how, session->definitions, out);
+        if (!judgment_replay(&session->view, session->store, &session->formation, &session->sites, session->host,
+                             &session->entry, &session->how, session->definitions, out)) status = 1;
     } else for (size_t i = 0; !status && !terms->failed && i < program->nqueries; ++i)
         status = session_query(session, program->queries[i], out, err);
     if (terms->failed) return 1;
@@ -696,14 +697,19 @@ static void session_make_room(TcJudgmentSession *session) {
 
 static void session_drop_terms(TcJudgmentSession *session) {
     TcTerms *terms = tc_program_terms(session->store);
-    if (!session->permanent || tc_terms_size(terms) < session->room) return;
-    tc_terms_collect_from(terms, session->permanent, session_keeps_terms, session);
-    session_make_room(session);   /* also where there was no memory for it, and nothing has changed */
+    session->inside = (TcTermRoom){.bytes = session->least > SIZE_MAX / 4 ? SIZE_MAX : 4 * session->least,
+                                   .credit = session->how.budget < SIZE_MAX ? (size_t)session->how.budget : SIZE_MAX};
+    if (session->permanent && tc_terms_size(terms) >= session->room) {
+        tc_terms_collect_from(terms, session->permanent, session_keeps_terms, session);
+        session_make_room(session);   /* also where there was no memory for it, and nothing has changed */
+    }
+    tc_formation_repeats(terms);
 }
 
 void tc_session_drops_terms(TcJudgmentSession *session, size_t least) {
     session->permanent = tc_terms_extent(tc_program_terms(session->store));
     session->least = least;
+    session->sites.room = &session->inside;
     session_make_room(session);
 }
 
@@ -1027,7 +1033,10 @@ static bool session_extend(TcJudgmentSession *session, Reader *r, const Form *fo
     bool ok = true;
     for (uint32_t i = 0; ok && i < statements->count; ++i)
         ok = session_say(session, r, constructor.head, i + 1, item_of(r, statements, i));
-    if (ok && !r->terms->failed) return true;
+    if (ok && !r->terms->failed) {
+        ++session->sites.edition;   /* no question has been asked since the constructor came */
+        return true;
+    }
     session_drop_lines(session, lines);
     tc_program_withdraw(session->store);
     session->program->first_order = first_order;
@@ -1382,13 +1391,68 @@ static void session_take_back(TcJudgmentSession *session, uint32_t place, uint32
     session_forget_entries(session);
 }
 
+/* The arguments of a judgment, as entries of the table. */
+static bool session_show_parts(TcJudgmentSession *session, Reader *r, uint32_t place, tr_term parts) {
+    tr_ctx *context = session->program->context;
+    for (uint32_t i = 0; parts && i < tr_term_arity(context, parts); ++i)
+        if (!session_show(session, r, place, tr_term_arg(context, parts, i))) return false;
+    return true;
+}
+
+static void session_print_parts(FILE *out, const SessionPrinter *printer, tr_term parts) {
+    const tr_ctx *context = printer->session->program->context;
+    for (uint32_t i = 0; parts && i < tr_term_arity(context, parts); ++i) {
+        fputc(' ', out);
+        session_print_part(out, printer, tr_term_arg(context, parts, i));
+    }
+}
+
+/* A refused question, `(J PART ...)`, or `(sequent (context (binding NAME SORT) ... (given (J PART ...)) ...) (J PART ...))`
+ * if it has names or assumptions. */
+static bool session_show_refused(TcJudgmentSession *session, Reader *r, uint32_t place, const TcRefusedQuestion *q) {
+    for (size_t i = 0; i < q->ncontext; ++i) {
+        const tc_assumption *entry = &q->context[i];
+        if (entry->family == JUDGMENT_BINDING ?
+            !session_show(session, r, place, entry->input) || !session_show(session, r, place, entry->output) :
+            !session_show_parts(session, r, place, entry->input) || !session_show_parts(session, r, place, entry->output)) return false;
+    }
+    return session_show_parts(session, r, place, q->input);
+}
+
+static void session_print_refused(FILE *out, const SessionPrinter *printer, const TcRefusedQuestion *q) {
+    const TcJudgments *program = printer->session->program;
+    if (q->ncontext) fputs("(sequent (context", out);
+    for (size_t i = 0; i < q->ncontext; ++i) {
+        const tc_assumption *entry = &q->context[i];
+        if (entry->family == JUDGMENT_BINDING) {
+            fputs(" (binding ", out);
+            session_print_part(out, printer, entry->input);
+            fputc(' ', out);
+            session_print_part(out, printer, entry->output);
+        } else {
+            fprintf(out, " (given (%s", program->families[entry->family].name);
+            session_print_parts(out, printer, entry->input);
+            session_print_parts(out, printer, entry->output);
+            fputc(')', out);
+        }
+        fputc(')', out);
+    }
+    fprintf(out, q->ncontext ? ") (%s" : "(%s", judgment_name(program, q->judgment));
+    session_print_parts(out, printer, q->input);
+    fputs(q->ncontext ? "))" : ")", out);
+}
+
 /* `(asked VERDICT (terms TABLE FIRST ENTRY ...) ANSWER ...)` for a question,
- * where an answer has a part for each output that the question leaves open, and
+ * where an answer has a part for each output that the question leaves open,
  * `(fired VERDICT (terms TABLE FIRST ENTRY ...) PART ...)` for a command, with
- * a part for each atom that it has published. */
-static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name, const Form *form, bool command,
+ * a part for each atom that it has published, and `(refusals VERDICT (terms
+ * TABLE FIRST ENTRY ...) QUESTION ...)` with the questions that are refused
+ * when this one is asked. */
+static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name, const Form *form, TcAsked wanted,
                         FILE *out, FILE *err, int *status) {
     TcJudgments *program = &session->view;
+    bool command = wanted == TC_ASK_ATOMS;
+    TcRefusedQuestions refused = {0};
     tr_ctx *context = program->context;
     JudgmentLemma asked = {0};
     JudgmentConclusion *claim = &asked.conclusion;
@@ -1424,6 +1488,7 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     JudgmentQuery query = {.mode = claim->mode, .input = claim->input, .expected = claim->output,
                            .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter, .only_answers = true};
     query.own_names = judgment_own_names(program, tc_program_terms(session->store), &query);
+    if (wanted == TC_ASK_REFUSED) query.refused = &refused;
     uint64_t remaining = session->how.budget;
     SessionAnswer answer;
     *status = session_search(session, query, &remaining, &answer, err);
@@ -1431,12 +1496,13 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     ok = !*status && session_reaches(session, r, form, found->verdict == TR_BUDGET_EXHAUSTED);
     if (ok && !session_note_entries(session)) ok = no_memory(r);
     /* What a command publishes are the parts of its answer. A set can have had some of them before. */
-    size_t replies = command ? found->verdict == TR_ADMITTED : claim->output ? 0 : found->nanswers;
+    size_t replies = command ? found->verdict == TR_ADMITTED : claim->output || query.refused ? 0 : found->nanswers;
     for (size_t i = 0; ok && i < replies; ++i) {
         tr_term reply = found->evidence[found->answers[i] - 1].output;
         for (uint32_t k = 0; ok && k < tr_term_arity(context, reply); ++k)
             ok = session_show(session, r, place, session_rename(&names, context, tr_term_arg(context, reply, k), true));
     }
+    for (size_t i = 0; ok && i < refused.count; ++i) ok = session_show_refused(session, r, place, &refused.question[i]);
     if (ok && session_publishes(&answer)) {
         ok = ((!tc_memory_short() && session_publish(session, &answer)) || no_memory(r)) &&
              session_reaches(session, r, form, found->verdict == TR_BUDGET_EXHAUSTED);
@@ -1448,7 +1514,7 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     if (ok) {
         table = &session->tables[place];
         SessionPrinter printer = {session, place};
-        fprintf(out, "(%s %s (terms ", command ? "fired" : "asked", answer.stale ? "stale" :
+        fprintf(out, "(%s %s (terms ", command ? "fired" : query.refused ? "refusals" : "asked", answer.stale ? "stale" :
                 found->verdict == TR_ADMITTED ? (command ? "published" : "answered") :
                 found->verdict == TR_REFUSED ? "refused" : found->verdict == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided");
         tc_print(r->terms, table->name, out);
@@ -1467,6 +1533,10 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
             }
             if (!command) fputc(')', out);
         }
+        for (size_t i = 0; i < refused.count; ++i) {
+            fputc(' ', out);
+            session_print_refused(out, &printer, &refused.question[i]);
+        }
         fputs(")\n", out);
         if (command) session_told(out);
         else if (session_lost(out)) ok = no_memory(r);   /* nobody has heard of the new entries */
@@ -1474,6 +1544,7 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     if (!ok) session_take_back(session, place, before);
     session_free_answer(&answer);
     session_free_names(&names);
+    tc_refused_questions_free(&refused);
     free((void *)asked.context);
     session_keep_table(session, ok);
     return ok;
@@ -1510,14 +1581,14 @@ bool tc_session_release(TcJudgmentSession *session, TcText table, TcText numbers
     return session_read(session, &r, ok);
 }
 
-int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, bool command, FILE *out, FILE *err,
+int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, TcAsked asked, FILE *out, FILE *err,
                    TcSyntaxError *error) {
     Reader r;
     uint32_t forms[2];
     session_reader(session, &r, error);
     int status = 0;
     bool ok = session_form(&r, table, &forms[0]) && session_form(&r, question, &forms[1]) &&
-              session_ask(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), command, out, err, &status);
+              session_ask(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), asked, out, err, &status);
     if (!session_read(session, &r, ok) && !status) return error->line ? 2 : 1;
     return status ? status : ferror(out) ? 1 : 0;
 }
@@ -1810,8 +1881,9 @@ int tc_session_command(TcJudgmentSession *session, TcText text, FILE *out, FILE 
                 ok = session_line(session, &r, label, out);
                 fputs(")\n", out);
             }
-        } else if ((form_head(&r, f, "ask") || form_head(&r, f, "ask-command")) && f->count == 3)
-            ok = session_ask(session, &r, label, item_of(&r, f, 2), form_head(&r, f, "ask-command"), out, err, &status);
+        } else if ((form_head(&r, f, "ask") || form_head(&r, f, "ask-command") || form_head(&r, f, "refusals")) && f->count == 3)
+            ok = session_ask(session, &r, label, item_of(&r, f, 2), form_head(&r, f, "ask") ? TC_ASK_ANSWERS :
+                             form_head(&r, f, "refusals") ? TC_ASK_REFUSED : TC_ASK_ATOMS, out, err, &status);
         else if (command_form(&r, f)) status = session_command(session, &r, f, out, err, &ok);
         else ok = fail(&r, f->line, f->column, "expected a question or a command");
     }

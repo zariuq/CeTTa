@@ -8,6 +8,7 @@ Module WrappedAsWritten {
       "Pair" . x:Term, y:Term |- x y : Term;
       "Ok" .  |- "Ok" : Term;
       "Err" .  |- "Err" : Term;
+      priorities Wrap > right Pair;
     }
     Equations {
       "Unwrap" .  |- "Wrap"(x) = x;

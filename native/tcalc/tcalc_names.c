@@ -1,6 +1,7 @@
 #include "tcalc_names.h"
 #include "tcalc_memory.h"
 #include "tcalc_binder.h"
+#include "tcalc_pool.h"
 #include "tcalc_records.h"
 #include "tcalc_term_memo.h"
 
@@ -9,28 +10,77 @@
 #include <string.h>
 
 struct TcNames {
+  TcTermReader reader; /* first: the table of terms calls through it */
   TcTerms *terms;
   TcNumbers *numbers;
-  TcTermMemo sets;           /* by term: the set of its names, and one more */
-  uint32_t *set_of;          /* the same for every number of a term, or zero: in place of the table once it is the smaller one */
-  size_t numbered;
+  uint32_t **sets;           /* by term, in pages: the set of its names and one more, or zero */
+  size_t pages;
   TcTermMemo ranked, placed; /* by set and term */
   TcTerm *todo;              /* the terms that the present walk is in */
   size_t depth, capacity;
 };
+
+/* The terms of one page have numbers that follow each other. The terms with a name are often made one after the other,
+ * between many that have none. So most pages are full or not there. */
+enum { PAGE_TERMS = 1024 };
+
+static bool stays(const TcTerms *terms, TcTerm term) {
+  return term < terms->nodes && terms->node[term].kind != TC_RECYCLED_NODE;
+}
+
+static bool keep_page(const TcTerms *terms, uint32_t *sets, size_t first) {
+  bool any = false;
+  for (size_t i = 0; i < PAGE_TERMS; ++i) {
+    if (sets[i] && !stays(terms, (TcTerm)(first + i))) sets[i] = 0;
+    any = any || sets[i];
+  }
+  return any;
+}
+
+/* What is known by a term that stays, as a term that stays. Nothing is kept if there is no memory for it, or if there is
+ * more to it than to the terms, since all of it can be found again: a term can have a note for each set of names. */
+static void keep_notes(const TcTerms *terms, TcTermMemo *memo) {
+  TcTermMemo kept = {0};
+  bool enough = true;
+  for (size_t i = 0; enough && i < memo->capacity; ++i) {
+    TcTermEntry of = memo->slots[i];
+    if (of.value && stays(terms, (TcTerm)of.key) && stays(terms, of.value))
+      enough = kept.used < terms->live && tc_memo_put(&kept, of.key, of.value);
+  }
+  if (!enough) {
+    free(kept.slots);
+    kept = (TcTermMemo){0};
+  }
+  free(memo->slots);
+  *memo = kept;
+}
+
+/* Other terms get the numbers of those that were dropped. */
+static void after_collection(TcTermReader *reader) {
+  TcNames *n = (TcNames *)reader;
+  for (size_t i = 0; i < n->pages; ++i) {
+    if (!n->sets[i] || keep_page(n->terms, n->sets[i], i * PAGE_TERMS)) continue;
+    free(n->sets[i]);
+    n->sets[i] = NULL;
+  }
+  keep_notes(n->terms, &n->ranked);
+  keep_notes(n->terms, &n->placed);
+}
 
 TcNames *tc_names_new(TcTerms *terms, TcNumbers *numbers) {
   TcNames *n = calloc(1, sizeof *n);
   if (!n) tc_out_of_memory();
   n->terms = terms;
   n->numbers = numbers;
+  tc_add_reader(terms, &n->reader, after_collection);
   return n;
 }
 
 void tc_names_free(TcNames *n) {
   if (!n) return;
-  free(n->sets.slots);
-  free(n->set_of);
+  tc_remove_reader(n->terms, &n->reader);
+  for (size_t i = 0; i < n->pages; ++i) free(n->sets[i]);
+  free(n->sets);
   free(n->ranked.slots);
   free(n->placed.slots);
   free(n->todo);
@@ -52,37 +102,22 @@ static void remember(TcTermMemo *memo, uint64_t key, uint32_t value) {
 
 /* The set of the names of a term, and one more. Zero if nobody has asked for it. */
 static uint32_t known_set(const TcNames *n, TcTerm term) {
-  if (!n->set_of) return tc_memo_get(&n->sets, term);
-  return term < n->numbered ? n->set_of[term] : 0;
-}
-
-/* Few terms have a name at first, and then most of those that a deep question makes. So when the table of their sets has
- * to double, an array over all terms takes its place if it is no larger. Without memory for it the table goes on. */
-static void number_sets(TcNames *n) {
-  const TcTermMemo *sets = &n->sets;
-  size_t numbered = n->terms->node_cap;
-  if (!tc_table_grows(sets->used, sets->capacity) || sets->capacity * 2 * sizeof *sets->slots < numbered * sizeof *n->set_of) return;
-  uint32_t *set_of = calloc(numbered, sizeof *set_of);
-  if (!set_of) return;
-  for (size_t i = 0; i < sets->capacity; ++i)
-    if (sets->slots[i].value) set_of[sets->slots[i].key] = sets->slots[i].value;
-  free(sets->slots);
-  n->sets = (TcTermMemo){0};
-  n->set_of = set_of;
-  n->numbered = numbered;
+  size_t page = term / PAGE_TERMS;
+  return page < n->pages && n->sets[page] ? n->sets[page][term % PAGE_TERMS] : 0;
 }
 
 static void remember_set(TcNames *n, TcTerm term, uint32_t set) {
-  if (!n->set_of) number_sets(n);
-  if (!n->set_of) { remember(&n->sets, term, set); return; }
-  while (term >= n->numbered) {
-    size_t numbered = n->numbered;
-    uint32_t *more = tc_memory_more(n->set_of, &n->numbered, sizeof *more);
+  size_t page = term / PAGE_TERMS;
+  if (page >= n->pages) {
+    size_t pages = page + 1 > 2 * n->pages ? page + 1 : 2 * n->pages;
+    uint32_t **more = tc_memory(n->sets, pages, sizeof *more);
     if (!more) tc_out_of_memory();
-    memset(more + numbered, 0, (n->numbered - numbered) * sizeof *more);
-    n->set_of = more;
+    memset(more + n->pages, 0, (pages - n->pages) * sizeof *more);
+    n->sets = more;
+    n->pages = pages;
   }
-  n->set_of[term] = set;
+  if (!n->sets[page] && !(n->sets[page] = tc_memory_zero(PAGE_TERMS, sizeof *n->sets[page]))) tc_out_of_memory();
+  n->sets[page][term % PAGE_TERMS] = set;
 }
 
 /* False for most terms without a name, by what the table knows of them. */

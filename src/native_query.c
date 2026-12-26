@@ -2727,6 +2727,10 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
     return true;
 }
 
+static bool native_query_space_composed(const Space *space) {
+    return space && (space->overlay_base || space_has_dependencies(space));
+}
+
 CettaNativeQueryStatus cetta_native_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result) {
@@ -2749,15 +2753,16 @@ CettaNativeQueryStatus cetta_native_query_run(
     if (!universe)
         return CETTA_NATIVE_QUERY_DECLINED;
     /* A space with dependencies reads its own atoms, then each dependency's
-     * own atoms, as match composes them; this engine reads one space's atoms
-     * and indexes, and is not used on such a space, read or guarded. */
-    if (!query->atoms && space_has_dependencies(query->source))
+     * own atoms, as match composes them, and an overlay its base's before its
+     * own; this engine reads one space's atoms and indexes, and is not used
+     * on such a space, read or guarded. */
+    if (!query->atoms && native_query_space_composed(query->source))
         return CETTA_NATIVE_QUERY_DECLINED;
     for (size_t i = 0u; !query->atoms && query->sources &&
                         i < query->pattern_count; i++)
-        if (space_has_dependencies(query->sources[i]))
+        if (native_query_space_composed(query->sources[i]))
             return CETTA_NATIVE_QUERY_DECLINED;
-    if (query->guard_space && space_has_dependencies(query->guard_space))
+    if (native_query_space_composed(query->guard_space))
         return CETTA_NATIVE_QUERY_DECLINED;
     /* The engine reads a space's atoms as ids, which hold no type evidence:
      * a space keeping some beside its copies is read by match's scan,
@@ -2964,6 +2969,14 @@ CettaNativeQueryStatus cetta_native_query_run(
         }
         for (size_t i = 0u; i < variables.len; i++)
             variables.ids[i] = cetta_relational_plan_variable_at(plan, i);
+        /* What is added to a space whose atoms are read where they stand
+         * waits until all are read: a head that takes its relation in the
+         * meantime takes its earlier atoms out of the list, and those after
+         * them move up. */
+        for (size_t effect = 0u; cetta_relational_plan_reads_atoms(plan) &&
+             effects && effect < query->effect_count; effect++)
+            deferred |= space_mutation_target(query->effects[effect].target) ==
+                space_mutation_target(query->source);
     } else {
         /* A selective query, or one whose atoms the plan cannot key, such as
          * atoms holding variables inside a column, which the loops read one

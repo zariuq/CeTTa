@@ -1,10 +1,9 @@
-"""Exercise the authored literal operations with the declaration reader."""
+"""Build literal-operation tests for Lean export checkers."""
 
 import json
 import math
-import subprocess
 
-from lean_gslt import require
+from lean_test_support import require
 from perf_ladder import NDJSONBuilder, gen_a3_nat_lit_add
 
 
@@ -149,51 +148,3 @@ def string_case(chars, codes, second=None):
     ty = b.apps(b.const("Eq", [one]), b.const("String"), actual, expected)
     b.add_thm("testString", ty, b.apps(b.const("Eq.refl", [one]), b.const("String"), actual))
     return b.encode()
-
-
-def check_literals(reader, project):
-    subprocess.run(["lake", "env", "lean", "--run", "scripts/ExportLeanLiteralClaims.lean",
-                    "--check"], cwd=project, check=True)
-    data = twice(131)
-    # A replayed family covers a later use with the same expression DAG.
-    result = reader.read(data, fuel=64, work=20_000_000)
-    require(result.records_match and result.declarations == 5, result)
-    for rule in ("Claims.add", "AdmitOperation", "OP-RESULT-ADD"):
-        reduced = reader.omit(reader.kernel, f'(rewrite "{rule}" ')
-        answer = reader.read(data, kernel=reduced, fuel=64, work=8_000_000)
-        require(answer.declarations == 3 and answer.status == "declined", (rule, answer))
-
-    # A symbolic application needs no license. Removing the license
-    # rule cannot change which calls are made while checking it.
-    symbolic = unrelated_literal()
-    full = reader.read(symbolic, fuel=64, work=20_000_000)
-    reduced = reader.omit(reader.kernel, '(rewrite "AdmitOperation" ')
-    without = reader.read(symbolic, kernel=reduced, fuel=64, work=20_000_000)
-    require(full.records_match and without.records_match and full.declarations == 3 and
-            full.calls == without.calls and full.hits == without.hits, (full, without))
-
-    for expected in [1, 2]:
-        answer = reader.read(first_projection(expected), fuel=64, work=20_000_000)
-        if expected == 1:
-            require(answer.records_match and answer.declarations == 4, answer)
-        else:
-            require((answer.status, answer.declarations, answer.reason) ==
-                    ("refused", 3, "value-check"), answer)
-
-    # The open policy installs just the type and constructor declarations
-    # needed to distinguish code points from bytes in this small example.
-    for text, codes, second, good in [
-        ("", [], None, True),
-        ("é€😀", [233, 8364, 128512], None, True),
-        ("é", [195, 169], None, False),
-        ("a\0b", [97, 0, 98], None, True),
-        ("a\0b", [], "a\0c", False),
-    ]:
-        answer = reader.read(string_case(text, codes, second), policy="open",
-                             fuel=64, work=20_000_000)
-        if good:
-            require(answer.records_match and answer.declarations == 10, answer)
-        else:
-            require((answer.status, answer.declarations, answer.reason) ==
-                    ("refused", 9, "value-check"), answer)
-    print("Literal families, changed definitions and Unicode scalar values checked.", flush=True)

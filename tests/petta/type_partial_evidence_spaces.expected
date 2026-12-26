@@ -4,6 +4,13 @@
 ()
 true
 true
+done
+done
+true
+true
+()
+true
+true
 true
 true
 true
@@ -17,6 +24,10 @@ true
 (Batch (9) ())
 (Bound (9) ())
 (Mapped (9) ())
+(Before (9) ())
+(After (9) ())
+(Among (9) ())
+(Facts 5002 5002 5002 (77))
 (Self (9) ())
 (Both (9))
 (Module (9) ())

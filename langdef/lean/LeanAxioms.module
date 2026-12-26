@@ -51,14 +51,14 @@ Module LeanAxioms {
                (Assumed)));
 
       -- (A : Sort u) -> (R : A -> A -> Prop) -> (a b : A) -> R a b -> the classes are equal
-      EqualClasses . q:Head, e:Head, u:Level |
-        says(q, (Quotient e u))
+      EqualClasses . q:Head, e:Head, u:Level, t:Edition, v:Level |
+        says(q, (Quotient e u t)), classSort(t, u, v)
         |- admitted((Sound),
              (Says "lean:pi"("lean:sort"(u), ^A.
                    "lean:pi"("lean:pi"(A, ^a."lean:pi"(A, ^b."lean:sort"("lean:zero"))), ^R.
                      "lean:pi"(A, ^a."lean:pi"(A, ^b."lean:pi"("lean:app"("lean:app"(R, a), b), ^h.
                        "lean:app"("lean:app"("lean:app"(
-                         (Const (Member (AtLevel e "lean:max"("lean:succ"("lean:zero"), u)) (First))),
+                         (Const (Member (AtLevel e v) (First))),
                          "lean:app"("lean:app"((Const (Member q (First))), A), R)),
                          "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member q (First)) (First))),
                            A), R), a)),

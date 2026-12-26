@@ -1,0 +1,13 @@
+; Files of Dedukti: the library reads a text and checks it in a session that this program has opened.
+!(import-as! &self dk_source dk)
+!(import! &self langdef)
+!(import! &self tcalc)
+!(import! &self tcalc (dk:tcalc))
+(= (said $parser $text)
+   (let* (($session (dk:tcalc)) ($answer (dk:read-text $session $parser $text)))
+     (case $answer (((dk:checked $last) checked) ((dk:parse-failed (ParserRejectedV1 $character $byte $words)) (wrong $byte))
+                    ($other $answer)))))
+!(let* (($parser (dk:source-parser)) ($right (said $parser "A : Type. a : A. def f : A -> A. [x] f x --> x. #ASSERT f a == a."))
+        ($wrong (said $parser "A : Type. B : Type. a : A. #ASSERT a : B.")) ($none (said $parser "A : Type. a A."))
+        ($closed (langdef:close-parser $parser)))
+   ($right $wrong $none))

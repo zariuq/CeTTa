@@ -77,12 +77,16 @@ typedef struct TcTripleMemo {
     size_t capacity, used;
 } TcTripleMemo;
 
-static inline TcTripleEntry *tc_triple_slot(TcTripleEntry *slots, size_t capacity,
-                                            uint32_t g, uint32_t a, uint32_t b) {
+static inline size_t tc_triple_home(size_t capacity, uint32_t g, uint32_t a, uint32_t b) {
     uint64_t h = (((uint64_t)a << 32) | b) ^ ((uint64_t)g * UINT64_C(0x9e3779b97f4a7c15));
     h ^= h >> 29;
     h *= UINT64_C(0xbf58476d1ce4e5b9);
-    size_t i = (size_t)(h ^ (h >> 32)) & (capacity - 1);
+    return (size_t)(h ^ (h >> 32)) & (capacity - 1);
+}
+
+static inline TcTripleEntry *tc_triple_slot(TcTripleEntry *slots, size_t capacity,
+                                            uint32_t g, uint32_t a, uint32_t b) {
+    size_t i = tc_triple_home(capacity, g, a, b);
     while (slots[i].value && (slots[i].a != a || slots[i].b != b || slots[i].g != g))
         i = (i + 1) & (capacity - 1);
     return slots + i;
@@ -111,6 +115,24 @@ static inline bool tc_triple_put(TcTripleMemo *memo, uint32_t g, uint32_t a, uin
     if (!slot->value) ++memo->used;
     *slot = (TcTripleEntry){g, a, b, value};
     return true;
+}
+
+/* As tc_memo_replace, if the value is `before`. */
+static inline void tc_triple_replace(TcTripleMemo *memo, uint32_t g, uint32_t a, uint32_t b, uint32_t before, uint32_t value) {
+    if (!memo->used) return;
+    TcTripleEntry *slots = memo->slots;
+    size_t mask = memo->capacity - 1, hole = (size_t)(tc_triple_slot(slots, memo->capacity, g, a, b) - slots);
+    if (slots[hole].value != before) return;
+    slots[hole].value = value;
+    if (value) return;
+    --memo->used;
+    for (size_t i = (hole + 1) & mask; slots[i].value; i = (i + 1) & mask) {
+        size_t home = tc_triple_home(memo->capacity, slots[i].g, slots[i].a, slots[i].b);
+        if (((i - home) & mask) < ((i - hole) & mask)) continue;
+        slots[hole] = slots[i];
+        slots[i].value = 0;
+        hole = i;
+    }
 }
 
 #endif

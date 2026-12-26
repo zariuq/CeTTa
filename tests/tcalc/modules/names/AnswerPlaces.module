@@ -1,0 +1,74 @@
+-- The answer of a step on a body stands below the binders around that body,
+-- and the answers of a test of all members below those around the collection.
+-- An exclusion can name such a binder.
+Module AnswerPlaces {
+  Theory Words() {
+    Types { T; Name; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Ok . |- "ok" : T;
+      Var . n:Name |- "var" n : T;
+      Get . n:Name |- "get" n : T;
+      Put . n:Name |- "put" n : T;
+      Lam . ^x.p:[Name -> T] |- "lam" x "." p : T;
+      Two . ^[x,y].p:[Name -> Name -> T] |- "two" x "," y "." p : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+    }
+    Rewrites {
+      AB . |- "A"() ~> "B"();
+      Look . n:Name |- "Var"(n) ~> "Get"(n);
+      Hide . n:Name |- "Get"(n) ~> "Lam"(^z."Put"(n));
+      Lose . n:Name |- "Get"(n) ~> "A"();
+    }
+  }
+  Theory Plain() { Words() Rewrites { Go . | b ~> y, x # y |- "Lam"(^x.b) ~> "Ok"(); } }
+  Theory PlainFirst() { Words() Rewrites { Go . | x # y, b ~> y |- "Lam"(^x.b) ~> "Ok"(); } }
+  Theory PlainRenamed() { Words() Rewrites { Go . | b ~> y, w # y |- "Lam"(^w.b) ~> "Ok"(); } }
+  Theory PlainFree() { Words() Rewrites { Go . | b ~> y, x # y |- "Lam"(^w.b) ~> "Ok"(); } }
+  Theory PlainRight() { Words() Rewrites { Go . | b ~> y, x # y |- "Lam"(^x.b) ~> y; } }
+  Theory Chained() { Words() Rewrites { Go . | b ~> m, m ~> y, x # y |- "Lam"(^x.b) ~> "Ok"(); } }
+  Theory ChainedBack() { Words() Rewrites { Go . | m ~> y, x # y, b ~> m |- "Lam"(^x.b) ~> "Ok"(); } }
+  Theory Middle() { Words() Rewrites { Go . | b ~> m, m ~> y, x # m |- "Lam"(^x.b) ~> "Ok"(); } }
+  Theory Inside() { Words() Rewrites { Go . | b ~> "Lam"(^w.p), x # p |- "Lam"(^x.b) ~> "Ok"(); } }
+  Theory InsideBoth() {
+    Words()
+    Rewrites { Go . | b ~> "Lam"(^w.p), x # p, w # p |- "Lam"(^x.b) ~> "Ok"(); }
+  }
+  Theory Outer() { Words() Rewrites { Go . | b ~> y, x # y |- "Two"(^x.^z.b) ~> "Ok"(); } }
+  Theory InnerOne() { Words() Rewrites { Go . | b ~> y, z # y |- "Two"(^x.^z.b) ~> "Ok"(); } }
+  Theory OuterTyped() { Words() Rewrites { Go . y:T | b ~> y, x # y |- "Two"(^x.^z.b) ~> "Ok"(); } }
+  Theory InnerTyped() { Words() Rewrites { Go . y:T | b ~> y, z # y |- "Two"(^x.^z.b) ~> "Ok"(); } }
+  Theory TwoLams() { Words() Rewrites { Go . | b ~> y, x # y |- "Lam"(^x."Lam"(^z.b)) ~> "Ok"(); } }
+  Theory InnerKept() { Words() Rewrites { Go . | b ~> y, x # y |- "Two"(^x.^z.b) ~> "Lam"(^z.y); } }
+  Theory Members() {
+    Words()
+    Rewrites { Go . | forAll(xs, c, c ~> y), x # y |- "Lam"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory MembersRight() {
+    Words()
+    Rewrites { Go . | forAll(xs, c, c ~> y), x # y |- "Lam"(^x."Bag"({...xs})) ~> y; }
+  }
+  Theory MembersOwn() {
+    Words()
+    Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^w.p)), x # p |- "Lam"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory TwoPlaces() {
+    Words()
+    Rewrites { Go . | b ~> y, z # y |- "Pair"("Lam"(^x.b), "Lam"(^z.b)) ~> "Ok"(); }
+  }
+  Theory TwoPlacesDirect() {
+    Words()
+    Rewrites { Go . | z # b |- "Pair"("Lam"(^x.b), "Lam"(^z.b)) ~> "Ok"(); }
+  }
+  Theory Equal() {
+    Words()
+    Equations { Go . | b ~> y, x # y |- "Pair"("A"(), "Lam"(^x.b)) = "Pair"("Ok"(), "Lam"(^x.b)); }
+  }
+  Theory Declared() {
+    Words()
+    Rewrites { Go . x:Name | b ~> y, x # y |- "Pair"("Var"(x), "Lam"(^x.b)) ~> "Ok"(); }
+  }
+  theory Words()
+}

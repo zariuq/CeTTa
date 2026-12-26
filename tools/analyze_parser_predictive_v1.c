@@ -59,7 +59,7 @@ int main(void) {
     }
     if (scanf(" %c", &(char){0}) != EOF) goto done;
     if (!cetta_lp_native_gll_prepare(&prepared, &grammar, start, error, sizeof(error)) ||
-        !cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, UINT32_MAX,
+        !cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, UINT32_MAX, UINT32_MAX,
             &predictive, error, sizeof(error)) ||
         !cetta_lp_native_gll_prepared_export_program(&prepared, &stored, error, sizeof(error))) goto done;
     printf("{\"format\":\"NativePredictiveAnalysisV1\",\"status\":%u,\"nonterminals\":", predictive.status);

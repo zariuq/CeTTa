@@ -17,6 +17,9 @@
           ("a budget that is enough" 0 ("--budget" "10000000" PROGRAM "small.mm0" "small.mmu"))
           ("a budget that is not enough" 2 ("--budget" "1" PROGRAM "small.mm0" "small.mmu"))
           ("a budget that is no number" 3 ("--budget" "much" PROGRAM "small.mm0" "small.mmu"))
+          ("a right pair, read by parsers" 0 ("--reader" "parser" PROGRAM "small.mm0" "small.mmu"))
+          ("another proof file, read by parsers" 1 ("--reader" "parser" PROGRAM "small.mm0" "notations.mmu"))
+          ("a reader that is not there" 3 ("--reader" "none" PROGRAM "small.mm0" "small.mmu"))
           ("an option that is not there" 3 ("--color" "1000000" PROGRAM "small.mm0" "small.mmu"))
           ("a program that is not there" 3 ("none.tcalc" "small.mm0" "small.mmu"))
           ("a program that is none" 3 ("small.mmu" "small.mm0" "small.mmu"))
@@ -26,7 +29,7 @@
           ("a second specification without a proof file" 3 (PROGRAM "small.mm0" "small.mmu" "notations.mm0"))
           ("no files" 3 (PROGRAM))
           ("nothing" 3 ())))
-       (19 ()))
+       (22 ()))
 
 ; Imports. A file stands for its statements, once, where the first import of it is.
 (= (importing $specification $proofs)

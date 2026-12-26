@@ -103,6 +103,7 @@ ROUTES = {
         "CETTA_SPACE_DENSE": "eager",
         "CETTA_OEM_COLLECT_STRESS": "1",
         "CETTA_PETTA_COLLECT_STRESS": "1",
+        "CETTA_PETTA_WHOLE_CONSTANTS": "eager",
     },
 }
 
@@ -115,7 +116,15 @@ FIXTURES = [
     "observed_equality", "open_lists", "unfinished_lists", "related_lists",
     "values_spell_calls", "live_reading", "hyperpose_answers",
     "search_machine_filter_atom", "collected_match_reads",
-    "equations_beside_an_operation",
+    "binder_patterns", "values_counted", "directive_roots", "given_values",
+    "import_inside_call", "equations_for_switch",
+    "equations_beside_an_operation", "expressions_run_as_bodies",
+    "values_stay_in_operations", "import_error_value", "branch_variables",
+    "held_bodies", "operand_counts", "operand_counts_defined",
+    "bindings_meet_first", "live_reading_patterns",
+    "errors_of_called_functions", "returned_values",
+    "shared_values_in_equations",
+    "changed_during_a_call", "first_defined_in_a_transaction",
 ]
 
 HERE = os.path.dirname(os.path.abspath(__file__))

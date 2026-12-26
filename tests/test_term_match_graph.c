@@ -488,6 +488,14 @@ static void constructors(Arena *a) {
     term_graph_release(loop);
     assert(term_graph_compound_list(ring, syntax, &length, &partial)
            == CETTA_TERM_MATCH_MISMATCH && length == 1u && !partial);
+    assert(term_graph_compound_list_cover(ring, syntax, &length, &partial)
+           == CETTA_TERM_MATCH_OK && length >= 2u && !partial);
+    assert(term_graph_compound_list_cover(atom_expr3(a, cons, nil, ring), syntax, &length, &partial)
+           == CETTA_TERM_MATCH_OK && length >= 3u && !partial);
+    assert(term_graph_compound_list_cover(open, syntax, &length, &partial)
+           == CETTA_TERM_MATCH_OK && length == 1u && partial);
+    assert(term_graph_compound_list_cover(atom_expr3(a, cons, x, cycle), syntax, &length, &partial)
+           == CETTA_TERM_MATCH_MISMATCH);
     CettaVarMap vars = {0};
     assert(term_graph_compound_variables(atom_expr3(a, cycle, ring, x), syntax, &vars)
            == CETTA_TERM_MATCH_OK);
@@ -510,6 +518,13 @@ static void constructors(Arena *a) {
            == term_graph_variant_hash(yy, syntax, atom_hash));
     assert(term_graph_variant_hash(xx, syntax, atom_hash)
            != term_graph_variant_hash(xy, syntax, atom_hash));
+    assert(term_graph_variants(xx, yy, syntax, atom_eq) == CETTA_TERM_MATCH_OK);
+    assert(term_graph_variants(unfolded, r, syntax, atom_eq) == CETTA_TERM_MATCH_OK);
+    assert(term_graph_variants(atom_expr3(a, cycle, closed, x), atom_expr3(a, cycle, closed, y),
+                               syntax, atom_eq) == CETTA_TERM_MATCH_OK);
+    /* A physically shared open child can contradict a previous renaming. */
+    assert(term_graph_variants(atom_expr3(a, cycle, x, xx), atom_expr3(a, cycle, y, xx),
+                               syntax, atom_eq) == CETTA_TERM_MATCH_MISMATCH);
     unsigned visited = 0u;
     assert(term_graph_compare_compounds(unfolded, r, syntax, 0u, compare_numbers, &visited)
            == CETTA_TERM_ORDER_EQUAL);

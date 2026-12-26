@@ -3,9 +3,9 @@
 
 Checks:
   1. Static + runtime Shim Completeness, Arity & Fresh-Out Wrapper Coverage Guard across
-     lib/lean_*.metta, lib/proof/{LiteralLaws,StandardAxioms}.metta, tests/lean/metta_kernel/*.metta,
-     and every public function registered in lib/petta/swi_stdlib_shim.metta (plus a planted
-     uncovered-function negative control).
+     the transitive import closure of lib/lean_{kernel,check,search}.metta and
+     tests/lean/metta_kernel/*.metta, plus every public function registered in
+     lib/petta/swi_stdlib_shim.metta (with a planted uncovered-function negative control).
   2. 139-case CeTTa PeTTa vs SWI-PeTTa differential stdlib suite (integer, str, json, fs, system),
      plus 6 system:exit exit-code parity checks (0, 1, 2, 3, 4, 255).
   3. 36-case adversarial probe suite plus the explicit cyclic-case known-difference check.
@@ -122,12 +122,53 @@ def check_wrapper_coverage(petta_dir, shim_metta_path, work, tag):
     return ok, len(pub_names), r.stdout, r.stderr
 
 
+SHIM_STDLIB_MODULES = {"integer", "str", "json", "fs", "system"}
+
+
+def portable_kernel_closure():
+    """Return the transitive quoted-import closure of the portable PeTTa Lean kernel."""
+    roots = [
+        REPO / "lib/lean_kernel.metta",
+        REPO / "lib/lean_check.metta",
+        REPO / "lib/lean_search.metta",
+        *sorted((REPO / "tests/lean/metta_kernel").glob("*.metta")),
+    ]
+    seen = {}
+    bare_imports = {}
+    queue = [p.resolve() for p in roots]
+
+    def collect_imports(expr, cur_file):
+        if isinstance(expr, list) and expr:
+            if len(expr) == 3 and expr[0] == "import!" and isinstance(expr[2], str):
+                target = expr[2]
+                if len(target) >= 2 and target[0] == '"' and target[-1] == '"':
+                    rel = target[1:-1]
+                    resolved = (cur_file.parent / rel).resolve()
+                    assert resolved.is_file(), (
+                        f"missing imported file {rel!r} referenced from {cur_file.relative_to(REPO)}"
+                    )
+                    if resolved not in seen:
+                        queue.append(resolved)
+                else:
+                    bare_imports.setdefault(target, set()).add(str(cur_file.relative_to(REPO)))
+            for sub in expr:
+                collect_imports(sub, cur_file)
+
+    while queue:
+        f = queue.pop(0)
+        if f in seen:
+            continue
+        tops = parse(f.read_text())
+        seen[f] = tops
+        for top in tops:
+            collect_imports(top, f)
+
+    return sorted(seen), seen, bare_imports
+
+
 def check_shim_completeness(petta_dir, work):
-    scan_files = (
-        sorted((REPO / "lib").glob("lean_*.metta"))
-        + [REPO / "lib/proof/LiteralLaws.metta", REPO / "lib/proof/StandardAxioms.metta"]
-        + sorted((REPO / "tests/lean/metta_kernel").glob("*.metta"))
-    )
+    scan_files, parsed_by_file, bare_imports = portable_kernel_closure()
+    unshimmed_modules = sorted(set(bare_imports) - SHIM_STDLIB_MODULES)
     calls = {}
 
     def walk(expr, fname):
@@ -139,7 +180,7 @@ def check_shim_completeness(petta_dir, work):
                 walk(sub, fname)
 
     for f in scan_files:
-        for top in parse(f.read_text()):
+        for top in parsed_by_file[f]:
             walk(top, str(f.relative_to(REPO)))
 
     guard_pl = work / "shim_guard.pl"
@@ -161,7 +202,7 @@ def check_shim_completeness(petta_dir, work):
         f"!(println! (Guard (check_all_shim_calls)))\n"
     )
     r = run_cmd(["sh", str(petta_dir / "run.sh"), "--silent", str(guard_metta)], cwd=REPO, timeout=30)
-    ok_calls = r.returncode == 0 and "(Guard ok)" in r.stdout
+    ok_calls = (not unshimmed_modules) and r.returncode == 0 and "(Guard ok)" in r.stdout
 
     # Check 100% fresh-Out wrapper coverage across every registered public shim function.
     ok_wrap, n_pub, w_out, w_err = check_wrapper_coverage(
@@ -186,11 +227,13 @@ def check_shim_completeness(petta_dir, work):
 
     ok = ok_calls and ok_wrap and ok_plant
     print(
-        f"[1/7] Shim completeness ({len(calls)} call pairs across {len(scan_files)} files), "
+        f"[1/7] Shim completeness ({len(calls)} call pairs across {len(scan_files)} closure files), "
         f"fresh-Out wrapper coverage ({n_pub}/{n_pub} public names), "
         f"and planted-uncovered control -> {'PASS' if ok else 'FAIL'}"
     )
-    if not ok_calls:
+    if unshimmed_modules:
+        print("  FAIL unshimmed stdlib imports:", {m: sorted(bare_imports[m]) for m in unshimmed_modules})
+    if not ok_calls and not unshimmed_modules:
         print("  FAIL call completeness:", r.stdout, r.stderr)
     if not ok_wrap:
         print("  FAIL wrapper coverage:", w_out, w_err)

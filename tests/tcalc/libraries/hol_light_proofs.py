@@ -4,7 +4,7 @@
 
 INFERENCES is a file of hol_light_record.py, which says what stands in its lines. It does not say what an inference
 concludes, and many inferences are of no use for a theorem with a name. Library finds the ones that are, with their
-conclusions, and Record writes them as lib/hol_light_source.metta says, in parts of SIZE lemmas. The program that checks
+conclusions, and Record writes them as langdef/hol_light/HolSyntax.module says, in parts of SIZE lemmas. The program that checks
 RECORD trusts nothing of this: a wrong conclusion here gives a proof that is refused there."""
 from array import array
 import sys
@@ -378,6 +378,11 @@ class Scope:
         self.number, self.size, self.last, self.assumed, self.renamed, self.change = number, size, last, assumed, renamed, change
 
 
+def quoted(name):
+    """a name as a string of the record"""
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 class Record:
     """Writes the record, in parts of SIZE lemmas."""
 
@@ -425,7 +430,7 @@ class Record:
     def type(self, y):
         k = self.types.get(y)
         if k is None:
-            args, name = self.t.type_args[y], self.t.type_name[y]
+            args, name = self.t.type_args[y], quoted(self.t.type_name[y])
             k = self.types[y] = self.entry("a", name) if args is None else self.entry("b", self.all_types(args), name)
             if args is None: self.variables["type", y] = len(self.variables) + 1
         return k
@@ -440,7 +445,7 @@ class Record:
             if kind == APPLICATION: k = self.item(f"e,{self.term(a)} {self.term(b)}")
             elif kind == ABSTRACTION: k = self.item(f"f,{self.type(a)} {self.term(b)}")
             elif kind == BOUND: k = self.item(f"i,{a} {self.type(b)}")
-            else: k = self.entry("v" if kind == VARIABLE else "c", self.type(b), t.names[a])
+            else: k = self.entry("v" if kind == VARIABLE else "c", self.type(b), quoted(t.names[a]))
             if kind == VARIABLE: self.variables["term", n] = len(self.variables) + 1
             self.terms[n] = k
         return k
@@ -543,16 +548,16 @@ class Record:
     def theorem(self): self.count += 1; return self.count
 
     def called(self, i, n):
-        for name, *_ in self.library.named.get(i, ()): self.line("n", n, name)
+        for name, *_ in self.library.named.get(i, ()): self.line("n", n, quoted(name))
 
-    def primitive_type(self, name, arity): self.line("y", arity, name)
+    def primitive_type(self, name, arity): self.line("y", arity, quoted(name))
 
-    def primitive_constant(self, name): self.line("k", self.type(self.library.general[name]), name)
+    def primitive_constant(self, name): self.line("k", self.type(self.library.general[name]), quoted(name))
 
     def definition(self, i):
         name, body = self.library.more[i], self.library.p[i]
         self.number[i] = self.theorem()
-        self.line("d", self.number[i], f"{self.type(self.t.type[body])} {self.term(body)}", name)
+        self.line("d", self.number[i], f"{self.type(self.t.type[body])} {self.term(body)}", quoted(name))
         self.called(i, self.number[i])
         if i not in self.library.typed: return
         types, _, _, n = self.library.statement(i)
@@ -564,9 +569,10 @@ class Record:
 
     def new_type(self, i):
         names = self.library.more[i]
+        # who reads the record by its lines cuts them at each |, and here are three names on one line
         if any("|" in name for name in names): raise SystemExit(f"these names cannot be written: {' '.join(names)}")
         self.number[i], self.number[i + 1] = self.theorem(), self.theorem()
-        self.line("w", self.number[i], self.exact[self.library.p[i]], *names)
+        self.line("w", self.number[i], self.exact[self.library.p[i]], *map(quoted, names))
         for j in i, i + 1: self.called(j, self.number[j])
 
     def axiom(self, i):

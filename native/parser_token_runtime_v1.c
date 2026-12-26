@@ -30,6 +30,7 @@ typedef struct {
     uint32_t priority;
     uint32_t *comment_suffix;
     uint32_t comment_suffix_len;
+    bool soft; /* a keyword that is a name where the grammar cannot take it */
 } TokenRule;
 
 typedef struct {
@@ -55,6 +56,7 @@ typedef struct {
     /* BNFC layout, from the profile's layout declarations: resolved on the
        text before the scan (native/bnfc_layout_v1.h) */
     bool has_layout;
+    bool has_soft;
     bool layout_toplevel;
     int32_t layout_open, layout_sep, layout_close;
     uint8_t *layout_kind; /* per terminal id: 1 opens a block, 2 closes one */
@@ -236,6 +238,85 @@ static uint32_t builtin_rank(Atom *kind) {
     return UINT32_MAX;
 }
 
+static bool token_text_is(const Atom *text, const char *expected) {
+    return text && text->kind == ATOM_GROUNDED && text->ground.gkind == GV_STRING &&
+        !strcmp(text->ground.sval, expected);
+}
+
+/* What the profile says of single words of the grammar: which ones begin and
+ * end a layout block, and which may be names. */
+static bool runtime_words(TokenRuntime *runtime, char *error, size_t error_size) {
+    Arena *arena = &runtime->arena;
+    for (Atom *p = runtime->profile->comments; form(p, "LCons", 2u); p = p->expr.elems[2]) {
+        Atom *row = p->expr.elems[1];
+        if (form(row, "ParserLayoutToplevelV1", 2u)) {
+            runtime->has_layout = true;
+            runtime->layout_toplevel = true;
+            continue;
+        }
+        if (form(row, "ParserSoftKeywordV1", 4u)) {
+            /* one keyword or all of them; the recognizer decides
+               (CettaLpNativeUtf8Lattice) */
+            bool all = token_text_is(row->expr.elems[2], "all");
+            uint32_t terminal = 0u;
+            if (!all && !token_text_is(row->expr.elems[2], "parser"))
+                /* this soft keyword is decided over a whole logical line */
+                return token_error(error, error_size,
+                    "the run-time token route does not decide soft keywords by their line; "
+                    "a presentation compiled at build time does");
+            if (!all && !keyword_terminal(runtime, row->expr.elems[1], &terminal))
+                return token_error(error, error_size, "a soft keyword is no terminal of the grammar");
+            for (uint32_t i = 0u; i < runtime->rule_len; ++i)
+                if (runtime->rules[i].kind == TOKEN_RULE_KEYWORD && (all || runtime->rules[i].terminal_id == terminal))
+                    runtime->rules[i].soft = true;
+            runtime->has_soft = true;
+            continue;
+        }
+        if (form(row, "ParserInterpolationV1", 7u) || form(row, "ParserInterpolationOptionV1", 3u))
+            /* interpolated strings need a lexer with a stack of regions */
+            return token_error(error, error_size,
+                "the run-time token route does not read interpolated strings; "
+                "a presentation compiled at build time reads them");
+        if (form(row, "ParserLayoutIndentV1", 4u) || form(row, "ParserLayoutBracketV1", 3u) ||
+            form(row, "ParserLayoutContinueV1", 2u))
+            /* this route resolves layout by rewriting the text, and the
+               offside rule's tokens have no text */
+            return token_error(error, error_size,
+                "the run-time token route does not resolve the offside rule (layout indent); "
+                "a presentation compiled at build time reads it");
+        if (form(row, "ParserLayoutV1", 2u) || form(row, "ParserLayoutStopV1", 2u)) {
+            /* each word is a literal terminal of the grammar */
+            uint8_t kind = form(row, "ParserLayoutV1", 2u) ? 1u : 2u;
+            runtime->has_layout = true;
+            for (Atom *w = row->expr.elems[1]; form(w, "LCons", 2u); w = w->expr.elems[2]) {
+                uint32_t terminal;
+                if (!keyword_terminal(runtime, w->expr.elems[1], &terminal))
+                    return token_error(error, error_size, "a layout word is no terminal of the grammar");
+                if (!layout_mark(runtime, terminal, kind))
+                    return token_error(error, error_size, "layout table allocation failed");
+            }
+            continue;
+        }
+    }
+    if (runtime->has_layout) {
+        /* BNFC's block terminals */
+        uint32_t t;
+        runtime->layout_open = runtime->layout_sep = runtime->layout_close = -1;
+        if (keyword_terminal(runtime, atom_string(arena, "{"), &t)) runtime->layout_open = (int32_t)t;
+        if (keyword_terminal(runtime, atom_string(arena, ";"), &t)) runtime->layout_sep = (int32_t)t;
+        if (keyword_terminal(runtime, atom_string(arena, "}"), &t)) runtime->layout_close = (int32_t)t;
+        if (runtime->layout_open < 0 || runtime->layout_close < 0 ||
+            (runtime->layout_toplevel && runtime->layout_sep < 0))
+            return token_error(error, error_size,
+                "a grammar with layout declarations needs the terminals \"{\" and \"}\" (and \";\" for layout toplevel)");
+        if (!layout_mark(runtime, (uint32_t)runtime->layout_open, 0u) ||
+            !layout_mark(runtime, (uint32_t)runtime->layout_close, 0u) ||
+            (runtime->layout_sep >= 0 && !layout_mark(runtime, (uint32_t)runtime->layout_sep, 0u)))
+            return token_error(error, error_size, "layout table allocation failed");
+    }
+    return true;
+}
+
 static bool runtime_rules(TokenRuntime *runtime, char *error, size_t error_size) {
     Arena *arena = &runtime->arena;
     const CettaParserTokenProfileV1 *profile = runtime->profile;
@@ -285,42 +366,8 @@ static bool runtime_rules(TokenRuntime *runtime, char *error, size_t error_size)
     uint32_t comment_index = 0u;
     for (Atom *p = profile->comments; form(p, "LCons", 2u); p = p->expr.elems[2], ++comment_index) {
         Atom *row = p->expr.elems[1];
-        if (form(row, "ParserLayoutToplevelV1", 2u)) {
-            runtime->has_layout = true;
-            runtime->layout_toplevel = true;
-            continue;
-        }
-        if (form(row, "ParserSoftKeywordV1", 4u))
-            /* a soft keyword is decided over a whole logical line */
-            return token_error(error, error_size,
-                "the run-time token route does not decide soft keywords; "
-                "a presentation compiled at build time does");
-        if (form(row, "ParserInterpolationV1", 7u) || form(row, "ParserInterpolationOptionV1", 3u))
-            /* interpolated strings need a lexer with a stack of regions */
-            return token_error(error, error_size,
-                "the run-time token route does not read interpolated strings; "
-                "a presentation compiled at build time reads them");
-        if (form(row, "ParserLayoutIndentV1", 4u) || form(row, "ParserLayoutBracketV1", 3u) ||
-            form(row, "ParserLayoutContinueV1", 2u))
-            /* this route resolves layout by rewriting the text, and the
-               offside rule's tokens have no text */
-            return token_error(error, error_size,
-                "the run-time token route does not resolve the offside rule (layout indent); "
-                "a presentation compiled at build time reads it");
-        if (form(row, "ParserLayoutV1", 2u) || form(row, "ParserLayoutStopV1", 2u)) {
-            /* each word is a literal terminal of the grammar */
-            uint8_t kind = form(row, "ParserLayoutV1", 2u) ? 1u : 2u;
-            runtime->has_layout = true;
-            for (Atom *w = row->expr.elems[1]; form(w, "LCons", 2u); w = w->expr.elems[2]) {
-                uint32_t terminal;
-                if (!keyword_terminal(runtime, w->expr.elems[1], &terminal))
-                    return token_error(error, error_size, "a layout word is no terminal of the grammar");
-                if (!layout_mark(runtime, terminal, kind))
-                    return token_error(error, error_size, "layout table allocation failed");
-            }
-            continue;
-        }
         bool block = form(row, "ParserBlockCommentV1", 3u);
+        if (!block && !form(row, "ParserLineCommentV1", 2u)) continue; /* see runtime_words */
         uint32_t *points, len;
         if (!scalar_text(arena, row->expr.elems[1], &points, &len) || !len)
             return token_error(error, error_size, "invalid comment opener");
@@ -338,22 +385,7 @@ static bool runtime_rules(TokenRuntime *runtime, char *error, size_t error_size)
                 !runtime->rules[runtime->rule_len - 1u].comment_suffix_len))
             return token_error(error, error_size, "invalid comment closer");
     }
-    if (runtime->has_layout) {
-        /* BNFC's block terminals */
-        uint32_t t;
-        runtime->layout_open = runtime->layout_sep = runtime->layout_close = -1;
-        if (keyword_terminal(runtime, atom_string(arena, "{"), &t)) runtime->layout_open = (int32_t)t;
-        if (keyword_terminal(runtime, atom_string(arena, ";"), &t)) runtime->layout_sep = (int32_t)t;
-        if (keyword_terminal(runtime, atom_string(arena, "}"), &t)) runtime->layout_close = (int32_t)t;
-        if (runtime->layout_open < 0 || runtime->layout_close < 0 ||
-            (runtime->layout_toplevel && runtime->layout_sep < 0))
-            return token_error(error, error_size,
-                "a grammar with layout declarations needs the terminals \"{\" and \"}\" (and \";\" for layout toplevel)");
-        if (!layout_mark(runtime, (uint32_t)runtime->layout_open, 0u) ||
-            !layout_mark(runtime, (uint32_t)runtime->layout_close, 0u) ||
-            (runtime->layout_sep >= 0 && !layout_mark(runtime, (uint32_t)runtime->layout_sep, 0u)))
-            return token_error(error, error_size, "layout table allocation failed");
-    }
+    if (!runtime_words(runtime, error, error_size)) return false;
     if (!runtime->rule_len && !add_rule(runtime, atom_symbol(arena, "pp-trivia"),
             atom_symbol(arena, "rx-empty"), atom_symbol(arena, "TokenTextV1"),
             TOKEN_RULE_TRIVIA, runtime->trivia_terminal, UINT32_MAX, error, error_size)) return false;
@@ -632,6 +664,7 @@ bool cetta_parser_token_runtime_v1_import_program(
     for (uint32_t i = 0u; i < tags_len; ++i)
         if (!stored_uint(tags->expr.elems[i + 1u], &runtime->tag_rules[i]) ||
             runtime->tag_rules[i] >= rules_len) goto failed;
+    if (!runtime_words(runtime, error, error_size)) goto failed;
     if (!rsdfa_v1_program_copy(&runtime->program, &snapshot->dfa, error, error_size) ||
         !ppnative_v1_prepared_start_family_import_programs(&runtime->prepared, runtime->binding,
             &snapshot->gll, &snapshot->slr, error, error_size) ||
@@ -675,7 +708,7 @@ bool cetta_parser_token_runtime_v1_check_metadata(
     for (uint32_t i = 0u; i < runtime->rule_len; ++i) {
         const TokenRule *left = &runtime->rules[i], *right = &expected.rules[i];
         if (left->kind != right->kind || left->terminal_id != right->terminal_id ||
-            left->priority != right->priority || !atom_eq(left->tag, right->tag) ||
+            left->priority != right->priority || left->soft != right->soft || !atom_eq(left->tag, right->tag) ||
             !atom_eq(left->value_kind, right->value_kind) ||
             left->comment_suffix_len != right->comment_suffix_len ||
             (left->comment_suffix_len && memcmp(left->comment_suffix, right->comment_suffix,
@@ -687,6 +720,7 @@ inconsistent:
     token_error(error, error_size, "stored lexer metadata differs from its profile");
 done:
     free(expected.rules);
+    free(expected.layout_kind);
     arena_free(&expected.arena);
     return ok;
 }
@@ -698,6 +732,8 @@ void cetta_parser_token_scan_v1_free(CettaParserTokenScanV1 *scan) {
     free(scan->start_offsets);
     free(scan->terminal_ids);
     free(scan->witness_values);
+    free(scan->otherwise);
+    free(scan->decided);
     free(scan->layout_inserted);
     arena_free(&scan->arena);
     memset(scan, 0, sizeof(*scan));
@@ -755,8 +791,26 @@ static uint32_t escape_scalar(uint32_t cp) {
     }
 }
 
+/* A place in the text with its line and column, which are counted on from the
+   place that was asked for before, and from the start only for an earlier one. */
+typedef struct { uint32_t scalar, line, column; } TextPlace;
+static const TextPlace text_start = {0u, 1u, 1u};
+
+static void move_to(TextPlace *place, const CettaLpNativeUtf8ScalarView *view,
+                    uint32_t scalar, bool c_flex) {
+    if (scalar < place->scalar) *place = text_start;
+    for (; place->scalar < scalar; ++place->scalar) {
+        uint32_t i = place->scalar, cp = cetta_lp_native_utf8_scalar_view_scalar_at(view, i);
+        if (cp == '\n') { ++place->line; place->column = c_flex ? 0u : 1u; }
+        else if (!c_flex && cp == '\t') place->column += 8u - ((place->column - 1u) % 8u);
+        else place->column += c_flex
+            ? cetta_lp_native_utf8_scalar_view_byte_offset(view, i + 1u) -
+              cetta_lp_native_utf8_scalar_view_byte_offset(view, i) : 1u;
+    }
+}
+
 static Atom *token_value(CettaParserTokenScanV1 *scan, const TokenRule *rule,
-                          uint32_t left, uint32_t right, bool c_flex,
+                          uint32_t left, uint32_t right, TextPlace *place, bool c_flex,
                           bool forced_character, uint32_t character_scalar,
                           uint32_t *consumed, char *error, size_t error_size) {
     const CettaLpNativeUtf8ScalarView *view = &scan->source.view;
@@ -787,10 +841,11 @@ static Atom *token_value(CettaParserTokenScanV1 *scan, const TokenRule *rule,
     }
     *consumed = right;
     Atom *payload = text_value(&scan->arena, decoded, payload_len);
-    uint32_t *raw = arena_alloc(&scan->arena, ((size_t)n + 1u) * sizeof(*raw));
-    if (!raw) return NULL;
-    for (uint32_t i = 0u; i < n; ++i) raw[i] = cetta_lp_native_utf8_scalar_view_scalar_at(view, left + i);
-    Atom *lexeme = text_value(&scan->arena, raw, n);
+    Atom *lexeme = payload; /* the text as it is written, the same if nothing was decoded */
+    if (quoted || forced_character) {
+        for (uint32_t i = 0u; i < n; ++i) decoded[i] = cetta_lp_native_utf8_scalar_view_scalar_at(view, left + i);
+        lexeme = text_value(&scan->arena, decoded, n);
+    }
     Atom *args[] = {
         atom_symbol(&scan->arena, "ParserTokenV1"), atom_deep_copy(&scan->arena, kind),
         lexeme, payload, atom_int(&scan->arena, left), atom_int(&scan->arena, right),
@@ -799,17 +854,9 @@ static Atom *token_value(CettaParserTokenScanV1 *scan, const TokenRule *rule,
     };
     Atom *value = atom_expr(&scan->arena, args, sizeof(args) / sizeof(*args));
     if (positioned) {
-        uint32_t line = 1u, column = 1u;
-        for (uint32_t i = 0u; i < left; ++i) {
-            uint32_t cp = cetta_lp_native_utf8_scalar_view_scalar_at(view, i);
-            if (cp == '\n') { ++line; column = c_flex ? 0u : 1u; }
-            else if (!c_flex && cp == '\t') column += 8u - ((column - 1u) % 8u);
-            else column += c_flex
-                ? cetta_lp_native_utf8_scalar_view_byte_offset(view, i + 1u) -
-                  cetta_lp_native_utf8_scalar_view_byte_offset(view, i) : 1u;
-        }
+        move_to(place, view, left, c_flex);
         Atom *position[] = {atom_symbol(&scan->arena, "ParserPositionTokenV1"),
-            atom_int(&scan->arena, line), atom_int(&scan->arena, column), value};
+            atom_int(&scan->arena, place->line), atom_int(&scan->arena, place->column), value};
         value = atom_expr(&scan->arena, position, 4u);
     }
     return value;
@@ -893,7 +940,8 @@ static bool token_runtime_scan(
     bool ok = false;
     for (uint32_t e = 0u; e < first.lattice.edge_len; ++e) {
         const CettaLpNativeUtf8LatticeEdge *edge = &first.lattice.edges[e];
-        if (edge->terminal_id == runtime->trivia_terminal || edge->terminal_id == runtime->eof_terminal) continue;
+        if (edge->terminal_id == runtime->trivia_terminal || edge->terminal_id == runtime->eof_terminal ||
+            (first.otherwise && first.otherwise[e])) continue;
         CettaBnfcLayoutTokenV1 t;
         memset(&t, 0, sizeof t);
         t.start = edge->byte_left;
@@ -979,10 +1027,16 @@ static bool token_runtime_scan_plain(
     if (!cetta_lp_native_utf8_scalar_buffer_decode(&scan.source, bytes, length, error, error_size)) goto done;
     const CettaLpNativeUtf8ScalarView *view = &scan.source.view;
     uint32_t capacity = view->scalar_len + 2u;
-    if (capacity < view->scalar_len || (size_t)capacity > SIZE_MAX / sizeof(*scan.edges)) goto done;
-    scan.edges = calloc(capacity, sizeof(*scan.edges));
-    scan.witness_values = calloc(capacity, sizeof(*scan.witness_values));
+    if (capacity < view->scalar_len || (size_t)capacity > SIZE_MAX / 2u / sizeof(*scan.edges)) goto done;
+    size_t readings = (size_t)capacity * (runtime->has_soft ? 2u : 1u);
+    scan.edges = calloc(readings, sizeof(*scan.edges));
+    scan.witness_values = calloc(readings, sizeof(*scan.witness_values));
     scan.start_offsets = calloc(capacity, sizeof(*scan.start_offsets));
+    if (runtime->has_soft) {
+        scan.otherwise = calloc(readings, sizeof(*scan.otherwise));
+        scan.decided = calloc(capacity, sizeof(*scan.decided));
+        if (!scan.otherwise || !scan.decided) { token_error(error, error_size, "token scan allocation failed"); goto done; }
+    }
     uint32_t terminal_len = runtime->compiled->pack.terminal_len + runtime->compiled->token_bindings.extension.terminal_len;
     scan.terminal_ids = calloc(terminal_len, sizeof(*scan.terminal_ids));
     matches = calloc(runtime->program.tag_len, sizeof(*matches));
@@ -992,9 +1046,11 @@ static bool token_runtime_scan_plain(
     for (uint32_t i = 0u; i < terminal_len; ++i) scan.terminal_ids[i] = i;
     bool c_flex = runtime->policy_kind == CETTA_BNFC_C_FLEX_2_9_6_3_V1;
     uint32_t cursor = 0u, edge_len = 0u;
+    TextPlace place = text_start;
     while (cursor < view->scalar_len) {
         uint32_t accept_len, best = UINT32_MAX, right = cursor, best_priority = UINT32_MAX;
         uint32_t best_byte = view->byte_offsets[cursor];
+        uint32_t name = UINT32_MAX, name_priority = UINT32_MAX;
         uint64_t used;
         if (c_flex) {
             RSDFAV1ByteCursorScanResult result;
@@ -1041,6 +1097,14 @@ static bool token_runtime_scan_plain(
             break;
         }
         const TokenRule *rule = &runtime->rules[best];
+        for (uint32_t i = 0u; rule->soft && i < accept_len; ++i) {
+            /* the token this word would be if it were no keyword */
+            uint32_t other = runtime->tag_rules[c_flex ? byte_matches[i].tag : matches[i].tag];
+            if (runtime->rules[other].kind == TOKEN_RULE_REGULAR && runtime->rules[other].priority < name_priority &&
+                (c_flex ? byte_matches[i].end_byte : matches[i].end_byte) == best_byte) {
+                name = other; name_priority = runtime->rules[other].priority;
+            }
+        }
         uint32_t trailing = right;
         bool forced_character = false, character_has_token = true;
         uint32_t character_scalar = 0u;
@@ -1071,7 +1135,7 @@ static bool token_runtime_scan_plain(
         Atom *value = !character_has_token || rule->kind == TOKEN_RULE_TRIVIA || rule->kind == TOKEN_RULE_LINE_COMMENT ||
             rule->kind == TOKEN_RULE_BLOCK_COMMENT
             ? atom_symbol(&scan.arena, "TokenLayoutV1")
-            : token_value(&scan, rule, cursor, right, c_flex, forced_character,
+            : token_value(&scan, rule, cursor, right, &place, c_flex, forced_character,
                 character_scalar, &right, error, error_size);
         if (!value) goto done;
         scan.witness_values[scan.witness_len] = value;
@@ -1081,6 +1145,21 @@ static bool token_runtime_scan_plain(
             .byte_left = view->byte_offsets[cursor], .byte_right = view->byte_offsets[right],
             .value_kind = CETTA_LP_NATIVE_UTF8_TERMINAL_VALUE_WITNESS, .value = scan.witness_len++,
         };
+        if (name != UINT32_MAX) {
+            uint32_t same = right;
+            CettaLpNativeUtf8LatticeEdge word = scan.edges[edge_len - 1u], *last = &scan.edges[edge_len - 1u];
+            word.terminal_id = runtime->rules[name].terminal_id;
+            word.value = scan.witness_len;
+            value = token_value(&scan, &runtime->rules[name], cursor, right, &place, c_flex, false, 0u, &same, error, error_size);
+            if (!value) goto done;
+            scan.witness_values[scan.witness_len++] = value;
+            /* the edges at one position are ordered by their terminals */
+            bool before = word.terminal_id < last->terminal_id;
+            last[1] = before ? *last : word;
+            if (before) *last = word;
+            scan.otherwise[before ? edge_len - 1u : edge_len] = true;
+            ++edge_len;
+        }
         if (trailing > right) {
             scan.witness_values[scan.witness_len] = atom_symbol(&scan.arena, "TokenLayoutV1");
             scan.edges[edge_len++] = (CettaLpNativeUtf8LatticeEdge){
@@ -1116,6 +1195,7 @@ static bool token_runtime_scan_plain(
         .start_offset_len = capacity, .codepoints = view->codepoints, .byte_offsets = view->byte_offsets,
         .scalar_len = view->scalar_len, .input_byte_len = view->input_byte_len,
         .decoded_byte_len = view->decoded_byte_len, .source_pass_count = view->source_pass_count,
+        .otherwise = scan.otherwise, .decided = scan.decided,
     };
     if (audit) {
         memcpy(scan.binding_sha256, runtime->binding, sizeof(scan.binding_sha256));
@@ -1147,11 +1227,275 @@ bool cetta_parser_token_runtime_v1_scan_values(
                               false, out, error, error_size);
 }
 
+/* The parts of a forest that its trees share. A node has the derivations of its
+ * choices one after the other, or one if it has no choices, a token or nothing.
+ * A choice has those of its prefix times those of its child, where a part
+ * counts as one. A count stops at UINT64_MAX. */
+#define NO_NODE CETTA_LP_NATIVE_UTF8_FOREST_NONE
+typedef CettaLpNativeUtf8ForestNode ForestNode;
+typedef CettaLpNativeUtf8ForestChoice ForestChoice;
+
+typedef struct {
+    uint64_t *counts;
+    uint32_t *numbers; /* of the nodes that are parts, from 1 on, else 0 */
+    uint32_t *nodes;   /* the parts by their numbers; what stands in one comes after it */
+    uint32_t len;
+} ForestParts;
+
+static uint64_t derivations_of(const ForestParts *parts, uint32_t node) {
+    return node == NO_NODE || parts->numbers[node] ? 1u : parts->counts[node];
+}
+
+static uint64_t derivations_of_choice(const ForestParts *parts, const ForestChoice *choice) {
+    uint64_t before = derivations_of(parts, choice->prefix_node);
+    uint64_t below = derivations_of(parts, choice->child_node);
+    return below && before > UINT64_MAX / below ? UINT64_MAX : before * below;
+}
+
+/* The category of a node, or NULL if it has none that can be shared: a list is
+ * made as a whole. */
+static const char *shared_category(const PPABIV1Pack *pack, const ForestNode *node,
+                                   const CettaParserSharingV1 *sharing) {
+    if (node->kind != CETTA_LP_NATIVE_UTF8_FOREST_SYMBOL || node->symbol_id >= pack->state_len) return NULL;
+    const Atom *state = pack->states[node->symbol_id].identity;
+    if (state->kind != ATOM_EXPR || state->expr.len != 2u || !atom_is_symbol(state->expr.elems[0], "pp-def") ||
+        state->expr.elems[1]->kind != ATOM_GROUNDED || state->expr.elems[1]->ground.gkind != GV_STRING) return NULL;
+    const char *category = state->expr.elems[1]->ground.sval;
+    for (uint32_t i = 0u; category[0] != '[' && i < sharing->name_len; ++i)
+        if (!strncmp(category, sharing->names[i], strlen(sharing->names[i]))) return category;
+    return NULL;
+}
+
+/* Count the derivations of every node from the roots on and find the parts,
+ * which stand below them: what is a part, or has one in it, is one wherever
+ * its category allows it. ENDLESS tells that a node is part of itself. False
+ * if there is no room. */
+static bool find_parts(const CettaLpNativeUtf8Forest *forest, const PPABIV1Pack *pack,
+                       const CettaParserSharingV1 *sharing, ForestParts *parts, bool *endless) {
+    enum { UNSEEN, OPEN, ONE, SEVERAL }; /* the last two are done */
+    size_t room = (size_t)forest->node_len + 1u;
+    uint8_t *state = calloc(room, sizeof(*state));
+    uint64_t *next = calloc(room, sizeof(*next));
+    uint32_t *stack = malloc(room * sizeof(*stack));
+    parts->counts = calloc(room, sizeof(*parts->counts));
+    parts->numbers = calloc(room, sizeof(*parts->numbers));
+    parts->nodes = malloc(room * sizeof(*parts->nodes));
+    bool ok = state && next && stack && parts->counts && parts->numbers && parts->nodes;
+    *endless = false;
+    for (uint32_t root = 0u; ok && !*endless && root < forest->root_len; ++root) {
+        uint32_t depth = 0u;
+        if (state[forest->roots[root]] == UNSEEN) {
+            state[forest->roots[root]] = OPEN;
+            stack[depth++] = forest->roots[root];
+        }
+        while (depth && !*endless) {
+            uint32_t at = stack[depth - 1u];
+            const ForestNode *node = &forest->nodes[at];
+            const ForestChoice *choices = &forest->choices[node->choice_begin];
+            if (next[at] < 2u * (uint64_t)node->choice_len) {
+                const ForestChoice *choice = &choices[next[at] / 2u];
+                uint32_t below = next[at]++ % 2u ? choice->child_node : choice->prefix_node;
+                if (below == NO_NODE || state[below] >= ONE) continue;
+                *endless = state[below] == OPEN;
+                state[below] = OPEN;
+                if (!*endless) stack[depth++] = below;
+                continue;
+            }
+            uint64_t count = node->choice_len ? 0u : 1u;
+            state[at] = ONE;
+            for (uint32_t i = 0u; i < node->choice_len; ++i) {
+                uint32_t before = choices[i].prefix_node, below = choices[i].child_node;
+                uint64_t more = derivations_of_choice(parts, &choices[i]);
+                count = count > UINT64_MAX - more ? UINT64_MAX : count + more;
+                if ((before != NO_NODE && state[before] == SEVERAL) || (below != NO_NODE && state[below] == SEVERAL))
+                    state[at] = SEVERAL;
+            }
+            parts->counts[at] = count;
+            if (count > 1u) state[at] = SEVERAL;
+            if (state[at] == SEVERAL && depth > 1u && shared_category(pack, node, sharing)) {
+                parts->numbers[at] = 1u;
+                parts->nodes[parts->len++] = at;
+            }
+            --depth;
+        }
+    }
+    /* A node was done after all that stands in it. */
+    for (uint32_t i = 0u; ok && i < parts->len / 2u; ++i) {
+        uint32_t other = parts->nodes[parts->len - 1u - i];
+        parts->nodes[parts->len - 1u - i] = parts->nodes[i];
+        parts->nodes[i] = other;
+    }
+    for (uint32_t i = 0u; ok && i < parts->len; ++i) parts->numbers[parts->nodes[i]] = i + 1u;
+    free(state); free(next); free(stack);
+    return ok;
+}
+
+/* A derivation to be written out: the NUMBERth of NODE, which becomes the
+ * prefix or the child of a choice. TOP tells that it is one of a part itself. */
+typedef struct {
+    uint64_t number;
+    uint32_t node, choice;
+    bool prefix, top;
+} DerivationTask;
+
+/* Derivations written out, each under a root of its own. */
+typedef struct {
+    ForestNode *nodes;
+    ForestChoice *choices;
+    uint32_t *roots, *once; /* what has one derivation is there once */
+    DerivationTask *tasks;
+    uint32_t node_len, node_cap, choice_len, choice_cap, root_len, root_cap, task_len, task_cap;
+    bool room;
+} WrittenForest;
+
+/* The array with room for one more, or as it was if there is none. */
+static void *with_room(void *data, size_t size, uint32_t len, uint32_t *capacity, bool *ok) {
+    if (!*ok || len < *capacity) return data;
+    uint32_t wanted = *capacity ? *capacity * 2u : 64u;
+    void *bigger = wanted > *capacity && (size_t)wanted <= SIZE_MAX / size
+        ? realloc(data, (size_t)wanted * size) : NULL;
+    if (bigger) *capacity = wanted;
+    else *ok = false;
+    return bigger ? bigger : data;
+}
+
+/* Room for one more of each kind. */
+static bool make_room(WrittenForest *to) {
+    to->nodes = with_room(to->nodes, sizeof(*to->nodes), to->node_len, &to->node_cap, &to->room);
+    to->choices = with_room(to->choices, sizeof(*to->choices), to->choice_len, &to->choice_cap, &to->room);
+    to->roots = with_room(to->roots, sizeof(*to->roots), to->root_len, &to->root_cap, &to->room);
+    to->tasks = with_room(to->tasks, sizeof(*to->tasks), to->task_len, &to->task_cap, &to->room);
+    return to->room;
+}
+
+static void push_task(WrittenForest *to, DerivationTask task) {
+    if (make_room(to)) to->tasks[to->task_len++] = task;
+}
+
+/* Write out the NUMBERth derivation of a part or of a root of FOREST. Its new
+ * root ends with the text and stands for it by the production PLAIN. A part
+ * below is a token, the one after the WITNESSES of the text for the first. */
+static void write_derivation(const CettaLpNativeUtf8Forest *forest, const ForestParts *parts,
+                             uint32_t plain, uint32_t witnesses, WrittenForest *to, uint32_t top, uint64_t number) {
+    if (!make_room(to)) return;
+    uint32_t root = to->node_len++;
+    to->roots[to->root_len++] = root;
+    to->nodes[root] = forest->nodes[top];
+    to->nodes[root].scalar_right = forest->scalar_len;
+    to->nodes[root].byte_right = forest->input_byte_len;
+    to->nodes[root].choice_begin = to->choice_len;
+    to->nodes[root].choice_len = 1u;
+    to->choices[to->choice_len] = (ForestChoice){.parent_node = root, .prefix_node = NO_NODE,
+        .child_node = NO_NODE, .production_index = plain};
+    push_task(to, (DerivationTask){number, top, to->choice_len++, false, true});
+    while (to->task_len && make_room(to)) {
+        DerivationTask task = to->tasks[--to->task_len];
+        uint32_t at = task.top ? NO_NODE : to->once[task.node];
+        if (at == NO_NODE) {
+            const ForestNode *old = &forest->nodes[task.node];
+            const ForestChoice *choice = &forest->choices[old->choice_begin];
+            at = to->node_len++;
+            to->nodes[at] = *old;
+            to->nodes[at].choice_begin = to->choice_len;
+            if (!task.top && derivations_of(parts, task.node) == 1u) to->once[task.node] = at;
+            if (!task.top && parts->numbers[task.node]) {
+                to->nodes[at].kind = CETTA_LP_NATIVE_UTF8_FOREST_TERM;
+                to->nodes[at].choice_len = 0u;
+                to->nodes[at].terminal_is_eof = false;
+                to->nodes[at].terminal_value_kind = CETTA_LP_NATIVE_UTF8_TERMINAL_VALUE_WITNESS;
+                to->nodes[at].terminal_witness_id = witnesses + parts->numbers[task.node] - 1u;
+            } else if (old->choice_len) {
+                uint64_t here;
+                while (task.number >= (here = derivations_of_choice(parts, choice))) { task.number -= here; ++choice; }
+                uint64_t below = derivations_of(parts, choice->child_node);
+                uint32_t next = to->choice_len++;
+                to->nodes[at].choice_len = 1u;
+                to->choices[next] = *choice;
+                to->choices[next].parent_node = at;
+                if (choice->prefix_node != NO_NODE)
+                    push_task(to, (DerivationTask){task.number / below, choice->prefix_node, next, true, false});
+                if (choice->child_node != NO_NODE)
+                    push_task(to, (DerivationTask){task.number % below, choice->child_node, next, false, false});
+            }
+        }
+        if (task.prefix) to->choices[task.choice].prefix_node = at;
+        else to->choices[task.choice].child_node = at;
+    }
+}
+
+/* Leave the derivations of the text and of its parts in FOREST, at most
+ * sharing->most of each, and give EXTENSION what they need. A forest with one
+ * derivation stays as it is, and so does one whose derivations have no end:
+ * its replay reports it. */
+static bool share_parts(const PPABIV1Pack *pack, CettaLpNativeUtf8Forest *forest,
+                        PPNativeV1ForestExtension *extension, CettaParserSharingV1 *sharing, Arena *arena) {
+    ForestParts parts = {0};
+    WrittenForest to = {.room = true};
+    bool endless = false, ok = find_parts(forest, pack, sharing, &parts, &endless);
+    bool several = parts.len || forest->root_len > 1u;
+    if (ok && !endless && forest->root_len == 1u) several = several || parts.counts[forest->roots[0]] > 1u;
+    if (!ok || endless || !several) goto done;
+    ok = false;
+    uint32_t production_len = extension->production_len, witness_len = extension->witness_len;
+    PPNativeV1ProductionExtension *productions = arena_alloc(arena, ((size_t)production_len + 1u) * sizeof(*productions));
+    Atom **witnesses = arena_alloc(arena, ((size_t)witness_len + parts.len + 1u) * sizeof(*witnesses));
+    sharing->parts = calloc((size_t)parts.len + 1u, sizeof(*sharing->parts));
+    to.once = malloc(((size_t)forest->node_len + 1u) * sizeof(*to.once));
+    if (!productions || !witnesses || !sharing->parts || !to.once) goto done;
+    for (uint32_t i = 0u; i < forest->node_len; ++i) to.once[i] = NO_NODE;
+    if (production_len) memcpy(productions, extension->productions, production_len * sizeof(*productions));
+    if (witness_len) memcpy(witnesses, extension->witness_values, witness_len * sizeof(*witnesses));
+    uint32_t plain = production_len ? productions[production_len - 1u].production_id + 1u : pack->production_len;
+    productions[production_len] = (PPNativeV1ProductionExtension){.production_id = plain, .item_len = 1u,
+        .action = atom_expr2(arena, atom_symbol(arena, "pa-slot"), atom_symbol(arena, "q-zero"))};
+    for (uint32_t i = 0u; i < parts.len; ++i) {
+        const ForestNode *node = &forest->nodes[parts.nodes[i]];
+        Atom *number = atom_int(arena, i + 1u);
+        Atom *token[] = {atom_symbol(arena, "ParserTokenV1"), atom_symbol(arena, "ParserPartV1"), number, number,
+            atom_int(arena, node->scalar_left), atom_int(arena, node->scalar_right),
+            atom_int(arena, node->byte_left), atom_int(arena, node->byte_right)};
+        witnesses[witness_len + i] = atom_expr(arena, token, 8u);
+    }
+    for (uint32_t part = 0u; part <= parts.len; ++part) {
+        uint32_t left = sharing->most;
+        for (uint32_t i = 0u; i < (part ? 1u : forest->root_len); ++i) {
+            uint32_t top = part ? parts.nodes[part - 1u] : forest->roots[i];
+            uint32_t made = parts.counts[top] < left ? (uint32_t)parts.counts[top] : left;
+            if (parts.counts[top] > left) sharing->more = true;
+            for (uint32_t number = 0u; to.room && number < made; ++number)
+                write_derivation(forest, &parts, plain, witness_len, &to, top, number);
+            left -= made;
+        }
+        sharing->parts[part].end = to.root_len;
+        sharing->parts[part].category = part ? shared_category(pack, &forest->nodes[parts.nodes[part - 1u]], sharing) : NULL;
+    }
+    if (!to.room) goto done;
+    sharing->part_len = parts.len + 1u;
+    extension->productions = productions;
+    extension->production_len = production_len + 1u;
+    extension->witness_values = witnesses;
+    extension->witness_len = witness_len + parts.len;
+    free(forest->nodes); forest->nodes = to.nodes; forest->node_len = to.node_len; to.nodes = NULL;
+    free(forest->choices); forest->choices = to.choices; forest->choice_len = to.choice_len; to.choices = NULL;
+    free(forest->roots); forest->roots = to.roots; forest->root_len = to.root_len; to.roots = NULL;
+    ok = true;
+done:
+    free(parts.counts); free(parts.numbers); free(parts.nodes);
+    free(to.nodes); free(to.choices); free(to.roots); free(to.once); free(to.tasks);
+    return ok;
+}
+
+void cetta_parser_sharing_v1_free(CettaParserSharingV1 *sharing) {
+    free(sharing->parts);
+    sharing->parts = NULL;
+    sharing->part_len = 0u;
+}
+
 static bool token_runtime_parse_into(
     const CettaParserTokenRuntimeV1 *runtime_value,
     const CettaParserTokenScanV1 *scan, bool use_glr,
     uint32_t work_limit, uint32_t replay_depth, uint32_t result_limit,
-    bool values, const PPNativeV1FamilySelection *selection,
+    bool values, const PPNativeV1FamilySelection *selection, CettaParserSharingV1 *sharing,
     PPNativeV1Result *out, char *error, size_t error_size) {
     const TokenRuntime *runtime = runtime_value ? runtime_value->implementation : NULL;
     const CettaLpNativeGllPrepared *gll;
@@ -1174,7 +1518,19 @@ static bool token_runtime_parse_into(
     CettaLpNativeUtf8Lattice lattice = scan->lattice;
     lattice.layout_lookahead = true;
     lattice.layout_terminal_id = runtime->trivia_terminal;
+    if (use_glr && lattice.decided) {
+        /* The general recognizer decides the words that may be names; the
+         * reductions of the other one do not see the whole left context. */
+        CettaLpNativeUtf8Forest words;
+        cetta_lp_native_utf8_forest_init(&words);
+        memset(lattice.decided, 0, (size_t)lattice.scalar_len + 1u);
+        bool decided = cetta_lp_native_gll_prepared_parse_owned_utf8_lattice_forest_from_complete(gll,
+            &lattice, 0u, work_limit, &words, error, error_size);
+        cetta_lp_native_utf8_forest_free(&words);
+        if (!decided) return false;
+    }
     for (;;) {
+        if (!use_glr && lattice.decided) memset(lattice.decided, 0, (size_t)lattice.scalar_len + 1u);
         if (!(use_glr ? (values
                 ? cetta_lp_native_glr_prepared_parse_owned_utf8_lattice_forest_from
                 : cetta_lp_native_glr_prepared_parse_utf8_lattice_forest_from)(glr,
@@ -1197,14 +1553,20 @@ static bool token_runtime_parse_into(
                        use_glr ? "GLR" : "GLL", work_limit);
         return true;
     }
+    bool accepted = out->forest.root_len != 0u;
     PPNativeV1ForestExtension extension = runtime->compiled->token_bindings.extension;
     extension.witness_values = scan->witness_values;
     extension.witness_len = scan->witness_len;
+    if (sharing) {
+        if (!share_parts(&runtime->compiled->pack, &out->forest, &extension, sharing, &out->arena))
+            return token_error(error, error_size, "no room for the trees of a text");
+        result_limit = UINT32_MAX; /* sharing->most bounds them */
+    }
     if (!(values ? ppnative_v1_finish_values_selected(out, &runtime->compiled->pack,
             &extension, replay_depth, result_limit, selection, error, error_size)
         : ppnative_v1_finish_extended(out, &runtime->compiled->pack,
             runtime->compiled->start_state, &extension, replay_depth, result_limit, error, error_size))) return false;
-    out->accepted = out->forest.root_len != 0u;
+    out->accepted = accepted;
     return true;
 }
 
@@ -1212,13 +1574,13 @@ static bool token_runtime_parse(
     const CettaParserTokenRuntimeV1 *runtime,
     const CettaParserTokenScanV1 *scan, bool use_glr,
     uint32_t work_limit, uint32_t replay_depth, uint32_t result_limit,
-    bool values, const PPNativeV1FamilySelection *selection,
+    bool values, const PPNativeV1FamilySelection *selection, CettaParserSharingV1 *sharing,
     PPNativeV1Result *out, char *error, size_t error_size) {
     PPNativeV1Result result;
     if (!out) return token_error(error, error_size, "missing parser result destination");
     ppnative_v1_result_init(&result);
     bool ok = token_runtime_parse_into(runtime, scan, use_glr, work_limit,
-        replay_depth, result_limit, values, selection, &result, error, error_size);
+        replay_depth, result_limit, values, selection, sharing, &result, error, error_size);
     if (ok) {
         ppnative_v1_result_free(out);
         *out = result;
@@ -1234,7 +1596,7 @@ bool cetta_parser_token_runtime_v1_parse(
     uint32_t work_limit, uint32_t replay_depth, uint32_t result_limit,
     PPNativeV1Result *out, char *error, size_t error_size) {
     return token_runtime_parse(runtime_value, scan, use_glr, work_limit,
-        replay_depth, result_limit, false, NULL, out, error, error_size);
+        replay_depth, result_limit, false, NULL, NULL, out, error, error_size);
 }
 
 bool cetta_parser_token_runtime_v1_parse_values(
@@ -1254,7 +1616,17 @@ bool cetta_parser_token_runtime_v1_parse_values_selected(
     const PPNativeV1FamilySelection *selection,
     PPNativeV1Result *out, char *error, size_t error_size) {
     return token_runtime_parse(runtime_value, scan, use_glr, work_limit,
-        replay_depth, result_limit, true, selection, out, error, error_size);
+        replay_depth, result_limit, true, selection, NULL, out, error, error_size);
+}
+
+bool cetta_parser_token_runtime_v1_parse_values_shared(
+    const CettaParserTokenRuntimeV1 *runtime_value,
+    const CettaParserTokenScanV1 *scan,
+    uint32_t work_limit, uint32_t replay_depth, uint32_t result_limit,
+    CettaParserSharingV1 *sharing,
+    PPNativeV1Result *out, char *error, size_t error_size) {
+    return token_runtime_parse(runtime_value, scan, false, work_limit,
+        replay_depth, result_limit, true, NULL, sharing, out, error, error_size);
 }
 
 bool cetta_parser_token_runtime_v1_build_predictive(
@@ -1263,7 +1635,7 @@ bool cetta_parser_token_runtime_v1_build_predictive(
     const TokenRuntime *runtime = value ? value->implementation : NULL;
     if (!runtime) return token_error(error, error_size, "missing token runtime for specialization");
     return cetta_lp_native_predictive_build(runtime->gll, NULL, 0u, true,
-        runtime->eof_terminal, out, error, error_size);
+        runtime->eof_terminal, runtime->trivia_terminal, out, error, error_size);
 }
 
 bool cetta_parser_token_runtime_v1_check_predictive(
@@ -1293,13 +1665,20 @@ bool cetta_parser_token_runtime_v1_parse_predictive_values_selected(
     ppnative_v1_result_init(&result);
     if (!runtime || !scan || !out)
         return token_error(error, error_size, "missing predictive token input binding");
+    if (scan->decided) memset(scan->decided, 0, (size_t)scan->lattice.scalar_len + 1u);
     bool ok = cetta_lp_native_predictive_parse_owned_lattice_forest(runtime->gll, program,
         &scan->lattice, work_limit, &result.forest, error, error_size);
     if (ok && result.forest.outcome == CETTA_LP_NATIVE_UTF8_FOREST_RESOURCE_LIMIT) {
         result.outcome = PPNATIVE_V1_RECOGNIZER_LIMIT;
         (void)snprintf(result.detail, sizeof(result.detail), "predictive work limit %u", work_limit);
+    } else if (ok && !result.forest.root_len) {
+        /* The table knows what may follow somewhere, not what may follow here:
+         * the general recognizer reports a rejection with all that could come. */
+        ppnative_v1_result_free(&result);
+        return token_runtime_parse(value, scan, false, work_limit, replay_depth,
+            result_limit, true, selection, NULL, out, error, error_size);
     } else if (ok) {
-        result.accepted = result.forest.root_len != 0u;
+        result.accepted = true;
         PPNativeV1ForestExtension extension = runtime->compiled->token_bindings.extension;
         extension.witness_values = scan->witness_values; extension.witness_len = scan->witness_len;
         ok = ppnative_v1_finish_values_selected(&result, &runtime->compiled->pack, &extension,

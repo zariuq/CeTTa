@@ -1,6 +1,6 @@
 -- theory: Calc
--- No premise assigns w. It remains the open name w at sort Node in the result.
--- The same rule cannot return another name or an arbitrary value of Node.
+-- No premise assigns w. As a parameter of the rule it stands for every value of Node,
+-- a free name of the question among them. The call reading needs a premise that binds it.
 Module Unbound {
   Theory Calc() {
     Empty

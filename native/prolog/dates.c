@@ -377,6 +377,8 @@ static bool time_text(Pl *p, PlText *out, CettaText format, double stamp, const 
             pl_put(out, tm->tm_zone, strlen(tm->tm_zone));
         else if (c == '+')
             library_text(out, L" %a %b %e %H:%M:%S %Y", tm, l->plain);
+        else if (c == 'r')
+            library_text(out, L" %I:%M:%S %p", tm, l->chosen);
         else if (c == 'f') {
             char *fraction = malloc(digits + 1);
             bool ok = fraction &&
@@ -391,7 +393,7 @@ static bool time_text(Pl *p, PlText *out, CettaText format, double stamp, const 
             if (year < 0 || year > 9999)
                 return pl_atom_domain(p, "%C", pl_integer_atom(p, year));
             snprintf(text, sizeof(text), "%02d", (int)year / 100);
-        } else if (c && strchr("aAbBcdDeFgGhHIjklmMnpPrRStTuUVwWxXyY", c)) {
+        } else if (c && strchr("aAbBcdDeFgGhHIjklmMnpPRStTuUVwWxXyY", c)) {
             wchar_t directive[] = {L' ', L'%', (wchar_t)c, 0};
             library_text(out, directive, tm, posix && strchr("aAbBh", c) ? l->plain : l->chosen);
         } else {

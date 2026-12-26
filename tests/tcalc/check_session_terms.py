@@ -10,8 +10,8 @@ is another one by then, and the right answer and the wrong one beside it change.
 Where something of one question could be found by the next one, the second question is asked again and again, each time
 with one more term before its own. One of these times its term has the number that the term of the first one had.
 
-With --memory there are many questions that make many terms, and nothing of them is needed later. Four times as many
-of them take less than twice the memory.
+With --memory there are many questions that make many terms, or large numbers, and nothing of them is needed later. Four
+times as many of them take less than twice the memory.
 
 usage: check_session_terms.py RUNNER [--memory]
 where RUNNER is tests/tcalc/tcalc_session_main.c, compiled."""
@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 
+from check_computed_numbers import PAGE, written as digits
 from check_sessions import APART, LOGIC, SEARCHED, TYPED, TYPES
 
 OTHERS = 150     # so many new terms and more, between two operations
@@ -144,6 +145,31 @@ def levels():
         s.next(f'(extend (result-sort "h" {term}) ())', 'error: 1:26: ("s" ...')
     s('(extend (result-sort "h" ("At" ("s" ("b")))) ())', 'error: 1:26: ("At" ("s" ("b"))) is no sort of this program')
     s('(extend (result-sort "h" ("Level" ("s" ("a")))) ())', '(extended "h")')
+    return s
+
+
+FAMILY = """(native-binder lam)
+(result-sort "Term" "Sort") (result-sort "a" ("Term")) (result-sort "b" ("Term"))
+(telescope "At" (Pi ("Term") (n. (result "Sort"))))
+(telescope "of" (Pi ("Term") (n. (result ("At" n)))))
+(telescope "in" (Pi (Arrow ("Term") "Sort") (F. (Pi ("Term") (n. (Pi (@apply F n) (x. (result ("Term")))))))))
+(telescope "s" (Pi ("Term") (n. (result ("Term")))))
+(result-sort "one" ("At" ("a")))
+(object-signature)
+(mode both (in 0 1) (out) (sorts ("Term") ("Term")))
+(infer Both (($x ("Term")) ($y ("Term"))) --- (both $x $y))
+"""
+
+
+def computed():
+    """The sort of a part is a family at a term, F(n), and At(n) is what this computes to."""
+    s = Session(FAMILY)
+    said = '(ask q (both {} ("in" (lam ("At" ^0)) ("{}") ("of" ("{}")))))'
+    for number in range(1, FAR):
+        s.next(said.format(nested("s", '("a")', FAR // 2), "a", "a"), "(asked answered (terms q 1))")
+        s.after(number)
+        s.next(said.format('("a")', "b", "a"), "error: 1:8: the judgment is not formed")
+        s.next(said.format('("a")', "b", "b"), "(asked answered (terms q 1))")
     return s
 
 
@@ -315,6 +341,20 @@ def questions():
     return s
 
 
+def derivations():
+    """After a question that no inference answers comes one whose input has the number of the first. All derivations are asked
+    for, so that the queue looks for the inferences."""
+    s = Session("(mode one (in $x) (out))\n" + "".join(f'(infer {name} --- (one ("{name}" $x)))\n' for name in "abcdefgh"))
+    for number in range(1, FAR):
+        s.next(f'(derive (one ("none" {nested("s", "(z)", FAR // 4)})))', "(queried one refused)")
+        s.after(number)
+        s.next('(derive (one ("c" (z))))', """(answer one arguments (evidence 1))
+(derivation (inference (sequent 0 (arguments ("c" z)) arguments (context)) 2 (fresh 0 0) (parents) (reads) (members)))
+(evidence 1 c (parents))
+(queried one answered)""")
+    return s
+
+
 def lines(count):
     """A line that was taken back has left no label for another line in its place, also where its label has the number of
     the first one's."""
@@ -343,15 +383,30 @@ def many_questions(count):
     return s
 
 
-def memory(runner, count):
-    """The most that a session with so many questions has taken, in kilobytes. Ask for fewer first: it is the most of all so far."""
-    many_questions(count).check(runner, f"{count} questions", settings={})
+LARGE = f"""(budget 1000000000)
+{PAGE}
+(mode more (in 0) (out) (sorts "Digits"))
+(infer More (power {digits(3)} {digits(630000)} $x0) {" ".join(f"(sum $x{n} $n $x{n + 1})" for n in range(50))} --- (more $n))
+"""
+
+
+def many_numbers(count):
+    """Each has fifty numbers of its own, and each of them has a million binary digits."""
+    s = Session(LARGE)
+    for number in range(1, count + 1): s.next(f"(ask q (more {digits(number)}))", "(asked answered (terms q 1))")
+    return s
+
+
+def memory(runner, asked, count):
+    """The most that a session with so many of these questions has taken, in kilobytes, or one that has run before."""
+    asked(count).check(runner, f"{asked.__name__} {count}", settings={})
     return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 
 
 def main():
     runner = sys.argv[1]
-    parts = {what.__name__: [what()] for what in (constructors, sorts, levels, entries, written, atoms, names, reading, functions, questions)}
+    parts = {what.__name__: [what()] for what in (constructors, sorts, levels, computed, entries, written, atoms, names, reading,
+                                                  functions, questions, derivations)}
     parts["values"] = [values(1, 2), values(2, 1)]
     parts["lines"] = [lines(count) for count in range(1, FAR)]
     parts["shown"] = [shown(seed) for seed in range(FAR)]
@@ -359,9 +414,10 @@ def main():
              for what, sessions in parts.items()}
     print("PASS: what a session needs later: " + ", ".join(f"{n} operations about {what}" for what, n in count.items()))
     if "--memory" in sys.argv[2:]:
-        few, many = memory(runner, 1000), memory(runner, 4000)
-        assert many < 2 * few, ("the memory of a session grows with the number of its questions", few, many)
-        print("PASS: four times as many questions take less than twice the memory of a session")
+        for asked, few in ((many_questions, 1000), (many_numbers, 15)):
+            before, after = memory(runner, asked, few), memory(runner, asked, 4 * few)
+            assert after < 2 * before, ("the memory of a session grows with the number of its questions", asked.__name__, before, after)
+        print("PASS: four times as many questions take less than twice the memory of a session, also those about large numbers")
 
 
 if __name__ == "__main__":

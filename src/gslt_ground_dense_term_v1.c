@@ -277,11 +277,13 @@ static bool cetta_gslt_ground_dense_compile_impl_v1(
                 stack_len--;
                 continue;
             }
-            if (atom->kind != ATOM_EXPR) {
+            /* A part without variables is compared whole. */
+            if (atom->kind != ATOM_EXPR || !atom_has_vars(atom)) {
                 CettaGsltGroundDenseNodeV1 node;
 
                 if (atom->kind != ATOM_SYMBOL &&
-                    atom->kind != ATOM_GROUNDED) {
+                    atom->kind != ATOM_GROUNDED &&
+                    atom->kind != ATOM_EXPR) {
                     cetta_gslt_ground_dense_set_error_v1(
                         error_buf, error_buf_size,
                         "dense term contains an unsupported atom kind");
@@ -619,6 +621,13 @@ cetta_gslt_ground_dense_term_match_impl_v1(
                     stats->slot_writes++;
             }
             continue;
+        }
+        if (node->kind == CETTA_GSLT_GROUND_DENSE_RIGID_NODE_V1 &&
+            pair_is_view && node->source->kind == ATOM_EXPR &&
+            atom_has_vars(pair.target)) {
+            if (stats)
+                stats->view_deferrals++;
+            return CETTA_GSLT_GROUND_DENSE_DEFER_V1;
         }
         if (node->kind == CETTA_GSLT_GROUND_DENSE_RIGID_NODE_V1 ||
             (node->kind ==

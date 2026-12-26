@@ -203,6 +203,38 @@
               ($line (str:join "" ("{\"ie\":" $name ",\"app\":{\"fn\":" $function ",\"arg\":" $argument "}}\n")))
               ($more (applications (+ $number 1) $name (integer:shift-right $digits 1) (- $k 1))))
          (cons $line $more))))
+(= (compare-mdata)
+   (let* (($_step (step MData))
+          ($path (made "mdata.ndjson"))
+          ($lines (json-lines "{'meta':{'format':{'version':'3.1.0'}}}
+{'in':1,'str':{'pre':0,'str':'P'}}
+{'in':2,'str':{'pre':0,'str':'hp'}}
+{'in':3,'str':{'pre':0,'str':'x'}}
+{'in':4,'str':{'pre':0,'str':'idP'}}
+{'in':5,'str':{'pre':0,'str':'useM'}}
+{'ie':0,'sort':0}
+{'axiom':{'name':1,'levelParams':[],'type':0,'isUnsafe':false}}
+{'ie':1,'const':{'name':1,'us':[]}}
+{'axiom':{'name':2,'levelParams':[],'type':1,'isUnsafe':false}}
+{'ie':2,'bvar':0}
+{'ie':3,'forallE':{'name':3,'type':1,'body':1,'binderInfo':'default'}}
+{'ie':4,'lam':{'name':3,'type':1,'body':2,'binderInfo':'default'}}
+{'ie':5,'mdata':{'data':{'type':999,'ie':42,'k':[1,true,null,'v']},'expr':4}}
+{'ie':6,'mdata':{'data':{},'expr':5}}
+{'def':{'name':4,'levelParams':[],'type':3,'value':6,'hints':'abbrev','safety':'safe','all':[4]}}
+{'ie':7,'const':{'name':4,'us':[]}}
+{'ie':8,'mdata':{'data':{'name':999},'expr':7}}
+{'ie':9,'const':{'name':2,'us':[]}}
+{'ie':10,'mdata':{'data':{},'expr':9}}
+{'ie':11,'mdata':{'data':{},'expr':1}}
+{'ie':12,'app':{'fn':8,'arg':10}}
+{'thm':{'name':5,'levelParams':[],'type':11,'value':12,'all':[5]}}
+"))
+          ($_written (fs:write $path $lines))
+          ($count (compare false $path))
+          ($_ok (expect (== $count 1) MDataCompare)))
+     (fs:remove $path)))
+
 (= (compare-late-uses)
    (let* (($_step (step LateUses)) ($lines (late-uses)) ($target (made "late.leanb"))
           (($status $said) (ask-pipe (emit $target "-") $lines)) ($_written (expect (== $status 0) ($status $said)))
@@ -339,15 +371,17 @@
           ($trailers ((compact:framed $payload (+ $n 1) ()) (compact:framed $payload (- $n 1) ()) $open
              (str:concat $open $none) (str:concat $whole (compact:packed 0 1)) (str:concat $whole $whole)))
           ($small (map-atom (2 3 4 5) $i (compact:framed $payload $n ((limits (one-less $limits $i))))))
-          ($said (statuses (append $crafted (append $trailers $small)))) ((cons $one (cons $two $_others)) $said)
-          ($_two (expect (== ($one $two) (2 2)) ($one $two)))
-          ($_wrong (map-atom $said $s (expect (or (== $s 1) (== $s 2)) $said))) ($_header (step Header))
+          ($crafted-said (statuses $crafted)) ($bad-said (statuses (append $trailers $small)))
+          ((cons $one (cons $two $_others)) $crafted-said)
+          ($_two (expect (== ($one $two) (2 0)) ($one $two)))
+          ($_bounded (map-atom $crafted-said $s (expect (< $s 3) $crafted-said)))
+          ($_wrong (map-atom $bad-said $s (expect (or (== $s 1) (== $s 2)) $bad-said))) ($_header (step Header))
           ($options (((version 3) 2) ((flags 1) 2) ((flags 8) 2) ((flags 64) 2) ((policy 1) 2) ((profile "LEANB002") 2)
                      ((profile "another") 1) ((limits (0 0 0 0 0 0 0 0)) 1)))
           ($_options (map-atom $options $o
              (let* ((($option $status) $o) ($is (statuses ((compact:framed $payload $n ($option))))))
                (expect (== $is ($status)) ($option $is))))))
-     (+ (size-atom $said) (size-atom $options))))
+     (+ (+ (size-atom $crafted-said) (size-atom $bad-said)) (size-atom $options))))
 (= (one-less (cons $limit $more) $i)
    (if (== $i 0) (let $_some (expect (> $limit 1) $limit) (cons (- $limit 1) $more))
        (let $others (one-less $more (- $i 1)) (cons $limit $others))))
@@ -379,16 +413,17 @@
           ($_made (change-state! &made (text ($tmp "/check-compact-" (system:getpid)))))
           ($_directory (fs:make-directory (get-state &made) 448))
           ($kinds (here "/compact/every-kind.ndjson")) ($needed (here "/compact/needed-proof.ndjson"))
-          ($_two (map-atom ($kinds $needed) $path (expect (== (compare true $path) 1) NoForm)))
+          ($empty (here "/empty_export/right.ndjson"))
+          ($_three (map-atom ($kinds $needed $empty) $path (expect (== (compare true $path) 1) NoForm)))
           ($directories ("/statements/files" "/computed_kernel/files" "/axioms/files" "/metta_kernel/data"))
           ($own (joined (map-atom $directories $d (exports-in (here $d)))))
-          ($exports (+ 2 (sum-of (map-atom $own $path (compare true $path)))))
+          ($exports (+ 3 (sum-of (map-atom $own $path (compare true $path)))))
           ($named (joined (map-atom $further $f (named $f))))
           ($others (sum-of (map-atom $named $path (compare false $path))))
           ($identity (here "/statements/files/identity.ndjson")) ($_frames (other-frames (form $identity)))
           ((Form $_p $_q $_n $_l $answer $_t) (form $needed)) ($_accepted (expect (== (status-of $answer) 0) $answer))
           ($_proof (other-uses true $needed)) ($_uses (map-atom $own $path (other-uses false $path)))
-          ($_late (compare-late-uses)) ($noticed (noticed-damage (form $identity)))
+          ($_late (compare-late-uses)) ($_mdata (compare-mdata)) ($noticed (noticed-damage (form $identity)))
           ($three ($kinds $identity (here "/statements/files/small.ndjson")))
           ($damaged (map-atom $three $path (documents (form $path))))
           ($statuses (both (joined $damaged))) ($_step (step Statuses))

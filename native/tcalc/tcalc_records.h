@@ -146,6 +146,11 @@ __attribute__((cold)) TcTerm tc_digit_on(TcTerms *, const TcTerm *items);
 /* After a collection: the entries of numbers that are gone are free, and halves that are gone are made again when
  * somebody looks at them. */
 void tc_digits_collected(TcTerms *);
+/* The bytes that the digits of all numbers take, and those of one after the other: digits that several of them share
+ * count once in each count. */
+size_t tc_digits_size(const TcTerms *);
+void tc_digits_begin_count(TcTerms *);
+size_t tc_digits_of(const TcTerms *, TcTerm number);
 void tc_digits_free(void *);
 /* The node of a number that the table does not have, with this hash in the index. The table has room for the node and
  * its items if somebody only `looked_at` a term. Zero without memory. */
@@ -190,7 +195,9 @@ static inline TcTerm tc_largest_item(const TcTerm *items, uint32_t n) {
 }
 
 /* Equal tuples choose the same child. Its first parent can be indexed in
- * the child itself; further parents go through the regular content table. */
+ * the child itself; further parents go through the regular content table.
+ * A child that stands there itself has none now, but the content table can
+ * have some: no expression is a part of itself, so it never matches. */
 static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
     TcTerm largest = tc_largest_item(items, n);
     return t->node[largest].kind == TC_EXPRESSION ? largest : 0;

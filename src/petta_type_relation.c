@@ -32,9 +32,14 @@ typedef struct PettaTypeResourceScope {
      * of its calls and never an application of it, which has its tuple
      * type.  Read once per query. */
     bool sealed;
+    /* This question's number, and how many of its subject's parts it has
+     * asked without a fact that outlives it (petta_type_fact_question). */
+    uint64_t question;
+    uint32_t parts;
 } PettaTypeResourceScope;
 
 static _Thread_local PettaTypeResourceScope *g_petta_type_resource_scope;
+static _Thread_local uint64_t g_petta_type_questions;
 
 static bool petta_type_stack_available(void) {
     PettaTypeResourceScope *scope = g_petta_type_resource_scope;
@@ -67,7 +72,7 @@ static bool petta_type_head_sealed(Space *space, const Atom *head) {
 }
 
 enum {
-    PETTA_TYPE_FACT_ENTRIES = 4096u,
+    PETTA_TYPE_FACT_ENTRIES = 4096u, /* A power of two, which can grow. */
     PETTA_TYPE_FACT_BYTES = 8u * 1024u * 1024u,
     PETTA_TYPE_FACT_PAYLOAD_BYTES = 64u * 1024u,
 };
@@ -80,6 +85,8 @@ typedef struct {
     uint8_t mode;
     bool borrows_request_payload;
     uint64_t generation;
+    /* The one question that may read the fact; zero for every question. */
+    uint64_t question;
 } PeTTaTypeFact;
 
 /* The intrinsic service has one PeTTa authority in every profile but ai,
@@ -92,9 +99,26 @@ typedef struct {
  * invalidates the whole fact generation before lookup can read the graph.
  * This does not retain or delay reset of the arena. Other schemes are owned
  * by the bounded fact arena. The vector shell always belongs to that arena
- * and never escapes to an answer consumer. */
+ * and never escapes to an answer consumer.
+ *
+ * The subject of a question can have far more paths to its parts than parts.
+ * So a question keeps every fact that it has found: the table grows while
+ * one runs and is emptied between two of them.  A part stored elsewhere
+ * lives as long as the question that reads it, and so do the types that the
+ * question makes: a question longer than a small value's keeps facts about
+ * such parts for itself.
+ *
+ * Before a question the table holds PETTA_TYPE_FACT_BYTES at most, or twice
+ * what one question has added to it: a large value that a program asks about
+ * in every step is then read anew only after as much new work. */
 static _Thread_local struct {
     PeTTaTypeFact *entries;
+    size_t capacity;
+    size_t used;
+    size_t limit;  /* The bytes that it holds before a question. */
+    size_t begun;  /* What it held when the present question began. */
+    size_t needed; /* The most that one question has added. */
+    bool full;     /* Whether a fact found no room for later questions. */
     Arena payloads;
     SpaceTheoryToken program;
     uint32_t arena_identity;
@@ -113,6 +137,7 @@ void petta_type_facts_free_for_current_thread(void) {
         arena_free(&petta_type_facts.payloads);
     free(petta_type_facts.entries);
     petta_type_facts.entries = NULL;
+    petta_type_facts.capacity = 0u;
     petta_type_facts.ready = false;
     cetta_runtime_stats_set(CETTA_RUNTIME_COUNTER_PETTA_TYPE_FACT_RETAINED_BYTES, 0u);
 }
@@ -122,13 +147,23 @@ static size_t petta_type_fact_retained_bytes(void) {
            (size_t)petta_type_facts.payloads.block_count * offsetof(ArenaBlock, data) +
            petta_type_facts.payloads.external_bytes +
            petta_type_facts.payloads.symbol_cache_bytes +
-           (petta_type_facts.entries
-                ? sizeof(*petta_type_facts.entries) * PETTA_TYPE_FACT_ENTRIES : 0u);
+           sizeof(*petta_type_facts.entries) * petta_type_facts.capacity;
 }
 
-static void petta_type_facts_clear(void) {
+/* False when there is no memory for an empty table. */
+static bool petta_type_facts_clear(void) {
     if (petta_type_facts.ready)
         arena_free(&petta_type_facts.payloads);
+    petta_type_facts.ready = false;
+    if (petta_type_facts.capacity != PETTA_TYPE_FACT_ENTRIES) {
+        free(petta_type_facts.entries);
+        petta_type_facts.entries = calloc(
+            PETTA_TYPE_FACT_ENTRIES, sizeof(*petta_type_facts.entries));
+        petta_type_facts.capacity =
+            petta_type_facts.entries ? PETTA_TYPE_FACT_ENTRIES : 0u;
+        if (!petta_type_facts.entries)
+            return false;
+    }
     /* Rollback invalidates the whole index without walking it. The stamp
      * is checked before touching a payload from the released arena. */
     if (++petta_type_facts.generation == 0u) {
@@ -136,11 +171,70 @@ static void petta_type_facts_clear(void) {
                sizeof(*petta_type_facts.entries) * PETTA_TYPE_FACT_ENTRIES);
         petta_type_facts.generation = 1u;
     }
+    petta_type_facts.used = 0u;
+    petta_type_facts.begun = 0u;
+    petta_type_facts.full = false;
     arena_init_detached(&petta_type_facts.payloads);
     arena_set_block_capacity(&petta_type_facts.payloads, 4096u);
     petta_type_facts.ready = true;
     cetta_runtime_stats_set(CETTA_RUNTIME_COUNTER_PETTA_TYPE_FACT_RETAINED_BYTES,
         sizeof(*petta_type_facts.entries) * PETTA_TYPE_FACT_ENTRIES);
+    return true;
+}
+
+/* Between two questions, the only place where the facts of values that still
+ * live are lost for want of room. */
+static void petta_type_facts_before_question(void) {
+    if (!petta_type_facts.ready)
+        return;
+    size_t held = petta_type_fact_retained_bytes();
+    if (held - petta_type_facts.begun > petta_type_facts.needed)
+        petta_type_facts.needed = held - petta_type_facts.begun;
+    petta_type_facts.limit =
+        petta_type_facts.needed > PETTA_TYPE_FACT_BYTES / 2u
+            ? petta_type_facts.needed * 2u : PETTA_TYPE_FACT_BYTES;
+    if ((petta_type_facts.full || held > petta_type_facts.limit) &&
+        petta_type_facts_clear())
+        held = petta_type_fact_retained_bytes();
+    petta_type_facts.begun = held;
+}
+
+/* The place of KEY's fact, or the empty one where it belongs. */
+static PeTTaTypeFact *petta_type_fact_place(const PeTTaTypeFact *key) {
+    uint64_t hash = (uint64_t)(uintptr_t)key->subject *
+        UINT64_C(0x9e3779b97f4a7c15);
+    hash = ((hash ^ (hash >> 32u)) + (uint64_t)(uintptr_t)key->required +
+            key->mode) * UINT64_C(0x9e3779b97f4a7c15);
+    size_t mask = petta_type_facts.capacity - 1u;
+    for (size_t slot = (size_t)(hash ^ (hash >> 32u)) & mask;;
+         slot = (slot + 1u) & mask) {
+        PeTTaTypeFact *entry = &petta_type_facts.entries[slot];
+        if (entry->generation != petta_type_facts.generation ||
+            (entry->subject == key->subject &&
+             entry->required == key->required && entry->mode == key->mode))
+            return entry;
+    }
+}
+
+/* Room for one fact more: at most three quarters of the places are taken. */
+static bool petta_type_facts_reserve(void) {
+    size_t capacity = petta_type_facts.capacity;
+    if (petta_type_facts.used < capacity / 4u * 3u)
+        return true;
+    if (capacity > SIZE_MAX / sizeof(PeTTaTypeFact) / 2u)
+        return false;
+    PeTTaTypeFact *grown = calloc(capacity * 2u, sizeof(*grown));
+    if (!grown)
+        return false;
+    PeTTaTypeFact *entries = petta_type_facts.entries;
+    petta_type_facts.entries = grown;
+    petta_type_facts.capacity = capacity * 2u;
+    for (size_t i = 0u; i < capacity; i++) {
+        if (entries[i].generation == petta_type_facts.generation)
+            *petta_type_fact_place(&entries[i]) = entries[i];
+    }
+    free(entries);
+    return true;
 }
 
 static bool petta_type_fact_operand(Arena *arena, Atom *atom) {
@@ -152,31 +246,43 @@ static bool petta_type_fact_operand(Arena *arena, Atom *atom) {
            (atom->arena_id == 0u || atom->arena_id == arena->identity);
 }
 
+/* The question that keeps a fact for itself about SUBJECT; zero for none. */
+static uint64_t petta_type_fact_question(const Atom *subject, const Atom *target) {
+    enum { SMALL = 64u };
+    PettaTypeResourceScope *scope = g_petta_type_resource_scope;
+    if (!scope || subject->kind != ATOM_EXPR || atom_has_vars(subject) ||
+        (target && target->kind != ATOM_VAR && atom_has_vars(target)))
+        return 0u;
+    if (scope->parts < SMALL) {
+        scope->parts++;
+        return 0u;
+    }
+    return scope->question;
+}
+
 static bool petta_type_fact_key(Space *space, Arena *arena, Atom *subject,
-                                Atom *target, PeTTaTypeFact *key, size_t *slot) {
+                                Atom *target, PeTTaTypeFact *key) {
     if (!petta_type_facts.configured) {
         const char *reference = getenv("CETTA_PETTA_TYPE_FACTS_REFERENCE");
         petta_type_facts.enabled = !reference || strcmp(reference, "1") != 0;
         petta_type_facts.configured = true;
     }
+    uint64_t question = 0u;
     if (!petta_type_facts.enabled ||
         !petta_type_fact_operand(arena, subject) ||
         (target && target->kind != ATOM_VAR &&
          !petta_type_fact_operand(arena, target)) ||
-        !space_type_subjects_are_symbols(space))
-        return false;
+        !space_type_subjects_are_symbols(space)) {
+        question = petta_type_fact_question(subject, target);
+        if (!question)
+            return false;
+    }
     uint64_t hashcons_epoch = hashcons_reclamation_epoch();
     if (hashcons_epoch == UINT64_MAX) {
         petta_type_facts_free_for_current_thread();
         return false;
     }
     SpaceTheoryToken program = space_theory_token(space);
-    if (!petta_type_facts.entries) {
-        petta_type_facts.entries = calloc(
-            PETTA_TYPE_FACT_ENTRIES, sizeof(*petta_type_facts.entries));
-        if (!petta_type_facts.entries)
-            return false;
-    }
     bool sealed = petta_type_sealed();
     if (!petta_type_facts.ready ||
         !space_theory_token_eq(petta_type_facts.program, program) ||
@@ -185,7 +291,10 @@ static bool petta_type_fact_key(Space *space, Arena *arena, Atom *subject,
         petta_type_facts.hashcons_epoch != hashcons_epoch ||
         petta_type_facts.hashcons != arena->hashcons ||
         petta_type_facts.sealed != sealed) {
-        petta_type_facts_clear();
+        if (!petta_type_facts_clear())
+            return false;
+        petta_type_facts.needed = 0u;
+        petta_type_facts.limit = PETTA_TYPE_FACT_BYTES;
         petta_type_facts.program = program;
         petta_type_facts.arena_identity = arena->identity;
         petta_type_facts.arena_epoch = arena->reset_epoch;
@@ -195,12 +304,8 @@ static bool petta_type_fact_key(Space *space, Arena *arena, Atom *subject,
     }
     uint8_t mode = !target ? 0u : target->kind == ATOM_VAR ? 1u : 2u;
     Atom *required = mode == 2u ? target : NULL;
-    *key = (PeTTaTypeFact){.subject = subject, .required = required, .mode = mode};
-    uintptr_t hash = (uintptr_t)subject;
-    hash ^= (uintptr_t)required + UINT64_C(0x9e3779b97f4a7c15) +
-            (hash << 6u) + (hash >> 2u);
-    hash ^= mode;
-    *slot = (size_t)(hash ^ (hash >> 17u)) & (PETTA_TYPE_FACT_ENTRIES - 1u);
+    *key = (PeTTaTypeFact){.subject = subject, .required = required, .mode = mode,
+                           .question = question};
     return true;
 }
 
@@ -209,13 +314,12 @@ static bool petta_type_fact_lookup(Space *space, Arena *arena, Atom *subject,
                                    bool *found) {
     *found = false;
     PeTTaTypeFact key;
-    size_t slot;
-    if (!petta_type_fact_key(space, arena, subject, target, &key, &slot))
+    if (!petta_type_fact_key(space, arena, subject, target, &key))
         return true;
-    PeTTaTypeFact *entry = &petta_type_facts.entries[slot];
+    const PettaTypeResourceScope *scope = g_petta_type_resource_scope;
+    const PeTTaTypeFact *entry = petta_type_fact_place(&key);
     if (entry->generation != petta_type_facts.generation ||
-        entry->subject != key.subject ||
-        entry->required != key.required || entry->mode != key.mode) {
+        (entry->question && (!scope || entry->question != scope->question))) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_TYPE_FACT_MISS);
         return true;
     }
@@ -244,8 +348,30 @@ static bool petta_type_fact_lookup(Space *space, Arena *arena, Atom *subject,
     return true;
 }
 
+/* The parts a walk of one value has met.  Parts of a value can be shared,
+ * and there can be far more paths to them than parts: a walk longer than a
+ * small value's asks each part once. */
+enum { PETTA_TYPE_SMALL_WALK = 64u };
+
+typedef struct {
+    AtomVisitSet seen;
+    uint32_t steps;
+    uint32_t small; /* The steps that such a walk takes without a record. */
+    bool fault;
+} PettaTypeParts;
+
+static bool petta_type_part_is_new(PettaTypeParts *parts, const Atom *part) {
+    if (parts->steps < parts->small) {
+        parts->steps++;
+        return true;
+    }
+    return parts->fault ||
+        atom_visit_set_add(&parts->seen, part, &parts->fault) || parts->fault;
+}
+
 /* A bounded walk before copying rejects an oversized or resource-bearing
- * answer scheme. This is store work on a miss, never hit/key work. */
+ * answer scheme: the copy keeps shared parts shared. This is store work on
+ * a miss, never hit/key work. */
 static bool petta_type_fact_payload_size(Atom *const *items, uint32_t count,
                                         size_t *bytes) {
     enum { STACK = PETTA_TYPE_FACT_PAYLOAD_BYTES / sizeof(Atom) };
@@ -258,66 +384,79 @@ static bool petta_type_fact_payload_size(Atom *const *items, uint32_t count,
         return false;
     for (uint32_t i = 0u; i < count; i++)
         pending[length++] = items[i];
-    while (length > 0u) {
+    PettaTypeParts parts = {.small = PETTA_TYPE_SMALL_WALK};
+    bool fits = true;
+    while (fits && length > 0u) {
         Atom *atom = pending[--length];
         if (!atom || (atom->kind != ATOM_VAR && atom->kind != ATOM_SYMBOL &&
-                      atom->kind != ATOM_EXPR))
-            return false;
+                      atom->kind != ATOM_EXPR)) {
+            fits = false;
+            break;
+        }
         size_t shell = sizeof(Atom);
         if (atom->kind == ATOM_EXPR) {
-            if (atom->expr.len > STACK - length)
-                return false;
+            if (!petta_type_part_is_new(&parts, atom))
+                continue;
+            if (atom->expr.len > STACK - length) {
+                fits = false;
+                break;
+            }
             shell += (size_t)atom->expr.len * sizeof(Atom *);
             for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
                 pending[length++] = atom->expr.elems[i];
         } else if (atom->kind == ATOM_VAR && atom->name_key) {
-            return false;
+            fits = false;
+            break;
         }
-        if (shell > PETTA_TYPE_FACT_PAYLOAD_BYTES - *bytes)
-            return false;
+        fits = shell <= PETTA_TYPE_FACT_PAYLOAD_BYTES - *bytes;
         *bytes += shell;
     }
-    return true;
+    atom_visit_set_free(&parts.seen);
+    return fits;
 }
 
 static void petta_type_fact_store(Space *space, Arena *arena, Atom *subject,
                                   Atom *target, const PeTTaTypeList *answers) {
     PeTTaTypeFact key;
-    size_t slot, bytes;
-    if (!petta_type_fact_key(space, arena, subject, target, &key, &slot) ||
-        !petta_type_fact_payload_size(answers->items, answers->length, &bytes))
+    size_t bytes;
+    if (!petta_type_fact_key(space, arena, subject, target, &key))
         return;
     bool borrow = true;
-    for (uint32_t i = 0u; i < answers->length; i++) {
+    for (uint32_t i = 0u; !key.question && i < answers->length; i++) {
         if (atom_has_vars(answers->items[i]) ||
             !atom_graph_is_closed_for_arena(arena, answers->items[i])) {
             borrow = false;
             break;
         }
     }
-    if (borrow)
-        bytes = sizeof(Atom) + (size_t)answers->length * sizeof(Atom *);
-    if (petta_type_fact_retained_bytes() + bytes + 4096u >
-        PETTA_TYPE_FACT_BYTES)
-        petta_type_facts_clear();
+    /* What later questions are not to have, or find no room for, stays with
+     * the question that has made it. */
+    if (!borrow) {
+        bool fits = petta_type_fact_payload_size(
+            answers->items, answers->length, &bytes);
+        if (!fits || petta_type_fact_retained_bytes() + bytes + 4096u >
+                         petta_type_facts.limit) {
+            if (!g_petta_type_resource_scope)
+                return;
+            petta_type_facts.full |= fits;
+            key.question = g_petta_type_resource_scope->question;
+            borrow = true;
+        }
+    }
+    if (!petta_type_facts_reserve())
+        return;
     Atom *vector = atom_expr(&petta_type_facts.payloads,
                              answers->items, answers->length);
     Atom *payload = vector && !borrow
         ? atom_deep_copy(&petta_type_facts.payloads, vector) : vector;
-    if (!payload) {
-        petta_type_facts_clear();
+    if (!payload)
         return;
-    }
-    /* Frame-identity owners are accounted separately from arena blocks.
-     * Include them before publishing; an oversized copy is just a miss. */
-    if (petta_type_fact_retained_bytes() > PETTA_TYPE_FACT_BYTES) {
-        petta_type_facts_clear();
-        return;
-    }
     key.answers = payload;
     key.borrows_request_payload = borrow;
     key.generation = petta_type_facts.generation;
-    petta_type_facts.entries[slot] = key;
+    PeTTaTypeFact *entry = petta_type_fact_place(&key);
+    petta_type_facts.used += entry->generation != key.generation;
+    *entry = key;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_TYPE_FACT_STORE);
     cetta_runtime_stats_set(CETTA_RUNTIME_COUNTER_PETTA_TYPE_FACT_RETAINED_BYTES,
         petta_type_fact_retained_bytes());
@@ -333,6 +472,14 @@ typedef struct {
     PeTTaTypeList function_types;
     PeTTaTypeList *element_types;
 } PeTTaTypeFrame;
+
+/* Whether the type ANSWER meets the type REQUIRED under BINDINGS.  A closed
+ * type meets itself, and its parts, which can be many, need not be read. */
+static bool petta_type_meets(Atom *answer, Atom *required, Bindings *bindings,
+                             Arena *arena) {
+    return (answer == required && !atom_has_vars(answer)) ||
+        match_atoms(answer, required, bindings, arena);
+}
 
 static bool petta_type_list_push(PeTTaTypeList *list, Atom *type) {
     if (!list || !type)
@@ -512,7 +659,7 @@ static bool petta_type_check_arguments(
         /* This store belongs to the selected declaration trial. A complete
          * singleton can refine it in place; only alternatives need copies. */
         if (candidates.length == 1u) {
-            bool matched = match_atoms(candidates.items[0], formal, bindings, arena);
+            bool matched = petta_type_meets(candidates.items[0], formal, bindings, arena);
             free(candidates.items);
             if (!matched)
                 return true;
@@ -525,7 +672,7 @@ static bool petta_type_check_arguments(
             bindings_init(&trial);
             if (!bindings_clone(&trial, bindings))
                 ok = false;
-            else if (match_atoms(candidates.items[i], formal, &trial, arena)) {
+            else if (petta_type_meets(candidates.items[i], formal, &trial, arena)) {
                 ok = petta_type_check_arguments(
                     space, arena, arguments, declaration,
                     index + 1u, &trial, out);
@@ -798,7 +945,7 @@ static bool petta_type_bound_elements(
         /* The atom trial is private to this branch. Keep its refined store
          * for a singleton; each of several answers still gets its own copy. */
         if (answers.length == 1u) {
-            bool matched = match_atoms(answers.items[0], formal, bindings, arena);
+            bool matched = petta_type_meets(answers.items[0], formal, bindings, arena);
             free(answers.items);
             if (!matched)
                 return true;
@@ -811,7 +958,7 @@ static bool petta_type_bound_elements(
             bindings_init(&trial);
             if (!bindings_clone(&trial, bindings))
                 ok = false;
-            else if (match_atoms(answers.items[i], formal, &trial, arena))
+            else if (petta_type_meets(answers.items[i], formal, &trial, arena))
                 ok = petta_type_bound_elements(
                     space, arena, elements, length, atom, index + 1u, &trial, out);
             bindings_free(&trial);
@@ -881,7 +1028,7 @@ static bool petta_type_bound_spine(
             return false;
         }
         if (answers.length == 1u) {
-            bool matched = match_atoms(answers.items[0], formal, bindings, arena);
+            bool matched = petta_type_meets(answers.items[0], formal, bindings, arena);
             free(answers.items);
             if (!matched)
                 return true;
@@ -896,7 +1043,7 @@ static bool petta_type_bound_spine(
             bindings_init(&trial);
             if (!bindings_clone(&trial, bindings))
                 ok = false;
-            else if (match_atoms(answers.items[i], formal, &trial, arena))
+            else if (petta_type_meets(answers.items[i], formal, &trial, arena))
                 ok = petta_type_bound_spine(
                     space, arena, elements, length, result, rest,
                     rest_index, index + 1u, &trial, out);
@@ -937,7 +1084,7 @@ static bool petta_type_append_matching(
         }
         Bindings trial;
         bindings_init(&trial);
-        bool matched = match_atoms(candidate, target, &trial, arena);
+        bool matched = petta_type_meets(candidate, target, &trial, arena);
         bool ok = !matched || petta_type_list_push(
             out, bindings_apply_if_vars(&trial, arena, target));
         bindings_free(&trial);
@@ -1010,6 +1157,60 @@ static Atom *petta_type_walk_declaration(Space *space, Arena *arena,
     return declaration;
 }
 
+/* The parts met with the type each was asked at, once the walk is longer
+ * than a small value's. */
+typedef struct {
+    const Atom **slots;
+    size_t cap;
+    size_t len;
+    uint32_t steps;
+} PettaTypeWalkMet;
+
+static size_t petta_type_walk_met_slot(const PettaTypeWalkMet *met,
+                                       const Atom *node, const Atom *type) {
+    uint64_t key = (uint64_t)(uintptr_t)node * UINT64_C(0x9e3779b97f4a7c15) ^
+        (uint64_t)(uintptr_t)type * UINT64_C(0xc2b2ae3d27d4eb4f);
+    size_t slot = (size_t)(key ^ key >> 32) & (met->cap - 1u);
+    while (met->slots[2u * slot] && (met->slots[2u * slot] != node ||
+                                     met->slots[2u * slot + 1u] != type))
+        slot = (slot + 1u) & (met->cap - 1u);
+    return slot;
+}
+
+/* Whether NODE has not been asked at TYPE yet.  Without memory for the
+ * record it is asked again. */
+static bool petta_type_walk_is_new(PettaTypeWalkMet *met, const Atom *node,
+                                   const Atom *type) {
+    if (met->steps < PETTA_TYPE_SMALL_WALK) {
+        met->steps++;
+        return true;
+    }
+    if (2u * (met->len + 1u) > met->cap) {
+        PettaTypeWalkMet grown = {.cap = met->cap ? 2u * met->cap : 64u,
+                                  .len = met->len, .steps = met->steps};
+        grown.slots = calloc(grown.cap, 2u * sizeof(*grown.slots));
+        if (!grown.slots)
+            return true;
+        for (size_t i = 0u; i < met->cap; i++) {
+            if (!met->slots[2u * i])
+                continue;
+            size_t slot = petta_type_walk_met_slot(
+                &grown, met->slots[2u * i], met->slots[2u * i + 1u]);
+            grown.slots[2u * slot] = met->slots[2u * i];
+            grown.slots[2u * slot + 1u] = met->slots[2u * i + 1u];
+        }
+        free((void *)met->slots);
+        *met = grown;
+    }
+    size_t slot = petta_type_walk_met_slot(met, node, type);
+    if (met->slots[2u * slot])
+        return false;
+    met->slots[2u * slot] = node;
+    met->slots[2u * slot + 1u] = type;
+    met->len++;
+    return true;
+}
+
 /* Whether the ground SUBJECT, a tree of applications and constants, has
  * the closed type TARGET exactly once by the service's own rules, read
  * without its general machinery.  Each node's head has one declaration;
@@ -1045,6 +1246,7 @@ static bool petta_type_walk_once(Space *space, Arena *arena, Atom *subject,
     /* The last field of the node just walked, walked next. */
     Atom *next_node = NULL;
     Atom *next_type = NULL;
+    PettaTypeWalkMet met = {0};
     bool ok = true;
     while (ok && (next_node || len > 0u)) {
         Atom *type = next_type;
@@ -1077,6 +1279,8 @@ static bool petta_type_walk_once(Space *space, Arena *arena, Atom *subject,
             ok = false;
             continue;
         }
+        if (!petta_type_walk_is_new(&met, node, type))
+            continue;
         SymbolId head = node->expr.elems[0]->sym_id;
         CettaExprLen arity = node->expr.len - 1u;
         if (head != kept_head || type != kept_type || node->expr.len != kept_len) {
@@ -1160,6 +1364,7 @@ static bool petta_type_walk_once(Space *space, Arena *arena, Atom *subject,
         }
     }
     free(pending);
+    free((void *)met.slots);
     return ok;
 }
 
@@ -1407,7 +1612,8 @@ static bool petta_type_inert_tuple(const Atom *atom) {
 }
 
 static bool petta_type_inert_subject(Space *space, Atom *atom,
-                                     PettaTypeInertVars *vars, uint32_t depth) {
+                                     PettaTypeInertVars *vars,
+                                     PettaTypeParts *parts, uint32_t depth) {
     if (depth > PETTA_TYPE_INERT_DEPTH)
         return false;
     switch (atom->kind) {
@@ -1423,11 +1629,13 @@ static bool petta_type_inert_subject(Space *space, Atom *atom,
         return !space_declaration_may_match_subject(space, atom);
     }
     case ATOM_EXPR:
+        if (!petta_type_part_is_new(parts, atom))
+            return true;
         if (!petta_type_inert_tuple(atom))
             return false;
         for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
             if (!petta_type_inert_subject(space, atom->expr.elems[i], vars,
-                                          depth + 1u))
+                                          parts, depth + 1u))
                 return false;
         }
         return true;
@@ -1635,7 +1843,13 @@ PettaTypeInertResult petta_type_inert_guard(Space *space, Arena *arena,
     VarId seen[PETTA_TYPE_INERT_REFINEMENTS];
     uint32_t seen_count = 0u;
     bool supported = true;
-    if (!petta_type_inert_subject(space, subject, &vars, 0u) ||
+    /* A subject that goes straight down to the greatest depth is still a
+     * small one. */
+    PettaTypeParts parts = {
+        .small = PETTA_TYPE_INERT_DEPTH + PETTA_TYPE_SMALL_WALK};
+    bool inert = petta_type_inert_subject(space, subject, &vars, &parts, 0u);
+    atom_visit_set_free(&parts.seen);
+    if (!inert ||
         petta_type_inert_scan_required(&state, &vars, subject, required,
                                        seen, &seen_count, &supported) ||
         !supported) {
@@ -1678,8 +1892,11 @@ bool petta_type_intrinsic_answers(
         .completion = CETTA_EVAL_COMPLETE,
         .parent = g_petta_type_resource_scope,
         .sealed = eval_petta_sealed_sorts && eval_petta_sealed_sorts(),
+        .question = ++g_petta_type_questions,
     };
     eval_c_stack_boundary_capture(&scope.stack);
+    if (!scope.parent)
+        petta_type_facts_before_question();
     g_petta_type_resource_scope = &scope;
     uint64_t identity_exhaustions = cetta_frame_identity_exhaustions();
     PeTTaTypeList answers = {0};

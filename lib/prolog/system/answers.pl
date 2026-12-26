@@ -72,9 +72,18 @@ named(group(Names, Value)) :-
  * does not have. */
 others_named(Term, Query) :-
     term_singletons(Term, Single),
-    maplist(=('$VAR'('_')), Single),
     term_variables(Term, Variables),
-    foldl(other_named(Query), Variables, 0, _).
+    name_repeated(Variables, Single, Query, 0),
+    maplist(=('$VAR'('_')), Single).
+
+/* The singletons form an ordered subsequence. Assign the other
+ * names first, since assigning a name can wake a constraint. */
+name_repeated([], _, _, _).
+name_repeated([V|Vs], Single, Query, N) :-
+    (   Single = [S|Ss], V == S
+    ->  name_repeated(Vs, Ss, Query, N)
+    ;   other_named(Query, V, N, Next), name_repeated(Vs, Single, Query, Next)
+    ).
 
 other_named(Query, Variable, Number0, Number) :-
     Letter is 0'A + Number0 mod 26,

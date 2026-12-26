@@ -1639,12 +1639,7 @@ bool pl_host_variant(Pl *p, Term *a, Term *b) {
     return result;
 }
 bool pl_variant(Pl *p, Atom *left, Atom *right) {
-    CettaTermMatchPair pair = {left, right};
-    ArenaMark mark = arena_mark(&p->scratch);
-    CettaTermMatch images;
-    CettaTermMatchStatus status = term_graph_match_compounds(
-        &p->scratch, &pair, 1, CETTA_TERM_MATCH_VARIANT, p->lists, exact_leaf, &images);
-    arena_reset(&p->scratch, mark);
+    CettaTermMatchStatus status = term_graph_variants(left, right, p->lists, exact_leaf);
     if (status == CETTA_TERM_MATCH_OK)
         return true;
     if (status == CETTA_TERM_MATCH_MISMATCH)

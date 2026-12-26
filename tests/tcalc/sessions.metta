@@ -43,6 +43,7 @@
 (= (perform $s (line $label)) (tcalc:line $s $label))
 (= (perform $s (extend $constructor $statements)) (tcalc:extend $s $constructor $statements))
 (= (perform $s (ask $table $question)) (tcalc:ask $s $table $question))
+(= (perform $s (refusals $table $question)) (tcalc:refusals $s $table $question))
 (= (perform $s (fire $table $command)) (tcalc:fire $s $table $command))
 (= (perform $s (command $form)) (tcalc:command $s $form))
 (= (perform $s facts) (tcalc:facts $s))
@@ -449,6 +450,38 @@
 !(answers (ask v (sequent (context (binding @4000000 ("Term")) (given (declared @4000000 (of v 2)))) (type ("app" @4000000 ("a"))))) (asked answered (terms v 12) ((of t 4))))
 !(answers (ask v (sequent (context (binding @4000000 ("Term")) (given (declared @4000000 (of t 4)))) (type ("app" @4000000 ("a"))))) (asked refused (terms v 12)))
 !(answers (ask v (sequent (context (binding @4000000 ("Term"))) (part ("app" @4000000 ("a"))))) (asked answered (terms v 12 (name 4000000)) (12) ((of t 1))))
+
+; ---- The questions that are refused behind a question
+
+; They have an order here only for the comparison, and each stands there once.
+(: behind (-> Atom Atom Atom %Undefined%))
+(= (behind $question $verdict $expected)
+   (let* (($reply (tcalc:refusals (session) r $question)) ($said (index-atom $reply 1)) ($terms (cdr-atom $reply)) ($rest (cdr-atom $terms))
+          ($questions (cdr-atom $rest)) ($more (subtraction-atom $questions $expected)) ($less (subtraction-atom $expected $questions)))
+     (compared ($said $more $less) ($verdict () ()))))
+
+!(answers (terms r 1 ((app "@tuple" "app" (of t 1) (of t 2)) (app "@tuple" "app" (of t 5) 1) (app "@tuple" "app" (of t 2) (of t 5))
+                      (name 0) "Term" (app "@tuple" "app" 4 (of t 1)))) (terms r 7))
+; it is refused as a whole, and as something that is declared
+!(behind (type (of t 5)) refused ((type (of t 5)) (declared (of t 5))))
+; the first premise fails, and the second one is not asked; then the first one holds and the second one fails
+!(behind (type (of r 2)) refused ((type 2) (declared 2) (type (of t 5)) (declared (of t 5))))
+!(behind (type (of r 3)) refused ((type 3) (declared 3) (type (of t 5)) (declared (of t 5))))
+; one inference fails, and another one answers
+!(behind (type (of t 3)) answered ((declared (of t 3))))
+; the question about one value of the output is refused, and the question without it has an answer
+!(behind (type (of t 3) ("to" ("o") ("o"))) refused ((declared (of t 3))))
+!(behind (type (of t 5) (of t 4)) refused ((type (of t 5)) (declared (of t 5))))
+; it is asked anew where the answer is known
+!(answers (ask r (type (of r 2))) (asked refused (terms r 7)))
+!(behind (type (of r 2)) refused ((type 2) (declared 2) (type (of t 5)) (declared (of t 5))))
+; with names and assumptions
+!(behind (sequent (context (binding @0 ("Term")) (given (declared @0 ("o")))) (type ("app" @0 ("a")))) refused
+           ((sequent (context (binding 4 5) (given (declared 4 (of t 4)))) (type 6)) (sequent (context (binding 4 5) (given (declared 4 (of t 4)))) (declared 6))))
+; nothing has ended in a search that comes to no end
+!(behind (loop ("a")) incomplete ())
+!(answers (refusals r (type ("o"))) refused)
+!(answers (refusals r (nothing ("a"))) refused)
 
 ; ---- A new constructor, with all that is said about it
 
@@ -1165,6 +1198,23 @@
 !(let $entries (pairs) (answers (terms t 1 $entries) (terms t 13)))
 !(answers (terms t 13 ((abstract 1 2) (at 13 (app "a")))) (terms t 15))
 !(answers (terms t 15 ((abstract 1 12))) refused)
+
+; ---- Control characters in a text
+
+; They come to a session as they are, in its program and in a question, so none of them is the letter that writes it.
+(= (outcome $s $goal) (case (tcalc:ask $s t $goal) (((asked $outcome $table) $outcome) ($other $other))))
+(= (apart $control $letter)
+   (let* (($s (tcalc:open ((mode is (in $a) (out)) (infer is --- (is $control)) (mode eq (in $a $b) (out)) (infer eq --- (eq $x $x))) ""))
+          ($said ((outcome $s (is $control)) (outcome $s (is $letter)) (outcome $s (eq $control $control)) (outcome $s (eq $control $letter)))))
+      (compared $said (answered refused answered refused))))
+!(apart "\x00" "0")
+!(apart "\x08" "b")
+!(apart "\x09" "t")
+!(apart "\x0a" "n")
+!(apart "\x0c" "f")
+!(apart "\x0d" "r")
+!(apart "\x1b" "e")
+!(apart "\x7f" "x")
 
 ; ---- An atom that is not read
 

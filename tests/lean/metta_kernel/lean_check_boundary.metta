@@ -31,6 +31,14 @@
 ; Two lines, Type : Type 1 for its type and Prop : Type for its value.
 (= (proof) ((Step (Sort (Succ Zero) (Succ Zero))) (Step (Sort Zero Zero)) (Proof 0 1 ())))
 !(decided "a definition" (small-file) (proof) (Verified 1))
+(= (wrong-definition)
+   "{\"def\":{\"all\":[1],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":1,\"safety\":\"safe\",\"type\":0,\"value\":0}}")
+(= (wrong-file)
+   ((meta) "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"X\"}}" "{\"il\":1,\"succ\":0}"
+    "{\"ie\":0,\"sort\":0}" "{\"ie\":1,\"sort\":1}" (wrong-definition)))
+!(decided "the sort mismatch with no candidate" (wrong-file) () (Refused 0 (wrong-definition)))
+!(decided "the same contradiction with a stale candidate"
+   (wrong-file) (proof) (Refused 0 (wrong-definition)))
 
 ; ---- Every file begins with nothing: the same file again, and a file that uses what is only
 ; in the one before.
@@ -69,6 +77,8 @@
 !(unproved "a new start" (cons (kernel:start-data) (proof)))
 !(unproved "no message at all" (cons Accepted (proof)))
 !(unproved "a verdict" ((Verified 1)))
+!(unproved "a negative verdict" (Refuted))
+!(unproved "a refutation with no evidence" ((Apart (Exact 0) (Exact 1))))
 !(unproved "a goal" ((Proved (Says ()))))
 !(unproved "a step of no rule" ((Step Trust) (Proof 0 1 ())))
 !(unproved "a step without a line before it" ((Step (Symm 0)) (Step (Sort (Succ Zero) (Succ Zero))) (Step (Sort Zero Zero)) (Proof 0 1 ())))
@@ -110,9 +120,9 @@
      ("{\"bvar\":0,\"ie\":2}" "{\"ie\":3,\"lam\":{\"binderInfo\":\"default\",\"body\":2,\"name\":1,\"type\":1}}"
       "{\"def\":{\"all\":[1],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":1,\"safety\":\"safe\",\"type\":3,\"value\":0}}")))
 (= (cut-at $n $xs) (if (== $n 0) () (let* (((cons $x $more) $xs) ($ys (cut-at (- $n 1) $more))) (cons $x $ys))))
-!(decided "a declared type that is none" (with-type-function)
+!(decided "a lambda is never a type" (with-type-function)
   ((Step (Sort (Succ Zero) (Succ Zero))) (Step (Sort Zero Zero)) (Step (Sort (Succ (Succ Zero)) (Succ (Succ Zero)))) (Step (Var 0 0))
-   (Step (Bind Lam 3 0 3)) (Proof 4 1 ())) (Unproved 0 "def" ("X")))
+   (Step (Bind Lam 3 0 3)) (Proof 4 1 ())) (Refused 0 (index-atom (with-type-function) 7)))
 
 ; ---- Every file has one verdict. A file that declares nothing is refused.
 !(decided "no line" () (proof) (Refused 0 End))
@@ -128,7 +138,9 @@
 !(decided "a text for a number" (append (small-file) ("{\"ie\":\"2\",\"sort\":0}")) (proof) (Refused 1 "{\"ie\":\"2\",\"sort\":0}"))
 !(decided "a number of a term twice" (append (small-file) ("{\"ie\":1,\"sort\":1}")) (proof) (Refused 1 "{\"ie\":1,\"sort\":1}"))
 !(decided "the definition twice" (append (small-file) ((the-definition 1))) (append (proof) ((Proof 0 1 ())))
-  (Unproved 1 "def" ("X")))
+  (Refused 1 (the-definition 1)))
+!(decided "a duplicate needs no second witness" (append (small-file) ((the-definition 1))) (proof)
+  (Refused 1 (the-definition 1)))
 !(decided "another line that cannot be read" ((meta) "[]") (proof) (Refused 0 "[]"))
 
 ; The first line and what it says twice.
@@ -157,12 +169,13 @@
 ; witnesses. Such an axiom is none of the library's, though it has its name.
 (= (renamed $lines)
    (case $lines ((() ()) ((cons $line $more) (let* (($new (str:join "\"intro2\"" (str:split "\"intro\"" $line))) ($rest (renamed $more))) (cons $new $rest))))))
-(= (replayed-renamed $title $name $verdict)
+(= (replayed-renamed $title $name $count)
    (let* (((Lines $lines) (check:file (file (str:concat $name ".ndjson")))) ((Lines $said) (check:file (file (str:concat $name ".witnesses"))))
-          ($_w (remove-atom &check:written (Line $_i $_t))) ($_all (check:write &check:written 0 $said)) ($new (renamed $lines)))
+          ($_w (remove-atom &check:written (Line $_i $_t))) ($_all (check:write &check:written 0 $said)) ($new (renamed $lines))
+          ($verdict (Refused $count (index-atom $new (- (size-atom $new) 1)))))
      (verdict $title (and (not (== $new $lines)) (== (collapse (check:verdict $new (Written 0))) ($verdict))))))
-!(replayed-renamed "choice about another type" "choice" (Unproved 1 "axiom" ("Classical" "choice")))
-!(replayed-renamed "propositions equal by another equivalence" "propext" (Unproved 2 "axiom" ("propext")))
+!(replayed-renamed "choice about another type" "choice" 1)
+!(replayed-renamed "propositions equal by another equivalence" "propext" 2)
 !(replayed "the witnesses of another file" "small.ndjson" "axioms.witnesses" (Unproved 0 "inductive" ("Two")))
 (= (unread $title $export $witnesses $which)
    (verdict $title

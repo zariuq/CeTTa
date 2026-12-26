@@ -301,6 +301,10 @@ typedef struct {
     CettaPreparedPureSourceChildFn child;
     CettaPreparedPureEquationSourceFn equation_rhs;
     CettaPreparedPureProjectSourceFn project_source;
+    /* Whether SOURCE, which has no source view, as in the body of a lambda,
+     * is a constant that the dialect's own plans hold as one value.  NULL
+     * for a dialect whose plans hold none. */
+    bool (*constant_is_value)(void *context, const Atom *source);
     /* Decline a named executable occurrence whose admitted rule semantics
      * this compiler cannot realize. Checked during compilation, including
      * callees, and at runtime-created application boundaries. */

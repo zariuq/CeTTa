@@ -118,8 +118,8 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"write", 2},
                                          {"writeq", 2},
                                          {"write_canonical", 2},
-                                         {"read_term", 2, PL_COMMAND, .holds = pl_read_term, .variant = 1},
-                                         {"read_term", 3, PL_COMMAND, .holds = pl_read_term, .variant = 1},
+                                         {"read_term", 2, PL_PAUSES, .holds = pl_read_term, .variant = 1},
+                                         {"read_term", 3, PL_PAUSES, .holds = pl_read_term, .variant = 1},
                                          {"write_term", 2},
                                          {"write_term", 3},
                                          {"true", 0},
@@ -293,6 +293,8 @@ Pred *pl_indicated(Pl *p, Name module, Atom *x, bool create) {
     unsigned arity;
     if (!(x = pl_read_indicator(p, x, &module, &name, &arity)))
         return NULL;
+    if (!create && !pl_procedure_arity(p, arity))
+        return NULL;
     if (pl_protected(p, name, arity)) {
         pl_atom_permission(p, "modify", "static_procedure", x);
         return NULL;
@@ -374,6 +376,8 @@ Pred *pl_by_indicator(Pl *p, Term *x, bool create) {
     return pl_effective_pred(pl_indicated(p, NULL, pl_capture_term(p, x, p->heap), create));
 }
 Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retract) {
+    if (!retract && !pl_procedure_arity(p, arity))
+        return NULL;
     /* Reading sees what a call in MODULE would run, inherited or not.
      * A removal only touches the module's own predicate. */
     Pred *pred = retract ? pl_pred_in(p, module, name, arity, false)

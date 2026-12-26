@@ -1,0 +1,2094 @@
+AnswerPlaces.module:
+  Words: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+  Plain: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+    Go: parameters [Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+  PlainFirst: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+    Go: parameters [Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+  PlainRenamed: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+    Go: parameters [Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+  PlainFree: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> (@ $y s0) and new $$slot0. [$$nxT#1 # (@ $y ^0)]
+    Go: parameters [(Pi Name. Name), (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> (@ $y s0) and new $$slot0. [$$nxT#1 # (@ $y ^0)]
+  PlainRight: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  #1 : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+    Go: parameters [Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  #1 : Name
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+  Chained: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> (@ $m s0) and in [s0]: (@ $m s0) ~> $y
+    Go: parameters [(Pi Name. T), Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> (@ $m s0) and in [s0]: (@ $m s0) ~> $y
+    Go: parameters [(Pi Name. Name), T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> (@ $m s0) and in [s0]: (@ $m s0) ~> $y
+    Go: parameters [(Pi Name. Name), Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> (@ $m s0) and in [s0]: (@ $m s0) ~> $y
+  ChainedBack: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $m s0) ~> $y and in [s0]: (@ $b s0) ~> (@ $m s0)
+    Go: parameters [(Pi Name. T), Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $m s0) ~> $y and in [s0]: (@ $b s0) ~> (@ $m s0)
+    Go: parameters [(Pi Name. Name), T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $m s0) ~> $y and in [s0]: (@ $b s0) ~> (@ $m s0)
+    Go: parameters [(Pi Name. Name), Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $m s0) ~> $y and in [s0]: (@ $b s0) ~> (@ $m s0)
+  Middle: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> $m and $m ~> $y
+    Go: parameters [T, Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> $m and $m ~> $y
+    Go: parameters [Name, T, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> $m and $m ~> $y
+    Go: parameters [Name, Name, (Pi Name. T)] |- (Lam (fun. (#1 #0))) : T  ~>  Ok : T
+        with [m, y, b] when in [s0]: (@ $b s0) ~> $m and $m ~> $y
+  Inside: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), (Pi Name. T)] |- (Lam (fun. (#2 #0))) : T  ~>  Ok : T
+        with [b, p] when in [s0]: (@ $b s0) ~> (Lam (\w1. (@ $p w1)))
+  InsideBoth: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), T] |- (Lam (fun. (#2 #0))) : T  ~>  Ok : T
+        with [b, p] when in [s0]: (@ $b s0) ~> (Lam (\w1. $p))
+  Outer: not installed: unresolved dependent movement or inference
+  InnerOne: not installed: unresolved dependent movement or inference
+  OuterTyped: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), (Pi Name. (Pi Name. T))] |- (Two (fun. (fun. ((#2 #0) #1)))) : T  ~>  Ok : T
+        with [y, b] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
+  InnerTyped: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), (Pi Name. (Pi Name. T))] |- (Two (fun. (fun. ((#2 #0) #1)))) : T  ~>  Ok : T
+        with [y, b] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s1)
+  TwoLams: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), (Pi Name. (Pi Name. T))] |- (Lam (fun. (Lam (fun. ((#2 #0) #1))))) : T  ~>  Ok : T
+        with [y, b] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
+    Go: parameters [(Pi Name. Name), (Pi Name. (Pi Name. T))] |- (Lam (fun. (Lam (fun. ((#2 #0) #1))))) : T  ~>  Ok : T
+        with [y, b] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
+  InnerKept: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. T)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  (Lam (fun. (#1 #0))) : T
+        with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
+  Members: not installed: no formed reading for Go
+  MembersRight: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, (Pi Name. (Coll.HashBag T))] |- (Lam (fun. (Bag (#1 #0)))) : T  ~>  #1 : T
+        with [y, xs] when new $$slot0. [each xs c. $c ~> $y]
+    Go: parameters [Name, (Pi Name. (Coll.HashBag T))] |- (Lam (fun. (Bag (#1 #0)))) : T  ~>  #1 : Name
+        with [y, xs] when new $$slot0. [each xs c. $c ~> $y]
+  MembersOwn: not installed: no formed reading for Go
+  TwoPlaces: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. T), (Pi Name. T)] |- ((Pair (Lam (fun. (#1 #0)))) (Lam (fun. (#1 #0)))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> (@ $y s0) and new $$slot0. [$$nzT#1 # (@ $y ^0)]
+    Go: parameters [(Pi Name. Name), (Pi Name. T)] |- ((Pair (Lam (fun. (#1 #0)))) (Lam (fun. (#1 #0)))) : T  ~>  Ok : T
+        with [y, b] when in [s0]: (@ $b s0) ~> (@ $y s0) and new $$slot0. [$$nzT#1 # (@ $y ^0)]
+  TwoPlacesDirect: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T] |- ((Pair (Lam (fun. #1))) (Lam (fun. #1))) : T  ~>  Ok : T
+  Equal: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [T, (Pi Name. T)] |- ((Pair A) (Lam (fun. (#1 #0))))  =  ((Pair Ok) (Lam (fun. (#1 #0)))) : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+    Go: parameters [Name, (Pi Name. T)] |- ((Pair A) (Lam (fun. (#1 #0))))  =  ((Pair Ok) (Lam (fun. (#1 #0)))) : T
+        with [y, b] when in [s0]: (@ $b s0) ~> $y
+  Declared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [Name, (Pi Name. T), (Pi Name. T)] |- ((Pair (Var #2)) (Lam (fun. (#1 #0)))) : T  ~>  Ok : T
+        with [x, y, b] when in [s0]: (@ $b s0) ~> (@ $y s0) and new $$slot0. [x # (@ $y ^0)]
+    Go: parameters [Name, (Pi Name. Name), (Pi Name. T)] |- ((Pair (Var #2)) (Lam (fun. (#1 #0)))) : T  ~>  Ok : T
+        with [x, y, b] when in [s0]: (@ $b s0) ~> (@ $y s0) and new $$slot0. [x # (@ $y ^0)]
+BareSides.module:
+  Words: installed
+  LawSame: installed
+    Go: parameters [T] |- #0  =  #0 : T
+    Go: parameters [S] |- #0  =  #0 : S
+  LawTwo: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  LawSameAsk: installed
+    Go: parameters [T, T] |- #0  =  #0 : T
+        with [c, x] when ok($c)
+    Go: parameters [T, S] |- #0  =  #0 : S
+        with [c, x] when ok($c)
+  LawTwoAsk: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  LawStep: installed
+    Go: parameters [T, T] |- #1  =  #1 : T
+        with [x, z] when $x ~> $z
+    Go: parameters [T, S] |- #1  =  #1 : T
+        with [x, z] when $x ~> $z
+    Go: parameters [S, T] |- #1  =  #1 : S
+        with [x, z] when $x ~> $z
+    Go: parameters [S, S] |- #1  =  #1 : S
+        with [x, z] when $x ~> $z
+  StepSame: installed
+    Go: parameters [T] |- #0 : T  ~>  #0 : T
+    Go: parameters [S] |- #0 : S  ~>  #0 : S
+  StepTwo: installed
+    Go: parameters [T, T] |- #1 : T  ~>  #0 : T
+    Go: parameters [S, S] |- #1 : S  ~>  #0 : S
+  StepLeft: installed
+    Go: parameters [T, T] |- #1 : T  ~>  #0 : T
+  StepRight: installed
+    Go: parameters [T, T] |- #0 : T  ~>  #1 : T
+  StepSameAsk: installed
+    Go: parameters [T, T] |- #0 : T  ~>  #0 : T
+        with [c, x] when ok($c)
+    Go: parameters [T, S] |- #0 : S  ~>  #0 : S
+        with [c, x] when ok($c)
+  StepTwoAsk: installed
+    Go: parameters [T, T, T] |- #1 : T  ~>  #0 : T
+        with [c, x, y] when ok($c)
+    Go: parameters [T, S, S] |- #1 : S  ~>  #0 : S
+        with [c, x, y] when ok($c)
+  StepAskOne: installed
+    Go: parameters [T, T] |- #1 : T  ~>  #0 : T
+        with [x, y] when ok($y)
+  StepPremise: installed
+    Go: parameters [T, T, T] |- #2 : T  ~>  #0 : T
+        with [x, z, y] when $x ~> $z
+    Go: parameters [T, S, T] |- #2 : T  ~>  #0 : T
+        with [x, z, y] when $x ~> $z
+    Go: parameters [S, T, S] |- #2 : S  ~>  #0 : S
+        with [x, z, y] when $x ~> $z
+    Go: parameters [S, S, S] |- #2 : S  ~>  #0 : S
+        with [x, z, y] when $x ~> $z
+  StepBoth: installed
+    Go: parameters [T, T, T] |- #2 : T  ~>  #0 : T
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [T, T, S] |- #2 : T  ~>  #0 : S
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [T, S, T] |- #2 : T  ~>  #0 : T
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [T, S, S] |- #2 : T  ~>  #0 : S
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [S, T, T] |- #2 : S  ~>  #0 : T
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [S, T, S] |- #2 : S  ~>  #0 : S
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [S, S, T] |- #2 : S  ~>  #0 : T
+        with [x, z, y] when $x ~> $z and $z ~> $y
+    Go: parameters [S, S, S] |- #2 : S  ~>  #0 : S
+        with [x, z, y] when $x ~> $z and $z ~> $y
+  StepOther: installed
+    Go: parameters [T, T, T, T] |- #1 : T  ~>  #0 : T
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [T, T, S, S] |- #1 : S  ~>  #0 : S
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [T, S, T, T] |- #1 : T  ~>  #0 : T
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [T, S, S, S] |- #1 : S  ~>  #0 : S
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [S, T, T, T] |- #1 : T  ~>  #0 : T
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [S, T, S, S] |- #1 : S  ~>  #0 : S
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [S, S, T, T] |- #1 : T  ~>  #0 : T
+        with [u, v, x, y] when $u ~> $v
+    Go: parameters [S, S, S, S] |- #1 : S  ~>  #0 : S
+        with [u, v, x, y] when $u ~> $v
+  StepExcluded: installed
+    Go: parameters [T] |- #0 : T  ~>  #0 : T
+        with [x] when $$nnT#1 # $x
+    Go: parameters [S] |- #0 : S  ~>  #0 : S
+        with [x] when $$nnT#1 # $x
+  StepExcludedTwo: installed
+    Go: parameters [T, T] |- #1 : T  ~>  #0 : T
+        with [x, y] when x # $y
+    Go: parameters [S, S] |- #1 : S  ~>  #0 : S
+        with [x, y] when x # $y
+BelowBinder.module:
+  Words: installed
+  StepUndeclared: installed
+    Go: parameters [(Pi T. T)] |- A : T  ~>  (Lam (fun. (#1 #0))) : T
+  StepDeclared: installed
+    Go: parameters [(Pi T. T)] |- A : T  ~>  (Lam (fun. (#1 #0))) : T
+  StepFunction: installed
+    Go: parameters [(Pi T. T)] |- A : T  ~>  (Lam (fun. (#1 #0))) : T
+  StepRootToo: installed
+    Go: parameters [T] |- A : T  ~>  ((Pair #0) (Lam (fun. #1))) : T
+  LawUndeclared: installed
+    Go: parameters [(Pi T. T)] |- A  =  (Lam (fun. (#1 #0))) : T
+  LawDeclared: installed
+    Go: parameters [(Pi T. T)] |- A  =  (Lam (fun. (#1 #0))) : T
+  LawBack: installed
+    Go: parameters [(Pi T. T)] |- (Lam (fun. (#1 #0)))  =  A : T
+  StepBack: installed
+    Go: parameters [(Pi T. T)] |- (Lam (fun. (#1 #0))) : T  ~>  A : T
+BodyMembers.module:
+  Words: installed
+  Shared: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> (@ $y $$$slot0)]
+  SharedRoot: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), Term] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  #0 : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> $y]
+  SharedLeft: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. ((Pair (Bag (#2 #0))) (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> (@ $y $$$slot0)]
+  OwnReply: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.Vec (Pi Name. Term))] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  Ok : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> (@ $y $$$slot0)]
+  OwnPair: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.Vec (Pi Name. Term))] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  Ok : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> (Pair (@ $y $$$slot0) (@ $y $$$slot0))]
+  Other: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. ((Pair (Bag (#2 #0))) (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs, p] when new $$slot0. [each xs x. $x ~> (@ $p $$$slot0)]
+  Asked: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. ((Pair (Bag (#2 #0))) (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs, p] when new $$slot0. [each xs x. related($x, (@ $p $$$slot0))]
+  AskedOne: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs x. related($x)]
+  Closed: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), Term] |- ((Pair (Lam (fun. (Bag (#2 #0))))) #0) : Term  ~>  Ok : Term
+        with [xs, p] when new $$slot0. [each xs x. $p ~> $x]
+  BodySource: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. ((Pair (Bag (#2 #0))) (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs, p] when new $$slot0. [each xs x. (@ $p $$$slot0) ~> $x]
+  Rest: installed
+    Go: parameters [(Coll.HashBag Term), Term] |- (Lam (fun. (Bag #2))) : Term  ~>  (Lam (fun. #1)) : Term
+        with [xs, y] when (Bag {...xs}) ~> $y
+EndSorts.module:
+  Words: installed
+  Annotated: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Side] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+  AnnotatedUsed: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Side] |- (Ask #1) : Request  ~>  (Keep #0) : Request
+        with [c, y] when $c ~> $y
+  AnnotatedSame: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Coin] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+  AnnotatedAll: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Side] |- (Ask #1) : Request  ~>  (Keep #0) : Request
+        with [c, y] when $c ~> $y
+  Path: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Side] |- (Ask #1) : Request  ~>  (Keep #0) : Request
+        with [c, y] when $c ~> $y
+  Chain: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Coin, Coin] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Coin, Side] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Coin, Request] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Side, Coin] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Side, Side] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Side, Request] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Request, Coin] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Request, Side] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Request, Request] |- (Ask #2) : Request  ~>  Yes : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+  ChainUsed: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Coin, Coin] |- (Ask #2) : Request  ~>  (Ask #0) : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Side, Coin] |- (Ask #2) : Request  ~>  (Ask #0) : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+    Go: parameters [Coin, Request, Coin] |- (Ask #2) : Request  ~>  (Ask #0) : Request
+        with [c, y, z] when $c ~> $y and $y ~> $z
+  Both: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Coin] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Coin, Side] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Coin, Request] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Side, Coin] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Side, Side] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Side, Request] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Request, Coin] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Request, Side] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+    Go: parameters [Request, Request] |- (Ask Toss) : Request  ~>  Yes : Request
+        with [x, y] when $x ~> $y
+  OtherOpen: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Coin, Request] |- (Ask #1) : Request  ~>  #0 : Request
+        with [y, c, x] when $c ~> $y
+    Go: parameters [Side, Coin, Request] |- (Ask #1) : Request  ~>  #0 : Request
+        with [y, c, x] when $c ~> $y
+    Go: parameters [Request, Coin, Request] |- (Ask #1) : Request  ~>  #0 : Request
+        with [y, c, x] when $c ~> $y
+  DeclaredEnds: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Side, Coin] |- (Ask #2) : Request  ~>  (Ask #0) : Request
+        with [c, s, d] when $c ~> $s
+  Quoted: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [Coin, Coin] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+    Go: parameters [Coin, Side] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+    Go: parameters [Coin, Request] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+    Eq: parameters [Coin, Side] |- (Read #1)  =  (Keep #0) : Request
+        with [c, y] when $c ~> $y
+  Members: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [(Coll.HashBag Coin), Side] |- (Box #1) : Request  ~>  (Keep #0) : Request
+        with [cs, s] when each cs c. $c ~> $s
+  MembersOpen: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Coin)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Side)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Request)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+FreshBelow.module:
+  Words: installed
+  TestedBelow: installed
+    Go: parameters [T, T] |- (Tag #1) : T  ~>  (Lam (fun. #1)) : T
+        with [x, n] when n # $x
+  TestedBelowLaw: installed
+    Go: parameters [T, T] |- (Tag #1)  =  (Lam (fun. #1)) : T
+        with [x, n] when n # $x
+  OtherBelow: installed
+    Go: parameters [T, T, (Pi T. T)] |- ((Pair #1) #2) : T  ~>  ((Pair #2) (Lam (fun. (#1 #0)))) : T
+        with [x, n, z] when n # $x
+  OtherBelowLaw: installed
+    Go: parameters [T, T, (Pi T. T)] |- ((Pair #1) #2)  =  ((Pair #2) (Lam (fun. (#1 #0)))) : T
+        with [x, n, z] when n # $x
+  OtherRoot: installed
+    Go: parameters [T, T, T] |- ((Pair #1) #2) : T  ~>  ((Pair #2) #0) : T
+        with [x, n, z] when n # $x
+  OtherRootLaw: installed
+    Go: parameters [T, T, T] |- ((Pair #1) #2)  =  ((Pair #2) #0) : T
+        with [x, n, z] when n # $x
+  BoundExcluded: installed
+    Go: parameters [T] |- A : T  ~>  (Lam (fun. #1)) : T
+  BoundExcludedLaw: installed
+    Go: parameters [T] |- A  =  (Lam (fun. #1)) : T
+  BoundExcludedBack: installed
+    Go: parameters [T] |- (Lam (fun. #1)) : T  ~>  A : T
+  BoundExcludedUndeclared: installed
+    Go: parameters [T] |- A : T  ~>  (Lam (fun. #1)) : T
+FreshMirror.module:
+  Words: installed
+  EtaBack: installed
+    Go: parameters [T] |- #0 : T  ~>  (Lam (fun. ((App #1) #0))) : T
+  EtaBackUndeclared: installed
+    Go: parameters [T] |- #0 : T  ~>  (Lam (fun. ((App #1) #0))) : T
+  EtaLaw: installed
+    Go: parameters [T] |- #0  =  (Lam (fun. ((App #1) #0))) : T
+  Eta: installed
+    Go: parameters [T] |- (Lam (fun. ((App #1) #0))) : T  ~>  #0 : T
+  Wrap: installed
+    Go: parameters [T] |- (Box #0) : T  ~>  (Lam (fun. #1)) : T
+  WrapPlain: installed
+    Go: parameters [T] |- (Box #0) : T  ~>  (Lam (fun. #1)) : T
+  Mixed: installed
+    Go: parameters [T, T] |- (Box #1) : T  ~>  (Lam (fun. ((App #2) #1))) : T
+  MixedLaw: installed
+    Go: parameters [T, T] |- (Box #1)  =  (Lam (fun. ((App #2) #1))) : T
+  MixedOther: installed
+    Go: parameters [T, (Pi T. T)] |- (Box #1) : T  ~>  (Lam (fun. ((App #2) (#1 #0)))) : T
+  KeepsLeft: installed
+    Go: parameters [T, T] |- (Lam (fun. #2)) : T  ~>  ((Pair #0) A) : T
+  KeepsLeftBelow: installed
+    Go: parameters [T, (Pi T. T)] |- (Lam (fun. #2)) : T  ~>  (Lam (fun. ((Pair (#1 #0)) #2))) : T
+  LiteralTest: installed
+    Go: parameters [T] |- (Box #0) : T  ~>  (Lam (fun. #1)) : T
+        with [p] when $$nnT#1 # $p
+  TwoBinders: installed
+    Go: parameters [(Pi T. T)] |- A : T  ~>  (Lam (fun. (Lam (fun. (#2 #0))))) : T
+  TwoBindersPlain: installed
+    Go: parameters [(Pi T. (Pi T. T))] |- A : T  ~>  (Lam (fun. (Lam (fun. ((#2 #0) #1))))) : T
+FreshOnRight.module:
+  Words: installed
+  LiteralKept: installed
+    Go: parameters [T] |- (Tag #0) : T  ~>  #0 : T
+        with [x] when $$nnT#1 # $x
+  UndeclaredBoth: installed
+    Go: parameters [T, T] |- (Tag #1) : T  ~>  ((Pair #0) #1) : T
+        with [x, n] when n # $x
+  DeclaredBoth: installed
+    Go: parameters [T, T] |- (Tag #1) : T  ~>  ((Pair #0) #1) : T
+        with [x, n] when n # $x
+  DeclaredTested: installed
+    Go: parameters [T, T] |- (Tag #1) : T  ~>  #1 : T
+        with [x, n] when n # $x
+  NothingDeclared: installed
+    Go: parameters [T, T] |- (Tag #1) : T  ~>  ((Pair #0) #1) : T
+        with [x, n] when n # $x
+FreshSorts.module:
+  Words: installed
+  Unlift: installed
+    Go: parameters [T] |- (Fn (fun. #1)) : F  ~>  #0 : T
+  UnliftBare: installed
+    Go: parameters [T] |- (Fn (fun. #1)) : F  ~>  #0 : T
+  UnliftApp: installed
+    Go: parameters [T] |- (Fn (fun. ((App #1) #0))) : F  ~>  #0 : T
+  UnliftLam: installed
+    Go: parameters [T] |- (Lam (fun. ((App #1) #0))) : T  ~>  #0 : T
+  AskEta: installed
+    Toss1: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [T, Coin, Side] |- ((Ask #1) (Lam (fun. #3))) : T  ~>  #2 : T
+        with [z, c, s] when $c ~> $s
+  AskEtaBare: installed
+    Toss1: parameters [] |- Toss : Coin  ~>  Heads : Side
+    Go: parameters [T, Coin, T] |- ((Ask #1) (Lam (fun. #3))) : T  ~>  #2 : T
+        with [z, c, s] when $c ~> $s
+    Go: parameters [T, Coin, F] |- ((Ask #1) (Lam (fun. #3))) : T  ~>  #2 : T
+        with [z, c, s] when $c ~> $s
+    Go: parameters [T, Coin, Coin] |- ((Ask #1) (Lam (fun. #3))) : T  ~>  #2 : T
+        with [z, c, s] when $c ~> $s
+    Go: parameters [T, Coin, Side] |- ((Ask #1) (Lam (fun. #3))) : T  ~>  #2 : T
+        with [z, c, s] when $c ~> $s
+    Go: parameters [T, Coin, V] |- ((Ask #1) (Lam (fun. #3))) : T  ~>  #2 : T
+        with [z, c, s] when $c ~> $s
+  EtaEmpty: installed
+    Go: parameters [T] |- (Lam (fun. ((App #1) #0))) : T  ~>  #0 : T
+    Never: parameters [V] |- B : T  ~>  (Tag #0) : T
+LoneCross.module:
+  Words: installed
+  Lift: installed
+    Go: parameters [P] |- (Get #0) : N  ~>  #0 : P
+  LiftDeclared: installed
+    Go: parameters [P] |- (Get #0) : N  ~>  #0 : P
+  Wrapped: installed
+    Go: parameters [P] |- (Get #0) : N  ~>  (Hold #0) : P
+  Lower: installed
+    Go: parameters [P] |- (Hold #0) : P  ~>  (Get #0) : N
+  NewName: installed
+    Go: parameters [P, N] |- (Get #1) : N  ~>  (Send #0) : P
+  LoneLeft: installed
+    Go: parameters [P] |- #0 : P  ~>  Zero : P
+  LoneRight: installed
+    Go: parameters [P] |- Zero : P  ~>  #0 : P
+  LoneLeftUsed: installed
+    Go: parameters [N] |- #0 : N  ~>  (Send #0) : P
+  LoneRightUsed: installed
+    Go: parameters [N] |- (Send #0) : P  ~>  #0 : N
+  LoneLeftPremise: installed
+    Step: parameters [] |- Me : N  ~>  Me : N
+    Go: parameters [P] |- #0 : P  ~>  Zero : P
+        with [x] when $x ~> Me
+    Go: parameters [N] |- #0 : N  ~>  Zero : P
+        with [x] when $x ~> Me
+  LoneRightPremise: installed
+    Step: parameters [] |- Me : N  ~>  Me : N
+    Go: parameters [P] |- Zero : P  ~>  #0 : P
+        with [x] when Me ~> $x
+    Go: parameters [N] |- Zero : P  ~>  #0 : N
+        with [x] when Me ~> $x
+  LoneSame: installed
+    Go: parameters [P] |- #0 : P  ~>  #0 : P
+    Go: parameters [N] |- #0 : N  ~>  #0 : N
+  LoneTwo: installed
+    Go: parameters [P, P] |- #1 : P  ~>  #0 : P
+    Go: parameters [N, N] |- #1 : N  ~>  #0 : N
+  Projection: installed
+    Go: parameters [] |- (fun. #0) : (Pi P. P)  ~>  (fun. #0) : (Pi P. P)
+    Go: parameters [] |- (fun. #0) : (Pi N. N)  ~>  (fun. #0) : (Pi N. N)
+  ProjectionLaw: installed
+    Go: parameters [] |- (fun. #0)  =  (fun. #0) : (Pi P. P)
+    Go: parameters [] |- (fun. #0)  =  (fun. #0) : (Pi N. N)
+  LoneFun: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "f"
+LoneMore.module:
+  Words: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+  CallLeft: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin, Coin] |- #1 : Coin  ~>  #0 : Coin
+        with [x, y] when ok($x)
+  CallBoth: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin, Side] |- #1 : Coin  ~>  #0 : Side
+        with [x, y] when two($x, $y)
+  CallRight: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin] |- A : T  ~>  #0 : Coin
+        with [y] when ok($y)
+  CallRightSame: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin] |- Toss : Coin  ~>  #0 : Coin
+        with [y] when ok($y)
+  FreshOnly: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin] |- Toss : Coin  ~>  #0 : Coin
+        with [x] when $$nnT#1 # $x
+  FreshStep: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin, T] |- (Read #1) : T  ~>  A : T
+        with [c, x] when $$nnT#1 # $x and $c ~> $x
+    Go: parameters [Coin, Coin] |- (Read #1) : T  ~>  A : T
+        with [c, x] when $$nnT#1 # $x and $c ~> $x
+    Go: parameters [Coin, Side] |- (Read #1) : T  ~>  A : T
+        with [c, x] when $$nnT#1 # $x and $c ~> $x
+  SharedCoin: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Coin)] |- (Bag #1) : T  ~>  A : T
+        with [cs, s] when each cs c. $c ~> $s
+  OneBag: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [(Coll.HashBag Coin), T, Coin] |- (Bag (((CollCons.HashBag Coin) #0) #2)) : T  ~>  A : T
+        with [cs, s, c] when $c ~> $s
+    Go: parameters [(Coll.HashBag Coin), Coin, Coin] |- (Bag (((CollCons.HashBag Coin) #0) #2)) : T  ~>  A : T
+        with [cs, s, c] when $c ~> $s
+    Go: parameters [(Coll.HashBag Coin), Side, Coin] |- (Bag (((CollCons.HashBag Coin) #0) #2)) : T  ~>  A : T
+        with [cs, s, c] when $c ~> $s
+  OneBagAll: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [T, Coin, (Coll.HashBag Coin)] |- (Bag (((CollCons.HashBag Coin) #1) #0)) : T  ~>  A : T
+        with [s, c, cs] when $c ~> $s
+    Go: parameters [Coin, Coin, (Coll.HashBag Coin)] |- (Bag (((CollCons.HashBag Coin) #1) #0)) : T  ~>  A : T
+        with [s, c, cs] when $c ~> $s
+    Go: parameters [Side, Coin, (Coll.HashBag Coin)] |- (Bag (((CollCons.HashBag Coin) #1) #0)) : T  ~>  A : T
+        with [s, c, cs] when $c ~> $s
+  LawEnd: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [Coin, T] |- (Read #1)  =  #0 : T
+        with [c, s] when $c ~> $s
+  LawPremise: installed
+    OkToss: parameters [] |- judgment 0
+    TwoToss: parameters [] |- judgment 1
+    Go: parameters [T, Coin] |- (Read #0)  =  A : T
+        with [s, c] when $c ~> $s
+    Go: parameters [Coin, Coin] |- (Read #0)  =  A : T
+        with [s, c] when $c ~> $s
+    Go: parameters [Side, Coin] |- (Read #0)  =  A : T
+        with [s, c] when $c ~> $s
+LoneNames.module:
+  Words: installed
+  LoneLeft: installed
+    Lone: parameters [T] |- #0  =  A : T
+  LoneRight: installed
+    Lone: parameters [T] |- A  =  #0 : T
+  LoneDeclared: installed
+    Lone: parameters [T] |- #0  =  A : T
+  LoneTwo: not installed: Lone: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  LoneTwoDeclared: installed
+    Lone: parameters [T, T] |- #1  =  #0 : T
+  LoneBoth: installed
+    Lone: parameters [T] |- (Tag #0)  =  #0 : T
+  LoneStep: installed
+    Lone: parameters [T] |- #0 : T  ~>  A : T
+  LoneStepTwo: installed
+    Lone: parameters [T, T] |- #1 : T  ~>  #0 : T
+LoneSorts.module:
+  Words: installed
+  LoneStep: installed
+    Lone: parameters [T] |- #0 : T  ~>  A : T
+  LoneStepBack: installed
+    Lone: parameters [T] |- A : T  ~>  #0 : T
+  LoneStepSame: installed
+    Lone: parameters [T] |- #0 : T  ~>  #0 : T
+    Lone: parameters [S] |- #0 : S  ~>  #0 : S
+  LoneLaw: installed
+    Lone: parameters [T] |- #0  =  A : T
+MemberResults.module:
+  Words: installed
+  Shared: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    SpareT: parameters [] |- Spare : Coin  ~>  Tails : Side
+    Go: parameters [(Coll.HashBag Coin), Side] |- (Box #1) : Request  ~>  (Keep #0) : Request
+        with [cs, s] when each cs c. $c ~> $s
+  SharedOnly: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    SpareT: parameters [] |- Spare : Coin  ~>  Tails : Side
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Side)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+  OwnOnly: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    SpareT: parameters [] |- Spare : Coin  ~>  Tails : Side
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Coin)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Side)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+    Go: parameters [(Coll.HashBag Coin), (Coll.Vec Request)] |- (Box #1) : Request  ~>  Yes : Request
+        with [cs, s] when each cs c. $c ~> $s
+  Own: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    SpareT: parameters [] |- Spare : Coin  ~>  Tails : Side
+    Go: parameters [(Coll.HashBag Coin), Side] |- (Box #1) : Request  ~>  (Keep #0) : Request
+        with [cs, s] when each cs c. $c ~> $s
+  Given: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    SpareT: parameters [] |- Spare : Coin  ~>  Tails : Side
+    Go: parameters [(Coll.HashBag Coin), Side] |- (Box #1) : Request  ~>  (Keep #0) : Request
+        with [cs, s] when Toss ~> $s and each cs c. $c ~> $s
+  GivenLater: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    SpareT: parameters [] |- Spare : Coin  ~>  Tails : Side
+    Go: parameters [(Coll.HashBag Coin), Side] |- (Box #1) : Request  ~>  (Keep #0) : Request
+        with [cs, s] when each cs c. $c ~> $s and Toss ~> $s
+NestedTests.module:
+  Words: installed
+  Both: installed
+    Stay: parameters [Name] |- (Var #0) : Term  ~>  (Var #0) : Term
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Bag (#2 #0))) (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. $a ~> $b]
+  OuterBinder: installed
+    Go: parameters [(Pi Name. (Pi Name. (Coll.HashBag Term))), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Bag (#1 #0))) (Lam (fun. (Bag ((#3 #0) #1))))))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot1. [new $$slot0. [each xs a. each $$@|,:ys b. $a ~> $b]]
+  InnerDeeper: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Bag (#2 #0))) (Lam (fun. (Bag (#2 #1))))))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. $a ~> $b]
+  OtherNames: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term))] |- ((Pair (Lam (fun. (Bag (#2 #0))))) (Lam (fun. (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. $a ~> $b]
+  OuterAtRoot: installed
+    Go: parameters [(Coll.HashBag Term), (Pi Name. (Coll.HashBag Term))] |- ((Pair (Bag #1)) (Lam (fun. (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys] when each xs a. new $$slot0. [each ys b. $a ~> $b]
+  InnerAtRoot: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.HashBag Term)] |- ((Pair (Lam (fun. (Bag (#2 #0))))) (Bag #0)) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. $a ~> $b]
+  OwnReply: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term)), (Coll.Vec (Coll.Vec (Pi Name. Name)))] |- (Lam (fun. ((Pair (Bag (#3 #0))) (Bag (#2 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys, c] when new $$slot0. [each xs a. each ys b. (Pair $a $b) ~> (@ $c $$$slot0)]
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term)), (Coll.Vec (Coll.Vec (Pi Name. Term)))] |- (Lam (fun. ((Pair (Bag (#3 #0))) (Bag (#2 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys, c] when new $$slot0. [each xs a. each ys b. (Pair $a $b) ~> (@ $c $$$slot0)]
+  SharedReply: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. ((Pair (Bag (#3 #0))) (Bag (#2 #0))))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [xs, ys, c] when new $$slot0. [each xs a. each ys b. (Pair $a $b) ~> (@ $c $$$slot0)]
+  NamesBinder: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Bag (#2 #0))) (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. (Pair $a $b) ~> (Var $$$slot0)]
+  Excluded: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.HashBag Term)] |- (Lam (fun. ((Pair (Bag (#2 #0))) (Bag #1)))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. $a ~> $b]
+  TestInside: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Bag (#2 #0))) (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [xs, ys] when new $$slot0. [each xs a. each ys b. $$slot0 # $b]
+  StepInside: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.HashBag Term), (Pi Name. Term)] |- (Lam (fun. ((Pair (Bag (#3 #0))) (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs, ys, p] when new $$slot0. [each xs a. (@ $p $$$slot0) ~> $a]
+  BetweenNameless: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Lam (fun. (Lam (fun. (Lam (fun. ((#3 #0) #2))))))) : Term  ~>  (Lam (fun. (Lam (fun. ((#2 #0) #1))))) : Term
+  OneNameless: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (Lam (fun. (#2 #0))))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  NamelessNamed: not installed: a binder of p disagrees with a local exclusion in Go
+  NamedNameless: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (Lam (fun. (#2 #0))))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  TwoForOne: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (Lam (fun. (Lam (fun. (#3 #0))))))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  LongChain: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Name)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#8 #0))) : Term  ~>  (Lam (fun. (#7 #0))) : Term
+        with [p0, p7, p6, p5, p4, p3, p2, p1] when in [s0]: (@ $p6 s0) ~> (@ $p7 s0) and in [s0]: (@ $p5 s0) ~> (@ $p6 s0) and in [s0]: (@ $p4 s0) ~> (@ $p5 s0) and in [s0]: (@ $p3 s0) ~> (@ $p4 s0) and in [s0]: (@ $p2 s0) ~> (@ $p3 s0) and in [s0]: (@ $p1 s0) ~> (@ $p2 s0) and in [s0]: (@ $p0 s0) ~> (@ $p1 s0)
+OneSided.module:
+  Pairs: installed
+  Products: installed
+  TwoSortProducts: installed
+  Bags: installed
+  Projection: installed
+    First: parameters [T, T] |- (Fst ((Pair #1) #0))  =  #1 : T
+  ProjectionDeclared: installed
+    First: parameters [T, T] |- (Fst ((Pair #1) #0))  =  #1 : T
+  ProjectionHalf: installed
+    First: parameters [T, T] |- (Fst ((Pair #1) #0))  =  #1 : T
+  OnRight: installed
+    First: parameters [T, T] |- #1  =  (Fst ((Pair #1) #0)) : T
+  Absorbing: installed
+    Absorb: parameters [T] |- ((Mul Zero) #0)  =  Zero : T
+  AbsorbingRight: installed
+    Absorb: parameters [T] |- Zero  =  ((Mul Zero) #0) : T
+  AbsorbingDeclared: installed
+    Absorb: parameters [T] |- ((Mul Zero) #0)  =  Zero : T
+  BothSides: installed
+    Turn: parameters [T, T] |- ((Mul #1) #0)  =  ((Mul #0) #1) : T
+  TwoSorts: installed
+    Absorb: parameters [S] |- ((Mul Zero) #0)  =  Zero : T
+  RewriteLeft: installed
+    Absorb: parameters [T] |- ((Mul Zero) #0) : T  ~>  Zero : T
+  RestOneSide: installed
+    Absorb: parameters [(Coll.HashBag T)] |- (Bag (((CollCons.HashBag T) Zero) #0))  =  Zero : T
+  RestOneSideDeclared: installed
+    Absorb: parameters [(Coll.HashBag T)] |- (Bag (((CollCons.HashBag T) Zero) #0))  =  Zero : T
+PartlyDeclared.module:
+  Words: installed
+  RightHalf: installed
+    Go: parameters [T, T] |- ((Pair #1) A) : T  ~>  ((Pair #1) #0) : T
+  LeftHalf: installed
+    Go: parameters [T, T] |- ((Pair #1) #0) : T  ~>  #1 : T
+  BothHalf: installed
+    Go: parameters [T, T] |- ((Pair #1) #0) : T  ~>  ((Pair #0) #1) : T
+  EquationBothHalf: installed
+    Turn: parameters [T, T] |- ((Pair #1) #0)  =  ((Pair #0) #1) : T
+  PremiseHalf: installed
+    Go: parameters [] |- A : T  ~>  B : T
+    Then: parameters [T, T] |- ((Pair #1) A) : T  ~>  #0 : T
+        with [x, y] when $x ~> $y
+  UnusedHalf: installed
+    Go: parameters [T, T] |- ((Pair #0) A) : T  ~>  #0 : T
+PlaceOrder.module:
+  Words: installed
+  Late: installed
+    Go: parameters [(Pi Name. Term), Term, Term] |- ((Pair (Lam (fun. #2))) (Lam (fun. (#3 #0)))) : Term  ~>  (Lam (fun. #1)) : Term
+        with [p, q, r] when $q ~> $r and in [s0]: (@ $p s0) ~> $q
+  LateBack: installed
+    Go: parameters [(Pi Name. Term), Term, Term] |- ((Pair (Lam (fun. (#3 #0)))) (Lam (fun. #2))) : Term  ~>  (Lam (fun. #1)) : Term
+        with [p, q, r] when in [s0]: (@ $p s0) ~> $q and $q ~> $r
+  Alone: installed
+    Go: parameters [Term, (Pi Name. Term), (Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [a, b, c] when $a ~> (Lam (\v0. (@ $b v0))) and in [s0]: (@ $b s0) ~> (@ $c s0)
+  AloneBack: installed
+    Go: parameters [Term, (Pi Name. Term), (Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [a, b, c] when in [s0]: (@ $b s0) ~> (@ $c s0) and $a ~> (Lam (\v0. (@ $b v0)))
+  Circle: installed
+    Go: parameters [Term, Term] |- Ok : Term  ~>  Ok : Term
+        with [a, b] when $a ~> (Lam (\v0. $b)) and $b ~> (Lam (\u0. $a))
+  ThreeWays: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  Ok : Term
+        with [p] when ok((Two (\a0. (\b1. (@ $p b1 a0))))) and ok((Two (\b0. (\a1. (@ $p a1 b0)))))
+  ThreeWaysBack: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- Ok : Term  ~>  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+        with [p] when ok((Two (\b0. (\a1. (@ $p a1 b0))))) and ok((Two (\a0. (\b1. (@ $p b1 a0)))))
+  TwoWays: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  Ok : Term
+        with [p] when ok((Two (\b0. (\a1. (@ $p b0 a1)))))
+  Falls: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), (Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#3 #0) #1)))) : Term  ~>  Ok : Term
+        with [x, r] when in [s0, s1]: (@ $x s0 s1) ~> (@ $r s0 s1) and in [s0, s1]: (@ $r s0 s1) ~> (Lam (\v2. (@ $x s0 s1)))
+  FallsExcluded: installed
+    Go: parameters [(Pi Name. Term), Term] |- (Two (fun. (fun. (#3 #1)))) : Term  ~>  Ok : Term
+        with [x, r] when in [s0]: (@ $x s0) ~> $r and $r ~> (Lam (\v0. (@ $x v0)))
+  CallAndStep: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  Ok : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (@ $q s0) and ok((Lam (\n0. (@ $q n0))))
+  StepAndCall: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  Ok : Term
+        with [p, q] when ok((Lam (\n0. (@ $q n0)))) and in [s0]: (@ $p s0) ~> (@ $q s0)
+  NearerLater: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Term, (Pi Name. Term), (Pi Name. Term)] |- ((Pair (Three (fun. (fun. (fun. (((#6 #0) #1) #2)))))) (Two (fun. (fun. (#3 #1))))) : Term  ~>  Ok : Term
+        with [r, q, p, s] when in [s0]: (@ $p s0) ~> (@ $s s0) and in [s0, s1, s2]: (@ $r s0 s1 s2) ~> $q and $q ~> (Lam (\v0. (@ $p v0)))
+  NearerLaterBack: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Term, (Pi Name. Term), (Pi Name. Term)] |- ((Pair (Three (fun. (fun. (fun. (((#6 #0) #1) #2)))))) (Two (fun. (fun. (#3 #1))))) : Term  ~>  Ok : Term
+        with [r, q, p, s] when $q ~> (Lam (\v0. (@ $p v0))) and in [s0, s1, s2]: (@ $r s0 s1 s2) ~> $q and in [s0]: (@ $p s0) ~> (@ $s s0)
+  FallsExcludedBack: installed
+    Go: parameters [(Pi Name. Term), Term] |- (Two (fun. (fun. (#3 #1)))) : Term  ~>  Ok : Term
+        with [x, r] when $r ~> (Lam (\v0. (@ $x v0))) and in [s0]: (@ $x s0) ~> $r
+Places.module:
+  Words: installed
+  OpenReply: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Check #1) : Term  ~>  Ok : Term
+        with [p, q] when related((Lam (\a0. (@ $q a0))))
+  OpenReplyDeclared: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Check #1) : Term  ~>  Ok : Term
+        with [p, q] when related((Lam (\a0. (@ $q a0))))
+  StepReply: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Test #1) : Term  ~>  Ok : Term
+        with [p, q] when (Check $p) ~> (Lam (\a0. (@ $q a0)))
+  StepReplyUsed: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Test #1) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when (Check $p) ~> (Lam (\a0. (@ $q a0)))
+  StepReplyRoot: installed
+    Go: parameters [Term, Term] |- (Test #1) : Term  ~>  #0 : Term
+        with [p, q] when (Check $p) ~> (Lam (\a0. $q))
+  Request: installed
+    Go: parameters [Term, Term, Term] |- (Check #2) : Term  ~>  Ok : Term
+        with [p, q, r] when (Lam (\a0. $q)) ~> $r
+  RequestUsed: installed
+    Go: parameters [Term, (Pi Name. Term), Term] |- (Check #2) : Term  ~>  (Lam (fun. (#2 #0))) : Term
+        with [p, q, r] when (Lam (\a0. (@ $q a0))) ~> $r
+  StepOut: installed
+    Go: parameters [(Pi Name. Term), Term] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. #1)) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> $q
+  StepIn: installed
+    Go: parameters [Term, Term] |- (Lam (fun. #2)) : Term  ~>  (Lam (fun. #1)) : Term
+        with [p, q] when $p ~> $q
+  StepBoth: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (@ $q s0)
+  StepLast: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  Ok : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (@ $q s0)
+  Later: installed
+    Go: parameters [Term] |- ((Pair #0) (Lam (fun. #1))) : Term  ~>  #0 : Term
+  LaterBelow: installed
+    Go: parameters [Term] |- ((Pair (Lam (fun. #1))) (Lam (fun. #1))) : Term  ~>  Ok : Term
+  LaterRight: installed
+    Go: parameters [Term] |- (Lam (fun. #1)) : Term  ~>  (Lam (fun. #1)) : Term
+  Exchange: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0)))) : Term  ~>  (Two (fun. (fun. (#2 #1)))) : Term
+  Renamed: not installed: a binder of z disagrees with a local exclusion in Go
+  Keeps: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  Other: installed
+    Go: parameters [Term] |- (Two (fun. (fun. #2))) : Term  ~>  (Lam (fun. #1)) : Term
+  Lost: not installed: a binder of z disagrees with a local exclusion in Go
+  Short: installed
+    Go: parameters [Term] |- (Two (fun. (fun. #2))) : Term  ~>  ((Pair (Lam (fun. #1))) #0) : Term
+  OutputOnly: installed
+    Go: parameters [Term] |- (Check #0) : Term  ~>  (Lam (fun. #1)) : Term
+  OutputOnlyLaw: installed
+    Go: parameters [Term] |- (Check #0)  =  (Lam (fun. #1)) : Term
+  Unrelated: installed
+    Go: parameters [Term, Term, (Pi Name. Term)] |- (Lam (fun. #2)) : Term  ~>  Ok : Term
+        with [p, q, r] when related((Lam (\b0. (@ $r b0))))
+  InTest: installed
+    Go: parameters [Term, Term] |- (Check #1) : Term  ~>  #0 : Term
+        with [p, q] when (Lam (\a0. $p)) ~> (Lam (\a0. $q))
+PlacesMore.module:
+  Words: installed
+  Narrow: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  NarrowLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0))))  =  (Lam (fun. (#1 #0))) : Term
+  NarrowOuter: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  NarrowOuterLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1))))  =  (Lam (fun. (#1 #0))) : Term
+  NarrowOther: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  NarrowOtherLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1))))  =  (Lam (fun. (#1 #0))) : Term
+  NarrowRoot: installed
+    Go: parameters [Term] |- (Two (fun. (fun. #2))) : Term  ~>  #0 : Term
+  Widen: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Two (fun. (fun. (#2 #0)))) : Term
+  WidenOther: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Two (fun. (fun. (#2 #1)))) : Term
+  FunBelow: not installed: unresolved dependent movement or inference
+  FunBelowRight: not installed: unresolved dependent movement or inference
+  FunRight: not installed: unresolved dependent movement or inference
+  FunInCall: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  A : Term
+        with [f] when related((Wrap $f))
+  FunBelowInCall: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- Ok : Term  ~>  A : Term
+        with [f] when related((Lam (\a0. (Wrap (@ $f a0)))))
+  BareArgument: not installed: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.relationUndetermined
+  { relation := "related", arity := 1, index := 0 }
+  BareArgumentUsed: not installed: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.relationUndetermined
+  { relation := "related", arity := 1, index := 0 }
+  StepScope: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  StepNew: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. (Pi Name. Term))] |- (Lam (fun. (#2 #0))) : Term  ~>  Ok : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Lam (\a1. (@ $q a1 s0)))
+  EachBody: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.Vec (Pi Name. Term))] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  Ok : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> (@ $y $$$slot0)]
+  EachReply: installed
+    Go: parameters [(Coll.HashBag Term), (Coll.Vec (Pi Name. Term))] |- (Bag #1) : Term  ~>  Ok : Term
+        with [xs, y] when each xs x. $x ~> (Lam (\a0. (@ $y a0)))
+  EachTest: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs x. $$slot0 # $x]
+  RestTest: installed
+    Go: parameters [(Coll.HashBag Term)] |- (Lam (fun. (Bag #1))) : Term  ~>  Ok : Term
+  Applied: not installed: unresolved dependent movement or inference
+  AppliedBody: installed
+    Go: parameters [Name, (Pi Name. Term)] |- ((Pair (Lam (fun. (#1 #0)))) (Var #1)) : Term  ~>  Ok : Term
+        with [n, f] when $$naName#1 # (@ $f $n)
+PremiseTargets.module:
+  Words: installed
+  Undeclared: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin, Coin] |- (Ask #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $c ~> $y
+    Moves: parameters [Coin, Cup] |- (Ask #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $c ~> $y
+    Moves: parameters [Coin, Answer] |- (Ask #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $c ~> $y
+  UndeclaredAll: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin, Coin] |- (Ask #0) : Answer  ~>  Yes : Answer
+        with [y, c] when $c ~> $y
+    Moves: parameters [Cup, Coin] |- (Ask #0) : Answer  ~>  Yes : Answer
+        with [y, c] when $c ~> $y
+    Moves: parameters [Answer, Coin] |- (Ask #0) : Answer  ~>  Yes : Answer
+        with [y, c] when $c ~> $y
+  DeclaredCup: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin, Cup] |- (Ask #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $c ~> $y
+  DeclaredCoin: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin, Coin] |- (Ask #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $c ~> $y
+  UsedInResult: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin, Cup] |- (Ask #1) : Answer  ~>  (Keep #0) : Answer
+        with [c, y] when $c ~> $y
+  Source: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Cup, Coin] |- (Keep #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $y ~> $c
+    Moves: parameters [Cup, Cup] |- (Keep #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $y ~> $c
+    Moves: parameters [Cup, Answer] |- (Keep #1) : Answer  ~>  Yes : Answer
+        with [c, y] when $y ~> $c
+  Law: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin, Coin] |- (Ask #1)  =  Yes : Answer
+        with [c, y] when $c ~> $y
+    Moves: parameters [Coin, Cup] |- (Ask #1)  =  Yes : Answer
+        with [c, y] when $c ~> $y
+    Moves: parameters [Coin, Answer] |- (Ask #1)  =  Yes : Answer
+        with [c, y] when $c ~> $y
+  Constant: installed
+    Buy: parameters [] |- Penny : Coin  ~>  Tea : Cup
+    Moves: parameters [Coin] |- (Ask Dime) : Answer  ~>  Yes : Answer
+        with [y] when Penny ~> $y
+    Moves: parameters [Cup] |- (Ask Dime) : Answer  ~>  Yes : Answer
+        with [y] when Penny ~> $y
+    Moves: parameters [Answer] |- (Ask Dime) : Answer  ~>  Yes : Answer
+        with [y] when Penny ~> $y
+RightOnlyNames.module:
+  Words: installed
+  Declared: installed
+    Go: parameters [T] |- A : T  ~>  #0 : T
+  Undeclared: installed
+    Go: parameters [T] |- A : T  ~>  #0 : T
+  UndeclaredInside: installed
+    Go: parameters [T] |- A : T  ~>  ((Pair #0) B) : T
+  UndeclaredLeft: installed
+    Go: parameters [T] |- ((Pair #0) #0) : T  ~>  #0 : T
+  InPremise: installed
+    Go: parameters [T] |- A : T  ~>  B : T
+    Then: parameters [T, T] |- ((Pair #1) A) : T  ~>  #0 : T
+        with [x, y] when $x ~> $y
+RightOnlyRest.module:
+  Words: installed
+  Bound: installed
+    Same: parameters [(Coll.HashBag T)] |- (Wrap (Items #0)) : T  ~>  (Wrap (Items #0)) : T
+  Declared: not installed: unbound result collection ys in Lose
+  Undeclared: not installed: unbound result collection ys in Lose
+  Whole: installed
+    Lose: parameters [Sort.Items, Sort.Items] |- (Wrap #1) : T  ~>  (Wrap #0) : T
+  Member: installed
+    Lose: parameters [T, (Coll.HashBag T)] |- (Wrap (Items #0)) : T  ~>  (Wrap (Items (((CollCons.HashBag T) #1) #0))) : T
+ScopeNames.module:
+  Words: installed
+  Step: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  StepDeclared: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), Name] |- (Lam (fun. (#3 #0))) : Term  ~>  (Lam (fun. (#2 #0))) : Term
+        with [p, q, w] when in [s0]: (@ $p s0) ~> (Pair (Var $w) (@ $q s0))
+  StepBoth: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), Name] |- (Lam (fun. (#3 #0))) : Term  ~>  (Lam (fun. (#2 #0))) : Term
+        with [p, q, w] when related((Var $w)) and in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  StepRight: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), Name] |- (Lam (fun. (#3 #0))) : Term  ~>  ((Pair (Var #0)) (Lam (fun. (#2 #0)))) : Term
+        with [p, q, w] when in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  StepEnd: installed
+    Go: parameters [(Pi Term. Term)] |- (Bind (fun. (#1 #0))) : Term  ~>  Ok : Term
+        with [p] when in [s0]: (@ $p s0) ~> s0
+  StepPath: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  Ok : Term
+        with [p] when in [s0]: (@ $p s0) ~> (Var s0)
+  StepRoot: installed
+    Go: parameters [Term, Term, Name] |- (Lam (fun. #3)) : Term  ~>  #1 : Term
+        with [p, q, w] when $p ~> (Pair (Var $w) $q)
+  StepInner: not installed: repeated binder arguments for q
+  StepConstant: installed
+    Go: parameters [(Pi Term. (Pi Term. Term)), (Pi Term. (Pi Term. Term))] |- (Guard (fun. (fun. ((#3 #0) #1)))) : Term  ~>  (Guard (fun. (fun. ((#2 #0) #1)))) : Term
+        with [p, q] when in [s0, s1]: (@ $p s0 s1) ~> (Pair s1 (@ $q s0 s1))
+  StepExplicit: installed
+    Go: parameters [(Pi Term. (Pi Term. Term)), (Pi Term. (Pi Term. Term))] |- (Guard (fun. (fun. ((#3 #0) #1)))) : Term  ~>  (Guard (fun. (fun. ((#2 #0) #1)))) : Term
+        with [p, q] when in [s0, s1]: (@ $p s0 s1) ~> (Pair A (@ $q s0 s1))
+  StepChain: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#3 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q, r] when in [s0]: (@ $p s0) ~> (@ $q s0) and in [s0]: (@ $q s0) ~> (Pair (Var s0) (@ $r s0))
+  StepTest: installed
+    Go: parameters [(Pi Name. Term), Term] |- (Lam (fun. (#2 #0))) : Term  ~>  #0 : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Pair (Var s0) $q)
+  StepBack: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (#2 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  StepLaw: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0)))  =  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  TwoBodies: installed
+    Go: parameters [(Pi Name. Term), (Pi Term. Term)] |- ((Pair (Lam (fun. (#2 #0)))) (Bind (fun. (#1 #0)))) : Term  ~>  Ok : Term
+        with [p, r] when in [s0]: (@ $p s0) ~> (Var s0) and in [s0]: (@ $r s0) ~> s0
+  EachTest: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs x. $$slot0 # $x]
+  EachDeclared: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Coll.Vec Name)] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  Ok : Term
+        with [xs, a] when new $$slot0. [each xs x. a # $x]
+  EachOther: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs x. $$nbName#1 # $x]
+  EachStep: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs x. $x ~> (Var $$$slot0)]
+  EachCall: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs x. related($x, (Var $$$slot0))]
+  EachHides: installed
+    Go: parameters [(Pi Term. (Coll.HashBag Term))] |- (Bind (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when new $$slot0. [each xs a. $a ~> Ok]
+  EachReply: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Term)), (Pi Name. Term)] |- (Lam (fun. (Bag (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [xs, y] when new $$slot0. [each xs x. $x ~> (@ $y $$$slot0)]
+  EachRest: installed
+    Go: parameters [(Coll.HashBag Term)] |- (Lam (fun. (Bag #1))) : Term  ~>  Ok : Term
+  TestFree: installed
+    Go: parameters [Term, Name] |- ((Pair (Lam (fun. #2))) (Var #0)) : Term  ~>  #1 : Term
+  TestDeclared: installed
+    Go: parameters [Term, Name] |- ((Pair (Lam (fun. #2))) (Var #0)) : Term  ~>  #1 : Term
+        with [p, a] when a # $p
+  CallOutside: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), Name] |- (Lam (fun. (#3 #0))) : Term  ~>  (Lam (fun. (#2 #0))) : Term
+        with [p, q, w] when related((Var $w)) and in [s0]: (@ $p s0) ~> (@ $q s0)
+ScopedSources.module:
+  Words: installed
+  SourceOnly: installed
+    Go: parameters [Term] |- Ok : Term  ~>  (Check Ok) : Term
+        with [p] when in [s0]: $p ~> Ok
+  SourceInner: installed
+    Go: parameters [Term] |- Ok : Term  ~>  (Check Ok) : Term
+        with [p] when in [s0]: (Pair $p (Var s0)) ~> Ok
+  SourceBinder: installed
+    Go: parameters [Term] |- Ok : Term  ~>  (Check Ok) : Term
+        with [p] when in [s0]: (Lam (\x1. $p)) ~> Ok
+  SourceRest: installed
+    Go: parameters [(Coll.HashBag Term)] |- Ok : Term  ~>  (Check Ok) : Term
+        with [xs] when in [s0]: (Bag {Ok, ...xs}) ~> Ok
+  SourcePath: installed
+    Go: parameters [Term] |- Ok : Term  ~>  (Check Ok) : Term
+        with [p] when in [s0]: $p ~> Ok
+  SourceDeep: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1)))) : Term  ~>  Ok : Term
+        with [p] when in [s0]: (@ $p s0) ~> Ok
+  SourceDeepRight: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Two (fun. (fun. (#2 #1)))) : Term
+        with [p] when in [s0]: (@ $p s0) ~> Ok
+  SourceWide: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  Ok : Term
+        with [p] when in [s0, s1]: (@ $p s1) ~> Ok
+  SourceRoot: installed
+    Go: parameters [Term] |- (Check #0) : Term  ~>  Ok : Term
+        with [p] when in [s0]: $p ~> Ok
+  AnswerOnly: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Check Ok) : Term
+        with [q] when in [s0]: (Var s0) ~> (@ $q s0)
+  AnswerInner: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Check Ok) : Term
+        with [q] when in [s0]: (Var s0) ~> (Check (@ $q s0))
+  AnswerBinder: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- Ok : Term  ~>  (Check Ok) : Term
+        with [q] when in [s0]: (Var s0) ~> (Lam (\x1. (@ $q x1 s0)))
+  AnswerSource: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [q, r] when in [s0]: (Var s0) ~> (@ $q s0) and in [s0]: (@ $q s0) ~> (@ $r s0)
+  AnswerSourceBack: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [q, r] when in [s0]: (@ $q s0) ~> (@ $r s0) and in [s0]: (Var s0) ~> (@ $q s0)
+  BothEnds: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Check Ok) : Term
+        with [p] when in [s0]: (@ $p s0) ~> (@ $p s0)
+  AnswerShadowed: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (Lam (fun. (#2 #1))))) : Term
+        with [q] when in [s0]: (Var s0) ~> (@ $q s0)
+  AnswerNamed: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (Lam (fun. (#2 #1))))) : Term
+        with [q] when in [s0]: (Var s0) ~> (@ $q s0)
+  AnswerNameless: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Lam (fun. (Lam (fun. (#2 #1))))) : Term
+        with [q] when in [s0]: (Var s0) ~> (@ $q s0)
+  AnswerTwo: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- Ok : Term  ~>  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+        with [q] when in [s0, s1]: (Pair (Var s0) (Var s1)) ~> (@ $q s0 s1)
+  NamelessSides: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Lam (fun. (Lam (fun. (#2 #1))))) : Term
+  NamelessDeep: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (Lam (fun. (#2 #1))))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  MixedSlots: not installed: cannot place the dependencies of p in this scope
+Slots.module:
+  Words: installed
+  Shadow: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  ShadowLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0))))  =  (Lam (fun. (#1 #0))) : Term
+  ShadowBack: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Two (fun. (fun. (#2 #0)))) : Term
+  ShadowBackLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0)))  =  (Two (fun. (fun. (#2 #0)))) : Term
+  ShadowSame: not installed: repeated binder arguments for p
+  ShadowSameOther: not installed: repeated binder arguments for p
+  Middle: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Three (fun. (fun. (fun. ((#3 #0) #2))))) : Term  ~>  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  MiddleLaw: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Three (fun. (fun. (fun. ((#3 #0) #2)))))  =  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  Cross: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Three (fun. (fun. (fun. ((#3 #2) #0))))) : Term  ~>  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  CrossLaw: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Three (fun. (fun. (fun. ((#3 #2) #0)))))  =  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  Partly: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Three (fun. (fun. (fun. ((#3 #1) #2))))) : Term  ~>  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  PartlyLaw: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Three (fun. (fun. (fun. ((#3 #1) #2)))))  =  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  PartlyInner: not installed: cannot place the dependencies of p in this scope
+  PartlyInnerLaw: not installed: cannot place the dependencies of p in this scope
+  BothShort: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1)))) : Term  ~>  ((Pair (Lam (fun. (#1 #0)))) (Lam (fun. (#1 #0)))) : Term
+  BothShortLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1))))  =  ((Pair (Lam (fun. (#1 #0)))) (Lam (fun. (#1 #0)))) : Term
+  MixInner: installed
+    Go: parameters [(Pi Term. Term)] |- (Mix (fun. (fun. (#2 #0)))) : Term  ~>  (Bind (fun. (#1 #0))) : Term
+  MixInnerLaw: installed
+    Go: parameters [(Pi Term. Term)] |- (Mix (fun. (fun. (#2 #0))))  =  (Bind (fun. (#1 #0))) : Term
+  MixOuter: installed
+    Go: parameters [(Pi Name. Term)] |- (Mix (fun. (fun. (#2 #1)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  MixOuterLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Mix (fun. (fun. (#2 #1))))  =  (Lam (fun. (#1 #0))) : Term
+  MixOther: not installed: unresolved dependent movement or inference
+  MixOtherLaw: not installed: incomplete declaration formation search
+  Swapped: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Two (fun. (fun. ((#2 #1) #0)))) : Term
+  SwappedPartly: not installed: cannot place the dependencies of p in this scope
+SlotsMore.module:
+  Words: installed
+  StepOuter: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), (Pi Name. Term)] |- (Two (fun. (fun. ((#3 #0) #1)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0, s1]: (@ $p s0 s1) ~> (@ $q s1)
+  StepInner: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), (Pi Name. Term)] |- (Two (fun. (fun. ((#3 #0) #1)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0, s1]: (@ $p s0 s1) ~> (@ $q s0)
+  StepRoot: installed
+    Go: parameters [(Pi Name. Term), Term] |- (Lam (fun. (#2 #0))) : Term  ~>  #0 : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> $q
+  StepChain: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#3 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q, r] when in [s0]: (@ $p s0) ~> (@ $q s0) and in [s0]: (@ $q s0) ~> (@ $r s0)
+  StepChainBack: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#3 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q, r] when in [s0]: (@ $q s0) ~> (@ $r s0) and in [s0]: (@ $p s0) ~> (@ $q s0)
+  StepWider: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Two (fun. (fun. (#2 #0)))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (@ $q s0)
+  ShadowOther: not installed: cannot place the dependencies of p in this scope
+  ShadowOtherLaw: not installed: cannot place the dependencies of p in this scope
+  MixShadow: not installed: unresolved dependent movement or inference
+  MixShadowLaw: not installed: incomplete declaration formation search
+  ScopedOnly: installed
+    Go: parameters [Term, (Pi Name. Term)] |- Ok : Term  ~>  (Check Ok) : Term
+        with [p, q] when in [s0]: $p ~> (@ $q s0)
+  ScopedLeft: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (@ $q s0)
+  ScopedExclude: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Lam (fun. #2)) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: $p ~> (@ $q s0)
+  NameInTest: installed
+    Go: parameters [Name, Term] |- (Lam (fun. #1)) : Term  ~>  #0 : Term
+        with [n, p] when n # $p
+  DropBoth: installed
+    Go: parameters [Term] |- (Two (fun. (fun. #2))) : Term  ~>  #0 : Term
+  DropOuter: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  DropInner: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #1)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  DropPair: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Two (fun. (fun. ((Pair (#3 #0)) (#2 #0))))) : Term  ~>  (Lam (fun. ((Pair (#1 #0)) (#2 #0)))) : Term
+  DropNew: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Lam (fun. ((Pair #2) (#1 #0)))) : Term  ~>  ((Pair #1) (Lam (fun. (#1 #0)))) : Term
+  DropNewLaw: installed
+    Go: parameters [Term, (Pi Name. Term)] |- (Lam (fun. ((Pair #2) (#1 #0))))  =  ((Pair #1) (Lam (fun. (#1 #0)))) : Term
+  DropNewBack: installed
+    Go: parameters [Term, (Pi Name. Term)] |- ((Pair #1) (Lam (fun. (#1 #0)))) : Term  ~>  (Lam (fun. ((Pair #2) (#1 #0)))) : Term
+  DropNewPlain: installed
+    Go: parameters [Term, (Pi Name. Term)] |- ((Pair #1) (Lam (fun. (#1 #0)))) : Term  ~>  (Lam (fun. ((Pair #2) (#1 #0)))) : Term
+WrittenValues.module:
+  Words: installed
+  One: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  OneBelowTwo: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Two (fun. (fun. (#2 ((Join #1) #0))))) : Term
+  OneSameName: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Two (fun. (fun. (#2 ((Join #1) #0))))) : Term
+  Shadow: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Lam (fun. (#1 ((Join #0) #0)))) : Term
+  Both: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Two (fun. (fun. ((#2 ((Join #0) #1)) #0)))) : Term
+  BothLaw: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1))))  =  (Wrap (fun. (Lam (fun. ((#2 ((Join #0) #1)) #0))))) : Term
+  Inner: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Lam (fun. ((#1 #0) #0))) : Term
+  Outer: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Lam (fun. ((#1 #0) #0))) : Term
+  Exchanged: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Two (fun. (fun. ((#2 #1) #0)))) : Term
+  ExchangedLaw: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1))))  =  (Two (fun. (fun. ((#2 #1) #0)))) : Term
+  Renamed: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Two (fun. (fun. (#2 #1)))) : Term
+  Different: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), (Pi Name. (Pi Name. Term))] |- ((Pair (Two (fun. (fun. ((#3 #0) #1))))) (Two (fun. (fun. ((#2 #0) #1))))) : Term  ~>  (Two (fun. (fun. ((Pair ((#3 #0) #1)) ((#2 #1) #0))))) : Term
+  DecidesLaw: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Lam (fun. ((#1 #0) #0)))  =  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  Blocks: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Two (fun. (fun. ((#2 #1) #0)))) : Term
+  Inside: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  (Lam (fun. (Lam (fun. ((#2 #0) ((Join #1) #1)))))) : Term
+  InsideRenamed: not installed: cannot place the dependencies of p in this scope
+  SameTwice: not installed: cannot place the dependencies of p in this scope
+  Nested: installed
+    Go: parameters [(Pi Term. Term)] |- (Bind (fun. (#1 #0))) : Term  ~>  (Bind (fun. (#1 (#1 #0)))) : Term
+  NestedLaw: installed
+    Go: parameters [(Pi Term. Term)] |- (Bind (fun. (#1 #0)))  =  (Bind (fun. (#1 (#1 #0)))) : Term
+  AtRoot: installed
+    Go: parameters [(Pi Name. Term), Name] |- ((Pair (Lam (fun. (#2 #0)))) (Var #0)) : Term  ~>  (#1 #0) : Term
+  Only: installed
+    Go: parameters [Term] |- Ok : Term  ~>  (Two (fun. (fun. ((fun. #3) ((Join #1) #0))))) : Term
+  Beside: not installed: cannot infer the binder types for p in Go
+  Excluded: installed
+    Go: parameters [(Pi Name. Term)] |- (Two (fun. (fun. (#2 #0)))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+  ExcludedOnly: installed
+    Go: parameters [Term] |- Ok : Term  ~>  (Lam (fun. ((fun. #2) #0))) : Term
+        with [p] when $$nxName#1 # $p
+  Rest: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Name))] |- (Lam (fun. ((All (#1 #0)) Ok))) : Term  ~>  (Lam (fun. ((All (#1 #0)) Ok))) : Term
+  RestMoved: installed
+    Go: parameters [(Pi Name. (Pi Name. (Coll.HashBag Name)))] |- (Two (fun. (fun. ((All ((#2 #0) #1)) Ok)))) : Term  ~>  (Lam (fun. ((All ((#1 #0) #0)) Ok))) : Term
+  Field: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Lam (fun. (Wrap (fun. (#2 #1))))) : Term
+  FieldLaw: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0)))  =  (Lam (fun. (Wrap (fun. (#2 #1))))) : Term
+  FieldSameName: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Lam (fun. (Wrap (fun. (#2 #1))))) : Term
+  FieldBoth: installed
+    Go: parameters [(Pi Name. Term)] |- (Wrap (fun. (#1 #0))) : Term  ~>  (Lam (fun. (Wrap (fun. (#2 #1))))) : Term
+  InCall: installed
+    Go: parameters [(Pi Name. Term), Name] |- ((Pair (Lam (fun. (#2 #0)))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when related((@ (\x0. (@ $p x0)) $n))
+  InCallBelow: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  Ok : Term
+        with [p] when related((Lam (\a0. (@ (\x1. (@ $p x1)) a0))))
+  InCallTwo: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1)))) : Term  ~>  Ok : Term
+        with [p] when related((Two (\a0. (\b1. (@ (\x2. (@ (\y3. (@ $p y3 x2)) (Join b1 a0))) b1)))))
+  InAnswer: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (@ (\z1. (@ $q z1)) s0)
+  Members: installed
+    Go: parameters [(Coll.HashBag Name), (Pi Name. Term)] |- ((All #1) (Lam (fun. (#1 #0)))) : Term  ~>  Ok : Term
+        with [ps, p] when each ps m. related((@ (\x0. (@ $p x0)) $m))
+  MembersBelow: installed
+    Go: parameters [(Pi Name. (Coll.HashBag Name)), (Pi Name. Term)] |- (Lam (fun. ((All (#2 #0)) (#1 #0)))) : Term  ~>  Ok : Term
+        with [ps, p] when new $$slot0. [each ps m. related((@ (\x0. (@ $p x0)) $m))]
+  BodyStep: installed
+    Go: parameters [Term, Term, Name] |- (Var #0) : Term  ~>  ((fun. ((Pair #3) #2)) #0) : Term
+        with [p, q, n] when $p ~> $q
+TestedNames.module:
+  Words: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+  Tested: not installed: undetermined variable m in Go
+  TestedDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
+        with [m, xs] when each xs x. $$nnT#1 # (Pair $x (Var $m))
+  Twice: not installed: undetermined variable y in Go
+  TwiceDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.Vec T), (Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
+        with [y, m, xs] when each xs x. $$nnT#1 # (Pair (Pair $x $y) (Pair (Var $m) $y))
+  Rest: not installed: undetermined variable ys in Go
+  RestDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.Vec (Coll.HashBag T)), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
+        with [ys, xs] when each xs x. $$nnT#1 # (Bag {$x, ...ys})
+  Below: not installed: undetermined variable y in Go
+  BelowDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
+        with [y, xs] when each xs x. $$nnT#1 # (Lam (\z0. (Pair $x $y)))
+  Empty: not installed: undetermined variable v in Go
+  EmptyDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  Ok : T
+        with [v, xs] when each xs x. $$nnT#1 # (Pair $x (Of $v))
+  Alone: not installed: undetermined variable m in Go
+  AloneDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [Name, T] |- ((Pair #0) A) : T  ~>  Ok : T
+        with [m, x] when $$nnT#1 # (Pair $x (Var $m))
+  AloneTwice: not installed: undetermined variable m in Go
+  AloneTwiceDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [Name, T] |- ((Pair #0) A) : T  ~>  Ok : T
+        with [m, x] when $$nnT#1 # (Pair $x (Var $m)) and $$nkT#1 # (Var $m)
+  Left: not installed: unresolved dependent movement or inference
+  LeftDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T] |- #0 : T  ~>  Zero : U
+        with [x] when $$nnT#1 # (Make $x)
+  Right: not installed: unresolved dependent movement or inference
+  RightDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T] |- Zero : U  ~>  #0 : T
+        with [x] when $$nnT#1 # (Make $x)
+  Other: not installed: undetermined variable y in Go
+  OtherDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [U, T] |- #1 : U  ~>  Zero : U
+        with [x, y] when $$nnT#1 # (Make $y)
+  Both: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  BothDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [T, T] |- #1 : T  ~>  #0 : T
+        with [x, y] when $$nnT#1 # (Make $x)
+  Known: not installed: Eq: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "x"
+  KnownDeclared: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    OkA: parameters [] |- judgment 0
+    Eq: parameters [T, T] |- #1  =  #0 : T
+        with [x, y] when ok($x)
+  Own: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Own: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec U), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+  Without: not installed: no formed reading for Go
+  WithoutDeclared: not installed: no formed reading for Go
+  WithoutBesideOwn: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Own: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec U), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Go: parameters [(Coll.HashBag T), (Coll.Vec T)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, p] when each xs c. $c ~> (Lam (\x0. $p))
+  FirstBesideOwn: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Own: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec U), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Go: parameters [(Coll.HashBag T), (Coll.Vec T)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, p] when each xs c. $c ~> (Lam (\x0. $p))
+  NestedBesideOwn: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Own: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec U), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Go: parameters [(Coll.HashBag T), (Coll.HashBag T), (Coll.Vec (Coll.Vec T))] |- ((Pair (Bag #2)) (Bag #1)) : T  ~>  Ok : T
+        with [xs, ys, p] when each xs a. each ys c. $c ~> (Lam (\x0. $p))
+  TooBesideOwn: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Own: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec U), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Go: parameters [(Coll.HashBag T), T, (Coll.Vec T)] |- ((Pair (Bag #2)) #1) : T  ~>  Ok : T
+        with [xs, q, p] when each xs c. $c ~> (Lam (\x0. $p)) and $$nxT#1 # $q
+  EqualBesideOwn: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Own: parameters [(Coll.Vec T), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec U), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Name), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Own: parameters [(Coll.Vec Void), (Coll.HashBag T)] |- (Bag #0) : T  ~>  A : T
+        with [y, xs] when each xs x. $x ~> $y
+    Eq: parameters [(Coll.HashBag T), (Coll.Vec T)] |- ((Pair (Bag #1)) Ok)  =  ((Pair Ok) (Bag #1)) : T
+        with [xs, p] when each xs c. $c ~> (Lam (\x0. $p))
+Assignments.module:
+  Rules: installed
+    Fact: parameters [Node, Node] |- (Next #1) : Node  ~>  #0 : Node
+        with [x, y] when select($x, $y)
+    Request: parameters [Node, Node] |- (Next #1) : Node  ~>  #0 : Node
+        with [x, y] when $y ~> $x
+    Answer: parameters [Node, Node] |- (Next #1) : Node  ~>  #0 : Node
+        with [x, y] when $x ~> $y
+    Unused: parameters [Node, Node] |- (Next #1) : Node  ~>  #1 : Node
+    Open: parameters [Node, Node] |- (Next #1) : Node  ~>  #0 : Node
+    Backwards: parameters [Node, Node] |- (Next #1)  =  #0 : Node
+EndNames.module:
+  Coins: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    TossT: parameters [] |- Toss : Coin  ~>  Tails : Side
+  Passes: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    TossT: parameters [] |- Toss : Coin  ~>  Tails : Side
+    Pass: parameters [Coin, Coin] |- (Read #1) : Request  ~>  #0 : Coin
+        with [c, s] when $c ~> $s
+    Pass: parameters [Coin, Side] |- (Read #1) : Request  ~>  #0 : Side
+        with [c, s] when $c ~> $s
+    Pass: parameters [Coin, Request] |- (Read #1) : Request  ~>  #0 : Request
+        with [c, s] when $c ~> $s
+  Moves: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    TossT: parameters [] |- Toss : Coin  ~>  Tails : Side
+    Move: parameters [Coin, Coin] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+    Move: parameters [Coin, Side] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+    Move: parameters [Coin, Request] |- (Ask #1) : Request  ~>  Yes : Request
+        with [c, y] when $c ~> $y
+  Becomes: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    TossT: parameters [] |- Toss : Coin  ~>  Tails : Side
+    Become: parameters [Coin] |- Spare : Coin  ~>  #0 : Coin
+  Falls: installed
+    TossH: parameters [] |- Toss : Coin  ~>  Heads : Side
+    TossT: parameters [] |- Toss : Coin  ~>  Tails : Side
+    Fall: parameters [Coin] |- #0 : Coin  ~>  Spare : Coin
+Functions.module:
+  Words: installed
+  Declared: not installed: unresolved dependent movement or inference
+  Undeclared: installed
+    Go: parameters [(Pi X. (Pi X. Y))] |- (Bind (fun. (Hold (fun. ((#2 #0) #1))))) : X  ~>  One : X
+  Written: not installed: unresolved dependent movement or inference
+  Body: installed
+    Go: parameters [(Pi X. X)] |- (Bind (fun. (Bind (fun. (#2 #0))))) : X  ~>  (Bind (fun. (#1 #0))) : X
+OtherCharacters.module:
+  Words: installed
+  Source: installed
+    BA: parameters [] |- B : Term  ~>  A : Term
+    Go: parameters [Term, Term] |- (Tag #1) : Term  ~>  Ok : Term
+        with [z', x'] when $x' ~> A
+  SourcePlain: installed
+    BA: parameters [] |- B : Term  ~>  A : Term
+    Go: parameters [Term, Term] |- (Tag #1) : Term  ~>  Ok : Term
+        with [z, x] when $x ~> A
+  SourceUndeclared: installed
+    BA: parameters [] |- B : Term  ~>  A : Term
+    Go: parameters [Name, Term] |- (Tag #0) : Term  ~>  Ok : Term
+        with [x', z'] when $x' ~> A
+    Go: parameters [Term, Term] |- (Tag #0) : Term  ~>  Ok : Term
+        with [x', z'] when $x' ~> A
+  TwoSources: installed
+    BA: parameters [] |- B : Term  ~>  A : Term
+    OkB: parameters [] |- Ok : Term  ~>  B : Term
+    Go: parameters [Term, Term, Term] |- (Tag #2) : Term  ~>  ((Pair #1) #0) : Term
+        with [z₁, x₁, x₂] when $x₁ ~> A and $x₂ ~> B
+  TwoSourcesPlain: installed
+    BA: parameters [] |- B : Term  ~>  A : Term
+    OkB: parameters [] |- Ok : Term  ~>  B : Term
+    Go: parameters [Term, Term, Term] |- (Tag #2) : Term  ~>  ((Pair #1) #0) : Term
+        with [z, x, w] when $x ~> A and $w ~> B
+  Tested: installed
+    Go: parameters [Term, Term] |- A : Term  ~>  B : Term
+        with [α, β] when α # $β
+  TestedPlain: installed
+    Go: parameters [Term, Term] |- A : Term  ~>  B : Term
+        with [a, b] when a # $b
+  Member: installed
+    AP: parameters [] |- A : Term  ~>  ((Pair B) B) : Term
+    OkP: parameters [] |- Ok : Term  ~>  ((Pair A) A) : Term
+    Go: parameters [(Coll.HashBag Term), (Coll.Vec Term)] |- (Bag #1) : Term  ~>  Ok : Term
+        with [ys', q'] when each ys' c'. $c' ~> (Pair $q' $q')
+  MemberPlain: installed
+    AP: parameters [] |- A : Term  ~>  ((Pair B) B) : Term
+    OkP: parameters [] |- Ok : Term  ~>  ((Pair A) A) : Term
+    Go: parameters [(Coll.HashBag Term), (Coll.Vec Term)] |- (Bag #1) : Term  ~>  Ok : Term
+        with [ys, q] when each ys c. $c ~> (Pair $q $q)
+  Binder: installed
+    Copy: parameters [Term] |- (Tag #0) : Term  ~>  ((Pair #0) #0) : Term
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p', q'] when in [s0]: (@ $p' s0) ~> (Pair (Var s0) (@ $q' s0))
+  BinderPlain: installed
+    Copy: parameters [Term] |- (Tag #0) : Term  ~>  ((Pair #0) #0) : Term
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Lam (fun. (#2 #0))) : Term  ~>  (Lam (fun. (#1 #0))) : Term
+        with [p, q] when in [s0]: (@ $p s0) ~> (Pair (Var s0) (@ $q s0))
+  Law: installed
+    Go: parameters [Term, Term] |- ((Pair #1) #0)  =  ((Pair #0) #1) : Term
+  LawPlain: installed
+    Go: parameters [Term, Term] |- ((Pair #1) #0)  =  ((Pair #0) #1) : Term
+TestedValues.module:
+  Words: installed
+  OneTest: installed
+    Go: parameters [(Coll.Vec Void), (Coll.HashBag Term)] |- (Bag #0) : Term  ~>  Ok : Term
+        with [v, xs] when each xs c. $$nnName#1 # (Pair $c (Of $v))
+  OneTestFree: not installed: undetermined variable v in Go
+  TwoTests: installed
+    Go: parameters [Void, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [v, xs, ys] when each xs c. $$nnName#1 # (Pair $c (Of $v)) and each ys d. $$nkName#1 # (Pair $d (Of $v))
+  TwoTestsFree: not installed: undetermined variable v in Go
+  TwoTestsKnown: installed
+    Go: parameters [Term, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [v, xs, ys] when each xs c. $$nnName#1 # (Pair $c $v) and each ys d. $$nkName#1 # (Pair $d $v)
+  Nested: installed
+    Go: parameters [(Coll.Vec (Coll.Vec Void)), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [v, xs, ys] when each xs c. each ys d. $$nnName#1 # (Pair $c (Pair $d (Of $v)))
+  TestBeside: installed
+    Go: parameters [Void, (Coll.HashBag Term)] |- (Bag #0) : Term  ~>  Ok : Term
+        with [v, xs] when $$nnName#1 # (Of $v) and each xs c. $$nkName#1 # (Pair $c (Of $v))
+  StepBeside: installed
+    Go: parameters [Void, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [v, xs, ys] when each xs c. $c ~> (Of $v) and each ys d. $$nnName#1 # (Pair $d (Of $v))
+  TwoSteps: installed
+    Go: parameters [(Coll.HashBag Term), (Coll.HashBag Term), Void] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [xs, ys, v] when each xs c. $c ~> (Of $v) and each ys d. $d ~> (Of $v)
+  TwoCalls: installed
+    Go: parameters [(Coll.HashBag Term), (Coll.HashBag Term), Void] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [xs, ys, v] when each xs c. related((Pair $c (Of $v))) and each ys d. related((Pair $d (Of $v)))
+  LawTwoTests: installed
+    Go: parameters [Void, (Coll.HashBag Term)] |- (Bag #0)  =  Ok : Term
+        with [v, xs] when each xs c. $$nnName#1 # (Pair $c (Of $v)) and each xs d. $$nkName#1 # (Pair $d (Of $v))
+  LawOneTest: installed
+    Go: parameters [(Coll.Vec Void), (Coll.HashBag Term)] |- (Bag #0)  =  Ok : Term
+        with [v, xs] when each xs c. $$nnName#1 # (Pair $c (Of $v))
+  Absent: installed
+    Go: parameters [(Coll.Vec Void), (Coll.HashBag Term)] |- (Bag #0) : Term  ~>  Ok : Term
+        with [v, xs] when each xs c. v # $c
+  AbsentTwice: installed
+    Go: parameters [Void, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [v, xs, ys] when each xs c. v # $c and each ys d. v # $d
+  AbsentResult: installed
+    Go: parameters [Name, (Coll.HashBag Term)] |- (Bag #0) : Term  ~>  (Var #1) : Term
+        with [m, xs] when each xs c. m # $c
+  TestedResult: installed
+    Go: parameters [(Coll.HashBag Term), Term] |- (Bag #1) : Term  ~>  #0 : Term
+        with [xs, x] when each xs c. $$nnName#1 # $x
+  TestedResultPlain: installed
+    Go: parameters [(Coll.HashBag Term), Term] |- (Bag #1) : Term  ~>  #0 : Term
+        with [xs, x] when $$nnName#1 # $x
+RestsBelow.module:
+  Words: installed
+    Same: parameters [Term] |- judgment 0
+  TestEach: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [Name, (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Var #2)) (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [n, xs] when new $$slot0. [each xs c. n # $c]
+  TestBody: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [Name, (Pi Name. Term)] |- (Lam (fun. ((Pair (Var #2)) (#1 #0)))) : Term  ~>  Ok : Term
+        with [n, c] when new $$slot0. [n # (@ $c ^0)]
+  TestEachBinder: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Name), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Var (#2 #0))) (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [n, xs] when new $$slot0. [each xs c. $$slot0 # $c]
+  OtherSort: not installed: no formed reading for Go
+  OtherSortBody: not installed: incomplete declaration formation search
+  OtherSortResult: not installed: no formed reading for Go
+  SameSort: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [xs] when related((Lam (\y0. (Bag {($$remainder (@ $xs y0))}))))
+  SameSortMore: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (((CollCons.HashBag Term) (Var #0)) (#1 #0))))) : Term  ~>  (Lam (fun. (Bag (#1 #0)))) : Term
+        with [xs] when related((Lam (\y0. (Bag {($$remainder (@ $xs y0)), (Var y0)}))))
+TestsOnValues.module:
+  Words: installed
+  Taken: not installed: cannot infer the binder types for p in Go
+  TakenBeside: not installed: cannot infer the binder types for p in Go
+  TakenKnown: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term)] |- (Two (fun. (fun. ((Pair (#3 #0)) (#2 #0))))) : Term  ~>  (Lam (fun. (#2 #0))) : Term
+  Other: installed
+    Go: parameters [(Pi Name. Term), Term] |- ((Pair (Two (fun. (fun. (#3 #1))))) (Lam (fun. #1))) : Term  ~>  ((Pair (Lam (fun. (#2 #0)))) #0) : Term
+  Beside: installed
+    Go: parameters [(Pi Name. Term), Term] |- ((Pair (Lam (fun. (#2 #0)))) (Lam (fun. #1))) : Term  ~>  (Lam (fun. ((Pair (#2 #0)) #1))) : Term
+  BelowBinder: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), (Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((Pair ((#3 #0) #1)) ((#2 #0) #1))))) : Term  ~>  (Lam (fun. ((#2 #0) #0))) : Term
+        with [p, q] when new $$slot0. [$$nxName#1 # (Lam (\y0. (Pair (@ $p y0 ^1) (@ $q y0 ^1))))]
+  ValueInTest: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name] |- ((Pair (Two (fun. (fun. ((#3 #0) #1))))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when new $$slot0. [$$nxName#1 # (@ (\y0. (@ $p y0 ^1)) $n)]
+  ValueInTestOnly: installed
+    Go: parameters [(Pi Name. Term), Name] |- ((Pair (Lam (fun. (#2 #0)))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when $$nkName#1 # (@ (\y0. (@ $p y0)) $n)
+  ValueInTestOuter: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name] |- ((Pair (Two (fun. (fun. ((#3 #0) #1))))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when new $$slot0. [$$nkName#1 # (@ (\x0. (@ $p ^1 x0)) $n)]
+  ValueInTestOther: installed
+    Go: parameters [(Pi Name. Term), Name] |- ((Pair (Lam (fun. (#2 #0)))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when $$nkName#1 # (@ (\y0. (@ $p y0)) $n)
+  ValueInTestBeside: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), (Pi Name. Term), Name] |- ((Pair (Two (fun. (fun. ((#4 #0) #1))))) ((Pair (Lam (fun. (#2 #0)))) (Var #0))) : Term  ~>  Ok : Term
+        with [p, q, n] when new $$slot0. [$$nkName#1 # (Pair (@ (\y0. (@ $p y0 ^1)) $n) (@ $q ^0))]
+  ValueInTestBoth: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name, Name] |- ((Pair (Two (fun. (fun. ((#4 #0) #1))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  Ok : Term
+        with [p, m, n] when $$nkName#1 # (@ (\x0. (@ (\y1. (@ $p y1 x0)) $m)) $n)
+  ValueInTestEach: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name, (Coll.HashBag Term)] |- ((Pair (Two (fun. (fun. ((#4 #0) #1))))) ((Pair (Bag #0)) (Var #1))) : Term  ~>  Ok : Term
+        with [p, n, xs] when each xs c. new $$slot0. [$$nkName#1 # (Pair $c (@ (\y0. (@ $p y0 ^1)) $n))]
+  ValueInTestOwn: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name, Term] |- ((Pair (Two (fun. (fun. ((#4 #0) #1))))) (Var #1)) : Term  ~>  Ok : Term
+        with [p, n, q] when new $$slot0. [$$nkName#1 # (@ (\y0. (Pair (@ $p y0 ^1) $q)) $n)]
+Blocks.module:
+  Words: installed
+  Swap: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1))))  =  (Two (fun. (fun. ((#2 #0) #1)))) : Term
+  Cross: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- (Two (fun. (fun. ((#2 #0) #1))))  =  (Two (fun. (fun. ((#2 #1) #0)))) : Term
+  Both: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name, Name] |- ((Pair (Two (fun. (fun. ((#4 #0) #1))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  ((#2 #0) #1) : Term
+  BothPlain: installed
+    Go: parameters [(Pi Name. (Pi Name. Term)), Name, Name] |- ((Pair (Two (fun. (fun. ((#4 #0) #1))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  ((#2 #0) #1) : Term
+  Part: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name] |- ((Pair (Three (fun. (fun. (fun. (((#4 #0) #1) #2)))))) (Var #0)) : Term  ~>  (Two (fun. (fun. (((#3 #0) #1) #2)))) : Term
+  PartBlock: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name] |- ((Pair (Three (fun. (fun. (fun. (((#4 #0) #1) #2)))))) (Var #0)) : Term  ~>  (Two (fun. (fun. (((#3 #0) #1) #2)))) : Term
+  PartInner: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name] |- ((Pair (Three (fun. (fun. (fun. (((#4 #0) #1) #2)))))) (Var #0)) : Term  ~>  (Two (fun. (fun. (((#3 #2) #0) #1)))) : Term
+  Mixed: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name, Name] |- ((Pair (Three (fun. (fun. (fun. (((#5 #0) #1) #2)))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  (Lam (fun. (((#3 #0) #1) #2))) : Term
+  MixedTurn: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name, Name] |- ((Pair (Three (fun. (fun. (fun. (((#5 #0) #1) #2)))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  (Lam (fun. (((#3 #2) #1) #0))) : Term
+  TestInner: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name, Name] |- ((Pair (Three (fun. (fun. (fun. (((#5 #0) #1) #2)))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  Ok : Term
+        with [p, m, n] when new $$slot0. [$$nkName#1 # (@ (\y0. (@ (\x1. (@ $p ^2 y0 x1)) $n)) $m)]
+  TestOuter: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name, Name] |- ((Pair (Three (fun. (fun. (fun. (((#5 #0) #1) #2)))))) ((Pair (Var #1)) (Var #0))) : Term  ~>  Ok : Term
+        with [p, m, n] when new $$slot0. [$$nkName#1 # (@ (\z0. (@ (\x1. (@ $p z0 ^2 x1)) $n)) $m)]
+  TestBlock: not installed: unresolved dependent movement or inference
+  TestPart: not installed: unresolved dependent movement or inference
+  TestRest: not installed: unresolved dependent movement or inference
+  TestAll: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. (Pi Name. Term)))), Name, Name, Name, Name] |- ((Pair (Four (fun. (fun. (fun. (fun. ((((#8 #0) #1) #2) #3))))))) ((Pair ((Pair (Var #3)) (Var #2))) ((Pair (Var #1)) (Var #0)))) : Term  ~>  Ok : Term
+        with [p, a, b, c, d] when $$nkName#1 # (@ (\x0. (@ (\y1. (@ (\z2. (@ (\w3. (@ $p w3 z2 y1 x0)) $d)) $c)) $b)) $a)
+  TestMost: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. (Pi Name. Term)))), Name, Name, Name] |- ((Pair (Four (fun. (fun. (fun. (fun. ((((#7 #0) #1) #2) #3))))))) ((Pair (Var #2)) ((Pair (Var #1)) (Var #0)))) : Term  ~>  Ok : Term
+        with [p, a, b, c] when new $$slot0. [$$nkName#1 # (@ (\w0. (@ (\y1. (@ (\x2. (@ $p w0 ^3 y1 x2)) $c)) $b)) $a)]
+FieldNames.module:
+  Words: installed
+    Same: parameters [Term] |- judgment 0
+  InLeft: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Name] |- ((Pair (Lam (fun. (#2 #0)))) (Var #0)) : Term  ~>  (#1 #0) : Term
+  InCall: not installed: unresolved dependent movement or inference
+  InCallNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Name] |- (Var #0) : Term  ~>  (#1 #0) : Term
+        with [p, n] when related((Lam (\x0. (@ $p x0))))
+  InStep: not installed: unresolved dependent movement or inference
+  InStepNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Look: parameters [Name] |- (Var #0) : Term  ~>  (Lam (fun. ((Pair (Var #0)) (Var #1)))) : Term
+    Go: parameters [(Pi Name. Term), Term, Name] |- ((Pair #1) (Var #0)) : Term  ~>  (#2 #0) : Term
+        with [p, q, n] when $q ~> (Lam (\x0. (@ $p x0)))
+  InResult: not installed: unresolved dependent movement or inference
+  InResultNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Name] |- (Var #0) : Term  ~>  ((Pair (Lam (fun. (#2 #0)))) (#1 #0)) : Term
+  InTest: not installed: unresolved dependent movement or inference
+  InTestNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [Term, Name] |- (Var #0) : Term  ~>  ((fun. #2) #0) : Term
+        with [p, n] when $$nkName#1 # (Lam (\x0. $p))
+  InEach: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.illSorted
+  "p"
+  (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.base "Term")
+  (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.arrow
+    (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.base "Name")
+    (Mettapedia.OSLF.MeTTaIL.Syntax.TypeExpr.base "Term"))
+  InEachNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Name, (Coll.HashBag Term)] |- ((Pair (Bag #0)) (Var #1)) : Term  ~>  (#2 #1) : Term
+        with [p, n, xs] when each xs c. $c ~> (Lam (\x0. (@ $p x0)))
+  Constant: not installed: unresolved dependent movement or inference
+  OnlyScoped: not installed: incomplete declaration formation search
+  OnlyScopedNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [Term] |- A : Term  ~>  B : Term
+        with [p] when in [s0]: (Lam (\x1. $p)) ~> Ok
+  Scoped: not installed: incomplete declaration formation search
+  ScopedPlain: not installed: unresolved dependent movement or inference
+  OnlyStep: not installed: unresolved dependent movement or inference
+  OnlyStepNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [Term] |- A : Term  ~>  B : Term
+        with [p] when (Lam (\x0. $p)) ~> Ok
+  BelowValue: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Name, Name] |- ((Pair (Lam (fun. (#3 #0)))) ((Pair (Var #1)) (Var #0))) : Term  ~>  ((Pair (#2 #1)) (Var #0)) : Term
+  OnlyBelowValue: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "m"
+  OnlyBelowValueDeclared: not installed: cannot infer the binder types for m in Go
+  InValue: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "m"
+  AtBinder: not installed: Go: Mettapedia.GSLT.LanguageDef.EquationSortInference.SortInferenceError.undetermined "n"
+  AtBinderDeclared: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [Name] |- A : Term  ~>  ((fun. (Lam (fun. ((Pair (Var #1)) (Var #0))))) #0) : Term
+SiblingTests.module:
+  Words: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+  Same: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, z, xs, ys] when each xs c. $c ~> $y and each ys c. $c ~> $z
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, z, xs, ys] when each xs c. $c ~> $y and each ys c. $c ~> $z
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, z, xs, ys] when each xs c. $c ~> $y and each ys c. $c ~> $z
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, z, xs, ys] when each xs c. $c ~> $y and each ys c. $c ~> $z
+  Turned: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [z, y, xs, ys] when each ys d. $d ~> $z and each xs c. $c ~> $y
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [z, y, xs, ys] when each ys d. $d ~> $z and each xs c. $c ~> $y
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [z, y, xs, ys] when each ys d. $d ~> $z and each xs c. $c ~> $y
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [z, y, xs, ys] when each ys d. $d ~> $z and each xs c. $c ~> $y
+  Shared: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [Name, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, xs, ys] when each xs c. $c ~> $y and each ys c. $c ~> $y
+    Go: parameters [Term, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, xs, ys] when each xs c. $c ~> $y and each ys c. $c ~> $y
+  SharedTurned: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [Name, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [w, xs, ys] when each ys d. $d ~> $w and each xs c. $c ~> $w
+    Go: parameters [Term, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [w, xs, ys] when each ys d. $d ~> $w and each xs c. $c ~> $w
+  Nested: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [(Coll.Vec (Coll.Vec Name)), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, xs, ys] when each xs c. each ys c. $c ~> $y
+    Go: parameters [(Coll.Vec (Coll.Vec Term)), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, xs, ys] when each xs c. each ys c. $c ~> $y
+  NestedApart: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [(Coll.Vec (Coll.Vec Name)), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, xs, ys] when each xs c. each ys d. $d ~> $y
+    Go: parameters [(Coll.Vec (Coll.Vec Term)), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [y, xs, ys] when each xs c. each ys d. $d ~> $y
+  Three: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [(Coll.Vec Name), (Coll.Vec (Coll.Vec Name)), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Name), (Coll.Vec (Coll.Vec Name)), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Name), (Coll.Vec (Coll.Vec Term)), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Name), (Coll.Vec (Coll.Vec Term)), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Term), (Coll.Vec (Coll.Vec Name)), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Term), (Coll.Vec (Coll.Vec Name)), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Term), (Coll.Vec (Coll.Vec Term)), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+    Go: parameters [(Coll.Vec Term), (Coll.Vec (Coll.Vec Term)), (Coll.Vec Term), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [y, z, v, xs, ys, w] when each xs c. $c ~> $y and each ys c. each xs c. $c ~> $z and each xs c. (Pair $c $w) ~> $v
+  ThreeTurned: installed
+    AB: parameters [] |- A : Term  ~>  B : Term
+    BC: parameters [] |- B : Term  ~>  C : Term
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.Vec (Coll.Vec Name)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.Vec (Coll.Vec Term)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Term), (Coll.Vec (Coll.Vec Name)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Term), (Coll.Vec (Coll.Vec Term)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Name), (Coll.Vec (Coll.Vec Name)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Name), (Coll.Vec (Coll.Vec Term)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Term), (Coll.Vec (Coll.Vec Name)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+    Go: parameters [(Coll.Vec Term), (Coll.Vec Term), (Coll.Vec (Coll.Vec Term)), (Coll.HashBag Term), (Coll.HashBag Term), (Coll.Vec Term)] |- ((Pair (Bag #2)) (Bag #1)) : Term  ~>  Ok : Term
+        with [v, y, z, xs, ys, w] when each xs a. (Pair $a $w) ~> $v and each xs b. $b ~> $y and each ys c. each xs d. $d ~> $z
+AbsentBelow.module:
+  Words: installed
+  Void: installed
+    Go: parameters [(Coll.Vec Void), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [v, xs] when new $$slot0. [each xs c. v # $c]
+  Named: installed
+    Go: parameters [(Coll.Vec Name), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [m, xs] when new $$slot0. [each xs c. m # $c]
+  Bound: installed
+    Go: parameters [(Coll.Vec Own), (Pi Own. (Coll.HashBag Term))] |- (Hide (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [o, xs] when new $$slot0. [each xs c. o # $c]
+  Excluded: installed
+    Go: parameters [Own, (Pi Own. (Coll.HashBag Term))] |- (Hide (fun. (Bag (#1 #0)))) : Term  ~>  Ok : Term
+        with [o, xs] when new $$slot0. [each xs c. o # $c] and $$nxName#1 # $o
+  Nested: installed
+    Go: parameters [(Coll.Vec (Coll.Vec Void)), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [v, xs, ys] when each xs c. each ys d. v # (Pair $c $d)
+  Inside: installed
+    Go: parameters [(Coll.Vec Name), (Coll.HashBag Term)] |- (Bag #0) : Term  ~>  Ok : Term
+        with [m, xs] when each xs c. m # (Pair $c (Var $m))
+  Law: installed
+    Go: parameters [(Coll.Vec Void), (Coll.HashBag Term)] |- (Bag #0)  =  Ok : Term
+        with [v, xs] when each xs c. v # $c
+  BelowTwo: installed
+    Go: parameters [Name, (Pi Name. (Coll.HashBag Term)), (Pi Name. (Coll.HashBag Term))] |- (Lam (fun. ((Pair (Bag (#2 #0))) (Bag (#1 #0))))) : Term  ~>  Ok : Term
+        with [m, xs, ys] when new $$slot0. [each xs c. m # $c] and new $$slot0. [each ys d. m # $d]
+  Both: installed
+    Go: parameters [Name, (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [m, xs, ys] when each xs c. m # $c and each ys d. m # $d
+  Apart: installed
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [m, n, xs, ys] when each xs c. m # $c and each ys d. n # $d
+  ApartTurned: installed
+    Go: parameters [(Coll.Vec Name), (Coll.Vec Name), (Coll.HashBag Term), (Coll.HashBag Term)] |- ((Pair (Bag #1)) (Bag #0)) : Term  ~>  Ok : Term
+        with [k, l, xs, ys] when each ys c. l # $c and each xs c. k # $c

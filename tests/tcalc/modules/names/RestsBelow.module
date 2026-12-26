@@ -1,0 +1,51 @@
+-- The rest of a collection below a binder depends on that binder, like any
+-- other variable there. Each of its places needs a binder of the same sort.
+Module RestsBelow {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bind" . ^x.p:[Term -> Term] |- "bind" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+    Judgments { related(Term); }
+    Inferences { Same . u:Term |- related(u); }
+  }
+  Theory TestEach() {
+    Words()
+    Rewrites { "Go" . | forAll(xs, c, n # c) |- "Lam"(^w."Pair"("Var"(n), "Bag"({...xs}))) ~> "Ok"(); }
+  }
+  Theory TestBody() { Words() Rewrites { "Go" . | n # c |- "Lam"(^w."Pair"("Var"(n), c)) ~> "Ok"(); } }
+  Theory TestEachBinder() {
+    Words()
+    Rewrites { "Go" . | forAll(xs, c, w # c) |- "Lam"(^w."Pair"("Var"(n), "Bag"({...xs}))) ~> "Ok"(); }
+  }
+  Theory OtherSort() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | related("Bind"(^y."Bag"({...xs}))) |- "Lam"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory OtherSortBody() {
+    Words()
+    Rewrites { "Go" . p:Term | related("Bind"(^y.p)) |- "Lam"(^x.p) ~> "Ok"(); }
+  }
+  Theory OtherSortResult() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) |- "Lam"(^x."Bag"({...xs})) ~> "Bind"(^y."Bag"({...xs})); }
+  }
+  Theory SameSort() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | related("Lam"(^y."Bag"({...xs}))) |- "Lam"(^x."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory SameSortMore() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term) | related("Lam"(^y."Bag"({"Var"(y), ...xs})))
+        |- "Lam"(^x."Bag"({"Var"(x), ...xs})) ~> "Lam"(^z."Bag"({...xs}));
+    }
+  }
+  theory Words()
+}

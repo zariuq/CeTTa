@@ -42,6 +42,10 @@ law(cut([2,1,4,3,5], [1], S), S, [[<,[>,-,2,[-,-,3,-]],4,[-,-,5,-]]]).
 law(cut([4,2,5,1,3], [5], S), S, [[>,[-,-,1,-],2,[<,[-,-,3,-],4,-]]]).
 law(( squares(3, T0), del_min_assoc(T0, K, V, T), shape(T, S) ), K-V-S, [1-1-[>,-,2,[-,-,3,-]]]).
 law(( squares(3, T0), del_max_assoc(T0, K, V, T), shape(T, S) ), K-V-S, [3-9-[<,[-,-,1,-],2,-]]).
+law(( squares(3, T), del_min_assoc(3, T, _, _) ), ok, []).
+law(del_max_assoc(other, _, _, _), ok, []).
+law(once(del_min_assoc(T, k, v, R)), T-R, [t(k,v,_,t,A)-A]).
+law(once(del_max_assoc(T, k, v, R)), T-R, [t(k,v,_,A,t)-A]).
 /* A tree made of a list. */
 law(( squares(4, T), shape(T, S) ), S, [[<,[<,[-,-,1,-],2,-],3,[-,-,4,-]]]).
 law(( squares(7, T), shape(T, S) ), S,

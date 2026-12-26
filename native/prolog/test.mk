@@ -58,7 +58,8 @@ PROLOG_LAWS := determinism goals modules records terms loading grammars messages
 	first_unifications older_sets pushed_operators base32_texts temporary_modules \
 	arithmetic_functions coinductive_goals read_sentences exception_kinds identifier_parts \
 	current_tables directives continuations continuations_changing random_effects \
-	persistent_facts macro_terms code_walks halting
+	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
+	reading_words program_checks changed_files cross_references
 ifeq ($(ENABLE_CPYTHON),1)
 PROLOG_LAWS += python
 endif
@@ -103,9 +104,12 @@ test-all: test-prolog-refusal
 test-prolog-refusal: $(PROLOG_REFUSAL_TEST)
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment.pl .
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment_late.pl .
+	@CETTA_PREPARED_PURE_NATIVE=eager $(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) \
+		tests/prolog/assignment.pl . "case(closed_result)."
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/refused.pl .
 	@CETTA_PREPARED_PURE_NATIVE=eager $(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) \
-		tests/prolog/refused.pl . "case(called_numbers)." "case(called_lists)." "case(called_shared)."
+		tests/prolog/refused.pl . "case(called_numbers)." "case(called_lists)." "case(called_shared)." \
+		"case(called_pair)."
 $(PROLOG_REFUSAL_TEST): tests/prolog/refusal.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
 		$(LDFLAGS) -rdynamic -Wl,--wrap=arena_try_reserve,--wrap=malloc,--wrap=calloc,--wrap=realloc

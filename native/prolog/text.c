@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "string_ops.h"
+#include "str_natives.h"
 #include "utf8.h"
 
 /* The built-ins on text. ISO Prolog takes the text of an atom only, and checks
@@ -266,6 +267,43 @@ static bool gives_list(Pl *p, Atom *x, Text t, bool codes) {
     Atom *list = pl_text_list(p, t, codes, NULL);
     return list && meet(p, x, list);
 }
+/* In SWI number conversions the first decimal digit chooses one set for
+ * the whole number, including a fraction, exponent or denominator. Keep
+ * the number reader responsible for all other syntax. ASCII-leading
+ * numbers include character codes whose payload must stay unchanged. */
+static bool decimal_spelling(char *text, size_t length) {
+    size_t pos = 0;
+    while (pos < length && (text[pos] == ' ' || (text[pos] >= '\t' && text[pos] <= '\r')))
+        ++pos;
+    if (pos < length && (text[pos] == '-' || text[pos] == '+'))
+        ++pos;
+    if (pos == length || (unsigned char)text[pos] < 128u)
+        return true;
+    uint32_t first, width;
+    if (!cetta_utf8_decode_one((const uint8_t *)text, length, pos, &first, &width))
+        return false;
+    int value = cetta_str_decimal_value(first);
+    if (value < 0)
+        return false;
+    uint32_t zero = first - (uint32_t)value;
+    size_t used = pos;
+    while (pos < length) {
+        uint32_t cp;
+        if (!cetta_utf8_decode_one((const uint8_t *)text, length, pos, &cp, &width))
+            return false;
+        pos += width;
+        if (cp - zero < 10u)
+            text[used++] = (char)('0' + (cp - zero));
+        else if (cp >= 128u || (cp >= '0' && cp <= '9') ||
+                 cp == '\'' || cp == 'x' || cp == 'o' || cp == 'b')
+            return false;
+        else
+            text[used++] = (char)cp;
+    }
+    text[used] = 0;
+    return true;
+}
+
 /* The number that is written as T, or NULL with an error. A text that is asked
  * whether it is just a number, without space before it, is allowed to be none. */
 static Atom *number_in(Pl *p, Text t, bool just) {
@@ -282,6 +320,8 @@ static Atom *number_in(Pl *p, Text t, bool just) {
     char *text = pl_raw(p->heap, t.len + 1);
     copy_bytes(text, t.bytes, t.len);
     text[t.len && memchr(t.bytes, 0, t.len) ? 0 : t.len] = 0;
+    if (pl_swi(p) && !decimal_spelling(text, t.len))
+        text[0] = 0;
     Term *value = pl_read_number(p, text);
     Atom *number = value ? pl_capture_term(p, value, &p->run.scan->terms) : NULL;
     if (!value && !just)

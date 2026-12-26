@@ -277,9 +277,9 @@ static AtomId sp_atom(SpRun *r, TcTerm term) {
             size_t before = n;
             ok = sp_grow((void **)&items, &items_cap, len, sizeof *items);
             for (uint32_t i = 0; ok && i < len; ++i) {
-                TcTerm item = tc_item(r->terms, at, i);
+                TcTerm item = tc_item(r->terms, at, i);   /* none if the table has no room for the digits of a number */
                 items[i] = sp_known_atom(r, item);
-                if (items[i] == CETTA_ATOM_ID_NONE) ok = run_push_u32(realloc, &open, &n, &cap, item);
+                ok = item && (items[i] != CETTA_ATOM_ID_NONE || run_push_u32(realloc, &open, &n, &cap, item));
             }
             if (!ok || n > before) continue;
             id = tu_expr_from_ids(&r->universe, items, (CettaExprLen)len);

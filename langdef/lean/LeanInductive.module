@@ -75,6 +75,8 @@ Module LeanInductive {
       eliminates(Level, Block, Elimination);
       applied(Expr -> Expr);
       into(Elimination, Level);
+      equations(Elimination);
+      majorEquations(Block, Place);
 
       member(Head, Head, Head -> Expr, Block) -> (Expr);
       former(Head, Place, Place, Head -> Expr, Block) -> (Expr);
@@ -123,11 +125,14 @@ Module LeanInductive {
         recursion(h, m, (First), r, ^d.(Const d), ^d.(Const (Recursor d m)), ^j.B, B,
           (TypeOf (Member h k)), L, R, T)
         |- says((Recursor (Member h k) m), (Says T (Primitive)));
+      -- The recursor belongs to this block. Its major argument can belong
+      -- to an earlier container with different permissions.
       Computation . h:Head, k:Place, i:Place, l:Level, m:Level, E:Elimination, r:Recursion, B:Block,
           L:Expr, R:Expr, T:Expr |
         says(h, (Inductive l E r B)), into(E, m),
         recursion(h, m, (First), r, ^d.(Const d), ^d.(Const (Recursor d m)), ^j.B, B,
-          (RuleOf (ConstructorOf (Member h k) i)), L, R, T)
+          (RuleOf (ConstructorOf (Member h k) i)), L, R, T),
+        equations(E), majorEquations(B, k)
         |- L ≡ R : T;
       SameMember . g:Head, h:Head, k:Place | same(g, h) |- same((Member g k), (Member h k));
       SameConstructor . d:Head, e:Head, i:Place |
@@ -179,7 +184,7 @@ Module LeanInductive {
       EliminatesType . l:Level, B:Block |
         "lean:max"("lean:succ"("lean:zero"), l) ≈ l |- eliminates(l, B, (Large));
       EliminatesUnder . l:Level, A:Expr, B:Expr -> Block, E:Elimination |
-        fresh p:Expr in { eliminates(l, ?B[p], E) } |- eliminates(l, (Parameter A ^p.?B[p]), E);
+        fresh p:Expr with p ∈ A in { eliminates(l, ?B[p], E) } |- eliminates(l, (Parameter A ^p.?B[p]), E);
       EliminatesEmpty . l:Level, T:Expr |-
         eliminates(l, (Former T ^J.(Where (Complete (Done)))), (Large));
       EliminatesStructure . l:Level, T:Expr, C:Expr -> Expr |-
@@ -196,6 +201,20 @@ Module LeanInductive {
       IntoProp . |- into((Small), "lean:zero");
       IntoUnbounded . |- into((Unbounded), "lean:zero");
       IntoK . E:Elimination, m:Level | into(E, m) |- into((WithK E), m);
+
+      EquationsLarge . |- equations((Large));
+      EquationsK . E:Elimination | equations(E) |- equations((WithK E));
+
+      -- Parameters bind but do not count as families. An ordinary member
+      -- inherits the block's permission, already checked in Computation.
+      MajorParameter . k:Place, A:Expr, B:Expr -> Block |
+        fresh p:Expr in { majorEquations(?B[p], k) }
+        |- majorEquations((Parameter A ^p.?B[p]), k);
+      MajorMember . T:Expr, B:Expr -> Block |-
+        majorEquations((Former T ^J.?B[J]), (First));
+      MajorNext . T:Expr, B:Expr -> Block, k:Place |
+        fresh J:Expr in { majorEquations(?B[J], k) }
+        |- majorEquations((Former T ^J.?B[J]), (Next k));
 
       -- member(h, d, p, B): the type of the member d of the declaration h with the text B.
       -- ^d.?p[d] is the constant d at the parameters.
@@ -483,6 +502,15 @@ Module LeanInductive {
       RepeatedComplete . l:Level, E:Elimination, R:Constructors, S:Constructors, X:Constructors |
         repeated(l, E, R, S, X) |- repeated(l, E, (Complete R), (Complete S), (Complete X));
       RepeatedDone . l:Level, E:Elimination |- repeated(l, E, (Done), (Done), (Done));
+
+      -- A restored nested recursor has the container's constructors as
+      -- major arguments. Looking up its original block is essential.
+      MajorNested . F:Expr, T:Expr, B:Expr -> Block, g:Head, k:Place, q:Head -> Expr,
+          D:Block, l:Level, E:Elimination, r:Recursion, I:Block |
+        instance(F, g, k, ^d.?q[d], D), says(g, (Inductive l E r I)), equations(E)
+        |- majorEquations((Nested F T ^J.?B[J]), (First));
+      MajorAfterNested . F:Expr, T:Expr, B:Expr -> Block, k:Place |
+        majorEquations(?B[F], k) |- majorEquations((Nested F T ^J.?B[J]), (Next k));
 
       InsideNested . h:Head, k:Place, p:Head -> Expr, F:Expr, T:Expr, B:Expr -> Block, G:Constructors |
         inside(h, (Next k), ^d.?p[d], ?B[F], G)

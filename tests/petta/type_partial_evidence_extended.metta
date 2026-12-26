@@ -40,8 +40,19 @@
 !(bind! &transferred (new-space))
 !(add-atoms &transferred (collapse (get-atoms &source)))
 
+; A set with thousands of facts of the same head holds a fact once, with the
+; evidence it came with first.
+(= (part-fill $s $i $n)
+   (if (== $i $n) done (let $_ (add-atom $s (held $i (some $i))) (part-fill $s (+ $i 1) $n))))
+!(bind! &once (new-space set))
+!(part-fill &once 0 5000)
+!(let $p (part-evidence-three part-mark) (add-atom &once (held mark (some $p))))
+!(let $p (part-evidence-three part-mark) (add-atom &once (held mark (some $p))))
+!(let $p (part-evidence-three part-late) (add-atom &once (held late (some $p))))
+
 !(part-erase)
 !(part-add-late)
+!(Once (collapse (match &once (held mark (some $p)) ($p part-witness 0))) (collapse (match &once (held late (some $p)) ($p part-witness 0))) (size-atom (collapse (get-atoms &once))))
 !(Switched (collapse (match &switched (held-mark $p) ($p part-witness 0))) (collapse (match &switched (held-late $p) ($p part-witness 0))))
 !(Returned (collapse (match &returned (held-mark $p) ($p part-witness 0))) (collapse (match &returned (held-late $p) ($p part-witness 0))))
 !(Switched-first (collapse (match &switched-first (held-mark $p) ($p part-witness 0))) (collapse (match &switched-first (held-late $p) ($p part-witness 0))))

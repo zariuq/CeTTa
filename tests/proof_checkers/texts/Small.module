@@ -1,0 +1,39 @@
+{- A small page with what the pages of the proof checkers do not have: a text with two trees, levels of
+   expressions, and comments with an end of their own. Columns and Inserts say more about a text than which
+   words it has. -}
+Module Small {
+  Theory Words() {
+    Empty Terms {
+      comment "--" ;
+      comment "{-" "-}" ;
+      token Name letter (letter | digit | '_')* ;
+      token Digits digit+ ;
+    }
+  }
+  Theory Programs() {
+    Words() Terms {
+      Program . Program ::= [Statement] ;
+      terminator Statement ";" ;
+      Assign . Statement ::= Name "=" Exp ;
+      Print  . Statement ::= "print" [Exp] ;
+      separator nonempty Exp "," ;
+      When   . Statement ::= "when" Exp ":" Statement Otherwise ;
+      Not    . Otherwise ::= ;
+      Else   . Otherwise ::= "else" Statement ;
+      Plus     . Exp  ::= Exp "+" Exp1 ;
+      Times    . Exp1 ::= Exp1 "*" Exp2 ;
+      Variable . Exp2 ::= Name ;
+      Number   . Exp2 ::= Digits ;
+      coercions Exp 2 ;
+    }
+  }
+  Theory Columns() { Programs() Terms { layout toplevel ; } }
+  Theory Inserts() {
+    Programs() Terms {
+      token Opens '$' '"' ;
+      interpolation Opens Between Closes "{" "}" ":" ;
+      Inserted . Exp2 ::= Opens Between Closes ;
+    }
+  }
+  theory Programs()
+}

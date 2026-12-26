@@ -185,10 +185,12 @@ bool tc_session_terms(TcJudgmentSession *session, TcText table, TcText first, Tc
  * now on. Their numbers stay taken, and what was made with them stays. */
 bool tc_session_release(TcJudgmentSession *session, TcText table, TcText numbers, TcSyntaxError *error);
 /* The answers to a question, which is a judgment or (sequent CONTEXT JUDGMENT)
- * with or without the outputs of the judgment, or to a command. The values are
- * entries of this table, and `out` gets the verdict, the new entries and the
- * place of each value. The exit status as for tc_session_command. */
-int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, bool command, FILE *out, FILE *err,
+ * with or without the outputs of the judgment, or to a command, or the questions
+ * that are refused when this one is asked. The values are entries of this table,
+ * and `out` gets the verdict, the new entries and the place of each value. The
+ * exit status as for tc_session_command. */
+typedef enum { TC_ASK_ANSWERS, TC_ASK_ATOMS, TC_ASK_REFUSED } TcAsked;
+int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, TcAsked asked, FILE *out, FILE *err,
                    TcSyntaxError *error);
 /* A judgment without names, or (sequent CONTEXT JUDGMENT). */
 bool tc_session_given(TcJudgmentSession *session, TcText label, TcText statement, TcSyntaxError *error);

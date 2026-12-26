@@ -1,1 +1,4 @@
-[(Error (f 1 "a") (BadArgType 2 Number String))]
+[True]
+[((Error (f 1 "a") (BadArgType 2 Number String)))]
+[(g nil 1)]
+[((Error (g nil "s") (BadArgType 2 Number String)))]

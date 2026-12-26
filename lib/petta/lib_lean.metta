@@ -3,13 +3,6 @@
 ; The profile standard admits the axioms propext, Classical.choice and
 ; Quot.sound, open those of the document as well, and sealed none.
 
-; Relative to the supplied compiled GSLTs. This operation issues no sealed declarations.
-(= (lean:check-authored $input $kernel $logic $policy $fuel $work)
-   (__cetta_lib_lean_check-authored $input $kernel $logic $policy $fuel $work))
-
-(= (lean:write-derivations $input $kernel $logic $policy $fuel $work $output)
-   (__cetta_lib_lean_write-derivations $input $kernel $logic $policy $fuel $work $output))
-
 (= (lean:theory) (__cetta_lib_lean_theory standard))
 (= (lean:theory $profile) (__cetta_lib_lean_theory $profile))
 

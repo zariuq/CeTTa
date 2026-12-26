@@ -1,0 +1,27 @@
+true
+true
+(1 5 (beside inside))
+true
+true
+true
+((c 1) (d 1) (e 1) (e 1))
+true
+true
+(0)
+1
+(added)
+(0 1)
+filled
+true
+true
+(5000 0 0 1 1)
+true
+true
+((made 1 2))
+true
+true
+(2 7 1)
+nested-done
+(2 101 (1 2 3) (1 2) ((2 two (fact 1))) (ok))
+fail-done
+((0 1 2 3 4 5 6 7 8 9 10 11) 0 0)

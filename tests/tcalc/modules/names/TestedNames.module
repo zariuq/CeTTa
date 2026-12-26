@@ -1,0 +1,74 @@
+-- A rule with a name that only a freshness test uses, and the same rule
+-- with the name declared. The field in which the name stands gives its
+-- sort, so both have one reading.
+Module TestedNames {
+  Theory Words() {
+    Types { T; U; Name; Void; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      Ok . |- "ok" : T;
+      Var . n:Name |- "var" n : T;
+      Get . n:Name |- "get" n : T;
+      Lam . ^x.p:[Name -> T] |- "lam" x "." p : T;
+      Pair . x:T, y:T |- "pair" x y : T;
+      Bag . xs:HashBag(T) |- "bag" "{" xs sep(",") "}" : T;
+      Of . v:Void |- "of" v : T;
+      Zero . |- "zero" : U;
+      Make . x:T |- "make" x : U;
+    }
+    Rewrites {
+      AB . |- "A"() ~> "B"();
+      Const . n:Name |- "Get"(n) ~> "Lam"(^z."Var"(n));
+    }
+  }
+
+  -- The value of a member.
+  Theory Tested() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"(x, "Var"(m))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory TestedDeclared() { Words() Rewrites { Go . m:Name | forAll(xs, x, n # "Pair"(x, "Var"(m))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Twice() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"("Pair"(x, y), "Pair"("Var"(m), y))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory TwiceDeclared() { Words() Rewrites { Go . y:T, m:Name | forAll(xs, x, n # "Pair"("Pair"(x, y), "Pair"("Var"(m), y))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Rest() { Words() Rewrites { Go . | forAll(xs, x, n # "Bag"({x, ...ys})) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory RestDeclared() { Words() Rewrites { Go . ys:HashBag(T) | forAll(xs, x, n # "Bag"({x, ...ys})) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Below() { Words() Rewrites { Go . | forAll(xs, x, n # "Lam"(^z."Pair"(x, y))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory BelowDeclared() { Words() Rewrites { Go . y:T | forAll(xs, x, n # "Lam"(^z."Pair"(x, y))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory Empty() { Words() Rewrites { Go . | forAll(xs, x, n # "Pair"(x, "Of"(v))) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory EmptyDeclared() { Words() Rewrites { Go . v:Void | forAll(xs, x, n # "Pair"(x, "Of"(v))) |- "Bag"({...xs}) ~> "Ok"(); } }
+
+  -- A value of the rule, in one test or two.
+  Theory Alone() { Words() Rewrites { Go . | n # "Pair"(x, "Var"(m)) |- "Pair"(x, "A"()) ~> "Ok"(); } }
+  Theory AloneDeclared() { Words() Rewrites { Go . m:Name | n # "Pair"(x, "Var"(m)) |- "Pair"(x, "A"()) ~> "Ok"(); } }
+  Theory AloneTwice() { Words() Rewrites { Go . | n # "Pair"(x, "Var"(m)), k # "Var"(m) |- "Pair"(x, "A"()) ~> "Ok"(); } }
+  Theory AloneTwiceDeclared() { Words() Rewrites { Go . m:Name | n # "Pair"(x, "Var"(m)), k # "Var"(m) |- "Pair"(x, "A"()) ~> "Ok"(); } }
+
+  -- The name is also a whole side.
+  Theory Left() { Words() Rewrites { Go . | n # "Make"(x) |- x ~> "Zero"(); } }
+  Theory LeftDeclared() { Words() Rewrites { Go . x:T | n # "Make"(x) |- x ~> "Zero"(); } }
+  Theory Right() { Words() Rewrites { Go . | n # "Make"(x) |- "Zero"() ~> x; } }
+  Theory RightDeclared() { Words() Rewrites { Go . x:T | n # "Make"(x) |- "Zero"() ~> x; } }
+  Theory Other() { Words() Rewrites { Go . | n # "Make"(y) |- x ~> "Zero"(); } }
+  Theory OtherDeclared() { Words() Rewrites { Go . x:U, y:T | n # "Make"(y) |- x ~> "Zero"(); } }
+  Theory Both() { Words() Rewrites { Go . | n # "Make"(x) |- x ~> y; } }
+  Theory BothDeclared() { Words() Rewrites { Go . x:T, y:T | n # "Make"(x) |- x ~> y; } }
+
+  -- The argument of a declared judgment gives the sort of an equation.
+  Theory Known() { Words() Judgments { ok(T); } Inferences { OkA . |- ok("A"()); }
+    Equations { Eq . | ok(x) |- x = y; } }
+  Theory KnownDeclared() { Words() Judgments { ok(T); } Inferences { OkA . |- ok("A"()); }
+    Equations { Eq . x:T, y:T | ok(x) |- x = y; } }
+
+  -- An exclusion takes the binder away from the value of each member. The
+  -- rule Own shows that a value for each member can be written at all.
+  Theory Own() { Words() Rewrites { Own . | forAll(xs, x, x ~> y) |- "Bag"({...xs}) ~> "A"(); } }
+  Theory Without() { Words() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory WithoutDeclared() { Words() Rewrites { Go . p:T | forAll(xs, c, c ~> "Lam"(^x.p)), x # p |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory WithoutBesideOwn() { Own() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory FirstBesideOwn() { Own() Rewrites { Go . | x # p, forAll(xs, c, c ~> "Lam"(^x.p)) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory NestedBesideOwn() { Own() Rewrites { Go . | forAll(xs, a, forAll(ys, c, c ~> "Lam"(^x.p))), x # p
+    |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"(); } }
+  Theory TooBesideOwn() { Own() Rewrites { Go . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p, x # q |- "Pair"("Bag"({...xs}), q) ~> "Ok"(); } }
+  Theory EqualBesideOwn() { Own() Equations { Eq . | forAll(xs, c, c ~> "Lam"(^x.p)), x # p
+    |- "Pair"("Bag"({...xs}), "Ok"()) = "Pair"("Ok"(), "Bag"({...xs})); } }
+
+  theory Words()
+}

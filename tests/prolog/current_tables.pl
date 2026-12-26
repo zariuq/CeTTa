@@ -37,6 +37,60 @@ counted(X) :- note(counted), number_(X).
 counted_above(X) :- note(above), counted(X).
 note(Key) :- nb_getval(Key, N0), N is N0+1, nb_setval(Key, N).
 
+% Only the outer call reads edge. The ordinary (non-incremental) guard makes
+% an unnecessary recomputation visible in the answers of the inner call.
+:- table (guarded/1, combined/2) as incremental.
+guarded(X) :- other(on), number_(X).
+combined(X, Y) :- guarded(X), edge(X, Y).
+alongside(Warm, A, B, C, D) :-
+    facts([1-2], [1]), assertz(other(on)),
+    ( Warm == yes -> all(X, guarded(X), _) ; true ),
+    all(X-Y, combined(X, Y), A), retractall(other(_)), assertz(edge(1, 3)),
+    all(X, guarded(X), B), all(X-Y, combined(X, Y), C),
+    assertz(number_(4)), all(X, guarded(X), D).
+law(( member(W, [no, yes]), alongside(W, A, B, C, D) ), W-[A,B,C,D],
+    [no-[[1-2],[1],[1-2,1-3],[]], yes-[[1-2],[1],[1-2,1-3],[]]]).
+
+% A cycle shares reads in both directions. An unrelated table in the
+% same search does not. A failed read is also a dependency.
+:- table (from_left/1, from_right/1) as incremental.
+from_left(X) :- number_(X).
+from_left(X) :- from_right(X).
+from_right(X) :- hidden(X).
+from_right(X) :- from_left(X).
+law(( facts([], []), all(X, from_left(X), A), assertz(hidden(1)), all(X, from_left(X), B),
+      assertz(number_(2)), all(X, from_right(X), C), retractall(hidden(_)), all(X, from_left(X), D) ),
+    [A,B,C,D], [[[],[1],[1,2],[2]]]).
+
+% The predicate supplying the clauses can itself be the tabled goal.
+:- dynamic([stored/1], [incremental(true)]).
+:- table (stored/1, via_stored/1) as incremental.
+via_stored(X) :- stored(X).
+law(( retractall(stored(_)), abolish_all_tables, all(X, stored(X), A),
+      assertz(stored(1)), all(X, via_stored(X), B), assertz(stored(2)), all(X, stored(X), C),
+      retractall(stored(_)), all(X, via_stored(X), D) ),
+    [A,B,C,D], [[[],[1],[1,2],[]]]).
+
+% The dynamic declaration controls whether changes to the facts themselves
+% are tracked. An incremental table alone can still read ordinary facts.
+:- dynamic fixed_source/1.
+:- table fixed_source/1 as incremental.
+:- dynamic([tracked_source/1], [incremental(true)]).
+:- table tracked_source/1.
+law(( retractall(fixed_source(_)), retractall(tracked_source(_)), abolish_all_tables,
+      assertz(fixed_source(1)), assertz(tracked_source(1)),
+      all(X, fixed_source(X), A), all(X, tracked_source(X), B),
+      assertz(fixed_source(2)), assertz(tracked_source(2)),
+      all(X, fixed_source(X), C), all(X, tracked_source(X), D) ),
+    [A,B,C,D], [[[1],[1],[1],[1,2]]]).
+
+% Forgetting other entries preserves a completed chain and its revisions.
+law(( facts([], [1]), assertz(other(on)), assertz(edge(1,2)), all(X-Y, combined(X,Y), A),
+      all(X, word(1,X), _), all(X, word(2,X), _), abolish_table_subgoals(word(_,_)),
+      all(X-Y, combined(X,Y), B),
+      retractall(number_(_)), all(X-Y, combined(X,Y), C) ),
+    [A,B,C], [[[1-2],[1-2],[]]]).
+
 facts(Edges, Numbers) :-
     retractall(edge(_, _)), retractall(number_(_)), retractall(hidden(_)), retractall(other(_)),
     forall(member(X-Y, Edges), assertz(edge(X, Y))), forall(member(N, Numbers), assertz(number_(N))),
@@ -103,6 +157,13 @@ letter(X) :- member(X, [a, b]).
 filled :- abolish_all_tables, facts([1-2], [1]), forall(member(G, [word(_, _), word(1, _), word(2, _), letter(_), letter(a), path(1, _)]), findall(x, G, _)).
 there(L) :- findall(G, current_table(user:G, _), L0), length(L0, N), findall(F, ( member(G, L0), functor(G, F, _) ), Fs0), msort(Fs0, Fs), L = N-Fs.
 law(( filled, there(L) ), L, [6-[letter, letter, path, word, word, word]]).
+law(( filled, findall(X-Y, current_table(word(X,Y), _), Generals),
+      findall(ok, current_table(word(X,X), _), Diagonal),
+      findall(ok, current_table(word(1,a), _), Exact),
+      findall(M, current_table(M:word(1,_), _), Modules) ),
+    [Generals,Diagonal,Exact,Modules], [[[_-_],[],[],[user,user]]]).
+law(( filled, findall(x, word(X,X), _), findall(ok, current_table(word(Y,Y), _), Repeated),
+      findall(ok, current_table(word(_,_), _), General) ), [Repeated,General], [[[ok],[ok]]]).
 law(( member(G, [word(1, _), word(3, _), word(_, _), letter(_), nobody(_), path(1, _), path(X, X)]), filled, abolish_table_subgoals(G), there(N-_), G =.. [F, A|_] ), F/A-N,
     [word/1-4, word/3-5, word/_-3, letter/_-4, nobody/_-6, path/1-5, path/_-5]).
 law(( filled, findall(L, ( member(G, [abolish_module_tables(nobody), abolish_monotonic_tables, abolish_shared_tables, abolish_private_tables]), call(G), there(L-_) ), Ls) ), Ls, [[6, 6, 6, 0]]).
@@ -139,5 +200,49 @@ law(table(nowhere/1 as _), x, raises(instantiation_error)).
 law(table(nowhere/1 as (incremental, _)), x, raises(instantiation_error)).
 law(dynamic(nowhere/1 as foo), x, raises(domain_error(predicate_option, foo))).
 law(dynamic([nowhere/1], [incremental(maybe)]), x, raises(type_error(boolean, maybe))).
+
+% A retained answer is a substitution, with one renaming for its variables.
+% Distinct occurrences of a compound must remain separately assignable.
+:- table record_one/1, copies/2, token/2, shared_slot/1, choices/1.
+record_one(box(4)).
+copies(X,X) :- X = box(4).
+token(X,X).
+shared_slot(pair(S,S)) :- S = box(_).
+choices(f(1)).
+choices(f(_)).
+choices(f(1)).
+choices(pair(A,A)).
+choices(pair(_,_)).
+choices(pair(A,A)).
+law((record_one(A),record_one(B),\+ same_term(A,B)), A-B, [box(4)-box(4)]).
+law((copies(X,Y), \+ same_term(X,Y), setarg(1,X,9)), X-Y, [box(9)-box(4)]).
+law((copies(X,Y), nb_setarg(1,X,9), copies(U,V)), [X,Y,U,V],
+    [[box(9),box(4),box(4),box(4)]]).
+law((shared_slot(pair(X,Y)), \+ same_term(X,Y), X=box(A), Y=box(B), A==B, A=7),
+    X-Y, [box(7)-box(7)]).
+law((token(X,Y), same_term(X,Y), Y=9), X, [9]).
+law((findall(X,choices(X),Xs),length(Xs,N),
+     member(f(A),Xs),var(A),member(pair(B,C),Xs),B==C,member(pair(D,E),Xs),D\==E),
+    N,[4]).
+
+% A growing recursive table, an open read across retirement and a query
+% with two different occurrences of its own predicate.
+:- table suffixes/2, tree_parts/2, sibling/1.
+suffixes(X,X).
+suffixes(X,Y) :- suffixes(X,Z), Z=[_|Y].
+tree_parts(X,X).
+tree_parts(Tree,Part) :- tree_parts(Tree,Node), Node=node_subterm(Part,_).
+tree_parts(Tree,Part) :- tree_parts(Tree,Node), Node=node_subterm(_,Part).
+sibling(1).
+law((findall(R,suffixes([a,b,c],R),Results),msort(Results,Sorted)), Sorted,
+    [[[],[a,b,c],[b,c],[c]]]).
+law((suffixes([x,y,z],U), U=[x|T], suffixes([x,y,z],V), V=[y,z],
+     \+ same_term(T,V), setarg(1,T,q)), V, [[y,z]]).
+law((abolish_all_tables, once(sibling(1)),
+     findall(Y, ( suffixes([1,2],Y), abolish_table_subgoals(sibling(_)), garbage_collect ), Old),
+     findall(Y,suffixes([1,2],Y),Fresh), msort(Old,A), msort(Fresh,A)), A, [[[],[1,2],[2]]]).
+law((T=node_subterm(node_subterm(a,b),node_subterm(b,c)),
+     findall(X,tree_parts(T,X),All), sort(All,L)), L,
+    [[a,b,c,node_subterm(a,b),node_subterm(b,c),node_subterm(node_subterm(a,b),node_subterm(b,c))]]).
 
 :- initialization(( check_laws(current_tables), halt )).

@@ -173,8 +173,118 @@ def require_measured_controller_work(
         raise AssertionError(f"{label}: no controller representation work")
 
 
+# Forms around a relation that is called, or handed on by its name.  An order
+# gives the answers that the default order gives, in whatever sequence, or
+# refuses before it has given one.
+RELATIONS = """(= (few $n) (a $n))
+(= (few $n) (b $n))
+(= (deep $n) (deep $n))
+(= (deep $n) (b $n))
+"""
+FORMS_AROUND_A_RELATION = (
+    "(let* (($x (few 1)) ($y (few 2))) ($x $y))",
+    "((few 1) (few 2))",
+    "(superpose ((few 1) (few 2)))",
+    "(hyperpose ((few 1) (few 2)))",
+    "(switch (few 1) (((a $x) one) ((b $x) two)))",
+    "(map-atom (1 2) $x (few $x))",
+    "(foldl-atom (1 2) () $all $x (cons-atom (few $x) $all))",
+    "(maplist few (1 2))",
+    "(let $f few ($f 1))",
+    "((|-> ($x) (few $x)) 1)",
+    "(forall (few 1) is-expr)",
+    "(catch (few 1))",
+    "(test (few 1) (a 1))",
+    "(eval (few 1))",
+    "(evalc (few 1) &self)",
+    "(reduce (few 1))",
+    "(nop (few 1))",
+    "(repr (few 1))",
+    "(println! (few 1))",
+    "(size-atom ((few 1) x))",
+    "(transaction (few 1))",
+    "(add-atom &self (seen (few 1)))",
+)
+# The first equation of deep never ends: an order that takes turns still
+# comes to the second one's answer.  It is not left out without a word.
+FORMS_AROUND_AN_ENDLESS_ONE = (
+    "(deep 1)",
+    "(let $x (deep 1) (seen $x))",
+    "(seen (deep 1))",
+    "(maplist deep (1 2))",
+    "(let $f deep ($f 1))",
+    "(superpose ((deep 1) (few 2)))",
+    "(eval (deep 1))",
+    "(evalc (deep 1) &self)",
+    "(reduce (deep 1))",
+    "(repr (deep 1))",
+)
+
+
+def check_forms_around_relations(binary: Path) -> None:
+    fixture = "search_controller_forms.metta"
+    answers = expected("search_controller_forms.expected")
+    default = run(binary, fixture, controller=None)
+    require_run(default, "forms in the default order")
+    if default.stdout != answers:
+        raise AssertionError(
+            "forms in the default order changed\n"
+            f"expected:\n{answers}actual:\n{default.stdout}"
+        )
+    for order in ("fifo", "ratio:4", "auto"):
+        ordered = run(binary, fixture, controller=order)
+        require_run(ordered, f"forms under {order}")
+        if Counter(ordered.stdout.splitlines()) != Counter(
+            answers.splitlines()
+        ):
+            raise AssertionError(
+                f"forms have other answers under {order}\n"
+                f"expected:\n{answers}actual:\n{ordered.stdout}"
+            )
+
+    def refused(result: subprocess.CompletedProcess[str]) -> bool:
+        return (result.returncode == 2 and not result.stdout and
+                "SearchControllerAdmissionRefused" in result.stderr)
+
+    with tempfile.TemporaryDirectory(
+        prefix="cetta-search-order-"
+    ) as directory_name:
+        directory = Path(directory_name)
+
+        def run_form(form: str, **options) -> subprocess.CompletedProcess[str]:
+            (directory / "form.metta").write_text(
+                RELATIONS + "!" + form + "\n", encoding="utf-8")
+            return run(binary, "form.metta", fixture_root=directory, **options)
+
+        for form in FORMS_AROUND_A_RELATION:
+            default = run_form(form, controller=None)
+            ordered = run_form(form, controller="fifo")
+            if not refused(ordered) and (
+                ordered.returncode != default.returncode or
+                Counter(ordered.stdout.splitlines()) !=
+                Counter(default.stdout.splitlines())
+            ):
+                raise AssertionError(
+                    f"{form} has other answers under fifo\n"
+                    f"default, exit {default.returncode}:\n{default.stdout}"
+                    f"fifo, exit {ordered.returncode}:\n{ordered.stdout}"
+                    f"{ordered.stderr}"
+                )
+        for form in FORMS_AROUND_AN_ENDLESS_ONE:
+            ordered = run_form(f"(once {form})", controller="fifo", limit=3000)
+            if not refused(ordered) and (
+                ordered.returncode != 0 or not ordered.stdout.strip()
+            ):
+                raise AssertionError(
+                    f"{form} does not come to the second equation under fifo, "
+                    f"exit {ordered.returncode}:\n{ordered.stdout}"
+                    f"{ordered.stderr}"
+                )
+
+
 def main() -> int:
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "cetta").resolve()
+    check_forms_around_relations(binary)
 
     reference = run(
         binary, "search_controller_fifo_order.metta",
@@ -258,7 +368,7 @@ def main() -> int:
     )
     require_run(prefix, "complete FIFO prefix of the starvation witness")
     starvation_expected = expected(
-        "search_controller_fifo_starvation.expected")
+        "search_controller_fifo_starvation.fifo.expected")
     prefix_expected = "(" + " ".join(starvation_expected.splitlines()) + ")\n"
     if prefix.stdout != prefix_expected:
         raise AssertionError(
@@ -739,6 +849,7 @@ def main() -> int:
     print("PASS: controller streams differ and occurrence bags agree exactly")
     print("PASS: FIFO reaches the bounded DFS-starvation witness")
     print("PASS: effectful roots are explicitly refused without substitution")
+    print("PASS: a form around a relation has its answers under every order, or is refused")
     if prime_built:
         print("PASS: Prime relation uses the shared FIFO frontier under forced GC")
     print("PASS: HE structural equations use the shared qualified frontier")

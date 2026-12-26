@@ -1,0 +1,40 @@
+{- JSON texts, as RFC 8259 defines them.
+
+     {"in": 2, "str": {"pre": 1, "str": "Nat"}}
+
+   One production for each kind of value. White space may stand between two
+   words. A string is one word with its escapes, so what it says is found from
+   this word alone: \n is one character, and so is \uD834\uDD1E. The order of
+   the members of an object is kept, and so is a key that comes twice.
+
+   RFC 8259 has no control character in a string, and between the words only
+   the tabulator and the ends of lines. This notation can name a few of them,
+   which are left out of the strings here. No text has one of the others, so
+   whoever reads a text looks for them first (lib/json_source.metta). -}
+Module JsonSyntax {
+  Theory Texts() {
+    Empty Terms {
+      token JsonText
+        '"' ((char - ["\"\\\n\t\r\f"]) | ('\\' (["\"\\/bfnrt"]
+             | ('u' (digit | ["abcdefABCDEF"]) (digit | ["abcdefABCDEF"])
+                    (digit | ["abcdefABCDEF"]) (digit | ["abcdefABCDEF"])))))* '"' ;
+      token JsonNumber
+        ('-')? ('0' | (["123456789"] (digit)*)) ('.' (digit)+)? (["eE"] (["+-"])? (digit)+)? ;
+
+      JsonObject  . JsonValue ::= "{" [JsonPair] "}" ;
+      JsonNoPairs . JsonValue ::= "{" "}" ;
+      JsonArray   . JsonValue ::= "[" [JsonValue] "]" ;
+      JsonNoItems . JsonValue ::= "[" "]" ;
+      JsonString  . JsonValue ::= JsonText ;
+      JsonNumeral . JsonValue ::= JsonNumber ;
+      JsonTrue    . JsonValue ::= "true" ;
+      JsonFalse   . JsonValue ::= "false" ;
+      JsonNull    . JsonValue ::= "null" ;
+
+      JsonPair . JsonPair ::= JsonText ":" JsonValue ;
+      separator nonempty JsonPair "," ;
+      separator nonempty JsonValue "," ;
+    }
+  }
+  theory Texts()
+}

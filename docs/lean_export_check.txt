@@ -1,37 +1,67 @@
 Checking a Lean export by the definition of Lean's logic
 ========================================================
 
-  cetta --no-results --lang petta tools/check_lean_export.metta \
-        [--progress] [--budget N] PROGRAM FILE [NAME...]
+  make proof-checkers
+  ./cetta --no-results --lang petta tools/check_lean_export.metta \
+        [--progress] [--budget N] [--reader NAME] PROGRAM FILE [NAME...]
 
-FILE is what leanexport writes for Lean 4.38, one JSON object on each line.
-Files in its older format 3.1 are read too, but the logic is always that of
-Lean 4.38. In Lean 4.37 quotients lay in another universe, and a proposition
-with an index and a field, like Acc, could have recursors into every universe.
-A file of that version is not admitted if it has one of these. Lean itself does
-not have to be installed.
+make proof-checkers builds ./cetta, the compiled logic in
+runtime/checkers/lean.tcalc, and its stored line readers beside it.
 
-PROGRAM is the definition of Lean's logic, compiled to a program of Transform.
-make proof-checkers writes it to runtime/checkers/lean.tcalc. The definition
-is a list of inferences, langdef/lean/LeanComputation.module with the files
-that it imports. Every step of a proof is checked by this program. The machine
-that runs it has no rule of Lean, so another definition gives another checker.
+FILE is what Lean's exporter (lean4export) writes for Lean 4.38, usually a
+.ndjson file with one JSON object on each line. Files in its older format 3.1
+are read too, but the logic is always that of Lean 4.38. In Lean 4.37 quotients
+lay in another universe, and a proposition with an index and a field, like Acc,
+could have recursors into every universe. A file of that version is not
+admitted if it has one of these. Lean itself does not have to be installed.
+
+PROGRAM is the definition of Lean's logic, compiled to a program of Transform:
+runtime/checkers/lean.tcalc. The definition is a list of inferences,
+langdef/lean/LeanComputation.module with the files that it imports. Every step
+of a proof is checked by this program. The machine that runs it has no rule of
+Lean, so another definition gives another checker.
 
 What is read
 ------------
 
-lib/lean_statements.metta reads the file line by line and says what each
-declaration states: that a constant has this type, that this term proves this
-theorem, what a type is with its constructors and recursors, and how the
-recursors compute. It proves nothing.
+Each line is a JSON text, and langdef/json/JsonSyntax.module is the grammar of
+such texts. make proof-checkers stores the grammar beside lean.tcalc as a
+Transform program (lean.reader) and as a parser (lean.parser). If the chosen
+reader is not beside PROGRAM, the command compiles the grammar itself, and
+begins later. --reader chooses how lines are read:
+
+  --reader transform   lean.reader, the grammar compiled to Transform (default).
+                       The machine that checks the proofs reads them, too.
+                       Takes about 1 s per 25 KB
+  --reader parser      lean.parser, CeTTa's parser from the same grammar.
+                       About 4x faster than transform
+  --reader json        CeTTa's native JSON reader. Take it for large files and
+                       whole libraries
+
+For a byte of such a file the first takes about 125,000 instructions, the second
+31,000 and the third 350. The exit status is the same for all three. Only the
+reason on malformed JSON or invalid UTF-8 differs: --reader json reports Form,
+while transform and parser report NoParse, NoToken, NoValue or NoText.
+
+Lean's core library (Init of Lean 4.38, 397 MB with 68,493 declarations) is
+admitted with --reader json in about 25 minutes, with 4.5 GB of memory.
+
+lib/lean_statements.metta says what each declaration states: that a constant has
+this type, that this term proves this theorem, what a type is with its
+constructors and recursors, and how the recursors compute. It proves nothing.
 
 In the format 3.2 a file says of each type whether its recursors go into every
 universe, and whether they compute with K. It may say less than Lean would, and
 is admitted then, as by Lean 4.38. In the format 3.1 it cannot say this, and a
 recursor that does less than it could is refused, as by Lean 4.37.
 
-FILE has to be a file and no pipe, because it is read a second time if a
-declaration cites one that comes after it.
+Each name is declared once in a file, and a declaration mentions only names that
+are declared before it, and not as unsafe or partial. The reader refuses a file
+that does not keep this, before anything is asked about the declaration.
+
+FILE has to be a file and no pipe, because it is read a second time if a term
+mentions a constant before the record that declares it, as the types of
+constructors do.
 
 What is asked
 -------------
@@ -54,9 +84,9 @@ printable is written as its escape. The exit status says the same in short:
 
   0  (Checked (Stated N) (asked M) (computed K) (axioms (...)) (aside (...)))
 
-     All N declarations of the file are admitted. M questions were asked for
-     them, and K times a type was computed before its declaration could be
-     read.
+     All N declarations of the file are admitted (Stated here corresponds to
+     Accepted in the other checkers). M questions were asked for them, and K
+     times a type was computed before its declaration could be read.
 
      axioms  the axioms of the file. That their statements are types is all
              that was asked, except of propext, Classical.choice and
@@ -73,6 +103,14 @@ printable is written as its escape. The exit status says the same in short:
                                   there is no proof of it
      (NotClosed QUESTION)         a variable or a level has nothing that binds
                                   it
+     (Disproved QUESTION)         every proposition follows from the type of the
+                                  declaration. The program has written a proof
+                                  of this and has checked it like any other
+     (NoParse LINE COLUMN (expected ...)), (NoToken LINE COLUMN),
+     (NoValue LINE), (NoText LINE COLUMN)
+                                  the line is no JSON text or has invalid UTF-8
+                                  (--reader transform or parser); with --reader
+                                  json such a line gives Form
      any other WHY                the reader refuses the line, because it is no
                                   record of the format (Form), or because its
                                   parts do not agree with each other or with
@@ -80,31 +118,47 @@ printable is written as its escape. The exit status says the same in short:
 
   2  (Checked (Undecided N LINE WHY) ...)
 
-     Nothing is known about the file, because the question of the declaration
-     at this line is not decided:
+     Nothing is known about the file, because the question at this line is not
+     decided (this checker wraps Limit inside Undecided and does not use
+     NotRead):
 
      (NoProof QUESTION END)       the search ended without a proof, and it does
                                   not show that there is none. The program
                                   takes the first type and the first form of a
                                   term that it finds. If this gives no proof, it
                                   looks at all of them, in a second search that
-                                  has a bound. END is what the machine says,
-                                  undecided or needs-obligations
+                                  has a bound. END is what the machine says:
+                                  undecided, needs-obligations, or answered
+                                  (when a computed type has several forms)
      (Limit QUESTION budget)      the search takes more steps than --budget
                                   allows. A larger number can help
      (Limit QUESTION memory)      there is no more memory
      (Limit QUESTION depth)       a term is nested too deeply for the stack
      (Limit QUESTION size)        one step would go through too many terms
      (Limit QUESTION number)      a number would have too many digits
+     (Limit (text LINE) NAME)     reading this line met one of these limits
 
      A wrong file can end with NoProof or with a limit where Lean's own checker
      refuses it: that one looks in one way only, and calls a file wrong when it
-     finds nothing.
+     finds nothing. Here a statement is disproved only if it is a proposition
+     without a constructor, or if it says that two values are equal, and only if
+     all axioms before it are those of Lean's library. Two numbers above 4096
+     are told from each other only if Nat.beq stands in the file before the
+     statement. A true statement with a wrong proof stays undecided.
 
-  3  there is no verdict. (Unread FILE WHY): the file cannot be read to its
-     end, for instance because it ends within a line. (Undecided N LINE WHY)
-     with (NoProgram WHY) or (NoAnswer QUESTION WHY): PROGRAM is no program for
-     this
+  3  There is no verdict:
+
+     (Checked (Unread FILE WHY) ...)
+                                  FILE cannot be read to its end, for instance
+                                  because it is missing or ends within a line
+     (Checked (Undecided N LINE (NoProgram WHY)) ...),
+     (Checked (Undecided N LINE (NoAnswer QUESTION WHY)) ...),
+     (Checked (Undecided N LINE (NoFile FILE WHY)) ...)
+                                  PROGRAM is no program for this, or a file the
+                                  command needs cannot be read (lib and langdef
+                                  must stand beside cetta)
+     wrong arguments              prints the usage line to stderr, with no
+                                  verdict line
 
 A run that was ended from outside, by a time limit or for want of memory,
 prints no verdict and has an exit status above 100. Only 0 says that the file
@@ -120,11 +174,11 @@ program has no free variables, the definition makes code for its functions, once
 for each of them, and runs it. Every step is an inference, like all others.
 
 A program has no code if it looks at an element of a quotient, or of a family
-with an index, such as a vector of a given length, or if it carries a value
-along an equation about its arguments, as the equality test does that Lean
-derives for a constructor with fields. Such a program is compared like any other
-term, by opening one definition after the other. This takes much longer for each
-step, so a long one can end undecided. It cannot make the verdict wrong.
+with an index, such as a vector of a given length. The equality test that Lean
+derives for a type has one, except if a constructor has two fields of the type
+itself, as in a tree. A program without a code is compared like any other term,
+by opening one definition after the other. This takes much longer for each step,
+so a long one can end undecided. It cannot make the verdict wrong.
 
 What a verdict does not say
 ---------------------------
@@ -162,17 +216,18 @@ processor time as the arena gives it on the clock:
 
                                                right    wrong
   0  admitted                                    258        0
-  1  refused                                       0      201
-  2  undecided, NoProof                            0       27
-  2  undecided, the limit of 9 GB of memory        0        3
-     no answer in that time                        0        3
+  1  refused                                       0      223
+  2  undecided, NoProof                            0        5
+  2  undecided, the limit of 9 GB of memory        0        5
+     no answer in that time                        0        1
 
 Nine of ten files need less than a second and 100 MB. Of the right ones
-perf/magma-list-pair-n21 needs the most memory, 9 GB. If TESTS has the files,
+perf/app-lam needs the most memory, 3.4 GB. If TESTS has the files,
 
-  python3 tools/qualify_proof_checker.py TESTS/good TESTS/bad --seconds 400 \
-    -- ./cetta --no-results --lang petta tools/check_lean_export.metta \
-       runtime/checkers/lean.tcalc
+  ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
+    TESTS/good TESTS/bad --seconds 400 -- \
+    ./cetta --no-results --lang petta tools/check_lean_export.metta \
+    --reader json runtime/checkers/lean.tcalc
 
 makes such a table, with one limit for all files.
 
@@ -205,6 +260,8 @@ None of this concerns a file as leanexport writes it.
                nested in another one if the names of the other one's
                constructors do not begin with its name. A type may be called
                Quot. Lean 4.37 refuses it if it has a constructor Quot.mk.
+  Quotients    Each of the four constants needs its own record. Lean declares
+               all of them at the first one.
   Sizes        Lean refuses a bound variable with an index of 2^32 or more.
 
 What a verdict rests on
@@ -215,6 +272,20 @@ Transform; and on the reader and lib/lean_session.metta, which passes the
 statements on. The reader also gives hints, for instance which of two constants
 is opened first. They claim nothing: a wrong hint can cost an answer, and it
 cannot make a wrong declaration admitted.
+
+MeTTapedia has a theorem about the definition, which Lean has checked:
+checked_of_accepts, in Mettapedia/Logic/TierZero/Adequacy/
+LeanComputationSource/Files.lean. If the definition accepts the declarations of
+a file one after the other, then Lean's logic, as the files before
+LeanComputation.module state it, derives that the file is right. The theorem
+asks that each name is declared once, and that a declaration mentions only names
+that are declared before it. The reader refuses any other file.
+
+The theorem is about the text of the definition. With METTAPEDIA_LEAN_ROOT set
+to the Lean project of MeTTapedia, make test-proof-checker-modules tells whether
+the files here have the same text. Two things are tested and not proved: that
+the machine and the compilation do what the definition says, and that the logic
+which these files state is the one of Lean's own checker.
 
 make test-lean-statements tests the reader, and make test-lean-computed-kernel
 the whole.

@@ -1,0 +1,14 @@
+-- A language that writes a $ itself.
+Module Texts {
+  Theory Prices() {
+    Types { Price; Number; }
+    Terms {
+      Dollars . n:Number |- "$" n : Price;
+      Five . |- "5" : Number;
+      Seven . |- "7" : Number;
+      Sum . a:Price, b:Price |- a "+" b : Price;
+      priorities left Sum;
+    }
+  }
+  theory Prices()
+}

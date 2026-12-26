@@ -1,48 +1,112 @@
-; Reads a record of theorems of HOL Light with their proofs, line by line.
+; Reads a record of theorems of HOL Light with their proofs, line by line. The grammar of a line is
+; langdef/hol_light/HolSyntax.module, which says what its parts mean.
 ;
-;   (hol-record:line LINE)      what the line says, one of the forms below. Terms and proofs are texts for a
-;                               session of the calculus, with the table hol for types and terms and the label
-;                               (l ID) for a theorem. A line that has no such form is found wrong with
-;                               checker:is-wrong
-;   (hol-record:inferences)     the judgments and the inferences that these texts mention, in the order of the
-;                               module langdef/hol_light/HOLLogic.module, since they are called by their places
+;   (hol-record:source-parser)        what reads the lines by the grammar (checker:source-parser)
+;   (hol-record:read PARSER LINE N)   what this line, the line N of its record, says: one of the forms below, or why it
+;                                     has no tree (checker:read)
+;   (hol-record:line LINE)            the same form, found by cutting the line at its signs. This is made for records
+;                                     of some hundred megabytes. A line that has no such form is found wrong with
+;                                     checker:is-wrong
+;   (hol-record:inferences)           the judgments and the inferences that the texts below mention, in the order of
+;                                     the module langdef/hol_light/HOLLogic.module, since they are called by their
+;                                     places
 ;
-; Types and terms are numbered from 1, in one row, and theorems from 1 in another. The fields of a line stand
-; between |, the elements of a list between ; and the parts of an element between , and numbers between spaces.
-; A NAME is the last field and may have a | in it.
+; Terms and proofs are texts for a session of the calculus, with the table hol for types and terms and the label (l ID)
+; for a theorem. A HEAD is what a type or a constant is called in the session.
 ;
-;   a|N|NAME               (TypeVariable N)                 the type variable NAME
-;   b|N|T T..|NAME         (Type N HEAD (T ...))            the type NAME of these types
-;   v|N|T|NAME             (Variable N T)                   a variable of type T
-;   c|N|T|NAME             (Constant N T HEAD)              the constant NAME at type T
-;   t|N|ITEM;ITEM..        (Terms TEXT)                     terms: e,F X  F applied to X    f,T B  an abstraction
-;                                                           over type T    i,K T  the variable of type T that the
-;                                                           abstraction binds which has K others inside of it
-;   y|ARITY|NAME           (NewType ARITY HEAD)             a type
-;   k|T|NAME               (NewConstant T HEAD)             a constant of type T
-;   d|ID|T B|NAME          (Definition ID T B HEAD)         a constant of type T that is defined as B, and the
-;                                                           theorem ID that it equals B
-;   w|ID|TH|TYPE|ABS|REP   (TypeDefinition ID TH HEAD HEAD HEAD)   the type that the theorem TH, P x, defines, with its
-;                                                           two functions, and the theorems ID and ID + 1 about them
-;   x|ID|T..|F             (Axiom ID (T ...) F)             the axiom F for all types T..
-;   p|ID|T..|X T;..|H..|C|SCOPE;..|STEP;..|LAST   (Theorem ID TEXT)   C holds for all types T.. and all variables X
-;                                                           of type T, under the hypotheses H.., and its proof
-;   n|ID|NAME              (Named ID NAME)                  the theorem ID is called NAME
-;   g|ID..                 (Part (ID ...))                  types and terms are numbered anew from here on, and of
-;                                                           the theorems before it only these are used
-;   z|LINES                (End LINES)                      the record ends, and so many lines stand before
+;   (TypeVariable N)                 (Type N HEAD (T ...))       (Variable N T)       (Constant N T HEAD)
+;   (Terms TEXT)                     (NewType ARITY HEAD)        (NewConstant T HEAD)
+;   (Definition ID T VALUE HEAD)     (TypeDefinition ID THEOREM TYPE-HEAD ABS-HEAD REP-HEAD)
+;   (Axiom ID (T ...) FORMULA)       (Theorem ID TEXT)           (Named ID NAME)
+;   (Part (ID ...))                  (End LINES)
 ;
-; What a proof shows is a formula F or an equation T L R between two terms of type T. The logic has a judgment for
-; each of them. The first scope has the types, the variables and the hypotheses of the theorem, if there are any.
-; Each SCOPE is a further one: x,S X T has one variable more than the scope S, and h,S,F one hypothesis more. The
-; scope 0 has nothing. A STEP ends with the number of its scope and with what it shows there, and names earlier
-; steps by their numbers. The steps F and N name the variable of a scope by its place among the type variables and
-; the variables of this part of the record: it is behind those of the outer scopes. LAST is the last step without
-; its scope and what it shows, which is C in the first scope. So nothing is left out of a proof.
+; What a proof shows is a formula or an equation between two terms of a type, and the logic has a judgment for each of
+; them. Every step says in which scope it stands and what it shows there. So nothing is left out of a proof.
 !(import! &self "checker_session.metta")
 
 (= (hol-record:inferences)
    ((theorem equal) (MK_EQ DEST_EQ NONEMPTY REFL TRANS MK_COMB ABS BETA EQ_MP DEDUCT_ANTISYM_RULE)))
+; What a type and a constant are called in the session. The logic has three of them itself.
+(= (hol-record:type-head $name) (case $name (("bool" "Bool") ("fun" "Fun") ($_ (str:concat "type " $name)))))
+(= (hol-record:constant-head $name) (case $name (("=" "Equal") ($_ (str:concat "constant " $name)))))
+
+; ---- By the grammar.
+(= (hol-record:source-parser) (checker:source-parser "hol_light/HolSyntax.module" "Records" "HolRecord"))
+(= (hol-record:read $parser $line $n)
+   (case (checker:read $parser $line $n) (((Tree $tree) (hol-record:said $tree)) ($why $why))))
+(= (hol-record:said $tree)
+   (case $tree
+     (((HolTheorem $id $types $variables $hypotheses $says $scopes $steps $last)
+       (let* (($own (hol-record:own-scope $types $variables $hypotheses))
+              ($more (map-atom $scopes $s (hol-record:entry $s)))
+              ($contexts (cons contexts (append $own $more))) ($at (if (== $own ()) 0 1))
+              ($all (append $steps ((HolInference $last $at $says))))
+              ($proof (map-atom $all $step (hol-record:shown $step)))
+              ($derivation (append (derivation (terms hol) $contexts) $proof))
+              ($text (repr (lemma (l $id) $derivation))))
+         (Theorem $id $text)))
+      ((HolTerms $n $terms)
+       (let* (($entries (map-atom $terms $t (hol-record:entry $t)))
+              ($text (repr (cons terms (cons hol (cons $n $entries))))))
+         (Terms $text)))
+      ((HolTypeVariable $n $_name) (TypeVariable $n))
+      ((HolVariable $n $type $_name) (Variable $n $type))
+      ((HolType $n $types $name) (let $head (hol-record:type-head $name) (Type $n $head $types)))
+      ((HolConstant $n $type $name) (let $head (hol-record:constant-head $name) (Constant $n $type $head)))
+      ((HolNamed $id $name) (Named $id $name))
+      ((HolDefinition $id $type $value $name)
+       (let $head (hol-record:constant-head $name) (Definition $id $type $value $head)))
+      ((HolNewConstant $type $name) (let $head (hol-record:constant-head $name) (NewConstant $type $head)))
+      ((HolNewType $arity $name) (let $head (hol-record:type-head $name) (NewType $arity $head)))
+      ((HolTypeDefinition $id $theorem $type $abs $rep)
+       (let* (($new (hol-record:type-head $type)) ($to (hol-record:constant-head $abs))
+              ($from (hol-record:constant-head $rep)))
+         (TypeDefinition $id $theorem $new $to $from)))
+      ((HolAxiom $id $types $formula) (Axiom $id $types $formula))
+      ((HolPart $theorems) (Part $theorems))
+      ((HolEnd $lines) (End $lines)))))
+; What a scope has that the theorem itself declares, and what the parts of a line are to the calculus.
+(= (hol-record:own-scope $types $variables $hypotheses)
+   (let* (($of-types (map-atom $types $t (binding $t "Sort")))
+          ($of-variables (map-atom $variables $v (hol-record:entry $v)))
+          ($assumed (map-atom $hypotheses $f (hypothesis 0 0 (arguments $f))))
+          ($all (append $of-types (append $of-variables $assumed))))
+     (if (== $all ()) () (let $scope (cons context (cons 0 $all)) ($scope)))))
+(= (hol-record:entry $part)
+   (case $part
+     (((HolBinding $x $type) (binding $x $type))
+      ((HolWithVariable $s $v) (let $binding (hol-record:entry $v) (context $s $binding)))
+      ((HolWithHypothesis $s $f) (context $s (hypothesis 0 0 (arguments $f))))
+      ((HolApplied $f $x) (construct "Comb" $f $x))
+      ((HolAbstraction $type $body) (construct "Abs" (lam $type $body)))
+      ((HolBound $k $type) (bound $k $type))
+      ((HolFormula $f) (arguments $f))
+      ((HolEquation $type $l $r) (arguments $type $l $r)))))
+(= (hol-record:shown (HolInference $rule $s $says))
+   (let $what (hol-record:entry $says)
+     (case $rule
+       (((HolAssume $place) (assumption (sequent 0 $what $s) $place))
+        ($_ (let (cons $judgment $how) (hol-record:how $rule)
+              (cons inference (cons (sequent $judgment $what $s) $how))))))))
+; The judgment that a rule shows, and how: by an inference with its number, or by the line of a theorem.
+(= (hol-record:how $rule)
+   (case $rule
+     (((HolFormulaOf $id $values $steps)
+       (let* (($line (cons line (cons (l $id) $values))) ($parents (cons parents $steps))) (0 $line $parents)))
+      ((HolEquationOf $id $values $steps)
+       (let* (($line (cons line (cons (l $id) $values))) ($parents (cons parents $steps))) (1 $line $parents)))
+      ((HolMkEq $a) (0 0 (parents $a)))
+      ((HolDestEq $a) (1 1 (parents $a)))
+      ((HolNonempty $x $type $a) (0 (instance 2 (0 $type)) (fresh $x 1) (parents $a)))
+      ((HolRefl) (1 3))
+      ((HolTrans $a $b) (1 4 (parents $a $b)))
+      ((HolMkComb $a $b) (1 5 (parents $a $b)))
+      ((HolAbs $x $a) (1 6 (fresh $x 1) (parents $a)))
+      ((HolBeta) (1 7))
+      ((HolEqMp $a $b) (0 8 (parents $a $b)))
+      ((HolDeductAntisym $a $b) (1 9 (parents $a $b))))))
+
+; ---- By the lines.
 ; This text has none of the forms that FORMS stands for. It can be long, and its beginning says what it is.
 (= (hol-record:none-of $forms $text)
    (let $beginning (str:codepoint-slice $text 0 40) (checker:is-wrong (cons $forms ($beginning)))))
@@ -109,30 +173,38 @@
            (let* (($_k (hol-record:number $n)) ($terms (str:join " " (hol-record:each $items hol-record:term)))
                   ($text (str:join "" ("(terms hol " $n " " $terms ")"))))
              (Terms $text)) wrong))
-      ((cons "v" (cons $n (cons $type $_name)))
-       (let* (($k (hol-record:number $n)) ($t (hol-record:number $type))) (Variable $k $t)))
+      ((cons "v" (cons $n (cons $type $name)))
+       (let* (($k (hol-record:number $n)) ($t (hol-record:number $type)) ($_called (hol-record:name $name)))
+         (Variable $k $t)))
       ((cons "b" (cons $n (cons $types $name)))
-       (let* (($k (hol-record:number $n)) ($ts (hol-record:numbers $types)) ($head (hol-record:type-head $name)))
+       (let* (($k (hol-record:number $n)) ($ts (hol-record:numbers $types))
+              ($head (hol-record:type-head (hol-record:name $name))))
          (Type $k $head $ts)))
       ((cons "c" (cons $n (cons $type $name)))
-       (let* (($k (hol-record:number $n)) ($t (hol-record:number $type)) ($head (hol-record:constant-head $name)))
+       (let* (($k (hol-record:number $n)) ($t (hol-record:number $type))
+              ($head (hol-record:constant-head (hol-record:name $name))))
          (Constant $k $t $head)))
-      ((cons "a" (cons $n $_name)) (let $k (hol-record:number $n) (TypeVariable $k)))
+      ((cons "a" (cons $n $name))
+       (let* (($k (hol-record:number $n)) ($_called (hol-record:name $name))) (TypeVariable $k)))
       ((cons "n" (cons $id $name))
-       (let* (($k (hol-record:number $id)) ($called (str:join "|" $name))) (Named $k $called)))
+       (let* (($k (hol-record:number $id)) ($called (hol-record:name $name))) (Named $k $called)))
       ((cons "d" (cons $id (cons $value $name)))
        (case (hol-record:numbers $value)
          ((($t $body)
-           (let* (($k (hol-record:number $id)) ($head (hol-record:constant-head $name)))
+           (let* (($k (hol-record:number $id)) ($head (hol-record:constant-head (hol-record:name $name))))
              (Definition $k $t $body $head)))
           ($_ (hol-record:none-of NoLine $line)))))
       ((cons "k" (cons $type $name))
-       (let* (($t (hol-record:number $type)) ($head (hol-record:constant-head $name))) (NewConstant $t $head)))
+       (let* (($t (hol-record:number $type)) ($head (hol-record:constant-head (hol-record:name $name))))
+         (NewConstant $t $head)))
       ((cons "y" (cons $arity $name))
-       (let* (($n (hol-record:number $arity)) ($head (hol-record:type-head $name))) (NewType $n $head)))
+       (let* (($n (hol-record:number $arity)) ($head (hol-record:type-head (hol-record:name $name))))
+         (NewType $n $head)))
       (("w" $id $theorem $type $abs $rep)
-       (let* (($k (hol-record:number $id)) ($th (hol-record:number $theorem)) ($new (hol-record:type-head ($type)))
-              ($to (hol-record:constant-head ($abs))) ($from (hol-record:constant-head ($rep))))
+       (let* (($k (hol-record:number $id)) ($th (hol-record:number $theorem))
+              ($new (hol-record:type-head (hol-record:name ($type))))
+              ($to (hol-record:constant-head (hol-record:name ($abs))))
+              ($from (hol-record:constant-head (hol-record:name ($rep)))))
          (TypeDefinition $k $th $new $to $from)))
       (("x" $id $types $formula)
        (let* (($k (hol-record:number $id)) ($ts (hol-record:numbers $types)) ($f (hol-record:number $formula)))
@@ -167,8 +239,18 @@
        (hol-record:none-of NoNumber $text)))
 (= (hol-record:numbers $list)
    (if (== $list "") () (map-atom (str:split " " $list) $n (hol-record:number $n))))
-; What a type and a constant are called in the session. The logic has three of them itself.
-(= (hol-record:type-head $name)
-   (let $all (str:join "|" $name) (case $all (("bool" "Bool") ("fun" "Fun") ($_ (str:concat "type " $all))))))
-(= (hol-record:constant-head $name)
-   (let $all (str:join "|" $name) (case $all (("=" "Equal") ($_ (str:concat "constant " $all))))))
+; A name is a string, and a | in it has cut it. In a string a backslash stands before n, t, r, f, a quotation mark or
+; another one, and there is no other quotation mark.
+(= (hol-record:name $pieces)
+   (let* (($written (str:join "|" $pieces)) ($end (- (str:byte-length $written) 1)))
+     (if (and (< 0 $end) (and (str:starts-with $written "\"") (str:ends-with $written "\"")))
+         (let* (($inside (str:byte-slice $written 1 $end)) ($signs (< -1 (str:find-index "\\" $inside)))
+                ($plain (if $signs (hol-record:without $inside ("\\\\" "\\\"" "\\n" "\\t" "\\r" "\\f")) $inside)))
+           (if (and (< (str:find-index "\\" $plain) 0) (< (str:find-index "\"" $plain) 0))
+               (if $signs (checker:string-value $written) $inside)
+               (hol-record:none-of NoName $written)))
+         (hol-record:none-of NoName $written))))
+(= (hol-record:without $text $parts)
+   (case $parts
+     ((() $text)
+      ((cons $part $more) (let $less (str:join "" (str:split $part $text)) (hol-record:without $less $more))))))

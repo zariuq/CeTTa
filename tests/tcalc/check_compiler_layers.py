@@ -42,9 +42,11 @@ READ = (
      '(LCons (spine "p" implicit (LCons 0 (LCons 0 LNil)) 0) '
      '(LCons (spine "x" implicit (LCons 0 (LCons 1 LNil)) 3) '
      '(LCons (spine "y" implicit (LCons 1 LNil) 2) LNil)))'),
-    ('(gslt:reply-sites (LCons (query "r" (LCons (fvar "x") (LCons (lambda (some "a") (fvar "q")) LNil))) LNil))',
-     '(LCons (site "x" support (LCons 0 LNil) LNil) '
-     '(LCons (site "q" support (LCons 1 (LCons 0 LNil)) (LCons (some "a") LNil)) LNil))'),
+    # A call opens the variables of its fields. Each keeps the binders of its own field.
+    ('(place:arguments 0 LNil 0 (LCons (fvar "x") (LCons (lambda (some "a") (fvar "q")) LNil)))',
+     '(LCons (place:at "x" LNil answer) '
+     '(LCons (place:at "q" (LCons (place:slot (some "a") (place:origin (place:argument 0 1) (LCons 0 LNil) 0)) LNil) '
+     'answer) LNil))'),
     ('(gslt:edit-pattern EraseHints 0 (sort-pi "n" T (mlambda "bad" LNil (fvar "x"))))',
      '(gslt:bad "invalid-mlambda-arity" "mlambda arity must be a non-negative integer")'),
     ('(gslt:edit-pattern (InstantiateFormals (LCons "x" LNil) (LCons (bvar 0) LNil)) 0 '
@@ -136,7 +138,7 @@ TRANSPORT = (
      '((Pair (judgment 1) (LinkPorts (LCons (judgment 4) LNil) LNil LNil 2 (LCons (judgment 4) LNil))))'),
     ('(collapse (gslt:visit-index none 3))', '(2)'),
     ('(collapse (tcalc:rule-classes "(step one)"))', '((RuleClasses ()))'),
-    ('(gslt:closed-data ((a) (empty) ()))', 'True'),
+    ('(gslt:closed-data ((a) (b) ()))', 'True'),
     ('(gslt:closed-data ((a) ($x (b))))', 'False'),
     ('(gslt:tagged tuple (LCons (a 1) (LCons (a 1) LNil)))', '(tuple (a 1) (a 1))'),
     ('(gslt:tagged arguments (LCons function (LCons (s 0) LNil)))', '(arguments function (s 0))'),
@@ -321,6 +323,33 @@ def variables(term):
     return set().union(*map(variables, term))
 
 
+def left_bound(term):
+    """The names that a value leaves bound once it is computed.
+
+    An equation has one set of variables, so what a branch or a let inside the
+    value binds keeps its value afterwards. A branch that answers its own
+    variable leaves it equal to the answer, so testing it again is harmless.
+    What the body of a fold or a map binds stays inside.
+    """
+    match term:
+        case ["quote" | "collapse" | "map-atom" | "filter-atom" | "foldl-atom", *_]:
+            return set()
+        case ["case", value, [*branches]]:
+            names = left_bound(value)
+            for branch in branches:
+                if isinstance(branch, list) and len(branch) == 2 and branch[0] != branch[1]:
+                    names |= variables(branch[0]) | left_bound(branch[1])
+            return names
+        case ["let", pattern, value, body]:
+            return variables(pattern) | left_bound(value) | left_bound(body)
+        case ["let*", [*steps], body]:
+            return left_bound(body).union(*(variables(step[0]) | left_bound(step[1])
+                                            for step in steps if isinstance(step, list) and len(step) == 2))
+        case [*fields]:
+            return set().union(*map(left_bound, fields))
+    return set()
+
+
 def closed_branches(term, bound):
     """The case branches made of one variable that already has a value.
 
@@ -330,6 +359,7 @@ def closed_branches(term, bound):
     match term:
         case ["case", value, [*branches]]:
             yield from closed_branches(value, bound)
+            bound = bound | left_bound(value)
             for branch in branches:
                 if isinstance(branch, list) and len(branch) == 2:
                     if isinstance(branch[0], str) and branch[0] in bound:
@@ -337,12 +367,12 @@ def closed_branches(term, bound):
                     yield from closed_branches(branch[1], bound | variables(branch[0]))
         case ["let", pattern, value, body]:
             yield from closed_branches(value, bound)
-            yield from closed_branches(body, bound | variables(pattern))
+            yield from closed_branches(body, bound | variables(pattern) | left_bound(value))
         case ["let*", [*steps], body]:
             for step in steps:
                 if isinstance(step, list) and len(step) == 2:
                     yield from closed_branches(step[1], bound)
-                    bound = bound | variables(step[0])
+                    bound = bound | variables(step[0]) | left_bound(step[1])
             yield from closed_branches(body, bound)
         case [*fields]:
             for field in fields:

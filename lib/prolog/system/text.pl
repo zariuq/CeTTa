@@ -86,7 +86,7 @@ decoded(bytes(End), B, Bs, B, Bs) :- ( B < End -> true ; representation_error(en
 % A byte that does not begin a sequence stands for itself.
 decoded(utf8, B, Bs, C, Rest) :-
     ( lead(B, N, C0, Least), continued(N, Bs, C0, C1, More), C1 >= Least, C1 =< 0x10ffff ->
-      C = C1, Rest = More
+      ( C1 >= 0xd800, C1 =< 0xdfff -> C = 0xfffd ; C = C1 ), Rest = More
     ; C = B, Rest = Bs ).
 decoded(pairs(Order), B, Bs, C, Rest) :-
     ( pair(Order, [B|Bs], U, Cs) -> true ; syntax_error(incomplete_multibyte_sequence) ),

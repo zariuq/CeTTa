@@ -11,6 +11,9 @@ typedef struct CettaLibraryContext CettaLibraryContext;
 /* Cooperatively poll the active execution's interruption at a blocking
  * native boundary. A true result must release owned host work and unwind. */
 bool eval_native_interrupted(void);
+/* No part of the value is a call where it is asked: evaluating it in `space`,
+ * or any part of it, runs nothing. Variables are not looked into. */
+bool eval_value_is_inert(Space *space, const Atom *value);
 typedef struct CettaEvalCancellationPair {
     _Atomic bool *owner;
     _Atomic bool *query;
@@ -438,6 +441,18 @@ void eval_named_mutex_release(void *);
  * owner epoch distinguishes payload-local scratch from shared resources. */
 bool eval_set_payload_transactional(bool v);
 bool eval_payload_transactional(void);
+/* A payload's named states: those it writes stay in REGISTRY, its own, and
+ * any other it reads as the program around it does, whose registry is
+ * OUTSIDE. */
+typedef struct EvalPayloadStates {
+    Registry *registry;
+    Registry *outside;
+    Registry *worker;
+    struct EvalPayloadStates *outer;
+} EvalPayloadStates;
+void eval_payload_states_enter(EvalPayloadStates *states, Registry *registry,
+                               Registry *outside);
+void eval_payload_states_leave(EvalPayloadStates *states);
 uint64_t eval_set_payload_owner_epoch(uint64_t epoch);
 uint64_t eval_payload_owner_epoch(void);
 uint64_t eval_next_payload_owner_epoch(void);
@@ -494,20 +509,42 @@ Space *eval_space_snapshot_clone(Space *src, Arena *a);
    module's own `&self` and the tokens its code has bound so far.  `atom`
    itself when nothing is bound. */
 Atom *eval_capture_registry_tokens(Registry *registry, Arena *a, Atom *atom);
-/* Put the HE whole-word tokens, including &-names, into a newly read form.
- * Inserted values are not traversed or interpreted as further source text.
- * Returns `atom` itself when nothing in it is bound. */
-Atom *eval_read_registry_words(Registry *registry, Arena *a, Atom *atom)
+/* How the texts in named languages are read, (NAME# "TEXT" $x ...) in the
+ * data raw_source_region.h describes.  The value REGISTRY binds NAME to is
+ * the language, and (lang:read-region LANGUAGE TEXT DEPTH), evaluated in
+ * SPACE (NULL: the space of the running evaluation), says what TEXT is, for
+ * a fence of DEPTH #.  (LangTermV1 TERM) is the term that takes the text's
+ * place, with the program's $x where TERM has (LangHoleV1 "x").
+ * (LangTextRefusedV1 MESSAGE) is a mistake in the program's text: the form
+ * is not read, and REFUSED holds the name with its fence, the text and the
+ * message.  After any other answer, and for a name bound to nothing, the
+ * form keeps its data. */
+typedef struct {
+    Registry *registry;
+    Space *space;
+    Arena *persistent;
+    Atom *refused;
+} CettaRegionReader;
+/* The words "error: NAME#: MESSAGE" of a refused text. */
+void eval_print_refused_region(FILE *out, const CettaRegionReader *regions);
+/* Put the HE whole-word tokens, including &-names, into a newly read form,
+ * and read its texts in named languages; a NULL registry has no words, NULL
+ * regions leave the texts.  What is put in is not traversed or interpreted
+ * as further source text.  Returns `atom` itself when nothing in it changes,
+ * NULL when a text is refused. */
+Atom *eval_read_registry_words(Registry *registry, CettaRegionReader *regions,
+                               Arena *a, Atom *atom)
     __attribute__((weak));
 /* Copy a top-level HE form into its evaluation arena while reading its names.
  * Inserted values are copied without applying the reader to their contents. */
-Atom *eval_copy_read_registry_form(Registry *registry, TermUniverse *universe,
-                                    Arena *a, AtomId form);
+Atom *eval_copy_read_registry_form(Registry *registry, CettaRegionReader *regions,
+                                    TermUniverse *universe, Arena *a, AtomId form);
 /* The same for a stored form: the id of the form as read, which is `form`
  * itself when nothing in it is bound, without decoding unchanged forms.
  * Changed forms use the existing value ownership/admission path through
  * `storage`. Admission failure returns NONE. */
-AtomId eval_read_registry_words_id(Registry *registry, TermUniverse *universe,
+AtomId eval_read_registry_words_id(Registry *registry, CettaRegionReader *regions,
+                                   TermUniverse *universe,
                                    Arena *scratch, Arena *storage, AtomId form);
 
 /* Visit each distinct free variable of an executable expression in lexical

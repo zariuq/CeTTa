@@ -8,8 +8,12 @@
 /* current_table(:Goal, -Table): the goals of the complete tables. Table is a name for one of them. */
 current_table(Spec, '$table'(Place)) :-
     strip_module(Spec, Module, Goal),
-    ( var(Goal) -> true ; callable(Goal), functor(Goal, Name, Arity) ),
-    '$tables'(Name, Arity, Tables), member(Place-(Module:Goal), Tables).
+    (   var(Goal)
+    ->  '$tables'(_, _, Tables), member(Place-(Module:Goal), Tables)
+    ;   Goal = M:Plain, var(M)
+    ->  '$tables'(_, _, Tables), member(Place-(M:Plain), Tables)
+    ;   callable(Goal), '$table_variant'(Module, Goal, Place)
+    ).
 
 /* All tables whose goal unifies with this one, also those of more general goals. */
 abolish_table_subgoals(Spec) :-

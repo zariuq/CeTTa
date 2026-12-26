@@ -91,4 +91,17 @@ law((case(none, T), frozen(T, G), copy_term_nat(T-G, R)), R, [f(_, a)-true]).
 law((case(Name, T), copy_term(T, A, As), copy_term(T, _, _), frozen(T, _), copy_term(T, B, Bs), \+ A-As =@= B-Bs), Name, []).
 law((freeze(X, a), copy_term([X], Y, G), frozen(Y, F)), Y-G-F, [[Z]-[freeze(Z, user:a)]-true]).
 
+% A selective copy renames the requested variables once. Acyclic parts
+% disjoint from them remain shared, including parts with other attributes.
+law(( T = box(A), copy_term([X], pair(X,T), [Y], pair(Y,U)),
+      X \== Y, same_term(T,U), U = box(B), A == B ), ok, [ok]).
+law(( T = box(X), copy_term([X], pair(T,T), [Y], pair(U,V)),
+      X \== Y, \+ same_term(T,U), same_term(U,V), U = box(Y) ), ok, [ok]).
+law(( T = box(A), freeze(A,unreached), freeze(X,unreached),
+      copy_term([X], pair(X,T), [Y], pair(Y,U)), X \== Y, attvar(Y), same_term(T,U),
+      copy_term_nat([X], pair(X,T), [Z], pair(Z,W)), X \== Z, \+ attvar(Z),
+      same_term(T,W), attvar(A) ), ok, [ok]).
+law(( T = node(T,X,A), copy_term([X], T, [Y], U),
+      U = node(U,Y,B), X \== Y, A == B ), ok, [ok]).
+
 :- initialization(( check_laws(attribute_goals), halt )).

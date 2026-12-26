@@ -161,7 +161,7 @@ def main():
          ".final = true || state == CETTA_CALLBACK_RAISED || callback->descriptor.kind == CETTA_CALLBACK_SINGLE",
          "cetta_embed_atom_get_integer(atom, &result) == CETTA_OK"),
         ("callback-control", "src/petta_program.c",
-         "!cetta_foreign_provider_callable(head_atom);", "true;",
+         "cetta_foreign_provider_callable(head_atom);", "false;",
          "caught_count == 1u"),
         ("callback-data", "src/petta_search_machine.c",
          "? PETTA_GOAL_SOLVE : PETTA_GOAL_NATIVE_RETURN,\n            .barrier = barrier, .first = packet.term, .second = target,\n            .third = packet.delayed,",

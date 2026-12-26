@@ -29,33 +29,63 @@
          (heads:key $name (gslt:tuple-list $args)))
        none))
 
+; The outer constructor of a side of a rule or equation. A parameter,
+; alone or applied as in ?p[x], can become any term.
+(= (heads:fixed $term)
+   (case $term
+     (((apply $f $xs) (if (== (get-type $f) String) (heads:key $f $xs) none))
+      ($other none))))
+
+; A rule fires at every term with its constructor if its left side
+; asks for nothing else and each further parameter has a value: what
+; the left side binds at the same type, or a declared constant.
+(= (heads:always $terms $ctx $xs $rhs)
+   (let $left (gslt:names-list $xs)
+     (and (heads:linear $xs LNil)
+          (and (gslt:all-member (gslt:names $rhs) (gslt:append $left (gslt:context-names $ctx)))
+               (heads:valued $terms $ctx $left $ctx)))))
+(= (heads:valued $terms $ctx $left LNil) True)
+(= (heads:valued $terms $ctx $left (LCons ($name $type) $rest))
+   (and (or (gslt:member $name $left)
+            (or (heads:bound-at $type $ctx $left) (gslt:constant-sort $type $terms)))
+        (heads:valued $terms $ctx $left $rest)))
+(= (heads:bound-at $type $ctx LNil) False)
+(= (heads:bound-at $type $ctx (LCons $name $rest))
+   (or (== (gslt:lookup-type $ctx $name) (some $type)) (heads:bound-at $type $ctx $rest)))
+
 ; The two lists are an upper and a lower bound on possible moves.
 ; A more specific rule is harmless when its result is already covered.
+; The bound from below knows the constructors: its mode is (exact TERMS).
 (= (heads:limits $mode LNil $key $may $must)
    (if (or (== $mode upper) (gslt:all-member $may $must)) (Ok (gslt:dedup $may)) none))
 (= (heads:limits $mode (LCons (rewrite $name $ctx $ps $lhs $rhs $binding) $rest) $key $may $must)
-   (case $lhs
-     (((apply $f $xs)
-       (if (gslt:same $key (heads:key $f $xs))
-           (case (Pair $binding $rhs)
-             (((Pair none (apply $g $ys))
-               (let $next (heads:key $g $ys)
-                 (heads:limits $mode $rest $key (LCons $next $may)
-                   (if (and (== $ps LNil) (heads:linear $xs LNil)) (LCons $next $must) $must))))
+   (case (heads:fixed $lhs)
+     ((none none)
+      ($from
+       (if (gslt:same $key $from)
+           (case (Pair $binding (heads:fixed $rhs))
+             (((Pair none (head $g $n))
+               (let (apply $f $xs) $lhs
+                 (heads:limits $mode $rest $key (LCons (head $g $n) $may)
+                   (case $mode
+                     (((exact $terms)
+                       (if (and (== $ps LNil) (heads:always $terms $ctx $xs $rhs)) (LCons (head $g $n) $must) $must))
+                      ($_ $must))))))
               ($other none)))
-           (heads:limits $mode $rest $key $may $must)))
-      ($other none))))
+           (heads:limits $mode $rest $key $may $must))))))
 
 ; For exclusion it suffices to keep both ends of each possible
 ; equation on the same side. For comparison every key must be stable.
 (= (heads:aliases LNil $key $out) (Ok (gslt:dedup $out)))
 (= (heads:aliases (LCons $equation $rest) $key $out)
-   (case $equation
-     (((equation $name $ctx $ps (apply $f $xs) (apply $g $ys) none)
-       (let* (($a (heads:key $f $xs)) ($b (heads:key $g $ys)))
-         (heads:aliases $rest $key
-           (if (gslt:same $a $key) (LCons $b $out) (if (gslt:same $b $key) (LCons $a $out) $out)))))
+   (case (heads:sides $equation)
+     (((pair $a $b)
+       (heads:aliases $rest $key
+         (if (gslt:same $a $key) (LCons $b $out) (if (gslt:same $b $key) (LCons $a $out) $out))))
       ($other none))))
+(= (heads:sides (equation $name $ctx $ps $left $right $binding))
+   (let* (($a (heads:fixed $left)) ($b (heads:fixed $right)))
+     (if (and (== $binding none) (and (not (== $a none)) (not (== $b none)))) (pair $a $b) none)))
 
 (= (heads:neighbors $mode $rules $equations $key)
    (case (heads:limits $mode $rules $key LNil LNil)
@@ -75,9 +105,9 @@
 (= (heads:visible $keys $a) (if (gslt:member $a $keys) (some $a) none))
 (= (heads:invariant LNil $keys) True)
 (= (heads:invariant (LCons $equation $rest) $keys)
-   (case $equation
-     (((equation $name $ctx $ps (apply $f $xs) (apply $g $ys) none)
-       (and (gslt:same (heads:visible $keys (heads:key $f $xs)) (heads:visible $keys (heads:key $g $ys)))
+   (case (heads:sides $equation)
+     (((pair $a $b)
+       (and (gslt:same (heads:visible $keys $a) (heads:visible $keys $b))
             (heads:invariant $rest $keys)))
       ($other False))))
 
@@ -93,8 +123,8 @@
 ; set of successors, whatever the dependencies between its fields.
 (= (heads:project $lang $keys)
    (case $lang
-     (((language $_ $_2 $_3 LNil LNil) (heads:closure exact LNil LNil $keys LNil LNil))
-      ($other (heads:analyze exact $lang $keys)))))
+     (((language $_ $_2 $terms LNil LNil) (heads:closure (exact $terms) LNil LNil $keys LNil LNil))
+      ((language $_3 $_4 $constructors $_5 $_6) (heads:analyze (exact $constructors) $lang $keys)))))
 
 ; A local invariant excludes a path even if some of the premises of
 ; the possible moves are undecided. The check never adds a move.

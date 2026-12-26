@@ -42,3 +42,18 @@ Expression
 $V0
 4
 true
+3
+3
+3
+true
+true
+true
+0
+0
+0
+0
+((foo 1 (g 2)))
+0
+()
+(3)
+1

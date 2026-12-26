@@ -1,0 +1,6 @@
+(fact-of-failing-import 1)
+!(let $x (collapse (hyperpose ((add-atom &self (written-by-failing-branch 1))
+                               (add-atom &self (written-by-failing-branch 2)))))
+   done)
+!(wait 1500)
+!(+ a 1)

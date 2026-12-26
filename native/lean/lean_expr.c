@@ -50,8 +50,13 @@ const LeanVersion *lean_version(const char *format) {
     return lean_export_version(format, NULL);
 }
 
+/* A term that found no room is not a wrong one. Once memory is short, nothing is refused as wrong any more. */
 bool lean_fail(LeanKernel *k, LeanVerdict status, const char *reason) {
     if (k->status == LEAN_ACCEPT) {
+        if (status == LEAN_REFUSE && tc_memory_short()) {
+            status = LEAN_RESOURCE;
+            reason = "memory";
+        }
         k->status = status;
         k->reason = reason;
     }
@@ -131,6 +136,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, TcTerms *term
         .remaining = opts->max_steps, .attempt = LEAN_ATTEMPT,
         .stack_anchor = stack.anchor, .stack_budget = stack.budget_bytes};
     k->version = lean_version("3.1.0");
+    tc_memory_reserve();
     k->borrowed_terms = terms != NULL;
     k->terms = terms ? terms : tc_terms_new();
     if (!k->terms || !(k->binder = tc_binder_new(k->terms)))

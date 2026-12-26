@@ -63,6 +63,20 @@ bool asp_hall_excluded(const AspHall *h, uint32_t item);
  * next call. */
 bool asp_hall_feasible(AspHall *h, AspHallWhy *why);
 
+/* Filter all choices together. On success supported[i] is true exactly
+ * when item i can represent its group in some feasible selection.
+ * Excluded items and items outside groups are never representatives.
+ * A reserved clique is occupied in every such selection. Either output
+ * (nitems and ncliques bytes respectively) may be NULL. On failure WHY
+ * has the same meaning and lifetime as for asp_hall_feasible. */
+bool asp_hall_supports(AspHall *h, uint8_t *supported, uint8_t *reserved, AspHallWhy *why);
+
+/* In a feasible instance, is CLIQUE occupied in every selection?
+ * On success WHY names a tight set of bound groups and their pool of
+ * the same size, including CLIQUE. For an unsupported edge to CLIQUE
+ * its group is outside this set. Storage is owned by h until next use. */
+bool asp_hall_reservation(AspHall *h, uint32_t clique, AspHallWhy *why);
+
 /* The clique a group holds in the matching, or ASP_HALL_NONE.  After
  * asp_hall_feasible answers true, every bound group holds one, and no two
  * the same: a system of distinct representatives. */

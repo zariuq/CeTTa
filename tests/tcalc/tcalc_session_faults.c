@@ -4,7 +4,8 @@
  * now with memory, it is answered as in a session that never lacked any, and so are all others: what a session makes
  * ready when it is needed is never left half made. Where the terms of the session have no room any more, every further
  * operation says so, and where a step needs more than the reserve, the process ends with the message. The session drops
- * the terms that it does not need any more before each operation. */
+ * the terms that it does not need any more before each operation, and while a question is open: all of them, or it has a
+ * little room for them. In the last example it keeps them, and with them what it has found for its questions. */
 #include "tcalc_cli.h"
 #include "tcalc_memory.h"
 #include "refused_requests.h"
@@ -43,10 +44,15 @@ static const char LINES[] =
     " (sequent 1 (arguments @0) (arguments (\"a\")) (context (binding @0 (\"P\")) (given (next @0 (\"a\"))))) 2)"
     " (inference (sequent 1 (arguments (\"s\" @0)) (arguments (\"s\" (\"a\")))"
     " (context (binding @0 (\"P\")) (given (next @0 (\"a\"))))) 3 (parents 1))))\n"
+    "(mode calls (in 0) (out) (sorts \"P\"))\n"   /* the equation goes to the queue, so each premise is asked by a call of its own */
+    "(infer 5-calls (($x (\"P\")) ($y (\"P\")) ($z (\"P\"))) (= $y $z) (= $y $x) (= $z $x) (calls $y) --- (calls $x))\n"
+    "(infer 6-calls --- (calls (\"a\")))\n"
+    "(infer 7-calls (($x (\"P\")) ($y (\"P\"))) (next (\"s\" (\"s\" $x)) $y) (calls $x) --- (calls (\"s\" $x)))\n"
     "(admit say (read (say $x)) (next $x $y) (ok (\"q\" $y)) --- (said $x $y))\n";
 static const char *const ON_LINES[] = {
     "(ask first (next (\"a\")))",
     "(release first 1)",
+    "(refusals why (ok (\"all\" (x. (\"q\" x)))))",
     "(given every-p (sequent (context (binding @0 (\"P\"))) (ok (\"p\" @0))))",
     "(lemma every-q (derivation (inference (sequent 0 (arguments (\"p\" @0)) (context (binding @0 (\"P\")))) (line every-p @0)) (inference (sequent 0 (arguments (\"q\" @0)) (context (binding @0 (\"P\")))) 0 (parents 1))))",
     "(terms t 1 (construct \"P\") (construct \"a\") (construct \"s\" 2) (construct \"q\" 3) (name 5 1) (construct \"q\" 5) (lam 1 (construct \"q\" (bound 0 1))) (abstract 2 4) (at 8 3))",
@@ -79,6 +85,8 @@ static const char *const ON_LINES[] = {
     "(terms u 1 (construct \"b\") (construct \"s\" 1))",
     "(release u 1 2)",
     "(ask u (next (\"s\" (\"s\" (\"a\")))))",
+    "(ask u (calls (\"s\" (\"s\" (\"s\" (\"s\" (\"a\")))))))",
+    "(refusals why (calls (\"s\" (\"s\" (\"s\" (\"s\" (\"b\")))))))",
 };
 
 /* What questions make ready: numbers in digits, a judgment that is computed, collections, absences, several inferences for
@@ -138,9 +146,69 @@ static const char *const ON_NUMBERS[] = {
     "(ask n (sum " THREE " " SIX "))",
 };
 
-typedef struct { const char *program, *const *operations; size_t count; } Example;
-static const Example EXAMPLES[] = {{LINES, ON_LINES, sizeof ON_LINES / sizeof *ON_LINES},
-                                   {NUMBERS, ON_NUMBERS, sizeof ON_NUMBERS / sizeof *ON_NUMBERS}};
+/* Questions that are asked again when a line, an atom or a constructor has come for them. */
+static const char QUESTIONS[] =
+    "(budget 100000) (step one)\n"
+    "(result-sort \"P\" \"Sort\") (result-sort \"a\" \"P\") (result-sort \"b\" \"P\")\n"
+    "(telescope \"s\" (Pi (\"P\") (x. (result (\"P\")))))\n"
+    "(mode next (in 0) (out 1) (sorts \"P\" \"P\")) (family next next)\n"
+    "(mode far (in 0) (out) (sorts \"P\"))\n"
+    "(mode held (in 0) (out 1) (sorts \"P\" \"P\"))\n"
+    "(infer 0-next --- (next (\"a\") (\"b\")))\n"
+    "(infer 1-next (($x (\"P\")) ($y (\"P\"))) (next $x $y) --- (next (\"s\" $x) (\"s\" $y)))\n"
+    "(infer 2-far (($x (\"P\")) ($y (\"P\")) ($z (\"P\"))) (next $x $y) (next $y $z) --- (far $x))\n"
+    "(infer 3-held (($x (\"P\")) ($y (\"P\"))) (read (pair $x $y)) --- (held $x $y))\n"
+    "(admit put (read (put $x)) (next $x $y) --- (pair $x $y))\n"
+    "(pair (\"b\") (\"c\"))\n";
+static const char *const ON_QUESTIONS[] = {
+    "(ask t (far (\"s\" (\"a\"))))",
+    "(ask t (sequent (context (binding @0 (\"P\")) (given (next @0 (\"b\")))) (far (\"s\" (\"s\" @0)))))",
+    "(given b-next (next (\"b\") (\"a\")))",
+    "(ask t (far (\"s\" (\"a\"))))",
+    "(ask t (sequent (context (binding @0 (\"P\")) (given (next @0 (\"b\")))) (far (\"s\" (\"s\" @0)))))",
+    "(ask t (held (\"s\" (\"b\"))))",
+    "(ask-command t (put (\"s\" (\"b\"))))",
+    "(ask t (held (\"s\" (\"b\"))))",
+    "(ask t (held (\"b\")))",
+    "(extend (telescope \"c\" (result (\"P\"))) ())",
+    "(ask t (held (\"b\")))",
+};
+
+/* A question that is answered in the plain order, after several tries with more and more units, and questions that a circle
+ * holds together. */
+static const char ORDERS[] =
+    "(budget 100000) (step one) (native-binder lam)\n"
+    "(mode up (in $x) (first)) (mode down (in $x) (first))\n"
+    "(infer up (up (\"s\" $x)) --- (up $x))\n"
+    "(infer down (down $x) --- (down (\"s\" $x)))\n"
+    "(infer down-end --- (down (\"z\")))\n"
+    "(mode spread (in $x) (first (spread-up 1)))\n"
+    "(infer spread-up (up (\"a\" $x)) --- (spread $x))\n"
+    "(infer spread-on (spread (\"t\" $x)) --- (spread $x))\n"
+    "(mode goal (in $x) (first (goal-down 1)))\n"
+    "(infer goal-down (down $x) --- (goal $x))\n"
+    "(infer goal-spread (spread $x) --- (goal $x))\n"
+    "(mode first (in $x)) (mode second (in $x)) (mode third (in $x))\n"
+    "(infer first-by-second (second $x) --- (first $x))\n"
+    "(infer first-by-third (third $x) --- (first $x))\n"
+    "(infer first-yes --- (first (\"yes\")))\n"
+    "(infer second-by-first (first $x) --- (second $x))\n"
+    "(infer third-by-second (second $x) --- (third $x))\n";
+#define SIX_MORE(end) "(\"s\" (\"s\" (\"s\" (\"s\" (\"s\" (\"s\" " end "))))))"
+static const char *const ON_ORDERS[] = {
+    "(ask t (goal " SIX_MORE(SIX_MORE("(\"z\")")) "))",
+    "(ask t (third (\"yes\")))",
+    "(ask t (goal " SIX_MORE(SIX_MORE(SIX_MORE("(\"z\")"))) "))",
+    "(ask t (first (\"no\")))",
+    "(ask t (second (\"no\")))",
+};
+
+/* With the second room of the first two a question remembers a sample of what it drops. */
+typedef struct { const char *program, *const *operations; size_t count; const char *rooms[2]; } Example;
+static const Example EXAMPLES[] = {{LINES, ON_LINES, sizeof ON_LINES / sizeof *ON_LINES, {"0", "200"}},
+                                   {NUMBERS, ON_NUMBERS, sizeof ON_NUMBERS / sizeof *ON_NUMBERS, {"0", "200"}},
+                                   {ORDERS, ON_ORDERS, sizeof ON_ORDERS / sizeof *ON_ORDERS, {"0", "200"}},
+                                   {QUESTIONS, ON_QUESTIONS, sizeof ON_QUESTIONS / sizeof *ON_QUESTIONS, {"100000000", "20000"}}};
 static const Example *example;
 enum { MOST = 64, FEW = 5, NOTHING_LEFT = 3 };
 
@@ -283,8 +351,13 @@ static void show(const Run *got, const Run *right, const char *how) {
             printf("  %zu: %s     not %s", i, got->answer[i], right->answer[i]);
 }
 
-static bool refuse_each(size_t refused) {
-    size_t count[OUTCOMES] = {0}, requested = without(0)->requests;
+/* In a session with a room of so many bytes. */
+static bool refuse_each(const char *room, size_t refused) {
+    setenv("CETTA_TCALC_SESSION_ROOM", room, 1);
+    Run whole = run(0, SIZE_MAX, 1, false);
+    size_t count[OUTCOMES] = {0}, requested = whole.requests;
+    assert(requested && outcome(&whole, false) == ANSWERED);
+    free(whole.text);
     for (size_t first = 1; first <= requested; ++first) {
         char how[128];
         snprintf(how, sizeof how, "%zu requests refused from request %zu of %zu on", refused, first, requested);
@@ -306,20 +379,17 @@ static bool refuse_each(size_t refused) {
         ++count[came];
         free(got.text);
     }
-    printf("%s: a session of %zu operations with %zu of its %zu requests for memory refused: %zu times all is answered, "
+    printf("%s: a session of %zu operations and a room of %s bytes with %zu of its %zu requests for memory refused: %zu times all is answered, "
            "%zu times some operations say it and are answered when they are asked again, %zu times the session ends, "
-           "%zu times the process, %zu wrong\n", count[WRONG] ? "FAIL" : "PASS", example->count, refused, requested,
+           "%zu times the process, %zu wrong\n", count[WRONG] ? "FAIL" : "PASS", example->count, room, refused, requested,
            count[ANSWERED], count[GOES_ON], count[SESSION_ENDS], count[PROCESS_ENDS], count[WRONG]);
     return !count[WRONG];
 }
 
 int main(void) {
     bool right = true;
-    setenv("CETTA_TCALC_SESSION_ROOM", "0", 1);
-    for (example = EXAMPLES; example < EXAMPLES + sizeof EXAMPLES / sizeof *EXAMPLES; ++example) {
-        assert(without(0)->requests);
-        right &= refuse_each(1);
-        right &= refuse_each(FEW);
-    }
+    for (example = EXAMPLES; example < EXAMPLES + sizeof EXAMPLES / sizeof *EXAMPLES; ++example)
+        for (size_t i = 0; i < 2; ++i)
+            right &= refuse_each(example->rooms[i], 1) & refuse_each(example->rooms[i], FEW);
     return !right;
 }
