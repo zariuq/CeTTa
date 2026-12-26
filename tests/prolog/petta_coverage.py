@@ -5,6 +5,7 @@ from pathlib import Path
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import petta_corpus_manifest as corpus
 from petta_examples import observe, outcome
+
+
+# Git counts the files that it writes only when that takes a while.
+GIT_COUNTS = re.compile(r"^[A-Z][a-z]+ [a-z]+: +\d+% \(\d+/\d+\)(, done\.)?\n", re.MULTILINE)
 
 
 def classify(name, reference, candidate, same_stdout, verdict):
@@ -31,7 +36,7 @@ def classify(name, reference, candidate, same_stdout, verdict):
         return "DIFF"
     # Git omits the final progress line on some local transports.
     if (name == "git_import2.metta" and reference.exit == candidate.exit == 0 and
-            same_stdout and not candidate.stderr and reference.stderr in (
+            same_stdout and not candidate.stderr and GIT_COUNTS.sub("", reference.stderr) in (
                 corpus.LOCAL_CLONE_PROGRESS, corpus.LOCAL_CLONE_PROGRESS.removesuffix("done.\n"))):
         return "GIT_DIAGNOSTICS"
     if (name in {"python.metta", "python_import.metta", "remove_atom_result.metta"}

@@ -8,6 +8,7 @@
 :- use_module(library(sha)).
 :- use_module(library(heaps)).
 :- use_module(library(listing)).
+:- use_module(library(aggregate)).
 :- discontiguous case/1.
 :- dynamic((fact/1, fact/2, kept/1, made/1, made/2, gone/1, m1:body/1, loaded/1, text_file/1, promised_file/1, heard/1)).
 
@@ -46,6 +47,47 @@ case(rule_read) :- findall(H-B, ( H = pick(5, _), clause(H, B) ), L), length(L, 
 case(rule_removed) :- clean(gone), assertz((gone(1) => true)), retract((gone(1) => _)), \+ clause(gone(_), _).
 case(rule_listed) :- with_output_to(string(S), listing(part/2)), sub_string(S, _, _, _, "=>").
 
+% calls that can run as compiled functions: on numbers, on lists with parts that they only hand on, and
+% one with a result whose parts are shared
+sum_to(0, 0) :- !.
+sum_to(N, S) :- M is N-1, sum_to(M, T), S is T+N.
+joined([], Ys, Ys).
+joined([X|Xs], Ys, [X|Zs]) :- joined(Xs, Ys, Zs).
+doubled(0, T, T) :- !.
+doubled(N, T, R) :- M is N-1, doubled(M, h(T, T), R).
+case(called_numbers) :- sum_to(300, S), S == 45150.
+case(called_lists) :- items(200, L), joined([_|L], [V, 1.5], R), length(R, 203), last(R, X), X == 1.5, V = 1.
+rows_down(0, []) :- !.
+rows_down(N, [N|T]) :- M is N-1, rows_down(M, T).
+case(called_prefix) :- rows_down(3000, L), length(L, 3000), last(L, 1).
+two_rows(0, [], []) :- !.
+two_rows(N, [N|As], [N|Bs]) :- M is N-1, two_rows(M, As, Bs).
+case(called_pair) :-
+    two_rows(1400, As, Bs), length(As,1400), As == Bs, last(Bs,1).
+case(selective_copy) :-
+    T = box(A), copy_term([X], pair(X,T), [Y], pair(Y,U)),
+    X \== Y, same_term(T,U), U = box(B), A == B.
+case(called_shared) :- doubled(60, f(_), T), T = h(A, B), same_term(A, B).
+case(undo) :-
+    retractall(kept(_)),
+    ( undo(assertz(kept(first))), undo(assertz(kept(pair(X,X)))), X = late, fail
+    ; findall(T, retract(kept(T)), [pair(A,B),first]), var(A), A == B ).
+case(undo_exception) :-
+    catch((undo(throw(undone(f(_)))), fail), undone(f(X)), var(X)).
+case(inferences) :-
+    call_with_inference_limit(sum_to(300,_), 50, R), R == inference_limit_exceeded,
+    findall(X-D, call_with_inference_limit(between(1,2,X),50,D), [1-true,2-!]).
+case(timed) :-
+    call_with_time_limit(10, (garbage_collect, between(1,3,X)), context(X)), X == 1.
+case(depth) :-
+    call_with_depth_limit(sum_to(20,_), 8, depth_limit_exceeded),
+    call_with_depth_limit((garbage_collect, sum_to(20,X)), 50, D), X == 210, integer(D).
+located(a,1). located(a,2). located(a,3). located(b,1). located(b,2).
+located(b,3). located(c,1). located(c,2). located(c,3).
+case(paired_keys) :-
+    forall(between(1,20,_), once(located(c,3))),
+    findall(X, located(X,3), [a,b,c]).
+
 % clauses: nested conjunctions, a body from another module, closed parts
 case(body) :-
     retractall(m1:body(_)), assertz((m1:body(X) :- ((atom(X), true), ( true ; fail, true )), \+ fail)),
@@ -73,6 +115,10 @@ case(lists) :- length(L, 20), items(20, M), L = M, msort(M, K), sort(0, @>=, K, 
 case(taken_apart) :- items(20, L), T =.. [f|L], functor(T, f, 20), T =.. [_|M], M == L.
 case(copied) :- shared(30, X, T), copy_term(T-X, U-Y), Y = 1, term_variables(U, []), T \== U.
 case(waiting) :- freeze(X, true), when(ground(Y-X), Z = 1), copy_term(X-Y, C, Gs), C = _-_, Gs = [_|_], X = 1, Y = 2, Z == 1.
+case(offers) :-
+    retractall(fact(_,_)), assertz(fact(_, wild)),
+    forall(between(1,8,I),assertz(fact(slot(I),I))), asserta(fact(slot(4),before)),
+    findall(V,fact(slot(4),V),[before,wild,4]), findall(K,fact(K,4),[slot(4)]).
 case(numbered) :- deep(6, _, T), numbervars(T, 0, 1), term_to_atom(T, A), atom(A).
 case(cells) :- deep(20, X, T), term_size(T, N), N > 0, term_singletons(T, [Y]), X == Y, term_hash(a(b), H), integer(H).
 case(sorted) :- keysort([c-1,a-2,b-3,a-4], L), L = [a-2,a-4,b-3,c-1], predsort([O,A,B]>>compare(O,A,B), [c,b,a,b], [a,b,c]).
@@ -106,6 +152,43 @@ case(declared) :-
     dynamic([(declared1/1, declared2/2), declared3/0]), predicate_property(declared2(_, _), dynamic), discontiguous(declared4/1),
     multifile((m5:declared5/0, declared6//1)).
 case(tabled) :- table(tabled_path/2), abolish(tabled_path/2).
+:- table tails_of/2, mixed_answer/1.
+tails_of(X,X).
+tails_of(X,Y) :- tails_of(X,C), C=[_|Y].
+mixed_answer(f(1)).
+mixed_answer(f(_)).
+mixed_answer(f(1)).
+case(answer_images) :-
+    abolish_all_tables, findall(X,mixed_answer(X),Xs), length(Xs,2),
+    once(tails_of([a,b,c],_)), abolish_table_subgoals(mixed_answer(_)),
+    findall(T,tails_of([a,b,c],T),Ts), msort(Ts,[[],[a,b,c],[b,c],[c]]).
+% a table that follows its facts, is taken away and computed again
+:- dynamic([followed/2], [incremental(true)]).
+:- table reached/2 as incremental.
+followed(1, 2). followed(2, 3). followed(3, 4).
+reached(X, Y) :- followed(X, Y).
+reached(X, Y) :- reached(X, Z), followed(Z, Y).
+case(followed) :-
+    retractall(followed(4, _)), aggregate_all(count, reached(1, _), 3), assertz(followed(4, 5)),
+    aggregate_all(count, reached(1, _), 4), abolish_table_subgoals(reached(1, _)), aggregate_all(count, reached(_, _), 10).
+% A parent retains evidence for a forgotten child, even across storage reclamation.
+:- table via/1 as incremental.
+:- dynamic([excluded/1], [incremental(true)]).
+via(Y) :- reached(1,Y), \+ excluded(Y).
+case(retained_reads) :-
+    abolish_all_tables, retractall(followed(4,_)), aggregate_all(count, via(_), 3),
+    abolish_table_subgoals(reached(1,_)), aggregate_all(count, via(_), 3),
+    assertz(followed(4,5)), aggregate_all(count, via(_), 4).
+case(incremental_queries) :-
+    abolish_all_tables, retractall(followed(4,_)),
+    aggregate_all(count, via(_), 3),
+    once(incr_trans_depends(via(_),followed(1,_))),
+    incr_invalidate_calls(followed(2,_)), once(incr_is_invalid(via(_))),
+    incr_table_update, incr_invalid_subgoals([]).
+% what is left of a goal, through a condition, a handler and a cut
+asks_twice(X) :- shift(ask(A)), ( shift(ask(B)), B > A -> X = A-B ; X = none ), catch(( shift(ask(_)), throw(end) ), end, true), !.
+answered(G, N) :- reset(G, ask(N), C), ( C == 0 -> true ; M is N+1, answered(C, M) ).
+case(continued) :- answered(asks_twice(X), 1), X == 1-2.
 case(import_ended) :-
     m6:assertz(here(1)), m6:export(here/1), m7:import(m6:here/1), findall(A, m7:current_predicate(here/A), L), L == [1],
     abolish(m7:here/1), \+ m7:current_predicate(here/_).
@@ -131,6 +214,12 @@ case(membership) :-
 case(catcher_wakes) :-
     freeze(X, fail), catch(catch(throw(b(f(_))), b(X), true), b(Y), true), nonvar(Y), var(X),
     freeze(Z, true), catch(throw(b(f(_))), b(Z), true), nonvar(Z).
+case(throwing_condition) :-
+    freeze(X, (garbage_collect, throw(secondary))),
+    catch(catch(throw(error(primary,c)), X, fail), error(primary,c), true), var(X).
+case(rounding) :-
+    A is 1.0/3, B is roundtoward(sin(1r3)+2.0**1r3, to_positive),
+    A =:= 1.0/3, B > 1.
 case(by_reference) :- assertz(m14:kept(1), R), clause(H, true, R), H == m14:kept(1), nth_clause(P, _, R), P = m14:kept(_), erase(R).
 case(graph) :-
     term_factorized(f(g(a), g(a)), T, L), T = f(_, _), L = [_=g(a)],

@@ -126,10 +126,16 @@ static bool relay_disjoint_suffix(TmMachine *parent, TmMachine *m, const TmRead 
         Atom *added = space_get_at64(space, i);
         bool rigid = rigid_key(m, added) && !atom_has_vars(added) &&
             relay_record_view(&m->program->binders, &parent->arena, added) == added;
-        for (const TmReadKey *key = read->keys; key; key = key->next)
-            if (!cetta_eval_episode_step(&parent->episode, 1) ||
-                (rigid ? flat_read_refutes(m, key->pattern, added, NULL) != 1 :
-                 can_meet(m, key->pattern, added))) return false;
+        for (const TmReadKey *key = read->keys; key; key = key->next) {
+            if (!cetta_eval_episode_step(&parent->episode, 1)) return false;
+            if (!key->pattern) {
+                /* Compare only with closed flat additions whose visible
+                 * constructor is known to be their stored constructor. */
+                if (!rigid || (key->length == added->expr.len &&
+                    key->head == added->expr.elems[0]->sym_id)) return false;
+            } else if (rigid ? flat_read_refutes(m, key->pattern, added, NULL) != 1 :
+                       can_meet(m, key->pattern, added)) return false;
+        }
     }
     return true;
 }
@@ -205,7 +211,7 @@ static Atom *relay_page(TmMachine *parent, RelayWork *w, CettaIndex count, int f
         child->episode.completion = CETTA_EVAL_COMPLETE;
     }
     if (cetta_eval_episode_end(&child->episode) != CETTA_EVAL_COMPLETE) return NULL;
-    AnswerBank *bank = &child->root.answers;
+    AnswerBank *bank = &child->output;
     CettaIndex available = bank->len - w->first;
     CettaIndex n = available < count ? available : count;
     if (n > SIZE_MAX / sizeof(Atom *)) return NULL;
@@ -256,6 +262,77 @@ static Atom *inspect_leaf(Arena *a, Atom *term, void *unused) {
 static bool editable(const TmMachine *m, const TmBranch *b) {
     return b->collector == &m->root && !b->provider && !b->continuation && !b->producer &&
         !b->census && !b->delay && !b->residual && !b->retry_constraints && b->code;
+}
+
+/* A delay describes what could wake an occurrence. A root template or a
+ * final let returning a variable can also describe its conditional answer.
+ * A nested collector's private reply is not an outer answer. */
+static bool relay_delay_goal(void *context, const CettaDelayGoal *goal) {
+    Atom **slot = context;
+    if (*slot || goal->client != CETTA_DELAY_CLIENT_TMETTA) return false;
+    *slot = goal->goal;
+    return true;
+}
+
+#include "relay_residual.inc"
+
+static Atom *relay_obligation(TmMachine *parent, TmBranch *caller, TmMachine *m, TmBranch *b) {
+    Arena *a = &parent->arena;
+    Atom *goal = NULL;
+    if (!m->read_only || b->collector != &m->root || b->provider || b->census ||
+        b->producer || !b->delay || !cetta_delay_visit_live(b->delay, relay_delay_goal, &goal) ||
+        !relay_data(goal)) return atom_symbol(a, "Protected");
+    Atom *term = atom_deep_copy(a, goal);
+    if (!term) return NULL;
+    TmContinuation *at = b->continuation;
+    TmContinuation *next = at ? at->next : NULL;
+    Atom *row = NULL;
+    if (b->retry_constraints && !at && !b->code && relay_data(b->value)) {
+        /* A match at the root has already built its template. Project
+         * that template and the *entire* conjunction as a single variant. */
+        Atom *candidate = bindings_apply_graph(&b->bindings, a, b->value);
+        if (!candidate) return NULL;
+        if (!relay_data(candidate)) return atom_symbol(a, "Protected");
+        Atom *copy = atom_deep_copy(a, candidate);
+        Atom *test = atom_expr2(a, atom_symbol(a, "Equations"), term);
+        if (!copy || !test) return NULL;
+        row = atom_expr3(a, atom_symbol(a, "Conditional"), copy, test);
+    } else if (!b->retry_constraints && at && at->kind == K_DISPATCH && at->code->head &&
+        !at->arrows && atom_eq(at->call, goal) && next && next->kind == K_BIND &&
+        !next->next && next->code->op == TM_LET && !atom_has_vars(next->code->pattern) &&
+        relay_data(next->code->pattern) && next->code->children[2]->source->kind == ATOM_VAR) {
+        Atom *name = scope_variable(a, next->code->children[2]->source, next->scope);
+        Atom *candidate = bindings_apply_graph(&b->bindings, a, name);
+        if (!candidate) return NULL;
+        if (!relay_data(candidate)) return atom_symbol(a, "Protected");
+        Atom *pattern = atom_deep_copy(a, next->code->pattern);
+        Atom *value = atom_deep_copy(a, candidate);
+        Atom *test = pattern ? atom_expr3(a, atom_symbol(a, "Matches"), pattern, term) : NULL;
+        if (!test || !value) return NULL;
+        row = atom_expr3(a, atom_symbol(a, "Conditional"), value, test);
+    } else {
+        row = residual_view(parent, b, term);
+    }
+    /* Preserve aliases within a row, not identities in the child or
+     * between alternatives. The view carries no selection ticket. */
+    return row ? open_variant(parent, &caller->bindings, row, false, relay_tagged(row, "Residual")) : NULL;
+}
+
+static Atom *relay_obligations(TmMachine *parent, TmBranch *caller, RelayWork *w) {
+    Arena *a = &parent->arena;
+    TmMachine *m = &w->machine;
+    if (w->isolated) return atom_symbol(a, "protected");
+    size_t count = 0;
+    for (TmBranch *b = m->suspended; b; b = b->next) ++count;
+    if (count > SIZE_MAX / sizeof(Atom *)) return NULL;
+    Atom **rows = count ? work(parent, count * sizeof *rows) : NULL;
+    if (count && !rows) return NULL;
+    size_t i = 0;
+    for (TmBranch *b = m->suspended; b; b = b->next) {
+        rows[i] = relay_obligation(parent, caller, m, b);
+        if (!rows[i++]) return NULL;
+    }
+    return atom_expr(a, rows, count);
 }
 
 static Atom *relay_choices(TmMachine *parent, RelayWork *w) {
@@ -325,7 +402,7 @@ static Atom *relay_choose(TmMachine *parent, RelayWork *w, Atom *ticket, Atom *b
 static Atom *relay_fork(TmMachine *parent, RelayWork *w) {
     TmMachine *m = &w->machine;
     Arena *a = &parent->arena;
-    if (!m->read_only || m->suspended || m->error || !m->pending || m->root.answers.len)
+    if (!m->read_only || m->suspended || m->error || !m->pending || m->output.len)
         return atom_symbol(a, "protected");
     for (TmBranch *b = m->pending; b; b = b->next)
         if (!editable(m, b) || b->bindings.prime_ext || b->bindings.eq_len ||
@@ -354,6 +431,212 @@ static Atom *relay_fork(TmMachine *parent, RelayWork *w) {
 
 #include "relay_checkpoint.inc"
 
+/* A delay watches the variables remaining after substitution. A change
+ * elsewhere is retained, but is not a reason to run this client again. */
+static bool relay_still_waiting(void *context, const CettaDelayGoal *goal) {
+    Bindings *updated = context;
+    for (uint32_t i = 0; i < goal->var_len; ++i)
+        if (bindings_lookup_value_id(updated, goal->vars[i]).skeleton) return false;
+    return true;
+}
+
+/* Private rows enter a count or a fold only when the collector closes.
+ * Until then a tell must restrict them too, even rows returning constants:
+ * the branch returning such a constant may have bound an input. */
+typedef struct RelayBankUpdate {
+    TmCollector *collector;
+    AnswerBank bank;
+    TmRowSupport support;
+    struct RelayBankUpdate *next;
+} RelayBankUpdate;
+
+static void relay_finish_banks(RelayBankUpdate *updates, bool publish) {
+    for (RelayBankUpdate *u = updates; u; u = u->next) {
+        if (publish) {
+            answer_bank_free(u->collector->answers);
+            u->collector->answers = &u->bank;
+            capture_set_free(&u->collector->support.names);
+            u->collector->support = u->support;
+        } else {
+            capture_set_free(&u->support.names);
+            answer_bank_free(&u->bank);
+        }
+    }
+}
+
+/* Collectors have not exported their rows or freshened their private
+ * names yet. Preserve their original scopes and branch-local heaps.
+ * An unresolved new equation must never count as a successful row. */
+static int relay_stage_bank(TmMachine *parent, TmMachine *m, TmCollector *c,
+                            const TmCondition *inputs, size_t count, RelayBankUpdate **updates) {
+    AnswerBank *prior = c->answers;
+    if (!c->support.unrestricted) {
+        size_t k = 0;
+        while (k < count && !capture_contains(&c->support.names, inputs[k].left->var_id)) ++k;
+        if (k == count) return 1;
+    }
+    RelayBankUpdate *stage = NULL;
+    for (CettaIndex i = 0; i < prior->len; ++i) {
+        if (!cetta_eval_episode_step(&parent->episode, 1)) return -1;
+        const AnswerRecord *row = answer_bank_get(prior, i);
+        if (variant_instance_present(&row->variant)) return 0;
+        bool fixed = !atom_has_vars(row->result) && !row->bindings.prime_ext &&
+            bindings_logically_empty(&row->bindings);
+        if (fixed && !stage) continue;
+        if (!stage) {
+            stage = work(m, sizeof *stage);
+            if (!stage) return -1;
+            stage->collector = c;
+            stage->next = *updates;
+            *updates = stage;
+            answer_bank_init(&stage->bank);
+            for (CettaIndex j = 0; j < i; ++j) {
+                const AnswerRecord *kept = answer_bank_get(prior, j);
+                if (!answer_bank_add(&stage->bank, kept->result, &kept->bindings, NULL, NULL))
+                    return -1;
+            }
+        }
+        if (fixed) {
+            if (!answer_bank_add(&stage->bank, row->result, &row->bindings, NULL, NULL)) return -1;
+            continue;
+        }
+        Bindings image;
+        bindings_init(&image);
+        int solved = refine_image(m, &row->bindings, &image, inputs, count);
+        if (solved == 1) {
+            int status = 1;
+            Atom *value = contextual_normalize(m, &image, row->result, &status);
+            if (!value) solved = status < 0 ? -1 : 2;
+            else if (!include_row_support(&stage->support, value, &image) ||
+                     !answer_bank_add(&stage->bank, value, &image, NULL, NULL)) solved = -1;
+        }
+        bindings_free(&image);
+        if (solved < 0 || tm_capacity_failed()) return -1;
+        if (solved == 2) return 0;
+    }
+    return 1;
+}
+
+/* A reply is an event for subscribers; a refinement restricts the whole
+ * remaining frontier. No branch runs during the latter. In particular
+ * it is not a loop of replies: the first would dequeue a shared waiter. */
+static Atom *relay_refine(TmMachine *parent, RelayWork *w, Atom *pairs) {
+    Arena *a = &parent->arena;
+    TmMachine *m = &w->machine;
+    if (!m->read_only || w->isolated || m->error || !m->input_scope)
+        return atom_symbol(a, "protected");
+    if (m->pending || m->output.len || !m->suspended)
+        return atom_symbol(a, "not-waiting");
+    for (TmCollector *c = m->collectors; c; c = c->next)
+        if (c->closing) return atom_symbol(a, "protected");
+    for (TmBranch *b = m->suspended; b; b = b->next)
+        if (!b->delay || b->provider) return atom_symbol(a, "protected");
+    Atom *const *items;
+    CettaExprLen count;
+    if (!atom_sequence_view(pairs, &items, &count) || !count || tm_handle_value(pairs) ||
+        count > SIZE_MAX / sizeof(TmCondition)) return atom_symbol(a, "invalid-input");
+
+    TmCondition *inputs = work(parent, count * sizeof *inputs);
+    if (!inputs) return NULL;
+    if (!ensure_entered_names(m)) return NULL;
+    CettaVarMap keys;
+    cetta_var_map_init(&keys);
+    const char *reason = NULL;
+    for (CettaExprIndex i = 0; i < count; ++i) {
+        Atom *const *pair;
+        CettaExprLen len;
+        if (!cetta_eval_episode_step(&parent->episode, 1)) break;
+        if (!atom_sequence_view(items[i], &pair, &len) || len != 2 ||
+            pair[0]->kind != ATOM_VAR || atom_has_vars(pair[1]) || !relay_data(pair[1]) ||
+            !abt_scope_check(&m->program->binders, 0, pair[1])) {
+            reason = "invalid-input";
+            break;
+        }
+        Atom *slot = scope_lookup(m->input_scope, pair[0]->var_id);
+        if (!slot) slot = cetta_var_map_lookup(&m->entered_names, pair[0]->var_id);
+        if (!slot) { reason = "outside-scope"; break; }
+        if (cetta_var_map_lookup(&keys, slot->var_id)) { reason = "duplicate-input"; break; }
+        if (!cetta_var_map_add(&keys, slot->var_id, slot)) break;
+        inputs[i] = (TmCondition){slot, pair[1], false};
+    }
+    bool complete = keys.len == count;
+    cetta_var_map_free(&keys);
+    if (tm_capacity_failed()) return NULL;
+    if (reason) return atom_symbol(a, reason);
+    if (!complete) return NULL;
+    for (CettaExprIndex i = 0; i < count; ++i) {
+        inputs[i].right = atom_deep_copy_single(&m->arena, inputs[i].right);
+        if (!inputs[i].right) return NULL;
+    }
+
+    TmWake *parked = NULL, *ready = NULL, **tail = &ready;
+    RelayBankUpdate *updates = NULL;
+    int64_t counts[3] = {0};
+    Atom *answer = NULL;
+    for (TmCollector *c = m->collectors; c; c = c->next) {
+        if (!c->caller || !c->answers->len) continue;
+        int status = relay_stage_bank(parent, m, c, inputs, count, &updates);
+        if (status < 1) {
+            if (status == 0) answer = atom_symbol(a, "protected");
+            goto declined;
+        }
+    }
+    /* At a waiting cut all non-subscribers are parked callers (including
+     * Empty arms). They must see the same inputs if their children fail. */
+    for (TmBranch *b = m->branches; b; b = b->allocated_next) {
+        if (b->delay) continue;
+        if (!cetta_eval_episode_step(&parent->episode, 1)) goto declined;
+        TmWake *image = stage_wake(m, b, inputs, count, false);
+        if (!image) goto declined;
+        image->next = parked;
+        parked = image;
+        if (image->status == 2) {
+            answer = atom_symbol(a, "protected");
+            goto declined;
+        }
+    }
+    for (TmBranch *b = m->suspended; b; b = b->next) {
+        if (!cetta_eval_episode_step(&parent->episode, 1)) goto declined;
+        TmWake *image = stage_wake(m, b, inputs, count, false);
+        if (!image) goto declined;
+        if (image->status == 1 && !b->retry_constraints &&
+            cetta_delay_visit_live(b->delay, relay_still_waiting, &image->bindings)) {
+            image->next = parked;
+            parked = image;
+            ++counts[2];
+            continue;
+        }
+        ++counts[image->status];
+        *tail = image;
+        tail = &image->next;
+    }
+    Atom *receipt[] = {atom_symbol(a, "Refined"), atom_int(a, counts[1]),
+                       atom_int(a, counts[2]), atom_int(a, counts[0])};
+    for (unsigned i = 0; i < 4; ++i) if (!receipt[i]) goto declined;
+    answer = atom_expr(a, receipt, 4);
+    if (!answer || tm_capacity_failed()) { answer = NULL; goto declined; }
+    /* Install private rows and callers first: a candidate can close a
+     * collector or release a caller. No fallible work after this point. */
+    relay_finish_banks(updates, true);
+    for (TmWake *p = parked; p; p = p->next) {
+        if (p->status == 0) p->branch->code = &rejected_branch;
+        else {
+            bindings_replace(&p->branch->bindings, &p->bindings);
+            p->branch->value = p->value;
+        }
+    }
+    discard_wakes(parked);
+    publish_wakes(m, ready);
+    ++w->revision;
+    return answer;
+
+declined:
+    relay_finish_banks(updates, false);
+    discard_wakes(parked);
+    discard_wakes(ready);
+    return answer;
+}
+
 static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, bool *handled) {
     Atom **xs = call->expr.elems;
     CettaExprLen n = call->expr.len;
@@ -365,9 +648,11 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     bool isolated = n == 3 && tm_named(xs[0], "module:search");
     bool fresh = isolated || live || (n == 2 && tm_named(xs[0], "search"));
     bool view = n == 2 && tm_named(xs[0], "work:view");
+    bool obligations = n == 2 && tm_named(xs[0], "work:obligations");
     bool revalidate = n == 2 && tm_named(xs[0], "work:revalidate");
     bool fork = n == 2 && tm_named(xs[0], "work:fork");
     bool supply = n == 4 && tm_named(xs[0], "work:input");
+    bool refine = n == 3 && tm_named(xs[0], "work:refine");
     bool choices = n == 2 && tm_named(xs[0], "work:choices");
     bool select = n == 3 && tm_named(xs[0], "work:select");
     bool replace = n == 4 && tm_named(xs[0], "work:replace");
@@ -375,12 +660,12 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     bool cancel = n == 2 && tm_named(xs[0], "work:cancel");
     bool schedule = n == 3 && tm_named(xs[0], "work:schedule");
     bool take = (n == 3 || n == 4) && tm_named(xs[0], "take");
-    if (!fresh && !view && !cancel && !schedule && !take && !transfer && !choices && !select && !replace &&
-        !fork && !supply && !freeze && !restore && !revalidate) return true;
+    if (!fresh && !view && !obligations && !cancel && !schedule && !take && !transfer && !choices && !select && !replace &&
+        !fork && !supply && !refine && !freeze && !restore && !revalidate) return true;
     *handled = true;
     Arena *a = &parent->arena;
     Atom *answer = NULL;
-    if (!view && !choices && (parent->read_only || branch->collector->caller || parent->transaction)) {
+    if (!view && !choices && !obligations && (parent->read_only || branch->collector->caller || parent->transaction)) {
         raise_error(parent, call, "ReadOnlyCollection");
         return true;
     }
@@ -414,11 +699,13 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
             if (parent->episode.completion != CETTA_EVAL_COMPLETE) return true;
         } else if (!relay_reads_current(m)) answer = atom_symbol(a, "invalidated");
         else if (view) answer = relay_work_view(a, w);
+        else if (obligations) answer = relay_obligations(parent, branch, w);
         else if (transfer) answer = relay_handoff(parent, owner);
         else if (choices) answer = relay_choices(parent, w);
         else if (freeze) answer = relay_freeze(parent, w);
         else if (fork) answer = relay_fork(parent, w);
         else if (w->revision >= INT64_MAX) return false;
+        else if (refine) answer = relay_refine(parent, w, xs[2]);
         else if (select || replace) answer = relay_choose(parent, w, xs[2], replace ? xs[3] : NULL);
         else if (supply && w->isolated && (!relay_data(xs[2]) || !relay_data(xs[3])))
             answer = atom_symbol(a, "protected");
@@ -521,7 +808,7 @@ CettaEvalQueryStep cetta_relay_advance(struct TmMachine *m, Arena *arena, CettaE
     machine_advance(m, 1, allowance, transitions);
     *episode = m->episode;
     if (episode->completion != CETTA_EVAL_COMPLETE) goto done;
-    AnswerBank *answers = &m->root.answers;
+    AnswerBank *answers = &m->output;
     const AnswerRecord *record = answer_bank_get(answers, 0);
     if (m->error || record) {
         Atom *value = record ? bindings_apply_graph((Bindings *)&record->bindings, arena,

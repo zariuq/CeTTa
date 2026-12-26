@@ -171,6 +171,15 @@
 (= (tcalc:ask $session $table $question)
    (function (chain (eval (__cetta_lib_tcalc_ask $session $table $question)) $result (return $result))))
 
+; Why a question is refused: (refusals VERDICT (terms TABLE FIRST ENTRY ...) QUESTION ...),
+; with every question that is refused when this one is asked, once. No inference
+; derives an answer to any of them. Each is (J PART ...) with its inputs alone,
+; or (sequent (context ...) (J PART ...)).
+(: tcalc:refusals (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_refusals (-> Atom Atom Atom Atom))
+(= (tcalc:refusals $session $table $question)
+   (function (chain (eval (__cetta_lib_tcalc_refusals $session $table $question)) $result (return $result))))
+
 ; A command in the same form: (fired VERDICT (terms TABLE FIRST ENTRY ...) PART ...)
 ; with a PART for each atom that it has published.
 (: tcalc:fire (-> %Undefined% Atom Atom Atom))

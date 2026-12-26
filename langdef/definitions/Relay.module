@@ -1,0 +1,281 @@
+-- The request fragment of Relay. A new interpretation supplies lookup;
+-- an empty return and a suspended continuation have different constructors.
+Module Relay {
+  Theory Requests() {
+    Types { Datum; World; Program; Reads; Frontier; }
+    Terms {
+      Return . a:Datum |- "return" a : Program;
+      Fail . |- "fail" : Program;
+      Choose . p:Program, q:Program |- "choose" p q : Program;
+      AskFor . q:Datum, ^x.k:[Datum -> Program] |- "ask" q k : Program;
+      Start . |- "start" : Reads;
+      Read . q:Datum, a:Datum, r:Reads |- "read" q a r : Reads;
+      Answer . a:Datum, r:Reads |- "answer" a r : Frontier;
+      Wait . q:Datum, ^x.k:[Datum -> Program], r:Reads |- "wait" q k r : Frontier;
+      NoneLeft . r:Reads |- "none" r : Frontier;
+      Both . l:Frontier, r:Frontier |- "both" l r : Frontier;
+    }
+    Judgments {
+      lookup(World,Datum) -> (Datum);
+      missing(World,Datum);
+      current(World,Reads);
+      run(World,Reads,Program) -> (Frontier);
+      resume(World,Frontier) -> (Frontier);
+      revisit(World,Program,Frontier,World) -> (Frontier);
+    }
+    Inferences {
+      EmptyReads . w:World |- current(w,"Start");
+      Recheck . w:World, q:Datum, a:Datum, r:Reads |
+        lookup(w,q,a), current(w,r) |- current(w,"Read"(q,a,r));
+      Done . w:World, a:Datum, r:Reads |- run(w,r,"Return"(a),"Answer"(a,r));
+      Failed . w:World, r:Reads |- run(w,r,"Fail","NoneLeft"(r));
+      Fork . w:World, r:Reads, p:Program, q:Program, l:Frontier, h:Frontier |
+        run(w,r,p,l), run(w,r,q,h) |- run(w,r,"Choose"(p,q),"Both"(l,h));
+      Stop . w:World, r:Reads, q:Datum, k:Datum -> Program |
+        missing(w,q) |- run(w,r,"AskFor"(q,^x.?k[x]),"Wait"(q,^x.?k[x],r));
+      Reply . w:World, r:Reads, q:Datum, k:Datum -> Program, a:Datum, f:Frontier |
+        lookup(w,q,a), run(w,"Read"(q,a,r),?k[a],f)
+        |- run(w,r,"AskFor"(q,^x.?k[x]),f);
+      Wake . w:World, r:Reads, q:Datum, k:Datum -> Program, f:Frontier |
+        current(w,r), run(w,r,"AskFor"(q,^x.?k[x]),f)
+        |- resume(w,"Wait"(q,^x.?k[x],r),f);
+      KeepAnswer . w:World, r:Reads, a:Datum | current(w,r)
+        |- resume(w,"Answer"(a,r),"Answer"(a,r));
+      KeepFailure . w:World, r:Reads | current(w,r)
+        |- resume(w,"NoneLeft"(r),"NoneLeft"(r));
+      WakeBoth . w:World, a:Frontier, b:Frontier, c:Frontier, d:Frontier |
+        resume(w,a,c), resume(w,b,d) |- resume(w,"Both"(a,b),"Both"(c,d));
+      -- A self-reported frontier alone cannot attest its own history.
+      Origin . old:World, p:Program, f:Frontier, w:World, g:Frontier |
+        run(old,"Start",p,f), resume(w,f,g) |- revisit(old,p,f,w,g);
+    }
+  }
+
+  -- A partial assignment with a structural proof of a missing key.
+  Theory Tables(base:Requests) {
+    base
+    Terms {
+      Zero . |- "zero" : Datum;
+      Succ . x:Datum |- "succ" x : Datum;
+      EmptyTable . |- "empty" : World;
+      Bind . q:Datum, a:Datum, w:World |- "bind" q a w : World;
+    }
+    Judgments { apart(Datum,Datum); agrees(World,Datum,Datum); }
+    Inferences {
+      Less . a:Datum |- apart("Zero","Succ"(a));
+      Greater . a:Datum |- apart("Succ"(a),"Zero");
+      Strip . a:Datum, b:Datum | apart(a,b) |- apart("Succ"(a),"Succ"(b));
+      NoPrior . q:Datum, a:Datum |- agrees("EmptyTable",q,a);
+      Same . w:World, q:Datum, a:Datum |
+        agrees(w,q,a) |- agrees("Bind"(q,a,w),q,a);
+      Other . w:World, q:Datum, a:Datum, i:Datum, b:Datum |
+        apart(i,q), agrees(w,q,a) |- agrees("Bind"(i,b,w),q,a);
+      First . w:World, q:Datum, a:Datum | agrees(w,q,a) |- lookup("Bind"(q,a,w),q,a);
+      Later . w:World, q:Datum, a:Datum, i:Datum, b:Datum |
+        apart(i,q), lookup(w,q,a) |- lookup("Bind"(i,b,w),q,a);
+      EmptyMiss . q:Datum |- missing("EmptyTable",q);
+      Miss . w:World, q:Datum, i:Datum, b:Datum |
+        apart(i,q), missing(w,q) |- missing("Bind"(i,b,w),q);
+    }
+  }
+  Theory RequestTables() { Tables(Requests()) }
+
+  -- A client can end, branch or demand any program. Delivery sees
+  -- the resulting frontier, never the syntax of the operand.
+  Theory Policies(base:RequestTables) {
+    base
+    Types { Policy; Client; }
+    Terms {
+      ByName . |- "name" : Policy;
+      ByNeed . |- "need" : Policy;
+      Eager . |- "eager" : Policy;
+      Pair . a:Datum, b:Datum |- "pair" a b : Datum;
+      Give . a:Datum |- "give" a : Client;
+      Demand . ^x.c:[Datum -> Client] |- "demand" c : Client;
+      Either . c:Client, d:Client |- "either" c d : Client;
+      Use . m:Policy, p:Program, c:Client |- "use" m p c : Program;
+      Force . m:Policy, p:Program, u:Program, c:Client |- "force" m p u c : Program;
+    }
+    Judgments {
+      lazy(Policy);
+      supply(Policy,Program,Datum) -> (Program);
+      deliver(World,Policy,Program,Client,Frontier) -> (Frontier);
+      uses(Client);
+      repeats(Client,Datum);
+    }
+    Inferences {
+      PairZero . x:Datum, y:Datum |- apart("Pair"(x,y),"Zero");
+      ZeroPair . x:Datum, y:Datum |- apart("Zero","Pair"(x,y));
+      PairSucc . x:Datum, y:Datum, z:Datum |- apart("Pair"(x,y),"Succ"(z));
+      SuccPair . x:Datum, y:Datum, z:Datum |- apart("Succ"(z),"Pair"(x,y));
+      FirstDiff . a:Datum, b:Datum, c:Datum, d:Datum |
+        apart(a,c) |- apart("Pair"(a,b),"Pair"(c,d));
+      SecondDiff . a:Datum, b:Datum, d:Datum |
+        apart(b,d) |- apart("Pair"(a,b),"Pair"(a,d));
+      NameLazy . |- lazy("ByName");
+      NeedLazy . |- lazy("ByNeed");
+      -- Witness a second demand on one path after a particular first reply.
+      Demands . k:Datum -> Client |- uses("Demand"(^x.?k[x]));
+      LeftUse . a:Client, b:Client | uses(a) |- uses("Either"(a,b));
+      RightUse . a:Client, b:Client | uses(b) |- uses("Either"(a,b));
+      Again . k:Datum -> Client, v:Datum | uses(?k[v]) |- repeats("Demand"(^x.?k[x]),v);
+      LeftAgain . a:Client, b:Client, v:Datum | repeats(a,v) |- repeats("Either"(a,b),v);
+      RightAgain . a:Client, b:Client, v:Datum | repeats(b,v) |- repeats("Either"(a,b),v);
+      Resample . p:Program, x:Datum |- supply("ByName",p,x,p);
+      Remember . p:Program, x:Datum |- supply("ByNeed",p,x,"Return"(x));
+      Ignore . w:World, r:Reads, m:Policy, p:Program, x:Datum |
+        lazy(m) |- run(w,r,"Use"(m,p,"Give"(x)),"Answer"(x,r));
+      TwoClients . w:World, r:Reads, m:Policy, p:Program, c:Client, d:Client, a:Frontier, b:Frontier |
+        lazy(m), run(w,r,"Use"(m,p,c),a), run(w,r,"Use"(m,p,d),b)
+        |- run(w,r,"Use"(m,p,"Either"(c,d)),"Both"(a,b));
+      OnDemand . w:World, r:Reads, m:Policy, p:Program, c:Datum -> Client, f:Frontier |
+        lazy(m), run(w,r,"Force"(m,p,p,"Demand"(^x.?c[x])),f)
+        |- run(w,r,"Use"(m,p,"Demand"(^x.?c[x])),f);
+      BeforeUse . w:World, r:Reads, p:Program, c:Client, f:Frontier |
+        run(w,r,"Force"("Eager",p,p,c),f) |- run(w,r,"Use"("Eager",p,c),f);
+      Evaluate . w:World, r:Reads, m:Policy, p:Program, u:Program, c:Client, h:Frontier, f:Frontier |
+        run(w,r,u,h), deliver(w,m,p,c,h,f)
+        |- run(w,r,"Force"(m,p,u,c),f);
+      Selected . w:World, r:Reads, p:Program, c:Client, a:Datum, f:Frontier |
+        run(w,r,"Use"("ByNeed","Return"(a),c),f)
+        |- deliver(w,"Eager",p,c,"Answer"(a,r),f);
+      Supplied . w:World, r:Reads, m:Policy, p:Program, u:Program, a:Datum, c:Datum -> Client, f:Frontier |
+        supply(m,p,a,u), run(w,r,"Use"(m,u,?c[a]),f)
+        |- deliver(w,m,p,"Demand"(^x.?c[x]),"Answer"(a,r),f);
+      NoValue . w:World, r:Reads, m:Policy, p:Program, c:Client
+        |- deliver(w,m,p,c,"NoneLeft"(r),"NoneLeft"(r));
+      ForkValue . w:World, m:Policy, p:Program, u:Frontier, v:Frontier, c:Client, a:Frontier, b:Frontier |
+        deliver(w,m,p,c,u,a), deliver(w,m,p,c,v,b)
+        |- deliver(w,m,p,c,"Both"(u,v),"Both"(a,b));
+      AskValue . w:World, r:Reads, m:Policy, p:Program, q:Datum, k:Datum -> Program,
+          c:Client
+        |- deliver(w,m,p,c,"Wait"(q,^x.?k[x],r),"Wait"(q,^x."Force"(m,p,?k[x],c),r));
+    }
+  }
+  Theory DemandPolicies() { Policies(RequestTables()) }
+
+  -- A continuation consumes a produced value, not the next reply.
+  -- In particular, suspend the entire context below the reply binder.
+  Theory Contexts(base:DemandPolicies) {
+    base
+    Types { Continuation; }
+    Terms {
+      Here . |- "here" : Continuation;
+      BindFrame . ^x.k:[Datum -> Program], c:Continuation |- "then" k c : Continuation;
+      Inside . p:Program, c:Continuation |- "inside" p c : Program;
+      Guard . a:Datum, b:Datum, p:Program |- "guard" a b p : Program;
+    }
+    Judgments { follow(World,Continuation,Frontier) -> (Frontier); }
+    Inferences {
+      Enter . w:World, r:Reads, p:Program, c:Continuation, f:Frontier, g:Frontier |
+        run(w,r,p,f), follow(w,c,f,g) |- run(w,r,"Inside"(p,c),g);
+      Arrive . w:World, f:Frontier |- follow(w,"Here",f,f);
+      BindAnswer . w:World, k:Datum -> Program, c:Continuation, a:Datum, r:Reads,
+          f:Frontier, g:Frontier |
+        run(w,r,?k[a],f), follow(w,c,f,g)
+        |- follow(w,"BindFrame"(^x.?k[x],c),"Answer"(a,r),g);
+      BindFail . w:World, k:Datum -> Program, c:Continuation, r:Reads
+        |- follow(w,"BindFrame"(^x.?k[x],c),"NoneLeft"(r),"NoneLeft"(r));
+      BindWait . w:World, k:Datum -> Program, c:Continuation, r:Reads,
+          q:Datum, h:Datum -> Program
+        |- follow(w,"BindFrame"(^x.?k[x],c),"Wait"(q,^y.?h[y],r),
+          "Wait"(q,^y."Inside"(?h[y],"BindFrame"(^x.?k[x],c)),r));
+      BindBoth . w:World, k:Datum -> Program, c:Continuation, a:Frontier, b:Frontier,
+          f:Frontier, g:Frontier |
+        follow(w,"BindFrame"(^x.?k[x],c),a,f), follow(w,"BindFrame"(^x.?k[x],c),b,g)
+        |- follow(w,"BindFrame"(^x.?k[x],c),"Both"(a,b),"Both"(f,g));
+      Satisfied . w:World, r:Reads, a:Datum, p:Program, f:Frontier |
+        run(w,r,p,f) |- run(w,r,"Guard"(a,a,p),f);
+      Refuted . w:World, r:Reads, a:Datum, b:Datum, p:Program |
+        apart(a,b) |- run(w,r,"Guard"(a,b,p),"NoneLeft"(r));
+    }
+  }
+  Theory ContextualPrograms() { Contexts(DemandPolicies()) }
+
+  -- Review a derivation without trying to run the new program.
+  -- Require a consistent table on each side. Absence and replacement
+  -- need positive evidence; a failed search for a proof is neither.
+  Theory ReplayChecks(base:ContextualPrograms) {
+    base
+    Types { Decision; }
+    Terms {
+      Reusable . |- "reusable" : Decision;
+      RedoSource . |- "redo-source" : Decision;
+      RedoConsumer . |- "redo-consumer" : Decision;
+    }
+    Judgments {
+      datum(Datum);
+      table(World);
+      lost(World,Reads);
+      validCut(World,Frontier);
+      staleCut(World,Frontier);
+      assess(World,Frontier,Frontier) -> (Decision);
+      review(World,Program,Continuation,World) -> (Decision);
+    }
+    Inferences {
+      ZeroDatum . |- datum("Zero");
+      SucDatum . a:Datum | datum(a) |- datum("Succ"(a));
+      PairDatum . a:Datum, b:Datum | datum(a), datum(b) |- datum("Pair"(a,b));
+      EmptyWorld . |- table("EmptyTable");
+      ExtendWorld . w:World, q:Datum, a:Datum |
+        table(w), datum(q), datum(a), agrees(w,q,a) |- table("Bind"(q,a,w));
+      MissingRead . w:World, q:Datum, a:Datum, r:Reads |
+        missing(w,q) |- lost(w,"Read"(q,a,r));
+      ChangedRead . w:World, q:Datum, a:Datum, b:Datum, r:Reads |
+        lookup(w,q,b), apart(a,b) |- lost(w,"Read"(q,a,r));
+      OlderRead . w:World, q:Datum, a:Datum, r:Reads |
+        lost(w,r) |- lost(w,"Read"(q,a,r));
+      AnswerOK . w:World, a:Datum, r:Reads | current(w,r) |- validCut(w,"Answer"(a,r));
+      FailureOK . w:World, r:Reads | current(w,r) |- validCut(w,"NoneLeft"(r));
+      WaitOK . w:World, q:Datum, k:Datum -> Program, r:Reads |
+        current(w,r) |- validCut(w,"Wait"(q,^x.?k[x],r));
+      BothOK . w:World, f:Frontier, g:Frontier |
+        validCut(w,f), validCut(w,g) |- validCut(w,"Both"(f,g));
+      AnswerLost . w:World, a:Datum, r:Reads | lost(w,r) |- staleCut(w,"Answer"(a,r));
+      FailureLost . w:World, r:Reads | lost(w,r) |- staleCut(w,"NoneLeft"(r));
+      WaitLost . w:World, q:Datum, k:Datum -> Program, r:Reads |
+        lost(w,r) |- staleCut(w,"Wait"(q,^x.?k[x],r));
+      LeftLost . w:World, f:Frontier, g:Frontier |
+        staleCut(w,f) |- staleCut(w,"Both"(f,g));
+      RightLost . w:World, f:Frontier, g:Frontier |
+        staleCut(w,g) |- staleCut(w,"Both"(f,g));
+      KeepAll . w:World, f:Frontier, g:Frontier |
+        validCut(w,f), validCut(w,g) |- assess(w,f,g,"Reusable");
+      LostInput . w:World, f:Frontier, g:Frontier |
+        staleCut(w,f) |- assess(w,f,g,"RedoSource");
+      LostUse . w:World, f:Frontier, g:Frontier |
+        validCut(w,f), staleCut(w,g) |- assess(w,f,g,"RedoConsumer");
+      DeriveReview . old:World, p:Program, c:Continuation, w:World,
+          f:Frontier, g:Frontier, d:Decision |
+        table(old), table(w), run(old,"Start",p,f), follow(old,c,f,g), assess(w,f,g,d)
+        |- review(old,p,c,w,d);
+    }
+  }
+  Theory RequestReplay() { ReplayChecks(ContextualPrograms()) }
+
+  -- The implicit strategy is a language rule, not a type annotation.
+  -- Explicit uses and the request vocabulary are inherited unchanged.
+  Theory Guest(base:DemandPolicies) {
+    base
+    Terms {
+      Consult . p:Program, c:Client |- "consult" p c : Program;
+    }
+    Judgments { defaultPolicy() -> (Policy); }
+    Inferences {
+      Implicit . w:World, r:Reads, p:Program, c:Client, m:Policy, f:Frontier |
+        defaultPolicy(m), run(w,r,"Use"(m,p,c),f) |- run(w,r,"Consult"(p,c),f);
+    }
+  }
+  Theory Sampling() {
+    Guest(DemandPolicies())
+    Inferences {
+      SelectDefault . |- defaultPolicy("ByName");
+    }
+  }
+  Theory Sharing() {
+    Guest(DemandPolicies())
+    Inferences {
+      SelectDefault . |- defaultPolicy("ByNeed");
+    }
+  }
+}

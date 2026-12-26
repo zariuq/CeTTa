@@ -88,13 +88,24 @@ petta_specializer_query_value_execution_admission(
 /*
  * Equation and function-type mutations invalidate every specialization
  * derived from the mutated source head, recursively.  Other atom mutations
- * cannot change specialization meaning.
+ * cannot change specialization meaning.  A body that is running may still
+ * have calls of an invalidated specialization to make: the space gives them
+ * back to the source function, whose present equations answer.
  */
 void petta_specializer_note_mutation(Space *space, Atom *atom);
 
 /* An import adds equations of any head without reporting each one, so it
  * invalidates every specialization derived in its destination space. */
 void petta_specializer_note_import(Space *space);
+
+/* A working copy of a space, a transaction's or an import's, has the content
+ * of the space, and when it is published the space has the content of the
+ * copy.  The specializations are part of the content: DESTINATION has those
+ * of SOURCE from now on, and no others.  What was not specialized is not
+ * copied, and DESTINATION keeps what it knows of that. */
+void petta_specializer_copy_space(const Space *source, Space *destination);
+/* SPACE ends. */
+void petta_specializer_forget_space(const Space *space);
 
 /*
  * A generated equation keeps a parallel, non-semantic pattern map recording

@@ -3,11 +3,38 @@
 #include "str_natives.h"
 #include "float_natives.h"
 #include "integer_natives.h"
+#if CETTA_BUILD_WITH_JSON_GSLT
+#include "library_json.h"
+#include "generated/cetta_execution_contracts.generated.h"
+#endif
 
 static bool relay_scalar_call(TmMachine *m, TmBranch *b, Atom *call, bool *handled) {
     Atom **xs = call->expr.elems;
     if (!call->expr.len || xs[0]->kind != ATOM_SYMBOL) return true;
     const char *name = atom_name_cstr(xs[0]);
+#if CETTA_BUILD_WITH_JSON_GSLT
+    /* No ambient service dispatch. Use only the JSON value algebra
+     * at the arities published by the prepared-operation contracts. */
+    if (name && !strncmp(name, "__cetta_lib_json_", 17)) {
+        CettaExprLen n = call->expr.len - 1;
+        if (!(xs[0]->sym_id == g_builtin_syms.lib_json_capabilities_v1 && n == 1) &&
+            !cetta_gslt_prepared_intrinsic_program(xs[0]->sym_id, n, NULL, NULL, &g_builtin_syms))
+            return true;
+        *handled = true;
+        if (atom_has_vars(call)) return suspend_read(m, b, call);
+        if (!relay_data(call)) {
+            raise_error(m, call, "ExpectedScalarData");
+            return true;
+        }
+        if (!m->context->json_runtime)
+            m->context->json_runtime = cetta_json_library_runtime_v1_new(NULL, 0);
+        if (!m->context->json_runtime) return false;
+        b->value = cetta_json_library_dispatch_v1(m->context->json_runtime, &m->arena,
+                                                   xs[0], xs + 1, (uint32_t)n);
+        b->code = NULL;
+        return b->value != NULL;
+    }
+#endif
     if (!name || !(*name == 's' || *name == 'i' || *name == 'f')) return true;
     const CettaStrNative *text = !strncmp(name, "str:", 4) ? cetta_str_native(name+4) : NULL;
     const CettaIntegerNative *integer = !strncmp(name, "integer:", 8) ? cetta_integer_native(name+8) : NULL;

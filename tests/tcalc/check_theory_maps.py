@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from check_authored_judgments import compile_theory, query
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def check_shared_parameter(binary, work, fixtures, opening):
@@ -331,10 +331,14 @@ def check_map_syntax(binary, work, opening, source):
     malformed = ("$map", "()", "7", "(interpret (sorts))",
                  '(interpret (sorts) (operators ("A")) (judgments))',
                  '(interpret (sorts) (operators ("A" "B" "C")) (judgments))')
+    # The rest of these three is a valid map of a theory to itself.
+    entries = ('"A"', '("A")', '("A" "B" (ports) "C")')
+    cases = [*(("Reusing", item) for item in malformed),
+             *(("Steps", f"(interpret (sorts) (operators) (judgments {entry}))") for entry in entries)]
     commands = [
-        f'!(collapse (gslt:check-transform-map-in {mode} ({source} "Reusing") '
+        f'!(collapse (gslt:check-transform-map-in {mode} ({source} "{origin}") '
         f'({source} "Steps") LNil {item} "budget=3200"))'
-        for mode in ("steps", "paths") for item in malformed
+        for mode in ("steps", "paths") for origin, item in cases
     ]
     script = work / "malformed-maps.metta"
     script.write_text("\n".join([opening, *commands, ""]))
@@ -342,6 +346,41 @@ def check_map_syntax(binary, work, opening, source):
     assert loaded == "true" and len(answers) == len(commands), answers
     for cmd, answer in zip(commands, answers, strict=True):
         assert answer.startswith("((gslt:refused ") and answer.count("(gslt:refused ") == 1, (cmd, answer)
+    for name in ("check-transform-map", "check-transform-path-map", "check-transform-map-in steps"):
+        refuses_calls(binary, work / f"{name.split()[0]}-call.metta", opening,
+                      f'(gslt:{name} ({source} "Reusing") ({source} "Reusing") LNil (parse $record) "budget=3200")',
+                      "(interpret (sorts) (operators) (judgments))", "(sorts)")
+
+
+def check_limits(binary, work, open_module):
+    """A replay that no budget can finish stays open: it needs a number with 2^70 digits."""
+    program = '''(binary-digits ("Zero") "Even" "Odd" ("Off") ("On"))
+(object-signature)
+(telescope "Zero" (result "Digits"))
+(telescope "Even" (Pi "Digits" (n. (result "Digits"))))
+(telescope "Odd" (Pi "Digits" (n. (result "Digits"))))
+(telescope "Off" (result "Digit"))
+(telescope "On" (result "Digit"))
+(mode power (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer to-zero --- (power $a ("Zero") ("Odd" ("Zero"))))
+(compute (power $a $b) (power $a $b))
+'''
+    one = '("Odd" ("Zero"))'
+    two = f'("Even" {one})'
+    exponent = one
+    for _ in range(70):
+        exponent = f'("Even" {exponent})'
+    def proof(power, result):
+        return f"(derivation (computed (sequent 0 (arguments {two} {power} {result}) (context))))"
+    script = work / "replay-limits.metta"
+    script.write_text("\n".join([open_module, *(
+        f'!(gslt:check-receiving-proof {json.dumps(program)} {proof(power, result)} "")'
+        for power, result in ((exponent, one), (one, two), (one, one))), ""]))
+    loaded, limited, right, wrong = run(binary, script).splitlines()
+    assert loaded == "true"
+    assert limited == f"(TransportPending target {proof(exponent, one)})", limited
+    assert right == f"(Transported {proof(one, two)})", right
+    assert wrong.startswith('(gslt:refused "the target does not replay the image instance" ((judgment-proof invalid'), wrong
 
 
 def main():
@@ -360,6 +399,7 @@ def main():
     open_module = f'!(import! &self {json.dumps(str(library))})'
     check_map_syntax(binary, work, open_module, source_path)
     check_renamed_formals(binary, work, fixtures, open_module)
+    check_limits(binary, work, open_module)
     # OneName's impossible premise blocks every use. Its declaration
     # still has a direct image, just like the inhabited TwoNames.
     points = json.dumps(str(fixtures / "judgment_apartness.module"))

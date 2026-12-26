@@ -680,9 +680,11 @@ def plan_claims(name, request, mode):
             # witness and the stated table. The rows still have the
             # right types, but this program did not produce them.
             has, (pair, all_safe, (refl, actual)), law = claim
-            assert actual == law[-1] == rows
+            if not actual == law[-1] == rows:
+                raise AssertionError(("row agreement", actual, law[-1], rows))
             cons, ty, (entry, steps, result), later = rows
-            assert steps[0] == S("lists::cons")
+            if steps[0] != S("lists::cons"):
+                raise AssertionError(("expected nonempty steps", steps[0]))
             changed = cons, ty, (entry, steps[-1], result), later
             other = has, (pair, all_safe, (refl, changed)), (*law[:-1], changed)
             yield label + ": lost reply", (S("Kernel"), ds, other), NO
@@ -695,7 +697,8 @@ def check_trail(name, ds, status, row, claim):
         raise AssertionError((name, status))
     yield name, (S("Kernel"), ds, claim), OK
     has, (pair, all_safe, (_, (refl, got), reason)), law = claim
-    assert got == row == law[-1]
+    if not got == row == law[-1]:
+        raise AssertionError(("law agreement", got, row, law[-1]))
     changed = pair, row[1][-1], row[2]
     fake = has, (pair, all_safe, (pair, (refl, changed), reason)), (*law[:-1], changed)
     yield name + ": missing question", (S("Kernel"), ds, fake), NO

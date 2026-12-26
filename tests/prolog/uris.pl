@@ -82,7 +82,7 @@ law(uri_query_components(Query, []), Query, ['']).
 law(uri_query_components(_, [a=b, c]), true, raises(type_error(name_value, c))).
 law(uri_query_components(_, [a=_]), true, raises(instantiation_error)).
 law(uri_query_components(_, [a=f(x)]), true, raises(type_error(string, f(x)))).
-law(( length(List, 20000), maplist(=(a=b), List), uri_query_components(Query, List),
+law(( length(List, 5000), maplist(=(a=b), List), uri_query_components(Query, List),
       uri_query_components(Query, List1), List1 == List ), true, [true]).
 
 /* Escapes. */

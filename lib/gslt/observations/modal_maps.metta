@@ -3,7 +3,7 @@
    (modal:outcomes transport (collapse
      (modal:transport $route $frames $endpoint $formula $receipt $library $work))))
 
-(: modal:transport (-> %Undefined% %Undefined% %Undefined% Atom Atom %Undefined% %Undefined% %Undefined%))
+(: modal:transport (-> Atom %Undefined% Atom Atom Atom %Undefined% %Undefined% %Undefined%))
 (= (modal:transport $route $frames $endpoint $formula $receipt $library $work)
    (if (gslt:closed-data $route)
        (case (ind:fields via $route)
@@ -13,4 +13,4 @@
                (modal:result (modal:send $path (CheckedModal $stage $sign $question $proof) $library $work)))
               ($bad (modal:result $bad)))))
           ($bad $bad)))
-       (gslt:refused "expected a ground route for a modal answer" $route)))
+       (gslt:refused "expected a ground route for a modal answer" route)))

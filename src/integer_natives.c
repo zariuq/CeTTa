@@ -274,9 +274,10 @@ static Atom *integer_bit_length(Arena *a, Atom *const *args, CettaIntegerRefusal
         cetta_decint_free(&x);
         return integer_expects(r, "expected an integer");
     }
-    uint64_t bits = cetta_decint_bit_length(&x);
+    uint64_t bits;
+    bool ok = cetta_decint_bit_length(&x, &bits);
     cetta_decint_free(&x);
-    return atom_int(a, (int64_t)bits);
+    return ok ? atom_int(a, (int64_t)bits) : NULL;
 }
 
 /* The number of one bits of x's magnitude. */

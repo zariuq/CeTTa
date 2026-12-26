@@ -3,6 +3,7 @@
 #include "match.h"
 #include "petta_numeric.h"
 #include "petta_semantics.h"
+#include "swi_term_hash.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -204,252 +205,37 @@ static Atom *prelude_atom_chars(Arena *arena, Atom *a, bool *raised) {
  * and each completed argument's hash after it.  metta.pl passes an
  * expression as a Prolog list, '[|]'(Head, Tail) ending in []. */
 
-#define PRELUDE_MURMUR_SEED 0x1a3be34au
-
-static uint32_t prelude_murmur(const void *key, size_t len, uint32_t seed) {
-    const uint32_t m = 0x5bd1e995u;
-    const unsigned char *data = key;
-    uint32_t h = seed ^ (uint32_t)len;
-    while (len >= 4u) {
-        uint32_t k = (uint32_t)data[0] | (uint32_t)data[1] << 8 |
-                     (uint32_t)data[2] << 16 | (uint32_t)data[3] << 24;
-        k *= m;
-        k ^= k >> 24;
-        k *= m;
-        h *= m;
-        h ^= k;
-        data += 4;
-        len -= 4u;
-    }
-    switch (len) {
-    case 3: h ^= (uint32_t)data[2] << 16; /* fall through */
-    case 2: h ^= (uint32_t)data[1] << 8;  /* fall through */
-    case 1: h ^= data[0]; h *= m;
-    default: break;
-    }
-    h ^= h >> 13;
-    h *= m;
-    h ^= h >> 15;
-    return h;
-}
-
-/* The codepoints of UTF-8 text; false on a malformed sequence. */
-static bool prelude_codepoints(const char *text, size_t length,
-                               uint32_t **out, size_t *count) {
-    uint32_t *points = malloc(sizeof(*points) * (length ? length : 1u));
-    if (!points)
-        return false;
-    size_t n = 0u;
-    for (size_t at = 0u; at < length;) {
-        unsigned char lead = (unsigned char)text[at];
-        size_t width = prelude_utf8_width(lead);
-        if (at + width > length) {
-            free(points);
-            return false;
-        }
-        uint32_t point = width == 1u ? lead
-            : width == 2u ? lead & 0x1fu
-            : width == 3u ? lead & 0x0fu : lead & 0x07u;
-        for (size_t k = 1u; k < width; k++)
-            point = point << 6 | ((unsigned char)text[at + k] & 0x3fu);
-        points[n++] = point;
-        at += width;
-    }
-    *out = points;
-    *count = n;
-    return true;
-}
-
-/* SWI keeps text whose characters all fit a byte as ISO Latin-1 and other
- * text wide.  `wide_utf8` gives wide text as UTF-8 (strings) rather than as
- * 32-bit characters (atoms). */
-static bool prelude_text_hash(const char *text, size_t length, bool wide_utf8,
-                              uint32_t seed, uint32_t *hash) {
-    uint32_t *points = NULL;
-    size_t count = 0u;
-    if (!prelude_codepoints(text, length, &points, &count))
-        return false;
-    bool narrow = true;
-    for (size_t k = 0u; k < count && narrow; k++)
-        narrow = points[k] <= 0xffu;
-    if (narrow) {
-        unsigned char *bytes = malloc(count ? count : 1u);
-        if (!bytes) {
-            free(points);
-            return false;
-        }
-        for (size_t k = 0u; k < count; k++)
-            bytes[k] = (unsigned char)points[k];
-        *hash = prelude_murmur(bytes, count, seed);
-        free(bytes);
-    } else if (wide_utf8) {
-        *hash = prelude_murmur(text, length, seed);
-    } else {
-        unsigned char *bytes = malloc(count * 4u);
-        if (!bytes) {
-            free(points);
-            return false;
-        }
-        for (size_t k = 0u; k < count; k++) {
-            bytes[4u * k] = (unsigned char)points[k];
-            bytes[4u * k + 1u] = (unsigned char)(points[k] >> 8);
-            bytes[4u * k + 2u] = (unsigned char)(points[k] >> 16);
-            bytes[4u * k + 3u] = (unsigned char)(points[k] >> 24);
-        }
-        *hash = prelude_murmur(bytes, count * 4u, seed);
-        free(bytes);
-    }
-    free(points);
-    return true;
-}
-
-/* An atom's own hash, which SWI folds as four little-endian bytes. */
-static bool prelude_fold_atom(const char *text, size_t length, uint32_t *h) {
-    uint32_t atom_hash = 0u;
-    if (!prelude_text_hash(text, length, false, PRELUDE_MURMUR_SEED,
-                           &atom_hash))
-        return false;
-    unsigned char bytes[4] = {
-        (unsigned char)atom_hash, (unsigned char)(atom_hash >> 8),
-        (unsigned char)(atom_hash >> 16), (unsigned char)(atom_hash >> 24),
-    };
-    *h = prelude_murmur(bytes, 4u, *h);
-    return true;
-}
-
-static void prelude_fold_word(uint64_t word, uint32_t *h) {
-    unsigned char bytes[8];
-    for (int k = 0; k < 8; k++)
-        bytes[k] = (unsigned char)(word >> (8 * k));
-    *h = prelude_murmur(bytes, 8u, *h);
-}
-
-static void prelude_fold_hash(uint32_t child, uint32_t *h) {
-    unsigned char bytes[4] = {
-        (unsigned char)child, (unsigned char)(child >> 8),
-        (unsigned char)(child >> 16), (unsigned char)(child >> 24),
-    };
-    *h = prelude_murmur(bytes, 4u, *h);
-}
-
-#if CETTA_BUILD_WITH_GMP
-#define PRELUDE_MAX_TAGGED ((INT64_C(1) << 56) - 1)
-
-/* A big integer as SWI keeps it on its stacks and hashes it: the limb
- * count, shifted left over the sign, then the limbs, as one run of
- * words. */
-static bool prelude_fold_mpz(const mpz_t value, uint32_t *h) {
-    size_t limbs = mpz_size(value);
-    int64_t size = mpz_sgn(value) < 0 ? -(int64_t)limbs : (int64_t)limbs;
-    size_t words = 1u + limbs;
-    unsigned char *bytes = malloc(words * 8u);
-    if (!bytes)
-        return false;
-    uint64_t header = ((uint64_t)size << 1) & ~UINT64_C(1);
-    for (int k = 0; k < 8; k++)
-        bytes[k] = (unsigned char)(header >> (8 * k));
-    for (size_t l = 0u; l < limbs; l++) {
-        uint64_t limb = (uint64_t)mpz_getlimbn(value, (mp_size_t)l);
-        for (int k = 0; k < 8; k++)
-            bytes[8u * (l + 1u) + (size_t)k] = (unsigned char)(limb >> (8 * k));
-    }
-    *h = prelude_murmur(bytes, words * 8u, *h);
-    free(bytes);
-    return true;
-}
-#endif
-
 typedef enum { PRELUDE_HASHED, PRELUDE_NONGROUND, PRELUDE_UNHASHABLE }
     PreludeHashStatus;
 
 static PreludeHashStatus prelude_compound_hash(Atom *term, uint32_t *out);
 
 /* Fold the primitive `atom` into *h, or the hash of the compound it is. */
-static PreludeHashStatus prelude_fold_term(Atom *atom, uint32_t *h) {
-    switch (atom->kind) {
-    case ATOM_VAR:
+static PreludeHashStatus prelude_fold_term(Atom *atom, bool bounded, uint32_t *h) {
+    if (atom->kind == ATOM_VAR)
         return PRELUDE_NONGROUND;
-    case ATOM_SYMBOL: {
-        size_t length = symbol_len(g_symbols, atom->sym_id);
-        return prelude_fold_atom(symbol_bytes(g_symbols, atom->sym_id),
-                                 length, h)
-            ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
-    }
-    case ATOM_EXPR: {
+    if (atom->kind == ATOM_EXPR) {
         if (atom->expr.len == 0u)
-            return prelude_fold_atom("[]", 2u, h)
-                ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
+            return cetta_swi_fold_atom("[]", 2u, h) ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
         uint32_t child = 0u;
         PreludeHashStatus status = prelude_compound_hash(atom, &child);
         if (status == PRELUDE_HASHED)
-            prelude_fold_hash(child, h);
+            cetta_swi_fold_hash(child, h);
         return status;
     }
-    case ATOM_GROUNDED:
-        switch (atom->ground.gkind) {
-        case GV_INT:
-#if CETTA_BUILD_WITH_GMP
-            /* SWI tags integers of 57 bits; a wider one is a big integer
-             * on its stacks, and hashes as one. */
-            if (atom->ground.ival > PRELUDE_MAX_TAGGED ||
-                atom->ground.ival < -PRELUDE_MAX_TAGGED - 1) {
-                mpz_t value;
-                mpz_init_set_si(value, (long)atom->ground.ival);
-                bool ok = prelude_fold_mpz(value, h);
-                mpz_clear(value);
-                return ok ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
-            }
-#endif
-            prelude_fold_word((uint64_t)atom->ground.ival, h);
-            return PRELUDE_HASHED;
-        case GV_FLOAT: {
-            uint64_t word = 0u;
-            memcpy(&word, &atom->ground.fval, sizeof(word));
-            prelude_fold_word(word, h);
-            return PRELUDE_HASHED;
-        }
-        case GV_BOOL:
-            return prelude_fold_atom(atom->ground.bval ? "true" : "false",
-                                     atom->ground.bval ? 4u : 5u, h)
-                ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
-        case GV_STRING: {
-            uint32_t value = 0u;
-            if (!prelude_text_hash(atom->ground.sval, atom->ground.slen,
-                                   true, *h, &value))
-                return PRELUDE_UNHASHABLE;
-            *h = value;
-            return PRELUDE_HASHED;
-        }
-        case GV_SPACE: {
-            CettaGeneratedName name = {0};
-            if (!space_generated_name ||
-                !space_generated_name(atom->ground.ptr, &name))
-                return PRELUDE_UNHASHABLE;
-            char buf[CETTA_GENERATED_NAME_SPELLING_MAX];
-            size_t written = cetta_generated_name_spell(
-                CETTA_NAME_KIND_SPACE, name, buf, sizeof(buf));
-            if (written == 0u)
-                return PRELUDE_UNHASHABLE;
-            return prelude_fold_atom(buf, written, h)
-                ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
-        }
-#if CETTA_BUILD_WITH_GMP
-        case GV_BIGINT: {
-            mpz_t value;
-            mpz_init(value);
-            bool ok = atom_bigint_get_mpz(atom, value);
-            if (ok)
-                ok = prelude_fold_mpz(value, h);
-            mpz_clear(value);
-            return ok ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
-        }
-#endif
-        default:
-            return PRELUDE_UNHASHABLE;
-        }
-    default:
-        return PRELUDE_UNHASHABLE;
+    if (atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_BOOL) {
+        const char *name = atom->ground.bval ? "true" : "false";
+        return cetta_swi_fold_atom(name, strlen(name), h) ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
     }
+    if (atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_SPACE) {
+        CettaGeneratedName name = {0};
+        if (!space_generated_name || !space_generated_name(atom->ground.ptr, &name))
+            return PRELUDE_UNHASHABLE;
+        char buf[CETTA_GENERATED_NAME_SPELLING_MAX];
+        size_t n = cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name, buf, sizeof(buf));
+        return n && cetta_swi_fold_atom(buf, n, h) ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
+    }
+    return cetta_swi_fold_value(atom, bounded, h) ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
 }
 
 /* The hash of a list: each cell '[|]'(E, Rest), computed from the last cell
@@ -459,15 +245,15 @@ static PreludeHashStatus prelude_list_hash(Atom *const *elements,
                                            uint32_t *out) {
     uint32_t rest = 0u;
     for (size_t index = length; index > 0u; index--) {
-        uint32_t h = PRELUDE_MURMUR_SEED;
-        if (!prelude_fold_atom("[|]", 3u, &h))
+        uint32_t h = CETTA_SWI_HASH_SEED;
+        if (!cetta_swi_fold_atom("[|]", 3u, &h))
             return PRELUDE_UNHASHABLE;
-        PreludeHashStatus status = prelude_fold_term(elements[index - 1u], &h);
+        PreludeHashStatus status = prelude_fold_term(elements[index - 1u], false, &h);
         if (status == PRELUDE_HASHED && index < length)
-            prelude_fold_hash(rest, &h);
+            cetta_swi_fold_hash(rest, &h);
         else if (status == PRELUDE_HASHED && end)
-            status = prelude_fold_term(end, &h);
-        else if (status == PRELUDE_HASHED && !prelude_fold_atom("[]", 2u, &h))
+            status = prelude_fold_term(end, false, &h);
+        else if (status == PRELUDE_HASHED && !cetta_swi_fold_atom("[]", 2u, &h))
             status = PRELUDE_UNHASHABLE;
         if (status != PRELUDE_HASHED)
             return status;
@@ -483,11 +269,11 @@ static PreludeHashStatus prelude_compound_hash(Atom *term, uint32_t *out) {
     Atom *function = NULL;
     Atom *arguments = NULL;
     if (petta_semantics_partial_view(term, &function, &arguments)) {
-        *out = PRELUDE_MURMUR_SEED;
-        if (!prelude_fold_atom("partial", 7u, out))
+        *out = CETTA_SWI_HASH_SEED;
+        if (!cetta_swi_fold_atom("partial", 7u, out))
             return PRELUDE_UNHASHABLE;
-        PreludeHashStatus status = prelude_fold_term(function, out);
-        return status == PRELUDE_HASHED ? prelude_fold_term(arguments, out)
+        PreludeHashStatus status = prelude_fold_term(function, false, out);
+        return status == PRELUDE_HASHED ? prelude_fold_term(arguments, false, out)
                                         : status;
     }
     if (!petta_semantics_is_open_cons_value(term))
@@ -515,8 +301,8 @@ static Atom *prelude_term_hash(Arena *arena, Atom *term) {
     if (term->kind == ATOM_EXPR && term->expr.len > 0u) {
         status = prelude_compound_hash(term, &hash);
     } else {
-        hash = PRELUDE_MURMUR_SEED;
-        status = prelude_fold_term(term, &hash);
+        hash = CETTA_SWI_HASH_SEED;
+        status = prelude_fold_term(term, false, &hash);
     }
     if (status == PRELUDE_NONGROUND)
         return atom_var_with_id(arena, "_", fresh_var_id());
@@ -659,11 +445,13 @@ static Atom *prelude_term_hash_bounded(Arena *arena, Atom *term,
                                     true, "term_hash", 4);
     }
 
-    uint32_t h = PRELUDE_MURMUR_SEED;
+    uint32_t h = CETTA_SWI_HASH_SEED;
     if (depth == 0)
         return atom_int(arena, (int64_t)(h % (uint32_t)range));
 
-    uint32_t cons_atom_hash = prelude_murmur("[|]", 3u, PRELUDE_MURMUR_SEED);
+    uint32_t cons_atom_hash;
+    if (!cetta_swi_name_hash("[|]", 3u, &cons_atom_hash))
+        return NULL;
     uint64_t cons_functor_key = (uint64_t)cons_atom_hash + UINT64_C(2);
 
     PreludeHash4Frame inline_stack[64];
@@ -679,11 +467,11 @@ static Atom *prelude_term_hash_bounded(Arena *arena, Atom *term,
         PreludeHash4Frame cur = stack[--stack_len];
         if (cur.list_slice) {
             if (cur.index >= cur.term->expr.len) {
-                if (!prelude_fold_atom("[]", 2u, &h))
+                if (!cetta_swi_fold_atom("[]", 2u, &h))
                     status = PRELUDE_UNHASHABLE;
                 continue;
             }
-            prelude_fold_word(cons_functor_key, &h);
+            cetta_swi_fold_word(cons_functor_key, &h);
             int64_t next_depth = cur.depth > 0 ? cur.depth - 1 : -1;
             if (next_depth != 0) {
                 if (!prelude_hash4_push(
@@ -707,7 +495,7 @@ static Atom *prelude_term_hash_bounded(Arena *arena, Atom *term,
 
         Atom *atom = cur.term;
         if (atom->kind != ATOM_EXPR) {
-            status = prelude_fold_term(atom, &h);
+            status = prelude_fold_term(atom, true, &h);
             continue;
         }
 
@@ -718,14 +506,13 @@ static Atom *prelude_term_hash_bounded(Arena *arena, Atom *term,
             compound_body->expr.elems[0]->kind == ATOM_SYMBOL) {
             SymbolId fname = compound_body->expr.elems[0]->sym_id;
             uint32_t name_hash = 0u;
-            if (!prelude_text_hash(symbol_bytes(g_symbols, fname),
-                                   symbol_len(g_symbols, fname), false,
-                                   PRELUDE_MURMUR_SEED, &name_hash)) {
+            if (!cetta_swi_name_hash(symbol_bytes(g_symbols, fname),
+                                     symbol_len(g_symbols, fname), &name_hash)) {
                 status = PRELUDE_UNHASHABLE;
                 continue;
             }
             uint64_t arity = (uint64_t)(compound_body->expr.len - 1u);
-            prelude_fold_word((uint64_t)name_hash + arity, &h);
+            cetta_swi_fold_word((uint64_t)name_hash + arity, &h);
             int64_t next_depth = cur.depth > 0 ? cur.depth - 1 : -1;
             if (next_depth != 0) {
                 for (CettaExprIndex k = compound_body->expr.len; k > 1u; k--) {
@@ -747,7 +534,7 @@ static Atom *prelude_term_hash_bounded(Arena *arena, Atom *term,
         if (atom->expr.len == 3u &&
             atom_is_internal_tag(atom->expr.elems[0],
                                  CETTA_INTERNAL_TAG_PETTA_OPEN_CONS)) {
-            prelude_fold_word(cons_functor_key, &h);
+            cetta_swi_fold_word(cons_functor_key, &h);
             int64_t next_depth = cur.depth > 0 ? cur.depth - 1 : -1;
             if (next_depth != 0) {
                 if (!prelude_hash4_push(
@@ -770,11 +557,11 @@ static Atom *prelude_term_hash_bounded(Arena *arena, Atom *term,
 
         CettaExprIndex base = atom_is_list(atom) ? 1u : 0u;
         if (atom->expr.len <= base) {
-            if (!prelude_fold_atom("[]", 2u, &h))
+            if (!cetta_swi_fold_atom("[]", 2u, &h))
                 status = PRELUDE_UNHASHABLE;
             continue;
         }
-        prelude_fold_word(cons_functor_key, &h);
+        cetta_swi_fold_word(cons_functor_key, &h);
         int64_t next_depth = cur.depth > 0 ? cur.depth - 1 : -1;
         if (next_depth != 0) {
             if (!prelude_hash4_push(

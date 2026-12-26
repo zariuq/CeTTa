@@ -125,6 +125,8 @@ static bool is_closed(const TcNode *n) {
  * not known here. */
 static bool is_value(const TcNode *n) { return is_closed(n) && !(n->binder_flags & TC_INFO_HAS_LOCAL_NAME); }
 
+bool tc_conclusions_value(const TcTerms *terms, TcTerm term) { return is_value(&terms->node[term]); }
+
 /* What leads on from a place: a term, or an operation with so many arguments. */
 typedef struct {
   bool given;

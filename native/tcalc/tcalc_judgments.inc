@@ -41,6 +41,7 @@ typedef struct {
     size_t ncontext;
     bool own_names; /* its derivation can have the steps of each question under names of its own */
     bool only_answers; /* nobody reads the steps on which the answers rest */
+    TcRefusedQuestions *refused; /* for what the search refuses, or NULL */
 } JudgmentQuery;
 /* An entry in its two forms. `shows` says that its text has the parts of the
  * value. */
@@ -2928,6 +2929,8 @@ typedef struct {
     JudgmentSource *sources;
     uint32_t *calls;
     TcInferenceIndex *index; /* of these inferences, for all questions over them */
+    TcTermRoom *room;        /* for the terms that a question makes, see TcInputViews */
+    uint64_t edition;        /* see TcInputViews: one more when more terms are formed. Zero: questions keep nothing */
     tr_verdict declarations;
     TcJudgments *program;
     JudgmentProof formation;
@@ -3719,7 +3722,8 @@ static const char *judgment_name(const TcJudgments *program, uint32_t mode) {
 }
 
 /* A receipt numbers the terms of its proof, the parts of each before it, in the order in which the
- * proof cites them. The same proof is written the same way, whatever was read before it. */
+ * proof cites them. The same proof is written the same way, whatever was read before it. No term of a
+ * proof has an unknown: a question has none, what has one is no answer, and a derivation is read so. */
 typedef struct {
     const tr_ctx *context;
     TcTermMemo number;     /* of a term, from 1 */
@@ -3741,6 +3745,7 @@ static bool receipt_push(tr_term **items, size_t count, size_t *capacity, tr_ter
     return true;
 }
 
+/* False if memory ran out. */
 static bool receipt_cite(ReceiptTerms *cited, tr_term root) {
     const tr_ctx *context = cited->context;
     size_t open = 0;
@@ -3756,10 +3761,10 @@ static bool receipt_cite(ReceiptTerms *cited, tr_term root) {
                 !receipt_push(&cited->open, open++, &cited->open_capacity, part)) return false;
         }
         if (open > parts) continue;
-        tr_kind kind = tr_term_kind(context, t);
-        if (kind == TR_VAR || kind == TR_LOCAL || kind == TR_FRESH) return false;
-        if (!receipt_push(&cited->terms, cited->count, &cited->terms_capacity, t) ||
-            !tc_memo_put(&cited->number, t, (TcTerm)++cited->count)) return false;
+        if (!receipt_push(&cited->terms, cited->count, &cited->terms_capacity, t)) return false;
+        TcTerm number = (TcTerm)++cited->count;
+        if (!tc_memo_put(&cited->number, t, number) &&
+            !(tc_memory_refused() && tc_memo_put(&cited->number, t, number))) return false;
         --open;
     }
     return true;
@@ -4331,7 +4336,8 @@ static void judgment_print_site(FILE *out, const TcJudgments *program, const tc_
     fputc(')', out);
 }
 
-static bool judgment_write_derivation(FILE *out, const TcJudgments *program, const TcTerms *terms,
+/* The derivation behind `opening`. False if it could not be written, and where memory ran out nothing is. */
+static bool judgment_write_derivation(FILE *out, const char *opening, const TcJudgments *program, const TcTerms *terms,
                                        const TcProofSlice *slice, bool shared) {
     ReceiptTerms numbered = {.context = program->context};
     const ReceiptTerms *cited = shared ? &numbered : NULL;
@@ -4339,6 +4345,7 @@ static bool judgment_write_derivation(FILE *out, const TcJudgments *program, con
         receipt_free(&numbered);
         return false;
     }
+    fputs(opening, out);
     fputs("(derivation", out);
     if (cited) {
         fputc(' ', out);
@@ -4943,12 +4950,13 @@ static void judgment_reading_free(JudgmentReading *reading) {
     free(reading->computations);
 }
 
-/* The line behind `incomplete` where no larger budget helps. */
-static void judgment_write_limit(FILE *out, tr_ctx *context, tr_verdict verdict) {
+/* The line behind a verdict that names the limit at which the run has ended. An `incomplete` without this line has used
+ * up its units. With `units` the line says that, too. */
+static void judgment_write_limit(FILE *out, tr_ctx *context, tr_verdict verdict, bool units) {
     tr_reason limit = tc_memory_short() || tr_ctx_table(context)->failed ? TR_MEMORY : tr_ctx_limit(context);
-    if (verdict == TR_BUDGET_EXHAUSTED && limit != TR_BUDGET)
-        fprintf(out, "(limit %s)\n", limit == TR_NESTING ? "nesting" : limit == TR_MEMORY ? "memory" :
-                limit == TR_NUMBER ? "number" : "size");
+    if (verdict == TR_BUDGET_EXHAUSTED && (units || limit != TR_BUDGET))
+        fprintf(out, "(limit %s)\n", limit == TR_BUDGET ? "units" : limit == TR_NESTING ? "nesting" :
+                limit == TR_MEMORY ? "memory" : limit == TR_NUMBER ? "number" : "size");
     tr_ctx_set_limit(context, TR_BUDGET);
 }
 
@@ -5325,7 +5333,10 @@ static TcInputViews judgment_views(JudgmentSites *sites) {
         views.computes = judgment_computes;
     }
     views.own_names = true;
+    views.room = sites->room;
     if (!views.step_by_step) views.index = sites->index;
+    /* once a free atom has been met, the outermost question decides where it can stand */
+    if (views.index && !tc_free_atoms_met(sites->formation.terms)) views.edition = sites->edition;
     return views;
 }
 
@@ -5389,7 +5400,7 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
     }
     const tc_call_rule *rules = over->rules;
     size_t nsites = over->count;
-    JudgmentSites sites = {.rules = rules, .count = nsites, .index = over->index, .program = program,
+    JudgmentSites sites = {.rules = rules, .count = nsites, .index = over->index, .room = over->room, .program = program,
                            .formation = {terms, formation, how}, .question = question};
     JudgmentReplay replay = {rules, program->context, proof, reading ? reading->computations : NULL,
                               program->computation_citations, program->computation_occurrences,
@@ -5477,7 +5488,7 @@ static tr_verdict judgment_prepare_lemmas(TcJudgments *program, TcTerms *terms, 
         const char *value = verdict == TR_REFUSED ? "invalid" : verdict == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
         if (out) {
             fprintf(out, "(%s %s %s)\n", declaration, lemma->name, value);
-            judgment_write_limit(out, program->context, verdict);
+            judgment_write_limit(out, program->context, verdict, false);
         }
         outcome = verdict;
         break;
@@ -5673,7 +5684,8 @@ static tr_verdict judgment_agree(TcJudgments *program, tr_term a, tr_term b, uin
     return status != TR_ADMITTED ? status : a == b ? TR_ADMITTED : TR_REFUSED;
 }
 
-static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView *formation,
+/* The check of a derivation that is given, and what it says. False if memory ran out or this could not be written. */
+static bool judgment_replay(TcJudgments *program, TcProgram *store, ProgramView *formation,
                             const JudgmentSites *over, const TcJudgmentStore *host, JudgmentEntry *entry,
                             const TcInterpretation *how, const JudgmentReading *definitions, FILE *out) {
     uint64_t initial = how->budget, budget = initial;
@@ -5728,20 +5740,22 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
             stale = host && host->revision && host->revision(host->ops.store) != entry->revision;
         }
     }
-    if (terms->failed) {   /* no answer: judgments_answer reports it */
+    if (terms->failed) {
         judgment_reading_free(&reading);
-        return;
+        return false;
     }
     if (program->proof_question) {
         if (program->read_question && !stale && status == TR_ADMITTED) {
             TcProofSlice slice = {.nodes = program->receipt, .count = program->nreceipt};
-            fputs(program->assumptions ? "(conditional-proof-reading " : "(proof-reading ", out);
-            if (!judgment_write_derivation(out, program, terms, &slice, program->shared_receipt))
-                status = TR_NO_VERDICT;
+            if (!judgment_write_derivation(out, program->assumptions ? "(conditional-proof-reading " : "(proof-reading ",
+                                           program, terms, &slice, program->shared_receipt)) {
+                judgment_reading_free(&reading);
+                return false;
+            }
             fputs(")\n", out);
         }
         judgment_proof_status(out, program, status, stale, true, initial - budget);
-        return;
+        return true;
     }
     ReceiptTerms numbered = {.context = program->context};
     const ReceiptTerms *cited = NULL;
@@ -5750,8 +5764,12 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
                   (!program->instances || receipt_cite_reading(program, &numbered, program->receipt, &reading));
         for (size_t i = 0; ok && program->definitions && definitions && i < program->nlemmas; ++i)
             ok = receipt_cite_reading(program, &numbered, program->lemmas[i].body, &definitions[i]);
-        if (ok) cited = &numbered;
-        else status = TR_NO_VERDICT;
+        if (!ok) {
+            receipt_free(&numbered);
+            judgment_reading_free(&reading);
+            return false;
+        }
+        cited = &numbered;
     }
     const char *word = stale ? "stale" : status == TR_ADMITTED ? "checked" : status == TR_REFUSED ? "invalid" :
                        status == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
@@ -5775,7 +5793,7 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
         }
     }
     fputs(")\n", out);
-    judgment_write_limit(out, program->context, stale ? TR_NO_VERDICT : status);
+    judgment_write_limit(out, program->context, stale ? TR_NO_VERDICT : status, false);
     if (!stale && status == TR_ADMITTED && program->instances) {
         judgment_print_reading(out, program, terms, program->receipt, &reading, '\n', cited);
         if (program->definitions) {
@@ -5791,6 +5809,7 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, ProgramView 
     }
     receipt_free(&numbered);
     judgment_reading_free(&reading);
+    return true;
 }
 
 static void judgment_free_readings(JudgmentReading *readings, size_t count) {
@@ -5931,7 +5950,9 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
     if (sites->program->listing.source) budget -= budget / 2;
     TcInputViews views = judgment_views(sites);
     views.own_names = query.own_names;
-    views.only_answers = query.only_answers && !judgment_checked_whole(sites->program, sites->formation.terms, &query);
+    views.refused = query.refused;
+    views.only_answers = query.only_answers && !query.refused &&
+                         !judgment_checked_whole(sites->program, sites->formation.terms, &query);
     views.by_inferences = judgment_beyond_numbers(sites, query.mode, query.expected);
     if (query.rank || tc_observe_proofs(sites->program->listing.observation)) {
         /* Each derivation counts, also of the questions inside. */
@@ -6003,7 +6024,7 @@ static bool judgment_sites_open(TcJudgments *program, JudgmentProof proof_view, 
     }
     *result = (JudgmentSites){.rules = sites ? sites : program->rules, .count = nsites,
                                .first_owned_goals = nsites, .owned_rules = sites, .sources = sources,
-                               .index = tc_inference_index_new(),
+                               .index = tc_inference_index_new(), .edition = 1,
                                .declarations = TR_ADMITTED, .program = program, .formation = proof_view};
     if (!result->index) {
         judgment_sites_close(result);
@@ -6138,6 +6159,7 @@ typedef struct {
     size_t **blocks;
     size_t roots, nodes;
     const char *extent;
+    bool cut; /* the question is answered, and a limit has ended the search for its other derivations */
 } JudgmentSelection;
 
 static void judgment_selection_free(JudgmentSelection *selection) {
@@ -6283,6 +6305,8 @@ static bool judgment_select_answers(TcJudgments *program, TcTerms *terms, const 
         if (unchecked != TR_REFUSED) observed = unchecked;
         else if (observed == TR_REFUSED) observed = TR_ADMITTED;
     } else if (query.expected) {
+        selection->cut = answered && query.derive && !ranked &&
+                         (unchecked == TR_BUDGET_EXHAUSTED || observed == TR_BUDGET_EXHAUSTED);
         if (answered) observed = TR_ADMITTED;
         else if (unchecked == TR_BUDGET_EXHAUSTED) observed = TR_BUDGET_EXHAUSTED;
         else if (observed == TR_ADMITTED) observed = unchecked;
@@ -6328,7 +6352,7 @@ static bool judgment_print_proof(TcJudgments *program, TcTerms *terms, const tc_
             fputc(' ', out);
         }
     }
-    if (ok) ok = judgment_write_derivation(out, program, terms, &slice, false);
+    if (ok) ok = judgment_write_derivation(out, "", program, terms, &slice, false);
     if (listing.source && ok)
         fputs(edge ? (compatible ? ")))" : "))") : ")", out);
     if (ok) fputc('\n', out);
@@ -6379,7 +6403,6 @@ static bool judgment_print_result(TcJudgments *program, TcTerms *terms, Judgment
     const JudgmentMode *mode = judgment_interface(program, query.mode);
     const char *name = mode->name;
     bool publish = mode->command;
-    int status_code = 0;
     size_t *number = judgment_listed_steps(terms, result);
     if (!number) return false;
     for (size_t j = 0; j < result->nanswers; ++j) {
@@ -6397,10 +6420,13 @@ static bool judgment_print_result(TcJudgments *program, TcTerms *terms, Judgment
             judgment_print_value(terms, program, reply->output, labels, out);
             fprintf(out, " (evidence %zu))\n", number[result->answers[j]]);
         }
-        if (query.derive && (!judgment_write_derivation(out, program, terms, &slice, query.shared) ||
-                             fputc('\n', out) == EOF))
-            status_code = 1;
+        bool written = !query.derive || (judgment_write_derivation(out, "", program, terms, &slice, query.shared) &&
+                                         fputc('\n', out) != EOF);
         tc_proof_slice_free(&slice);
+        if (!written) {   /* and so no verdict on what is not whole */
+            free(number);
+            return false;
+        }
     }
     if (query.rank)
         fprintf(out, "(proofs %s %s (rank %zu) (count %zu))\n", name,
@@ -6462,10 +6488,11 @@ static bool judgment_print_result(TcJudgments *program, TcTerms *terms, Judgment
                        : observed == TR_REFUSED ? "refused"
                        : observed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
     fprintf(out, "(%s %s %s)\n", publish ? "fired" : "queried", name, status);
-    /* a list of proofs can be incomplete although the question is answered */
-    bool part = query.rank && !strcmp(selection->extent, "incomplete");
-    judgment_write_limit(out, program->context, stale ? TR_NO_VERDICT : part ? TR_BUDGET_EXHAUSTED : observed);
-    return status_code == 0 && !ferror(out);
+    /* The list of derivations can be incomplete although the question is answered. The line `proofs` says so itself. */
+    bool part = selection->cut || (query.rank && !strcmp(selection->extent, "incomplete"));
+    judgment_write_limit(out, program->context, stale ? TR_NO_VERDICT : part ? TR_BUDGET_EXHAUSTED : observed,
+                         selection->cut);
+    return !ferror(out);
 }
 
 typedef struct {
@@ -6739,7 +6766,7 @@ bool tc_judgment_write_answer(const TcJudgmentRead *read, size_t index, FILE *ou
     const tc_call_report *report = &read->selected.view;
     TcProofSlice slice = {0};
     if (!judgment_slice(report, NULL, report->answers[index], &slice)) return false;
-    bool ok = judgment_write_derivation(out, read->program, read->borrow.view.terms, &slice, true);
+    bool ok = judgment_write_derivation(out, "", read->program, read->borrow.view.terms, &slice, true);
     tc_proof_slice_free(&slice);
     return ok && tc_judgment_read_current(read);
 }

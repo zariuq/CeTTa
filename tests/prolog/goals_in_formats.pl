@@ -20,6 +20,17 @@ law(text("~@~@", [p(1), p(2)], T), T, ["p(1)p(2)"]).
 law(text("~@~w~@~p", [p(1), x, p(2), hidden(3)], T), T, ["p(1)xp(2)<3>"]).
 law(text("~w~t~@~t~20||", [a, p(2)], T), T, ["a       p(2)        |"]).
 law(text("abc~@", [format("~t~w~10|", [x])], T), T, ["abc      x"]).
+law(text("α~`猫tβ~`😀tγ~10|", [], T), T, ["α猫猫猫β😀😀😀😀γ"]).
+law(text("x~`_t~`-t~7+q~t~3+", [], T), T, ["x___---q  "]).
+law((text("a~3c~3s~2n", [0, "x"], T), string_codes(T, Codes)), Codes,
+    [[97,0,0,0,120,32,32,10,10]]).
+law((text("a~0t~4|b", [], T), string_codes(T, Codes)), Codes, [[97,0,0,0,98]]).
+law(text("~1000001c", [97], _), x, raises(format('repeat count too large'))).
+law(text("~1000001n", [], _), x, raises(format('repeat count too large'))).
+law(text("~1000001s", ["hi"], _), x, raises(format('column too large'))).
+law(text("~3|~999998+", [], _), x, raises(format('column too large'))).
+law(text("~1000001d", [bad], _), x, raises(format('precision too large'))).
+law(text("~1000001g", [1.0], _), x, raises(format('precision too large'))).
 law(text("~@", [(member(X, [1, 2, 3]), X > 1, write(X))], T), T, ["2"]).
 law(text("~@", [(true, !, write(x) ; write(y))], T), T, ["x"]).
 law(text("~@", [lists:(append(_, [X], [1, 2]), write(X))], T), T, ["2"]).

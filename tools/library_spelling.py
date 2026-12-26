@@ -33,10 +33,12 @@ not):
 
 A spelling that still uses a name lib_he defines imports lib_he first.
 
-HE's parse answers an Error for a text that is not one atom; PeTTa's raises
+HE's parse answers an Error for a text that is not one atom, and its
+new-space for a kind of space that the profile does not have; PeTTa's raise
 it, and catch answers it as an Error of two fields, as HE's has:
 
   (parse X) -> (catch (parse X))
+  (new-space KIND ...) -> (catch (new-space KIND ...))
 
 Explicit interpretation of held syntax in the current space:
 
@@ -84,6 +86,16 @@ Prime read an Atom parameter exactly as HE does.  The spelling therefore
 keeps F's parameter types.  Only its result becomes %Undefined%: there an
 Atom result would keep the body from running, and neither dialect
 interprets the native's answer again.
+
+An argument that HE computes in the call of a native:
+
+  (: F (-> ... T ...))
+  (= (F ARGS...) (N ARGS...))        N has no declaration
+
+HE hands F's Atom argument on as it is written, and N's call computes it.
+PeTTa computes an argument in the call where it is written and never again,
+so its spelling drops F's declaration.  An argument that the body quotes for
+N is a datum, and stays an Atom parameter.
 
 A library that imports a generated realization names the HE one, relative
 to its own file, as HE resolves imports; the PeTTa spelling names the
@@ -503,10 +515,11 @@ def transform(form, dialect: str):
                 left, right, then, otherwise = (transform(item, dialect)
                                                 for item in form[1:])
                 return [Symbol("if"), [Symbol("="), left, right], then, otherwise]
-            if (len(form) == 2 and form[0] == "parse"
-                    and isinstance(form[0], Symbol)):
+            if (len(form) > 1 and isinstance(form[0], Symbol)
+                    and (form[0] == "new-space"
+                         or form[0] == "parse" and len(form) == 2)):
                 return [Symbol("catch"),
-                        [Symbol("parse"), transform(form[1], dialect)]]
+                        [form[0]] + [transform(item, dialect) for item in form[1:]]]
             unwrapped = unwrap_function(form)
             if unwrapped is not None:
                 return transform(unwrapped, dialect)
@@ -599,6 +612,49 @@ def is_declaration_of(form, heads: set) -> bool:
             and isinstance(form[1], Symbol) and form[1] in heads)
 
 
+def computed_by_natives(forms):
+    """The operations with a declared parameter that only call natives without
+    a declaration, each with the positions of the arguments they quote."""
+    declared = {form[1]: False for form in forms
+                if isinstance(form, list) and len(form) == 3 and form[0] == ":"
+                and isinstance(form[1], Symbol)}
+    for form in forms:
+        if is_declaration_of(form, declared) and isinstance(form[2], list):
+            declared[form[1]] |= any(parameter != "%Undefined%"
+                                     for parameter in form[2][1:-1])
+    quoted, other = {}, set()
+    for form in forms:
+        if not (isinstance(form, list) and len(form) == 3 and form[0] == "="
+                and isinstance(form[1], list) and form[1]
+                and isinstance(form[1][0], Symbol)):
+            continue
+        head, *parameters = form[1]
+        call = form[2]
+        if not (isinstance(call, list) and call and isinstance(call[0], Symbol)
+                and (call[0] == head or (call[0].startswith("__cetta_lib_")
+                                         and call[0] not in declared))):
+            other.add(head)
+            continue
+        quoted.setdefault(head, set()).update(
+            position for position, parameter in enumerate(parameters)
+            if [Symbol("quote"), parameter] in call[1:])
+    return {head: positions for head, positions in quoted.items()
+            if head not in other and declared.get(head)}
+
+
+def computed_argument_declaration(form, quoted):
+    """The declaration of an operation that takes the arguments at QUOTED as
+    data and all others computed; None when it takes none as data."""
+    arrow = form[2]
+    parameters = arrow[1:-1] if isinstance(arrow, list) else []
+    if not any(position < len(parameters) for position in quoted):
+        return None
+    return [form[0], form[1],
+            [arrow[0], *(Symbol("Atom" if position in quoted else "%Undefined%")
+                         for position in range(len(parameters))),
+             Symbol("%Undefined%")]]
+
+
 def datum_handoff_declaration(form):
     """An operation's declaration with an Atom parameter, its result made
     %Undefined%; None when no parameter is Atom."""
@@ -618,9 +674,17 @@ def spelling(source: str, dialect: str) -> str:
     for form in forms:
         if (isinstance(form, list) and len(form) == 3 and
                 isinstance(form[0], Symbol) and form[0] == "="):
-            form[2] = minimal_handoff(form[2])
+            body = minimal_handoff(form[2])
+            # A one-field projection consumes a value in Relay. The
+            # projected slot is already a value, even if it is code.
+            if dialect == "relay" and structural_projection(body):
+                source, branches = body[1][1:]
+                pattern = branches[0][0]
+                body = [Symbol("let"), pattern, source, pattern[1]]
+            form[2] = body
     operations, natives = handoff_heads(forms)
     dropped = operations | natives
+    computed = computed_by_natives(forms) if dialect == "petta" else {}
     description = {
         "relay": "Relay spelling passes values directly. Quote program data explicitly.",
         "petta": "PeTTa spelling of the library: the same program with the\n"
@@ -632,7 +696,11 @@ def spelling(source: str, dialect: str) -> str:
            "; do not edit.  The " + description, ""]
     spelled = []
     for form in forms:
-        if not is_declaration_of(form, dropped):
+        if is_declaration_of(form, computed):
+            declaration = computed_argument_declaration(form, computed[form[1]])
+            if declaration is not None:
+                spelled.append(declaration)
+        elif not is_declaration_of(form, dropped):
             spelled.append(transform(form, dialect))
         elif dialect != "relay" and is_declaration_of(form, operations):
             declaration = datum_handoff_declaration(form)

@@ -1,66 +1,11 @@
-; What the commands share that check files (lib/checker_session.metta): the parser that is stored beside a
-; program, and what a verdict says. The argument is the folder with the compiled programs. What this test
-; writes is in the folder runtime, and it removes it again.
+; What the commands share that check files (lib/checker_session.metta), except how they read a text (reading.metta): the
+; parsers beside the programs, the lines of a source, and what a verdict says. The argument is the folder with the compiled
+; programs. What this test writes is in the folder runtime, and it removes it again.
 !(import! &self "../../lib/checker_session.metta")
 !(import! &self "../../lib/mg_source.metta")
 !(import! &self "../../lib/dk_source.metta")
 !(import! &self "../../lib/mm0_source.metta")
-!(import! &self proc)
 
-; ---- The stored parser. There are two grammars, which differ in one word: they read "say one" and "say two".
-(= (place $name) (str:join "/" ((system:runtime-root) "runtime" $name)))
-(= (module) (place "session_test.module"))
-(= (stored) (place "session_test.parser"))
-(= (write-grammar $word)
-   (let $text (str:join "\n" ("Module Small {" "  Theory Words() {" "    Empty Terms {"
-                              (str:join "" ("      Said . Sentence ::= \"say\" \"" $word "\" ;"))
-                              "      Twice . Pair ::= Sentence Sentence ;"
-                              "      Alone . Few ::= Sentence ;" "      Only . Few ::= Sentence ;" "    }" "  }" "}" ""))
-     (fs:write (module) $text)))
-(= (store $theory $category) (checker:store-parser (stored) (module) $theory $category))
-; What is so when this is done: whether the parser that is stored fits the grammar, and the words that a
-; session reads.
-(= (after $done)
-   (let* (($fits (case (checker:stored-parser (stored) (module) "Words" "Sentence")
-                   ((none none) ($p (let $_closed (langdef:close-parser $p) fits)))))
-          ($parser (checker:source-parser (module) "Words" "Sentence"))
-          ($words (collapse (let* (($word (superpose ("one" "two"))) ($text (str:concat "say " $word))
-                                   ((Tree $_tree) (checker:read $parser $text 1)))
-                              $word)))
-          ($_closed (langdef:close-parser $parser)))
-     ($fits $words)))
-; The program is not there, and its place says where the parser is.
-!(test (case (checker:definition (place "session_test.tcalc")) (((NoProgram $_why) none))) none)
-!(test (after (write-grammar "one")) (none ("one")))
-!(test (after (store "Words" "Sentence")) (fits ("one")))
-; The grammar changes. The parser of the old one is still there, and nothing is read by it.
-!(test (after (write-grammar "two")) (none ("two")))
-!(test (after (store "Words" "Sentence")) (fits ("two")))
-!(test (after (write-grammar "one")) (none ("one")))
-!(test (after (write-grammar "two")) (fits ("two")))
-; A parser for other texts of the same grammar is none for these, and neither is one that is cut off, or that
-; has another byte in it, or a file that is none. The session reads the texts in each case.
-(= (shell $command)
-   (let (proc:result $end $_cause $_printed $_errors $_capture) (proc:run ("/bin/sh" "-c" $command "sh" (stored)) ())
-     $end))
-!(test (after (store "Words" "Pair")) (none ("two")))
-!(test (after (store "Words" "Sentence")) (fits ("two")))
-!(test (after (shell "cp \"$1\" \"$1.whole\"; head -c 5000 \"$1.whole\" >\"$1\"")) (none ("two")))
-!(test (after (shell "cp \"$1.whole\" \"$1\"")) (fits ("two")))
-!(test (after (shell "printf Z | dd of=\"$1\" bs=1 seek=5000 conv=notrunc 2>/dev/null")) (none ("two")))
-!(test (after (fs:write (stored) "")) (none ("two")))
-!(test (after (let $text (fs:read-text (module)) (fs:write (stored) $text))) (none ("two")))
-!(test (after (shell "mv \"$1.whole\" \"$1\"")) (fits ("two")))
-!(test (after (fs:remove (stored))) (none ("two")))
-; A text with two trees is not read, and nothing is known of it.
-!(test (let* (($parser (checker:source-parser (module) "Words" "Few")) ($said (checker:read $parser "say two" 1))
-              ($_closed (langdef:close-parser $parser)))
-         $said)
-       (NotRead Ambiguous))
-; Without such a category, or without the grammar, no parser is stored.
-(= (is-stored $answer) (case $answer ((true true) ((NotStored $_why) false))))
-!(test (is-stored (store "Words" "Nothing")) false)
-!(test (let $_removed (fs:remove (module)) (is-stored (store "Words" "Sentence"))) false)
 ; The parsers beside the programs are those that the readers look for: they have the language of the parser that
 ; a reader compiles.
 (= (language $parser)
@@ -75,49 +20,71 @@
 !(test (== (beside "mm0") (language (mm0:source-parser))) true)
 !(test (== (beside "mm0") (language (mg:source-parser))) false)
 
-; ---- Why a text is not read: the line and the column where it goes wrong, and what could stand there. The text begins
-; with line 7 of its file, and a column is a character, whatever its number of bytes. How many rows of a table (TEXT WHY)
-; came out as they say, and those that did not.
-(= (reasons $parser $table)
-   (let* (($wrong (collapse (let* ((($text $why) (superpose $table)) ($read (checker:read $parser $text 7))
-                                   ($said (case $read (((Tree $_tree) read) ($_ $read)))))
-                              (if (== $said $why) (empty) ($text $said)))))
-          ($_closed (langdef:close-parser $parser)) ($n (- (size-atom $table) (size-atom $wrong))))
-     ($n $wrong)))
-(= (libraries) (
-   ("(sort wff)" read)
-   ("(sort wff" (NoParse 7 10 (expected ")" "free" "provable" "pure" ...)))
-   ("(sort wff)\n\n(sort -- é\n  wff nat)" (NoParse 10 7 (expected ")" "free" "provable" "pure" ...)))
-   ("(sort wff) -- é\n  )" (NoParse 8 3 (expected End "(")))
-   ("(sort (wff))" (NoParse 7 7 (expected Name "axiom" "def" "free" ...)))
-   ("(sort [wff])" (NoToken 7 7))))
-!(test (let* (($parser (mm0:source-parser)) ($table (libraries))) (reasons $parser $table)) (6 ()))
-(= (records) (
-   ("(QED)" read)
-   ("(QED) )" (NoParse 7 7 (expected End)))
-   ("(AXIOM \"é\" )" (NoParse 7 12 (expected Text)))
-   ("(AXIOM \"é\" \"é\" \"1\")" (NoParse 7 16 (expected Number)))))
-!(test (let* (($parser (mg:source-parser)) ($table (records))) (reasons $parser $table)) (4 ()))
-; A byte that is no text in UTF-8.
-!(test (let* (($byte (str:from-bytes (255))) ($text (str:join "" ("(sort wff)\n(sort é" $byte ")")))
-              ($parser (mm0:source-parser)) ($table (($text (NotRead (NoText 8 8))))))
-         (reasons $parser $table))
-       (1 ()))
-
 ; ---- The lines of a source. A line comes without its end, from a file as from a list.
+(= (written) (str:join "/" ((system:runtime-root) "runtime" "session_test.txt")))
 !(bind! &seen (new-state ()))
 (= (see $line) (let* (($all (get-state &seen)) ($_kept (change-state! &seen (cons $line $all)))) true))
 (= (seen $source)
    (let* (($_none (change-state! &seen ())) ($done (checker:each-line $source see)) ($lines (get-state &seen)))
      ($done $lines)))
-(= (seen-in $text) (let* (($file (module)) ($_written (fs:write $file $text))) (seen (File $file))))
+(= (seen-in $text) (let* (($file (written)) ($_written (fs:write $file $text))) (seen (File $file))))
 !(test (seen (Lines ("a" "" "b"))) (done ("b" "" "a")))
 !(test (seen-in "a\n\nb\n") (done ("b" "" "a")))
 !(test (seen-in "a\n\nb") (done ("b" "" "a")))
 !(test (seen-in "") (done ()))
-!(test (case (let $_removed (fs:remove (module)) (seen (File (module))))
+; Every line is whole, however long it is and wherever it lies in the file. A file is read in parts, and their size is
+; mostly a power of two.
+(= (doubled $text $times) (if (== $times 0) $text (let $twice (str:concat $text $text) (doubled $twice (- $times 1)))))
+!(bind! &long (new-state (doubled "x" 17)))
+(= (long $bytes) (str:byte-slice (get-state &long) 0 $bytes))
+(= (as-written $lines)
+   (let* (($text (str:join "\n" $lines)) (($done $seen) (seen-in $text)) ($again (reverse $seen))) (== ($done $again) (done $lines))))
+!(test (collapse (let* (($part (superpose (4096 8192 16384 32768 65536))) ($more (superpose (-3 -2 -1 0 1)))
+                        ($bytes (+ $part $more)) ($x (long $bytes)))
+                   (if (as-written ("a" $x "" "b" $x "c")) (empty) $bytes)))
+       ())
+(= (numbered $n $lines)
+   (if (== $n 0) $lines
+       (let* (($left (- $n 1)) ($number (str:number->string $left)) ($x (long 100)) ($line (str:concat $number $x)))
+         (numbered $left (cons $line $lines)))))
+!(test (let $lines (numbered 1000 ()) (as-written $lines)) true)
+!(test (case (let $_removed (fs:remove (written)) (seen (File (written))))
          ((((NoFile $_file $_why) ()) no-file)))
        no-file)
+; It ends with the first line for which DO does not answer true, or not exactly once.
+(= (say $line) (case $line (("none" (empty)) ("twice" (superpose (true true))) ("stop" (Stopped here)) ($_ (see $line)))))
+(= (said $source)
+   (let* (($_none (change-state! &seen ())) ($end (checker:each-line $source say)) ($lines (get-state &seen))) ($end $lines)))
+(= (said-in $lines) (let* (($file (written)) ($text (str:join "\n" $lines)) ($_written (fs:write $file $text))) (said (File $file))))
+!(test (said-in ("a" "stop" "b")) ((Stopped here) ("a")))
+!(test (said-in ("a" "b" "stop")) ((Stopped here) ("b" "a")))
+!(test (said-in ("a" "twice" "b")) (NoAnswer ("a")))
+!(test (said-in ("a" "none" "b")) (NoAnswer ("a")))
+!(test (collapse (let* (($end (superpose ("stop" "twice" "none"))) ($lines ("a" $end "b"))
+                        ($file (said-in $lines)) ($list (said (Lines $lines))))
+                   (if (== $file $list) (empty) $end)))
+       ())
+; What a reader learns that has to know how the file ends: the text behind the last line end, all answers for a line, or
+; that a line has too many bytes with its end.
+(= (whole $text $longest)
+   (let* (($_none (change-state! &seen ())) ($file (written)) ($_written (fs:write $file $text))
+          ($end (checker:whole-lines $file $longest say)) ($lines (get-state &seen)))
+     ($end $lines)))
+!(test (whole "a\n\nb\n" 100) ((Rest "") ("b" "" "a")))
+!(test (whole "a\n\nb" 100) ((Rest "b") ("" "a")))
+!(test (whole "" 100) ((Rest "") ()))
+!(test (whole "a\nstop\nb" 100) ((Other ((Stopped here))) ("a")))
+!(test (whole "a\ntwice\nb" 100) ((Other (true true)) ("a")))
+!(test (whole "a\nnone\nb" 100) ((Other ()) ("a")))
+!(test (whole "abc\nabcd\nab" 5) ((Rest "ab") ("abcd" "abc")))
+!(test (whole "abc\nabcd\nab" 4) (TooLong ("abc")))
+!(test (whole "abc\nabcd" 4) ((Rest "abcd") ("abc")))
+!(test (whole "abc\nabcde" 4) (TooLong ("abc")))
+!(test (let* (($x (long 40000)) ($text (str:join "\n" ("a" $x "b" "c"))) (($end ($b $y $a)) (whole $text 40001))) ($end $b $a (== $x $y)))
+       ((Rest "c") "b" "a" true))
+!(test (let* (($x (long 40000)) ($text (str:join "\n" ("a" $x "b" "c")))) (whole $text 40000)) (TooLong ("a")))
+
+!(fs:remove (written))
 
 ; ---- The verdict when a check has ended, and the exit status that it gives.
 (= (ended $why)

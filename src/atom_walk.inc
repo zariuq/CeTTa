@@ -14,11 +14,11 @@ struct AtomWalk {
     bool unique, can_prune;
 };
 
-static bool atom_walk_seen(const AtomVisitSet *set, const Atom *node) {
+bool atom_visit_set_has(const AtomVisitSet *set, const Atom *atom) {
     if (!set->cap) return false;
-    size_t slot = atom_visit_slot(node, set->cap);
+    size_t slot = atom_visit_slot(atom, set->cap);
     while (set->slots[slot]) {
-        if (set->slots[slot] == node) return true;
+        if (set->slots[slot] == atom) return true;
         slot = (slot + 1u) & (set->cap - 1u);
     }
     return false;
@@ -82,8 +82,8 @@ AtomWalkStep atom_walk_next(AtomWalk *walk, AtomWalkEvent *out) {
             (node->kind == ATOM_EXPR && node->expr.len && !node->expr.elems))
             return ATOM_WALK_INVALID;
         if (!frame->entered) {
-            if (atom_walk_seen(&walk->active, node)) return ATOM_WALK_CYCLE;
-            if (walk->unique && atom_walk_seen(&walk->completed, node)) {
+            if (atom_visit_set_has(&walk->active, node)) return ATOM_WALK_CYCLE;
+            if (walk->unique && atom_visit_set_has(&walk->completed, node)) {
                 atom_walk_event(walk, out); --walk->len;
                 return ATOM_WALK_SHARED;
             }
@@ -104,7 +104,7 @@ AtomWalkStep atom_walk_next(AtomWalk *walk, AtomWalkEvent *out) {
                 .node = node->expr.elems[child], .index = child};
             continue;
         }
-        if (walk->unique && !atom_walk_seen(&walk->completed, node)) {
+        if (walk->unique && !atom_visit_set_has(&walk->completed, node)) {
             bool fault = false;
             (void)atom_visit_set_add(&walk->completed, node, &fault);
             if (fault) return ATOM_WALK_RESOURCE;

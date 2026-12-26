@@ -427,7 +427,8 @@
           ($bad (gslt:refused "expected proof tables and generator actions" $bad))))))
 
 (= (gslt:check-transform-event-cone $diagram $tables $actions $library $work)
-   (event:answer (event:read-input cone $diagram $tables $actions $library $work)))
+   (event:answer (event:read-input cone (gslt:given-data $diagram) (gslt:given-data $tables)
+     (gslt:given-data $actions) $library $work)))
 
 ; An agreement on syntax names two different families of legs.
 ; An event check always concerns one selected representative.
@@ -479,7 +480,8 @@
        (gslt:refused "proof maps must use the same source and receiving cone" ($f $g))))
 
 (= (gslt:compare-transform-event-maps $f $g $tables $actions $left $right $library $work)
-   (event:answer (event:agreement $f $g $tables $actions $left $right $library $work)))
+   (event:answer (event:agreement (gslt:given-data $f) (gslt:given-data $g) (gslt:given-data $tables)
+     (gslt:given-data $actions) (gslt:given-data $left) (gslt:given-data $right) $library $work)))
 
 (= (event:read-probe $tests $probe $library $work)
    (case (Pair $tests $probe)
@@ -491,7 +493,8 @@
       ($bad (gslt:refused "expected an event presentation" $bad)))))
 
 (= (gslt:check-transform-event-map $map $tables $actions $legs $library $work)
-   (event:answer (event:read-map $map $tables $actions $legs $library $work)))
+   (event:answer (event:read-map (gslt:given-data $map) (gslt:given-data $tables)
+     (gslt:given-data $actions) (gslt:given-data $legs) $library $work)))
 
 (= (event:point $side $proof)
    (case $proof
@@ -557,8 +560,8 @@
 
 (: gslt:check-transform-events (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-events $listing $questions $receipt $library $work)
-   (case (gslt:as-data $receipt)
-     (((found (probe-at $i $used) (event-tests $tests) $probe $claim)
+   (case (gslt:given-data ($questions $receipt))
+     ((($asked (found (probe-at $i $used) (event-tests $tests) $probe $claim))
        (if (and (gslt:closed-data ($questions $receipt))
                 (and (gslt:same $questions $tests) (event:nonempty $questions)))
            (case (gslt:listed-probe $listing $i $probe)
@@ -575,7 +578,8 @@
                   ($bad $bad))))
               ($bad $bad)))
            (gslt:refused "the event comparisons differ" $questions)))
-      ($bad (gslt:refused "expected a receipt for event comparisons" $bad)))))
+      (($asked $bad) (gslt:refused "expected a receipt for event comparisons" $bad))
+      ($bad $bad))))
 
 ; Each column pairs a pattern position (its index) with a subject
 ; position. Source columns carry one proof. A receiving column lists

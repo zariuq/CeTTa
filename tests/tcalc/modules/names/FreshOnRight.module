@@ -1,0 +1,13 @@
+-- The excluded name is a free name, a parameter, or used by the result.
+Module FreshOnRight {
+  Theory Words() {
+    Types { T; }
+    Terms { "A" . |- "a" : T; "Tag" . x:T |- "tag" x : T; "Pair" . x:T, y:T |- "pair" x y : T; }
+  }
+  Theory LiteralKept() { Words() Rewrites { "Go" . x:T | n # x |- "Tag"(x) ~> x; } }
+  Theory UndeclaredBoth() { Words() Rewrites { "Go" . x:T | n # x |- "Tag"(x) ~> "Pair"(n,x); } }
+  Theory DeclaredBoth() { Words() Rewrites { "Go" . x:T, n:T | n # x |- "Tag"(x) ~> "Pair"(n,x); } }
+  Theory DeclaredTested() { Words() Rewrites { "Go" . x:T, n:T | n # x |- "Tag"(x) ~> x; } }
+  Theory NothingDeclared() { Words() Rewrites { "Go" . | n # x |- "Tag"(x) ~> "Pair"(n,x); } }
+  theory Words()
+}

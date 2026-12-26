@@ -1,17 +1,20 @@
 #[cfg(test)]
+use crate::expr_span_bytes;
+#[cfg(test)]
 use crate::normalize_query_text;
 #[cfg(test)]
 use crate::parse_single_expr;
 #[cfg(test)]
 use crate::render_bridge_expr_text;
 use crate::{
-    bindings_in_key_order, expr_span_bytes, stable_bridge_expr_bytes, stable_bridge_expr_packet_bytes,
-    validate_expr_bytes,
+    ValueItem, ValueItems, append_stable_bridge_expr_packet_bytes, bindings_in_key_order,
+    named_expr_text, stable_bridge_expr_packet_bytes, validate_expr_bytes,
 };
 use mork::space::Space;
 #[cfg(test)]
-use mork_expr::serialize;
-use mork_expr::{Bindings, Expr, ExprZipper, apply};
+#[allow(deprecated)]
+use mork_expr::{ExprZipper, apply, serialize};
+use mork_expr::{Bindings, Expr};
 #[cfg(feature = "pathmap-space")]
 use mork_expr::{ExprEnv, Tag, byte_item};
 use crate::bridge_unify as unify;
@@ -34,9 +37,10 @@ pub struct CountedEntry {
     pub full_key: Vec<u8>,
 }
 
-pub const COUNTED_PATHMAP_MAX_MULTIPLICITY: u32 = u32::MAX;
+#[cfg(test)]
+const COUNTED_PATHMAP_MAX_MULTIPLICITY: u32 = u32::MAX;
 
-#[cfg(feature = "pathmap-space")]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CountedDetailedRow {
     pub bindings: Vec<(u8, u8, bool, Vec<u8>)>,
@@ -552,76 +556,44 @@ const BRIDGE_VALUE_TAG_ARITY: u8 = 0x00;
 #[cfg(feature = "pathmap-space")]
 const BRIDGE_VALUE_TAG_VARREF: u8 = 0x03;
 
+/// Writes a value for a row of answers, and says whether it is ground.
 #[cfg(feature = "pathmap-space")]
 fn encode_expr_env_packet_row(
-    space: &Space,
     expr_env: ExprEnv,
     bindings: &Bindings,
     row_vars: &mut BTreeMap<(u8, u8), u8>,
     next_row_var: &mut u8,
-    resolving: &mut Vec<(u8, u8)>,
     out: &mut Vec<u8>,
 ) -> Result<bool, String> {
-    if let Some(var) = expr_env.var_opt() {
-        if let Some(rhs) = bindings.get(&var) {
-            if resolving.contains(&var) {
-                return Err(
-                    "counted query packet materialization hit a recursive cycle".to_string()
-                );
+    let mut is_ground = true;
+    for item in ValueItems::new(expr_env, bindings) {
+        let item = item.map_err(|_| {
+            "counted query packet materialization hit a recursive cycle".to_string()
+        })?;
+        match item {
+            ValueItem::Arity(arity) => {
+                out.push(BRIDGE_VALUE_TAG_ARITY);
+                append_u32_be(out, arity as u32);
             }
-            resolving.push(var);
-            let is_ground = encode_expr_env_packet_row(
-                space,
-                *rhs,
-                bindings,
-                row_vars,
-                next_row_var,
-                resolving,
-                out,
-            )?;
-            resolving.pop();
-            return Ok(is_ground);
-        }
-        let packet_var = if let Some(existing) = row_vars.get(&var) {
-            *existing
-        } else {
-            let slot = *next_row_var;
-            *next_row_var = next_row_var.checked_add(1).ok_or_else(|| {
-                "counted query packet row exhausted u8 variable slots".to_string()
-            })?;
-            row_vars.insert(var, slot);
-            slot
-        };
-        out.push(BRIDGE_VALUE_TAG_VARREF);
-        out.push(packet_var);
-        return Ok(false);
-    }
-
-    let expr = expr_env.subsexpr();
-    if let Some(arity) = expr.arity() {
-        out.push(BRIDGE_VALUE_TAG_ARITY);
-        append_u32_be(out, arity as u32);
-        let mut args = Vec::new();
-        expr_env.args(&mut args);
-        let mut is_ground = true;
-        for arg in args {
-            if !encode_expr_env_packet_row(
-                space,
-                arg,
-                bindings,
-                row_vars,
-                next_row_var,
-                resolving,
-                out,
-            )? {
+            ValueItem::Symbol(symbol) => append_stable_bridge_expr_packet_bytes(symbol, out)?,
+            ValueItem::Variable(var) => {
                 is_ground = false;
+                let packet_var = if let Some(existing) = row_vars.get(&var) {
+                    *existing
+                } else {
+                    let slot = *next_row_var;
+                    *next_row_var = next_row_var.checked_add(1).ok_or_else(|| {
+                        "counted query packet row exhausted u8 variable slots".to_string()
+                    })?;
+                    row_vars.insert(var, slot);
+                    slot
+                };
+                out.push(BRIDGE_VALUE_TAG_VARREF);
+                out.push(packet_var);
             }
         }
-        return Ok(is_ground);
     }
-
-    out.extend_from_slice(&stable_bridge_expr_packet_bytes(space, expr)?);
-    Ok(true)
+    Ok(is_ground)
 }
 
 #[cfg(feature = "pathmap-space")]
@@ -674,7 +646,7 @@ pub fn counted_query_only_packet_rows(
             ptr: candidate.atom_expr_bytes.as_ptr().cast_mut(),
         };
         if let Ok(bindings) = unify(&mut vec![(*factor, ExprEnv::new(1, atom_expr))]) {
-            let signature = query_binding_signature_packet(space, &bindings)?;
+            let signature = query_binding_signature_packet(&bindings)?;
             let mut row = Vec::new();
             append_u32_be(&mut row, 0);
             append_query_only_binding_signature_packet(&mut row, &signature)?;
@@ -733,7 +705,7 @@ pub fn counted_expr_row_packet(space: &Space) -> Result<(Vec<u8>, u64), String> 
             let expr = Expr {
                 ptr: entry.atom_expr_bytes.as_ptr().cast_mut(),
             };
-            let encoded = stable_bridge_expr_packet_bytes(space, expr)?;
+            let encoded = stable_bridge_expr_packet_bytes(expr)?;
             append_expr_row_packet(&mut packet, &encoded)?;
             count = count
                 .checked_add(1)
@@ -749,12 +721,13 @@ pub fn counted_sexpr_text(space: &Space) -> Result<(Vec<u8>, u64), String> {
     let mut count = 0u64;
 
     for entry in counted_entries(space)? {
-        let mut line = Vec::new();
-        let mut view = Space::new();
-        view.btm.insert(&entry.atom_expr_bytes, ());
-        view.dump_all_sexpr(&mut line)?;
+        let expr = Expr {
+            ptr: entry.atom_expr_bytes.as_ptr().cast_mut(),
+        };
+        let line = named_expr_text(expr)?;
         for _ in 0..entry.count {
             text.extend_from_slice(&line);
+            text.push(b'\n');
             count = count
                 .checked_add(1)
                 .ok_or_else(|| "counted sexpr text row count overflow".to_string())?;
@@ -813,48 +786,30 @@ pub fn counted_factor_candidates(
     Ok(out)
 }
 
-#[cfg(feature = "pathmap-space")]
-fn materialized_expr_env_size(
-    expr_env: ExprEnv,
-    bindings: &Bindings,
-    stack: &mut Vec<(u8, u8)>,
-) -> Result<usize, String> {
-    if let Some(var) = expr_env.var_opt() {
-        if let Some(rhs) = bindings.get(&var) {
-            if stack.contains(&var) {
+#[cfg(test)]
+fn materialized_expr_env_size(expr_env: ExprEnv, bindings: &Bindings) -> Result<usize, String> {
+    let mut total = 0usize;
+    for item in ValueItems::new(expr_env, bindings) {
+        total = total.saturating_add(match item {
+            Ok(ValueItem::Symbol(symbol)) => expr_span_bytes(symbol).len(),
+            Ok(_) => 1,
+            Err(_) => {
                 return Err(
                     "counted query binding materialization hit a recursive cycle".to_string(),
                 );
             }
-            stack.push(var);
-            let size = materialized_expr_env_size(*rhs, bindings, stack)?;
-            stack.pop();
-            return Ok(size);
-        }
-        return Ok(1);
-    }
-
-    let expr = expr_env.subsexpr();
-    if expr.arity().is_none() {
-        return Ok(expr_span_bytes(expr).len());
-    }
-
-    let mut args = Vec::new();
-    expr_env.args(&mut args);
-    let mut total = 1usize;
-    for arg in args {
-        total = total.saturating_add(materialized_expr_env_size(arg, bindings, stack)?);
+        });
     }
     Ok(total)
 }
 
-#[cfg(feature = "pathmap-space")]
+#[cfg(test)]
+#[allow(deprecated)]
 fn materialize_expr_env_bytes(
     expr_env: ExprEnv,
     bindings: &Bindings,
 ) -> Result<Vec<u8>, String> {
-    let mut stack = Vec::new();
-    let cap = materialized_expr_env_size(expr_env, bindings, &mut stack)?.saturating_add(64);
+    let cap = materialized_expr_env_size(expr_env, bindings)?.saturating_add(64);
     let mut out = vec![0u8; cap];
     let mut ez = ExprZipper::new(expr_env.subsexpr());
     let mut oz = ExprZipper::new(Expr {
@@ -879,36 +834,23 @@ fn materialize_expr_env_bytes(
     Ok(out)
 }
 
-#[cfg(feature = "pathmap-space")]
-fn query_binding_signature(
-    space: &Space,
-    bindings: &Bindings,
-) -> Result<Vec<(u8, u8, bool, Vec<u8>)>, String> {
+#[cfg(test)]
+fn query_binding_signature(bindings: &Bindings) -> Result<Vec<(u8, u8, bool, Vec<u8>)>, String> {
     bindings_in_key_order(bindings)
-        .filter_map(|((side, idx), expr_env)| {
-            if side != 0 {
-                return None;
+        .filter(|((side, _), _)| *side == 0)
+        .map(|((_, idx), expr_env)| {
+            let expr_bytes = materialize_expr_env_bytes(*expr_env, bindings)?;
+            let is_ground = Expr {
+                ptr: expr_bytes.as_ptr().cast_mut(),
             }
-            Some(
-                materialize_expr_env_bytes(*expr_env, bindings).and_then(|expr_bytes| {
-                    let raw_expr = Expr {
-                        ptr: expr_bytes.as_ptr().cast_mut(),
-                    };
-                    let bridge_expr = stable_bridge_expr_bytes(space, raw_expr)?;
-                    let is_ground = Expr {
-                        ptr: bridge_expr.as_ptr().cast_mut(),
-                    }
-                    .is_ground();
-                    Ok((idx, expr_env.n, is_ground, bridge_expr))
-                }),
-            )
+            .is_ground();
+            Ok((idx, expr_env.n, is_ground, expr_bytes))
         })
         .collect()
 }
 
 #[cfg(feature = "pathmap-space")]
 fn query_binding_signature_packet(
-    space: &Space,
     bindings: &Bindings,
 ) -> Result<Vec<(u8, u8, bool, Vec<u8>)>, String> {
     let mut row_vars = BTreeMap::<(u8, u8), u8>::new();
@@ -919,14 +861,11 @@ fn query_binding_signature_packet(
             continue;
         }
         let mut encoded = Vec::new();
-        let mut resolving = Vec::new();
         let is_ground = encode_expr_env_packet_row(
-            space,
             *expr_env,
             bindings,
             &mut row_vars,
             &mut next_row_var,
-            &mut resolving,
             &mut encoded,
         )?;
         out.push((idx, 0u8, is_ground, encoded));
@@ -934,9 +873,8 @@ fn query_binding_signature_packet(
     Ok(out)
 }
 
-#[cfg(feature = "pathmap-space")]
+#[cfg(test)]
 fn accumulate_counted_query_rows_detailed(
-    space: &Space,
     factors: &[ExprEnv],
     candidate_lists: &[Vec<CountedEntry>],
     depth: usize,
@@ -955,7 +893,7 @@ fn accumulate_counted_query_rows_detailed(
             factor_counts.push(chosen_entry.count);
         }
         if let Ok(bindings) = unify(&mut stack) {
-            if let Ok(signature) = query_binding_signature(space, &bindings) {
+            if let Ok(signature) = query_binding_signature(&bindings) {
                 rows.push(CountedDetailedRow {
                     bindings: signature,
                     factor_counts,
@@ -968,7 +906,6 @@ fn accumulate_counted_query_rows_detailed(
     for idx in 0..candidate_lists[depth].len() {
         chosen.push(idx);
         accumulate_counted_query_rows_detailed(
-            space,
             factors,
             candidate_lists,
             depth + 1,
@@ -979,7 +916,7 @@ fn accumulate_counted_query_rows_detailed(
     }
 }
 
-#[cfg(feature = "pathmap-space")]
+#[cfg(test)]
 pub fn counted_query_rows_detailed(
     space: &Space,
     pattern_expr_bytes: &[u8],
@@ -1015,7 +952,6 @@ pub fn counted_query_rows_detailed(
     let mut rows = Vec::<CountedDetailedRow>::new();
     let mut chosen = Vec::with_capacity(factors.len());
     accumulate_counted_query_rows_detailed(
-        space,
         factors,
         &candidate_lists,
         0,
@@ -1160,7 +1096,7 @@ impl CountedGeneralQueryCursor {
         self.exhausted = true;
     }
 
-    pub fn next_packet_row(&mut self, space: &Space) -> Result<Option<Vec<u8>>, String> {
+    pub fn next_packet_row(&mut self) -> Result<Option<Vec<u8>>, String> {
         while !self.exhausted {
             if self.require_residual && !self.chosen_contains_residual() {
                 self.advance();
@@ -1187,7 +1123,7 @@ impl CountedGeneralQueryCursor {
             }
 
             let row = if let Ok(bindings) = unify(&mut stack) {
-                let signature = query_binding_signature_packet(space, &bindings)?;
+                let signature = query_binding_signature_packet(&bindings)?;
                 let mut row = Vec::new();
                 append_multi_ref_counted_multiplicities_packet(&mut row, &factor_counts).and_then(
                     |()| append_query_only_binding_signature_packet(&mut row, &signature),
@@ -1259,7 +1195,7 @@ pub fn counted_query_rows_detailed_packet_rows(
     let mut cursor = CountedGeneralQueryCursor::new(space, pattern_expr_bytes)?;
     let factor_count = cursor.factor_count();
     let mut rows = Vec::new();
-    while let Some(row) = cursor.next_packet_row(space)? {
+    while let Some(row) = cursor.next_packet_row()? {
         rows.push(row);
     }
 
@@ -1304,14 +1240,13 @@ pub fn counted_query_rows(
 mod tests {
     use super::*;
 
-    fn parse_expr(space: &mut Space, text: &str) -> Vec<u8> {
-        parse_single_expr(space, text.as_bytes()).expect("expression should parse")
+    fn parse_expr(text: &str) -> Vec<u8> {
+        parse_single_expr(text.as_bytes()).expect("expression should parse")
     }
 
     #[test]
     fn counted_key_roundtrip_keeps_atom_prefix_and_count_expr() {
-        let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(edge a b)");
+        let atom = parse_expr("(edge a b)");
         let key = counted_key_for_atom_with_count(&atom, 3).expect("key should encode");
         let decoded = decode_counted_key(&key).expect("key should decode");
         let count_bytes = &key[decoded.atom_expr_bytes.len()..];
@@ -1324,8 +1259,7 @@ mod tests {
 
     #[test]
     fn counted_key_for_one_is_plain_atom_bytes() {
-        let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(edge a b)");
+        let atom = parse_expr("(edge a b)");
         let key = counted_key_for_atom_with_count(&atom, 1).expect("key should encode");
         let decoded = decode_counted_key(&key).expect("key should decode");
         let count_expr_bytes = &key[decoded.atom_expr_bytes.len()..];
@@ -1338,8 +1272,7 @@ mod tests {
 
     #[test]
     fn counted_key_rejects_non_canonical_suffix_length() {
-        let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(edge a b)");
+        let atom = parse_expr("(edge a b)");
         let mut malformed = atom.clone();
         malformed.extend_from_slice(&[0x00, 0x02]);
         let err = decode_counted_key(&malformed).expect_err("malformed suffix should fail");
@@ -1349,9 +1282,8 @@ mod tests {
 
     #[test]
     fn ordinary_pair_expr_is_not_atom_prefix_preserving() {
-        let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(edge a b)");
-        let pair = parse_expr(&mut space, "((edge a b) 3)");
+        let atom = parse_expr("(edge a b)");
+        let pair = parse_expr("((edge a b) 3)");
         let atom_expr = Expr {
             ptr: atom.as_ptr().cast_mut(),
         };
@@ -1369,7 +1301,7 @@ mod tests {
     #[test]
     fn counted_scalar_exact_lookup_tracks_absence_and_canonical_counts() {
         let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(scalar point)");
+        let atom = parse_expr("(scalar point)");
         assert_eq!(counted_exact_count(&space, &atom).unwrap(), None);
         assert!(!counted_contains_expr(&space, &atom).unwrap());
         for expected in 1..=3 {
@@ -1397,7 +1329,7 @@ mod tests {
     #[test]
     fn counted_scalar_exact_lookup_rejects_malformed_and_duplicate_keys() {
         let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(scalar malformed)");
+        let atom = parse_expr("(scalar malformed)");
         let malformed = [atom.as_slice(), &[0, 2]].concat();
         space.btm.insert(&malformed, ());
         assert!(counted_exact_count(&space, &atom).unwrap_err().contains("exactly 4"));
@@ -1405,7 +1337,7 @@ mod tests {
         assert!(counted_exact_entry(&space, &atom).is_err());
 
         let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(scalar duplicate)");
+        let atom = parse_expr("(scalar duplicate)");
         space.btm.insert(&atom, ());
         space.btm.insert(&[atom.as_slice(), 2u32.to_be_bytes().as_slice()].concat(), ());
         assert!(counted_exact_count(&space, &atom).unwrap_err().contains("duplicate exact-atom"));
@@ -1416,8 +1348,8 @@ mod tests {
     #[test]
     fn counted_insert_and_remove_one_use_single_trie_truth() {
         let mut space = Space::new();
-        let dup_a = parse_expr(&mut space, "(dup a)");
-        let dup_b = parse_expr(&mut space, "(dup b)");
+        let dup_a = parse_expr("(dup a)");
+        let dup_b = parse_expr("(dup b)");
 
         assert_eq!(counted_insert_expr(&mut space, &dup_a).unwrap(), 1);
         assert_eq!(counted_insert_expr(&mut space, &dup_a).unwrap(), 2);
@@ -1444,7 +1376,7 @@ mod tests {
     #[test]
     fn counted_duplicate_updates_keep_one_canonical_exact_entry() {
         let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(dup a)");
+        let atom = parse_expr("(dup a)");
 
         assert_eq!(counted_insert_expr(&mut space, &atom).unwrap(), 1);
         let entries = counted_entries(&space).unwrap();
@@ -1485,9 +1417,9 @@ mod tests {
     #[test]
     fn counted_contains_expr_is_alpha_invariant_over_bridge_bytes() {
         let mut space = Space::new();
-        let lhs = parse_expr(&mut space, "(edge $x $x)");
-        let rhs = parse_expr(&mut space, "(edge $y $y)");
-        let miss = parse_expr(&mut space, "(edge $y $z)");
+        let lhs = parse_expr("(edge $x $x)");
+        let rhs = parse_expr("(edge $y $y)");
+        let miss = parse_expr("(edge $y $z)");
 
         assert_eq!(lhs, rhs);
         assert_ne!(lhs, miss);
@@ -1503,8 +1435,8 @@ mod tests {
     #[test]
     fn counted_batch_updates_report_logical_delta_and_keep_canonical_entries() {
         let mut space = Space::new();
-        let dup_a = parse_expr(&mut space, "(dup a)");
-        let dup_b = parse_expr(&mut space, "(dup b)");
+        let dup_a = parse_expr("(dup a)");
+        let dup_b = parse_expr("(dup b)");
         let batch = vec![dup_a.clone(), dup_a.clone(), dup_b.clone()];
 
         assert_eq!(counted_insert_expr_batch(&mut space, &batch).unwrap(), 3);
@@ -1526,8 +1458,8 @@ mod tests {
     #[test]
     fn counted_cached_logical_size_helpers_track_single_and_batch_updates() {
         let mut space = Space::new();
-        let dup_a = parse_expr(&mut space, "(dup a)");
-        let dup_b = parse_expr(&mut space, "(dup b)");
+        let dup_a = parse_expr("(dup a)");
+        let dup_b = parse_expr("(dup b)");
         let mut cached_logical_size = 0u64;
 
         assert_eq!(
@@ -1570,7 +1502,7 @@ mod tests {
     #[test]
     fn counted_insert_overflow_fails_without_cache_drift() {
         let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(dup saturated)");
+        let atom = parse_expr("(dup saturated)");
         let key = counted_key_for_atom_with_count(&atom, COUNTED_PATHMAP_MAX_MULTIPLICITY)
             .expect("max-count key should encode");
         let mut cached_logical_size = u64::from(COUNTED_PATHMAP_MAX_MULTIPLICITY);
@@ -1601,8 +1533,8 @@ mod tests {
     #[test]
     fn counted_batch_preflights_overflow_before_mutating() {
         let mut space = Space::new();
-        let saturated = parse_expr(&mut space, "(dup saturated)");
-        let other = parse_expr(&mut space, "(dup other)");
+        let saturated = parse_expr("(dup saturated)");
+        let other = parse_expr("(dup other)");
         let key = counted_key_for_atom_with_count(&saturated, COUNTED_PATHMAP_MAX_MULTIPLICITY)
             .expect("max-count key should encode");
         let mut cached_logical_size = u64::from(COUNTED_PATHMAP_MAX_MULTIPLICITY);
@@ -1634,7 +1566,7 @@ mod tests {
     #[test]
     fn counted_remove_underflow_fails_without_mutating() {
         let mut space = Space::new();
-        let atom = parse_expr(&mut space, "(dup remove)");
+        let atom = parse_expr("(dup remove)");
         let mut cached_logical_size = 0u64;
 
         counted_insert_expr(&mut space, &atom).unwrap();
@@ -1656,8 +1588,8 @@ mod tests {
     #[test]
     fn counted_batch_remove_preflights_underflow_before_mutating() {
         let mut space = Space::new();
-        let atom_a = parse_expr(&mut space, "(dup remove-a)");
-        let atom_b = parse_expr(&mut space, "(dup remove-b)");
+        let atom_a = parse_expr("(dup remove-a)");
+        let atom_b = parse_expr("(dup remove-b)");
         let mut cached_logical_size = 1u64;
 
         counted_insert_expr(&mut space, &atom_a).unwrap();
@@ -1688,8 +1620,8 @@ mod tests {
     #[test]
     fn counted_expr_row_packet_repeats_rows_by_multiplicity() {
         let mut space = Space::new();
-        let dup_a = parse_expr(&mut space, "(dup a)");
-        let dup_b = parse_expr(&mut space, "(dup b)");
+        let dup_a = parse_expr("(dup a)");
+        let dup_b = parse_expr("(dup b)");
         counted_insert_expr(&mut space, &dup_a).unwrap();
         counted_insert_expr(&mut space, &dup_a).unwrap();
         counted_insert_expr(&mut space, &dup_b).unwrap();
@@ -1712,16 +1644,12 @@ mod tests {
         }
 
         assert_eq!(decoded.len(), 3);
-        let dup_a_packet = stable_bridge_expr_packet_bytes(
-            &space,
-            Expr {
+        let dup_a_packet = stable_bridge_expr_packet_bytes(Expr {
                 ptr: dup_a.as_ptr().cast_mut(),
             },
         )
         .unwrap();
-        let dup_b_packet = stable_bridge_expr_packet_bytes(
-            &space,
-            Expr {
+        let dup_b_packet = stable_bridge_expr_packet_bytes(Expr {
                 ptr: dup_b.as_ptr().cast_mut(),
             },
         )
@@ -1734,8 +1662,8 @@ mod tests {
     #[test]
     fn counted_sexpr_text_repeats_lines_by_multiplicity() {
         let mut space = Space::new();
-        let dup_a = parse_expr(&mut space, "(dup a)");
-        let dup_b = parse_expr(&mut space, "(dup b)");
+        let dup_a = parse_expr("(dup a)");
+        let dup_b = parse_expr("(dup b)");
         counted_insert_expr(&mut space, &dup_a).unwrap();
         counted_insert_expr(&mut space, &dup_a).unwrap();
         counted_insert_expr(&mut space, &dup_b).unwrap();
@@ -1750,14 +1678,14 @@ mod tests {
     #[test]
     fn counted_single_factor_query_returns_logical_multiplicity() {
         let mut space = Space::new();
-        let dup_a = parse_expr(&mut space, "(dup a)");
-        let dup_b = parse_expr(&mut space, "(dup b)");
+        let dup_a = parse_expr("(dup a)");
+        let dup_b = parse_expr("(dup b)");
         counted_insert_expr(&mut space, &dup_a).unwrap();
         counted_insert_expr(&mut space, &dup_a).unwrap();
         counted_insert_expr(&mut space, &dup_b).unwrap();
 
         let query = normalize_query_text(b"(dup $x)").unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let rows = counted_query_rows(&space, &query_expr).unwrap();
 
         assert_eq!(
@@ -1778,8 +1706,8 @@ mod tests {
     #[test]
     fn counted_conjunction_query_multiplies_factor_counts() {
         let mut space = Space::new();
-        let edge_ab = parse_expr(&mut space, "(edge a b)");
-        let edge_bc = parse_expr(&mut space, "(edge b c)");
+        let edge_ab = parse_expr("(edge a b)");
+        let edge_bc = parse_expr("(edge b c)");
 
         counted_insert_expr(&mut space, &edge_ab).unwrap();
         counted_insert_expr(&mut space, &edge_ab).unwrap();
@@ -1788,7 +1716,7 @@ mod tests {
         counted_insert_expr(&mut space, &edge_bc).unwrap();
 
         let query = normalize_query_text(b"(edge $x $y) (edge $y $z)").unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let rows = counted_query_rows(&space, &query_expr).unwrap();
 
         assert_eq!(rows.len(), 1);
@@ -1806,8 +1734,8 @@ mod tests {
     #[test]
     fn counted_general_cursor_pulls_exact_factor_counts_without_a_result_frontier() {
         let mut space = Space::new();
-        let edge_ab = parse_expr(&mut space, "(edge a b)");
-        let edge_bc = parse_expr(&mut space, "(edge b c)");
+        let edge_ab = parse_expr("(edge a b)");
+        let edge_bc = parse_expr("(edge b c)");
         counted_insert_expr(&mut space, &edge_ab).unwrap();
         counted_insert_expr(&mut space, &edge_ab).unwrap();
         counted_insert_expr(&mut space, &edge_bc).unwrap();
@@ -1815,39 +1743,39 @@ mod tests {
         counted_insert_expr(&mut space, &edge_bc).unwrap();
 
         let query = normalize_query_text(b"(edge $x $y) (edge $y $z)").unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let mut cursor = CountedGeneralQueryCursor::new(&space, &query_expr).unwrap();
 
         assert_eq!(cursor.factor_count(), 2);
-        let row = cursor.next_packet_row(&space).unwrap().unwrap();
+        let row = cursor.next_packet_row().unwrap().unwrap();
         assert_eq!(u32::from_be_bytes(row[0..4].try_into().unwrap()), 2);
         assert_eq!(u32::from_be_bytes(row[4..8].try_into().unwrap()), 3);
-        assert!(cursor.next_packet_row(&space).unwrap().is_none());
+        assert!(cursor.next_packet_row().unwrap().is_none());
     }
 
     #[test]
     fn counted_general_cursor_rejects_a_nonmatching_join() {
         let mut space = Space::new();
-        let edge_ab = parse_expr(&mut space, "(edge a b)");
-        let edge_cd = parse_expr(&mut space, "(edge c d)");
+        let edge_ab = parse_expr("(edge a b)");
+        let edge_cd = parse_expr("(edge c d)");
         counted_insert_expr(&mut space, &edge_ab).unwrap();
         counted_insert_expr(&mut space, &edge_cd).unwrap();
 
         let query = normalize_query_text(b"(edge $x $y) (edge $y $z)").unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let mut cursor = CountedGeneralQueryCursor::new(&space, &query_expr).unwrap();
 
-        assert!(cursor.next_packet_row(&space).unwrap().is_none());
+        assert!(cursor.next_packet_row().unwrap().is_none());
     }
 
     #[test]
     fn counted_typed_annotation_query_matches_single_fact() {
         let mut space = Space::new();
-        let typed = parse_expr(&mut space, "(: ax-1 (→ $a (→ $b $a)))");
+        let typed = parse_expr("(: ax-1 (→ $a (→ $b $a)))");
         counted_insert_expr(&mut space, &typed).unwrap();
 
         let query = normalize_query_text(b"(: $x $a)").unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let rows = counted_query_rows(&space, &query_expr).unwrap();
 
         assert_eq!(rows.len(), 1);
@@ -1858,7 +1786,7 @@ mod tests {
     #[test]
     fn counted_rule_query_materializes_non_ground_result_value() {
         let mut space = Space::new();
-        let fact = parse_expr(&mut space, "(: ax-mp (-> (→ $p $q) $p $q))");
+        let fact = parse_expr("(: ax-mp (-> (→ $p $q) $p $q))");
         counted_insert_expr(&mut space, &fact).unwrap();
 
         let query = normalize_query_text(
@@ -1866,7 +1794,7 @@ mod tests {
                 .as_bytes(),
         )
         .unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let rows = counted_query_rows(&space, &query_expr).unwrap();
 
         assert_eq!(rows.len(), 1);
@@ -1892,11 +1820,11 @@ mod tests {
         }
 
         let mut space = Space::new();
-        let fact = parse_expr(&mut space, "(: ax-mp (-> (→ $p $q) $p $q))");
+        let fact = parse_expr("(: ax-mp (-> (→ $p $q) $p $q))");
         counted_insert_expr(&mut space, &fact).unwrap();
 
         let query = normalize_query_text("(: $f (-> $a1 $a2 $b))".as_bytes()).unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let rows = counted_query_rows_detailed_packet_rows(&space, &query_expr).unwrap();
 
         assert_eq!(rows.factor_count, 1);
@@ -1958,11 +1886,11 @@ mod tests {
         }
 
         let mut space = Space::new();
-        let fact = parse_expr(&mut space, "(: ax-mp (-> (→ $p $q) $p $q))");
+        let fact = parse_expr("(: ax-mp (-> (→ $p $q) $p $q))");
         counted_insert_expr(&mut space, &fact).unwrap();
 
         let query = normalize_query_text("(: $f (-> $a1 $a2 $b))".as_bytes()).unwrap();
-        let query_expr = parse_single_expr(&mut space, &query).unwrap();
+        let query_expr = parse_single_expr(&query).unwrap();
         let rows = counted_query_only_packet_rows(&space, &query_expr).unwrap();
 
         assert_eq!(rows.len(), 1);

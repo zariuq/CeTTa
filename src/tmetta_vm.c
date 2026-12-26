@@ -38,7 +38,11 @@ typedef struct {
 } TmCaptureObservation;
 
 typedef struct TmReadKey {
+    /* A null pattern retains only the outer constructor. No body or
+     * local binder identity is needed to rule out a different head. */
     Atom *pattern;
+    SymbolId head;
+    CettaExprLen length;
     struct TmReadKey *next;
 } TmReadKey;
 
@@ -139,8 +143,14 @@ struct TmBranch {
     TmBranch *allocated_next;
 };
 
+typedef struct {
+    TmCaptureSet names;
+    bool unrestricted;
+} TmRowSupport;
+
 struct TmCollector {
-    AnswerBank answers;
+    AnswerBank *answers;
+    TmRowSupport support;
     size_t live;
     TmBranch *caller;
     TmCollector *parent;
@@ -204,9 +214,12 @@ typedef struct TmMachine {
     TmText query;
     Arena arena;
     TmCollector root;
+    AnswerBank output;
     BindingsBuilder scalar_trail;
     TmScope empty_scope;
     TmScope *input_scope;
+    CettaVarMap entered_names;
+    bool entered_indexed;
     Atom *exports;
     SpaceReadToken checkpoint;
     TmScope *scopes;
@@ -227,6 +240,7 @@ typedef struct TmMachine {
     bool read_only;
     bool line;          /* its input is an import line */
     bool retain_reads;
+    bool direct_demand;
     TmNameRead *names_read;
     TmAnswerUse answer_use;
     /* Something outside this evaluation holds one of its variables. */
@@ -480,7 +494,20 @@ static Atom *value(TmMachine *machine, TmBranch *branch, Atom *source) {
 }
 
 typedef struct { TmCode *plan; Atom *result; TmScope *scope; } TmQuoteEntry;
-typedef struct { TmQuoteEntry *entries; size_t len, cap; } TmQuoteMemo;
+typedef struct {
+    TmQuoteEntry *entries;
+    size_t len, cap;
+    bool separate_binders;
+} TmQuoteMemo;
+
+/* An ordinary quotation retains the source's local slots. A detached
+ * context contains several fragments in the same row; binders of the
+ * same spelling in different fragments must not become one unknown. */
+static TmScope *quote_scope(TmMachine *m, TmScope *outer, TmCode *code, TmQuoteMemo *memo) {
+    if (memo->separate_binders)
+        return fresh_scope(m, outer, code->schema, code->bound_names);
+    return scope_view(m, outer, code->schema, code->bound_names, code->quote_slots);
+}
 
 static Atom *quote_at(TmMachine *machine, TmCode *plan,
     TmScope *scope, TmQuoteMemo *memo) {
@@ -513,7 +540,7 @@ static Atom *quote_at(TmMachine *machine, TmCode *plan,
         if (plan->clause_count && !pairs) return NULL;
         for (uint32_t i = 0; i < plan->clause_count; ++i) {
             TmCode *arm = plan->clauses[i];
-            TmScope *inner = scope_view(machine, outer, arm->schema, arm->bound_names, arm->quote_slots);
+            TmScope *inner = quote_scope(machine, outer, arm, memo);
             if (!inner) return NULL;
             Atom *pattern = syntax(machine, inner, arm->children[0]->source);
             Atom *term = quote_at(machine, arm->children[sequential ? 1 : 2],
@@ -533,7 +560,7 @@ static Atom *quote_at(TmMachine *machine, TmCode *plan,
     }
     TmScope *body_scope = scope;
     if (plan->binding && bindings_frame_schema_len(plan->schema)) {
-        body_scope = scope_view(machine, scope, plan->schema, plan->bound_names, plan->quote_slots);
+        body_scope = quote_scope(machine, scope, plan, memo);
         if (!body_scope) return NULL;
     }
     Atom **elements = work(machine, (plan->arity + 1) * sizeof *elements);
@@ -636,6 +663,8 @@ typedef struct {
 } TmReach;
 
 static bool tm_captured(const struct CettaTmettaRuntime *world, VarId id);
+static bool capture_contains(const TmCaptureSet *, VarId);
+static bool capture_insert(TmCaptureSet *, VarId);
 
 static void reach_open(TmReach *reach, TmMachine *machine) {
     *reach = (TmReach){.machine = machine, .complete = true};
@@ -760,7 +789,7 @@ static void reach_branch(TmReach *reach, const TmBranch *branch) {
                 reach_atom(reach, p->element);
             break;
         case K_CLOSE:
-            reach_answers(reach, &f->collector->answers);
+            reach_answers(reach, f->collector->answers);
             break;
         default:
             break;
@@ -785,6 +814,18 @@ static bool reach_project(TmReach *reach, const Bindings *image, Bindings *kept)
     }
 }
 
+/* A search may close over variables of the invoking program. These
+ * identities do not appear in the schema of freshly opened query slots.
+ * Both answer projection and later tells need the same boundary. */
+static bool ensure_entered_names(TmMachine *m) {
+    if (m->entered_indexed) return true;
+    if (m->input_scope && m->input_scope->entered &&
+        !cetta_atom_rewrite_vars(&m->arena, m->input_scope->entered, wait_variable,
+                                 &m->entered_names, false)) return false;
+    m->entered_indexed = true;
+    return true;
+}
+
 /* An answer gives its reader a value and what this alternative learned about
  * names the reader has. Nobody can observe the other names opened on the way,
  * so two readings of one collection must not have to agree on them. */
@@ -800,7 +841,13 @@ static bool answer_image(TmMachine *machine, const TmBranch *branch, Bindings *i
     while (bindings_iterator_next(&iterator, &entry)) {
         if (!tm_captured(tm_world(machine), entry.var_id)) {
             if (bindings_owns_variable(own, entry.var_id) &&
-                !bindings_owns_variable(reader, entry.var_id)) continue;
+                !bindings_owns_variable(reader, entry.var_id)) {
+                if (!ensure_entered_names(machine)) {
+                    reach_close(&reach);
+                    return false;
+                }
+                if (!cetta_var_map_lookup(&machine->entered_names, entry.var_id)) continue;
+            }
             BindingValue known = bindings_lookup_value_id(reader, entry.var_id);
             if (known.skeleton == entry.value.skeleton &&
                 known.context == entry.value.context) continue;
@@ -841,6 +888,31 @@ static void release_frames(TmMachine *machine, TmBranch *branch) {
     reach_close(&reach);
 }
 
+/* A closed row assigning closed terms can be affected only by a tell
+ * on its domain. Open terms, aliases and heap obligations conservatively
+ * require the full scoped comparison. No key is a proof of a match. */
+static bool include_row_support(TmRowSupport *support, Atom *term, const Bindings *image) {
+    if (support->unrestricted) return true;
+    if (atom_has_vars(term) || image->eq_len || image->prime_ext) goto full;
+    BindingsIterator iterator = {.bindings = image};
+    Binding entry;
+    while (bindings_iterator_next(&iterator, &entry)) {
+        if (!entry.value.skeleton || binding_value_is_contextual(entry.value) ||
+            atom_has_vars(entry.value.skeleton)) goto full;
+        if (!capture_contains(&support->names, entry.var_id) &&
+            !capture_insert(&support->names, entry.var_id)) return false;
+    }
+    return true;
+full:
+    capture_set_free(&support->names);
+    support->unrestricted = true;
+    return true;
+}
+
+/* A rejected parked caller has to drain its children, but must not
+ * turn their failures into an empty bag, Empty arm or unmatched call. */
+static TmCode rejected_branch = {.op = TM_FAIL};
+
 static bool finish_branch(TmMachine *machine, TmBranch *branch, bool answer) {
     TmCollector *collector = branch->collector;
     if (answer) {
@@ -852,9 +924,10 @@ static bool finish_branch(TmMachine *machine, TmBranch *branch, bool answer) {
             return false;
         }
     }
-    TmContinuation *close = collector->live == 1 && collector->caller ?
-        continuation(machine, collector->caller, K_CLOSE, NULL) : NULL;
-    if (collector->live == 1 && collector->caller && !close) return false;
+    bool closing = collector->live == 1 && collector->caller &&
+        collector->caller->code != &rejected_branch;
+    TmContinuation *close = closing ? continuation(machine, collector->caller, K_CLOSE, NULL) : NULL;
+    if (closing && !close) return false;
     if (close) close->collector = collector;
     if (answer) {
         const Bindings *image = &branch->bindings;
@@ -868,7 +941,9 @@ static bool finish_branch(TmMachine *machine, TmBranch *branch, bool answer) {
             if (!answer_image(machine, branch, &told)) return false;
             image = &told;
         }
-        bool added = answer_bank_add(&collector->answers, branch->value, image, NULL, NULL);
+        bool added = (!collector->caller || !machine->retain_reads ||
+            include_row_support(&collector->support, branch->value, image)) &&
+            answer_bank_add(collector->answers, branch->value, image, NULL, NULL);
         bindings_free(&told);
         if (!added) return false;
     }
@@ -877,17 +952,19 @@ static bool finish_branch(TmMachine *machine, TmBranch *branch, bool answer) {
     if (producer && !producer->pending) {
         /* No producer alternative can still deliver a value. A previous
          * yield counts even when its chosen arm subsequently failed. */
-        static TmCode failed = {.op = TM_FAIL};
-        if (producer->yielded) producer->caller->code = &failed;
+        if (producer->yielded) producer->caller->code = &rejected_branch;
         schedule(machine, producer->caller);
     }
     if (!collector->live && collector->caller) {
         TmBranch *caller = collector->caller;
         collector->caller = NULL;
-        collector->closing = true;
-        caller->continuation = close;
-        caller->value = NULL;
-        caller->code = NULL;
+        capture_set_free(&collector->support.names);
+        if (close) {
+            collector->closing = true;
+            caller->continuation = close;
+            caller->value = NULL;
+            caller->code = NULL;
+        } else answer_bank_free(collector->answers);
         schedule(machine, caller);
     }
     return true;
@@ -1044,10 +1121,10 @@ static Atom *publish_collection(TmMachine *machine, TmCollector *collector) {
          scope = scope->allocated_next)
         if (scope_local_to(scope, collector)) locals[next++] = scope->identity;
     Atom *value = tm_answers_publish(machine->context, &machine->arena,
-        &collector->answers, NULL, false, locals, count);
+        collector->answers, NULL, false, locals, count);
     if (value) {
         collector->closing = false;
-        answer_bank_free(&collector->answers);
+        answer_bank_free(collector->answers);
     }
     return value;
 }
@@ -1396,7 +1473,15 @@ static int contextual_solve(TmMachine *machine, Bindings *bindings,
     return closure && bindings_add_var_acyclic(bindings, identity, closure) ? 1 : -1;
 }
 
-typedef struct { Atom *left, *right; uint64_t depth; bool opened; } TmPair;
+/* A local disagreement underneath binders is not a standalone equation.
+ * Keep its scoped origin, not an artificial term encoding a conjunction. */
+typedef struct { Atom *left, *right; bool pending; } TmCondition;
+typedef struct {
+    Atom *left, *right;
+    uint64_t depth;
+    TmCondition *root;
+    bool opened;
+} TmPair;
 
 typedef struct {
     TmPair local[16];
@@ -1427,17 +1512,24 @@ static bool push_pair(TmPairs *stack, TmPair pair) {
 /* Canonical ABT scope is checked before a logical variable may acquire a
  * body. Logical variables are nullary unless explicitly applied by ctx;
  * an object-bound index cannot escape through such a nullary variable. */
-static int match_data_internal(TmMachine *machine, Bindings *bindings,
-    Atom *left, Atom *right, BindingsBuilder *trail) {
+static int match_conjunction(TmMachine *machine, Bindings *bindings,
+    TmCondition *roots, size_t count, BindingsBuilder *trail) {
     const AbtSignature *signature = &machine->program->binders;
-    left = match_syntax(machine, left);
-    right = match_syntax(machine, right);
-    if (tm_capacity_failed()) return -1;
-    if (!left || !right) return 0;
     TmPairs first = {0}, second = {0};
     TmPairs *ready = &first, *waiting = &second;
-    if (!push_pair(ready, (TmPair){left, right, 0, false})) return -1;
     int result = 1;
+    for (size_t i = 0; i < count; ++i) {
+        TmCondition *root = &roots[i];
+        root->left = match_syntax(machine, root->left);
+        root->right = match_syntax(machine, root->right);
+        root->pending = false;
+        if (tm_capacity_failed()) { result = -1; goto done; }
+        if (!root->left || !root->right) { result = 0; goto done; }
+        if (!push_pair(ready, (TmPair){root->left, root->right, 0, root, false})) {
+            result = -1;
+            goto done;
+        }
+    }
     bool progressed = false;
     for (;;) {
         if (!ready->len) {
@@ -1495,25 +1587,37 @@ static int match_data_internal(TmMachine *machine, Bindings *bindings,
             abt_signature_lookup(signature, a->expr.elems[0]->sym_id, (uint32_t)(a->expr.len - 1)) : NULL;
         for (CettaExprIndex i = 0; i < a->expr.len; ++i) {
             uint64_t depth = pair.depth + (entry && i ? entry->depths[i - 1] : 0);
-            if (!push_pair(ready, (TmPair){a->expr.elems[i], b->expr.elems[i], depth, pair.opened})) {
+            if (!push_pair(ready, (TmPair){a->expr.elems[i], b->expr.elems[i],
+                                           depth, pair.root, pair.opened})) {
                 result = -1;
                 break;
             }
         }
         if (result < 0) break;
     }
+    if (result == 1 && waiting->len) {
+        for (size_t i = 0; i < waiting->len; ++i) waiting->items[i].root->pending = true;
+        for (size_t i = 0; i < count; ++i) {
+            if (!roots[i].pending) continue;
+            int status = 1;
+            Atom *a = contextual_normalize(machine, bindings, roots[i].left, &status);
+            Atom *b = a ? contextual_normalize(machine, bindings, roots[i].right, &status) : NULL;
+            if (!b) { result = status; goto done; }
+            if (atom_eq(a, b)) continue;
+            if (!bindings_add_constraint_owned(bindings, a, b)) { result = -1; goto done; }
+            result = 2;
+        }
+    }
+done:
     if (first.items != first.local) free(first.items);
     if (second.items != second.local) free(second.items);
-    if (result == 1 && waiting->len) {
-        /* Store the complete scoped equation with known applications
-         * reduced. The shared store sees only the actual residual. */
-        int status = 1;
-        Atom *a = contextual_normalize(machine, bindings, left, &status);
-        Atom *b = a ? contextual_normalize(machine, bindings, right, &status) : NULL;
-        if (!b) return status;
-        if (!atom_eq(a, b)) return bindings_add_constraint(bindings, a, b) ? 2 : -1;
-    }
     return result;
+}
+
+static int match_data_internal(TmMachine *machine, Bindings *bindings,
+    Atom *left, Atom *right, BindingsBuilder *trail) {
+    TmCondition condition = {left, right, false};
+    return match_conjunction(machine, bindings, &condition, 1, trail);
 }
 
 static int match_data(TmMachine *machine, Bindings *bindings, Atom *left, Atom *right) {
@@ -1533,10 +1637,12 @@ static SymbolId primitive(Atom *head) {
 }
 
 bool cetta_relay_operation_named(SymbolId name) {
-    Atom head = {.kind = ATOM_SYMBOL, .sym_id = name}, none = {.kind = ATOM_EXPR};
+    Atom head, none, call;
+    atom_init_symbol(&head, name);
+    atom_init_expr_view(&none, NULL, 0u);
     Atom *items[] = {&head, &none, &none, &none, &none, &none};
     for (uint32_t len = 1; len <= sizeof items / sizeof *items; ++len) {
-        Atom call = {.kind = ATOM_EXPR, .expr = {.elems = items, .len = len}};
+        atom_init_expr_view(&call, items, len);
         if (tm_expression_opcode(&call, true) != TM_CALL) return true;
     }
     return primitive(&head) != SYMBOL_ID_NONE;
@@ -1791,11 +1897,17 @@ struct TmTransaction {
     TmTransactionSpace *spaces;
     size_t len, cap;
     bool failed, pending;
+    bool borrow_reads;
     TmCaptureSet common;
     TmCaptureSet *extensions;
     size_t extension_count;
     /* A delegated step has no ambient Space or evaluator authority. */
     Space *only;
+    /* A whole-slot contraction is a stable deletion followed by makes.
+     * An aggregate or partial edit does not furnish that evidence. */
+    CettaIndex *removed;
+    size_t removed_len;
+    bool opaque;
 };
 
 static Space *transaction_local(TmTransaction *transaction, Atom *ref) {
@@ -1915,13 +2027,16 @@ typedef struct {
     struct CettaTmettaRuntime *world;
     CettaFrameIdentity epoch;
     CettaVarMap slots;
+    bool number_slots;
 } TmOpening;
 
 static Atom *opening_slot(Arena *arena, Atom *variable, uint32_t ordinal, void *context) {
     TmOpening *opening = context;
     if (!ordinal || (ordinal == 1u &&
         !cetta_frame_identity_scope_try(&opening->machine->frames, &opening->epoch))) return NULL;
-    return atom_var_like(arena, variable, var_epoch_id(var_id_from_base(ordinal), opening->epoch));
+    VarId id = var_epoch_id(var_id_from_base(ordinal), opening->epoch);
+    return opening->number_slots ? slot_variable(arena, ordinal - 1, id) :
+        atom_var_like(arena, variable, id);
 }
 
 static Atom *open_variable(Arena *arena, Atom *variable, void *context) {
@@ -1932,10 +2047,12 @@ static Atom *open_variable(Arena *arena, Atom *variable, void *context) {
 
 /* Repeated occurrences of a variable share a fresh name within one copy.
  * A space read also preserves the identities of explicit captures. */
-static Atom *fresh_variant(TmMachine *machine, Bindings *bindings, Atom *source, bool keep_captures) {
+static Atom *open_variant(TmMachine *machine, Bindings *bindings, Atom *source, bool keep_captures,
+                          bool number_slots) {
     if (!source || !atom_has_vars(source)) return source;
     struct CettaTmettaRuntime *world = tm_world(machine);
-    TmOpening opening = {.machine = machine, .world = keep_captures ? world : NULL};
+    TmOpening opening = {.machine = machine, .world = keep_captures ? world : NULL,
+                         .number_slots = number_slots};
     cetta_var_map_init(&opening.slots);
     Atom *opened = cetta_atom_rewrite_vars(&machine->arena, source, open_variable, &opening, true);
     uint32_t count = opening.slots.len;
@@ -1952,6 +2069,10 @@ static Atom *fresh_variant(TmMachine *machine, Bindings *bindings, Atom *source,
         scope->collector = machine->active ? machine->active->collector : &machine->root;
     }
     return opened;
+}
+
+static Atom *fresh_variant(TmMachine *machine, Bindings *bindings, Atom *source, bool keep_captures) {
+    return open_variant(machine, bindings, source, keep_captures, false);
 }
 
 static Atom *open_stored_atom(TmMachine *machine, Bindings *bindings, Atom *stored, bool persistent) {
@@ -2252,6 +2373,25 @@ static Atom *transaction_capture(void *context, Arena *arena, Atom *publication,
     return knowledge ? atom_expr3(arena, atom_symbol(arena, "tmetta:publication"), publication, knowledge) : NULL;
 }
 
+static Space *transaction_view(TmTransactionSpace *entry) {
+    return entry->prepared ? entry->prepared : entry->source;
+}
+
+/* A pure match can borrow the entry bag through selection. The first
+ * write still goes into a separate image, never into that reader. */
+static Space *transaction_write(TmTransaction *t, Space *view) {
+    for (size_t i = 0; i < t->len; ++i) {
+        TmTransactionSpace *entry = &t->spaces[i];
+        if (transaction_view(entry) != view) continue;
+        if (!entry->prepared && space_read_token_matches_live_space(entry->version, entry->source))
+            entry->prepared = space_heap_clone_shallow(entry->source);
+        if (entry->prepared) return entry->prepared;
+        break;
+    }
+    t->failed = true;
+    return NULL;
+}
+
 static Space *transaction_space(TmTransaction *transaction, Space *source) {
     if (transaction->only && source != transaction->only) {
         raise_error(transaction->machine, transaction->call, "ForeignSpace");
@@ -2260,7 +2400,7 @@ static Space *transaction_space(TmTransaction *transaction, Space *source) {
     }
     for (size_t i = 0; i < transaction->len; ++i)
         if (transaction->spaces[i].source == source || transaction->spaces[i].prepared == source)
-            return transaction->spaces[i].prepared;
+            return transaction_view(&transaction->spaces[i]);
     if (transaction->len == transaction->cap) {
         size_t cap = transaction->cap ? transaction->cap * 2 : 4;
         TmTransactionSpace *spaces = realloc(transaction->spaces, cap * sizeof *spaces);
@@ -2269,6 +2409,13 @@ static Space *transaction_space(TmTransaction *transaction, Space *source) {
         transaction->cap = cap;
     }
     SpaceReadToken version = space_read_token(source);
+    if (transaction->borrow_reads && space_plan_is_bag(source) &&
+        source->match_backend.kind == SPACE_ENGINE_NATIVE && !source->overlay_base &&
+        !space_has_dependencies(source) && !space_imported_length(source) &&
+        !space_dense_facts(source) && !space_reads_type_evidence(source)) {
+        transaction->spaces[transaction->len++] = (TmTransactionSpace){source, NULL, version, false};
+        return source;
+    }
     Space *prepared = space_heap_clone_shallow(source);
     if (!prepared) { transaction->failed = true; return NULL; }
     transaction->spaces[transaction->len++] = (TmTransactionSpace){source, prepared, version, false};
@@ -2311,8 +2458,8 @@ static int compare_positions(const void *p, const void *q) {
     return (a > b) - (a < b);
 }
 
-/* Selection and contraction use the very same private images. A failed
- * contraction in any of them prevents publishing all of them. */
+/* Check the same logical positions before contraction, including when
+ * the first write materializes the private image. */
 static Atom *transaction_take_selected(void *context, const CettaTransformSelection *batch,
                                        size_t count) {
     TmTransaction *transaction = context;
@@ -2321,7 +2468,7 @@ static Atom *transaction_take_selected(void *context, const CettaTransformSelect
     size_t selected = 0;
     for (size_t i = 0; i < transaction->len; ++i) {
         TmTransactionSpace *entry = &transaction->spaces[i];
-        Space *space = entry->prepared;
+        Space *space = transaction_view(entry);
         size_t used = 0;
         for (size_t j = 0; j < count; ++j) {
             if (batch[j].space != space) continue;
@@ -2336,9 +2483,16 @@ static Atom *transaction_take_selected(void *context, const CettaTransformSelect
         for (size_t j = 1; j < used; ++j)
             if (positions[j] == positions[j - 1])
                 return transaction_error(transaction, transaction->call, "TransformTakeRefused");
+        space = transaction_write(transaction, space);
+        if (!space) return transaction_error(transaction, transaction->call, "TransformReadViewInvalidated");
         int removed = remove_selected(space, positions, used);
         if (removed != 1) return transaction_error(transaction, transaction->call,
             removed < 0 ? "CapacityExhausted" : "TransformTakeRefused");
+        if (transaction->only) {
+            if (transaction->removed_len) transaction->opaque = true;
+            transaction->removed = positions;
+            transaction->removed_len = used;
+        }
         entry->changed = true;
         selected += used;
     }
@@ -2348,8 +2502,11 @@ static Atom *transaction_take_selected(void *context, const CettaTransformSelect
 
 static Atom *transaction_take(void *context, Atom *ref, Atom *atom, size_t copies) {
     TmTransaction *transaction = context;
+    transaction->opaque = true;
     Space *space = knowledge_space(transaction->machine, ref);
     if (!space) return transaction_error(transaction, ref, "ExpectedKnowledgeSpace");
+    space = transaction_write(transaction, space);
+    if (!space) return transaction_error(transaction, ref, "TransformReadViewInvalidated");
     CettaIndex *positions = copies ? malloc(copies * sizeof *positions) : NULL;
     if (copies && !positions) return transaction_error(transaction, atom, "CapacityExhausted");
     size_t found = 0;
@@ -2374,6 +2531,7 @@ static Atom *transaction_add(void *context, Atom *ref, Atom *atom) {
     TmTransaction *transaction = context;
     TmMachine *machine = transaction->machine;
     Space *space = knowledge_space(machine, ref);
+    if (space) space = transaction_write(transaction, space);
     bool complete = true;
     bool captures = atom_has_vars(atom) &&
         atom_graph_any_checked(atom, capture_node, NULL, tm_world(machine), SIZE_MAX, &complete);
@@ -2564,9 +2722,33 @@ typedef struct {
     Arena arena;
     Atom *made;
     bool consumed;
+    bool stable;
+    CettaIndex *removed;
+    size_t removed_len;
+    CettaTransformRoute route;
+    CettaIndex through;
+    SpaceTheoryToken interpretation;
 } RelayProposal;
 
 static bool relay_stage(RelayProposal *, TmTransaction *, const AnswerBank *);
+static int transaction_indexable(void *, Space *, const Bindings *, Atom *, Atom *);
+
+/* Read the normalized conjuncts, not the surface nesting. There must
+ * be no evaluator callback between opening a bag and choosing rows. */
+static bool transaction_can_borrow(Atom *list) {
+    if (!list || list->kind != ATOM_EXPR || list->expr.len != 2 ||
+        !tm_named(list->expr.elems[0], "tf:cs")) return false;
+    Atom *items = list->expr.elems[1];
+    if (items->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0; i < items->expr.len; ++i) {
+        Atom *item = items->expr.elems[i];
+        if (item->kind != ATOM_EXPR || !item->expr.len) return false;
+        Atom *mode = item->expr.elems[0];
+        if (!tm_named(mode, "read") && !tm_named(mode, "take") && !tm_named(mode, "absent"))
+            return false;
+    }
+    return true;
+}
 
 static bool transform(TmMachine *machine, TmBranch *branch, Atom *call,
                       RelayProposal *proposal) {
@@ -2579,7 +2761,9 @@ static bool transform(TmMachine *machine, TmBranch *branch, Atom *call,
         .unify = transaction_unify, .capture = transaction_capture,
         .selected_occurrence = transaction_selected_occurrence,
         .compatible_publications = transaction_compatible_publications, .exact_occurrences = true,
-        .take_selected = transaction_take_selected};
+        .take_selected = transaction_take_selected,
+        .route = proposal && proposal->members ? &proposal->route : NULL,
+        .indexable = transaction_indexable};
     Atom *extension_basis = NULL;
     CettaTransformHost host = {.context = &transaction, .dialect = CETTA_TRANSFORM_DIALECT_HE,
         .logic = &logic,
@@ -2594,6 +2778,8 @@ static bool transform(TmMachine *machine, TmBranch *branch, Atom *call,
     Atom *conjuncts = NULL, *unused = NULL, *error = NULL;
     bool ok = cetta_transform_prepare(&machine->arena, args[2], args[3],
         host.dialect, false, true, NULL, &conjuncts, &unused, &error);
+    transaction.borrow_reads = ok && machine->query.relay && !machine->transaction &&
+        transaction_can_borrow(conjuncts);
     AnswerBank made;
     answer_bank_init(&made);
     Bindings next;
@@ -3191,6 +3377,27 @@ static const char *relay_transform_port(Atom *head, CettaExprLen count) {
     return NULL;
 }
 
+/* A whole-sequence consumer has no slot for per-occurrence bindings.
+ * Use exactly the same order and erasure check as tuple:from. */
+static bool sequence_operand(TmMachine *m, TmBranch *b, Atom *source, Atom **seq) {
+    if (!tm_handle_value(*seq)) return true;
+    CettaCallOutcome projection;
+    if (!tm_answers_project(m->context, &m->arena, g_builtin_syms.lib_list_to_expression,
+            seq, 1, source, &b->bindings, &projection)) {
+        raise_error(m, source, "ExpectedSequence");
+        return false;
+    }
+    if (projection.kind == CETTA_CALL_VALUE) {
+        *seq = projection.term;
+        return true;
+    }
+    if (projection.kind == CETTA_CALL_RAISED) m->error = projection.term;
+    else m->episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
+    return false;
+}
+
+#include "relay_demand.inc"
+
 static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmArrow *arrows) {
     bool scalar = scalar_call(call);
     if (!scalar) {
@@ -3388,6 +3595,7 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
     if (cons || split) {
         Atom *seq = call->expr.elems[cons ? 2 : 1];
         if (seq->kind == ATOM_VAR) return suspend_read(machine, branch, seq);
+        if (!sequence_operand(machine, branch, branch->code->source, &seq)) return true;
         Atom *const *elements;
         CettaExprLen length;
         if (!atom_sequence_view(seq, &elements, &length) || (split && !length))
@@ -3412,6 +3620,8 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         Atom *front = call->expr.elems[1], *back = call->expr.elems[2];
         if (front->kind == ATOM_VAR || back->kind == ATOM_VAR)
             return suspend_read(machine, branch, front->kind == ATOM_VAR ? front : back);
+        if (!sequence_operand(machine, branch, branch->code->source, &front) ||
+            !sequence_operand(machine, branch, branch->code->source, &back)) return true;
         Atom *const *left, *const *right;
         CettaExprLen m, n;
         branch->code = NULL;
@@ -3459,6 +3669,25 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
     if (operation != SYMBOL_ID_NONE && call->kind == ATOM_EXPR) {
         Atom **arguments = call->expr.elems + 1;
         uint32_t arity = (uint32_t)(call->expr.len - 1);
+        Atom *projected[2];
+        if ((call->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID) &&
+            arity <= 2 && !tm_is_sequence_operation(operation, arity)) {
+            bool sequence_result;
+            uint32_t mask = grounded_sequence_operands(operation, arity, &sequence_result);
+            /* These observers read tuples, but do not implement list lifting. */
+            if (arity == 1 && operation == g_builtin_syms.sort_strings) mask = 1;
+            if (arity == 2 && (operation == g_builtin_syms.format_args ||
+                               operation == g_builtin_syms.print_alternatives_bang)) mask = 2;
+            if (mask) {
+                for (uint32_t i = 0; i < arity; ++i) {
+                    projected[i] = arguments[i];
+                    if ((mask & (1u << i)) &&
+                        !sequence_operand(machine, branch, branch->code->source, &projected[i]))
+                        return true;
+                }
+                arguments = projected;
+            }
+        }
         CettaCallOutcome result;
         Atom *op = operation == head->sym_id ? head : atom_symbol_id(&machine->arena, operation);
         if (!op) return false;
@@ -3537,6 +3766,11 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         TmBranch *candidate = clone_branch(machine, branch);
         if (!candidate) return false;
         if (local == 1) {
+            if (relay_result_clash(machine, branch, equation->body, call)) {
+                matched = true;
+                if (!finish_branch(machine, candidate, false)) return false;
+                continue;
+            }
             candidate->scope = projected;
             candidate->code = equation->body;
             candidate->value = NULL;
@@ -3551,6 +3785,11 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         int matched_data = match_data(machine, &candidate->bindings, opened, call);
         if (matched_data < 0) return false;
         if (!matched_data) {
+            if (!finish_branch(machine, candidate, false)) return false;
+            continue;
+        }
+        if (matched_data == 1 && relay_result_clash(machine, branch, equation->body, call)) {
+            matched = true;
             if (!finish_branch(machine, candidate, false)) return false;
             continue;
         }
@@ -3599,6 +3838,12 @@ static bool call_arguments(TmMachine *machine, TmBranch *branch, TmCode *code,
             frame->strategy = strategy;
             frame->binding = binding;
             frame->next_argument = visit + 1;
+            if (i + 1 == code->arity && !strategy && !binding && !arrows) {
+                Atom *wanted = relay_wanted(machine, frame->next);
+                if (wanted && code->head && relay_same_form(wanted, code) &&
+                    relay_shape_head(machine, branch, code, true))
+                    frame->expected = wanted->expr.elems[i+1];
+            }
             branch->continuation = frame;
             branch->code = code->children[i];
             branch->value = NULL;
@@ -3650,7 +3895,7 @@ static bool reflect(TmMachine *machine, TmBranch *branch, Atom *bag) {
     } else {
         Atom *const *elements;
         CettaExprLen length;
-        if (!atom_sequence_view(bag, &elements, &length)) {
+        if (tm_handle_value(bag) || !atom_sequence_view(bag, &elements, &length)) {
             raise_error(machine, bag, "ExpectedAnswerSpaceOrSequence");
             return true;
         }
@@ -3740,23 +3985,32 @@ static bool flat_read_key(const TmMachine *machine, const Atom *term) {
     return true;
 }
 
-static bool flat_read_selective(const TmMachine *machine, const Atom *pattern) {
-    if (!flat_read_key(machine, pattern)) return false;
-    for (CettaExprIndex i = 1; i < pattern->expr.len; ++i)
-        if (pattern->expr.elems[i]->kind != ATOM_VAR) return true;
-    return false;
+static bool notation_head(const Atom *head) {
+    return head && head->kind == ATOM_SYMBOL &&
+        (tm_named(head, "ABTBind") || tm_named(head, "fn") ||
+         tm_named(head, "Pi") || tm_named(head, "Sigma"));
 }
 
 /* An already committed scalar can also rule out a stored atom. A retained read
  * records the actual cell it used, including when the atom is skipped. */
 static int flat_read_refutes(const TmMachine *machine, const Atom *pattern, const Atom *stored,
                              TmCaptureSet *observed) {
-    if (!stored || !flat_read_key(machine, stored)) return 0;
-    if (pattern->expr.len != stored->expr.len) return 1;
+    if (!stored || machine->program->mixed.in_term_binders ||
+        atom_may_be_contextual(stored) || atom_structural_may_have_internal_tag(stored))
+        return 0;
+    if (stored->kind != ATOM_EXPR) return stored->kind == ATOM_VAR ? 0 : 1;
+    if (!stored->expr.len) return 1;
+    Atom *head = stored->expr.elems[0];
+    if (head->kind != ATOM_SYMBOL) return head->kind == ATOM_VAR ? 0 : 1;
+    if (notation_head(head)) return 0;
+    if (pattern->expr.len != stored->expr.len ||
+        pattern->expr.elems[0]->sym_id != head->sym_id)
+        return 1;
     struct CettaTmettaRuntime *world = tm_world(machine);
-    for (CettaExprIndex i = 0; i < stored->expr.len; ++i) {
+    for (CettaExprIndex i = 1; i < stored->expr.len; ++i) {
         Atom *left = pattern->expr.elems[i], *right = stored->expr.elems[i];
         if (left->kind == ATOM_VAR) continue;
+        if (right->kind == ATOM_EXPR) return 1;
         if (right->kind != ATOM_VAR) {
             if (!atom_eq(left, right)) return 1;
             continue;
@@ -3786,7 +4040,10 @@ static bool rigid_key(const TmMachine *machine, const Atom *key) {
 
 /* Every visited leg participates, even when it yielded nothing.
  * Variables in this test are wildcards, not retained slot identities. */
-static bool same_read_key(const Atom *a, const Atom *b) {
+static bool same_read_key(const TmReadKey *key, const Atom *b, bool flat) {
+    const Atom *a = key->pattern;
+    if (!a) return !flat && key->length == b->expr.len && key->head == b->expr.elems[0]->sym_id;
+    if (!flat) return false;
     if (a->expr.len != b->expr.len) return false;
     for (CettaExprIndex i = 0; i < a->expr.len; ++i) {
         Atom *x = a->expr.elems[i], *y = b->expr.elems[i];
@@ -3797,24 +4054,39 @@ static bool same_read_key(const Atom *a, const Atom *b) {
 }
 
 static bool watch_key(TmMachine *m, TmQuerySpace *source, Atom *pattern) {
-    if (!rigid_key(m, pattern)) {
-        source->watch = false;
-        return true;
+    bool flat = rigid_key(m, pattern);
+    if (!flat) {
+        /* Opening a contextual field can change that field completely.
+         * Only a literal, non-binding outer constructor survives. This
+         * is a dependency approximation, never an index or a match. */
+        Atom *head = pattern && pattern->kind == ATOM_EXPR && pattern->expr.len ?
+            pattern->expr.elems[0] : NULL;
+        if (!head || head->kind != ATOM_SYMBOL || notation_head(head) ||
+            tm_named(head, "ctx") || tm_named(head, ",") || tm_named(head, "|") ||
+            pattern->expr.len - 1 > UINT32_MAX ||
+            abt_signature_lookup(&m->program->binders, head->sym_id, (uint32_t)(pattern->expr.len - 1))) {
+            source->watch = false;
+            return true;
+        }
     }
-    if (source->keys && same_read_key(source->keys->pattern, pattern)) return true;
+    if (source->keys && same_read_key(source->keys, pattern, flat)) return true;
     /* An advancing generator can perform the same read indefinitely.
      * Reuse the latest immutable test, never a result or its bindings. */
     if (!source->keys) {
         TmRead *last = m->root.reads;
         while (last && last->version.space != source->space) last = last->next;
         if (last && last->keys && !last->keys->next &&
-            same_read_key(last->keys->pattern, pattern)) {
+            same_read_key(last->keys, pattern, flat)) {
             source->keys = last->keys;
             return true;
         }
     }
     TmReadKey *key = work(m, sizeof *key);
-    if (!key || !(key->pattern = atom_deep_copy_single(&m->arena, pattern))) return false;
+    if (!key) return false;
+    key->head = pattern->expr.elems[0]->sym_id;
+    key->length = pattern->expr.len;
+    key->pattern = flat ? atom_deep_copy_single(&m->arena, pattern) : NULL;
+    if (flat && !key->pattern) return false;
     key->next = source->keys;
     source->keys = key;
     return true;
@@ -3839,29 +4111,181 @@ static bool can_meet(const TmMachine *machine, const Atom *pattern, const Atom *
     return false;
 }
 
-/* The first full scan can justify narrowing later legs of this same
- * selection. The index offers occurrences in slot order, never bindings.
- * The authored pattern and caller still decide every match. */
+/* Certified whole-space indexability for rigid-key match queries.
+ * An atom with no contextual applications, no internal carriers and no
+ * top-level binder notation keeps its physical head, arity and scalar
+ * coordinates across opening, so the native space index offers every
+ * matching candidate, including stored and captured variables.
+ * A contextual expression headed by a plain symbol taints only that head;
+ * any top-level contextual, binder-notation or carrier atom taints all heads. */
+enum { TM_SPACE_CERT_SLOTS = 64, TM_SPACE_TAINT_CAP = 32 };
+
+typedef struct {
+    SymbolId heads[TM_SPACE_TAINT_CAP];
+    uint8_t count;
+    bool all;
+} TmSpaceTaint;
+
+typedef struct {
+    SpaceReadToken version;
+    uint64_t modules;
+    CettaCount checked_own;
+    TmSpaceTaint taint;
+    bool valid;
+} TmSpaceIndexCert;
+
+static _Thread_local TmSpaceIndexCert tm_space_certs[TM_SPACE_CERT_SLOTS];
+
+static size_t space_cert_slot(const Space *space) {
+    uint64_t id = space_instance_id(space);
+    return (size_t)((id ^ (id >> 7) ^ (id >> 14)) & (TM_SPACE_CERT_SLOTS - 1u));
+}
+
+static void space_taint_atom(TmSpaceTaint *taint, const Atom *stored) {
+    if (taint->all) return;
+    if (!stored || atom_structural_may_have_internal_tag(stored)) {
+        taint->all = true;
+        return;
+    }
+    bool expr = stored->kind == ATOM_EXPR && stored->expr.len;
+    const Atom *head = expr ? stored->expr.elems[0] : NULL;
+    if (head && notation_head(head)) {
+        taint->all = true;
+        return;
+    }
+    if (!atom_may_be_contextual(stored)) return;
+    if (head && head->kind == ATOM_SYMBOL && !tm_named(head, "ctx")) {
+        SymbolId sym = head->sym_id;
+        for (uint8_t i = 0; i < taint->count; ++i)
+            if (taint->heads[i] == sym) return;
+        if (taint->count < TM_SPACE_TAINT_CAP) {
+            taint->heads[taint->count++] = sym;
+            return;
+        }
+    }
+    taint->all = true;
+}
+
+static bool space_taint_allows(const TmSpaceTaint *taint, SymbolId head) {
+    if (taint->all) return false;
+    for (uint8_t i = 0; i < taint->count; ++i)
+        if (taint->heads[i] == head) return false;
+    return true;
+}
+
+static bool space_index_eligible(const Space *space) {
+    return space && space_plan_is_bag(space) && !space_dense_facts(space) &&
+        !space->overlay_base && !space_imported_length(space) &&
+        space_match_scan_admits(space) &&
+        !space_match_reads_occurrences(space, space_view_length64(space));
+}
+
+static bool space_cert_current(const Space *space, SpaceReadToken live) {
+    const TmSpaceIndexCert *cert = &tm_space_certs[space_cert_slot(space)];
+    return cert->valid && cert->version.space == space &&
+        cert->version.instance_id == live.instance_id &&
+        space_read_token_matches_live_space(cert->version, space) &&
+        cert->modules == space_module_dependency_epoch(space);
+}
+
+/* 1: certified for rigid-key indexed scan of HEAD, 0: tainted for HEAD,
+ * -1: uncertified (cold, prefix rewritten, or dependency mutated).
+ * Append-only additions to a certified space inspect only the new own tail. */
+static int space_head_certified(Space *space, SpaceReadToken live, SymbolId head) {
+    TmSpaceIndexCert *cert = &tm_space_certs[space_cert_slot(space)];
+    uint64_t modules = space_module_dependency_epoch(space);
+    if (!cert->valid || cert->version.space != space ||
+        cert->version.instance_id != live.instance_id)
+        return -1;
+    if (space_read_token_matches_live_space(cert->version, space) &&
+        cert->modules == modules)
+        return space_taint_allows(&cert->taint, head) ? 1 : 0;
+    if (!cert->taint.all && space_read_token_prefix_intact(cert->version) &&
+        cert->modules == modules) {
+        CETTA_SCOPED_SPACE_OBSERVE(scan, space);
+        CettaCount end = space_length64(space);
+        if (end >= cert->checked_own && space_read_token_matches_live_space(live, space)) {
+            for (CettaIndex i = cert->checked_own; !cert->taint.all && i < end; ++i)
+                space_taint_atom(&cert->taint, space_get_at64(space, i));
+            cert->version = live;
+            cert->modules = space_module_dependency_epoch(space);
+            cert->checked_own = end;
+            return space_taint_allows(&cert->taint, head) ? 1 : 0;
+        }
+    }
+    return -1;
+}
+
+static void space_record_taint_cert(const Space *space, SpaceReadToken version,
+                                    uint64_t modules, CettaCount own,
+                                    const TmSpaceTaint *taint) {
+    if (!space) return;
+    TmSpaceIndexCert *cert = &tm_space_certs[space_cert_slot(space)];
+    cert->version = version;
+    cert->modules = modules;
+    cert->checked_own = own;
+    cert->taint = *taint;
+    cert->valid = true;
+}
+
+/* The same certificate licenses initial and later Transform legs.
+ * A first selection can stop before the last row: certify independently
+ * of the walked prefix, or leave this selector open. */
+static int transaction_indexable(void *context, Space *space, const Bindings *bindings,
+                                  Atom *pattern, Atom *resolved) {
+    TmTransaction *t = context;
+    TmMachine *m = t->machine;
+    if (!t->borrow_reads || bindings->eq_len || bindings->prime_ext ||
+        m->program->mixed.in_term_binders || !rigid_key(m, pattern) || !rigid_key(m, resolved) ||
+        !space_index_eligible(space) || space_has_dependencies(space)) return 0;
+    SpaceReadToken live = space_read_token(space);
+    SymbolId head = resolved->expr.elems[0]->sym_id;
+    int cert = space_head_certified(space, live, head);
+    if (cert >= 0) return cert;
+    CETTA_SCOPED_SPACE_OBSERVE(scan, space);
+    CettaCount count = space_length64(space);
+    TmSpaceTaint taint = {0};
+    for (CettaIndex i = 0; !taint.all && i < count; ++i) {
+        if (!transaction_spend(t, 1)) return -1;
+        space_taint_atom(&taint, space_get_at64(space, i));
+    }
+    if (tm_capacity_failed() || !space_read_token_matches_live_space(live, space)) {
+        m->episode.completion = tm_capacity_failed() ?
+            CETTA_EVAL_INCOMPLETE_CAPACITY : CETTA_EVAL_INCOMPLETE_INVALIDATED;
+        return -1;
+    }
+    space_record_taint_cert(space, live, space_module_dependency_epoch(space), count, &taint);
+    return space_taint_allows(&taint, head);
+}
+
+/* A certified space can narrow even the first rigid pattern through the native
+ * space index. The index offers occurrences in slot order, never bindings;
+ * the authored pattern and caller still decide every match. */
 static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *frame,
                          TmQuerySpace *source, Atom *pattern, TmCaptureSet *captures, TmMatches *matches) {
     Space *space = source->space;
     SpaceMatchScan scan;
     space_match_scan_init_empty(&scan);
-    bool borrowed = false, certify = false;
+    bool borrowed = false, certify = false, record_cert = false;
     Atom *key = pattern;
-    if ((source->indexed || source->watch) && !branch->bindings.eq_len &&
-        !branch->bindings.prime_ext && rigid_key(machine, pattern)) {
+    bool plain_branch = !branch->bindings.eq_len && !branch->bindings.prime_ext;
+    bool rigid_pattern = rigid_key(machine, pattern);
+    if (plain_branch && flat_read_key(machine, pattern)) {
         key = apply_bindings(machine, &branch->bindings, pattern);
         if (!key) return false;
     }
-    if (source->watch && !watch_key(machine, source, key)) return false;
+    if (source->watch && !watch_key(machine, source, rigid_pattern ? key : pattern)) return false;
+    bool eligible = space_index_eligible(space) && !machine->program->mixed.in_term_binders;
+    int cert = -1;
     if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
-        if (source->indexed && !branch->bindings.eq_len && !branch->bindings.prime_ext &&
-            rigid_key(machine, pattern) &&
+        if (plain_branch && rigid_pattern && rigid_key(machine, key) &&
             space_read_token_matches_live_space(source->version, space)) {
-            if (rigid_key(machine, key))
+            if (source->indexed) cert = 1;
+            else if (eligible)
+                cert = space_head_certified(space, source->version, key->expr.elems[0]->sym_id);
+            if (cert == 1)
                 borrowed = space_match_scan_open(&scan, space, &machine->arena, key,
                     SPACE_MATCH_SCAN_MODULE_ORDER, NULL) == SPACE_MATCH_CURSOR_READY;
         }
@@ -3869,15 +4293,21 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
             Atom *any = atom_var_with_id(&machine->arena, "stored", fresh_var_id());
             borrowed = any && space_match_scan_open(&scan, space, &machine->arena, any,
                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) == SPACE_MATCH_CURSOR_READY;
-            certify = borrowed && matches && !source->consulted &&
+            record_cert = borrowed && eligible && !source->consulted && cert < 0 &&
+                !space_cert_current(space, source->version);
+            certify = borrowed && matches && !source->consulted && !record_cert &&
                 !machine->program->mixed.in_term_binders &&
                 !space_match_reads_occurrences(space, space_view_length64(space));
         }
     }
     SpaceReadToken version =
         borrowed ? space_match_scan_read(&scan) : space_read_token(space);
+    uint64_t modules = record_cert ? space_module_dependency_epoch(space) : 0;
+    CettaCount own = record_cert ? space_length64(space) : 0;
+    TmSpaceTaint taint = {0};
     bool ok = !tm_capacity_failed();
-    bool flat_key = flat_read_selective(machine, pattern);
+    Atom *refute_key = flat_read_key(machine, key) ? key :
+                       (flat_read_key(machine, pattern) ? pattern : NULL);
     CettaCount length = borrowed ? 0 : space_view_length64(space);
     for (CettaIndex index = 0; ok; ++index) {
         Atom *stored = NULL;
@@ -3895,12 +4325,13 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
             if (index == length) break;
             stored = space_view_get_at64(space, index);
         }
+        if (record_cert) space_taint_atom(&taint, stored);
         if (certify && !(rigid_key(machine, stored) && !atom_has_vars(stored) &&
                 (!machine->query.relay ||
                  relay_record_view(&machine->program->binders, &machine->arena, stored) == stored)))
             certify = !can_meet(machine, source->pattern, stored);
-        if (flat_key) {
-            int refuted = flat_read_refutes(machine, pattern, stored, captures);
+        if (refute_key) {
+            int refuted = flat_read_refutes(machine, refute_key, stored, captures);
             if (refuted < 0) { ok = false; break; }
             if (refuted) continue;
         }
@@ -3912,6 +4343,8 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
         machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
         ok = false;
     }
+    if (ok && record_cert && space_module_dependency_epoch(space) == modules)
+        space_record_taint_cert(space, version, modules, own, &taint);
     if (ok && certify) source->indexed = true;
     return ok;
 }
@@ -4197,6 +4630,8 @@ static bool iterate_sequence(TmMachine *machine, TmBranch *branch, TmContinuatio
         branch->continuation = frame;
         return suspend_read(machine, branch, cursor.sequence);
     }
+    if (initial && !sequence_operand(machine, branch, code->source, &cursor.sequence))
+        return true;
     if (!atom_sequence_view(cursor.sequence, &items, &length)) {
         raise_error(machine, cursor.sequence, "ExpectedSequence");
         return true;
@@ -4580,6 +5015,21 @@ static bool demand_contextual(const TmBranch *branch) {
 
 #include "relay_count.inc"
 
+/* Siblings occupy a single level of the frontier. Nesting a binary
+ * choice would change the turns observed by FIFO. Only authored code
+ * reaches this operation, never elements obtained by reflection. */
+static bool choose_branches(TmMachine *machine, TmBranch *branch, TmCode *first,
+                            TmCode **rest, uint32_t count) {
+    while (count) {
+        TmBranch *other = clone_branch(machine, branch);
+        if (!other) return false;
+        other->code = rest[--count];
+        schedule(machine, other);
+    }
+    branch->code = first;
+    return true;
+}
+
 static bool execute(TmMachine *machine, TmBranch *branch) {
     if (branch->provider) return relay_pull_provider(machine, branch);
     if (machine->query.relay) {
@@ -4685,23 +5135,16 @@ static bool execute(TmMachine *machine, TmBranch *branch) {
         TmCode *child = code->children[0];
         return activate_text(machine, branch, child->op == TM_HOLD ? child->children[0] : child);
     }
-    case TM_CHOICE: {
-        /* Siblings occupy a single level of the frontier. Nesting a
-         * binary choice here would change the turns observed by FIFO. */
-        for (uint32_t i = code->arity; i > 1; --i) {
-            TmBranch *other = clone_branch(machine, branch);
-            if (!other) return false;
-            other->code = code->children[i - 1];
-            schedule(machine, other);
-        }
-        branch->code = code->children[0];
-        break;
-    }
+    case TM_CHOICE:
+        return choose_branches(machine, branch, code->children[0], code->children + 1,
+                               code->arity - 1);
     case TM_FAIL: return finish_branch(machine, branch, false);
     case TM_COLLECT: {
         TmCollector *collector = work(machine, sizeof *collector);
         if (!collector) return false;
-        answer_bank_init(&collector->answers);
+        collector->answers = work(machine, sizeof *collector->answers);
+        if (!collector->answers) return false;
+        answer_bank_init(collector->answers);
         collector->parent = branch->collector;
         collector->scope_boundary = machine->scopes;
         collector->program = space_theory_token(machine->space);
@@ -4725,13 +5168,19 @@ static bool execute(TmMachine *machine, TmBranch *branch) {
         schedule(machine, child);
         return true;
     }
-    case TM_REFLECT:
-        if (code->superpose &&
-            code->children[0]->op == TM_CALL && code->children[0]->source->kind == ATOM_EXPR) {
-            Atom *sequence = quote_text(machine, branch, code->children[0], branch->scope);
+    case TM_REFLECT: {
+        TmCode *operand = code->children[0];
+        if (code->scatter == TM_ALTERNATIVES && operand->op == TM_CALL && operand->head)
+            return choose_branches(machine, branch, operand->head, operand->children, operand->arity);
+        /* In Relay even a tuple headed by an effect word is data here.
+         * A variable or a bound name supplies an already computed value. */
+        if (code->scatter == TM_HELD_TUPLE && operand->head &&
+            (machine->query.relay ? operand->op != TM_HOLD : operand->op == TM_CALL)) {
+            Atom *sequence = quote_text(machine, branch, operand, branch->scope);
             return sequence && reflect(machine, branch, sequence);
         }
-        return start(machine, branch, K_REFLECT, code, code->children[0]);
+        return start(machine, branch, K_REFLECT, code, operand);
+    }
     case TM_COUNT: {
         bool taken;
         if (!relay_count_path(machine, branch, code, &taken)) return false;
@@ -4774,7 +5223,9 @@ static bool machine_start(TmMachine *machine, CettaLibraryContext *context,
     machine->line = machine->query.relay && !parent && cetta_relay_import_line(expression);
     machine->eager = context->session.profile &&
         context->session.profile->id == CETTA_PROFILE_TMETTA_EAGER;
-    answer_bank_init(&machine->root.answers);
+    answer_bank_init(&machine->output);
+    cetta_var_map_init(&machine->entered_names);
+    machine->root.answers = &machine->output;
     if (!bindings_builder_init(&machine->scalar_trail, NULL) ||
         !arena_try_init_detached(&machine->arena) ||
         !arena_try_init_detached(&machine->query.arena)) return false;
@@ -4864,7 +5315,7 @@ static bool preserves_bindings_on_failure(const TmMachine *m, const TmBranch *br
 static void machine_advance(TmMachine *machine, CettaIndex stop,
                             uint64_t allowance, uint64_t *transitions) {
     while (allowance && machine->pending && !machine->error &&
-           machine->root.answers.len < stop &&
+           machine->output.len < stop &&
            machine->episode.completion == CETTA_EVAL_COMPLETE) {
         if (eval_native_interrupted()) {
             machine->episode.completion = tm_capacity_failed() ?
@@ -4946,12 +5397,15 @@ static void machine_run(TmMachine *machine) {
 static void machine_dispose(TmMachine *machine) {
     while (machine->branches) drop_branch(machine, machine->branches);
     free(machine->facts);
+    cetta_var_map_free(&machine->entered_names);
     bindings_builder_free(&machine->scalar_trail);
-    for (TmCollector *collector = machine->collectors; collector; collector = collector->next)
-        answer_bank_free(&collector->answers);
+    for (TmCollector *collector = machine->collectors; collector; collector = collector->next) {
+        capture_set_free(&collector->support.names);
+        answer_bank_free(collector->answers);
+    }
     for (TmScope *scope = machine->scopes; scope; scope = scope->allocated_next)
         bindings_frame_schema_release(scope->schema);
-    answer_bank_free(&machine->root.answers);
+    answer_bank_free(&machine->output);
     cetta_frame_identity_scope_clear(&machine->frames);
     tm_text_dispose(&machine->query);
     for (TmProgramPin *pin = machine->program_pins; pin; pin = pin->next)
@@ -4980,7 +5434,7 @@ static CettaCallOutcome machine_outcome(TmMachine *machine, Arena *output) {
         return (CettaCallOutcome){.kind = CETTA_CALL_SUSPENDED, .term = goal,
             .delayed = branch->residual};
     }
-    const AnswerRecord *first = answer_bank_get(&machine->root.answers, 0);
+    const AnswerRecord *first = answer_bank_get(&machine->output, 0);
     return first ? cetta_call_completed_value(first->result) : cetta_call_failure();
 }
 
@@ -5000,7 +5454,7 @@ static CettaCallOutcome evaluate(CettaLibraryContext *context, Space *space,
     }
     if (outcome.kind == CETTA_CALL_VALUE) {
         CettaIndex offset = answers->len;
-        if (answer_bank_append(answers, &machine.root.answers))
+        if (answer_bank_append(answers, &machine.output))
             outcome = cetta_call_completed_value(answer_bank_get(answers, offset)->result);
         else {
             machine.episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
@@ -5013,28 +5467,45 @@ static CettaCallOutcome evaluate(CettaLibraryContext *context, Space *space,
     return outcome;
 }
 
+static bool export_root_answers(TmMachine *machine, Arena *output, ResultSet *values) {
+    size_t initial = values->len;
+    ArenaMark mark = arena_mark(output);
+    AnswerBank *answers = &machine->output;
+    for (CettaIndex i = 0; i < answers->len; ++i) {
+        const AnswerRecord *record = answer_bank_get(answers, i);
+        Atom *observed = bindings_apply_graph((Bindings *)&record->bindings, output, record->result);
+        Atom *answer = observed ? atom_deep_copy(output, observed) : NULL;
+        if (answer) result_set_add(values, answer);
+        if (values->len != initial + i + 1) {
+            values->len = initial;
+            arena_reset(output, mark);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool cetta_relay_preview_pending(CettaLibraryContext *ctx, Atom *frontier,
+                                 Arena *output, ResultSet *values) {
+    struct CettaTmettaRuntime *runtime = ctx->tmetta_runtime;
+    if (!runtime || pthread_mutex_lock(&runtime->mutex)) return false;
+    TmMachine *m = cetta_native_handle_get_owned(ctx, frontier, tm_frontier_kind);
+    bool ok = m && m->query.relay && m->suspended && !m->error &&
+        export_root_answers(m, output, values);
+    pthread_mutex_unlock(&runtime->mutex);
+    return ok;
+}
+
 static void machine_export(TmMachine *machine, Arena *output, EvalOutcome *result) {
     CettaCallOutcome outcome = machine_outcome(machine, output);
     size_t initial = result->results.len;
-    ArenaMark mark = arena_mark(output);
     if (outcome.kind == CETTA_CALL_RAISED) {
         result_set_add(&result->results, outcome.term);
         if (result->results.len == initial)
             machine->episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
-    } else if (outcome.kind == CETTA_CALL_VALUE) {
-        AnswerBank *answers = &machine->root.answers;
-        for (CettaIndex i = 0; i < answers->len; ++i) {
-            const AnswerRecord *record = answer_bank_get(answers, i);
-            Atom *observed = bindings_apply_graph((Bindings *)&record->bindings, output, record->result);
-            Atom *answer = observed ? atom_deep_copy(output, observed) : NULL;
-            if (answer) result_set_add(&result->results, answer);
-            if (result->results.len != initial + i + 1) {
-                result->results.len = initial;
-                arena_reset(output, mark);
-                machine->episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
-                break;
-            }
-        }
+    } else if (outcome.kind == CETTA_CALL_VALUE &&
+               !export_root_answers(machine, output, &result->results)) {
+        machine->episode.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
     }
     result->completion = outcome.kind == CETTA_CALL_SUSPENDED ?
         CETTA_EVAL_INCOMPLETE_SUSPENDED : machine->episode.completion;
@@ -5076,6 +5547,8 @@ void cetta_transform_machine_eval(CettaLibraryContext *context, Space *space,
     }
     if (ready && machine->query.relay && machine->pending)
         machine->ready_call = machine->pending->code;
+    if (!ready && machine->query.relay && machine->pending)
+        machine->direct_demand = relay_direct_question(machine, machine->pending);
     machine->episode = cetta_eval_episode_begin(NULL, fuel);
     machine_run(machine);
     machine_export(machine, output, result);
@@ -5107,42 +5580,36 @@ struct TmCallInput {
 /* Retain the solved assignments, add the new input and submit the entire
  * residual conjunction to the contextual matcher. The original image owns
  * the equations until the new assignment and residual are both staged. */
-static int refine_bindings(TmMachine *machine, const Bindings *before, Bindings *after,
-                           Atom *target, Atom *input, bool waking) {
+static int refine_image(TmMachine *machine, const Bindings *before, Bindings *after,
+                        const TmCondition *inputs, size_t n) {
     Bindings assignments = *before;
     assignments.constraints = NULL;
     assignments.eq_len = assignments.eq_cap = assignments.private_constraint_count = 0;
-    bool unbound = waking && target->kind == ATOM_VAR;
-    bool check_input = !unbound && !atom_eq(target, input);
-    if (!bindings_clone(after, &assignments) ||
-        (unbound && !bindings_add_var_acyclic(after, target, input)))
-        return -1;
-    size_t count = (size_t)before->eq_len + check_input;
-    if (!count) return 1;
-    if (count == 1) {
-        if (check_input) return match_data(machine, after, target, input);
-        Atom *left = binding_value_materialize(&machine->arena, before->constraints[0].lhs);
-        Atom *right = binding_value_materialize(&machine->arena, before->constraints[0].rhs);
-        return left && right ? match_data(machine, after, left, right) : -1;
+    if (!bindings_clone(after, &assignments)) return -1;
+    size_t count = before->eq_len;
+    if (n > SIZE_MAX / sizeof(TmCondition) - count) return -1;
+    TmCondition local[4];
+    TmCondition *terms = count + n <= 4 ? local : malloc((count + n) * sizeof *terms);
+    if (!terms) return -1;
+    int result = -1;
+    for (size_t i = 0; i < count; ++i) {
+        terms[i].left = binding_value_materialize(&machine->arena, before->constraints[i].lhs);
+        terms[i].right = binding_value_materialize(&machine->arena, before->constraints[i].rhs);
+        if (!terms[i].left || !terms[i].right) goto done;
     }
-    if (count >= SIZE_MAX / sizeof(Atom *)) return -1;
-    Atom **left = work(machine, (count + 1) * sizeof *left);
-    Atom **right = work(machine, (count + 1) * sizeof *right);
-    Atom *head = atom_int(&machine->arena, 0);
-    if (!left || !right || !head) return -1;
-    left[0] = right[0] = head;
-    for (size_t i = 0; i < before->eq_len; ++i) {
-        left[i + 1] = binding_value_materialize(&machine->arena, before->constraints[i].lhs);
-        right[i + 1] = binding_value_materialize(&machine->arena, before->constraints[i].rhs);
-        if (!left[i + 1] || !right[i + 1]) return -1;
-    }
-    if (check_input) {
-        left[count] = target;
-        right[count] = input;
-    }
-    Atom *lhs = atom_expr(&machine->arena, left, count + 1);
-    Atom *rhs = atom_expr(&machine->arena, right, count + 1);
-    return lhs && rhs ? match_data(machine, after, lhs, rhs) : -1;
+    if (n) memcpy(terms + count, inputs, n * sizeof *terms);
+    result = match_conjunction(machine, after, terms, count + n, NULL);
+done:
+    if (terms != local) free(terms);
+    return result;
+}
+
+static int refine_bindings(TmMachine *machine, const Bindings *before, Bindings *after,
+                           Atom *target, Atom *input, bool waking) {
+    TmCondition term = {target, input, false};
+    if (waking && target->kind == ATOM_VAR && !before->eq_len)
+        return bindings_clone(after, before) && bindings_add_var_acyclic(after, target, input) ? 1 : -1;
+    return refine_image(machine, before, after, &term, !atom_eq(target, input));
 }
 
 static bool stage_caller_input(TmMachine *machine, TmCallCensus *census,
@@ -5203,52 +5670,43 @@ static void decide_call_candidate(TmMachine *machine, TmBranch *branch, bool adm
     }
 }
 
-/* Stage every wake before replacing any binding image or delay service. */
-static bool wake_input(TmMachine *machine, Atom *variable, Atom *given, size_t *count) {
-    if (!variable || variable->kind != ATOM_VAR || !given || atom_has_vars(given) ||
-        !machine->input_scope || !abt_scope_check(&machine->program->binders, 0, given))
-        return true;
-    Atom *input = scope_lookup(machine->input_scope, variable->var_id);
-    if (!input) {
-        if (cetta_frame_identity_is_none(variable->var_id.epoch)) return true;
-        input = variable;
+static void discard_wakes(TmWake *ready) {
+    while (ready) {
+        TmWake *wake = ready;
+        ready = wake->next;
+        cetta_delay_service_free(wake->delay);
+        bindings_free(&wake->bindings);
+        free(wake);
     }
-    TmWake *ready = NULL, **next = &ready;
-    Atom *owned = NULL;
-    TmCallInput *offers = NULL;
-    if (!stage_call_inputs(machine, input, given, &owned, &offers)) goto failed;
-    for (TmBranch *branch = machine->suspended; branch; branch = branch->next) {
-        TmCallCensus *census = branch->census;
-        bool shared_input = census && census->offered;
-        if (!shared_input && (!branch->delay ||
-                (branch->bindings.eq_len && !branch->retry_constraints) ||
-                (census && census->caller))) continue;
-        Atom *target = bindings_apply_graph(&branch->bindings, &machine->arena, input);
-        if (!target) goto failed;
-        if (!shared_input &&
-            (target->kind != ATOM_VAR || !cetta_delay_watches(branch->delay, target->var_id)))
-            continue;
-        if (!owned) owned = atom_deep_copy_single(&machine->arena, given);
-        if (!owned) goto failed;
-        TmWake *wake = calloc(1, sizeof *wake);
-        if (!wake) goto failed;
-        wake->branch = branch;
-        bindings_init(&wake->bindings);
-        *next = wake;
-        next = &wake->next;
-        wake->status = refine_bindings(machine, &branch->bindings, &wake->bindings, target, owned, true);
-        if (wake->status < 0 || tm_capacity_failed()) goto failed;
-        if (wake->status == 2 &&
-            !prepare_constraint_delay(machine, &wake->bindings, &wake->delay))
-            goto failed;
-        if (wake->status != 0 && branch->value) {
-            wake->value = apply_bindings(machine, &wake->bindings, branch->value);
-            if (!wake->value) goto failed;
-        }
-    }
+}
 
-    finish_call_inputs(offers, true);
-    static TmCode rejected = {.op = TM_FAIL};
+static TmWake *stage_wake(TmMachine *machine, TmBranch *branch,
+                          const TmCondition *inputs, size_t count, bool delivery) {
+    TmWake *wake = calloc(1, sizeof *wake);
+    if (!wake) return NULL;
+    wake->branch = branch;
+    bindings_init(&wake->bindings);
+    wake->status = delivery ?
+        refine_bindings(machine, &branch->bindings, &wake->bindings, inputs->left, inputs->right, true) :
+        refine_image(machine, &branch->bindings, &wake->bindings, inputs, count);
+    if (wake->status < 0 || tm_capacity_failed()) goto failed;
+    if (wake->status == 2 &&
+        !prepare_constraint_delay(machine, &wake->bindings, &wake->delay))
+        goto failed;
+    if (wake->status != 0 && branch->value) {
+        wake->value = apply_bindings(machine, &wake->bindings, branch->value);
+        if (!wake->value) goto failed;
+    }
+    return wake;
+
+failed:
+    discard_wakes(wake);
+    return NULL;
+}
+
+/* The list is a subsequence of the suspension queue. Allocation, scope
+ * checks, solving and creation of any replacement watches are finished. */
+static void publish_wakes(TmMachine *machine, TmWake *ready) {
     TmBranch **link = &machine->suspended;
     while (ready) {
         TmWake *wake = ready;
@@ -5268,23 +5726,57 @@ static bool wake_input(TmMachine *machine, Atom *variable, Atom *given, size_t *
             link = &branch->next;
         } else {
             decide_call_candidate(machine, branch, wake->status == 1);
-            if (!wake->status) branch->code = &rejected;
+            if (!wake->status) branch->code = &rejected_branch;
             schedule(machine, branch);
         }
-        ++*count;
         free(wake);
     }
+}
+
+/* Stage every wake before replacing any binding image or delay service. */
+static bool wake_input(TmMachine *machine, Atom *variable, Atom *given, size_t *count) {
+    if (!variable || variable->kind != ATOM_VAR || !given || atom_has_vars(given) ||
+        !machine->input_scope || !abt_scope_check(&machine->program->binders, 0, given))
+        return true;
+    Atom *input = scope_lookup(machine->input_scope, variable->var_id);
+    if (!input) {
+        if (cetta_frame_identity_is_none(variable->var_id.epoch)) return true;
+        input = variable;
+    }
+    TmWake *ready = NULL, **next = &ready;
+    size_t selected = 0;
+    Atom *owned = NULL;
+    TmCallInput *offers = NULL;
+    if (!stage_call_inputs(machine, input, given, &owned, &offers)) goto failed;
+    for (TmBranch *branch = machine->suspended; branch; branch = branch->next) {
+        TmCallCensus *census = branch->census;
+        bool shared_input = census && census->offered;
+        if (!shared_input && (!branch->delay ||
+                (branch->bindings.eq_len && !branch->retry_constraints) ||
+                (census && census->caller))) continue;
+        Atom *target = bindings_apply_graph(&branch->bindings, &machine->arena, input);
+        if (!target) goto failed;
+        if (!shared_input &&
+            (target->kind != ATOM_VAR || !cetta_delay_watches(branch->delay, target->var_id)))
+            continue;
+        if (!owned) owned = atom_deep_copy_single(&machine->arena, given);
+        if (!owned) goto failed;
+        TmCondition input_eq = {target, owned, false};
+        TmWake *wake = stage_wake(machine, branch, &input_eq, 1, true);
+        if (!wake) goto failed;
+        *next = wake;
+        next = &wake->next;
+        ++selected;
+    }
+
+    finish_call_inputs(offers, true);
+    publish_wakes(machine, ready);
+    *count += selected;
     return true;
 
 failed:
     finish_call_inputs(offers, false);
-    while (ready) {
-        TmWake *wake = ready;
-        ready = wake->next;
-        cetta_delay_service_free(wake->delay);
-        bindings_free(&wake->bindings);
-        free(wake);
-    }
+    discard_wakes(ready);
     return false;
 }
 
@@ -5343,7 +5835,7 @@ bool cetta_tmetta_frontier_info(CettaLibraryContext *context, Atom *frontier,
     if (!info || !runtime || pthread_mutex_lock(&runtime->mutex)) return false;
     TmMachine *machine = cetta_native_handle_get_owned(context, frontier, tm_frontier_kind);
     if (machine) {
-        *info = (CettaTmettaFrontier){.completed = machine->root.answers.len};
+        *info = (CettaTmettaFrontier){.completed = machine->output.len};
         for (TmBranch *branch = machine->pending; branch; branch = branch->next) ++info->runnable;
         for (TmBranch *branch = machine->suspended; branch; branch = branch->next) ++info->suspended;
         for (TmCollector *collector = machine->collectors; collector; collector = collector->next) {

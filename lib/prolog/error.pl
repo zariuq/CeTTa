@@ -60,8 +60,10 @@ closed(stream).
 elements_must_be([], _).
 elements_must_be([X|Xs], Type) :- must_be(Type, X), elements_must_be(Xs, Type).
 
-is_list_or_partial_list(Xs) :- \+ \+ ( end_of(Xs, End), End = [] ).
-end_of(Xs, End) :- ( nonvar(Xs), Xs = [_|Ys] -> end_of(Ys, End) ; End = Xs ).
+% Inspect only the spine. Binding an open tail, even temporarily, can wake a goal.
+is_list_or_partial_list(Xs) :-
+    '$skip_list'(_, Xs, End),
+    ( var(End) -> true ; End == [] ).
 
 % A program can add clauses for types of its own.
 has_type(any, _).

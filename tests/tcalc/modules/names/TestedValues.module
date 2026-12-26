@@ -1,0 +1,105 @@
+-- A name that stands in the test of the members of one collection has one
+-- value for each member. A name of two tests, or of a side, has one value.
+-- The sort Void has no value, so a rule that needs one never applies.
+Module TestedValues {
+  Theory Words() {
+    Types { Name; Term; Void; }
+    Terms {
+      "A" . |- "a" : Term;
+      "B" . |- "b" : Term;
+      "Ok" . |- "ok" : Term;
+      "Of" . v:Void |- "of" v : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+    Judgments { related(Term); }
+  }
+  Theory OneTest() {
+    Words()
+    Rewrites { "Go" . v:Void | forAll(xs, c, n # "Pair"(c, "Of"(v))) |- "Bag"({...xs}) ~> "Ok"(); }
+  }
+  Theory OneTestFree() {
+    Words()
+    Rewrites { "Go" . | forAll(xs, c, n # "Pair"(c, "Of"(v))) |- "Bag"({...xs}) ~> "Ok"(); }
+  }
+  Theory TwoTests() {
+    Words()
+    Rewrites {
+      "Go" . v:Void | forAll(xs, c, n # "Pair"(c, "Of"(v))), forAll(ys, d, k # "Pair"(d, "Of"(v)))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory TwoTestsFree() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, n # "Pair"(c, "Of"(v))), forAll(ys, d, k # "Pair"(d, "Of"(v)))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory TwoTestsKnown() {
+    Words()
+    Rewrites {
+      "Go" . v:Term | forAll(xs, c, n # "Pair"(c, v)), forAll(ys, d, k # "Pair"(d, v))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory Nested() {
+    Words()
+    Rewrites {
+      "Go" . v:Void | forAll(xs, c, forAll(ys, d, n # "Pair"(c, "Pair"(d, "Of"(v)))))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory TestBeside() {
+    Words()
+    Rewrites { "Go" . v:Void | n # "Of"(v), forAll(xs, c, k # "Pair"(c, "Of"(v))) |- "Bag"({...xs}) ~> "Ok"(); }
+  }
+  Theory StepBeside() {
+    Words()
+    Rewrites {
+      "Go" . v:Void | forAll(xs, c, c ~> "Of"(v)), forAll(ys, d, n # "Pair"(d, "Of"(v)))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory TwoSteps() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, c ~> "Of"(v)), forAll(ys, d, d ~> "Of"(v))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory TwoCalls() {
+    Words()
+    Rewrites {
+      "Go" . | forAll(xs, c, related("Pair"(c, "Of"(v)))), forAll(ys, d, related("Pair"(d, "Of"(v))))
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory LawTwoTests() {
+    Words()
+    Equations {
+      "Go" . v:Void | forAll(xs, c, n # "Pair"(c, "Of"(v))), forAll(xs, d, k # "Pair"(d, "Of"(v)))
+        |- "Bag"({...xs}) = "Ok"();
+    }
+  }
+  Theory LawOneTest() {
+    Words()
+    Equations { "Go" . v:Void | forAll(xs, c, n # "Pair"(c, "Of"(v))) |- "Bag"({...xs}) = "Ok"(); }
+  }
+  Theory Absent() { Words() Rewrites { "Go" . v:Void | forAll(xs, c, v # c) |- "Bag"({...xs}) ~> "Ok"(); } }
+  Theory AbsentTwice() {
+    Words()
+    Rewrites {
+      "Go" . v:Void | forAll(xs, c, v # c), forAll(ys, d, v # d)
+        |- "Pair"("Bag"({...xs}), "Bag"({...ys})) ~> "Ok"();
+    }
+  }
+  Theory AbsentResult() {
+    Words()
+    Rewrites { "Go" . m:Name | forAll(xs, c, m # c) |- "Bag"({...xs}) ~> "Var"(m); }
+  }
+  Theory TestedResult() { Words() Rewrites { "Go" . | forAll(xs, c, n # x) |- "Bag"({...xs}) ~> x; } }
+  Theory TestedResultPlain() { Words() Rewrites { "Go" . | n # x |- "Bag"({...xs}) ~> x; } }
+  theory Words()
+}

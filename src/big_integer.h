@@ -197,11 +197,12 @@ static inline bool cetta_big_bitwise(CettaBigInteger *out, CettaDecIntBitOp op,
 }
 
 /* The bits of the magnitude (0 for 0). */
-static inline uint64_t cetta_big_bit_length(const CettaBigInteger *a) {
+static inline bool cetta_big_bit_length(const CettaBigInteger *a, uint64_t *bits) {
 #if CETTA_BUILD_WITH_GMP
-    return mpz_sgn(a->z) == 0 ? 0u : (uint64_t)mpz_sizeinbase(a->z, 2);
+    *bits = mpz_sgn(a->z) == 0 ? 0u : (uint64_t)mpz_sizeinbase(a->z, 2);
+    return true;
 #else
-    return cetta_decint_bit_length(&a->d);
+    return cetta_decint_bit_length(&a->d, bits);
 #endif
 }
 

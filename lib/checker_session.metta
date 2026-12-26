@@ -3,14 +3,17 @@
 ; Such a program has a reader for the files of one language and a compiled definition of its logic. It
 ; opens a session of the calculus with this definition, puts to it what a file states, one entry after
 ; the other, and tells the session an entry for the later ones when its question is answered. This file
-; has the session and the command around it. It knows no language. It is written for PeTTa; a reader can use
-; checker:source-parser in HE and in Prime, too.
+; has the session, the reading of texts by a grammar, and the command around it. It knows no language. It
+; is written for PeTTa; a reader can use checker:source-parser in HE and in Prime, too.
 ;
 ; A session. Each operation gives true, or what is written behind it:
 ;   (checker:begin)                         a check begins: nothing is asked yet
 ;   (checker:open DEFINITION ADDITIONS)     a new session with the text of the definition and a list of
 ;                                           further texts of the calculus; (NoProgram WHY).
 ;                                           (checker:definition PROGRAM) is the text of such a file
+;   (checker:own-text PATH)                 the text of a file that the checker itself needs. PATH begins
+;                                           with /, or it is a place in the folder that has the lib and the
+;                                           langdef of this cetta. (NoFile FILE WHY) if it cannot be read
 ;   (checker:enter TABLE FIRST ENTRIES)     the table goes on with these entries
 ;   (checker:extend CONSTRUCTOR STATEMENTS) a new constructor and all that is said about it
 ;   (checker:given LABEL STATEMENT)         a statement that is taken as it stands
@@ -37,22 +40,31 @@
 ; (checker:begin-entry) forgets it.
 ;
 ; Reading:
-;   (checker:source-parser MODULE THEORY CATEGORY)   a parser for this category of a grammar, a theory of
-;                                           a module. MODULE is its place in langdef, for instance
-;                                           "dedukti/DkSyntax.module", or begins with /. The parser is the
-;                                           one that is stored beside the program, in NAME.parser for
-;                                           NAME.tcalc. If there is none, then the grammar is compiled,
-;                                           which gives the same parser and takes longer
-;   (checker:store-parser FILE MODULE THEORY CATEGORY)    compiles the grammar and writes the parser into
-;                                           FILE: true or (NotStored WHY)
-;   (checker:stored-parser FILE MODULE THEORY CATEGORY)   the parser in FILE, or none if FILE has no parser
-;                                           that was made from the grammar as it stands now
+;   (checker:source-parser MODULE THEORY CATEGORY)   what reads the texts of this category of a grammar, a
+;                                           theory of a module. MODULE is its place in langdef, for instance
+;                                           "dedukti/DkSyntax.module", or begins with /. It is made from the
+;                                           grammar alone, a parser or a program (checker:use-reader). What is
+;                                           stored beside the program of the logic is taken, NAME.parser or
+;                                           NAME.reader for NAME.tcalc. If there is none, then the grammar is
+;                                           compiled, which gives the same and takes longer. If the module cannot
+;                                           be read, it is (NoFile FILE WHY), and every text that is read by it
+;                                           comes to the same
+;   (checker:use-reader NAME)               what reads the texts from now on: parser, a parser of this cetta, or
+;                                           transform, a session of the calculus with a program that derives the
+;                                           trees of the texts (lib/tcalc_gslt_texts.metta). Both say the same
+;                                           of a text. It is true, or false for another NAME. It is a directive of
+;                                           its own, since it loads a library
+;   (checker:syntax MODULE THEORY CATEGORY)  the grammar itself, as langdef:compile-parser and gslt:compile-texts
+;                                           take it
+;   (checker:store-parser FILE MODULE THEORY CATEGORY)    compiles the grammar and writes into FILE what
+;                                           checker:source-parser finds there: true or (NotStored WHY)
+;   (checker:stored-parser FILE MODULE THEORY CATEGORY)   what is in FILE, or none if FILE has nothing that
+;                                           was made from the grammar as it stands now
 ;   (checker:read PARSER TEXT LINE)         (Tree TREE), or why the text has none, which begins with this
 ;                                           line of its file. A node of the tree is (LABEL PART ...) with the
 ;                                           label that it has in the grammar, a list is (PART ...), an
 ;                                           integer is a number, a string is what stands between its
-;                                           quotation marks, another token is its text
-;   (checker:parsed ANSWER TEXT LINE)       the same for what a parser has answered, with the tree as it is.
+;                                           quotation marks, another token is its text.
 ;                                           (NoParse LINE COLUMN (expected ...)) says where in the file the
 ;                                           text cannot go on as it does, and what could stand there
 ;                                           (checker:expected). (NoToken LINE COLUMN) says that nothing in
@@ -64,6 +76,12 @@
 ;                                           instead of true, NoAnswer if it does not answer exactly once, or
 ;                                           (NoFile FILE WHY). The source is (File FILE) or (Lines LINES). A
 ;                                           line comes without its end
+;   (checker:whole-lines FILE LONGEST DO)   the same for a reader that has to know how the file ends. It is
+;                                           (Rest TEXT) when DO answers true for each line that has an end, and
+;                                           TEXT is what stands behind the last one. (Other ANSWERS) has all
+;                                           that DO answers for a line, if this is not true once. TooLong says
+;                                           that a line with its end has more than LONGEST bytes. LONGEST is at
+;                                           most 2147483647, so that two such texts can be joined
 ;
 ; What a check answers is (Checked VERDICT (asked N) ...), with the number of the questions and proofs.
 ; The first word of the VERDICT gives the exit status:
@@ -76,7 +94,7 @@
 ; parts that say where. A reason of a reader is (NotRead WHAT), or it says what is wrong. NoAnswer,
 ; (NoProgram WHY) and (NoFile FILE WHY) say nothing about the file and stay as they are.
 !(import! &self (library lib_module))
-!(import! &self tcalc)
+!(import! &self (library tcalc_texts)) ; tcalc comes with it
 !(import! &self system)
 !(import! &self str)
 !(import! &self fs)
@@ -89,19 +107,22 @@
 !(bind! &checker:wrong (new-state none))
 ; The entries of the table t that answers have brought, (Entry N FORM).
 !(bind! &checker:entries (new-space))
-; The file beside the program that may hold the parser of the language.
-!(bind! &checker:parser-file (new-state none))
+; What reads the files of the language, "parser" or "transform", and the path of the program without its ending:
+; there stands what is stored for this.
+!(bind! &checker:reader (new-state "parser"))
+!(bind! &checker:beside (new-state none))
 
 ; ---- The session.
 (= (checker:begin)
    (let* (($_asked (change-state! &checker:asked 0)) ($_wrong (change-state! &checker:wrong none))) true))
 (= (checker:definition $program)
-   (let* (($file (checker:beside $program)) ($_file (change-state! &checker:parser-file $file)))
-     (case (fs:read-text $program) (((Error $_call $why) (NoProgram $why)) ($definition $definition)))))
-(= (checker:beside $program)
    (let* (($n (- (str:byte-length $program) 6))
-          ($name (if (str:ends-with $program ".tcalc") (str:byte-slice $program 0 $n) $program)))
-     (str:concat $name ".parser")))
+          ($_name (change-state! &checker:beside (if (str:ends-with $program ".tcalc") (str:byte-slice $program 0 $n) $program))))
+     (case (fs:read-text $program) (((Error $_call $why) (NoProgram $why)) ($definition $definition)))))
+(= (checker:own-path $path) (if (str:starts-with $path "/") $path (str:join "/" ((system:runtime-root) $path))))
+(= (checker:own-text $path)
+   (let $file (checker:own-path $path)
+     (case (fs:read-text $file) (((Error $_call $why) (NoFile $file $why)) ($text $text)))))
 (= (checker:open $definition $additions)
    (case $definition
      (((NoProgram $_why) $definition)
@@ -178,54 +199,110 @@
 
 ; ---- Reading.
 (= (checker:source-parser $module $theory $category)
-   (let $file (get-state &checker:parser-file)
-     (case (if (== $file none) none (checker:stored-parser $file $module $theory $category))
-       ((none (checker:compiled-parser $module $theory $category)) ($parser $parser)))))
+   (case (checker:own-text (checker:grammar-path $module))
+     (((NoFile $path $why) (NoFile $path $why))
+      ($_text
+       (let $name (get-state &checker:beside)
+         (case (if (== $name none) none
+                   (let $file (str:concat $name (if (checker:by-transform) ".reader" ".parser"))
+                     (checker:stored-parser $file $module $theory $category)))
+           ((none (checker:compiled-parser $module $theory $category)) ($parser $parser))))))))
+(= (checker:use-reader $name)
+   (case $name
+     (("parser" (let $_reader (change-state! &checker:reader $name) true))
+      ("transform" (let* (($_loaded (import! &self (library tcalc_gslt_texts))) ($_reader (change-state! &checker:reader $name))) true))
+      ($_ false))))
+(= (checker:by-transform) (== (get-state &checker:reader) "transform"))
 (= (checker:store-parser $file $module $theory $category)
-   (let* (($parser (checker:compiled-parser $module $theory $category)) ($stored (langdef:freeze-parser $parser $file))
-          ($_closed (langdef:close-parser $parser)))
-     (case $stored (((ParserArtifactV1 $_digest $_size) true) ($why (NotStored $why))))))
+   (if (checker:by-transform)
+       (case (checker:compiled-program $module $theory $category)
+         (((gslt:refused $why $what) (NotStored (gslt:refused $why $what)))
+          ($program (let* (($name (checker:grammar-name $module $theory $category)) ($text (checker:named-program $name $program)))
+                      (case (fs:write $file $text) (((Error $_call $why) (NotStored $why)) ($_written true)))))))
+       (let $parser (checker:compiled-parser $module $theory $category)
+         (case $parser
+           (((SyntaxGSLTRefusedV1 $_why $_what) (NotStored $parser))
+            ($_ (let* (($stored (langdef:freeze-parser $parser $file)) ($_closed (langdef:close-parser $parser)))
+                  (case $stored (((ParserArtifactV1 $_digest $_size) true) ($why (NotStored $why)))))))))))
 (= (checker:stored-parser $file $module $theory $category)
-   (let* (($parser (langdef:load-parser-artifact-checked $file)) ($info (langdef:parser-info $parser)))
-     (case $info
-       (((cons ParserInfoV1 (cons $made $_more))
-         (if (== $made (checker:grammar-name $module $theory $category)) $parser
-             (let $_closed (langdef:close-parser $parser) none)))
-        ($_ none)))))
+   (if (checker:by-transform)
+       (case (fs:read-text $file)
+         (((Error $_call $_why) none)
+          ($text (let* (($start (+ (str:find-index "\n" $text) 1)) ($end (str:byte-length $text))
+                        ($program (str:byte-slice $text $start $end)) ($name (checker:grammar-name $module $theory $category)))
+                   (if (== $text (checker:named-program $name $program)) (checker:reading $program) none)))))
+       (let* (($parser (langdef:load-parser-artifact-checked $file)) ($info (langdef:parser-info $parser)))
+         (case $info
+           (((cons ParserInfoV1 (cons $made $_more))
+             (if (== $made (checker:grammar-name $module $theory $category)) $parser
+                 (let $_closed (langdef:close-parser $parser) none)))
+            ($_ none))))))
 (= (checker:grammar-path $module)
-   (if (str:starts-with $module "/") $module (str:join "/" ((system:runtime-root) "langdef" $module))))
+   (if (str:starts-with $module "/") $module (checker:own-path (str:concat "langdef/" $module))))
 ; The language of a parser is named by its grammar: the theory, the category, and the digest of the text that
-; they are in. A stored parser keeps the name, so it says what it was made from.
+; they are in. A stored parser keeps the name, so it says what it was made from. A stored program has a first line with
+; the name and with the digest of all that follows, so a file that was changed or cut off is none.
 (= (checker:grammar-name $module $theory $category)
    (let* (($text (fs:read-text (checker:grammar-path $module))) ($digest (str:sha256 $text)))
      (str:join " " ($theory $category $digest))))
 (= (checker:compiled-parser $module $theory $category)
+   (if (checker:by-transform)
+       (let $program (checker:compiled-program $module $theory $category) (checker:reading $program))
+       (let $syntax (checker:syntax $module $theory $category) (langdef:compile-parser $syntax auto))))
+(= (checker:named-program $name $program)
+   (let $digest (str:sha256 $program) (str:join "" ("; " $name " " $digest "\n" $program))))
+(= (checker:compiled-program $module $theory $category)
+   (let $syntax (checker:syntax $module $theory $category) (gslt:compile-texts $syntax)))
+; A session that reads texts. A text is one question to it.
+(= (checker:reading $program)
+   (case $program
+     (((gslt:refused $why $what) $program)
+      ($_ (let* (($most (get-state &checker:budget)) ($budget (repr (budget $most))) ($text (str:join "\n" ($budget $program))))
+            (case (tcalc:open $text "") (((Error $_call $why) (NoProgram $why)) ($session (checker:Reading $session)))))))))
+(= (checker:syntax $module $theory $category)
    (let* (($path (checker:grammar-path $module)) ($name (checker:grammar-name $module $theory $category))
           ($reader (langdef:load-baked-parser "module-core-reader")) ($read (module:read-file $reader "grammar" $path))
           ($_closed (langdef:close-parser $reader))
           ($whole (module:assemble $read $theory LNil LNil OriginViewV1 "grammar"))
-          ($language (module:language $whole $name $category (SyntaxLexicalPolicyV1 bnfc-documented)))
-          ($syntax (module:language-syntax $language)))
-     (langdef:compile-parser $syntax auto)))
+          ($language (module:language $whole $name $category (SyntaxLexicalPolicyV1 bnfc-documented))))
+     (module:language-syntax $language)))
 (= (checker:read $parser $text $line)
-   (case (checker:parsed (langdef:parser-parse-text $parser $text) $text $line)
-     (((Tree $tree) (let $plain (checker:plain $tree) (Tree $plain))) ($why $why))))
+   (let $answer (checker:parse $parser $text) (checker:parsed $answer $text $line)))
+; What the parser answers itself. CeTTa's parser says in a text which byte is none in UTF-8, and a session says (NoText BYTE).
+(= (checker:parse $parser $text)
+   (case $parser
+     (((checker:Reading $session) (tcalc:read-text $session $text checker:token))
+      ((NoFile $_file $_why) $parser) ((NoProgram $_text) $parser) ((gslt:refused $_why $_what) $parser)
+      ($_ (case (langdef:parser-parse-text $parser $text)
+            (((ParserFailureV1 $why)
+              (case (str:split "invalid UTF-8 at byte offset " $why)
+                ((("" $byte) (let $n (str:string->number $byte) (NoText $n))) ($_other (ParserFailureV1 $why)))))
+             ($answer $answer)))))))
 ; A text that the grammar does not have is wrong. If the parser does not come to an end, or finds several trees, then
 ; nothing is known of the text.
 (= (checker:parsed $answer $text $line)
    (case $answer
-     (((ParserAcceptedV1 (cons $tree ()) $_span) (Tree $tree)) ((ParserAcceptedV1 $_trees $_span) (NotRead Ambiguous))
-      ((ParserRejectedV1 $_character $byte $tokens)
-       (let* ((($n $column) (checker:place $text $line $byte)) ($words (checker:expected $tokens)))
-         (NoParse $n $column (cons expected $words))))
-      ((ParserLexicalRejectedV1 $_character $byte $_why)
-       (let ($n $column) (checker:place $text $line $byte) (NoToken $n $column)))
-      ((ParserFailureV1 $why)
-       (case (str:split "invalid UTF-8 at byte offset " $why)
-         ((("" $byte)
-           (let ($n $column) (checker:place $text $line (str:string->number $byte)) (NotRead (NoText $n $column))))
-          ($_ (NotRead $answer)))))
+     (((ParserAcceptedV1 (cons $tree ()) $_span) (let $plain (checker:plain $tree) (Tree $plain)))
+      ((ParserRejectedV1 $_character $byte $tokens) (checker:no-parse $text $line $byte $tokens))
+      ((ParserLexicalRejectedV1 $_character $byte $_why) (checker:no-token $text $line $byte))
+      ((ParserAcceptedV1 $_trees $_span) (NotRead Ambiguous))
+      ((NoFile $_file $_why) $answer)
+      ; and as tcalc:read-text answers
+      ((Tree $_tree) $answer)
+      ((NoTree $byte $words) (checker:no-parse $text $line $byte $words))
+      ((NoWord $byte) (checker:no-token $text $line $byte))
+      ((Trees $_trees) (NotRead Ambiguous))
+      ((NoText $byte) (checker:no-text $text $line $byte))
+      ((NoAnswer incomplete) (Limited budget))
+      ((NoAnswer $why)
+       (let $limit (checker:among (repr $why) (checker:limits)) (if (== $limit none) (NotRead $answer) (Limited $limit))))
+      ((NoProgram $_text) $answer)
       ($_ (NotRead $answer)))))
+(= (checker:no-parse $text $line $byte $tokens)
+   (let* ((($n $column) (checker:place $text $line $byte)) ($words (checker:expected $tokens)))
+     (NoParse $n $column (cons expected $words))))
+(= (checker:no-token $text $line $byte) (let $at (checker:place $text $line $byte) (cons NoToken $at)))
+(= (checker:no-text $text $line $byte) (let $at (checker:place $text $line $byte) (NotRead (cons NoText $at))))
 ; A reader may have put a line end behind the text, so the place can be behind it. If the line is no text in UTF-8, then
 ; a column is a byte.
 (= (checker:place $text $line $byte)
@@ -245,10 +322,11 @@
      (case $words (((cons $a (cons $b (cons $c (cons $d (cons $_e $_more))))) ($a $b $c $d ...)) ($_ $words)))))
 (= (checker:ranked $token)
    (case $token
-     (((pp-span-terminal (pp-keyword $characters))
-       (let* (($text (checker:characters $characters)) ($rank (if (str:props-any 31 $text) 2 1))) ($rank $text)))
+     (((pp-span-terminal (pp-keyword $characters)) (let $text (checker:characters $characters) (checker:ranked (Word $text))))
+      ((pp-span-terminal ($_token $name)) (checker:ranked (Token $name)))
+      ((Word $text) (let $rank (if (str:props-any 31 $text) 2 1) ($rank $text)))
       ; The name of a token in the grammar says of what kind it is.
-      ((pp-span-terminal ($_token $name))
+      ((Token $name)
        (let $kind (checker:among $name (("Number" Number) ("Integer" Number) ("Formula" Formula) ("Text" Text)
                                         ("String" Text) ("" Name)))
          (0 $kind)))
@@ -263,34 +341,68 @@
 (= (checker:plain-parts LNil) ())
 (= (checker:plain-parts (LCons $part $more))
    (let* (($x (checker:plain $part)) ($rest (checker:plain-parts $more))) (cons $x $rest)))
+; The same for a token that a session has found.
+(= (checker:token $kind $text)
+   (case $kind (("Integer" (str:string->number $text)) ("String" (checker:string-value $text)) ($_ $text))))
+; What stands between the quotation marks. A backslash before n, r, t and f is a line end, a return, a tabulator and a
+; form feed. Before a quotation mark or a backslash it is this character, and it stands before no other one.
+(= (checker:string-value $written)
+   (let* (($n (- (str:byte-length $written) 1)) ($inside (str:byte-slice $written 1 $n))
+          ((cons $first $escaped) (str:split "\\" $inside)) ($more (checker:unescaped $escaped)))
+     (str:join "" (cons $first $more))))
+(= (checker:unescaped $pieces)
+   (case $pieces
+     ((() ())
+      ((cons "" (cons $plain $pieces-behind)) (let $more (checker:unescaped $pieces-behind) (cons "\\" (cons $plain $more))))
+      ((cons $piece $pieces-behind)
+       (let* (($n (str:byte-length $piece)) ($behind (str:byte-slice $piece 1 $n))
+              ($sign (case (str:byte-slice $piece 0 1) (("n" 10) ("r" 13) ("t" 9) ("f" 12) ($_ none))))
+              ($value (if (== $sign none) $piece (let $c (str:from-codepoints ($sign)) (str:concat $c $behind))))
+              ($more (checker:unescaped $pieces-behind)))
+         (cons $value $more))))))
 (= (checker:characters $text) (let $codes (checker:codes $text) (str:from-codepoints $codes)))
 (= (checker:codes (bnf-v1:text-nil)) ())
 (= (checker:codes (bnf-v1:text-cons $c $more)) (let $rest (checker:codes $more) (cons $c $rest)))
 
-; Each line is one alternative, and an alternative that is over leaves nothing behind. So a long file needs
-; no memory for the way through it.
 (= (checker:each-line $source $do)
    (case $source
      (((File $file)
-       (case (fs:with-open-read $file (checker:lines $file $do))
-         (((fs:failed $_kind $_call $_path $_number $_progress $why) (NoFile $file $why)) ($end $end))))
+       (case (checker:whole-lines $file 2147483647 $do)
+         (((Rest "") done) ((Rest $line) (checker:each-line (Lines ($line)) $do))
+          ((Other $answers) (checker:only $answers))
+          (TooLong (NoFile $file "a line has more than 2147483647 bytes")) ($none $none))))
       ((Lines $lines)
        (case (collapse (once (let $line (superpose $lines) (checker:until-other $do $line))))
          ((() done) ((cons $end ()) $end)))))))
-(= (checker:lines $file $do $open)
-   (case (collapse (once (let $_more (checker:again) (checker:next-line $file $do $open)))) (((cons $end ()) $end))))
+(= (checker:until-other $do $line)
+   (case (collapse ($do $line)) (((true) (empty)) ($answers (checker:only $answers)))))
+(= (checker:only $answers) (case $answers (((cons $end ()) $end) ($_ NoAnswer))))
+; One answer after the other, as many as are asked for.
 (= (checker:again) true)
 (= (checker:again) (checker:again))
-; No answer if there is one more line and DO answers true for it.
-(= (checker:next-line $file $do $open)
-   (case (fs:read-line $open 4294967296)
-     (((fs:record $line $_before) (let $text (checker:without-end $line) (checker:until-other $do $text)))
-      ((fs:end $_bytes) done)
-      ((fs:failed $_kind $_call $_path $_number $_progress $why) (NoFile $file $why)))))
-(= (checker:without-end $line)
-   (if (str:ends-with $line "\n") (str:byte-slice $line 0 (- (str:byte-length $line) 1)) $line))
-(= (checker:until-other $do $line)
-   (case (collapse ($do $line)) (((true) (empty)) ((cons $end ()) $end) ($_ NoAnswer))))
+; The file is read in parts, since a call for each line would cost more than all else that is done for a short one.
+; What stands behind the last line end of a part begins the next part, which has at least as many bytes: so a long line
+; is not joined from many parts. No part is longer than a line may be: so only the first line of what is joined can be
+; too long. Nothing is left to do for a line when the next one has its turn: so a long file needs no memory for the way
+; through it.
+(= (checker:whole-lines $file $longest $do)
+   (case (fs:with-open-read $file (checker:next-part $longest $do ""))
+     (((fs:failed $_kind $_call $_path $_number $_progress $why) (NoFile $file $why)) ($end $end))))
+(= (checker:next-part $longest $do $begun $open)
+   (case (fs:read-chunk $open (min $longest (max 16384 (str:byte-length $begun))))
+     (((fs:chunk $text $_before)
+       (let* (($all (str:concat $begun $text)) ($lines (str:split "\n" $all)) ((cons $first $more) $lines)
+              ($bytes (str:byte-length $first)))
+         (if (< $longest (if (== $more ()) $bytes (+ $bytes 1))) TooLong
+             (checker:next-line $longest $do $lines $open))))
+      ((fs:end $_bytes) (Rest $begun))
+      ($failed $failed))))
+(= (checker:next-line $longest $do $lines $open)
+   (case $lines
+     (((cons $begun ()) (checker:next-part $longest $do $begun $open))
+      ((cons $line $more)
+       (case (collapse ($do $line))
+         (((true) (checker:next-line $longest $do $more $open)) ($answers (Other $answers))))))))
 
 ; ---- The verdict.
 ; The answer of a check with this verdict. PARTS are further parts that a language has.
@@ -309,23 +421,28 @@
        (case $word ((Accepted 0) (Refused 1) (Undecided 2) (Limit 2) (NotRead 2) ($_ 3))))
       ($_ 3))))
 
-; The command. (checker:run USAGE CHECK) reads the arguments [OPTION VALUE]... PROGRAM FILE..., prints for
-; each file a line (FILE CHECKED) with what (CHECK PROGRAM FILE) answers, and ends with the status of the
-; worst line. An option is taken by an equation for (checker:option NAME VALUE) that answers true. A
-; language can add equations for options of its own. If the output cannot be written, cetta ends with 1
-; itself: this status is a refusal only if its line is there.
+; The command has two directives. (checker:options) takes the options from the arguments [OPTION VALUE]... PROGRAM FILE...
+; and keeps the others. An option is taken by an equation for (checker:option NAME VALUE) that answers true. A language
+; can add equations for options of its own, and if there is a grammar of its files, one for --reader. An option can load a
+; library, which serves only the directives behind this one.
+; (checker:run USAGE CHECK) prints for each file a line (FILE CHECKED) with what (CHECK PROGRAM FILE) answers, and ends
+; with the status of the worst line. If the output cannot be written, cetta ends with 1 itself: this status is a refusal
+; only if its line is there.
+!(bind! &checker:arguments (new-state wrong))
+(= (checker:options)
+   (let $_taken (collapse (catch (let $all (map-atom (system:args) $a (checker:text $a)) (checker:take-options $all)))) true))
+(= (checker:take-options $arguments)
+   (case $arguments
+     (((cons $name (cons $value $more))
+       (if (str:starts-with $name "--")
+           (case (collapse (checker:option $name $value)) (((cons true $_) (checker:take-options $more)) ($_ wrong)))
+           (change-state! &checker:arguments $arguments)))
+      ($_ wrong))))
 (= (checker:run $usage $check)
-   (case (collapse (catch (checker:main $usage $check (system:args))))
+   (case (collapse (catch (checker:main $usage $check (get-state &checker:arguments))))
      (((cons $status ()) (system:exit $status)) ($_ (system:exit 3)))))
 (= (checker:main $usage $check $arguments)
-   (case $arguments
-     (((cons $first (cons $second $more))
-       (let* (($name (checker:text $first)) ($value (checker:text $second)))
-         (if (str:starts-with $name "--")
-             (case (collapse (checker:option $name $value))
-               (((cons true $_) (checker:main $usage $check $more)) ($_ (checker:usage $usage))))
-             (checker:files $check $name (cons $second $more) 0))))
-      ($_ (checker:usage $usage)))))
+   (case $arguments (((cons $program $files) (checker:files $check $program $files 0)) ($_ (checker:usage $usage)))))
 ; An argument is a symbol.
 (= (checker:text $argument) (str:concat $argument ""))
 (= (checker:usage $usage) (let $_said (system:write stderr (str:concat $usage "\n")) 3))
@@ -336,10 +453,9 @@
 (= (checker:files $check $program $files $worst)
    (case $files
      ((() $worst)
-      ((cons $argument $more)
-       (let* (($file (checker:text $argument)) ($checked (checker:check-by $check $program $file))
-              ($line (checker:line ($file $checked))) ($_said (system:write stdout (str:concat $line "\n")))
-              ($status (checker:status $checked)))
+      ((cons $file $more)
+       (let* (($checked (checker:check-by $check $program $file)) ($line (checker:line ($file $checked)))
+              ($_said (system:write stdout (str:concat $line "\n"))) ($status (checker:status $checked)))
          (checker:files $check $program $more (if (> $status $worst) $status $worst)))))))
 
 ; A check that does not answer once gives no verdict of its file. The files behind this one are checked all the same.

@@ -1,0 +1,7 @@
+(a-term ("Add" ("One") ("Mul" ("One") ("One"))))
+(a-text "(1 + 1) * 1")
+(a-sum "1 * 1 + 1 * 1")
+(a-call "(fun y => y * y)(1 + 1)")
+(no-term (LangTextRefusedV1 "line 1, column 5: \"*\" stands where a name, \"(\", \"fun\", \"?\", \"...\" or \"1\" can follow"))
+(without-an-order (LangTextRefusedV1 "the text has two readings, (1 + 1) * 1 and 1 + (1 * 1)"))
+(with-brackets ("Add" ("One") ("Mul" ("One") ("One"))))

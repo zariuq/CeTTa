@@ -58,8 +58,10 @@ and `make test-tcalc` (the `cetta` binary).
 ```
 
 A program is a sequence of S-expressions in MeTTa's lexical conventions. A
-form whose head is a reserved word is a declaration; every other top-level
-form is an atom of the initial state.
+string says what it says in MeTTa: `"\r"` is one character, and an escape that
+is not known, as in `"\q"`, keeps its backslash. A form whose head is a reserved
+word is a declaration; every other top-level form is an atom of the initial
+state.
 
 | form | meaning |
 |---|---|
@@ -786,15 +788,31 @@ records `(inhabitant TERM)` in the same scope as the premise. A binder
 can supply a value under its body. A proof cannot declare a new free
 name by mentioning it in an intermediate term.
 
+A parameter that only the result of a rewrite names stands for every
+value of its sort. In the following theory `Next(x)` steps to each term
+of sort `T`, and to a free name if the question contains it.
+
+```text
+Rewrites { Choose . x:T, w:T |- (Next x) ~> w; }
+```
+
+The compiler emits `(inhabited SORT TERM)` with the variable `w` as its
+term, and the proof cites the value as `(inhabitant TERM)`. If `T` has no
+values, the rule never fires. The search first proposes the parts of a
+requested result, then the terms of the grammar in rounds. It does not
+claim to have tried every value, so the absence of a step or a path
+through such a rule and a statement about all successors of `Next(x)`
+remain undecided.
+
 A theory map carries each remaining obligation with its sort. For example,
 if a rewrite requires values of `V` and `H`, a later declaration of a
 constant of sort `V` leaves only the proof for `H`. Its citation still
 refers to the second premise of the source. A source proof cannot use a
 constant introduced in the receiving language.
 
-To produce alternatives for a result variable, bind it in a premise.
+To allow only some values of a result variable, bind it in a premise.
 For example, the following declarations allow both `A` and `B` as results
-of `Next(x)`.
+of `Next(x)`, and nothing else.
 
 ```text
 Judgments { value() -> (T); }
@@ -804,8 +822,7 @@ Rewrites { Choose . x:T, w:T | value(w) |- (Next x) ~> w; }
 
 All occurrences of `w` in one result share that answer. Returning
 `Both(w,w)` produces the two equal pairs. Under a binder, the supplied
-value keeps its original scope. Writing just `w:T` in the rule context
-does not request the enumeration of `T`.
+value keeps its original scope.
 
 A quoted constructor label such as `"Ready"` names an operation. Its
 nullary term is `("Ready")`. Search enumerates that application once.
@@ -989,7 +1006,21 @@ endpoint sorts. An authored inference can ask for reachability with
 bound to each member. The carrier may also be `(HashSet T)` or `(Vec T)`.
 Each member starts from the same assignment. Its proof stays in the
 ordered `(each-proof ...)` witness and its new bindings stay local.
-The source spelling is `forAll(items, x, PREMISE)`.
+`(each (HashBag T) $items (x. (when PREMISE ...)))` asks several things
+about each member. A value that one premise finds is known to the ones
+after it, and the evidence of a member is `(premises PROOF ...)`.
+The source spelling is `forAll(items, x, PREMISE)`. A name that stands
+only in the premise of one such test has a value for each member. A name
+that also stands in a side of the rule or in another premise has one
+value for all members. For example, `forAll(xs, x, x ~> y)` lets each
+member step to a term of its own. If the result of the rule contains `y`
+too, all members step to the same term. A declaration of `y` changes
+neither reading, and both hold under binders. If nothing but the members
+could supply a common value, the compiled rule asks for one before it
+tests them. A search that finds none then ends as unfinished, because it
+cannot have tried every value. A name that stands only in the test
+`n # x` of each member has a value for each member too, and the compiled
+test of the member asks for it.
 
 `(fresh T NAME TERM)` checks whether `TERM` is independent of `NAME`.
 A name may be a `((Free S) NAME)` value or a variable in the current
@@ -997,6 +1028,64 @@ scope. Opened variables are distinguished by their binders, so a second
 binder with the same spelling cannot cause a clash. To fix a free name in
 the declaration, write `(literal-name NAME)`. The source notation is
 `name # term`. Replay checks freshness after instantiation.
+
+A module can write `n # "Pair"(x, y)` where nothing else in the rule uses
+`y`. The premise then says that `n` is absent from `x` and from some
+value of `y`. Names can be changed, so a sort with any value has one
+without `n`. The compiled test therefore reads the pair with an arbitrary
+new name in place of `y`, and a last premise asks for a value of its
+sort. On the left of `#`, a name that is neither declared nor used
+elsewhere in the rule is the free name with that spelling. The name of a
+binder around a variable of the term takes this binder away from the
+variable. So the rule `Eta . | x # f |- "Lam"(^x."App"(f, x)) ~> f;`
+only applies if `f` does not contain `x`. Any other name there ranges
+over the names of its sort. If nothing else supplies its value, a premise
+in front of the test asks for one.
+
+A name that stands below binders is a function of them. Premises give it
+places as well as the sides: the answer of a step on a body stands below
+the binders of that body, and so do the names in a test of the members of
+a body. The place with the fewest binders decides on which of them the
+name depends, without those that a freshness test takes away. For
+example, the premise `p ~> q` of `"Lam"(^x.p) ~> "Lam"(^x.q)` can lead to
+a `q` that contains `x`. With `x # q` as a second premise it cannot. At
+the other places the binders with the same names supply the arguments, and
+a field without a name for its binder takes the one at the same distance
+from the root of the rule. If they do not supply every argument, the rule
+is refused. A name with a value for each member of a body cannot leave
+out a binder of that body.
+
+In a premise about a body the name of a binder means that binder. So the
+rule `Go . p:Term | p ~> "Var"(w) |- "Lam"(^w.p) ~> "Ok"();` asks for a
+step to the variable of the body itself. A name that the rule declares is
+always the parameter, and outside of the binder `w` is another name.
+
+`(subst ^x.p a)` is `p` with `a` for `x`, and the name `x` tells which
+argument of `p` that is. So the result
+`"Two"(^a.^b.(subst (subst ^y.^x.p a) b))` of `"Two"(^x.^y.p)` exchanges
+the two arguments of `p`. A freshness test cannot take away a binder that
+gets a value in this way.
+
+The premises of a rule in a module hold together, so the order in which
+they are written has no meaning. The compiler puts each premise after
+those that supply the values it reads, and it starts a step from a known
+term if there is one. Premises that do not depend on each other keep
+their written order. A witness lists the proofs in the compiled order.
+
+A rule of a module can use a name without declaring it. The name takes
+its sort from the field of a constructor or the argument of a call where
+it stands, in a side or in a premise. The end of a step and the whole
+subject of a freshness test give no sort. If only ends of steps contain
+the name, as `s` in `forAll(cs, c, c ~> s)`, the rule has a reading at
+each sort. A name that is a whole side of a rewrite and stands in no such
+step takes the sort of the other side. If both sides are such names, the
+rewrite has a reading at each sort. An equation `x = x` has one at each
+sort too, while `x = y` needs a declaration or a position that gives a
+sort. A collection that only the tests of its members contain needs a
+declaration as well, because it could be a bag, a set or a vector. The
+rest of a collection can stand in one side of an equation, as in
+`"Zero"() = "Sum"({"Zero"(), ...us})`. The result of a rewrite cannot
+name a rest that nothing else supplies.
 
 For a fixed telescope such as `^[x,y].body:[Key -> Key -> Expr]`,
 the binder names belong to the two successive arrows. For a variadic
@@ -1198,10 +1287,16 @@ An inference that never ends keeps the later ones from their turn. In
 the budget have been used since it began, it is laid aside and the next
 inference is tried. What is laid aside goes on beside the others with half of
 the units, and alone when the others have ended without an answer. So an
-allowance says which work comes first, and nothing is done twice. With a budget
-that is large enough the verdict is the same for every number. The search for a
-judgment that has to be absent is not laid aside. Until it ends, no other
-inference has a turn, whatever the allowance says.
+allowance says which work comes first. Where the others open new questions
+without end, little of this half is left for each part. So the outermost question
+with something laid aside is also tried as if no inference had an allowance, each
+time with twice the units, and all tries together have a quarter of the units.
+This question takes at most a constant factor more than the better one of the
+two ways alone. Some questions cannot be tried so and have only their turns,
+above all one that has an answer and can get further ones from itself, by way of
+others. With a budget that is large enough the verdict is the same for every
+number. The search for a judgment that has to be absent is not laid aside. Until
+it ends, no other inference has a turn, whatever the allowance says.
 
 ```lisp
 (mode even (in $n) (first (Above 100)))
@@ -1212,11 +1307,13 @@ inference has a turn, whatever the allowance says.
 ```
 
 A question without unknowns is answered depth first, one premise after the
-other, as long as matching is enough for its inferences. It goes over to a queue,
-where all questions and inferences take turns, when it meets a question that is
-still open, itself among them, when an unknown is left, when an inference has
-used an eighth of its allowance, and when it has used more than its share while
-other work waits. What has been answered until then is kept.
+other, as long as matching is enough for its inferences. A question that comes
+back to one that is still open has no answer from there, and the two end
+together. The work goes over to a queue, where all questions and inferences take
+turns, when questions that ask each other have answers that lead to further ones,
+or need an absence, when an unknown is left, when an inference has used an eighth
+of its allowance, and when a question has used more than its share while other
+work waits. What has been answered until then is kept.
 So two judgments can ask each other, and an inference that does not end keeps no
 other question from its turn. The answers, the verdicts and every number that a
 program can read are the same in both ways, except behind a mode with `(first)`.
@@ -1506,8 +1603,13 @@ finite prefix with possible further proofs (`pending`) and a work cut
 (`incomplete`). A recursive rule can add a proof at every height even
 when its only answer is known. A prefix with no proofs leaves the
 question open unless search established absence. A `derive` without
-`(proofs N)` lists the derivations that it has found; if a limit of units or
-memory ended the run, these can be only some of them, and nothing says so.
+`(proofs N)` lists the derivations that it has found. If a limit ended its run
+before the search was done, there can be more of them, and a line behind
+`(queried J answered)` names the limit: `(limit units)` when the budget is used
+up, and otherwise one of the limits below. No line tells of an inference that
+was left undecided, nor of what would follow from another answer of a mode with
+`(first)`. With `(proofs N)` the summary says `pending` for the first, and the
+second is found.
 
 Use `(lemma NAME (context ENTRY ...) DERIVATION)` to retain an open proof.
 The interpreter checks the body once when it loads the judgments. A premise
@@ -1792,7 +1894,9 @@ behind its `incomplete` then names the limit: `(limit nesting)` for a term that
 nests deeper than the stack that can be had, `(limit size)` for one step that
 goes through more than some eight million terms, `(limit number)` for a computed
 number with more digits than one can have, and `(limit memory)` when the machine
-refused memory. The next question is asked as usual.
+refused memory. Behind the `answered` of a `derive` such a line, or
+`(limit units)`, says that further derivations can be missing. The next question
+is asked as usual.
 
 The exit status is 0 for a run, 2 for a refused program or profile (with the
 line and column of the form refused), and 1 when memory ran out outside of such
@@ -2382,6 +2486,7 @@ changes nothing.
 | `(tcalc:submit SESSION TABLE JUDGMENT TEXT)` | what `tcalc:terms`, `tcalc:lemma` or `tcalc:prove` answers to somebody else's text |
 | `(tcalc:line SESSION LABEL)` | `(line LABEL STATEMENT)`, or `(line LABEL none)` |
 | `(tcalc:ask SESSION TABLE QUESTION)` | `(asked VERDICT (terms TABLE FIRST ENTRY ...) ANSWER ...)`: the values that answer a question, as entries of this table |
+| `(tcalc:refusals SESSION TABLE QUESTION)` | `(refusals VERDICT (terms TABLE FIRST ENTRY ...) QUESTION ...)`: every question that is refused when this one is asked |
 | `(tcalc:fire SESSION TABLE COMMAND)` | `(fired VERDICT (terms TABLE FIRST ENTRY ...) PART ...)`: the atoms that a command publishes, as entries of this table |
 | `(tcalc:command SESSION FORM)` | the answers to a question or a command with their proofs, as the program would give them |
 | `(tcalc:facts SESSION)` | the atoms of its store |
@@ -2460,9 +2565,9 @@ No earlier question can have asked for what is said about a new constructor:
 what was answered stays answered, and what was refused stays refused, unless it
 was read from an atom of the store that already had this constructor. A statement
 about a constructor that the program has is a `tcalc:given`, and after it a
-question can have answers that it did not have before. A session keeps no answer
-from one question to the next, so nothing that rested on an absence outlives such
-a statement.
+question can have answers that it did not have before. So an answer that a
+session has kept (see below) goes with such a statement, and what rests on an
+absence is never kept.
 
 That a statement holds is the word of the caller, with `tcalc:extend` as with
 `tcalc:given`. It answers every later question, also the one whether it holds. So a
@@ -2523,19 +2628,83 @@ terms between two operations: the next one begins with that when the terms take 
 as much memory as after the last time, and at least 16 megabytes. What stays is what
 the session holds: the terms of the program, the constructors that were added, the
 entries that were not released, the lines, and the atoms of the store. So the memory
-of a session follows from what it holds and not from the number of its operations.
-Within one operation nothing is dropped. No answer changes by it, nor the number of an
-entry or the name of a variable. But the next operations have to find again that their
-terms are formed, and that counts against their budgets: about one unit for each
-different part of a term. So a budget that is hardly larger than the terms of an
-operation can suffice at one time and not at another. The budgets of the proof checkers
-are far from that: the largest operation for Lean's `Init.Core` needs 567,452 units
-instead of 562,161, and it may use more than a million times as many.
+of a session follows from what it holds and not from the number of its operations. No
+answer changes by it, nor the number of an entry or the name of a variable.
+
+A question drops terms, too, while it is still open. When it is in the queue, each of
+its premises is answered depth first (section 1). What that leaves behind stays if it
+takes at most half of what is still free of a room that all premises of the question
+share. This room is twice as large as what the question has needed at one time beside
+it, and at least 64 megabytes. If it takes more, the terms that were made for this
+premise alone go at its end, and with them the questions that have ended on the way. The
+premise stays with its answers, and so does what it has left to the queue.
+
+A premise can take long, and what it asks ends again and again. So terms go while it is
+open, too, each time that it has made as many as were needed the last time, and at least
+256 megabytes. All that is open stays: the questions, those whose answers they go through,
+and the values that their inferences have so far.
+
+The questions that are gone are as if nobody had asked them:
+
+- No verdict changes. A question that has ended has exactly the answers that are derived
+  (`kept_iff_derives` in `WellModedInferences.lean`), whichever of the others are still
+  known. So whoever asks one again that is gone gets the same answers. This is about the
+  calculus. That the program drops only what nobody holds any more is not proved. It is
+  tested: with a room of nothing, each term goes that may go, and all questions of the
+  examples and many random ones have the same answers, word by word
+  (`tests/tcalc/check_question_terms.py`).
+- The budget pays for each question once. What a dropped question has used comes back, and
+  what an operation has to find again of the terms that were formed costs nothing. All that
+  comes back is at most the budget once more, so a question without an end still comes to
+  the end of its budget. But when it is a matter of whose turn it is, these units have been
+  used, or an inference without an end would take the turn of the others for so much
+  longer. So one with an allowance pays for what it asks again, and another one can have
+  its turn earlier. That can change what is found first, and how many units a question
+  takes, but not what is derived.
+- So the smallest budget that is enough can depend on the room. Mostly it is smaller where
+  terms go. But turns can come at other times as well, and then something that was under way
+  is done again. In 48 pages that are made for this, with a room of nothing or a small one,
+  it depended on the room from about half of what is enough where all terms stay up to a
+  good fifth more. So with a budget that is hardly enough, one room can give `incomplete`
+  where another one gives the verdict. The verdict is the same in every room. In the
+  default one there is no difference as long as a question has made less than 256
+  megabytes. Answers that the session has kept from earlier questions (below) go as well.
+  To find one of these again takes as many units as in a session that has just begun.
+- The work stays within a constant factor. A sample of the questions that go tells how
+  much is done again, in steps and in terms that are made. When that is more than a
+  quarter of all that went and of what fills the room, the room doubles until it is so no
+  more.
+
+So the memory of a question follows from what it needs at one time, and not from the time
+that it takes. While a premise is open there is at most twice as much as it needs, beside
+what earlier premises have left, and the room for that is twice as large again. In all
+that is at most six times as much as is needed at one time, unless the question is small
+or its room has doubled. One thing is outside of this: what a premise leaves that has made
+less than a 32nd part of all terms stays until the question ends. So a question in the
+queue that asks a long row of such premises takes the more memory the more there are.
+
+In `gf3-matrix-product`, a file for Lean's kernel, one premise alone makes 1,160 megabytes
+of terms, and the next one as many. Terms go four times while each of them is open, about
+200 megabytes each time. So there are 790 megabytes at the most. If terms went only at the
+end of a premise, there would be 2,350.
 
 A session also keeps what its questions need to know of the inferences and lines, such
 as which of them can conclude what. So a question or a proof costs no more among many
 lines. What a derivation assumes is no line any more when the derivation has been
 checked, and nothing stays of what was found out about it.
+
+It keeps answers, too: of a question without unknowns, and of those that it asked on the
+way, that there is none, or the only one, or the first one where that is enough. They
+serve the next questions until terms are dropped, as long as no line, no constructor and
+no atom comes or goes that can be for one of these questions. What rests on an absence is
+not kept, since a line that no question has asked for can leave an absence undecided. For
+its budget a question with a kept answer counts like one that the same search has asked
+before. So a session can decide a question with fewer units than one that has just begun.
+What stays open with kept answers, or comes to a limit other than memory, is asked once
+more without them. So no verdict gets worse by what was asked before, and a limit is told
+each time. But an inference also needs less of its allowance, so another first answer can
+come than in a session that has just begun. With `CETTA_CHECK=tcalc.shortcuts=reference`
+nothing is kept.
 
 What a caller has from one operation to the next stays right: the session, its tables
 with the numbers that were not released, the labels of its lines and its constructors.
@@ -2545,8 +2714,9 @@ until the program allows it with `tc_session_drops_terms`. From then on a term t
 new, or that an operation has told, is known only until the next operation begins.
 `tcalc_session_open`, which the operations above use, makes the table itself and allows
 it. For tests, `CETTA_TCALC_SESSION_ROOM` is another number of bytes than 16 megabytes,
-with 0 terms are dropped before each operation, and with `CETTA_TCALC_POOL_STATS=1` a
-session prints at its end how often it has dropped terms.
+and a question has four times as much. With 0 terms are dropped whenever that may be,
+and with `CETTA_TCALC_POOL_STATS=1` a session prints at its end how often it has dropped
+terms.
 
 An entry can leave out what sorts show. `(construct HEAD PART ...)` is a
 constructor of the program with these parts and with each field that the sort of
@@ -2585,6 +2755,20 @@ that is there already has its part in the answer and is not put again, and a
 derivation can cite it at every place where the program has it. Neither says how
 the answer was found. For that there is `tcalc:command` with a question
 `(derive ...)`.
+
+`tcalc:refusals` tells why a question is refused. The search for an answer asks the
+premises of the inferences, and these questions ask others. Every one of them that has
+no answer is told once, with its inputs alone: `(J PART ...)`, or
+`(sequent (context (binding NAME SORT) ... (given (J PART ...)) ...) (J PART ...))` if it
+has assumptions or names with a sort. The question itself is one of them if it is refused,
+unless it names an output and another one can be derived. What an `absent` or `empty` premise asks
+is told as well, although such a premise holds where its question is refused. A question
+that is still open is not told, because the budget was used up or because an inference for
+it stayed undecided. In a program that reads texts a question is about a place of the
+text, and the farthest place of all refused questions is the one where the text goes
+wrong. An answered question can have refused ones behind it, too, from the inferences that
+were tried and did not lead to an answer. This operation looks for everything anew, also
+where the session knows the answer already.
 
 `tcalc:submit` is for a text that the caller has not read. It is exactly one of
 three forms: `(terms TABLE FIRST ENTRY ...)` with the table that the caller
@@ -2748,25 +2932,18 @@ rewrites check the proposed result with its exact ordered premises.
 Run `python3 tests/tcalc/check_lean_gslt.py ./cetta MODULE WORK` with
 `MODULE` pointing to `metta/gslt/module/LeanLogicFixtures.module`.
 Seven exported terms exercise its typed equality and formation rules.
-The same suite sends 18 definitions and theorems with their original
-universe parameters through `LeanKernel.module`. The first route binds
-variables directly in Transform. The kernel route takes Lean's own
-`Expr` data with its bound indices and keeps display names for readback.
-Nine blocks exercise
-inductive and quotient admission, including computation rules used in
-a proof by recursion. A fresh Lean process rechecks the 18 declarations
-and the polymorphic pair block. The suite also changes each type,
-repeats a block, removes each of the seven kinds of host facts in turn
-and checks that zero fuel has a distinct diagnosis.
-The ten negative source files must reach their expected Lean diagnostics.
-Four ill-typed declarations are also submitted directly to both kernels.
+The suite replays the generated proof terms, changes each type, and
+checks the expected Lean diagnostics for negative inputs. For declaration
+checking use the generated program described in [Checking a Lean
+export](lean_export_check.txt). The proof checker tests include changes
+to inductive blocks, recursors, universes and theorem bodies.
 
 For a higher-order program that produces evidence as it evaluates Lean
 terms, build `leanEvidence` in the MeTTapedia Lean package. From this
 checkout run
 
 ```sh
-python3 tools/lean_gslt.py ./cetta "$METTAPEDIA" INPUT.ndjson --evaluate
+python3 tools/lean_evidence.py ./cetta "$METTAPEDIA" INPUT.ndjson
 ```
 
 `INPUT.ndjson` may be `-` for standard input. The producer's
@@ -2869,94 +3046,13 @@ machine. The separate CPU median counts user and system time in the
 child processes. Every measured graph and proof must match the
 independently checked run.
 
-Run `make test-lean-authored-nested` with the Lean toolchain selected
-by the adjoining MeTTapedia project. The test exports four families
-from Lean, including mutual recursion, a composition of four containers
-and a shared parameter. It compares all 25 public records with the Lean
-specification and checks six theorems using the resulting recursors.
-With the new computation rules withheld, each theorem must fail.
-
-The reader obtains the temporary mutual declaration from the source
-telescopes and previously installed families. Each application of an
-earlier family to new types determines a specialization. The ordinary
-checker admits that mutual declaration before the reader restores the
-public names. During the check of the public types and both sides of
-each computation rule, conversion uses only earlier equations.
-
-The order of serialized records may vary. Each family's list of
-constructors fixes the order of its branches. An extra motive, a
-missing recursor or a changed computation rule fails the comparison.
-If only the derived index count, auxiliary count or recursion flags
-differ, the reader reports `accepted` with
-`recomputed-inductive-metadata`. Subsequent declarations see the
-computed values. In the Python driver, `records_match` distinguishes
-an exact match from a correction and is undefined for incomplete or
-refused inputs.
-
-The strict run takes a second route through the polymorphic identity
-and its theorem. `metta/gslt/examples/CheckedCalls.module` imports the
-1,535 kernel rewrites and adds 25 rules. These assemble typed judgments
-from checked computations. A conversion names its source type, a cut
-names the intermediate expression, and an abstraction checks its body in
-the extended context. A beta proof instantiates both the body and its
-type at the checked argument. The `judge.safe` rules check the declaration name,
-universe bounds, type and value before admitting a safe definition or a
-theorem. Both declarations return to stock Lean. Replaying a receipt
-after the name is already present fails.
-
-The streaming reader in `lib/lean_gslt.metta` uses that same presentation
-through `metta/gslt/examples/LeanLiteralClaims.module`. Its eight further
-rules are generated from Lean's `NatOp.claims`. The reader proposes a
-family when it sees a binary application such as `Nat.add` with a
-numeral in each operand. Either operand can wrap the numeral in a term.
-A separate zero elsewhere in the declaration incurs no such check.
-In the already admitted prefix both the type and the defining equations must
-check with arithmetic disabled. The resulting evidence licenses the
-operation on literals in later declarations. When the evidence is missing,
-ordinary conversion remains available within the remaining work allowance.
-
-For example, a definition `Nat.add x y := x` has the expected type but
-fails the successor equation. Its application to 1 and 1 still reduces
-to 1. Two literals compare by value. Comparison with a constructor can
-expand a literal. The reader imports natural numbers as binary terms and
-text as sequences of Unicode scalar values. Run `make test-lean-authored`
-to check these distinctions on a fresh declaration history.
-
-Use `--curriculum` for the separate inventory of 107 declarations across
-16 Lean chapters, or `--chapter 03` for one chapter. Anonymous examples
-and instances receive names for export. The checker processes their
-local helpers in dependency order. `WORK/course/claims.json` distinguishes
-successful stock readback from pending work. `--search-budget N` bounds
-the work spent proposing each chapter declaration. `--kernel-fuel N`
-sets the object checker's recursion fuel separately. A missing derivation
-leaves the claim open and makes the inventory command exit unsuccessfully.
-Recursive conversion can require substantially more search than the
-selected suite. The authored kernel still excludes nested inductive
-blocks and the canonical declarations of the standard axioms.
-
-With `--typed-derivations` a chapter can use `judge.safe` when proposal
-search is incomplete or `decl.diagnose` reports exhaustion. The ledger
-keeps the original bounded result and names the rule checked for each
-declaration, including local helpers. The typed judgment can succeed even
-when `decl.check` at that fuel has no successful result.
-
-Use `--certify-arithmetic DIR` to check the primitive Nat declaration
-and certify addition. For a different selection repeat `--operation`,
-for example `--operation add --operation mul`. The checker reads the
-finite claims from `metta/gslt/examples/LeanLiteralClaims.json` after
-checking them against the built Lean source. Definitions are admitted
-in dependency order. Their type and recurrence proofs all run with
-arithmetic disabled. Each requested operation becomes available only
-after all premises have checked. Stored proofs in `DIR` are checked
-against the freshly exported prelude each time.
-
-Pass `--typed-proposals DIR` to use typed proofs from a previous
-`WORK/course` directory. The receiver checks the exact declaration,
-arithmetic setting and complete proof under the current environment.
-The Lean development in `Languages/Lean/KernelModule/CheckedCallRules.lean`
-proves that the typed rules give declaration steps under the stated
-host premises and explains how arithmetic survives an extension that
-preserves prior lookups and equations.
+Use the native kernel tests for the nested family, telescope, quotient
+and literal export controls. The generated kernel has its own declaration
+and reader controls under tests/lean/computed_kernel. The performance
+ladder measures compilation separately and compares both readers on the
+same theorem. For Lean inputs it records a sufficient per-question budget
+and the number of questions asked. The generic Transform workloads
+report work directly.
 
 The OpenTheory suite checks linked articles.
 
@@ -3243,6 +3339,55 @@ from the inferences of both theories.
 `make test-tcalc-script-computed_premises` compares the answers for many
 programs with their types in `Typing`, in HE and PeTTa.
 
+#### Reading the texts of a page
+
+A page of syntax says which texts a category has and which tree each of them
+has. `lib/tcalc_gslt_texts.metta` exposes `(gslt:compile-texts SYNTAX)`, which
+writes this as a program. The program derives the tree of a text from its
+characters, and nothing else reads the text. `SYNTAX` is the page as
+`module:language-syntax` answers it. The production
+`Plus . Exp ::= Exp "+" Exp1 ;` of
+[Small.module](../tests/proof_checkers/texts/Small.module) has inferences like
+
+```lisp
+(infer "Plus 10.2" (reads "Exp" (token "Name" $b $x $r) $p1 $t0) (word-at "+" $p1 $p2)
+  (reads "Exp1" $p2 $e $t2) (follows "Exp" $e) ---
+  (reads "Exp" (token "Name" $b $x $r) $e (Plus $t0 $t2)))
+```
+
+`(reads CATEGORY PLACE END TREE)` says that the text between the two places
+belongs to the category and has this tree. A place is what comes there: here a
+token `Name` with the characters `$x`, and behind it the place `$r`. So this
+inference is for a sum that begins with a name, and there is one for each word
+with which a sum can begin. `follows` asks whether the word at the end can stand
+behind an `Exp`. The words come from the characters in the same way. For them the
+program has an automaton, and it takes the longest word at each place.
+
+`lib/tcalc_texts.metta` reads texts in a session with such a program. It tells the
+session the characters as entries of a table, asks for the tree of the place in
+front of all of them, and writes the answer as an atom.
+
+```metta
+(let* (($program (gslt:compile-texts $syntax)) ($session (tcalc:open $program "")))
+  (tcalc:read-text $session "x = 1;" token))
+```
+
+This is `(Tree (Program ((Assign (token "Name" "x") (Number (token "Digits" "1"))))))`.
+The last argument says what a token becomes: it is called with the kind and the
+characters, and here it is a symbol without equations. A text with several trees
+gives `(Trees (TREE ...))`. If there is none, the answer tells where the text goes
+wrong and which words could stand there, which are found by `tcalc:refusals`:
+`"x 1 = ;"` gives `(NoTree 2 ((Word "=")))`, with two bytes in front of the place,
+and `"x = ?;"` gives `(NoWord 4)`, since no word begins there. Each text has the
+budget of the program, so a program for long texts needs a line `(budget N)`.
+
+A page can say more about a text than which words it has: that its columns matter
+(`layout`), or that a string has expressions in it (`interpolation`). Such a page
+is refused with the name of the declaration. The commands that check files of
+Dedukti, Megalodon and MM0 read them by such programs. `make test-proof-checker-texts`
+compares the trees and the places of errors with those of CeTTa's parser for the
+pages of these languages.
+
 #### Checking a schedule of receiving steps
 
 One firing can have a path as its image. The library
@@ -3525,13 +3670,17 @@ image for the structural bag and another for a named collection.
 Transport uses the instance selected by source replay. The endpoints
 alone can coincide even when the premise uses a different collection.
 
-For each reading, a map can also select the witnesses for its final
-`inhabited` premises. The map keeps the authored calls in their original
-order. It compares the resulting declaration with the receiver, including
+The receiving declaration can use other names, one for one, and it can
+have fewer premises, another order of them, or one of them twice. For
+each of its premises the map selects a premise of the source and takes
+the proof of that premise from the checked source step. It compares the
+declaration with the selected premises with the receiver, including
 the sort at each position. For instance, source domains `V, V, H` with
 values `a, b, c` supply `a, c, b, a` for `V, H, V, V`. The two available
-values of `V` are used in order before the first is reused. A demand for
-a different domain needs its own justification.
+values of `V` are used in order before the first is reused. A premise
+that the source does not have needs its own justification. For example,
+a rule in which all members step to one common term is no image of the
+rule in which each member steps to a term of its own.
 
 Each premise carries its checked witness to the corresponding receiving
 port. Suppose a map sends `A → B` to `A → Mid → B`. A rule with the
@@ -4955,6 +5104,110 @@ under them determine their own, and a variable that only an operation holds has 
 reads no rule's sorts, so the program of such a module is that of its rules, and a language with
 equations would read them through the typing below. A sort no constructor forms (a family the block
 does not declare, `List`, `Vector`, `Answer`) has atoms.
+
+### A language's own notation
+
+The `Terms` of a page say how its constructors are written, and a program can
+read and write the terms of the language that way. `guide.module` in
+`tests/langdef/notation/` has this theory, and a second one, `Unordered`,
+with `+` and `*` and no order between them:
+
+```text
+Theory Calculus() {
+  Types { Term; }
+  Terms {
+    One . |- "1" : Term;
+    Add . a:Term, b:Term |- a "+" b : Term;
+    Mul . a:Term, b:Term |- a "*" b : Term;
+    Call . f:Term, a:Term |- f "(" a ")" : Term;
+    Fun . ^x.b:[Term -> Term] |- "fun" x "=>" b : Term;
+    priorities left Call > left Mul > left Add > Fun;
+  }
+  Rewrites { Beta . b:Term -> Term, a:Term |- (fun x => ?b[x])(a) ~> ?b[a]; }
+}
+```
+
+The program `guide.metta` beside it, which `make test-language-notation` runs,
+reads, prints and matches texts of both:
+
+```lisp
+!(import! &self (library lang))
+!(lang:use calc "tests/langdef/notation/guide.module" "Calculus")
+
+; A text as a term, and a term as a text
+!(println! (a-term (lang:parse calc "1 + 1 * 1")))
+!(println! (a-text (lang:repr calc ("Mul" ("Add" ("One") ("One")) ("One")))))
+
+; Texts as patterns and templates: $a is a variable of the program, and $b[x] is the whole abstraction x. b.
+(= (twice calc#"$a"#) calc#"$a + $a"#)
+(= (called calc#"fun x => $b[x]"# $a) calc#"(fun x => $b[x])($a)"#)
+!(println! (a-sum (lang:repr calc (twice calc#"1 * 1"#))))
+!(println! (a-call (lang:repr calc (called calc#"fun y => y * y"# calc#"1 + 1"#))))
+
+; What cannot be read, or can be read in two ways, is refused.
+!(println! (no-term (lang:parse calc "1 + * 1")))
+!(lang:use loose "tests/langdef/notation/guide.module" "Unordered")
+!(println! (without-an-order (lang:parse loose "1 + 1 * 1")))
+!(println! (with-brackets (lang:parse loose "1 + (1 * 1)")))
+```
+
+It prints:
+
+```text
+(a-term ("Add" ("One") ("Mul" ("One") ("One"))))
+(a-text "(1 + 1) * 1")
+(a-sum "1 * 1 + 1 * 1")
+(a-call "(fun y => y * y)(1 + 1)")
+(no-term (LangTextRefusedV1 "line 1, column 5: \"*\" stands where a name, \"(\", \"fun\", \"?\", \"...\" or \"1\" can follow"))
+(without-an-order (LangTextRefusedV1 "the text has two readings, (1 + 1) * 1 and 1 + (1 * 1)"))
+(with-brackets ("Add" ("One") ("Mul" ("One") ("One"))))
+```
+
+**Reading.** An operator takes an operand only where a term of its sort can
+stand. If two operators could take the same operand, the `priorities` line
+decides: `>` goes from the tightest to the loosest, and `left` or `right`
+says from which side operators of one group are taken together. Without an
+order for the two, both ways count, and a text with two readings is refused.
+Several lines add up, a theory can order the constructors of the theories it
+joins, and lines that contradict each other are refused. An operator limits
+an operand only on a side where this one is open, so `1 + fun x => x` needs
+no brackets. The body of a binder goes on to the end of its row.
+
+**Lists.** `xs sep(",")` is a list of any length. At the end of an operator
+no word closes it: it goes on wherever its separator follows, until an outer
+operator takes its operator, and of several such lists the one that began
+last goes on. An operator that is itself written with the separator of a list
+around it stands in brackets there.
+
+**Names.** A name that is bound or declared is this variable, even where a
+constructor without arguments is written like it. Any other word of the
+notation stands for itself wherever the text can go on with it, and is a name
+elsewhere. `«fun»` is always a name, and a name that is no identifier, such as
+`«x-1»`, is written so. `"Add"(1, x)`, a constructor with its arguments, is a
+text in every notation. The printer uses it where the notation has no text of
+its own for a term, for instance if two constructors are written alike.
+
+**Texts in a program.** `calc#"..."#` is its term where it stands, in a fact,
+a pattern or a template. `$a` in it is a variable of the program, `#$a` if the
+notation writes a `$` itself, and stands for a term in which no variable
+bound around it occurs. `$b[x]` may use `x`; right behind the binder,
+`x => $b[x]`, it is the whole abstraction. `...$rest` are the other members of
+a collection. These texts are read in the `extended` profile; `lang:parse` and
+`lang:repr`, which take strings, work in every profile. `lang:show` writes the
+terms in any other data as texts.
+
+**Rules.** Equations, rewrites and inferences can be written in the notation,
+as `Beta` is, or with the names of the constructors,
+`"Call"("Fun"(^x.?b[x]), a) ~> ?b[a]`, each rule in one of the two ways. In the
+second one a name that nothing declares is a variable, unless a constructor
+without arguments has this name. In an `Inferences` block a line
+`typed ::= _ "in" _;` gives a judgment its notation.
+
+**Refusals.** A text that is no term is refused with its line and column and
+with what can stand there, a text with two readings with both of them.
+`lang:repr` reads back what it writes, so a printed text is a text of this
+term, up to the names of its bound variables. A term without a text, such as
+one with a free name that contains `»`, is refused too.
 
 ### The clauses
 

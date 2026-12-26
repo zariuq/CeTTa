@@ -688,13 +688,15 @@ static unsigned evaluator_consumers(void) {
                 conditional_calls = 0u;
                 OutcomeSet outcomes;
                 outcome_set_init_with_owner(&outcomes, &arena);
-                /* An ordinary nested PeTTa host call retains a pending
-                 * check for its caller. The relational machine instead
+                /* An operation that the relational machine has handed over
+                 * retains a pending check for its caller. The machine
                  * interprets/registers the check under its own protocol. */
-                g_petta_machine_host_depth++;
-                metta_call(&space, &arena, fixture_atom(&arena, sources[client]),
-                           NULL, -1, false, &outcomes);
-                g_petta_machine_host_depth--;
+                Atom *operation = fixture_atom(&arena, sources[client]);
+                g_petta_machine_host_operation = (PettaHostOperation){
+                    .head = operation->expr.elems[0]->sym_id,
+                    .len = operation->expr.len};
+                metta_call(&space, &arena, operation, NULL, -1, false, &outcomes);
+                g_petta_machine_host_operation = (PettaHostOperation){0};
                 CettaCount count = shape == 1u ? 2u : shape == 2u ? 0u : 1u;
                 if (conditional_calls != 1u || outcomes.len != count)
                     fprintf(stderr, "Conditional native consumer: language=%u client=%u shape=%u opaque=%u calls=%u answers=%" PRIu64 " expected=%" PRIu64 "\n",
@@ -3767,12 +3769,10 @@ static unsigned graph_consumer_refusal_controls(void) {
     inspection_reads = 0u;
     inspection_refuse_root = data;
     Atom *value = data;
-    assert(!prepared_collection_force_item(program, &space, &source,
-        CETTA_LANGUAGE_PETTA, data, &value));
+    assert(!prepared_collection_force_item(program, &source, data, &value));
     assert(!value && inspection_reads == 1u && inspection_expression_entries == entries);
     inspection_reads = 0u;
-    assert(prepared_collection_force_item(program, &space, &source,
-        CETTA_LANGUAGE_PETTA, data, &value));
+    assert(prepared_collection_force_item(program, &source, data, &value));
     assert(value == data && inspection_reads == 1u && inspection_expression_entries == entries);
     inspection_watch_root = NULL;
     assert(inspection_refusals == refusals + 5u && !inspection_refuse_root);
@@ -4918,7 +4918,8 @@ static unsigned source_first_success_plans(void) {
         OutcomeSet outcomes;
         outcome_set_init_with_owner(&outcomes, &arena);
         CettaCallOutcome end = {0};
-        assert(host.evaluate_planned(host.context, &space, &arena, carrier, &selected,
+        const PettaPlanNode *handed = &selected;
+        assert(host.evaluate_planned(host.context, &space, &arena, carrier, &handed,
             NULL, &outcomes, &end, NULL));
         if (outcomes.len != 1u || !atom_eq(outcomes.items[0].atom, expected)) {
             fprintf(stderr, "first host wrapper=%u first=%u count=%" PRIu64 "\n", wrapper, first, (uint64_t)outcomes.len);
@@ -5388,12 +5389,16 @@ static bool metered_invocation_permit(void *opaque, const CettaSourceStep *step)
     return generic_permit(&context->budget, step);
 }
 
+/* A purse decides where a run pauses, never what it visits: every limited
+ * run makes the visits of the run that nothing limits, and no operand that
+ * a partial value has captured costs more than a written one. */
 static unsigned metered_invocation_controls(void) {
     const unsigned quantums[] = {0u, 1u, 2u, 128u};
-    unsigned checks = 0u;
+    unsigned checks = 0u, written = 0u;
     for (unsigned captured = 0u; captured <= 3u; captured++)
     for (unsigned admit = 0u; admit < 2u; admit++)
-    for (unsigned credit = 0u; credit <= 15u; credit++)
+    for (unsigned credit = 64u, exhausted = 0u; credit != UINT_MAX;
+         credit = credit == 64u ? exhausted + 2u : credit - 1u)
     for (unsigned physical = 0u; physical < 4u; physical++) {
         Arena source;
         arena_init(&source);
@@ -5451,12 +5456,15 @@ static unsigned metered_invocation_controls(void) {
             answers++;
             bindings_free(&environment);
         }
-        /* The public invocation executes once. Its two metered entrance
-         * visits precede the RHS's constructor and three value reads.
-         * A supplied quote contributes one additional written occurrence. */
-        unsigned publication = captured ? 11u : 12u;
-        unsigned exhausted = publication + 1u;
-        assert(answers == (credit >= publication ? 1u : 0u));
+        if (!exhausted) {
+            exhausted = context.budget.spent;
+            assert(exhausted > 1u && exhausted < 62u);
+            if (!captured && !admit)
+                written = exhausted;
+            assert(exhausted <= written);
+        }
+        /* The answer is published in the last visit but one. */
+        assert(answers == (credit + 1u >= exhausted ? 1u : 0u));
         assert(step == (credit >= exhausted ? PETTA_MACHINE_STEP_EXHAUSTED
             : PETTA_MACHINE_STEP_SUSPENDED));
         assert(context.budget.spent == (credit < exhausted ? credit : exhausted) &&
@@ -8440,8 +8448,10 @@ static unsigned contextual_resumption_controls(void) {
                 eval_owned_answers_next, eval_owned_answers_release);
             prepared_mode = cases[item].mode;
             prepared_calls = prepared_attempts = prepared_effects = 0u;
-            uint32_t old_depth = g_petta_machine_host_depth;
-            g_petta_machine_host_depth += nested_host;
+            const PettaHostOperation enclosing = g_petta_machine_host_operation;
+            if (nested_host)
+                g_petta_machine_host_operation = (PettaHostOperation){
+                    .head = g_builtin_syms.once, .len = 2u};
             bool complete = false;
             for (;;) {
                 const CettaOwnedReturn *returned = NULL;
@@ -8457,8 +8467,9 @@ static unsigned contextual_resumption_controls(void) {
                      eval_owned_answers_finish_residual(&owner, residual_publish, &recipient));
                 break;
             }
-            assert(g_petta_machine_host_depth == old_depth + nested_host);
-            g_petta_machine_host_depth = old_depth;
+            assert(g_petta_machine_host_operation.len ==
+                   (nested_host ? 2u : enclosing.len));
+            g_petta_machine_host_operation = enclosing;
             assert(complete == !refuse && recipient.count == (refuse ? 0u : 3u));
             assert(prepared_calls == (cases[item].native ? 1u : 0u) && !prepared_effects);
             eval_owned_answers_close(&owner);
@@ -9061,17 +9072,21 @@ static unsigned fold_completion_controls(void) {
                 core.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE && core.term == value);
             Atom *wrapped = atom_expr2(&arena,
                 atom_symbol_id(&arena, g_builtin_syms.return_text), value);
-            assert(atom_eq(minimal_foldl_llist_expression(&arena, core), wrapped));
+            /* Every language hands back (return VALUE); in PeTTa it is data. */
+            CettaCallOutcome answer = minimal_foldl_llist_answer(&arena, core);
+            assert(answer.kind == CETTA_CALL_VALUE && atom_eq(answer.term, wrapped) &&
+                answer.result_form == (languages[language] == CETTA_LANGUAGE_PETTA
+                    ? CETTA_CALL_RESULT_COMPLETED_VALUE : CETTA_CALL_RESULT_EXPRESSION));
             CettaCallOutcome returned = cetta_call_failure();
             assert(dispatch_native_op(&space, &arena, head, arguments, 6u, &returned));
             assert(returned.kind == CETTA_CALL_VALUE &&
-                returned.result_form == (languages[language] == CETTA_LANGUAGE_PETTA
-                    ? CETTA_CALL_RESULT_COMPLETED_VALUE : CETTA_CALL_RESULT_EXPRESSION) &&
-                atom_eq(returned.term, languages[language] == CETTA_LANGUAGE_PETTA
-                    ? value : wrapped));
+                returned.result_form == answer.result_form &&
+                atom_eq(returned.term, wrapped));
             /* An expression packet with the very same data has no completion
              * authority, including when the data spells return or Error. */
-            assert(minimal_foldl_llist_expression(&arena, cetta_call_value(value)) == value);
+            answer = minimal_foldl_llist_answer(&arena, cetta_call_value(value));
+            assert(answer.kind == CETTA_CALL_VALUE &&
+                answer.result_form == CETTA_CALL_RESULT_EXPRESSION && answer.term == value);
             checks += 5u;
         }
         arguments[0] = atom_symbol(&arena, "malformed-list");
@@ -9079,7 +9094,7 @@ static unsigned fold_completion_controls(void) {
         CettaCallOutcome bad = eval_minimal_foldl_llist(&arena, head, arguments, 6u);
         assert(bad.kind == CETTA_CALL_VALUE &&
             bad.result_form == CETTA_CALL_RESULT_EXPRESSION && atom_is_error(bad.term));
-        assert(minimal_foldl_llist_expression(&arena, bad) == bad.term);
+        assert(minimal_foldl_llist_answer(&arena, bad).term == bad.term);
         bad = eval_minimal_foldl_llist(&arena, head, NULL, 0u);
         assert(bad.kind == CETTA_CALL_VALUE &&
             bad.result_form == CETTA_CALL_RESULT_EXPRESSION && atom_is_error(bad.term));

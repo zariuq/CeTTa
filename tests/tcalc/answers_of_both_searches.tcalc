@@ -1,23 +1,23 @@
 ; What the first search has found stays an answer when the second one ends before it finds that. A limit that only the
 ; second search meets is one of the question.
-(budget 100000 (again 60))
+(budget 100000 (again 95))
 (binary-digits ("Zero") "Even" "Odd" ("Off") ("On"))
 (mode colour (in) (out $c) (first))
 (infer red --- (colour ("red")))
 (infer blue --- (colour ("blue")))
 
 ; Both searches find the white shade. The first one finds the grey shade in many steps, and what it leaves out leads to
-; the blue one in few. A judgment that can ask itself keeps nothing else from its turn.
+; the blue one in few. A judgment that asks itself for more answers keeps nothing else from its turn.
 (mode cold (in $c))
 (infer cold --- (cold ("blue")))
-(mode down (in $n))
-(infer circle (down $n) --- (down $n))
-(infer end --- (down ("z")))
-(infer down (down $n) --- (down ("s" $n)))
+(mode down (in $n) (out $end))
+(infer circle (down $n $end) --- (down $n $end))
+(infer end --- (down ("z") ("z")))
+(infer down (down $n $end) --- (down ("s" $n) $end))
 (mode shade (in) (out $c))
 (infer light --- (shade ("white")))
 (infer dyed (colour $c) (cold $c) --- (shade $c))
-(infer plain (down ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z")))))))))))))))))
+(infer plain (down ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z")))))))))))))))) $n)
   --- (shade ("grey")))
 (query shade)
 (query shade (out ("grey")))
@@ -27,7 +27,7 @@
 (mode plain-shade (in) (out $c))
 (infer plain-shade (shade-of ("stone") $c) --- (plain-shade $c))
 (mode shade-of (in $x) (out $c))
-(infer stone (down ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z")))))))))))))))))
+(infer stone (down ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("s" ("z")))))))))))))))) $n)
   --- (shade-of ("stone") ("grey")))
 (query plain-shade)
 

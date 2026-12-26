@@ -1,5 +1,5 @@
 [210]
-[((Error (Cons 2 (Cons "s" Nil)) (BadArgType 2 (List Number) (List String))))]
+[((Error (Cons 2 (Cons "s" Nil)) (BadArgType 2 (List $a) (List String))))]
 [((Error (+ "a" (sum (Cons "b" Nil))) (BadArgType 1 Number String)))]
 [((Error (two (Cons 1 Nil) (Cons "s" Nil)) (BadArgType 2 (List Number) (List String))))]
 [1]

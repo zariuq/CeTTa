@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 from check_signature_transfers import _SOURCE, _TARGET
 from guest_derivations import display, forms
 
@@ -240,7 +240,7 @@ def contribution(binary, work, library):
     print("Selected groups followed units and flattening through bag, set and vector maps.")
 
 
-def matched_occurrences(issue):
+def matched_occurrences(issue, submit):
     """Distinguish a merge at an intermediate stage from erasure at the end."""
     def send(source, *route, work=15000):
         return f'(gslt:transport-transform-match {source} (via {" ".join(route)}) LNil {work})'
@@ -248,6 +248,8 @@ def matched_occurrences(issue):
     def pair(rule):
         return f'(at (ex:m 0) (slot 1 (ex:root "Again")) (slot 0 (ex:root "{rule}")))'
 
+    [matched] = issue("matched-pair", pair("Again"))
+    submit("match", send("(parse $record)", "(place (ev:arrow 1) (slot 0 (0 1) (1 0)))"), matched, '("A")')
     different = pair("Here")
     join = "(place (ev:arrow 1) (slot 0 (0 1) (1 0)))"
     copy = "(place (ev:arrow 1) (slot 1 (0 1)) (slot 0 (0 1)))"
@@ -430,7 +432,10 @@ def main():
         assert lines[0] == "true" and len(lines) == len(commands) + 1, (case, lines)
         return lines[1:]
 
-    matched_occurrences(issue)
+    def submit(case, request, record, part, call=None):
+        refuses_calls(binary, work / (case + "-call.metta"), setup, request, record, part, call)
+
+    matched_occurrences(issue, submit)
 
     # The first two proofs have equal endpoints. Only one uses Again.
     ok, swapped, missing, short, repeated, malformed = issue("positions",
@@ -507,6 +512,13 @@ def main():
     assert positions(composite) == [(1,)]
     assert wrong_slot.startswith('(gslt:refused "a generator changes the receiving occurrence"'), wrong_slot
     assert wrong_rule.startswith('(gslt:refused "the receiving position has a different proof"'), wrong_rule
+    [selection] = issue("selection", "(legs (at (ex:m 0) 1))")
+    for name, request, record, part in (
+            ("cone", "(gslt:check-transform-event-cone (ex:small) (ex:data) (parse $record) LNil 15000)",
+             "(actions (at 0 2 0 1))", "2"),
+            ("map", "(gslt:check-transform-event-map (ev:composed) (ev:rows) (actions) (parse $record) LNil 15000)",
+             selection, '"Result"')):
+        submit(name, request, record, part)
 
     # Endpoints already coincide. Two copies of Again first coincide
     # at rank one, while Here remains separate in every supplied probe.
@@ -612,6 +624,15 @@ def main():
     [(tag, rank, tests, probe, (kind, base, tip, (legs, first)))] = forms(later)
     assert first[2:] == ("1",)
     altered = display((tag, rank, tests, probe, (kind, base, tip, (legs, (*first[:2], "2")))))
+    submit("comparison", "(gslt:check-transform-events ev:agree same-positions $record LNil 15000)", later, '"Result"')
+    [plan] = issue("plan", "(ev:to-two 0 1)")
+    submit("agreement", "(gslt:compare-transform-event-maps (ev:grow 1) (ev:grow 2) (ev:rows) (actions) "
+           "(parse $record) (ev:to-two 1 1) LNil 15000)", plan, '"Result"')
+    [asked] = issue("asked", "(probe:events 1)")
+    request = f"(gslt:check-transform-events probe:q (parse $record) {merged} LNil 15000)"
+    submit("question", request, asked, '"Result"')
+    # What follows the head of a tuple can look like a call by itself.
+    submit("question-rest", request, asked, asked[len("(together "):-1], "add-atom &self (called)")
     original, changed, other = issue("slot-replay",
         *(f"(gslt:check-transform-events {listing} same-positions {claim} LNil 15000)"
           for listing, claim in [("ev:agree", later), ("ev:agree", altered), ("probe:q", later)]))

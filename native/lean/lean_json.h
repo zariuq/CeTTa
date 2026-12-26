@@ -82,6 +82,28 @@ static inline Atom *field(Atom *a, const char *key) {
     return NULL;
 }
 
+static inline bool lean_json_has_all(Atom *a, const char *required) {
+    Atom *obj = body(a, "JsonObject");
+    if (!obj) return false;
+    const char *at = required;
+    while (*at) {
+        const char *sp = strchr(at, ' ');
+        size_t len = sp ? (size_t)(sp - at) : strlen(at);
+        bool found = false;
+        for (size_t i = 0; i < obj->expr.len; ++i) {
+            const char *s = string(obj->expr.elems[i]->expr.elems[1]);
+            if (s && strlen(s) == len && !memcmp(s, at, len)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+        if (!sp) break;
+        at = sp + 1;
+    }
+    return true;
+}
+
 static inline int lean_json_fields(Atom *a, const char *names) {
     Atom *obj = body(a, "JsonObject");
     if (!obj) return -1;

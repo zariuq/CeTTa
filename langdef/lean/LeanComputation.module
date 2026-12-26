@@ -6,9 +6,9 @@ import "LeanFiles.module" as lean
 -- This one says how to find it out.  Each judgment takes what is known and gives what is
 -- computed.  What it means is said at the end of the file, in Kernel(), and below where the
 -- judgment is introduced.  With these meanings every inference is a theorem of the files
--- before.  So whatever is computed here holds there, in whichever order the inferences are
--- used.  Where several inferences answer a question, the first in the order of this file
--- that succeeds is enough.
+-- before, and a new one is added only with its proof.  So whatever is computed here holds
+-- there, in whichever order the inferences are used.  Where several inferences answer a
+-- question, the first in the order of this file that succeeds is enough.
 Module LeanComputation {
   -- Numbers by their digits: the operations that take away.
   Theory Digits() {
@@ -453,7 +453,10 @@ Module LeanComputation {
       loops(Expr) -> (Name);
       chooses(Head) -> (Name);
       sample(Expr) -> (Expr);
+      rendered(Expr) -> (Expr, Expr, Edition);           -- literal, representation, type, edition
       witness(Head, Sequence) -> (Expr);
+      doublingStep(Expr) -> (Head, Expr);                    -- a candidate translation and its base function
+      translated(Expr, Expr, Expr) -> (Expr, Expr);       -- G n x ≡ r : N
       helper(Head, Operation) -> (Expr);                  -- computes(h, o, f)
       comparison(Head) -> (Expr, Expr, Expr, Expr);       -- computes(h, (AtMost B T F), e)
       equality(Head) -> (Expr, Expr, Expr, Expr);         -- computes(h, (Equal B T F), e)
@@ -471,7 +474,17 @@ Module LeanComputation {
       -- is w, or until both begin with a constructor
       closer(Expr, Expr) -> (Expr, Expr, Expr);
 
-      family(Expr) -> (Head, Place, Head -> Expr);        -- a form: a type of a declaration at some indices
+      family(Expr) -> (Head, Place, Head -> Expr);
+      indexAt(Expr -> Expr, Expr) -> (Expr);
+      fromIndices(Expr, Expr, Expr) -> (Expr);
+      candidate(Expr, Expr) -> (Expr);
+      earlierProof(Head) -> (Scheme);                      -- a suggestion, kept only in the earlier editions
+      proposal(Expr) -> (Expr);
+      byProof(Expr) -> (Expr, Expr);                       -- a ≡ w : W by irrelevance at this proposition
+      eager(Level);                                       -- the release permits forcing a proof
+      canBeData(Level);                                   -- some level assignment makes this nonzero
+      inspect(Expr);                                      -- the major may be inspected at this instance
+      classHead(Expr) -> (Expr, Expr);                     -- q ≡ w : Q at a quotient elimination
       turn(Expr) -> (Expr, Expr);                         -- a form: what a recursor still takes
       made(Expr) -> (Place, Block);                       -- a form: a constructor at the parameters
       -- L ≡ R : T, the equation of the recursor at the given parameters, motives and methods for
@@ -484,8 +497,15 @@ Module LeanComputation {
     Inferences {
       TypeOfNumber . h:Head, n:Digits, N:Expr, Z:Expr, S:Expr |
         numerals(h, N, Z, S) |- type("lean:lit"((Number h n)), N);
-      TypeOfText . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr |
-        says(k, (Texts h K f e c ^l.?P[l] o)) |- type("lean:lit"((Written k s)), K);
+      TypeOfEncoding . k:Head, s:Sequence, b:Head, K:Expr, P:Expr -> Expr, o:Expr |
+        says(k, (Encoded b K ^a.?P[a] o)) |- type("lean:lit"((Written k s)), K);
+      TypeOfText . ed:Edition, k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr |
+        says(k, (Texts ed h K f e c ^l.?P[l] o)) |- type("lean:lit"((Written k s)), K);
+      -- In the earlier representation, a text computes to String.ofList
+      -- of the scalar sequence. A byte payload has its own projection.
+      NearCharacters . k:Head, s:Sequence, d:Expr, K:Expr, w:Expr, R:Expr |
+        rendered("lean:lit"((Written k s)), d, K, (FromShape)), near(d, w, R), agree(R, K)
+        |- near("lean:lit"((Written k s)), w, K);
       NearLiteral . l:Literal, T:Expr | type("lean:lit"(l), T) |- near("lean:lit"(l), "lean:lit"(l), T);
 
       -- A definition at an argument stays as it is, unless it is a name for a projection.
@@ -530,6 +550,28 @@ Module LeanComputation {
         |- equality(h, (Const (Declared c)), B, T, F);
       Element . e:Expr, T:Expr, R:Expr | type(e, R), agree(R, T) |- element(e, T, e);
       -- The remainder of a power is found without the power, which may be too long to be written.
+      -- Recognize the syntactic shape once. The recognizer does not
+      -- license a computation. Both open equations are checked below.
+      RepeatedTranslation . c:Name, h:Head, M:Expr, b:Expr, A:Expr, K:Expr, D:Expr, u:Level, T:Expr |
+        says((Declared c), (Says T (Defined "lean:lam"(A, ^n.
+          "lean:app"("lean:app"("lean:app"("lean:app"((Const (Recursor (Member h (First)) u)), M), b),
+            "lean:lam"(A, ^i."lean:lam"(K, ^f."lean:lam"(D, ^x."lean:app"(f, "lean:app"(f, x)))))), n)))))
+        |- doublingStep((Const (Declared c)), h, b);
+      Translate . g:Expr, n:Expr, x:Expr, h:Head, b:Expr, N:Expr, Z:Expr, S:Expr, a:Expr,
+          j:Digits, k:Digits, d:Digits, D:Expr, J:Expr, K:Expr, t:Digits, m:Digits |
+        doublingStep(g, h, b), numerals(h, N, Z, S),
+        head(n, "lean:lit"((Number h j)), J), head(x, "lean:lit"((Number h k)), K),
+        agree(J, N), agree(K, N), type(g, "lean:pi"(N, ^i."lean:pi"(N, ^u.N))),
+        head("lean:app"(b, Z), "lean:lit"((Number h d)), D), helper(h, (Add), a),
+        fresh y:Expr with declared(y, N) in {
+          equal("lean:app"("lean:app"(g, Z), y), "lean:app"("lean:app"(a, y), "lean:lit"((Number h d))), N) },
+        fresh i:Expr with declared(i, N) in { fresh y:Expr with declared(y, N) in {
+          equal("lean:app"("lean:app"(g, "lean:app"(S, i)), y),
+            "lean:app"("lean:app"(g, i), "lean:app"("lean:app"(g, i), y)), N) } },
+        gives((ShiftLeft), d, j, t), sum(k, t, m)
+        |- translated(g, n, x, "lean:lit"((Number h m)), N);
+      OpenedTranslation . g:Expr, n:Expr, x:Expr, v:Expr, N:Expr |
+        translated(g, n, x, v, N) |- opened("lean:app"("lean:app"(g, n), x), v, N);
       OpenedResidue . c:Name, d:Name, a:Expr, b:Expr, x:Expr, y:Expr, h:Head, m:Digits, j:Digits, n:Digits,
           r:Digits, N:Expr, Z:Expr, S:Expr, T:Expr, F:Expr, G:Expr, P:Expr, Q:Expr, R:Expr, V:Expr |
         suggested(c, h, (Mod)), serves(h, (Pow), d), numerals(h, N, Z, S),
@@ -673,6 +715,8 @@ Module LeanComputation {
       BuiltNext . a:Expr, h:Head, m:Digits, n:Digits, Q:Expr, N:Expr, Z:Expr, S:Expr |
         head(a, "lean:lit"((Number h m)), Q), previous(m, n), numerals(h, N, Z, S), agree(Q, N)
         |- built(a, "lean:app"(S, "lean:lit"((Number h n))), N);
+      BuiltProof . a:Expr, v:Expr, w:Expr, Q:Expr |
+        proposal(a, v), byProof(a, w, Q), constructed(w) |- built(a, w, Q);
       BuiltHead . a:Expr, w:Expr, Q:Expr | head(a, w, Q), stuck(w) |- built(a, w, Q);
 
       -- An argument of the type D inside the head of e, or below the last argument of this head.
@@ -840,20 +884,37 @@ Module LeanComputation {
       -- The loop of a logarithm is what the head of f x applies to x and x.
 
       -- A declaration of texts, whose type K has the element x of a hint.
-      TextsWithSample . p:Policy, h:Head, N:Expr, Z:Expr, S:Expr, A:Expr, L:Expr, M:Expr, K:Expr, f:Expr, e:Expr,
+      TextsWithSample . ed:Edition, p:Policy, h:Head, N:Expr, Z:Expr, S:Expr, A:Expr, L:Expr, M:Expr, K:Expr, f:Expr, e:Expr,
           c:Expr, P:Expr -> Expr, o:Expr, x:Expr, G:Expr, C:Expr, O:Expr, X:Expr, u:Level |
         numerals(h, N, Z, S), type(f, G), typehead(G, "lean:pi"(M, ^n.A), u), agree(G, "lean:pi"(N, ^n.A)), type(e, L),
         type(c, C), agree(C, "lean:pi"(A, ^a."lean:pi"(L, ^l.L))),
         fresh l:Expr with declared(l, L) in { equal(?P[l], ?P[l], "lean:sort"("lean:zero")) },
         type(o, O), agree(O, "lean:pi"(L, ^l."lean:pi"(?P[l], ^q.K))), sample(K, x), type(x, X), agree(X, K)
-        |- admitted(p, (Texts h K f e c ^l.?P[l] o));
+        |- admitted(p, (Texts ed h K f e c ^l.?P[l] o));
       -- A text with a proof for it begins with a constructor.
-      BuiltText . a:Expr, k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr,
-          l:Expr, q:Expr, Q:Expr, T:Expr, w:Expr, R:Expr |
-        head(a, "lean:lit"((Written k s)), T), says(k, (Texts h K f e c ^l.?P[l] o)), agree(K, T),
-        listed(h, f, e, c, s, l), witness(k, s, q), type(q, Q), agree(Q, ?P[l]),
-        head("lean:app"("lean:app"(o, l), q), w, R), agree(R, T)
-        |- built(a, w, T);
+      EncodingWithSample . p:Policy, b:Head, h:Head, B:Expr, f:Expr, e:Expr, c:Expr, Q:Expr -> Expr,
+          m:Expr, K:Expr, P:Expr -> Expr, o:Expr, x:Expr, O:Expr, X:Expr |
+        says(b, (Texts (FromFeatures) h B f e c ^l.?Q[l] m)),
+        fresh a:Expr with declared(a, B) in { equal(?P[a], ?P[a], "lean:sort"("lean:zero")) },
+        type(o, O), agree(O, "lean:pi"(B, ^a."lean:pi"(?P[a], ^q.K))),
+        sample(K, x), type(x, X), agree(X, K)
+        |- admitted(p, (Encoded b K ^a.?P[a] o));
+      -- The data projection needs just the representation. Any use of
+      -- the entire constructor, including iota, needs its own permission.
+      RenderedEncoding . k:Head, s:Sequence, b:Head, K:Expr, P:Expr -> Expr, o:Expr, q:Expr, Q:Expr |
+        says(k, (Encoded b K ^y.?P[y] o)), witness(k, s, q), type(q, Q), agree(Q, ?P["lean:lit"((Written b s))])
+        |- rendered("lean:lit"((Written k s)), "lean:app"("lean:app"(o, "lean:lit"((Written b s))), q), K, (FromFeatures));
+      RenderedText . ed:Edition, k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr,
+          o:Expr, l:Expr, q:Expr, Q:Expr |
+        says(k, (Texts ed h K f e c ^l.?P[l] o)), listed(h, f, e, c, s, l),
+        witness(k, s, q), type(q, Q), agree(Q, ?P[l])
+        |- rendered("lean:lit"((Written k s)), "lean:app"("lean:app"(o, l), q), K, ed);
+      OpenedData . c:Name, k:Place, e:Expr, v:Expr, w:Expr, K:Expr, T:Expr, z:Eta, b:Expr, A:Expr, B:Expr -> Expr |
+        head(e, v, T), rendered(v, w, K, (FromFeatures)), agree(T, K), structure(K, c, k, z, b, "lean:pi"(A, ^x.?B[x]))
+        |- opened((Field c k (First) e), (Field c k (First) w), A);
+      BuiltLiteral . ed:Edition, e:Expr, v:Expr, w:Expr, K:Expr, d:Expr, R:Expr, T:Expr |
+        head(e, v, T), rendered(v, d, K, ed), restorable(ed, K), agree(K, T), head(d, w, R), agree(R, T)
+        |- built(e, w, T);
 
       -- A number and a constructor.
       Natural . h:Head, N:Expr, Z:Expr, S:Expr, F:Expr |
@@ -873,6 +934,9 @@ Module LeanComputation {
       -- constructor is opened.
       TypeOfField . c:Name, k:Place, n:Place, e:Expr, Q:Expr, W:Expr, w:Eta, b:Expr, C:Expr, A:Expr, u:Level |
         type(e, Q), typehead(Q, W, u), structure(W, c, k, w, b, C), part(c, k, e, n, (First), C, A)
+        |- type((Field c k n e), A);
+      TypeOfProofField . c:Name, k:Place, n:Place, e:Expr, Q:Expr, W:Expr, l:Level, b:Expr, C:Expr, A:Expr, u:Level |
+        type(e, Q), typehead(Q, W, u), earlierRecord(W, c, k, b, C, l), proofPart(c, k, e, n, (First), C, A)
         |- type((Field c k n e), A);
       ConstructedHere . t:Head, i:Place |- constructed((Const (ConstructorOf t i)));
       ConstructedBefore . f:Expr, a:Expr | constructed(f) |- constructed("lean:app"(f, a));
@@ -954,7 +1018,7 @@ Module LeanComputation {
         says(h, (Inductive l E r B)), into(E, m),
         recursion(h, m, (First), r, ^d.(Const d), ^d.(Const (Recursor d m)), ^j.B, B,
           (RuleOf (ConstructorOf (Member h k) i)), L, R, T),
-        suits(L, T, n), suits(R, T, n)
+        equations(E), majorEquations(B, k), suits(L, T, n), suits(R, T, n)
         |- equation((Const (Recursor (Member h k) m)), i, L, R, T, n);
       EquationArgument . E:Expr, a:Expr, i:Place, A:Expr, L:Expr -> Expr, R:Expr -> Expr, T:Expr -> Expr,
           C:Expr, n:Place |
@@ -979,6 +1043,63 @@ Module LeanComputation {
         instance(W, g, k, ^d.?q[d], (Former U ^J.?B[J])) |- family(W, g, k, ^d.?q[d]);
       FamilyIndex . W:Expr, i:Expr, g:Head, k:Place, q:Head -> Expr |
         family(W, g, k, ^d.?q[d]) |- family("lean:app"(W, i), g, k, ^d.?q[d]);
+      -- In 4.36 the machine may look under a proof. In later editions
+      -- use visible constructors, K or an independently checked equal proof.
+      NonzeroSuccessor . u:Level |- canBeData("lean:succ"(u));
+      NonzeroVariable . u:Level | parameter(u) |- canBeData(u);
+      NonzeroFirst . u:Level, v:Level | canBeData(u) |- canBeData("lean:max"(u, v));
+      NonzeroSecond . u:Level, v:Level | canBeData(v) |- canBeData("lean:max"(u, v));
+      NonzeroBody . u:Level, v:Level | canBeData(v) |- canBeData("lean:imax"(u, v));
+      InspectEarlier . a:Expr | eager("lean:zero") |- inspect(a);
+      InspectConstructor . a:Expr | constructed(a) |- inspect(a);
+      InspectData . a:Expr, Q:Expr, W:Expr, u:Level |
+        type(a, Q), typehead(Q, W, u), canBeData(u) |- inspect(a);
+
+      -- The field of a constructor may be written in its return indices.
+      -- Match an entire index at the same place in the requested family.
+      IndexLast . F:Expr -> Expr, G:Expr, a:Expr |-
+        indexAt(^x."lean:app"(?F[x], x), "lean:app"(G, a), a);
+      IndexBefore . F:Expr -> Expr, G:Expr, a:Expr, I:Expr -> Expr, b:Expr |
+        indexAt(^x.?F[x], G, a) |- indexAt(^x."lean:app"(?F[x], ?I[x]), "lean:app"(G, b), a);
+      IndexUnder . A:Expr -> Expr, C:Expr -> Expr -> Expr, W:Expr, a:Expr |
+        fresh y:Expr in { indexAt(^x.?C[x,y], W, a) }
+        |- indexAt(^x."lean:pi"(?A[x], ^y.?C[x,y]), W, a);
+      FromIndex . f:Expr, A:Expr, C:Expr -> Expr, W:Expr, a:Expr, w:Expr |
+        indexAt(^x.?C[x], W, a), fromIndices("lean:app"(f, a), ?C[a], W, w)
+        |- fromIndices(f, "lean:pi"(A, ^x.?C[x]), W, w);
+      -- Do not propose a partial constructor with fields still to come.
+      FromEnd . w:Expr, C:Expr, W:Expr | idle(C) |- fromIndices(w, C, W, w);
+
+      -- A previous proof at these levels and arguments can supply a
+      -- constructor. It has no authority to unfold the theorem. ByProof
+      -- rechecks the constructor at the proposition of the application.
+      EarlierAtLevel . h:Head, u:Level, V:Level -> Scheme |
+        earlierProof(h, (ForLevels ^v.?V[v])) |- earlierProof((AtLevel h u), ?V[u]);
+      ProposalHere . h:Head, T:Expr, v:Expr |
+        earlierProof(h, (Says T (Proved v))) |- proposal((Const h), v);
+      ProposalAt . f:Expr, a:Expr, g:Expr | proposal(f, g)
+        |- proposal("lean:app"(f, a), "lean:app"(g, a));
+      CandidateEarlier . a:Expr, W:Expr, v:Expr, w:Expr, Q:Expr |
+        proposal(a, v), head(v, w, Q), constructed(w) |- candidate(a, W, w);
+
+      -- These are proposals. No equality follows until both terms check
+      -- at the very same proposition, with all of its indices.
+      CandidateIndices . a:Expr, W:Expr, g:Head, k:Place, q:Head -> Expr, l:Level,
+          r:Recursion, J:Block, C:Expr, w:Expr |
+        family(W, g, k, ^d.?q[d]), says(g, (Inductive l (Inferred (Large)) r J)),
+        type(?q[(ConstructorOf (Member g k) (First))], C),
+        fromIndices(?q[(ConstructorOf (Member g k) (First))], C, W, w)
+        |- candidate(a, W, w);
+      CandidateClass . f:Expr, x:Expr, h:Head, e:Head, l:Level, A:Expr, R:Expr |
+        says(h, (Quotient e l (FromShape)))
+        |- candidate("lean:app"(f, x), "lean:app"("lean:app"((Const (Member h (First))), A), R),
+             "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member h (First)) (First))), A), R), x));
+      ByProof . a:Expr, w:Expr, Q:Expr, W:Expr, u:Level, C:Expr |
+        type(a, Q), typehead(Q, W, u), levels(u, "lean:zero"),
+        candidate(a, W, w), type(w, C), agree(C, W)
+        |- byProof(a, w, W);
+      ClassByProof . a:Expr, w:Expr, W:Expr | byProof(a, w, W) |- classHead(a, w, W);
+      ClassByHead . a:Expr, w:Expr, W:Expr | head(a, w, W) |- classHead(a, w, W);
       -- A proof of a proposition with K is its constructor.
       ShownByK . a:Expr, E:Expr, Q:Expr, W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, l:Level,
           O:Elimination, r:Recursion, J:Block, C:Expr, L:Expr, R:Expr, T:Expr |
@@ -986,8 +1107,10 @@ Module LeanComputation {
         levels(u, "lean:zero"), type(?q[(ConstructorOf (Member g k) (First))], C), agree(C, W),
         filled(?q[(ConstructorOf (Member g k) (First))], E, L, R, T, (First))
         |- shown(a, E, ?q[(ConstructorOf (Member g k) (First))], W, L, R, T);
+      ShownByProof . a:Expr, E:Expr, w:Expr, Q:Expr, L:Expr, R:Expr, T:Expr |
+        byProof(a, w, Q), filled(w, E, L, R, T, (First)) |- shown(a, E, w, Q, L, R, T);
       ShownByHead . a:Expr, E:Expr, w:Expr, Q:Expr, L:Expr, R:Expr, T:Expr |
-        built(a, w, Q), filled(w, E, L, R, T, (First)) |- shown(a, E, w, Q, L, R, T);
+        inspect(a), built(a, w, Q), filled(w, E, L, R, T, (First)) |- shown(a, E, w, Q, L, R, T);
       -- An element of a structure with eta is the constructor at its fields.
       ShownByEta . a:Expr, E:Expr, Q:Expr, W:Expr, u:Level, c:Name, k:Place, b:Expr, C:Expr, f:Expr,
           L:Expr, R:Expr, T:Expr |
@@ -1006,12 +1129,12 @@ Module LeanComputation {
       -- A function on classes at the class of an element.
       NearLift . f:Expr, q:Expr, S:Expr, D:Expr, G:Expr -> Expr, h:Head, v:Level, A:Expr, R:Expr,
           B:Expr, g:Expr, p:Expr, e:Head, l:Level, d:Head, C:Expr, O:Expr, a:Expr, Q:Expr, V:Expr, X:Expr,
-          z:Expr, Y:Expr, i:Level |
+          z:Expr, Y:Expr, i:Level, t:Edition |
         near(f, "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"((Const (Recursor (Member h (First)) v)), A), R),
           B), g), p), S),
-        says(h, (Quotient e l)), applies(f, q, S, D, ^x.?G[x]),
+        says(h, (Quotient e l t)), applies(f, q, S, D, ^x.?G[x]),
         convertible(S, "lean:pi"("lean:app"("lean:app"((Const (Member h (First))), A), R), ^x.B), i),
-        head(q, "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member d (First)) (First))), C), O), a), Q),
+        classHead(q, "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member d (First)) (First))), C), O), a), Q),
         agree(Q, D), type(a, X), agree(X, A),
         neutral("lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member d (First)) (First))), C), O), a),
           "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member h (First)) (First))), A), R), a), V),
@@ -1046,6 +1169,9 @@ Module LeanComputation {
     Terms {
       Take . ^x.P:[Expr -> Code] |- "Take" P : Code;      -- a function: P[x] at the argument x
       Goto . e:Expr, S:Expr |- "Goto" e S : Code;         -- the call e : S
+      -- A value that is carried along an equation: if C ≡ W, L ≡ N : P and P ≡ O, then the call e : S, whose type
+      -- has to be that of the whole.
+      Cast . C:Expr, W:Expr, L:Expr, N:Expr, P:Expr, O:Expr, e:Expr, S:Expr |- "Cast" C W L N P O e S : Code;
       Is . w:Expr |- "Is" w : Code;                       -- a value
       -- Compute t : S and go on with K[F b1 .. bn] : B[u b1 .. bn], where u is the constructor of its value,
       -- b1 .. bn are the fields, and F is the case for u.  What this gives is an element of B[t].
@@ -1077,6 +1203,8 @@ Module LeanComputation {
     Judgments {
       proper(Expr) -> (Expr);                             -- in the context: x : A stands for a call that takes the
                                                           -- arguments that A shows
+      -- If C ≡ W for the types C and W of proofs, L ≡ N : P and P ≡ O, then e ≡ d : D.
+      cast(Expr) -> (Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr);
 
       -- Forms, which claim nothing: a type of data, whose elements hold no functions; the same or a type of
       -- proofs; a function from such types to data; a definition at data and proofs, with its type as it is
@@ -1281,8 +1409,10 @@ Module LeanComputation {
         levels(u, "lean:zero"), type(?q[(ConstructorOf (Member g k) (First))], C), agree(C, W),
         filled(?q[(ConstructorOf (Member g k) (First))], E, L, R, T, (First))
         |- seen(a, E, ?q[(ConstructorOf (Member g k) (First))], W, L, R, T);
+      SeenByProof . a:Expr, E:Expr, w:Expr, Q:Expr, L:Expr, R:Expr, T:Expr |
+        byProof(a, w, Q), filled(w, E, L, R, T, (First)) |- seen(a, E, w, Q, L, R, T);
       SeenByHead . a:Expr, E:Expr, w:Expr, Q:Expr, L:Expr, R:Expr, T:Expr |
-        bare(a, w, Q, (Called)), constructed(w), filled(w, E, L, R, T, (First)) |- seen(a, E, w, Q, L, R, T);
+        inspect(a), bare(a, w, Q, (Called)), constructed(w), filled(w, E, L, R, T, (First)) |- seen(a, E, w, Q, L, R, T);
       SeenByEta . a:Expr, E:Expr, Q:Expr, W:Expr, u:Level, c:Name, k:Place, b:Expr, C:Expr, f:Expr,
           L:Expr, R:Expr, T:Expr |
         type(a, Q), typehead(Q, W, u), structure(W, c, k, (WithEta), b, C),
@@ -1581,6 +1711,28 @@ Module LeanComputation {
       CodeValue . e:Expr, V:Scope, c:Expr, S:Expr, Q:Expr, T:Expr, u:Level |
         call(e, V, c, S, Q), finished(c), type(e, T), agree(Q, T), typehead(T, S, u)
         |- code(e, V, T, (Is c));
+      -- What takes a proof of a family with one constructor without fields goes on with this constructor in the
+      -- place of the proof, if the type of the proof has it.  With variables this is open: it is asked when the
+      -- program runs.
+      CastHere . f:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr, S:Expr, A:Expr,
+          B:Expr -> Expr, Q:Expr, W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, l:Level, O:Elimination,
+          r:Recursion, J:Block, C:Expr, L:Expr, R:Expr, T:Expr, X:Expr, v:Level, Y:Expr, w:Level |
+        turn(f, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))), applies(f, a, S, A, ^x.?B[x]),
+        type(a, Q), agree(Q, A), typehead(Q, W, u), family(W, g, k, ^d.?q[d]),
+        says(g, (Inductive l (WithK O) r J)), levels(u, "lean:zero"),
+        type(?q[(ConstructorOf (Member g k) (First))], C),
+        filled(?q[(ConstructorOf (Member g k) (First))], "lean:app"(F, b), L, R, T, (First)),
+        typehead(T, X, v), typehead(?B[a], Y, w)
+        |- cast("lean:app"(f, a), C, W, L, "lean:app"(f, ?q[(ConstructorOf (Member g k) (First))]), X, Y, R, ?B[a]);
+      CastOver . f:Expr, a:Expr, S:Expr, A:Expr, B:Expr -> Expr, C:Expr, W:Expr, L:Expr, N:Expr, P:Expr, O:Expr,
+          d:Expr, D:Expr |
+        cast(f, C, W, L, N, P, O, d, D), applies(f, a, S, A, ^x.?B[x]), agree(D, S)
+        |- cast("lean:app"(f, a), C, W, L, N, P, O, "lean:app"(d, a), ?B[a]);
+      CodeCast . e:Expr, V:Scope, v:Expr, Q:Expr, C:Expr, W:Expr, L:Expr, N:Expr, P:Expr, O:Expr, d:Expr, D:Expr,
+          c:Expr, S:Expr, U:Expr, T:Expr |
+        bare(e, v, Q, (Waiting)), cast(v, C, W, L, N, P, O, d, D), agree(D, Q), call(d, V, c, S, U), agree(U, S),
+        type(e, T), agree(Q, T)
+        |- code(e, V, T, (Cast C W L N P O c S));
       CodeOther . e:Expr, V:Scope, c:Expr, S:Expr, Q:Expr, T:Expr, G:Cases, g:Expr, d:Expr |
         call(e, V, c, S, Q), finished(c), type(e, T), agree(Q, T), cased(T, ^z.z, ^z.T, V, (First), G),
         branch(c, G, g, d, (First))
@@ -1646,6 +1798,10 @@ Module LeanComputation {
       RunsFunction . A:Expr, b:Expr -> Expr, T:Expr, P:Code |
         code("lean:lam"(A, ^x.?b[x]), (NoVariable), T, P) |- runs("lean:lam"(A, ^x.?b[x]), T, P);
       RunsLiteral . e:Expr, T:Expr | literal(e), type(e, T) |- runs(e, T, (Is e));
+      ValueTranslation . c:Name, g:Expr, n:Expr, x:Expr, h:Head, m:Digits, N:Expr, Z:Expr, S:Expr |
+        says((Declared c), (Says N (Defined "lean:app"("lean:app"(g, n), x)))),
+        translated(g, n, x, "lean:lit"((Number h m)), N), numerals(h, N, Z, S)
+        |- value((Const (Declared c)), N, "lean:lit"((Number h m)));
       ValueNumber . h:Head, n:Digits, N:Expr, Z:Expr, S:Expr |
         numerals(h, N, Z, S) |- value("lean:lit"((Number h n)), N, "lean:lit"((Number h n)));
       ValueLiteral . l:Literal, T:Expr | type("lean:lit"(l), T) |- value("lean:lit"(l), T, "lean:lit"(l));
@@ -1659,6 +1815,11 @@ Module LeanComputation {
         runs(e, T, (Goto d S)), value(d, S, w) |- value(e, T, w);
       ValueGoto . e:Expr, T:Expr, d:Expr, S:Expr, R:Expr, w:Expr |
         runs(e, T, (Goto d S)), value(d, R, w), agree(R, S) |- value(e, T, w);
+      ValueCast . e:Expr, T:Expr, C:Expr, W:Expr, L:Expr, N:Expr, M:Expr, P:Expr, O:Expr, c:Expr, S:Expr, R:Expr,
+          w:Expr |
+        runs(e, T, (Cast C W L N P O c S)), agree(C, W), neutral(L, N, M), agree(M, P), agree(P, O), agree(S, T),
+        value(c, R, w), agree(R, S)
+        |- value(e, T, w);
       ValueOver . e:Expr, T:Expr, t:Expr, S:Expr, G:Cases, K:Expr -> Expr, B:Expr -> Expr, H:Expr -> Makers,
           Z:Expr, v:Expr, g:Expr, c:Expr, R:Expr, x:Expr, w:Expr |
         runs(e, T, (Look t S G ^h.?K[h] ^z.?B[z] ^z.?H[z])), value(t, Z, v), agree(Z, S), branch(v, G, g, c, (First)),
@@ -1731,13 +1892,18 @@ Module LeanComputation {
       BranchText . v:Expr, u:Expr, C:Expr, k:Place, F:Expr, g:Expr, c:Expr, n:Place, K:Expr, w:Expr |
         spelled(v, K, w), closing(C, K, k), branch(w, (Case u C k F (NoCase)), g, c, n)
         |- branch(v, (Case u C k F (NoCase)), g, c, n);
-      SpelledText . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr,
-          l:Expr, q:Expr, Q:Expr, T:Expr, w:Expr |
-        says(k, (Texts h K f e c ^l.?P[l] o)), listed(h, f, e, c, s, l), witness(k, s, q), type(q, Q),
-        agree(Q, ?P[l]), evaluated("lean:app"("lean:app"(o, l), q), T, w), agree(T, K)
+      SpelledLiteral . ed:Edition, k:Head, s:Sequence, d:Expr, K:Expr, T:Expr, w:Expr |
+        rendered("lean:lit"((Written k s)), d, K, ed), restorable(ed, K), evaluated(d, T, w), agree(T, K)
         |- spelled("lean:lit"((Written k s)), K, w);
       SelectedHere . v:Expr, u:Expr, C:Expr, n:Place, F:Expr, G:Cases |
         stands(v, u, C, n) |- selected(v, (Case u C n F G), F, u, n);
+      -- A closure can reach a redex with no code at the general type,
+      -- for example a projection under a type parameter. Only resume
+      -- at an application of an explicit lambda. A constant can have
+      -- another route to a value, including by proof irrelevance.
+      ValueRestart . e:Expr, T:Expr, v:Expr, R:Expr, w:Expr |
+        looking(e), head(e, v, T), [Expr] e /= v, evaluated(v, R, w), agree(R, T)
+        |- value(e, T, w);
       SelectedNext . v:Expr, u:Expr, C:Expr, n:Place, F:Expr, G:Cases, E:Expr, c:Expr, k:Place |
         selected(v, G, E, c, k) |- selected(v, (Case u C n F G), E, c, k);
       StandsSame . u:Expr, C:Expr, n:Place |- stands(u, u, C, n);
@@ -1843,10 +2009,397 @@ Module LeanComputation {
     }
   }
 
+  -- A statement that is false.  Where the search for a proof ends without an answer, nothing is known.
+  -- But when a statement says that two values are equal that differ, or when it is a proposition without a
+  -- constructor, there is a function that takes a proof of it to a proof of any proposition.  That
+  -- function is written down here.  All of these judgments are forms: whoever asks for the function has
+  -- its type computed, as of every other term.
+  Theory Disproofs() {
+    Shapes()
+    Types { Aim; }
+    Terms {
+      -- What a function into propositions should give: P at b, and P -> P at a.  It is found by looking at
+      -- a and b at most n constructors deep, for between two numbers it goes from each number to the one
+      -- before.
+      Apart . a:Expr, b:Expr, P:Expr, n:Digits |- "Apart" a b P n : Aim;
+    }
+    Judgments {
+      disproof(Expr, Digits) -> (Expr);                   -- for T: a function of the type T -> (P : Prop) -> P
+      parted(Aim) -> (Expr);                              -- such a function for two terms, by their values
+      parting(Aim) -> (Expr);                             -- and by what stands at the head of each
+      consecutive(Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr) -> (Expr);
+      successorPower(Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr) -> (Expr);
+      separate(Head, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr) -> (Expr);
+      example(Expr) -> (Expr);
+      -- It is the recursor of their type with a motive that gives Prop.  What else it takes before its
+      -- last argument is said by its type.
+      supplied(Expr, Expr, Aim) -> (Expr);
+      supply(Expr, Aim) -> (Expr);
+      told(Expr, Aim) -> (Expr);                          -- what the function gives at this constructor
+      maker(Expr) -> (Head);                              -- the constructor that stands at the head
+    }
+    Inferences {
+      -- Counterexamples to a universal claim can be found by substitution.
+      -- These are proposals. The whole function from T to (P : Prop) -> P
+      -- is checked by ordinary admission before any refusal.
+      DisproofAt . A:Expr, B:Expr -> Expr, n:Digits, a:Expr, t:Expr |
+        example(A, a), disproof(?B[a], n, t)
+        |- disproof("lean:pi"(A, ^x.?B[x]), n, "lean:lam"("lean:pi"(A, ^x.?B[x]), ^f.
+             "lean:app"(t, "lean:app"(f, a))));
+      FirstExample . h:Head, k:Place |- example((Const (Member h k)), (Const (ConstructorOf (Member h k) (First))));
+      -- A test that distinguishes zero from positive arguments.
+      PositiveExample . h:Head, B:Expr, c:Name, T:Expr, F:Expr |
+        compares(h, c, B, T, F)
+        |- example("lean:pi"((Const (Member h (First))), ^x.B),
+             "lean:lam"((Const (Member h (First))), ^x.
+               "lean:app"("lean:app"((Const (Declared c)), "lean:lit"((Number h (Odd (Zero))))), x)));
+      IdentityExample . A:Expr |- example("lean:pi"(A, ^x.A), "lean:lam"(A, ^x.x));
+      ConstantExample . A:Expr, B:Expr -> Expr, t:Expr -> Expr |
+        fresh x:Expr in { example(?B[x], ?t[x]) }
+        |- example("lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?t[x]));
+
+      -- The library may suggest an inhabitant of a named type. The
+      -- application of the universal claim still needs a typing proof.
+      SampleExample . c:Name, x:Expr |
+        sample((Const (Declared c)), x) |- example((Const (Declared c)), x);
+
+      -- I and D are the two natural number recursors into Prop and Type.
+      -- E, R and L are equality on N, its transport into Prop and reflexivity.
+      SeparateNumbers . g:Head, h:Head, N:Expr, a:Expr, b:Expr, Z:Expr, S:Expr, n:Digits, t:Expr |
+        numerals(h, N, Z, S),
+        separate(h, N, Z, S, "lean:app"((Const (Member g (First))), N),
+          "lean:app"((Const (Recursor (Member g (First)) "lean:zero")), N),
+          (Const (Recursor (Member h (First)) "lean:zero")),
+          (Const (Recursor (Member h (First)) "lean:succ"("lean:zero"))),
+          "lean:app"((Const (ConstructorOf (Member g (First)) (First))), N), a, b, t)
+        |- disproof("lean:app"("lean:app"("lean:app"((Const (Member g (First))), (Const (Member h (First)))), a), b), n, t);
+      -- A positive base raised to any exponent is a successor, by induction
+      -- on the exponent. The proof never constructs the value of the power.
+      PowerAgainstZero . h:Head, N:Expr, Z:Expr, S:Expr, E:Expr, R:Expr, I:Expr, D:Expr, L:Expr, m:Expr,
+          c:Name, b:Name, d:Name, i:Digits, j:Digits, t:Expr |
+        suggested(c, h, (Pow)), serves(h, (Mul), b), serves(h, (Add), d), previous(i, j),
+        successorPower(N, Z, S, E, R, I, D, (Const (Declared c)), (Const (Declared b)), (Const (Declared d)),
+          "lean:lit"((Number h i)), "lean:lit"((Number h j)), m, t)
+        |- separate(h, N, Z, S, E, R, I, D, L,
+            "lean:app"("lean:app"((Const (Declared c)), "lean:lit"((Number h i))), m),
+            "lean:lit"((Number h (Zero))), t);
+      SuccessorPower . N:Expr, Z:Expr, S:Expr, E:Expr, R:Expr, I:Expr, D:Expr, f:Expr,
+          b:Expr, d:Expr, a:Expr, y:Expr, m:Expr |-
+        successorPower(N, Z, S, E, R, I, D, f, b, d, a, y, m,
+          "lean:lam"("lean:app"("lean:app"(E, "lean:app"("lean:app"(f, a), m)), Z),
+            ^e."lean:lam"("lean:sort"("lean:zero"),
+              ^P."lean:app"("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(I, "lean:lam"(N,
+                ^k."lean:pi"("lean:pi"(N, ^u."lean:sort"("lean:zero")), ^F."lean:pi"("lean:pi"(N,
+                  ^v."lean:app"(F, "lean:app"(S, v))), ^yes."lean:app"(F, "lean:app"("lean:app"(f, a), k)))))),
+                    "lean:lam"("lean:pi"(N, ^u."lean:sort"("lean:zero")), ^F."lean:lam"("lean:pi"(N,
+                    ^v."lean:app"(F, "lean:app"(S, v))), ^yes."lean:app"(yes, Z)))), "lean:lam"(N,
+                    ^k."lean:lam"("lean:pi"("lean:pi"(N, ^u."lean:sort"("lean:zero")), ^F."lean:pi"("lean:pi"(N,
+                    ^v."lean:app"(F, "lean:app"(S, v))), ^yes."lean:app"(F, "lean:app"("lean:app"(f, a), k)))),
+                    ^ih."lean:lam"("lean:pi"(N, ^u."lean:sort"("lean:zero")), ^F."lean:lam"("lean:pi"(N,
+                    ^v."lean:app"(F, "lean:app"(S, v))), ^yes."lean:app"("lean:app"(ih, "lean:lam"(N,
+                    ^u."lean:app"(F, "lean:app"("lean:app"(b, u), a)))), "lean:lam"(N, ^v."lean:app"(yes,
+                    "lean:app"("lean:app"(d, "lean:app"("lean:app"(b, "lean:app"(S, v)), y)), v))))))))), m),
+                    "lean:lam"(N, ^u."lean:pi"("lean:app"("lean:app"(E, u), Z), ^v.P))), "lean:lam"(N,
+                    ^x."lean:lam"("lean:app"("lean:app"(E, "lean:app"(S, x)), Z),
+                    ^e."lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(R, "lean:app"(S, x)), "lean:lam"(N,
+                    ^k."lean:lam"("lean:app"("lean:app"(E, "lean:app"(S, x)), k),
+                    ^z."lean:app"("lean:app"("lean:app"("lean:app"(D, "lean:lam"(N,
+                    ^v."lean:sort"("lean:zero"))), P), "lean:lam"(N, ^v."lean:lam"("lean:sort"("lean:zero"),
+                    ^q."lean:pi"(P, ^p.P)))), k)))), "lean:lam"(P, ^p.p)), Z), e)))), e))));
+      -- No number is its own successor. The induction step applies the
+      -- predecessor to both sides using equality transport.
+      AdjacentNumbers . h:Head, N:Expr, Z:Expr, S:Expr, E:Expr, R:Expr, I:Expr, D:Expr, L:Expr,
+          a:Expr, b:Expr, i:Digits, j:Digits, A:Expr, B:Expr, t:Expr |
+        head(a, "lean:lit"((Number h i)), A), head(b, "lean:lit"((Number h j)), B), previous(j, i),
+        consecutive(N, Z, S, E, R, I, D, L, "lean:lit"((Number h i)), t)
+        |- separate(h, N, Z, S, E, R, I, D, L, a, b, t);
+      Consecutive . N:Expr, Z:Expr, S:Expr, E:Expr, R:Expr, I:Expr, D:Expr, L:Expr, m:Expr |-
+        consecutive(N, Z, S, E, R, I, D, L, m,
+          "lean:app"("lean:app"("lean:app"("lean:app"(I, "lean:lam"(N, ^x."lean:pi"("lean:app"("lean:app"(E,
+            x), "lean:app"(S, x)), ^h."lean:pi"("lean:sort"("lean:zero"), ^P.P)))),
+              "lean:lam"("lean:app"("lean:app"(E, Z), "lean:app"(S, Z)),
+                ^e."lean:lam"("lean:sort"("lean:zero"),
+                  ^P."lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(R, Z), "lean:lam"(N,
+                    ^k."lean:lam"("lean:app"("lean:app"(E, Z), k),
+                    ^z."lean:app"("lean:app"("lean:app"("lean:app"(D, "lean:lam"(N,
+                    ^v."lean:sort"("lean:zero"))), "lean:pi"(P, ^p.P)), "lean:lam"(N,
+                    ^v."lean:lam"("lean:sort"("lean:zero"), ^q.P))), k)))), "lean:lam"(P, ^p.p)), "lean:app"(S,
+                    Z)), e)))), "lean:lam"(N, ^x."lean:lam"("lean:pi"("lean:app"("lean:app"(E, x), "lean:app"(S,
+                    x)), ^h."lean:pi"("lean:sort"("lean:zero"), ^P.P)), ^ih."lean:lam"("lean:app"("lean:app"(E,
+                    "lean:app"(S, x)), "lean:app"(S, "lean:app"(S, x))), ^e."lean:app"(ih,
+                    "lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(R, "lean:app"(S, x)), "lean:lam"(N,
+                    ^k."lean:lam"("lean:app"("lean:app"(E, "lean:app"(S, x)), k), ^z."lean:app"("lean:app"(E, x),
+                    "lean:app"("lean:app"("lean:app"("lean:app"(D, "lean:lam"(N, ^u.N)), Z), "lean:lam"(N,
+                    ^u."lean:lam"(N, ^v.u))), k))))), "lean:app"(L, x)), "lean:app"(S, "lean:app"(S, x))),
+                    e)))))), m));
+
+      -- An equation, and what has one constructor like it: E b, where the constructor is of the type E a.
+      DisproofOfEquation . T:Expr, n:Digits, E:Expr, b:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, l:Level,
+          O:Elimination, r:Recursion, J:Block, D:Expr, a:Expr, A:Expr, F:Expr -> Expr |
+        typehead(T, "lean:app"(E, b), u), family("lean:app"(E, b), g, k, ^d.?q[d]),
+        says(g, (Inductive l (WithK O) r J)),
+        type(?q[(ConstructorOf (Member g k) (First))], "lean:app"(D, a)), type(b, A),
+        fresh P:Expr in { parted((Apart a b P n), ?F[P]) }
+        |- disproof(T, n, "lean:lam"(T, ^h."lean:lam"("lean:sort"("lean:zero"), ^P.
+             "lean:app"("lean:app"("lean:app"("lean:app"(?q[(Recursor (Member g k) "lean:zero")],
+               "lean:lam"(A, ^x."lean:lam"("lean:app"(E, x), ^y."lean:app"(?F[P], x)))),
+               "lean:lam"(P, ^p.p)), b), h))));
+      DisproofOfNothing . T:Expr, n:Digits, W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, U:Expr |
+        typehead(T, W, u), instance(W, g, k, ^d.?q[d], (Former U ^J.(Where (Complete (Done)))))
+        |- disproof(T, n, "lean:lam"(T, ^h."lean:lam"("lean:sort"("lean:zero"), ^P.
+             "lean:app"("lean:app"(?q[(Recursor (Member g k) "lean:zero")], "lean:lam"(W, ^y.P)), h))));
+
+      -- Two terms that are equal part by part are not looked at further.  Where their values do not
+      -- decide, because one is a text or has no code, the terms are opened as they are.
+      -- To separate functions, it suffices to separate their results
+      -- at one input. Propose another constructor than FirstExample.
+      PartedAt . a:Expr, b:Expr, P:Expr, n:Digits, m:Digits, h:Head, k:Place,
+          B:Expr -> Expr, F:Expr |
+        type(b, "lean:pi"((Const (Member h k)), ^x.?B[x])), previous(n, m),
+        parted((Apart "lean:app"(a, (Const (ConstructorOf (Member h k) (Next (First)))))
+                      "lean:app"(b, (Const (ConstructorOf (Member h k) (Next (First))))) P m), F)
+        |- parted((Apart a b P n), "lean:lam"("lean:pi"((Const (Member h k)), ^x.?B[x]),
+             ^f."lean:app"(F, "lean:app"(f, (Const (ConstructorOf (Member h k) (Next (First))))))));
+      Parted . a:Expr, b:Expr, P:Expr, n:Digits, A:Expr, v:Expr, w:Expr, F:Expr |
+        type(b, A), way(a, b, A, (Asked), (Computed v w)), parting((Apart v w P n), F)
+        |- parted((Apart a b P n), F);
+      PartedOther . a:Expr, b:Expr, P:Expr, n:Digits, A:Expr, F:Expr |
+        type(b, A), way(a, b, A, (Asked), (Compared)), parting((Apart a b P n), F) |- parted((Apart a b P n), F);
+      PartingByTest . h:Head, i:Digits, j:Digits, P:Expr, n:Digits, N:Expr, Z:Expr, S:Expr, e:Expr, B:Expr,
+          T:Expr, F:Expr, G:Expr |
+        [Digits] i /= j, equality(h, e, B, T, F), numerals(h, N, Z, S), parting((Apart F T P n), G)
+        |- parting((Apart "lean:lit"((Number h i)) "lean:lit"((Number h j)) P n),
+             "lean:lam"(N, ^x."lean:app"(G, "lean:app"("lean:app"(e, x), "lean:lit"((Number h j))))));
+      PartingByRecursor . v:Expr, w:Expr, P:Expr, n:Digits, a:Expr, b:Expr, Q:Expr, R:Expr, W:Expr, u:Level,
+          g:Head, k:Place, q:Head -> Expr, B:Block, T:Expr, F:Expr |
+        built(v, a, Q), built(w, b, R), typehead(R, W, u), instance(W, g, k, ^d.?q[d], B),
+        type(?q[(Recursor (Member g k) "lean:succ"("lean:zero"))], T),
+        supplied(?q[(Recursor (Member g k) "lean:succ"("lean:zero"))], T, (Apart a b P n), F)
+        |- parting((Apart v w P n), F);
+
+      -- Before its last argument a recursor takes motives, whose types end in a universe, and methods,
+      -- whose types end in the motive at a constructor.
+      SuppliedAll . e:Expr, W:Expr, D:Expr, M:Expr -> Expr, i:Aim |-
+        supplied(e, "lean:pi"(W, ^x."lean:app"("lean:lam"(D, ^y.?M[y]), x)), i, e);
+      SuppliedNext . e:Expr, D:Expr, T:Expr -> Expr, i:Aim, f:Expr, F:Expr |
+        supply(D, i, f), supplied("lean:app"(e, f), ?T[f], i, F) |- supplied(e, "lean:pi"(D, ^x.?T[x]), i, F);
+      SupplyArgument . A:Expr, D:Expr -> Expr, i:Aim, f:Expr -> Expr |
+        fresh x:Expr in { supply(?D[x], i, ?f[x]) }
+        |- supply("lean:pi"(A, ^x.?D[x]), i, "lean:lam"(A, ^x.?f[x]));
+      SupplyMotive . l:Level, i:Aim |- supply("lean:sort"(l), i, "lean:sort"("lean:zero"));
+      SupplyMethod . D:Expr, M:Expr -> Expr, c:Expr, i:Aim, X:Expr |
+        told(c, i, X) |- supply("lean:app"("lean:lam"(D, ^y.?M[y]), c), i, X);
+
+      -- At another constructor than that of b it is P -> P.  At that of b it is P, if a has another one.
+      -- Else a and b have a field in which they differ, and a function for this field is asked.
+      ToldOther . c:Expr, a:Expr, b:Expr, P:Expr, n:Digits, i:Head, j:Head |
+        maker(c, i), maker(b, j), [Head] i /= j |- told(c, (Apart a b P n), "lean:pi"(P, ^p.P));
+      ToldHere . c:Expr, a:Expr, b:Expr, P:Expr, n:Digits, i:Head, j:Head |
+        maker(a, i), maker(b, j), [Head] i /= j |- told(c, (Apart a b P n), P);
+      ToldField . c:Expr, x:Expr, f:Expr, a:Expr, g:Expr, b:Expr, P:Expr, n:Digits, m:Digits, F:Expr |
+        previous(n, m), parted((Apart a b P m), F)
+        |- told("lean:app"(c, x), (Apart "lean:app"(f, a) "lean:app"(g, b) P n), "lean:app"(F, x));
+      ToldBefore . c:Expr, x:Expr, f:Expr, a:Expr, g:Expr, b:Expr, P:Expr, n:Digits, X:Expr |
+        told(c, (Apart f g P n), X) |- told("lean:app"(c, x), (Apart "lean:app"(f, a) "lean:app"(g, b) P n), X);
+      MakerHere . d:Head, i:Place |- maker((Const (ConstructorOf d i)), (ConstructorOf d i));
+      MakerBefore . f:Expr, a:Expr, i:Head | maker(f, i) |- maker("lean:app"(f, a), i);
+    }
+  }
+
+  -- A failed attempt to prove a theorem proves nothing about its truth.
+  -- A type computed for its actual witness can instead expose an incompatible
+  -- observation. In particular a diagonal pair of arguments of a type former
+  -- requires the corresponding arguments of the requested type to agree.
+  Theory Observations() {
+    Disproofs()
+    Judgments {
+      incompatible(Scheme);
+      clashes(Expr, Expr);
+      comparedAt(Expr, Expr, Expr);
+      bareData(Expr);
+      unexpanded(Constructors);
+      contrast(Expr, Expr);
+      unlike(Place, Place);
+      inhibited(Expr);
+      fixed(Expr);
+      proofVariable(Expr);
+      blockedOn(Expr);
+      eliminatedOn(Expr);
+      projectionOf(Expr) -> (Name);
+      arrested(Expr);
+      casesOn(Expr);
+      stopsIn(Block, Place);
+      limitedToProp(Elimination);
+      distinctTypes(Expr, Expr);
+      typeConstant(Expr) -> (Name, Place);
+    }
+    Inferences {
+      AtWitness . T:Expr, t:Expr | clashes(T, t) |- incompatible((Says T (Proved t)));
+      AtDefinition . T:Expr, t:Expr | clashes(T, t) |- incompatible((Says T (Defined t)));
+      AtLevels . S:Level -> Scheme |
+        fresh u:Level with parameter(u) in { incompatible(?S[u]) } |- incompatible((ForLevels ^u.?S[u]));
+      UnderParameter . A:Expr, B:Expr -> Expr, b:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in { clashes(?B[x], ?b[x]) }
+        |- clashes("lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?b[x]));
+      -- In an earlier edition, a proof receiver only projects proofs.
+      -- Use its type at this occurrence, after substitution.
+      ProofReceiver . x:Expr, A:Expr, T:Expr, c:Name, k:Place, i:Place,
+          u:Level, l:Level, E:Elimination, r:Recursion, B:Block |
+        says((Declared c), (Inductive l (Inferred E) r B)), declared(x, A),
+        sorted(A, "lean:zero"), sorted(T, u), within("lean:succ"("lean:zero"), u)
+        |- clashes(T, (Field c k i x));
+      DiagonalArguments . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level, c:Name, k:Place |
+        typeConstant(F, c, k),
+        type(t, "lean:app"("lean:app"(F, a), a)),
+        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))),
+        comparedAt(A, x, y)
+        |- clashes("lean:app"("lean:app"(F, x), y), t);
+
+      -- For an ordinary data type, a constructor and a neutral term
+      -- have different heads. This test never distinguishes two proofs.
+      -- For closed data both computed values give typed observations.
+      -- A disagreement may occur before the last field of a constructor.
+      AtComputed . A:Expr, x:Expr, y:Expr, v:Expr, w:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, bareData(A), closed(x), closed(y),
+        evaluated(x, B, v), agree(B, A), evaluated(y, C, w), agree(C, A), contrast(v, w)
+        |- comparedAt(A, x, y);
+      AtRigid . A:Expr, x:Expr, y:Expr, v:Expr, w:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, bareData(A),
+        head(x, v, B), agree(B, A), head(y, w, C), agree(C, A), contrast(v, w)
+        |- comparedAt(A, x, y);
+      AtDataFamily . W:Expr, u:Level, g:Head, k:Place, q:Head -> Expr, I:Block, G:Constructors, J:Constructors |
+        sorted(W, u), within("lean:succ"("lean:zero"), u), instance(W, g, k, ^d.?q[d], I),
+        inside(g, (First), ^d.?q[d], I, G), after(k, G, J), unexpanded(J)
+        |- bareData(W);
+      TwoOrMore . C:Expr, D:Expr, J:Constructors |- unexpanded((Constructor C (Constructor D J)));
+      OneWithoutEta . J:Constructors |- unexpanded((Structure (WithoutEta) J));
+      FirstAndLater . j:Place |- unlike((First), (Next j));
+      LaterAndFirst . i:Place |- unlike((Next i), (First));
+      UnlikeLater . i:Place, j:Place | unlike(i, j) |- unlike((Next i), (Next j));
+      OtherTags . x:Expr, y:Expr, d:Head, i:Place, j:Place |
+        maker(x, (ConstructorOf d i)), maker(y, (ConstructorOf d j)), unlike(i, j)
+        |- contrast(x, y);
+      InertLeft . x:Expr, y:Expr | inhibited(x), fixed(y) |- contrast(x, y);
+      InertRight . x:Expr, y:Expr | inhibited(y), fixed(x) |- contrast(x, y);
+      FixedConstructor . x:Expr, d:Head | maker(x, d) |- fixed(x);
+      FixedVariable . x:Expr, T:Expr | declared(x, T) |- fixed(x);
+      ClosedOpaque . h:Head, T:Expr, t:Expr |
+        says(h, (Says T (Hidden t))) |- inhibited((Const h));
+
+      -- The data field is observable even when eta is unavailable.
+      -- We must compare it at its own type. In particular a String
+      -- constructor can expose a ByteArray that has no eta.
+      Projected . A:Expr, x:Expr, y:Expr, c:Name, k:Place, b:Expr, D:Expr, C:Expr -> Expr |
+        [Expr] x /= y, structure(A, c, k, (WithEta), b, "lean:pi"(D, ^x.?C[x])),
+        comparedAt(D, (Field c k (First) x), (Field c k (First) y))
+        |- comparedAt(A, x, y);
+      -- A recursor on a variable of an ordinary data family cannot
+      -- select a branch. Further applications and projections of that
+      -- elimination stay neutral, including projections returning functions.
+      WaitingVariable . x:Expr, T:Expr | declared(x, T) |- arrested(x);
+      WaitingEliminator . f:Expr, x:Expr, F:Expr, a:Expr, K:Expr, P:Expr -> Expr |
+        turn(f, "lean:app"(F, a), "lean:pi"(K, ^t."lean:app"(?P[t], t))),
+        bareData(K), blockedOn(x)
+        |- eliminatedOn("lean:app"(f, x));
+      MoreEliminator . f:Expr, x:Expr | eliminatedOn(f) |- eliminatedOn("lean:app"(f, x));
+      WaitingMajor . e:Expr | eliminatedOn(e) |- arrested(e);
+      WaitingArgument . f:Expr, x:Expr | arrested(f) |- arrested("lean:app"(f, x));
+      WaitingProjection . c:Name, k:Place, i:Place, e:Expr |
+        blockedOn(e) |- arrested((Field c k i e));
+      BlockedOn . e:Expr, v:Expr, T:Expr | head(e, v, T), arrested(v) |- blockedOn(e);
+      LeftProjection . c:Name, k:Place, i:Place, e:Expr |
+        blockedOn(e) |- projectionOf((Field c k i e), c);
+      MoreProjection . e:Expr, a:Expr, c:Name |
+        projectionOf(e, c) |- projectionOf("lean:app"(e, a), c);
+      DifferentProjections . x:Expr, y:Expr, c:Name, d:Name |
+        projectionOf(x, c), projectionOf(y, d), [Name] c /= d |- contrast(x, y);
+      EliminationAndProjection . x:Expr, y:Expr, c:Name |
+        eliminatedOn(x), projectionOf(y, c) |- contrast(x, y);
+      ProjectionAndElimination . x:Expr, y:Expr, c:Name |
+        projectionOf(x, c), eliminatedOn(y) |- contrast(x, y);
+      LiteralHead . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr,
+          o:Expr, g:Head, i:Place, q:Head -> Expr, B:Block, l:Level, r:Recursion, I:Block |
+        says(k, (Texts (FromFeatures) h K f e c ^l.?P[l] o)), instance(K, g, i, ^d.?q[d], B),
+        says(g, (Inductive l (Large) r I))
+        |- inhibited("lean:lit"((Written k s)));
+
+      -- An eliminator whose literal major has no permitted eta
+      -- expansion remains neutral. Its projections remain neutral too.
+      InertProjection . c:Name, k:Place, i:Place, v:Expr |
+        inhibited(v) |- inhibited((Field c k i v));
+      LiteralMajor . f:Expr, v:Expr, k:Head, s:Sequence, K:Expr, c:Name, i:Place, b:Expr, C:Expr,
+          g:Head, j:Place, q:Head -> Expr, B:Block, l:Level, r:Recursion, I:Block,
+          F:Expr, a:Expr, P:Expr -> Expr |
+        turn(f, "lean:app"(F, a), "lean:pi"(K, ^t."lean:app"(?P[t], t))),
+        head(v, "lean:lit"((Written k s)), K),
+        instance(K, g, j, ^d.?q[d], B), says(g, (Inductive l (Large) r I)),
+        structure(K, c, i, (WithoutEta), b, C)
+        |- inhibited("lean:app"(f, v));
+
+      -- The K computation needs a constructor at this very index.
+      -- A distinct argument in a data constructor can itself be a type.
+      LocalMajor . x:Expr, T:Expr | declared(x, T) |- proofVariable(x);
+      OpaqueMajor . h:Head, T:Expr, t:Expr |
+        says(h, (Says T (Proved t))) |- proofVariable((Const h));
+      UnavailableK . g:Head, A:Expr, x:Expr, F:Expr, a:Expr, y:Expr, h:Expr, m:Level,
+          u:Level, E:Elimination, r:Recursion |
+        proofVariable(h),
+        says(g, "Inductive"("lean:zero", (WithK E), r,
+          "Parameter"("lean:sort"(u), ^U.(Parameter U ^t.
+            (Former "lean:pi"(U, ^b."lean:sort"("lean:zero")) ^J.
+              (Where (Constructor "lean:app"(J, t) (Complete (Done))))))))),
+        comparedAt(A, x, y)
+        |- inhibited("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(
+             (Const (Recursor (Member g (First)) m)), A), x), F), a), y), h));
+      SmallerFirst . h:Head, i:Digits, j:Digits | smaller(i, j)
+        |- contrast("lean:lit"((Number h i)), "lean:lit"((Number h j)));
+      SmallerSecond . h:Head, i:Digits, j:Digits | smaller(i, j)
+        |- contrast("lean:lit"((Number h j)), "lean:lit"((Number h i)));
+      PriorArgument . f:Expr, g:Expr, x:Expr, y:Expr, d:Head |
+        maker(f, d), maker(g, d), contrast(f, g)
+        |- contrast("lean:app"(f, x), "lean:app"(g, y));
+      LastField . f:Expr, x:Expr, y:Expr, A:Expr, B:Expr -> Expr, d:Head |
+        maker(f, d), type(f, "lean:pi"(A, ^x.?B[x])), comparedAt(A, x, y)
+        |- contrast("lean:app"(f, x), "lean:app"(f, y));
+      AtTypes . x:Expr, y:Expr, u:Level | distinctTypes(x, y) |- comparedAt("lean:sort"(u), x, y);
+      TypeName . g:Head, k:Place, c:Name | named(g, c) |- typeConstant((Const (Member g k)), c, k);
+      TypeApplied . f:Expr, a:Expr, c:Name, k:Place | typeConstant(f, c, k) |- typeConstant("lean:app"(f, a), c, k);
+      DifferentNames . A:Expr, B:Expr, c:Name, d:Name, k:Place, j:Place |
+        typeConstant(A, c, k), typeConstant(B, d, j), [Name] c /= d |- distinctTypes(A, B);
+      DifferentMembers . A:Expr, B:Expr, c:Name, k:Place, j:Place |
+        typeConstant(A, c, k), typeConstant(B, c, j), unlike(k, j) |- distinctTypes(A, B);
+      DifferentResults . A:Expr, B:Expr -> Expr, C:Expr -> Expr |
+        fresh x:Expr with declared(x, A) in { distinctTypes(?B[x], ?C[x]) }
+        |- distinctTypes("lean:pi"(A, ^x.?B[x]), "lean:pi"(A, ^x.?C[x]));
+
+      -- In editions with explicit permissions an auxiliary recursor
+      -- inherits the permission of the restored major family.
+      LimitedSmall . |- limitedToProp((Small));
+      LimitedUnbounded . |- limitedToProp((Unbounded));
+      LimitedK . E:Elimination | limitedToProp(E) |- limitedToProp((WithK E));
+      SmallRecursor . h:Head, k:Place, u:Level, l:Level, E:Elimination, r:Recursion, I:Block |
+        says(h, (Inductive l E r I)), limitedToProp(E) |- casesOn((Const (Recursor (Member h k) u)));
+      NestedRecursor . h:Head, k:Place, u:Level, l:Level, E:Elimination, r:Recursion, I:Block |
+        says(h, (Inductive l E r I)), stopsIn(I, k) |- casesOn((Const (Recursor (Member h k) u)));
+      MoreArguments . f:Expr, x:Expr | casesOn(f) |- casesOn("lean:app"(f, x));
+      CannotReduce . f:Expr, x:Expr | casesOn(f) |- inhibited("lean:app"(f, x));
+      StopParameter . A:Expr, B:Expr -> Block, k:Place |
+        fresh x:Expr in { stopsIn(?B[x], k) } |- stopsIn((Parameter A ^x.?B[x]), k);
+      StopFormer . A:Expr, B:Expr -> Block, k:Place |
+        fresh x:Expr in { stopsIn(?B[x], k) } |- stopsIn((Former A ^x.?B[x]), (Next k));
+      StopNested . F:Expr, A:Expr, B:Expr -> Block, k:Place |
+        stopsIn(?B[F], k) |- stopsIn((Nested F A ^x.?B[x]), (Next k));
+      StopHere . F:Expr, A:Expr, B:Expr -> Block, g:Head, k:Place, q:Head -> Expr,
+          D:Block, l:Level, E:Elimination, r:Recursion, I:Block |
+        instance(F, g, k, ^d.?q[d], D), says(g, (Inductive l E r I)), limitedToProp(E)
+        |- stopsIn((Nested F A ^x.?B[x]), (First));
+    }
+  }
+
   -- What the results mean.  A premise of the files before that asks for one of these judgments
   -- is answered by the first computation below whose results are not known yet.
   Theory Kernel() {
-    Shapes()
+    Observations()
     Inferences {
       eq ::= _ ≡ _ : _;
       lookup ::= _ ∈ _;

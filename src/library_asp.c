@@ -1,11 +1,13 @@
 #include "library_asp.h"
+#include "term_equality.h"
+#include "library_csp.h"
 #include "library.h"
 #include "space_alias.h"
 #include "symbol.h"
 #include "native_handle.h"
 #include "../native/asp/asp_cdnl_v1.h"
+#include "../native/support/support_v1.h"
 #include "../native/asp/asp_clingo_v1.h"
-#include "../native/asp/asp_hall_v1.h"
 #include "../native/asp/sat_ipasir_v1.h"
 #include "../native/smt/lra_simplex_v1.h"
 #include "parser.h"
@@ -14,65 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The program's atoms, numbered in order of first appearance, found by an
- * open-addressed index of their hashes (slot: number + 1, 0 free). */
-typedef struct {
-    Atom **items;
-    uint32_t len;
-    uint32_t cap;
-    uint32_t *slots;
-    uint32_t slot_cap;
-} AspAtomTable;
-
-static void asp_atom_table_free(AspAtomTable *t) {
-    free(t->items);
-    free(t->slots);
-    t->items = NULL;
-    t->slots = NULL;
-}
-
-static bool asp_atom_slots_grow(AspAtomTable *t) {
-    uint32_t cap = t->slot_cap ? t->slot_cap * 2u : 64u;
-    uint32_t *slots = calloc(cap, sizeof(*slots));
-    if (!slots)
-        return false;
-    for (uint32_t i = 0u; i < t->len; i++) {
-        uint32_t at = atom_hash(t->items[i]) & (cap - 1u);
-        while (slots[at])
-            at = (at + 1u) & (cap - 1u);
-        slots[at] = i + 1u;
-    }
-    free(t->slots);
-    t->slots = slots;
-    t->slot_cap = cap;
-    return true;
-}
-
-static int32_t asp_intern(AspAtomTable *t, Atom *a) {
-    if ((t->len + 1u) * 2u > t->slot_cap && !asp_atom_slots_grow(t))
-        return -1;
-    uint32_t at = atom_hash(a) & (t->slot_cap - 1u);
-    for (; t->slots[at]; at = (at + 1u) & (t->slot_cap - 1u))
-        if (atom_eq(t->items[t->slots[at] - 1u], a))
-            return (int32_t)(t->slots[at] - 1u);
-    if (t->len == t->cap) {
-        uint32_t cap = t->cap ? t->cap * 2u : 16u;
-        Atom **items = realloc(t->items, sizeof(*items) * cap);
-        if (!items)
-            return -1;
-        t->items = items;
-        t->cap = cap;
-    }
-    t->items[t->len] = a;
-    t->slots[at] = t->len + 1u;
-    return (int32_t)t->len++;
-}
-
 typedef struct {
     AspRule *rules;
     uint32_t nrules;
     int32_t *store;
-    AspAtomTable atoms;
+    CettaAtomOrdinals atoms;
     /* weight statements the solver propagates itself (asp_cdnl_v1.h): their
      * definitions, over dstore's atoms and wstore's weights */
     AspWeightDef *defs;
@@ -93,7 +41,7 @@ static void asp_program_free(AspProgram *p) {
     free(p->defs);
     free(p->dstore);
     free(p->wstore);
-    asp_atom_table_free(&p->atoms);
+    cetta_atom_ordinals_free(&p->atoms);
 }
 
 /* One normal rule: Head :- Positive, not Negative, not Extra (Extra may be
@@ -101,17 +49,17 @@ static void asp_program_free(AspProgram *p) {
 static bool asp_add_rule(AspProgram *p, size_t *at, Atom *head, Atom *pos,
                          Atom *neg, Atom *extra) {
     AspRule *out = &p->rules[p->nrules++];
-    out->head = asp_intern(&p->atoms, head);
+    out->head = cetta_atom_intern(&p->atoms, head);
     out->pos = p->store + *at;
     out->pos_len = (uint32_t)pos->expr.len;
     for (uint32_t i = 0u; i < pos->expr.len; i++)
-        p->store[(*at)++] = asp_intern(&p->atoms, pos->expr.elems[i]);
+        p->store[(*at)++] = cetta_atom_intern(&p->atoms, pos->expr.elems[i]);
     out->neg = p->store + *at;
     out->neg_len = (uint32_t)neg->expr.len + (extra ? 1u : 0u);
     for (uint32_t i = 0u; i < neg->expr.len; i++)
-        p->store[(*at)++] = asp_intern(&p->atoms, neg->expr.elems[i]);
+        p->store[(*at)++] = cetta_atom_intern(&p->atoms, neg->expr.elems[i]);
     if (extra)
-        p->store[(*at)++] = asp_intern(&p->atoms, extra);
+        p->store[(*at)++] = cetta_atom_intern(&p->atoms, extra);
     return out->head >= 0;
 }
 
@@ -120,15 +68,15 @@ static bool asp_add_rule_atoms(AspProgram *p, size_t *at, Atom *head,
                                Atom *const *pos, uint32_t npos,
                                Atom *const *neg, uint32_t nneg) {
     AspRule *out = &p->rules[p->nrules++];
-    out->head = asp_intern(&p->atoms, head);
+    out->head = cetta_atom_intern(&p->atoms, head);
     out->pos = p->store + *at;
     out->pos_len = npos;
     for (uint32_t i = 0u; i < npos; i++)
-        p->store[(*at)++] = asp_intern(&p->atoms, pos[i]);
+        p->store[(*at)++] = cetta_atom_intern(&p->atoms, pos[i]);
     out->neg = p->store + *at;
     out->neg_len = nneg;
     for (uint32_t i = 0u; i < nneg; i++)
-        p->store[(*at)++] = asp_intern(&p->atoms, neg[i]);
+        p->store[(*at)++] = cetta_atom_intern(&p->atoms, neg[i]);
     return out->head >= 0;
 }
 
@@ -288,7 +236,7 @@ static bool asp_weight_native(Arena *a, AspProgram *p, size_t *at,
     if (!wa)
         return false;
     AspWeightDef *def = &p->defs[p->ndefs++];
-    def->atom = asp_intern(&p->atoms, wa);
+    def->atom = cetta_atom_intern(&p->atoms, wa);
     def->bound = w->bound;
     int32_t *pos = p->dstore + *dat;
     uint64_t *pos_w = p->wstore + *dat;
@@ -298,7 +246,7 @@ static bool asp_weight_native(Arena *a, AspProgram *p, size_t *at,
         uint64_t weight = (uint64_t)t->expr.elems[1]->ground.ival;
         if (!weight)
             continue;
-        pos[np] = asp_intern(&p->atoms, t->expr.elems[0]);
+        pos[np] = cetta_atom_intern(&p->atoms, t->expr.elems[0]);
         pos_w[np++] = weight;
     }
     int32_t *neg = pos + np;
@@ -309,7 +257,7 @@ static bool asp_weight_native(Arena *a, AspProgram *p, size_t *at,
         uint64_t weight = (uint64_t)t->expr.elems[1]->ground.ival;
         if (!weight)
             continue;
-        neg[nn] = asp_intern(&p->atoms, t->expr.elems[0]);
+        neg[nn] = cetta_atom_intern(&p->atoms, t->expr.elems[0]);
         neg_w[nn++] = weight;
     }
     *dat += np + nn;
@@ -797,6 +745,216 @@ static bool asp_auxiliary(Atom *a) {
          (a->expr.len == 4u && atom_is_symbol(a->expr.elems[0], "asp:count")));
 }
 
+/* One support graph, over the same numbered rules as the solver. A
+ * negated input of a threshold has one private source guarded by the
+ * input. All other wires of a threshold are positive. */
+static SupportTruth *asp_bounds(const AspProgram *p) {
+    uint64_t ng = 0, width = 0;
+    for (uint32_t i = 0; i < p->nrules; ++i)
+        ng += p->rules[i].neg_len;
+    for (uint32_t i = 0; i < p->ndefs; ++i) {
+        const AspWeightDef *d = &p->defs[i];
+        uint64_t n = (uint64_t)d->pos_len + d->neg_len;
+        if (width < n)
+            width = n;
+        ng += d->neg_len;
+    }
+    if (ng > UINT32_MAX || width > UINT32_MAX)
+        return NULL;
+    SupportGraph *g = support_new(p->atoms.len);
+    SupportGuard *guards = ng ? calloc(ng, sizeof(*guards)) : NULL;
+    SupportTerm *terms = width ? calloc(width, sizeof(*terms)) : NULL;
+    SupportTruth *truth = NULL;
+    if (!g || (width && !terms) || (ng && !guards))
+        goto done;
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < p->nrules; ++i) {
+        const AspRule *r = &p->rules[i];
+        uint32_t j = support_add(g, (uint32_t)r->head, (const uint32_t *)r->pos, r->pos_len);
+        if (j == UINT32_MAX)
+            goto done;
+        for (uint32_t k = 0; k < r->neg_len; ++k)
+            guards[at++] = (SupportGuard){j, (uint32_t)r->neg[k]};
+    }
+    for (uint32_t i = 0; i < p->ndefs; ++i) {
+        const AspWeightDef *d = &p->defs[i];
+        uint32_t n = 0;
+        for (uint32_t k = 0; k < d->pos_len; ++k)
+            terms[n++] = (SupportTerm){(uint32_t)d->pos[k], d->pos_w[k]};
+        for (uint32_t k = 0; k < d->neg_len; ++k) {
+            uint32_t a = support_atoms(g);
+            if (a == UINT32_MAX || !support_grow(g, a + 1))
+                goto done;
+            uint32_t j = support_add(g, a, NULL, 0);
+            if (j == UINT32_MAX)
+                goto done;
+            guards[at++] = (SupportGuard){j, (uint32_t)d->neg[k]};
+            terms[n++] = (SupportTerm){a, d->neg_w[k]};
+        }
+        if (!support_threshold(g, (uint32_t)d->atom, terms, n, d->bound))
+            goto done;
+    }
+    truth = calloc((size_t)support_atoms(g) + 1, sizeof(*truth));
+    if (truth && !support_well_founded(g, guards, at, truth)) {
+        free(truth);
+        truth = NULL;
+    }
+done:
+    support_free(g);
+    free(guards);
+    free(terms);
+    return truth;
+}
+
+/* Return the residual in the input vocabulary. Certain positive and
+ * impossible negative literals disappear. A false body removes the
+ * statement. A settled objective term changes every cost by the same
+ * constant and cannot distinguish two models. */
+static SupportTruth asp_truth(const AspProgram *p, const SupportTruth *truth, Atom *a) {
+    int32_t i = cetta_atom_find(&p->atoms, a);
+    return i < 0 ? SUPPORT_FALSE : truth[i];
+}
+
+static bool asp_residual(Arena *a, const AspProgram *p, const SupportTruth *truth,
+                         Atom *statement, Atom **out) {
+    *out = NULL;
+    Atom **v = statement->expr.elems;
+    AspWeight weight;
+    bool weighted = asp_weight_parse(statement, &weight);
+    bool objective = asp_is_minimize(statement);
+    bool constraint = weighted ? weight.constraint : atom_is_symbol(v[0], "constraint");
+    bool disjunction = asp_is_disjunction(statement);
+    Atom *head = NULL;
+    if (disjunction || weight.choices) {
+        Atom *choices = v[1];
+        Atom **open = arena_alloc(a, sizeof(*open) * (choices->expr.len + 1));
+        if (!open)
+            return false;
+        size_t n = 0;
+        for (CettaExprIndex i = 0; i < choices->expr.len; ++i) {
+            Atom *atom = choices->expr.elems[i];
+            SupportTruth value = asp_truth(p, truth, atom);
+            if (disjunction && value == SUPPORT_TRUE)
+                return true;
+            if (value == SUPPORT_UNDECIDED)
+                open[n++] = atom;
+        }
+        if (!n && weight.choices)
+            return true;
+        if (!n)
+            constraint = true;
+        else if (!(head = atom_expr(a, open, n)))
+            return false;
+    } else if (!objective && !constraint) {
+        head = v[1];
+        if (asp_truth(p, truth, head) != SUPPORT_UNDECIDED)
+            return true;
+    }
+
+    uint64_t bound = weight.bound, available = 0;
+    Atom *parts[5];
+    size_t n = 0;
+    parts[n++] = disjunction && constraint ? atom_symbol(a, "constraint") : v[0];
+    if (head)
+        parts[n++] = head;
+    if (objective)
+        parts[n++] = v[1];
+    if (weighted)
+        ++n;
+    for (unsigned side = 0; side < 2; ++side) {
+        Atom *body = v[statement->expr.len - 2 + side];
+        Atom **open = arena_alloc(a, sizeof(*open) * (body->expr.len + 1));
+        if (!open)
+            return false;
+        size_t k = 0;
+        for (CettaExprIndex i = 0; i < body->expr.len; ++i) {
+            Atom *t = body->expr.elems[i];
+            Atom *atom = weighted || objective ? t->expr.elems[0] : t;
+            SupportTruth value = asp_truth(p, truth, atom);
+            uint64_t w = weighted ? (uint64_t)t->expr.elems[1]->ground.ival : 1;
+            if (value == SUPPORT_UNDECIDED) {
+                if (w)
+                    open[k++] = t;
+                if (available < bound)
+                    available += w < bound - available ? w : bound - available;
+            } else if (value == (side ? SUPPORT_FALSE : SUPPORT_TRUE)) {
+                if (weighted)
+                    bound -= w < bound ? w : bound;
+            } else if (!weighted && !objective) {
+                return true;
+            }
+        }
+        parts[n++] = atom_expr(a, open, k);
+    }
+    if (weighted) {
+        if (bound > available)
+            return true;
+        parts[n - 3] = atom_int(a, (int64_t)bound);
+    }
+    for (size_t i = 0; i < n; ++i)
+        if (!parts[i])
+            return false;
+    if (objective && !parts[n - 2]->expr.len && !parts[n - 1]->expr.len)
+        return true;
+    *out = atom_expr(a, parts, n);
+    return *out != NULL;
+}
+
+static Atom *asp_well_founded(Arena *a, AspProgram *p, Atom *input, const char **error) {
+    /* Objectives and zero weights can name otherwise unsupported atoms. */
+    for (CettaExprIndex i = 0; i < input->expr.len; ++i) {
+        Atom *s = input->expr.elems[i];
+        AspWeight w;
+        if (!asp_weight_parse(s, &w) && !asp_is_minimize(s))
+            continue;
+        if (atom_has_vars(s)) {
+            *error = "a program must be ground";
+            return NULL;
+        }
+        for (CettaExprIndex k = s->expr.len - 2; k < s->expr.len; ++k) {
+            Atom *ts = s->expr.elems[k];
+            for (CettaExprIndex j = 0; j < ts->expr.len; ++j)
+                if (cetta_atom_intern(&p->atoms, ts->expr.elems[j]->expr.elems[0]) < 0)
+                    return NULL;
+        }
+    }
+    SupportTruth *truth = asp_bounds(p);
+    if (!truth)
+        return NULL;
+    Atom **settled = arena_alloc(a, sizeof(*settled) * ((size_t)p->atoms.len + 1));
+    Atom **rules = arena_alloc(a, sizeof(*rules) * (input->expr.len + 1));
+    Atom *result = NULL;
+    if (!settled || !rules)
+        goto done;
+    size_t count = 0;
+    for (CettaExprIndex i = 0; i < input->expr.len; ++i) {
+        Atom *r = NULL;
+        if (!asp_residual(a, p, truth, input->expr.elems[i], &r))
+            goto done;
+        if (r)
+            rules[count++] = r;
+    }
+    Atom *parts[4] = {atom_symbol(a, "well-founded")};
+    const SupportTruth values[] = {SUPPORT_TRUE, SUPPORT_FALSE, SUPPORT_UNDECIDED};
+    const char *names[] = {"true", "false", "undecided"};
+    for (unsigned side = 0; side < 3; ++side) {
+        size_t n = 0;
+        if (side < 2)
+            for (uint32_t i = 0; i < p->atoms.len; ++i)
+                if (truth[i] == values[side] && !asp_auxiliary(p->atoms.items[i]))
+                    settled[n++] = p->atoms.items[i];
+        Atom *label = atom_symbol(a, names[side]);
+        Atom *list = side < 2 ? atom_expr(a, settled, n) : atom_expr(a, rules, count);
+        if (!label || !list || !(parts[side + 1] = atom_expr2(a, label, list)))
+            goto done;
+    }
+    if (parts[0])
+        result = atom_expr(a, parts, 4);
+done:
+    free(truth);
+    return result;
+}
+
 static Atom *asp_int_list(Arena *a, const int32_t *xs, uint32_t n) {
     Atom **items = arena_alloc(a, sizeof(*items) * (n ? n : 1u));
     if (!items)
@@ -890,7 +1048,7 @@ static Atom *asp_certificate(Arena *a, const AspAnswer *answer) {
 }
 
 /* the original atoms with the given numbers, the translation's own left out */
-static Atom *asp_atom_list(Arena *a, const AspAtomTable *t, const int32_t *ids, uint32_t n) {
+static Atom *asp_atom_list(Arena *a, const CettaAtomOrdinals *t, const int32_t *ids, uint32_t n) {
     Atom **items = arena_alloc(a, sizeof(*items) * (n ? n : 1u));
     if (!items)
         return NULL;
@@ -904,7 +1062,7 @@ static Atom *asp_atom_list(Arena *a, const AspAtomTable *t, const int32_t *ids, 
 /* The solver's steps, collected as MeTTa data. */
 typedef struct {
     Arena *arena;
-    const AspAtomTable *atoms;
+    const CettaAtomOrdinals *atoms;
     Atom **numbering;
     size_t numbering_len, numbering_cap;
     Atom **events;
@@ -1187,7 +1345,6 @@ static Atom *asp_state_value(Arena *a, AspSessionHandle *h, const char **error) 
     return state ? atom_deep_copy(a, state) : NULL;
 }
 
-static int32_t asp_atom_find(const AspAtomTable *t, Atom *a);
 
 /* (asp:next S): the search to its next answer.  (model (A ...)) keeps the
  * session open, constraints may then be added and the search goes on; a
@@ -1246,14 +1403,14 @@ static Atom *asp_constrain_value(Arena *a, AspSessionHandle *h, Atom *list,
         uint32_t np = 0u, nn = 0u;
         bool never = false;
         for (CettaExprIndex k = 0u; k < ps->expr.len && !never; k++) {
-            int32_t id = asp_atom_find(&h->program.atoms, ps->expr.elems[k]);
+            int32_t id = cetta_atom_find(&h->program.atoms, ps->expr.elems[k]);
             if (id < 0)
                 never = true;
             else
                 ids[np++] = id;
         }
         for (CettaExprIndex k = 0u; k < ns->expr.len && !never; k++) {
-            int32_t id = asp_atom_find(&h->program.atoms, ns->expr.elems[k]);
+            int32_t id = cetta_atom_find(&h->program.atoms, ns->expr.elems[k]);
             if (id >= 0)
                 ids[np + nn++] = id;
         }
@@ -1395,7 +1552,7 @@ static Atom *asp_decide_value(Arena *a, AspSessionHandle *h, Atom *atom, Atom *v
         *error = "expected an atom and True or False";
         return NULL;
     }
-    int32_t id = asp_atom_find(&h->program.atoms, atom);
+    int32_t id = cetta_atom_find(&h->program.atoms, atom);
     int r = id >= 0 ? asp_session_decide(h->session, id, truth) : -1;
     if (r < 0) {
         *error = "not an atom of the program";
@@ -1536,16 +1693,6 @@ typedef struct {
     uint64_t total;
 } AspLevel;
 
-static int32_t asp_atom_find(const AspAtomTable *t, Atom *a) {
-    if (!t->slot_cap)
-        return -1;
-    uint32_t at = atom_hash(a) & (t->slot_cap - 1u);
-    for (; t->slots[at]; at = (at + 1u) & (t->slot_cap - 1u))
-        if (atom_eq(t->items[t->slots[at] - 1u], a))
-            return (int32_t)(t->slots[at] - 1u);
-    return -1;
-}
-
 static bool asp_level_term(AspLevel *l, Atom *atom, bool positive, int64_t w) {
     if (w == 0)
         return true;
@@ -1573,7 +1720,7 @@ static uint64_t asp_level_cost(const AspLevel *l, const AspProgram *p,
                                const uint8_t *in_model) {
     uint64_t cost = 0u;
     for (uint32_t i = 0u; i < l->n; i++) {
-        int32_t id = asp_atom_find(&p->atoms, l->terms[i].atom);
+        int32_t id = cetta_atom_find(&p->atoms, l->terms[i].atom);
         bool holds = id >= 0 && in_model[id];
         if (holds == l->terms[i].positive)
             cost += l->terms[i].w;
@@ -2202,7 +2349,7 @@ static Atom *asp_ground_value(Arena *a, Atom *text, const char **error) {
 /* clingo's models as they arrive: all of them, or the first `limit`. */
 typedef struct {
     Arena *arena;
-    const AspAtomTable *atoms;
+    const CettaAtomOrdinals *atoms;
     size_t limit;
     Atom **models;
     size_t len, cap;
@@ -2285,7 +2432,7 @@ static Atom *asp_clingo_models_value(Arena *a, Atom *value, bool solve,
         *error = "a program is an expression of rules";
         return NULL;
     }
-    AspAtomTable atoms = {0};
+    CettaAtomOrdinals atoms = {0};
     size_t n = value->expr.len;
     AspClingoRule *rules = calloc(n ? n : 1u, sizeof(*rules));
     size_t total = 0u;
@@ -2328,21 +2475,21 @@ static Atom *asp_clingo_models_value(Arena *a, Atom *value, bool solve,
         AspClingoRule *out = &rules[r];
         out->choice = choice;
         if (!constraint) {
-            int32_t h = asp_intern(&atoms, st->expr.elems[1]);
+            int32_t h = cetta_atom_intern(&atoms, st->expr.elems[1]);
             if (h < 0) { *error = "out of memory"; goto done; }
             out->head = (uint32_t)h + 1u;
         }
         out->pos = store + at;
         out->pos_len = pos->expr.len;
         for (size_t i = 0u; i < pos->expr.len; i++) {
-            int32_t id = asp_intern(&atoms, pos->expr.elems[i]);
+            int32_t id = cetta_atom_intern(&atoms, pos->expr.elems[i]);
             if (id < 0) { *error = "out of memory"; goto done; }
             store[at++] = (uint32_t)id + 1u;
         }
         out->neg = store + at;
         out->neg_len = neg->expr.len;
         for (size_t i = 0u; i < neg->expr.len; i++) {
-            int32_t id = asp_intern(&atoms, neg->expr.elems[i]);
+            int32_t id = cetta_atom_intern(&atoms, neg->expr.elems[i]);
             if (id < 0) { *error = "out of memory"; goto done; }
             store[at++] = (uint32_t)id + 1u;
         }
@@ -2361,154 +2508,8 @@ static Atom *asp_clingo_models_value(Arena *a, Atom *value, bool solve,
 done:
     free(rules);
     free(store);
-    asp_atom_table_free(&atoms);
+    cetta_atom_ordinals_free(&atoms);
     return result;
-}
-
-/* ---- distinct values: Hall's condition (native/asp/asp_hall_v1.h) --------
- * (asp:distinct ((KEY V ...) ...)) gives every key one of its open values,
- * no value twice, or names keys that between them have fewer open values
- * than keys.  The solver keeps its at-least-one constraints apart from its
- * at-most-one cliques with the same matching. */
-
-/* The groups' values, numbered in order of first appearance, found by an
- * open-addressed index of their hashes (slot: number + 1, 0 free). */
-typedef struct {
-    Atom **items;
-    uint32_t len, cap;
-    uint32_t *slots;
-    uint32_t slot_cap;
-} AspValues;
-
-static void asp_values_free(AspValues *t) {
-    free(t->items);
-    free(t->slots);
-}
-
-static bool asp_values_grow(AspValues *t) {
-    uint32_t cap = t->slot_cap ? t->slot_cap * 2u : 64u;
-    uint32_t *slots = calloc(cap, sizeof(*slots));
-    if (!slots)
-        return false;
-    for (uint32_t i = 0u; i < t->len; i++) {
-        uint32_t at = atom_hash(t->items[i]) & (cap - 1u);
-        while (slots[at])
-            at = (at + 1u) & (cap - 1u);
-        slots[at] = i + 1u;
-    }
-    free(t->slots);
-    t->slots = slots;
-    t->slot_cap = cap;
-    return true;
-}
-
-static int64_t asp_value_id(AspValues *t, Atom *a) {
-    if ((t->len + 1u) * 2u > t->slot_cap && !asp_values_grow(t))
-        return -1;
-    uint32_t at = atom_hash(a) & (t->slot_cap - 1u);
-    for (; t->slots[at]; at = (at + 1u) & (t->slot_cap - 1u))
-        if (atom_eq(t->items[t->slots[at] - 1u], a))
-            return (int64_t)(t->slots[at] - 1u);
-    if (t->len == t->cap) {
-        uint32_t cap = t->cap ? t->cap * 2u : 16u;
-        Atom **items = realloc(t->items, sizeof(*items) * cap);
-        if (!items)
-            return -1;
-        t->items = items;
-        t->cap = cap;
-    }
-    t->items[t->len] = a;
-    t->slots[at] = t->len + 1u;
-    return (int64_t)t->len++;
-}
-
-/* Groups are (KEY V ...) with ground keys and values; anything else is not
- * this library's to answer. */
-static bool asp_groups_shape(Atom *groups, uint32_t *nitems) {
-    if (!groups || groups->kind != ATOM_EXPR)
-        return false;
-    uint64_t n = 0u;
-    for (CettaExprIndex g = 0u; g < groups->expr.len; g++) {
-        Atom *group = groups->expr.elems[g];
-        if (group->kind != ATOM_EXPR || group->expr.len < 1u ||
-            atom_has_vars(group))
-            return false;
-        n += group->expr.len - 1u;
-    }
-    if (n >= UINT32_MAX || groups->expr.len >= UINT32_MAX)
-        return false;
-    *nitems = (uint32_t)n;
-    return true;
-}
-
-static Atom *asp_distinct_value(Arena *a, Atom *groups, uint32_t nitems) {
-    uint32_t ngroups = (uint32_t)groups->expr.len;
-    uint32_t *group = malloc(sizeof(*group) * (nitems ? nitems : 1u));
-    uint32_t *clique = malloc(sizeof(*clique) * (nitems ? nitems : 1u));
-    AspValues values = {0};
-    AspHall *h = NULL;
-    Atom *answer = NULL;
-    bool ok = group && clique;
-    uint32_t i = 0u;
-    for (uint32_t g = 0u; ok && g < ngroups; g++) {
-        Atom *atom = groups->expr.elems[g];
-        for (CettaExprIndex k = 1u; ok && k < atom->expr.len; k++) {
-            int64_t v = asp_value_id(&values, atom->expr.elems[k]);
-            ok = v >= 0;
-            group[i] = g;
-            clique[i++] = (uint32_t)v;
-        }
-    }
-    if (ok) {
-        AspHallShape shape = {nitems, group, ngroups, clique, values.len};
-        h = asp_hall_new(&shape);
-        ok = h != NULL;
-    }
-    AspHallWhy why;
-    if (ok && asp_hall_feasible(h, &why)) {
-        Atom **pairs = arena_alloc(a, sizeof(*pairs) * (ngroups ? ngroups : 1u));
-        for (uint32_t g = 0u; pairs && g < ngroups; g++) {
-            uint32_t c = asp_hall_match(h, g);
-            Atom *key = groups->expr.elems[g]->expr.elems[0];
-            pairs[g] = atom_expr2(a, atom_deep_copy(a, key),
-                                  atom_deep_copy(a, values.items[c]));
-        }
-        Atom *sdr = pairs ? atom_expr(a, pairs, ngroups) : NULL;
-        answer = sdr ? atom_expr2(a, atom_symbol(a, "sdr"), sdr) : NULL;
-    } else if (ok) {
-        Atom **keys = arena_alloc(a, sizeof(*keys) * (why.ngroups ? why.ngroups : 1u));
-        Atom **vals = arena_alloc(a, sizeof(*vals) * (why.ncliques ? why.ncliques : 1u));
-        for (uint32_t k = 0u; keys && k < why.ngroups; k++)
-            keys[k] = atom_deep_copy(a, groups->expr.elems[why.groups[k]]->expr.elems[0]);
-        for (uint32_t k = 0u; vals && k < why.ncliques; k++)
-            vals[k] = atom_deep_copy(a, values.items[why.cliques[k]]);
-        if (keys && vals) {
-            Atom *parts[3] = {atom_symbol(a, "hall"),
-                              atom_expr(a, keys, why.ngroups),
-                              atom_expr(a, vals, why.ncliques)};
-            answer = atom_expr(a, parts, 3u);
-        }
-    }
-    asp_hall_free(h);
-    asp_values_free(&values);
-    free(group);
-    free(clique);
-    return answer;
-}
-
-static bool asp_distinct_call(Arena *arena, Atom *head, Atom **args,
-                              uint32_t nargs, CettaCallOutcome *out) {
-    uint32_t nitems = 0u;
-    if (nargs != 1u || !asp_groups_shape(args[0], &nitems))
-        return false;
-    Atom *value = asp_distinct_value(arena, args[0], nitems);
-    if (!value) {
-        Atom *call = atom_expr2(arena, head, args[0]);
-        value = atom_error(arena, call, atom_string(arena, "out of memory"));
-    }
-    *out = (CettaCallOutcome){.kind = CETTA_CALL_VALUE, .term = value,
-                              .result_form = CETTA_CALL_RESULT_EXPRESSION};
-    return value != NULL;
 }
 
 bool cetta_asp_call(struct CettaLibraryContext *context, Arena *arena,
@@ -2518,13 +2519,14 @@ bool cetta_asp_call(struct CettaLibraryContext *context, Arena *arena,
     if (!head || head->kind != ATOM_SYMBOL)
         return false;
     if (head->sym_id == g_builtin_syms.lib_asp_distinct)
-        return asp_distinct_call(arena, head, args, nargs, out);
+        return cetta_distinct_witness(arena, head, args, nargs, out);
     if (asp_session_call(context, arena, head, args, nargs, out))
         return true;
     bool solve = head->sym_id == g_builtin_syms.lib_asp_solve;
     bool models = head->sym_id == g_builtin_syms.lib_asp_models;
+    bool bounds = head->sym_id == g_builtin_syms.lib_asp_well_founded;
     bool trace = head->sym_id == g_builtin_syms.lib_asp_trace;
-    if (!solve && !models && !trace)
+    if (!solve && !models && !trace && !bounds)
         return false;
     const char *error = NULL;
     Atom *value = NULL;
@@ -2532,10 +2534,17 @@ bool cetta_asp_call(struct CettaLibraryContext *context, Arena *arena,
     if (nargs != 1u) {
         error = "expected one program";
         memset(&program, 0, sizeof(program));
+    } else if (bounds) {
+        /* Support accepts positive recursion through thresholds directly. */
+        uint32_t *statements = NULL;
+        error = asp_read_program_with(arena, args[0], &program, NULL, &statements);
+        free(statements);
     } else {
         error = asp_read_program(arena, args[0], &program);
     }
-    if (!error && !trace && asp_has_minimize(args[0]))
+    if (!error && bounds)
+        value = asp_well_founded(arena, &program, args[0], &error);
+    else if (!error && !trace && asp_has_minimize(args[0]))
         value = asp_optimize_value(arena, args[0], !solve, &error);
     else if (!error)
         value = solve ? asp_solve_value(arena, &program, &error)
@@ -2606,14 +2615,14 @@ bool cetta_clingo_call(struct CettaLibraryContext *context, Arena *arena,
  * assignment blocked by one more clause, named after them in the order found. */
 
 typedef struct {
-    AspAtomTable atoms;
+    CettaAtomOrdinals atoms;
     int32_t *lits;
     AspClause *clauses;
     uint32_t nclauses;
 } SatCnf;
 
 static void sat_cnf_free(SatCnf *f) {
-    asp_atom_table_free(&f->atoms);
+    cetta_atom_ordinals_free(&f->atoms);
     free(f->lits);
     free(f->clauses);
 }
@@ -2650,7 +2659,7 @@ static const char *sat_read(Atom *value, SatCnf *f) {
         for (uint32_t side = 1u; side <= 2u; side++) {
             Atom *list = c->expr.elems[side];
             for (uint32_t k = 0u; k < list->expr.len; k++) {
-                int32_t id = asp_intern(&f->atoms, list->expr.elems[k]);
+                int32_t id = cetta_atom_intern(&f->atoms, list->expr.elems[k]);
                 if (id < 0)
                     return "out of memory";
                 f->lits[at++] = side == 1u ? id + 1 : -(id + 1);
@@ -2807,8 +2816,8 @@ bool cetta_sat_call(struct CettaLibraryContext *context, Arena *arena,
 
 typedef struct {
     SatCnf cnf;
-    AspAtomTable symbols;     /* symbols and values, by index */
-    AspAtomTable term_atoms;  /* terms by their atom */
+    CettaAtomOrdinals symbols;     /* symbols and values, by index */
+    CettaAtomOrdinals term_atoms;  /* terms by their atom */
     AspSmtTerm *terms;
     uint32_t nterms, capterms;
     uint32_t *arg_store;
@@ -2818,7 +2827,7 @@ typedef struct {
     uint32_t truth;           /* the truth term */
     /* linear real arithmetic: the reals by their atom, the bound atoms (each
      * owning its arrays), an error's reason */
-    AspAtomTable reals;
+    CettaAtomOrdinals reals;
     AspLraAtom *lra;
     uint32_t nlra, caplra;
     const char *lra_error;
@@ -2826,12 +2835,12 @@ typedef struct {
 
 static void smt_problem_free(SmtProblem *p) {
     sat_cnf_free(&p->cnf);
-    asp_atom_table_free(&p->symbols);
-    asp_atom_table_free(&p->term_atoms);
+    cetta_atom_ordinals_free(&p->symbols);
+    cetta_atom_ordinals_free(&p->term_atoms);
     free(p->terms);
     free(p->arg_store);
     free(p->eqs);
-    asp_atom_table_free(&p->reals);
+    cetta_atom_ordinals_free(&p->reals);
     for (uint32_t i = 0u; i < p->nlra; i++)
         lra_parts_free((uint32_t *)p->lra[i].reals, (char **)p->lra[i].coefs,
                        p->lra[i].n, (char *)p->lra[i].bound);
@@ -2913,7 +2922,7 @@ static bool smt_lra_add(SmtProblem *p, uint32_t var, const LraLinear *diff,
 static uint32_t smt_term(SmtProblem *p, Atom *atom, uint32_t depth) {
     if (depth > 4096u || atom_has_vars(atom))
         return UINT32_MAX;
-    int32_t known = asp_atom_find(&p->term_atoms, atom);
+    int32_t known = cetta_atom_find(&p->term_atoms, atom);
     if (known >= 0)
         return (uint32_t)known < p->nterms ? (uint32_t)known : UINT32_MAX;
     uint32_t args[64];
@@ -2931,7 +2940,7 @@ static uint32_t smt_term(SmtProblem *p, Atom *atom, uint32_t depth) {
     }
     if (head->kind == ATOM_EXPR)
         return UINT32_MAX;
-    int32_t symbol = asp_intern(&p->symbols, head);
+    int32_t symbol = cetta_atom_intern(&p->symbols, head);
     if (symbol < 0)
         return UINT32_MAX;
     if (p->nargs + nargs > p->capargs) {
@@ -2962,7 +2971,7 @@ static uint32_t smt_term(SmtProblem *p, Atom *atom, uint32_t depth) {
     p->nargs += nargs;
     uint32_t t = p->nterms++;
     p->terms[t] = (AspSmtTerm){(uint32_t)symbol, nargs ? store : NULL, nargs};
-    if (asp_intern(&p->term_atoms, atom) != (int32_t)t)
+    if (cetta_atom_intern(&p->term_atoms, atom) != (int32_t)t)
         return UINT32_MAX;
     return t;
 }
@@ -3035,7 +3044,7 @@ static LraLinear *smt_linear(SmtProblem *p, Atom *e, uint32_t depth) {
         return r;
     }
     if (e->kind == ATOM_SYMBOL) {
-        int32_t x = asp_intern(&p->reals, e);
+        int32_t x = cetta_atom_intern(&p->reals, e);
         if (x < 0 || !lra_linear_add_term(r, (uint32_t)x, "1")) {
             lra_linear_free(r);
             return NULL;
@@ -3094,7 +3103,7 @@ static LraLinear *smt_linear(SmtProblem *p, Atom *e, uint32_t depth) {
 static bool smt_reals_apart(SmtProblem *p) {
     for (uint32_t i = 0u; i < p->reals.len; i++)
         if (p->reals.items[i]->kind == ATOM_SYMBOL &&
-            asp_atom_find(&p->symbols, p->reals.items[i]) >= 0) {
+            cetta_atom_find(&p->symbols, p->reals.items[i]) >= 0) {
             p->lra_error = "a real is also an uninterpreted term: the theories share no symbol";
             return false;
         }
@@ -3515,7 +3524,7 @@ static uint32_t smtt_purify(SmtText *t, Arena *arena, LraLinear *lin) {
     Atom *fresh = atom_expr2(arena, atom_symbol(arena, "smt:real"),
                              atom_int(arena, (int64_t)t->nvars + 1));
     uint32_t k = fresh ? smt_term(&t->p, fresh, 0u) : UINT32_MAX;
-    int32_t v = k != UINT32_MAX ? asp_intern(&t->p.reals, fresh) : -1;
+    int32_t v = k != UINT32_MAX ? cetta_atom_intern(&t->p.reals, fresh) : -1;
     smtt_var(t);   /* names the fresh constant apart */
     LraLinear *own = v >= 0 ? smtt_own(t, lra_linear_new()) : NULL;
     if (!own || !lra_linear_add_term(own, (uint32_t)v, "1"))
@@ -3692,7 +3701,7 @@ static LraLinear *smtt_linear(SmtText *t, Arena *arena, Atom *x, uint32_t depth)
             t->error = "a term outside QF_LRA's reals";
             return NULL;
         }
-        int32_t v = asp_intern(&t->p.reals, x);
+        int32_t v = cetta_atom_intern(&t->p.reals, x);
         LraLinear *r = v >= 0 ? smtt_own(t, lra_linear_new()) : NULL;
         return r && lra_linear_add_term(r, (uint32_t)v, "1") ? r : NULL;
     }
@@ -3732,7 +3741,7 @@ static LraLinear *smtt_linear(SmtText *t, Arena *arena, Atom *x, uint32_t depth)
         LraLinear *b = a ? smtt_linear(t, arena, x->expr.elems[3], depth + 1u) : NULL;
         Atom *fresh = b ? atom_expr2(arena, atom_symbol(arena, "smt:real-ite"),
                                      atom_int(arena, (int64_t)t->fresh_reals++)) : NULL;
-        int32_t k = fresh ? asp_intern(&t->p.reals, fresh) : -1;
+        int32_t k = fresh ? cetta_atom_intern(&t->p.reals, fresh) : -1;
         LraLinear *kl = k >= 0 ? smtt_own(t, lra_linear_new()) : NULL;
         if (!kl || !lra_linear_add_term(kl, (uint32_t)k, "1"))
             return NULL;
@@ -3785,7 +3794,7 @@ static LraLinear *smtt_linear(SmtText *t, Arena *arena, Atom *x, uint32_t depth)
         uint32_t k = smtt_termof(t, arena, x, depth + 1u);
         if (k == UINT32_MAX)
             return NULL;
-        int32_t v = asp_intern(&t->p.reals, t->p.term_atoms.items[k]);
+        int32_t v = cetta_atom_intern(&t->p.reals, t->p.term_atoms.items[k]);
         LraLinear *r = v >= 0 ? smtt_own(t, lra_linear_new()) : NULL;
         return r && lra_linear_add_term(r, (uint32_t)v, "1") && smtt_share(t, k, r) ? r : NULL;
     }
@@ -4256,7 +4265,7 @@ static bool smtt_has_integers(SmtText *t) {
 static bool smtt_reals_apart(SmtText *t) {
     for (uint32_t i = 0u; i < t->p.reals.len; i++) {
         Atom *r = t->p.reals.items[i];
-        if (r->kind != ATOM_SYMBOL || asp_atom_find(&t->p.symbols, r) < 0)
+        if (r->kind != ATOM_SYMBOL || cetta_atom_find(&t->p.symbols, r) < 0)
             continue;
         bool shared = false;
         for (uint32_t s = 0u; s < t->nsh && !shared; s++)

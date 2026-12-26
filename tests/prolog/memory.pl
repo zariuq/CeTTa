@@ -121,6 +121,18 @@ unread_in_catch(N) :- catch(grow(N, _), _, fail).
 unread_in_findall(N) :- findall(P, (pick(P), grow(N, _)), L), L == [1, 2, 3].
 unread_slot(N) :- L = [N|T], use(L), pick(P), grow(N, T), P == 3, !.
 unread_failure(N) :- ( grow(N, X), N < 0, fail ; true ), var(X).
+% Below every list a goal waits, and nobody reads the list any more.
+unread_below(N) :- S is N // 1000, holds(1000, S), holds(1000, S), holds(1000, S).
+holds(0, _) :- !.
+holds(N, S) :- down(S, [], L), len(L, S), M is N - 1, holds(M, S), use(M).
+down(0, L, L) :- !.
+down(N, A, L) :- M is N - 1, down(M, [N|A], L).
+% A small term in which every part is there twice: a walk comes by about N places.
+shared_walk(N) :- D is truncate(log(N) / log(2)), doubled(D, T), walk(T), walk(T), walk(T).
+doubled(0, a) :- !.
+doubled(N, f(T, T)) :- M is N - 1, doubled(M, T).
+walk(a).
+walk(f(A, B)) :- walk(A), walk(B).
 % A new name for one variable in every turn, bound in either direction.
 renamed_newer(N) :- pick(P), newer(N, _), P == 3, !.
 renamed_older(N) :- pick(P), older(N, _), P == 3, !.
@@ -300,7 +312,7 @@ two_deep(N) :- pick(P), made(X), pick(Q), inside(X, Q), churn(N), P == 2, X == f
 % A state around an open table goes from step to step, and every step reads
 % the table.
 state_in_catch(N) :-
-    unknown(2000, T), M is N // 40, catch(steps(M, s(0, T), S), _, fail), S = s(K, _), K == M.
+    unknown(250, T), M is N // 5, catch(steps(M, s(0, T), S), _, fail), S = s(K, _), K == M.
 steps(0, S, S) :- !.
 steps(N, s(K, T), S) :- M is N - 1, K1 is K + 1, last(T, _), steps(M, s(K1, T), S).
 

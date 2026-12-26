@@ -12,6 +12,7 @@
 (module relay relay)
 (module pattern relay_pattern)
 (module image relay_image)
+(module json json)
 
 ; Families and functions that the checker knows
 (module identity relay_identity)
@@ -32,6 +33,8 @@
 
 ; Judgments about them
 (module mathematics relay_math (prefix math))
+(module algebra relay_math_algebra)
+(module rewrite relay_math_rewrite)
 (module level relay_levels)
 (module conversion relay_conversion (prefix conv))
 (module formation relay_formation)
@@ -44,6 +47,7 @@
 
 ; Functions given by equations, and their proofs
 (module equations relay_equations (prefix eqs))
+(module develop relay_develop (prefix dev) (exports develop))
 (module affine relay_equation_method relay_equation_contract
                relay_equation_observation (prefix aff))
 (module demand relay_equation_demand)
@@ -60,6 +64,8 @@
 
 ; Programs that ask, and their possible answers
 (module effects relay_effects (prefix program))
+(module open relay_open (exports run resume view))
+(module fd relay_fd (exports project hall refine))
 (module results relay_results relay_decide_results)
 (module port relay_channels)
 (module history relay_history)
@@ -136,6 +142,13 @@
 (module observe relay_observation)
 (module why relay_support)
 (module period relay_period (prefix wave))
+(module reach relay_reach)
+(module minds relay_minds)
+(module bonds relay_bonds)
+(module funded relay_funded)
+(module keep relay_keep)
+(module soup relay_soup)
+(module alike relay_alike)
 (module memory memory)
 
 ; A watch over a job log

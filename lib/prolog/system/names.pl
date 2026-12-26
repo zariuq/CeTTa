@@ -1,6 +1,7 @@
 /* What is behind a name: the modules in which it is looked up, the predicates
  * that may have been meant by it, and the compounds that have it. */
 :- module(system_names, [atom_prefix/2, default_module/2, dwim_predicate/2, current_functor/2]).
+:- autoload(library(lists)).
 :- meta_predicate dwim_predicate(:, -).
 
 atom_prefix(Atom, Prefix) :- sub_atom(Atom, 0, _, _, Prefix).

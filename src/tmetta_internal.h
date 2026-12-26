@@ -20,6 +20,7 @@ typedef enum {
 } TmOpcode;
 
 typedef enum { TM_ORDER_CANONICAL, TM_ORDER_ANY, TM_ORDER_INVALID } TmOrder;
+typedef enum { TM_RESULT_VALUES, TM_HELD_TUPLE, TM_ALTERNATIVES } TmScatter;
 typedef enum { TM_DEMAND_DEFAULT, TM_DEMAND_HELD, TM_DEMAND_VALUE } TmDemand;
 
 static inline bool tm_capacity_failed(void) {
@@ -32,7 +33,7 @@ struct TmCode {
     bool compiled;
     bool lexical;
     bool contextual;
-    bool superpose;
+    TmScatter scatter;
     /* Authored operand positions, starting at one. Zero means no binder. */
     uint8_t binding;
     TmOrder order;
@@ -256,6 +257,7 @@ void tm_program_release(TmProgram *program);
 struct CettaTmettaRuntime *tm_runtime(CettaLibraryContext *context);
 BindingsFrameSchema *tm_schema(Atom *source);
 void tm_relay_image_drop(struct RelayImage *entry);
+bool tm_handle_value(const Atom *value);
 TmAnswers *tm_answers_get(CettaLibraryContext *context, Atom *value);
 Atom *tm_answers_publish(CettaLibraryContext *context, Arena *output,
     const AnswerBank *bank, const CettaIndex *order, bool ordered,

@@ -61,6 +61,13 @@ typedef struct {
      * the engine.
      */
     bool reference_stdlib;
+    /*
+     * A reference-stdlib name whose SWI implementation reads only its
+     * arguments: it changes no database, file, clock, random state, hook
+     * or loaded code (the effect_free list where reference names are
+     * registered).  An explicit import clears it with reference_stdlib.
+     */
+    bool effect_free;
 } PettaLibplImport;
 
 typedef struct {
@@ -144,6 +151,7 @@ struct CettaLibPrologRuntime {
      * reader may still hold one). */
     bool fun_ready;
     bool fun_changed;
+    bool tables_changed;
     SymbolId *fun_names;
     size_t fun_name_len;
     size_t fun_name_cap;
@@ -1259,6 +1267,14 @@ static foreign_t petta_libpl_fun_changed(term_t action, term_t context) {
     return TRUE;
 }
 
+static foreign_t petta_libpl_tables_changed(term_t action, term_t context) {
+    (void)action;
+    (void)context;
+    if (g_petta_libpl_active_runtime)
+        g_petta_libpl_active_runtime->tables_changed = true;
+    return TRUE;
+}
+
 /* Put NAME, which CeTTa treats as a function, in the table. */
 static bool petta_libpl_fun_publish(CettaLibPrologRuntime *runtime,
                                     SymbolId name) {
@@ -1297,7 +1313,7 @@ static bool petta_libpl_fun_install(CettaLibPrologRuntime *runtime) {
         return false;
     term_t declaration = PL_new_term_ref();
     bool ok = declaration &&
-        PL_chars_to_term("dynamic(fun/1)", declaration) &&
+        PL_chars_to_term("dynamic(fun/1), multifile('$tabled'/2)", declaration) &&
         PL_call(declaration, runtime->module);
     PL_discard_foreign_frame(frame);
     for (size_t index = 0u;
@@ -1305,13 +1321,17 @@ static bool petta_libpl_fun_install(CettaLibPrologRuntime *runtime) {
         const char *name = petta_semantics_registered_builtin_name(index);
         ok = name && petta_libpl_fun_assert(runtime, name, strlen(name));
     }
-    char listen[160];
+    char listen[384];
+    const char *module = runtime->module_name;
     int length = snprintf(listen, sizeof(listen),
-        "prolog_listen(%s:fun/1, %s:'$cetta_fun_changed')",
-        runtime->module_name, runtime->module_name);
+        "prolog_listen(%s:fun/1, %s:'$cetta_fun_changed'),"
+        "prolog_listen(%s:'$tabled'/2, %s:'$cetta_tables_changed')",
+        module, module, module, module);
     ok = ok && length > 0 && (size_t)length < sizeof(listen) &&
-        PL_register_foreign_in_module(runtime->module_name,
-            "$cetta_fun_changed", 2, (pl_function_t)petta_libpl_fun_changed, 0);
+        PL_register_foreign_in_module(module,
+            "$cetta_fun_changed", 2, (pl_function_t)petta_libpl_fun_changed, 0) &&
+        PL_register_foreign_in_module(module,
+            "$cetta_tables_changed", 2, (pl_function_t)petta_libpl_tables_changed, 0);
     frame = ok ? PL_open_foreign_frame() : 0;
     term_t goal = frame ? PL_new_term_ref() : 0;
     ok = ok && goal && PL_chars_to_term(listen, goal) &&
@@ -2921,6 +2941,19 @@ static bool petta_libpl_register_reference_stdlib(
         "assertaPredicate", "assertzPredicate", "retractPredicate",
         "add-translator-rule!", "remove-translator-rule!",
     };
+    /* The functions above that SWI implements without effects: each reads
+     * only its arguments (arithmetic, comparison, text, terms, lists and
+     * finite-domain constraints on its own variables).  The rest may write
+     * the database, read files or the clock, draw random numbers, install
+     * hooks or load code. */
+    static const char *const effect_free[] = {
+        "min", "max", "!=", "=?", "implies",
+        "sqrt", "exp", "log", "cos", "sin",
+        "atom_concat", "atom_chars", "copy_term", "term_hash",
+        "last", "sort", "member", "get-mettatype", "decons", "concat",
+        "#+", "#-", "#*", "#div", "#//", "#mod", "#min", "#max",
+        "#<", "#>", "#=", "#\\=",
+    };
     if (!runtime || !g_symbols)
         return false;
     for (size_t index = 0u;
@@ -2955,6 +2988,13 @@ static bool petta_libpl_register_reference_stdlib(
             petta_libpl_register_import(runtime, symbol);
         if (!entry) return false;
         entry->reference_stdlib = true;
+        for (size_t pure = 0u;
+             pure < sizeof(effect_free) / sizeof(effect_free[0]); pure++) {
+            if (strcmp(name, effect_free[pure]) == 0) {
+                entry->effect_free = true;
+                break;
+            }
+        }
         petta_libpl_import_publish(runtime, entry, symbol, false);
     }
     return true;
@@ -5961,7 +6001,7 @@ static bool petta_libpl_reference_stdlib_arity(
  * the engine has started, when the locked path below answers. */
 static bool petta_libpl_unstarted_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,
-    CettaExprLen supplied, PeTTaNamedArity *result) {
+    CettaExprLen supplied, bool effect_free_only, PeTTaNamedArity *result) {
     if (atomic_load_explicit(&g_petta_libpl_started,
                              memory_order_acquire) ||
         PL_is_initialised(NULL, NULL))
@@ -5969,15 +6009,20 @@ static bool petta_libpl_unstarted_named_arity(
     petta_libpl_lock_check();
     if (pthread_mutex_lock(&g_petta_libpl_lock) != 0)
         return false;
+    PettaLibplImport *entry = petta_libpl_find_import(runtime, head);
     bool answered = petta_libpl_reference_stdlib_arity(
-        petta_libpl_find_import(runtime, head), head, supplied, result);
+        entry, head, supplied, result);
+    if (answered && effect_free_only && !entry->effect_free)
+        *result = (PeTTaNamedArity){0};
     (void)pthread_mutex_unlock(&g_petta_libpl_lock);
     return answered;
 }
 
+/* `effect_free_only`: answer only for a reference function marked
+ * effect_free, and nothing for any other name. */
 static PeTTaNamedArity petta_libpl_named_arity_impl(
     CettaLibPrologRuntime *runtime, SymbolId head,
-    CettaExprLen supplied) {
+    CettaExprLen supplied, bool effect_free_only) {
     PeTTaNamedArity result = {0};
     if (!runtime ||
         supplied > (CettaExprLen)SIZE_MAX) {
@@ -5994,6 +6039,8 @@ static PeTTaNamedArity petta_libpl_named_arity_impl(
             runtime, head)) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PETTA_LIBPL_ADMISSION_NEGATIVE);
+        if (effect_free_only)
+            return result;
         size_t standard_arities[2] = {0u, 0u};
         size_t standard_arity_count =
             petta_libpl_standard_function_arities(
@@ -6016,10 +6063,13 @@ static PeTTaNamedArity petta_libpl_named_arity_impl(
         }
         return result;
     }
+    if (effect_free_only && petta_libpl_observing())
+        return result;
     if (petta_libpl_observing())
         return petta_libpl_published_named_arity(
             runtime, head, supplied, false);
-    if (petta_libpl_unstarted_named_arity(runtime, head, supplied, &result))
+    if (petta_libpl_unstarted_named_arity(
+            runtime, head, supplied, effect_free_only, &result))
         return result;
     bool claimed = false;
     if (!petta_libpl_enter(&claimed))
@@ -6038,6 +6088,12 @@ static PeTTaNamedArity petta_libpl_named_arity_impl(
                 entry ? (int)entry->auto_resolved : -1);
     }
     if (petta_libpl_reference_stdlib_arity(entry, head, supplied, &result)) {
+        if (effect_free_only && !entry->effect_free)
+            result = (PeTTaNamedArity){0};
+        petta_libpl_leave(claimed);
+        return result;
+    }
+    if (effect_free_only) {
         petta_libpl_leave(claimed);
         return result;
     }
@@ -6104,9 +6160,19 @@ PeTTaNamedArity petta_libpl_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,
     CettaExprLen supplied) {
     PeTTaNamedArity result =
-        petta_libpl_named_arity_impl(runtime, head, supplied);
+        petta_libpl_named_arity_impl(runtime, head, supplied, false);
     petta_libpl_debug_named_arity(
         "named-arity", head, supplied, result);
+    return result;
+}
+
+PeTTaNamedArity petta_libpl_effect_free_named_arity(
+    CettaLibPrologRuntime *runtime, SymbolId head,
+    CettaExprLen supplied) {
+    PeTTaNamedArity result =
+        petta_libpl_named_arity_impl(runtime, head, supplied, true);
+    petta_libpl_debug_named_arity(
+        "effect-free-named-arity", head, supplied, result);
     return result;
 }
 
@@ -7144,6 +7210,69 @@ bool petta_libpl_cpu_count(uint32_t *count) {
 
 #include "petta_solver_client.inc"
 
+/* A declaration can precede the predicate it governs. SWI records such
+ * declarations in the source module's '$tabled'/2 relation, including
+ * those loaded from streams. predicate_property/2 sees only definitions. */
+static bool petta_libpl_observe_tables(CettaLibPrologRuntime *runtime) {
+    CettaLibraryContext *ctx = eval_current_library_context();
+    if (!runtime->tables_changed || !cetta_library_petta_tabling_enabled(ctx) ||
+        ctx->lib_prolog != runtime)
+        return true;
+    CettaPettaRelationKey *keys = NULL;
+    uint32_t count = 0u, capacity = 0u;
+    predicate_t relation = PL_predicate("$tabled", 2, runtime->module_name);
+    term_t terms = PL_new_term_refs(2);
+    qid_t query = terms && relation
+        ? PL_open_query(runtime->module, PETTA_LIBPL_QUERY_FLAGS, relation, terms) : 0;
+    if (!query)
+        return false;
+    int status = PL_next_solution(query);
+    bool ok = true;
+    while (status == PL_S_TRUE || status == PL_S_LAST) {
+        atom_t name;
+        size_t arity;
+        if (PL_get_compound_name_arity_sz(terms, &name, &arity) && arity) {
+            if (count == capacity) {
+                uint32_t next = capacity ? capacity * 2u : 8u;
+                CettaPettaRelationKey *grown = next > capacity
+                    ? realloc(keys, (size_t)next * sizeof(*keys)) : NULL;
+                if (!grown) {
+                    ok = false;
+                    break;
+                }
+                keys = grown;
+                capacity = next;
+            }
+            char *bytes = NULL;
+            size_t length = 0u;
+            ok = petta_libpl_atom_utf8(name, &bytes, &length) && length <= UINT32_MAX;
+            if (ok) {
+                keys[count++] = (CettaPettaRelationKey){
+                    symbol_intern_bytes(g_symbols, (const uint8_t *)bytes, (uint32_t)length),
+                    arity - 1u
+                };
+            }
+            if (bytes)
+                PL_free(bytes);
+            if (!ok)
+                break;
+        }
+        if (status == PL_S_LAST)
+            break;
+        status = PL_next_solution(query);
+    }
+    PettaLibplReleaseStatus release = petta_libpl_release_query(
+        NULL, NULL, query, PETTA_LIBPL_RELEASE_CLOSE);
+    if (!ok || (status != PL_S_LAST && status != PL_S_FALSE) ||
+        release != PETTA_LIBPL_RELEASE_OK) {
+        free(keys);
+        return false;
+    }
+    runtime->tables_changed = false;
+    cetta_library_petta_prolog_tables(ctx, keys, count);
+    return true;
+}
+
 static bool petta_libpl_call_raising(
     CettaLibPrologRuntime *runtime, Arena *arena,
     Atom *expression, Atom *expected,
@@ -7299,6 +7428,7 @@ static bool petta_libpl_call_raising(
             bool promoted = entry->auto_resolved || entry->reference_stdlib;
             entry->auto_resolved = false;
             entry->reference_stdlib = false;
+            entry->effect_free = false;
             petta_libpl_import_publish(runtime, entry, entry->symbol, false);
             if (promoted)
                 petta_libpl_advance_capability_revision(runtime);
@@ -7463,6 +7593,8 @@ static bool petta_libpl_call_raising(
 
     if (ok && *recognized)
         ok = petta_libpl_fun_observe(runtime);
+    if (ok && *recognized && runtime->tables_changed)
+        ok = petta_libpl_observe_tables(runtime);
     PL_discard_foreign_frame(frame);
     g_petta_libpl_active_runtime =
         previous_active_runtime;

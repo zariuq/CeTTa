@@ -3,16 +3,18 @@
 :- autoload(library(lists)).
 :- autoload(library(apply)).
 :- autoload(library(error)).
-:- meta_predicate aggregate(?,^,?), aggregate(?,?,^,?), aggregate_all(?,0,?), aggregate_all(?,?,0,?),
-                  foldall(2,0,?,?), foreach(0,0).
+:- meta_predicate aggregate(?,^,-), aggregate(?,?,^,-), aggregate_all(?,0,-), aggregate_all(?,?,0,-),
+                  foldall(2,0,+,-), foreach(0,0).
 
-% The accumulator is local to this invocation and survives each retry
-% of the generator. No list of all generator answers is retained.
+% The value so far is in a global variable, one for each level of folds within folds. No list of
+% all answers is retained.
 foldall(Folder, Generate, Initial, Value) :-
-    State = result(Initial),
-    ( call(Generate), arg(1, State, Old), once(call(Folder, Old, Next)),
-      nb_setarg(1, State, Next), fail
-    ; arg(1, State, Value) ).
+    ( nb_current('$foldall', Level) -> true ; Level = 0 ),
+    atom_concat('$foldall', Level, Key), Within is Level+1,
+    b_setval('$foldall', Within), nb_setval(Key, Initial),
+    ( call(Generate), nb_getval(Key, Old), once(call(Folder, Old, Next)), nb_setval(Key, Next), fail
+    ; nb_getval(Key, Last) ),
+    b_setval('$foldall', Level), nb_setval(Key, []), Value = Last.
 
 % A template is one operation or a term of operations. Each answer gives a value for every
 % operation; the operations then combine their values.
@@ -28,23 +30,16 @@ aggregate_all(Template, Discriminator, Goal, Result) :-
 % Counting, adding and comparing need no list of the answers.
 aggregate_all(Template, Goal, Result) :-
     ( var(Template) -> instantiation_error(Template)
-    ; running(Template, Step, Start, Last, Result0) ->
-      foldall(Step, Goal, Start, Last), Last \== none, Result = Result0
+    ; running(Template, How, Value, Last, Result0) ->
+      '$fold'(Value, Goal, Last, How), Result = Result0
     ; values(Template, Values), findall(Values, Goal, Answers),
       combine(Template, Answers, Result) ).
-running(count, one_more, 0, N, N).
-running(sum(E), plus_value(E), 0, S, S).
-running(max(E), greatest(E), none, X, X).
-running(min(E), least(E), none, X, X).
-running(max(E,W), greatest(E,W), none, X-Y, max(X,Y)).
-running(min(E,W), least(E,W), none, X-Y, min(X,Y)).
-
-one_more(N, M) :- M is N+1.
-plus_value(E, S, T) :- T is S+E.
-greatest(E, A, B) :- ( A == none -> B is E ; B is max(A,E) ).
-least(E, A, B) :- ( A == none -> B is E ; B is min(A,E) ).
-greatest(E, W, A, B) :- X is E, ( A = Y-_, X =< Y -> B = A ; B = X-W ).
-least(E, W, A, B) :- X is E, ( A = Y-_, X >= Y -> B = A ; B = X-W ).
+running(count, count, x, N, N).
+running(sum(E), sum, E, S, S).
+running(max(E), max, E, X, X).
+running(min(E), min, E, X, X).
+running(max(E,W), max_of, E-W, [X-Y], max(X,Y)).
+running(min(E,W), min_of, E-W, [X-Y], min(X,Y)).
 
 % The value that one answer gives for an operation.
 value(count, x).
@@ -80,12 +75,14 @@ column([values([V|Vs])|Answers], [V|Column], [values(Vs)|Rest]) :- column(Answer
 
 result(count, Vs, N) :- length(Vs, N).
 result(sum(_), Vs, S) :- total(Vs, 0, S).
-result(max(_), Vs, X) :- max_list(Vs, X).
-result(min(_), Vs, X) :- min_list(Vs, X).
+result(max(_), Vs, X) :- numbers(Vs, Ns), max_list(Ns, X).
+result(min(E), Vs, X) :- ( var(E) -> min_list(Vs, X) ; numbers(Vs, Ns), min_list(Ns, X) ).
 result(max(_,_), [E-W|Vs], max(X,Y)) :- A is E, extreme(Vs, >, A, W, X, Y).
 result(min(_,_), [E-W|Vs], min(X,Y)) :- A is E, extreme(Vs, <, A, W, X, Y).
 result(bag(_), Vs, Vs).
 result(set(_), Vs, Set) :- sort(Vs, Set).
+numbers([], []).
+numbers([E|Es], [N|Ns]) :- N is E, numbers(Es, Ns).
 total([], S, S).
 total([E|Vs], S0, S) :- S1 is S0+E, total(Vs, S1, S).
 extreme([], _, X, Y, X, Y).

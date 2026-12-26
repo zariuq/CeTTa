@@ -1,0 +1,64 @@
+-- A parameter that only the result of a rule names stands for every value
+-- of its sort. A sort without values never lets the rule fire.
+Module ResultParameters {
+  Theory Words() {
+    Types { Proc; Name; Void; }
+    Terms {
+      Zero . |- "0" : Proc;
+      One . |- "1" : Proc;
+      N . |- "n" : Name;
+      M . |- "m" : Name;
+      Hold . p:Proc |- "hold" p : Proc;
+      Run . p:Proc |- "run" p : Proc;
+      Send . n:Name |- "send" n : Proc;
+      Both . p:Proc, q:Proc |- "both" p q : Proc;
+      New . ^y.p:[Name -> Proc] |- "new" p : Proc;
+      Of . v:Void |- "of" v : Proc;
+    }
+  }
+  Theory Guess() {
+    Words()
+    Rewrites {
+      Guess . p:Proc, n:Name |- "Hold"(p) ~> "Send"(n);
+      Only . p:Proc |- "Run"(p) ~> "Send"("N"());
+      Fire . |- "Send"("M"()) ~> "One"();
+    }
+  }
+  -- A parameter that no part of the rule names needs a value as well.
+  Theory Never() {
+    Words()
+    Rewrites {
+      Never . p:Proc, v:Void |- "Hold"(p) ~> "One"();
+      Always . p:Proc, n:Name |- "Run"(p) ~> "One"();
+      Also . p:Proc |- "Send"("N"()) ~> "One"();
+    }
+  }
+  Theory Empty() {
+    Words()
+    Rewrites { Give . v:Void |- "Zero"() ~> "Of"(v); Take . v:Void |- "Of"(v) ~> "One"(); }
+  }
+  -- The context can leave out the name: its place gives the sort.
+  Theory Implicit() { Words() Rewrites { Choose . |- "Zero"() ~> "Hold"(q); } }
+  Theory Any() { Words() Rewrites { Choose . p:Proc, q:Proc |- "Zero"() ~> "Both"(p,q); } }
+  Theory Crossed() { Words() Rewrites { Pick . p:Proc, q:Proc |- "Zero"() ~> "Both"(q,p); } }
+  Theory Equal() { Words() Rewrites { Choose . p:Proc |- "Zero"() ~> "Both"(p,p); } }
+  Theory Fixed() { Words() Rewrites { Choose . |- "Zero"() ~> "Both"("One"(),"One"()); } }
+  Theory Function() { Words() Rewrites { Open . p:Name -> Proc |- "Zero"() ~> "New"(^x.?p[x]); } }
+  -- A name below a binder can use it, unless an exclusion says no.
+  Theory Constant() { Words() Rewrites { Open . p:Proc |- "Zero"() ~> "New"(^x.p); } }
+  Theory Closed() { Words() Rewrites { Open . p:Proc | x # p |- "Zero"() ~> "New"(^x.p); } }
+  Theory Renamed() {
+    Types { Proc; Name; Void; }
+    Terms {
+      Nil . |- "0" : Proc;
+      Chan . |- "c" : Name;
+      Keep . p:Proc |- "keep" p : Proc;
+      Send . n:Name |- "send" n : Proc;
+      Par . p:Proc, q:Proc |- "par" p q : Proc;
+      New . ^y.p:[Name -> Proc] |- "new" p : Proc;
+      Of . v:Void |- "of" v : Proc;
+    }
+    Rewrites { Pick . left:Proc, right:Proc |- "Nil"() ~> "Par"(right,left); }
+  }
+  theory Words()
+}

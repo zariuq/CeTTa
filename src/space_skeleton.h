@@ -42,6 +42,12 @@ bool cetta_skeleton_of(const TermUniverse *universe, AtomId id,
  * the skeleton takes a hole.  False when the roots differ. */
 bool cetta_skeleton_generalize(CettaSkeleton *skeleton,
                                const TermUniverse *universe, AtomId id);
+/* Take the ids of SKELETON's heads from the record ID.  Its symbols stand
+ * by themselves, but an id lasts only while something holds it: a skeleton
+ * kept without holding its ids takes them anew from a record there is now.
+ * False when ID does not fit. */
+bool cetta_skeleton_take_head_ids(CettaSkeleton *skeleton,
+                                  const TermUniverse *universe, AtomId id);
 /* Merge the spine's deepest expressions into holes until at most MAX holes
  * remain; false when even the root's elements are more. */
 bool cetta_skeleton_fit_holes(CettaSkeleton *skeleton, uint32_t max);

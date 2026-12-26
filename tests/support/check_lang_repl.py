@@ -38,6 +38,8 @@ def main():
         os.write(master,b'!(repl:constant)\n');assert b'37\n' in until(b'cetta> ')
         os.write(master,b'!(+ 1\n');until(b'... ')
         proc.send_signal(signal.SIGINT);until(b'cetta> ')
+        # One that comes right behind the prompt counts like one during the reading.
+        for _ in range(200):proc.send_signal(signal.SIGINT);until(b'cetta> ')
         os.write(master,b'!(+ 5 6)\n');assert b'11\n' in until(b'cetta> ')
         os.write(master,b'!(println! r##"first\n:cancel\n:quit\nlast"##)\n')
         literal=until(b'cetta> ');assert b'first\n:cancel\n:quit\nlast' in literal,literal

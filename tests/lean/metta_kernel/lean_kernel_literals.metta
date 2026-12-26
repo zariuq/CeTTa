@@ -178,4 +178,581 @@
 !(refused "the characters at another name of the type"
   (collapse (let $i (step (Conv (step (Symm (step (Equation (name ("Text")) 0 ())))) (line (spelled (97)))))
               (step (Characters (97) $i)))))
+; Observing an admitted equation requires the whole left hand side.
+(= (rec-nat $element)
+   (App (App (App (App (Const ("Nat" "rec") ((Succ Zero))) (Lam (NN) (NN))) (Nat 7))
+        (Lam (NN) (Lam (NN) (Nat 9)))) $element))
+!(answers "the nullary minor"
+   (collapse (kernel:observe (known (rec-nat (Nat 0))))) (known (Nat 7)))
+!(answers "the other minor receives the field and the recursive call"
+   (collapse (kernel:observe (known (rec-nat (Nat 3))))) (known (Nat 9)))
+!(refused "an arbitrary application has no matching equation"
+   (collapse (kernel:observe-rule (known (App (Const ("Nat" "rec") ((Succ Zero))) (Nat 0))))))
+!(refused "a wrong constructor cannot trigger the recursor"
+   (collapse (kernel:observe-rule (known (rec-nat (Const ("Bool" "true") ()))))))
+
+; A failed search is no evidence. An Apart witness refers to checked
+; closed lines and to the exact pending family, endpoints and constructor.
+(= (nat-eq $x $y)
+   (App (App (App (Const ("Eq") ((Succ Zero))) (NN)) $x) $y))
+(= (nat-refl $x) (App (App (Const ("Eq" "refl") ((Succ Zero))) (NN)) $x))
+(= (against $t $v $message)
+   (let* (($name (kernel:name ("pending"))) ($a (known $t)) ($b (known $v))
+          ($goal (Value "thm" (Constant $name () $a) $b ()))
+          ($_goal (kernel:ask $goal)) ($answer (collapse (kernel:hear $message)))
+          ($goal (get-state &kernel:asked)) (true (kernel:do Fresh $name))
+          ($_done (change-state! &kernel:asked Nothing)))
+     $answer))
+; The submitted application has a bad argument below a lambda. The
+; proof of the mismatch must identify that very occurrence and scope.
+(= (bad-operand $mode)
+   (let* (($succ (Const ("Nat" "succ") ())) ($i (line $succ))
+          ($n (line (NN))) ($b (line (BB))) ($x (step (Var 0 $b))) ($y (step (Var 1 $b)))
+          ($t (Pi (BB) (nat-eq (Nat 1) (Nat 1))))
+          ($v (Lam (BB) (nat-refl (App $succ 0))))
+          ($d (Domain ($x) (Arg) $i $n)) ($a (Operand $x $b)))
+     (case $mode
+       ((Matched (against $t $v (Apart $d $a)))
+        (NoCall (against $t (Lam (BB) (nat-refl (Nat 1))) (Apart $d $a)))
+        (NoPath (against $t $v (Apart (Domain ($x) () $i $n) $a)))
+        (OtherSide (against $t $v (Apart (Domain ($x) (Fn) $i $n) $a)))
+        (WrongDomain (against $t $v (Apart (Domain ($x) (Arg) $i $b) $a)))
+        (WrongType (against $t $v (Apart $d (Operand $x $n))))
+        (WrongArgument (against $t $v (Apart $d (Operand $y $b))))
+        (WrongScope (against $t $v (Apart (Domain ($y) (Arg) $i $n) $a)))
+        (SameFamily
+         (let $z (step (Var 0 $n))
+           (against (Pi (NN) (nat-eq (App $succ 0) (App $succ 0))) (Lam (NN) (nat-refl (App $succ 0)))
+                    (Apart (Domain ($z) (Arg) $i $n) (Operand $z $n)))))))))
+!(answers "a Boolean passed to successor" (bad-operand Matched) Refuted)
+!(refused "the call is absent" (bad-operand NoCall))
+!(refused "the path ends too early" (bad-operand NoPath))
+!(refused "the path selects the function" (bad-operand OtherSide))
+!(refused "a mismatched domain equation" (bad-operand WrongDomain))
+!(refused "a mismatched operand equation" (bad-operand WrongType))
+!(refused "the other variable of the same type" (bad-operand WrongArgument))
+!(refused "the occurrence opened in another scope" (bad-operand WrongScope))
+!(refused "no mismatch in a genuine reflexivity proof" (bad-operand SameFamily))
+
+(= (exact $n) (Exact (line (Nat $n))))
+(= (mismatch) (Apart (exact 2) (exact 3)))
+(= (two-three $message)
+   (against (nat-eq (Nat 2) (Nat 3)) (nat-refl (Nat 2)) $message))
+!(answers "a closed mismatch, no publication" (two-three (mismatch)) Refuted)
+!(answers "reflexivity at the other endpoint"
+   (against (nat-eq (Nat 2) (Nat 3)) (nat-refl (Nat 3)) (mismatch)) Refuted)
+!(refused "the proposed answer alone" (two-three Refuted))
+!(refused "swapped references" (two-three (Apart (exact 3) (exact 2))))
+!(refused "a different left endpoint" (two-three (Apart (exact 7) (exact 3))))
+!(refused "a different right endpoint" (two-three (Apart (exact 2) (exact 7))))
+!(refused "an arbitrary numeral in place of a line" (two-three (Apart (Exact 99999999) (exact 3))))
+!(refused "a different proof" (against (nat-eq (Nat 2) (Nat 3)) (Nat 2) (mismatch)))
+!(refused "a different point of reflexivity"
+   (against (nat-eq (Nat 2) (Nat 3)) (nat-refl (Nat 5)) (mismatch)))
+!(refused "a different family" (against (NN) (nat-refl (Nat 2)) (mismatch)))
+!(refused "the sides agree"
+   (against (nat-eq (Nat 2) (Nat 2)) (nat-refl (Nat 2)) (Apart (exact 2) (exact 2))))
+(= (local-two)
+   (let* (($x (step (Var 0 (line (NN))))) ($a (step (Beta ($x) (line (Nat 2)) ($x)))))
+     (step (Trans (step (Symm $a)) $a))))
+!(refused "a result with a local assumption" (two-three (Apart (Exact (local-two)) (exact 3))))
+(= (bound $key $m $n) (LowerBits (licence $key) (line (Nat $m)) (line (Nat $n))))
+(= (against-bound $name $m $n $r $bound)
+   (against (nat-eq (nat-application $name $m $n) (Nat $r)) (nat-refl (Nat $r))
+            (Apart $bound (exact $r))))
+!(answers "a power beyond one word of exponent"
+   (against-bound "pow" 2 18446744073709551616 0 (bound pow 2 18446744073709551616)) Refuted)
+!(answers "the bound applies to positive shifts"
+   (against-bound "shiftLeft" 1 4 15 (bound shiftLeft 1 4)) Refuted)
+!(refused "the bound is inclusive"
+   (against-bound "pow" 2 4 16 (bound pow 2 4)))
+!(refused "the actual number might be larger"
+   (against-bound "pow" 3 4 81 (bound pow 3 4)))
+!(refused "base one" (against-bound "pow" 1 4 1 (bound pow 1 4)))
+!(refused "shift of zero" (against-bound "shiftLeft" 0 4 0 (bound shiftLeft 0 4)))
+!(refused "another licence" (against-bound "pow" 2 4 3 (bound add 2 4)))
+!(refused "another operation" (against-bound "pow" 2 4 3 (bound shiftLeft 2 4)))
+!(refused "another exponent" (against-bound "pow" 2 4 3 (bound pow 2 6)))
+!(refused "another base" (against-bound "pow" 2 4 3 (bound pow 3 4)))
+!(answers "two lower bounds can overlap"
+   (collapse (kernel:disjoint (AtLeastTwoTo 0) (AtLeastTwoTo 3))) false)
+!(answers "a lower bound on the right" (collapse (kernel:disjoint 0 (AtLeastTwoTo 0))) true)
+
+(= (zero-constant) (Const ("Nat" "zero") ()))
+(= (wrong-result $v $a $b) (Apart (ResultType $v $a) (ClaimedType $b)))
+(= (number-in-bool)
+   (wrong-result (line (zero-constant)) (line (NN)) (line (BB))))
+!(answers "different closed inductive heads"
+   (against (BB) (zero-constant) (number-in-bool)) Refuted)
+!(refused "the actual expression matters"
+   (against (BB) (Nat 0) (number-in-bool)))
+!(refused "the claimed type matters"
+   (against (NN) (zero-constant) (number-in-bool)))
+!(refused "both equations have to start at their respective types"
+   (against (BB) (zero-constant)
+     (wrong-result (line (zero-constant)) (line (BB)) (line (NN)))))
+!(refused "a head equal to itself"
+   (against (NN) (zero-constant)
+     (wrong-result (line (zero-constant)) (line (NN)) (line (NN)))))
+(= (scoped-line $term)
+   (let* (($x (step (Var 0 (line (NN))))) ($a (step (Beta ($x) (line $term) ($x)))))
+     (step (Trans (step (Symm $a)) $a))))
+!(refused "an open candidate line"
+   (against (BB) (zero-constant)
+     (wrong-result (scoped-line (zero-constant)) (line (NN)) (line (BB)))))
+!(refused "an open result-type line"
+   (against (BB) (zero-constant)
+     (wrong-result (line (zero-constant)) (scoped-line (NN)) (line (BB)))))
+!(refused "an open declaration-type line"
+   (against (BB) (zero-constant)
+     (wrong-result (line (zero-constant)) (line (NN)) (scoped-line (BB)))))
+!(holds "distinct numeral endpoints"
+   (collapse (kernel:separate (known (NN)) (known (Nat 2)) (known (Nat 1)))))
+!(answers "the same numeral twice"
+   (collapse (kernel:separate (known (NN)) (known (Nat 2)) (known (Nat 2)))) false)
+
+; Keep one guard at a time under test. An independently well-formed
+; equation of the wrong type or a changed declaration cannot substitute.
+(= (as-alias $name $i)
+   (step (Conv (step (Symm (step (Equation (name ($name)) 0 ())))) $i)))
+!(answers "a name for the universe"
+  (collapse (give "def" ("UniverseAlias") 0 (Sort (Succ (Succ Zero))) (Sort (Succ Zero)))) Accepted)
+!(answers "a name for Nat"
+  (collapse (give "def" ("NumberAlias") 0 (Sort (Succ Zero)) (NN))) Accepted)
+!(refused "a different term with the same necessary type"
+  (against (BB) (App (Const ("Nat" "succ") ()) (zero-constant)) (number-in-bool)))
+!(refused "a line converted away from the term's forced type"
+  (against (BB) (zero-constant)
+    (wrong-result (as-alias "NumberAlias" (line (zero-constant)))
+                  (step (Equation (name ("NumberAlias")) 0 ())) (line (BB)))))
+!(refused "the actual head is unrelated to the value's type"
+  (against (NN) (zero-constant) (wrong-result (line (zero-constant)) (line (BB)) (line (NN)))))
+!(refused "an equation from the result type must be at a sort"
+  (against (BB) (zero-constant)
+    (wrong-result (line (zero-constant)) (as-alias "UniverseAlias" (line (NN))) (line (BB)))))
+!(refused "an equation from the declared type must be at a sort"
+  (against (BB) (zero-constant)
+    (wrong-result (line (zero-constant)) (line (NN)) (as-alias "UniverseAlias" (line (BB))))))
+!(refused "the numerical line has a different type"
+  (two-three (Apart (Exact (as-alias "NumberAlias" (line (Nat 2)))) (exact 3))))
+
+(= (without-constant $name)
+   (let* (($msg (mismatch)) ($fact (kernel:constant (kernel:name ($name))))
+          ($_gone (remove-atom &kernel:constants $fact)) ($_forget (change-state! &kernel:numbers false))
+          ($result (two-three $msg)) ($_back (kernel:do Add $fact)))
+     $result))
+!(refused "no stale number declaration" (without-constant "Nat"))
+!(refused "no stale equality declaration" (without-constant "Eq"))
+!(answers "after restoring the declarations" (two-three (mismatch)) Refuted)
+(= (eq-shape $head $a)
+   (against (App (App (App $head $a) (Nat 2)) (Nat 3)) (nat-refl (Nat 2)) (mismatch)))
+(= (refl-shape $head $a)
+   (against (nat-eq (Nat 2) (Nat 3)) (App (App $head $a) (Nat 2)) (mismatch)))
+(= (at-one $c) (Const $c ((Succ Zero))))
+!(refused "a different comparison carrier" (eq-shape (at-one ("Eq")) (BB)))
+!(refused "one more argument of equality" (eq-shape (App (at-one ("Eq")) (NN)) (NN)))
+!(refused "a name other than equality" (eq-shape (at-one ("Q")) (NN)))
+!(refused "one more universe of equality" (eq-shape (Const ("Eq") ((Succ Zero) Zero)) (NN)))
+!(refused "matching universes, both wrong"
+   (against (App (App (App (Const ("Eq") (Zero)) (NN)) (Nat 2)) (Nat 3))
+            (App (App (Const ("Eq" "refl") (Zero)) (NN)) (Nat 2)) (mismatch)))
+!(refused "a different reflexivity carrier" (refl-shape (at-one ("Eq" "refl")) (BB)))
+!(refused "one more argument of reflexivity" (refl-shape (App (at-one ("Eq" "refl")) (NN)) (NN)))
+!(refused "a different reflexivity head" (refl-shape (at-one ("Eq" "other")) (NN)))
+!(refused "a different reflexivity universe" (refl-shape (Const ("Eq" "refl") (Zero)) (NN)))
+!(refused "one more reflexivity universe" (refl-shape (Const ("Eq" "refl") ((Succ Zero) Zero)) (NN)))
+
+; A common observer must really have been applied to both endpoints.
+; The two functions used here are the identity and the constant three.
+(= (convert-observer $f $x $domain)
+   (let* (($alias (step (Symm (step (Equation (name ("NumberAlias")) 0 ())))))
+          ($plain (line (NN))) ($a (if $domain $alias $plain)) ($b (if $domain $plain $alias))
+          ($pi (step (Bind Pi $x $a $b))))
+     (step (Conv $pi $f))))
+(= (observation-test $change)
+   (let* (($x (line (Nat 2))) ($y (line (Nat 3))) ($v (step (Var 0 (line (NN)))))
+          ($f (line (Lam (NN) 0))) ($g (line (Lam (NN) (Nat 3))))
+          ($fx (step (Beta ($v) $v ($x)))) ($fy (step (Beta ($v) $v ($y))))
+          ($gx (step (Beta ($v) $y ($x))))
+          ($first (View $f $x $fx)) ($second (View $f $y $fy))
+          ($same (nat-eq (Nat 2) (Nat 2))))
+     (case $change
+       ((Right (two-three (Apart $first $second)))
+        (WrongLabel (two-three (Apart $first (View $g $y $fy))))
+        (Different (against $same (nat-refl (Nat 2)) (Apart $first (View $g $x $gx))))
+        (Disguised (against $same (nat-refl (Nat 2)) (Apart $first (View $f $x $gx))))
+        (DisguisedFirst (against $same (nat-refl (Nat 2)) (Apart (View $f $x $gx) $first)))
+        (OtherInput (against $same (nat-refl (Nat 2)) (Apart $first (View $f $x $fy))))
+        (OtherFirst (against $same (nat-refl (Nat 2)) (Apart (View $f $x $fy) $first)))
+        (WrongLine (two-three (Apart $first (View $f $x $fy))))
+        (WrongFirst (two-three (Apart (View $f $y $fx) $second)))
+        (FirstType (two-three (Apart (View $f (as-alias "NumberAlias" $x) $fx) $second)))
+        (SecondType (two-three (Apart $first (View $f (as-alias "NumberAlias" $y) $fy))))
+        (OpenInput (two-three (Apart (View $f (scoped-line (Nat 2)) $fx) $second)))
+        (OpenSecond (two-three (Apart $first (View $f (scoped-line (Nat 3)) $fy))))
+        (AliasedDomain (let $h (convert-observer $f $v true)
+                         (two-three (Apart (View $h $x $fx) (View $h $y $fy)))))
+        (AliasedCodomain (let $h (convert-observer $f $v false)
+                           (two-three (Apart (View $h $x $fx) (View $h $y $fy)))))
+        (OpenFunction (let $open (scoped-line (Lam (NN) 0))
+                        (two-three (Apart (View $open $x $fx) (View $open $y $fy)))))
+        (OtherFunction (two-three (Apart (View $g $x $fx) (View $g $y $fy))))
+        (OtherType (let $h (line (Lam (BB) (Nat 3)))
+                     (two-three (Apart (View $h $x $fx) (View $h $y $fy)))))))))
+!(answers "one typed observer distinguishes two inputs" (observation-test Right) Refuted)
+!(refused "the second function reference was changed" (observation-test WrongLabel))
+!(refused "two different functions at the same input" (observation-test Different))
+!(refused "the second line uses a different function" (observation-test Disguised))
+!(refused "the first line uses a different function" (observation-test DisguisedFirst))
+!(refused "the second application uses another input" (observation-test OtherInput))
+!(refused "the first application uses another input" (observation-test OtherFirst))
+!(refused "the second input line proves the first" (observation-test WrongLine))
+!(refused "the first input line proves the second" (observation-test WrongFirst))
+!(refused "the first input line changed type" (observation-test FirstType))
+!(refused "the second input line changed type" (observation-test SecondType))
+!(refused "an input depends on an assumption" (observation-test OpenInput))
+!(refused "the second input depends on an assumption" (observation-test OpenSecond))
+!(refused "the domain was converted after application" (observation-test AliasedDomain))
+!(refused "the codomain was converted after application" (observation-test AliasedCodomain))
+!(refused "the observer depends on an assumption" (observation-test OpenFunction))
+!(refused "neither line uses the proposed function" (observation-test OtherFunction))
+!(refused "another domain cannot observe the carrier" (observation-test OtherType))
+(= (alias-refl $a)
+   (let* (($t (App (App (App (at-one ("Eq")) $a) (Nat 2)) (Nat 3)))
+          ($v (App (App (at-one ("Eq" "refl")) $a) (Nat 2)))
+          ($x (Exact (as-alias "NumberAlias" (line (Nat 2)))))
+          ($y (Exact (as-alias "NumberAlias" (line (Nat 3))))))
+     (against $t $v (Apart $x $y))))
+!(refused "direct numerical measurements require Nat" (alias-refl (Const ("NumberAlias") ())))
+
+; Negativity cannot be evaded by transporting the domain across a
+; reflexive equality. Keep the actual declaration and its recursor
+; equation from Numbers. A changed endpoint or recursor blocks this test.
+(= (transport $rec $n)
+   (let* (($a (known (NN))) ($x (known (Nat 2))) ($y (known (Nat $n)))
+          ($proof (known (nat-refl (Nat 2)))) ($univ (known (Sort (Succ Zero))))
+          ($family (kernel:node (Local 0 $univ))) ($base (kernel:node (Pi $family $a)))
+          ($motive (known (Lam (NN) (Lam (nat-eq (Nat 2) 0) (Sort (Succ Zero)))))))
+     (kernel:negative-cast 0 (kernel:name $rec) ($proof $y $base $motive $x $a))))
+!(holds "transport at reflexivity has the same negative occurrence" (collapse (transport ("Eq" "rec") 2)))
+!(refused "the endpoints differ" (collapse (transport ("Eq" "rec") 3)))
+!(refused "another recursor does not license this cast" (collapse (transport ("Nat" "rec") 2)))
+
+; Vary just the metadata returned by the inductive lookup. Even with
+; the same constant types a different family does not give the cast.
+(= (changed-family $which)
+   (let* (($eq (kernel:library Eq)) ($other (kernel:library Nat))
+          ($original (kernel:inductive $eq))
+          ((Inductive $eq (Says ($eq) 2 1 0 $rec $info) $ks) $original)
+          ($shape (case $which
+                    ((Owner (Says ($other) 2 1 0 $rec $info))
+                     (Block (Says ($eq $other) 2 1 0 $rec $info))
+                     (Parameters (Says ($eq) 1 1 0 $rec $info))
+                     (Indices (Says ($eq) 2 2 0 $rec $info))
+                     (Nested (Says ($eq) 2 1 1 $rec $info)))))
+          ($replacement (Inductive $eq $shape $ks))
+          ($_lost (remove-atom &kernel:inductives $original)) ($_new (kernel:do Add $replacement))
+          ($r (collapse (transport ("Eq" "rec") 2)))
+          ($_removed (remove-atom &kernel:inductives $replacement)) ($_restore (kernel:do Add $original)))
+     $r))
+!(answers "the equality family names itself" (collapse (changed-family Owner)) ())
+!(answers "the equality family stands alone" (collapse (changed-family Block)) ())
+!(answers "equality needs two parameters" (collapse (changed-family Parameters)) ())
+!(answers "equality needs one index" (collapse (changed-family Indices)) ())
+!(answers "equality has no nested family" (collapse (changed-family Nested)) ())
+
+!(answers "a historical family with a field has no K"
+   (collapse (kernel:no-rebuild false 2 3)) true)
+!(answers "a nullary constructor can permit K" (collapse (kernel:no-rebuild false 2 2)) false)
+!(answers "an explicit K permission survives"
+   (collapse (kernel:no-rebuild (Features false true false false true) 2 3)) false)
+!(answers "projection can supply a field"
+   (collapse (kernel:no-rebuild (Features false false true false true) 2 3)) false)
+
+; One head step against a variable and a constructor, respectively.
+(= (rec-on $args)
+   (let* (($x (kernel:node (Local 0 (known (NN))))) ($r (kernel:name ("Nat" "rec"))))
+     (kernel:neutral-major $r (cons $x $args))))
+!(holds "an open Nat recursor stays stuck" (collapse (rec-on (m1 m2 motive))))
+!(refused "an extra argument is not a major" (collapse (rec-on (x m1 m2 motive))))
+(= (nat-branch $major)
+   (known (App (App (App (App (at-one ("Nat" "rec")) (Lam (NN) (NN))) (Nat 2))
+                   (Lam (NN) (Lam (NN) 0))) $major)))
+!(answers "the zero equation selects its minor" (collapse (kernel:observe-rule (nat-branch (Nat 0)))) (known (Nat 2)))
+!(refused "a constructor from another family" (collapse (kernel:observe-rule (nat-branch (Const ("Bool" "true") ())))))
+(= (stuck-cast $n)
+   (let* (($a (known (NN))) ($x (known (Nat 0))) ($y (known (Nat $n)))
+          ($p (kernel:node (Local 0 (known (nat-eq (Nat 0) (Nat $n))))))
+          ($m (known (Lam (NN) (Lam (nat-eq (Nat 0) 0) (NN))))))
+     (kernel:blocked-cast (kernel:name ("Eq" "rec")) ($p $y $x $m $x $a))))
+!(holds "a nonreflexive index blocks K" (collapse (stuck-cast 1)))
+!(answers "a repeated index permits K" (collapse (stuck-cast 0)) false)
+!(refused "a numeral at an unrelated type cannot separate arguments"
+  (collapse (kernel:separate-data (known (BB)) (known (Nat 1)) (known (Nat 0)))))
+
+(= (under-two-binders $i $j)
+   (let* (($t (known (Pi (NN) (Pi (NN) (nat-eq $i $j)))))
+          ($v (known (Lam (NN) (Lam (NN) (nat-refl $i))))))
+     (kernel:clash 0 $v $t)))
+!(holds "the outer and inner data variables differ" (collapse (under-two-binders 1 0)))
+!(answers "a repeated data variable is consistent" (collapse (under-two-binders 1 1)) false)
+(= (cast-without-family)
+   (let* (($decl (kernel:constant (kernel:library Eq))) ($_drop (remove-atom &kernel:constants $decl))
+          ($found (collapse (transport ("Eq" "rec") 2))) ($_restore (kernel:do Add $decl)))
+     $found))
+!(answers "the recursor name alone is no authority" (collapse (cast-without-family)) ())
+
+(= (tt) (Const ("Bool" "true") ()))
+(= (ff) (Const ("Bool" "false") ()))
+(= (both-branches $motive $first $second $carrier $selector $expected)
+   (let* (($m (known (App (App (App (at-one ("Bool" "rec")) $motive) $first) $second)))
+          ($z (kernel:node (Local 0 (known $selector)))) ($x (kernel:node (App $m $z))))
+     (let true (kernel:elim-apart (known $carrier) $x (known $expected)) true)))
+(= (at-bool) (Lam (BB) (BB)))
+!(holds "both branches yield a different constructor"
+  (collapse (both-branches (at-bool) (ff) (ff) (BB) (BB) (tt))))
+!(refused "the first branch may produce the claimed result"
+  (collapse (both-branches (at-bool) (tt) (ff) (BB) (BB) (tt))))
+!(refused "the last branch may produce the claimed result"
+  (collapse (both-branches (at-bool) (ff) (tt) (BB) (BB) (tt))))
+!(refused "the cases require the actual motive"
+  (collapse (both-branches (Lam (BB) (NN)) (ff) (ff) (BB) (BB) (tt))))
+!(refused "the carrier must match"
+  (collapse (both-branches (at-bool) (ff) (ff) (NN) (BB) (tt))))
+!(refused "the selector must inhabit the enumeration"
+  (collapse (both-branches (at-bool) (ff) (ff) (BB) (NN) (tt))))
+!(refused "the result must actually be a constructor of that type"
+  (collapse (both-branches (at-bool) (ff) (ff) (BB) (BB) (Const ("Nat" "zero") ()))))
+(= (remove-branch)
+   (let* (($r (kernel:name ("Bool" "rec"))) ($k (kernel:name ("Bool" "true")))
+          ($eq (kernel:equation $r $k)) ($_hide (remove-atom &kernel:equations $eq))
+          ($found (collapse (both-branches (at-bool) (ff) (ff) (BB) (BB) (tt))))
+          ($_restore (kernel:do Add $eq)))
+     $found))
+!(answers "a missing equation blocks case analysis" (collapse (remove-branch)) ())
+!(holds "the branch is available again"
+  (collapse (both-branches (at-bool) (ff) (ff) (BB) (BB) (tt))))
+!(holds "different inductive heads under a binder"
+  (collapse (kernel:apart (known (Pi (NN) (nat-eq 0 0))) (known (Pi (NN) (BB))))))
+!(answers "opening two binders preserves the same variable"
+  (collapse (kernel:apart (known (Pi (NN) (nat-eq 0 0))) (known (Pi (NN) (nat-eq 0 0))))) false)
+
+; The left side of each equation must be the actual endpoint. Only
+; additions with the very same base justify cancellation, and both
+; offsets must be obtained at Nat.
+(= (plus $m $n) (nat-application "add" $m $n))
+(= (right-offset $m $n) (Offset (licence add) (line (plus $m $n)) (line (Nat $n))))
+(= (cancel $x $y $i $j)
+   (against (nat-eq $x $y) (nat-refl $x) (Apart $i $j)))
+(= (left-offset $i)
+   (cancel (plus 5 1) (plus 5 2) $i (right-offset 5 2)))
+!(answers "distinct offsets of the same term" (left-offset (right-offset 5 1)) Refuted)
+!(refused "the offsets agree"
+  (cancel (plus 5 1) (plus 5 1) (right-offset 5 1) (right-offset 5 1)))
+!(refused "different bases can make up for the offset"
+  (cancel (plus 5 1) (plus 4 2) (right-offset 5 1) (right-offset 4 2)))
+!(refused "a stale first equation" (left-offset (right-offset 5 3)))
+!(refused "a stale second equation"
+  (cancel (plus 5 1) (plus 5 1) (right-offset 5 1) (right-offset 5 2)))
+!(refused "the argument and the numeral line differ"
+  (left-offset (Offset (licence add) (line (plus 5 1)) (line (Nat 3)))))
+!(refused "a local offset cannot be used"
+  (left-offset (Offset (licence add) (line (plus 5 1)) (scoped-line (Nat 1)))))
+!(refused "a local result cannot be used"
+  (left-offset (Offset (licence add) (scoped-line (plus 5 1)) (line (Nat 1)))))
+!(refused "the endpoint is typed at an alias"
+  (left-offset (Offset (licence add) (as-alias "NumberAlias" (line (plus 5 1))) (line (Nat 1)))))
+!(refused "the two licences must agree"
+  (left-offset (Offset (licence mul) (line (plus 5 1)) (line (Nat 1)))))
+(= (claim-add $license)
+  (cancel (plus 5 1) (plus 5 2)
+    (Offset $license (line (plus 5 1)) (line (Nat 1)))
+    (Offset $license (line (plus 5 2)) (line (Nat 2)))))
+!(refused "multiplication does not license addition" (claim-add (licence mul)))
+!(refused "a typed line is not a licence" (claim-add (line (Nat 7))))
+!(refused "a forged licence" (claim-add 999999999))
+!(refused "a different operation cannot cancel"
+  (cancel (nat-application "mul" 0 1) (nat-application "mul" 0 2)
+    (Offset (licence add) (line (nat-application "mul" 0 1)) (line (Nat 1)))
+    (Offset (licence add) (line (nat-application "mul" 0 2)) (line (Nat 2)))))
+
+; A zero increment tests the boundary of the iteration rule. Two
+; different definitions compute the same function. Their ordinary
+; beta equations remain valid even after interchanging the names,
+; so the rule must check each occurrence of its fixed function.
+(= (id-fn) (Pi (NN) (Pi (NN) (NN))))
+(= (id-body) (Lam (NN) (Lam (NN) 0)))
+!(answers "a binary identity" (collapse (give "def" ("G") 0 (id-fn) (id-body))) Accepted)
+!(answers "a second binary identity" (collapse (give "def" ("H") 0 (id-fn) (id-body))) Accepted)
+(= (id-symbol $c) (if (== $c Anonymous) (line (id-body)) (line (Const ($c) ()))))
+(= (var-nat $n) (step (Var $n (line (NN)))))
+(= (id-delta $name $n $x)
+   (let* (($u (var-nat 2)) ($v (var-nat 3)) ($beta (step (Beta ($v $u) $v ($x $n)))))
+     (if (== $name Anonymous) $beta
+         (let* (($fn (step (Equation (name ($name)) 0 ())))
+                ($open (step (App (step (App $fn $n)) $x))))
+           (step (Trans $open $beta))))))
+(= (id-base $name $x)
+   (let* (($add (step (App (line (Const ("Nat" "add") ())) $x)))
+          ($change (step (App $add (step (Successor 0)))))
+          ($zero (step (Trans $change (car-atom (roles add)))))
+          ($left (id-delta $name (line (Nat 0)) $x)))
+     (step (Trans $left (step (Symm $zero))))))
+(= (id-step $name $x $m $outer $inner)
+   (let* (($next (step (App (line (Const ("Nat" "succ") ())) $m)))
+          ($lhs (id-delta $name $next $x))
+          ($arg (step (App (step (App (id-symbol $inner) $m)) $x)))
+          ($rhs (step (Trans (id-delta $outer $m $arg) (id-delta $inner $m $x)))))
+     (step (Trans $lhs (step (Symm $rhs))))))
+(= (iterate $f $u $v $outer $inner $law $amount)
+   (let* (($x (var-nat 0)) ($m (var-nat 1)) ($name (if (== $f Anonymous) Anonymous "G"))
+          ($a (id-base $name $x)) ($b (id-step $name (if $u $x $m) (if $v $m $x) $outer $inner)))
+     (step (IterAdd $amount (licence $law) (id-symbol $f) $a $b (line (Nat 3)) (line (Nat 7))))))
+!(holds "a checked zero increment"
+   (collapse (proves (iterate "G" true true "G" "G" add 0)
+     (App (App (Const ("G") ()) (Nat 3)) (Nat 7)) (Nat 7) (NN))))
+!(holds "a binary lambda with the same two open proofs"
+   (collapse (proves (iterate Anonymous true true Anonymous Anonymous add 0)
+     (App (App (id-body) (Nat 3)) (Nat 7)) (Nat 7) (NN))))
+!(refused "a lambda in the step for a different function"
+   (collapse (iterate "G" true true Anonymous "G" add 0)))
+!(refused "the fixed function differs" (collapse (iterate "H" true true "G" "G" add 0)))
+!(refused "a changed inner call" (collapse (iterate "G" true true "G" "H" add 0)))
+!(refused "a changed outer call" (collapse (iterate "G" true true "H" "G" add 0)))
+!(refused "swapped variables" (collapse (iterate "G" false false "G" "G" add 0)))
+!(refused "a repeated variable" (collapse (iterate "G" true false "G" "G" add 0)))
+!(refused "a different family" (collapse (iterate "G" true true "G" "G" sub 0)))
+!(refused "a changed result" (collapse (iterate "G" true true "G" "G" add 1)))
+; Isolate the premise matcher. These terms describe judgments,
+; never insert them as proof lines. The tests above exercise the
+; complete rule using checked derivations for all three premises.
+(= (translation-shape $change)
+   (let* (($nat (known (NN))) ($bool (known (BB))) ($g (known (id-body)))
+          ($u (if (== $change Unordered) 2 (if (== $change Coincident) 1 0))) ($v 1)
+          ($x (kernel:node (Local (if (== $change SeedLevel) 3 $u) (if (== $change SeedType) $bool $nat))))
+          ($m (kernel:node (Local (if (== $change StepLevel) 3 $v) (if (== $change StepType) $bool $nat))))
+          ($arg (if (== $change SeedLeft) $m $x))
+          ($fn (Proved (if (== $change Open) ((Free $u $x)) ()) $g $g
+                       (if (== $change FunctionType) $nat (known (id-fn)))))
+          ($zero (kernel:node (Nat 0))) ($shift (if (== $change Addend) $m $x))
+          ($base (Proved ((Free $u $x)) (kernel:app-two $g $zero $arg)
+                         (kernel:app-two (kernel:meaning () Nat.add) $shift $zero)
+                         (if (== $change BaseResult) $bool $nat)))
+          ($scope ((Free $v $m) (Free (if (== $change OldLevel) 4 $u) (if (== $change OldVariable) $m $x))))
+          ($next (kernel:node (App (kernel:meaning () Nat.succ) $m)))
+          ($left (kernel:app-two $g (if (== $change NoSucc) $m $next) $x))
+          ($right (kernel:app-two $g $m (kernel:app-two $g $m $x)))
+          ($step (Proved $scope $left $right (if (== $change StepResult) $bool $nat))))
+     (kernel:translation $nat $fn $base $step)))
+!(answers "the two open laws use the same local" (collapse (translation-shape AsWritten))
+          (Translation (known (id-body)) 0))
+!(refused "the iterated function must be closed" (collapse (translation-shape Open)))
+!(refused "the function must be binary on naturals" (collapse (translation-shape FunctionType)))
+!(refused "wrong base type" (collapse (translation-shape BaseResult)))
+!(refused "the seed variable comes from its own level" (collapse (translation-shape SeedLevel)))
+!(refused "the seed input has type Nat" (collapse (translation-shape SeedType)))
+!(refused "the base application must use the seed" (collapse (translation-shape SeedLeft)))
+!(refused "the offset must translate that same input" (collapse (translation-shape Addend)))
+!(refused "the step shares the seed level" (collapse (translation-shape OldLevel)))
+!(refused "the step shares the seed variable" (collapse (translation-shape OldVariable)))
+!(refused "the step variable comes from its own level" (collapse (translation-shape StepLevel)))
+!(refused "the step input has type Nat" (collapse (translation-shape StepType)))
+!(refused "the step is at the successor" (collapse (translation-shape NoSucc)))
+!(refused "wrong step type" (collapse (translation-shape StepResult)))
+!(refused "the step is inside the seed scope" (collapse (translation-shape Unordered)))
+!(refused "the two locals need distinct levels" (collapse (translation-shape Coincident)))
+!(answers "a translated result includes both the seed and increment"
+  (collapse (kernel:translated-numeral 5 3 4 48)) (known (Nat 53)))
+!(refused "a wrong increment with the right bit length" (collapse (kernel:translated-numeral 5 3 4 49)))
+!(answers "the exact requested width" (collapse (kernel:shift-at-width 3 4 6)) 48)
+!(answers "a smaller width produces no numeral" (collapse (kernel:shift-at-width 3 4 5)) OtherWidth)
+!(answers "a larger width produces no numeral" (collapse (kernel:shift-at-width 3 4 7)) OtherWidth)
+!(answers "a symbolic offset has no bit length" (collapse (catch (kernel:checked-offset 1 2 four))) false)
+!(answers "a width diagnostic is not a numeral" (collapse (catch (kernel:checked-offset 1 2 OtherWidth))) false)
+!(holds "nineteen doublings" (collapse (kernel:checked-offset 3 19 1572864)))
+!(answers "a changed exponent" (collapse (kernel:checked-offset 3 18 1572864)) false)
+!(answers "a changed low bit" (collapse (kernel:checked-offset 3 19 1572865)) false)
+!(answers "a huge exponent and tiny claim" (collapse (kernel:checked-offset 1 18446744073709551616 1)) false)
+!(answers "a negative offset is impossible" (collapse (kernel:checked-offset 1 2 -4)) false)
+
+; A reserved name may have no equation of its own. An alternative
+; literal computation is a reason for caution in that case, never
+; an additional law for evaluating a term.
+!(answers "a matching sum could be reduced" (collapse (kernel:literal-disagrees "add" 7 9 16)) false)
+!(answers "a natural addition cannot wrap" (collapse (kernel:literal-disagrees "add" 18446744073709551615 1 0)) true)
+!(answers "subtraction uses the subtrahend" (collapse (kernel:literal-disagrees "sub" 7 3 4)) false)
+!(answers "the minuend is not the difference" (collapse (kernel:literal-disagrees "sub" 7 3 7)) true)
+!(answers "the equal endpoint" (collapse (kernel:literal-disagrees "sub" 3 3 0)) false)
+!(answers "truncated subtraction" (collapse (kernel:literal-disagrees "sub" 7 9 0)) false)
+!(answers "negative subtraction does not wrap" (collapse (kernel:literal-disagrees "sub" 0 1 18446744073709551615)) true)
+!(answers "left shift past a word" (collapse (kernel:literal-disagrees "shiftLeft" 1 64 18446744073709551616)) false)
+!(answers "a positive shift is not zero" (collapse (kernel:literal-disagrees "shiftLeft" 1 4294967295 0)) true)
+!(answers "zero shifted remains zero" (collapse (kernel:literal-disagrees "shiftLeft" 0 4294967296 0)) false)
+!(answers "exponent just inside the count domain" (collapse (kernel:literal-disagrees "pow" 1 4294967295 1)) false)
+!(answers "zero base outside the count domain" (collapse (kernel:literal-disagrees "pow" 0 4294967296 0)) true)
+!(answers "zero to zero is one" (collapse (kernel:literal-disagrees "pow" 0 0 1)) false)
+!(answers "a positive power is positive" (collapse (kernel:literal-disagrees "pow" 5 88 0)) true)
+!(refused "absence of an observation is not a mismatch" (collapse (kernel:literal-disagrees "other" 5 88 0)))
+!(refused "an actual add equation takes precedence"
+   (collapse (kernel:opaque-comparison (known (NN)) (known (App (Const ("Nat" "add") ()) (Nat 1))) (known (Nat 2)) 0)))
+
+; A neutral projection can return a function. Its argument matters,
+; including under an abstraction, but only in the actual context.
+(= (function-field) (Pi (NN) (NN)))
+(= (pair-type)
+   (App (App (Const ("PProd") ((IMax (Succ Zero) (Succ Zero)) (Succ Zero))) (function-field)) (NN)))
+(= (call-field $n) (App (Proj ("PProd") 0 0) (Nat $n)))
+(= (compare-calls $mode)
+   (let* (($t (line (pair-type))) ($x (step (Var 0 $t))) ($y (step (Var 1 $t)))
+          ($k (line (function-field))) ($f (step (Field 0 $t $x () $k)))
+          ($u (line (Nat 1))) ($v (line (Nat 2)))
+          ($p (step (App $f $u))) ($q (step (App $f $v)))
+          ($body (nat-eq (call-field 1) (call-field 2))) ($a (Pi (pair-type) $body))
+          ($b (Lam (pair-type) (nat-refl (call-field 1))))
+          ($left (At ($x) $p $u)) ($right (At ($x) $q $v)) ($data (Apart $left $right)))
+     (case $mode
+       ((Right (against $a $b $data))
+        (Same (against (Pi (pair-type) (nat-eq (call-field 1) (call-field 1))) $b (Apart $left $left)))
+        (Stale (against (Pi (pair-type) (nat-eq (call-field 1) (call-field 1))) $b $data))
+        (OtherTerm (against $a (Lam (pair-type) (nat-refl (call-field 3))) $data))
+        (OtherBinder (against $a (Lam (NN) (nat-refl (call-field 1))) $data))
+        (OtherArgument (against $a $b (Apart $left (At ($x) $q $u))))
+        (OtherScope (against $a $b (Apart (At ($y) $p $u) (At ($y) $q $v))))
+        (DifferentScopes (against $a $b (Apart $left (At ($y) $q $v))))
+        (Repeated (against $a $b (Apart (At ($x $x) $p $u) (At ($x $x) $q $v))))))))
+!(answers "a neutral function at different numerals" (compare-calls Right) Refuted)
+!(refused "the same projection and argument" (compare-calls Same))
+!(refused "a stale application" (compare-calls Stale))
+!(refused "another reflexivity term" (compare-calls OtherTerm))
+!(refused "an abstraction at a different type" (compare-calls OtherBinder))
+!(refused "the wrong argument line" (compare-calls OtherArgument))
+!(refused "an unrelated local variable" (compare-calls OtherScope))
+!(refused "two different opening contexts" (compare-calls DifferentScopes))
+!(refused "the same variable twice" (compare-calls Repeated))
+
+; A saturated eliminator may itself have a function result. Only the
+; actual major matters. A trailing variable cannot block a constructor.
+(= (application-head $which)
+   (let* (($nat (known (NN))) ($x (kernel:node (Local 0 $nat))) ($z (known (Nat 0)))
+          ($motive (Lam (NN) (function-field))) ($base (Lam (NN) 0))
+          ($step (Lam (NN) (Lam (function-field) 0)))
+          ($f (known (App (App (App (at-one ("Nat" "rec")) $motive) $base) $step)))
+          ($stuck (kernel:node (App $f $x))) ($closed (kernel:node (App $f $z)))
+          ($arg (kernel:node (App $stuck $z)))
+          ($e (case $which
+                ((Partial $f) (Major $stuck) (Applied $arg)
+                 (Nested (kernel:node (App $f $arg)))
+                 (Wrong (kernel:node (App $closed $x))) (Redex $closed)))))
+     (let true (kernel:blocked $e) true)))
+!(holds "a neutral major" (collapse (application-head Major)))
+!(holds "a neutral eliminator returning a function" (collapse (application-head Applied)))
+!(holds "a nested neutral eliminator" (collapse (application-head Nested)))
+!(refused "the eliminator lacks a major" (collapse (application-head Partial)))
+!(refused "a numeral can expose a constructor" (collapse (application-head Redex)))
+!(refused "the last argument is not the major" (collapse (application-head Wrong)))
+!(holds "the mixed subcalls are genuine open equations"
+   (collapse (let* (($x (var-nat 0)) ($m (var-nat 1))
+                    ($_outer (id-step $x $m "H" "G")) ($_inner (id-step $x $m "G" "H"))
+                    ($_swap (id-step $m $x "G" "G")) ($_same (id-step $x $x "G" "G")))
+               true)))
 !(summary literals)

@@ -25,6 +25,21 @@ remain in effect, as with separately written imports. Repeating an import
 does not replay its module in the same space. Importing it into another space
 installs its definitions there as well.
 
+Public term hashes
+------------------
+
+The native PeTTa prelude and CeTTa's SWI profile use the SWI-Prolog
+10.1.21 convention for term_hash. A PeTTa expression contributes a
+Prolog list. For example, (term_hash (a (b 9223372036854775807)))
+and term_hash([a,[b,9223372036854775807]], H) both give 106094917.
+
+The one-argument PeTTa operation now hashes large integers by value.
+If you persist public hash keys, recompute them from the original terms
+before comparing them to keys produced by this version. This includes
+keys for lists containing large integers. The form with depth and range
+has its own traversal and number encoding. Always compare the original
+terms to resolve collisions.
+
 Authority and reference
 -----------------------
 
@@ -78,6 +93,44 @@ dispatch rules.
 An equation containing a lambda remains inspectable and removable by
 its written terms. Its compiled closure belongs to the executable
 occurrence. Removing the equation leaves earlier captured values valid.
+
+The 25efc33 reference adds direct Python callable objects, collision
+tests for alpha-unique, and independent table declarations. Native
+PeTTa retains Python text as strings. The corpus overlay quotes the
+two expected Python string results. The unmodified Prolog translator
+uses the conventions of its source.
+
+Explicit tabling
+----------------
+
+Both PeTTa profiles honor tabled, tabled-lattice and memoize even if
+the computation prints, writes to a space or chooses a function at run
+time. A table removes duplicate answers. A lattice combines the results
+for each input. Effects occur while computing answers, including any
+rounds needed to complete a recursive component. Reading the completed
+table does not perform those effects again. Put effects that belong to
+each caller outside the tabled function.
+
+Ordinary PeTTa keeps completed tables across data writes. Extended
+recomputes after a later data write, conservatively including changes
+to other spaces. An entered call retains its alternatives. A table's
+own writes during evaluation do not immediately evict the result it
+publishes. Both profiles invalidate answers after changes to the rules
+they use. An independent definition or table declaration can leave a
+local calculation intact when the relevant names are known. Where the
+dependencies are uncertain, a program change still invalidates the table.
+Automatic reuse of work between rounds requires separate evidence that
+the computation has no effects.
+
+With lib_tabling imported, injectPrologCode assigns a source identity
+to the text. Reloading the same text replaces that source. Different
+texts can contribute to one multifile relation. A Prolog table declaration
+such as :- table route/3. applies to a PeTTa function with two inputs.
+The last argument is the result. A table declared in another Prolog
+module does not affect a local function of the same name.
+
+Read scopes
+-----------
 
 Under DIFF-20 an entered native conjunctive match keeps one view of its
 space across all legs. Inserting a derived edge in the body cannot turn

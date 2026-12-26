@@ -44,6 +44,11 @@ law(with_output_to(string(T), format("a~Tb", [x])), T, ["a<default:x>b"]).
 law(text("~q ~w", ['A', 'B'], T), T, ["<default:A> B"]).
 
 
+% Also ~a can be defined anew. What a goal has written is not written by that definition again.
+bracketed(_, X) :- format("[~w]", [X]).
+law(( format_predicate(a, bracketed(_, _)), text("~T ~a ~a", [x, y, z], T), text("~a~t~20|~@ ~a", [b, write(hi), c], U) ),
+    T-U, ["<default:x> [y] [z]"-"[b]                 hi [c]"]).
+
 % The text takes its place in the columns.
 law(text("a~t~T~20|b", [x], T), T, ["a        <default:x>b"]).
 law(text("~T~t~20|b", [x], T), T, ["<default:x>         b"]).

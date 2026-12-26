@@ -61,6 +61,7 @@ may_end(Status) :- ( current_module(system_halting) -> '$run_at_halt'(Status) ; 
 enter(Level) :-
     set_input(user_input), set_output(user_output),
     create_prolog_flag(break_level, Level, [type(integer)]),
+    (   current_prolog_flag(signals, false) -> true ; on_signal(int, _, debug)   ),
     (   Level > 0 -> print_message(informational, break(begin, Level)) ; true   ).
 
 leave(Level, In, Out) :-
@@ -251,20 +252,21 @@ next_answer(Shown, Left) :-
  * more. They are the goals of Left, after those that the program adds, and
  * apart from them are those of the variables of Residue that the answer does
  * not show. */
-left(Module, Bindings, Residue, Copy, Goals-Hidden) :-
+left(Module, Bindings, Residue, Copy, Left) :-
     findall(Rule, adds_residual_goals(Rule), Rules),
     foldl(added, Rules, Added, []),
+    answer_parts(Module, Bindings, Residue, Added, Copy, Left).
+
+answer_parts(Module, Bindings, Residue, Added, Copy, Goals-Hidden) :-
     Shown = Bindings-Added,
-    term_attvars(Shown, Seen),
+    term_attvars(Bindings, Seen),
     exclude(one_of(Seen), Residue, Others),
-    (   Seen == [], Others == []
+    (   Seen == [], Residue == [], Added == []
     ->  Copy = Bindings, Added1 = Added, Left = [], Hidden0 = []
-    ;   copy_term(Shown-Others, (Copy-Added1)-_, All),
-        (   Others == [] -> Left = All, Hidden0 = []
-        ;   copy_term(Shown, _, First),
-            same_length(First, Left),
-            append(Left, Hidden0, All)
-        )
+    ;   copy_term(Shown, Copy-Added1, Left),
+        % Hidden goals have their own scope. Sharing a variable with
+        % an added goal does not make the residue a query binding.
+        (   Others == [] -> Hidden0 = [] ; copy_term(Others, _, Hidden0) )
     ),
     append(Added1, Left, Goals0),
     maplist('$unqualified_goal'(Module), Goals0, Goals),

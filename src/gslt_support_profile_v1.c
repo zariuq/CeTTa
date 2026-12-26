@@ -27,7 +27,9 @@ static uint32_t known_arity(const char *identity, bool source) {
             !strcmp(identity, "support.not-equal.v1")) return 2u;
     } else {
         if (!strcmp(identity, "support.add.v1") ||
-            !strcmp(identity, "support.remove.v1")) return 1u;
+            !strcmp(identity, "support.remove.v1") ||
+            !strcmp(identity, "support.add-in-place.v1") ||
+            !strcmp(identity, "support.remove-in-place.v1")) return 1u;
         if (!strcmp(identity, "support.head.v1") ||
             !strcmp(identity, "support.tail.v1")) return 2u;
         if (!strcmp(identity, "support.group-cardinality.v1") ||

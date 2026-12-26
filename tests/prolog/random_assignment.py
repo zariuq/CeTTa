@@ -28,7 +28,6 @@ their text with variables named by first occurrence, and which of them are one t
            the assignments. So here each variable is used before, and copies are built anew.
 """
 import argparse
-import concurrent.futures as pool
 import os
 from pathlib import Path
 import random
@@ -582,13 +581,14 @@ def one(seed, args, out):
 
 
 def main():
+    from case_workers import add_jobs, ordered_cases
     ap = argparse.ArgumentParser()
     ap.add_argument("bins", nargs="+")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--files", type=int, default=40)
     ap.add_argument("--tests", type=int, default=20)
     ap.add_argument("--show", type=int, default=3)
-    ap.add_argument("--jobs", type=int, default=4)
+    add_jobs(ap)
     ap.add_argument("--order", action="store_true")
     ap.add_argument("--hidden", action="store_true")
     ap.add_argument("--attr", action="store_true")
@@ -602,15 +602,17 @@ def main():
     ap.add_argument("--late", action="store_true")
     args = ap.parse_args()
     args.bins = [str(Path(b).resolve()) for b in args.bins]
-    out = Path(tempfile.mkdtemp(prefix="prolog-assignment-"))
     if args.late:
         args.tests = 1
-        libraries(out)
     counts = {b: dict.fromkeys(["agree", "differ", "alone", "cyclic", "late"], 0) for b in args.bins}
     shown = {b: 0 for b in args.bins}
     lines = 0
-    with pool.ThreadPoolExecutor(args.jobs) as ex:
-        for seed, texts, ref, answers in ex.map(lambda s: one(s, args, out), range(args.seed, args.seed + args.files)):
+    with tempfile.TemporaryDirectory(prefix="prolog-assignment-") as directory:
+        out = Path(directory)
+        if args.late:
+            libraries(out)
+        seeds = range(args.seed, args.seed + args.files)
+        for seed, texts, ref, answers in ordered_cases(lambda s: one(s, args, out), seeds, args.jobs):
             lines += sum(map(len, ref.values()))
             for b in args.bins:
                 got, err, code = answers[b]

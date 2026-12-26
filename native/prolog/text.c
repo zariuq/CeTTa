@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "string_ops.h"
+#include "str_natives.h"
 #include "utf8.h"
 
 /* The built-ins on text. ISO Prolog takes the text of an atom only, and checks
@@ -109,6 +110,11 @@ static size_t following(Text t, size_t at) {
     return (unsigned char)t.bytes[at] < 128 ? at + 1 : cetta_utf8_advance(t.bytes, t.len, at, 1);
 }
 /* A text that grows in the scratch space. */
+/* An empty text has no place. */
+static void copy_bytes(char *to, const char *from, size_t n) {
+    if (n)
+        memcpy(to, from, n);
+}
 typedef struct {
     char *bytes;
     size_t len, room;
@@ -118,11 +124,10 @@ static void append(Pl *p, Growing *g, const char *bytes, size_t n) {
         size_t room = g->room < 32 ? 64 : 2 * g->room;
         g->room = n > room - g->len ? g->len + n : room;
         char *more = pl_raw(&p->scratch, g->room);
-        if (g->len)
-            memcpy(more, g->bytes, g->len);
+        copy_bytes(more, g->bytes, g->len);
         g->bytes = more;
     }
-    memcpy(g->bytes + g->len, bytes, n);
+    copy_bytes(g->bytes + g->len, bytes, n);
     g->len += n;
 }
 static void append_code(Pl *p, Growing *g, uint32_t c) {
@@ -184,7 +189,7 @@ Name pl_system_text(Pl *p, Atom *x, unsigned allow, Name type) {
     }
     char *text = pl_raw(&p->scratch, t.len + 1);
     if (t.len)
-        memcpy(text, t.bytes, t.len);
+        copy_bytes(text, t.bytes, t.len);
     text[t.len] = 0;
     return text;
 }
@@ -262,6 +267,43 @@ static bool gives_list(Pl *p, Atom *x, Text t, bool codes) {
     Atom *list = pl_text_list(p, t, codes, NULL);
     return list && meet(p, x, list);
 }
+/* In SWI number conversions the first decimal digit chooses one set for
+ * the whole number, including a fraction, exponent or denominator. Keep
+ * the number reader responsible for all other syntax. ASCII-leading
+ * numbers include character codes whose payload must stay unchanged. */
+static bool decimal_spelling(char *text, size_t length) {
+    size_t pos = 0;
+    while (pos < length && (text[pos] == ' ' || (text[pos] >= '\t' && text[pos] <= '\r')))
+        ++pos;
+    if (pos < length && (text[pos] == '-' || text[pos] == '+'))
+        ++pos;
+    if (pos == length || (unsigned char)text[pos] < 128u)
+        return true;
+    uint32_t first, width;
+    if (!cetta_utf8_decode_one((const uint8_t *)text, length, pos, &first, &width))
+        return false;
+    int value = cetta_str_decimal_value(first);
+    if (value < 0)
+        return false;
+    uint32_t zero = first - (uint32_t)value;
+    size_t used = pos;
+    while (pos < length) {
+        uint32_t cp;
+        if (!cetta_utf8_decode_one((const uint8_t *)text, length, pos, &cp, &width))
+            return false;
+        pos += width;
+        if (cp - zero < 10u)
+            text[used++] = (char)('0' + (cp - zero));
+        else if (cp >= 128u || (cp >= '0' && cp <= '9') ||
+                 cp == '\'' || cp == 'x' || cp == 'o' || cp == 'b')
+            return false;
+        else
+            text[used++] = (char)cp;
+    }
+    text[used] = 0;
+    return true;
+}
+
 /* The number that is written as T, or NULL with an error. A text that is asked
  * whether it is just a number, without space before it, is allowed to be none. */
 static Atom *number_in(Pl *p, Text t, bool just) {
@@ -276,8 +318,10 @@ static Atom *number_in(Pl *p, Text t, bool just) {
     ArenaMark before = arena_mark(p->heap);
     /* No number has a zero byte in it. */
     char *text = pl_raw(p->heap, t.len + 1);
-    memcpy(text, t.bytes, t.len);
+    copy_bytes(text, t.bytes, t.len);
     text[t.len && memchr(t.bytes, 0, t.len) ? 0 : t.len] = 0;
+    if (pl_swi(p) && !decimal_spelling(text, t.len))
+        text[0] = 0;
     Term *value = pl_read_number(p, text);
     Atom *number = value ? pl_capture_term(p, value, &p->run.scan->terms) : NULL;
     if (!value && !just)
@@ -488,8 +532,8 @@ bool pl_text_concat(Pl *p, const PlCall *call) {
             return all.len == n && !memcmp(all.bytes, left.bytes, left.len) &&
                    !memcmp(all.bytes + left.len, right.bytes, right.len);
         char *bytes = pl_raw(&p->scratch, n + 1);
-        memcpy(bytes, left.bytes, left.len);
-        memcpy(bytes + left.len, right.bytes, right.len);
+        copy_bytes(bytes, left.bytes, left.len);
+        copy_bytes(bytes + left.len, right.bytes, right.len);
         return gives_text(p, args[2], string, span(bytes, n));
     }
     if (!known[2] || call->signature->variant & PL_JOINS)

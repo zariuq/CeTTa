@@ -230,11 +230,16 @@ temporary_stream(Encoding, Extension, File, Stream) :-
     open(Name, write, Opened, [How]),
     File = Name, Stream = Opened.
 
+/* text_for(+Predicate, +Term, -Text): what is wrong with the text is an error of the predicate. */
+text_for(Predicate, Term, Text) :-
+    catch('$text'(Term, 3, string, Text), error(Formal, _),
+        throw(error(Formal, context(system:Predicate, _)))).
+
 /* Commands run by the system's shell. */
 shell :- ( getenv('SHELL', Shell) -> true ; Shell = '/bin/sh' ), shell(Shell).
 shell(Command) :- shell(Command, 0).
 shell(Command, Status) :-
-    '$text'(Command, 3, string, Text),
+    text_for(shell/2, Command, Text),
     '$process_create'('/bin/sh', ['-c', Text], [process(Process)]),
     '$process_wait'(Process, How, []),
     ( How = exit(Code) -> Status = Code
@@ -245,7 +250,7 @@ prolog_to_os_filename(Name, Name).
 /* A leading ~ or ~User and each $Variable are replaced first. The parts of
  * the path with wildcards then name the files that they match. */
 expand_file_name(Pattern, Files) :-
-    '$text'(Pattern, 3, string, Text),
+    text_for(expand_file_name/2, Pattern, Text),
     string_codes(Text, Codes0),
     home(Codes0, Codes1), variables(Codes1, Codes),
     ( member(Wild, `*?[{\\`), memberchk(Wild, Codes) ->

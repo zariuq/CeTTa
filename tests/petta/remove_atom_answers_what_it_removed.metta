@@ -45,3 +45,9 @@
     (catch (progn (remove-atom &atoms $unbound) (add-atom &atoms (unexpected effect))))
     $formal)))
 !(println! (after-caught-branch (collapse (get-atoms &atoms))))
+; The variables of a pattern stay apart, also where a part of it is evaluated
+; first and comes back with a variable of its own.
+!(add-atom &atoms (v (a) b))
+!(add-atom &atoms (v (c) c))
+!(println! (variables-apart (let* (($p (v ($t) $w)) ($r (remove-atom &atoms $p)))
+                              ($r (collapse (match &atoms (v $x $y) ($x $y)))))))

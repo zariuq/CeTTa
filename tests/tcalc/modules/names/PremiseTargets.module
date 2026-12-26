@@ -1,0 +1,54 @@
+-- Sorts of names that only a premise uses.
+Module PremiseTargets {
+  Theory Words() {
+    Types { Coin; Cup; Answer; }
+    Terms {
+      "Penny" . |- "penny" : Coin;
+      "Dime" . |- "dime" : Coin;
+      "Tea" . |- "tea" : Cup;
+      "Ask" . c:Coin |- "ask" c : Answer;
+      "Yes" . |- "yes" : Answer;
+      "Keep" . c:Cup |- "keep" c : Answer;
+    }
+  }
+  Theory Undeclared() {
+    Words()
+    Rewrites { "Buy" . |- "Penny"() ~> "Tea"(); "Moves" . c:Coin | c ~> y |- "Ask"(c) ~> "Yes"(); }
+  }
+  Theory UndeclaredAll() {
+    Words()
+    Rewrites { "Buy" . |- "Penny"() ~> "Tea"(); "Moves" . | c ~> y |- "Ask"(c) ~> "Yes"(); }
+  }
+  Theory DeclaredCup() {
+    Words()
+    Rewrites { "Buy" . |- "Penny"() ~> "Tea"(); "Moves" . c:Coin, y:Cup | c ~> y |- "Ask"(c) ~> "Yes"(); }
+  }
+  Theory DeclaredCoin() {
+    Words()
+    Rewrites {
+      "Buy" . |- "Penny"() ~> "Tea"();
+      "Moves" . c:Coin, y:Coin | c ~> y |- "Ask"(c) ~> "Yes"();
+    }
+  }
+  Theory UsedInResult() {
+    Words()
+    Rewrites { "Buy" . |- "Penny"() ~> "Tea"(); "Moves" . c:Coin | c ~> y |- "Ask"(c) ~> "Keep"(y); }
+  }
+  Theory Source() {
+    Words()
+    Rewrites { "Buy" . |- "Penny"() ~> "Tea"(); "Moves" . c:Cup | y ~> c |- "Keep"(c) ~> "Yes"(); }
+  }
+  Theory Law() {
+    Words()
+    Rewrites { "Buy" . |- "Penny"() ~> "Tea"(); }
+    Equations { "Moves" . c:Coin | c ~> y |- "Ask"(c) = "Yes"(); }
+  }
+  Theory Constant() {
+    Words()
+    Rewrites {
+      "Buy" . |- "Penny"() ~> "Tea"();
+      "Moves" . | "Penny"() ~> y |- "Ask"("Dime"()) ~> "Yes"();
+    }
+  }
+  theory Words()
+}

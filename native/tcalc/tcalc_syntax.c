@@ -20,6 +20,7 @@
 #include "tcalc_axes_names.generated.h"
 #include "tcalc_lists.generated.h"
 #include "../../src/runner.h"
+#include "../../src/string_literal.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -213,12 +214,33 @@ static const Form *form_at(const Reader *r, uint32_t i);
 static const char *word_text(const Reader *r, const Form *f);
 static bool is_word(const Reader *r, const Form *f, const char *word);
 
+/* The rest of a string, its closing quote included. It says what it says in MeTTa: the same escapes, and one that is
+ * not known keeps its backslash, so two different texts never become one. */
+static bool read_text(Reader *r, size_t line, size_t column, char **bytes, size_t *length, size_t *capacity) {
+    for (;;) {
+        int c = peek(r);
+        if (c == -1) return fail(r, line, column, "this string is never closed");
+        if (c != '\\') {
+            advance(r);
+            if (c == '"') return true;
+            if (!tc_push_char(tc_memory_bytes, bytes, length, capacity, (char)c)) return no_memory(r);
+            continue;
+        }
+        uint8_t unit[4];
+        size_t written, taken = cetta_string_literal_decode_unit((const uint8_t *)r->text + r->at, r->length - r->at,
+                                                                 unit, &written);
+        while (taken--) advance(r);
+        for (size_t i = 0; i < written; ++i)
+            if (!tc_push_char(tc_memory_bytes, bytes, length, capacity, (char)unit[i])) return no_memory(r);
+    }
+}
+
 enum { SHARED_USED = 1u, SHARED_HAS_NAME = 2u, SHARED_HAS_TEXT = 4u };
 
 typedef struct {
     TcTerm term;
-    uint16_t loose;
     uint8_t flags;
+    uint64_t loose;
 } SharedCell;
 
 static bool shared_word(Reader *r, const char **start, size_t *length) {
@@ -236,22 +258,8 @@ static bool shared_string(Reader *r, char **buf, size_t *cap, size_t *length) {
     size_t line = r->line, column = r->column;
     if (peek(r) != '"') return false;
     advance(r);
-    size_t len = 0;
-    for (;;) {
-        int d = peek(r);
-        if (d == -1) return fail(r, line, column, "this string is never closed");
-        advance(r);
-        if (d == '"') break;
-        if (d == '\\') {
-            int e = peek(r);
-            if (e == -1) return fail(r, line, column, "this string is never closed");
-            advance(r);
-            d = e == 'n' ? '\n' : e == 't' ? '\t' : e;
-        }
-        if (!tc_push_char(tc_memory_bytes, buf, &len, cap, (char)d)) return no_memory(r);
-    }
-    *length = len;
-    return true;
+    *length = 0;
+    return read_text(r, line, column, buf, length, cap);
 }
 
 static bool shared_skip_form(Reader *r) {
@@ -360,7 +368,7 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
         if (c == ')') { advance(r); break; }
         size_t entry_line = r->line, entry_col = r->column;
         TcTerm term = 0;
-        uint16_t loose = 0;
+        uint64_t loose = 0;
         uint8_t flags = 0;
 
         if (c == '"') {
@@ -428,7 +436,7 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     TcTerm num = tc_integer(r->terms, ival);
                     term = num ? tc_binding_form(r->terms, TC_BINDER_INDEX, &num, 1) : 0;
                     if (!term) { no_memory(r); goto done; }
-                    loose = idx >= 65534u ? 65535u : (uint16_t)(idx + 1u);
+                    loose = idx + 1u;
                 } else {
                     if (idx == 0 || idx > count) {
                         fail(r, entry_line, entry_col, "invalid term or forward reference in shared derivation");
@@ -438,7 +446,7 @@ static bool read_shared_streaming(Reader *r, size_t form_line, size_t form_col,
                     body->flags |= SHARED_USED;
                     term = tc_binding_form(r->terms, TC_BINDER_LAMBDA, &body->term, 1);
                     if (!term) { no_memory(r); goto done; }
-                    loose = body->loose == 0 ? 0u : (body->loose == 65535u ? 65535u : (uint16_t)(body->loose - 1u));
+                    loose = body->loose ? body->loose - 1u : 0u;
                     flags = body->flags & (SHARED_HAS_NAME | SHARED_HAS_TEXT);
                 }
             } else if (spelled("app", head, hlen)) {
@@ -604,20 +612,7 @@ static bool read_word(Reader *r, Form *f) {
     if (peek(r) == '"') {
         advance(r);
         size_t start = r->bytes_len;
-        for (;;) {
-            int d = peek(r);
-            if (d == -1) return fail(r, f->line, f->column, "this string is never closed");
-            advance(r);
-            if (d == '"') break;
-            if (d == '\\') {
-                int e = peek(r);
-                if (e == -1) return fail(r, f->line, f->column, "this string is never closed");
-                advance(r);
-                d = e == 'n' ? '\n' : e == 't' ? '\t' : e;
-            }
-            if (!tc_push_char(tc_memory_bytes, &r->bytes, &r->bytes_len, &r->bytes_cap, (char)d))
-                return no_memory(r);
-        }
+        if (!read_text(r, f->line, f->column, &r->bytes, &r->bytes_len, &r->bytes_cap)) return false;
         f->kind = F_STRING;
         f->value = (int64_t)start;
         f->length = r->bytes_len - start;
@@ -1439,6 +1434,37 @@ static bool read_rule_sorts(Reader *r, TcTerms *terms, const Form *form, Scope *
 
 static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
                                uint64_t depth, const Known *known, uint32_t locals,
+                               bool *private_bindings);
+
+/* (when P ...) says several things about one member. A variable that one
+ * premise brings in is available to the premises after it. */
+static TcTerm prepare_member_premises(Reader *r, TcTerms *terms, const Form *form, TcTerm list,
+                                      uint64_t depth, const Known *known, uint32_t locals,
+                                      bool *private_bindings) {
+    Known after = *known;
+    uint32_t count = tc_length(terms, list);
+    if (count < 2) {
+        fail(r, form->line, form->column, "when needs a premise about the member");
+        return 0;
+    }
+    TcTerm *fields = malloc(count * sizeof(*fields));
+    if (!fields) { no_memory(r); return 0; }
+    fields[0] = tc_item(terms, list, 0);
+    TcTerm result = 0;
+    for (uint32_t i = 1; i < count; ++i) {
+        fields[i] = prepare_premise(r, terms, form, tc_item(terms, list, i), depth, &after, locals, private_bindings);
+        if (!fields[i]) goto done;
+        while (after.before < locals && !known_term(terms, fields[i], depth, &after)) ++after.before;
+    }
+    result = count == 2 ? fields[1] : tc_expression(terms, fields, count);
+    if (!result) no_memory(r);
+done:
+    free(fields);
+    return result;
+}
+
+static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
+                               uint64_t depth, const Known *known, uint32_t locals,
                                bool *private_bindings) {
     if (depth > TC_PREMISE_DEPTH) {
         fail(r, form->line, form->column, "premises nest at most 1024 deep");
@@ -1473,28 +1499,30 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "a relation premise needs a name and a declared sort for each argument");
         return 0;
     }
-    if (tc_form_head(terms, term, "inhabited") && length == 2) {
-        if (known_term(terms, annotation, depth, known)) return term;
-        fail(r, form->line, form->column, "an inhabitant requires a sort in the current scope");
-        return 0;
-    }
-    if (tc_form_head(terms, term, "fresh") && length == 4) {
-        if (!known_term(terms, term, depth, known)) {
-            fail(r, form->line, form->column, "freshness reads an available name and subject at a declared sort");
+    bool fresh = length == 4 && tc_form_head(terms, term, "fresh");
+    if (fresh || ((length == 2 || length == 3) && tc_form_head(terms, term, "inhabited"))) {
+        /* (inhabited SORT TERM) offers the values of the sort. Its term
+         * can introduce variables of the rule. */
+        if (!known_term(terms, fresh ? term : annotation, depth, known) ||
+            !premise_term_in_scope(terms, term, depth, locals)) {
+            fail(r, form->line, form->column, fresh ?
+                "freshness reads an available name and subject at a declared sort" :
+                "an inhabitant requires a sort in the current scope");
             return 0;
         }
-        TcTerm name = tc_item(terms, term, 2);
-        if (tc_form_head(terms, name, "literal-name") && tc_length(terms, name) == 2) {
+        TcTerm head = tc_item(terms, term, 0), name = length > 2 ? tc_item(terms, term, 2) : 0;
+        if (fresh && tc_form_head(terms, name, "literal-name") && tc_length(terms, name) == 2) {
             name = tc_item(terms, name, 1);
             TcKind kind = tc_kind(terms, name);
             if (kind != TC_SYMBOL && kind != TC_STRING) {
                 fail(r, form->line, form->column, "a literal freshness name is fixed in the rule");
                 return 0;
             }
-            TcTerm fields[] = {tc_symbol(terms, "fresh-literal", 13), annotation, name, tc_item(terms, term, 3)};
-            term = tc_expression(terms, fields, 4);
-            if (!term) no_memory(r);
+            head = tc_symbol(terms, "fresh-literal", 13);
         }
+        TcTerm fields[] = {head, annotation, name, fresh ? tc_item(terms, term, 3) : 0};
+        term = head ? tc_expression(terms, fields, length) : 0;
+        if (!term) no_memory(r);
         return term;
     }
     bool each = tc_form_head(terms, term, "each") && length == 4;
@@ -1533,7 +1561,8 @@ static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTer
         fail(r, form->line, form->column, "write consecutive local binders in a single scope");
         return 0;
     }
-    body = prepare_premise(r, terms, form, body, depth + binders, known, locals, private_bindings);
+    body = (each && tc_form_head(terms, body, "when") ? prepare_member_premises : prepare_premise)
+        (r, terms, form, body, depth + binders, known, locals, private_bindings);
     if (!body) return 0;
     for (uint32_t i = 0; i < binders && body; ++i)
         body = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);

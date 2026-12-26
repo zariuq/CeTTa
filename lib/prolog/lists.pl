@@ -6,7 +6,7 @@
                   sum_list/2, sumlist/2, min_list/2, max_list/2,
                   min_member/2, min_member/3, max_member/2, max_member/3]).
 :- autoload(library(error)).
-:- meta_predicate min_member(2,?,?), max_member(2,?,?).
+:- meta_predicate min_member(2,-,+), max_member(2,-,+).
 
 same_length([], []).
 same_length([_|Xs], [_|Ys]) :- same_length(Xs, Ys).

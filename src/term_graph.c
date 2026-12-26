@@ -1518,8 +1518,8 @@ static inline TermShape term_match_shape(TermView view, const CettaTermConstruct
                        .base = (TermView){VIEW_ATOM, 1u, atom, NULL}};
 }
 
-CettaTermMatchStatus term_graph_compound_list(Atom *list, CettaTermConstructors syntax,
-                                              size_t *length, bool *partial) {
+static CettaTermMatchStatus compound_list_span(Atom *list, CettaTermConstructors syntax,
+                                                size_t *length, bool *partial, bool cover) {
     if (!list || !syntax.nil || !syntax.cell || !length || !partial)
         return CETTA_TERM_MATCH_INVALID;
     TermView tail = term_view_resolve(term_view_atom(list)), slow = tail;
@@ -1539,9 +1539,26 @@ CettaTermMatchStatus term_graph_compound_list(Atom *list, CettaTermConstructors 
             TermShape earlier = term_match_shape(slow, &syntax);
             slow = term_view_resolve(term_shape_child(&earlier, 1u));
         }
-        if (term_view_same(tail, slow))
-            return CETTA_TERM_MATCH_MISMATCH;
+        if (term_view_same(tail, slow)) {
+            if (!cover)
+                return CETTA_TERM_MATCH_MISMATCH;
+            /* The current suffix is an earlier suffix. Everything after
+             * this point repeats cells in the prefix already traversed. */
+            *length = n + 1u;
+            *partial = false;
+            return CETTA_TERM_MATCH_OK;
+        }
     }
+}
+
+CettaTermMatchStatus term_graph_compound_list(Atom *list, CettaTermConstructors syntax,
+                                              size_t *length, bool *partial) {
+    return compound_list_span(list, syntax, length, partial, false);
+}
+
+CettaTermMatchStatus term_graph_compound_list_cover(Atom *list, CettaTermConstructors syntax,
+                                                    size_t *length, bool *partial) {
+    return compound_list_span(list, syntax, length, partial, true);
 }
 
 /* Inspect actual constructor edges, including through graph parameters.
@@ -1639,7 +1656,8 @@ static CettaTermMatchStatus term_match_extend(
         const CettaTermMatchPair *pairs, size_t pair_count,
         CettaTermMatchMode mode, bool (*leaf_eq)(Atom *, Atom *),
         CettaTermMatchState *out) {
-    if (!arena || (!pairs && pair_count) || !leaf_eq || !out ||
+    bool deciding = !out && symbols && mode == CETTA_TERM_MATCH_VARIANT;
+    if (((!arena || !out) && !deciding) || (!pairs && pair_count) || !leaf_eq ||
         (unsigned)mode > CETTA_TERM_MATCH_VARIANT ||
         (previous && (previous->mode != mode ||
             (previous->images.count &&
@@ -1732,6 +1750,10 @@ static CettaTermMatchStatus term_match_extend(
         TermMatchTask task = work[--work_len];
         task.pair.left = term_view_resolve(task.pair.left);
         task.pair.right = term_view_resolve(task.pair.right);
+        if (deciding && task.pair.left.kind == VIEW_ATOM &&
+            term_view_same(task.pair.left, task.pair.right) &&
+            !atom_has_vars(task.pair.left.ptr))
+            continue;
         bool failed = false;
         if (!term_match_visit(&seen[task.rigid], visited[task.rigid],
                               task.pair, &failed)) {
@@ -1807,6 +1829,10 @@ static CettaTermMatchStatus term_match_extend(
                 .pair = {term_shape_child(&a, i - 1u), term_shape_child(&b, i - 1u)},
                 .rigid = task.rigid};
     }
+    if (deciding) {
+        result = CETTA_TERM_MATCH_OK;
+        goto done;
+    }
     CettaTermMatch staged = {.count = (uint32_t)count};
     if (count) {
         if (count > SIZE_MAX / (2u * sizeof(Atom *)))
@@ -1841,6 +1867,18 @@ done:
         free(seen[i].used);
     }
     return result;
+}
+
+CettaTermMatchStatus term_graph_variants(
+        Atom *left, Atom *right, CettaTermConstructors syntax,
+        bool (*leaf_eq)(Atom *, Atom *)) {
+    if (!left || !right || !leaf_eq)
+        return CETTA_TERM_MATCH_INVALID;
+    if (!atom_has_vars(left) && !atom_has_vars(right))
+        return term_graph_equal_compounds(left, right, syntax, leaf_eq);
+    CettaTermMatchPair pair = {left, right};
+    return term_match_extend(NULL, NULL, &syntax, &pair, 1u,
+                             CETTA_TERM_MATCH_VARIANT, leaf_eq, NULL);
 }
 
 CettaTermMatchStatus term_graph_match_extend(

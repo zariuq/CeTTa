@@ -1,0 +1,9 @@
+; A store that has an atom twice, and a derivation that is read back and cites both places.
+(store multiset)
+(mode pairs (in) (out $x $y))
+(infer pairs (read (fact $x)) (read (fact $y)) --- (pairs $x $y))
+(fact a)
+(note c)
+(fact a)
+(read-judgment (derivation
+  (inference (sequent 0 arguments (arguments a a) (context)) 0 (fresh 0 0) (parents) (reads 1 3) (members))))

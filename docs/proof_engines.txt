@@ -9,10 +9,6 @@ For Lean there is a second checker, the MeTTa program
 lib/lean_kernel.metta. The PeTTa evaluator runs it on the terms of an
 export. See Checking a Lean export in PeTTa below.
 
-With lean:check-authored a program runs the language definition of Lean,
-compiled to Transform, on an export. The answer is data and issues no
-theorem. See Qualification below.
-
 Five MeTTa programs check files by the definition of a logic, which is
 compiled to a program of Transform (make proof-checkers). The machine that
 runs it knows no logic, and the checkers above have no part in it:
@@ -28,10 +24,13 @@ Examples from the checkout
 --------------------------
 
   ./cetta --lang lean --profile open --explain proof.ndjson
-  ./cetta --lang lean --emit-runtime-stats --explain proof.ndjson
+  ./cetta --lang lean --profile open --emit-runtime-stats --explain proof.ndjson
   ./cetta --lang mm0 tests/mm0/fixtures/hol.mmb tests/mm0/fixtures/hol.mm0
   ./cetta --lang hol --profile open tests/hol_light/fixtures/d1-minimal.hrs
   ./cetta --lang mg tests/megalodon/verdict/checked-identity.mg
+
+Without --profile open, the Lean checker uses the standard axiom policy and
+declines exports that introduce other axioms.
 
 LeanStats on standard error reports the checking work and the proof
 steps. The maxima are for individual completed declaration
@@ -228,6 +227,7 @@ the process exit status describe the outcome.
   (Verified 12)                       0  accepted 12 declarations
   (Verified 12 (Assuming (("ax"))))   0  conditional on the extra axiom ax
   (Refused 3 LINE)                    1  refused the record after 3 declarations
+  (Refused 0 (Unread FILE WHY))       1  FILE could not be read
   (Unproved 3 "thm" ("name"))         2  no accepted proof for this theorem
   (Failed WHY)                        3  stopped before reaching a verdict
 
@@ -264,6 +264,13 @@ The runner writes each proof to a temporary file and replays it in a
 fresh PeTTa process. A positive case must verify. A negative case must
 give Refused or Unproved with the same verdict on replay. The runner
 reports timeouts, missing answers and unread files as failures.
+Add --require-refusal to require explicit refusal of every negative
+case. The runner reports an unproved negative as OPEN in both modes.
+To exercise this gate on SWI-PeTTa, run
+
+  python3 tests/lean/metta_kernel/check_lean_kernel.py \
+    examples/lean_petta_swi/swi_petta_cli.sh --arena DIR --require-refusal
+
 Use --export followed by one or more files when every case must verify.
 Both modes accept --work N to set the search allowance per question.
 The default is 155000. The summary distinguishes negative cases left
@@ -415,8 +422,9 @@ to keep every entry of an export in lines. The hashes in the file find
 damage. They say nothing about who wrote it, and the checker trusts
 nothing in it. native/lean/lean_qdag.h describes the form. To compare the
 two forms of further exports with a second reader, name the files or
-their directories after the binary. For every 10,000 records it takes
-about a second and 140 MB of memory.
+their directories after the binary. The command runs the built-in exports
+and damage tests first, then checks each named file; for further exports it
+takes about a second and 140 MB of memory per 10,000 records.
 
   ./cetta --no-results --lang petta tests/lean/check_compact.metta ./cetta proof.ndjson
 
@@ -463,8 +471,16 @@ compares the root type and proof hashes and alters the theorem body.
 Arena entry
 -----------
 
-  python3 tools/lean_arena/prepare.py ARENA --local cetta-source > local.patch
-  python3 tools/lean_arena/prepare.py ARENA --ref BRANCH --rev COMMIT > entry.patch
+  ./cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA \
+    --local cetta-source > local.patch
+  ./cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA \
+    --ref BRANCH --rev COMMIT > entry.patch
+
+Add --with-transform before ARENA to generate a second entry,
+cetta-transform, from the same revision. It uses the generated grammar
+and Lean 4.38 checker, both executed by Transform. The two entries
+share the same core build configuration. The native entry alone is
+the default.
 
 ARENA is a checkout of leanprover/lean-kernel-arena. For a local trial
 place the CeTTa sources in its checkers/cetta-source directory. For an
@@ -476,7 +492,8 @@ and run commands. The entry reads the path in $IN and uses open
 policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
 
-  python3 tools/qualify_proof_checker.py TESTS/good TESTS/bad --jobs 4 -- \
+  ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
+    TESTS/good TESTS/bad --jobs 4 -- \
     ./cetta --quiet --lang lean --profile open
 
 runs the entry over the Arena's test files, which are right in TESTS/good
@@ -485,8 +502,8 @@ and wrong in TESTS/bad. See the next section.
 Qualification
 -------------
 
-  python3 tools/qualify_proof_checker.py RIGHT WRONG [--suffix S] \
-    [--jobs N] [--seconds N] [--rows FILE] -- COMMAND...
+  ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
+    RIGHT WRONG [--suffix S] [--jobs N] [--seconds N] [--rows FILE] -- COMMAND...
 
 runs a checker over all files with the suffix S in the folder RIGHT and in
 the folder WRONG. It counts what the checker says, accepted, refused,
@@ -509,6 +526,8 @@ are compiled to Transform (make proof-checkers):
 
 These are development checks. They use the source checkout, Python and
 the corpus tools. The installed checkers need no Python or Lean process.
+test-proof-hosts and test-proof-documents also need a MeTTapedia checkout
+(set METTAPEDIA_LEAN_ROOT if it is not next to CeTTa).
 The second command checks input fingerprints, all supported positives and
 the negative controls of the four logics. The pinned Lean workload
 requires explicit refusal of every negative and compares the reasons.
@@ -517,16 +536,22 @@ qualification. tests/check_proof_documents.py --json FILE writes the
 judgment on every document, and --same-as FILE requires the same
 judgments of another build.
 
-The executable language definition of Lean in MeTTapedia, LeanKernel.module,
-can check the same exports. The following command compiles it to Transform
-and runs CeTTa on the result, one empty history per input. Give a fresh
-output file and extracted Arena directories, each containing good, bad or
-either subdirectories. The report holds the digests of the binary and of
-each input. A decline also fails on inputs permitting either decision.
+The generated checker uses LeanComputation.module and the Transform
+reader described in docs/lean_export_check.txt. Each input starts with
+an empty history. The report records digests of the executable, program,
+reader and inputs. Only explicit decisions count, even for an input that
+permits either outcome. Label each extracted suite directory separately.
 
   python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA \
-    --arena historical=HISTORICAL --arena current=CURRENT --arena additional=ADDITIONAL \
-    --hostile --conversions --versions --output decisions.jsonl
+    --arena current=CURRENT --output decisions.jsonl
+
+The generated checker implements Lean 4.38. The options --hostile, --conversions
+and --versions also exercise historical cases. They expose differences
+in earlier editions, including the universe of quotients and elimination
+from indexed propositions. Older encoding versions do not select older
+semantics. Run the generated checker on fresh 4.38 exports with
+
+  python3 tests/lean/check_release_exports.py --gslt ./cetta --bin LEAN_438_BIN
 
 For fresh sealed exports and proof mutations, repeat --bin for each
 Lean toolchain. Each directory must include leanexport and leanchecker.
@@ -534,6 +559,13 @@ The checker must give the root, the number of declarations and the place
 of a changed proof that the export has.
 
   python3 tests/lean/check_release_exports.py --native ./cetta --bin LEAN_BIN
+
+The performance ladder accepts an optional set of archived inputs.
+When their Lean release differs from that of the local test generators,
+supply its matching stock checker separately.
+
+  make test-lean-perf-ladder LEAN_ARENA_ARCHIVE=tests.tar.gz \
+    LEAN_ARENA_CHECKER=LEAN_BIN/leanchecker
 
 For large library exports, run the following development command with
 GNU time installed. The optional --instructions flag additionally

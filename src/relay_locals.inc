@@ -25,7 +25,7 @@ static bool relay_plain(TmMachine *m, const Atom *term) {
 static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *datum) {
     TmPairs pairs = {0};
     bool open = false;
-    int result = push_pair(&pairs, (TmPair){pattern, datum, 0, false}) ? 1 : -1;
+    int result = push_pair(&pairs, (TmPair){.left = pattern, .right = datum}) ? 1 : -1;
     while (result == 1 && pairs.len) {
         TmPair pair = pairs.items[--pairs.len];
         Atom *left = pair.left, *right = pair.right;
@@ -58,8 +58,9 @@ static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *
             abt_signature_lookup(&m->program->binders, right->expr.elems[0]->sym_id,
                                  (uint32_t)(right->expr.len - 1)) : NULL;
         for (CettaExprIndex i = 0; result == 1 && i < left->expr.len; ++i)
-            if (!push_pair(&pairs, (TmPair){left->expr.elems[i], right->expr.elems[i],
-                    pair.depth + (entry && i ? entry->depths[i - 1] : 0), pair.opened})) result = -1;
+            if (!push_pair(&pairs, (TmPair){.left = left->expr.elems[i], .right = right->expr.elems[i],
+                    .depth = pair.depth + (entry && i ? entry->depths[i - 1] : 0),
+                    .opened = pair.opened})) result = -1;
     }
     if (pairs.items != pairs.local) free(pairs.items);
     return result == 1 && open ? 2 : result;

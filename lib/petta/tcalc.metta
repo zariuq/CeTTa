@@ -44,6 +44,8 @@
 (= (tcalc:line $session $label) (__cetta_lib_tcalc_line $session $label))
 (: tcalc:ask (-> %Undefined% Atom Atom %Undefined%))
 (= (tcalc:ask $session $table $question) (__cetta_lib_tcalc_ask $session $table $question))
+(: tcalc:refusals (-> %Undefined% Atom Atom %Undefined%))
+(= (tcalc:refusals $session $table $question) (__cetta_lib_tcalc_refusals $session $table $question))
 (: tcalc:fire (-> %Undefined% Atom Atom %Undefined%))
 (= (tcalc:fire $session $table $command) (__cetta_lib_tcalc_fire $session $table $command))
 (: tcalc:command (-> %Undefined% Atom %Undefined%))

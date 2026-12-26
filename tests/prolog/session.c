@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "native/prolog/internal.h"
 #include "native/prolog/atoms.h"
 #include "native/prolog/continuation.h"
 #include "term_unify.h"
@@ -150,6 +151,43 @@ static void check_constructor_resume(void) {
     }
     cetta_prolog_free(p);
 }
+static void check_limited_resume(void) {
+    PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(p && !cetta_prolog_load(p, NULL,
+        "loop :- loop. count(0) :- !. count(N) :- M is N-1,count(M)."));
+    CettaContinuationMachine machine = cetta_prolog_machine(p);
+    for (int64_t fuel = 1; fuel <= 12; ++fuel) {
+        assert(!cetta_prolog_query(p,
+            "findall(X-R,(call_with_inference_limit((between(1,2,X),garbage_collect),40,R),"
+            "count(50)),[1-true,2-!]),"
+            "call_with_depth_limit((garbage_collect,loop),50,depth_limit_exceeded),"
+            "call_with_depth_limit((count(4),count(2)),8,6),"
+            "call_with_inference_limit((garbage_collect,loop),80,inference_limit_exceeded),"
+            "call_with_inference_limit(count(4),5,!)."));
+        PlStatus state;
+        do {
+            assert(cetta_prolog_next(p, 0) == PL_PENDING);
+            state = cetta_prolog_next(p, fuel);
+            if (state == PL_PENDING) {
+                CettaOwnedContinuation held = {0};
+                assert(cetta_continuation_capture(machine, &held) == CETTA_CONTINUATION_READY);
+                assert(cetta_continuation_restore(machine, &held) == CETTA_CONTINUATION_READY);
+            }
+        } while (state == PL_PENDING);
+        assert(state == PL_ANSWER);
+        assert(cetta_prolog_next(p, -1) == PL_DONE);
+        cetta_prolog_close(p);
+    }
+    assert(!cetta_prolog_query(p, "call_with_depth_limit(loop,10000,_)."));
+    assert(cetta_prolog_next(p, 20) == PL_PENDING);
+    cetta_prolog_close(p);
+    one_answer(p, "count(4).");
+    assert(!cetta_prolog_query(p, "call_with_depth_limit(throw(error_in_search),10,_)."));
+    assert(cetta_prolog_next(p, -1) == PL_EXCEPTION);
+    cetta_prolog_close(p);
+    one_answer(p, "count(4).");
+    cetta_prolog_free(p);
+}
 static void check_tabled_resume(void) {
     PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
     assert(p && !cetta_prolog_load(p, NULL,
@@ -217,8 +255,8 @@ static void check_tabled_resume(void) {
 
 static void check_concurrent_resume(void) {
     PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
-    assert(p && !cetta_prolog_load(p, NULL,
-        ":- use_module('lib/prolog/thread.pl'). :- dynamic seen/1. "
+    assert(p && !pl_swi_libraries(p, ".") && !cetta_prolog_load(p, NULL,
+        ":- use_module(library(thread)). :- dynamic seen/1. "
         "gen(a). gen(b). spin:-spin. "
         "task(a):-setup_call_cleanup(assertz(seen(start)),spin,assertz(seen(stop))). "
         "task(b)."));
@@ -243,6 +281,18 @@ static void check_concurrent_resume(void) {
         cetta_prolog_close(p);
         one_answer(p, "findall(K,seen(K),[start,stop]),retractall(seen(_)).");
     }
+    /* A callback's private catcher cannot spend the caller's credit
+     * again. The caller cancels all workers, running their cleanups. */
+    one_answer(p, "call_with_inference_limit("
+                  "concurrent_and(true,catch(task(a),_,assertz(seen(wrong))),[threads(2)]),"
+                  "2000,inference_limit_exceeded),findall(K,seen(K),[start,stop]).");
+    one_answer(p, "call_with_inference_limit("
+                  "concurrent_and(true,call_with_inference_limit(spin,20,S),[threads(2)]),"
+                  "2000,_),S==inference_limit_exceeded.");
+    /* An interrupted worker cannot perform the effect after its wait. */
+    one_answer(p, "catch(call_with_time_limit(0.02,"
+                  "concurrent_and(true,(sleep(0.2),assertz(seen(late))),[threads(2)]),scope),"
+                  "E,true),E==time_limit_exceeded(scope),\\+seen(late).");
     cetta_prolog_free(p);
 }
 
@@ -282,8 +332,10 @@ static void check_memory(PlSession *p) {
 
 /* Refuse each successive growth up to the first uninterrupted run.
  * Drive updates past a clause-store rebuild and retry a bag with duplicates.
- * A handler answer is distinguishable from ordinary exhaustion. */
+ * A handler answer is distinguishable from ordinary exhaustion. Where the
+ * search can do without what is refused, it goes on. */
 static size_t check_growth_recovery(const char *query) {
+    size_t raised = 0;
     for (size_t request = 1;; ++request) {
         PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO);
         assert(
@@ -298,13 +350,16 @@ static size_t check_growth_recovery(const char *query) {
         PlStatus state = cetta_prolog_next(p, -1);
         bool refused = !refuse_at;
         refuse_at = 0;
-        assert(state == (refused ? PL_ANSWER : PL_DONE));
+        assert(state == PL_DONE || (refused && state == PL_ANSWER));
+        raised += state == PL_ANSWER;
         cetta_prolog_close(p);
         one_answer(p, "current_prolog_flag(char_conversion,on),"
                       "findall(t,k(kept),[t]),asserta(k(yes)),retract(k(yes)).");
         cetta_prolog_free(p);
-        if (!refused)
+        if (!refused) {
+            assert(raised);
             return request - 1;
+        }
     }
 }
 
@@ -1773,7 +1828,8 @@ static void check_retired_handler(void) {
     puts("PASS: erased dynamic catcher and 320 intervening edits at 17 suspension points");
 }
 
-static size_t cleanup_boundaries(CettaTermDomain *d, const char *query, unsigned answers) {
+static size_t action_boundaries(CettaTermDomain *d, const char *query, unsigned answers,
+                                bool rollback) {
     size_t boundaries = 0;
     for (unsigned stop = 0; stop < 200; ++stop) {
         PlSession *p =
@@ -1797,7 +1853,10 @@ static size_t cleanup_boundaries(CettaTermDomain *d, const char *query, unsigned
                 cetta_owned_continuation_destroy(&held);
                 cetta_prolog_close(p);
                 v = cetta_prolog_clauses(p, PL_PUBLIC_CLAUSES);
-                expect_public(v, acquired ? "bc" : "");
+                /* A rollback can already be due before its first effect
+                 * is visible. Neither kind of action may stop halfway. */
+                bool started = acquired || (rollback && space_length64(cetta_prolog_clause_space(v)));
+                expect_public(v, started ? "bc" : "");
                 cetta_prolog_clauses_free(v);
                 ++boundaries;
                 canceled = true;
@@ -1824,6 +1883,9 @@ static size_t cleanup_boundaries(CettaTermDomain *d, const char *query, unsigned
             return boundaries;
     }
     abort();
+}
+static size_t cleanup_boundaries(CettaTermDomain *d, const char *query, unsigned answers) {
+    return action_boundaries(d, query, answers, false);
 }
 static void check_swi_output(void) {
     CettaTermDomain *d = cetta_term_domain_new_default(false);
@@ -1910,6 +1972,34 @@ static void check_swi_cleanup(void) {
                             "((true;true) *-> fail ; throw(unexpected)),"
                             "(assertz(p(b)),erase(R),assertz(p(c)))).",
                             0);
+    /* Closing before rollback commits the branch. Once the first
+     * action starts, cancellation must also finish the older action. */
+    n += action_boundaries(d,
+                           "undo(assertz(p(c))),garbage_collect,"
+                           "undo((assertz(p(a),R),garbage_collect,assertz(p(b)),erase(R))),"
+                           "garbage_collect,fail.",
+                           0, true);
+    n += action_boundaries(d,
+                           "catch((undo(assertz(p(c))),"
+                           "undo((assertz(p(a),R),assertz(p(b)),erase(R),throw(x))),"
+                           "fail),x,true).",
+                           1, true);
+    PlSession *kept = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(kept && !cetta_prolog_load(kept, NULL, ":- dynamic(p/1)."));
+    /* Neither alternative can return. The collector still has a named
+     * query, including the variable after the choice. */
+    assert(!cetta_prolog_query(kept,
+        "((X=foo,garbage_collect,nonvar(X),fail);fail),Z=w."));
+    assert(cetta_prolog_next(kept, -1) == PL_DONE);
+    cetta_prolog_close(kept);
+    one_answer(kept, "assertz(p(a),R),undo(erase(R)).");
+    one_answer(kept, "p(a).");
+    assert(!cetta_prolog_query(kept, "assertz(p(b),R),undo(erase(R))."));
+    assert(cetta_prolog_next(kept, -1) == PL_ANSWER);
+    assert(cetta_prolog_next(kept, -1) == PL_DONE);
+    cetta_prolog_close(kept);
+    one_answer(kept, "findall(X,p(X),[a]).");
+    cetta_prolog_free(kept);
     FILE *out = tmpfile();
     assert(out);
     PlSession *p = cetta_prolog_new_in_domain(d, stdin, out, stderr, CETTA_PROFILE_PROLOG_SWI);
@@ -3762,6 +3852,7 @@ int main(void) {
     assert(!cetta_prolog_datalog_fragment(p, "tree", 1));
     check_resume(p);
     check_constructor_resume();
+    check_limited_resume();
     check_tabled_resume();
     check_concurrent_resume();
     check_memory(p);

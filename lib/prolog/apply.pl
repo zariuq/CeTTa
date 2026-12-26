@@ -3,23 +3,23 @@
                   include/3, exclude/3, partition/4, partition/5, convlist/3]).
 
 :- autoload(library(error)).
-:- meta_predicate include(1,?,?),
-                  exclude(1,?,?),
-                  partition(1,?,?,?),
-                  partition(2,?,?,?,?),
-                  convlist(2,?,?),
+:- meta_predicate include(1,+,-),
+                  exclude(1,+,-),
+                  partition(1,+,-,-),
+                  partition(2,+,-,-,-),
+                  convlist(2,+,-),
                   maplist(1,?),
                   maplist(2,?,?),
                   maplist(3,?,?,?),
                   maplist(4,?,?,?,?),
-                  foldl(3,?,?,?),
-                  foldl(4,?,?,?,?),
-                  foldl(5,?,?,?,?,?),
-                  foldl(6,?,?,?,?,?,?),
-                  scanl(3,?,?,?),
-                  scanl(4,?,?,?,?),
-                  scanl(5,?,?,?,?,?),
-                  scanl(6,?,?,?,?,?,?).
+                  foldl(3,+,+,-),
+                  foldl(4,+,+,+,-),
+                  foldl(5,+,+,+,+,-),
+                  foldl(6,+,+,+,+,+,-),
+                  scanl(3,+,+,-),
+                  scanl(4,+,+,+,-),
+                  scanl(5,+,+,+,+,-),
+                  scanl(6,+,+,+,+,+,-).
 
 maplist(_, []).
 maplist(F, [X|Xs]) :- call(F, X), maplist(F, Xs).

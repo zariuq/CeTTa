@@ -28,8 +28,8 @@ Module LeanLiterals {
       -- by c, each byte is f at its number, a number of h, and q is a proof of ?P[l].
       Empty . |- "Empty" : Sequence;
       Then . n:Digits, s:Sequence |- "Then" n s : Sequence;
-      Texts . h:Head, K:Expr, f:Expr, e:Expr, c:Expr, ^l.P:[Expr -> Expr], o:Expr
-        |- "Texts" h K f e c P o : Scheme;
+      Texts . ed:Edition, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, ^l.P:[Expr -> Expr], o:Expr
+        |- "Texts" ed h K f e c P o : Scheme;
       Written . k:Head, s:Sequence |- "Written" k s : Literal;
 
       Pred . |- "Pred" : Operation;
@@ -71,6 +71,8 @@ Module LeanLiterals {
       computes(Head, Operation, Expr);
       takes(Head, Expr, Expr -> Expr, Expr -> Expr);
       rounds(Head, Expr, Expr, Expr -> Expr -> Expr);
+      representation(Expr, Expr, Expr, Edition);    -- literal, representation, type and edition
+      restorable(Edition, Expr);                    -- the literal may be replaced by its representation
       chosen(Bit, Expr, Expr, Expr);                -- the first term if the bit is on, else the second
     }
     Inferences {
@@ -130,7 +132,8 @@ Module LeanLiterals {
         quotient(a, b, q, r) |- gives((Mod), a, b, r);
       GivesShiftedZero . b:Digits |- gives((ShiftLeft), (Zero), b, (Zero));
       GivesShifted . a:Digits, b:Digits, c:Digits, d:Digits |
-        power((Even (Odd (Zero))), b, d), product(d, a, c) |- gives((ShiftLeft), a, b, c);
+        less((Zero), a), power((Even (Odd (Zero))), b, d), product(d, a, c)
+        |- gives((ShiftLeft), a, b, c);
       GivesBehind . a:Digits, b:Digits, c:Digits | behind(a, b, c) |- gives((ShiftRight), a, b, c);
 
       GivesDivisor . b:Digits |- gives((Gcd), (Zero), b, b);
@@ -177,20 +180,33 @@ Module LeanLiterals {
 
       -- Texts.  Without a proof q a text is some element of K, so K must have an element x.  All
       -- proofs of a proposition are equal, so it does not matter which one q is.
-      DeclareTexts . p:Policy, h:Head, N:Expr, Z:Expr, S:Expr, A:Expr, L:Expr,
+      DeclareTexts . ed:Edition, p:Policy, h:Head, N:Expr, Z:Expr, S:Expr, A:Expr, L:Expr,
           K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr, x:Expr |
         numerals(h, N, Z, S), f ≡ f : "lean:pi"(N, ^n.A), e ≡ e : L,
         c ≡ c : "lean:pi"(A, ^a."lean:pi"(L, ^l.L)),
         fresh l:Expr with l ∈ L in { ?P[l] ≡ ?P[l] : "lean:sort"("lean:zero") },
         o ≡ o : "lean:pi"(L, ^l."lean:pi"(?P[l], ^q.K)), x ≡ x : K
-        |- admitted(p, (Texts h K f e c ^l.?P[l] o));
-      Sequence . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr |
-        says(k, (Texts h K f e c ^l.?P[l] o))
+        |- admitted(p, (Texts ed h K f e c ^l.?P[l] o));
+      Sequence . ed:Edition, k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr, o:Expr |
+        says(k, (Texts ed h K f e c ^l.?P[l] o))
         |- "lean:lit"((Written k s)) ≡ "lean:lit"((Written k s)) : K;
-      SequenceValue . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr,
+      SequenceRepresentation . ed:Edition, k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr,
           o:Expr, l:Expr, q:Expr |
-        says(k, (Texts h K f e c ^l.?P[l] o)), listed(h, f, e, c, s, l), q ≡ q : ?P[l]
-        |- "lean:lit"((Written k s)) ≡ "lean:app"("lean:app"(o, l), q) : K;
+        says(k, (Texts ed h K f e c ^l.?P[l] o)), listed(h, f, e, c, s, l), q ≡ q : ?P[l]
+        |- representation("lean:lit"((Written k s)), "lean:app"("lean:app"(o, l), q), K, ed);
+
+      -- An earlier string computes through its list of characters. With
+      -- explicit features, only eta restores the whole constructor. Merely
+      -- projecting the first field needs no such permission.
+      EarlierRepresentation . K:Expr |- restorable((FromShape), K);
+      EtaRepresentation . K:Expr, c:Name, k:Place, b:Expr, C:Expr |
+        structure(K, c, k, (WithEta), b, C) |- restorable((FromFeatures), K);
+      LiteralValue . ed:Edition, t:Expr, w:Expr, K:Expr |
+        representation(t, w, K, ed), restorable(ed, K) |- t ≡ w : K;
+      LiteralData . e:Expr, t:Expr, w:Expr, K:Expr, c:Name, k:Place, z:Eta, b:Expr, A:Expr, B:Expr -> Expr |
+        e ≡ t : K, representation(t, w, K, (FromFeatures)), structure(K, c, k, z, b, "lean:pi"(A, ^x.?B[x]))
+        |- (Field c k (First) e) ≡ (Field c k (First) w) : A;
+
       ListedEmpty . h:Head, f:Expr, e:Expr, c:Expr |- listed(h, f, e, c, (Empty), e);
       ListedThen . h:Head, f:Expr, e:Expr, c:Expr, n:Digits, s:Sequence, l:Expr |
         listed(h, f, e, c, s, l)
@@ -442,6 +458,45 @@ Module LeanLiterals {
 
   -- All of Lean 4.38: the core, universe levels, constants, inductive types with their
   -- recursors and projections, quotients, numbers and texts.
-  Theory Lean438() { Literals() }
+  Theory Lean438() {
+    Literals()
+    Terms {
+      -- A UTF-8 string wraps a byte literal and a proof about that literal.
+      -- Its first projection exposes the literal even without structure eta.
+      Encoded . b:Head, K:Expr, ^a.P:[Expr -> Expr], o:Expr |- "Encoded" b K P o : Scheme;
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+      DeclareEncoding . p:Policy, b:Head, h:Head, B:Expr, f:Expr, e:Expr, c:Expr, Q:Expr -> Expr,
+          m:Expr, K:Expr, P:Expr -> Expr, o:Expr, x:Expr |
+        says(b, (Texts (FromFeatures) h B f e c ^l.?Q[l] m)),
+        fresh a:Expr with a ∈ B in { ?P[a] ≡ ?P[a] : "lean:sort"("lean:zero") },
+        o ≡ o : "lean:pi"(B, ^a."lean:pi"(?P[a], ^q.K)), x ≡ x : K
+        |- admitted(p, (Encoded b K ^a.?P[a] o));
+      Encoding . k:Head, s:Sequence, b:Head, K:Expr, P:Expr -> Expr, o:Expr |
+        says(k, (Encoded b K ^a.?P[a] o))
+        |- "lean:lit"((Written k s)) ≡ "lean:lit"((Written k s)) : K;
+      EncodingRepresentation . k:Head, s:Sequence, b:Head, K:Expr, P:Expr -> Expr, o:Expr, q:Expr |
+        says(k, (Encoded b K ^a.?P[a] o)), q ≡ q : ?P["lean:lit"((Written b s))]
+        |- representation("lean:lit"((Written k s)), "lean:app"("lean:app"(o, "lean:lit"((Written b s))), q), K, (FromFeatures));
+
+      -- The equations below imply G n x = x + d * 2^n by induction on n.
+      -- The induction hypothesis is used twice, at different arguments.
+      -- This calculation holds in a surrounding context of any length.
+      IteratedTranslation . h:Head, g:Expr, a:Expr, N:Expr, Z:Expr, S:Expr, n:Expr, x:Expr,
+          j:Digits, k:Digits, d:Digits, t:Digits, m:Digits |
+        numerals(h, N, Z, S), computes(h, (Add), a),
+        g ≡ g : "lean:pi"(N, ^i."lean:pi"(N, ^u.N)),
+        n ≡ "lean:lit"((Number h j)) : N, x ≡ "lean:lit"((Number h k)) : N,
+        fresh y:Expr with y ∈ N in {
+          "lean:app"("lean:app"(g, Z), y) ≡ "lean:app"("lean:app"(a, y), "lean:lit"((Number h d))) : N },
+        fresh i:Expr with i ∈ N in { fresh y:Expr with y ∈ N in {
+          "lean:app"("lean:app"(g, "lean:app"(S, i)), y)
+            ≡ "lean:app"("lean:app"(g, i), "lean:app"("lean:app"(g, i), y)) : N } },
+        gives((ShiftLeft), d, j, t), sum(k, t, m)
+        |- "lean:app"("lean:app"(g, n), x) ≡ "lean:lit"((Number h m)) : N;
+    }
+  }
   theory Lean438()
 }

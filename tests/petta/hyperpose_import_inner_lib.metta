@@ -1,0 +1,5 @@
+(inner-import-fact 10)
+(= (from-inner-import $n) (+ $n 100))
+!(let $x (collapse (hyperpose ((add-atom &self (written-inner 1))
+                               (add-atom &self (written-inner 2)))))
+   done)

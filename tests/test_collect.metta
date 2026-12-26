@@ -16,3 +16,11 @@
 !(assertEqual (collect (mixed)) (ok done))
 !(assertEqual (collect (match &self (= marker $x) $x)) (a))
 !(assertEqual (let $r (collect (match &self (= marker $x) $x)) $r) (a))
+
+; The range Expression leaves a tuple type that is asked for to the answers.
+(: two-numbers (-> (Number Number) Yes))
+(= (two-numbers $x) taken)
+(= (gathered $x) (collect (superpose (1 $x))))
+!(assertEqualToResult (two-numbers (gathered 2)) (taken))
+!(assertEqualToResult (two-numbers (gathered "b"))
+   ((Error (1 "b") (BadType (Number Number) (Number String)))))

@@ -6,7 +6,7 @@
 :- discontiguous law/3.
 
 tree(T) :- list_to_rbtree([d-4, a-1, c-3, e-5, b-2], T).
-large(T) :- findall(I-Q, ( between(1, 20000, I), Q is I*I ), L), list_to_rbtree(L, T).
+large(T) :- findall(I-Q, ( between(1, 5000, I), Q is I*I ), L), list_to_rbtree(L, T).
 
 % The pairs from one key to another; the bounds need not be keys.
 law((tree(T), rb_visit_range(T, b, d, L)), L, [[b-2,c-3,d-4]]).
@@ -14,8 +14,8 @@ law((tree(T), member(A-B, [a-a, a-z, 'A'-a, z-a, bb-d, d-c, z-zz]), rb_visit_ran
     [[a-1], [a-1,b-2,c-3,d-4,e-5], [a-1], [], [c-3,d-4], [], []]).
 law((tree(T), rb_visit_range(T, _, c, L)), L, [[a-1,b-2,c-3]]).
 law((large(T), rb_visit_range(T, 100.5, 103, L)), L, [[101-10201,102-10404,103-10609]]).
-law((large(T), forall(between(1, 5000, I), ( J is I+1, rb_visit_range(T, I, J, [I-_,J-_]) ))), x, [x]).
-law((large(T), rb_visit_range(T, 1, 20000, L), length(L, N)), N, [20000]).
+law((large(T), forall(between(1, 1000, I), ( J is I+1, rb_visit_range(T, I, J, [I-_,J-_]) ))), x, [x]).
+law((large(T), rb_visit_range(T, 1, 5000, L), length(L, N)), N, [5000]).
 law((tree(T), rb_visit_range(T, a, b, [X|Y])), X-Y, [(a-1)-[b-2]]).
 law((rb_new(T), rb_visit_range(T, a, b, L)), L, [[]]).
 

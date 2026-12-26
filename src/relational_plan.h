@@ -87,6 +87,9 @@ bool cetta_relational_plan_count(
     uint64_t *count_out, CettaRelationalWork *work);
 /* The plan's variables, in the order a solution's values follow. */
 size_t cetta_relational_plan_variable_count(const CettaRelationalPlan *plan);
+/* Whether a run reads the space's atoms where they stand, as an enumeration
+ * of one pattern does, and not the tuples PLAN holds. */
+bool cetta_relational_plan_reads_atoms(const CettaRelationalPlan *plan);
 VarId cetta_relational_plan_variable_at(const CettaRelationalPlan *plan,
                                         size_t index);
 /* Whether the patterns' hypergraph of shared variables is cyclic, by its

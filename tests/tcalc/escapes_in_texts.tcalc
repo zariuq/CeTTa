@@ -1,0 +1,39 @@
+; A text says here what the same literal says in MeTTa. The escapes are the same, and one that is not known keeps its
+; backslash, so two different texts never become one.
+(mode eq (in $a $b))
+(infer eq --- (eq $x $x))
+; a character that an escape names is not the letter behind the backslash
+(query eq "\n" "n")
+(query eq "\t" "t")
+(query eq "\r" "r")
+(query eq "\b" "b")
+(query eq "\f" "f")
+(query eq "\x41" "x41")
+(query eq "\u0041" "u0041")
+(query eq "\u{41}" "u{41}")
+; it is the character that it names, in every spelling
+(query eq "\x41\u0042\u{43}" "ABC")
+(query eq "\r\b\f\n\t" "\x0d\x08\x0c\x0a\x09")
+(query eq "\"\\\/\'" "\x22\x5c\x2f\x27")
+(query eq "\u{1f600}" "\ud83d\ude00")
+(query eq "a
+b" "a\nb")
+; an escape that is not known is a backslash and what follows
+(query eq "\q" "\\q")
+(query eq "\q" "q")
+(query eq "\e" "\x1b")
+(query eq "\0" "\x00")
+(query eq "\x4" "\\x4")
+(query eq "\x4" "\x04")
+(query eq "\u004" "\\u004")
+(query eq "\u{}" "\\u{}")
+(query eq "\u{110000}" "\\u{110000}")
+(query eq "\ud83d" "\\ud83d")
+; an escaped quote ends no text, and an escaped backslash escapes nothing
+(query eq "\"" "\\\"")
+(query eq "\\" "\\\\")
+(query eq "\\n" "\n")
+; a derivation is written so that it reads back (escapes_in_a_derivation.tcalc)
+(mode same (in $a) (out $b))
+(infer same --- (same $x $x))
+(derive same "a \"b\" \\n \n \x5cq \q" (shared))

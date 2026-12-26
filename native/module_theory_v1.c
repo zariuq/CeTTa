@@ -17,7 +17,37 @@ typedef struct {
     Atom *root, *catalog;
     CettaGsltOriginPolicyV1 policy;
     uint32_t invocation;
+    bool local_equations;
 } ModuleAssemblyV1;
+
+/* Qualify at introduction, once. Two applications of the same theory
+ * can then supply different operations satisfying the same named laws.
+ * Transport does not mint another key. A disagreement on a shared law
+ * must still fail the ordinary join, regardless of its display name. */
+static Atom *local_equation(ModuleAssemblyV1 *a, Atom *body, Atom *scope) {
+    bool core = module_form_v1(body, "ModuleCoreEquationV1", 1u);
+    if (!a->local_equations || (!core && !module_form_v1(body, "ModuleEquationV1", 4u)))
+        return body;
+    Atom *eq = core ? body->expr.elems[1] : body;
+    if (core && !module_form_v1(eq, "Equation", 5u) &&
+        !module_form_v1(eq, "ScopedEquationV1", 6u)) return NULL;
+    Atom *name = eq->expr.elems[1];
+    if (!module_string_v1(name) || !module_string_v1(scope)) return NULL;
+    size_t n = name->ground.slen, k = scope->ground.slen;
+    if (strlen(name->ground.sval) != n || strlen(scope->ground.sval) != k ||
+        k > SIZE_MAX - 32u || n > SIZE_MAX - k - 32u) return NULL;
+    Arena *arena = a->work.arena;
+    size_t cap = n + k + 32u;
+    char *text = arena_alloc(arena, cap);
+    if (!text) return NULL;
+    int size = snprintf(text, cap, "%zu:%s@%s", n, name->ground.sval, scope->ground.sval);
+    if (size < 0 || (size_t)size >= cap) return NULL;
+    Atom *parts[7];
+    for (size_t i = 0; i < eq->expr.len; ++i) parts[i] = eq->expr.elems[i];
+    parts[1] = atom_string(arena, text);
+    Atom *local = parts[1] ? atom_expr(arena, parts, eq->expr.len) : NULL;
+    return core ? module_make_v1(arena, "ModuleCoreEquationV1", &local, 1u) : local;
+}
 
 static Atom *presentation(ModuleAssemblyV1 *a, Atom *atoms, Atom *families, Atom *sources) {
     Atom *fields[] = {a->root, atom_symbol(a->work.arena,
@@ -489,7 +519,9 @@ static Atom *assemble_builder(ModuleAssemblyV1 *a, Atom *module, Atom *builder,
                 if (!module_form_v1(decl, "ModuleDeclarationV1", 2u) || decl->expr.elems[1]->kind != ATOM_GROUNDED || decl->expr.elems[1]->ground.gkind != GV_INT || decl->expr.elems[1]->ground.ival < 0) break;
                 char site[64]; snprintf(site, sizeof(site), "declaration:%lld", (long long)decl->expr.elems[1]->ground.ival);
                 Atom *origin_fields[] = {invocation, atom_string(a->work.arena, site)};
-                Atom *fields[] = {module_make_v1(a->work.arena, "SyntaxOriginV1", origin_fields, 2u), entry_key(a, decl->expr.elems[2], decl->expr.elems[1]), decl->expr.elems[2]};
+                Atom *body = local_equation(a, decl->expr.elems[2], invocation);
+                if (!body) break;
+                Atom *fields[] = {module_make_v1(a->work.arena, "SyntaxOriginV1", origin_fields, 2u), entry_key(a, body, decl->expr.elems[1]), body};
                 if (!module_push_v1(&a->work, &additions, module_make_v1(a->work.arena, "ModuleEntryV1", fields, 3u))) break;
             }
             if (i == declarations.len) out = join(a, base, presentation(a, module_list_v1(a->work.arena, &additions), nil, nil), 0u);
@@ -506,6 +538,10 @@ bool cetta_module_value_v1_assemble(Arena *arena, Atom *module, Atom *path, Atom
     Atom *catalog, CettaGsltOriginPolicyV1 policy, Atom *instance_key, uint32_t limit, Atom **out, Atom **refusal) {
     if (!arena || !out || !refusal) return false;
     ModuleAssemblyV1 a = {.work = {.arena = arena, .remaining = limit}, .root = instance_key, .catalog = catalog, .policy = policy};
+    if (module_form_v1(instance_key, "EquationScopeV1", 1u)) {
+        a.local_equations = true;
+        instance_key = a.root = instance_key->expr.elems[1];
+    }
     Atom *result = NULL; ModuleValuesV1 catalog_records = {0};
     if (module_string_v1(instance_key) && (policy == CETTA_GSLT_ORIGIN_COHERENT_V1 || policy == CETTA_GSLT_ORIGIN_VIEW_V1) &&
         module_unlist_v1(&a.work, catalog, &catalog_records)) result = apply(&a, module, path, arguments, false, NULL);

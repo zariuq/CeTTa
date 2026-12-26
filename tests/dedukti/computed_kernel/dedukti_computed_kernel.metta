@@ -4,7 +4,7 @@
 ;
 ; A row of a table is (WHAT BEFORE RIGHT WRONG ...): after the entries BEFORE, which are right, comes one
 ; more entry. RIGHT is accepted, and WRONG, which differs from it in one place, is refused, as by Dedukti
-; 2.7. The modules that some rows need are in this directory.
+; (commit b828866). The modules that some rows need are in this directory.
 !(import! &self fs)
 !(import! &self str)
 !(import! &self system)
@@ -366,7 +366,8 @@
 ; ---- Where a text is none of Dedukti's, and why.
 (= (no-texts) (
    ("A : Type.\nx : ." (NoParse 2 5 (expected Name "(" "Type")))
-   ("(; é ;) x : é.a. x : A." (NoParse 1 13 "non-ASCII in an unquoted qualified name"))
+   ("(; é ;) x : é.a. x : A." (NoParse 1 13 (expected Name "(" "Type")))
+   ("A : Type. b : A. def f : A -> A.\n[x,] f x --> b." (NoParse 2 4 (expected Name)))
    ("A : Type.\nx : A. (; é\n(; b ;) c." (NoParse 2 8 "unterminated comment"))
    ("A : Type.\n(; é ;) {| a\n|} : A." (NoParse 2 9 "unterminated quoted name"))
    ("A : Type.\n(; é ;) #REQUIRE \"a" (NoParse 2 18 "unterminated string"))
@@ -376,7 +377,7 @@
    (let* ((($text $why) (superpose $table)) ($definition (definition))
           ((Checked $verdict $_asked) (dk-session:check-by $definition (Text "File" $text))))
      (if (== $verdict (Refused "File" 0 $why)) right ($text $verdict))))
-!(test (let $table (no-texts) (tally (collapse (each-why $table)))) (7 ()))
+!(test (let $table (no-texts) (tally (collapse (each-why $table)))) (8 ()))
 ; Here ? stands for a byte that is no text in UTF-8. Behind it a column of its line is a byte.
 (= (texts-with-a-byte) (
    ("A : Type.\n(; ? ;) #REQUIRE \"a" (Refused "File" 0 (NoParse 2 18 "unterminated string")))

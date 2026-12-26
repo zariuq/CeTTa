@@ -76,6 +76,7 @@
 #include "abt.h"
 #include "eval.h"
 #include "fallible_alloc.h"
+#include "library.h"
 #include "match.h"
 #include "parallel_executor.h"
 #include "stats.h"
@@ -2864,6 +2865,7 @@ static bool rho_collect_endpoints_for_single_comm(
  * copy-on-write overlay.  Every space a payload could reach gets one, so writes
  * land in per-payload scratch and never escape to a sibling payload. */
 typedef struct {
+    const CettaLibraryContext *context; /* of the run, which may be in an import */
     Space **orig;
     Space **overlay;
     int len, cap;
@@ -3054,29 +3056,6 @@ static StateCell *rho_state_clone_for(const RhoStateCloneMap *map,
     return NULL;
 }
 
-/* Add `orig` to the map (deduped), creating its copy-on-write overlay.  Returns
- * false only on allocation failure or if the map is full. */
-static bool rho_overlay_map_add(RhoOverlayMap *map, Space *orig) {
-    Space *ov;
-    if (!orig || rho_overlay_for(map, orig))
-        return true;
-    if (!rho_overlay_map_ensure(map, map->len + 1))
-        return false;
-    ov = cetta_malloc(sizeof(Space));
-    if (!ov)
-        return false;
-    space_init_overlay(ov, orig);
-    if (!eval_payload_track_scratch_space(ov)) {
-        space_free(ov);
-        free(ov);
-        return false;
-    }
-    map->orig[map->len] = orig;
-    map->overlay[map->len] = ov;
-    map->len++;
-    return true;
-}
-
 static bool rho_overlay_map_bind_pair(RhoOverlayMap *map, Space *orig,
                                       Space *overlay) {
     if (!orig || !overlay)
@@ -3091,6 +3070,35 @@ static bool rho_overlay_map_bind_pair(RhoOverlayMap *map, Space *orig,
         return false;
     map->orig[map->len] = orig;
     map->overlay[map->len] = overlay;
+    map->len++;
+    return true;
+}
+
+/* Add `orig` to the map (deduped), creating its copy-on-write overlay.  Returns
+ * false only on allocation failure or if the map is full. */
+static bool rho_overlay_map_add(RhoOverlayMap *map, Space *orig) {
+    Space *ov;
+    if (!orig || rho_overlay_for(map, orig))
+        return true;
+    /* While a file is imported into a space, the space's contents stand in the
+     * import's work space.  Both names have the one overlay. */
+    Space *contents = cetta_library_import_execution_space(map->context, orig);
+    if (contents != orig)
+        return rho_overlay_map_add(map, contents) &&
+            rho_overlay_map_bind_pair(map, orig, rho_overlay_for(map, contents));
+    if (!rho_overlay_map_ensure(map, map->len + 1))
+        return false;
+    ov = cetta_malloc(sizeof(Space));
+    if (!ov)
+        return false;
+    space_init_overlay(ov, orig);
+    if (!eval_payload_track_scratch_space(ov)) {
+        space_free(ov);
+        free(ov);
+        return false;
+    }
+    map->orig[map->len] = orig;
+    map->overlay[map->len] = ov;
     map->len++;
     return true;
 }
@@ -3836,12 +3844,25 @@ static Atom *rho_promote_payload_atom(Arena *arena,
     return atom_expr(arena, elems, atom->expr.len);
 }
 
+static void rho_report_payload_failure(const RhocalcEvalContext *eval_context,
+                                       RhocalcPayloadFailure failure,
+                                       Atom *raised) {
+    RhocalcPayloadReport *report = eval_context->payload_report;
+    RhocalcPayloadFailure none = RHOCALC_PAYLOAD_FAILURE_NONE;
+    if (report &&
+        atomic_compare_exchange_strong(&report->failure, &none, failure) &&
+        raised)
+        report->raised = atom_deep_copy(report->arena, raised);
+}
+
 /* Evaluate a deferred payload against a sibling-isolated snapshot of the
  * mutable environment. Shared spaces are rebound to per-payload overlays, and
  * explicitly reachable state cells are rebound to payload-owned clones. Reads
  * see the frozen shared bases plus local scratch; writes stay local to the
  * payload and never escape to a sibling. Escaping local spaces are materialized
- * as owned results; shared bases are never implicitly committed. */
+ * as owned results; shared bases are never implicitly committed.  A payload
+ * that raises an error it does not catch has no results: the error is
+ * reported, and the run that evaluates the payload raises it. */
 static bool rho_eval_payload_results(Arena *arena,
                                      const RhocalcEvalContext *eval_context,
                                      Atom *payload_expr,
@@ -3857,12 +3878,16 @@ static bool rho_eval_payload_results(Arena *arena,
     uint64_t owner_epoch = 0;
     Atom *payload;
     bool alias_fault = false;
+    bool raised = false;
     bool redirects_started = false;
 
     if (!arena || !eval_context || !eval_context->space || !payload_expr || !out) {
         return false;
     }
 
+    map.context = eval_context->library_context;
+    const CettaImportAlias *prev_import_aliases = g_cetta_import_aliases;
+    g_cetta_import_aliases = eval_context->import_aliases;
     payload = rho_unquote_payload_atom(payload_expr);
 
     persistent = eval_context->persistent_arena
@@ -3911,6 +3936,7 @@ static bool rho_eval_payload_results(Arena *arena,
                                          owner_epoch))
         goto fail;
     for (int i = 0; i < map.len; i++) {
+        map.overlay[i]->payload_owner_epoch = owner_epoch;
         if (!rho_overlay_map_bind_pair(&map, map.orig[i], map.overlay[i]) ||
             !eval_payload_note_space_redirect(map.orig[i], map.overlay[i]))
             goto fail;
@@ -3937,8 +3963,22 @@ static bool rho_eval_payload_results(Arena *arena,
     {
         bool prev_transactional = eval_set_payload_transactional(true);
         uint64_t prev_epoch = eval_set_payload_owner_epoch(owner_epoch);
-        eval_top_with_registry(self_overlay, arena, persistent, &local_registry,
-                               payload, out);
+        EvalPayloadStates states;
+        eval_payload_states_enter(&states, &local_registry,
+                                  eval_context->registry);
+        EvalOutcome outcome;
+        eval_outcome_init(&outcome);
+        eval_top_with_registry_outcome(self_overlay, arena, persistent,
+                                       &local_registry, payload, &outcome,
+                                       NULL, NULL);
+        raised = outcome.petta_raise_known && outcome.petta_raised_error &&
+                 outcome.results.len != 0u;
+        /* The error is the last result, and leaves the payload as one. */
+        for (CettaCount i = raised ? outcome.results.len - 1u : 0u;
+             i < outcome.results.len; i++)
+            result_set_add(out, outcome.results.items[i]);
+        eval_outcome_free(&outcome);
+        eval_payload_states_leave(&states);
         eval_set_payload_owner_epoch(prev_epoch);
         eval_set_payload_transactional(prev_transactional);
     }
@@ -3977,13 +4017,19 @@ static bool rho_eval_payload_results(Arena *arena,
                                      &alias_fault);
         if (!out->items[r]) {
             if (alias_fault) {
-                if (eval_context->payload_failure)
-                    *eval_context->payload_failure =
-                        RHOCALC_PAYLOAD_FAILURE_OWNED_EXPORT_ALIASED;
+                rho_report_payload_failure(
+                    eval_context, RHOCALC_PAYLOAD_FAILURE_OWNED_EXPORT_ALIASED,
+                    NULL);
                 rho_validation_set("PayloadOwnedExportAliased");
             }
             goto fail;
         }
+    }
+    if (raised) {
+        rho_report_payload_failure(eval_context, RHOCALC_PAYLOAD_FAILURE_RAISED,
+                                   out->items[0]);
+        rho_validation_set("a payload raised an error");
+        goto fail;
     }
 
     rho_promoted_map_free(&promoted_spaces);
@@ -3992,9 +4038,11 @@ static bool rho_eval_payload_results(Arena *arena,
     rho_state_clone_map_free(&state_map);
     registry_free(&local_registry);
     eval_payload_redirects_end();
+    g_cetta_import_aliases = prev_import_aliases;
     return true;
 
 fail:
+    g_cetta_import_aliases = prev_import_aliases;
     rho_promoted_map_free(&promoted_spaces);
     rho_promoted_map_free(&promoted_states);
     rho_overlay_map_free(&map);

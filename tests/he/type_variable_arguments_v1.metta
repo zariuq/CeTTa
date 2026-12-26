@@ -24,6 +24,21 @@
 (= (held $x) (== (quote $x) (quote (cdr-atom (1 2)))))
 !(held (cdr-atom (1 2)))
 
+; A result whose type is a variable is evaluated, whatever the variable stands
+; for: Expression here, the type of what cdr-atom returns.
+(: second (-> $a $b $b))
+(= (second $a $b) $b)
+!(second 1 (cdr-atom (3 4)))
+!(second 1 (second 2 (cdr-atom (3 4))))
+(: rest (-> $a $t $t))
+(= (rest $a $b) (cdr-atom (5 6)))
+!(rest 1 (cdr-atom (3 4)))
+!(let $r (rest 1 (cdr-atom (3 4))) (got $r))
+(: chosen (-> $c $t $t $t))
+(= (chosen $c $a $b) (if $c $a $b))
+!(chosen True (cdr-atom (3 4)) (cdr-atom (5 6)))
+!(collapse (chosen (== 1 2) (cdr-atom (3 4)) (cdr-atom (7 8))))
+
 ; The variable can also be bound while an earlier argument is evaluated, here
 ; to the type Expression of the first argument's value.  The later argument is
 ; evaluated all the same, and a concrete type learned so is still checked.

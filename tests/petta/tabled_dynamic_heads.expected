@@ -62,3 +62,13 @@ true
 (3)
 (3)
 (3)
+true
+(a b c)
+((a b c) true)
+true
+(tea)
+(tea)
+true
+(tea)
+(tea)
+(a)

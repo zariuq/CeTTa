@@ -213,6 +213,14 @@ def main():
           r"E==out,event(external_exception(out))")
     check(r"setup_call_catcher_cleanup(true,(A=1;A=2),Why,assertz(end(Why))),!,"
           r"A==1,Why== !,findall(K,end(K),[!])")
+    # A handle pruned by once cannot accidentally commit a different
+    # branch now occupying the same stack depth.
+    check(r"once((between(1,3,_),prolog_current_choice(Old))),"
+          r"findall(X,(between(1,2,X),catch(prolog_cut_to(Old),"
+          r"error(existence_error(choice,Old),_),true)),[1,2])")
+    check(r"prolog_current_choice(B),"
+          r"call_cleanup(call_cleanup(between(1,3,I),write(inner)),write(outer)),"
+          r"prolog_cut_to(B),write(I)", output="innerouter1")
     check(r"\+ (b_setval(k,box(A)),b_getval(k,box(B)),A==B,B=one,fail),"
           r"var(A),\+nb_current(k,_),catch(b_getval(k,_),error(existence_error(variable,k),_),true)")
     check(r"b_setval(k,pair(X,X)),b_getval(k,pair(A,B)),A==X,B==X,"
@@ -425,7 +433,7 @@ def main():
               r"error(existence_error(procedure,setup_call_cleanup/3),_),true),"
               r"catch((nb_setval(k,1),fail),error(existence_error(procedure,nb_setval/2),_),true)",
               profile=profile)
-    check(r"assertz((item(X):-X=rain),R),clause(H,B,R),H=item(Y),B=(Z=rain),Y==Z,"
+    check(r"assertz((item(X):-atom(X),X=rain),R),clause(H,B,R),H=item(Y),B=(atom(W),Z=rain),Y==Z,W==Z,"
           r"copy_term(R,C),C==R,atomic(R),\+atom(R),assertz(tag(R)),"
           r"findall(A,tag(A),[R]),erase(C),\+clause(_,_,R),\+erase(R),"
           r"asserta(item(again),Fresh),Fresh\==R,\+erase(R),item(again)")
@@ -646,6 +654,11 @@ def main():
     check(r'42 #= X+35,X==7,Y #= A+B,A=2,B=3,Y==5,'
           r'findall(I,(I #< 3,member(I,[1,5,2])),[1,2]),\+ (T #= 4,T=5)',
           ":- use_module(library(clpfd)).")
+    # A tight pair excludes two chairs even if the remaining guest has
+    # more offers than could fit in an enumerated list.
+    check(r'Max is 1<<80, [X,Y] ins 1..2, Z in 1..Max, all_distinct([X,Y,Z]),'
+          r'fd_dom(Z,3..Max), fd_size(Z,N), N=:=Max-2',
+          ":- use_module(library(clp/clpfd)).")
     check(r'maplist([X,Y]>>(Y is X+1),[1,2],[2,3]),N=7,'
           r'maplist({N}/[X,Y]>>(Y is X+N),[1,2],[8,9]),'
           r'aggregate_all(sum(K),member(K,[1,4,5]),10),'

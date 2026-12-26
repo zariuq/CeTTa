@@ -740,9 +740,41 @@ static bool bridge_emit_string_token(Arena *a,
         buf, (const uint8_t *)quoted, off, wire, out_error);
 }
 
-static bool bridge_encode_atom_rec(Arena *a, Atom *atom, BridgeVarMap *vars,
-                                   BridgeExprBuf *buf, BridgeExprWire wire,
-                                   const char **out_error) {
+/* The arguments of an expression that are still to be written, or read. */
+typedef struct {
+    union {
+        Atom **atoms;
+        AtomId id;
+    };
+    CettaExprLen next, count;
+} BridgeRun;
+
+typedef struct {
+    BridgeRun *items;
+    size_t len, room;
+} BridgeRuns;
+
+static bool bridge_runs_push(BridgeRuns *runs, BridgeRun run,
+                             const char **out_error) {
+    if (runs->len == runs->room) {
+        size_t room = runs->room ? 2u * runs->room : 32u;
+        BridgeRun *grown = room <= SIZE_MAX / sizeof(*grown)
+            ? realloc(runs->items, room * sizeof(*grown)) : NULL;
+        if (!grown) {
+            if (out_error)
+                *out_error = "no memory for the depth of a MORK bridge expression";
+            return false;
+        }
+        runs->items = grown;
+        runs->room = room;
+    }
+    runs->items[runs->len++] = run;
+    return true;
+}
+
+static bool bridge_encode_leaf(Arena *a, Atom *atom, BridgeVarMap *vars,
+                               BridgeExprBuf *buf, BridgeExprWire wire,
+                               const char **out_error) {
     if (!atom) {
         if (out_error)
             *out_error = "cannot encode null atom to MORK bridge expr bytes";
@@ -839,15 +871,7 @@ static bool bridge_encode_atom_rec(Arena *a, Atom *atom, BridgeVarMap *vars,
         break;
     }
     case ATOM_EXPR:
-        if (!bridge_expr_buf_push_arity(
-                buf, atom->expr.len, wire, out_error))
-            return false;
-        for (uint32_t i = 0; i < atom->expr.len; i++) {
-            if (!bridge_encode_atom_rec(
-                    a, atom->expr.elems[i], vars, buf, wire, out_error))
-                return false;
-        }
-        return true;
+        break;
     }
 
     if (out_error)
@@ -855,14 +879,43 @@ static bool bridge_encode_atom_rec(Arena *a, Atom *atom, BridgeVarMap *vars,
     return false;
 }
 
-static bool bridge_encode_atom_id_rec(Arena *a,
-                                      const TermUniverse *universe,
-                                      AtomId atom_id,
-                                      BridgeVarMap *vars,
-                                      BridgeExprBuf *buf,
-                                      const Mm2LowerSyms *syms,
-                                      BridgeExprWire wire,
-                                      const char **out_error) {
+static bool bridge_encode_atom(Arena *a, Atom *atom, BridgeVarMap *vars,
+                               BridgeExprBuf *buf, const Mm2LowerSyms *syms,
+                               BridgeExprWire wire, const char **out_error) {
+    BridgeRuns outer = {0};
+    BridgeRun run = {0};
+    Atom *part = atom;
+    for (;;) {
+        bool ok;
+        if (part && part->kind == ATOM_EXPR) {
+            ok = bridge_expr_buf_push_arity(buf, part->expr.len, wire, out_error) &&
+                 (run.next == run.count || bridge_runs_push(&outer, run, out_error));
+            run = (BridgeRun){.atoms = part->expr.elems, .count = part->expr.len};
+        } else if (part && part->kind == ATOM_SYMBOL && run.next == 1u) {
+            SymbolId head = bridge_raise_head_symbol_id(part->sym_id, syms);
+            ok = bridge_expr_buf_push_symbol(
+                buf, (const uint8_t *)symbol_bytes(g_symbols, head),
+                symbol_len(g_symbols, head), wire, out_error);
+        } else {
+            ok = bridge_encode_leaf(a, part, vars, buf, wire, out_error);
+        }
+        while (ok && run.next == run.count && outer.len)
+            run = outer.items[--outer.len];
+        if (!ok || run.next == run.count) {
+            free(outer.items);
+            return ok;
+        }
+        part = run.atoms[run.next++];
+    }
+}
+
+static bool bridge_encode_leaf_id(Arena *a,
+                                  const TermUniverse *universe,
+                                  AtomId atom_id,
+                                  BridgeVarMap *vars,
+                                  BridgeExprBuf *buf,
+                                  BridgeExprWire wire,
+                                  const char **out_error) {
     if (!a || !universe || atom_id == CETTA_ATOM_ID_NONE) {
         if (out_error)
             *out_error = "cannot encode missing AtomId to MORK bridge expr bytes";
@@ -963,34 +1016,49 @@ static bool bridge_encode_atom_id_rec(Arena *a,
         }
         break;
     }
-    case ATOM_EXPR: {
-        CettaExprLen arity = tu_arity(universe, atom_id);
-        if (!bridge_expr_buf_push_arity(buf, arity, wire, out_error))
-            return false;
-        for (CettaExprIndex i = 0; i < arity; i++) {
-            AtomId child_id = tu_child(universe, atom_id, i);
-            if (i == 0 && tu_kind(universe, child_id) == ATOM_SYMBOL) {
-                SymbolId raised = bridge_raise_head_symbol_id(
-                    tu_sym(universe, child_id), syms);
-                if (!bridge_expr_buf_push_symbol(
-                        buf, (const uint8_t *)symbol_bytes(g_symbols, raised),
-                        symbol_len(g_symbols, raised), wire, out_error)) {
-                    return false;
-                }
-                continue;
-            }
-            if (!bridge_encode_atom_id_rec(
-                    a, universe, child_id, vars, buf, syms, wire, out_error)) {
-                return false;
-            }
-        }
-        return true;
-    }
+    case ATOM_EXPR:
+        break;
     }
 
     if (out_error)
         *out_error = "unknown AtomId kind while encoding MORK bridge expr bytes";
     return false;
+}
+
+static bool bridge_encode_atom_id(Arena *a,
+                                  const TermUniverse *universe,
+                                  AtomId atom_id,
+                                  BridgeVarMap *vars,
+                                  BridgeExprBuf *buf,
+                                  const Mm2LowerSyms *syms,
+                                  BridgeExprWire wire,
+                                  const char **out_error) {
+    BridgeRuns outer = {0};
+    BridgeRun run = {0};
+    AtomId part = atom_id;
+    for (;;) {
+        bool known = universe && part != CETTA_ATOM_ID_NONE && tu_hdr(universe, part), ok;
+        if (known && tu_kind(universe, part) == ATOM_EXPR) {
+            CettaExprLen arity = tu_arity(universe, part);
+            ok = bridge_expr_buf_push_arity(buf, arity, wire, out_error) &&
+                 (run.next == run.count || bridge_runs_push(&outer, run, out_error));
+            run = (BridgeRun){.id = part, .count = arity};
+        } else if (known && tu_kind(universe, part) == ATOM_SYMBOL && run.next == 1u) {
+            SymbolId raised = bridge_raise_head_symbol_id(tu_sym(universe, part), syms);
+            ok = bridge_expr_buf_push_symbol(
+                buf, (const uint8_t *)symbol_bytes(g_symbols, raised),
+                symbol_len(g_symbols, raised), wire, out_error);
+        } else {
+            ok = bridge_encode_leaf_id(a, universe, part, vars, buf, wire, out_error);
+        }
+        while (ok && run.next == run.count && outer.len)
+            run = outer.items[--outer.len];
+        if (!ok || run.next == run.count) {
+            free(outer.items);
+            return ok;
+        }
+        part = tu_child(universe, run.id, run.next++);
+    }
 }
 
 static bool cetta_mm2_atom_to_bridge_wire(Arena *a, Atom *atom,
@@ -1003,7 +1071,7 @@ static bool cetta_mm2_atom_to_bridge_wire(Arena *a, Atom *atom,
     BridgeExprBuf expr_buf;
     BridgeExprBuf context_buf;
     BridgeVarMap vars = {0};
-    Atom *raised;
+    Mm2LowerSyms syms;
     bool contextual = out_context_bytes || out_context_len;
 
     if (out_expr_bytes)
@@ -1022,11 +1090,11 @@ static bool cetta_mm2_atom_to_bridge_wire(Arena *a, Atom *atom,
         return false;
     }
 
-    raised = cetta_mm2_raise_atom(a, atom);
+    syms = mm2_lower_syms();
     bridge_expr_buf_init(&expr_buf);
     bridge_expr_buf_init(&context_buf);
-    if (!bridge_encode_atom_rec(
-            a, raised, &vars, &expr_buf, wire, out_error) ||
+    if (!bridge_encode_atom(
+            a, atom, &vars, &expr_buf, &syms, wire, out_error) ||
         (contextual &&
          !bridge_expr_context_from_vars(&vars, &context_buf, out_error))) {
         free(expr_buf.data);
@@ -1079,7 +1147,7 @@ static bool cetta_mm2_atom_id_to_bridge_wire(
     syms = mm2_lower_syms();
     bridge_expr_buf_init(&expr_buf);
     bridge_expr_buf_init(&context_buf);
-    if (!bridge_encode_atom_id_rec(
+    if (!bridge_encode_atom_id(
             a, universe, atom_id, &vars, &expr_buf, &syms, wire, out_error) ||
         (contextual &&
          !bridge_expr_context_from_vars(&vars, &context_buf, out_error))) {
@@ -1178,7 +1246,7 @@ bool cetta_mm2_atom_ids_to_bridge_expr_bytes_batch(
         length_offset = packet.len;
         packet.len += sizeof(uint32_t);
         expr_offset = packet.len;
-        if (!bridge_encode_atom_id_rec(
+        if (!bridge_encode_atom_id(
                 a, universe, atom_ids[i], &vars, &packet, &syms,
                 BRIDGE_EXPR_WIRE_COMPACT, &encode_error)) {
             free(packet.data);
@@ -1344,12 +1412,15 @@ static Atom *bridge_packet_parse_token(Arena *a, const uint8_t *bytes,
     return atom_symbol_id(a, symbol_intern_cstr(g_symbols, token));
 }
 
-static Atom *bridge_packet_decode_atom_rec(Arena *a,
-                                           const uint8_t *packet,
-                                           size_t packet_len,
-                                           size_t *offset,
-                                           BridgePacketVarMap *vars,
-                                           const char **out_error) {
+/* The next leaf, or an expression that has only its arity: EXPR takes the
+ * arguments that follow. */
+static Atom *bridge_packet_decode_leaf(Arena *a,
+                                       const uint8_t *packet,
+                                       size_t packet_len,
+                                       size_t *offset,
+                                       BridgePacketVarMap *vars,
+                                       BridgeRun *expr,
+                                       const char **out_error) {
     if (!a || !packet || !offset || !vars || *offset >= packet_len) {
         if (out_error)
             *out_error = "truncated MORK bridge expression packet";
@@ -1421,22 +1492,49 @@ static Atom *bridge_packet_decode_atom_rec(Arena *a,
                 *out_error = "malformed MORK bridge expression arity";
             return NULL;
         }
-        Atom **children = arity
-            ? arena_alloc(a, sizeof(Atom *) * (size_t)arity)
-            : NULL;
-        for (uint32_t index = 0u; index < arity; index++) {
-            children[index] = bridge_packet_decode_atom_rec(
-                a, packet, packet_len, offset, vars, out_error);
-            if (!children[index])
-                return NULL;
-        }
-        return atom_expr(a, children, (CettaExprLen)arity);
+        if (!arity)
+            return atom_expr(a, NULL, 0u);
+        *expr = (BridgeRun){
+            .atoms = arena_alloc(a, sizeof(Atom *) * (size_t)arity),
+            .count = arity};
+        return NULL;
     }
     default:
         if (out_error)
             *out_error = "unknown MORK bridge expression packet tag";
         return NULL;
     }
+}
+
+static Atom *bridge_packet_decode_atom(Arena *a, const uint8_t *packet,
+                                       size_t packet_len, size_t *offset,
+                                       BridgePacketVarMap *vars,
+                                       const char **out_error) {
+    BridgeRuns open = {0};
+    Atom *part;
+    for (;;) {
+        BridgeRun expr = {0};
+        part = bridge_packet_decode_leaf(a, packet, packet_len, offset, vars,
+                                         &expr, out_error);
+        if (expr.count) {
+            if (!bridge_runs_push(&open, expr, out_error))
+                break;
+            continue;
+        }
+        /* An expression with all its arguments is an argument itself. */
+        while (part && open.len) {
+            BridgeRun *in = &open.items[open.len - 1u];
+            in->atoms[in->next++] = part;
+            if (in->next < in->count)
+                break;
+            part = atom_expr(a, in->atoms, (CettaExprLen)in->count);
+            --open.len;
+        }
+        if (!part || !open.len)
+            break;
+    }
+    free(open.items);
+    return part;
 }
 
 bool cetta_mm2_bridge_expr_packet_to_atom(Arena *a,
@@ -1456,7 +1554,7 @@ bool cetta_mm2_bridge_expr_packet_to_atom(Arena *a,
 
     size_t offset = 0u;
     BridgePacketVarMap vars = {0};
-    Atom *atom = bridge_packet_decode_atom_rec(
+    Atom *atom = bridge_packet_decode_atom(
         a, packet, packet_len, &offset, &vars, out_error);
     if (!atom)
         return false;

@@ -33,35 +33,42 @@ static uint32_t relation_mode(const TcJudgments *declarations, const TcTerms *te
 
 /* Static edges include calls in quantified and scoped premises. They
  * are needed before the first proof, to stratify absence queries. */
+static bool premise_dependencies(const TcJudgments *declarations, const TcTerms *terms, TcTerm p,
+                                 uint32_t **calls, size_t *used) {
+    while (tc_form_head(terms, p, "each") || tc_form_head(terms, p, "scope")) {
+        p = tc_item(terms, p, tc_length(terms, p) - 1);
+        while (tc_binder_tag(terms, p) == TC_BINDER_LAMBDA) p = tc_item(terms, p, 1);
+    }
+    if (tc_form_head(terms, p, "when")) {
+        for (uint32_t i = 1; i < tc_length(terms, p); ++i)
+            if (!premise_dependencies(declarations, terms, tc_item(terms, p, i), calls, used)) return false;
+        return true;
+    }
+    uint32_t dep = relation_mode(declarations, terms, p);
+    if (dep == UINT32_MAX) return true;
+    for (size_t k = 0; k < *used; ++k)
+        if ((*calls)[k] == dep) return true;
+    if (!*calls) *calls = calloc(declarations->nmodes, sizeof **calls);
+    if (!*calls) return false;
+    (*calls)[(*used)++] = dep;
+    return true;
+}
+
 static bool relation_dependencies(const TcJudgments *declarations, const JudgmentProof *proof,
                                   uint32_t **result, size_t *count) {
-    const TcTerms *terms = proof->terms;
     const ProgramView *program = proof->program;
-    uint32_t *calls = NULL;
-    size_t used = 0;
+    *result = NULL;
+    *count = 0;
     for (size_t i = 0; i < program->rules; ++i) {
         const TcStoredRule *rule = &program->rule[i];
         if (!rule->contextual) continue;
-        for (uint32_t j = 0; j < rule->reads; ++j) {
-            TcTerm p = program->term[rule->terms + 1 + j];
-            while (tc_form_head(terms, p, "each") || tc_form_head(terms, p, "scope")) {
-                p = tc_item(terms, p, tc_length(terms, p) - 1);
-                while (tc_binder_tag(terms, p) == TC_BINDER_LAMBDA) p = tc_item(terms, p, 1);
+        for (uint32_t j = 0; j < rule->reads; ++j)
+            if (!premise_dependencies(declarations, proof->terms, program->term[rule->terms + 1 + j], result, count)) {
+                free(*result);
+                *result = NULL;
+                return false;
             }
-            uint32_t dep = relation_mode(declarations, terms, p);
-            if (dep == UINT32_MAX) continue;
-            size_t k = 0;
-            while (k < used && calls[k] != dep) ++k;
-            if (k < used) continue;
-            if (!calls) {
-                calls = calloc(declarations->nmodes, sizeof *calls);
-                if (!calls) return false;
-            }
-            calls[used++] = dep;
-        }
     }
-    *result = calls;
-    *count = used;
     return true;
 }
 

@@ -44,6 +44,8 @@ uint32_t tc_numbers_count(const TcNumbers *table, TcNumberSet set);
 uint32_t tc_numbers_rank(const TcNumbers *table, TcNumberSet set, uint32_t number);
 /* The number of this rank, which is less than the count of the set. */
 uint32_t tc_numbers_at(const TcNumbers *table, TcNumberSet set, uint32_t rank);
+/* The number behind the largest one of the set, or zero for the empty set. */
+uint64_t tc_numbers_end(const TcNumbers *table, TcNumberSet set);
 /* The first number from `from` on that the set does not have. UINT32_MAX if it
  * has all of them. */
 uint32_t tc_numbers_gap(const TcNumbers *table, TcNumberSet set, uint32_t from);
@@ -58,6 +60,13 @@ static inline unsigned tc_low_bit(uint64_t bits) {
   return n;
 #endif
 }
+
+/* The numbers of a set as the bits of an array: the number 64 * i + j is bit j of the word i. */
+void tc_numbers_put(const TcNumbers *table, TcNumberSet set, uint64_t *words);
+/* Whether the array has all of them. If not, `missing` is the first one that it does not have. */
+bool tc_numbers_covered(const TcNumbers *table, TcNumberSet set, const uint64_t *words, uint32_t *missing);
+/* The set of the numbers in the first `count` words. */
+TcNumberSet tc_numbers_from(TcNumbers *table, const uint64_t *words, size_t count);
 
 /* A walk through a set in its order, with up to 64 numbers in a step: bit i of
  * `bits` stands for the number 64 * word + i. */

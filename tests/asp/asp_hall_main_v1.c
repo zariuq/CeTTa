@@ -48,6 +48,60 @@ static bool brute(const Case *k, uint32_t g, uint32_t used) {
     return false;
 }
 
+static bool supported(const Case *k, uint32_t i) {
+    if (k->excluded[i] || k->group[i] == ASP_HALL_NONE)
+        return false;
+    Case fixed = *k;
+    for (uint32_t j = 0u; j < k->n; ++j)
+        if (j != i && k->group[j] == k->group[i])
+            fixed.excluded[j] = 1u;
+    return brute(&fixed, 0u, 0u);
+}
+
+static bool supports(const Case *k, AspHall *h) {
+    uint8_t offered[MAXI], reserved[MAXC];
+    if (!asp_hall_supports(h, offered, reserved, NULL))
+        return false;
+    for (uint32_t i = 0u; i < k->n; ++i)
+        if (offered[i] != supported(k, i))
+            return false;
+    for (uint32_t c = 0u; c < k->nc; ++c) {
+        AspHallWhy why;
+        if (reserved[c] != !brute(k, 0u, 1u << c) ||
+            reserved[c] != asp_hall_reservation(h, c, &why))
+            return false;
+        if (!reserved[c])
+            continue;
+        if (!why.ngroups || why.ngroups != why.ncliques)
+            return false;
+        uint32_t groups = 0u, pool = 0u;
+        for (uint32_t j = 0u; j < why.ngroups; ++j) {
+            uint32_t g = why.groups[j], value = why.cliques[j];
+            if (g >= k->ng || value >= k->nc || (groups & (1u << g)) || (pool & (1u << value)))
+                return false;
+            groups |= 1u << g;
+            pool |= 1u << value;
+        }
+        if (!(pool & (1u << c)))
+            return false;
+        uint8_t excluded[MAXI] = {0};
+        for (uint32_t j = 0u; j < why.nitems; ++j) {
+            if (why.items[j] >= k->n || excluded[why.items[j]])
+                return false;
+            excluded[why.items[j]] = 1u;
+        }
+        for (uint32_t i = 0u; i < k->n; ++i) {
+            bool member = k->group[i] != ASP_HALL_NONE && (groups & (1u << k->group[i]));
+            bool inside = k->clique[i] != ASP_HALL_NONE && (pool & (1u << k->clique[i]));
+            if (excluded[i] != (member && !inside) || (excluded[i] && !k->excluded[i]))
+                return false;
+            if (k->clique[i] == c && member && !k->excluded[i] && !offered[i])
+                return false;
+        }
+    }
+    return true;
+}
+
 static int check(const Case *k, AspHall *h, uint32_t round) {
     AspHallWhy why;
     bool feasible = asp_hall_feasible(h, &why);
@@ -57,6 +111,10 @@ static int check(const Case *k, AspHall *h, uint32_t round) {
         return 1;
     }
     if (feasible) {
+        if (!supports(k, h)) {
+            printf("FAIL round %u: a supported choice or its reason\n", round);
+            return 1;
+        }
         uint32_t used = 0u;
         for (uint32_t g = 0u; g < k->ng; g++) {
             if (!bound(k, g))

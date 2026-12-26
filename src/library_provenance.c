@@ -1,4 +1,5 @@
 #include "library_provenance.h"
+#include "term_equality.h"
 #include "library.h"
 #include "petta_semantics.h"
 #include "symbol.h"
@@ -7,59 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Ground terms numbered in order of first appearance, found by an
- * open-addressed index of their hashes (slot: number + 1, 0 free). */
-typedef struct {
-    Atom **items;
-    uint32_t len, cap;
-    uint32_t *slots;
-    uint32_t slot_cap;
-} ProvTable;
-
-static void prov_table_free(ProvTable *t) {
-    free(t->items);
-    free(t->slots);
-    memset(t, 0, sizeof(*t));
-}
-
-static bool prov_table_grow(ProvTable *t) {
-    uint32_t cap = t->slot_cap ? t->slot_cap * 2u : 64u;
-    uint32_t *slots = calloc(cap, sizeof(*slots));
-    if (!slots)
-        return false;
-    for (uint32_t i = 0u; i < t->len; i++) {
-        uint32_t at = atom_hash(t->items[i]) & (cap - 1u);
-        while (slots[at])
-            at = (at + 1u) & (cap - 1u);
-        slots[at] = i + 1u;
-    }
-    free(t->slots);
-    t->slots = slots;
-    t->slot_cap = cap;
-    return true;
-}
-
-/* the number of a, adding it when create; UINT32_MAX when absent or on OOM */
-static uint32_t prov_intern(ProvTable *t, Atom *a, bool create) {
-    if ((t->len + 1u) * 2u > t->slot_cap && !prov_table_grow(t))
-        return UINT32_MAX;
-    uint32_t at = atom_hash(a) & (t->slot_cap - 1u);
-    for (; t->slots[at]; at = (at + 1u) & (t->slot_cap - 1u))
-        if (atom_eq(t->items[t->slots[at] - 1u], a))
-            return t->slots[at] - 1u;
-    if (!create)
-        return UINT32_MAX;
-    if (t->len == t->cap) {
-        uint32_t cap = t->cap ? t->cap * 2u : 16u;
-        Atom **items = realloc(t->items, sizeof(*items) * cap);
-        if (!items)
-            return UINT32_MAX;
-        t->items = items;
-        t->cap = cap;
-    }
-    t->items[t->len] = a;
-    t->slots[at] = t->len + 1u;
-    return t->len++;
+/* Provenance uses an unsigned sentinel for a missing ordinal. */
+static uint32_t prov_intern(CettaAtomOrdinals *t, Atom *a, bool create) {
+    return (uint32_t)(create ? cetta_atom_intern(t, a) : cetta_atom_find(t, a));
 }
 
 static bool prov_is_expr(const Atom *a, const char *head, uint32_t len) {
@@ -87,7 +38,7 @@ typedef struct {
 
 typedef struct {
     Arena *arena;
-    ProvTable *labels;       /* numbered in the standard order */
+    CettaAtomOrdinals *labels;       /* numbered in the standard order */
     ProvFamily *fams;        /* per goal group */
     bool oom;
 } ProvCollect;
@@ -123,13 +74,13 @@ static bool prov_collect(void *ctx, uint32_t group, const uint32_t *labels, uint
 }
 
 /* a predicate is its name and its arity, as in Prolog: (NAME ARITY) */
-static uint32_t prov_pred(Arena *arena, ProvTable *preds, Atom *name, uint32_t arity, bool create) {
+static uint32_t prov_pred(Arena *arena, CettaAtomOrdinals *preds, Atom *name, uint32_t arity, bool create) {
     Atom *key = atom_expr2(arena, name, atom_int(arena, (int64_t)arity));
     return key ? prov_intern(preds, key, create) : UINT32_MAX;
 }
 
 /* a literal (lit PRED V ...) of variable indices below 32 */
-static bool prov_read_lit(Arena *arena, ProvTable *preds, Atom *l, ProvLit *out, uint32_t *nvars) {
+static bool prov_read_lit(Arena *arena, CettaAtomOrdinals *preds, Atom *l, ProvLit *out, uint32_t *nvars) {
     if (!l || l->kind != ATOM_EXPR || l->expr.len < 3u ||
         l->expr.len - 2u > PROV_MAX_ARITY || !prov_is_expr(l, "lit", l->expr.len) ||
         !prov_ground(l->expr.elems[1]))
@@ -176,7 +127,7 @@ static Atom *prov_supports_value(Arena *arena, Atom **args, bool each, const cha
     } else {
         total = (uint32_t)goals->expr.len;
     }
-    ProvTable seen = {0}, labels = {0}, nodes = {0}, preds = {0};
+    CettaAtomOrdinals seen = {0}, labels = {0}, nodes = {0}, preds = {0};
     ProvProgram *P = prov_new();
     ProvLit *gs = malloc(sizeof(*gs) * (total ? total : 1u));
     uint32_t *gg = malloc(sizeof(*gg) * (total ? total : 1u));
@@ -372,10 +323,10 @@ done:
     free(gg);
     free(gs);
     prov_free(P);
-    prov_table_free(&seen);
-    prov_table_free(&labels);
-    prov_table_free(&nodes);
-    prov_table_free(&preds);
+    cetta_atom_ordinals_free(&seen);
+    cetta_atom_ordinals_free(&labels);
+    cetta_atom_ordinals_free(&nodes);
+    cetta_atom_ordinals_free(&preds);
     return value;
 }
 

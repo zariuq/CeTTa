@@ -180,6 +180,19 @@ typedef struct {
     Atom *stored;
 } CettaTransformSelection;
 
+/* Private single-cut plans of whole reads/takes and absence tests.
+ * One entry per conjunct: one-based logical slot, zero for absence.
+ * Capture allocates slots in the answer arena, meaningful only on FIRED.
+ * Replay pins positive enumeration. The host may certify a surviving
+ * prefix of the same private bag under the same interpretation and
+ * route; zero requires full guard scans. Not a user-supplied receipt. */
+typedef struct {
+    CettaIndex *slots;
+    size_t len;
+    bool replay;
+    CettaCount old_prefix;
+} CettaTransformRoute;
+
 /* An optional binding theory for the same occurrence/guard/commit protocol.
  * Match results are 1 (solved), 0 (refuted), 2 (residual), -1 (interrupted).
  * Residual and interrupted results must record their cause in the host. */
@@ -200,6 +213,11 @@ typedef struct {
      * describes all whole takes together before any indices can shift.
      * Failure discards the entire staged image. */
     Atom *(*take_selected)(void *, const CettaTransformSelection *, size_t);
+    CettaTransformRoute *route;
+    /* A positive result licenses the resolved key only as a necessary
+     * occurrence filter. Zero asks for an unrestricted scan, negative
+     * means the host interrupted. All candidates still open and unify. */
+    int (*indexable)(void *, Space *, const Bindings *, Atom *, Atom *);
 } CettaTransformLogic;
 
 /* A take of a firing, as the admission of its makes reads it: COPIES of

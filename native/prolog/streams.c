@@ -1,5 +1,6 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "streams.h"
+#include "../open_memstream_v1.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -392,6 +393,8 @@ static Stream *publish(Pl *p, const Atom *handle, Stream value) {
     Stream *s = p->free_streams;
     p->free_streams = s->next;
     *s = value;
+    if (s->reads && !s->unicode_atoms)
+        s->unicode_atoms = p->syntax.unicode_atoms;
     if (pl_swi(p) && !s->standard && !s->locale.point)
         s->locale = *pl_locale(p);
     appear(p, handle, s);
@@ -634,12 +637,12 @@ static bool read_rights(Pl *p, Atom *list, mode_t *rights) {
 }
 static bool swi_open_options(Pl *p, Atom *list, Opening *o) {
     enum { ALIAS, TYPE, ENCODING, END, NEWLINE, BUFFER, LOCK, WAIT, MARK, ABORT, LOCALE, CREATE,
-           REPOSITION, KNOWN };
+           REPOSITION, ATOM_POLICY, KNOWN };
     static const char *const names[KNOWN] = {
         [ALIAS] = "alias", [TYPE] = "type", [ENCODING] = "encoding", [END] = "eof_action",
         [NEWLINE] = "newline", [BUFFER] = "buffer", [LOCK] = "lock", [WAIT] = "wait",
         [MARK] = "bom", [ABORT] = "close_on_abort", [LOCALE] = "locale", [CREATE] = "create",
-        [REPOSITION] = "reposition"};
+        [REPOSITION] = "reposition", [ATOM_POLICY] = "unicode_atoms"};
     Stream *s = &o->stream;
     PlListWalk walk = pl_walk_list(list);
     Atom *option, *encoding = NULL;
@@ -673,6 +676,12 @@ static bool swi_open_options(Pl *p, Atom *list, Opening *o) {
             ok = w;
             break;
         case NEWLINE: ok = set_newline(p, s, v); break;
+        case ATOM_POLICY:
+            w = one_of(p, v, name, "accept reject error nfc");
+            ok = w && pl_unicode_policy(p, w);
+            if (ok)
+                s->unicode_atoms = w;
+            break;
         case BUFFER:
             /* An input is read by blocks of its own, whatever this says. */
             w = s->reads ? pl_word(p, v) : one_of(p, v, name, "full line false");
@@ -1319,7 +1328,8 @@ static bool set_attribute(Pl *p, Stream *s, Atom *x, Atom *attribute, Name name,
             s->input.exact = *w == 'e';
         return !p->error;
     case TO_UNICODE:
-        if (s->reads && (w = one_of(p, v, name, "accept reject nfc error")))
+        if (s->reads && (w = one_of(p, v, name, "accept reject nfc error")) &&
+            pl_unicode_policy(p, w))
             s->unicode_atoms = w;
         return !p->error;
     case TO_ABORT:
@@ -1527,7 +1537,7 @@ bool pl_begin_output(Pl *p, Atom *dest, Goal *marker, struct PlOutput **slot) {
         return false;
     pl_choice(p, marker);
     struct PlOutput *capture = calloc(1, sizeof(*capture));
-    FILE *file = capture && collects ? open_memstream(&capture->data, &capture->size) : NULL;
+    FILE *file = capture && collects ? cetta_open_memstream_v1(&capture->data, &capture->size, NULL) : NULL;
     if (!capture || (collects && !file)) {
         free(capture);
         --p->run.depth;

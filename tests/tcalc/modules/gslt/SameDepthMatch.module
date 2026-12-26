@@ -6,6 +6,7 @@ Module SameDepthMatch {
       "Ok" . |- "ok" : Term;
       "Pair" . l:Term, r:Term |- l "," r : Term;
       "L" . ^body:[Term] |- "lam" body : Term;
+      priorities right Pair;
     }
     Rewrites {
       "Same" . x:Term |- "L"(^."Pair"(x, x)) ~> "Ok";

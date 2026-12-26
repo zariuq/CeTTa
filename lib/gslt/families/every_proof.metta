@@ -474,7 +474,7 @@
 ; The reader supplies the pairs, the diagram and the work separately.
 (: every:check-meeting (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
 (= (every:check-meeting $pairs $shape $witness $work)
-   (case $witness
+   (case (gslt:given-data $witness)
      (((found $cone (meeting $expected))
        (let $diagram (ind:attach $shape $cone)
          (case (every:meet-at $pairs $diagram $work)

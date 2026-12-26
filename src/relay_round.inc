@@ -89,26 +89,30 @@ done:
 
 #include "relay_resources.inc"
 
-/* A Joint value is an ordered list of grants and an explicit edge
- * allowance, not a way to turn permissions into ordinary data. */
-static Atom *relay_joint(TmMachine *m, Atom *request, Atom *ticket) {
+/* Joint checks all serializations; Together checks one simultaneous
+ * selection. They have disjoint grant kinds and share the live gate. */
+static Atom *relay_joint(TmMachine *m, TmBranch *b, Atom *request, Atom *ticket, bool recheck) {
     Arena *a = &m->arena;
     Atom **xs = request->expr.elems;
+    bool simultaneous = relay_tagged(request, "Together");
     if (request->expr.len < 3) return atom_symbol(a, "invalid-round");
-    bool cover = relay_tagged(xs[1], "cover") && xs[1]->expr.len == 2;
+    bool cover = !simultaneous && relay_tagged(xs[1], "cover") && xs[1]->expr.len == 2;
     Atom *budget = cover ? xs[1]->expr.elems[1] : xs[1];
-    if (budget->kind != ATOM_GROUNDED || budget->ground.gkind != GV_INT || budget->ground.ival < 0)
+    if (!simultaneous && (budget->kind != ATOM_GROUNDED ||
+        budget->ground.gkind != GV_INT || budget->ground.ival < 0))
         return atom_symbol(a, "invalid-round");
-    CettaExprLen n = request->expr.len - 2;
+    CettaExprIndex first = simultaneous ? 1 : 2;
+    CettaExprLen n = request->expr.len - first;
     if (n > SIZE_MAX / sizeof(RelayGrant *)) return NULL;
     RelayGrant **grants = work(m, n * sizeof *grants);
     if (!grants) return NULL;
     RelayWorld *world = NULL;
     RelayGrant *revoked = NULL;
     for (CettaExprIndex i = 0; i < n; ++i) {
-        RelayGrant *g = cetta_native_handle_get_owned(m->context, xs[i + 2], relay_grant_kind);
+        RelayGrant *g = cetta_native_handle_get_owned(m->context, xs[i + first], relay_grant_kind);
         RelayWorld *source = g ? relay_world(m, g->owner) : NULL;
-        if (!source || (world && world != source) || !relay_tagged(g->rule, "Transform"))
+        if (!source || (world && world != source) ||
+            !relay_tagged(g->rule, simultaneous ? "Participant" : "Transform"))
             return atom_symbol(a, "unauthorized");
         if (g->revoked && !revoked) revoked = g;
         for (CettaExprIndex j = 0; j < i; ++j)
@@ -116,18 +120,19 @@ static Atom *relay_joint(TmMachine *m, Atom *request, Atom *ticket) {
         world = source;
         grants[i] = g;
     }
-    Atom *members = atom_expr(a, xs + 2, n);
+    Atom *members = atom_expr(a, xs + first, n);
     if (!members) return NULL;
     if (!ticket) {
         if (revoked) return relay_refuse(m, world, NULL, revoked->withdrawn, "revoked");
         for (CettaExprIndex i = 0; i < n; ++i)
             if (!relay_grant_current(m, grants[i]))
                 return relay_refuse(m, world, NULL, 0, "changed-theory");
-        Atom *answer = (cover ? relay_cover : relay_cube)(m, world->space, grants, members,
-                                                         (uint64_t)budget->ground.ival);
-        if (m->episode.completion != CETTA_EVAL_COMPLETE || m->error) return answer;
+        Atom *answer = simultaneous ? relay_together(m, b, world, grants, members, NULL) :
+            (cover ? relay_cover : relay_cube)(m, world->space, grants, members,
+                                              (uint64_t)budget->ground.ival);
+        if (m->episode.completion != CETTA_EVAL_COMPLETE || m->error || m->active != b) return answer;
         return relay_record_offers(m, world->history, grants, n, answer);
     }
     RelayProposal *p = cetta_native_handle_get_owned(m->context, ticket, relay_proposal_kind);
-    return relay_commit(m, world, p, 0, members, grants, n);
+    return relay_commit(m, world, p, 0, members, grants, n, recheck ? b : NULL);
 }

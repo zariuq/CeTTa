@@ -204,6 +204,20 @@ law(added_goal(more(goal), answers("freeze(X, true).\n", S)), S, [[yes([], [more
 law(residual_goals(added), x, raises(context_error(nodirective, residual_goals(user:added)))).
 law(residual_goals(m:added), x, raises(context_error(nodirective, residual_goals(m:added)))).
 
+% Qualified clients can use the same presentation without starting a prompt.
+law(prolog:translate_bindings(['A'=1,'B'=1,'C'=3,'D'=1], B, [], [], R),
+    B-R, [[binding(['A','B','D'],1,[]),binding(['C'],3,[])]-([]-[])]).
+law(prolog:translate_bindings(['X'=X,'Y'=X], B, [], [], R),
+    B-R, [[binding(['X'],'$VAR'('Y'),[])]-([]-[])]).
+law(( X=f(X), prolog:translate_bindings(['X'=X], B, [], [], _) ),
+    B, [[binding(['X'],f('$VAR'('X')),[])]]).
+law(( freeze(X,true), freeze(Y,true),
+      prolog:translate_bindings(['X'=X], B, [Y], [yard:g(X)], yard:R) ),
+    B-R, [[]-([g('$VAR'('X')),freeze('$VAR'('X'),true)]-[freeze('$VAR'('_'),true)])]).
+law(( freeze(X,write(x)), freeze(Y,write(y)),
+      with_output_to(string(T),prolog:translate_bindings([],_,[X,Y],[foo(Y)],_)) ),
+    T, ["yx"]).
+
 % A goal that no program defines may be a mistake in the name of another one.
 foobar(1, 2). foobaz(a).
 barred(1).

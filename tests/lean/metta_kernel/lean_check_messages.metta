@@ -10,6 +10,32 @@
 !(answers "a written witness consumes exactly one line"
   (collapse (witness:next (Written 7) Pending))
   (Next (Step (Sort Zero Zero)) (Written 8)))
+
+; A checked mismatch is a terminal result of the driver, without any
+; publication. Forged references and an asserted result cannot produce it.
+(= (witness:next (Offer $message) $_goal) (Next $message Silent))
+(= (install-type $name)
+   (let* (($id (kernel:name ($name))) ($type (known (Sort (Succ Zero)))))
+     (kernel:declare ((Constant $id () $type) (Inductive $id (Says ($id) 0 0 0 false false) ())))))
+!(install-type "D")
+!(install-type "E")
+!(assume ("x") 0 (Const ("D") ()))
+(= (candidate-mismatch $record)
+   (let* (($d (typed () (Const ("D") ()))) ($e (typed () (Const ("E") ())))
+          ($x (typed () (Const ("x") ())))
+          ($goal (value-record "def" ("candidate") 0 (Const ("E") ()) (Const ("x") ())))
+          ($witness (case $record
+                      ((Actual (Apart (ResultType $x $d) (ClaimedType $e)))
+                       (Stale (Apart (ResultType $x $e) (ClaimedType $d)))
+                       ($_ $record))))
+          ($answer (collapse (check:proof $goal (Offer $witness))))
+          ($goal (get-state &kernel:asked)) (true (kernel:do Fresh (kernel:name ("candidate"))))
+          ($_reset (change-state! &kernel:asked Nothing)))
+     $answer))
+!(answers "a checked type mismatch ends a proof" (candidate-mismatch Actual) Refuted)
+!(refused "the actual and declared types were interchanged" (candidate-mismatch Stale))
+!(refused "the source cannot assert Refuted" (candidate-mismatch Refuted))
+!(refused "the source cannot assert a refusal" (candidate-mismatch (Refused 1 End)))
 ; Control-character escaping keeps every printed verdict on one line across C0, DEL/C1, and LS/PS.
 !(answers "NUL is escaped" (collapse (check:safe (str:from-codepoints (0)))) "\\u0000")
 !(answers "unit separator 31 is escaped" (collapse (check:safe (str:from-codepoints (31)))) "\\u001f")

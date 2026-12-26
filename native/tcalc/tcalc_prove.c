@@ -485,13 +485,14 @@ static TcDecision replay_goal(TcTerms *terms, const ProgramView *program, const 
             }
             continue;
         }
+        bool member = frame->each && tc_form_head(terms, frame->each, "each-proof");
         ReplayFrame *child = replay_push(&stack, &count, &capacity);
         if (!child) { status = TC_DECIDED_NO_MEMORY; break; }
         child->internal = local.internal;
         if (local.internal == TC_INTERNAL_PRESENTED && tc_form_head(terms, claim, "listed") &&
             tc_length(terms, claim) == 3 && tc_form_head(terms, tc_item(terms, claim, 1), "positions"))
             *child = (ReplayFrame){.claim = claim, .each = claim, .premise = 2, .internal = local.internal};
-        else if (tc_form_head(terms, claim, "each-proof") ||
+        else if (tc_form_head(terms, claim, "each-proof") || (member && tc_form_head(terms, claim, "premises")) ||
             (local.internal == TC_INTERNAL_EQUATIONAL && tc_form_head(terms, claim, "presented-fact")))
             *child = (ReplayFrame){.claim = claim, .each = claim, .premise = 1, .internal = local.internal};
         else status = replay_child(terms, program, &local, claim, child, reading != NULL, remaining);
@@ -723,6 +724,22 @@ static TcDecision read_frontier(TcTerms *terms, const TcPremiseTable *table, Pro
     return TC_DECIDED_DECLINED;
 }
 
+/* A complete component disjoint from the other seed refutes an
+ * equality. Include nodes just discovered in this round. Each of them
+ * must have asked its own question and consumed all of its answers.
+ * Directed steps and streams of distinct proofs have no such test. */
+static bool closed_side(const ProofSearch *search, const TcPremiseTable *table, ProofPhase side) {
+    bool present = false;
+    for (size_t i = 0; i < search->count; ++i) {
+        const ProofNode *node = &search->nodes[i];
+        if (node->phase != side) continue;
+        present = true;
+        if (!tc_equation_exhausted(table, node->request[TC_EQUATION_EDGE],
+                                   node->consumed[TC_EQUATION_EDGE])) return false;
+    }
+    return present;
+}
+
 /* A reached term asks for equations at its sort and, before the one proper
  * step, for rewrites. Retain the frontier for a caller that can yield. */
 static TcPremiseRound search_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
@@ -739,6 +756,10 @@ static TcPremiseRound search_round(TcTerms *terms, const ProgramView *program, c
     uint64_t *work = tc_observe_proofs(goal.observation) ? remaining : NULL;
     TcDecision found = read_frontier(terms, table, search, visible, goal, scope, witness, join, work);
     if (found != TC_DECIDED_DECLINED) return (TcPremiseRound){.status = found};
+    if (round.status == TC_DECIDED_ADMITTED && *remaining && !search->pending &&
+        !goal.step && goal.target && !tc_observe_proofs(goal.observation) &&
+        (closed_side(search, table, BEFORE_REWRITE) || closed_side(search, table, FROM_TARGET)))
+        return (TcPremiseRound){.status = TC_DECIDED_DECLINED};
     round.ready |= search->count > visible;
     /* A cut may hide arbitrarily many walks but no new endpoint.
      * Once the demands settle, every recorded state has been expanded.

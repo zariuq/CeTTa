@@ -1,7 +1,9 @@
-:- module(system_output, ['$run_output'/2, write_size/4, with_output_to/3]).
+:- module(system_output, ['$run_output'/2, write_size/4, with_output_to/3, format_predicate/2,
+                          current_format_predicate/2]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(option)).
+:- autoload(library(apply)).
 :- meta_predicate with_output_to(?, 0, +).
 
 /* What is written for the user can be caught as well. With color(true) the
@@ -135,6 +137,8 @@ directive([C|Cs], N, As, Bs, Us, K, After, Rest) :-
     ; C = 0': -> Bs = [C|Bs1], directive(Cs, N, As, Bs1, Us, K, After, Rest)
     ; numeral([C|Cs], Ds, Cs1) ->
         number_codes(N1, Ds), append(Ds, Bs1, Bs), directive(Cs1, N1, As, Bs1, Us, K, After, Rest)
+    ; C = 0'a, As = [A|As1], nonvar(A), A = '$portrayed'(_) ->
+        Bs = [C|Bs1], Us = [A|Us1], first_goal(Cs, As1, Bs1, Us1, K, After, Rest)
     ; ( writes(C, _, _, _) -> K = defined(C, N) ; memberchk(C, `@pW`), K = C ) -> Bs = [], Us = [], After = Cs, Rest = As
     ; Bs = [C|Bs1],
       ( memberchk(C, `~nNt|+`) -> first_goal(Cs, As, Bs1, Us, K, After, Rest)

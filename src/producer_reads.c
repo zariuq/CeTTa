@@ -163,3 +163,41 @@ size_t cetta_producer_reads_bytes(const CettaProducerReads *reads) {
     return reads && reads->hashed
         ? reads->storage.hash.capacity * sizeof(CettaProducerReadSlot) : 0u;
 }
+
+/* The reachable revisions must all agree. Build a queue with a self-link
+ * on its tail so membership needs no extra storage. A back edge is no
+ * evidence of freshness: publish checks only after the whole walk succeeds. */
+bool cetta_producer_footprint_current(CettaProducerFootprint *root, uint64_t generation) {
+    if (!root || (generation && root->checked == generation))
+        return true;
+    CettaProducerFootprint *tail = root;
+    root->next = root;
+    bool current = true;
+    for (CettaProducerFootprint *p = root;; p = p->next) {
+        for (const CettaProducerObservation *r = p->first; r; r = r->next) {
+            if (r->revision) {
+                if (*r->revision != r->observed) {
+                    current = false;
+                    break;
+                }
+            } else {
+                CettaProducerFootprint *q = r->producer;
+                if (q->next || (generation && q->checked == generation))
+                    continue;
+                tail->next = q;
+                tail = q->next = q;
+            }
+        }
+        if (!current || p == tail)
+            break;
+    }
+    tail->next = NULL;
+    while (root) {
+        CettaProducerFootprint *next = root->next;
+        root->next = NULL;
+        if (current)
+            root->checked = generation;
+        root = next;
+    }
+    return current;
+}

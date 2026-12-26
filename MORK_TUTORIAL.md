@@ -211,6 +211,8 @@ Read it like this:
 - `(O ACTIONS)` says what to add or remove when the pattern matches
 
 `PATTERN` uses `(, ...)` for conjunction. `ACTIONS` use `(+ atom)` to add and `(- atom)` to remove.
+Both write once all matches are read, in the order in which the actions stand: `(O (- (n $x)) (+ (n $y)))` first
+removes for all matches, then adds for all matches. `(+I atom)` and `(-I atom)` write at each match, before the others.
 
 This tiny example says:
 

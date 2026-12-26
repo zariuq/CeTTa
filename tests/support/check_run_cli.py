@@ -1,11 +1,96 @@
 #!/usr/bin/env python3
 """Exercise contracted document outcomes through the actual process boundary."""
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
+import resource
+import signal
 import subprocess
 import tempfile
+import time
+
+
+def check_answers_file(binary, root):
+    """The answers of a run wait in a file. If it has no room for a part of an answer, the run says so and fails, also
+    where there is room again for what follows."""
+    if not hasattr(resource, 'prlimit') or not Path('/proc/self/fd').exists():
+        return
+    source, room = root / 'long-answer.metta', 100000
+    source.write_text('!(range-atom 0 300000)\n')
+
+    def little_room():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (room, resource.RLIM_INFINITY))
+
+    def waiting():
+        """The size of the largest file that the run has open in its folder for temporary files."""
+        sizes = [0]
+        for descriptor in files.iterdir():
+            with contextlib.suppress(OSError):
+                if os.readlink(descriptor).startswith(str(root)):
+                    sizes.append(descriptor.stat().st_size)
+        return max(sizes)
+
+    run = subprocess.Popen([str(binary), '--lang', 'he', str(source)], env=dict(os.environ, TMPDIR=str(root)),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=little_room)
+    files, end = Path(f'/proc/{run.pid}/fd'), time.monotonic() + 30
+    with contextlib.suppress(OSError):
+        while run.poll() is None and waiting() < room and time.monotonic() < end:
+            pass
+        resource.prlimit(run.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    answers, message = run.communicate(timeout=30)
+    assert run.returncode == 1 and b'output spool' in message, (run.returncode, len(answers), message)
+
+
+def answers_shown_hidden_counted(binary, root, name, program, *language):
+    source = root / f'{name}.metta'
+    source.write_text(program)
+    runs = [subprocess.run([str(binary), '--lang', *language, *option, str(source)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+            for option in ([], ['--no-results'], ['--count-only'])]
+    return [(run.returncode, run.stdout, run.stderr) for run in runs]
+
+
+def check_uncaught_errors(binary, root):
+    """An uncaught error is no answer: its text stands on stderr, and the status is the same, whether the answers are
+    shown, hidden or counted. An error that has been caught is an answer like any other."""
+    def ways(name, program):
+        return answers_shown_hidden_counted(binary, root, name, program, 'petta')
+
+    function = '(= (bad) (+ 1 a))\n!(+ 40 2)\n'
+    for name, program, error in (('missing-file', '!(import! &self "no/such/file")\n', 'existence_error source_sink'),
+                                 ('own-error', function + '!(superpose (1 (bad) 3))\n', 'type_error evaluable')):
+        shown, hidden, counted = ways(name, program)
+        assert shown == hidden == counted, (shown, hidden, counted)
+        assert shown[:2] == (2, '') and shown[2].startswith(f'error: uncaught PeTTa error: (Error ({error} '), shown
+    shown, hidden, counted = ways('caught', function + '!(catch (bad))\n')
+    assert shown[0] == 0 and shown[1].startswith('42\n(Error (type_error evaluable ') and not shown[2], shown
+    assert hidden == (0, '', '') and counted == (0, '42\n1\n', ''), (hidden, counted)
+
+
+def check_error_answers(binary, root):
+    """An Error answer ends a run of these languages. Whoever hides or counts the answers is told so if the program
+    goes on behind it."""
+    told = 'warning: an Error answer ended the run; the rest of the program was not run\n'
+    three, error = '!(+ 1 2)\n', '!(+ 1 "a")\n'
+    answer = '[(Error (+ 1 "a") (BadArgType 2 Number String))]\n'
+
+    def check(name, program, answers, counts, message, *language):
+        ways = answers_shown_hidden_counted(binary, root, name, program, *language)
+        assert ways == [(0, answers, ''), (0, '', message), (0, counts, message)], (name, language, ways)
+
+    for language in ('he', 'relay', 'mm2'):
+        check('error-first', three + error + three, '[3]\n' + answer, '3\n1\n', told, language)
+        check('error-last', three + error + '; the end\n', '[3]\n' + answer, '3\n1\n', '', language)
+        check('no-error', three, '[3]\n', '3\n', '', language)
+    check('error-before-unreadable-text', three + error + '(open\n', '[3]\n' + answer, '3\n1\n', told, 'he')
+    typed = '!(pragma! type-check auto)\n(: Nat Type)\n(: f (-> Nat Nat))\n(= (f $x) (f "a"))\n'
+    refused = '[()]\n[(Error (f "a") (BadArgType 1 Nat String))]\n'
+    for name, rest, message in (('refused-form', '', ''), ('refused-form-first', three, told),
+                                ('refused-form-before-unreadable-text', '(open\n', told)):
+        check(name, typed + rest, refused, '1\n1\n', message, 'he', '--profile', 'he-dtt')
 
 
 def main():
@@ -37,6 +122,9 @@ def main():
     else:
         # A call to an absent provider remains data, not a raised exception.
         cases += [('unknown-provider', '!(callPredicate (Predicate (throw boom)))\n!(+ 40 2)\n', 'petta', 0, 2, 0)]
+    check_answers_file(binary, root)
+    check_uncaught_errors(binary, root)
+    check_error_answers(binary, root)
     for route in ('0', '1'):
         env = dict(os.environ, CETTA_OPEN_EQUATIONS_REFERENCE=route)
         for name, text, language, status, declared, faults in cases:

@@ -119,6 +119,10 @@ CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
     return space_match_backend_candidates64(s, pattern, out);
 }
 
+CettaIndex space_view_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
+    return space_match_backend_candidates64(s, pattern, out);
+}
+
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
     (void)s;
     (void)idx;

@@ -1,7 +1,8 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "prepared_pure_rulec.h"
 
 #include "native_sha256.h"
+#include "../native/open_memstream_v1.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -165,7 +166,7 @@ static unsigned lower_body(Lowering *lowering, Body source) {
     uint32_t register_count = source.registers;
     char *text = NULL;
     size_t size = 0;
-    FILE *body = open_memstream(&text, &size);
+    FILE *body = cetta_open_memstream_v1(&text, &size, NULL);
     if (!body) return 0;
     unsigned work = 0;
     uint32_t next_value = source.arity;
@@ -301,7 +302,7 @@ static char *lower_to_paper(const PpnView *view, size_t *size) {
         slots[view->root_argument_base + i] = (Slot){VARIABLE, i};
     }
     char *text = NULL;
-    FILE *paper = open_memstream(&text, size);
+    FILE *paper = cetta_open_memstream_v1(&text, size, NULL);
     if (!paper) return NULL;
     fprintf(paper, "; prepared scalar region %zu instructions %zu heads\n",
             view->code_len, view->head_len);

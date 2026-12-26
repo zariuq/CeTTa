@@ -180,31 +180,34 @@ static bool source_file(Pl *p, const PlCall *call) {
 static bool source_clauses(Pl *p, const PlCall *call) {
     const Atom *file = pl_value(p, call->args[0]);
     int64_t n = 0;
-    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
-        for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
-            for (const Link *link = pred->all.first; link; link = link->next) {
-                const Clause *c = link->clause;
-                n += c->died == UINT64_MAX && c->source &&
-                     (pl_has(file, c->source->unit, 0) || pl_has(file, c->source->file, 0));
-            }
+    for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+        for (const Link *link = pred->all.first; link; link = link->next) {
+            const Clause *c = link->clause;
+            n += c->died == UINT64_MAX && c->source &&
+                 (pl_has(file, c->source->unit, 0) || pl_has(file, c->source->file, 0));
+        }
     return meet(p, call->args[1], pl_integer_atom(p, n));
 }
-/* '$unload_file'(+File) takes away what the text has defined. The modules that
- * imported it keep their imports: it can be loaded again. */
-static bool unload_file(Pl *p, const PlCall *call) {
-    const Atom *file = pl_value(p, call->args[0]);
-    PlSource *s = p->files;
-    while (s && !(s->loads && is_shown(p, s) && pl_has(file, s->origin, 0)))
-        s = s->next;
-    if (!s)
-        return true;
+/* What the text has defined is taken away. The modules that imported it keep their
+ * imports: it can be loaded again. */
+void pl_unload_source(Pl *p, PlSource *s) {
     pl_unload_clauses(p, s->origin);
+    pl_forget_declared(p, s->origin);
     if (s->module)
         pl_module_unloaded(p, s->module);
     forget_inits(p, s->origin);
     s->module = NULL;
     s->context_count = s->inclusion_count = 0;
     s->partial = s->unloaded = true;
+}
+/* '$unload_file'(+File) */
+static bool unload_file(Pl *p, const PlCall *call) {
+    const Atom *file = pl_value(p, call->args[0]);
+    PlSource *s = p->files;
+    while (s && !(s->loads && is_shown(p, s) && pl_has(file, s->origin, 0)))
+        s = s->next;
+    if (s)
+        pl_unload_source(p, s);
     return true;
 }
 /* '$init_goals'(-Goals): init(When, Module:Goal, Where) for each of them, also for

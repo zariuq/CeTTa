@@ -1,0 +1,91 @@
+(pair (+ 1 2) (got 1))
+(pair (+ 1 2) (got 1))
+7
+7
+(caught a b)
+(caught a b)
+(Error 2 4)
+(Error 2 4)
+()
+()
+(3 (Error a b))
+(3 (Error a b))
+((Error a b))
+((Error a b) 3)
+((Error 1 b) (Error 2 b))
+caught
+caught
+(+ 1 2)
+(+ 1 2)
+(parts 1 2)
+(parts 1 2)
+(+ 1 2)
+(+ 1 2)
+((+ 1 2))
+((+ 1 2))
+(pair (+ 1 2) 3)
+(pair (+ 1 2) 3)
+()
+()
+(pair (+ 1 2) (got 1))
+(pair (+ 1 2) (got 1))
+((one 1) (got 1))
+((got 1) (one 1))
+((got 1) (one 1))
+((one 1) (got 1))
+(matched (one 1) (got 1))
+no
+(head got (one 1))
+(assertEqual (one 1) (got 1))
+(assertEqual (got 1) (one 1))
+(assertEqual (one 1) (one 1))
+(assertEqual (got 1) (got 1))
+((pair (one 1) (got 1)) (pair 2 (got 1)))
+(pair (pair (one 1) (got 1)) (got 1))
+(assertEqual (one 1))
+(collapse (got 1) (one 1))
+(got 1)
+(one 1)
+(got 1)
+(one 1)
+(got 1)
+(one 1)
+((1 a) (2 a) more)
+((1 a) (2 a) more)
+((1 a) (2 a) more)
+((1 a))
+((1 a))
+done
+done
+(evalc metta)
+(1 one)
+(2 two)
+(1 one)
+(2 two)
+(1 one)
+(2 two)
+(1 one)
+(2 two)
+(1 ok)
+(1 ok)
+2
+(2 3)
+(got 0)
+0
+0
+0
+0
+()
+(collapse 0 0)
+(one two)
+((collapse 1 a) (collapse 1 b) (collapse 2 a) (collapse 2 b))
+done
+done
+done
+done
+done
+done
+done
+()
+done
+done

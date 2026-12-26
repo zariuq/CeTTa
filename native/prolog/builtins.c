@@ -23,9 +23,7 @@ static bool abolish(Pl *p, const PlCall *call) {
     if (!pred)
         return !p->error;
     if (pred->imported) {
-        pred->imported = NULL;
-        pred->defined = pred->weak = false;
-        ++p->generation;
+        pl_drop_import(p, pred);
         return true;
     }
     if (pred->defined && !pred->dynamic && (!pl_swi(p) || p->iso))
@@ -120,8 +118,8 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"write", 2},
                                          {"writeq", 2},
                                          {"write_canonical", 2},
-                                         {"read_term", 2, PL_COMMAND, .holds = pl_read_term, .variant = 1},
-                                         {"read_term", 3, PL_COMMAND, .holds = pl_read_term, .variant = 1},
+                                         {"read_term", 2, PL_PAUSES, .holds = pl_read_term, .variant = 1},
+                                         {"read_term", 3, PL_PAUSES, .holds = pl_read_term, .variant = 1},
                                          {"write_term", 2},
                                          {"write_term", 3},
                                          {"true", 0},
@@ -175,30 +173,63 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"op", 3, PL_COMMAND, .holds = declare_operators}};
 enum { ISO_PREDICATES = sizeof(predicates) / sizeof(*predicates) };
 /* They are numbered from 1 on. Those of SWI-Prolog's profile have higher
- * numbers. */
-static uint32_t number(Name name, unsigned arity) {
-    for (uint32_t i = 0; i < ISO_PREDICATES; i++)
-        if (predicates[i].arity == arity && !strcmp(predicates[i].name, name))
-            return i + 1;
-    return 0;
+ * numbers. FLAGGED: no user file can define it. NO_BUILTIN: it is only flagged. */
+enum { FLAGGED = 1 << 30, NO_BUILTIN = 1 << 29 };
+static const PlSignature *numbered(uint32_t kind) {
+    uint32_t number = kind & (NO_BUILTIN - 1);
+    return number <= ISO_PREDICATES ? &predicates[number - 1] : pl_swi_signature(number);
 }
-bool pl_known(Name name, unsigned arity) {
-    return number(name, arity) != 0;
+/* Where the kind of a name stands, or a free place with 0. */
+static uint32_t *place(Pl *p, Name name, unsigned arity) {
+    uint32_t i = arity;
+    for (const char *c = name; *c; ++c)
+        i = (i ^ (unsigned char)*c) * UINT32_C(16777619);
+    for (i ^= i >> 16;; ++i) {
+        uint32_t *at = &p->builtins[i % PL_BUILTIN_PLACES];
+        const PlSignature *s = *at ? numbered(*at) : NULL;
+        if (!s || (s->arity == arity && !strcmp(s->name, name)))
+            return at;
+    }
+}
+static void enter(Pl *p, const PlSignature *s, uint32_t otherwise, uint32_t flag) {
+    uint32_t *at = place(p, s->name, s->arity);
+    *at = (*at ? *at : otherwise) | flag;
+}
+/* The first signature that a name has counts. */
+void pl_enter_builtins(Pl *p) {
+    bool swi = pl_swi(p);
+    const PlSignature *s;
+    for (uint32_t i = 0; i < ISO_PREDICATES; ++i)
+        enter(p, &predicates[i], i + 1, swi ? 0 : FLAGGED);
+    for (uint32_t i = 0; swi && (s = pl_swi_next(&i));)
+        enter(p, s, i, 0);
+    for (uint32_t i = 0; swi && (s = pl_swi_flagged(&i));)
+        enter(p, s, i | NO_BUILTIN, FLAGGED);
 }
 /* Every goal that is called through a variable asks this again. NAME is
  * interned, so its address tells it from all others. */
-const PlSignature *pl_signature(Pl *p, Name name, unsigned arity) {
+static uint32_t kind(Pl *p, Name name, unsigned arity) {
     uint64_t key = (uint64_t)(uintptr_t)name << 3 | arity;
     uint32_t found = 0;
-    if (arity < 8 && !cetta_u64_index_find(&p->kinds, key, &found)) {
-        found = number(name, arity);
-        if (!found && pl_swi(p))
-            found = pl_swi_number(name, arity);
+    if (arity >= 8)
+        return *place(p, name, arity);
+    if (!cetta_u64_index_find(&p->kinds, key, &found)) {
+        found = *place(p, name, arity);
         (void)cetta_u64_index_insert(&p->kinds, key, found);
     }
-    return !found                    ? NULL
-           : found <= ISO_PREDICATES ? &predicates[found - 1]
-                                     : pl_swi_signature(found);
+    return found;
+}
+bool pl_fixed_name(Pl *p, Name name, unsigned arity) {
+    return kind(p, name, arity) & FLAGGED;
+}
+/* Is it a predicate of the ISO standard? */
+bool pl_known(Pl *p, Name name, unsigned arity) {
+    uint32_t number = kind(p, name, arity) & ~(uint32_t)FLAGGED;
+    return number && number <= ISO_PREDICATES;
+}
+const PlSignature *pl_signature(Pl *p, Name name, unsigned arity) {
+    uint32_t found = kind(p, name, arity);
+    return found && !(found & NO_BUILTIN) ? numbered(found) : NULL;
 }
 PlCommand pl_command(Pl *p, Name name, unsigned arity) {
     const PlSignature *s = pl_signature(p, name, arity);
@@ -262,6 +293,8 @@ Pred *pl_indicated(Pl *p, Name module, Atom *x, bool create) {
     unsigned arity;
     if (!(x = pl_read_indicator(p, x, &module, &name, &arity)))
         return NULL;
+    if (!create && !pl_procedure_arity(p, arity))
+        return NULL;
     if (pl_protected(p, name, arity)) {
         pl_atom_permission(p, "modify", "static_procedure", x);
         return NULL;
@@ -305,16 +338,32 @@ bool pl_redirect(Pl *p, const PlCall *call) {
     pl_enclose(pred);
     return true;
 }
+/* '$static'(+Indicator): from now on the predicate stays as it is. Its clauses
+ * keep their references and their places. Without any it is undefined. */
+bool pl_make_static(Pl *p, const PlCall *call) {
+    Pred *pred = pl_effective_pred(pl_indicated(p, NULL, call->args[0], false));
+    if (!pred)
+        return false;
+    const Link *l = pred->all.first;
+    while (l && l->clause->died != UINT64_MAX)
+        l = l->next;
+    if (l)
+        pred->dynamic = false;
+    else
+        pl_abolish(p, pred);
+    return true;
+}
 /* '$watch'(+Channel, -Old, +New): is the program told of what happens to a
  * predicate, or of the event with this name? */
 bool pl_watch(Pl *p, const PlCall *call) {
     const Atom *channel = pl_value(p, call->args[0]);
     bool on, always = true, *watched = &always;
     if (channel->kind != ATOM_SYMBOL) {
-        Pred *pred = pl_indicated(p, NULL, call->args[0], true);
-        if (!pred)
+        Name module = NULL, name;
+        unsigned arity;
+        if (!pl_read_indicator(p, call->args[0], &module, &name, &arity))
             return false;
-        watched = &pred->watched;
+        watched = &pl_effective_pred(pl_pred_in(p, module, name, arity, true))->watched;
     } else if (pl_has(channel, "erase", 0))
         watched = &p->watches_records;
     if (!pl_switch(p, call->args[2], &on) ||
@@ -327,6 +376,8 @@ Pred *pl_by_indicator(Pl *p, Term *x, bool create) {
     return pl_effective_pred(pl_indicated(p, NULL, pl_capture_term(p, x, p->heap), create));
 }
 Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retract) {
+    if (!retract && !pl_procedure_arity(p, arity))
+        return NULL;
     /* Reading sees what a call in MODULE would run, inherited or not.
      * A removal only touches the module's own predicate. */
     Pred *pred = retract ? pl_pred_in(p, module, name, arity, false)

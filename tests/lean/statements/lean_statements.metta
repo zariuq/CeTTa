@@ -1,8 +1,9 @@
 ; What the reader of Lean's files states, and which files it refuses. Run it in its own directory.
 ;
-; files/records.ndjson, files/nested.ndjson and files/levels.ndjson are what Lean 4.38 exports of
-; Records.lean, Nested.lean and Levels.lean, and files/older.ndjson is what Lean 4.37 exports of
-; propext, Classical.choice and Or.symm, in the format 3.1; the other files are written by hand.
+; files/records.ndjson, files/nested.ndjson, files/levels.ndjson and files/places.ndjson are what Lean
+; 4.38 exports of Records.lean, Nested.lean, Levels.lean and Places.lean, and files/older.ndjson is what
+; Lean 4.37 exports of propext, Classical.choice and Or.symm, in the format 3.1; the other files are
+; written by hand.
 ; What is said here about a file, that it is right or wrong, is what Lean 4.38 says of it.
 !(import! &self system)
 !(import! &self "../../../lib/lean_statements.metta")
@@ -13,6 +14,10 @@
 (= (said $lines $to)
    (case (statement:read $lines $to)
      (((Refused $_stated $line $_why) (Refused $line)) ($verdict $verdict))))
+; The same with the reason.
+(= (refusal $lines $to)
+   (case (statement:read $lines $to)
+     (((Refused $_stated $line $why) (Refused $line $why)) ($verdict $verdict))))
 
 ; ---- The sentences. The file identity declares
 ;     def identity.{u} : {A : Sort u} -> A -> A := fun {A} x => x
@@ -67,7 +72,7 @@
 !(test (reads "levels" Nobody) (Stated 9))
 
 ; ---- The format 3.1 says of a type that it is recursive, or reflexive, and none of the other flags. The
-; reader states the same about such a file: here all types of a file are written like this. Only the
+; comparison erases the Inferred marker and maps the quotient tag to FromFeatures. Only the
 ; types in Prop with recursors into Prop are taken for those with fields of every universe, which have
 ; no projections: so these flags are changed first. The entries of made have other numbers, because
 ; there are questions more; so they are written out in what is stated.
@@ -78,7 +83,9 @@
        (let* (($first (older-line $line)) ($rest (older-lines $more))) (cons $first $rest))))))
 (= (older-line $line)
    (case (json:parse $line)
-     (((JsonObject ((JsonPair "inductive" (JsonObject $parts))))
+     (((JsonObject ((JsonPair "meta" $_metadata)))
+       "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.1\"}}}")
+      ((JsonObject ((JsonPair "inductive" (JsonObject $parts))))
        (let* (($older (older-parts $parts)) ($record (JsonObject ((JsonPair "inductive" (JsonObject $older))))))
          (json:stringify $record)))
       ($_ $line))))
@@ -137,11 +144,19 @@
       ((cons $first $more)
        (let* (($one (form-out $first)) ($rest (form-out $more))) (cons $one $rest)))
       ($_ (case (get-type $x) ((Number (form-of $x)) ($_type $x)))))))
+(= (forget-inferred $x)
+   (case $x
+     (((app "@tuple" "Inferred" $mode) $mode)
+      ((app "@tuple" "FromShape") (app "@tuple" "FromFeatures"))
+      ((cons (hint (earlierProof $_head $_body)) $more) (forget-inferred $more))
+      ((cons $first $more)
+       (let* (($one (forget-inferred $first)) ($rest (forget-inferred $more))) (cons $one $rest)))
+      ($_ $x))))
 (= (as-in-the-older $name $changes)
    (let* (($file (lines $name)) ($lines (changed $file $changes))
           ($older (older-lines $lines)) (($verdict $new) (told-of $lines))
           (($same $old) (told-of $older)))
-     ($verdict (== $verdict $same) (== $new $old) (== $lines $older))))
+     ($verdict (== $verdict $same) (== $new (forget-inferred $old)) (== $lines $older))))
 (= (into-prop $line $k $projections)
    (superpose ((cons $line ("inductive" "types" $k "isImpredicative" true))
                (cons $line ("inductive" "types" $k "hasProjections" $projections)))))
@@ -150,6 +165,13 @@
          (as-in-the-older "records" $changes)) ((Stated 17) true true false))
 !(test (as-in-the-older "records" ()) ((Stated 17) true false false))
 !(test (as-in-the-older "nested" ()) ((Stated 11) true true false))
+; Historical theorem bodies are available as search suggestions alone.
+(= (proof-hints $lines)
+   (let* ((($verdict $all) (told-of $lines))
+          ($found (collapse (let (hint (earlierProof $h $_s)) (superpose $all) $h))))
+     ($verdict (size-atom $found))))
+!(test (let $lines (lines "identity") ((proof-hints $lines) (proof-hints (older-lines $lines))))
+       (((Stated 3) 0) ((Stated 3) 1)))
 ; What it says is compared all the same.
 !(test (let* (($lines (lines "records")) ($older (older-lines $lines))
               ($new (changed $older ((58 "inductive" "types" 0 "isRec" false))))) (said $new Knows)) (Refused 58))
@@ -180,7 +202,8 @@
 
 ; ---- One line of the file identity is written in another way. Each line of files/lines.tsv has the
 ; number of the line, who refuses the file then, what is different, and the new line. It is the
-; reader, at this line; or the kernel, because of what the reader states; or nobody.
+; reader, at this line, or later, where a declaration mentions a name that is not published any more;
+; or the kernel, because of what the reader states; or nobody.
 (= (unlike-the-lines $table $lines)
    (let* (((cons $row (cons $by (cons $what (cons $text ())))) (superpose $table))
           ($n (str:string->number $row)) ($who (str:string->symbol $by))
@@ -189,16 +212,22 @@
 (= (as-said $who $n $stated $verdict)
    (case $verdict
      (((Refused $n) (== $who reader))
+      ((Refused $m) (and (== $who later) (< $n $m)))
       ((Stated $stated) (or (== $who kernel) (== $who nobody)))
       ($_ false))))
 !(test (let* (($texts (fs:read-lines "files/lines.tsv")) ($table (rows $texts)) ($lines (lines "identity")))
          (tally (collapse (unlike-the-lines $table $lines))))
-       (38 ()))
-; The first line is a header, whatever it says; but it says it in an object.
+       (39 ()))
+; The format in the first record selects the applicable family of declarations.
 (= (with-header $text)
    (let* (($lines (lines "identity")) ($new (with-text $lines 1 $text))) (said $new Nobody)))
-!(test (with-header "{\"meta\":{}}") (Stated 3))
-!(test (with-header "{\"meta\":{\"format\":{\"version\":3},\"more\":[]}}") (Stated 3))
+!(test (with-header "{\"meta\":{}}") (Refused 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":3},\"more\":[]}}") (Refused 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"more\":[]}}") (Stated 3))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.10\"}}}") (Refused 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.1, commit 0123456789012345678901234567890123456789\"}}}") (Stated 3))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"version\":\"4.37.1\",\"version\":\"4.36.0\"}}}") (Refused 1))
+!(test (with-header "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"lean\":{\"version\":\"4.37.10\"}}}") (Stated 3))
 !(test (with-header "{\"meta\":null}") (Refused 1))
 !(test (with-header "{\"meta\":{},\"in\":1}") (Refused 1))
 ; A line is not there, or it stands there twice; or an empty one follows.
@@ -210,6 +239,32 @@
 !(test (with-other-lines twice 13) (Refused 15))
 !(test (with-other-lines twice 15) (Refused 17))
 !(test (with-other-lines append ("")) (Refused 25))
+
+; The format can be unknown without making a second header legal.
+!(test (let $other "{\"meta\":{\"format\":{\"version\":\"9.0.0\"}}}"
+         (refusal (cons $other (lines "identity")) Nobody)) (Refused 2 RepeatedHeader))
+; A constructor cannot use a sibling's alternative. The two alternatives
+; have the same number of fields and both bodies are closed.
+!(test (let* (($file (lines "records")) ($copy (changed $file ((86 "inductive" "recs" 0 "rules" 1 "rhs" 48)))))
+         (refusal $copy Nobody)) (Refused 86 (Minor 25 1 0)))
+
+; Gaps and descending labels are local to each table. References name
+; preceding entries even when the new label is smaller than the old.
+(= (sparse-lines)
+   ("{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"
+    "{\"in\":91,\"str\":{\"pre\":0,\"str\":\"M\"}}"
+    "{\"in\":3,\"str\":{\"pre\":91,\"str\":\"A\"}}"
+    "{\"il\":91,\"succ\":0}" "{\"il\":3,\"succ\":91}"
+    "{\"ie\":91,\"sort\":3}" "{\"ie\":3,\"sort\":91}"
+    "{\"def\":{\"name\":3,\"levelParams\":[],\"type\":91,\"value\":3,\"all\":[3],\"hints\":\"opaque\",\"safety\":\"safe\"}}"))
+!(test (said (sparse-lines) Nobody) (Stated 1))
+!(test (let $new (with-text (sparse-lines) 7 "{\"ie\":91,\"sort\":91}") (said $new Nobody)) (Refused 7))
+!(test (let $new (with-text (sparse-lines) 5 "{\"il\":3,\"succ\":3}") (said $new Nobody)) (Refused 5))
+!(test (let $new (with-text (sparse-lines) 5 "{\"il\":3,\"succ\":1}") (said $new Nobody)) (Refused 5))
+!(test (let $new (with-text (sparse-lines) 3 "{\"in\":3,\"str\":{\"pre\":3,\"str\":\"A\"}}")
+         (said $new Nobody)) (Refused 3))
+!(test (let $new (with-text (sparse-lines) 2 "{\"in\":1.0,\"str\":{\"pre\":0,\"str\":\"A\"}}")
+         (said $new Nobody)) (Refused 2))
 
 ; ---- One value of a file is another one. Each change in the table values-of-records begins with who
 ; refuses the file then, as above.
@@ -259,11 +314,11 @@
      (if (== $verdict (Refused $line)) right ($name $line $changes $verdict))))
 !(test (tally (collapse (unlike-the-names))) (24 ()))
 ; The recursors for nested types have numbers in the order in which Lean finds these types; where they
-; stand in the record says nothing. If only their rules tell two of them apart, then the kernel sees
-; that they are exchanged, and not the reader.
+; stand in the record says nothing. Exchanging only the names makes the
+; selected minor disagree with the constructor position.
 !(test (with "nested" ((406 "inductive" "recs" (Exchanged 2)))) (Stated 11))
 !(test (with "nested" ((564 "inductive" "recs" 0 "name" 46) (564 "inductive" "recs" 2 "name" 44)))
-       (Stated 11))
+       (Refused 564))
 ; The recursor of N is not in the file. Lean makes it all the same, so its name is taken.
 !(test (with "small" ((24 "inductive" "recs" (Without 0)))) (Stated 3))
 !(test (let* (($lines (lines "small")) ($older (older-lines $lines))
@@ -322,11 +377,10 @@
 !(test (literal "{\"ie\":168,\"strVal\":\"\\n\\\"\\u00e9\\ud83d\\ude00\"}") (10 34 195 169 240 159 152 128))
 
 ; A constant is told as what it is, a type, a constructor or another one, also where it is cited
-; before the declaration that makes it one. In the changed file all declarations stand at the end,
-; the last one first.
+; before the declaration that makes it one. In the changed file all declarations stand at the end.
 (= (declarations-last $lines $kept $last)
    (case $lines
-     ((() (let $front (reverse $kept) (append $front $last)))
+     ((() (let* (($front (reverse $kept)) ($end (reverse $last))) (append $front $end)))
       ((cons $line $more)
        (if (or (str:starts-with $line "{\"inductive\"") (str:starts-with $line "{\"def\""))
            (declarations-last $more $kept (cons $line $last))
@@ -354,12 +408,12 @@
       ((app "@tuple" "Declared" $c) $c)
       ((cons $x $more) (superpose ((cites $x) (cites $more))))
       ($_ (empty)))))
-; What is marked unsafe or partial is not published, so what cites it has nothing to stand on. It is
-; said that it is left aside, as it is said of each axiom that it is one.
+; What is marked unsafe or partial is not published, so what cites it has nothing to stand on, and is
+; refused. It is said that it is left aside, as it is said of each axiom that it is one.
 !(test (let $lines (lines "small") (citations $lines))
        (((of in 2) cites ()) ((of in 5) cites ((of in 2))) ((of in 6) cites ((of in 5) (of in 2)))))
-!(test (let* (($lines (lines "small")) ($new (changed $lines ((29 "def" "safety" "partial"))))) (citations $new))
-       (((of in 2) cites ()) ((of in 6) cites ((of in 5) (of in 2)))))
+!(test (let* (($lines (lines "small")) ($new (changed $lines ((29 "def" "safety" "partial"))))) (refusal $new Nobody))
+       (Refused 33 (Undeclared 5)))
 (= (rests-on $lines)
    (let $_verdict (said $lines Keeps) (collapse (match &kept (Named $what $c) ($what $c)))))
 !(test (let* (($lines (lines "small")) ($new (changed $lines ((29 "def" "safety" "partial"))))) (rests-on $new))
@@ -373,15 +427,85 @@
 !(test (let* (($lines (lines "records")) ($new (changed $lines ((58 "inductive" "recs" 0 "isUnsafe" true))))) (rests-on $new))
        ((aside (of in 11)) (assumes (of in 66))))
 
-; A name may stand before its declaration, and so two theorems can cite each other. The reader states
-; them as they are. Whoever is told (publish C S) must have S admitted before it issues C: then the
-; first of the two has nothing to stand on. If a whole file were issued first and asked for
+; A name may stand before its declaration, and so two theorems can cite each other in a file. The first
+; of the two is refused, because it cites what is not published yet. Whoever is told (publish C S) must
+; have S admitted before it issues C all the same: if a whole file were issued first and asked for
 ; afterwards, then each of them would prove the other. The second file has the same two theorems,
 ; and there the first one has a proof of its own.
-!(test (let $lines (lines "each-other") (citations $lines))
-       (((of in 1) cites ()) ((of in 2) cites ((of in 1) (of in 3))) ((of in 3) cites ((of in 1) (of in 2)))))
+!(test (let $lines (lines "each-other") (refusal $lines Nobody)) (Refused 10 (Undeclared 3)))
 !(test (let $lines (lines "one-after-the-other") (citations $lines))
        (((of in 1) cites ()) ((of in 2) cites ((of in 1))) ((of in 3) cites ((of in 1) (of in 2)))))
+
+; ---- What is published mentions only names that are published before it. So a file with a name that is
+; declared nowhere, or only further down, or as an unsafe one, is wrong wherever this name stands, also
+; where nothing would look at it: in an argument that is thrown away, in the type of a variable that is not
+; used, in a branch that does not run. The file places has a declaration for each such place.
+!(test (reads "places" Nobody) (Stated 63))
+; Each change of a file comes out as refused, if a name is missing that it says, or as stated, or as what
+; else is said then. In the end each of the two words is counted.
+(= (stands-in $line $part) (< -1 (str:find-index $part $line)))
+(= (numbered $n $lines)
+   (case $lines
+     ((() (empty))
+      ((cons $line $more) (superpose (($n $line) (numbered (+ $n 1) $more)))))))
+(= (count-of $x $all) (let $found (collapse (let $y (superpose $all) (if (== $x $y) $y (empty)))) (size-atom $found)))
+(= (counted $all)
+   (let* (($refused (count-of refused $all)) ($stated (count-of stated $all)) ($kinds (unique-atom $all))
+          ($others (collapse (let $x (superpose $kinds) (if (is-member $x (refused stated)) (empty) $x)))))
+     ((refused $refused) (stated $stated) $others)))
+; Each constant that a term of the file mentions, and each type of a projection, is the name number 0,
+; which this file does not declare.
+(= (undeclared $lines)
+   (let* ((($n $line) (numbered 1 $lines))
+          ($change (if (stands-in $line "\"const\":{") ($n "const" "name" 0)
+                       (if (stands-in $line "\"proj\":{") ($n "proj" "typeName" 0) (empty))))
+          ($new (changed $lines ($change))) ($verdict (refusal $new Nobody)))
+     (case $verdict (((Refused $_line (Undeclared 0)) refused) ($_ ($n $verdict))))))
+!(test (let $lines (lines "places") (counted (collapse (undeclared $lines)))) ((refused 71) (stated 0) ()))
+; Each declaration at the end, or marked as an unsafe one, which a theorem cannot be. What cites it is
+; refused then. The Quot package supplies all four constants. Moving a
+; redundant descriptor to the end leaves the other uses in scope.
+(= (declares $line)
+   (let $kind (superpose ("inductive" "def" "thm" "opaque" "axiom" "quot"))
+     (if (stands-in $line (str:join "" ("\"" $kind "\":{"))) $kind (empty))))
+(= (is-missing $line $new)
+   (case (refusal $new Nobody)
+     (((Refused $_line (Undeclared $c))
+       (if (stands-in $line (str:join "" ("\"name\":" (repr $c) ","))) refused ($line $c)))
+      ((Stated $_n) stated)
+      ($other ($line $other)))))
+(= (at-the-end $lines)
+   (let* ((($n $line) (numbered 1 $lines)) ($_kind (declares $line)) ($others (without $lines (- $n 1)))
+          ($new (append $others ($line))))
+     (is-missing $line $new)))
+!(test (let $lines (lines "places") (counted (collapse (at-the-end $lines)))) ((refused 34) (stated 29) ()))
+; In the file literals a number that is written out cites Nat.
+!(test (let $lines (lines "literals") (counted (collapse (at-the-end $lines)))) ((refused 10) (stated 3) ()))
+(= (as-unsafe $n $kind)
+   (case $kind
+     (("inductive" ($n $kind everywhere "isUnsafe" false true)) ("def" ($n $kind "safety" "unsafe"))
+      ("opaque" ($n $kind "isUnsafe" true)) ("axiom" ($n $kind "isUnsafe" true)) ($_ (empty)))))
+(= (marked-unsafe $lines)
+   (let* ((($n $line) (numbered 1 $lines)) ($kind (declares $line)) ($change (as-unsafe $n $kind))
+          ($new (changed $lines ($change))))
+     (is-missing $line $new)))
+!(test (let $lines (lines "places") (counted (collapse (marked-unsafe $lines)))) ((refused 31) (stated 21) ()))
+; And each name is declared once. An axiom with a name of the file stands at its end: with 40 of the 81
+; names of records, and with 46 of the 73 of nested, it is one that is there already.
+(= (names-once $lines $names)
+   (let* ((($n $_name) (numbered 1 $names))
+          ($front "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":")
+          ($axiom (str:join "" ($front (repr $n) ",\"type\":0}}")))
+          ($new (append $lines ($axiom))))
+     (case (refusal $new Knows)
+       (((Refused $_line (Twice $_p $_x)) refused) ((Refused $_line (Reserved $n)) refused)
+        ((Stated $_m) stated) ($other ($n $other))))))
+(= (names-of $lines)
+   (collapse (let $line (superpose $lines) (if (stands-in $line "\"in\":") $line (empty)))))
+!(test (let* (($lines (lines "records")) ($names (names-of $lines))) (counted (collapse (names-once $lines $names))))
+       ((refused 40) (stated 41) ()))
+!(test (let* (($lines (lines "nested")) ($names (names-of $lines))) (counted (collapse (names-once $lines $names))))
+       ((refused 46) (stated 27) ()))
 
 ; ---- How a name is written. The file names declares an axiom with each of these names: the one
 ; without parts, the text 7 and the number 7, the texts a and b and the text a.b, the empty text,
@@ -415,16 +539,22 @@
          (as-file $cut Nobody))
        (Unread (Unfinished 24)))
 ; No line may be longer than so many bytes. The first line has the most, 133 with its end.
-(= (if-the-longest-is $n)
+(= (if-the-longest-is $n $text)
    (let* (($before (get-state &statement:longest)) ($_n (change-state! &statement:longest $n))
-          ($text (fs:read-text "files/identity.ndjson")) ($verdict (as-file $text Nobody))
-          ($_before (change-state! &statement:longest $before)))
+          ($verdict (as-file $text Nobody)) ($_before (change-state! &statement:longest $before)))
      $verdict))
-!(test (if-the-longest-is 133) (Stated 3))
-!(test (if-the-longest-is 132) (Unread (TooLong 1)))
+!(test (let $text (fs:read-text "files/identity.ndjson") (if-the-longest-is 133 $text)) (Stated 3))
+!(test (let $text (fs:read-text "files/identity.ndjson") (if-the-longest-is 132 $text)) (Unread (TooLong 1)))
+; With a hundred blanks behind it the second line has the most, 135 with its end.
+(= (with-a-long-second-line)
+   (let* (($text (fs:read-text "files/identity.ndjson")) ((cons $first (cons $second $more)) (str:split "\n" $text))
+          ($five "     ") ($blanks (str:join "    " ($five $five $five $five $five $five $five $five $five $five $five $five)))
+          ($long (str:concat $second $blanks)) ($lines (cons $first (cons $long $more))))
+     (str:join "\n" $lines)))
+!(test (let $text (with-a-long-second-line) (if-the-longest-is 139 $text)) (Stated 3))
+!(test (let $text (with-a-long-second-line) (if-the-longest-is 138 $text)) (Unread (TooLong 2)))
 ; A line that is refused ends the reading. A stream does not go back: with a second answer for a
 ; line before it the reading would go on behind the line that is refused.
-(= (stands-in $line $part) (< -1 (str:find-index $part $line)))
 (= (refuses-axioms $line) (if (stands-in $line "\"axiom\"") (empty) true))
 (= (says-it-twice $line)
    (if (stands-in $line "\"meta\"") (superpose (true true)) (refuses-axioms $line)))

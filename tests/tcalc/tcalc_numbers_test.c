@@ -77,6 +77,7 @@ static void check_set(const known_set *s) {
     }
   }
   REQUIRE(tc_numbers_count(table, s->value) == count);
+  REQUIRE(tc_numbers_end(table, s->value) == (count ? (uint64_t)tc_numbers_at(table, s->value, count - 1) + 1 : 0));
   uint32_t rank = 0;
   for (TcNumbersWalk walk = tc_numbers_walk(s->value); tc_numbers_step(table, &walk);) {
     REQUIRE(walk.bits);
@@ -91,6 +92,24 @@ static void check_set(const known_set *s) {
   bool below[NUMBERS];
   for (uint32_t i = 0; i < NUMBERS; ++i) below[i] = s->in[i] && i < cut;
   REQUIRE(tc_numbers_below(table, s->value, number[cut]) == value_of(below));
+}
+
+/* The numbers of a set that have room in a few words, as bits. */
+static void check_words(const known_set *a, const known_set *b) {
+  enum { WORDS = 17 };
+  uint64_t words[WORDS] = {0};
+  uint32_t first = UINT32_MAX, missing = UINT32_MAX;
+  TcNumberSet low = tc_numbers_below(table, a->value, 64 * WORDS), other = tc_numbers_below(table, b->value, 64 * WORDS);
+  tc_numbers_put(table, low, words);
+  for (uint32_t i = NUMBERS; i--;) {
+    if (number[i] >= 64 * WORDS) continue;
+    REQUIRE((words[number[i] / 64] >> number[i] % 64 & 1) == a->in[i]);
+    if (b->in[i] && !a->in[i]) first = number[i];
+  }
+  REQUIRE(tc_numbers_from(table, words, WORDS) == low);
+  REQUIRE(tc_numbers_covered(table, other, words, &missing) == (first == UINT32_MAX) && missing == first);
+  tc_numbers_put(table, other, words);
+  REQUIRE(tc_numbers_from(table, words, WORDS) == tc_numbers_union(table, low, other));
 }
 
 static void check_pair(const known_set *a, const known_set *b) {
@@ -111,6 +130,7 @@ static void check_pair(const known_set *a, const known_set *b) {
   REQUIRE(tc_numbers_within(table, common, a->value) && tc_numbers_within(table, a->value, all));
   REQUIRE((a->value == b->value) == equal);
   REQUIRE(tc_numbers_shared(table, a->value, second, b->beside) == common);
+  check_words(a, b);
 }
 
 int main(void) {

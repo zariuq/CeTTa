@@ -615,6 +615,12 @@ def source_and_updates():
     for invalid in ["* = * .", "X= + .", "X = - - .", "integer(0'').", "integer(0'\t)."]:
         assert "syntax_error" in run("--profile","iso-strict","--query",invalid,expected=2).stderr
     goal("writeq(-(1^2)),halt.", output="- (1^2)")
+    for profile in ("iso", "iso-strict", "swi"):
+        run("--profile", profile, "--query",
+            "op(9,fy,f),op(9,yf,f),writeq(f(f(0))),nl,op(0,yf,f),writeq(f(f(0))),halt.",
+            output=("f f 0" if profile == "swi" else "0 f f") + "\nf f 0")
+        run("--profile", profile, "--query",
+            "op(9,yf,f),op(9,fy,f),writeq(f(f(0))),halt.", output="f f 0")
     succeeds("r('|'(a,b),[a|b]).", ":- op(1105,xfy,'|'). r((a|b),[a|b]).")
     succeeds(r"catch((op(250,fx,[fresh,1]),fail),error(type_error(atom,1),_),true),"
              r"\+ current_op(_,_,fresh).")

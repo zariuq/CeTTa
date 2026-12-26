@@ -615,8 +615,7 @@ def declaration_scope(binary, work):
         '!(gslt:bad-in (placed nested 0))',
         '!(gslt:compile-unchecked LNil (written flat 0) LNil)',
         '!(gslt:compile-unchecked LNil (written nested 0) LNil)',
-        '!(collapse (match &gslt-term-index-store (ref-entry $i $k $vs) leaked))',
-        '!(collapse (match &gslt-term-index-store (ref-terms $i $ts) leaked))',
+        '!(gslt:term-indexes-closed)',
     ])
     [rows] = forms(paths[0])
     assert sorted(rows) == [('"Par"', ('0', '2'), ('0', '1')), ('bag', ('2',), ('1',))], paths
@@ -625,7 +624,7 @@ def declaration_scope(binary, work):
     for bad in paths[2:4]:
         assert bad.startswith('(some (gslt:bad "a collection choice lost a declared occurrence" '), paths
     assert paths[4:6] == ['(Refusal declaredBinding "Comm")'] * 2, paths
-    assert paths[6:] == ["()", "()"], paths
+    assert paths[6:] == ["true"], paths
 
     for (mode, theory), out in outputs.items():
         pg = out.read_text()

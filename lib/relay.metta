@@ -16,8 +16,19 @@
    (delay $cell (run $code) ($body (fn ignored (force $cell)))))
 (= (evaluate name $code $body)
    ($body (fn ignored (run $code))))
+; A scope can pass its policy on as an ordinary function. An operand is
+; quoted once. Its client receives a demand, never an implicit splice
+; into the client's own quotations.
+(= (with-demand $policy $scope)
+   ($scope (fn code (fn client (evaluate $policy code client)))))
 (= (twice $demand) (Pair ($demand ()) ($demand ())))
 (= (iterate $f $seed) (amb $seed (iterate $f ($f $seed))))
+; A continuation receives the committed data, never the right to publish.
+; Its computation is separate: failure does not roll back the commit.
+(= (after-commit $team $proposal $visit)
+   (case (commit $team $proposal)
+     (((Committed $receipt) (Published ($visit $receipt)))
+      ($reason (Refused $reason)))))
 (= (first $program $fuel)
    (let $work (search (run $program)) (take $work 1 $fuel)))
 

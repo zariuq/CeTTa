@@ -290,6 +290,7 @@ typedef struct {
     Arena *pool;
     PlMap seen; /* the copies of compounds, pending until they are finished */
     CettaVarMap vars;
+    const CettaVarMap *rename; /* NULL renames every variable */
     CettaVarMap waited; /* something waits for these, */
     Atom *const *lists; /* by these lists, which are copied, too */
     size_t listed;
@@ -298,6 +299,8 @@ typedef struct {
     Atom *taken;    /* where it lasts, */
     Atom *link;     /* through a variable that refers to it */
     PlMap *closed;  /* so are these */
+    const CettaAnswerStorage *loan; /* immutable subterms held for a pure reader */
+    Atom *answer, *request; /* export the visible occurrences of a table answer */
     bool built;
     bool anew;    /* no part is shared with the original */
     bool live;    /* its variables have values */
@@ -305,6 +308,9 @@ typedef struct {
     bool lasting; /* it survives a retry */
     bool cycles;  /* it can contain itself */
 } Copier;
+static bool retained(const CettaVarMap *rename, const Atom *variable) {
+    return rename && !cetta_var_map_lookup(rename, variable->var_id);
+}
 typedef struct {
     Atom *source, *draft;
     const void *key;
@@ -348,7 +354,9 @@ static Atom *copied_part(Copier *c, Atom **from, const void **key) {
         Atom *x = c->live ? pl_scan_resolve(c->p, *from) : *from;
         *key = *from = x;
         if (x->kind == ATOM_VAR)
-            return cetta_var_map_lookup(&c->vars, x->var_id);
+            return retained(c->rename, x) ? x : cetta_var_map_lookup(&c->vars, x->var_id);
+        if (c->loan && cetta_answer_storage_can_borrow(c->loan, x))
+            return x;
         if (x == c->shared) {
             /* An open one stays where it is, linked. */
             if (!c->taken)
@@ -362,7 +370,7 @@ static Atom *copied_part(Copier *c, Atom **from, const void **key) {
             pl_exhausted();
         if (!graph && (x->kind != ATOM_EXPR || x->expr.len < 2))
             return copied_leaf(c, x);
-        Atom *known = pl_lookup(&c->seen, *key);
+        Atom *known = c->answer ? NULL : pl_lookup(&c->seen, *key);
         if (known)
             return known;
         if (!graph)
@@ -378,7 +386,8 @@ static CopyLayer copied_layer(Copier *c, Atom *x, const void *key) {
     Pl *p = c->p;
     CettaExprLen n = x->expr.len;
     CopyLayer l = {.source = x, .key = key, .start = arena_mark(c->pool), .next = 1,
-                   .places = pl_assigned(p, pl_symbol_spelling(p, x->expr.elems[0]->sym_id), n - 1),
+                   .places = !c->loan && x != c->answer &&
+                             pl_assigned(p, pl_symbol_spelling(p, x->expr.elems[0]->sym_id), n - 1),
                    .changed = c->anew || (c->foreign && x->arena_id != c->pool->identity)};
     if (!(l.draft = atom_expr_builder_begin(c->pool, n)))
         pl_exhausted();
@@ -391,6 +400,13 @@ static CopyLayer copied_layer(Copier *c, Atom *x, const void *key) {
     bool part_before = false;
     for (CettaExprLen i = 1; i < n; ++i) {
         Atom **at = &l.draft->expr.elems[i], *a = x->expr.elems[i];
+        /* A rigid input cannot expose a location to this reader. The
+         * match still checks its value, including any intervening edit. */
+        if (x == c->answer && !atom_has_vars(a) &&
+            !atom_has_vars(pl_scan_resolve(p, c->request->expr.elems[i]))) {
+            *at = a;
+            continue;
+        }
         *at = first ? pl_field(s, c->pool, first + i - 1) : NULL;
         if (first)
             continue;
@@ -398,6 +414,10 @@ static CopyLayer copied_layer(Copier *c, Atom *x, const void *key) {
             a = pl_scan_resolve(p, a);
         if (a->kind != ATOM_VAR) {
             part_before |= atom_is_rational_value(a) || (a->kind == ATOM_EXPR && a->expr.len > 1);
+            continue;
+        }
+        if (retained(c->rename, a)) {
+            *at = a;
             continue;
         }
         l.changed = true;
@@ -421,8 +441,14 @@ static Atom *copied(Copier *c, Atom *root) {
         value = copied_variable(c, x);
     if (value)
         return value;
+    size_t initial = c->pool->live_bytes;
     layers[n++] = copied_layer(c, x, key);
     for (;;) {
+        if (c->answer && c->pool->live_bytes - initial > p->stack_limit) {
+            pl_stack_exhausted(p);
+            value = NULL;
+            break;
+        }
         bool own = false;
         CopyLayer *l = &layers[n - 1];
         if (l->next < l->source->expr.len) {
@@ -465,7 +491,8 @@ static Atom *copied(Copier *c, Atom *root) {
                 arena_reset(c->pool, l->start);
                 value = l->source;
             }
-            pl_remember(p, &c->seen, l->key, value);
+            if (!c->answer)
+                pl_remember(p, &c->seen, l->key, value);
             if (!--n)
                 break;
             l = &layers[n - 1];
@@ -524,8 +551,9 @@ void pl_build_images(Pl *p, Atom **items, size_t n, size_t listed) {
     copy_all(&(Copier){.p = p, .pool = &p->run.scan->terms, .built = true,
                        .lists = items + n - listed, .listed = listed}, items, n);
 }
-/* The parts of a term without any variable that do not contain themselves. */
-static void find_closed(Pl *p, PlMap *closed, Atom *root) {
+/* An acyclic part is unchanged exactly when its support misses the
+ * domain of the renaming. With no restriction this means ground. */
+static void find_closed(Pl *p, PlMap *closed, Atom *root, const CettaVarMap *rename) {
     typedef struct {
         Atom *term;
         CettaExprLen next;
@@ -537,6 +565,8 @@ static void find_closed(Pl *p, PlMap *closed, Atom *root) {
     for (;;) {
         Atom *known = x->kind == ATOM_VAR || !atom_has_vars(x) ? NULL : pl_lookup(closed, x);
         bool graph = atom_is_rational_value(x), is = known ? known == x : !graph && !atom_has_vars(x);
+        if (x->kind == ATOM_VAR && retained(rename, x))
+            is = true;
         if (!known && !is && !graph && x->kind == ATOM_EXPR) {
             if (n == cap)
                 stack = pl_spill(stack, local, &cap, sizeof(*stack));
@@ -561,16 +591,39 @@ static void find_closed(Pl *p, PlMap *closed, Atom *root) {
 }
 /* copy_term/2 shares the parts without variables, duplicate_term/2 does not.
  * If TERM WAITS, it is a pair from pl_with_waiting. */
-Atom *pl_copied_term(Pl *p, Atom *term, bool duplicate, bool waits) {
+static Atom *copy_with_domain(Pl *p, Atom *term, bool duplicate, bool waits,
+                              const CettaVarMap *rename) {
     ArenaMark before = arena_mark(&p->scratch);
     PlMap closed = {0};
     if (!duplicate)
-        find_closed(p, &closed, term);
+        find_closed(p, &closed, term, rename);
     copy_all(&(Copier){.p = p, .pool = &p->run.scan->terms, .live = true, .anew = duplicate,
+                       .rename = rename,
                        .lists = waits ? &term->expr.elems[2] : NULL, .listed = waits,
                        .closed = duplicate ? NULL : &closed}, &term, 1);
     arena_reset(&p->scratch, before);
     return term;
+}
+Atom *pl_copied_term(Pl *p, Atom *term, bool duplicate, bool waits) {
+    return copy_with_domain(p, term, duplicate, waits, NULL);
+}
+bool pl_copy_selected(Pl *p, const PlCall *call) {
+    CettaVarMap rename;
+    Atom *domain = pl_ordered_image(p, call->args[0]);
+    if (term_graph_compound_variables(domain, p->run.scan->constructors, &rename) !=
+        CETTA_TERM_MATCH_OK)
+        pl_exhausted();
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        cetta_var_map_free(&rename);
+        pl_exhausted();
+    }
+    Atom *result = copy_with_domain(p, call->args[1], false, false, &rename);
+    pl_leave(&guard);
+    cetta_var_map_free(&rename);
+    return meet(p, call->args[2], result);
 }
 /* A copy that survives a retry and shares no compound with the original, as
  * somebody can assign its arguments later. OLD is what it replaces: a value
@@ -602,9 +655,29 @@ Atom *pl_lasting_term(Pl *p, Atom *value) {
     return out;
 }
 /* The term of a record kept outside the store, with variables of its own. */
+Atom *pl_read_image(Pl *p, Atom *value, const CettaAnswerStorage *loan) {
+    if (loan ? !cetta_answer_storage_can_borrow(loan, value) : pl_assigns(p) || atom_has_vars(value))
+        copy_all(&(Copier){.p = p, .pool = &p->run.scan->terms, .foreign = true, .loan = loan},
+                 &value, 1);
+    return value;
+}
 Atom *pl_fresh_image(Pl *p, Atom *value) {
-    if (pl_assigns(p) || atom_has_vars(value))
-        copy_all(&(Copier){.p = p, .pool = &p->run.scan->terms, .foreign = true}, &value, 1);
+    return pl_read_image(p, value, NULL);
+}
+/* A table records a substitution up to renaming. It retains variable
+ * identities, but the physical sharing of equal compound occurrences
+ * belongs to its storage, not to the result of a new call. A sealed
+ * graph still needs its back edges, so it uses the usual graph copy. */
+Atom *pl_table_instance(Pl *p, Atom *call, Atom *value) {
+    if (value->kind != ATOM_EXPR || call->kind != ATOM_EXPR ||
+        call->expr.len != value->expr.len ||
+        !(value->structural_facts & ATOM_STRUCTURAL_FACTS_VALID) ||
+        atom_structural_has_rational(value))
+        return pl_fresh_image(p, value);
+    if (!atom_has_vars(call) && !atom_has_vars(value))
+        return value;
+    copy_all(&(Copier){.p = p, .pool = &p->run.scan->terms, .foreign = true,
+                       .anew = true, .request = call, .answer = value}, &value, 1);
     return value;
 }
 Atom *pl_own_image(Pl *p, Atom *value) {
@@ -636,7 +709,15 @@ Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
     if (count > INT32_MAX / 2)
         pl_exhausted();
     Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
-    if (!pl_assigns(p)) {
+    bool direct = !pl_assigns(p);
+    if (!direct && items && !atom_has_vars(rest) &&
+        !pl_assigned_before(p, pl_assigned_by_now(p), p->list_cons, 2, false)) {
+        size_t k = 0;
+        while (k < count && !atom_has_vars(items[k]))
+            ++k;
+        direct = k == count;
+    }
+    if (direct) {
         if (!items && count)
             items = new_slots(s, count);
         while (count)
@@ -685,8 +766,10 @@ bool pl_atom_existence(Pl *p, Name type, Atom *value) {
 bool pl_atom_permission(Pl *p, Name operation, Name type, Atom *value) {
     return pl_permission(p, operation, type, pl_fault_culprit(p, value));
 }
-static bool extent(Pl *p, Atom *orig, Atom *xs, size_t *n, bool *open) {
-    CettaTermMatchStatus status = term_graph_compound_list(xs, p->run.scan->constructors, n, open);
+static bool extent(Pl *p, Atom *orig, Atom *xs, size_t *n, bool *open, bool cover) {
+    CettaTermConstructors syntax = p->run.scan->constructors;
+    CettaTermMatchStatus status = cover ? term_graph_compound_list_cover(xs, syntax, n, open)
+                                        : term_graph_compound_list(xs, syntax, n, open);
     if (status == CETTA_TERM_MATCH_OK)
         return true;
     if (status == CETTA_TERM_MATCH_MISMATCH)
@@ -697,7 +780,7 @@ static bool extent(Pl *p, Atom *orig, Atom *xs, size_t *n, bool *open) {
 bool pl_list_output(Pl *p, Atom *value) {
     size_t n;
     bool partial;
-    return pl_swi(p) || extent(p, value, pl_ordered_image(p, value), &n, &partial);
+    return pl_swi(p) || extent(p, value, pl_ordered_image(p, value), &n, &partial, false);
 }
 static bool sortable_pair(Pl *p, Atom *item, bool open) {
     if (item->kind == ATOM_VAR)
@@ -710,14 +793,14 @@ static bool sorted(Pl *p, Atom *x, Atom *y, bool keys, bool unique) {
     Atom *xs = pl_ordered_image(p, x), *ys;
     size_t n, outputs;
     bool partial;
-    if (!extent(p, x, xs, &n, &partial))
+    if (!extent(p, x, xs, &n, &partial, unique && pl_swi(p)))
         return false;
     if (partial)
         return pl_instantiation(p);
     ys = pl_ordered_image(p, y);
     if (pl_swi(p))
         outputs = 0;
-    else if (!extent(p, y, ys, &outputs, &partial))
+    else if (!extent(p, y, ys, &outputs, &partial, false))
         return false;
     if (n > SIZE_MAX / sizeof(Atom *))
         pl_exhausted();
@@ -808,7 +891,8 @@ Atom *pl_indicator_atom(Pl *p, Name name, unsigned arity) {
 }
 Atom *pl_owner_atom(Pl *p, const Pred *pred) {
     Atom *id = pl_indicator_atom(p, pred->name, pred->arity);
-    return pred->module ? pl_term(p, ":", pl_symbol_atom(p, pred->module), id) : id;
+    bool named = pred->module && !pred->protected && !pl_is_system(p, pred->module);
+    return named ? pl_term(p, ":", pl_symbol_atom(p, pred->module), id) : id;
 }
 bool pl_construct(Pl *p, Atom *x, Atom *name, uint64_t n, Atom *items) {
     Scan *s = p->run.scan;
@@ -822,6 +906,9 @@ bool pl_construct(Pl *p, Atom *x, Atom *name, uint64_t n, Atom *items) {
         return pl_atom_type(p, "atom", name);
     if (n > PL_MAX_ARITY)
         return pl_error(p, "representation_error", "max_arity", NULL);
+    if (!pl_result_fits(p, sizeof(Atom) + sizeof(Atom *), n,
+                        sizeof(Atom *) + (items ? 0 : sizeof(Atom))))
+        return false;
     Atom *term = atom_expr_builder_begin(&s->terms, n + 1);
     if (!term)
         pl_exhausted();
@@ -983,19 +1070,19 @@ static bool supply_locals(Pl *p, const Code *code, PlFrame *f) {
     switch (code->supply.kind) {
     case PL_SUPPLY_LEFT:
     case PL_SUPPLY_RIGHT:
-        *out = pl_input(p, code, f, code->supply.kind == PL_SUPPLY_LEFT);
+        *out = pl_input(p, code->term, f, code->supply.kind == PL_SUPPLY_LEFT);
         return true;
     case PL_SUPPLY_ORDER:
-        *out = pl_order_symbol(p, pl_input(p, code, f, 1), pl_input(p, code, f, 2));
+        *out = pl_order_symbol(p, pl_input(p, code->term, f, 1), pl_input(p, code->term, f, 2));
         return true;
     case PL_SUPPLY_FIELD: {
-        Atom *i = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 0)));
-        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 1)));
+        Atom *i = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 0)));
+        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 1)));
         return argument(p, i, x, out);
     }
     case PL_SUPPLY_FUNCTOR:
     case PL_SUPPLY_PARTS: {
-        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 0)));
+        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 0)));
         if (x->kind == ATOM_VAR)
             return pl_instantiation(p);
         if (nullary(s, x))
@@ -1029,19 +1116,19 @@ bool pl_run_primitive(Pl *p, const Code *code, PlFrame *f) {
     if (code->op == IDENTICAL || code->op == DISTINCT) {
         p->context = pl_name(t);
         p->context_arity = 2;
-        Atom *x = pl_input(p, code, f, 0), *y = pl_input(p, code, f, 1);
+        Atom *x = pl_input(p, code->term, f, 0), *y = pl_input(p, code->term, f, 1);
         return pl_identical(p, x, y) == (code->op == IDENTICAL);
     }
     if (code->supply.kind == PL_SUPPLY_TEST) {
         Scan *s = p->run.scan;
-        Atom *v = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 0)));
+        Atom *v = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 0)));
         return (code->supply.accepted & (1u << pl_constructor_category(s, v))) != 0;
     }
     if (code->supply.kind > PL_SUPPLY_STANDARD && !f->slots[code->supply.first])
         return supply_locals(p, code, f);
     Atom *args[PL_CALL_ARITY];
     for (unsigned i = 0; i < pl_arity(t); ++i)
-        args[i] = pl_input(p, code, f, i);
+        args[i] = pl_input(p, code->term, f, i);
     if (code->supply.kind == PL_SUPPLY_STANDARD && code->signature)
         return pl_holds(p, &(PlCall){.signature = code->signature, .args = args});
     return pl_apply_term(p, pl_name(t), pl_arity(t), code->op, args);

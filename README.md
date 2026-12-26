@@ -384,16 +384,16 @@ The bridge lockfile is qualified with these dependency revisions:
 
 | Dependency | Revision |
 |---|---|
-| [MORK](https://github.com/trueagi-io/MORK) | `ed57c6716d8c510296fb5fbb8be6fbfe2df241d7` |
-| [PathMap](https://github.com/Adam-Vandervorst/PathMap) | `ef0259152867ece8e85888acc49c238f264a0330` |
+| [MORK](https://github.com/trueagi-io/MORK) | `b0de543edabf21c5e6389b4237fae66794a6f8b5` |
+| [PathMap](https://github.com/Adam-Vandervorst/PathMap) | `e958e450218bf80eaa4dc56896aac6772b43e08d` |
 
 For fresh sibling dependency checkouts:
 
 ```bash
 git clone https://github.com/trueagi-io/MORK.git ../MORK
-git -C ../MORK checkout --detach ed57c6716d8c510296fb5fbb8be6fbfe2df241d7
+git -C ../MORK checkout --detach b0de543edabf21c5e6389b4237fae66794a6f8b5
 git clone https://github.com/Adam-Vandervorst/PathMap.git ../PathMap
-git -C ../PathMap checkout --detach ef0259152867ece8e85888acc49c238f264a0330
+git -C ../PathMap checkout --detach e958e450218bf80eaa4dc56896aac6772b43e08d
 make BUILD=mork
 ```
 

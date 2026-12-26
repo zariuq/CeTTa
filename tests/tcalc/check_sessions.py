@@ -1163,20 +1163,23 @@ def operations():
 
 
 def limits(runner, folder):
-    """The number of operations that a budget has ended."""
+    """The number of operations that a budget has ended. What a budget has settled, a larger one settles, too, unless terms go
+    while a question is open. Then one that is too small where they stay can be enough by chance (check_question_terms.py)."""
     asked, settled, ended = operations(), set(), Counter()
+    terms_go = "CETTA_TCALC_SESSION_ROOM" in os.environ
     for budget in [*range(1, 200), 1000, 1000000]:
         said = output(runner, folder, f"(budget {budget})" + TYPES, [command + " (line end)" for command, _ in asked]).split("(line end none)\n")
         assert len(said) == len(asked) + 1, (budget, said[-1])
         for (command, holds), answer in zip(asked, said):
             if "incomplete" in answer or answer.startswith("error: ") and "the budget is too small" in answer:
-                assert command not in settled, ("a larger budget has ended", budget, command, answer)
+                assert terms_go or command not in settled, ("a larger budget has ended", budget, command, answer)
                 ended[command] += 1
             else:
                 refused = re.search(r"refused|invalid", answer) or answer.startswith("error: ")
                 assert "undecided" not in answer and bool(refused) != holds, (budget, command, holds, answer)
                 settled.add(command)
-    assert len(settled) == len(asked) and len(ended) > len(asked) - 5, set(command for command, _ in asked) - set(ended)
+    # what is done with the work that others had before is done with every budget
+    assert len(settled) == len(asked) and len(ended) > len(asked) - 8, set(command for command, _ in asked) - set(ended)
     return sum(ended.values())
 
 

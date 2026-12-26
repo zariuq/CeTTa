@@ -38,15 +38,21 @@ def main():
         service = Metamath(e, verifier)
         for sample, tag, count in controls:
             key = service.grant((ROOT / "tests/langdef/metamath" / (sample + ".mm")).read_bytes())
-            assert service.verify(e, key).to_python() == [(Symbol(tag), key, count)], sample
+            result = service.verify(e, key).to_python()
+            if result != [(Symbol(tag), key, count)]:
+                raise AssertionError((sample, result))
             service.withdraw(key)
         key = service.grant(data)
-        assert service.verify(e, key).to_python() == [(Symbol("Established"), PIN, 119711)]
+        result = service.verify(e, key).to_python()
+        if result != [(Symbol("Established"), PIN, 119711)]:
+            raise AssertionError(("full set.mm", result))
         calls = service.invocations
         service.withdraw(key)
-        assert service.verify(e, key).to_python() == [
-            (Symbol("Unresolved"), PIN, Symbol("Unavailable"))]
-        assert service.invocations == calls == len(controls) + 1
+        result = service.verify(e, key).to_python()
+        if result != [(Symbol("Unresolved"), PIN, Symbol("Unavailable"))]:
+            raise AssertionError(("withdrawn database", result))
+        if not service.invocations == calls == len(controls) + 1:
+            raise AssertionError(("invocations before/after withdrawal", calls, service.invocations))
         print("PASS: verified 119711 objects, five controls, withdrawal;", service.identity)
 
 

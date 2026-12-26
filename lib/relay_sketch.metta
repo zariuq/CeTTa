@@ -6,6 +6,42 @@
 !(import! &self relay (reverse))
 !(import! &self pattern)
 !(import! &self judgment)
+!(import! &self nat)
+
+; Interpret bare natural indices only where the declared telescope
+; actually asks for Nat. The allowance bounds total inserted successors.
+; Do not descend into an operand (in particular, not into quotations).
+(= (sketch:indices $m $limit $goal)
+   (if (and (nat:integer? $limit) (pattern:closed $goal))
+     (let $name (tel:head $goal)
+       (case (module:query $m (quote (type:induction $name)))
+         (((Answers ((Induction $n (Inductive $count $kind $rows))))
+           (let (Telescope $domains $end) (tel:spine (Contextual 0 $kind))
+             (sketch:arguments $m $name $domains (tel:args $goal) () $limit)))
+          ($bad (Outside family)))))
+     (Outside input)))
+
+(= (sketch:arguments $m $name $domains $args $done $limit)
+   (if (== $domains ())
+     (if (== $args ())
+       (let $term (tel:app $name $done)
+         (case (module:query $m (quote (type:infer $term)))
+           (((Answers ((Typed (Sort $level)))) (Elaborated $term (Sort $level)))
+            ((Answers ($why)) $why)
+            ($other (Outside judgment)))))
+       (Outside extra-argument))
+     (let* ((($domain $rest) (decons-atom $domains))
+            ($type (tel:inst $domain (cons-atom Slots $done))))
+       (if (== $args ())
+         (Needs (size-atom $done) $type)
+         (let ($x $xs) (decons-atom $args)
+           (if (and (== $type Nat) (nat:integer? $x))
+             (if (> $x $limit)
+               (NeedsExpansion (size-atom $done) $x $limit)
+               (sketch:arguments $m $name $rest $xs
+                 (union-atom $done (cons-atom (nat:term $x) ())) (- $limit $x)))
+             (sketch:arguments $m $name $rest $xs
+               (union-atom $done (cons-atom $x ())) $limit)))))))
 
 (= (sketch:constructor $m $name $key)
    (case (module:query $m (quote (type:induction $name)))

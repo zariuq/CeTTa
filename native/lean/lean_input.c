@@ -19,6 +19,7 @@ typedef struct {
     LeanReadStats *stats;
     size_t declared;
     uint8_t pending_quot;
+    bool header_seen;
     CettaNativeSha256 digest;
     /* What is settled, once a declaration is in doubt. */
     struct { const char *reason; LeanTerm attempted; size_t line, count, checked, roots; uint8_t quot; } doubt;
@@ -33,11 +34,13 @@ static bool check_header(void *to, const char *format, const char *release, cons
     if (k->retain_equations && version->declares_features)
         return lean_fail(k, LEAN_DECLINE, "receipt theory version");
     k->version = version;
+    ((Stream *)to)->header_seen = true;
     return true;
 }
 
 static LeanRef check_entry(void *to, const LeanEntry *e) {
     LeanKernel *k = &((Stream *)to)->history->kernel;
+    if (e->alias) return e->left;
     switch (e->tag) {
     case L_APP: return app(k, e->left, e->right);
     case L_LAM: return lam(k, e->left, e->right);
@@ -422,7 +425,7 @@ static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opt
         lean_fail(k, LEAN_REFUSE, "missing Quot declaration");
     }
     resolve(&s);
-    if (!k->checked) lean_fail(k, LEAN_DECLINE, "empty export");
+    if (!s.header_seen) lean_fail(k, LEAN_DECLINE, "empty export");
     if (!k->status && opts->root_name && *opts->root_name && !lean_history_root(h, opts->root_name))
         lean_fail(k, LEAN_FAULT, "requested root absent");
     if (s.receipts) {
@@ -472,7 +475,11 @@ static void convert(LeanKernel *k, FILE *input, const char *path) {
     lean_qdag_convert(k, input, path);
 }
 
+int cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opts);
+
 int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts) {
+    if (!opts->emit_mmb && !opts->check_mmb && !opts->emit_leanb)
+        return cetta_lean_fast_check_export(path, opts);
     SymbolTable symbols;
     SymbolTable *prior_symbols = g_symbols;
     if (!prior_symbols) {
@@ -500,6 +507,7 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts) {
     if (opts->explain && !opts->emit_leanb) {
         char *json = lean_history_explain(&h, opts->root_name, true, &status);
         if (json) { puts(json); free(json); }
+        else fprintf(stderr, "(lean:%s \"line %zu: explanation\")\n", verdict[status], k->line);
     } else if (k->status)
         fprintf(stderr, "(lean:%s \"line %zu: %s\")\n", verdict[k->status], k->line, k->reason);
     else if (!opts->no_results) {

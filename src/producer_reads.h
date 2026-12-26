@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     size_t producer_plus_one;
@@ -50,5 +51,29 @@ bool cetta_producer_reads_visit(const CettaProducerReads *reads,
  * in the header; excludes that header and allocator metadata. FREE retires
  * allocated storage when the producer completes or dies. */
 size_t cetta_producer_reads_bytes(const CettaProducerReads *reads);
+
+/* A result can outlive the schedule that computed it. Its read footprint
+ * consists of observed revisions and links to other results' footprints.
+ * The owner retains both for the lifetime of the result. A revision address
+ * must stay stable, and the generation must change whenever any revision
+ * changes. Finish building a group of footprints before validating them.
+ * Validation uses temporary links and is exclusive to the owner. */
+typedef struct CettaProducerFootprint CettaProducerFootprint;
+typedef struct CettaProducerObservation {
+    struct CettaProducerObservation *next;
+    const uint64_t *revision; /* NULL for a read of another producer */
+    union {
+        uint64_t observed;
+        CettaProducerFootprint *producer;
+    };
+} CettaProducerObservation;
+
+struct CettaProducerFootprint {
+    CettaProducerObservation *first;
+    CettaProducerFootprint *next;
+    uint64_t checked; /* zero disables reuse */
+};
+
+bool cetta_producer_footprint_current(CettaProducerFootprint *root, uint64_t generation);
 
 #endif

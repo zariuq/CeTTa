@@ -343,18 +343,26 @@
           ($lets (writer:lets $us ($type $value) $claims $budget)))
      (Proofs $formation $proof $lets)))
 
-; If that fails and a recursion was held up by a proof, try once more with another
-; proof in its place. One that rests on an axiom or an opaque constant need not have a
-; constructor form.
+; A hidden declaration need not expose its body. First try only
+; unfolding theorems. An opaque proof can nevertheless have a checked
+; constructor representative by proof irrelevance. Try that separately,
+; with a fresh table so that a previously stuck head does not persist.
 (= (lean:proofs $kind $us $type $value $claims $hidden $budget)
    (let* (($_first (change-state! &lean:proofs Opaque))
           ($found (collapse (lean:proofs-once $kind $us $type $value $claims $budget)))
           ($held (and (== (get-state &lean:proofs) Wanted) (> (get-state &lean:left) 0))))
      (if (not (== $found ())) (car-atom $found)
          (if (not $held) (empty)
-             (let* (($_new (lean:new-proof))
-                    ($_second (change-state! &lean:proofs (if $hidden Unfolded Rebuilt))))
-               (lean:proofs-once $kind $us $type $value $claims $budget))))))
+             (let $tries (if $hidden (Unfolded Rebuilt) (Rebuilt))
+               (lean:retry-proof $tries $kind $us $type $value $claims $budget))))))
+
+(= (lean:retry-proof (cons $way $more) $kind $us $type $value $claims $budget)
+   (let* (($_new (lean:new-proof)) ($_select (change-state! &lean:proofs $way))
+          ($found (collapse (lean:proofs-once $kind $us $type $value $claims $budget))))
+     (case $found
+       (((cons $result ()) $result)
+        (() (if (or (== $more ()) (== (get-state &lean:left) 0)) (empty)
+                (lean:retry-proof $more $kind $us $type $value $claims $budget)))))))
 
 ; ---- Declarations. Prove every value before installing its name. Only a transparent
 ; definition has an equation. Only a theorem must inhabit Prop.

@@ -51,7 +51,8 @@ def opening_checks(command, project):
         reader = ConstructorReview(e, command, "family", cwd=project, timeout=600)
         e.load(ROOT / "examples/relay/one_layer.metta")
         packets = list(e.load(ROOT / "tests/relay/layer_cases.metta").to_python())
-        assert len(packets) == 3
+        if len(packets) != 3:
+            raise AssertionError(("constructor packet count", len(packets)))
         expected = ["LayerChecked"] * len(packets)
         for tag, level, request, (opened, x, value, claim, proof) in tuple(packets):
             nt = request[-1]

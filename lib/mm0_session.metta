@@ -20,7 +20,8 @@
 ;   (Undecided PLACE... WHY) a proof ended undecided or needs-obligations
 ;   (Limit PLACE... NAME)   a proof met a limit (budget, memory, depth or size)
 ;   (NotRead PLACE... WHAT) valid MM0 construct not supported by this encoding (e.g. input/output,
-;                           dependent return types, dummy variable of a sort with no closed term)
+;                           dependent return types, dummy variable of a sort with no closed term),
+;                           or a statement with the name of another one or of a term
 ;   (NoProgram WHY)         PROGRAM is not a valid MM0 logic program
 ;   (NoFile FILE WHY)       FILE cannot be read
 !(import! &self "checker_session.metta")
@@ -206,8 +207,10 @@
       ($_ none))))
 (= (mm0-session:has-sort $s)
    (not (== (mm0-session:get-sort $s) none)))
+(= (mm0-session:has-term $name)
+   (not (== () (collapse (match &mm0-session:env (TermDecl $name $_p $_b $_s $_d $_bo) true)))))
 (= (mm0-session:has-decl $name)
-   (or (not (== () (collapse (match &mm0-session:env (TermDecl $name $_p $_b $_s $_d $_bo) true))))
+   (or (mm0-session:has-term $name)
        (not (== () (collapse (match &mm0-session:env (StmtDecl $name $_p $_b $_h $_c $_u $_hn) true))))))
 (= (mm0-session:get-term $name $before)
    (case (collapse (match &mm0-session:env (TermDecl $name $p $b $s $d $bo) (TermDecl $name $p $b $s $d $bo)))
@@ -580,9 +583,11 @@
       ((Theorem $line $name $bs $hyps $concl $ds $proof)
        (mm0-session:collect-stmt $line $name theorem $bs $hyps $concl $ds (Some $proof))))))
 
+; A name belongs to one term. MM0's own programs do not agree whether a statement may have it, too, or two statements
+; one name.
 (= (mm0-session:collect-term $line $name $bs $ret $free $mds $mbody)
    (if (mm0-session:has-decl $name)
-       (Stopped ($line $name) (DeclaredTwice $name))
+       (Stopped ($line $name) (if (mm0-session:has-term $name) (DeclaredTwice $name) (NotRead (DeclaredTwice $name))))
        (case (mm0-session:get-sort $ret)
          ((none (Stopped ($line $name) (UnknownSort $ret)))
           ((Some (SortFlags $pure $_st $_pr $_fr))
@@ -644,7 +649,7 @@
 
 (= (mm0-session:collect-stmt $line $name $kind $bs $hyps $concl $ds $mproof)
    (if (mm0-session:has-decl $name)
-       (Stopped ($line $name) (DeclaredTwice $name))
+       (Stopped ($line $name) (NotRead (DeclaredTwice $name)))
        (case (mm0-session:clean-binders $bs 0 () () ())
          (((Fail $why) (Stopped ($line $name) $why))
           ((Ok $clean)
@@ -1210,14 +1215,14 @@
       ((CUnfold $t $es $_ds $inner)
        (let (Sides $_l $r) (mm0-session:sides $inner) (Sides (App $t $es) $r)))
       ((CApp $t $cs)
-       (let ($ls $rs) (mm0-session:sides-list $cs) (Sides (App $t $ls) (App $t $rs)))))))
+       (let (Sides $ls $rs) (mm0-session:sides-list $cs) (Sides (App $t $ls) (App $t $rs)))))))
 (= (mm0-session:sides-list $cs)
    (case $cs
-     ((() (() ()))
+     ((() (Sides () ()))
       ((cons $c $more)
        (let* (((Sides $l $r) (mm0-session:sides $c))
-              (($ls $rs) (mm0-session:sides-list $more)))
-         ((cons $l $ls) (cons $r $rs)))))))
+              ((Sides $ls $rs) (mm0-session:sides-list $more)))
+         (Sides (cons $l $ls) (cons $r $rs)))))))
 (= (mm0-session:side $c $right)
    (let (Sides $l $r) (mm0-session:sides $c) (if $right $r $l)))
 (= (mm0-session:sides-pick $cs $right)

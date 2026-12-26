@@ -1,6 +1,7 @@
 #include "activation.h"
 #include "string_ops.h"
 #include "term_canon.h"
+#include "swi_term_hash.h"
 #include "var_index.h"
 
 /* Detect a cycle of list tails without imposing acyclicity on the elements. */
@@ -101,7 +102,10 @@ bool pl_length(Pl *p, const PlCall *call) {
     if (size < walk.count)
         return false;
     if (size - walk.count > INT32_MAX / 2)
-        return pl_error(p, "resource_error", "stack", NULL);
+        return pl_stack_exhausted(p);
+    /* Each fresh position needs a distinct variable and a cons. */
+    if (!pl_result_fits(p, 0, size - walk.count, 2 * sizeof(Atom) + 3 * sizeof(Atom *)))
+        return false;
     if (open)
         pl_further(p, call, size + 1);
     return pl_gives_count(p, length, size) &&
@@ -192,15 +196,6 @@ bool pl_number_variables(Pl *p, const PlCall *call) {
     return meet(p, call->args[2], pl_integer_atom(p, next));
 }
 
-/* term_hash/2. A term with variables has no hash, which is no error. */
-bool pl_term_hash(Pl *p, const PlCall *call) {
-    Atom *x = pl_ordered_image(p, call->args[0]);
-    return atom_has_vars(x) ||
-           meet(p, call->args[1],
-                pl_integer_atom(p, term_graph_variant_hash(x, p->run.scan->constructors, atom_hash) &
-                                       0xffffff));
-}
-
 /* What stands for the part X of a term each time it is met. A part of a closed
  * graph is opened. */
 static const void *identity(Scan *s, Atom **x) {
@@ -211,6 +206,142 @@ static const void *identity(Scan *s, Atom **x) {
         pl_exhausted();
     *x = pl_open_term(s, *x);
     return key;
+}
+/* The unbounded public hash folds children into their parent once
+ * complete. The bounded one visits labels in preorder with a single
+ * accumulator. Both traverse the same constructor presentation. */
+typedef struct {
+    uint32_t hash;
+    bool active, cyclic;
+} HashPart;
+typedef struct {
+    Atom *node;
+    CettaExprIndex next;
+    HashPart *part;
+} HashLevel;
+
+static void put_part(uint32_t *root, HashPart *parent, const HashPart *child) {
+    if (!parent) {
+        *root = child->hash;
+        return;
+    }
+    /* A path into a cycle contributes SWI's fixed cycle marker. */
+    bool cyclic = child->active || child->cyclic;
+    parent->cyclic |= cyclic;
+    cetta_swi_fold_hash(cyclic ? UINT32_C(123456) : child->hash, &parent->hash);
+}
+
+static bool public_hash(Pl *p, Atom *term, bool bounded, int64_t depth, uint32_t *root) {
+    Scan *s = p->run.scan;
+    PlMap visits = {0};
+    HashLevel local[32], *stack = local;
+    size_t used = 0, cap = sizeof(local) / sizeof(*local);
+    pl_new_walk(s);
+    *root = CETTA_SWI_HASH_SEED;
+    if (!depth)
+        return true;
+    bool ground = true;
+    for (;;) {
+        HashPart *parent = used ? stack[used - 1].part : NULL;
+        uint32_t *target = bounded || !parent ? root : &parent->hash;
+        /* The depth-limited observation reads no bindings below its
+         * frontier. In particular depth zero never inspects the term. */
+        if (bounded && term->kind == ATOM_VAR)
+            term = pl_scan_resolve(p, term);
+        const void *key = identity(s, &term);
+        if (term->kind == ATOM_VAR) {
+            ground = false;
+            break;
+        }
+        if (cetta_term_is_nil(term, p->lists)) {
+            if (!cetta_swi_fold_atom("[]", 2, target))
+                pl_exhausted();
+        } else if (pl_is_compound(s, term)) {
+            if (term->kind != ATOM_EXPR) {
+                term = term_graph_open_compound(&s->terms, term, p->lists);
+                if (!term)
+                    pl_exhausted();
+            }
+            void **at = pl_entry(p, &visits, key, NULL);
+            HashPart *part = *at;
+            if (part && (!bounded || part->active)) {
+                if (bounded)
+                    cetta_swi_fold_hash(*root, root);
+                else
+                    put_part(root, parent, part);
+            } else {
+                if (!part)
+                    *at = part = pl_alloc(&p->scratch, sizeof(*part));
+                SymbolId name = term->expr.elems[0]->sym_id;
+                uint32_t symbol;
+                if (!cetta_swi_name_hash(symbol_bytes(p->symbols, name),
+                                          symbol_len(p->symbols, name), &symbol))
+                    pl_exhausted();
+                if (bounded)
+                    cetta_swi_fold_word((uint64_t)symbol + term->expr.len - 1, root);
+                else {
+                    part->hash = CETTA_SWI_HASH_SEED;
+                    cetta_swi_fold_hash(symbol, &part->hash);
+                }
+                if (term->expr.len > 1 && (depth < 0 || used + 1 < (uint64_t)depth)) {
+                    part->active = true;
+                    if (used == cap)
+                        stack = pl_spill(stack, local, &cap, sizeof(*stack));
+                    stack[used++] = (HashLevel){term, 2, part};
+                    term = term->expr.elems[1];
+                    continue;
+                }
+                if (!bounded)
+                    put_part(root, parent, part);
+            }
+        } else if (term->kind == ATOM_GROUNDED &&
+                   (term->ground.gkind == GV_FOREIGN || term->ground.gkind == GV_STRUCTURAL)) {
+            /* Opaque values have only a session-local identity. */
+            cetta_swi_fold_hash(atom_hash(term), target);
+        } else if (!cetta_swi_fold_value(term, bounded, target))
+            pl_exhausted();
+
+        /* Return through completed nodes until a sibling is available. */
+        while (used && stack[used - 1].next == stack[used - 1].node->expr.len) {
+            HashPart *done = stack[--used].part;
+            done->active = false;
+            if (!bounded)
+                put_part(root, used ? stack[used - 1].part : NULL, done);
+        }
+        if (!used)
+            break;
+        HashLevel *top = &stack[used - 1];
+        term = top->node->expr.elems[top->next++];
+    }
+    if (stack != local)
+        pl_drop(stack);
+    return ground;
+}
+
+bool pl_term_hash(Pl *p, const PlCall *call) {
+    bool bounded = call->signature->arity == 4;
+    int64_t depth = -1, range = 0;
+    if (bounded) {
+        Atom *v = pl_value(p, call->args[1]);
+        if (pl_is_bigint(v))
+            return pl_unrepresentable(p, "int64_t", v);
+        if (!pl_is_int64(v))
+            return pl_atom_type(p, "integer", v);
+        depth = v->ground.ival;
+        if (depth < -1)
+            return pl_atom_domain(p, "not_less_than_zero", v);
+        if (!pl_int_argument(p, call->args[2], &range))
+            return false;
+        /* The SWI exception names the depth for a nonpositive range. */
+        if (range < 1)
+            return pl_atom_domain(p, "not_less_than_one", v);
+    }
+    uint32_t hash;
+    Atom *image = bounded ? call->args[0] : pl_ordered_image(p, call->args[0]);
+    if ((!bounded && atom_has_vars(image)) || !public_hash(p, image, bounded, depth, &hash))
+        return true;
+    return meet(p, call->args[bounded ? 3 : 1],
+                pl_integer_atom(p, bounded ? hash % (uint32_t)range : hash));
 }
 /* The cells of 64 bits that SWI-Prolog takes for a term without arguments. */
 static size_t leaf_cells(Pl *p, Atom *x) {

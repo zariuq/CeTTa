@@ -321,14 +321,14 @@ CASES.extend([
         '[()]\n[()]\n[(State 9)]\n[9]\n[()]\n[8]\n[9]\n',
     ),
     (
-        'native-state-payload-stays-syntax',
-        '(= (state-syntax) (new-state (+ 1 2)))\n'
-        '(= (state-error-syntax) (new-state (+ 1 "S")))\n'
-        '(= (state-nested-syntax) (new-state (new-state 7)))\n'
-        '!(get-state (state-syntax))\n'
-        '!(let $drop (state-error-syntax) done)\n'
-        '!(get-state (state-nested-syntax))\n',
-        '[(+ 1 2)]\n[done]\n[(new-state 7)]\n',
+        'native-state-payload-is-evaluated',
+        '(= (state-sum) (new-state (+ 1 2)))\n'
+        '(= (state-nested) (new-state (new-state 7)))\n'
+        '(= (state-error) (new-state (+ 1 "S")))\n'
+        '!(get-state (state-sum))\n'
+        '!(get-state (state-nested))\n'
+        '!(let $drop (state-error) done)\n',
+        '[3]\n[(State 7)]\n[(Error (+ 1 "S") (BadArgType 2 Number String))]\n',
     ),
     (
         'native-state-reread-completes-once',
@@ -385,10 +385,10 @@ CASES.extend([
     (
         'native-state-payload-resource-barrier',
         '(= (state-payload-effect)\n'
-        ' (let $drop (new-state (add-atom &self (not-executed 7))) done))\n'
+        ' (let $drop (new-state (add-atom &self (executed 7))) done))\n'
         '!(state-payload-effect)\n'
-        '!(match &self (not-executed $x) $x)\n!(+ 20 22)\n',
-        '[done]\n[42]\n',
+        '!(match &self (executed $x) $x)\n!(+ 20 22)\n',
+        '[done]\n[7]\n[42]\n',
     ),
     (
         'native-state-definition-invalidation',
@@ -437,7 +437,7 @@ CASES.extend([
     ('completed-constructor-after-child-reduction', '(= (make) (Box (+ 1 2)))\n!(let $value (make) (let $write (add-atom &self (= (Box 3) 9)) $value))\n', '[(Box 3)]\n'),
     ('completed-constructor-call-remains-computation', '(= (Box $n) (+ $n 1))\n(= (make) (Box 1))\n!(make)\n', '[2]\n'),
     ('raw-collection-return-still-computes', '(= (raw-group) (collapse (superpose (Box 1))))\n!(let $value (raw-group) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[9]\n'),
-    ('raw-state-return-stays-syntax', '(= (stored-code) (new-state (+ 1 2)))\n!(get-state (stored-code))\n', '[(+ 1 2)]\n'),
+    ('state-return-holds-computed-value', '(= (stored-sum) (new-state (+ 1 2)))\n!(get-state (stored-sum))\n', '[3]\n'),
     ('mixed-completion-keeps-canonical-prefix', '(= (mixed $which) (let $write (add-atom &self (completed-prefix $which)) (case $which ((left (Box 1)) (right (collapse (superpose (Box 1))))))))\n!(let $value (mixed left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n!(match &self (completed-prefix $which) $which)\n', '[(Box 1)]\n[left]\n'),
     ('case-completed-constructor-survives-rule', '(= (choose-box $which) (case $which ((left (Box 1)) (right (Box 2)))))\n!(let $value (choose-box left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[(Box 1)]\n'),
 ])
@@ -654,7 +654,7 @@ COMPLETED_RETURN_CONTROLS = {
     'completed-constructor-after-child-reduction',
     'completed-constructor-call-remains-computation',
     'raw-collection-return-still-computes',
-    'raw-state-return-stays-syntax',
+    'state-return-holds-computed-value',
 }
 HEAD_AUTHORITY_CASES.extend((name, source, expected)
     for name, source, expected in CASES if name in COMPLETED_RETURN_CONTROLS)

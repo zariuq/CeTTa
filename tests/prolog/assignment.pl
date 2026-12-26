@@ -88,6 +88,22 @@ law(own_call_text, (G33 = sub_atom(ab,B33,1,_,S33), findall(B33-S33,(G33,nb_seta
     L33, is([0-a,1-b])).
 law(own_call_listed, (G34 = current_op(P34,_,-), findall(P34,(G34,nb_setarg(3,G34,+)),L34), msort(L34,M34)),
     M34, is([200,500])).
+% A walk that copies its input into its output, in a program that assigns arguments: each cell of the
+% output is new, its elements are those of the input, and what is assigned later concerns one of them.
+law(walk_copies_cells, (K40 = [a,b,c], walked(K40,[d],L40), setarg(1,L40,x), L40 = [_|M40], setarg(2,M40,[e])),
+    [K40,L40], is([[a,b,c],[x,b,e]])).
+law(walk_shares_elements, (K41 = [count(0),count(1)], walked(K41,[],L41), K41 = [C41|_], nb_setarg(1,C41,7)),
+    [K41,L41], is([[count(7),count(1)],[count(7),count(1)]])).
+law(walk_undone, (( walked([1,2],[3],L42), setarg(1,L42,x), fail ; walked([1,2],[3],L42) )),
+    L42, is([1,2,3])).
+law(walk_of_rest, (walked([1,2],R43,L43), R43 = [9], L43 = [_,_|T43], setarg(1,T43,y)),
+    [R43,L43], is([[y],[1,2,y]])).
+law(walk_into_variable, (V44 = v(L44), walked([1,2],[],L44), setarg(1,V44,z)),
+    [V44,L44], is([v(z),z])).
+law(walk_in_place, (V45 = v(_), arg(1,V45,L45), walked([1,2],[],L45), V45 = v(W45), setarg(1,W45,q)),
+    [V45,L45,W45], is([v([q,2]),[q,2],[q,2]])).
+law(walk_other_constructor, (grown(s(s(z)),N46), setarg(1,N46,t), grown(s(s(z)),M46)),
+    [N46,M46], is([s(t),s(s(z))])).
 
 :- dynamic(fact/1).
 fact(1). fact(f(X,X)). fact(g(_,b)).
@@ -102,6 +118,27 @@ case(nb_linkarg) :- big(20,T), big(12,V), nb_linkarg(1,T,V), arg(1,T,W), W == V.
 case(count) :- C = c(0), ( member(_,[a,b,c,d,e]), arg(1,C,N), M is N+1, nb_setarg(1,C,M), fail ; true ), C == c(5).
 case(push) :- S = s([]), ( member(X,[a,b(_),c]), arg(1,S,L), nb_setarg(1,S,[X|L]), fail ; true ), arg(1,S,[c,b(_),a]).
 case(nb_setval) :- big(15,T), nb_setval(k1,T), nb_getval(k1,V), V = f(15,f(14,_,_),_).
+% A target found only at the write may already have aliases, a waiting
+% goal and an older alternative. A copy must still be independent.
+case(closed_alias) :-
+    string_codes("abc", A), A = [_|Tail], duplicate_term(A, Other),
+    freeze(X, write_first(Tail, X)), garbage_collect, X = 120,
+    A == [97,120,99], Other == [97,98,99].
+case(closed_retry) :-
+    string_codes("abc", A),
+    findall(A, (member(K,[7,8]), replace_first(A,K), garbage_collect), Seen),
+    Seen == [[7,98,99],[8,98,99]], A == [97,98,99].
+case(closed_link) :-
+    string_codes("abc", A), A = [_|Tail], nb_linkval(linked_codes,A),
+    garbage_collect, write_first(Tail,7), nb_getval(linked_codes,B),
+    B == [97,7,99], same_term(A,B).
+case(closed_result) :-
+    upto(1,360,L), L = [_|Tail], write_first(Tail,7),
+    L = [1,7,3|_], last(L,360).
+case(owned_argument) :-
+    T = an_argument(X), X = earlier, garbage_collect, write_first(T,later), X == later.
+case(older_variable) :-
+    keep(X), T = other_argument(X), garbage_collect, write_first(T,later), var(X).
 case(b_setval) :- big(15,T), b_setval(k2,T), b_getval(k2,V), V == T, \+ ( b_setval(k2,no), fail ), b_getval(k2,W), W == T.
 case(linkval) :- big(15,T), nb_linkval(k3,T), nb_getval(k3,V), V == T.
 case(copy) :- big(20,T), copy_term(T,U), U = f(20,_,_), T = f(_,_,V), var(V).
@@ -165,6 +202,9 @@ case(kept_free) :- \+ \+ ( nb_getval(left,f(_,V)), nb_getval(free,W), V == W, V 
 case(kept_waiting) :- \+ \+ ( nb_getval(waits,w(X,Y)), \+ X = 0, var(Y), X = 1, Y == 1, \+ ( big(9,T), b_setval(waits,T), fail ) ).
 case(kept_more) :- big(12,T), nb_getval(left,L), nb_setval(more,m(T,L)), nb_getval(more,M), nb_linkval(same,M), nb_setarg(2,M,[]), nb_getval(same,S), arg(2,S,[]).
 letters([a,b]) --> [a,b].
+write_first(T,X) :- nb_setarg(1,T,X).
+replace_first(T,X) :- setarg(1,T,X).
+keep(_).
 sum([],S,S).
 sum([X|Xs],A,S) :- B is A+X, sum(Xs,B,S).
 :- table path/2.
@@ -192,6 +232,10 @@ after(kept_more) :- still_linked, ( nb_current(more,M), nb_current(same,S) -> sa
 after(kept_waiting) :- nb_getval(waits,w(X,Y)), var(X), var(Y), \+ X = 0, \+ ( X = 2, Y \== 2 ).
 linked :- nb_setval(left,f(box(0),_)), nb_getval(left,f(B,V)), nb_linkval(part,B), nb_linkval(free,V).
 still_linked :- nb_getval(left,f(B,V)), nb_getval(part,P), nb_getval(free,F), var(V), V == F, same_term(B,P).
+walked([], Ys, Ys).
+walked([X|Xs], Ys, [X|Zs]) :- walked(Xs, Ys, Zs).
+grown(z, z).
+grown(s(N), s(M)) :- grown(N, M).
 named([], [], _).
 named([N|Ns], [V|Vs], E) :- memberchk(N-W, E), !, V = W, named(Ns, Vs, E).
 named([N|Ns], [V|Vs], E) :- named(Ns, Vs, [N-V|E]).

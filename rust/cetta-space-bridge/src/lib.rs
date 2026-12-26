@@ -17,33 +17,34 @@
 //! external ownership protocol or synchronization layer.
 //! Calls touching MORK's non-atomic process statistics are serialized across handles.
 
-use cetta_pathmap_adapter::{OverlayZipper, ZipperSnapshotExt};
+use cetta_pathmap_adapter::{ZipperSnapshotExt, product_val_count};
 use cetta_mork_adapter::{
     PhysicalProviderRegistry, SupportTransformExecutor,
     run_support_transform_packet,
 };
 use cetta_space::{
-    bridge_query_multi, bridge_unify as unify, with_mork_access,
+    ValueItem, ValueItems, bridge_query_multi, bridge_unify as unify,
     CountedEntry, CountedGeneralQueryCursor, FlatCountedCursorStats, FlatCountedIndexStats,
     FlatCountedQueryAdmission, FlatCountedQueryCursor, FlatCountedQueryIndex,
     FlatSemiNaiveQueryCursor, bridge_expr_env_text, bridge_expr_packet_to_bytes, bridge_expr_text,
     bindings_in_key_order, bridge_parse_expr_chunk, bridge_parse_single_expr, counted_contains_expr,
     counted_entries,
-    counted_exact_count, counted_exact_entry, counted_expr_row_packet, counted_factor_candidates,
+    counted_exact_count, counted_expr_row_packet, counted_factor_candidates,
     counted_insert_expr_cached, counted_insert_expr_count_cached, counted_query_only_packet_rows,
     counted_query_rows_detailed_packet_rows, counted_remove_one_expr_cached, counted_sexpr_text,
-    counted_sync_cached_logical_size, counted_unique_size, stable_bridge_expr_bytes,
+    counted_sync_cached_logical_size, counted_unique_size,
     stable_bridge_expr_packet_bytes, append_stable_bridge_expr_packet_bytes,
+    named_expr_text, read_act, run_in_space, write_act,
 };
 use mork::space::Space;
 use mork_expr::{Bindings, Expr, ExprEnv, Tag, item_byte, maybe_byte_item};
 use pathmap::PathMap;
 use pathmap::ring::AlgebraicStatus;
 use pathmap::zipper::{
-    ProductZipper, Zipper, ZipperAbsolutePath, ZipperIteration, ZipperMoving, ZipperProduct,
+    OverlayZipper, ProductZipper, Zipper, ZipperAbsolutePath, ZipperIteration, ZipperMoving, ZipperProduct,
     ZipperPath, ZipperSubtries, ZipperWriting,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, slice_from_raw_parts_mut};
 use std::sync::{Arc, Mutex};
@@ -232,13 +233,9 @@ enum BridgeQueryCursorSource {
     IndexedExactResidual {
         exact: FlatCountedQueryCursor,
         exact_done: bool,
-        residual_space: Space,
         residual: ContextualResidualQueryCursor,
     },
-    GeneralCounted {
-        space: Space,
-        cursor: CountedGeneralQueryCursor,
-    },
+    GeneralCounted(CountedGeneralQueryCursor),
     SemiNaive(FlatSemiNaiveQueryCursor),
     Replay {
         rows: Arc<Vec<Vec<u8>>>,
@@ -1134,19 +1131,12 @@ fn bridge_sync_counted_logical_size(bridge: &mut BridgeSpace) -> Result<(), Stri
 }
 
 fn bridge_space_structural_support(space: &BridgeSpace) -> Result<Space, String> {
-    let mut support = Space::new();
-
-    if bridge_uses_counted_storage(space) {
-        for entry in counted_entries(&space.inner)? {
-            support.btm.insert(&entry.atom_expr_bytes, ());
-        }
-        return Ok(support);
+    if !bridge_uses_counted_storage(space) {
+        return Ok(clone_space_inner(&space.inner));
     }
-
-    let mut rz = space.inner.btm.read_zipper();
-    while rz.to_next_val() {
-        let stable_expr = bridge_stable_transfer_expr_bytes(&space.inner, rz.origin_path())?;
-        support.btm.insert(&stable_expr, ());
+    let mut support = Space::new();
+    for entry in counted_entries(&space.inner)? {
+        support.btm.insert(&entry.atom_expr_bytes, ());
     }
     Ok(support)
 }
@@ -1227,136 +1217,63 @@ fn bridge_space_restrict_into(
     })
 }
 
-struct BridgeLogicalRow {
-    source_expr_bytes: Vec<u8>,
-    transfer_expr_bytes: Vec<u8>,
-    count: u32,
-}
-
-fn bridge_stable_transfer_expr_bytes(space: &Space, expr_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let expr = Expr {
-        ptr: expr_bytes.as_ptr().cast_mut(),
-    };
-    stable_bridge_expr_bytes(space, expr)
-}
-
-fn bridge_source_logical_rows(src: &BridgeSpace) -> Result<Vec<BridgeLogicalRow>, String> {
+/// The atoms of a space with their multiplicities.
+fn bridge_logical_rows(src: &BridgeSpace) -> Result<Vec<(Vec<u8>, u32)>, String> {
     if bridge_uses_counted_storage(src) {
-        return counted_entries(&src.inner).map(|entries| {
-            entries
-                .into_iter()
-                .map(|entry| {
-                    bridge_stable_transfer_expr_bytes(&src.inner, &entry.atom_expr_bytes).map(
-                        |transfer_expr_bytes| BridgeLogicalRow {
-                            source_expr_bytes: entry.atom_expr_bytes,
-                            transfer_expr_bytes,
-                            count: entry.count,
-                        },
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let entries = counted_entries(&src.inner)?;
+        return Ok(entries.into_iter().map(|entry| (entry.atom_expr_bytes, entry.count)).collect());
     }
-
     let mut rows = Vec::new();
     let mut rz = src.inner.btm.read_zipper();
     while rz.to_next_val() {
-        let source_expr_bytes = rz.origin_path().to_vec();
-        let transfer_expr_bytes =
-            bridge_stable_transfer_expr_bytes(&src.inner, &source_expr_bytes)?;
-        rows.push(BridgeLogicalRow {
-            source_expr_bytes,
-            transfer_expr_bytes,
-            count: 1,
-        });
+        rows.push((rz.origin_path().to_vec(), 1));
     }
     Ok(rows)
-}
-
-fn bridge_context_transfer_expr_map<'a>(
-    rows: &'a [BridgeLogicalRow],
-) -> HashMap<&'a [u8], &'a [u8]> {
-    rows.iter()
-        .map(|row| {
-            (
-                row.source_expr_bytes.as_slice(),
-                row.transfer_expr_bytes.as_slice(),
-            )
-        })
-        .collect()
 }
 
 fn bridge_space_add_logical_rows_from(
     dst: &mut BridgeSpace,
     src: &BridgeSpace,
 ) -> Result<u64, String> {
+    // Raw MORK/PathMap destinations store structural support: source
+    // multiplicity is visited logically, but duplicate paths coalesce and
+    // exact opening contexts do not survive the structural boundary.
+    if !bridge_uses_counted_storage(dst) {
+        bridge_space_join_into(dst, src)?;
+        bridge_reset_flat_query_index(dst);
+        return Ok(bridge_stored_atom_count(src));
+    }
+
     // This routine may partially mutate `dst` before a later row trips a checked
     // arithmetic or decoding error. Public callers therefore run it against a
     // working clone and only publish the clone on success.
-    let rows = bridge_source_logical_rows(src)?;
+    let rows = bridge_logical_rows(src)?;
+    let held: HashSet<&[u8]> = rows.iter().map(|(expr, _)| &expr[..]).collect();
+    let contexts: Vec<_> = src
+        .exact_contexts
+        .iter()
+        .filter(|(expr, _)| held.contains(&expr[..]))
+        .flat_map(|(expr, per_expr)| {
+            per_expr.iter().map(move |(context, count)| (expr, context, *count))
+        })
+        .collect();
+    for (expr, context, count) in &contexts {
+        ensure_exact_context_count_can_add(&dst.exact_contexts, expr, context, *count)?;
+    }
     let mut added = 0u64;
-
-    if bridge_uses_counted_storage(dst) {
-        let expr_map = if bridge_uses_counted_storage(src) {
-            Some(bridge_context_transfer_expr_map(&rows))
-        } else {
-            None
-        };
-        if let Some(expr_map) = &expr_map {
-            for (source_expr_bytes, per_expr) in &src.exact_contexts {
-                let Some(transfer_expr_bytes) = expr_map.get(source_expr_bytes.as_slice()) else {
-                    continue;
-                };
-                for (context, count) in per_expr {
-                    ensure_exact_context_count_can_add(
-                        &dst.exact_contexts,
-                        transfer_expr_bytes,
-                        context,
-                        *count,
-                    )?;
-                }
-            }
-        }
-
-        for row in &rows {
-            counted_insert_expr_count_cached(
-                &mut dst.inner,
-                &row.transfer_expr_bytes,
-                row.count,
-                &mut dst.counted_logical_size,
-            )?;
-            added = added
-                .checked_add(u64::from(row.count))
-                .ok_or_else(|| "bridge logical row add count overflow".to_string())?;
-        }
-
-        if let Some(expr_map) = expr_map {
-            for (source_expr_bytes, per_expr) in &src.exact_contexts {
-                let Some(transfer_expr_bytes) = expr_map.get(source_expr_bytes.as_slice()) else {
-                    continue;
-                };
-                for (context, count) in per_expr {
-                    add_exact_context_count(
-                        &mut dst.exact_contexts,
-                        transfer_expr_bytes,
-                        context,
-                        *count,
-                    )?;
-                }
-            }
-        }
-    } else {
-        // Raw MORK/PathMap destinations store structural support: source
-        // multiplicity is visited logically, but duplicate paths coalesce and
-        // exact opening contexts do not survive the structural boundary.
-        for row in rows {
-            dst.inner.btm.insert(&row.transfer_expr_bytes, ());
-            added = added
-                .checked_add(u64::from(row.count))
-                .ok_or_else(|| "bridge logical row add count overflow".to_string())?;
-        }
-        dst.counted_logical_size = dst.inner.btm.val_count() as u64;
-        dst.exact_contexts.clear();
+    for (expr, count) in &rows {
+        counted_insert_expr_count_cached(
+            &mut dst.inner,
+            expr,
+            *count,
+            &mut dst.counted_logical_size,
+        )?;
+        added = added
+            .checked_add(u64::from(*count))
+            .ok_or_else(|| "bridge logical row add count overflow".to_string())?;
+    }
+    for (expr, context, count) in contexts {
+        add_exact_context_count(&mut dst.exact_contexts, expr, context, count)?;
     }
 
     bridge_reset_flat_query_index(dst);
@@ -1386,8 +1303,7 @@ fn clone_then_mutate(
 }
 
 fn validate_sexpr_chunk(input: &[u8]) -> Result<usize, String> {
-    let mut scratch = Space::new();
-    scratch.add_all_sexpr(input)
+    parse_expr_chunk(input).map(|exprs| exprs.len())
 }
 
 fn checked_packet_count(len: usize, what: &str) -> Result<u64, String> {
@@ -1415,24 +1331,12 @@ fn dump_program_chunks(chunks: &[Vec<u8>]) -> Result<(Vec<u8>, u64), String> {
     Ok((out, count))
 }
 
-fn merged_context_text(bridge: &BridgeContext) -> Result<Vec<u8>, String> {
-    let mut merged = Vec::new();
-    bridge.inner.dump_all_sexpr(&mut merged)?;
-    let (program_text, _) = dump_program_chunks(&bridge.program_chunks)?;
-    if !program_text.is_empty() {
-        if !merged.is_empty() && !merged.ends_with(b"\n") {
-            merged.push(b'\n');
-        }
-        merged.extend_from_slice(&program_text);
-    }
-    Ok(merged)
-}
-
 fn build_context_view_space(bridge: &BridgeContext) -> Result<Space, String> {
-    let merged = merged_context_text(bridge)?;
-    let mut view = Space::new();
-    if !merged.is_empty() {
-        view.add_all_sexpr(&merged)?;
+    let mut view = clone_space_inner(&bridge.inner);
+    for chunk in &bridge.program_chunks {
+        for expr in parse_expr_chunk(chunk)? {
+            view.btm.insert(&expr, ());
+        }
     }
     Ok(view)
 }
@@ -1498,9 +1402,7 @@ fn bridge_space_dump_act_transactional(
     let staged_sidecar_path = unique_artifact_staging_path(&sidecar_path, "cetta-sidecar-staged");
     let mut staged_sidecar = false;
 
-    if let Err(err) = bridge.inner.backup_tree(&staged_act_path) {
-        return Err(err.to_string());
-    }
+    write_act(&bridge.inner.btm, &staged_act_path)?;
 
     match std::fs::rename(&sidecar_path, &staged_sidecar_path) {
         Ok(()) => {
@@ -1549,10 +1451,7 @@ fn bridge_space_load_act_replacement(
     };
     let sidecar_path = act_copy_sidecar_path(path);
 
-    loaded
-        .inner
-        .restore_tree(path)
-        .map_err(|err| err.to_string())?;
+    loaded.inner.btm = read_act(path)?;
 
     match std::fs::read(&sidecar_path) {
         Ok(data) => {
@@ -1715,12 +1614,12 @@ fn apply_act_copy_sidecar(_bridge: &mut BridgeSpace, data: &[u8]) -> Result<(), 
     )
 }
 
-fn parse_single_expr(space: &mut Space, input: &[u8]) -> Result<Vec<u8>, String> {
-    bridge_parse_single_expr(space, input)
+fn parse_single_expr(input: &[u8]) -> Result<Vec<u8>, String> {
+    bridge_parse_single_expr(input)
 }
 
-fn parse_expr_chunk(space: &mut Space, input: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    bridge_parse_expr_chunk(space, input)
+fn parse_expr_chunk(input: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    bridge_parse_expr_chunk(input)
 }
 
 fn normalize_query_text(input: &[u8]) -> Result<Vec<u8>, String> {
@@ -1833,10 +1732,10 @@ fn append_u16_be(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_be_bytes());
 }
 
-fn append_bridge_expr_bytes(space: &Space, out: &mut Vec<u8>, expr: Expr) -> Result<(), String> {
+fn append_bridge_expr_bytes(out: &mut Vec<u8>, expr: Expr) -> Result<(), String> {
     let start = out.len();
     append_u32_be(out, 0);
-    if let Err(error) = append_stable_bridge_expr_packet_bytes(space, expr, out) {
+    if let Err(error) = append_stable_bridge_expr_packet_bytes(expr, out) {
         out.truncate(start);
         return Err(error);
     }
@@ -2295,7 +2194,7 @@ fn contextual_query_candidates_for_factor(
         let expr = Expr {
             ptr: entry.atom_expr_bytes.as_ptr().cast_mut(),
         };
-        let encoded = stable_bridge_expr_packet_bytes(&space.inner, expr)?;
+        let encoded = stable_bridge_expr_packet_bytes(expr)?;
         let var_count = bridge_expr_packet_var_count(&encoded)?;
 
         if let Some(per_expr) = space.exact_contexts.get(&entry.atom_expr_bytes) {
@@ -2358,7 +2257,7 @@ fn contextual_query_candidates_from_counted_entries(
         let expr = Expr {
             ptr: entry.atom_expr_bytes.as_ptr().cast_mut(),
         };
-        let encoded = stable_bridge_expr_packet_bytes(&space.inner, expr)?;
+        let encoded = stable_bridge_expr_packet_bytes(expr)?;
         let var_count = bridge_expr_packet_var_count(&encoded)?;
         if let Some(per_expr) = space.exact_contexts.get(&entry.atom_expr_bytes) {
             let mut covered = 0u32;
@@ -2400,32 +2299,17 @@ fn contextual_query_candidates_from_counted_entries(
     Ok(out)
 }
 
+/// Whether a value has a free variable of NAMESPACE, or no end.
 fn contextual_value_depends_on_namespace(
-    expr_env: ExprEnv,
+    value: ExprEnv,
     bindings: &Bindings,
     namespace: u8,
-    resolving: &mut Vec<(u8, u8)>,
 ) -> bool {
-    if let Some(var) = expr_env.var_opt() {
-        if let Some(rhs) = bindings.get(&var) {
-            if resolving.contains(&var) {
-                return true;
-            }
-            resolving.push(var);
-            let depends =
-                contextual_value_depends_on_namespace(*rhs, bindings, namespace, resolving);
-            resolving.pop();
-            return depends;
-        }
-        return var.0 == namespace;
-    }
-    if expr_env.subsexpr().arity().is_none() {
-        return false;
-    }
-    let mut args = Vec::new();
-    expr_env.args(&mut args);
-    args.into_iter()
-        .any(|arg| contextual_value_depends_on_namespace(arg, bindings, namespace, resolving))
+    ValueItems::new(value, bindings).any(|item| match item {
+        Ok(ValueItem::Variable((side, _))) => side == namespace,
+        Ok(_) => false,
+        Err(_) => true,
+    })
 }
 
 fn contextless_candidate_can_escape(
@@ -2451,12 +2335,7 @@ fn contextless_candidate_can_escape(
     };
     bindings.iter().any(|((side, _), value)| {
         side == 0
-            && contextual_value_depends_on_namespace(
-                *value,
-                &bindings,
-                candidate_namespace,
-                &mut Vec::new(),
-            )
+            && contextual_value_depends_on_namespace(*value, &bindings, candidate_namespace)
     })
 }
 
@@ -2650,7 +2529,7 @@ impl ContextualResidualQueryCursor {
         self.exhausted = true;
     }
 
-    fn next_row(&mut self, space: &Space) -> Result<Option<ContextualResidualRow>, String> {
+    fn next_row(&mut self) -> Result<Option<ContextualResidualRow>, String> {
         if !self.rows_available {
             return Err("indexed cursor supports aggregation but not row emission".to_string());
         }
@@ -2684,7 +2563,6 @@ impl ContextualResidualQueryCursor {
                 for ((side, idx), expr_env) in bindings_in_key_order(&bindings) {
                     if side == 0 {
                         encoded.push(encode_contextual_query_binding(
-                            space,
                             idx,
                             *expr_env,
                             &bindings,
@@ -2841,7 +2719,6 @@ fn append_multi_ref_v3_header(out: &mut Vec<u8>, flags: u16, factor_count: u32, 
 }
 
 fn append_bindings_packet(
-    space: &Space,
     out: &mut Vec<u8>,
     bindings: &Bindings,
     atom_indices: &[u32],
@@ -2854,7 +2731,7 @@ fn append_bindings_packet(
     for ((key_a, key_b), expr_env) in bindings_in_key_order(bindings) {
         out.push(key_a);
         out.push(key_b);
-        let rendered = bridge_expr_env_text(space, *expr_env)?;
+        let rendered = bridge_expr_env_text(*expr_env)?;
         append_u32_be(out, rendered.len() as u32);
         out.extend_from_slice(&rendered);
     }
@@ -2862,7 +2739,6 @@ fn append_bindings_packet(
 }
 
 fn append_query_only_binding_entries(
-    space: &Space,
     out: &mut Vec<u8>,
     bindings: &Bindings,
 ) -> Result<(), String> {
@@ -2883,18 +2759,17 @@ fn append_query_only_binding_entries(
         append_u16_be(out, key_index as u16);
         out.push(expr_env.n);
         out.push(u8::from(ground));
-        append_bridge_expr_bytes(space, out, value)?;
+        append_bridge_expr_bytes(out, value)?;
     }
     Ok(())
 }
 
 fn append_query_only_v2_row(
-    space: &Space,
     out: &mut Vec<u8>,
     bindings: &Bindings,
 ) -> Result<(), String> {
     append_u32_be(out, 0);
-    append_query_only_binding_entries(space, out, bindings)
+    append_query_only_binding_entries(out, bindings)
 }
 
 fn append_empty_binding_row(out: &mut Vec<u8>) {
@@ -2902,84 +2777,44 @@ fn append_empty_binding_row(out: &mut Vec<u8>) {
     append_u32_be(out, 0);
 }
 
-fn encode_contextual_query_value_rec(
-    space: &Space,
-    expr_env: ExprEnv,
+fn encode_contextual_query_value(
+    value: ExprEnv,
     bindings: &Bindings,
     row_vars: &mut BTreeMap<(u8, u8), u8>,
     origins: &mut BTreeMap<u8, (u8, u8)>,
     next_row_var: &mut u8,
-    resolving: &mut Vec<(u8, u8)>,
     out: &mut Vec<u8>,
-) -> Result<bool, String> {
-    if let Some(var) = expr_env.var_opt() {
-        if let Some(rhs) = bindings.get(&var) {
-            if resolving.contains(&var) {
-                return Err(
-                    "contextual query packet materialization hit a recursive cycle".to_string(),
-                );
+) -> Result<(), String> {
+    for item in ValueItems::new(value, bindings) {
+        let item = item.map_err(|_| {
+            "contextual query packet materialization hit a recursive cycle".to_string()
+        })?;
+        match item {
+            ValueItem::Arity(arity) => {
+                out.push(BRIDGE_EXPR_TAG_ARITY);
+                append_u32_be(out, arity as u32);
             }
-            resolving.push(var);
-            let is_ground = encode_contextual_query_value_rec(
-                space,
-                *rhs,
-                bindings,
-                row_vars,
-                origins,
-                next_row_var,
-                resolving,
-                out,
-            )?;
-            resolving.pop();
-            return Ok(is_ground);
-        }
-
-        if let Some(existing) = row_vars.get(&var) {
-            out.push(BRIDGE_EXPR_TAG_VARREF);
-            out.push(*existing);
-            return Ok(false);
-        }
-
-        let slot = *next_row_var;
-        *next_row_var = next_row_var
-            .checked_add(1)
-            .ok_or_else(|| "contextual query packet row exhausted u8 variable slots".to_string())?;
-        row_vars.insert(var, slot);
-        origins.insert(slot, var);
-        out.push(BRIDGE_EXPR_TAG_NEWVAR);
-        return Ok(false);
-    }
-
-    let expr = expr_env.subsexpr();
-    if let Some(arity) = expr.arity() {
-        out.push(BRIDGE_EXPR_TAG_ARITY);
-        append_u32_be(out, arity as u32);
-        let mut args = Vec::new();
-        expr_env.args(&mut args);
-        let mut is_ground = true;
-        for arg in args {
-            if !encode_contextual_query_value_rec(
-                space,
-                arg,
-                bindings,
-                row_vars,
-                origins,
-                next_row_var,
-                resolving,
-                out,
-            )? {
-                is_ground = false;
+            ValueItem::Symbol(symbol) => append_stable_bridge_expr_packet_bytes(symbol, out)?,
+            ValueItem::Variable(var) => {
+                if let Some(existing) = row_vars.get(&var) {
+                    out.push(BRIDGE_EXPR_TAG_VARREF);
+                    out.push(*existing);
+                    continue;
+                }
+                let slot = *next_row_var;
+                *next_row_var = next_row_var.checked_add(1).ok_or_else(|| {
+                    "contextual query packet row exhausted u8 variable slots".to_string()
+                })?;
+                row_vars.insert(var, slot);
+                origins.insert(slot, var);
+                out.push(BRIDGE_EXPR_TAG_NEWVAR);
             }
         }
-        return Ok(is_ground);
     }
-
-    out.extend_from_slice(&stable_bridge_expr_packet_bytes(space, expr)?);
-    Ok(true)
+    Ok(())
 }
 
 fn encode_contextual_query_binding(
-    space: &Space,
     query_slot: u8,
     expr_env: ExprEnv,
     bindings: &Bindings,
@@ -2989,16 +2824,13 @@ fn encode_contextual_query_binding(
     let mut row_vars = BTreeMap::<(u8, u8), u8>::new();
     let mut origins = BTreeMap::<u8, (u8, u8)>::new();
     let mut next_row_var = 0u8;
-    let mut resolving = Vec::new();
     let mut expr_packet = Vec::new();
-    encode_contextual_query_value_rec(
-        space,
+    encode_contextual_query_value(
         expr_env,
         bindings,
         &mut row_vars,
         &mut origins,
         &mut next_row_var,
-        &mut resolving,
         &mut expr_packet,
     )?;
     let var_count = bridge_expr_packet_var_count(&expr_packet)?;
@@ -3073,7 +2905,7 @@ fn query_bindings_packet(
     pattern: &[u8],
 ) -> Result<(Vec<u8>, u64), String> {
     let normalized = normalize_query_text(pattern)?;
-    let pattern_bytes = parse_single_expr(&mut space.inner, &normalized)?;
+    let pattern_bytes = parse_single_expr(&normalized)?;
     let pattern_expr = Expr {
         ptr: pattern_bytes.as_ptr().cast_mut(),
     };
@@ -3088,7 +2920,7 @@ fn query_bindings_packet(
                 append_empty_binding_row(&mut packet);
                 Ok(())
             }
-            Err(bindings) => append_bindings_packet(&space.inner, &mut packet, &bindings, &[]),
+            Err(bindings) => append_bindings_packet(&mut packet, &bindings, &[]),
         };
         match append_result {
             Ok(()) => {
@@ -3123,10 +2955,10 @@ enum QueryOnlyV2Row<'a> {
 }
 
 impl QueryOnlyV2Row<'_> {
-    fn append_to(self, space: &Space, output: &mut Vec<u8>) -> Result<(), String> {
+    fn append_to(self, output: &mut Vec<u8>) -> Result<(), String> {
         match self {
             Self::Empty => { append_empty_binding_row(output); Ok(()) },
-            Self::Bindings(bindings) => append_query_only_v2_row(space, output, bindings),
+            Self::Bindings(bindings) => append_query_only_v2_row(output, bindings),
             Self::Encoded(bytes) => { output.extend_from_slice(bytes); Ok(()) },
         }
     }
@@ -3135,10 +2967,10 @@ impl QueryOnlyV2Row<'_> {
 fn visit_query_bindings_query_only_v2_rows(
     space: &mut BridgeSpace,
     pattern: &[u8],
-    mut visit: impl FnMut(&Space, QueryOnlyV2Row<'_>) -> Result<(), String>,
+    mut visit: impl FnMut(QueryOnlyV2Row<'_>) -> Result<(), String>,
 ) -> Result<u64, String> {
     let normalized = normalize_query_text(pattern)?;
-    let pattern_bytes = parse_single_expr(&mut space.inner, &normalized)?;
+    let pattern_bytes = parse_single_expr(&normalized)?;
     let pattern_expr = Expr {
         ptr: pattern_bytes.as_ptr().cast_mut(),
     };
@@ -3147,7 +2979,7 @@ fn visit_query_bindings_query_only_v2_rows(
         let rows = counted_query_only_packet_rows(&space.inner, &pattern_bytes)?;
         let row_count = checked_packet_count(rows.len(), "query-only v2 packet row count")?;
         for row in rows {
-            visit(&space.inner, QueryOnlyV2Row::Encoded(&row))?;
+            visit(QueryOnlyV2Row::Encoded(&row))?;
         }
         return Ok(row_count);
     }
@@ -3160,7 +2992,7 @@ fn visit_query_bindings_query_only_v2_rows(
             Ok(_refs) => QueryOnlyV2Row::Empty,
             Err(bindings) => QueryOnlyV2Row::Bindings(bindings),
         };
-        match visit(&space.inner, row) {
+        match visit(row) {
             Ok(()) => {
                 row_count = match row_count.checked_add(1) {
                     Some(next) => next,
@@ -3191,13 +3023,13 @@ fn query_bindings_query_only_v2_chunked_rows(
     pattern: &[u8],
 ) -> Result<(u64, MaterializedQueryRows), String> {
     let mut rows = MaterializedQueryRows::default();
-    let row_count = visit_query_bindings_query_only_v2_rows(space, pattern, |space, row| {
+    let row_count = visit_query_bindings_query_only_v2_rows(space, pattern, |row| {
         match row {
             QueryOnlyV2Row::Encoded(bytes) => {
                 rows.push(bytes);
                 Ok(())
             }
-            row => rows.push_with(|out| row.append_to(space, out)),
+            row => rows.push_with(|out| row.append_to(out)),
         }
     })?;
     Ok((row_count, rows))
@@ -3210,8 +3042,8 @@ fn query_bindings_query_only_v2_packet(
     let mut packet = Vec::new();
     append_query_only_v2_header(&mut packet, 0);
     let count_offset = packet.len() - size_of::<u64>();
-    let row_count = visit_query_bindings_query_only_v2_rows(space, pattern, |space, row| {
-        row.append_to(space, &mut packet)
+    let row_count = visit_query_bindings_query_only_v2_rows(space, pattern, |row| {
+        row.append_to(&mut packet)
     })?;
     packet[count_offset..count_offset + size_of::<u64>()].copy_from_slice(&row_count.to_be_bytes());
     Ok((packet, row_count))
@@ -3223,7 +3055,7 @@ fn query_bindings_multi_ref_v3_rows(
     pattern: &[u8],
 ) -> Result<(u32, u64, Vec<Vec<u8>>), String> {
     let normalized = normalize_query_text(pattern)?;
-    let pattern_bytes = parse_single_expr(&mut space.inner, &normalized)?;
+    let pattern_bytes = parse_single_expr(&normalized)?;
 
     let (factor_count, row_count, pending_rows): (u32, u64, Vec<Vec<u8>>);
 
@@ -3315,7 +3147,6 @@ fn accumulate_contextual_query_rows(
                     continue;
                 }
                 row.push(encode_contextual_query_binding(
-                    &space.inner,
                     idx,
                     *expr_env,
                     &bindings,
@@ -3353,7 +3184,7 @@ fn query_contextual_rows_packet(
     }
 
     let normalized = normalize_query_text(pattern)?;
-    let pattern_bytes = parse_single_expr(&mut space.inner, &normalized)?;
+    let pattern_bytes = parse_single_expr(&normalized)?;
     let pattern_expr = Expr {
         ptr: pattern_bytes.as_ptr().cast_mut(),
     };
@@ -3418,7 +3249,7 @@ fn query_contextual_rows_packet(
 
 fn query_debug_text(space: &mut Space, pattern: &[u8]) -> Result<(Vec<u8>, u64), String> {
     let normalized = normalize_query_text(pattern)?;
-    let pattern_bytes = parse_single_expr(space, &normalized)?;
+    let pattern_bytes = parse_single_expr(&normalized)?;
     let pattern_expr = Expr {
         ptr: pattern_bytes.as_ptr().cast_mut(),
     };
@@ -3431,7 +3262,7 @@ fn query_debug_text(space: &mut Space, pattern: &[u8]) -> Result<(Vec<u8>, u64),
         let mut line = Vec::new();
         let append_result = (|| -> Result<(), String> {
             line.extend_from_slice(b"match=");
-            line.extend_from_slice(&bridge_expr_text(space, matched_expr)?);
+            line.extend_from_slice(&bridge_expr_text(matched_expr)?);
             match result {
                 Ok(refs) => {
                     line.extend_from_slice(b" refs=[");
@@ -3454,7 +3285,7 @@ fn query_debug_text(space: &mut Space, pattern: &[u8]) -> Result<(Vec<u8>, u64),
                         line.extend_from_slice(b",");
                         line.extend_from_slice(key_b.to_string().as_bytes());
                         line.extend_from_slice(b")=");
-                        line.extend_from_slice(&bridge_expr_env_text(space, *expr_env)?);
+                        line.extend_from_slice(&bridge_expr_env_text(*expr_env)?);
                     }
                     line.extend_from_slice(b"]");
                 }
@@ -3548,7 +3379,6 @@ fn query_cursor_next_indexed_exact_residual_packet(
     let BridgeQueryCursorSource::IndexedExactResidual {
         exact,
         exact_done,
-        residual_space,
         residual,
     } = &mut cursor.source
     else {
@@ -3619,7 +3449,7 @@ fn query_cursor_next_indexed_exact_residual_packet(
         let row = if let Some(row) = cursor.pending_contextual_row.take() {
             Some(row)
         } else {
-            residual.next_row(residual_space)?
+            residual.next_row()?
         };
         let Some(row) = row else {
             break;
@@ -3752,9 +3582,7 @@ fn query_cursor_next_packet(
                         "indexed exact-residual cursor bypassed its packet protocol".to_string()
                     );
                 }
-                BridgeQueryCursorSource::GeneralCounted { space, cursor } => {
-                    cursor.next_packet_row(space)?
-                }
+                BridgeQueryCursorSource::GeneralCounted(cursor) => cursor.next_packet_row()?,
                 BridgeQueryCursorSource::SemiNaive(semi_naive) => semi_naive.next_packet_row()?,
                 BridgeQueryCursorSource::Replay {
                     rows,
@@ -3821,14 +3649,21 @@ fn dump_bridge_space_text(bridge: &BridgeSpace) -> Result<(Vec<u8>, u64), String
     if bridge_uses_counted_storage(bridge) {
         return counted_sexpr_text(&bridge.inner);
     }
+    dump_space_text(&bridge.inner, bridge_expr_text)
+}
+
+fn dump_space_text(
+    space: &Space,
+    expr_text: fn(Expr) -> Result<Vec<u8>, String>,
+) -> Result<(Vec<u8>, u64), String> {
     let mut text = Vec::new();
     let mut count = 0u64;
-    let mut rz = bridge.inner.btm.read_zipper();
+    let mut rz = space.btm.read_zipper();
     while rz.to_next_val() {
         let expr = Expr {
             ptr: rz.origin_path().as_ptr().cast_mut(),
         };
-        text.extend_from_slice(&bridge_expr_text(&bridge.inner, expr)?);
+        text.extend_from_slice(&expr_text(expr)?);
         text.push(b'\n');
         count = count
             .checked_add(1)
@@ -3850,7 +3685,7 @@ fn dump_bridge_space_expr_rows(bridge: &BridgeSpace) -> Result<(Vec<u8>, u64), S
         let expr = Expr {
             ptr: rz.origin_path().as_ptr().cast_mut(),
         };
-        append_bridge_expr_bytes(&bridge.inner, &mut packet, expr)?;
+        append_bridge_expr_bytes(&mut packet, expr)?;
         count = count
             .checked_add(1)
             .ok_or_else(|| "bridge expr row count overflow".to_string())?;
@@ -3880,7 +3715,7 @@ fn dump_bridge_space_contextual_exact_rows(bridge: &BridgeSpace) -> Result<(Vec<
             let expr = Expr {
                 ptr: entry.atom_expr_bytes.as_ptr().cast_mut(),
             };
-            let encoded = stable_bridge_expr_packet_bytes(&bridge.inner, expr)?;
+            let encoded = stable_bridge_expr_packet_bytes(expr)?;
             let var_count = bridge_expr_packet_var_count(&encoded)?;
             if let Some(per_expr) = bridge.exact_contexts.get(&entry.atom_expr_bytes) {
                 let mut covered = 0u32;
@@ -3924,7 +3759,7 @@ fn dump_bridge_space_contextual_exact_rows(bridge: &BridgeSpace) -> Result<(Vec<
             let expr = Expr {
                 ptr: rz.origin_path().as_ptr().cast_mut(),
             };
-            let encoded = stable_bridge_expr_packet_bytes(&bridge.inner, expr)?;
+            let encoded = stable_bridge_expr_packet_bytes(expr)?;
             let var_count = bridge_expr_packet_var_count(&encoded)?;
             if var_count != 0 {
                 return Err(
@@ -4034,7 +3869,7 @@ pub extern "C" fn mork_space_add_text(
         // SAFETY: `text` is checked for null above and borrowed only for the duration of parsing.
         let bytes = std::slice::from_raw_parts(text, len);
         if bridge_uses_counted_storage(bridge) {
-            match parse_expr_chunk(&mut bridge.inner, bytes) {
+            match parse_expr_chunk(bytes) {
                 Ok(exprs) => match bridge_counted_insert_exprs_transaction(bridge, &exprs) {
                     Ok(added) => MorkStatus::ok(added),
                     Err(err) => MorkStatus::err(MorkStatusCode::Internal, err.into_bytes()),
@@ -4042,7 +3877,7 @@ pub extern "C" fn mork_space_add_text(
                 Err(err) => MorkStatus::err(MorkStatusCode::Parse, err.into_bytes()),
             }
         } else {
-            match parse_expr_chunk(&mut bridge.inner, bytes) {
+            match parse_expr_chunk(bytes) {
                 Ok(exprs) => {
                     for expr in &exprs {
                         bridge.inner.btm.insert(expr, ());
@@ -4064,9 +3899,7 @@ pub extern "C" fn mork_space_add_sexpr(
     mork_space_add_text(space, text, len)
 }
 
-/// Converts one length-delimited, symbol-table-independent expression packet
-/// into the compact expression bytes owned by this space. Long symbols are
-/// interned in the target space during normalization.
+/// Converts one length-delimited expression packet into compact expression bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mork_space_normalize_expr_packet(
     space: *mut MorkSpace,
@@ -4074,24 +3907,14 @@ pub extern "C" fn mork_space_normalize_expr_packet(
     len: usize,
 ) -> MorkBuffer {
     with_catch_buffer(|| unsafe {
-        let bridge = match bridge_space_mut(space) {
-            Ok(space) => space,
-            Err(err) => {
-                return MorkBuffer::err(
-                    MorkStatusCode::Null,
-                    if err.message.is_null() {
-                        b"null MorkSpace".to_vec()
-                    } else {
-                        Vec::from_raw_parts(err.message, err.message_len, err.message_len)
-                    },
-                );
-            }
-        };
+        if space.is_null() {
+            return MorkBuffer::err(MorkStatusCode::Null, b"null MorkSpace".to_vec());
+        }
         if packet.is_null() {
             return MorkBuffer::err(MorkStatusCode::Null, b"null bridge expr packet".to_vec());
         }
         let packet = std::slice::from_raw_parts(packet, len);
-        match bridge_expr_packet_to_bytes(&bridge.inner, packet) {
+        match bridge_expr_packet_to_bytes(packet) {
             Ok(expr_bytes) => MorkBuffer::ok(expr_bytes, 1),
             Err(err) => MorkBuffer::err(MorkStatusCode::Parse, err.into_bytes()),
         }
@@ -4170,7 +3993,7 @@ pub extern "C" fn mork_space_add_contextual_exact_expr_bytes(
         let expr = Expr {
             ptr: expr_bytes.as_ptr().cast_mut(),
         };
-        let encoded = match stable_bridge_expr_packet_bytes(&bridge.inner, expr) {
+        let encoded = match stable_bridge_expr_packet_bytes(expr) {
             Ok(encoded) => encoded,
             Err(err) => return MorkStatus::err(MorkStatusCode::Parse, err.into_bytes()),
         };
@@ -4264,7 +4087,7 @@ pub extern "C" fn mork_space_remove_text(
         }
         let bytes = std::slice::from_raw_parts(text, len);
         if bridge_uses_counted_storage(bridge) {
-            match parse_expr_chunk(&mut bridge.inner, bytes) {
+            match parse_expr_chunk(bytes) {
                 Ok(exprs) => match bridge_counted_remove_exprs_transaction(bridge, &exprs) {
                     Ok(removed) => MorkStatus::ok(removed),
                     Err(err) => MorkStatus::err(MorkStatusCode::Internal, err.into_bytes()),
@@ -4272,7 +4095,7 @@ pub extern "C" fn mork_space_remove_text(
                 Err(err) => MorkStatus::err(MorkStatusCode::Parse, err.into_bytes()),
             }
         } else {
-            match parse_expr_chunk(&mut bridge.inner, bytes) {
+            match parse_expr_chunk(bytes) {
                 Ok(exprs) => {
                     let mut removed = 0u64;
                     for expr in &exprs {
@@ -4413,7 +4236,7 @@ pub extern "C" fn mork_space_remove_contextual_exact_expr_bytes(
         let expr = Expr {
             ptr: expr_bytes.as_ptr().cast_mut(),
         };
-        let encoded = match stable_bridge_expr_packet_bytes(&bridge.inner, expr) {
+        let encoded = match stable_bridge_expr_packet_bytes(expr) {
             Ok(encoded) => encoded,
             Err(err) => return MorkStatus::err(MorkStatusCode::Parse, err.into_bytes()),
         };
@@ -4582,13 +4405,13 @@ pub extern "C" fn mork_space_step(space: *mut MorkSpace, steps: u64) -> MorkStat
             steps
         };
         let mut performed = 0u64;
-        with_mork_access(|| {
+        let run = run_in_space(&mut bridge.inner, |space| {
             while performed < limit {
-                let Some(mut directive) = raw_space_next_exec(&bridge.inner) else { break };
-                bridge.inner.btm.remove(&directive);
+                let Some(mut directive) = raw_space_next_exec(space) else { break };
+                space.btm.remove(&directive);
                 let expr = Expr { ptr: directive.as_mut_ptr() };
-                let started = bridge.inner.timing.then(std::time::Instant::now);
-                if let Err(error) = bridge.inner.interpret(expr) {
+                let started = space.timing.then(std::time::Instant::now);
+                if let Err(error) = space.interpret(expr) {
                     log::debug!(target: "interpret", "not interpreting: {}", error);
                 }
                 if let Some(started) = started {
@@ -4597,12 +4420,15 @@ pub extern "C" fn mork_space_step(space: *mut MorkSpace, steps: u64) -> MorkStat
                     // The previous one-directive call used metta_calculus(0),
                     // so its timing records also used zero as the step label.
                     let timing = mork_expr::construct!("timing" expr "0" elapsed_str).unwrap();
-                    bridge.inner.btm.insert(&timing, ());
+                    space.btm.insert(&timing, ());
                 }
                 performed += 1;
             }
         });
-        MorkStatus::ok(performed)
+        match run {
+            Ok(()) => MorkStatus::ok(performed),
+            Err(err) => MorkStatus::err(MorkStatusCode::Internal, err.into_bytes()),
+        }
     })
 }
 
@@ -5427,7 +5253,7 @@ fn bridge_cursor_next_raw_expr_rows(
             ptr: rz.origin_path().as_ptr().cast_mut(),
         };
         let mut row = Vec::new();
-        append_bridge_expr_bytes(space, &mut row, expr)?;
+        append_bridge_expr_bytes(&mut row, expr)?;
         if bridge_packet_would_exceed(packet.len(), row.len(), max_bytes) {
             *path = old_path;
             break;
@@ -5443,7 +5269,6 @@ fn bridge_cursor_next_raw_expr_rows(
 }
 
 fn bridge_cursor_next_counted_expr_rows(
-    space: &Space,
     state: &mut BridgeCountedCursorRows,
     max_rows: u64,
     max_bytes: usize,
@@ -5463,7 +5288,7 @@ fn bridge_cursor_next_counted_expr_rows(
             ptr: expr_bytes.as_ptr().cast_mut(),
         };
         let mut row = Vec::new();
-        append_bridge_expr_bytes(space, &mut row, expr)?;
+        append_bridge_expr_bytes(&mut row, expr)?;
         if bridge_packet_would_exceed(packet.len(), row.len(), max_bytes) {
             break;
         }
@@ -5521,7 +5346,7 @@ pub extern "C" fn mork_cursor_next_expr_rows(
                     );
                 }
             };
-            bridge_cursor_next_counted_expr_rows(&bridge.space, state, max_rows, max_bytes)
+            bridge_cursor_next_counted_expr_rows(state, max_rows, max_bytes)
         } else {
             bridge_cursor_next_raw_expr_rows(
                 &bridge.space,
@@ -5746,7 +5571,13 @@ pub extern "C" fn mork_product_cursor_val_count(cursor: *const MorkProductCursor
             Ok(prz) => prz,
             Err(err) => return err,
         };
-        MorkStatus::ok(prz.val_count() as u64)
+        match product_val_count(&prz, &bridge.snapshots) {
+            Some(count) => MorkStatus::ok(count),
+            None => MorkStatus::err(
+                MorkStatusCode::Internal,
+                b"the product holds more than 2^64 values".to_vec(),
+            ),
+        }
     })
 }
 
@@ -6588,27 +6419,23 @@ pub extern "C" fn mork_query_cursor_new_multi_ref_v3(
         if !bridge_uses_counted_storage(bridge) {
             return ptr::null_mut();
         }
-        let mut owned = bridge_space_clone_owned(bridge);
         let pattern = std::slice::from_raw_parts(pattern, len);
         let normalized = match normalize_query_text(pattern) {
             Ok(normalized) => normalized,
             Err(_) => return ptr::null_mut(),
         };
-        let pattern_bytes = match parse_single_expr(&mut owned.inner, &normalized) {
+        let pattern_bytes = match parse_single_expr(&normalized) {
             Ok(pattern) => pattern,
             Err(_) => return ptr::null_mut(),
         };
-        let general = match CountedGeneralQueryCursor::new(&owned.inner, &pattern_bytes) {
+        let general = match CountedGeneralQueryCursor::new(&bridge.inner, &pattern_bytes) {
             Ok(cursor) => cursor,
             Err(_) => return ptr::null_mut(),
         };
         let factor_count = general.factor_count();
         let cursor = Box::new(BridgeQueryCursor {
             kind: BridgeQueryCursorKind::MultiRefV3 { factor_count },
-            source: BridgeQueryCursorSource::GeneralCounted {
-                space: owned.inner,
-                cursor: general,
-            },
+            source: BridgeQueryCursorSource::GeneralCounted(general),
             pending_row: None,
             pending_contextual_row: None,
             indexed_setup_stats: None,
@@ -6647,7 +6474,7 @@ pub extern "C" fn mork_query_cursor_new_indexed_multi_ref_v4(
             Ok(normalized) => normalized,
             Err(_) => return ptr::null_mut(),
         };
-        let pattern_bytes = match parse_single_expr(&mut bridge.inner, &normalized) {
+        let pattern_bytes = match parse_single_expr(&normalized) {
             Ok(pattern) => pattern,
             Err(_) => return ptr::null_mut(),
         };
@@ -6718,7 +6545,6 @@ pub extern "C" fn mork_query_cursor_new_indexed_multi_ref_v4(
                 BridgeQueryCursorSource::IndexedExactResidual {
                     exact: flat,
                     exact_done: false,
-                    residual_space: clone_space_inner(&bridge.inner),
                     residual,
                 }
             } else {
@@ -6867,7 +6693,7 @@ pub extern "C" fn mork_query_cursor_new_indexed_semi_naive_multi_ref_v4(
             Ok(normalized) => normalized,
             Err(_) => return ptr::null_mut(),
         };
-        let pattern_bytes = match parse_single_expr(&mut known.inner, &normalized) {
+        let pattern_bytes = match parse_single_expr(&normalized) {
             Ok(pattern) => pattern,
             Err(_) => return ptr::null_mut(),
         };
@@ -7017,7 +6843,7 @@ pub extern "C" fn mork_query_cursor_indexed_stat(
             BridgeQueryCursorSource::SemiNaive(semi_naive) => semi_naive.stats().clone(),
             BridgeQueryCursorSource::Replay { stats, .. } => stats.clone(),
             BridgeQueryCursorSource::Materialized { .. }
-            | BridgeQueryCursorSource::GeneralCounted { .. } => {
+            | BridgeQueryCursorSource::GeneralCounted(_) => {
                 return MorkStatus::err(
                     MorkStatusCode::Internal,
                     b"indexed query statistics require an indexed cursor".to_vec(),
@@ -7173,7 +6999,7 @@ pub extern "C" fn mork_query_cursor_count_remaining(cursor: *mut MorkQueryCursor
                 Ok(total)
             }
             BridgeQueryCursorSource::Materialized { .. }
-            | BridgeQueryCursorSource::GeneralCounted { .. } => {
+            | BridgeQueryCursorSource::GeneralCounted(_) => {
                 Err("COUNT pushdown requires an indexed cursor".to_string())
             }
         };
@@ -7558,8 +7384,13 @@ pub extern "C" fn mork_context_add_sexpr(
             return MorkStatus::err(MorkStatusCode::Null, b"null context sexpr text".to_vec());
         }
         let bytes = std::slice::from_raw_parts(text, len);
-        match bridge.inner.add_all_sexpr(bytes) {
-            Ok(count) => MorkStatus::ok(count as u64),
+        match parse_expr_chunk(bytes) {
+            Ok(exprs) => {
+                for expr in &exprs {
+                    bridge.inner.btm.insert(expr, ());
+                }
+                MorkStatus::ok(exprs.len() as u64)
+            }
             Err(err) => MorkStatus::err(MorkStatusCode::Parse, err.into_bytes()),
         }
     })
@@ -7580,8 +7411,13 @@ pub extern "C" fn mork_context_remove_sexpr(
             return MorkStatus::err(MorkStatusCode::Null, b"null context sexpr text".to_vec());
         }
         let bytes = std::slice::from_raw_parts(text, len);
-        match bridge.inner.remove_all_sexpr(bytes) {
-            Ok(count) => MorkStatus::ok(count as u64),
+        match parse_expr_chunk(bytes) {
+            Ok(exprs) => {
+                for expr in &exprs {
+                    bridge.inner.btm.remove(expr);
+                }
+                MorkStatus::ok(exprs.len() as u64)
+            }
             Err(err) => MorkStatus::err(MorkStatusCode::Parse, err.into_bytes()),
         }
     })
@@ -7618,10 +7454,13 @@ pub extern "C" fn mork_context_run(context: *mut MorkContext, steps: u64) -> Mor
         } else {
             steps as usize
         };
-        let performed = with_mork_access(|| exec_space.metta_calculus(capped));
+        let performed = run_in_space(&mut exec_space, |space| space.metta_calculus(capped));
         bridge.inner = exec_space;
         bridge.program_chunks.clear();
-        MorkStatus::ok(performed as u64)
+        match performed {
+            Ok(performed) => MorkStatus::ok(performed as u64),
+            Err(err) => MorkStatus::err(MorkStatusCode::Internal, err.into_bytes()),
+        }
     })
 }
 
@@ -7642,17 +7481,8 @@ pub extern "C" fn mork_context_dump(context: *mut MorkContext) -> MorkBuffer {
                 );
             }
         };
-        match build_context_view_space(bridge) {
-            Ok(view) => {
-                let mut text = Vec::new();
-                match view.dump_all_sexpr(&mut text) {
-                    Ok(count) => match checked_packet_count(count, "context dump row count") {
-                        Ok(row_count) => MorkBuffer::ok(text, row_count),
-                        Err(err) => MorkBuffer::err(MorkStatusCode::Internal, err.into_bytes()),
-                    },
-                    Err(err) => MorkBuffer::err(MorkStatusCode::Internal, err.into_bytes()),
-                }
-            }
+        match build_context_view_space(bridge).and_then(|view| dump_space_text(&view, named_expr_text)) {
+            Ok((text, count)) => MorkBuffer::ok(text, count),
             Err(err) => MorkBuffer::err(MorkStatusCode::Internal, err.into_bytes()),
         }
     })
@@ -7671,6 +7501,7 @@ pub extern "C" fn mork_bytes_free(data: *mut u8, len: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cetta_space::{counted_exact_entry, with_mork_access};
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7694,29 +7525,26 @@ mod tests {
     #[test]
     fn direct_value_append_preserves_length_delimited_packet() {
         let _guard = test_guard();
-        let mut space = Space::new();
-        let compact = bridge_parse_single_expr(&mut space, b"(row a $x $x)").unwrap();
+        let compact = bridge_parse_single_expr(b"(row a $x $x)").unwrap();
         let expr = Expr { ptr: compact.as_ptr().cast_mut() };
-        let encoded = stable_bridge_expr_packet_bytes(&space, expr).unwrap();
+        let encoded = stable_bridge_expr_packet_bytes(expr).unwrap();
         let mut expected = vec![0xa5, 0x5a];
         append_u32_be(&mut expected, encoded.len() as u32);
         expected.extend_from_slice(&encoded);
         let mut out = vec![0xa5, 0x5a];
-        append_bridge_expr_bytes(&space, &mut out, expr).unwrap();
+        append_bridge_expr_bytes(&mut out, expr).unwrap();
         assert_eq!(out, expected);
     }
 
     #[test]
     fn direct_value_append_rolls_back_length_and_partial_value_on_error() {
         let _guard = test_guard();
-        let space = Space::new();
-        let empty_symbol = space.sm.try_aquire_permission().unwrap().get_sym_or_insert(b"");
         let mut compact = vec![item_byte(Tag::Arity(2)), item_byte(Tag::SymbolSize(1)), b'a',
-                               item_byte(Tag::SymbolSize(8))];
-        compact.extend_from_slice(&empty_symbol);
+                               item_byte(Tag::SymbolSize(17))];
+        compact.extend_from_slice(&[0xff; 17]);
         let expr = Expr { ptr: compact.as_ptr().cast_mut() };
         let mut out = vec![0xa5, 0x5a];
-        assert!(append_bridge_expr_bytes(&space, &mut out, expr).is_err());
+        assert!(append_bridge_expr_bytes(&mut out, expr).is_err());
         assert_eq!(out, vec![0xa5, 0x5a]);
     }
 
@@ -7992,10 +7820,9 @@ mod tests {
         let raw = mork_space_new();
         assert!(!raw.is_null());
 
-        let mut scratch = Space::new();
-        let edge = parse_single_expr(&mut scratch, b"(edge a b)").unwrap();
+        let edge = parse_single_expr(b"(edge a b)").unwrap();
         let nested =
-            parse_single_expr(&mut scratch, b"(nest (pair a (pair b c)) (text \"x y\"))").unwrap();
+            parse_single_expr(b"(nest (pair a (pair b c)) (text \"x y\"))").unwrap();
 
         let add1 = mork_space_add_expr_bytes(raw, edge.as_ptr(), edge.len());
         let add2 = mork_space_add_expr_bytes(raw, nested.as_ptr(), nested.len());
@@ -8067,10 +7894,9 @@ mod tests {
         let raw = mork_space_new();
         assert!(!raw.is_null());
 
-        let mut scratch = Space::new();
-        let edge = parse_single_expr(&mut scratch, b"(edge a b)").unwrap();
+        let edge = parse_single_expr(b"(edge a b)").unwrap();
         let nested =
-            parse_single_expr(&mut scratch, b"(nest (pair a (pair b c)) (text \"x y\"))").unwrap();
+            parse_single_expr(b"(nest (pair a (pair b c)) (text \"x y\"))").unwrap();
 
         let mut packet = Vec::new();
         packet.extend_from_slice(&(edge.len() as u32).to_be_bytes());
@@ -8103,9 +7929,8 @@ mod tests {
         let raw = mork_space_new_pathmap();
         assert!(!raw.is_null());
 
-        let mut scratch = Space::new();
-        let edge = parse_single_expr(&mut scratch, b"(edge a b)").unwrap();
-        let absent = parse_single_expr(&mut scratch, b"(edge x y)").unwrap();
+        let edge = parse_single_expr(b"(edge a b)").unwrap();
+        let absent = parse_single_expr(b"(edge x y)").unwrap();
 
         let mut adds = Vec::new();
         for expr in [&edge, &edge] {
@@ -8137,9 +7962,8 @@ mod tests {
         let raw = mork_space_new_pathmap();
         assert!(!raw.is_null());
 
-        let mut scratch = Space::new();
-        let first = parse_single_expr(&mut scratch, b"(edge first value)").unwrap();
-        let saturated = parse_single_expr(&mut scratch, b"(edge saturated value)").unwrap();
+        let first = parse_single_expr(b"(edge first value)").unwrap();
+        let saturated = parse_single_expr(b"(edge saturated value)").unwrap();
         unsafe {
             let bridge = &mut *(raw as *mut BridgeSpace);
             assert_eq!(
@@ -8184,9 +8008,8 @@ mod tests {
         let raw = mork_space_new_pathmap();
         assert!(!raw.is_null());
 
-        let mut scratch = Space::new();
-        let first = parse_single_expr(&mut scratch, b"(edge first value)").unwrap();
-        let second = parse_single_expr(&mut scratch, b"(edge second value)").unwrap();
+        let first = parse_single_expr(b"(edge first value)").unwrap();
+        let second = parse_single_expr(b"(edge second value)").unwrap();
         unsafe {
             let bridge = &mut *(raw as *mut BridgeSpace);
             counted_insert_expr_cached(&mut bridge.inner, &first, &mut bridge.counted_logical_size)
@@ -8310,7 +8133,7 @@ mod tests {
         }
 
         let space = unsafe { bridge_space_mut(raw).unwrap() };
-        let pattern = parse_single_expr(&mut space.inner, b"(pair $x $x)").unwrap();
+        let pattern = parse_single_expr(b"(pair $x $x)").unwrap();
         let mut seen = 0;
         bridge_query_multi(
             &space.inner.btm,
@@ -8628,10 +8451,9 @@ mod tests {
         let counted = mork_space_new_pathmap();
         assert!(!counted.is_null());
 
-        let mut scratch = Space::new();
-        let lhs = parse_single_expr(&mut scratch, b"(edge $x $x)").unwrap();
-        let rhs = parse_single_expr(&mut scratch, b"(edge $y $y)").unwrap();
-        let miss = parse_single_expr(&mut scratch, b"(edge $y $z)").unwrap();
+        let lhs = parse_single_expr(b"(edge $x $x)").unwrap();
+        let rhs = parse_single_expr(b"(edge $y $y)").unwrap();
+        let miss = parse_single_expr(b"(edge $y $z)").unwrap();
 
         let add = mork_space_add_expr_bytes(counted, lhs.as_ptr(), lhs.len());
         assert!(status_ok(&add));
@@ -8653,9 +8475,8 @@ mod tests {
         let _guard = test_guard();
         for (space, counted) in [(mork_space_new_pathmap(), true), (mork_space_new(), false)] {
             assert!(!space.is_null());
-            let mut scratch = Space::new();
-            let row = parse_single_expr(&mut scratch, b"(point same)").unwrap();
-            let miss = parse_single_expr(&mut scratch, b"(point absent)").unwrap();
+            let row = parse_single_expr(b"(point same)").unwrap();
+            let miss = parse_single_expr(b"(point absent)").unwrap();
             for copies in 1..=3 {
                 assert!(status_ok(&mork_space_add_expr_bytes(space, row.as_ptr(), row.len())));
                 let count = mork_space_count_expr_bytes(space, row.as_ptr(), row.len());
@@ -9249,9 +9070,8 @@ mod tests {
         let _guard = test_guard();
         let counted = mork_space_new_pathmap();
         assert!(!counted.is_null());
-        let mut scratch = Space::new();
         let expr_bytes =
-            parse_single_expr(&mut scratch, b"(schema $stored (wrap $stored))").unwrap();
+            parse_single_expr(b"(schema $stored (wrap $stored))").unwrap();
         let mut context = Vec::new();
         append_u32_be(&mut context, 1);
         append_u16_be(&mut context, 0);
@@ -9359,7 +9179,6 @@ mod tests {
         let _guard = test_guard();
         let counted = mork_space_new_pathmap();
         assert!(!counted.is_null());
-        let mut scratch = Space::new();
         for (source, stored_var_id) in [
             (
                 b"(schema $stored first)".as_slice(),
@@ -9370,7 +9189,7 @@ mod tests {
                 exact_var_id(2, 0x1122_3344),
             ),
         ] {
-            let expr_bytes = parse_single_expr(&mut scratch, source).unwrap();
+            let expr_bytes = parse_single_expr(source).unwrap();
             let mut context = Vec::new();
             append_u32_be(&mut context, 1);
             append_u16_be(&mut context, 0);
@@ -9494,10 +9313,7 @@ mod tests {
         let _guard = test_guard();
         let counted = mork_space_new_pathmap();
         assert!(!counted.is_null());
-        let mut scratch = Space::new();
-        let expr_bytes = parse_single_expr(
-            &mut scratch,
-            b"(: theorem (-> $outer (-> $middle (-> $inner $middle))))",
+        let expr_bytes = parse_single_expr(b"(: theorem (-> $outer (-> $middle (-> $inner $middle))))",
         )
         .unwrap();
 
@@ -9618,8 +9434,7 @@ mod tests {
         let _guard = test_guard();
         let counted = mork_space_new_pathmap();
         assert!(!counted.is_null());
-        let mut scratch = Space::new();
-        let outer = parse_single_expr(&mut scratch, b"(outer $stored)").unwrap();
+        let outer = parse_single_expr(b"(outer $stored)").unwrap();
         for var_id in [exact_var_id(0x101, 1), exact_var_id(0x101, 2)] {
             let mut context = Vec::new();
             append_u32_be(&mut context, 1);
@@ -10038,13 +9853,11 @@ mod tests {
     #[test]
     fn contextual_query_value_context_uses_query_slot_refs() {
         let _guard = test_guard();
-        let mut space = Space::new();
-        let expr_bytes = parse_single_expr(&mut space, b"(wrap $x)").unwrap();
+        let expr_bytes = parse_single_expr(b"(wrap $x)").unwrap();
         let expr = Expr {
             ptr: expr_bytes.as_ptr().cast_mut(),
         };
         let binding = encode_contextual_query_binding(
-            &space,
             1,
             ExprEnv::new(0, expr),
             &Bindings::new(),
@@ -10084,8 +9897,7 @@ mod tests {
         let _guard = test_guard();
         let counted = mork_space_new_pathmap();
         assert!(!counted.is_null());
-        let mut scratch = Space::new();
-        let expr_bytes = parse_single_expr(&mut scratch, b"(edge $stored)").unwrap();
+        let expr_bytes = parse_single_expr(b"(edge $stored)").unwrap();
         let mut context = Vec::new();
         append_u32_be(&mut context, 1);
         append_u16_be(&mut context, 0);
@@ -10376,7 +10188,7 @@ mod tests {
             let mut cursor = space.btm.read_zipper();
             while cursor.to_next_val() {
                 if cursor.path().starts_with(&TIMING_PREFIX) {
-                    let text = bridge_expr_text(space, Expr {
+                    let text = bridge_expr_text(Expr {
                         ptr: cursor.path().as_ptr().cast_mut(),
                     }).unwrap();
                     let text = std::str::from_utf8(&text).unwrap();
@@ -10532,8 +10344,8 @@ mod tests {
 
         let subspace =
             cursor_snapshot_from_focus(&snapshot, &[1u8]).expect("snapshot should build");
-        assert!(subspace.get_val_at([]).is_some());
-        assert!(subspace.get_val_at([2u8]).is_some());
+        assert!(subspace.get([]).is_some());
+        assert!(subspace.get([2u8]).is_some());
     }
 
     #[test]
@@ -10545,8 +10357,8 @@ mod tests {
 
         let subspace =
             cursor_snapshot_from_focus(&snapshot, &[1u8]).expect("snapshot should build");
-        assert!(subspace.get_val_at([]).is_none());
-        assert!(subspace.get_val_at([2u8]).is_some());
+        assert!(subspace.get([]).is_none());
+        assert!(subspace.get([2u8]).is_some());
     }
 
     #[test]
@@ -10558,8 +10370,8 @@ mod tests {
 
         let subspace =
             cursor_structural_from_focus(&snapshot, &[1u8]).expect("structural map should build");
-        assert!(subspace.get_val_at([]).is_some());
-        assert!(subspace.get_val_at([2u8]).is_some());
+        assert!(subspace.get([]).is_some());
+        assert!(subspace.get([2u8]).is_some());
     }
 
     #[test]
@@ -10652,7 +10464,7 @@ mod tests {
             query_revision: 0,
             counted_version: counted_version_root(),
         });
-        let expr = parse_single_expr(&mut bridge.inner, b"(million row)").unwrap();
+        let expr = parse_single_expr(b"(million row)").unwrap();
         counted_insert_expr_count_cached(
             &mut bridge.inner,
             &expr,

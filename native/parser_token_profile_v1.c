@@ -41,6 +41,12 @@ static bool token_origin(const Atom *value) {
         site->ground.gkind == GV_INT && site->ground.ival >= 0);
 }
 
+static bool token_cons(const CettaOpLangV1SExpr *node) {
+    return node && node->kind == CETTA_OP_LANG_V1_SEXPR_APPLICATION &&
+        node->as.application.argument_len == 2u && node->as.application.arguments &&
+        node->as.application.head && !strcmp(node->as.application.head, "LCons");
+}
+
 static Atom *token_value(Arena *arena, const CettaOpLangV1SExpr *node,
                          uint32_t *remaining, uint32_t depth,
                          char *error, size_t size) {
@@ -88,6 +94,30 @@ static Atom *token_value(Arena *arena, const CettaOpLangV1SExpr *node,
     }
     case CETTA_OP_LANG_V1_SEXPR_APPLICATION: {
         uint32_t len = node->as.application.argument_len;
+        if (token_cons(node)) { /* a list is as long as the grammar, not deep */
+            const CettaOpLangV1SExpr *rest = node;
+            size_t count = 0u;
+            for (; token_cons(rest); rest = rest->as.application.arguments[1]) ++count;
+            if (count > *remaining || count > SIZE_MAX / sizeof(Atom *)) {
+                token_error(error, size, "regular-token profile structural work limit exceeded");
+                return NULL;
+            }
+            Atom **elements = malloc(count * sizeof(*elements));
+            if (!elements) break;
+            Atom *list = NULL;
+            rest = node;
+            for (size_t i = 0u; i < count; ++i, rest = rest->as.application.arguments[1]) {
+                elements[i] = token_value(arena, rest->as.application.arguments[0],
+                    remaining, depth + 1u, error, size);
+                if (!elements[i]) { free(elements); return NULL; }
+            }
+            list = token_value(arena, rest, remaining, depth + 1u, error, size);
+            Atom *cons = atom_symbol(arena, "LCons");
+            for (size_t i = count; list && i > 0u; --i)
+                list = atom_expr3(arena, cons, elements[i - 1u], list);
+            free(elements);
+            return list;
+        }
         if (!node->as.application.head || (len && !node->as.application.arguments) ||
             len > *remaining || (size_t)len + 1u > SIZE_MAX / sizeof(Atom *)) break;
         Atom **items = arena_alloc(arena, ((size_t)len + 1u) * sizeof(*items));

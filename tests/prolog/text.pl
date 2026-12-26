@@ -180,6 +180,16 @@ law((atom_number('1 000', N)), N, [1000]).
 law((atom_number(' 12', N)), N, []).
 law((atom_number('12 ', N)), N, []).
 law((atom_number('+12', N)), N, [12]).
+law((atom_number('٠١٢٣٤٥٦٧٨٩', N)), N, [123456789]).
+law((number_string(N, "+१२३.४५e-२")), N, [1.2345]).
+law((number_string(N, "१२३r४५")), N, [41r15]).
+law((number_codes(N, [32,45,1633,1634,1635])), N, [-123]).
+law((number_chars(N, ['１','２','_','３'])), N, [123]).
+law((member(S, ["1२","१२.34","१२e3","١r2","०xFF","0x१","२'१०","𝟘𝟬","1¹"]),
+     number_string(_, S)), S, []).
+law(number_string(N, "0'९"), N, [2415]).
+law(number_codes(N, [48,39,92]), N, [92]).
+law(number_string(_, "0'\\n"), x, []).
 law((atom_number(X, 1r3)), X, ['1r3']).
 law((atom_number(_, foo)), x, raises(type_error(number, foo))).
 law((atom_number(12, 12)), x, []).

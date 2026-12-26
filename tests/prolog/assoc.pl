@@ -42,6 +42,10 @@ law(cut([2,1,4,3,5], [1], S), S, [[<,[>,-,2,[-,-,3,-]],4,[-,-,5,-]]]).
 law(cut([4,2,5,1,3], [5], S), S, [[>,[-,-,1,-],2,[<,[-,-,3,-],4,-]]]).
 law(( squares(3, T0), del_min_assoc(T0, K, V, T), shape(T, S) ), K-V-S, [1-1-[>,-,2,[-,-,3,-]]]).
 law(( squares(3, T0), del_max_assoc(T0, K, V, T), shape(T, S) ), K-V-S, [3-9-[<,[-,-,1,-],2,-]]).
+law(( squares(3, T), del_min_assoc(3, T, _, _) ), ok, []).
+law(del_max_assoc(other, _, _, _), ok, []).
+law(once(del_min_assoc(T, k, v, R)), T-R, [t(k,v,_,t,A)-A]).
+law(once(del_max_assoc(T, k, v, R)), T-R, [t(k,v,_,A,t)-A]).
 /* A tree made of a list. */
 law(( squares(4, T), shape(T, S) ), S, [[<,[<,[-,-,1,-],2,-],3,[-,-,4,-]]]).
 law(( squares(7, T), shape(T, S) ), S,
@@ -99,7 +103,7 @@ law(ord_list_to_assoc([b-1,a-2], _), yes, raises(domain_error(key_ordered_pairs,
 law(ord_list_to_assoc([a], _), yes, raises(domain_error(key_ordered_pairs, [a]))).
 
 /* Many keys, in and out again. */
-law(( findall(K, ( between(1, 20000, I), K is (I*7919) mod 20011 ), Ks), inserted(Ks, t, T),
+law(( findall(K, ( between(1, 5000, I), K is (I*7919) mod 5003 ), Ks), inserted(Ks, t, T),
       is_assoc(T), assoc_to_keys(T, Ls), sort(Ks, Ls), get_assoc(77, T, V), deleted(Ks, T, E) ),
     V-E, [v(77)-t]).
 

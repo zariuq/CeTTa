@@ -2,6 +2,7 @@
     get_attrs/2, put_attrs/2, copy_term/4, copy_term_nat/4, call_residue_vars/2,
     '$described_copy'/3, '$described_goal'/2
 ]).
+:- autoload(library(lists)).
 
 /* The attributes of a variable as att(Module, Value, Others), the first one
  * put on it first. */
@@ -29,25 +30,15 @@ put_attrs(Variable, Attributes) :-
 put_all([], _).
 put_all(att(Module, Value, Rest), Variable) :- put_attr(Variable, Module, Value), put_all(Rest, Variable).
 
-/* Rename only the variables of VarsIn. The others are copied as plain
- * variables and then identified with themselves, which wakes nothing. */
+/* Use one renaming for the requested variables, the term and the
+ * selected attributes. Unaffected subterms retain their identity. */
 copy_term(VarsIn, Term, VarsOut, Copy) :-
     term_variables(VarsIn, Renamed),
     attributes(Renamed, Attributes),
-    renamed(Renamed, VarsIn-(Term-Attributes), VarsOut-(Copy-Again)),
+    '$copy_selected'(Renamed, VarsIn-(Term-Attributes), VarsOut-(Copy-Again)),
     attach(Again).
 copy_term_nat(VarsIn, Term, VarsOut, Copy) :-
-    term_variables(VarsIn, Renamed),
-    renamed(Renamed, VarsIn-Term, VarsOut-Copy).
-
-renamed(Renamed, Term, Copy) :-
-    term_variables(Renamed-Term, All),
-    rest(Renamed, All, Kept),
-    copy_term_nat(Kept-Term, Kept-Copy).
-
-/* What follows a prefix of a list of variables. */
-rest([], Rest, Rest).
-rest([_|Xs], [_|Ys], Rest) :- rest(Xs, Ys, Rest).
+    '$copy_selected'(VarsIn, VarsIn-Term, VarsOut-Copy).
 
 attributes([], []).
 attributes([Variable|Variables], Attributes) :-

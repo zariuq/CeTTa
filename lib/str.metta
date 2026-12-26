@@ -263,6 +263,17 @@
 ; bounds of their runs, (LOW HIGH ...) in order; (str:case-firsts KIND) each
 ; code point whose full "lower" or "upper" case mapping begins with another,
 ; (CODE-POINT FIRST ...) in code point order
+; Length and slices in characters: a well-formed UTF-8 sequence, or a byte
+; that does not begin one.  Unlike the codepoint operations they take any
+; bytes; a slice's offsets past the text are clamped to it.
+(= (str:char-length $text)
+   (function
+     (chain (eval (__cetta_lib_str char-length $text)) $result (return $result))))
+
+(= (str:char-slice $text $start $end)
+   (function
+     (chain (eval (__cetta_lib_str char-slice $text $start $end)) $result (return $result))))
+
 ; (str:codepoint-slice TEXT START STOP) is TEXT's code points from START up to
 ; STOP (code point offsets, clipped to the text)
 (= (str:codepoint-slice $text $start $stop)

@@ -6,7 +6,8 @@ Usage: check_deep_facts_load.py CETTA_BINARY
 Documents of 131,072 facts (d (w (w ... (k i v)))) ten and forty deep,
 whose head takes a relation by its holes, load at most 256 bytes a fact
 above an empty program's peak (a record per level is about 70 bytes, so
-ten levels read whole cost about 950), and count their facts.
+ten levels read whole cost about 950), and count their facts.  A quoted
+expression written 1,000,000 deep comes back as it was written.
 """
 import os
 import resource
@@ -17,6 +18,7 @@ import tempfile
 FACTS = 131072
 DEPTHS = (10, 40)
 BOUND = 256
+WRITTEN = 1000000
 
 
 def peak_kib(binary, path):
@@ -64,6 +66,16 @@ def main():
                       f'fact above start-up')
                 return 1
             print(f'PASS: {FACTS} facts {depth} deep load at {per_fact} bytes a fact')
+        path = os.path.join(work, 'written.metta')
+        for shape, opening, closing in (('lists', '(', ')'), ('calls', '(f ', ')'), ('arguments', '(f ', ' c)')):
+            written = opening * WRITTEN + 'b' + closing * WRITTEN
+            with open(path, 'w') as f:
+                f.write('!(quote ' + written + ')\n')
+            p = subprocess.run([binary, '--lang', 'petta', path], capture_output=True, text=True, timeout=600)
+            if p.returncode != 0 or p.stdout.strip() != written:
+                print(f'FAIL: {shape} written {WRITTEN} deep (rc {p.returncode}, {len(p.stdout)} characters)')
+                return 1
+        print(f'PASS: a quoted expression written {WRITTEN} deep comes back as it was written')
     return 0
 
 

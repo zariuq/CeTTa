@@ -509,7 +509,7 @@ static void predictive(void) {
     char error[512] = {0};
     if (!check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
         cetta_lp_native_glr_prepare(&glr, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_ELIGIBLE,
         error[0] ? error : "generic predictive preparation reuses nullable/FIRST/FOLLOW")) goto done;
     const char *inputs[] = {"", "ab", "aabb", "aaabbb", "a", "b", "abb", "aab", "aacbb"};
@@ -586,7 +586,7 @@ static void predictive(void) {
     /* Equal-valued declarations remain separate occurrence alternatives. */
     productions[1].rhs = recursive; productions[1].rhs_len = 3u;
     check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) &&
         program.status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT &&
         program.conflict_productions[0] != program.conflict_productions[1],
@@ -603,11 +603,11 @@ static void predictive(void) {
     terminals[1].kind = CETTA_LP_NATIVE_UTF8_TERMINAL_RANGES;
     terminals[1].ranges = &overlap; terminals[1].range_len = 1u;
     check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT &&
         program.conflict_scalar == 'a' && program.conflict_terminals[0] != program.conflict_terminals[1],
         "scannerless overlap is detected across differently named terminal classes");
-    check(cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, 12u,
+    check(cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, 12u, UINT32_MAX,
         &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_ELIGIBLE,
         "token-chain selection does not impose scannerless overlap semantics");
     uint32_t codepoint = 'x', byte_offsets[] = {0u, 1u}, offsets[] = {0u, 1u, 1u};
@@ -628,7 +628,7 @@ static void predictive(void) {
     productions[0].rhs = left; productions[0].rhs_len = 1u;
     productions[1].rhs = NULL; productions[1].rhs_len = 0u;
     check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_ZERO_PROGRESS_CYCLE &&
         program.cycle_len == 1u && program.cycle_productions[0] == 0u,
         "nullable left recursion has an occurrence-bearing cycle witness");
@@ -637,7 +637,7 @@ static void predictive(void) {
     productions[0].rhs = eof_cycle; productions[0].rhs_len = 2u;
     productions[1].rhs = a; productions[1].rhs_len = 1u;
     check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_ZERO_PROGRESS_CYCLE,
         "EOF is zero progress, not a licence for infinite predictive recursion");
     stored = cetta_lp_native_predictive_export_storage(&storage, &program);
@@ -650,7 +650,7 @@ static void predictive(void) {
     productions[0].rhs = eof; productions[0].rhs_len = 1u;
     productions[1].rhs = NULL; productions[1].rhs_len = 0u;
     check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT &&
         program.conflict_scalar == UINT32_MAX,
         "explicit EOF and synthetic end collide rather than silently select an occurrence");
@@ -662,11 +662,37 @@ static void predictive(void) {
         {.label = 103u, .lhs = 2u}};
     grammar.productions = follow_conflict; grammar.production_len = 3u;
     check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
-        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX,
+        cetta_lp_native_predictive_build(&prepared, terminals, 3u, false, UINT32_MAX, UINT32_MAX,
             &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT &&
         program.conflict_nonterminal == 2u && program.conflict_productions[0] == 1u &&
         program.conflict_productions[1] == 2u,
         "FIRST/FOLLOW conflict names the empty and consuming production occurrences");
+
+    /* Layout (13) may stand before every token: S -> L a T | L b, T -> L b | nothing, L -> layout | nothing.
+     * Layout alone decides nothing; the token after it does. */
+    CettaLpNativeSymbol first_way[] = {{CETTA_LP_NATIVE_SYMBOL_HL, 3u, 0u},
+        {CETTA_LP_NATIVE_SYMBOL_TM, 10u, 0u}, {CETTA_LP_NATIVE_SYMBOL_HL, 2u, 0u}, {CETTA_LP_NATIVE_SYMBOL_HL, 3u, 0u}};
+    CettaLpNativeSymbol second_way[] = {{CETTA_LP_NATIVE_SYMBOL_HL, 3u, 0u}, {CETTA_LP_NATIVE_SYMBOL_TM, 11u, 0u}};
+    CettaLpNativeSymbol layout[] = {{CETTA_LP_NATIVE_SYMBOL_TM, 13u, 0u}};
+    CettaLpNativeProduction with_layout[] = {
+        {.label = 111u, .lhs = 1u, .rhs = first_way, .rhs_len = 4u},
+        {.label = 112u, .lhs = 1u, .rhs = second_way, .rhs_len = 2u},
+        {.label = 113u, .lhs = 2u, .rhs = second_way, .rhs_len = 2u}, {.label = 114u, .lhs = 2u},
+        {.label = 115u, .lhs = 3u, .rhs = layout, .rhs_len = 1u}, {.label = 116u, .lhs = 3u}};
+    grammar.productions = with_layout; grammar.production_len = 6u;
+    check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
+        cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, UINT32_MAX, UINT32_MAX,
+            &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT,
+        "layout taken as a token like any other decides nothing");
+    check(cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, UINT32_MAX, 13u,
+            &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_ELIGIBLE,
+        "the token after the layout decides");
+    /* the same two ways, told apart by nothing but the layout: a conflict remains */
+    second_way[1].name = 10u;
+    check(cetta_lp_native_gll_prepare(&prepared, &grammar, 1u, error, sizeof(error)) &&
+        cetta_lp_native_predictive_build(&prepared, NULL, 0u, true, UINT32_MAX, 13u,
+            &program, error, sizeof(error)) && program.status == CETTA_LP_NATIVE_PREDICTIVE_SELECT_CONFLICT,
+        "two ways with one token after the layout stay a conflict");
 done:
     arena_free(&storage);
     cetta_lp_native_predictive_program_free(&program);

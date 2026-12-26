@@ -6,6 +6,7 @@ Module LabelledRules {
       Zero . Nat ::= "zero" ;
       Succ . Nat ::= "succ" "(" Nat ")" ;
       Add . Nat ::= Nat "+" Nat ;
+      priorities left Add;
     }
     Rewrites {
       AddZero : (Add (Zero) n) ~> n;

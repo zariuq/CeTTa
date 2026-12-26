@@ -8,11 +8,13 @@ and each query's answers as a bag (tests/support/compare_answers.py), with
 the same exit status.  Under verify the decision's rejections are checked by
 the matcher as well, and a rejected equation that matches stops the run.
 
-Each program runs in both profiles.  A program whose output varies between
-two default runs (a clock, an address) is compared on the lines that do not
-vary, where both runs have as many lines; one whose line count varies is
-reported as unsteady and not compared.  A run that outlasts the timeout is
-reported and not compared.
+Each program runs in the profiles that it is written for, which the texts
+beside it say: NAME.extended.expected is the extended profile's,
+NAME.default.expected or NAME.plain.expected the stable one's, NAME.expected
+both's.  A run has to end within the timeout, in seconds of processor time.
+A program whose output varies between two default runs (a clock, an address)
+is compared on the lines that do not vary, where both runs have as many
+lines; one whose line count varies is reported as unsteady and not compared.
 
 With --corpus, the PeTTa example corpus (scripts/petta_corpus_manifest.py)
 runs too, in both profiles under every setting, as its own targets run it:
@@ -21,13 +23,16 @@ the same output where its oracle does not pass it.
 
 usage: check_petta_match_decision_modes.py --cetta BIN [--jobs N]
            [--timeout S] [--corpus PETTA_DIR [--corpus-out DIR]] [PROGRAM...]
-Without programs, every tests/petta program with an .expected beside it.
-Exit status 0 when every setting agrees with the default, 1 otherwise."""
+Without programs, every tests/petta program with such a text beside it; a
+named program without one runs in both profiles.
+Exit status 0 when every run ends and every setting agrees with the default,
+1 otherwise."""
 import argparse
 import concurrent.futures
 import csv
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -39,17 +44,33 @@ CORPUS_TOOL = ROOT / "scripts/petta_corpus_manifest.py"
 CORPUS_MANIFEST = ROOT / "tests/petta/corpus/manifest.json"
 SETTINGS = ("index", "conjunctive", "verify", "linear", "off")
 PROFILES = (("stable", ()), ("extended", ("--profile", "extended")))
+TEXTS = {"stable": (".default.expected", ".plain.expected", ".expected"),
+         "extended": (".extended.expected", ".expected")}
+
+
+def written_for(program):
+    """The profiles that a text beside PROGRAM is for."""
+    return [(profile, flags) for profile, flags in PROFILES
+            if any(program.with_suffix(text).is_file()
+                   for text in TEXTS[profile])]
 
 
 def run(cetta, flags, program, setting, timeout):
+    """PROGRAM's exit status and output, or None where it is killed because
+    it has not ended after TIMEOUT seconds of processor time.  One that waits
+    without working gets ten times as long by the clock."""
     environment = os.environ.copy()
     environment["CETTA_PETTA_MATCH_DECISION"] = setting
     try:
         done = subprocess.run(
-            [*cetta, "--lang", "petta", *flags, str(program)], cwd=ROOT,
+            ["sh", "-c", 'ulimit -t "$0"; exec "$@"', str(timeout),
+             *cetta, "--lang", "petta", *flags, str(program)], cwd=ROOT,
             env=environment, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=10 * timeout)
     except subprocess.TimeoutExpired:
+        return None
+    if done.returncode in (-signal.SIGKILL, -signal.SIGXCPU):
         return None
     return (done.returncode,
             done.stdout.decode("utf-8", "replace"),
@@ -73,7 +94,7 @@ def same_as_bags(cetta, flags, program, setting, reference, output, timeout):
                  "--actual", str(actual), "--cetta", *cetta, "--lang", "petta",
                  *flags], cwd=ROOT, env=environment,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=4 * timeout)
+                timeout=10 * timeout)
         except subprocess.TimeoutExpired:
             return False
         return done.returncode == 0
@@ -97,11 +118,11 @@ def same_outside(reference, output, varying):
 def check_program(cetta, program, timeout):
     """(program, profile, verdict, detail) for each profile and setting."""
     results = []
-    for profile, flags in PROFILES:
+    for profile, flags in written_for(program) or PROFILES:
         first = run(cetta, flags, program, "", timeout)
         second = run(cetta, flags, program, "", timeout) if first else None
         if first is None or second is None:
-            results.append((program, profile, "slow", "default"))
+            results.append((program, profile, "no end", "default"))
             continue
         varying = set()
         if first[:2] != second[:2] and not (
@@ -115,7 +136,7 @@ def check_program(cetta, program, timeout):
         for setting in SETTINGS:
             got = run(cetta, flags, program, setting, timeout)
             if got is None:
-                results.append((program, profile, "slow", setting))
+                results.append((program, profile, "no end", setting))
             elif got[0] != first[0]:
                 fatal = next((line for line in got[2].splitlines()
                               if line.startswith("fatal:")), "")
@@ -210,7 +231,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cetta", required=True, nargs="+")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--corpus-out", type=Path)
     parser.add_argument("programs", nargs="*")
@@ -218,8 +239,8 @@ def main():
     cetta = [str(Path(arguments.cetta[0]).resolve()), *arguments.cetta[1:]]
     programs = [Path(p).resolve() for p in arguments.programs] or sorted(
         path for path in (ROOT / "tests/petta").glob("*.metta")
-        if path.with_suffix(".expected").is_file())
-    counts = {"agrees": 0, "differs": 0, "unsteady": 0, "slow": 0}
+        if written_for(path))
+    counts = {"agrees": 0, "differs": 0, "unsteady": 0, "no end": 0}
     failures = []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         for results in pool.map(
@@ -232,13 +253,13 @@ def main():
                 name = program.relative_to(ROOT) \
                     if program.is_relative_to(ROOT) else program
                 line = f"{verdict}: {name}, {profile} profile, {detail}"
-                if verdict == "differs":
+                if verdict in ("differs", "no end"):
                     failures.append(line)
                 else:
                     print(line)
     print(f"(PettaMatchDecisionModes programs {len(programs)} "
           f"agrees {counts['agrees']} differs {counts['differs']} "
-          f"unsteady {counts['unsteady']} slow {counts['slow']})")
+          f"unsteady {counts['unsteady']} no-end {counts['no end']})")
     if arguments.corpus:
         keep = arguments.corpus_out is not None
         out_root = (arguments.corpus_out.resolve() if keep else Path(

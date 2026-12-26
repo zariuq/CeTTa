@@ -14,6 +14,12 @@ static bool sink(Term *dest) {
            has(dest, "chars", 1) || has(dest, "codes", 2) || has(dest, "chars", 2);
 }
 static bool deliver(Pl *p, Term *dest, const char *bytes, size_t n) {
+    if (has(dest, "string", 1) && !pl_result_fits(p, sizeof(Atom) + 1, n, 1))
+        return false;
+    /* At least one list cell per four UTF-8 bytes. */
+    if (!has(dest, "string", 1) && !has(dest, "atom", 1) &&
+        !pl_result_fits(p, 0, n / 4, sizeof(Atom) + 3 * sizeof(Atom *)))
+        return false;
     Term *result = pl_owned_leaf(p, atom_string_n(p->heap, n ? bytes : "", n));
     if (!has(dest, "string", 1)) {
         Name text = pl_string_spelling(p, result);

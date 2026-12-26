@@ -157,7 +157,47 @@ static void test_read_visits(void) {
     puts("PASS: captured-read visitors preserve inline and hash contents, duplicates, empty reads and cancellation");
 }
 
+/* Enumerate directed graphs, including cycles, and compare the reusable
+ * roots with ordinary transitive closure after each single-source edit. */
+static void test_footprints(void) {
+    enum { N = 3 };
+    for (unsigned graph = 0; graph < (1u << (N * N)); ++graph) {
+        uint64_t revisions[N] = {0};
+        CettaProducerFootprint nodes[N] = {0};
+        CettaProducerObservation edges[N][N + 1] = {0};
+        bool reaches[N][N] = {0};
+        for (unsigned i = 0; i < N; ++i) {
+            reaches[i][i] = true;
+            edges[i][N].revision = &revisions[i];
+            nodes[i].first = &edges[i][N];
+            for (unsigned j = 0; j < N; ++j) {
+                if (!(graph & (1u << (i * N + j))))
+                    continue;
+                reaches[i][j] = true;
+                edges[i][j].producer = &nodes[j];
+                edges[i][j].next = nodes[i].first;
+                nodes[i].first = &edges[i][j];
+            }
+        }
+        for (unsigned k = 0; k < N; ++k)
+            for (unsigned i = 0; i < N; ++i)
+                for (unsigned j = 0; j < N; ++j)
+                    reaches[i][j] |= reaches[i][k] && reaches[k][j];
+        for (unsigned change = 0; change < N; ++change) {
+            revisions[change] = 1;
+            for (unsigned i = 0; i < N; ++i)
+                assert(cetta_producer_footprint_current(&nodes[i], 2 * change + 1) ==
+                       !reaches[i][change]);
+            revisions[change] = 0;
+            for (unsigned i = 0; i < N; ++i)
+                assert(cetta_producer_footprint_current(&nodes[i], 2 * change + 2));
+        }
+    }
+    puts("PASS: reusable results agree with reachability on all three-vertex graphs");
+}
+
 int main(void) {
+    test_footprints();
     test_inline_reads();
     test_trace_reference();
     size_t values[512] = {0};

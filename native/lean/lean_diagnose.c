@@ -70,6 +70,31 @@ static bool rigid_partial(LeanKernel *k, const LeanDecl *d, uint32_t n) {
     return family && !(family->features & LEAN_ETA);
 }
 
+/* Official Lean reduces these names even when declared opaque or axiom.
+ * CeTTa refuses to trust them by name without verified equations, so leave
+ * failed comparisons on them declined rather than rejecting stock-accepted files. */
+static bool stock_literal_builtin(LeanKernel *k, const LeanDecl *d) {
+    static const char *const ops[] = {
+        "add", "sub", "mul", "pow", "gcd", "mod", "div", "beq", "ble",
+        "land", "lor", "xor", "shiftLeft", "shiftRight"
+    };
+    if (!d) return false;
+    if (d->name == k->byte_size || d->name == k->byte_get) return true;
+    for (size_t i = 0; i < sizeof ops / sizeof *ops; ++i)
+        if (d->name == lean_suffix(k, k->nat, ops[i])) return true;
+    return false;
+}
+
+static bool rigid_constant(LeanKernel *k, const LeanDecl *d) {
+    return d && (d->kind == LD_OPAQUE || d->kind == LD_AXIOM) && !stock_literal_builtin(k, d);
+}
+
+static bool non_eta_data_ctor(LeanKernel *k, const LeanDecl *d, uint32_t n) {
+    if (!d || d->kind != LD_CTOR || n != d->num_params + d->fields) return false;
+    const LeanDecl *family = lean_find(k, d->family);
+    return lean_data_family(k, family) && !(family->features & LEAN_ETA);
+}
+
 /* A nonzero entry means the scheduler actually compared these operands
  * in this context. Never start a new conversion to decide a refusal.
  * Terms share their parts, so follow each entry once: leave a pair of
@@ -125,7 +150,18 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
                     return conflict(k, rest, "conversion: literal fields disagree after eta expansion");
             }
         }
-        return mismatch(k, g, expansion(k, g, literal, LE_LITERAL), other);
+        LeanTerm next = expansion(k, g, literal, LE_LITERAL);
+        const char *why = mismatch(k, g, next, other);
+        if (why) return why;
+        /* When the expansion and the other side share a non-reducible head
+         * (e.g. opaque String.ofList), expand() called structural() directly on
+         * their arguments without recording (next, other) in blocked. */
+        if (next && tag(k, next) == L_APP && tag(k, other) == L_APP && first(k, next) == first(k, other)) {
+            const LeanDecl *of = tag(k, first(k, next)) == L_CONST ? lean_find(k, first(k, first(k, next))) : NULL;
+            if (of && of->kind != LD_DEF)
+                return mismatch(k, g, second(k, next), second(k, other));
+        }
+        return NULL;
     }
     if ((l == L_SORT && variable(k, g, b)) || (r == L_SORT && variable(k, g, a)))
         return conflict(k, rest, "conversion: sort and neutral variable");
@@ -189,9 +225,12 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     }
     if (tag(k, f) == L_PROJ && tag(k, h) == L_PROJ && third(k, f) != third(k, h))
         return conflict(k, rest, "conversion: projections have different neutral receivers");
-    if ((l == L_PI && (r == L_SORT || variable(k, g, b) || (e && e->kind == LD_FAMILY))) ||
-        (r == L_PI && (l == L_SORT || variable(k, g, a) || (d && d->kind == LD_FAMILY))))
+    if ((l == L_PI && (r == L_SORT || variable(k, g, b) || (e && e->kind == LD_FAMILY) || rigid_constant(k, e))) ||
+        (r == L_PI && (l == L_SORT || variable(k, g, a) || (d && d->kind == LD_FAMILY) || rigid_constant(k, d))))
         return conflict(k, rest, "conversion: function type required on both sides");
+    if ((rigid_constant(k, d) && ((r == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, e, n))) ||
+        (rigid_constant(k, e) && ((l == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, d, m))))
+        return conflict(k, rest, "conversion: opaque or axiom constant does not reduce to constructor");
     if ((variable(k, g, a) && e && e->kind == LD_REC) ||
         (variable(k, g, b) && d && d->kind == LD_REC))
         return conflict(k, rest, "conversion: local variable and stuck recursor");

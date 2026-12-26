@@ -26,6 +26,9 @@ typedef struct {
 } HeTypeCall;
 
 bool he_type_call_open(Atom *signature, HeTypeCall *call);
+/* Whether `type` is written as the type of a tuple is: an expression that is
+ * no function type. */
+bool he_type_is_tuple_form(Atom *type);
 
 typedef struct {
     Atom *binder;
@@ -107,7 +110,11 @@ bool he_library_declares_arity(const Atom *subject, CettaExprLen arity);
  * matching. Structural inference has its own rules; do not substitute this
  * relation for its evidence checks. Matching/refinement uses the existing
  * binding store and trail, not a second unifier or a Boolean answer cache. */
-bool he_type_is_wildcard(const Atom *type);
+static inline bool he_type_is_wildcard(const Atom *type) {
+    return type && type->kind == ATOM_SYMBOL &&
+           (type->sym_id == g_builtin_syms.atom ||
+            type->sym_id == g_builtin_syms.undefined_type);
+}
 bool he_type_refine(Atom *actual, Atom *expected, Bindings *bindings,
                      Arena *arena);
 bool he_type_refine_builder(Atom *actual, Atom *expected,
@@ -134,6 +141,29 @@ bool he_type_errors_push(HeTypeErrors *errors, Atom *error);
 void he_type_contracts_init(HeTypeContracts *contracts);
 void he_type_contracts_free(HeTypeContracts *contracts);
 bool he_type_contracts_push_unique(HeTypeContracts *contracts, Atom *type);
+
+/* What `infer` answers for an argument whose types it cannot give: the call
+ * stays undecided. */
+#define HE_TYPES_UNREAD UINT32_MAX
+
+/* What a search over types goes through, in atoms that it writes out and in
+ * steps that it takes beside those that the size of its subject asks for,
+ * before it leaves its subject undecided. */
+#define HE_TYPE_SEARCH_LIMIT ((uint32_t)1u << 24)
+
+/* The error of `subject`, whose types are more than HE_TYPE_SEARCH_LIMIT
+ * allows. */
+static inline Atom *he_type_search_limit_error(Arena *arena, Atom *subject) {
+    return atom_error(arena, subject,
+        atom_expr2(arena, atom_symbol(arena, "TypeSearchLimit"),
+                   atom_int(arena, HE_TYPE_SEARCH_LIMIT)));
+}
+
+typedef enum {
+    HE_TYPE_APPLICABLE,
+    HE_TYPE_INAPPLICABLE,
+    HE_TYPE_APPLICATION_INCOMPLETE,
+} HeTypeApplicability;
 
 typedef struct {
     void *context;
@@ -208,6 +238,9 @@ typedef struct {
     /* HE's search is depth first: every argument type that fails reports
      * its error, and the errors come in the order of that search. */
     bool depth_first_errors;
+    /* Whether the call applies is all that is asked: the errors of one that
+     * does not may be left out. */
+    bool verdict_alone;
     /* Optional: set when an unfinished search's error comes, in that order,
      * before the first applicable path, or when no path applies after one:
      * the verdict then depends on the bound. */
@@ -220,20 +253,34 @@ typedef struct {
     bool metatype_by_declared_type;
     /* Report the result type after the argument path's refinement. */
     bool report_refined_result;
+    /* A tuple is checked against its demand once it is computed: a range
+     * Expression, which says only that the answer is one, meets the type of
+     * any, and the demand stays the answer's (he_type_result_demand). */
+    bool tuples_checked;
+    /* An argument at %Undefined% is typed as at a type variable: every type
+     * fits, and a typing that is an error is the call's. Without it nothing
+     * is read there, as at Atom. */
+    bool undefined_typed;
     /* A programmable classifier supplies positive membership answers;
      * absence and Undefined do not discharge a concrete argument contract. */
     bool require_positive_type;
-    /* Same ownership as infer. A shortened answer is an ordered prefix.
-     * It cannot establish failure or supply the complete diagnostics. */
-    uint32_t (*infer_prefix)(void *context, Atom *subject, Atom ***types,
-                             bool first_suffices, bool *shortened);
+    /* Optional, with the ownership of infer: the types that a search for the
+     * first applicable path tries first, in the order of infer, and `*more`
+     * where infer may have others.  Such an answer can accept a call; it
+     * refutes none and gives no errors. */
+    uint32_t (*infer_leading)(void *context, Atom *subject, Atom ***types,
+                              bool *more);
+    /* Optional: decides a call that the leading types leave open, without a
+     * list of all types.  A call that applies receives in `chosen` the type
+     * of each argument on the first applicable path; INCOMPLETE leaves it
+     * open. */
+    HeTypeApplicability (*choose)(void *context, Arena *arena, Atom *call,
+                                  Atom *signature, Atom *expected_result,
+                                  Atom **chosen);
+    /* Optional: set where a call that does not apply has more paths than
+     * HE_TYPE_SEARCH_LIMIT allows, and only the first were followed. */
+    bool *limited;
 } HeTypeApplicationServices;
-
-typedef enum {
-    HE_TYPE_APPLICABLE,
-    HE_TYPE_INAPPLICABLE,
-    HE_TYPE_APPLICATION_INCOMPLETE,
-} HeTypeApplicability;
 
 HeTypeApplicability he_type_call_applicable(
     Arena *arena, Atom *expression, Atom *signature, Atom *expected_result,

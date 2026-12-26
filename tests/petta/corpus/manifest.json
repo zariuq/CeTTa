@@ -1,6 +1,6 @@
 {
   "schema": "cetta-petta-corpus-v3",
-  "base": "stable-fixed@ef52c56b567cbfcf529b5313bfa4835b7b48a950",
+  "base": "stable-fixed@25efc330a92e7f52821cf2b11ac2853ef87bbac8",
   "entries": [
     {"name": "add_atom_fun_space.metta", "mode": "self-check", "timeout": 60},
     {"name": "and_or.metta", "mode": "self-check", "timeout": 60},
@@ -162,6 +162,7 @@
     {"name": "superpose_nested.metta", "mode": "self-check", "timeout": 60},
     {"name": "superpose_primes.metta", "mode": "self-check", "timeout": 60},
     {"name": "swrite_variable_identity.metta", "mode": "self-check", "timeout": 60},
+    {"name": "tabling_declarations.metta", "mode": "self-check", "timeout": 60},
     {"name": "tabling_fib.metta", "mode": "self-check", "timeout": 60},
     {"name": "test_add_primitive.metta", "mode": "self-check", "timeout": 60},
     {"name": "test_alpha_unique_atom.metta", "mode": "self-check", "timeout": 60},

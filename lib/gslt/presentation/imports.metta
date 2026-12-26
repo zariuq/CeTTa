@@ -316,7 +316,7 @@
    (let $tail (literal:retained $sites $rest)
      (if (literal:owns $origin $sites) (LCons $name $tail) $tail)))
 
-(= (gslt:flatten-value $reading (gvalue $items $exports $instances $binary (Notation $bare $sites)))
+(= (gslt:flatten-value $reading (gvalue $items $exports $instances $binary (Notation $bare $sites $_written $_order)))
    (let* (($terms (gslt:coerce-rules (gslt:lexical-rules (gslt:items-of-kind grammar $items))
                     (gslt:term-rules (gslt:items-of-kind term $items))))
           ($labels (gslt:binary-labels $items $binary))

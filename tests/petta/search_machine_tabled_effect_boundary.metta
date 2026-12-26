@@ -4,12 +4,12 @@
 (= (changing one) pure)
 !(collapse (changing one))
 
-; Adding an effectful equation changes the relation's revision.  The table
-; admission cache must be invalidated, and ordinary search must run each
-; effect exactly once rather than caching, replaying, or rejecting it.
+; Adding an equation to a table's own definition invalidates the first
+; answer. Replaying the new table leaves the recorded change alone.
 (= (record-change)
    (add-atom &effects changed))
 (= (changing one)
    (record-change))
+!(collapse (changing one))
 !(collapse (changing one))
 !(collapse (get-atoms &effects))

@@ -1,0 +1,17 @@
+-- Rules that declare only some of their names.
+Module PartlyDeclared {
+  Theory Words() {
+    Types { T; }
+    Terms { "A" . |- "a" : T; "B" . |- "b" : T; "Pair" . x:T, y:T |- "pair" x y : T; }
+  }
+  Theory RightHalf() { Words() Rewrites { "Go" . x:T |- "Pair"(x,"A"()) ~> "Pair"(x,y); } }
+  Theory LeftHalf() { Words() Rewrites { "Go" . x:T |- "Pair"(x,y) ~> x; } }
+  Theory BothHalf() { Words() Rewrites { "Go" . x:T |- "Pair"(x,y) ~> "Pair"(y,x); } }
+  Theory EquationBothHalf() { Words() Equations { "Turn" . x:T |- "Pair"(x,y) = "Pair"(y,x); } }
+  Theory PremiseHalf() {
+    Words()
+    Rewrites { "Go" . |- "A"() ~> "B"(); "Then" . x:T | x ~> y |- "Pair"(x,"A"()) ~> y; }
+  }
+  Theory UnusedHalf() { Words() Rewrites { "Go" . z:T |- "Pair"(x,"A"()) ~> x; } }
+  theory Words()
+}

@@ -8,6 +8,7 @@ Module FullLambda {
       "App" . function:Term, argument:Term |- function argument : Term;
       "Ok" .  |- "ok" : Term;
       "Err" .  |- "err" : Term;
+      priorities left App;
     }
     Equations {
     }

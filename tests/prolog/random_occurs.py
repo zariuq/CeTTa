@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Random clauses about values stored for good and the occurs check, on SWI-Prolog and on builds of the runtime.
 
-    python3 random_occurs.py BIN... [--seed N=1] [--tests N=60] [--seconds N=50] [--jobs N=6] [--audit] [--keep]
+    python3 random_occurs.py BIN... [--seed N=1] [--tests N=60] [--seconds N=50] [--jobs N=1] [--audit] [--keep]
 
 All terms of a clause are made first. What follows makes no new variables of its own, so the newest ones are often
 those of a value that was stored for good.
 """
 import argparse, os, random, re, subprocess, sys, tempfile, time
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 ap = argparse.ArgumentParser(); ap.add_argument("bins", nargs="+"); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--tests", type=int, default=60)
-ap.add_argument("--seconds", type=float, default=50); ap.add_argument("--jobs", type=int, default=6); ap.add_argument("--audit", action="store_true"); ap.add_argument("--keep", action="store_true")
+ap.add_argument("--seconds", type=float, default=50); ap.add_argument("--audit", action="store_true"); ap.add_argument("--keep", action="store_true")
 
 HEAD = """:- initialization(main).
 w(X) :- write(X).
@@ -72,11 +72,18 @@ def lines(text):
     return d
 
 if __name__ == "__main__":
-    a = ap.parse_args(); end = time.time() + a.seconds
-    work = tempfile.mkdtemp(prefix="prolog-occurs-")
-    def one(k):
-        if time.time() > end: return None
-        seed = a.seed + k; path = os.path.join(work, f"o{seed}.pl")
+    from case_workers import add_jobs, ordered_cases
+    add_jobs(ap)
+    a = ap.parse_args()
+    def seeds():
+        end = time.monotonic() + a.seconds
+        seed = a.seed
+        while time.monotonic() < end:
+            yield seed
+            seed += 1
+
+    def one(seed):
+        path = os.path.join(work, f"o{seed}.pl")
         with open(path, "w") as f: f.write(program(seed, a.tests))
         swi = lines(subprocess.run(["timeout", "-k", "2", "20", "swipl", "--stack-limit=200m", "-q", path], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace").stdout)
         env = {**os.environ, **({"CETTA_BINDINGS_DERIVED_AUDIT": "1"} if a.audit else {})}; answers = []
@@ -86,10 +93,10 @@ if __name__ == "__main__":
         if not a.keep: os.remove(path)
         return seed, swi, answers
     total = {b: [0, 0, 0] for b in a.bins}; shown = {b: 0 for b in a.bins}
-    with ThreadPoolExecutor(a.jobs) as pool:
-        for r in pool.map(one, range(100000)):
-            if r is None: break
-            seed, swi, answers = r
+    directory = (nullcontext(tempfile.mkdtemp(prefix="prolog-occurs-")) if a.keep else
+                 tempfile.TemporaryDirectory(prefix="prolog-occurs-"))
+    with directory as work:
+        for seed, swi, answers in ordered_cases(one, seeds(), a.jobs):
             for b, (code, ours, err) in zip(a.bins, answers):
                 t = total[b]
                 if code:

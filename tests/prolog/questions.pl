@@ -127,6 +127,20 @@ law(current_predicate(here/a), x, raises(type_error(predicate_indicator, here/a)
 law(current_predicate(here/(-1)), x, raises(domain_error(not_less_than_zero, -1))).
 law((current_predicate(changing, H), \+ H = other:_), H, [changing(_)]).
 law(abolish(here/100000), x, raises(representation_error(max_procedure_arity))).
+% Constructing a term, calling it and extending it have distinct bounds.
+wide(T) :- current_prolog_flag(max_procedure_arity, Max), N is Max+1, functor(T,broad,N).
+law((wide(T), callable(T), functor(T,broad,N), current_prolog_flag(max_procedure_arity,M),
+     N =:= M+1), ok, [ok]).
+law((wide(T), call(T)), x, raises(representation_error(max_procedure_arity))).
+law((wide(T), call(user:T,1)), x, raises(representation_error(max_procedure_arity))).
+law((current_prolog_flag(max_procedure_arity,M), N is M-2, functor(T,broad,N),
+     call(T,a,b,c)), x, raises(representation_error(max_procedure_arity))).
+law((wide(T), assertz(T)), x, raises(representation_error(max_procedure_arity))).
+law((wide(T), assertz((broad_body :- fail,T))), x, raises(representation_error(max_procedure_arity))).
+law((wide(T), retractall(T)), x, raises(representation_error(max_procedure_arity))).
+law((wide(T), clause(T,_)), x, raises(representation_error(max_procedure_arity))).
+law((current_prolog_flag(max_procedure_arity,M), functor(T,broad,M),
+     setup_call_cleanup(assertz(T,Ref), once(call(T)), erase(Ref))), ok, [ok]).
 law(abolish(here/3000000000), x, raises(representation_error(int(3000000000)))).
 law(abolish(here/(-1)), x, raises(domain_error(not_less_than_zero, -1))).
 law(abolish(atom_length/2), x, raises(permission_error(modify, static_procedure, atom_length/2))).

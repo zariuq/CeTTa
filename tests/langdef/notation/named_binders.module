@@ -1,0 +1,27 @@
+-- A premise that names a binder of the pattern: in the text of the rule this binder has the same name.
+Module NamedBinders {
+  Theory Named() {
+    Types { Term; Name; }
+    Terms {
+      Ok . |- "ok" : Term;
+      Taken . |- "taken" : Name;
+      Var . n:Name |- "var" "(" n ")" : Term;
+      Pair . l:Term, r:Term |- "pair" "(" l "," r ")" : Term;
+      Lam . ^x.t:[Name -> Term] |- "lam" x "." t : Term;
+      Let . t:Term, ^x.u:[Name -> Term] |- "let" x "=" t "in" u : Term;
+    }
+    Rewrites {
+      One . p:Term | p ~> "Var"(w) |- "Lam"(^w.p) ~> "Ok"();
+      Two . p:Term | p ~> "Pair"("Var"(v),"Var"(w)) |- "Lam"(^v."Lam"(^w.p)) ~> "Ok"();
+      Back . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Lam"(^w.q);
+      Apart . p:Term, q:Term | w # q |- "Pair"("Lam"(^w.p),"Lam"(^w.q)) ~> "Ok"();
+      Beside . p:Term, q:Term | p ~> "Var"(w) |- "Let"("Lam"(^z.q),^w.p) ~> "Lam"(^z.q);
+      Below . p:Term | p ~> "Lam"(^z."Pair"("Var"(z),"Var"(w))) |- "Lam"(^w.p) ~> "Ok"();
+      -- The premise has a binder w of its own, and means that one.
+      Inside . p:Term | p ~> "Lam"(^w."Var"(w)) |- "Lam"(^w.p) ~> "Ok"();
+      -- This name is a word of the notation, so it stands between guillemets there.
+      Worded . p:Term | p ~> "Var"(taken) |- "Lam"(^taken.p) ~> "Ok"();
+    }
+  }
+  theory Named()
+}

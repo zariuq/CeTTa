@@ -51,14 +51,14 @@
 !(test (axioms:of "Rests.directly") (NotDeclared "Rests.directly"))
 !(test (axioms:of "P.7") (Rests "P.7" ("P")))
 
-; If P is marked unsafe, nothing of it is checked. Then it stands beside the axioms too.
+; If P is marked unsafe, nothing of it is checked. Then it stands beside the axioms too, and a theorem
+; that cites it is refused.
 (= (unsafe $line) (str:join "\"isUnsafe\":true" (str:split "\"isUnsafe\":false" $line)))
 !(test (let* (($lines (fs:read-lines "../statements/files/identity.ndjson"))
               ($changed (collapse (let $line (superpose $lines) (unsafe $line)))))
          (statement:read $changed (Axioms Nobody)))
-  (Stated 3))
+  (Refused 2 24 (Undeclared 5)))
 !(test (rests "P") ("P"))
-!(test (rests "P.7") ("P"))
 
 ; Two names that could be taken for one another, and the name without parts.
 !(test (reads-another "names") (Stated 10))
@@ -79,14 +79,9 @@
 !(test (rests "String") ())
 !(test (rests "text") ("UInt8.ofNat"))
 
-; Two theorems that prove each other. They rest on the one that is cited before it is declared.
-!(test (reads-another "each-other") (Stated 3))
-!(test (rests "first") ("P" "second"))
-!(test (rests "second") ("P" "second"))
-; Without its last line the file does not declare what the first of them cites.
-!(test (let* (($lines (fs:read-lines "../statements/files/each-other.ndjson"))
-              ((cons $_last $more) (reverse $lines)) ($before (reverse $more)))
-         (statement:read $before (Axioms Nobody)))
-  (Stated 2))
-!(test (rests "first") ("P" "second"))
+; Two theorems that prove each other. The first of them cites what is not declared yet, so the file
+; declares neither.
+!(test (reads-another "each-other") (Refused 1 10 (Undeclared 3)))
+!(test (axioms:of "P") (Rests "P" ("P")))
+!(test (axioms:of "first") (NotDeclared "first"))
 !(test (axioms:of "second") (NotDeclared "second"))

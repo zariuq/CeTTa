@@ -1,0 +1,26 @@
+-- Rules whose sides are bare names, in a language with two sorts. One name
+-- has one sort in a reading, and every choice of sorts is a reading.
+Module BareSides {
+  Theory Words() {
+    Types { T; S; }
+    Terms { "A" . |- "a" : T; "Tag" . x:T |- "tag" x : T; "C" . |- "c" : S; }
+  }
+  Theory LawSame() { Words() Equations { "Go" . |- x = x; } }
+  Theory LawTwo() { Words() Equations { "Go" . |- x = y; } }
+  Theory LawSameAsk() { Words() Judgments { ok(T); } Equations { "Go" . c:T | ok(c) |- x = x; } }
+  Theory LawTwoAsk() { Words() Judgments { ok(T); } Equations { "Go" . | ok(x) |- x = y; } }
+  Theory LawStep() { Words() Equations { "Go" . | x ~> z |- x = x; } }
+  Theory StepSame() { Words() Rewrites { "Go" . |- x ~> x; } }
+  Theory StepTwo() { Words() Rewrites { "Go" . |- x ~> y; } }
+  Theory StepLeft() { Words() Rewrites { "Go" . x:T |- x ~> y; } }
+  Theory StepRight() { Words() Rewrites { "Go" . y:T |- x ~> y; } }
+  Theory StepSameAsk() { Words() Judgments { ok(T); } Rewrites { "Go" . c:T | ok(c) |- x ~> x; } }
+  Theory StepTwoAsk() { Words() Judgments { ok(T); } Rewrites { "Go" . c:T | ok(c) |- x ~> y; } }
+  Theory StepAskOne() { Words() Judgments { ok(T); } Rewrites { "Go" . | ok(y) |- x ~> y; } }
+  Theory StepPremise() { Words() Rewrites { "Go" . | x ~> z |- x ~> y; } }
+  Theory StepBoth() { Words() Rewrites { "Go" . | x ~> z, z ~> y |- x ~> y; } }
+  Theory StepOther() { Words() Rewrites { "Go" . | u ~> v |- x ~> y; } }
+  Theory StepExcluded() { Words() Rewrites { "Go" . | n # x |- x ~> x; } }
+  Theory StepExcludedTwo() { Words() Rewrites { "Go" . | x # y |- x ~> y; } }
+  theory Words()
+}

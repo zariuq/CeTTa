@@ -982,22 +982,41 @@ static bool tf_pretest_refuses(const TfPretest *pretest,
  * are the pattern, the same atom or the same but for the names of its
  * variables.  PRETEST, when given: the atoms it certainly refuses are passed
  * over unmatched (tf_pretest_refuses). */
+typedef struct {
+    CettaIndex first;
+    CettaCount count;
+} TfWindow;
+
 static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
                               bool exact, const TfPretest *pretest,
-                              TfVisit visit, void *data) {
+                              const TfWindow *window, TfVisit visit, void *data) {
     if (!space)
         return TF_CONTINUE; /* an empty location */
     Atom *resolved = atom_has_vars(pattern) ? tf_apply(f, pattern) : pattern;
     /* A contextual atom can refine its stored skeleton when opened, so its
      * scan reads every atom. */
-    Atom *selected = f->host->logic && f->host->logic->open_atom
-        ? atom_var_with_id(f->scratch, "stored", fresh_var_id())
-        : resolved;
+    Atom *selected = resolved;
+    const CettaTransformLogic *logic = f->host->logic;
+    if (!window && logic && logic->open_atom) {
+        int licensed = logic->indexable && resolved ?
+            logic->indexable(f->host->context, space, tf_bindings(f), pattern, resolved) : 0;
+        if (licensed < 0) return TF_INTERRUPTED;
+        if (!licensed) selected = atom_var_with_id(f->scratch, "stored", fresh_var_id());
+    }
     SpaceMatchScan scan;
-    if (!selected ||
-        space_match_scan_open(&scan, space, f->scratch, selected,
-                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
-            SPACE_MATCH_CURSOR_READY)
+    if (window) {
+        CettaCount length = space_length64(space);
+        if (window->first > length || window->count > length - window->first ||
+            window->count > SIZE_MAX / sizeof(CettaIndex)) return TF_ERROR;
+        if (!window->count) return TF_CONTINUE;
+        CettaIndex *at = cetta_malloc(window->count * sizeof *at);
+        if (!at) return TF_ERROR;
+        for (CettaIndex i = 0; i < window->count; ++i) at[i] = window->first + i;
+        if (space_match_scan_open_positions(&scan, space, at, window->count) != SPACE_MATCH_CURSOR_READY)
+            return TF_ERROR;
+    } else if (!selected ||
+               space_match_scan_open(&scan, space, f->scratch, selected,
+                                     SPACE_MATCH_SCAN_INDEX_ORDER, NULL) != SPACE_MATCH_CURSOR_READY)
         return f->effects ? TF_ERROR : TF_FAIL;
     TfStatus status = TF_CONTINUE;
     /* Fixed when the scan opens: whether its positions are its own. */
@@ -1385,7 +1404,7 @@ static TfStatus tf_joint_next(TfFire *f, void *data) {
     }
     TfJoint deeper = *j;
     deeper.k++;
-    return tf_each_match(f, j->space, j->parts[j->k], false, NULL,
+    return tf_each_match(f, j->space, j->parts[j->k], false, NULL, NULL,
                          tf_joint_next, &deeper);
 }
 
@@ -1409,7 +1428,7 @@ static TfStatus tf_each_joint(TfFire *f, Space *space, Atom *pattern,
 static TfStatus tf_each_query(TfFire *f, const TfConjunct *c, TfVisit visit,
                               void *data) {
     return c->joint ? tf_each_joint(f, c->space, c->pattern, visit, data)
-                    : tf_each_match(f, c->space, c->pattern, c->exact, NULL,
+                    : tf_each_match(f, c->space, c->pattern, c->exact, NULL, NULL,
                                     visit, data);
 }
 
@@ -1832,6 +1851,11 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
             .space = step->conjunct->space, .atom = matched, .path = path}))
         return f->effects ? TF_ERROR : TF_FAIL;
     TfStatus status = tf_walk(f, step->at + 1u);
+    if (status == TF_STOP && f->host->logic && f->host->logic->route) {
+        CettaTransformRoute *route = f->host->logic->route;
+        if (!slot || (route->replay && slot != route->slots[step->at])) status = TF_ERROR;
+        else if (!route->replay) route->slots[step->at] = slot;
+    }
     f->entries.len--;
     f->witness_len = witness_origin;
     return status;
@@ -1891,6 +1915,18 @@ static TfStatus tf_found_status(TfStatus status) {
 /* A condition's instances, LIMIT at most when LIMIT is set: by the native
  * query engine, or by the occurrence cursors where it declines. */
 static TfStatus tf_condition(TfFire *f, const TfConjunct *c, TfFound *found) {
+    /* A new witness to a single-row negative must be a new row.
+     * Joint witnesses may mix old and new: keep their full search. */
+    const CettaTransformRoute *route = f->host->logic ? f->host->logic->route : NULL;
+    if (route && route->replay && route->old_prefix && c->kind == TF_ABSENT &&
+        !c->joint && c->space) {
+        CettaCount length = space_length64(c->space);
+        if (route->old_prefix > length) return TF_ERROR;
+        TfWindow delta = {route->old_prefix, length - route->old_prefix};
+        if (delta.count <= route->old_prefix)
+            return tf_found_status(tf_each_match(f, c->space, c->pattern, c->exact, NULL,
+                                                 &delta, tf_collect, found));
+    }
     bool handled = false;
     TfStatus status = tf_native_condition(f, c, found, &handled);
     if (handled)
@@ -2868,9 +2904,13 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         if (handled)
             return status;
         TfPretest pretest;
+        const CettaTransformRoute *route = f->host->logic ? f->host->logic->route : NULL;
+        TfWindow pin;
+        if (route && route->replay) pin = (TfWindow){route->slots[at] - 1, 1};
         return tf_each_match(f, c->space, c->pattern, c->exact,
                              tf_pretest_build(f, at, &pretest) ? &pretest
                                                                : NULL,
+                             route && route->replay ? &pin : NULL,
                              tf_after_match, &step);
     }
     case TF_ABSENT: {
@@ -3495,7 +3535,7 @@ static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
                       size_t *out) {
     *out = 0u;
     if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE && !tf_exact_occurrences(f))
-        return tf_each_match(f, entry->space, entry->atom, false, NULL,
+        return tf_each_match(f, entry->space, entry->atom, false, NULL, NULL,
                              tf_count_one, out) == TF_CONTINUE;
     return tf_each_copy(f, entry->space, entry->atom, limit, out) ==
            TF_CONTINUE;
@@ -4568,9 +4608,9 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
     CettaTransformEquation small_equations[8];
     CettaTransformCheck small_checks[8];
     bool allocated = capacity > 8u;
-    CettaTransformPort *ports = allocated ? calloc(capacity, sizeof(*ports)) : small_ports;
-    CettaTransformEquation *equations = allocated ? calloc(capacity, sizeof(*equations)) : small_equations;
-    CettaTransformCheck *checks = allocated ? calloc(capacity, sizeof(*checks)) : small_checks;
+    CettaTransformPort *ports = allocated ? cetta_malloc(capacity * sizeof(*ports)) : small_ports;
+    CettaTransformEquation *equations = allocated ? cetta_malloc(capacity * sizeof(*equations)) : small_equations;
+    CettaTransformCheck *checks = allocated ? cetta_malloc(capacity * sizeof(*checks)) : small_checks;
     if (!ports || !equations || !checks) {
         if (allocated) { free(ports); free(equations); free(checks); }
         *status = f->effects ? TF_ERROR : TF_FAIL;
@@ -4974,6 +5014,23 @@ static CettaTransformOutcome tf_fire_execute(
     bool planned = selected
         ? tf_plan_select(&planner, &f.plan, prepared, selected, &scratch)
         : tf_plan_use(&planner, &f.plan, sources, prepared);
+    if (planned && host->logic && host->logic->route) {
+        CettaTransformRoute *route = host->logic->route;
+        if (!route->replay) {
+            route->len = f.plan.len;
+            route->slots = route->len && route->len <= SIZE_MAX / sizeof *route->slots
+                ? arena_alloc(a, route->len * sizeof *route->slots) : NULL;
+        }
+        planned = host->logic->take_selected && !f.plan.has_bound && !target &&
+            route->len == f.plan.len && (!route->len || route->slots);
+        for (size_t i = 0; planned && i < route->len; ++i) {
+            TfKind kind = f.plan.items[i].kind;
+            bool positive = kind == TF_READ || kind == TF_TAKE;
+            planned = (positive || kind == TF_ABSENT) &&
+                (!route->replay || positive == (route->slots[i] != 0));
+            if (!route->replay) route->slots[i] = 0;
+        }
+    }
     if (!planned || !bindings_builder_init(&f.builder, host->environment)) {
         if (transform_trace()) {
             fprintf(stderr, "[transform] declined ");
@@ -5835,9 +5892,10 @@ struct CettaTransformRun {
 CettaTransformRun *cetta_transform_run_open(
     Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
     const CettaTransformHost *host, CettaTransformDemand demand) {
-    CettaTransformRun *run = calloc(1u, sizeof(*run));
+    CettaTransformRun *run = cetta_malloc(sizeof(*run));
     if (!run)
         return NULL;
+    *run = (CettaTransformRun){0};
     arena_init_detached(&run->proposals);
     arena_init_detached(&run->attempt);
     run->empty_attempt = arena_mark(&run->attempt);

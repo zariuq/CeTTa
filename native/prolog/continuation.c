@@ -65,7 +65,7 @@ static size_t control_bytes(const PlControl *q, size_t labels, const Arena *heap
     size_t bytes = labels * sizeof(uint64_t) + q->capacity * sizeof(Choice) +
         q->trail_cap * sizeof(Term *) + q->vars.cap * sizeof(Variable) +
         q->delays.capacity * (sizeof(Atom *) + sizeof(PlWait)) +
-        pl_scan_bytes(q->scan) + pl_collected_bytes(q->collecting) +
+        pl_scan_bytes(q->scan) + pl_collected_bytes(q->collecting) + pl_undo_bytes(q) +
         arena_accounted_live_bytes(heap) + arena_accounted_live_bytes(saved);
     if (globals)
         bytes += globals->room * sizeof(PlAssignment) + pl_scan_bytes(globals->scan) +
@@ -387,8 +387,15 @@ bool pl_work_step(Pl *p, Goal *g, int64_t *budget) {
         quantum = (size_t)*budget + 1;
     arena_reset(&w->message, (ArenaMark){0});
     exchange(p, job);
+    /* Only the selected producer can spend the caller's credit. A
+     * suspended producer never owns a copy of the remaining balance. */
+    if (job->run.deadline || (g->handler && g->handler->limit))
+        p->run.lender = &job->run;
     uint64_t before = p->run.steps;
     PlStatus status = cetta_prolog_next(p, (int64_t)quantum);
+    p->run.lender = NULL;
+    bool refused = p->run.refused_credit;
+    p->run.refused_credit = false;
     uint64_t spent = p->run.steps - before;
     Atom *image = status == PL_ANSWER ? cetta_prolog_answer_atom(p, &w->message)
                   : status == PL_EXCEPTION ? cetta_prolog_exception_atom(p, &w->message) : NULL;
@@ -402,6 +409,10 @@ bool pl_work_step(Pl *p, Goal *g, int64_t *budget) {
     }
     w->remaining -= spent ? spent : 1;
     p->run.todo = g;
+    if (refused) {
+        p->error = atom(p, "inference_limit_exceeded");
+        return false;
+    }
     if (status == PL_HALT)
         return true;
     if (status == PL_DONE) {

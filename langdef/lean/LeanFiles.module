@@ -13,12 +13,10 @@ import "LeanAxioms.module" as lean
 -- Says T (Defined (Const (Member h First))) for the type T that it gives for the lists, and
 -- the same for the constructors and for the recursor.
 --
--- The literals of a file are those of Lean's library.  A number belongs to the type Nat, whose
--- constructors are Nat.zero and Nat.succ in this order.  An array of bytes is b (Array.mk UInt8 l)
--- and a text is c (b (Array.mk UInt8 l)) q.  Here l is the list of the bytes, each of them
--- UInt8.ofNat at its number, b is the only constructor of ByteArray, c is the only one of
--- String, and q is the proof that c asks for.  A file publishes this as a scheme Texts before
--- its first array of bytes, and as another one before its first text.
+-- The declarations for literals come from the file's own library.
+-- Earlier strings compute through a list of characters. With explicit
+-- features a string exposes a byte literal and a byte literal its data
+-- array. Reconstructing the whole value also requires structure eta.
 Module LeanFiles {
   Theory Files() {
     lean.Axioms()

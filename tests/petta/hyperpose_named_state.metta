@@ -16,3 +16,20 @@
 !(test (collapse (match &worker-space (atom $x) $x)) (7))
 !(test (collapse (hyperpose ((car-atom (catch (get-state missing-worker)))))) (Error))
 !(test (get-state parent-value) 10)
+; What a worker sets ends with its hyperpose. In many rounds a branch reads what
+; a branch of the same round set on its worker, or finds no state: never a
+; value of an earlier round, and never the caller's.
+!(change-state! round-value (is caller))
+(= (round-read $n)
+   (case (catch (get-state round-value)) (((is $m) $m) ((Error $what $where) $n))))
+(= (one-round $n)
+   (collapse (hyperpose ((round-read $n)
+                         (let $done (change-state! round-value (is $n)) $n)
+                         (round-read $n)
+                         (round-read $n)))))
+(= (all-rounds $n)
+   (if (== $n 0)
+       right
+       (if (== (one-round $n) ($n $n $n $n)) (all-rounds (- $n 1)) (wrong $n))))
+!(test (all-rounds 400) right)
+!(test (get-state round-value) (is caller))

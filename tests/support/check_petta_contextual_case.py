@@ -494,7 +494,7 @@ def main():
             recur="(let $_ (println! entered) (walk $rest $f $argument $payload))") + """
 !(let $h (work-new (walk (Link (Link (Link (Link Nil)))) accept-pair (Pair $same $same) (Box $same)))
       (add-atom &self (held $h)))
-!(match &self (held $h) (let $_ (work-budget $h 24) (work-take $h 1)))
+!(match &self (held $h) (let $_ (work-budget $h 14) (work-take $h 1)))
 !(println! cut)
 !(match &self (held $h) (let $_ (work-budget $h 100000) (work-take $h 1)))
 !(match &self (held $h) (work-take $h 1))

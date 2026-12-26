@@ -14,6 +14,7 @@ struct PlScope {
     size_t start;
     struct PlOutput *output;
     Atom *call;
+    double alarm, earlier;
 };
 static pthread_mutex_t registry = PTHREAD_MUTEX_INITIALIZER;
 static struct PlScope *locks;
@@ -25,6 +26,51 @@ static Name scope_name(Pl *p, const Goal *marker) {
 static Atom *subject(Pl *p, const Goal *marker) {
     return pl_value(p, marker->cleanup.scope->call->expr.elems[1]);
 }
+/* The usual first-answer scope owns the alarm. This makes its lifetime
+ * follow the continuation, even on a different worker after a pause. */
+bool pl_time_limit(Pl *p, const PlCall *call) {
+    double seconds;
+    if (!pl_float_argument(p, call->args[1], "number", &seconds))
+        return false;
+    if (!(seconds > 0))
+        return pl_atom_domain(p, "positive_time", call->args[1]);
+    Atom *ball = pl_own_image(p, pl_ordered_image(p, call->args[2]));
+    Goal *g = call->goal;
+    Goal *start = pl_goal(p, SCOPE_BEGIN, g->next, g->handler, g->cut);
+    start->cleanup.call = pl_term(p, "$with_time_limit", call->args[0],
+                                  pl_float_atom(p, seconds), ball);
+    p->run.asked = start;
+    return true;
+}
+static void arm_alarm(Pl *p, struct PlScope *s) {
+    s->earlier = p->run.deadline;
+    if (s->alarm > 0 && (!s->earlier || s->alarm < s->earlier))
+        p->run.deadline = s->alarm;
+}
+/* A timeout can be caught inside the timed goal. Remove that one
+ * alarm and update just the scopes that inherited its deadline. */
+Atom *pl_expired_alarm(Pl *p) {
+    struct PlScope *inner = NULL;
+    for (Goal *m = p->run.cleanup; m; m = m->cleanup.outer) {
+        if (m->op != SCOPE_FAIL || !m->cleanup.scope->alarm)
+            continue;
+        struct PlScope *s = m->cleanup.scope;
+        if (s->alarm == p->run.deadline) {
+            p->run.deadline = s->earlier;
+            s->alarm = -1;
+            while (inner) {
+                struct PlScope *nested = inner;
+                inner = nested->next;
+                nested->next = NULL;
+                arm_alarm(p, nested);
+            }
+            return subject(p, m);
+        }
+        s->next = inner;
+        inner = s;
+    }
+    abort();
+}
 bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
     struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
     s->call = call;
@@ -32,6 +78,13 @@ bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
     Name name = scope_name(p, marker);
     if (!strcmp(name, "with_output_to"))
         return pl_begin_output(p, subject(p, marker), marker, &s->output);
+    if (!strcmp(name, "$with_time_limit")) {
+        s->call = pl_term(p, name, pl_part(p, call, 2));
+        pl_choice(p, marker);
+        s->alarm = pl_seconds() + pl_part(p, call, 1)->ground.fval;
+        arm_alarm(p, s);
+        return true;
+    }
     pl_choice(p, marker);
     if (*name != 'w') {
         s->start = p->journal.count;
@@ -63,6 +116,10 @@ bool pl_deliver_output(Pl *p, Goal *marker) {
 }
 void pl_leave_scope(Pl *p, Goal *marker, bool success) {
     struct PlScope *s = marker->cleanup.scope;
+    if (s->alarm) {
+        p->run.deadline = s->earlier;
+        return;
+    }
     if (s->output) {
         pl_end_output(p, s->output);
         return;
@@ -109,7 +166,7 @@ PlProtected pl_protected_by(const Goal *marker, Atom **call) {
         return PL_CLEANUP;
     const struct PlScope *s = marker->cleanup.scope;
     *call = s->call;
-    return s->output ? PL_OUTPUT : s->lock ? PL_MUTEX : PL_TRANSACTION;
+    return s->alarm ? PL_TIMER : s->output ? PL_OUTPUT : s->lock ? PL_MUTEX : PL_TRANSACTION;
 }
 
 /* A flag belongs to an integer, or to the name and the arity of its key. */

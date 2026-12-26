@@ -5,6 +5,32 @@
 :- table(odd/1).
 :- table(reach/2).
 
+% One root reads K independent tables. Each of those reads one source.
+% Updating one source must leave the other answers available.
+:- table (fan/2, item/1) as incremental.
+fan(K, I) :- between(1, K, I), item(I).
+item(I) :- source_name(I, P), call(P, I).
+source_name(I, P) :- atom_concat(source_, I, P).
+sources(N) :-
+    K is N // 10,
+    forall(between(1, K, I), (source_name(I, P), dynamic([P/1], [incremental(true)]),
+                              Fact =.. [P,I], assertz(Fact))),
+    findall(I, fan(K, I), L), length(L, K),
+    source_name(K, Last), Gone =.. [Last,K], retract(Gone),
+    findall(I, fan(K, I), Rest), length(Rest, J), J =:= K-1.
+
+% Many keys can share one source. Inserting a disjoint range need not
+% revisit every existing read once per insertion.
+:- dynamic([cell/2], [incremental(true)]).
+:- table lookup/2 as incremental.
+lookup(K,V) :- cell(K,V).
+keyed_reads(N) :-
+    forall(between(1,N,I), assertz(cell(I,I))),
+    forall(between(1,N,I), lookup(I,I)),
+    forall(between(1,N,I), (K is I+N, assertz(cell(K,K)))),
+    forall(between(1,N,I), lookup(I,I)),
+    retract(cell(N,N)), \+ lookup(N,N).
+
 pick(1). pick(2). pick(3).
 use(X) :- nonvar(X).
 churn(0, _) :- !.
@@ -85,6 +111,25 @@ attribute_replaced(N) :- put_attr(X, a, 0), replace(N, X), get_attr(X, a, V), V 
 replace(0, _) :- !.
 replace(N, X) :- put_attr(X, a, N), M is N - 1, replace(M, X).
 attribute_replaced_below(N) :- put_attr(X, a, 0), pick(P), replace(N, X), P == 3, !.
+
+% An action registered and consumed in a loop leaves no growing history.
+% Keeping the actions until an outer retry retains one copy per entry.
+undo_step :- nb_getval(remaining, K), M is K-1, nb_setval(remaining, M).
+undo_each(N) :-
+    nb_setval(remaining,N), ( between(1,N,_), undo(undo_step), fail ; true ),
+    nb_getval(remaining,0).
+undo_batch(N) :-
+    nb_setval(remaining,N), ( add_actions(N), garbage_collect, fail ; true ),
+    nb_getval(remaining,0).
+add_actions(0) :- !.
+add_actions(N) :- undo(undo_step), M is N-1, add_actions(M).
+
+% A redo re-enters all the suspended limits. The number of charged
+% predicate calls and of open returns both grow with the nesting.
+allowances(N) :- findall(X, nested_allowance(N,X), [a,b]).
+nested_allowance(0,X) :- !, (X=a;X=b).
+nested_allowance(N,X) :-
+    M is N-1, call_with_inference_limit(nested_allowance(M,X), infinite, _).
 
 % --- data in proportion to N --------------------------------------------------------
 

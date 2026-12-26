@@ -1,0 +1,43 @@
+9
+(got 3)
+(1 9)
+3
+(own 1 2)
+2
+(2 (own (4 2 3) 7))
+(is 3 3)
+(written a b)
+(none 5)
+(2 (own 4 2))
+(mine 1 2)
+(got (mine 1 2))
+(include small (1 2 3 4))
+(got (include a b c))
+(got Number)
+true
+(got Number)
+(got mine)
+(got String)
+(seen Number)
+(seen mine)
+(Number mine)
+true
+(got Number)
+(got Number)
+(got late)
+(got Number)
+(got late)
+(9 6 5 4 3 2 1 1)
+((2 1) (3 2 1))
+(3 2 1)
+((2 1) (4 3))
+(2 1)
+((2 1) (6 5))
+(sorted-by 1 down ((b 2) (a 1)))
+(got (hash-of 1))
+(hash-of (a b) to 2 under 100)
+(copy-of (a b) with (c))
+(copies 1 2 3)
+Error
+(1 2)
+true

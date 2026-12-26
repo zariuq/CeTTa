@@ -26,6 +26,10 @@ static Atom *goal_named(Arena *arena, const char *name) {
     return atom_symbol(arena, name);
 }
 
+static bool except_goal(void *context, const CettaDelayGoal *goal) {
+    return !atom_is_symbol(goal->goal, (const char *)context);
+}
+
 static bool count_live(void *context, const CettaDelayGoal *goal) {
     (void)goal;
     (*(uint32_t *)context)++;
@@ -377,6 +381,21 @@ int main(void) {
     /* An unwatched binding changes nothing (table_bind_unwatched). */
     CHECK(cetta_delay_bound(service, 4u, z), "bind z");
     CHECK(!cetta_delay_has_woken(service), "binding z wakes nothing");
+
+    /* A refinement can matter to only some of the observers of x. */
+    CHECK(cetta_delay_notify(service, 5u, x, except_goal, "both") &&
+              cetta_delay_notify(service, 5u, x, except_goal, "both"),
+          "notify observers of the refinement");
+    const char *first = take_name(service, 6u);
+    const char *second = take_name(service, 6u);
+    CHECK(first && second && !strcmp(first, "first") && !strcmp(second, "second") &&
+              !cetta_delay_has_woken(service),
+          "each selected occurrence wakes once in order");
+    CHECK(cetta_delay_bound(service, 7u, y), "bind the other variable");
+    const char *last = take_name(service, 8u);
+    CHECK(last && !strcmp(last, "both") && !cetta_delay_has_woken(service),
+          "an untouched observer still sees the binding");
+    cetta_delay_rollback(service, 5u);
 
     /* Binding x wakes its three goals in suspension order
      * (table_bind_wakes); `both` leaves y's index too. */

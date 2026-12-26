@@ -245,12 +245,6 @@ typedef struct CettaLibraryContext {
     /* Further `top:` names under which loaded HE modules were imported. */
     char **he_module_aliases;
     uint32_t he_module_alias_len, he_module_alias_cap;
-    /* One entry per open import transaction, innermost last. */
-    struct {
-        Space *work_space;
-        Space *logical_space;
-    } *import_space_aliases;
-    uint32_t import_space_alias_len, import_space_alias_cap;
     char *const *cmdline_args; /* the end of argv, which outlives the context */
     uint32_t cmdline_arg_len;
     /* Initializers retain their module record across nested loads. Grow
@@ -306,6 +300,9 @@ typedef struct CettaLibraryContext {
     CettaPettaRelationKey *petta_tabled_relations;
     uint32_t petta_tabled_relation_len;
     uint32_t petta_tabled_relation_cap;
+    /* The provider's declarations have an independent lifetime. */
+    CettaPettaRelationKey *petta_prolog_tables;
+    uint32_t petta_prolog_table_len;
     /* Tabled relations whose answers are joined (tabled-lattice): the join
      * of each, min or max. */
     CettaPettaRelationKey *petta_lattice_relations;
@@ -417,6 +414,19 @@ bool cetta_library_import(CettaLibraryContext *ctx, const char *name,
                           Space *space, Arena *eval_arena,
                           Arena *persistent_arena, Registry *registry,
                           int fuel, Atom **error_out);
+/* An import that runs: until it publishes them, the contents of LOGICAL_SPACE
+ * stand in WORK_SPACE.  This holds for the thread that runs the import and for
+ * the branches the import starts.  To any other thread the logical space is
+ * what it was, and what is written there the import takes with it when it
+ * publishes.  The record lives in the import's frame. */
+typedef struct CettaImportAlias {
+    const CettaLibraryContext *context;
+    Space *work_space;
+    Space *logical_space;
+    const struct CettaImportAlias *outer;
+} CettaImportAlias;
+/* The imports this thread is in, innermost first. */
+extern _Thread_local const CettaImportAlias *g_cetta_import_aliases;
 /* Captured space values retain their published identity. During an import,
  * resource operations use the active transactional contents of that identity. */
 Space *cetta_library_import_execution_space(const CettaLibraryContext *ctx,
@@ -719,6 +729,9 @@ uint64_t cetta_library_petta_translator_rule_revision(
  * them with the current symbol table. */
 uint64_t cetta_library_petta_admission_revision(CettaLibraryContext *ctx);
 bool cetta_library_transform_program_current(CettaLibraryContext *ctx, Space *space);
+/* Replace the provider's table declarations. Takes ownership of keys. */
+void cetta_library_petta_prolog_tables(
+    CettaLibraryContext *ctx, CettaPettaRelationKey *keys, uint32_t count);
 bool cetta_library_petta_tabled_relation_contains(
     CettaLibraryContext *ctx, SymbolId head, CettaExprLen arity);
 /* The join of a tabled-lattice relation, or SYMBOL_ID_NONE. */

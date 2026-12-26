@@ -1,0 +1,59 @@
+(written (rho:nil))
+(io-channel (rho:nil))
+(by-equation (rho:nil))
+(alone ())
+(in-a-body (rho:nil))
+(bound-first (rho:nil))
+process
+(made-once (rho:nil))
+question
+(asked-once true)
+payload
+(payload-once (rho:val 5))
+(never-received ())
+(run ((rho:val 3)))
+(canonical (rho:val 3))
+(values (3))
+(error-value ((Error a b)))
+(normal-form false true)
+(can-step true false)
+(box true)
+(no-process ((Error (rhometta:transitions (unknown)) "unsupported rho core form 'unknown'")))
+(core (rho:nil) false)
+(core-stuck () false)
+(core-unknown ((Error (lts:rho:transitions (unknown)) "unsupported rho core form 'unknown'")))
+(accounted ((lts:rho:cost:step alice (rho:cost:par (rho:cost:purse pay rho:cost:stack-empty) (rho:cost:signed rho:nil cont)))))
+(residual ((rho:cost:par (rho:cost:purse pay rho:cost:stack-empty) (rho:cost:signed rho:nil cont))))
+(accounted-can-step true false)
+(record a b)
+(no-record ((Error (lts:rho:cost:step-cost a) "expected lts:rho:cost:step record")))
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

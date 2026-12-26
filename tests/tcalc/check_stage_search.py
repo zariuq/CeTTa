@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from check_authored_judgments import compile_theory
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def main():
@@ -93,6 +93,11 @@ def main():
     assert replay(proof.replace('(rewrite "Finish"', '(rewrite "Wander"', 1), fact).startswith("(proof invalid-witness ")
     request = driver.read_text().split("!(gslt:probe-transform-stage", 1)[0]
     check_stage_choice(binary, work, request)
+    for name, question, record, part in (
+            ("path-receipt", "gslt:check-transform-stage-path $record", found, '("Start" ^0)'),
+            ("stage-receipt", "gslt:check-transform-stages probes (left) (right) $record", found, '("Start" ^0)'),
+            ("path-proof", "gslt:check-transform-stage-path (left) (right) (joined-probe) $record", proof, '("Goal" ^0)')):
+        refuses_calls(binary, work / f"{name}-call.metta", request, f"({question} LNil 3000)", record, part)
     wrong_target = proof.replace('~>* ("Box" (lam ("Goal" ^0)))', '~>* ("Box" (lam ("Prepared" ^0)))', 1)
     assert wrong_target != proof
     driver.write_text(request + f'''
@@ -144,6 +149,9 @@ def check_input_values(binary, work, opening, location):
         assert answer.startswith("(found (probe-at 0 37000)"), answer
         assert '("Look" ("Wrap" ("Key")))' in answer and "(suggest" not in answer, answer
         assert re.findall(r'\(rewrite "([^"]+)"', answer) == ["Select", "Echo"], answer
+    refuses_calls(binary, work / "observation-call.metta", setup,
+                  "(gslt:check-transform-observation visits (start) observed $record LNil 4000)",
+                  observed, '("Ask")')
     changed = path.replace('("Look" ("Wrap" ("Key")))', '("Look" ("Key"))', 1)
     script.write_text(setup + f'''
 !(gslt:check-transform-stages sites (start) (finish) {path} LNil 4000)

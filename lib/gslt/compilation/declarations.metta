@@ -27,6 +27,11 @@
                    (case $rest (((some $r) (some (occ $r $bound (tcoll $actual $element)))) (none none)))
                    none)))
           (none none))))
+      ((Pt (subst $body $value) (LCons $i $more))
+       (let $domain (gslt:value-sort $terms $bound $expected $body $value)
+         (if (== $i 0)
+             (gslt:occurrence-at $terms (LCons $domain $bound) (gslt:body-sort $terms $expected) $body $more)
+             (gslt:occurrence-at $terms $bound $domain $value $more))))
       ($other none))))
 
 ; a metavariable's binding at its first site: (binding NAME NAMES SORTS RESULT) or none
@@ -43,51 +48,6 @@
                   (none none))))
               (none none))))
           ($x none)))))))
-; occurrence arguments: each dependency by its name, or by position when unnamed
-(= (gslt:find-index $x LNil $i) none)
-(= (gslt:find-index $x (LCons $y $ys) $i) (if (== $x $y) (some $i) (gslt:find-index $x $ys (+ $i 1))))
-(= (gslt:argument-of $dependency $position $names)
-   (let $positional (if (== (gslt:nth $names $position) (some none)) (some (bvar $position)) none)
-     (case $dependency
-       (((some $binder) (case (gslt:find-index (some $binder) $names 0) (((some $i) (some (bvar $i))) (none $positional))))
-        (none $positional)))))
-(= (gslt:arguments-from $deps $position $names)
-   (case $deps
-     ((LNil (some LNil))
-      ((LCons positional $tail)
-       (let* (($count (gslt:length $deps)) ($depth (gslt:length $names)))
-         (if (<= (+ $position $count) $depth) (some (gslt:capture-spine $count $depth)) none)))
-      ((LCons $d $ds)
-       (case (gslt:argument-of $d $position $names)
-         (((some $a) (case (gslt:arguments-from $ds (+ $position 1) $names) (((some $as) (some (LCons $a $as))) (none none))))
-          (none none)))))))
-; An anonymous position shadows no name. In particular, eta-expanding
-; a function of several arguments introduces consecutive unnamed slots.
-(= (gslt:shadowed-label LNil) False)
-(= (gslt:shadowed-label (LCons $label $rest))
-   (case $label
-     (((some $name) (or (gslt:member $label $rest) (gslt:shadowed-label $rest)))
-      ($other (gslt:shadowed-label $rest)))))
-
-; A complete naming determines the arguments, including permutations.
-; Otherwise the outer telescope may be renamed positionally only if
-; every shared label stays at its own position. Indices run inside out.
-(= (gslt:keeps-shared-labels LNil $names $i) True)
-(= (gslt:keeps-shared-labels (LCons $d $ds) $names $i)
-   (let $same (case $d
-                (((some $name) (== (gslt:get-or (gslt:find-index $d $names 0) $i) $i))
-                 ($other True)))
-     (and $same (gslt:keeps-shared-labels $ds $names (+ $i 1)))))
-(= (gslt:implicit-arguments $deps $names)
-   (case (gslt:arguments-from $deps 0 $names)
-     (((some $args) (some $args))
-      (none
-       (let* (($size (gslt:length $deps)) ($depth (gslt:length $names)))
-         (if (and (<= $size $depth)
-                  (and (not (or (gslt:shadowed-label $deps) (gslt:shadowed-label $names)))
-                       (gslt:keeps-shared-labels $deps $names (- $depth $size))))
-             (some (gslt:capture-spine $size $depth))
-             none))))))
 (= (gslt:find-binding $name LNil) none)
 (= (gslt:find-binding $name (LCons (binding $n $ns $sorts $r) $rest)) (if (== $n $name) (some (binding $n $ns $sorts $r)) (gslt:find-binding $name $rest)))
 (= (gslt:left-bindings $terms $context $left $leftSites LNil) (some LNil))
@@ -98,13 +58,15 @@
          (((some $b) (case (gslt:left-bindings $terms $context $left $leftSites $names) (((some $bs) (some (LCons $b $bs))) (none none))))
           (none none))))
       (none none))))
-(= (gslt:site-occurrences $bindings LNil) (some LNil))
-(= (gslt:site-occurrences $bindings (LCons (site $name $side $path $names) $rest))
+
+(= (gslt:site-occurrences $mask $bindings LNil) (some LNil))
+(= (gslt:site-occurrences $mask $bindings (LCons (site $name $side $path $names) $rest))
    (case (gslt:find-binding $name $bindings)
      (((some (binding $n $deps $sorts $r))
-       (case (gslt:implicit-arguments $deps $names)
+       (case (gslt:arguments-at $mask $name $deps $names)
          (((some $args)
-           (case (gslt:site-occurrences $bindings $rest) (((some $os) (some (LCons (occurrence $name $side $path $args) $os))) (none none))))
+           (case (gslt:site-occurrences $mask $bindings $rest)
+             (((some $os) (some (LCons (occurrence $name $side $path $args) $os))) (none none))))
           (none none))))
       (none none))))
 (= (gslt:dependencies-of $context $bindings)
@@ -135,6 +97,11 @@
           (none none))))
       ((path (fvar $s) (fvar $t))
        (gslt:step-bindings $context $bindings (LCons (step (fvar $s) (fvar $t)) $ps)))
+      ; a target without variables adds no binding
+      ((step (fvar $s) $t)
+       (if (and (== (gslt:names $t) LNil) (not (== (gslt:find-binding $s $bindings) none)))
+           (gslt:step-bindings $context $bindings $ps) none))
+      ((path (fvar $s) $t) (gslt:step-bindings $context $bindings (LCons (step (fvar $s) $t) $ps)))
       ($other none))))
 (= (gslt:side-spec $terms $c $l $r $ps)
    (let* (($ls (gslt:sites left LNil LNil $l))
@@ -145,7 +112,7 @@
        (((some $leftBindings)
          (case (gslt:step-bindings $c $leftBindings $ps)
            (((some $bindings)
-             (case (gslt:site-occurrences $bindings (gslt:append $ls $rs))
+             (case (gslt:site-occurrences LNil $bindings (gslt:append $ls $rs))
                (((some $occs) (some (spec (gslt:dependencies-of $c $bindings) $occs)))
                 (none none))))
             (none none))))
@@ -192,11 +159,6 @@
               ($more none)))
            none))
       (none none))))
-(= (gslt:capture-spine $capture $depth)
-   (gslt:capture-spine-from 0 $capture $depth))
-(= (gslt:capture-spine-from $i $capture $depth)
-   (if (< $i $capture) (LCons (bvar (+ (- $depth $capture) $i)) (gslt:capture-spine-from (+ $i 1) $capture $depth)) LNil))
-
 (= (gslt:spine-list $side $path $depth $i LNil) LNil)
 (= (gslt:spine-list $side $path $depth $i (LCons $p $ps))
    (gslt:append (gslt:spine-occurrences $side (gslt:append $path (LCons $i LNil)) $depth $p) (gslt:spine-list $side $path $depth (+ $i 1) $ps)))
@@ -787,7 +749,48 @@
    (if (== (gslt:collection-roles $terms $kind (some $expected)) LNil)
        (gslt:choose-formation $choices) $expected))
 
-(= (gslt:formation-pair $mode $terms $lhs $rhs $left $right $base)
+; A bare variable at one end can stand at no position that gives it a
+; sort. It takes the sort of the other end, so a sort that an extension
+; adds does not change the rule. If a call relates the variable to other
+; terms, every sort at which the rule can be formed counts. Two bare ends
+; have one sort in common, whichever it is.
+(= (gslt:lone-end $premises $term $sorts)
+   (if (== $sorts LNil)
+       (case $term
+         (((fvar $name) (not (gslt:member $name (gslt:related-names $premises)))) ($_ False)))
+       False))
+(= (gslt:related-names LNil) LNil)
+(= (gslt:related-names (LCons $premise $rest))
+   (let $names (gslt:related-names $rest)
+     (case $premise
+       (((fresh $_ $_2) $names)
+        ((allof $collection $member $body)
+         (LCons $collection (gslt:append (gslt:drop-name $member (gslt:related-names (LCons $body LNil))) $names)))
+        ($_3 (gslt:append (gslt:premise-typed-variables $premise) $names))))))
+
+(= (gslt:formation-pair $mode $terms $premises $lhs $rhs $left $right $base)
+   (if (and (== $mode rewrite) (gslt:lone-end $premises $lhs $left))
+       (gslt:common-sort $right $base)
+       (if (and (== $mode rewrite) (gslt:lone-end $premises $rhs $right))
+           (gslt:common-sort $left $base)
+           (let $shared (if (== $mode rewrite) (gslt:open-end-sorts $lhs $rhs $left $right) LNil)
+             (if (== $shared LNil)
+                 (gslt:end-pair $mode $terms $lhs $rhs $left $right $base)
+                 (gslt:common-sort $shared LNil))))))
+; An abstraction does not say which sort its binder has if several would
+; do. Like a bare name it then takes the sort of the other end.
+(= (gslt:open-end-sorts $lhs $rhs $left $right)
+   (if (or (if (gslt:is-abstraction $lhs) (> (gslt:length $left) 1) False)
+           (if (gslt:is-abstraction $rhs) (> (gslt:length $right) 1) False))
+       (gslt:shared-sorts $left $right) LNil))
+(= (gslt:shared-sorts LNil $right) LNil)
+(= (gslt:shared-sorts (LCons $sort $sorts) $right)
+   (let $rest (gslt:shared-sorts $sorts $right) (if (gslt:member $sort $right) (LCons $sort $rest) $rest)))
+(= (gslt:is-abstraction $term)
+   (case $term (((lambda $_ $_2) True) ((mlambda $_ $_2 $_3) True) ($_4 False))))
+(= (gslt:common-sort $given $base)
+   (let $sort (gslt:choose-formation (if (== $given LNil) $base $given)) ($sort $sort)))
+(= (gslt:end-pair $mode $terms $lhs $rhs $left $right $base)
    (let* (($domain (gslt:dedup (gslt:append $left (gslt:append $right $base))))
           ($inputs (if (== $left LNil) $domain $left))
           ($outputs (if (== $right LNil) $domain $right)))
@@ -801,10 +804,32 @@
            ((gslt:literal-sort $terms $k $output $inputs) $output)))
         ($_mode ((gslt:choose-formation $inputs) (gslt:choose-formation $outputs)))))))
 
-(= (gslt:formation-context $terms $types $premises $bound $lhs $rhs)
-   (gslt:reading-context (schema $types $premises $lhs $rhs)
-     (gslt:append (gslt:occurrences $terms $bound unsorted $lhs)
-                  (gslt:occurrences $terms $bound unsorted $rhs))))
+; The sorts that an end can have. Its other positions in the rule can
+; give a bare variable its sort: a field of a constructor or an argument
+; of a call does, in a side or in a premise. The end of a step does not.
+(= (gslt:end-sorts $language $schema $bound $end)
+   (let (schema $types $premises $lhs $rhs) $schema
+     (gslt:dedup
+       (case (gslt:formation-candidates $language $types $bound $end)
+         ((LNil
+           (let* (($terms (gslt:language-term-index $language))
+                  ($found (gslt:append (gslt:occurrences $terms $bound unsorted $lhs)
+                                       (gslt:occurrences $terms $bound unsorted $rhs))))
+             (case (gslt:placed-sorts $language $schema $bound $end
+                     (gslt:premises-readings apart $terms (gslt:language-calls $language) $schema $found $premises))
+               ((LNil (case (gslt:presented-calls $language $schema)
+                        (((some $calls)
+                          (gslt:placed-sorts $language $schema $bound $end
+                            (gslt:premises-readings apart $terms $calls $schema $found $premises)))
+                         (none LNil))))
+                ($sorts $sorts)))))
+          ($sorts $sorts))))))
+(= (gslt:placed-sorts $language $schema $bound $end LNil) LNil)
+(= (gslt:placed-sorts $language $schema $bound $end (LCons (Ok $found) $rest))
+   (gslt:append (gslt:formation-candidates $language (gslt:reading-context $schema $found) $bound $end)
+                (gslt:placed-sorts $language $schema $bound $end $rest)))
+(= (gslt:placed-sorts $language $schema $bound $end (LCons (Err $_) $rest))
+   (gslt:placed-sorts $language $schema $bound $end $rest))
 
 ; A bare transition endpoint may be the only occurrence of a variable.
 ; At that position the result can have any supplied root sort, including
@@ -817,16 +842,17 @@
      (case $p
        (((step $x $y) (gslt:append (gslt:end-variable $x) (gslt:append (gslt:end-variable $y) $tail)))
         ((path $x $y) (gslt:append (gslt:end-variable $x) (gslt:append (gslt:end-variable $y) $tail)))
+        ((allof $c $x $body) (gslt:append (gslt:drop-name $x (gslt:open-ports (LCons $body LNil))) $tail))
         ($other $tail)))))
 
-(= (gslt:complete-ports $domain $open $context LNil) $context)
+; List the names in one order, so that equal contexts are the same.
+(= (gslt:complete-ports $domain $open $context LNil) LNil)
 (= (gslt:complete-ports $domain $open $context (LCons $name $names))
-   (if (== (gslt:lookup-type $context $name) none)
-       (if (gslt:member $name $open)
-           (let $sort (gslt:choose-formation $domain)
-             (gslt:complete-ports $domain $open (gslt:append $context (LCons ($name $sort) LNil)) $names))
-           (empty))
-       (gslt:complete-ports $domain $open $context $names)))
+   (let* (($sort (case (gslt:lookup-type $context $name)
+                   (((some $known) $known)
+                    (none (if (gslt:member $name $open) (gslt:choose-formation $domain) (empty))))))
+          ($rest (gslt:complete-ports $domain $open $context $names)))
+     (LCons ($name $sort) $rest)))
 
 (= (gslt:available-contexts $mode $sorts $terms $rs (schema $ctx $ps $l $r) $found)
    (let* (($schema (schema $ctx $ps $l $r))
@@ -835,39 +861,40 @@
          (gslt:oks (gslt:checked-readings $mode $terms $rs $schema $found))
          (let* (($rows (gslt:premises-readings $mode $terms $rs $schema $found $ps))
                 ($contexts (gslt:oks (gslt:check-readings-open $schema $rows)))
-                ($variables (gslt:schema-variables $schema)))
+                ($variables (gslt:undeclared (gslt:schema-variables $schema) (gslt:context-names $ctx))))
            (gslt:tuple-list (collapse
-             (gslt:complete-ports (gslt:root-types $sorts) $open (gslt:choose-formation $contexts) $variables)))))))
+             (gslt:append $ctx
+               (gslt:complete-ports (gslt:root-types $sorts) $open (gslt:choose-formation $contexts) $variables))))))))
 
 ; A variable that occurs only between two relation calls can get its sort
 ; from another rule of the presentation. Keep local readings when available.
-(= (gslt:formation-contexts $mode (language $name $types $terms $laws $rules) $schema $occurrences)
-   (let* (($raw (gslt:unwrap-types $types))
-          ($idx (gslt:language-term-index (language $name $types $terms $laws $rules)))
-          ($declared (gslt:declared-calls $types))
-          ($local (gslt:available-contexts $mode $raw $idx (CallContext $declared LNil) $schema $occurrences)))
-     (if (or (not (== $local LNil)) (== (gslt:schema-calls $schema) LNil)) $local
+(= (gslt:presented-calls (language $name $types $terms $laws $rules) $schema)
+   (if (== (gslt:schema-calls $schema) LNil) none
+       (let $idx (gslt:language-term-index (language $name $types $terms $laws $rules))
          (case (case $idx
                  (((TermIndexRef $_id $_names $_terms $_index (some $pre)) $pre)
                   ((TermIndexRef $_id $_names $_terms $_index none) (Err no-calls))
                   ($plain (gslt:infer-signatures $idx (gslt:append $laws $rules)))))
-           (((Ok $signatures) (gslt:available-contexts $mode $raw $idx (CallContext $declared $signatures)
-                                                       $schema $occurrences))
-            ($other LNil))))))
+           (((Ok $signatures) (some (CallContext (gslt:declared-calls $types) $signatures)))
+            ($other none))))))
+(= (gslt:language-calls (language $name $types $terms $laws $rules)) (CallContext (gslt:declared-calls $types) LNil))
+(= (gslt:formation-contexts $mode $language $schema $occurrences)
+   (let* (($raw (gslt:language-types $language))
+          ($idx (gslt:language-term-index $language))
+          ($local (gslt:available-contexts $mode $raw $idx (gslt:language-calls $language) $schema $occurrences)))
+     (if (not (== $local LNil)) $local
+         (case (gslt:presented-calls $language $schema)
+           (((some $calls) (gslt:available-contexts $mode $raw $idx $calls $schema $occurrences))
+            (none LNil))))))
 
 (= (gslt:rule-formation $mode $calls $language $types $premises $bound $lhs $rhs)
    (let* (($terms (gslt:language-term-index $language))
-          ($left-sorts (gslt:formation-candidates $language $types $bound $lhs))
-          ($right-sorts (gslt:formation-candidates $language $types $bound $rhs))
-          ($seed (if (or (== $left-sorts LNil) (== $right-sorts LNil))
-                     (gslt:formation-context $terms $types $premises $bound $lhs $rhs) $types))
-          ($sources (gslt:dedup (if (== $left-sorts LNil)
-                                    (gslt:formation-candidates $language $seed $bound $lhs) $left-sorts)))
-          ($targets (gslt:dedup (if (== $right-sorts LNil)
-                                    (gslt:formation-candidates $language $seed $bound $rhs) $right-sorts)))
+          ($schema (schema $types $premises $lhs $rhs))
+          ($sources (gslt:end-sorts $language $schema $bound $lhs))
+          ($targets (gslt:end-sorts $language $schema $bound $rhs))
           ($base (if (or (== $mode homogeneous) (or (== $sources LNil) (== $targets LNil)))
                      (gslt:root-types (gslt:language-types $language)) LNil))
-          (($source $target) (gslt:formation-pair $mode $terms $lhs $rhs $sources $targets $base)))
+          (($source $target) (gslt:formation-pair $mode $terms $premises $lhs $rhs $sources $targets $base)))
      (gslt:formation-at $mode $calls $language $types $premises $bound $lhs $rhs $source $target)))
 
 ; At matching literal roots, pass the chosen head into the output.

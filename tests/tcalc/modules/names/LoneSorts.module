@@ -1,0 +1,12 @@
+-- Bare names as sides in a language with two sorts.
+Module LoneSorts {
+  Theory Words() {
+    Types { T; S; }
+    Terms { "A" . |- "a" : T; "Tag" . x:T |- "tag" x : T; "C" . |- "c" : S; }
+  }
+  Theory LoneStep() { Words() Rewrites { "Lone" . |- x ~> "A"(); } }
+  Theory LoneStepBack() { Words() Rewrites { "Lone" . |- "A"() ~> x; } }
+  Theory LoneStepSame() { Words() Rewrites { "Lone" . |- x ~> x; } }
+  Theory LoneLaw() { Words() Equations { "Lone" . |- x = "A"(); } }
+  theory Words()
+}

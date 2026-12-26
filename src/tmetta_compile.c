@@ -220,7 +220,8 @@ TmOpcode tm_expression_opcode(const Atom *source, bool relay) {
     if (n == 1 && tm_named(items[0], "copy_term")) return TM_COPY_TERM;
     if (n == 1 && (tm_named(items[0], "run") || tm_named(items[0], "eval"))) return TM_RUN;
     if (n == 1 && (tm_named(items[0], "collapse") || tm_named(items[0], "reify"))) return TM_COLLECT;
-    if (n == 1 && (tm_named(items[0], "reflect") || tm_named(items[0], "superpose"))) {
+    if (n == 1 && (tm_named(items[0], "reflect") || tm_named(items[0], "superpose") ||
+                   (relay && tm_named(items[0], "emit")))) {
         return TM_REFLECT;
     }
     if ((n == 1 || n == 2) && tm_named(items[0], "serialize")) {
@@ -334,7 +335,11 @@ static TmCode *compile(TmText *text, Atom *source) {
         }
     }
     code->op = tm_expression_opcode(source, text->relay);
-    if (code->op == TM_REFLECT) code->superpose = tm_named(items[0], "superpose");
+    if (code->op == TM_REFLECT) {
+        if (tm_named(items[0], "superpose"))
+            code->scatter = text->relay ? TM_ALTERNATIVES : TM_HELD_TUPLE;
+        else if (tm_named(items[0], "emit")) code->scatter = TM_HELD_TUPLE;
+    }
     if (code->op == TM_SERIALIZE)
         code->order = n == 2 && tm_named(items[1], "canonical") ? TM_ORDER_CANONICAL :
             n == 2 && tm_named(items[1], "any") ? TM_ORDER_ANY : TM_ORDER_INVALID;

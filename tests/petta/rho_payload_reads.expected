@@ -1,0 +1,71 @@
+(named-space ((rho:val (apple 3)) (rho:val (pear 4))))
+(own-space ((rho:val c)))
+(without-variables ((rho:val three-apples)))
+(called ((rho:val 4)))
+(called-twice ((rho:val c)))
+(joined ((rho:val (cost pear 80))))
+(joined-own-space ((rho:val (path a b c))))
+(counted ((rho:val 3)))
+(first-answer ((rho:val c)))
+(all-atoms ((rho:val (item apple 3)) (rho:val (item pear 4)) (rho:val (price pear 20))))
+(sorted ((rho:val (3 4 20))))
+(no-answer ((rho:val none)))
+(taken-apart ((rho:val (bag 3 apple)) (rho:val (bag 4 pear))))
+(body-of-an-equation ((rho:val (small-is 1)) (rho:val (small-is 2))))
+(equations ((rho:val 2) (rho:val 4)))
+(state ((rho:val 11)))
+(held-space ((rho:val 7)))
+(made-space ((rho:val 8)))
+(added ((rho:val (apple pear fig))))
+(removed ((rho:val (apple))))
+(added-and-joined ((rho:val ((cost apple 30) (cost pear 80)))))
+(equation-added ((rho:val (12 (twice 6)))))
+(state-changed ((rho:val 12)))
+(emptied ((rho:val (left ()))))
+(two-payloads ((rho:par (rho:val (reader (apple pear))) (rho:val (writer 4)))))
+(unchanged ((item apple 3) (item pear 4) (price pear 20)) (12) 10)
+(nothing-found ((rho:par (rho:recv (rho:quote rho:nil) $V0 (rho:drop $V0)) (rho:send (rho:quote rho:nil) (rho:eval-payload (quote (match &self (edge c $V1) $V1)))))))
+(no-such-pair ((rho:par (rho:recv (rho:quote rho:nil) $V0 (rho:drop $V0)) (rho:send (rho:quote rho:nil) (rho:eval-payload (quote (match &self (, (edge $V1 $V2) (edge $V2 $V1)) $V1)))))))
+(side-by-side ((rho:val 4999) (rho:val 4999) (rho:val 4999) (rho:val 4999)))
+(one-held-twice (rho:val 4999) (rho:val 4998) 5001)
+(rho-in-import ((rho:val (fact 1))))
+(rho-after-import ((rho:val (fact 1))))
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+filled
+true
+true
+true
+true
+true

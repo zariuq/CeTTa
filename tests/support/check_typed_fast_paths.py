@@ -12,7 +12,8 @@ grows by at most 1.5 times what its twin's grows.  An Atom range holds its
 answer, which an untyped program spells with quote: that family's twin
 quotes, and HE's printed quote is removed before the answers are compared.
 The twin of a function that a let names, and of an operation given as an
-argument, calls it by its name.
+argument, calls it by its name.  The twin of a function whose branches use
+one name for different variables gives each its own name.
 
 Families still open are listed in OPEN with the reason and skipped unless
 --open is given; a run reports any of them that now passes.  The counts
@@ -97,6 +98,18 @@ def probes():
     add('hofop_Tgiven_10000', 'ph', given)
     add('hofop_Tapp_10000', 'h',
         '(: app (-> Number (-> Number Number Number) Number Number))\n' + given)
+
+    arms = ("(= (either $x) ($x a))\n(= (either $x) ($x b))\n"
+            "(= (pick $x) (case $x (((A $m) (let ($a $b) (either $m) $a))\n"
+            "                       ((B @OTHER@) @OTHER@))))\n"
+            "(= (choose $m) (if (even $m) (let ($a $b) (either $m) $a)\n"
+            "                 (let (@OTHER@ $b) (either 1) @OTHER@)))\n"
+            "(= (even $n) (== 0 (% $n 2)))\n"
+            "(= (cnt $n $acc) (if (== $n 0) $acc (cnt (- $n 1)\n"
+            "  (+ $acc (once (+ (pick (A 1)) (choose $n)))))))\n"
+            "!(cnt 10000 0)\n")
+    add('branches_U_10000', 'p', arms.replace('@OTHER@', '$c'))
+    add('branches_Tshared_10000', 'p', arms.replace('@OTHER@', '$a'))
 
     nd = ("(= (sq $x) (* $x $x))\n"
           "(= (range $a $b) (if (>= $a $b) (empty) (superpose ($a (range (+ $a 1) $b)))))\n")
