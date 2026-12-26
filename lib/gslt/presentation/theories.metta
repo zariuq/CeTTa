@@ -116,10 +116,10 @@
      (LCons (item $o $k $body) (gslt:scope-types-in $edit $rest))))
 
 (= (gslt:add-indexed (gvalue $i $e $o $b $d) $incoming)
-   (let $declared (gslt:sort-names (gslt:append (gslt:items-of-kind sort $i)
-                                              (gslt:items-of-kind sort $incoming)))
-     (literal:declare (gvalue $i $e $o $b $d)
-       (gslt:scope-types-in (SortScope $declared) $incoming))))
+   (literal:declare (gvalue $i $e $o $b $d) (gslt:with-scoped-types $i $incoming)))
+(= (gslt:with-scoped-types $items $incoming)
+   (let $declared (gslt:sort-names (gslt:append (gslt:items-of-kind sort $items) (gslt:items-of-kind sort $incoming)))
+     (gslt:scope-types-in (SortScope $declared) $incoming)))
 
 ; Declarations see the collection notation available at their own site.
 ; Keys are introduction origins. Labels can change under a replacement.
@@ -127,6 +127,7 @@
 ; groups of every priorities line, a constructor again by its introduction.
 (= (literal:extend (Notation $explicit $sites $written $order) $bare)
    (Notation (gslt:append $explicit $bare) $sites $written $order))
+(= (literal:marked $marks (Notation $explicit $sites $written $order)) (Notation $explicit (gslt:append $marks $sites) $written $order))
 (= (literal:join (Notation $a $left $w1 $o1) (Notation $b $right $w2 $o2))
    (Notation (gslt:dedup-append $a $b) (gslt:dedup-append $left $right)
      (gslt:distinct-append $w1 $w2) (gslt:distinct-append $o1 $o2)))
@@ -238,6 +239,8 @@
           ($next (literal:remember $owners $rows $sites)))
      (gslt:add-items (gvalue $items $exports $inst $binary (Notation $marked $next $written $order)) $rows)))
 
+(= (gslt:apply-rules (gvalue $i $e $o $b $d) $rules)
+   (case (undeclared:rules $i $d $rules) (((Ok $checked) (literal:declare (gvalue $i $e $o $b $d) $checked)) ($bad $bad))))
 (= (gslt:apply-block $inst (gvalue $i $e $o $b $d) $block)
    (case (gslt:bad-in $block)
      (((some $bad) $bad)
@@ -249,14 +252,18 @@
               (((Ok (gvalue $i2 $e2 $o2 $b2 $d2))
                 (gslt:add-notation $inst (gvalue $i2 $e2 $o2 $b2 (literal:extend $d2 $bare)) $written $order))
                ($bad $bad))))
-           ((bequations $equations) (literal:declare (gvalue $i $e $o $b $d) (gslt:equation-items $inst (gslt:value-nullaries $i) $equations)))
-           ((brewrites $rewrites) (literal:declare (gvalue $i $e $o $b $d) (gslt:rewrite-items $inst (gslt:value-nullaries $i) $rewrites)))
+           ((bequations $equations) (gslt:apply-rules (gvalue $i $e $o $b $d) (gslt:equation-items $inst (gslt:value-nullaries $i) $equations)))
+           ((brewrites $rewrites) (gslt:apply-rules (gvalue $i $e $o $b $d) (gslt:rewrite-items $inst (gslt:value-nullaries $i) $rewrites)))
            ((note:btext $label $owner $n $rows)
             (case (written:read-block (gvalue $i $e $o $b $d) $label $owner $n $rows)
               (((Ok $read) (gslt:apply-block $inst (gvalue $i $e $o $b $d) $read))
                ($bad $bad))))
            ((bjudgments $judgments) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:judgment-items $inst $judgments)))
-           ((binferences $inferences) (gslt:add-indexed (gvalue $i $e $o $b $d) (gslt:inference-items $inst $inferences)))
+           ((binferences $inferences)
+            (case (undeclared:declare $i $d (gslt:with-scoped-types $i (gslt:inference-items $inst $inferences)))
+              (((undeclared:found $declared $marks) (literal:declare (gvalue $i $e $o $b (literal:marked $marks $d)) $declared))
+               ($bad $bad))))
+           ((layer:block $pair $notation $tolls) (layer:apply $inst (gvalue $i $e $o $b $d) $pair $notation $tolls))
            ((bformation $formation) (gslt:add-items (gvalue $i $e $o $b $d) (gslt:formation-items $inst $formation)))
            ((bexports $exports) (gslt:apply-exports $inst (gvalue $i $e $o $b $d) $exports))
            ((breplacements $replacements) (gslt:apply-replacements (gvalue $i $e $o $b $d) $replacements))

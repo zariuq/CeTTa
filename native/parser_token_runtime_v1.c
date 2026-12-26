@@ -1579,6 +1579,7 @@ static bool token_runtime_parse(
     PPNativeV1Result result;
     if (!out) return token_error(error, error_size, "missing parser result destination");
     ppnative_v1_result_init(&result);
+    result.without_identity = out->without_identity;
     bool ok = token_runtime_parse_into(runtime, scan, use_glr, work_limit,
         replay_depth, result_limit, values, selection, sharing, &result, error, error_size);
     if (ok) {

@@ -51,8 +51,9 @@ READS = """!(bind! &dest (new-space))
 !(private-use (collapse (transform &s
    (, (let $world (new-space)) (let $_ (add-atom $world (item 7))) (take $world (item $n))) (got $n))))
 !(bind! &empty (new-space))
-!(stale-empty (collapse (transform &s
-    (, (take (key)) (absent &empty (gone)) (let $_ (add-atom &empty (gone)))) bad)))
+; What the match adds itself is no obstacle, though it had found it absent.
+!(own-addition (collapse (transform &s
+    (, (take (key)) (absent &empty (gone)) (let $_ (add-atom &empty (gone)))) fired)))
 !(still-held (collapse (match &s (key) here)))
 """
 
@@ -222,7 +223,7 @@ def plain(binary):
         trace = run(binary, lang, READS)
         for row in ["(wins (1))", "(fresh (1))", "(choices (red green))", "(aside-results (7 8))",
                     "(written-back (7 8))", "(observed (7))", "(stale ())", "(retained (here))",
-                    "(private-use ((got 7)))", "(stale-empty ())", "(still-held (here))"]:
+                    "(private-use ((got 7)))", "(own-addition (fired))", "(still-held ())"]:
             assert row in trace.splitlines(), (lang, row, trace)
         authority = run(binary, lang, AUTHORITY)
         for row in ["(revoked (7))", "(next (7))", "(retired (7))", "(now (7))"]:

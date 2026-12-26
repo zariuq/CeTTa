@@ -156,11 +156,11 @@ def check_guard_visits(head):
             " (let $n (how-many $tasks)) (let True (> $n 1))) (got $t $n))))",
             "!(g (collapse (get-atoms &s)))",
         ], ["(g ((got a 2)))", "(g ((task b)))"], (0, 4)),
-        ("new equation before firing", [
+        ("a rewrite of the match's own before it fires", [
             "(= (change-op) (let $_ (add-atom &self (= (> 8 7) False)) True))",
             "!(g (collapse (transform &s (, (let True (> 8 7)) (let True (change-op))) old)))",
             "!(g (collapse (> 8 7)))",
-        ], ["(g ())", "(g (true false))"], (0, 2)),
+        ], ["(g (old))", "(g (true false))"], (0, 2)),
     ]:
         trace = []
         code, actual, _ = run(head + probe, False, trace)

@@ -1,162 +1,140 @@
 Transform
 =========
 
-Positive closure (extended HE and PeTTa)
----------------------------------------
+    !(import! &self (library lib_transform))
 
-    (saturate SPACE ((rule NAME CLAUSE ...) ...) FUEL)
+In PeTTa and in HE.  The extended profiles have it without the import; a plain profile
+leaves (transform ...) as it is written until it is imported.
 
-Each round matches all the reads against the same entry state, then adds its
-new ground facts once. Existing copies remain. A no-change round returns
-complete; spending the last round without proving closure returns
-fuel-exhausted. Zero fuel publishes nothing. Calling again with unchanged
-rules and store continues from those facts. The observation is the fact set,
-not the order or number of matches. Fuel limits rounds, not the size of a join.
-For example:
+match looks into a space.  transform looks into it and changes it:
 
-    !(saturate &graph
-        ((rule hop (read (edge $x $y)) (make (reach $x $y)))
-         (rule extend (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))
-        8)
+    (transform SPACE PATTERN TEMPLATE)
+    (transform SPACE PATTERN TEMPLATE DESTINATION)
 
-This operation accepts first-order data predicates with constant heads,
-ground relevant facts, and output variables supplied by reads. Its clauses
-are tcalc's (read P ...) and (make T ...); either may be omitted or repeated.
-Their grouping is not a schedule. For instance, (rule start (make (seed 1)))
-needs no facts, and a make may use a variable from a later read. Saturation neither
-evaluates output syntax nor installs definitions. A take, an absence test,
-or an unbound output variable is not a positive propagation rule. The
-atomic publication path currently accepts local native bag and set plans;
-it does not downgrade another kind's ordering or import semantics.
+It fires for each match of PATTERN.  One firing is one step: it takes what PATTERN takes,
+all of it or nothing, and gives TEMPLATE, as match does.
 
-Maintained views (extended PeTTa, import lib_transform)
-------------------------------------------------------
+    !(bind! &desk (new-space))
+    !(add-atom &desk (job 1))
+    !(add-atom &desk (job 2))
+    !(collapse (transform &desk (take (job $n)) (done $n)))     ; ((done 1) (done 2))
+    !(collapse (match &desk (job $n) $n))                       ; ()
 
-    (view:open SPACE RULES)        ; existing facts become the base
-    (view:assert VIEW FACT)        ; (added (...))
-    (view:retract VIEW FACT)       ; (removed (...))
-    (view:why VIEW FACT)           ; (base), or (derived NAME PREMISES)
-    (view:space VIEW)
+A transform is an expression, and so it is an atom like any other.  It can lie in a space,
+be matched, be made and be handed on.  One that cannot fire yet can wait in a space until it
+can (waiting.txt).
 
-A view remembers a base separately from its consequences. A fact stays
-after a retraction if another founded derivation still reaches it. A cycle
-alone is not a derivation. Why gives one witness, not a canonical or
-minimal explanation. In PeTTa the first open loads the editable equations
-using the ordinary module importer. Repeated opens or a compatibility
-import of lib_support do not create another copy. The unbounded view
-accepts rules over a finite active
-domain: a variable cannot be wrapped in a new constructor in the output
-of a predicate that rules read. Finite-fuel saturation has no such
-restriction. Plain spaces and one-shot closure do not allocate a view log.
+What a pattern can say
+----------------------
 
-Import (library lib_transform) in PeTTa or HE. The extended profiles also
-provide transform directly. Plain profiles leave it as data before import.
+    P                       an atom that matches P is read, and stays
+    (read P)                the same, also where P begins with a word of this table
+    (take P)                the atom is taken
+    (read S P)  (take S P)  the same in the space S instead of SPACE; so (absent S P),
+                            (unique (read S P)) and (collect (read S P) $all)
+    (absent P)              no atom matches P
+    (unique P)              exactly one does
+    (collect P $all)        $all is the list of all that match P
+    (let P E)               E is evaluated, and P is matched with each of its results
+    (once C)                the first match from here on that can fire, and no other
+    (all C)                 every match from here on, all of them in one firing
+    (, C ...)               all of these together, in this order
+    ()                      one match, and nothing is read
 
-Under an extended profile the operation belongs to the profile's signature:
-its names are calls and their arguments stay syntax, and the program's space
-holds no declaration or equation for them. A program that never names
-transform runs as it does under the plain profile, at no added cost. An import
-publishes the library's own declarations and equations into the importing
-space, as any import does.
+absent, unique and collect are conditions: they take nothing.  A collect of (take P) takes
+every atom that it collects.  S can be a variable that an earlier part has bound.
 
-The public operation first lists the stored matches before the first
-let, once or all. It visits each such match in order. With no stored
-prefix there is one visit. A let can bind variables for later patterns.
-Each complete match before once or all then supplies a separate branch.
+Where a pattern is asked for, (, P ...) means all of them together, as in (absent (, (job
+$n) (late $n))) or (take (, (left $x) (right $x))).  Two that are read may meet the same
+atom; those that are taken need one each.  A template, the pattern of a let and an atom of a
+space are data, so an atom that begins with a comma is met by a pattern that does not, a
+variable for example, as match meets it.
 
-The lower-level operations can also be used individually. tf:propose
-enumerates an explicit request and can run code in that request. A
-tf:cand describes the resulting choice. tf:fire and tf:fire-into check
-the sources they receive. A caller cannot turn a printed proposal into
-permission to take an atom. Calling both operations explicitly with the
-same code requests two evaluations.
+An atom that lies in a space twice is matched copy by copy.  A firing takes as many copies
+as it says, and it takes the atom that it has matched: (s b) matches (s b) and (s $x), and
+either is taken as it lies there, up to the names of its variables.  Where a firing reads an
+atom and takes an equal one, there have to be two.  What an all reads stays, every copy of
+it, so a firing that would take one of them does not fire.
 
-Instantiation does not reserve an occurrence or freeze the store. A branch
-needs current evidence for the atoms it claims. This can be the match itself
-when execution is uninterrupted, a retained selection at a still valid
-revision, or a fresh check of the selected claims. A fresh search for any
-qualifying match is a different operation.
+DESTINATION is a space or a function.  A space gets the instances of TEMPLATE in the same
+step in which the atoms are taken, and transform gives their number.  A function is applied
+to each instance after the step.  (, T ...) as a TEMPLATE gives several instances; a value
+that a variable holds is one, also where it begins with a comma.  An all that matches nothing
+fires all the same, with no instance.
 
-For example, after selecting x = 8 under x > 7, replacing 8 by 7 breaks
-the selection and the comparison. Replacing it by 9 keeps the comparison
-true but still breaks the selection. Time spent computing the comparison
-does not invalidate the match. A change to what it observed can do so,
-including a change made by code running on the same thread.
+    !(add-atom &desk (job 3))
+    !(bind! &done (new-space))
+    !(transform &desk (take (job $n)) (done $n) &done)          ; 1
 
-An answer to a kernel let
--------------------------
+The matches of a transform are those that its space has when it is called.  What a firing or
+a let writes meanwhile adds none, and a match whose atoms are gone does not fire.  Each
+match fires in the space as the one before it, and what followed from that, have left it.
+
+Lets
+----
 
     (= (grade 7) True)
     (= (grade 8) True)
-    !(collapse (transform &s (let True (grade $x)) (out $x)))
+    !(collapse (transform &s (let True (grade $x)) (out $x)))   ; ((out 7) (out 8))
 
-There are two answers, (out 7) and (out 8). The two True values agree.
-Their solutions for $x differ. Each answer extends its own bindings.
-A guard such as (let True (> $x 7)) accepts just the second answer.
-Returning equal values preserves multiplicity, and terms that shared
-a variable before a later constraint still share it afterwards.
+The two results True are alike and the values of $x differ: each result goes on with all
+that it has bound, also in the variables of an atom that the space holds.  Equal results
+stay two.  A let with a comparison is a check, as (let True (> $x 7)).  A pattern behind a
+let can use what the let has bound, and it reads the space as the let has left it.
 
-PeTTa lets either operand of let supply bindings. For example, with
-two definitions (side U) = result and (side V) = result, a premise
-(let (side $x) result) offers U and V. When the left operand is a
-compound expression, Transform asks the ordinary PeTTa question
-(let (side $x) result True), keeping the joint bindings of both
-operands with each reply. A variable bound earlier still constrains
-the answer. HE reads the left operand as a pattern.
+PeTTa lets either side bind.  With (= (side U) result) and (= (side V) result), (let (side
+$x) result) gives U and V: where the left side is an expression that can be evaluated,
+transform evaluates (let (side $x) result True), and each result keeps what both sides have
+bound.  HE reads the left side as a pattern.
 
-Each visit puts its question once. The result and the bindings that
-produced it stay together until use or cancellation. A clock that
-returns 8 and advances to 9 can supply 8. A later question can receive
-9. An invalidated answer cannot acquire a replacement value.
+The atoms before the first let are matched first, and each of their matches goes on by
+itself: its lets are evaluated, and what has come of it fires, before the next is taken up.
+A let before all atoms is evaluated once, and its results serve every match.
 
-For example, consider two jobs and a collection of the waiting jobs.
-The first job sees two rows and takes one. The second job now sees
-one row. In contrast, if a single job received two alternatives from
-the same collection, publishing the first can invalidate the second.
-The second answer cannot be justified by computing a new collection.
+When a match fires
+------------------
 
-The native evaluator checks stored claims, conditions on absence,
-uniqueness and collections, the program and its permissions. A service
-that uses the evaluator's read hooks also records space versions,
-initially empty named locations and managed or named state reads.
-Other code can run between a question and the firing of its answers: a
-later premise, the continuation of an earlier answer, or another thread.
-One law says which answers still fire. A firing is one step, as if its
-premises were asked one after another at the moment when it fires:
+Between a let and the firing other code can run: a later let, what follows an earlier
+firing, another thread.  One law says which matches still fire.  A firing is one step, as if
+its patterns, conditions and lets were asked one after another when it fires, and it takes
+what it takes at the end of that step:
 
-  * What the firing has changed itself, in this premise or in another, has
-    happened in its own order and is no condition. A service can look
-    through a log and add an entry, read a counter and advance it, or draw
-    one of several atoms that it has found. Two premises for that do the
-    same as one. Stored atoms, absent, collect and unique do not follow
-    this yet: they are asked again at the firing. If a question behind one
-    of them changes what it has found, the rule does not fire, and what the
-    question has written stays.
-  * What anybody else has changed counts wherever the question has read
-    it: another firing, another alternative of the same question, another
-    thread. A change to something that it has not read never does. If
-    others take what the firing has brought itself, all is as it was
-    before it.
-  * If something that it has read is different, a question that only
-    looked is asked again, and may only look. The answer stands if the
-    question still gives it. No other answer takes its place. Where the
-    question would now do something, it is stopped, and the answer falls.
-  * A question that did something has happened. It is not asked again. Its
-    answer stands if what it has read is still so, and a change of the
-    program leaves it alone. Writing to a space, making a space, setting a
-    state, adding or withdrawing an equation, printing and waiting all
-    count as doing something. So does asking for a change that there is
-    nothing to make, as removing an atom that is not there, and asking the
-    outside: the clock, a random number or a file.
-  * Spaces read as one, as (| &a &b), what they have in common, as
-    (, &a &b), and a snapshot are copies. To make one is no change: the
-    question has read all of the spaces that it is made of.
-  * A function that remembers its answers gives the same one until its
-    table goes. In PeTTa's default profile that is when the program
-    changes, and in the others when something is written.
+  * What the match itself has changed is no obstacle.  Its lets follow one another and the
+    patterns before them.  So it can read a counter and advance it, look through a log and
+    add an entry, or find nobody at the desk and sit down.  Two lets for that do the same as
+    one.
+  * What anybody else has changed counts wherever the match has read it: another firing,
+    another result of the same let, another thread.  That holds for an atom that the match
+    has brought itself, too: it is there for all, and if the match has asked about it, their
+    taking it counts.  A state is not there twice: the value that the match has given it, the
+    match may read back, whatever others give it later.  A change of something that the match
+    has not read never counts.
+  * If something that a let has read is different now, and the let only looked, it is
+    evaluated again and may only look.  The match fires if the same result still comes.  No
+    other result takes its place.  Where the let would now do something, it is stopped, and
+    the match does not fire.
+  * A let that did something has happened.  It is not evaluated again.  Its result stands if
+    what it has read is still so, and a change of the program leaves it alone.  Writing to a
+    space, making a space, setting a state, adding or removing a rewrite, printing and
+    waiting all count as doing something.  So does asking for a change that there is nothing
+    to make, as removing an atom that is not there, and asking the outside: the clock, a
+    random number or a file.
+  * A transaction is one step for all others.
 
-Here each job gets a number of its own, although the second draw
-withdraws the equation that the first one used:
+    !(bind! &room (new-space))
+    !(add-atom &room (guest ann))
+    !(add-atom &room (guest ben))
+    !(collapse (transform &room (, (guest $who) (absent (host $x))
+                                   (let $_ (add-atom &room (host $who))))
+                                (hosts $who)))                  ; ((hosts ann))
+
+Ann finds no host and becomes one.  Ben finds her.
+
+An atom that is to be taken has to be there when the match fires.  A let behind the take
+still sees it, and one that removes it itself keeps the match from firing.
+
+Here each job gets a number of its own.  The second draw removes the rewrite that the first
+one has used:
 
     (= (ticket) 1)
     (= (draw) (let $n (ticket)
@@ -164,205 +142,175 @@ withdraws the equation that the first one used:
        (let $_ (add-atom &self (= (ticket) $m)) $n)))))
     !(collapse (transform &s (, (job $x) (let $i (draw))) (got $x $i)))
 
-The two steps of the draw can also be two premises, and one firing can
-draw twice:
+The two halves of the draw can also be two lets, and one firing can draw twice:
 
     (, (job $x) (let $n (get-state c)) (let $_ (change-state! c (+ $n 1))))
     (, (pair $x) (let $i (draw)) (let $j (draw)))
 
-Two questions that each look at all places that are free and take one get
-two different places, and the rule fires. If another firing takes a third
-place in between, it does not: a question that has counted the places has
-counted one too many.
+Two lets that each look at all places that are free and take one get two different places,
+and the match fires.  If another firing takes a third place in between, it does not: a let
+that has counted the places has counted one too many.
 
-Write a check that must hold at the firing as a premise of its own. In
-(, (job $x) (let True (allowed $x)) (let $_ (note $x))) somebody else who
-withdraws the equation for (allowed $x) before the firing stops it. If
-(note $x) made the check too, it would not be made again, since the note
-has been written. A permission kept as an atom of a space is read, so it
-counts in either place.
+A let is evaluated once for each match that comes to it, and its result stays with what it
+has bound.  A clock that gives 8 and goes on to 9 gives 8 to this match and 9 to the next
+one.
 
-Asking again costs as much as asking. When the continuation of each
-answer changes the program, a question is asked again for every answer
-it has. Results kept as atoms of a space, instead of as equations, leave
-the program alone.
+Write a check that must hold at the firing as a let of its own:
 
-An explicit collect or absent premise can be checked more precisely.
-Portable programs should express store dependencies with these premises.
+    (, (job $x) (let True (allowed $x)) (let $_ (note $x)))
 
-A premise can have several answers, each found on a path of its own.
-An answer rests on what was read on its path. In
+Somebody else who removes the rewrite for (allowed $x) before the firing stops it.  If
+(note $x) made the check too, it would not be made again, since the note has been written.  A
+permission kept as an atom of a space is read, so it counts in either place.
+
+Evaluating again costs as much as evaluating.  Where what follows each firing changes the
+program, a let is evaluated again for every result it has.  Facts kept in a space, instead
+of as rewrites, leave the program alone.  Say with read, absent or collect what a match
+depends on, where that can be said: it is checked more precisely than a let.
+
+What a result rests on
+----------------------
+
+A let can have several results, each found on a path of its own, and each rests on what was
+read on its path.  In
 
     (superpose ((get-state c) (let $u (change-state! c 7) (empty))))
 
-the second path replaces what the first one has read, so the first
-answer is not used. Three ticks of a clock are three answers, because
-each tick replaces the very time it read. A path that goes on from one
-atom of a match rests on that atom, until it removes the atom itself.
-What gathers answers, as collapse does, rests on everything that was
-read for them. A value that the path has left in a state itself is no
-condition for its answer. Neither is an atom it has put into a space,
-once a premise of the rule has read that space.
+the second path replaces what the first one has read, so the first result is not used.
+Three ticks of a clock are three results, because each tick replaces the very time that it
+read.  A path that goes on from one atom of a match rests on that atom, until it removes the
+atom itself.  What gathers results, as collapse does, rests on everything that was read for
+them.
 
-Some answers hold only because no alternative before them ended the
-search. In (once (superpose (A B))) the answer of B is used because A
-gave none. The same is true of what follows a cut that was not reached,
-of the default of a case, and of an alternative inside a catch, since
-each one before it could have raised an error. Such an answer rests on
-what those before it read, and what they wrote belongs to its path.
+What came before a path had done anything is evaluated again where that is needed, whatever
+another path of the same let does later.
 
-Evaluation itself reads the equations and declarations of its space and
-none of its facts, so a premise may note facts in the program's own
-space, also in a transaction. An operation that does not say which atoms
-it met, such as eq:norm, space-peek or a match in a union of spaces,
-counts as a reading of the whole space. So does a match through an import
-once the imported module has changed. A match of several patterns that is
-answered at once, as for a fold, has read all that each pattern alone
-could meet. What Prolog's own database holds is not seen: a premise that
-reads it with callPredicate is not asked again when it changes.
+Some results hold only because no alternative before them ended the search.  In (once
+(superpose (A B))) the result of B is used because A gave none.  The same is true of what
+follows a cut that was not reached, of the default of a case, and of an alternative inside a
+catch, since each one before it could have raised an error.  Such a result rests on what
+those before it have read, and what they have written belongs to its path.
 
-The path goes on from one premise of a rule to the next, so what a later
-premise changes is as much its own. For each stored atom
-that the rule matches between two premises it is another path. A rule
-that begins with stored atoms makes the changes of one choice of them
-before it takes up the next. The conditions absent, unique and collect
-are asked when the answer is used, whatever the premises have written.
+The path goes on from one let to the next, and for each atom that is matched between two
+lets it is another one.
 
-A transform inside a premise makes its changes at once. Each of its
-answers rests on what its own firing was checked against: enough copies
-of each atom it met, its conditions, and what its premises read. It may
-choose freely among its matches, so a match that did not fire is no
-condition of one that did. Whoever goes on because no match was left
-rests on all of them.
+Evaluation itself reads the rewrites and declarations of its space and none of its facts, so
+a let may note facts in the program's own space, also in a transaction.  An operation that
+does not say which atoms it met, such as eq:norm, space-peek or a match in a union of
+spaces, counts as a reading of the whole space.  So does a match through an import once the
+imported module has changed.  Spaces read as one, as (| &a &b), what they have in common, as
+(, &a &b), and a snapshot are copies: to make one is no change, and it reads all of the
+spaces that it is made of.  A match of several patterns that is made at once, as for a fold,
+has read all that each pattern alone could meet.  A name that has no space yet is read as an
+empty one.  What Prolog's own database holds is not seen: a let that reads it with
+callPredicate is not evaluated again when it changes.
 
-A premise written before a stored atom is evaluated once, and its answer
-serves every match of that atom.
+A transform inside a let makes its changes at once.  Each of its results rests on what its
+own firing was checked with: enough copies of each atom it met, its conditions, and what its
+lets have read.  It may choose freely among its matches, so a match that did not fire is no
+condition of one that did.  Whoever goes on because no match was left rests on all of them.
 
-The branches of hyperpose run in turn within a premise, each of them to
-its end when an answer of it is asked for. A race whose first branch
-does not end therefore does not end in a premise.
+A memoized or tabled function keeps the result it has given, and gives it again whatever its
+spaces hold by now, until it forgets.  In PeTTa's default profile it forgets when a rewrite
+or a declaration of the program changes; facts and states do not count.  In the other
+profiles it forgets when something is written.  A change that the match has made itself is
+none for a result that it had before.  A result first found inside a transaction is kept if
+the transaction succeeds and taken back if it fails.
 
-A memoized or tabled function keeps the answer it has given, and the
-branches of a premise share it. A premise that asks the function has the
-same answer again, whatever its spaces hold by now. The function forgets
-when an equation or a declaration of the program changes. Facts, states
-and transactions that change only facts do not count. An answer first
-found inside a transaction is kept if the transaction commits and taken
-back if it fails.
+The branches of hyperpose run in turn within a let, each of them to its end when a result of
+it is asked for.  A race whose first branch does not end therefore does not end in a let.
 
-PeTTa can run the continuation of one answer before asking for the next.
-HE gathers a question's answers before visiting its continuations. In
-transform_let_selection, handling offer a records the fact enabling b.
-PeTTa can receive both answers. HE has already collected its answers
-to offer when it records a, so b needs a later visit.
+PeTTa and HE
+------------
 
-A take and its destination writes form one publication. Independent
-effects performed by a service can remain visible if the branch fails.
-Keep irreversible actions after a successful claim. Under explicit
-worker control the owning evaluator runs a Transform invocation. The
-scheduler can distribute surrounding work without copying a live
-firing into competing continuations. Cost and history observe that
-work. A suspended search has no right to publish a pending claim.
+PeTTa sends one result of a let through all that follows in the pattern before it asks for
+the next.  HE gathers the results of a let first.  So where the handling of one result
+writes what makes a second one possible, PeTTa finds both, and HE finds the second one at
+the next call.
 
-An ordinary pattern reads every match. Only an explicit take consumes rows.
-What an all reads stays, every copy of it: a firing that would take one is
-refused, however many there are.
-For example, (s b) matches both (s b) and (s $x). Each match has its own
-stored row, even when both yield the value (s b). The firing takes the
-specified number of copies of its selected row, up to variable renaming.
-Repeated variables within that row must still agree.
+In PeTTa the matched atoms and all values are values of variables, as with match: code that
+a value holds does not run because it is there.  Each match collected by all gets variables
+of its own, and one variable used twice inside an instance is still one.  The parts of a
+comma template share it in a destination space; given to the caller as results, each part
+has its own.  An error that a let raises reaches the caller, whose catch takes it, and the
+match does not fire.
 
-PeTTa's remove-atom removes every unifying row. The two portable PeTTa
-implementations therefore save the original rows and restore the survivors
-in the same transaction as the removal. This preserves the bag. A later
-once can choose a different survivor. Use native Transform for CeTTa's
-ordered spaces, where a queue or stack operation can observe position.
+In HE an error in a let ends this match and takes nothing; what earlier lets have done
+stays.  Where a let gives values and errors, the values count.  A let of nothing but errors
+gives each of them.  Behind an all the first error stops the firing before it takes or makes
+anything.  A destination that refuses gives its Error and not a number, and what earlier
+firings have taken stays taken.  A pattern that is written wrongly gives
+MalformedTransformSource with the place.
 
-In PeTTa, each match collected by all gets fresh variables. Repeated uses
-of one variable inside an instance still refer to the same variable. A
-comma template keeps that sharing in the firing packet. Its parts receive
-fresh variables when routed to the caller as separate answers.
+(once (transform ...)) stops after the first match that gives a result.  Plain HE leaves
+once as it is written, so there several matches can fire.  Inside the template HE's own once
+and superpose can evaluate more than one alternative.
 
-The reference implementations also use tf:batch for a candidate footprint
-and its extensions' firings. It is distinct from the entry candidate tf:cand.
+Inside a transaction a firing reads and changes the transaction's spaces, and what it has
+taken and made is kept or undone with it.  What a let does outside of all spaces stays
+although the match does not fire, so keep what cannot be undone for after the firing.
 
-Both dialects use the native transform engine. The full PeTTa implementation
-is lib/petta/lib_transform_swi.metta, for SWI-PeTTa and differential tests.
-The full HE reference is tests/reference/lib_transform_he.metta. User-authored
-definitions remain ordinary MeTTa equations; they are not a second built-in
-transform engine. Old private helpers such as tf:valid and tf:batch belong to
-those reference libraries; defining them does not reprogram the native engine.
-An authored override of the public transform operation is still honored.
+Under an extended profile the names of transform are calls, their arguments stay as they are
+written, and the program's space holds no declaration of them.  A program that never uses
+transform runs as it does under the plain profile.  An import brings the library's own
+declarations and rewrites into the space that imports it.  A program's own definition of
+transform is respected.
 
-The candidates of a transform are the matches its space holds when the call
-begins. The evaluator continues their branches against the store left by
-previous firings. What a firing, or an answer's own code, writes
-meanwhile adds no candidate, and a candidate whose atoms have gone does not
-fire. A condition after a let whose code writes reads the space as that code
-left it. PeTTa and HE/extended provide outer once, which stops after the
-first answering branch; it does not fire all branches and discard their later answers. Plain HE keeps once as an
-uninterpreted head, so its argument evaluation can fire several branches.
-Which routes find the next candidate only when it is asked for is in
+How the parts of the evaluator find the next match only when it is asked for is in
 stream-control.txt.
 
 Parts of atoms (import part)
 ----------------------------
 
     !(import! &self part)
-    (read (part:match P))        ; P at any part of a stored atom
+    (read (part:match P))        ; P at any part of an atom
     (take (part:match P))        ; that part replaced where it stands
     (part:match P $at)           ; $at is the address (ATOM PATH)
 
-The module part (lib/part.metta) names nothing until it is imported; before,
-(part:match P) is an ordinary pattern.  A read or a take of it meets every part
-of every stored atom of its space, at every path, the atom itself first, in
-preorder: a part held at two paths is met at each.  P is matched against the
-part as a read matches a stored atom, so each dialect's equality decides (HE's
-1 meets 1.0, PeTTa's does not).  A path is a list of positions counted as
-index-atom counts them: 1 is the first element after the head, which is no
-part.  A path does not enter an atom holding a space or a state, or a list.
+The module part (lib/part.metta) names nothing until it is imported; before that,
+(part:match P) is an ordinary pattern.  A read or a take of it meets every part of every
+atom of its space, at every path, the atom itself first, in preorder: a part held at two
+paths is met at each.  P is matched with the part as a read matches an atom, so each
+dialect's equality decides (HE's 1 meets 1.0, PeTTa's does not).  A path is a list of
+positions counted as index-atom counts them: 1 is the first element after the head, which is
+no part.  A path does not enter an atom holding a space or a state, or a list.
 
-The match is one way: a variable of P or of $at binds only to a value, and a
-variable a stored atom holds is never bound.  A part that holds a variable is
-not met, since meeting it would narrow an unknown, which this match never
-does; its own parts that hold none are.  So the parts of an equation are
-read, and taken, where they are values, and never through its variables:
+The match is one way: a variable of P or of $at binds only to a value, and a variable that
+an atom of the space holds is never bound.  A part that holds a variable is not met, since
+meeting it would narrow an unknown, which this match never does; its own parts that hold
+none are.  So the parts of a rewrite are read, and taken, where they are values, and never
+through its variables:
 
     (= (f $x) $x)                ; (part:match seed) meets nothing here
     (= (g) seed)                 ; and meets seed here, at (2)
 
-The address binds the stored atom, so with $at given an atom that holds a
-variable is not met at any part.
+The address binds the atom, so with $at given an atom that holds a variable is not met at
+any part.
 
-A read of parts in a space of 64 atoms or more reads only the atoms the
-space's containment index says may hold a part P meets: those that hold P
-where P is ground, or a ground term P fixes at a position, or else an
-expression with P's head, and those holding a part the index keeps whole.
-It answers as reading every atom would, in the same order.
+A read of parts in a space of 64 atoms or more reads only the atoms the space's containment
+index says may hold a part P meets: those that hold P where P is ground, or a ground term P
+fixes at a position, or else an expression with P's head, and those holding a part the index
+keeps whole.  It gives what reading every atom would, in the same order.
 CETTA_TRANSFORM_PARTS_NARROW=0 reads every atom; =1 narrows at any size.
 
-A read of a part reads its atom.  A take of a part removes nothing: the part
-is replaced where it stands by an atom the firing makes.  The atoms a firing
-makes (its template's instances, a comma template's parts) fill its takes of
-parts one each, in the order of its conjuncts, as data, as a destination
-receives them; they are also its answers.  A firing whose makes do not fill
-its takes one each answers (Error TEMPLATE (PartTakesMakes TAKES MAKES)), and
-one with a destination (Error TEMPLATE PartTakeIntoDestination): neither
-changes anything.  Parts taken from equal atoms are parts of as few
-occurrences as their paths allow, each joining the first whose parts are all
-apart from it, so (pair seed seed) becomes (pair blue red) in one firing:
+A read of a part reads its atom.  A take of a part removes nothing: the part is replaced
+where it stands by an atom that the firing makes.  The atoms a firing makes (its template's
+instances, a comma template's parts) fill its takes of parts one each, in the order of the
+pattern, as data, as a destination receives them; they are also its results.  A firing whose
+makes do not fill its takes one each gives (Error TEMPLATE (PartTakesMakes TAKES MAKES)),
+and one with a destination (Error TEMPLATE PartTakeIntoDestination): neither changes
+anything.  Parts taken from equal atoms are parts of as few copies as their paths allow,
+each joining the first whose parts are all apart from it, so (pair seed seed) becomes (pair
+blue red) in one firing:
 
     !(transform &p (once (, (take (part:match seed)) (take (part:match seed))))
                 (, blue red))
 
-Each occurrence counts as one take of its atom when the firing is validated,
-with the atom's other takes and reads.  At the commit, after the firing's
-takes, each is edited by one batch at its paths, in place in the space's own
-storage; its writes are asked first, with the firing's other writes, as a take
-of the atom and a make of its new version, so a refused one (a sealed head)
-changes nothing.  The tcalc engine's protocol leaves firings of parts to the
-direct route.  absent, unique and collect read (part:match P) as an ordinary
-pattern.
+Each copy counts as one take of its atom, with the atom's other takes and reads.  After the
+firing's takes each is edited by one batch at its paths, in place in the space's own
+storage.  Its writes are asked first, with the firing's other writes, as a take of the atom
+and a make of its new version, so a refused one (a sealed head) changes nothing.  absent,
+unique and collect read (part:match P) as an ordinary pattern.
 
 The module's other operations are values:
 
@@ -371,108 +319,131 @@ The module's other operations are values:
     (part:count A X)             ; the paths from A to parts equal to X
     (part:containing SPACE X)    ; the atoms of SPACE that hold such a part
 
-A path that does not exist answers an error value.  A count is made over
-shared parts, never by listing paths; one above 64 bits is an error.
+A path that does not exist gives an error value.  A count is made over shared parts, never
+by listing paths; one above 64 bits is an error.
 
-PeTTa routes and held values
-----------------------------
+All that follows from some facts (extended HE and PeTTa)
+--------------------------------------------------------
 
-In PeTTa the search machine keeps the cursor for the current visit.
-It routes each firing only when the machine continues it. A branch fires
-against the store the answers before it, and their continuations, left. The
-matched atoms, the instances and the routed values are values of the chain's
-variables: code they hold runs only where the template evaluates it or the
-destination function does, as with match. A transform collected whole whose
-template answers itself, or whose destination is a space, fires its branches
-in turn natively; nothing observes a branch before the next one fires, so the
-answers are the same.
+    (saturate SPACE ((rule NAME CLAUSE ...) ...) FUEL)
 
-A let conjunct's code may bind variables the firing has not bound, a function
-run backwards or a variable a stored atom holds: the firing keeps what the
-code bound, as the library's (eval $expression) does. An error the code
-raises reaches the caller, whose catch delimits it, on every route; the
-firing commits nothing.
+Each round matches all the reads in the space as it is at the beginning of the round, and
+then adds its new ground facts once.  Copies that are there stay.  A round that changes
+nothing returns complete, and spending the last round without that returns fuel-exhausted.
+With no fuel nothing is added.  Calling again goes on from the facts that are there.  What
+counts is the set of facts, not the order or the number of the matches.  Fuel limits rounds,
+not the size of a join.  For example:
 
-A space whose program holds the library's definitions runs transform
-natively whichever space its import named: the library imported by a module
-that its importer then holds, say.
+    !(saturate &graph
+        ((rule hop (read (edge $x $y)) (make (reach $x $y)))
+         (rule extend (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))
+        8)
 
-Inside a transaction a firing reads and changes the transaction's working
-spaces, so its takes and additions are committed or rolled back with the
-transaction; the first answer of a once there is found over the same chain.
+The clauses are (read P ...) and (make T ...); either may be left out or written several
+times, and their order says nothing.  (rule start (make (seed 1))) needs no facts, and a
+make may use a variable of a later read.  The atoms are first-order data with constant
+heads, and every variable of a make comes from a read.  Nothing that is made is evaluated or
+becomes part of the program.  A take or an absent does not belong here.  The space is a bag
+or a set of this program; an ordered one is refused, not treated as if it had no order.
 
-HE streaming and errors
------------------------
+Facts and what follows from them, kept up to date (extended PeTTa)
+------------------------------------------------------------------
 
-HE's internal carriers hold their fields as atoms. Empty guides remain data,
-so an empty-source transform produces one instance; caller templates and
-function destinations are evaluated through the ordinary HE boundary.
-The HE evaluator selects branches and errors around the native candidate,
-instantiation and firing operations. PeTTa additionally uses the whole-bag shortcut.
+    (view:open SPACE CLAUSES)      ; the facts that are there become the base
+    (view:assert VIEW FACT)        ; (added (...))
+    (view:retract VIEW FACT)       ; (removed (...))
+    (view:why VIEW FACT)           ; (base), or (derived NAME FACTS)
+    (view:space VIEW)
 
-HE source errors prevent the rest of that branch from taking atoms. Earlier
-source-level let effects remain visible. A failed destination write returns
-its Error, not a success count, and earlier completed takes remain visible.
-When a let source supplies ordinary values alongside errors, its ordinary
-values take precedence. At the kernel, an error-only question produces a
-branch per error. An all extension instead belongs to one firing. Its first
-source error stops the batch before any of the batch's takes and makes.
-Effects already performed while evaluating the questions remain visible.
-Malformed recognized source forms report MalformedTransformSource
-at the offending form rather than exposing an interpreted helper's stack.
-Space operands are resolved when their conjunct runs, after earlier bindings
-and effects.
-
-Outer once stops later transform firings after the first answer. Computation
-inside the selected template retains ordinary HE evaluation behavior. In
-particular, HE's general once/superpose implementation can evaluate alternatives
-inside that computation eagerly. Only the outer firing stream stops early.
+A view keeps the base apart from what follows from it.  A fact stays after a retraction if
+it still follows from others; a circle alone does not hold a fact up.  view:why gives one
+way in which the fact follows, not the shortest or the only one.  The first view:open loads
+the view's own rewrites with the ordinary importer, and opening again or importing
+lib_support makes no second copy.  A view has no limit of rounds, so its clauses may not
+wrap a variable into a new expression in a fact that the clauses read again; saturate has a
+limit and allows it.  Spaces without a view pay nothing for this.
 
 Fuel
 ----
 
-Finite --fuel keeps transform native. It adds native work to the enclosing
-evaluation's budget: one unit at a conjunct/terminal transition, one per
-occurrence-cursor advance, and one reserved before an atomic firing's store
-changes. Nested MeTTa code borrows the remaining budget rather than receiving
-a fresh allowance. A refused debit is unspent, records fuel-exhausted, and
-never means an empty match or permission to retry another implementation.
+A finite --fuel keeps transform native.  It adds native work to the budget of the evaluation
+around it: one unit for each part of the pattern and for its end, one for each atom that a
+cursor visits, and one before a firing changes its space.  Code inside a transform uses what
+is left of the same budget.  Work that is refused is not spent, records fuel-exhausted, and
+never means that nothing matched or that another implementation may try.
 
-The commit debit precedes every take and destination-space write of that
-firing. No further fuel cutoff occurs inside those writes. Earlier completed
-firings and effects of source-level let code remain when later work exhausts
-the budget. This is search over an evolving store, not rollback.
+The unit for a firing is spent before its first take, and nothing stops it after that.
+Earlier firings, and what earlier lets have done, stay when the budget ends later.  The
+charge measures work, not time, memory or instructions: planning, copying of atoms and the
+inner work of indexes are not charged.  With a budget the native cursor over atoms is used,
+without one the native query engine can answer a whole pattern at once, so the budget at
+which a run ends differs from that of the written libraries.  Results that come are the
+same.
 
-Metered matching uses the native occurrence cursors; unmetered runs can use
-the native query engine's whole-bag shortcuts. The charge is a logical work
-measure, not elapsed time, memory usage, or an instruction count. Planning,
-atom copying and index internals are not separately charged. Fuel cutoffs
-therefore differ from interpreting the old library's helper equations.
-Completed answers and effects retain their dialect semantics.
+Words
+-----
 
-Lean correspondence
--------------------
+    space              holds atoms, as many copies of each as were added, unless its kind
+                       says otherwise
+    rewrite            (= A B): A is rewritten to B, in this direction
+    transform          takes and reads atoms of spaces and makes others; it is an atom
+                       itself.  In Rholang a process: for (y <- x) { P }
+    waiting transform  one that lies in a space until it can fire: await is
+                       for (y <- x) { P }, whenever is for (y <= x) { P } or a contract
+    to fire, a step    what rho calls a communication
+    read, take         what stays and what goes: <<- and <- in Rholang, the kept and the
+                       removed heads of a CHR rule
+    condition          what has to hold in a space when the transform fires: absent, unique,
+                       collect
+    let                evaluates an expression between the patterns and matches its results
+    match              one way to fill a pattern
+    result             what an evaluation gives: none, one or many
+    copy               one of several equal atoms of a space
 
-The names here correspond to proposals, guided, and fire in
-Languages/MeTTa/PeTTa/LibTransform.lean. Its firing_atomic law identifies the
-atomic store transition; its Search/transformWith model keeps earlier effects
-when later branches run. That model has stated limits, including one space
-and no source-level let code.
+For those who work on it
+------------------------
 
-GSLT/Core/CostBoundedReachability.lean supplies the accounting laws:
-nonnegative natural-number spending composes by addition; prefix_within_budget
-keeps earlier states affordable, and reachableWithin_mono makes larger budgets
-admit at least as much. budget_depends_on_grading explicitly shows why two
-lawful cost policies can have different cutoffs. These laws guide the native
-meter; they do not by themselves prove its C implementation corresponds to
-the model.
+Both dialects use the native engine.  lib/petta/lib_transform_swi.metta is the same
+operation written in PeTTa, for SWI-PeTTa and for differential tests,
+lib/petta/lib_transform_specs.metta says it as directly as possible, and
+tests/reference/lib_transform_he.metta is written in HE.  A space whose program holds one of
+them runs transform natively, whichever space the import named, and defining one of their
+helpers, as tf:valid or tf:batch, does not change the native engine.  They check patterns
+and conditions by the same law; what a let has read they do not see, and of a let with
+several results they cannot tell which one has made a change.
 
-test-transform-read-fuel distinguishes interruption, an empty answer bag,
-and an engine refusal before any work. test-transform-fuel checks atomic
-writes and monotone effects over individual
-budget boundaries, outer once, and nested code in both dialects/profiles.
-test-petta-transform compares completed metered runs to the authored reference
-across execution settings, while test-transform-he and test-transform-profiles
-compare HE with its reference and check each profile's behavior.
+PeTTa's remove-atom removes every atom that unifies, so the libraries written in PeTTa keep
+the atoms and put back what should stay, in the same transaction.  This keeps the number of
+copies, but a later once can meet them in another order.  In a queue or a stack, where the
+place counts, use the native transform.
 
-The focused HE boundary gate is test-transform-he-boundaries.
+tf:propose lists the matches of a pattern and can run its lets, and tf:cand is one of them.
+tf:fire and tf:fire-into check what they are given: a match that was printed is no
+permission to take an atom.  Asking both with the same code evaluates it twice.  tf:batch
+holds what one match takes and reads, with the firings of an all.
+
+A match reserves nothing.  To fire it needs evidence that its atoms are there: the match
+itself where nothing has run in between, a selection kept for a revision that still holds,
+or a new look at just these atoms.  Looking for any match that would do is another
+operation.  For example, after x = 8 was matched under x > 7, replacing 8 by 9 keeps the
+comparison true and still ends the match.  With several threads one of them runs a firing,
+and for the others it is one step.  A search that is paused has no right to fire what it had
+matched.
+
+Lean: Languages/MeTTa/PeTTa/LibTransform.lean has proposals, guided and fire.  Its
+firing_atomic says that the step is atomic, and Search/transformWith keep earlier effects
+when later matches run; that model has one space and no lets.  What the lets of a match may
+change, and what others may not, is in
+Languages/ProcessCalculi/MeTTaCalculus/OccurrenceCommits/ConditionValidity.lean
+(runs_of_unmet, one_step_of_keptBack, loans_fail_of_taken, asks_group).
+GSLT/Core/CostBoundedReachability.lean has the laws of a budget: spending adds up,
+prefix_within_budget keeps earlier spaces affordable, reachableWithin_mono makes a larger
+budget allow at least as much, and budget_depends_on_grading shows why two lawful ways to
+charge can end at different places.  These theorems guide the native engine; they do not
+prove its C code.
+
+Tests: test-transform-questions and test-transform-answer-paths-random are about the law of
+a firing, test-transform-read-fuel tells an interruption from no result and from a refusal
+before any work, test-transform-fuel checks each single budget, test-petta-transform,
+test-transform-he and test-transform-profiles compare with the written libraries, and
+test-transform-he-boundaries is about HE's calls.

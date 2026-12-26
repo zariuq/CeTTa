@@ -55,10 +55,12 @@ TcCollectionKind tc_builtin_collection_kind(const TcTerms *terms, TcTerm head);
 const TcCollectionLaw *tc_collection_law(const TcCollectionLaw *laws, size_t count, TcTerm head);
 
 /* A flattening carrier's context may focus on a subcollection. The parts
- * already visible as ordinary ports and the root are visited separately. */
+ * already visible as ordinary ports and the root are visited separately.
+ * Of a bag or a set the cuts have LEAST to MOST members. */
+typedef struct { uint32_t least, most; } TcCutSize;
 TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, TcTerm subject,
-                                  const TcCollectionLaw *law, bool witness, uint32_t spelling, TcCollectionCut *cut,
-                                  uint64_t *remaining);
+                                  const TcCollectionLaw *law, TcCutSize size, bool witness, uint32_t spelling,
+                                  TcCollectionCut *cut, uint64_t *remaining);
 TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollectionLaw *law,
                                 TcTerm selection, uint32_t spelling, TcCollectionCut *cut,
                                   uint64_t *remaining);

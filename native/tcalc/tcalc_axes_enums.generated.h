@@ -50,7 +50,8 @@ typedef enum {
 typedef enum {
     TC_OBSERVE_OUTCOMES = 0,
     TC_OBSERVE_RUN = 1,
-    TC_OBSERVE_COUNT = 2
+    TC_OBSERVE_FINAL = 2,
+    TC_OBSERVE_COUNT = 3
 } TcObserve;
 
 

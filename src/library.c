@@ -16865,7 +16865,7 @@ static uint64_t library_wrapper_modules_key(const CettaLibraryContext *ctx) {
 }
 
 static void library_wrappers_take(LibraryWrapperCopy *copy, Space *space) {
-    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(read, space);
     CettaCount len = space ? space_length64(space) : 0u;
     for (CettaIndex i = 0u; i < len; i++) {
         Atom *atom = space_get_at64(space, i);

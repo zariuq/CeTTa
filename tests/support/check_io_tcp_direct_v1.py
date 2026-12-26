@@ -460,6 +460,11 @@ def check_listener_detach_and_rpc_reconnect(binary: Path) -> int:
 (= (list-len $xs) (if (== $xs ()) 0 (+ 1 (list-len (cdr-atom $xs)))))
 (= (fd-count)
    (list-len (fs:entries "/proc/self/fd")))
+; A close that is reported can still be under way: wait for it, but not for ever.
+(= (fd-count-after $before $tries)
+   (let $now (fd-count)
+      (if (or (<= $now $before) (== $tries 0)) $now
+          (let $_ (io:sleep 20) (fd-count-after $before (- $tries 1))))))
 !(let* (
    ($fd0 (fd-count))
    ((tcp:listening $lid $port) (await (tcp:listen "127.0.0.1" 0 32 ((error-detail structured) (family ipv4))) 1000))
@@ -477,7 +482,7 @@ def check_listener_detach_and_rpc_reconnect(binary: Path) -> int:
    ; 20 cycles
    ($_ (cycle $lid $port 20))
    ($_ (await (tcp:stop $lid) 1000))
-   ($fd1 (fd-count))
+   ($fd1 (fd-count-after $fd0 100))
 )
  (println! (json:stringify (JsonObject (
    (JsonPair "ev_r" (JsonString (repr $ev-r)))

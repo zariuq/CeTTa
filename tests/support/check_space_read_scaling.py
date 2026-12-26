@@ -38,6 +38,9 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SIZES = (300, 1200)
+# Places of what is gone close up while somebody still reads the space, and who reads
+# then takes a copy.  Each place that had gone pays for so many atoms of it at most.
+COPIED = 16
 BOUNDS = {
     # Atoms a read by head is offered.
     "space-head-index-occurrence": 8,
@@ -48,8 +51,8 @@ BOUNDS = {
     "space-order-compare": 400,
     "match-native-candidates": 8,
     "space-mark-settle-occurrence": 8,
-    "space-pinned-occurrences-detached-occurrence": 0,
-    "space-order-copy-occurrence": 0,
+    "space-pinned-occurrences-detached-occurrence": COPIED,
+    "space-order-copy-occurrence": COPIED,
     "space-stable-mask-source-occurrence": 8,
 }
 # Drains whose reads by head are not bounded per firing, with the reason.
@@ -155,8 +158,8 @@ WALKS = (
 )
 WALK_BOUNDS = {
     "space-order-walk-occurrence": 12,
-    "space-pinned-occurrences-detached-occurrence": 0,
-    "space-order-copy-occurrence": 0,
+    "space-pinned-occurrences-detached-occurrence": COPIED,
+    "space-order-copy-occurrence": COPIED,
 }
 
 # The once-match loop on a space that also holds as many atoms headed by a
@@ -317,8 +320,8 @@ KEYED_BOUNDS = {
     "space-order-compare": 400,
     "match-native-candidates": 8,
     "space-head-index-occurrence": 8,
-    "space-pinned-occurrences-detached-occurrence": 0,
-    "space-order-copy-occurrence": 0,
+    "space-pinned-occurrences-detached-occurrence": COPIED,
+    "space-order-copy-occurrence": COPIED,
 }
 
 DRAINS = (

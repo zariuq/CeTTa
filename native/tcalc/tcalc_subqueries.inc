@@ -1,13 +1,14 @@
 /* A computed premise can itself ask positive questions. Each subscriber
- * belongs to exactly one rule instance in one context. A turn visits
- * a finite prefix of each stream, indexed by arrival order across all
- * of this subscriber's questions. */
+ * belongs to exactly one rule instance in one context. It keeps its one
+ * cursor with its questions. A reply is counted by its arrival among all
+ * of them, and the cursor goes on from there at its next turn. */
 typedef struct {
   uint32_t judgment, nsorts;
   tr_term input;
   tr_term *sorts;
   tc_table_reply *items;
   size_t count, capacity;
+  bool announced;
 } subquestion;
 
 typedef struct producer_source {
@@ -18,17 +19,20 @@ typedef struct producer_source {
   size_t opened, count, capacity;
   size_t *arrivals;
   size_t received, slots;
-  size_t served;
-  bool queued;
+  size_t *news;      /* the questions with replies the cursor was not told of */
+  size_t nnews, news_cap;
+  void *cursor;
+  bool queued, invalid;
 } producer_source;
 
 struct tc_producer_table {
   run *machine;
   producer_source *source;
-  size_t start, end;
+  size_t question;   /* read last */
+  bool goes_on, more;
   size_t *chosen;
   size_t count, capacity;
-  bool invalid, used_new;
+  bool invalid;
 };
 
 static bool permitted(const tc_call_producer *p, uint32_t j) {
@@ -40,7 +44,7 @@ static bool permitted(const tc_call_producer *p, uint32_t j) {
 static bool unknown_read(tc_producer_table *table);
 
 tc_proof_view tc_producer_proof(const tc_producer_table *table, size_t citation) {
-  if (!table || !citation || citation > table->end) return (tc_proof_view){0};
+  if (!table || !citation || citation > table->source->received) return (tc_proof_view){0};
   size_t id = table->source->arrivals[citation - 1];
   const tc_call_report *report = &table->machine->result;
   if (!table->machine->keeps_steps || !id || id > report->nevidence) return (tc_proof_view){0};
@@ -56,8 +60,7 @@ tc_proof_view tc_proof_child(tc_proof_view proof, size_t port) {
 
 bool tc_producer_cite(tc_producer_table *table, size_t citation) {
   if (!table) return false;
-  if (!citation || citation > table->end) return unknown_read(table);
-  if (citation > table->start) table->used_new = true;
+  if (!citation || citation > table->source->received) return unknown_read(table);
   size_t id = table->source->arrivals[citation - 1];
   PUSH(table->chosen, table->count, table->capacity, id);
   return true;
@@ -75,6 +78,19 @@ tr_term tc_producer_name(const tc_producer_table *table, uint32_t i) {
 static bool unknown_read(tc_producer_table *table) {
   table->invalid = true;
   return false;
+}
+
+size_t tc_producer_question(const tc_producer_table *table) { return table->question; }
+
+void tc_producer_more(tc_producer_table *table) { if (table) table->more = true; }
+
+bool tc_producer_goes_on(const tc_producer_table *table) { return table && table->goes_on; }
+
+bool tc_producer_news(tc_producer_table *table, size_t *question) {
+  if (!table || !table->source->nnews) return false;
+  *question = table->source->news[--table->source->nnews];
+  table->source->queries[*question].announced = false;
+  return true;
 }
 
 static bool subgoal_operand(const run *r, const request *caller, uint32_t first, uint32_t fresh,
@@ -107,10 +123,9 @@ bool tc_producer_read(tc_producer_table *table, uint32_t judgment, tr_term input
     subquestion *q = &source->queries[i];
     if (q->judgment != judgment || q->input != input || q->nsorts != nsorts ||
         (nsorts && memcmp(q->sorts, sorts, nsorts * sizeof(*sorts)))) continue;
-    size_t use = q->count;
-    while (use && q->items[use - 1].citation > table->end) --use;
     *answers = q->items;
-    *count = use;
+    *count = q->count;
+    table->question = i;
     return true;
   }
   subquestion q = {.input = input, .judgment = judgment, .nsorts = nsorts};
@@ -119,7 +134,14 @@ bool tc_producer_read(tc_producer_table *table, uint32_t judgment, tr_term input
     memcpy(q.sorts, sorts, nsorts * sizeof *q.sorts);
   }
   PUSH(source->queries, source->count, source->capacity, q);
+  table->question = source->count - 1;
   return true;
+}
+
+static void queue_producer(run *r, producer_source *source) {
+  if (source->queued) return;
+  source->queued = true;
+  push_entry(r, (work_item){.kind = ADVANCE_PRODUCER, .request = source->caller, .rule = source->rule, .source = source});
 }
 
 static void wake_producer(run *r, const frame *waiting, size_t answer) {
@@ -128,10 +150,11 @@ static void wake_producer(run *r, const frame *waiting, size_t answer) {
   PUSH(source->arrivals, source->received, source->slots, answer);
   tc_table_reply hit = {note_of(r, answer).output, source->received};
   PUSH(q->items, q->count, q->capacity, hit);
-  if (!source->queued) {
-    source->queued = true;
-    push_entry(r, (work_item){.kind = ENTER_RULE, .request = source->caller, .rule = source->rule, .source = source});
+  if (!q->announced) {
+    q->announced = true;
+    PUSH(source->news, source->nnews, source->news_cap, waiting->next);
   }
+  queue_producer(r, source);
 }
 
 static bool open_scope(run *r, frame *f, const request *called, uint32_t first, uint32_t top, uint32_t locals);
@@ -177,15 +200,17 @@ static void subscribe(run *r, producer_source *source) {
   }
 }
 
-static void free_sources(producer_source *source) {
+static void free_sources(const run *r, producer_source *source) {
   while (source) {
     producer_source *next = source->next;
+    close_producer(r->rules[source->rule].producer, source->cursor);
     for (size_t i = 0; i < source->count; ++i) {
       free(source->queries[i].sorts);
       free(source->queries[i].items);
     }
     free(source->queries);
     free(source->arrivals);
+    free(source->news);
     free(source);
     source = next;
   }
@@ -232,10 +257,45 @@ static bool producer_parents(run *r, const request *caller, const tc_call_produc
   return ok;
 }
 
-/* Subscriptions and received facts live with the question. A cursor
- * sees a fixed prefix, even if a different cursor resumes first.
- * After the first traversal retain exactly the proofs that cite one
- * of the newly received facts. Independent repeated citations remain. */
+/* One answer of a producer, taken down with the facts it cites. */
+static tc_producer_answer next_produced(run *r, const work_item *item, void **cursor, bool *more) {
+  const tc_call_producer *producer = r->rules[item->rule].producer;
+  request *asked = &r->requests[item->request];
+  tc_producer_table table = {.machine = r, .source = item->source, .goes_on = *more};
+  tc_producer_request input = {r->snapshot, asked->input, asked->ctx, asked->nctx, r->authority,
+                               r->candidates.derivations, r->candidates.rank, item->source ? &table : NULL};
+  size_t remaining = r->work;
+  tc_producer_answer answer = producer->next(&input, cursor, &remaining, producer->data);
+  if (remaining > r->work) answer.status = TC_PRODUCER_UNDECIDED;
+  else r->work = remaining;
+  if (table.invalid || (table.count && answer.status != TC_PRODUCER_ANSWER &&
+                        answer.status != TC_PRODUCER_EXHAUSTED))
+    answer.status = TC_PRODUCER_UNDECIDED;
+  if (answer.status == TC_PRODUCER_ANSWER) {
+    tr_ctx *ctx = tr_state_ctx(r->snapshot);
+    name_scope visible = {.visible = asked->visible};
+    uint32_t names;
+    if (!tr_term_closed_scope(ctx, answer.output, &names) || names > asked->names ||
+        !names_visible(r, answer.output, visible) ||
+        !tr_term_closed_scope(ctx, answer.witness, &names) || names > asked->names ||
+        !names_visible(r, answer.witness, visible))
+      answer.status = TC_PRODUCER_UNDECIDED;
+    else {
+      tc_call_evidence proof = {.rule = item->rule, .input = asked->input, .output = answer.output,
+        .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
+        .parents = table.chosen, .nparents = table.count};
+      if (record_answer(r, asked, proof, NULL, NULL, false)) table.chosen = NULL;
+    }
+  }
+  free(table.chosen);
+  if (item->source) item->source->invalid |= table.invalid;
+  *more = table.more && answer.status == TC_PRODUCER_ANSWER;
+  return answer;
+}
+
+/* Subscriptions and received facts live with the question, and so does its
+ * cursor. It gives each proof once, when the last fact it cites is there. A
+ * cursor without anything left to do is kept: a fact can still come. */
 static void advance_producer(run *r, work_item item) {
   const tc_call_rule *rule = &r->rules[item.rule];
   const tc_call_producer *producer = rule->producer;
@@ -246,52 +306,26 @@ static void advance_producer(run *r, work_item item) {
     return;
   }
   producer_source *source = item.source;
-  if (producer->ncalls && item.kind == ENTER_RULE) {
-    if (!source) {
-      source = resize(NULL, 1, sizeof *source);
-      *source = (producer_source){.next = r->sources, .rule = item.rule, .caller = item.request,
-                                  .first = first_opening(r, asked)};
-      r->sources = source;
-      item.source = source;
-    }
-    source->queued = false;
-    item.start = source->served;
-    item.answer = source->received;
-    source->served = source->received;
+  if (producer->ncalls && !source) {
+    source = resize(NULL, 1, sizeof *source);
+    *source = (producer_source){.next = r->sources, .rule = item.rule, .caller = item.request,
+                                .first = first_opening(r, asked)};
+    r->sources = source;
   }
-  tc_producer_table table = {.machine = r, .source = source, .start = item.start, .end = item.answer};
-  tc_producer_request input = {r->snapshot, asked->input, asked->ctx, asked->nctx, r->authority,
-                               r->candidates.derivations, r->candidates.rank, source ? &table : NULL};
-  size_t remaining = r->work;
-  tc_producer_answer answer = producer->next(&input, &item.cursor, &remaining, producer->data);
-  if (remaining > r->work) answer.status = TC_PRODUCER_UNDECIDED;
-  else r->work = remaining;
-  if (table.invalid || (table.count && answer.status != TC_PRODUCER_ANSWER &&
-                        answer.status != TC_PRODUCER_EXHAUSTED))
-    answer.status = TC_PRODUCER_UNDECIDED;
-  if (answer.status == TC_PRODUCER_ANSWER && (!table.end || table.used_new)) {
-    tr_ctx *ctx = tr_state_ctx(r->snapshot);
-    name_scope visible = {.visible = asked->visible};
-    uint32_t names;
-    if (!tr_term_closed_scope(ctx, answer.output, &names) || names > asked->names ||
-        !names_visible(r, answer.output, visible) ||
-        !tr_term_closed_scope(ctx, answer.witness, &names) || names > asked->names ||
-        !names_visible(r, answer.witness, visible))
-      answer.status = TC_PRODUCER_UNDECIDED;
-    else {
-      tc_call_evidence proof = {.rule = item.rule, .input = asked->input, .output = answer.output,
-        .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
-        .parents = table.chosen, .nparents = table.count};
-      if (record_answer(r, asked, proof, NULL, NULL, false)) table.chosen = NULL;
-    }
-  }
-  free(table.chosen);
-  bool wanted = asked->opening == item.opening; /* this answer may have been enough */
-  if (source && !table.invalid && wanted) subscribe(r, source);
+  if (source) source->queued = false;
+  item.source = source;
+  tc_producer_answer answer;
+  bool wanted, more = false;
+  do {
+    answer = next_produced(r, &item, source ? &source->cursor : &item.cursor, &more);
+    wanted = asked->opening == item.opening; /* this answer may have been enough */
+  } while (more && wanted);
+  if (source && !source->invalid && wanted) subscribe(r, source);
   switch (answer.status) {
   case TC_PRODUCER_ANSWER:
   case TC_PRODUCER_PENDING:
     if (!wanted) break;
+    if (source) { queue_producer(r, source); return; }
     item.kind = ADVANCE_PRODUCER;
     push_entry(r, item);
     return;
@@ -299,5 +333,5 @@ static void advance_producer(run *r, work_item item) {
   case TC_PRODUCER_EXHAUSTED: r->cut = true; break;
   default: r->undecided = true; break;
   }
-  close_producer(producer, item.cursor);
+  if (!source) close_producer(producer, item.cursor);
 }

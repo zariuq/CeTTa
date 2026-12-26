@@ -1,0 +1,405 @@
+-- Canonical binary signed integers and flat 8-bit byte text.
+--
+-- Unsigned `Digits` uses LSB-first binary digits matching `LeanComputation.module`
+-- and `ArithmeticLines.lean`: `Zero`, `Even(n) = 2n` (with canonical invariant
+-- `n != Zero`), `Odd(n) = 2n + 1`, and `Bit = Off | On`.
+-- Signed `Z` uses `zZero`, `zPos(d)` and `zNeg(d)` with canonical nonzero `d`.
+-- Every judgment is strictly moded and deterministic (mutually exclusive clauses).
+Module BinArithText {
+  Theory ArithText() {
+    Types {
+      Bool; Bit; Digits; Cmp; Z; ZOpt; Byte; Text;
+    }
+    Terms {
+      tt . |- "tt" : Bool;
+      ff . |- "ff" : Bool;
+
+      Off . |- "Off" : Bit;
+      On . |- "On" : Bit;
+
+      Zero . |- "Zero" : Digits;
+      Even . n:Digits |- "Even" n : Digits;
+      Odd . n:Digits |- "Odd" n : Digits;
+
+      cLt . |- "cLt" : Cmp;
+      cEq . |- "cEq" : Cmp;
+      cGt . |- "cGt" : Cmp;
+
+      zZero . |- "zZero" : Z;
+      zPos . d:Digits |- "zPos" d : Z;
+      zNeg . d:Digits |- "zNeg" d : Z;
+
+      zNone . |- "zNone" : ZOpt;
+      zSome . z:Z |- "zSome" z : ZOpt;
+
+      byte . b7:Bit, b6:Bit, b5:Bit, b4:Bit, b3:Bit, b2:Bit, b1:Bit, b0:Bit
+        |- "byte" b7 b6 b5 b4 b3 b2 b1 b0 : Byte;
+
+      tNil . |- "tNil" : Text;
+      tCons . c:Byte, rest:Text |- "tCons" c rest : Text;
+    }
+    Judgments {
+      -- Unsigned canonical binary natural helpers (aligned with LeanComputation.module)
+      following(Digits) -> (Digits);
+      previous(Digits) -> (Digits);
+      doubled(Digits) -> (Digits);
+      follows(Bit, Digits) -> (Digits);
+      sum(Digits, Digits) -> (Digits);
+      cmpTie(Cmp, Cmp) -> (Cmp);
+      cmpDigits(Digits, Digits) -> (Cmp);
+      cmpIsLt(Cmp) -> (Bool);
+      difference(Digits, Digits) -> (Digits);
+      product(Digits, Digits) -> (Digits);
+      reduced(Digits, Digits) -> (Bit, Digits);
+      reducedStep(Cmp, Digits, Digits) -> (Bit, Digits);
+      divModDigits(Digits, Digits) -> (Digits, Digits);
+      digitwise(Bit, Bit, Bit, Digits, Digits) -> (Digits);
+      shiftLDigits(Digits, Digits) -> (Digits);
+      shiftLPos(Digits, Digits) -> (Digits);
+      shiftRDigits(Digits, Digits) -> (Digits);
+      bitLenDigits(Digits) -> (Digits);
+
+      -- Signed canonical integer constructors and helpers
+      mkPos(Digits) -> (Z);
+      mkNeg(Digits) -> (Z);
+      zNegate(Z) -> (Z);
+      zAddDiff(Cmp, Digits, Digits) -> (Z);
+      modFlipPos(Digits, Digits) -> (Z);
+      modFlipNeg(Digits, Digits) -> (Z);
+      exactPos(Digits, Digits) -> (ZOpt);
+      exactNeg(Digits, Digits) -> (ZOpt);
+
+      -- Public signed integer arithmetic & bitwise judgments
+      zAdd(Z, Z) -> (Z);
+      zSub(Z, Z) -> (Z);
+      zMul(Z, Z) -> (Z);
+      zLess(Z, Z) -> (Bool);
+      zDifferent(Z, Z);
+      zMod(Z, Z) -> (ZOpt);
+      zExactDiv(Z, Z) -> (ZOpt);
+      zAnd(Z, Z) -> (Z);
+      zOr(Z, Z) -> (Z);
+      zXor(Z, Z) -> (Z);
+      zShiftL(Z, Z) -> (ZOpt);
+      zShiftR(Z, Z) -> (ZOpt);
+      zBitLen(Z) -> (Z);
+
+      -- Flat-byte text operations
+      textLenDigits(Text) -> (Digits);
+      textAppend(Text, Text) -> (Text);
+      textDifferent(Text, Text);
+      textLen(Text) -> (Z);
+    }
+    Inferences {
+      -- ── Unsigned binary naturals ────────────────────────────────────────
+      FollowingZero . |- following((Zero), (Odd (Zero)));
+      FollowingEven . n:Digits |- following((Even n), (Odd n));
+      FollowingOdd . n:Digits, m:Digits | following(n, m) |- following((Odd n), (Even m));
+
+      PreviousOne . |- previous((Odd (Zero)), (Zero));
+      PreviousOddEven . n:Digits |- previous((Odd (Even n)), (Even (Even n)));
+      PreviousOddOdd . n:Digits |- previous((Odd (Odd n)), (Even (Odd n)));
+      PreviousEven . m:Digits, n:Digits | previous(m, n) |- previous((Even m), (Odd n));
+
+      DoubledZero . |- doubled((Zero), (Zero));
+      DoubledEven . n:Digits |- doubled((Even n), (Even (Even n)));
+      DoubledOdd . n:Digits |- doubled((Odd n), (Even (Odd n)));
+
+      FollowsOn . n:Digits |- follows((On), n, (Odd n));
+      FollowsOffZero . |- follows((Off), (Zero), (Zero));
+      FollowsOffEven . n:Digits |- follows((Off), (Even n), (Even (Even n)));
+      FollowsOffOdd . n:Digits |- follows((Off), (Odd n), (Even (Odd n)));
+
+      SumZeroAny . b:Digits |- sum((Zero), b, b);
+      SumEvenZero . a:Digits |- sum((Even a), (Zero), (Even a));
+      SumOddZero . a:Digits |- sum((Odd a), (Zero), (Odd a));
+      SumEvenEven . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Even a), (Even b), (Even c));
+      SumEvenOdd . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Even a), (Odd b), (Odd c));
+      SumOddEven . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- sum((Odd a), (Even b), (Odd c));
+      SumOddOdd . a:Digits, b:Digits, c:Digits, d:Digits |
+        sum(a, b, c), following(c, d) |- sum((Odd a), (Odd b), (Even d));
+
+      CmpTieEq . t:Cmp |- cmpTie((cEq), t, t);
+      CmpTieLt . t:Cmp |- cmpTie((cLt), t, (cLt));
+      CmpTieGt . t:Cmp |- cmpTie((cGt), t, (cGt));
+
+      CmpZeroZero . |- cmpDigits((Zero), (Zero), (cEq));
+      CmpZeroEven . b:Digits |- cmpDigits((Zero), (Even b), (cLt));
+      CmpZeroOdd . b:Digits |- cmpDigits((Zero), (Odd b), (cLt));
+      CmpEvenZero . a:Digits |- cmpDigits((Even a), (Zero), (cGt));
+      CmpOddZero . a:Digits |- cmpDigits((Odd a), (Zero), (cGt));
+      CmpEvenEven . a:Digits, b:Digits, r:Cmp | cmpDigits(a, b, r) |- cmpDigits((Even a), (Even b), r);
+      CmpOddOdd . a:Digits, b:Digits, r:Cmp | cmpDigits(a, b, r) |- cmpDigits((Odd a), (Odd b), r);
+      CmpEvenOdd . a:Digits, b:Digits, r1:Cmp, r2:Cmp |
+        cmpDigits(a, b, r1), cmpTie(r1, (cLt), r2) |- cmpDigits((Even a), (Odd b), r2);
+      CmpOddEven . a:Digits, b:Digits, r1:Cmp, r2:Cmp |
+        cmpDigits(a, b, r1), cmpTie(r1, (cGt), r2) |- cmpDigits((Odd a), (Even b), r2);
+
+      CmpIsLtYes . |- cmpIsLt((cLt), (tt));
+      CmpIsLtEq . |- cmpIsLt((cEq), (ff));
+      CmpIsLtGt . |- cmpIsLt((cGt), (ff));
+
+      DiffZero . a:Digits |- difference(a, (Zero), a);
+      DiffEvenEven . a:Digits, b:Digits, c:Digits, d:Digits |
+        difference(a, b, c), doubled(c, d) |- difference((Even a), (Even b), d);
+      DiffOddOdd . a:Digits, b:Digits, c:Digits, d:Digits |
+        difference(a, b, c), doubled(c, d) |- difference((Odd a), (Odd b), d);
+      DiffOddEven . a:Digits, b:Digits, c:Digits |
+        difference(a, b, c) |- difference((Odd a), (Even b), (Odd c));
+      DiffEvenOdd . a:Digits, b:Digits, d:Digits, c:Digits |
+        previous(a, d), difference(d, b, c) |- difference((Even a), (Odd b), (Odd c));
+
+      ProdZero . b:Digits |- product((Zero), b, (Zero));
+      ProdEven . a:Digits, b:Digits, c:Digits, d:Digits |
+        product(a, b, c), doubled(c, d) |- product((Even a), b, d);
+      ProdOdd . a:Digits, b:Digits, c:Digits, d:Digits, e:Digits |
+        product(a, b, c), doubled(c, d), sum(d, b, e) |- product((Odd a), b, e);
+
+      ReducedDispatch . a:Digits, b:Digits, r:Cmp, bit:Bit, out:Digits |
+        cmpDigits(a, b, r), reducedStep(r, a, b, bit, out) |- reduced(a, b, bit, out);
+      ReducedLt . a:Digits, b:Digits |- reducedStep((cLt), a, b, (Off), a);
+      ReducedEq . a:Digits, b:Digits |- reducedStep((cEq), a, b, (On), (Zero));
+      ReducedGt . a:Digits, b:Digits, c:Digits |
+        difference(a, b, c) |- reducedStep((cGt), a, b, (On), c);
+
+      DivModZero . b:Digits |- divModDigits((Zero), b, (Zero), (Zero));
+      DivModEven . a:Digits, b:Digits, q:Digits, r:Digits, s:Digits, i:Bit, t:Digits, p:Digits |
+        divModDigits(a, b, q, r), doubled(r, s), reduced(s, b, i, t), follows(i, q, p)
+        |- divModDigits((Even a), b, p, t);
+      DivModOdd . a:Digits, b:Digits, q:Digits, r:Digits, i:Bit, t:Digits, p:Digits |
+        divModDigits(a, b, q, r), reduced((Odd r), b, i, t), follows(i, q, p)
+        |- divModDigits((Odd a), b, p, t);
+
+      DwZeroAnyOn . j:Bit, k:Bit, b:Digits |- digitwise((On), j, k, (Zero), b, b);
+      DwZeroAnyOff . j:Bit, k:Bit, b:Digits |- digitwise((Off), j, k, (Zero), b, (Zero));
+      DwEvenZeroOn . i:Bit, k:Bit, a:Digits |- digitwise(i, (On), k, (Even a), (Zero), (Even a));
+      DwOddZeroOn . i:Bit, k:Bit, a:Digits |- digitwise(i, (On), k, (Odd a), (Zero), (Odd a));
+      DwEvenZeroOff . i:Bit, k:Bit, a:Digits |- digitwise(i, (Off), k, (Even a), (Zero), (Zero));
+      DwOddZeroOff . i:Bit, k:Bit, a:Digits |- digitwise(i, (Off), k, (Odd a), (Zero), (Zero));
+      DwEvenEven . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        digitwise(i, j, k, a, b, c), follows((Off), c, d) |- digitwise(i, j, k, (Even a), (Even b), d);
+      DwEvenOdd . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        digitwise(i, j, k, a, b, c), follows(i, c, d) |- digitwise(i, j, k, (Even a), (Odd b), d);
+      DwOddEven . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        digitwise(i, j, k, a, b, c), follows(j, c, d) |- digitwise(i, j, k, (Odd a), (Even b), d);
+      DwOddOdd . i:Bit, j:Bit, k:Bit, a:Digits, b:Digits, c:Digits, d:Digits |
+        digitwise(i, j, k, a, b, c), follows(k, c, d) |- digitwise(i, j, k, (Odd a), (Odd b), d);
+
+      ShiftLZero . k:Digits |- shiftLDigits((Zero), k, (Zero));
+      ShiftLEven . a:Digits, k:Digits, r:Digits | shiftLPos((Even a), k, r) |- shiftLDigits((Even a), k, r);
+      ShiftLOdd . a:Digits, k:Digits, r:Digits | shiftLPos((Odd a), k, r) |- shiftLDigits((Odd a), k, r);
+      ShiftLPosZero . a:Digits |- shiftLPos(a, (Zero), a);
+      ShiftLPosEven . a:Digits, k:Digits, k1:Digits, r:Digits |
+        previous((Even k), k1), shiftLPos((Even a), k1, r) |- shiftLPos(a, (Even k), r);
+      ShiftLPosOdd . a:Digits, k:Digits, k1:Digits, r:Digits |
+        previous((Odd k), k1), shiftLPos((Even a), k1, r) |- shiftLPos(a, (Odd k), r);
+
+      ShrZero . k:Digits |- shiftRDigits((Zero), k, (Zero));
+      ShrEvenZero . a:Digits |- shiftRDigits((Even a), (Zero), (Even a));
+      ShrOddZero . a:Digits |- shiftRDigits((Odd a), (Zero), (Odd a));
+      ShrEvenEven . a:Digits, k:Digits, k1:Digits, r:Digits |
+        previous((Even k), k1), shiftRDigits(a, k1, r) |- shiftRDigits((Even a), (Even k), r);
+      ShrEvenOdd . a:Digits, k:Digits, k1:Digits, r:Digits |
+        previous((Odd k), k1), shiftRDigits(a, k1, r) |- shiftRDigits((Even a), (Odd k), r);
+      ShrOddEven . a:Digits, k:Digits, k1:Digits, r:Digits |
+        previous((Even k), k1), shiftRDigits(a, k1, r) |- shiftRDigits((Odd a), (Even k), r);
+      ShrOddOdd . a:Digits, k:Digits, k1:Digits, r:Digits |
+        previous((Odd k), k1), shiftRDigits(a, k1, r) |- shiftRDigits((Odd a), (Odd k), r);
+
+      BitLenZero . |- bitLenDigits((Zero), (Zero));
+      BitLenEven . a:Digits, n:Digits, m:Digits |
+        bitLenDigits(a, n), following(n, m) |- bitLenDigits((Even a), m);
+      BitLenOdd . a:Digits, n:Digits, m:Digits |
+        bitLenDigits(a, n), following(n, m) |- bitLenDigits((Odd a), m);
+
+      -- ── Signed integers ─────────────────────────────────────────────────
+      MkPosZero . |- mkPos((Zero), (zZero));
+      MkPosEven . d:Digits |- mkPos((Even d), (zPos (Even d)));
+      MkPosOdd . d:Digits |- mkPos((Odd d), (zPos (Odd d)));
+
+      MkNegZero . |- mkNeg((Zero), (zZero));
+      MkNegEven . d:Digits |- mkNeg((Even d), (zNeg (Even d)));
+      MkNegOdd . d:Digits |- mkNeg((Odd d), (zNeg (Odd d)));
+
+      ZNegateZero . |- zNegate((zZero), (zZero));
+      ZNegatePos . d:Digits |- zNegate((zPos d), (zNeg d));
+      ZNegateNeg . d:Digits |- zNegate((zNeg d), (zPos d));
+
+      ZAddDiffEq . a:Digits, b:Digits |- zAddDiff((cEq), a, b, (zZero));
+      ZAddDiffGt . a:Digits, b:Digits, c:Digits |
+        difference(a, b, c) |- zAddDiff((cGt), a, b, (zPos c));
+      ZAddDiffLt . a:Digits, b:Digits, c:Digits |
+        difference(b, a, c) |- zAddDiff((cLt), a, b, (zNeg c));
+
+      ZAddZeroAny . b:Z |- zAdd((zZero), b, b);
+      ZAddPosZero . a:Digits |- zAdd((zPos a), (zZero), (zPos a));
+      ZAddNegZero . a:Digits |- zAdd((zNeg a), (zZero), (zNeg a));
+      ZAddPosPos . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- zAdd((zPos a), (zPos b), (zPos c));
+      ZAddNegNeg . a:Digits, b:Digits, c:Digits | sum(a, b, c) |- zAdd((zNeg a), (zNeg b), (zNeg c));
+      ZAddPosNeg . a:Digits, b:Digits, r:Cmp, out:Z |
+        cmpDigits(a, b, r), zAddDiff(r, a, b, out) |- zAdd((zPos a), (zNeg b), out);
+      ZAddNegPos . a:Digits, b:Digits, r:Cmp, out:Z |
+        cmpDigits(b, a, r), zAddDiff(r, b, a, out) |- zAdd((zNeg a), (zPos b), out);
+
+      ZSub . a:Z, b:Z, nb:Z, c:Z | zNegate(b, nb), zAdd(a, nb, c) |- zSub(a, b, c);
+
+      ZMulZeroAny . b:Z |- zMul((zZero), b, (zZero));
+      ZMulPosZero . a:Digits |- zMul((zPos a), (zZero), (zZero));
+      ZMulNegZero . a:Digits |- zMul((zNeg a), (zZero), (zZero));
+      ZMulPosPos . a:Digits, b:Digits, c:Digits | product(a, b, c) |- zMul((zPos a), (zPos b), (zPos c));
+      ZMulNegNeg . a:Digits, b:Digits, c:Digits | product(a, b, c) |- zMul((zNeg a), (zNeg b), (zPos c));
+      ZMulPosNeg . a:Digits, b:Digits, c:Digits | product(a, b, c) |- zMul((zPos a), (zNeg b), (zNeg c));
+      ZMulNegPos . a:Digits, b:Digits, c:Digits | product(a, b, c) |- zMul((zNeg a), (zPos b), (zNeg c));
+
+      ZLessZeroZero . |- zLess((zZero), (zZero), (ff));
+      ZLessZeroPos . b:Digits |- zLess((zZero), (zPos b), (tt));
+      ZLessZeroNeg . b:Digits |- zLess((zZero), (zNeg b), (ff));
+      ZLessPosZero . a:Digits |- zLess((zPos a), (zZero), (ff));
+      ZLessPosNeg . a:Digits, b:Digits |- zLess((zPos a), (zNeg b), (ff));
+      ZLessNegZero . a:Digits |- zLess((zNeg a), (zZero), (tt));
+      ZLessNegPos . a:Digits, b:Digits |- zLess((zNeg a), (zPos b), (tt));
+      ZLessPosPos . a:Digits, b:Digits, r:Cmp, out:Bool |
+        cmpDigits(a, b, r), cmpIsLt(r, out) |- zLess((zPos a), (zPos b), out);
+      ZLessNegNeg . a:Digits, b:Digits, r:Cmp, out:Bool |
+        cmpDigits(b, a, r), cmpIsLt(r, out) |- zLess((zNeg a), (zNeg b), out);
+
+      ZDiff . a:Z, b:Z | [Z] a /= b |- zDifferent(a, b);
+
+      ModFlipPosZero . y:Digits |- modFlipPos((Zero), y, (zZero));
+      ModFlipPosEven . r:Digits, y:Digits, rem:Digits |
+        difference(y, (Even r), rem) |- modFlipPos((Even r), y, (zPos rem));
+      ModFlipPosOdd . r:Digits, y:Digits, rem:Digits |
+        difference(y, (Odd r), rem) |- modFlipPos((Odd r), y, (zPos rem));
+
+      ModFlipNegZero . y:Digits |- modFlipNeg((Zero), y, (zZero));
+      ModFlipNegEven . r:Digits, y:Digits, rem:Digits |
+        difference(y, (Even r), rem) |- modFlipNeg((Even r), y, (zNeg rem));
+      ModFlipNegOdd . r:Digits, y:Digits, rem:Digits |
+        difference(y, (Odd r), rem) |- modFlipNeg((Odd r), y, (zNeg rem));
+
+      ZModByZero . a:Z |- zMod(a, (zZero), (zNone));
+      ZModZeroPos . y:Digits |- zMod((zZero), (zPos y), (zSome (zZero)));
+      ZModZeroNeg . y:Digits |- zMod((zZero), (zNeg y), (zSome (zZero)));
+      ZModPosPos . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkPos(r, out) |- zMod((zPos x), (zPos y), (zSome out));
+      ZModNegPos . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), modFlipPos(r, y, out) |- zMod((zNeg x), (zPos y), (zSome out));
+      ZModPosNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), modFlipNeg(r, y, out) |- zMod((zPos x), (zNeg y), (zSome out));
+      ZModNegNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkNeg(r, out) |- zMod((zNeg x), (zNeg y), (zSome out));
+
+      ExactPosZero . q:Digits, out:Z | mkPos(q, out) |- exactPos(q, (Zero), (zSome out));
+      ExactPosEven . q:Digits, r:Digits |- exactPos(q, (Even r), (zNone));
+      ExactPosOdd . q:Digits, r:Digits |- exactPos(q, (Odd r), (zNone));
+
+      ExactNegZero . q:Digits, out:Z | mkNeg(q, out) |- exactNeg(q, (Zero), (zSome out));
+      ExactNegEven . q:Digits, r:Digits |- exactNeg(q, (Even r), (zNone));
+      ExactNegOdd . q:Digits, r:Digits |- exactNeg(q, (Odd r), (zNone));
+
+      ZDivByZero . a:Z |- zExactDiv(a, (zZero), (zNone));
+      ZDivZeroPos . y:Digits |- zExactDiv((zZero), (zPos y), (zSome (zZero)));
+      ZDivZeroNeg . y:Digits |- zExactDiv((zZero), (zNeg y), (zSome (zZero)));
+      ZDivPosPos . x:Digits, y:Digits, q:Digits, r:Digits, out:ZOpt |
+        divModDigits(x, y, q, r), exactPos(q, r, out) |- zExactDiv((zPos x), (zPos y), out);
+      ZDivNegNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:ZOpt |
+        divModDigits(x, y, q, r), exactPos(q, r, out) |- zExactDiv((zNeg x), (zNeg y), out);
+      ZDivPosNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:ZOpt |
+        divModDigits(x, y, q, r), exactNeg(q, r, out) |- zExactDiv((zPos x), (zNeg y), out);
+      ZDivNegPos . x:Digits, y:Digits, q:Digits, r:Digits, out:ZOpt |
+        divModDigits(x, y, q, r), exactNeg(q, r, out) |- zExactDiv((zNeg x), (zPos y), out);
+
+      -- ── Bitwise ops on all signed Z (two's complement: -a = ~(a - 1)) ───
+      ZAndZeroZero . |- zAnd((zZero), (zZero), (zZero));
+      ZAndZeroPos . b:Digits |- zAnd((zZero), (zPos b), (zZero));
+      ZAndZeroNeg . b:Digits |- zAnd((zZero), (zNeg b), (zZero));
+      ZAndPosZero . a:Digits |- zAnd((zPos a), (zZero), (zZero));
+      ZAndNegZero . a:Digits |- zAnd((zNeg a), (zZero), (zZero));
+      ZAndPosPos . a:Digits, b:Digits, c:Digits, out:Z |
+        digitwise((Off), (Off), (On), a, b, c), mkPos(c, out) |- zAnd((zPos a), (zPos b), out);
+      ZAndNegPos . a:Digits, b:Digits, a1:Digits, c:Digits, out:Z |
+        previous(a, a1), digitwise((On), (Off), (Off), a1, b, c), mkPos(c, out)
+        |- zAnd((zNeg a), (zPos b), out);
+      ZAndPosNeg . a:Digits, b:Digits, b1:Digits, c:Digits, out:Z |
+        previous(b, b1), digitwise((Off), (On), (Off), a, b1, c), mkPos(c, out)
+        |- zAnd((zPos a), (zNeg b), out);
+      ZAndNegNeg . a:Digits, b:Digits, a1:Digits, b1:Digits, c:Digits, c1:Digits |
+        previous(a, a1), previous(b, b1), digitwise((On), (On), (On), a1, b1, c), following(c, c1)
+        |- zAnd((zNeg a), (zNeg b), (zNeg c1));
+
+      ZOrZeroZero . |- zOr((zZero), (zZero), (zZero));
+      ZOrZeroPos . b:Digits |- zOr((zZero), (zPos b), (zPos b));
+      ZOrZeroNeg . b:Digits |- zOr((zZero), (zNeg b), (zNeg b));
+      ZOrPosZero . a:Digits |- zOr((zPos a), (zZero), (zPos a));
+      ZOrNegZero . a:Digits |- zOr((zNeg a), (zZero), (zNeg a));
+      ZOrPosPos . a:Digits, b:Digits, c:Digits, out:Z |
+        digitwise((On), (On), (On), a, b, c), mkPos(c, out) |- zOr((zPos a), (zPos b), out);
+      ZOrNegPos . a:Digits, b:Digits, a1:Digits, c:Digits, c1:Digits |
+        previous(a, a1), digitwise((Off), (On), (Off), a1, b, c), following(c, c1)
+        |- zOr((zNeg a), (zPos b), (zNeg c1));
+      ZOrPosNeg . a:Digits, b:Digits, b1:Digits, c:Digits, c1:Digits |
+        previous(b, b1), digitwise((On), (Off), (Off), a, b1, c), following(c, c1)
+        |- zOr((zPos a), (zNeg b), (zNeg c1));
+      ZOrNegNeg . a:Digits, b:Digits, a1:Digits, b1:Digits, c:Digits, c1:Digits |
+        previous(a, a1), previous(b, b1), digitwise((Off), (Off), (On), a1, b1, c), following(c, c1)
+        |- zOr((zNeg a), (zNeg b), (zNeg c1));
+
+      ZXorZeroZero . |- zXor((zZero), (zZero), (zZero));
+      ZXorZeroPos . b:Digits |- zXor((zZero), (zPos b), (zPos b));
+      ZXorZeroNeg . b:Digits |- zXor((zZero), (zNeg b), (zNeg b));
+      ZXorPosZero . a:Digits |- zXor((zPos a), (zZero), (zPos a));
+      ZXorNegZero . a:Digits |- zXor((zNeg a), (zZero), (zNeg a));
+      ZXorPosPos . a:Digits, b:Digits, c:Digits, out:Z |
+        digitwise((On), (On), (Off), a, b, c), mkPos(c, out) |- zXor((zPos a), (zPos b), out);
+      ZXorNegPos . a:Digits, b:Digits, a1:Digits, c:Digits, c1:Digits |
+        previous(a, a1), digitwise((On), (On), (Off), a1, b, c), following(c, c1)
+        |- zXor((zNeg a), (zPos b), (zNeg c1));
+      ZXorPosNeg . a:Digits, b:Digits, b1:Digits, c:Digits, c1:Digits |
+        previous(b, b1), digitwise((On), (On), (Off), a, b1, c), following(c, c1)
+        |- zXor((zPos a), (zNeg b), (zNeg c1));
+      ZXorNegNeg . a:Digits, b:Digits, a1:Digits, b1:Digits, c:Digits, out:Z |
+        previous(a, a1), previous(b, b1), digitwise((On), (On), (Off), a1, b1, c), mkPos(c, out)
+        |- zXor((zNeg a), (zNeg b), out);
+
+      ZShlNegCount . a:Z, k:Digits |- zShiftL(a, (zNeg k), (zNone));
+      ZShlZeroZero . |- zShiftL((zZero), (zZero), (zSome (zZero)));
+      ZShlZeroPos . k:Digits |- zShiftL((zZero), (zPos k), (zSome (zZero)));
+      ZShlPosZero . a:Digits |- zShiftL((zPos a), (zZero), (zSome (zPos a)));
+      ZShlPosPos . a:Digits, k:Digits, c:Digits, out:Z |
+        shiftLDigits(a, k, c), mkPos(c, out) |- zShiftL((zPos a), (zPos k), (zSome out));
+      ZShlNegZero . a:Digits |- zShiftL((zNeg a), (zZero), (zSome (zNeg a)));
+      ZShlNegPos . a:Digits, k:Digits, c:Digits, out:Z |
+        shiftLDigits(a, k, c), mkNeg(c, out) |- zShiftL((zNeg a), (zPos k), (zSome out));
+
+      ZShrNegCount . a:Z, k:Digits |- zShiftR(a, (zNeg k), (zNone));
+      ZShrZeroZero . |- zShiftR((zZero), (zZero), (zSome (zZero)));
+      ZShrZeroPos . k:Digits |- zShiftR((zZero), (zPos k), (zSome (zZero)));
+      ZShrPosZero . a:Digits |- zShiftR((zPos a), (zZero), (zSome (zPos a)));
+      ZShrPosPos . a:Digits, k:Digits, c:Digits, out:Z |
+        shiftRDigits(a, k, c), mkPos(c, out) |- zShiftR((zPos a), (zPos k), (zSome out));
+      ZShrNegZero . a:Digits |- zShiftR((zNeg a), (zZero), (zSome (zNeg a)));
+      ZShrNegPos . a:Digits, k:Digits, a1:Digits, c:Digits, c1:Digits |
+        previous(a, a1), shiftRDigits(a1, k, c), following(c, c1)
+        |- zShiftR((zNeg a), (zPos k), (zSome (zNeg c1)));
+
+      ZBitLenZero . |- zBitLen((zZero), (zZero));
+      ZBitLenPos . a:Digits, n:Digits, out:Z |
+        bitLenDigits(a, n), mkPos(n, out) |- zBitLen((zPos a), out);
+      ZBitLenNeg . a:Digits, n:Digits, out:Z |
+        bitLenDigits(a, n), mkPos(n, out) |- zBitLen((zNeg a), out);
+
+      -- ── Flat-byte text ──────────────────────────────────────────────────
+      TextAppendNil . b:Text |- textAppend((tNil), b, b);
+      TextAppendCons . c:Byte, a:Text, b:Text, r:Text |
+        textAppend(a, b, r) |- textAppend((tCons c a), b, (tCons c r));
+
+      TextDiff . a:Text, b:Text | [Text] a /= b |- textDifferent(a, b);
+
+      TextLenNil . |- textLenDigits((tNil), (Zero));
+      TextLenCons . c:Byte, r:Text, n:Digits, m:Digits |
+        textLenDigits(r, n), following(n, m) |- textLenDigits((tCons c r), m);
+      TextLen . t:Text, n:Digits, z:Z | textLenDigits(t, n), mkPos(n, z) |- textLen(t, z);
+    }
+  }
+  theory ArithText()
+}

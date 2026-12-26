@@ -1778,6 +1778,112 @@ static bool read_collection_law(Reader *r, TcTerms *terms, TcProgram *program, c
     return status == TC_DECIDED_ADMITTED || fail(r, head->line, head->column, "the carrier has conflicting laws");
 }
 
+static bool reserved_normal_head(const Reader *r, const TcTerms *terms, TcTerm head) {
+    if (!head) return true;
+    TcKind k = tc_kind(terms, head);
+    if (k != TC_SYMBOL && k != TC_STRING) return true;
+    if (tc_builtin_collection_kind(terms, head) || writes_judgments(terms, head)) return true;
+    if (terms->digits && tc_digits_name(terms, head)) return true;
+    if (k == TC_SYMBOL) {
+        size_t len = 0;
+        const char *text = tc_bytes(terms, head, &len);
+        if (spelled("@apply", text, len) || spelled("@text", text, len) || spelled("lam", text, len))
+            return true;
+        if (r->binder && r->binder->length == len && memcmp(word_text(r, r->binder), text, len) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool read_normal_cancel(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
+    if (terms->digits)
+        return fail(r, form->line, form->column, "normalization laws cannot be combined with binary-digits");
+    if (form->count != 3)
+        return fail(r, form->line, form->column, "a normal cancellation is written (normal-cancel (OUTER (INNER $x)) $x)");
+    Scope scope = {0};
+    TcTerm lhs = term_of(r, terms, item_of(r, form, 1), &scope, true);
+    TcTerm rhs = lhs ? term_of(r, terms, item_of(r, form, 2), &scope, true) : 0;
+    scope_free(&scope);
+    if (!lhs || !rhs) return false;
+    if (tc_has_binding(terms, lhs) || tc_has_binding(terms, rhs))
+        return fail(r, form->line, form->column, "a normal cancellation must not contain binders");
+    if (tc_kind(terms, rhs) != TC_LOCAL)
+        return fail(r, form->line, form->column,
+                    "a normal cancellation right side must be strictly smaller ($x), cancelling outer and inner constructors");
+    if (tc_kind(terms, lhs) != TC_EXPRESSION || tc_length(terms, lhs) != 2)
+        return fail(r, form->line, form->column,
+                    "a normal cancellation must have the strictly smaller form (normal-cancel (OUTER (INNER $x)) $x)");
+    TcTerm outer = tc_item(terms, lhs, 0);
+    TcTerm middle = tc_item(terms, lhs, 1);
+    if (reserved_normal_head(r, terms, outer))
+        return fail(r, form->line, form->column, "a normal cancellation outer head must be a non-reserved constructor");
+    if (tc_kind(terms, middle) != TC_EXPRESSION || tc_length(terms, middle) != 2)
+        return fail(r, form->line, form->column,
+                    "a normal cancellation must cancel outer and inner unary constructors: (normal-cancel (OUTER (INNER $x)) $x)");
+    TcTerm inner = tc_item(terms, middle, 0);
+    TcTerm arg = tc_item(terms, middle, 1);
+    if (reserved_normal_head(r, terms, inner))
+        return fail(r, form->line, form->column, "a normal cancellation inner head must be a non-reserved constructor");
+    if (outer == inner)
+        return fail(r, form->line, form->column, "a normal cancellation needs distinct outer and inner constructors");
+    if (arg != rhs)
+        return fail(r, form->line, form->column,
+                    "a normal cancellation right side must be the inner variable $x: (normal-cancel (OUTER (INNER $x)) $x)");
+    TcDecision status = tc_program_add_norm_cancel(program, (TcNormCancel){.outer = outer, .inner = inner});
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED ||
+           fail(r, form->line, form->column, "duplicate or conflicting normalization law on this constructor");
+}
+
+static bool read_normal_carrier(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
+    if (terms->digits)
+        return fail(r, form->line, form->column, "normalization laws cannot be combined with binary-digits");
+    if (form->count < 3)
+        return fail(r, form->line, form->column,
+                    "a normal-carrier is written (normal-carrier HEAD bag|set|vec [flatten] [(unit U)] [open])");
+    const Form *head_form = item_of(r, form, 1);
+    TcTerm carrier = closed_term(r, terms, head_form, "a normal-carrier head must be a constructor symbol or string");
+    if (!carrier) return false;
+    if (reserved_normal_head(r, terms, carrier))
+        return fail(r, head_form->line, head_form->column, "a normal-carrier head must be a non-reserved constructor");
+    const Form *kind_form = item_of(r, form, 2);
+    TcCollectionKind kind = TC_NOT_COLLECTION;
+    if (is_word(r, kind_form, "bag")) kind = TC_BAG;
+    else if (is_word(r, kind_form, "set")) kind = TC_SET;
+    else if (is_word(r, kind_form, "vec")) kind = TC_VECTOR;
+    else return fail(r, kind_form->line, kind_form->column, "a normal-carrier kind is bag, set or vec");
+    TcNormCarrier law = {.head = carrier, .kind = kind};
+    for (uint32_t i = 3; i < form->count; ++i) {
+        const Form *opt = item_of(r, form, i);
+        if (is_word(r, opt, "flatten")) {
+            if (law.flatten) return fail(r, opt->line, opt->column, "duplicate flatten option in normal-carrier");
+            law.flatten = true;
+            continue;
+        }
+        if (is_word(r, opt, "open")) {
+            if (law.open) return fail(r, opt->line, opt->column, "duplicate open option in normal-carrier");
+            law.open = true;
+            continue;
+        }
+        if (opt->kind == F_LIST && opt->count == 2 && is_word(r, item_of(r, opt, 0), "unit")) {
+            if (law.unit) return fail(r, opt->line, opt->column, "duplicate unit option in normal-carrier");
+            law.unit = declaration_term(r, terms, item_of(r, opt, 1));
+            if (!law.unit) return false;
+            continue;
+        }
+        return fail(r, opt->line, opt->column, "a normal-carrier option is flatten, (unit TERM) or open");
+    }
+    if (law.open && !law.flatten)
+        return fail(r, form->line, form->column, "an open normal-carrier requires flatten");
+    if (law.open && law.kind == TC_VECTOR)
+        return fail(r, form->line, form->column, "an open normal-carrier must be bag or set, not vec");
+    TcDecision status = tc_program_add_norm_carrier(program, law);
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED ||
+           fail(r, head_form->line, head_form->column,
+                "duplicate or conflicting normal-carrier declaration (one law per constructor and at most one open carrier)");
+}
+
 static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, const Form *form, bool equational) {
     uint32_t base = equational ? 4 : 3;
     const Form *entry = form->count == base + 1 ? item_of(r, form, base) : NULL;
@@ -2166,12 +2272,18 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
     }
     /* A judgment can precede its collection declaration. Its operands
      * use the same carrier laws as a rewrite, independently of order. */
-    const Form *collection = NULL;
+    const Form *collection = NULL, *normal_decl = NULL;
     for (size_t k = 0; ok && k < tops; ++k) {
         const Form *form = form_at(&r, top[k]);
         if (form_head(&r, form, "collection")) {
             ok = read_collection_law(&r, t, p, form);
             collection = form;
+        } else if (form_head(&r, form, "normal-cancel")) {
+            ok = read_normal_cancel(&r, t, p, form);
+            if (!normal_decl) normal_decl = form;
+        } else if (form_head(&r, form, "normal-carrier")) {
+            ok = read_normal_carrier(&r, t, p, form);
+            if (!normal_decl) normal_decl = form;
         }
     }
     if (ok) {
@@ -2250,6 +2362,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
             relation = f;
         }
         else if (head && (is_word(&r, head, "native-binder") || is_word(&r, head, "collection") ||
+                          is_word(&r, head, "normal-cancel") || is_word(&r, head, "normal-carrier") ||
                           is_word(&r, head, "binary-digits"))) continue;
         else if (d->judgments && head &&
                  (is_word(&r, head, "mode") || is_word(&r, head, "compute") || is_word(&r, head, "family") ||
@@ -2281,7 +2394,7 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         } else if (head && is_word(&r, head, "observe")) {
             const Form *w = word_arg(&r, f, "observe", &d->has_observe);
             ok = w && (tc_observe_from_name(w->text, w->length, &d->observe) ||
-                       fail(&r, w->line, w->column, "observe outcomes or run"));
+                       fail(&r, w->line, w->column, "observe outcomes, run or final"));
         } else if (head && is_word(&r, head, "schedule")) {
             const Form *w = word_arg(&r, f, "schedule", &d->has_schedule);
             ok = w && (run_schedule_from_name(w->text, w->length, &d->schedule) ||
@@ -2369,6 +2482,15 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
                 ok = fail(&r, equation->line, equation->column,
                           "an equation needs witnessed search when a rule or frame inspects its erased constructor");
         }
+    }
+    if (ok && normal_decl) {
+        char norm_why[sizeof error->message];
+        TcStore store = d->has_store ? d->store : TC_STORE_MULTISET;
+        TcDecision nst = tc_program_check_normals(p, store, norm_why, sizeof norm_why);
+        if (nst == TC_DECIDED_NO_MEMORY) ok = no_memory(&r);
+        else if (nst != TC_DECIDED_ADMITTED)
+            ok = fail(&r, normal_decl->line, normal_decl->column,
+                      norm_why[0] ? norm_why : "invalid normalization laws");
     }
     if (ok && presentations) {
         ProgramView program = tc_program_view(p);

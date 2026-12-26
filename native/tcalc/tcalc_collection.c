@@ -418,6 +418,53 @@ static uint32_t members_left(const TcTerms *terms, const TcTerm *items, uint32_t
     return left;
 }
 
+/* A constructor or literal that no value law can add or take away. */
+static bool firm(const TcTerms *terms, const ProgramView *program, TcTerm head) {
+    TcKind kind = tc_kind(terms, head);
+    if (kind != TC_SYMBOL && kind != TC_STRING && kind != TC_INTEGER) return false;
+    if (head == program->cancellation.outer || (kind != TC_STRING && tc_builtin_collection_kind(terms, head))) return false;
+    return !tc_collection_law(program->collection, program->collections, head);
+}
+
+/* Whether two parts never meet: at some place both have something firm, and it differs. An unknown, an abstraction, a
+ * collection or a tag leaves that open, and so does what lies beyond so many PARTS. */
+static bool never_meet(const TcTerms *terms, const ProgramView *program, TcTerm left, TcTerm right, uint32_t *parts) {
+    enum { ENOUGH = 64 };
+    if (left == right || ++*parts > ENOUGH || tc_kind(terms, left) == TC_LOCAL || tc_kind(terms, right) == TC_LOCAL ||
+        tc_binder_tag(terms, left) != TC_SYNTAX || tc_binder_tag(terms, right) != TC_SYNTAX) return false;
+    uint32_t n = width(terms, left), m = width(terms, right);
+    TcTerm head = n ? tc_item(terms, left, 0) : left, other = m ? tc_item(terms, right, 0) : right;
+    if (!firm(terms, program, head) || !firm(terms, program, other)) return false;
+    if (head != other || n != m) return true;
+    for (uint32_t i = 1; i < n; ++i)
+        if (never_meet(terms, program, tc_item(terms, left, i), tc_item(terms, right, i), parts)) return true;
+    return false;
+}
+
+/* Whether field I of a collection pattern can take MEMBER beside what the fields before it took. An unknown that stands
+ * directly in two fields has one value. */
+static bool can_take(const TcTerms *terms, const ProgramView *program, TcTerm pattern, const TcTerm *aligned, uint32_t i,
+                     TcTerm member) {
+    uint32_t parts = 0, n;
+    TcTerm field = tc_item(terms, pattern, i);
+    if (never_meet(terms, program, field, member, &parts)) return false;
+    if (!(n = width(terms, field)) || n != width(terms, member) || tc_item(terms, field, 0) != tc_item(terms, member, 0) ||
+        !firm(terms, program, tc_item(terms, field, 0))) return true;
+    for (uint32_t a = 1; a < n; ++a) {
+        TcTerm unknown = tc_item(terms, field, a);
+        for (uint32_t k = 1; tc_kind(terms, unknown) == TC_LOCAL && k < i; ++k) {
+            TcTerm before = tc_item(terms, pattern, k);
+            uint32_t m = width(terms, before);
+            if (!m || m != width(terms, aligned[k]) || tc_item(terms, before, 0) != tc_item(terms, aligned[k], 0) ||
+                !firm(terms, program, tc_item(terms, before, 0))) continue;
+            for (uint32_t b = 1; b < m; ++b)
+                if (tc_item(terms, before, b) == unknown &&
+                    never_meet(terms, program, tc_item(terms, aligned[k], b), tc_item(terms, member, a), &parts)) return false;
+        }
+    }
+    return true;
+}
+
 /* Arrange the selected terms beside the wrapped residual. This is a
  * transient matching value. It is never put into the surrounding store.
  * An unknown subject is a collection of this carrier with a parameter in
@@ -573,6 +620,25 @@ static TcDecision align_carrier(TcTerms *terms, TcCollectionSearch *search, size
             continue;
         }
         if (!known) { status = TC_DECIDED_DECLINED; goto done; }
+        if (mode == TC_FIXED_MEMBER && kind != TC_VECTOR && !search->by_value) {
+            /* The choice made last is that of this field. Go on to the next member that it can take, as the search
+             * would do view by view. */
+            TcCollectionChoice *last = search->selection || known * (kind == TC_SET ? 2 : 1) == 1 ? NULL :
+                &search->choice[*choices - 1];
+            size_t each = kind == TC_SET ? 2 : 1, place = selected / each, at = 0;
+            uint32_t j = 1;
+            for (; j < actual; ++j) {
+                if (!members[j] || rest_term(terms, members[j]) || at++ < place) continue;
+                if (can_take(terms, program, pattern, aligned, i, members[j])) break;
+                if (!last) j = actual - 1;
+            }
+            if (j == actual) {
+                if (last) last->index = last->count - 1;
+                status = TC_DECIDED_DECLINED;
+                goto done;
+            }
+            if (at - 1 != place) last->index = selected = (at - 1) * each;
+        }
         bool retain = kind == TC_SET && selected % 2 != 0;
         if (kind == TC_SET) selected /= 2;
         for (uint32_t j = 1; j < actual; ++j) {
@@ -1023,76 +1089,16 @@ static bool plain_syntax(const TcTerms *terms, TcTermFacts *facts, TcTerm subjec
     return known && known->syntax == TC_PLAIN_SYNTAX;
 }
 
-/* Assembly opens each distinct part of a term once and pays one unit for
- * every item of it. Of a known normal form only this amount is left to
- * find. The first one in a walk is alone, and its measured amount will
- * do. A second one can share parts with it. */
-typedef struct {
-    TcTermFacts *facts;
-    TcTerm alone;
-    uint32_t walk; /* zero until opened parts carry its number */
-    bool numbers;  /* a number is paid as one term */
-} PaidParts;
-
-static uint64_t open_parts(const TcTerms *terms, const PaidParts *paid, TcTerm term) {
-    TcTermFact *fact = tc_term_fact(paid->facts, term);
-    if (fact->walk == paid->walk) return 0;
-    fact->walk = paid->walk;
-    fact->next = 0;
-    uint64_t work = 0;
-    while (term) {
-        TcTerm open = term;
-        uint32_t length = width(terms, open);
-        fact = tc_term_fact(paid->facts, open);
-        term = fact->next;
-        uint32_t first = fact->carrier;
-        work += (uint64_t)(length - first) << fact->carrier;
-        for (uint32_t i = first; i < length; ++i) {
-            TcTerm part = tc_item(terms, open, i);
-            if (!width(terms, part) || (paid->numbers && tc_is_number(terms, part))) continue;
-            TcTermFact *below = tc_term_fact(paid->facts, part);
-            if (below->walk == paid->walk) continue;
-            below->walk = paid->walk;
-            below->next = term;
-            term = part;
-        }
-    }
-    return work;
-}
-
-static uint64_t unpaid_work(const TcTerms *terms, PaidParts *paid, TcTerm known) {
-    if (paid->walk) return open_parts(terms, paid, known);
-    if (paid->alone == known) return 0;
-    TcTermFact *fact = tc_term_fact(paid->facts, known);
-    if (!paid->alone && fact->assembling) {
-        paid->alone = known;
-        return fact->assembling - 1;
-    }
-    paid->walk = ++paid->facts->walk;
-    if (paid->alone) {
-        open_parts(terms, paid, paid->alone);
-        return open_parts(terms, paid, known);
-    }
-    uint64_t work = open_parts(terms, paid, known);
-    if (work < UINT32_MAX) fact->assembling = (uint32_t)work + 1;
-    return work;
-}
-
 /* The record of a normal form stands on the records of all its parts. */
-static TcTermFact *keep_normal(const TcTerms *terms, const PaidParts *paid, TcTerm term,
-                               bool carrier, uint8_t laws) {
+static void keep_normal(const TcTerms *terms, TcTermFacts *facts, TcTerm term, bool carrier, bool numbers, uint8_t laws) {
     for (uint32_t i = carrier; i < tc_length(terms, term); ++i) {
         TcTerm part = tc_item(terms, term, i);
-        if (!width(terms, part) || (paid->numbers && tc_is_number(terms, part))) continue;
-        const TcTermFact *known = tc_term_fact(paid->facts, part);
-        if (!known || !(known->normal & laws)) return NULL;
+        if (!width(terms, part) || (numbers && tc_is_number(terms, part))) continue;
+        const TcTermFact *known = tc_term_fact(facts, part);
+        if (!known || !(known->normal & laws)) return;
     }
-    TcTermFact *fact = tc_new_term_fact(paid->facts, term);
-    if (fact) {
-        fact->normal |= laws;
-        fact->carrier = carrier;
-    }
-    return fact;
+    TcTermFact *fact = tc_new_term_fact(facts, term);
+    if (fact) fact->normal |= laws;
 }
 
 /* Both views and values are built on the same term traversal. Matching
@@ -1126,10 +1132,9 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
     TcTermFacts *facts = search ? NULL : tc_term_facts(terms, program);
     bool replay = program->items_before && !program->collections &&
                   !program->cancellation.outer && !program->cancellation.inner;
-    PaidParts paid = {.facts = replay ? NULL : facts, .numbers = !search && plain_digits(terms, program)};
+    TcTermFacts *normal = replay ? NULL : facts;
+    bool numbers = !search && plain_digits(terms, program); /* a number is one term */
     uint8_t laws = program->cancellation.outer ? TC_NORMAL_WITH_CANCELLATION : TC_NORMAL_BY_LAWS;
-    uint64_t allowance = *remaining;
-    bool once = true; /* no part was paid again for want of memory */
     TcDecision status = TC_DECIDED_NO_MEMORY;
     for (;;) {
         if (subject) {
@@ -1137,12 +1142,9 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
             --*remaining;
             uint32_t arity = width(terms, subject);
             if (!search && arity) {
-                const TcTermFact *known = tc_term_fact(paid.facts, subject);
-                result = paid.numbers && tc_is_number(terms, subject) ? subject : tc_memo_get(&assembled, subject);
+                const TcTermFact *known = tc_term_fact(normal, subject);
+                result = numbers && tc_is_number(terms, subject) ? subject : tc_memo_get(&assembled, subject);
                 if (!result && known && (known->normal & laws)) {
-                    uint64_t work = unpaid_work(terms, &paid, subject);
-                    if (work > *remaining) { *remaining = 0; status = TC_DECIDED_INTERRUPTED; break; }
-                    *remaining -= work;
                     result = subject;
                 } else if (!result && replay && terms->node[subject].start < program->items_before &&
                            plain_syntax(terms, facts, subject)) result = subject;
@@ -1243,7 +1245,7 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                 if (first == arity) {
                     result = pack(terms, items + children, arity, law);
                     if (!result) break;
-                    if (paid.facts && result == subject) keep_normal(terms, &paid, result, true, laws);
+                    if (normal && result == subject) keep_normal(terms, normal, result, true, numbers, laws);
                 } else {
                     stack[depth++] = (CollectionFrame){pattern, subject, children, first, arity, law, kind, style};
                     if (describe && tc_binder_tag(terms, subject) == TC_BINDER_LAMBDA) ++reading.binders;
@@ -1275,13 +1277,10 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
             }
             if (frame->names)
                 style = tc_spell_like(terms, 0, frame->names, labels + frame->offset, frame->arity);
-            if (!search && depth > 1) once &= tc_memo_put(&assembled, frame->subject, result);
+            if (!search && depth > 1) tc_memo_put(&assembled, frame->subject, result);
             /* What a rest contains depends on the parameters of the question. */
-            if (paid.facts && result == frame->subject && !rest_term(terms, result)) {
-                TcTermFact *fact = keep_normal(terms, &paid, result, frame->kind != TC_NOT_COLLECTION, laws);
-                if (fact && depth == 1 && once && allowance - *remaining <= UINT32_MAX)
-                    fact->assembling = (uint32_t)(allowance - *remaining);
-            }
+            if (normal && result == frame->subject && !rest_term(terms, result))
+                keep_normal(terms, normal, result, frame->kind != TC_NOT_COLLECTION, numbers, laws);
             children = frame->offset;
             if (describe && tc_binder_tag(terms, frame->subject) == TC_BINDER_LAMBDA) --reading.binders;
             --depth;
@@ -1409,12 +1408,13 @@ static TcTerm cut_selection(TcTerms *terms, uint32_t members, uint32_t start, ui
 }
 
 TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, TcTerm subject,
-                                  const TcCollectionLaw *law, bool witness, uint32_t spelling, TcCollectionCut *cut,
-                                  uint64_t *remaining) {
+                                  const TcCollectionLaw *law, TcCutSize size, bool witness, uint32_t spelling,
+                                  TcCollectionCut *cut, uint64_t *remaining) {
     uint32_t arity = carrier_width(terms, subject, law->head);
     if (arity <= 1) return TC_DECIDED_DECLINED;
     uint32_t members = arity - 1;
     bool vector = law->kind == TC_VECTOR;
+    if (!vector && (size.least > members || size.least > size.most)) return TC_DECIDED_DECLINED;
     uint8_t *actions = vector ? NULL : malloc(members);
     if (!vector && !actions) return TC_DECIDED_NO_MEMORY;
     TcDecision status = TC_DECIDED_DECLINED;
@@ -1428,11 +1428,13 @@ TcDecision tc_collection_cut_next(TcTerms *terms, TcCollectionSearch *search, Tc
             if (!choose(search, choices, widths, &length)) { status = TC_DECIDED_NO_MEMORY; break; }
             if (widths > 1) ++choices;
         } else {
-            size_t options = law->kind == TC_SET ? 3 : 2;
+            uint32_t taken = 0;
             for (uint32_t i = 0; i < members; ++i) {
-                size_t action;
-                if (!choose(search, choices++, options, &action)) { free(actions); return TC_DECIDED_NO_MEMORY; }
-                actions[i] = (uint8_t)action;
+                bool full = taken >= size.most, needed = !full && size.least > taken && size.least - taken >= members - i;
+                size_t action = 0, options = full ? 1 : (law->kind == TC_SET ? 3 : 2) - (size_t)needed;
+                if (options > 1 && !choose(search, choices++, options, &action)) { free(actions); return TC_DECIDED_NO_MEMORY; }
+                actions[i] = (uint8_t)(action + needed);
+                taken += actions[i] != 0;
             }
         }
         if (choices < search->length) search->length = choices;

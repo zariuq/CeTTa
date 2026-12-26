@@ -387,7 +387,7 @@ static TcCallStatus search(TcTerms *t, ProgramView *view, const TcInterpretation
     TcCallStatus status = TC_CALL_UNRESOLVED;
     for (;;) {
         if (!*fuel) { status = TC_CALL_UNFINISHED; break; }
-        TcProofAnswer answer = tc_proof_cursor_next(cursor, fuel);
+        TcProofAnswer answer = tc_proof_cursor_next(cursor, TC_PROOF_WHEN_NEEDED, fuel);
         if (answer.status != TC_DECIDED_ADMITTED && answer.status != TC_DECIDED_DECLINED) {
             status = outcome(answer.status);
             break;

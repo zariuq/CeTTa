@@ -49,3 +49,37 @@
 (= (wrapped $n) (Wrap (inner-pair $n)))
 (= (via-wrapped $n) (let (Wrap (Pair $x 5)) (wrapped $n) $x))
 !(collapse (via-wrapped 0))
+; A value that is a let or another form answers what its last part is, and that
+; is known before any of its goals runs: a pattern that it cannot meet runs none
+; of them, and the goals see what the pattern says of a variable.
+(= (up $n) $n)
+(= (up $n) (up (+ $n 1)))
+(= (named $n) (let (Left $x) (let $m (up $n) (Right $m)) $x))
+!(collapse (named 0))
+(= (named-star $n)
+   (let* ((($a $b) (let $_ (+ 1 1) ($n 2))) ((Left $c) (let $m (up $n) (Right $m)))) ($a $b $c)))
+!(collapse (named-star 0))
+(= (next $z) (let (Pair 1 $y) (let $y2 (+ $z 1) (Pair $z $y2)) $y))
+!(next 1)
+!(next $w)
+!(collapse (next 2))
+(= (checked $z) (let (Pair 1 $y) (progn (+ $z a) (Pair $z b)) $y))
+!(collapse (checked 2))
+(= (twice $z) (let (Pair $a $a) (let $_ (+ $z 1) (Pair $z 3)) $a))
+!(twice $w)
+!(collapse (twice (no number)))
+(= (told $p $z) (let $p (let $_ (+ $z 1) (Pair $z 3)) yes))
+!(told (Pair 1 3) $w)
+!(collapse (told (Pair a 4) a))
+!(let (Left $x) (let $m (up 0) (Right $m)) $x)
+!(let (Pair 1 $y) (let $y2 (+ $z 1) (Pair $z $y2)) $y)
+; Printing and a state cell are no change of what is defined.
+(= (written $z) (let (Pair 1 $y) (let $_ (change-state! last $z) (Pair $z (get-state last))) $y))
+!(written $w)
+!(collapse (written 2))
+!(get-state last)
+; What stands behind a goal that may define something is decided when it is
+; reached (swi_differences, entry 22).
+(= (defines $z) (let (Pair 1 $y) (let $_ (add-atom &self (= (made $q) $z)) (Pair $z (made 0))) $y))
+!(defines 1)
+!(made 1)

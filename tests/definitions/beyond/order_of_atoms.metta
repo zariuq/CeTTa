@@ -1,0 +1,11 @@
+; Numbers come before texts, texts before (), () before words, and words before lists.
+!(msort (3 1 2 -5 1))
+!(msort (1 2 3))
+!(msort (b 2 "s" (1 2) 1))
+!(msort (1 "s" b (1 2)))
+!(msort (b () 1 "s"))
+!(msort (1 () b))
+!(msort ((2 1) (1 2) (1 1) (1)))
+!(msort ((1 b) (1 2) (1 "s")))
+!(sort-atom ((a) 3 y))
+!(sort-atom 5)

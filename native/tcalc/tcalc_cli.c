@@ -209,7 +209,8 @@ static void print_interpretation(TcProgram *program, const TcInterpretation *how
     fprintf(out, " (matches %s) (solver %s) (observe %s)", tc_matches_name(how->matches),
             (how->conditions || tc_program_has_binding(program)) ? "scoped-pattern" : "mgu-first-order",
             tc_observe_name(how->observe));
-    if (how->observe == TC_OBSERVE_RUN) fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
+    if (how->observe == TC_OBSERVE_RUN || how->observe == TC_OBSERVE_FINAL)
+        fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
     if (how->internal != TC_INTERNAL_PRESENTATION)
         fprintf(out, " (internal %s)", tc_internal_name(how->internal));
     fprintf(out, " (budget %" PRIu64, how->budget);
@@ -282,7 +283,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
         ok = (text[i] = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, false))) != NULL;
     }
     if (ok) {
-        if (how->observe == TC_OBSERVE_RUN)   /* the run's states, in their order */
+        if (how->observe == TC_OBSERVE_RUN || how->observe == TC_OBSERVE_FINAL)   /* the run's states, in their order */
             for (size_t i = 0; i < n; i++) fprintf(out, "(state%s)\n", text[i]);
         else {
             qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
@@ -483,6 +484,17 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
             run->every_step = false;
         }
     }
+    if (!status && tc_program_has_normals(run->program)) {
+        char norm_why[200];
+        TcDecision nst = tc_program_check_normals(run->program, run->how.store, norm_why, sizeof norm_why);
+        if (nst == TC_DECIDED_NO_MEMORY) {
+            fputs("error: out of memory\n", err);
+            status = 1;
+        } else if (nst != TC_DECIDED_ADMITTED) {
+            fprintf(err, "error: %s\n", norm_why[0] ? norm_why : "invalid normalization laws");
+            status = 2;
+        }
+    }
     if (!status && run->how.backend == TC_BACKEND_X86_FLAT) {   /* a flat decider decides single firings */
         char why[200];
         if (cetta_kernel_requested() != CETTA_KERNEL_C) {
@@ -521,6 +533,10 @@ static bool outcomes_action(Run *run, void *err, FILE *out) {
 }
 
 static int prove_goal(Run *run, FILE *out, FILE *err) {
+    if (tc_program_has_normals(run->program)) {
+        fputs("error: proof goals are not supported when normalization laws are active\n", err);
+        return 2;
+    }
     uint64_t remaining = run->how.budget;
     TcGoal goal = run->d.goal;
     bool listing = tc_goal_listing(goal);
@@ -696,7 +712,7 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
                     d.judgments || d.goal.sort || d.proof_claim;
     free(d.region);
     tc_judgments_free(d.judgments);
-    if (declared || tc_program_has_contexts(state) || tc_program_rules(state) > 0) {
+    if (declared || tc_program_has_contexts(state) || tc_program_has_normals(state) || tc_program_rules(state) > 0) {
         fprintf(err, "error: a state is atoms alone, with no rule or declaration\n");
         tc_program_free(state);
         *status = 2;
@@ -838,6 +854,24 @@ int tcalc_query_text(const char *program, size_t length, const char *pattern, si
         else if (e.line) { fprintf(err, "error: the pattern: %s\n", e.message); status = 2; }
         else status = 1;
         free(text);
+    }
+    if (reader && tc_program_has_normals(run.program)) {
+        ProgramView rv = tc_program_view(reader);
+        char norm_why[200];
+        TcDecision nst = (rv.rules == 1 && rv.terms >= 1 && rv.term) ?
+            tc_program_check_query_pattern(run.program, rv.term[0], norm_why, sizeof norm_why) :
+            TC_DECIDED_DECLINED;
+        if (nst == TC_DECIDED_NO_MEMORY) {
+            fputs("error: out of memory\n", err);
+            tc_program_free(reader);
+            reader = NULL;
+            status = 1;
+        } else if (nst != TC_DECIDED_ADMITTED) {
+            fprintf(err, "error: %s\n", norm_why[0] ? norm_why : "invalid query pattern under normalization laws");
+            tc_program_free(reader);
+            reader = NULL;
+            status = 2;
+        }
     }
     if (reader) {
         status = each_step(&run, query_action, reader, out);

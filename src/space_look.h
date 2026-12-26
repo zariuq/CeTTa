@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* ── Looking now and acting later, as one step ──────────────────────────────
  *
@@ -59,6 +60,8 @@ typedef struct CettaLook {
     bool reads;
     bool apart;                   /* the looks around it know nothing of what it
                                    * asks (space_look_count) */
+    bool checks;                  /* it only hears what is read, and not what a
+                                   * change asks for itself */
     _Atomic bool told;            /* something it read may have changed */
 } CettaLook;
 
@@ -66,6 +69,8 @@ typedef struct CettaLook {
 extern _Thread_local CettaLook *cetta_look;
 /* Nonzero while a reader runs that has said itself what it asks. */
 extern _Thread_local uint32_t cetta_look_covered;
+/* How many of the looks that read now only check what an answer rests on. */
+extern _Thread_local uint32_t cetta_look_checks;
 
 /* From here to space_look_rest what the thread reads belongs to LOOK, which
  * is all zero at first, and to the looks around it. */
@@ -152,6 +157,18 @@ void space_look_ask_name(const void *table, SymbolId id);
  * when it was copied. */
 void space_look_follow(const struct Space *s);
 
+/* What LOOK has asked of spaces, one after another while VISIT answers true: of
+ * SUBJECT everything, its definitions, or the atoms that QUESTION may meet. */
+typedef enum { SPACE_LOOK_ALL, SPACE_LOOK_DEFINITIONS, SPACE_LOOK_MATCHES } SpaceLookAsked;
+typedef bool (*SpaceLookQuestion)(void *context, const struct Space *subject,
+                                  SpaceLookAsked asked, const void *question);
+bool space_look_each_question(const CettaLook *look, SpaceLookQuestion visit, void *context);
+/* Whether PATTERN may meet all that QUESTION may meet, and whether an atom that
+ * QUESTION may meet defines something. */
+bool space_look_question_within(const void *question, const Atom *pattern);
+bool space_look_question_defines(const void *question);
+void space_look_question_print(const void *question, FILE *out);
+
 /* A section on S was opened, whose reader asks for everything unless it, or a
  * reader around it, has said what it asks. */
 static inline void space_look_reads(const struct Space *s) {
@@ -178,6 +195,12 @@ static inline void space_look_uncover(uint32_t *cover) {
     __attribute__((cleanup(space_look_uncover)))                          \
     uint32_t name = (said) ? space_look_cover() : 0u
 #define CETTA_LOOK_COVER(name) CETTA_LOOK_COVER_WHERE(name, true)
+
+/* What is asked here is for those who wait for news: said ahead of a reading, by a
+ * change, or to plan code.  It is left out while somebody checks what an answer
+ * rests on. */
+#define CETTA_LOOK_FOR_NEWS(name)                                         \
+    CETTA_LOOK_COVER_WHERE(name, __builtin_expect(cetta_look_checks != 0u, 0))
 
 /* ── Claims ─────────────────────────────────────────────────────────────────
  *

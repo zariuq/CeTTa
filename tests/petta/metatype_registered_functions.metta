@@ -21,6 +21,7 @@
 !(get-metatype cons)
 !(get-metatype map-atom)
 !(get-metatype get-metatype)
+!(get-metatype new-space)
 !(get-metatype empty)
 !(get-metatype size-atom)
 !(get-metatype #\=)

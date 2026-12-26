@@ -41,6 +41,11 @@ static bool keeps_places(const TcTerms *terms, TcTerm name) {
   return !tr_own_name(bytes, length) && (length != 5 || memcmp(bytes, "group", 5));
 }
 
+static TcHead head_of(const void *owner, const TcTerms *terms, TcTerm term, bool whole) {
+  (void)owner;
+  return tc_operation_head(terms, term, whole, keeps_places);
+}
+
 static tr_term term(uint32_t depth, bool open) {
   tr_term part[3];
   switch (depth ? draw(open ? 8 : 5) : 0) {
@@ -120,8 +125,8 @@ static bool found(TcConclusions *index, uint32_t judgment, tr_term question, siz
   return seen;
 }
 
-static void instances_are_found(void) {
-  TcConclusions *index = tc_conclusions_new(tr_ctx_table(ctx), keeps_places);
+static void instances_are_found(bool at_once) {
+  TcConclusions *index = tc_conclusions_new(tr_ctx_table(ctx), head_of, NULL, at_once);
   conclusion *said = calloc(CONCLUSIONS, sizeof *said);
   REQUIRE(index && said);
   size_t number = 40;
@@ -161,8 +166,8 @@ static size_t candidates(TcConclusions *index, tr_term question) {
   return count;
 }
 
-static void others_are_left_out(uint32_t constants) {
-  TcConclusions *index = tc_conclusions_new(tr_ctx_table(ctx), keeps_places);
+static void others_are_left_out(uint32_t constants, bool at_once) {
+  TcConclusions *index = tc_conclusions_new(tr_ctx_table(ctx), head_of, NULL, at_once);
   REQUIRE(index);
   for (uint32_t i = 0; i < constants; ++i)
     REQUIRE(tc_conclusions_add(index, 0, about_constant(i, tr_local(ctx, 0)), i + 1));
@@ -181,9 +186,11 @@ static void others_are_left_out(uint32_t constants) {
 int main(void) {
   ctx = tr_ctx_new();
   REQUIRE(ctx);
-  instances_are_found();
-  others_are_left_out(10);
-  others_are_left_out(3000);
+  for (int at_once = 0; at_once < 2; ++at_once) {
+    instances_are_found(at_once);
+    others_are_left_out(10, at_once);
+    others_are_left_out(3000, at_once);
+  }
   tr_ctx_free(ctx);
   puts("PASS: conclusions are found by a part of what they say");
   return 0;

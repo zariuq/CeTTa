@@ -1,0 +1,6 @@
+[(((Pair 5 2)) (closed True))]
+[(((Pair 3 3) (Pair 6 6)) (closed True))]
+[(((unknown 3) (unknown 6)) (closed True))]
+[(((one (part 2))) (closed True))]
+[(((yes 6)) (closed True))]
+[(() (closed True))]

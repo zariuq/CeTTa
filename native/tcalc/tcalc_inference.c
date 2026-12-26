@@ -2676,7 +2676,7 @@ static tc_call_report finish_run(run *r) {
     }
   }
   free(r->proposals);
-  free_sources(r->sources);
+  free_sources(r, r->sources);
   free(r->requests);
   free(r->places);
   free(r->known.slots);

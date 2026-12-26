@@ -381,7 +381,10 @@ static inline __attribute__((always_inline)) TcTerm expression(TcTerms *t, const
     return count == 3 ? indexed_triple(t, items) : count == 2 ? indexed_pair(t, items) : indexed_other(t, items, count);
 }
 
+static TcTerm normalize_expression(TcTerms *t, const TcTerm *items, uint32_t count);
+
 TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
+    if (t->norm_count && count) return normalize_expression(t, items, count);
     if (count == 3) return expression(t, items, 3);
     if (count == 2) return expression(t, items, 2);
     return expression(t, items, count);
@@ -426,7 +429,7 @@ TcTerms *tc_terms_new(void) {
     uint64_t *slot = calloc(1024, sizeof *slot);      /* grow_index's first table */
     if (!slot) { free(node); tc_terms_free(t); return NULL; }
     *t = (TcTerms){.node = node, .nodes = 1, .node_cap = 8,
-                   .slot = slot, .slots = 1024};
+                   .slot = slot, .slots = 1024, .norm_open_idx = UINT32_MAX};
     return t;
 }
 
@@ -438,7 +441,7 @@ static void terms_release(TcTerms *t) {
     tc_digits_free(t->digits);
     free(t->node); free(t->item); free(t->byte); free(t->slot);
     free(t->seen); free(t->seen_value); free(t->decided);
-    free(t->spelling); free(t->labels); free(t);
+    free(t->spelling); free(t->labels); free(t->norm_extra); free(t);
 }
 
 void tc_terms_free(TcTerms *t) { if (t) terms_release(t); }
@@ -881,7 +884,7 @@ static bool tc_kernel_output(TcTerms *,Solver *,const TcTerm *,size_t,uint32_t,b
 
 /* The machine code reads the items of a term where they lie, and there a number has none for its half. */
 static bool native_kernel(const TcTerms *terms) {
-    return cetta_kernel_requested()==CETTA_KERNEL_X86 && !terms->digits;
+    return cetta_kernel_requested()==CETTA_KERNEL_X86 && !terms->digits && !terms->norm_count;
 }
 
 static TcTerm resolve(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
@@ -1094,6 +1097,7 @@ static bool unify_scoped(TcTerms *terms, Solver *s, RunBudget *budget,
         ok = assign(s, false, i, values[i]);
         s->open_values = s->open_values || open_term(terms, values[i]);
         s->short_values = s->short_values || tc_scoped_shorter_form(terms, values[i]);
+        if (terms->failed) { s->failed = true; ok = false; break; }
     }
     free(values);
     if (!ok) undo(s, start);
@@ -1233,6 +1237,50 @@ static void occurrences_clear(Occurrences *s) {
 
 static void occurrences_free(Occurrences *s) { free(s->key); free(s->count); }
 
+/* Candidate deltas for one ground step-one expansion of observe=run or
+ * observe=final, compared by the multiset lexicographic delta law without
+ * materializing intermediate trie states.  Under canonical schedule only the
+ * running minimum is kept; under rotating schedule distinct canonical reduced
+ * deltas are deduplicated in a flat pool. */
+typedef struct {
+    bool active;
+    bool rotating;
+    bool fallback;
+    bool has_best;
+    bool top_ready;
+    uint32_t max_takes;
+    TcTerm *top_atom; size_t top_len, top_atom_cap;
+    uint32_t *top_cnt; size_t top_cnt_cap;
+    TcTerm *tmp_t; size_t tmp_t_cap;
+    TcTerm *tmp_m; size_t tmp_m_cap;
+    TcTerm *best_t; size_t best_t_len, best_t_cap;
+    TcTerm *best_m; size_t best_m_len, best_m_cap;
+    Occurrence *best_raw_t; size_t best_raw_t_len, best_raw_t_cap;
+    TcTerm *best_raw_m; size_t best_raw_m_len, best_raw_m_cap;
+    TcSpelling best_labels;
+    uint32_t best_rule;
+    Occurrence *best_pick; size_t best_pick_len, best_pick_cap;
+    uint32_t *meta; size_t metas, meta_cap;
+    TcTerm *pool_t; size_t pool_ts, pool_t_cap;
+    TcTerm *pool_m; size_t pool_ms, pool_m_cap;
+    Occurrence *pool_rt; size_t pool_rts, pool_rt_cap;
+    TcTerm *pool_rm; size_t pool_rms, pool_rm_cap;
+    Occurrence *pool_pk; size_t pool_pks, pool_pk_cap;
+    uint32_t *slot; size_t slots;
+    uint32_t *order; size_t order_cap;
+    uint32_t *seen; size_t seen_cap;
+} DeltaRun;
+
+static void delta_run_free(DeltaRun *d) {
+    free(d->top_atom); free(d->top_cnt);
+    free(d->tmp_t); free(d->tmp_m);
+    free(d->best_t); free(d->best_m);
+    free(d->best_raw_t); free(d->best_raw_m); free(d->best_pick);
+    free(d->meta); free(d->pool_t); free(d->pool_m);
+    free(d->pool_rt); free(d->pool_rm); free(d->pool_pk);
+    free(d->slot); free(d->order); free(d->seen);
+}
+
 /* The work of one exploration.  It holds the program's term table for its
  * duration (tc_explore and tc_successors hand it over and take it back), a
  * view of the program and a copy of the interpretation, so that the matching
@@ -1266,6 +1314,8 @@ typedef struct {
     TcTerm *key; size_t key_cap;   /* scratch: the atom terms of the match decided */
     /* the matches at it the discipline can use (match_from) */
     TcMember *member; size_t members, member_cap;
+    TcSpelling *member_spelling; size_t member_spellings, member_spelling_cap;
+    TcSpelling last_spelling;
     Occurrence *selection; size_t selections, selection_cap;
     /* those matches by their rule and the atom terms they select: member index
      * + 1 per slot, 0 empty (see known_selection) */
@@ -1315,20 +1365,116 @@ typedef struct {
      * it makes to `next` */
     bool delta;
     DeltaStore delta_store;
+    DeltaRun delta_run;
     /* while a rule's plan runs: whether its steps decide its checks (the
      * protocol then asks none) */
     bool plan_checked;
+    /* some atom of fixed terms is no operation, or has something left to
+     * compute: then a pattern is compared with every atom */
+    bool every_atom;
+    /* Pre-normalized rule templates and halt atoms when normalization laws are active. */
+    TcTerm *norm_term; size_t norm_terms;
+    uint64_t *norm_check; size_t norm_checks;
+    TcTerm *norm_halt; size_t norm_halts;
+    TcSpelling *norm_products; size_t norm_products_len;
+    TcNormSnapshot norm_saved;
+    bool norm_pushed;
     /* work counted, for growth gates (tcalc_core.h): atoms a pattern was
      * unified with while matching, matches decided, and the rule patterns a
      * matching started from */
     uint64_t met, decided, tried;
 } Explorer;
 
+static inline TcTerm explorer_make(const Explorer *x, const TcStoredRule *r, uint32_t k) {
+    size_t idx = (size_t)r->terms + r->takes + r->reads + 2 * (size_t)r->tells + k;
+    return x->norm_term ? x->norm_term[idx] : x->program.term[idx];
+}
+
+static inline TcSpelling explorer_make_products(const Explorer *x, uint32_t rule, const TcStoredRule *r) {
+    return x->norm_products && rule < x->norm_products_len ? x->norm_products[rule] : r->products;
+}
+
+static inline TcCheck explorer_check(const Explorer *x, const TcStoredRule *r, uint32_t i) {
+    size_t off = 4 * ((size_t)r->checks + i);
+    if (x->norm_check) {
+        const uint64_t *w = x->norm_check + off;
+        return (TcCheck){(TcCheckKind)w[0], (TcTerm)w[1], (TcTerm)w[2], w[3]};
+    }
+    const uint64_t *w = x->program.check + off;
+    return (TcCheck){(TcCheckKind)w[0], (TcTerm)w[1], (TcTerm)w[2], w[3]};
+}
+
+static inline TcTerm explorer_halt(const Explorer *x, size_t i) {
+    return x->norm_halt ? x->norm_halt[i] : x->program.halt[i];
+}
+
 /* External imports may introduce a binder at any time. A closed
  * algebraic program has only substitutions of its actual inputs. */
 static bool scoped_explorer(const Explorer *x) {
     return x->program.judgments || x->how.conditions ||
            (!x->program.binding_free && x->terms->has_binding);
+}
+
+/* Whether a pattern fits a fixed term, as far as the constructors and the
+ * values of its locals say it. Terms with nothing left to compute are equal
+ * only if they are one term. What depends on more than that is ASKED of the
+ * solver. A pattern that does not fit can leave values of its locals. */
+typedef enum { FITS_NOT, FITS, FITS_ASKED } Fit;
+
+/* A local applied to all variables of the abstractions around it, in their
+ * order, stands for the whole abstraction. The local, or 0. */
+static TcTerm abstracted_local(const TcTerms *terms, TcTerm pattern, uint32_t *binders) {
+    *binders = 0;
+    while (tc_binder_tag(terms, pattern) == TC_BINDER_LAMBDA && tc_length(terms, pattern) == 2) {
+        pattern = tc_item(terms, pattern, 1);
+        ++*binders;
+    }
+    uint32_t length = tc_length(terms, pattern);
+    if (!*binders || tc_binder_tag(terms, pattern) != TC_BINDER_APPLY || length != *binders + 2 ||
+        tc_kind(terms, tc_item(terms, pattern, 1)) != TC_LOCAL) return 0;
+    for (uint32_t i = 2; i < length; ++i) {
+        TcTerm variable = tc_item(terms, pattern, i);
+        if (tc_binder_tag(terms, variable) != TC_BINDER_INDEX ||
+            tc_value(terms, tc_item(terms, variable, 1)) != (int64_t)(length - 1 - i)) return 0;
+    }
+    return tc_item(terms, pattern, 1);
+}
+
+static Fit fit_local(TcTerms *terms, Solver *s, TcTerm local, uint32_t base, TcTerm term) {
+    if (open_term(terms, term)) return FITS_ASKED;
+    TcTerm known = walk(terms, s, local, base);
+    if (known == local) return assign(s, true, base + (uint32_t)tc_value(terms, local), term) ? FITS : FITS_NOT;
+    if (known == term) return FITS;
+    return tc_fixed_form(terms, known) && tc_fixed_form(terms, term) ? FITS_NOT : FITS_ASKED;
+}
+
+static Fit fit(TcTerms *terms, Solver *s, TcTerm pattern, uint32_t base, TcTerm term) {
+    if (pattern == term) return FITS;
+    TcNode p = term_node(terms, pattern), t = term_node(terms, term);
+    if (p.kind == TC_LOCAL) return fit_local(terms, s, pattern, base, term);
+    if (p.ground)
+        return tc_fixed_form(terms, pattern) && tc_fixed_form(terms, term) ? FITS_NOT : FITS_ASKED;
+    if (p.kind != TC_EXPRESSION || !p.length) return FITS_ASKED;
+    if (tc_binder_tag(terms, pattern) != TC_SYNTAX) {
+        uint32_t binders;
+        TcTerm local = abstracted_local(terms, pattern, &binders), body = term;
+        while (local && binders && tc_binder_tag(terms, body) == TC_BINDER_LAMBDA && tc_length(terms, body) == 2) {
+            body = tc_item(terms, body, 1);
+            --binders;
+        }
+        return local && !binders && tc_fixed_form(terms, term) ?
+            fit_local(terms, s, local, base, term) : FITS_ASKED;
+    }
+    if (t.kind != TC_EXPRESSION) return FITS_NOT;
+    if (tc_binder_tag(terms, term) != TC_SYNTAX) return FITS_ASKED;
+    if (t.length != p.length) return FITS_NOT;
+    Fit all = FITS;
+    for (uint32_t i = 0; i < p.length; ++i) {
+        Fit item = fit(terms, s, term_item(terms, p.start + i), base, term_item(terms, t.start + i));
+        if (item == FITS_NOT) return FITS_NOT;
+        if (item == FITS_ASKED) all = FITS_ASKED;
+    }
+    return all;
 }
 
 static bool unify(Explorer *x, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbase) {
@@ -1340,6 +1486,20 @@ static bool unify(Explorer *x, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbas
     Solver *s = &x->solver;
     TcTerms *terms = x->terms;
     s->unifications++;
+    if (scoped && !s->incomplete && !s->failed && !terms->failed && tc_ground(terms, b)) {
+        Mark start = mark(s);
+        Fit known = fit(terms, s, a, abase, b);
+        if (!s->failed && !terms->failed && known == FITS &&
+            tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, a) &&
+            tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, abase) &&
+            tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, b) &&
+            tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, bbase)) return true;
+        if (known == FITS || terms->failed) s->failed = true;
+        undo(s, start);
+        if (s->failed) return false;
+        /* Another value of an equation before can still fit. */
+        if (known != FITS_ASKED && !(known == FITS_NOT && s->short_values)) return false;
+    }
     if (scoped) return !s->incomplete && unify_scoped(terms, s, &x->budget, a, abase, b, bbase);
     if (native_kernel(terms)) return tc_kernel_unify(terms, s, a, abase, b, bbase);
     if (cetta_kernel_note_c) cetta_kernel_note_c();
@@ -1397,7 +1557,9 @@ static bool ensure_pick(Explorer *x, size_t count) {
 }
 
 static bool next_push(Explorer *x, TcTerm atom) {
-    return tc_push_u32(realloc, &x->next, &x->next_len, &x->next_cap, atom);
+    if (tc_push_u32(realloc, &x->next, &x->next_len, &x->next_cap, atom)) return true;
+    x->solver.failed = true;
+    return false;
 }
 
 /* Room for the state's unknowns, 0 .. count-1, unassigned. */
@@ -1590,7 +1752,7 @@ static void cand_open(const Explorer *x, TcTerm term, uint32_t base, Occurrence 
     const TcTerms *t = x->terms;
     *c = (Candidates){.bound = bound};
     cand_bound_shape(x, c);
-    if (scoped_explorer(x)) {
+    if (x->every_atom || scoped_explorer(x)) {
         c->every = true;
         c->hi[1] = (uint32_t)x->view.looses;
         return;
@@ -1612,18 +1774,21 @@ static void cand_open(const Explorer *x, TcTerm term, uint32_t base, Occurrence 
     (void)cand_relation(x, c, head, length);
 }
 
+/* Whether no later pattern of a match can give the variables of those met another value. */
+static bool values_fixed(const Explorer *x) { return !x->solver.short_values && !x->solver.unfixed; }
+
 /* The atoms probe `probe` meets over the view, its terms walked at base.
  * False when memory ran out. */
 static bool cand_probe(Explorer *x, uint32_t probe, uint32_t base, Occurrence bound, Candidates *c) {
     const ProgramView *v = &x->program;
     uint32_t head = probe_head(v, probe), length = probe_length(v, probe);
     *c = (Candidates){.bound = bound};
-    if (head == PLAN_OPEN) { cand_open(x, probe_term(v, probe), base, bound, c); return true; }
+    if (head == PLAN_OPEN || x->every_atom) { cand_open(x, probe_term(v, probe), base, bound, c); return true; }
     cand_bound_shape(x, c);
     uint32_t run = cand_relation(x, c, head, length), index = probe_index(v, probe);
     for (uint32_t l = 0; l < probe_level(v, probe); l++) {
         TcTerm key = walk(x->terms, &x->solver, probe_key(v, probe, l), base);
-        if (!term_node(x->terms, key).ground) break;   /* the keys end at a term not fixed */
+        if (!term_node(x->terms, key).ground || !values_fixed(x)) break;   /* the keys end at a term not fixed */
         c->path[l] = index_path_at(v, index, l);
         c->key[l] = key;
         c->keys++;
@@ -1715,15 +1880,43 @@ static bool store_check_holds(Explorer *x, TcCheck c, uint32_t base, TcTerm patt
  * other term) fails them. Each side is an integer or a rule-written sum. */
 typedef struct { TcTerm first, second; } GuardInteger;
 
-/* The integer a term walks to: false when it is no integer. */
-static bool guard_integer_term(const Explorer *x, TcTerm term, uint32_t base, TcTerm *value) {
-    *value = walk(x->terms, &x->solver, term, base);
+static TcTerm scoped_product(Explorer *x, TcTerm term);
+
+/* The integer a term walks (or normalizes) to: false when it is no integer. */
+static bool guard_integer_term(Explorer *x, TcTerm term, uint32_t base, TcTerm *value) {
+    if (x->terms->norm_count) {
+        TcTerm t = resolve(x->terms, &x->solver, term, base);
+        if (!t || x->solver.failed || x->terms->failed) return false;
+        t = scoped_product(x, t);
+        if (!t || x->solver.failed || x->terms->failed) return false;
+        *value = t;
+    } else {
+        *value = walk(x->terms, &x->solver, term, base);
+    }
     TcKind kind = tc_kind(x->terms, *value);
     return kind == TC_INTEGER || kind == TC_BIG_INTEGER;
 }
 
-static bool guard_integer(const Explorer *x, TcTerm operand, uint32_t base, GuardInteger *out) {
+static bool guard_integer(Explorer *x, TcTerm operand, uint32_t base, GuardInteger *out) {
     if (!written_sum(x->terms, operand)) {
+        if (x->terms->norm_count) {
+            TcTerm t = resolve(x->terms, &x->solver, operand, base);
+            if (!t || x->solver.failed || x->terms->failed) return false;
+            t = scoped_product(x, t);
+            if (!t || x->solver.failed || x->terms->failed) return false;
+            if (written_sum(x->terms, t)) {
+                TcNode n = term_node(x->terms, t);
+                out->first = term_item(x->terms, n.start + 1);
+                out->second = term_item(x->terms, n.start + 2);
+                TcKind k1 = tc_kind(x->terms, out->first), k2 = tc_kind(x->terms, out->second);
+                return (k1 == TC_INTEGER || k1 == TC_BIG_INTEGER) &&
+                       (k2 == TC_INTEGER || k2 == TC_BIG_INTEGER);
+            }
+            out->first = t;
+            out->second = 0;
+            TcKind k = tc_kind(x->terms, t);
+            return k == TC_INTEGER || k == TC_BIG_INTEGER;
+        }
         out->second = 0;
         return guard_integer_term(x, operand, base, &out->first);
     }
@@ -1734,6 +1927,16 @@ static bool guard_integer(const Explorer *x, TcTerm operand, uint32_t base, Guar
 
 static bool guard_holds(Explorer *x, TcCheck c, uint32_t base) {
     if (c.kind == TC_CHECK_DIFFERENT) {
+        if (x->terms->norm_count) {
+            TcTerm left = resolve(x->terms, &x->solver, c.left, base);
+            if (!left || x->solver.failed || x->terms->failed) return false;
+            left = scoped_product(x, left);
+            if (!left || x->solver.failed || x->terms->failed) return false;
+            TcTerm right = resolve(x->terms, &x->solver, c.right, base);
+            if (!right || x->solver.failed || x->terms->failed) return false;
+            right = scoped_product(x, right);
+            return right && !x->solver.failed && !x->terms->failed && left != right;
+        }
         if (scoped_explorer(x))
             return scoped_check(x, TC_SCOPED_DIFFERENT, c.left, base, c.right, base);
         TcTerm left = walk(x->terms, &x->solver, c.left, base);
@@ -1776,9 +1979,19 @@ static bool check_atom(Explorer *x, TcCheck c, uint32_t base, TcTerm pattern, Tc
  * or the atoms of the store matched that its pattern meets, read by the probe
  * its rule's plans give it (tcalc_plan.c). */
 static bool check_holds(Explorer *x, const TcStoredRule *r, uint32_t i, uint32_t base) {
-    TcCheck c = check_at(&x->program, r, i);
+    TcCheck c = explorer_check(x, r, i);
     if (check_guard(c.kind)) return guard_holds(x, c, base);
     if (c.kind == TC_CHECK_EQUAL) {
+        if (x->terms->norm_count) {
+            TcTerm left = resolve(x->terms, &x->solver, c.left, base);
+            if (!left || x->solver.failed || x->terms->failed) return false;
+            left = scoped_product(x, left);
+            if (!left || x->solver.failed || x->terms->failed) return false;
+            TcTerm right = resolve(x->terms, &x->solver, c.right, base);
+            if (!right || x->solver.failed || x->terms->failed) return false;
+            right = scoped_product(x, right);
+            return right && !x->solver.failed && !x->terms->failed && left == right;
+        }
         if (scoped_explorer(x))
             return scoped_check(x, TC_SCOPED_EQUAL, c.left, base, c.right, base);
         TcTerm left=resolve(x->terms,&x->solver,c.left,base);
@@ -1827,6 +2040,18 @@ static bool tells_hold(Explorer *x, const TcStoredRule *r, uint32_t base) {
 
 static TcTerm scoped_product(Explorer *x, TcTerm term) {
     if (!term || !tc_has_binding(x->terms, term)) return term;
+    if (tc_ground(x->terms, term)) {
+        uint64_t before = x->budget.limit - x->budget.spent, remaining = before;
+        TcTerm value = 0;
+        TcDecision status = tc_closed_value(x->terms, term, &value, &remaining);
+        x->budget.spent += before - remaining;
+        if (status == TC_DECIDED_ADMITTED) return value;
+        if (status != TC_DECIDED_DECLINED) {
+            x->solver.failed = x->solver.failed || status == TC_DECIDED_NO_MEMORY;
+            x->solver.incomplete = x->solver.incomplete || status == TC_DECIDED_INTERRUPTED;
+            return 0;
+        }
+    }
     term = known_text(x->terms, &x->solver, term);
     if (!term) return 0;
     uint32_t total = x->solver.unknowns;
@@ -1841,20 +2066,29 @@ static TcTerm scoped_product(Explorer *x, TcTerm term) {
 /* A raw body may be used inside a binder. Dangling indices in a made atom, or in
  * the value of an unknown of the state, which stands for a closed term, make a
  * firing inadmissible before it can consume an occurrence. */
-static bool products_fit(Explorer *x, const TcStoredRule *r, uint32_t base) {
-    if (!scoped_explorer(x)) return true;
+static bool values_closed(Explorer *x, uint32_t base) {
+    if (!x->solver.open_values) return true;
     Mark start = mark(&x->solver);
     walk_begin(x->terms);
     bool ok = true;
-    for (uint32_t i = 0; ok && i < r->makes; ++i)
-        ok = scoped_product(x, close_from(x->terms, &x->solver, make_at(&x->program, r, i), base)) != 0;
-    for (size_t i = 0; ok && x->solver.open_values && i < start.trail; ++i) {
+    for (size_t i = 0; ok && i < start.trail; ++i) {
         uint32_t entry = x->solver.trail[i];
         if (!(entry & 1) && entry >> 1 < x->view.unknowns)
             ok = scoped_product(x, close_from(x->terms, &x->solver, unknown_at(&x->solver, entry >> 1), base)) != 0;
     }
     undo(&x->solver, start);
     return ok;
+}
+
+static bool products_fit(Explorer *x, const TcStoredRule *r, uint32_t base) {
+    if (!scoped_explorer(x)) return true;
+    Mark start = mark(&x->solver);
+    walk_begin(x->terms);
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < r->makes; ++i)
+        ok = scoped_product(x, close_from(x->terms, &x->solver, explorer_make(x, r, i), base)) != 0;
+    undo(&x->solver, start);
+    return ok && values_closed(x, base);
 }
 
 /* Admission after the matching: tells and checks in the order the
@@ -1879,17 +2113,41 @@ static TcSpelling view_spellings(const Explorer *x) {
 
 /* Substitution and normalization have already determined the result.
  * Follow the same selected occurrences for display purposes only. */
-static bool append_product(Explorer *x, const TcStoredRule *r, const Occurrence *pick,
+static bool append_product(Explorer *x, uint32_t rule_idx, const TcStoredRule *r, const Occurrence *pick,
                            uint32_t index, TcTerm closed) {
     TcTerm made = scoped_product(x, closed);
     if (!made) return false;
     if (!x->next_len) x->next_labels = 0;
+    TcSpelling style = 0;
     if (x->terms->spelling && tc_has_binding(x->terms, made)) {
-        TcTerm pattern = make_at(&x->program, r, index);
-        TcSpelling layout = tc_spell_get(x->terms, r->products, index, 0, tc_spelling(x->terms, pattern));
-        TcSpelling style = tc_product_spelling(x->terms, x->program.term + r->terms, pick,
+        TcTerm pattern = explorer_make(x, r, index);
+        TcSpelling products = explorer_make_products(x, rule_idx, r);
+        TcSpelling layout = tc_spell_get(x->terms, products, index, 0, tc_spelling(x->terms, pattern));
+        style = tc_product_spelling(x->terms, x->program.term + r->terms, pick,
             pick ? r->takes + r->reads : 0, r->locals, view_spellings(x), pattern, layout, closed, made,
             x->image ? x->image->port_names : 0);
+        if (x->terms->failed) return false;
+    }
+    if (x->terms->norm_open_idx != UINT32_MAX) {
+        TcNormEntry op = tc_norm_entry_at(x->terms, x->terms->norm_open_idx);
+        if (op.aux && made == op.aux) return true;
+        if (tc_kind(x->terms, made) == TC_EXPRESSION && tc_length(x->terms, made) >= 1 &&
+            tc_item(x->terms, made, 0) == op.head) {
+            uint32_t len = tc_length(x->terms, made);
+            for (uint32_t j = 1; j < len; ++j) {
+                TcTerm elem = tc_item(x->terms, made, j);
+                if (x->terms->spelling && tc_has_binding(x->terms, elem)) {
+                    TcSpelling esp = tc_spell_child(x->terms, style, j);
+                    x->next_labels = tc_spell_cons(x->terms, x->next_labels, (uint32_t)x->next_len,
+                                                   esp ? esp : tc_spelling(x->terms, elem));
+                    if (x->terms->failed) return false;
+                }
+                if (!next_push(x, elem)) return false;
+            }
+            return true;
+        }
+    }
+    if (x->terms->spelling && tc_has_binding(x->terms, made)) {
         x->next_labels = tc_spell_cons(x->terms, x->next_labels, (uint32_t)x->next_len, style);
         if (x->terms->failed) return false;
     }
@@ -1897,7 +2155,7 @@ static bool append_product(Explorer *x, const TcStoredRule *r, const Occurrence 
 }
 
 /* Appends the made atoms of a match (at base) to x->next, closed. */
-static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base, const Occurrence *pick) {
+static bool append_made(Explorer *x, uint32_t rule_idx, const TcStoredRule *r, uint32_t base, const Occurrence *pick) {
     if (!scoped_explorer(x) && native_kernel(x->terms)) {
         TcTerm *roots=calloc(r->makes ? r->makes : 1,sizeof *roots);
         TcTerm *made=calloc(r->makes ? r->makes : 1,sizeof *made);
@@ -1912,8 +2170,8 @@ static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base, const
     if (cetta_kernel_note_c) cetta_kernel_note_c();
     walk_begin(x->terms);
     for (uint32_t i = 0; i < r->makes; i++) {
-        TcTerm closed = close_from(x->terms, &x->solver, make_at(&x->program, r, i), base);
-        if (!append_product(x, r, pick, i, closed)) return false;
+        TcTerm closed = close_from(x->terms, &x->solver, explorer_make(x, r, i), base);
+        if (!append_product(x, rule_idx, r, pick, i, closed)) return false;
     }
     return true;
 }
@@ -1999,10 +2257,21 @@ static bool occurrence_gone(const Occurrence *gone, size_t n, Occurrence o) {
     return false;
 }
 
+/* An atom can be found by its operation and its parts if it is an operation
+ * whose parts have nothing left to compute. */
+static void note_atom(Explorer *x, TcTerm atom) {
+    if (x->every_atom || !tc_has_binding(x->terms, atom)) return;
+    TcTerm value = 0;
+    uint64_t units = 1;
+    x->every_atom = !tc_ground(x->terms, atom) || tc_binder_tag(x->terms, atom) != TC_SYNTAX ||
+        tc_closed_value(x->terms, atom, &value, &units) != TC_DECIDED_ADMITTED || value != atom;
+}
+
 /* A resolved atom arrives: a fixed one at the map, one with unknowns among
  * x->loose_next.  False when memory ran out. */
 static bool state_arrive(Explorer *x, TcState *s, TcTerm atom) {
     if (!atom) return false;
+    note_atom(x, atom);
     if (term_node(x->terms, atom).ground) return state_change(x, s, atom, 1);
     return tc_push_u32(realloc, &x->loose_next, &x->loose_nexts, &x->loose_next_cap, atom);
 }
@@ -2047,6 +2316,61 @@ static uint32_t state_of_atoms(Explorer *x, const TcTerm *atoms, uint32_t n, TcS
 /* The state of `n` atoms in canonical form. UINT32_MAX leaves the solver's
  * incomplete bit set when the work allowance ended during normalization. */
 static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n, TcSpelling labels) {
+    if (x->terms->norm_count) {
+        size_t cap = n > 8 ? n : 8;
+        TcTerm *buf = malloc(cap * sizeof *buf);
+        if (!buf) return UINT32_MAX;
+        OpenLists atoms = {.place = buf, .capacity = cap};
+        TcSpelling incoming = labels;
+        labels = 0;
+        bool ok = true;
+        for (size_t i = 0; ok && i < n; ++i) {
+            if (!given) { ok = false; break; }
+            TcTerm raw = given[i];
+            uint32_t copy = 0;
+            if (incoming && tc_has_binding(x->terms, raw))
+                for (size_t j = i + 1; j < n; ++j) copy += given[j] == raw;
+            TcSpelling sp = tc_spell_get(x->terms, incoming, raw, copy, tc_spelling(x->terms, raw));
+            TcTerm norm = x->terms->spelling ? tc_normalize_term(x->terms, raw, &sp)
+                                             : tc_normalize_term(x->terms, raw, NULL);
+            if (!norm || x->terms->failed) { ok = false; break; }
+            if (x->terms->norm_open_idx != UINT32_MAX) {
+                TcNormEntry op = tc_norm_entry_at(x->terms, x->terms->norm_open_idx);
+                if (op.aux && norm == op.aux) continue;
+                if (tc_kind(x->terms, norm) == TC_EXPRESSION && tc_length(x->terms, norm) >= 1 &&
+                    tc_item(x->terms, norm, 0) == op.head) {
+                    uint32_t mlen = tc_length(x->terms, norm);
+                    for (uint32_t j = 1; ok && j < mlen; ++j) {
+                        TcTerm elem = tc_item(x->terms, norm, j);
+                        if (!tc_push_u32(realloc, &atoms.place, &atoms.count, &atoms.capacity, elem)) { ok = false; break; }
+                        if (x->terms->spelling && tc_has_binding(x->terms, elem)) {
+                            TcSpelling esp = tc_spell_child(x->terms, sp, j);
+                            labels = tc_spell_cons(x->terms, labels, elem, esp ? esp : tc_spelling(x->terms, elem));
+                            if (x->terms->failed) { ok = false; break; }
+                        }
+                    }
+                    continue;
+                }
+            }
+            if (!tc_push_u32(realloc, &atoms.place, &atoms.count, &atoms.capacity, norm)) { ok = false; break; }
+            if (x->terms->spelling && tc_has_binding(x->terms, norm)) {
+                labels = tc_spell_cons(x->terms, labels, norm, sp);
+                if (x->terms->failed) { ok = false; break; }
+            }
+        }
+        uint32_t q = UINT32_MAX;
+        if (ok && atoms.count <= UINT32_MAX) {
+            uint32_t count = (uint32_t)atoms.count;
+            bool ground;
+            if (!count) {
+                q = state_of_atoms(x, no_items, 0, labels);
+            } else if (atoms.place && canonical_form(x->terms, atoms.place, &count, x->how.store, &ground, NULL)) {
+                q = state_of_atoms(x, atoms.place, count, labels);
+            }
+        }
+        free(atoms.place);
+        return q;
+    }
     TcTerm *atoms = malloc((n ? n : 1) * sizeof *atoms);
     uint32_t count = (uint32_t)n, q = UINT32_MAX;
     bool ground;
@@ -2097,11 +2421,14 @@ static uint32_t full_successor(Explorer *x, const Occurrence *gone, size_t ngone
                      (uint32_t)x->view.looses, &x->listed, &x->listed_len, &x->listed_cap))
         return UINT32_MAX;
     size_t kept = 0;
+    TcTerm last = 0;
+    uint32_t copy = 0;
     for (size_t i = 0; i < x->listed_len; i++) {   /* listed atoms: copies adjacent */
-        uint32_t copy = 0;
-        while (copy < i && x->listed[i - copy - 1] == x->listed[i]) copy++;
-        if (occurrence_gone(gone, ngone, occurrence(x->listed[i], copy))) continue;
-        TcTerm atom = valued_atom(x, x->listed[i]);
+        TcTerm listed = x->listed[i];
+        copy = listed == last ? copy + 1 : 0;
+        last = listed;
+        if (occurrence_gone(gone, ngone, occurrence(listed, copy))) continue;
+        TcTerm atom = valued_atom(x, listed);
         if (!atom) return UINT32_MAX;
         x->listed[kept++] = atom;
     }
@@ -2144,6 +2471,7 @@ static uint32_t successor_state(Explorer *x, const Occurrence *gone, size_t ngon
         }
     }
     if (!ok || x->solver.failed || x->terms->failed) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
+    x->last_spelling = s.spellings;
     uint32_t parent = x->view.state < VIEW_ONE ? x->view.state : UINT32_MAX;
     uint32_t q = state_close(x, s, parent);
     if (q == UINT32_MAX || !shortcut_compared(x, TC_SHORTCUT_STATE)) return q;
@@ -2173,7 +2501,13 @@ static bool record_member(Explorer *x, uint32_t rule, uint32_t total, bool alone
     for (uint32_t i = 0; i < total; i++)
         if (!tc_push_u64(realloc, &x->selection, &x->selections, &x->selection_cap, x->pick[i]))
             return false;
-    return tc_push_member(realloc, &x->member, &x->members, &x->member_cap, e);
+    if (!tc_push_u32(realloc, &x->member_spelling, &x->member_spellings, &x->member_spelling_cap, x->last_spelling))
+        return false;
+    if (!tc_push_member(realloc, &x->member, &x->members, &x->member_cap, e)) {
+        x->member_spellings--;
+        return false;
+    }
+    return true;
 }
 
 /* Two matches of one rule that select the same atom terms, though not the same
@@ -2188,18 +2522,24 @@ static uint64_t selection_hash(uint32_t rule, const Occurrence *pick, uint32_t t
 }
 
 /* Whether a member with rule and the atom terms of x->pick was met at this
- * state; then *met is that member. */
-static bool known_selection(const Explorer *x, uint32_t rule, uint32_t total, TcMember *met) {
+ * state; then *met is that member and *index (when non-null) its position. */
+static bool known_selection_at(const Explorer *x, uint32_t rule, uint32_t total,
+                               TcMember *met, size_t *index) {
     for (size_t i = x->known_cap ? selection_hash(rule, x->pick, total) & (x->known_cap - 1) : 0;
          x->known_cap && x->known[i]; i = (i + 1) & (x->known_cap - 1)) {
-        const TcMember *e = &x->member[x->known[i] - 1];
+        size_t pos = x->known[i] - 1;
+        const TcMember *e = &x->member[pos];
         const Occurrence *other = x->selection + e->start;
         bool same = e->rule == rule;
         for (uint32_t j = 0; same && j < total; j++)
             same = occurrence_atom(other[j]) == occurrence_atom(x->pick[j]);
-        if (same) { *met = *e; return true; }
+        if (same) { *met = *e; if (index) *index = pos; return true; }
     }
     return false;
+}
+
+static bool known_selection(const Explorer *x, uint32_t rule, uint32_t total, TcMember *met) {
+    return known_selection_at(x, rule, total, met, NULL);
 }
 
 static void remember_selection(Explorer *x, uint32_t m, uint32_t total) {
@@ -2229,6 +2569,7 @@ static void remember_selection(Explorer *x, uint32_t m, uint32_t total) {
 /* Forgets the members of the last state. */
 static void forget_members(Explorer *x) {
     x->members = 0;
+    x->member_spellings = 0;
     x->selections = 0;
     if (x->known_used) memset(x->known, 0, x->known_cap * sizeof *x->known);
     x->known_used = 0;
@@ -2254,14 +2595,6 @@ static uint32_t identical_before(const Explorer *x, const TcStoredRule *r, uint3
  * information (Bag.Admits, Bag.AdmitsSnapshot). */
 static bool loose_members(TcStep step) {
     return step == TC_STEP_BAG || step == TC_STEP_SYNCHRONOUS || step == TC_STEP_MAXIMAL;
-}
-
-/* The state the match of x->pick reaches on its own: its taken occurrences
- * gone and its made atoms added, under the solver's present assignments.
- * UINT32_MAX when memory ran out. */
-static uint32_t own_successor(Explorer *x, const TcStoredRule *r) {
-    x->next_len = 0;
-    return append_made(x, r, 0, x->pick) ? successor_state(x, x->pick, r->takes) : UINT32_MAX;
 }
 
 /* ---- Independent firings explored once (step one) -------------------------
@@ -2468,6 +2801,17 @@ static uint32_t remember_firing(Explorer *x, uint32_t total, uint32_t successor)
  * tc_fire, declared in Fire.module and checked by Cesta: the tells and the
  * checks in the order of the ask axis, the trail undone on every path, a match
  * recorded as admitted only after both.  The hooks below are its steps. */
+
+/* Whether a step reads a member's own successor: step one steps to it and
+ * unique to its one member's; every other step reads bags of members, whose
+ * results it computes, so a member's own successor is never asked for. */
+static bool own_successors_read(TcStep step) { return step == TC_STEP_ONE || step == TC_STEP_UNIQUE; }
+
+/* Whether the admission of a member makes the atoms of its rule, and so finds out whether they fit. */
+static bool makes_own_atoms(const Explorer *x) {
+    return !x->has_store && (x->delta || own_successors_read(x->how.step));
+}
+
 static bool tc_fire_after_tells(Explorer *x) { return x->how.ask == TC_ASK_AFTER_TELLS; }
 static bool tc_fire_mark(Explorer *x) { x->fire_mark = mark(&x->solver); return true; }
 static void tc_fire_undo(Explorer *x) { undo(&x->solver, x->fire_mark); }
@@ -2476,11 +2820,9 @@ static void tc_fire_undo(Explorer *x) { undo(&x->solver, x->fire_mark); }
 __attribute__((unused)) static void tc_fire_keep(Explorer *x) { (void)x; }
 static bool tc_fire_tells(Explorer *x) {
     TcStoredRule r = x->fire;
-    return tells_hold(x, &r, 0) && (loose_members(x->how.step) || products_fit(x, &r, 0));
+    return tells_hold(x, &r, 0) &&
+        (loose_members(x->how.step) || (makes_own_atoms(x) ? values_closed(x, 0) : products_fit(x, &r, 0)));
 }
-/* Whether no later pattern of a match can give the variables of those met another value. */
-static bool values_fixed(const Explorer *x) { return !x->solver.short_values && !x->solver.unfixed; }
-
 /* The checks of the match: none left when the steps of its plan decided
  * them (tcalc_plan.c: placed checks, decided once their values are fixed). */
 static bool tc_fire_checks(Explorer *x) {
@@ -2502,12 +2844,12 @@ static TcCommitStatus instantiate_sort(Explorer *x, TcTerm scheme, TcTerm *type)
 /* tc_decide's admit: the host commits the occurrences taken and the atoms
  * made.  The buffer the made atoms are returned in is reserved first, so that
  * nothing can fail after the host's effects. */
-static bool store_admit_selected(Explorer *x, const TcStoredRule *r,
+static bool store_admit_selected(Explorer *x, uint32_t rule_idx, const TcStoredRule *r,
                                  const TcOccurrence *selected) {
     if (x->solver.failed || x->terms->failed) return false;
     if (!x->store.commit) { x->store_status = TC_STORE_INVALIDATED; return false; }
     x->next_len = 0;
-    if (!append_made(x, r, 0, x->pick) ||
+    if (!append_made(x, rule_idx, r, 0, x->pick) ||
         !reserve(&x->terms->decided, &x->terms->decided_cap, x->next_len ? x->next_len : 1))
         return false;
     if (x->image)
@@ -2551,13 +2893,412 @@ static bool store_admit_selected(Explorer *x, const TcStoredRule *r,
 
 static bool store_admit(Explorer *x, const TcStoredRule *r) {
     const TcOccurrence *selected = x->selected;
-    return store_admit_selected(x, r, selected);
+    return store_admit_selected(x, x->fire_rule, r, selected);
 }
 
-/* Whether a step reads a member's own successor: step one steps to it and
- * unique to its one member's; every other step reads bags of members, whose
- * results it computes, so a member's own successor is never asked for. */
-static bool own_successors_read(TcStep step) { return step == TC_STEP_ONE || step == TC_STEP_UNIQUE; }
+static const Occurrence no_occurrences[1];
+
+/* ---- Ground step-one delta selection (observe=run / observe=final) --------
+ * Compares candidate firings (S - T_1 + M_1) vs (S - T_2 + M_2) on a shared
+ * ground base state S using only the sorted disjoint reduced deltas (T, M)
+ * and the top (max_takes + 1) atom occurrences of S in term_order. */
+
+static bool delta_sort_terms(const TcTerms *t, TcTerm *a, uint32_t n) {
+    if (n <= 1) return true;
+    if (n == 2) {
+        if (term_order(t, a[0], a[1]) > 0) {
+            TcTerm tmp = a[0];
+            a[0] = a[1];
+            a[1] = tmp;
+        }
+        return true;
+    }
+    if (n <= 16) {
+        for (uint32_t i = 1; i < n; i++) {
+            TcTerm v = a[i];
+            uint32_t j = i;
+            while (j > 0 && term_order(t, a[j - 1], v) > 0) {
+                a[j] = a[j - 1];
+                j--;
+            }
+            a[j] = v;
+        }
+        return true;
+    }
+    return tc_sort_terms(t, a, n);
+}
+
+static bool delta_compute_top(Explorer *x) {
+    DeltaRun *d = &x->delta_run;
+    if (d->top_ready) return true;
+    uint64_t need = (uint64_t)d->max_takes + 1u;
+    size_t cap = (size_t)need + 1u;
+    if (!reserve(&d->top_atom, &d->top_atom_cap, cap) ||
+        !reserve(&d->top_cnt, &d->top_cnt_cap, cap) ||
+        !d->top_atom || !d->top_cnt)
+        return false;
+    d->top_len = 0;
+    uint64_t total = 0;
+    const TcTerms *terms = x->terms;
+    const Places *p = &x->places;
+    uint32_t atoms = x->view.atoms;
+    for (size_t o = 0; o < p->orders; o++) {
+        uint32_t run = p->order[o];
+        TrieCursor c;
+        trie_seek(&x->trie, &c, atoms, map_key(run, 1), map_key(run, UINT32_MAX));
+        uint64_t key = 0;
+        uint32_t copies = 0;
+        while (trie_next(&x->trie, &c, &key, &copies)) {
+            TcTerm g = (TcTerm)key;
+            if (total >= need && d->top_len > 0 &&
+                term_order(terms, g, d->top_atom[d->top_len - 1]) <= 0)
+                continue;
+            size_t pos = d->top_len;
+            while (pos > 0 && term_order(terms, g, d->top_atom[pos - 1]) > 0) {
+                d->top_atom[pos] = d->top_atom[pos - 1];
+                d->top_cnt[pos] = d->top_cnt[pos - 1];
+                pos--;
+            }
+            d->top_atom[pos] = g;
+            d->top_cnt[pos] = copies;
+            d->top_len++;
+            total += copies;
+            while (d->top_len > 0 && total - d->top_cnt[d->top_len - 1] >= need) {
+                total -= d->top_cnt[d->top_len - 1];
+                d->top_len--;
+            }
+        }
+    }
+    d->top_ready = true;
+    return true;
+}
+
+/* Whether S - T holds any atom strictly greater than x_star in term_order. */
+static bool delta_has_base_gt(const TcTerms *terms, const TcTerm *top_atom, const uint32_t *top_cnt,
+                              size_t top_len, const TcTerm *t, uint32_t nt, TcTerm x_star) {
+    for (size_t i = 0; i < top_len; i++) {
+        TcTerm a = top_atom[i];
+        if (term_order(terms, a, x_star) <= 0) return false;
+        uint32_t taken = 0;
+        for (uint32_t j = 0; j < nt; j++)
+            if (t[j] == a) taken++;
+        if (top_cnt[i] > taken) return true;
+    }
+    return false;
+}
+
+/* Pure delta phase of lexicographic comparison of (S - T_1 + M_1) vs
+ * (S - T_2 + M_2): returns -1, 0, or 1 when decided from (T, M) alone, or
+ * -3 (pos > neg: test S - T_2 > *out_x) / 3 (pos < neg: test S - T_1 > *out_x). */
+static int delta_lex_diff(const TcTerms *terms,
+                          const TcTerm *t1, uint32_t nt1, const TcTerm *m1, uint32_t nm1,
+                          const TcTerm *t2, uint32_t nt2, const TcTerm *m2, uint32_t nm2,
+                          TcTerm *out_x) {
+    uint32_t im1 = 0, it2 = 0, im2 = 0, it1 = 0;
+    while (im1 < nm1 || it2 < nt2 || im2 < nm2 || it1 < nt1) {
+        TcTerm cur = 0;
+        if (im1 < nm1) cur = m1[im1];
+        if (it2 < nt2 && (!cur || term_order(terms, t2[it2], cur) < 0)) cur = t2[it2];
+        if (im2 < nm2 && (!cur || term_order(terms, m2[im2], cur) < 0)) cur = m2[im2];
+        if (it1 < nt1 && (!cur || term_order(terms, t1[it1], cur) < 0)) cur = t1[it1];
+        uint32_t pos = 0, neg = 0;
+        while (im1 < nm1 && m1[im1] == cur) { im1++; pos++; }
+        while (it2 < nt2 && t2[it2] == cur) { it2++; pos++; }
+        while (im2 < nm2 && m2[im2] == cur) { im2++; neg++; }
+        while (it1 < nt1 && t1[it1] == cur) { it1++; neg++; }
+        if (pos != neg) {
+            *out_x = cur;
+            if (pos > neg) {
+                if (nm2 > 0 && term_order(terms, m2[nm2 - 1], cur) > 0) return -1;
+                return -3;
+            }
+            if (nm1 > 0 && term_order(terms, m1[nm1 - 1], cur) > 0) return 1;
+            return 3;
+        }
+    }
+    *out_x = 0;
+    return 0;
+}
+
+static int delta_pick_order(const TcTerms *terms, uint32_t rule_a, const Occurrence *pick_a, uint32_t len_a,
+                            uint32_t rule_b, const Occurrence *pick_b, uint32_t len_b) {
+    if (rule_a != rule_b) return rule_a < rule_b ? -1 : 1;
+    uint32_t n = len_a < len_b ? len_a : len_b;
+    for (uint32_t k = 0; k < n; k++) {
+        Occurrence oa = pick_a[k], ob = pick_b[k];
+        if (oa == ob) continue;
+        TcTerm ra = occurrence_atom(oa), rb = occurrence_atom(ob);
+        int c = ra != rb ? term_order(terms, ra, rb) : (oa >> 32) < (ob >> 32) ? -1 : 1;
+        if (c) return c;
+    }
+    return len_a < len_b ? -1 : len_a > len_b ? 1 : 0;
+}
+
+static bool delta_set_best(Explorer *x, uint32_t nt_eff, uint32_t nm_eff,
+                           uint32_t nt_raw, uint32_t nm_raw, uint32_t pick_len) {
+    DeltaRun *d = &x->delta_run;
+    if (!reserve(&d->best_t, &d->best_t_cap, nt_eff ? nt_eff : 1) ||
+        !reserve(&d->best_m, &d->best_m_cap, nm_eff ? nm_eff : 1) ||
+        !reserve(&d->best_raw_m, &d->best_raw_m_cap, nm_raw ? nm_raw : 1))
+        return false;
+    size_t want_rt = nt_raw ? nt_raw : 1;
+    if (want_rt > d->best_raw_t_cap) {
+        size_t cap = d->best_raw_t_cap ? d->best_raw_t_cap : 8;
+        while (cap < want_rt) {
+            if (cap > SIZE_MAX / 2 / sizeof *d->best_raw_t) return false;
+            cap *= 2;
+        }
+        Occurrence *grown = realloc(d->best_raw_t, cap * sizeof *grown);
+        if (!grown) return false;
+        d->best_raw_t = grown;
+        d->best_raw_t_cap = cap;
+    }
+    size_t want_pk = x->terms->spelling && pick_len ? pick_len : 0;
+    if (want_pk > d->best_pick_cap) {
+        size_t cap = d->best_pick_cap ? d->best_pick_cap : 8;
+        while (cap < want_pk) {
+            if (cap > SIZE_MAX / 2 / sizeof *d->best_pick) return false;
+            cap *= 2;
+        }
+        Occurrence *grown = realloc(d->best_pick, cap * sizeof *grown);
+        if (!grown) return false;
+        d->best_pick = grown;
+        d->best_pick_cap = cap;
+    }
+    if (nt_eff && d->best_t && d->tmp_t) memcpy(d->best_t, d->tmp_t, nt_eff * sizeof *d->best_t);
+    if (nm_eff && d->best_m && d->tmp_m) memcpy(d->best_m, d->tmp_m, nm_eff * sizeof *d->best_m);
+    if (nt_raw && d->best_raw_t && x->pick) memcpy(d->best_raw_t, x->pick, nt_raw * sizeof *d->best_raw_t);
+    if (nm_raw && d->best_raw_m && x->next) memcpy(d->best_raw_m, x->next, nm_raw * sizeof *d->best_raw_m);
+    if (want_pk && d->best_pick && x->pick) memcpy(d->best_pick, x->pick, want_pk * sizeof *d->best_pick);
+    d->best_t_len = nt_eff;
+    d->best_m_len = nm_eff;
+    d->best_raw_t_len = nt_raw;
+    d->best_raw_m_len = nm_raw;
+    d->best_labels = nm_raw ? x->next_labels : 0;
+    d->best_rule = x->fire_rule;
+    d->best_pick_len = want_pk;
+    d->has_best = true;
+    return true;
+}
+
+static uint64_t delta_key_hash(const TcTerm *t, uint32_t nt, const TcTerm *m, uint32_t nm) {
+    uint64_t h = ((uint64_t)nt << 32 | nm) * UINT64_C(0x9E3779B97F4A7C15) ^ UINT64_C(0xCBF29CE484222325);
+    for (uint32_t i = 0; i < nt; i++) h = (h ^ t[i]) * UINT64_C(0x100000001B3);
+    h ^= UINT64_C(0x517CC1B727220A95);
+    for (uint32_t i = 0; i < nm; i++) h = (h ^ m[i]) * UINT64_C(0x100000001B3);
+    return h ^ (h >> 29);
+}
+
+static bool delta_pool_rehash(DeltaRun *d, size_t want) {
+    size_t cap = d->slots ? d->slots : 64;
+    while (cap < want) {
+        if (cap > SIZE_MAX / 2 / sizeof *d->slot) return false;
+        cap *= 2;
+    }
+    uint32_t *slot = calloc(cap, sizeof *slot);
+    if (!slot) return false;
+    size_t count = d->metas / 12, mask = cap - 1;
+    for (size_t k = 0; k < count; k++) {
+        if (!d->meta) { free(slot); return false; }
+        const uint32_t *e = d->meta + 12 * k;
+        const TcTerm *et = e[1] && d->pool_t ? d->pool_t + e[0] : no_items;
+        const TcTerm *em = e[3] && d->pool_m ? d->pool_m + e[2] : no_items;
+        size_t h = (size_t)delta_key_hash(et, e[1], em, e[3]) & mask;
+        while (slot[h]) h = (h + 1) & mask;
+        slot[h] = (uint32_t)k + 1u;
+    }
+    free(d->slot);
+    d->slot = slot;
+    d->slots = cap;
+    return true;
+}
+
+static bool delta_pool_add(Explorer *x, uint32_t nt_eff, uint32_t nm_eff,
+                           uint32_t nt_raw, uint32_t nm_raw, uint32_t pick_len) {
+    DeltaRun *d = &x->delta_run;
+    size_t count = d->metas / 12;
+    const TcTerm *t = nt_eff && d->tmp_t ? d->tmp_t : no_items;
+    const TcTerm *m = nm_eff && d->tmp_m ? d->tmp_m : no_items;
+    uint64_t hash = delta_key_hash(t, nt_eff, m, nm_eff);
+    if (d->slots && d->slot && d->meta) {
+        size_t mask = d->slots - 1;
+        for (size_t h = (size_t)hash & mask; d->slot[h]; h = (h + 1) & mask) {
+            size_t idx = (size_t)(d->slot[h] - 1u);
+            uint32_t e0 = d->meta[12 * idx + 0], e1 = d->meta[12 * idx + 1];
+            uint32_t e2 = d->meta[12 * idx + 2], e3 = d->meta[12 * idx + 3];
+            if (e1 == nt_eff && e3 == nm_eff &&
+                (!nt_eff || (d->pool_t && memcmp(d->pool_t + e0, t, nt_eff * sizeof *t) == 0)) &&
+                (!nm_eff || (d->pool_m && memcmp(d->pool_m + e2, m, nm_eff * sizeof *m) == 0))) {
+                bool better = false;
+                if (x->terms->spelling) {
+                    uint32_t erule = d->meta[12 * idx + 9];
+                    uint32_t epk_off = d->meta[12 * idx + 10], epk_len = d->meta[12 * idx + 11];
+                    const Occurrence *pa = pick_len && x->pick ? x->pick : no_occurrences;
+                    const Occurrence *pb = epk_len && d->pool_pk ? d->pool_pk + epk_off : no_occurrences;
+                    better = delta_pick_order(x->terms, x->fire_rule, pa, pick_len, erule, pb, epk_len) < 0;
+                }
+                if (better) {
+                    if ((nt_raw && !x->pick) || (nm_raw && !x->next) || (pick_len && !x->pick)) return false;
+                    uint32_t off_rt = (uint32_t)d->pool_rts, off_rm = (uint32_t)d->pool_rms;
+                    uint32_t off_pk = (uint32_t)d->pool_pks;
+                    for (uint32_t i = 0; i < nt_raw; i++)
+                        if (!tc_push_u64(realloc, &d->pool_rt, &d->pool_rts, &d->pool_rt_cap, x->pick[i])) return false;
+                    for (uint32_t i = 0; i < nm_raw; i++)
+                        if (!tc_push_u32(realloc, &d->pool_rm, &d->pool_rms, &d->pool_rm_cap, x->next[i])) return false;
+                    for (uint32_t i = 0; i < pick_len; i++)
+                        if (!tc_push_u64(realloc, &d->pool_pk, &d->pool_pks, &d->pool_pk_cap, x->pick[i])) return false;
+                    d->meta[12 * idx + 4] = off_rt;
+                    d->meta[12 * idx + 5] = nt_raw;
+                    d->meta[12 * idx + 6] = off_rm;
+                    d->meta[12 * idx + 7] = nm_raw;
+                    d->meta[12 * idx + 8] = nm_raw ? x->next_labels : 0;
+                    d->meta[12 * idx + 9] = x->fire_rule;
+                    d->meta[12 * idx + 10] = off_pk;
+                    d->meta[12 * idx + 11] = pick_len;
+                }
+                return true;
+            }
+        }
+    }
+    if (2 * (count + 1) > d->slots && !delta_pool_rehash(d, 2 * (count + 1))) return false;
+    if (!d->slot) return false;
+    uint32_t keep_pk = x->terms->spelling ? pick_len : 0;
+    if ((nt_raw && !x->pick) || (nm_raw && !x->next) || (keep_pk && !x->pick)) return false;
+    uint32_t off_t = (uint32_t)d->pool_ts, off_m = (uint32_t)d->pool_ms;
+    uint32_t off_rt = (uint32_t)d->pool_rts, off_rm = (uint32_t)d->pool_rms;
+    uint32_t off_pk = (uint32_t)d->pool_pks;
+    for (uint32_t i = 0; i < nt_eff; i++)
+        if (!tc_push_u32(realloc, &d->pool_t, &d->pool_ts, &d->pool_t_cap, t[i])) return false;
+    for (uint32_t i = 0; i < nm_eff; i++)
+        if (!tc_push_u32(realloc, &d->pool_m, &d->pool_ms, &d->pool_m_cap, m[i])) return false;
+    for (uint32_t i = 0; i < nt_raw; i++)
+        if (!tc_push_u64(realloc, &d->pool_rt, &d->pool_rts, &d->pool_rt_cap, x->pick[i])) return false;
+    for (uint32_t i = 0; i < nm_raw; i++)
+        if (!tc_push_u32(realloc, &d->pool_rm, &d->pool_rms, &d->pool_rm_cap, x->next[i])) return false;
+    for (uint32_t i = 0; i < keep_pk; i++)
+        if (!tc_push_u64(realloc, &d->pool_pk, &d->pool_pks, &d->pool_pk_cap, x->pick[i])) return false;
+    uint32_t rec[12] = {off_t, nt_eff, off_m, nm_eff, off_rt, nt_raw, off_rm, nm_raw,
+                        nm_raw ? x->next_labels : 0, x->fire_rule, off_pk, keep_pk};
+    for (int i = 0; i < 12; i++)
+        if (!tc_push_u32(realloc, &d->meta, &d->metas, &d->meta_cap, rec[i])) return false;
+    size_t mask = d->slots - 1, h = (size_t)hash & mask;
+    while (d->slot[h]) h = (h + 1) & mask;
+    d->slot[h] = (uint32_t)count + 1u;
+    return true;
+}
+
+static bool delta_run_offer(Explorer *x, uint32_t ntaken, uint32_t total) {
+    if (x->delta_run.fallback) return true;
+    uint32_t nmade = (uint32_t)x->next_len;
+    if (((ntaken || total) && !x->pick) || (nmade && !x->next)) { x->solver.failed = true; return false; }
+    for (uint32_t i = 0; i < nmade; i++) {
+        if (!term_node(x->terms, x->next[i]).ground) {
+            x->delta_run.fallback = true;
+            return true;
+        }
+    }
+    if (!reserve(&x->delta_run.tmp_t, &x->delta_run.tmp_t_cap, ntaken ? ntaken : 1) ||
+        !reserve(&x->delta_run.tmp_m, &x->delta_run.tmp_m_cap, nmade ? nmade : 1) ||
+        !x->delta_run.tmp_t || !x->delta_run.tmp_m) {
+        x->solver.failed = true;
+        return false;
+    }
+    for (uint32_t i = 0; i < ntaken; i++) x->delta_run.tmp_t[i] = occurrence_atom(x->pick[i]);
+    for (uint32_t i = 0; i < nmade; i++) x->delta_run.tmp_m[i] = x->next[i];
+    if (!delta_sort_terms(x->terms, x->delta_run.tmp_t, ntaken) ||
+        !delta_sort_terms(x->terms, x->delta_run.tmp_m, nmade)) {
+        x->solver.failed = true;
+        return false;
+    }
+    uint32_t nt_eff = 0, nm_eff = 0;
+    if (x->how.store == TC_STORE_MULTISET) {
+        uint32_t i = 0, j = 0;
+        while (i < ntaken && j < nmade) {
+            int c = term_order(x->terms, x->delta_run.tmp_t[i], x->delta_run.tmp_m[j]);
+            if (c < 0) x->delta_run.tmp_t[nt_eff++] = x->delta_run.tmp_t[i++];
+            else if (c > 0) x->delta_run.tmp_m[nm_eff++] = x->delta_run.tmp_m[j++];
+            else { i++; j++; }
+        }
+        while (i < ntaken) x->delta_run.tmp_t[nt_eff++] = x->delta_run.tmp_t[i++];
+        while (j < nmade) x->delta_run.tmp_m[nm_eff++] = x->delta_run.tmp_m[j++];
+    } else {
+        uint32_t ut = 0, um = 0;
+        for (uint32_t i = 0; i < ntaken; i++)
+            if (ut == 0 || x->delta_run.tmp_t[i] != x->delta_run.tmp_t[ut - 1])
+                x->delta_run.tmp_t[ut++] = x->delta_run.tmp_t[i];
+        for (uint32_t j = 0; j < nmade; j++)
+            if (um == 0 || x->delta_run.tmp_m[j] != x->delta_run.tmp_m[um - 1])
+                x->delta_run.tmp_m[um++] = x->delta_run.tmp_m[j];
+        uint32_t i = 0, j = 0;
+        while (i < ut && j < um) {
+            int c = term_order(x->terms, x->delta_run.tmp_t[i], x->delta_run.tmp_m[j]);
+            if (c < 0) x->delta_run.tmp_t[nt_eff++] = x->delta_run.tmp_t[i++];
+            else if (c > 0) {
+                TcTerm atom = x->delta_run.tmp_m[j];
+                if (state_count(x, x->at, atom) == 0) x->delta_run.tmp_m[nm_eff++] = atom;
+                j++;
+            } else { i++; j++; }
+        }
+        while (i < ut) x->delta_run.tmp_t[nt_eff++] = x->delta_run.tmp_t[i++];
+        while (j < um) {
+            TcTerm atom = x->delta_run.tmp_m[j];
+            if (state_count(x, x->at, atom) == 0) x->delta_run.tmp_m[nm_eff++] = atom;
+            j++;
+        }
+        if (nt_eff == 0 && nm_eff == 0) return true;
+    }
+    if (x->delta_run.rotating) {
+        if (!delta_pool_add(x, nt_eff, nm_eff, ntaken, nmade, total)) {
+            x->solver.failed = true;
+            return false;
+        }
+        return true;
+    }
+    if (!x->delta_run.has_best) {
+        if (!delta_set_best(x, nt_eff, nm_eff, ntaken, nmade, total)) {
+            x->solver.failed = true;
+            return false;
+        }
+        return true;
+    }
+    TcTerm x_star = 0;
+    int cmp = 0;
+    {
+        const TcTerm *ct = nt_eff ? x->delta_run.tmp_t : no_items;
+        const TcTerm *cm = nm_eff ? x->delta_run.tmp_m : no_items;
+        const TcTerm *bt = x->delta_run.best_t_len && x->delta_run.best_t ? x->delta_run.best_t : no_items;
+        const TcTerm *bm = x->delta_run.best_m_len && x->delta_run.best_m ? x->delta_run.best_m : no_items;
+        cmp = delta_lex_diff(x->terms, ct, nt_eff, cm, nm_eff,
+                             bt, (uint32_t)x->delta_run.best_t_len, bm, (uint32_t)x->delta_run.best_m_len, &x_star);
+    }
+    if (cmp == -3 || cmp == 3) {
+        if (!delta_compute_top(x)) { x->solver.failed = true; return false; }
+        const TcTerm *top_a = x->delta_run.top_len && x->delta_run.top_atom ? x->delta_run.top_atom : no_items;
+        const uint32_t *top_c = x->delta_run.top_len && x->delta_run.top_cnt ? x->delta_run.top_cnt : no_items;
+        if (cmp == -3) {
+            const TcTerm *bt = x->delta_run.best_t_len && x->delta_run.best_t ? x->delta_run.best_t : no_items;
+            cmp = delta_has_base_gt(x->terms, top_a, top_c, x->delta_run.top_len,
+                                    bt, (uint32_t)x->delta_run.best_t_len, x_star) ? -1 : 1;
+        } else {
+            const TcTerm *ct = nt_eff && x->delta_run.tmp_t ? x->delta_run.tmp_t : no_items;
+            cmp = delta_has_base_gt(x->terms, top_a, top_c, x->delta_run.top_len,
+                                    ct, nt_eff, x_star) ? 1 : -1;
+        }
+    }
+    bool replace = cmp < 0;
+    if (!replace && cmp == 0 && x->terms->spelling) {
+        const Occurrence *pa = total && x->pick ? x->pick : no_occurrences;
+        const Occurrence *pb = x->delta_run.best_pick_len && x->delta_run.best_pick
+                             ? x->delta_run.best_pick : no_occurrences;
+        replace = delta_pick_order(x->terms, x->fire_rule, pa, total,
+                                   x->delta_run.best_rule, pb, (uint32_t)x->delta_run.best_pick_len) < 0;
+    }
+    if (replace && !delta_set_best(x, nt_eff, nm_eff, ntaken, nmade, total)) {
+        x->solver.failed = true;
+        return false;
+    }
+    return true;
+}
 
 /* Admitted on its own: a member, with its successor when the step reads it,
  * looked up (the second order of an independent pair met before) or computed.
@@ -2566,17 +3307,32 @@ static bool own_successors_read(TcStep step) { return step == TC_STEP_ONE || ste
 static bool tc_fire_admit(Explorer *x) {
     TcStoredRule r = x->fire;
     if (x->has_store) return store_admit(x, &r);
-    if (x->delta) return append_made(x, &r, 0, x->pick);   /* one store: its atoms made */
     uint32_t total = r.takes + r.reads;
-    if (!own_successors_read(x->how.step)) {   /* no successor (0), as for a loose member */
+    if (x->delta_run.active) {
+        size_t before = x->next_len = 0;
+        if (!append_made(x, x->fire_rule, &r, 0, x->pick)) {
+            x->next_len = before;
+            return !x->solver.failed && !x->terms->failed;
+        }
+        return delta_run_offer(x, r.takes, total);
+    }
+    if (!makes_own_atoms(x)) {   /* no successor (0), as for a loose member */
+        x->last_spelling = 0;
         if (!record_member(x, x->fire_rule, total, true, 0, UINT32_MAX)) return false;
         remember_selection(x, (uint32_t)x->members - 1, total);
         return true;
     }
-    uint32_t succ = derived_successor(x, total);
+    x->last_spelling = 0;
+    uint32_t succ = x->delta ? UINT32_MAX : derived_successor(x, total);
     bool compared = succ != UINT32_MAX && shortcut_compared(x, TC_SHORTCUT_SUCCESSOR);
     if (succ == UINT32_MAX || compared) {
-        uint32_t own = own_successor(x, &r);
+        size_t before = x->next_len = x->delta ? x->next_len : 0;
+        if (!append_made(x, x->fire_rule, &r, 0, x->pick)) {   /* an atom with a loose index, or no allowance: no firing */
+            x->next_len = before;
+            return !x->solver.failed && !x->terms->failed;
+        }
+        if (x->delta) return true;   /* one store: its atoms made */
+        uint32_t own = successor_state(x, x->pick, r.takes);
         if (compared) shortcut_verdict(x, TC_SHORTCUT_SUCCESSOR, own, succ);
         succ = own;
     }
@@ -2591,6 +3347,7 @@ static bool tc_fire_admit(Explorer *x) {
  * and maximal admit. */
 static bool tc_fire_admit_loose(Explorer *x) {
     uint32_t total = x->fire.takes + x->fire.reads;
+    x->last_spelling = 0;
     if (!record_member(x, x->fire_rule, total, false, 0, UINT32_MAX)) return false;
     remember_selection(x, (uint32_t)x->members - 1, total);
     return true;
@@ -2602,12 +3359,16 @@ static bool tc_fire_admit_loose(Explorer *x) {
  * with its atoms: decided, or the decision of the same atom terms met before
  * reused. */
 static bool decide_selection(Explorer *x, uint32_t rule) {
+    if (x->delta_run.active && x->delta_run.fallback) return true;
     TcStoredRule r = rule_at(&x->program, rule);
     uint32_t total = r.takes + r.reads;
     TcMember same = {0};
+    size_t pos = 0;
     x->decided++;
-    if (known_selection(x, rule, total, &same))   /* the same atom terms: the same decision */
+    if (known_selection_at(x, rule, total, &same, &pos)) {   /* the same atom terms: the same decision */
+        x->last_spelling = x->member_spelling && pos < x->member_spellings ? x->member_spelling[pos] : 0;
         return record_member(x, rule, total, same.alone, same.successor, same.firing);
+    }
     x->fire = r;
     x->fire_rule = rule;
     return tc_fire(x) != tc_fire_engine_failure && !x->solver.failed;
@@ -2665,26 +3426,22 @@ static bool plan_clash(const Explorer *x, const PlanRun *run, const TcStoredRule
     return false;
 }
 
-/* An atom the probe at op k meets, as pattern_k's: unified with its pattern
- * (the unify after the probe), the plan run on from op k + 2.  False when
- * memory ran out. */
-static bool plan_atom(Explorer *x, const PlanRun *run, uint32_t k, TcTerm pattern, uint32_t pattern_k,
-                      Occurrence o) {
+/* An atom the probe at op k meets, as pattern_k's: the plan run on from op
+ * k + 1.  False when memory ran out. */
+static bool plan_atom(Explorer *x, const PlanRun *run, uint32_t k, uint32_t pattern_k, Occurrence o) {
     Mark m = mark(&x->solver);
     x->met++;
     pick_put(x, pattern_k, o);
-    bool ok = !unify(x, pattern, 0, occurrence_atom(o), 0) || plan_from(x, run, k + 2);
+    bool ok = plan_from(x, run, k + 1);
     undo(&x->solver, m);
     return ok && !x->solver.failed;
 }
 
-/* The probe at op k and the unify after it: each atom the probe meets, unified
- * with its pattern, the plan run on from op k + 2. */
+/* The probe at op k: each atom it meets, the plan run on with it. */
 static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
     TcStoredRule r = rule_at(&x->program, run->rule);
     uint32_t pattern_k = plan_op(&x->program, run->plan, k, 1);
     bool take = pattern_k < r.takes;
-    TcTerm pattern = pattern_at(&x->program, &r, pattern_k);
     uint32_t lo = 0, hi = run->size;
     if (x->delta && run->entry != UINT32_MAX) {   /* the semi-naive split */
         if (pattern_k == run->entry) lo = run->delta_lo;
@@ -2702,8 +3459,7 @@ static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
         DeltaCursor atoms;
         if (!delta_probe(x, probe, 0, lo, hi, &atoms)) { x->solver.failed = true; return false; }
         for (uint32_t at; (at = delta_next(x, &atoms)) != UINT32_MAX;)
-            if (!plan_atom(x, run, k, pattern, pattern_k, occurrence(delta_atom(&x->delta_store, at), 0)))
-                return false;
+            if (!plan_atom(x, run, k, pattern_k, occurrence(delta_atom(&x->delta_store, at), 0))) return false;
         return true;
     }
     Candidates atoms;
@@ -2716,20 +3472,27 @@ static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
             if (occurrence_atom(o) == tried) continue;   /* another copy of the term just tried */
             tried = occurrence_atom(o);
         }
-        if (!plan_atom(x, run, k, pattern, pattern_k, o)) return false;
+        if (!plan_atom(x, run, k, pattern_k, o)) return false;
     }
     return true;
 }
 
-/* Runs the plan from op k: its probes, its checks (when the plan decides
- * them), and the match decided where the tells, takes and makes begin (the
+/* Runs the plan from op k: its probes, each pattern unified with its atom, its
+ * checks (when the plan decides them), and the match decided where the tells, takes and makes begin (the
  * protocol tc_fire's).  Where a value is not fixed before the last pattern is
  * met, the protocol asks the checks. */
 static bool plan_from(Explorer *x, const PlanRun *run, uint32_t k) {
+    if (x->delta_run.active && x->delta_run.fallback) return true;
     TcStoredRule r = rule_at(&x->program, run->rule);
     for (; k < plan_ops(&x->program, run->plan); k++) {
         uint32_t op = plan_op(&x->program, run->plan, k, 0);
         if (op == PLAN_PROBE) return plan_probe(x, run, k);
+        if (op == PLAN_UNIFY) {
+            uint32_t pattern = plan_op(&x->program, run->plan, k, 1);
+            if (!unify(x, pattern_at(&x->program, &r, pattern), 0, occurrence_atom(pick_at(x, pattern)), 0))
+                return !x->solver.failed;
+            continue;
+        }
         if (op != PLAN_CHECK && op != PLAN_ABSENT) break;
         if (run->checks && values_fixed(x) && !check_holds(x, &r, plan_op(&x->program, run->plan, k, 1), 0))
             return !x->solver.failed && !x->terms->failed;
@@ -2785,22 +3548,39 @@ static bool members_sort(Explorer *x) {
     size_t n = x->members;
     if (n < 2) return true;
     TcMember *sorted = malloc(n * sizeof *sorted), *tmp = malloc(n * sizeof *tmp);
-    if (!sorted || !tmp) { free(sorted); free(tmp); return false; }
-    for (size_t i = 0; i < n; i++) sorted[i] = member_at(x, i);
+    TcSpelling *sp_sorted = malloc(n * sizeof *sp_sorted), *sp_tmp = malloc(n * sizeof *sp_tmp);
+    if (!sorted || !tmp || !sp_sorted || !sp_tmp) {
+        free(sorted); free(tmp); free(sp_sorted); free(sp_tmp);
+        return false;
+    }
+    bool has_sp = x->member_spelling && x->member_spellings == n;
+    for (size_t i = 0; i < n; i++) {
+        sorted[i] = member_at(x, i);
+        sp_sorted[i] = has_sp ? x->member_spelling[i] : 0;
+    }
     for (size_t width = 1; width < n; width *= 2) {   /* merge sort, stable */
         for (size_t lo = 0; lo < n; lo += 2 * width) {
             size_t mid = lo + width < n ? lo + width : n;
             size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
             size_t i = lo, j = mid, k = lo;
-            while (i < mid && j < hi)
-                tmp[k++] = member_order(x, sorted[i], sorted[j]) <= 0 ? sorted[i++] : sorted[j++];
-            while (i < mid) tmp[k++] = sorted[i++];
-            while (j < hi) tmp[k++] = sorted[j++];
+            while (i < mid && j < hi) {
+                if (member_order(x, sorted[i], sorted[j]) <= 0) {
+                    tmp[k] = sorted[i]; sp_tmp[k] = sp_sorted[i]; i++; k++;
+                } else {
+                    tmp[k] = sorted[j]; sp_tmp[k] = sp_sorted[j]; j++; k++;
+                }
+            }
+            while (i < mid) { tmp[k] = sorted[i]; sp_tmp[k] = sp_sorted[i]; i++; k++; }
+            while (j < hi) { tmp[k] = sorted[j]; sp_tmp[k] = sp_sorted[j]; j++; k++; }
         }
         memcpy(sorted, tmp, n * sizeof *sorted);
+        memcpy(sp_sorted, sp_tmp, n * sizeof *sp_sorted);
     }
-    for (size_t i = 0; i < n; i++) x->member[i] = sorted[i];
-    free(sorted); free(tmp);
+    for (size_t i = 0; i < n; i++) {
+        x->member[i] = sorted[i];
+        if (has_sp) x->member_spelling[i] = sp_sorted[i];
+    }
+    free(sorted); free(tmp); free(sp_sorted); free(sp_tmp);
     return true;
 }
 
@@ -2883,8 +3663,6 @@ typedef struct {
     uint32_t *base; size_t blen, bcap;
     uint32_t next_base;
 } RunOrder;
-
-static const Occurrence no_occurrences[1];
 
 static const Occurrence *member_pick(const Explorer *x, const TcMember *e) {
     return x->selection ? x->selection + e->start : no_occurrences;
@@ -2987,7 +3765,7 @@ static uint32_t bag_result(Explorer *x, const Bag *b) {
     for (size_t k = 0; k < b->len; k++) {
         TcMember m = member_at(x, bag_member(b, k));
         TcStoredRule r = rule_at(&x->program, m.rule);
-        if (!append_made(x, &r, bag_base(b, k), member_pick(x, &m))) return UINT32_MAX;
+        if (!append_made(x, m.rule, &r, bag_base(b, k), member_pick(x, &m))) return UINT32_MAX;
     }
     if (!members_taken(x, b->member, b->len)) return UINT32_MAX;
     return successor_state(x, x->gone, x->gones);
@@ -3086,8 +3864,8 @@ static uint32_t run_in_order(Explorer *x, const RunOrder *b, const uint32_t *ord
         for (uint32_t i = 0; i < rule.takes; i++)
             if (!tc_push_u64(realloc, &x->gone, &x->gones, &x->gone_cap, pick[i])) return UINT32_MAX;
         for (uint32_t i = 0; i < rule.makes; i++) {
-            TcTerm closed = close_term(x->terms, &x->solver, make_at(&x->program, &rule, i), base);
-            if (!append_product(x, &rule, pick, i, closed)) return UINT32_MAX;
+            TcTerm closed = close_term(x->terms, &x->solver, explorer_make(x, &rule, i), base);
+            if (!append_product(x, e->rule, &rule, pick, i, closed)) return UINT32_MAX;
         }
     }
     return successor_state(x, x->gone, x->gones);
@@ -3124,13 +3902,84 @@ static int every_order_reaches(Explorer *x, const RunOrder *b, uint32_t target) 
 /* The successors of the state under the discipline, appended to `out`. */
 typedef struct {
     uint32_t *state; size_t len, cap;
+    TcSpelling *spelling; size_t sp_len, sp_cap;
+    uint32_t *slot; size_t slots;   /* open-addressed hash: state + 1, 0 empty; lazy at len >= 16 */
+    bool hashed;
     bool budget_out;
     size_t ambiguous;   /* unique: matches at a state with more than one */
 } Successors;
 
-static bool add_successor(Successors *o, uint32_t state) {
+static void successors_clear(Successors *o) {
+    o->len = 0;
+    o->sp_len = 0;
+    if (o->hashed && o->slot && o->slots) memset(o->slot, 0, o->slots * sizeof *o->slot);
+    o->hashed = false;
+    o->budget_out = false;
+    o->ambiguous = 0;
+}
+
+static void successors_free(Successors *o) {
+    free(o->state);
+    free(o->spelling);
+    free(o->slot);
+}
+
+static bool successors_rehash(Successors *o, size_t want) {
+    size_t cap = o->slots ? o->slots : 64;
+    while (cap < want) {
+        if (cap > SIZE_MAX / 2 / sizeof *o->slot) return false;
+        cap *= 2;
+    }
+    uint32_t *slot = calloc(cap, sizeof *slot);
+    if (!slot) return false;
+    size_t mask = cap - 1;
+    for (size_t i = 0; i < o->len; i++) {
+        uint32_t st = o->state[i];
+        size_t h = (size_t)hash_atom(st) & mask;
+        while (slot[h]) h = (h + 1) & mask;
+        slot[h] = st + 1u;
+    }
+    free(o->slot);
+    o->slot = slot;
+    o->slots = cap;
+    o->hashed = true;
+    return true;
+}
+
+static bool add_successor_spelled(Successors *o, uint32_t state, TcSpelling spelling) {
+    if (o->hashed && o->slot && o->slots) {
+        size_t mask = o->slots - 1;
+        size_t h = (size_t)hash_atom(state) & mask;
+        for (; o->slot[h]; h = (h + 1) & mask)
+            if (o->slot[h] == state + 1u) return true;
+        if (2 * (o->len + 1) > o->slots) {
+            if (!successors_rehash(o, 2 * (o->len + 1))) return false;
+            if (!o->slot || !o->slots) return false;
+            mask = o->slots - 1;
+            h = (size_t)hash_atom(state) & mask;
+            while (o->slot[h]) h = (h + 1) & mask;
+        }
+        if (!tc_push_u32(realloc, &o->spelling, &o->sp_len, &o->sp_cap, spelling)) return false;
+        if (!tc_push_u32(realloc, &o->state, &o->len, &o->cap, state)) { o->sp_len--; return false; }
+        o->slot[h] = state + 1u;
+        return true;
+    }
     for (size_t i = 0; i < o->len; i++) if (o->state[i] == state) return true;
-    return tc_push_u32(realloc, &o->state, &o->len, &o->cap, state);
+    if (!tc_push_u32(realloc, &o->spelling, &o->sp_len, &o->sp_cap, spelling)) return false;
+    if (!tc_push_u32(realloc, &o->state, &o->len, &o->cap, state)) { o->sp_len--; return false; }
+    if (o->len >= 16) {
+        if (o->slot && o->slots >= 2 * o->len) {
+            size_t mask = o->slots - 1;
+            for (size_t i = 0; i < o->len; i++) {
+                uint32_t st = o->state[i];
+                size_t h = (size_t)hash_atom(st) & mask;
+                while (o->slot[h]) h = (h + 1) & mask;
+                o->slot[h] = st + 1u;
+            }
+            o->hashed = true;
+        } else if (!successors_rehash(o, 2 * o->len)) return false;
+    }
+    return true;
 }
 
 /* Whether the rule is one the region names (a rule named twice, under two
@@ -3153,12 +4002,15 @@ typedef struct {
     uint32_t *bags; size_t bags_len, bags_cap;
     uint32_t *bag_start; size_t starts, starts_cap;
     uint32_t *bag_result; size_t results, results_cap;
+    TcSpelling *bag_spelling; size_t spellings, spelling_cap;
 } Enumeration;
 
 /* A step of the discipline, to the enumeration's successors. */
-static bool enumeration_step(Enumeration *en, uint32_t state) { return add_successor(en->out, state); }
+static bool enumeration_step(Enumeration *en, uint32_t state, TcSpelling spelling) {
+    return add_successor_spelled(en->out, state, spelling);
+}
 
-static bool keep_bag(Enumeration *en, const Bag *b, uint32_t result) {
+static bool keep_bag(Enumeration *en, const Bag *b, uint32_t result, TcSpelling spelling) {
     uint32_t *sorted = malloc(b->len * sizeof *sorted);
     if (!sorted) return false;
     memcpy(sorted, b->member, b->len * sizeof *sorted);
@@ -3168,7 +4020,8 @@ static bool keep_bag(Enumeration *en, const Bag *b, uint32_t result) {
         }
     bool ok = tc_push_u32(realloc, &en->bag_start, &en->starts, &en->starts_cap,
                           (uint32_t)en->bags_len) &&
-              tc_push_u32(realloc, &en->bag_result, &en->results, &en->results_cap, result);
+              tc_push_u32(realloc, &en->bag_result, &en->results, &en->results_cap, result) &&
+              tc_push_u32(realloc, &en->bag_spelling, &en->spellings, &en->spelling_cap, spelling);
     for (size_t i = 0; ok && i < b->len; i++)
         ok = tc_push_u32(realloc, &en->bags, &en->bags_len, &en->bags_cap, sorted[i]);
     free(sorted);
@@ -3182,12 +4035,14 @@ static bool handle_bag(Explorer *x, Bag *b, Enumeration *en) {
     TcStep step = x->how.step;
     Mark m = mark(&x->solver);
     bool admits = bag_checks_hold(x, b) && (b->tells || bag_tells_hold(x, b)) && bag_products_fit(x, b);
+    x->last_spelling = 0;
     uint32_t result = admits ? bag_result(x, b) : 0;
+    TcSpelling spelling = x->last_spelling;
     undo(&x->solver, m);
     if (!admits) return !x->solver.failed;
     if (result == UINT32_MAX) return false;
-    if (step == TC_STEP_MAXIMAL || step == TC_STEP_ROUND) return keep_bag(en, b, result);
-    return enumeration_step(en, result);
+    if (step == TC_STEP_MAXIMAL || step == TC_STEP_ROUND) return keep_bag(en, b, result, spelling);
+    return enumeration_step(en, result, spelling);
 }
 
 static bool enumerate_bags(Explorer *x, Bag *b, uint32_t from, Enumeration *en) {
@@ -3247,14 +4102,14 @@ static bool every_result(Explorer *x, Bag *b, uint32_t *result) {
 }
 
 static bool successors(Explorer *x, Successors *out) {
-    out->len = 0;
-    out->budget_out = false;
-    out->ambiguous = 0;
+    successors_clear(out);
     if (!collect_members(x)) return false;
     TcStep step = x->how.step;
     if (step == TC_STEP_ONE) {
-        for (size_t m = 0; m < x->members; m++)
-            if (!add_successor(out, x->member[m].successor)) return false;
+        for (size_t m = 0; m < x->members; m++) {
+            TcSpelling sp = x->member_spelling && m < x->member_spellings ? x->member_spelling[m] : 0;
+            if (!add_successor_spelled(out, x->member[m].successor, sp)) return false;
+        }
         return true;
     }
     if (step == TC_STEP_UNIQUE) {   /* every over the region, with one member */
@@ -3263,7 +4118,9 @@ static bool successors(Explorer *x, Successors *out) {
             if (in_region(x, x->member[m].rule)) { in++; which = m; }
         if (in > 1) out->ambiguous = in;
         /* with a match undecided, one match may not be the only one */
-        return in != 1 || x->solver.incomplete || add_successor(out, x->member[which].successor);
+        TcSpelling sp = in == 1 && x->member_spelling && which < x->member_spellings
+                      ? x->member_spelling[which] : 0;
+        return in != 1 || x->solver.incomplete || add_successor_spelled(out, x->member[which].successor, sp);
     }
     Bag b = {
         .snapshot = step == TC_STEP_SYNCHRONOUS,
@@ -3281,19 +4138,22 @@ static bool successors(Explorer *x, Successors *out) {
     bool ok = true;
     if (ok && step == TC_STEP_EVERY) {
         uint32_t result = UINT32_MAX - 1;
+        x->last_spelling = 0;
         ok = every_result(x, &b, &result);
-        if (ok && result != UINT32_MAX - 1) ok = add_successor(out, result);
+        if (ok && result != UINT32_MAX - 1) ok = add_successor_spelled(out, result, x->last_spelling);
     } else if (ok) {
         uint32_t *bags = malloc(8 * sizeof *bags);
         uint32_t *starts = malloc(8 * sizeof *starts);
         uint32_t *results = malloc(8 * sizeof *results);
-        if (!bags || !starts || !results) {
-            free(bags); free(starts); free(results);
+        TcSpelling *spellings = malloc(8 * sizeof *spellings);
+        if (!bags || !starts || !results || !spellings) {
+            free(bags); free(starts); free(results); free(spellings);
             ok = false;
         } else {
         Enumeration en = {.out = out, .bags = bags, .bags_cap = 8,
                           .bag_start = starts, .starts_cap = 8,
-                          .bag_result = results, .results_cap = 8};
+                          .bag_result = results, .results_cap = 8,
+                          .bag_spelling = spellings, .spelling_cap = 8};
         ok = enumerate_bags(x, &b, 0, &en);
         if (ok && step == TC_STEP_ROUND && !en.out->budget_out) {
             /* a bag is a round when every order of its members, each fired
@@ -3322,7 +4182,7 @@ static bool successors(Explorer *x, Successors *out) {
                     int v = every_order_reaches(x, &order, en.bag_result[k]);
                     if (v == -1) ok = false;
                     else if (v == -2) en.out->budget_out = true;
-                    else if (v == 1) ok = add_successor(en.out, en.bag_result[k]);
+                    else if (v == 1) ok = add_successor_spelled(en.out, en.bag_result[k], en.bag_spelling[k]);
                 }
                 free(order.member); free(order.base);
             }
@@ -3340,10 +4200,10 @@ static bool successors(Explorer *x, Successors *out) {
                     const uint32_t *theirs = kept_bag(&en, j, &m);
                     if (m > n && members_within(mine, n, theirs, m)) maximal = false;
                 }
-                if (maximal) ok = add_successor(en.out, en.bag_result[k]);
+                if (maximal) ok = add_successor_spelled(en.out, en.bag_result[k], en.bag_spelling[k]);
             }
         }
-        free(en.bags); free(en.bag_start); free(en.bag_result);
+        free(en.bags); free(en.bag_start); free(en.bag_result); free(en.bag_spelling);
         }
     }
     free(b.member); free(b.base);
@@ -3404,9 +4264,11 @@ static bool rule_propagates(const Explorer *x, uint32_t rule) {
  * interpretation is step every over a set store on the C backend, and the
  * initial atoms are fixed terms. */
 static bool delta_admits(const Explorer *x, const TcTerm *initial, size_t initials) {
-    if (x->program.ports || x->program.contextual || x->program.collections || x->program.cancellation.outer)
+    if (x->program.ports || x->program.contextual || x->program.collections ||
+        x->program.cancellation.outer || x->program.norm_cancels || x->program.norm_carriers)
         return false;
     if (scoped_explorer(x)) return false;
+    if (x->how.observe == TC_OBSERVE_FINAL) return false;
     if (x->how.step != TC_STEP_EVERY || x->how.store != TC_STORE_SET || x->how.backend != TC_BACKEND_C)
         return false;
     for (uint32_t rule = 0; rule < x->program.rules; rule++)
@@ -3438,6 +4300,7 @@ static uint32_t context_successor_state(Explorer *x, TcTerm previous, uint32_t c
     for (size_t i = 0; ok && i < x->view.looses; ++i)
         ok = state_arrive(x, &state, x->view.loose[i]);
     if (!ok) { trie_release(&x->trie, state.atoms); return UINT32_MAX; }
+    x->last_spelling = state.spellings;
     return state_close(x, state, x->view.state);
 }
 
@@ -3467,8 +4330,9 @@ static bool context_successors(Explorer *x, Successors *next) {
         TcTerm replacement;
         TcSpelling spelling;
         for (size_t j = 0; ok && tc_contextual_move(moves, j, &replacement, &spelling); ++j) {
+            x->last_spelling = 0;
             uint32_t result = context_successor_state(x, previous, copy, replacement, spelling);
-            ok = result != UINT32_MAX && add_successor(next, result);
+            ok = result != UINT32_MAX && add_successor_spelled(next, result, x->last_spelling);
         }
         tc_contextual_free(moves);
     }
@@ -3513,15 +4377,21 @@ static int state_order(Explorer *x, uint32_t a, uint32_t b) {
 /* The k-th of n states in the structural order of states: the least by a scan
  * when k is 0 (the earlier of two equal), otherwise by sorting them; a run's
  * successors are few.  False when memory ran out. */
-static bool nth_least_state(Explorer *x, uint32_t *states, size_t n, size_t k, uint32_t *out) {
+static bool nth_least_state(Explorer *x, uint32_t *states, TcSpelling *spellings,
+                            size_t n, size_t k, uint32_t *out, TcSpelling *out_sp) {
     if (k == 0) {
         uint32_t best = states[0];
+        TcSpelling best_sp = spellings ? spellings[0] : 0;
         for (size_t i = 1; i < n; i++) {
             int c = state_order(x, states[i], best);
             if (c == -2) return false;
-            if (c < 0) best = states[i];
+            if (c < 0) {
+                best = states[i];
+                best_sp = spellings ? spellings[i] : 0;
+            }
         }
         *out = best;
+        *out_sp = best_sp;
         return true;
     }
     for (size_t i = 1; i < n; i++)
@@ -3530,9 +4400,64 @@ static bool nth_least_state(Explorer *x, uint32_t *states, size_t n, size_t k, u
             if (c == -2) return false;
             if (c >= 0) break;
             uint32_t t = states[j]; states[j] = states[j - 1]; states[j - 1] = t;
+            if (spellings) {
+                TcSpelling s = spellings[j]; spellings[j] = spellings[j - 1]; spellings[j - 1] = s;
+            }
         }
     *out = states[k];
+    *out_sp = spellings ? spellings[k] : 0;
     return true;
+}
+
+static bool label_bytes_equal(const TcTerms *terms, uint32_t an, uint32_t bn) {
+    if (an == bn) return true;
+    if (!an || !bn || !terms->labels) return false;
+    for (size_t k = 0;; k++) {
+        size_t ia = (size_t)an + (k >> 2), ib = (size_t)bn + (k >> 2);
+        if (ia >= terms->labels_len || ib >= terms->labels_len) break;
+        uint32_t shift = (uint32_t)((k & 3u) * 8u);
+        uint32_t ca = (terms->labels[ia] >> shift) & 0xFFu;
+        uint32_t cb = (terms->labels[ib] >> shift) & 0xFFu;
+        if (ca != cb) return false;
+        if (!ca) return true;
+    }
+    return false;
+}
+
+static bool spelling_tree_equal(const TcTerms *terms, TcSpelling a, TcSpelling b, uint32_t depth) {
+    if (a == b) return true;
+    if (!a || !b || depth > TC_RULE_DEPTH || !terms->labels) return false;
+    if (a >= terms->labels_len || b >= terms->labels_len) return false;
+    uint32_t ac = terms->labels[a], bc = terms->labels[b];
+    if (ac != bc) return false;
+    if ((size_t)a + 2 + ac > terms->labels_len || (size_t)b + 2 + bc > terms->labels_len) return false;
+    if (!label_bytes_equal(terms, terms->labels[a + 1], terms->labels[b + 1])) return false;
+    for (uint32_t i = 0; i < ac; i++)
+        if (!spelling_tree_equal(terms, terms->labels[a + 2 + i], terms->labels[b + 2 + i], depth + 1))
+            return false;
+    return true;
+}
+
+/* Whether two state spelling lists yield identical display trees on every
+ * binding atom occurrence of state q: 1 equal, 0 differ, -1 on OOM. */
+static int state_spellings_equal(Explorer *x, uint32_t q, TcSpelling sp1, TcSpelling sp2) {
+    if (!x->terms->spelling || sp1 == sp2) return 1;
+    TcState s = state_at(&x->states, q);
+    x->listed_len = 0;
+    if (!store_atoms(&x->trie, &x->places, x->terms, s.atoms, x->states.loose + s.loose,
+                     x->states.shape + s.loose, s.looses, &x->listed, &x->listed_len, &x->listed_cap))
+        return -1;
+    uint32_t copy = 0;
+    for (size_t i = 0; i < x->listed_len; i++) {
+        TcTerm atom = x->listed[i];
+        copy = i && x->listed[i - 1] == atom ? copy + 1 : 0;
+        if (!tc_has_binding(x->terms, atom)) continue;
+        TcSpelling def = tc_spelling(x->terms, atom);
+        TcSpelling a = tc_spell_get(x->terms, sp1, atom, copy, def);
+        TcSpelling b = tc_spell_get(x->terms, sp2, atom, copy, def);
+        if (!spelling_tree_equal(x->terms, a, b, 0)) return 0;
+    }
+    return 1;
 }
 
 /* Whether state q holds a halt atom, its atoms listed in x->listed: 1, 0, or
@@ -3546,80 +4471,472 @@ static int state_halted(Explorer *x, uint32_t q) {
         return -1;
     int halted = 0;
     for (size_t i = 0; !halted && i < x->listed_len; i++)
-        for (size_t h = 0; !halted && h < x->program.halts; h++) halted = x->listed[i] == x->program.halt[h];
+        for (size_t h = 0; !halted && h < x->program.halts; h++) halted = x->listed[i] == explorer_halt(x, h);
     return halted;
 }
 
-/* observe run: from state q, each step to the successor the schedule picks of
- * those in the structural order (the runner's: canonical, the first; rotating,
- * the n-th at the n-th step), listing each state of the run in turn.  The run
- * ends at a state with no step (*finished), back at a configuration it has
- * been in (an infinite run: cyclic; under canonical, a state it has been in),
- * at an ambiguous state of unique, or when the budget is spent. */
-static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
+static int delta_pool_cmp(Explorer *x, uint32_t a, uint32_t b) {
+    TcTerm x_star = 0;
+    int cmp = 0;
+    {
+        const DeltaRun *d = &x->delta_run;
+        if (!d->meta) return -2;
+        const uint32_t *ea = d->meta + 12 * (size_t)a;
+        const uint32_t *eb = d->meta + 12 * (size_t)b;
+        const TcTerm *ta = ea[1] && d->pool_t ? d->pool_t + ea[0] : no_items;
+        const TcTerm *ma = ea[3] && d->pool_m ? d->pool_m + ea[2] : no_items;
+        const TcTerm *tb = eb[1] && d->pool_t ? d->pool_t + eb[0] : no_items;
+        const TcTerm *mb = eb[3] && d->pool_m ? d->pool_m + eb[2] : no_items;
+        cmp = delta_lex_diff(x->terms, ta, ea[1], ma, ea[3], tb, eb[1], mb, eb[3], &x_star);
+    }
+    if (cmp == -3 || cmp == 3) {
+        if (!delta_compute_top(x)) return -2;
+        const DeltaRun *d = &x->delta_run;
+        if (!d->meta) return -2;
+        const TcTerm *top_a = d->top_len && d->top_atom ? d->top_atom : no_items;
+        const uint32_t *top_c = d->top_len && d->top_cnt ? d->top_cnt : no_items;
+        if (cmp == -3) {
+            const uint32_t *eb = d->meta + 12 * (size_t)b;
+            const TcTerm *tb = eb[1] && d->pool_t ? d->pool_t + eb[0] : no_items;
+            return delta_has_base_gt(x->terms, top_a, top_c, d->top_len, tb, eb[1], x_star) ? -1 : 1;
+        }
+        const uint32_t *ea = d->meta + 12 * (size_t)a;
+        const TcTerm *ta = ea[1] && d->pool_t ? d->pool_t + ea[0] : no_items;
+        return delta_has_base_gt(x->terms, top_a, top_c, d->top_len, ta, ea[1], x_star) ? 1 : -1;
+    }
+    return cmp;
+}
+
+static bool delta_pool_nth(Explorer *x, size_t steps, size_t k, uint32_t *out) {
+    if (k == 0) {
+        uint32_t best = 0;
+        for (size_t i = 1; i < steps; i++) {
+            int c = delta_pool_cmp(x, (uint32_t)i, best);
+            if (c == -2) return false;
+            if (c < 0) best = (uint32_t)i;
+        }
+        *out = best;
+        return true;
+    }
+    if (!reserve(&x->delta_run.order, &x->delta_run.order_cap, steps) || !x->delta_run.order) return false;
+    uint32_t *tmp = malloc(steps * sizeof *tmp);
+    if (!tmp) return false;
+    for (size_t i = 0; i < steps; i++) x->delta_run.order[i] = (uint32_t)i;
+    bool ok = true;
+    for (size_t width = 1; ok && width < steps; width *= 2) {
+        for (size_t lo = 0; ok && lo < steps; lo += 2 * width) {
+            size_t mid = lo + width < steps ? lo + width : steps;
+            size_t hi = lo + 2 * width < steps ? lo + 2 * width : steps;
+            size_t i = lo, j = mid, p = lo;
+            while (i < mid && j < hi) {
+                uint32_t oa = x->delta_run.order[i], ob = x->delta_run.order[j];
+                int c = delta_pool_cmp(x, oa, ob);
+                if (c == -2) { ok = false; break; }
+                tmp[p++] = c <= 0 ? (i++, oa) : (j++, ob);
+            }
+            while (ok && i < mid) tmp[p++] = x->delta_run.order[i++];
+            while (ok && j < hi) tmp[p++] = x->delta_run.order[j++];
+        }
+        if (ok) memcpy(x->delta_run.order, tmp, steps * sizeof *tmp);
+    }
+    free(tmp);
+    if (ok) *out = x->delta_run.order[k];
+    return ok;
+}
+
+static uint32_t delta_materialize_best(Explorer *x) {
+    size_t nm = x->delta_run.best_raw_m_len, nt = x->delta_run.best_raw_t_len;
+    if (!reserve(&x->next, &x->next_cap, nm ? nm : 1)) return UINT32_MAX;
+    if (nm && x->next && x->delta_run.best_raw_m)
+        memcpy(x->next, x->delta_run.best_raw_m, nm * sizeof *x->next);
+    x->next_len = nm;
+    x->next_labels = x->delta_run.best_labels;
+    x->gones = 0;
+    for (size_t i = 0; i < nt; i++) {
+        if (!x->delta_run.best_raw_t ||
+            !tc_push_u64(realloc, &x->gone, &x->gones, &x->gone_cap, x->delta_run.best_raw_t[i]))
+            return UINT32_MAX;
+    }
+    return successor_state(x, x->gone ? x->gone : no_occurrences, x->gones);
+}
+
+static uint32_t delta_materialize_pool(Explorer *x, uint32_t which) {
+    if (!x->delta_run.meta) return UINT32_MAX;
+    size_t base = 12 * (size_t)which;
+    uint32_t rt_off = x->delta_run.meta[base + 4], rt_len = x->delta_run.meta[base + 5];
+    uint32_t rm_off = x->delta_run.meta[base + 6], rm_len = x->delta_run.meta[base + 7];
+    TcSpelling labels = x->delta_run.meta[base + 8];
+    if (!reserve(&x->next, &x->next_cap, rm_len ? rm_len : 1)) return UINT32_MAX;
+    if (rm_len && x->next && x->delta_run.pool_rm)
+        memcpy(x->next, x->delta_run.pool_rm + rm_off, rm_len * sizeof *x->next);
+    x->next_len = rm_len;
+    x->next_labels = labels;
+    x->gones = 0;
+    for (uint32_t i = 0; i < rt_len; i++) {
+        if (!x->delta_run.pool_rt ||
+            !tc_push_u64(realloc, &x->gone, &x->gones, &x->gone_cap, x->delta_run.pool_rt[rt_off + i]))
+            return UINT32_MAX;
+    }
+    return successor_state(x, x->gone ? x->gone : no_occurrences, x->gones);
+}
+
+static bool delta_run_collect(Explorer *x, bool rotating, uint32_t max_takes) {
+    forget_members(x);
+    if (x->delta_run.metas > 0 && x->delta_run.slots && x->delta_run.slot)
+        memset(x->delta_run.slot, 0, x->delta_run.slots * sizeof *x->delta_run.slot);
+    x->delta_run.active = true;
+    x->delta_run.rotating = rotating;
+    x->delta_run.fallback = false;
+    x->delta_run.has_best = false;
+    x->delta_run.top_ready = false;
+    x->delta_run.max_takes = max_takes;
+    x->delta_run.top_len = 0;
+    x->delta_run.best_t_len = x->delta_run.best_m_len = 0;
+    x->delta_run.best_raw_t_len = x->delta_run.best_raw_m_len = 0;
+    x->delta_run.best_labels = 0;
+    x->delta_run.best_rule = 0;
+    x->delta_run.best_pick_len = 0;
+    x->delta_run.metas = x->delta_run.pool_ts = x->delta_run.pool_ms = 0;
+    x->delta_run.pool_rts = x->delta_run.pool_rms = x->delta_run.pool_pks = 0;
+    bool ok = true;
+    for (uint32_t rule = 0; ok && rule < x->program.rules && !x->delta_run.fallback; rule++) {
+        TcStoredRule r = rule_at(&x->program, rule);
+        if (r.same != rule || r.contextual) continue;
+        if (!ensure_pick(x, (size_t)r.takes + r.reads + 1) ||
+            !reserve_unknowns(&x->solver, 0) || !frame(x, 0, &r)) {
+            ok = false;
+            break;
+        }
+        ok = plan_run(x, rule, UINT32_MAX, 0, 0);
+    }
+    x->delta_run.active = false;
+    return ok && !x->solver.failed && !x->terms->failed;
+}
+
+/* Advances one step from state q for observe=run / observe=final.  Returns
+ * false on memory exhaustion. */
+static bool run_step(Explorer *x, uint32_t q, Successors *next, RunVisits *visits,
+                     uint64_t *turn, uint32_t max_takes, uint32_t *next_q,
+                     TcSpelling *next_sp, bool *stopped, bool *ambiguous,
+                     size_t *amb_matches, bool *quiescent) {
+    *stopped = *ambiguous = *quiescent = false;
+    *amb_matches = 0;
+    *next_sp = 0;
+    bool use_delta = x->how.step == TC_STEP_ONE && x->how.backend == TC_BACKEND_C &&
+                     x->how.shortcuts != TC_SHORTCUTS_NONE && !x->program.contextual &&
+                     !x->program.collections && !x->program.cancellation.outer &&
+                     !x->program.ports && !x->has_store &&
+                     state_at(&x->states, q).looses == 0;
+    if (use_delta) {
+        if (!view_state(x, q)) return false;
+        uint64_t saved_spent = x->budget.spent, saved_met = x->met, saved_dec = x->decided,
+                 saved_tried = x->tried, saved_uni = x->solver.unifications;
+        uint32_t saved_places_met = x->places.met;
+        bool rotating = x->how.schedule == RUN_SCHEDULE_ROTATING;
+        bool ok = delta_run_collect(x, rotating, max_takes);
+        if (!ok) return x->solver.incomplete ? (*stopped = true, true) : false;
+        if (x->solver.incomplete) { *stopped = true; return true; }
+        if (x->delta_run.fallback) {
+            x->budget.spent = saved_spent;
+            x->met = saved_met;
+            x->decided = saved_dec;
+            x->tried = saved_tried;
+            x->solver.unifications = saved_uni;
+            x->places.met = saved_places_met;
+        } else {
+            size_t delta_steps = rotating ? (x->delta_run.metas / 12) : (x->delta_run.has_best ? 1u : 0u);
+            uint32_t delta_winner = 0;
+            TcSpelling delta_spelling = 0;
+            if (delta_steps > 0) {
+                x->last_spelling = 0;
+                if (!rotating) {
+                    delta_winner = delta_materialize_best(x);
+                } else {
+                    uint64_t peek_turn = *turn;
+                    size_t k = run_pick(x->how.schedule, delta_steps, &peek_turn);
+                    uint32_t which = 0;
+                    if (!delta_pool_nth(x, delta_steps, k, &which)) return false;
+                    delta_winner = delta_materialize_pool(x, which);
+                }
+                if (delta_winner == UINT32_MAX) return false;
+                delta_spelling = x->last_spelling;
+            }
+            if (shortcut_compared(x, TC_SHORTCUT_STATE)) {
+                uint64_t after_spent = x->budget.spent, after_met = x->met, after_dec = x->decided,
+                         after_tried = x->tried, after_uni = x->solver.unifications;
+                uint32_t after_places_met = x->places.met;
+                TcShortcuts saved_sc = x->how.shortcuts;
+                x->budget.spent = saved_spent;
+                x->how.shortcuts = TC_SHORTCUTS_NONE;
+                bool ref_ok = expand(x, q, next);
+                x->how.shortcuts = saved_sc;
+                x->budget.spent = after_spent;
+                x->met = after_met;
+                x->decided = after_dec;
+                x->tried = after_tried;
+                x->solver.unifications = after_uni;
+                x->places.met = after_places_met;
+                if (!ref_ok || x->terms->failed || x->solver.failed) {
+                    shortcut_verdict(x, TC_SHORTCUT_STATE, UINT32_MAX, 0);
+                    return false;
+                }
+                size_t ref_steps = 0;
+                if (next->len) {
+                    if (!next->state) {
+                        shortcut_verdict(x, TC_SHORTCUT_STATE, UINT32_MAX, 0);
+                        return false;
+                    }
+                    for (size_t i = 0; i < next->len; i++)
+                        if (!(x->how.store == TC_STORE_SET && next->state[i] == q)) {
+                            next->state[ref_steps] = next->state[i];
+                            if (next->spelling && i < next->sp_len) next->spelling[ref_steps] = next->spelling[i];
+                            ref_steps++;
+                        }
+                }
+                uint32_t ref_winner = 0;
+                TcSpelling ref_spelling = 0;
+                if (ref_steps > 0) {
+                    uint64_t ref_turn = *turn;
+                    size_t rk = run_pick(x->how.schedule, ref_steps, &ref_turn);
+                    if (!nth_least_state(x, next->state, next->spelling, ref_steps, rk, &ref_winner, &ref_spelling)) {
+                        shortcut_verdict(x, TC_SHORTCUT_STATE, UINT32_MAX, 0);
+                        return false;
+                    }
+                }
+                bool same_count = rotating ? (delta_steps == ref_steps)
+                                           : ((delta_steps > 0) == (ref_steps > 0));
+                bool agree = same_count && (ref_steps == 0 || delta_winner == ref_winner);
+                if (agree && ref_steps > 0 && x->terms->spelling) {
+                    int sp_eq = state_spellings_equal(x, delta_winner, delta_spelling, ref_spelling);
+                    if (sp_eq < 0) {
+                        shortcut_verdict(x, TC_SHORTCUT_STATE, UINT32_MAX, 0);
+                        return false;
+                    }
+                    if (!sp_eq) agree = false;
+                }
+                shortcut_verdict(x, TC_SHORTCUT_STATE, 1u, agree ? 1u : 0u);
+                if (!agree) {
+                    delta_steps = ref_steps;
+                    delta_winner = ref_winner;
+                    delta_spelling = ref_spelling;
+                }
+            }
+            if (delta_steps == 0) { *quiescent = true; return true; }
+            run_picks_among(visits, x->how.schedule, delta_steps);
+            (void)run_pick(x->how.schedule, delta_steps, turn);
+            *next_q = delta_winner;
+            *next_sp = delta_spelling;
+            return true;
+        }
+    }
+    bool ok = expand(x, q, next);
+    if (!ok) return false;
+    if (next->budget_out || x->solver.incomplete) { *stopped = true; return true; }
+    if (next->ambiguous) {
+        *ambiguous = true;
+        *amb_matches = next->ambiguous;
+        return true;
+    }
+    if (!next->len) { *quiescent = true; return true; }
+    if (!next->state) return false;
+    size_t steps = 0;   /* in a set store, a firing that changes nothing is no step */
+    for (size_t i = 0; i < next->len; i++)
+        if (!(x->how.store == TC_STORE_SET && next->state[i] == q)) {
+            next->state[steps] = next->state[i];
+            if (next->spelling && i < next->sp_len) next->spelling[steps] = next->spelling[i];
+            steps++;
+        }
+    if (steps == 0) { *quiescent = true; return true; }
+    run_picks_among(visits, x->how.schedule, steps);
+    return nth_least_state(x, next->state, next->spelling, steps,
+                           run_pick(x->how.schedule, steps, turn), next_q, next_sp);
+}
+
+/* observe run / final: from state q, each step to the successor the schedule
+ * picks of those in the structural order (the runner's: canonical, the first;
+ * rotating, the n-th at the n-th step), listing each state of the run in turn
+ * (run) or only the last state reached (final).  The run ends at a state with
+ * no step (*finished), back at a configuration it has been in (an infinite
+ * run: cyclic; under canonical, a state it has been in), at an ambiguous state
+ * of unique, or when the budget is spent. */
+static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished, uint64_t *states_out) {
     RunVisits visits = {.period = 1};
     Successors next = {0};
-    uint64_t turn = 0;
+    uint64_t turn = 0, visited = 0;
+    bool final_only = x->how.observe == TC_OBSERVE_FINAL;
+    uint32_t max_takes = 0;
+    for (uint32_t r = 0; r < x->program.rules; r++) {
+        TcStoredRule sr = rule_at(&x->program, r);
+        if (sr.same == r && !sr.contextual && sr.takes > max_takes) max_takes = sr.takes;
+    }
     bool ok = true;
-    if (!spend(x)) { run_visits_free(&visits); return true; }
-    int again = run_visit(&visits, q, turn);
-    if (again < 0) { run_visits_free(&visits); return false; }
-    if (again) {
-        o->cyclic = true;
-        *finished = true;
+    if (!spend(x)) {
+        *states_out = 0;
         run_visits_free(&visits);
         return true;
     }
-    if (!list_table_state(o, x, q, false, 0)) {
+    int again = run_visit(&visits, q, turn);
+    if (again < 0) {
+        *states_out = 0;
         run_visits_free(&visits);
         return false;
     }
+    if (again) {
+        o->cyclic = true;
+        *finished = true;
+        *states_out = 0;
+        run_visits_free(&visits);
+        return true;
+    }
+    if (x->terms->spelling) {
+        if (x->delta_run.seen && x->delta_run.seen_cap)
+            memset(x->delta_run.seen, 0, x->delta_run.seen_cap * sizeof *x->delta_run.seen);
+        if (!reserve(&x->delta_run.seen, &x->delta_run.seen_cap, (size_t)q + 1) || !x->delta_run.seen) {
+            *states_out = 0;
+            run_visits_free(&visits);
+            return false;
+        }
+        x->delta_run.seen[q] = 1;
+    }
+    if (!final_only && !list_table_state(o, x, q, false, 0)) {
+        *states_out = 0;
+        run_visits_free(&visits);
+        return false;
+    }
+    visited++;
     int halted = state_halted(x, q);
     if (halted) {   /* a halt atom: the run ends here */
-        *finished = halted > 0;
+        ok = halted > 0;
+        if (ok && final_only) ok = list_table_state(o, x, q, false, 0);
+        *finished = ok;
+        *states_out = visited;
         run_visits_free(&visits);
-        return halted > 0;
-    }
-    ok = expand(x, q, &next);
-    if (!ok || next.budget_out || x->solver.incomplete) {
-        run_visits_free(&visits);
-        free(next.state);
         return ok;
     }
     for (;;) {
-        if (next.ambiguous) {
-            ok = list_table_state(o, x, q, true, next.ambiguous);
-            *finished = true;
+        uint32_t next_q = 0;
+        TcSpelling next_sp = 0;
+        bool stopped = false, ambiguous = false, quiescent = false;
+        size_t amb_matches = 0;
+        ok = run_step(x, q, &next, &visits, &turn, max_takes,
+                      &next_q, &next_sp, &stopped, &ambiguous, &amb_matches, &quiescent);
+        if (!ok) break;
+        if (stopped) {
+            if (final_only) ok = list_table_state(o, x, q, false, 0);
             break;
         }
-        size_t steps = 0;   /* in a set store, a firing that changes nothing is no step */
-        if (!next.len) { *finished = true; break; }
-        if (!next.state) { ok = false; break; }
-        for (size_t i = 0; i < next.len; i++)
-            if (!(x->how.store == TC_STORE_SET && next.state[i] == q))
-                next.state[steps++] = next.state[i];
-        if (steps == 0) { *finished = true; break; }   /* no step: the run ends */
-        run_picks_among(&visits, x->how.schedule, steps);
-        if (!(ok = nth_least_state(x, next.state, steps, run_pick(x->how.schedule, steps, &turn),
-                                   &q)))
+        if (ambiguous) {
+            if (final_only) ok = list_table_state(o, x, q, false, 0);
+            if (ok) ok = list_table_state(o, x, q, true, amb_matches);
+            *finished = ok;
             break;
-        if (!spend(x)) break;
-        again = run_visit(&visits, q, turn);
+        }
+        if (quiescent) {
+            if (final_only) ok = list_table_state(o, x, q, false, 0);
+            *finished = ok;
+            break;
+        }
+        if (!spend(x)) {
+            if (final_only) ok = list_table_state(o, x, q, false, 0);
+            break;
+        }
+        again = run_visit(&visits, next_q, turn);
         if (again < 0) { ok = false; break; }
-        if (again) { o->cyclic = true; *finished = true; break; }
-        if (!(ok = list_table_state(o, x, q, false, 0))) break;
+        if (again) {
+            if (final_only) ok = list_table_state(o, x, q, false, 0);
+            o->cyclic = true;
+            *finished = ok;
+            break;
+        }
+        if (x->terms->spelling) {
+            if (!reserve(&x->delta_run.seen, &x->delta_run.seen_cap, (size_t)next_q + 1) || !x->delta_run.seen) {
+                ok = false;
+                break;
+            }
+            if (!x->delta_run.seen[next_q]) {
+                x->delta_run.seen[next_q] = 1;
+                if (x->states.state && next_q < x->states.states)
+                    x->states.state[next_q].spellings = next_sp;
+            }
+        }
+        q = next_q;
+        if (!final_only && !(ok = list_table_state(o, x, q, false, 0))) break;
+        visited++;
         int stop = state_halted(x, q);
-        if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt atom: the run ends here */
-        if (!(ok = expand(x, q, &next)) || next.budget_out || x->solver.incomplete) break;
+        if (stop) {
+            ok = stop > 0;
+            if (ok && final_only) ok = list_table_state(o, x, q, false, 0);
+            *finished = ok;
+            break;
+        }
     }
+    *states_out = visited;
     run_visits_free(&visits);
-    free(next.state);
+    successors_free(&next);
     return ok;
 }
 
 /* An explorer of the program under the interpretation.  False when it cannot
  * start: memory ran out, or the flat decider cannot take the program. */
 static bool explorer_start(Explorer *x) {
+    if (x->program.norm_cancels || x->program.norm_carriers || x->terms->norm_count) {
+        if (!tc_terms_push_norms(x->terms, &x->norm_saved, x->program.norm_cancel, x->program.norm_cancels,
+                                 x->program.norm_carrier, x->program.norm_carriers))
+            return false;
+        x->norm_pushed = true;
+    }
+    if (x->terms->norm_count) {
+        TcTerm *nt = malloc((x->program.terms ? x->program.terms : 1) * sizeof *nt);
+        TcSpelling *np = calloc(x->program.rules ? x->program.rules : 1, sizeof *np);
+        uint64_t *nc = malloc((x->program.checks ? x->program.checks : 1) * sizeof *nc);
+        TcTerm *nh = malloc((x->program.halts ? x->program.halts : 1) * sizeof *nh);
+        if (!nt || !np || !nc || !nh) {
+            free(nt); free(np); free(nc); free(nh);
+            return false;
+        }
+        if (x->program.terms && x->program.term)
+            memcpy(nt, x->program.term, x->program.terms * sizeof *nt);
+        if (x->program.checks && x->program.check)
+            memcpy(nc, x->program.check, x->program.checks * sizeof *nc);
+        free(x->norm_term); x->norm_term = nt; x->norm_terms = x->program.terms;
+        free(x->norm_products); x->norm_products = np; x->norm_products_len = x->program.rules;
+        free(x->norm_check); x->norm_check = nc; x->norm_checks = x->program.checks;
+        free(x->norm_halt); x->norm_halt = nh; x->norm_halts = x->program.halts;
+        for (size_t h = 0; x->program.halt && h < x->program.halts; ++h) {
+            TcTerm norm = tc_normalize_term(x->terms, x->program.halt[h], NULL);
+            if (!norm) return false;
+            x->norm_halt[h] = norm;
+        }
+        for (size_t ri = 0; x->program.rule && ri < x->program.rules; ++ri) {
+            TcStoredRule r = x->program.rule[ri];
+            TcSpelling prods = 0;
+            for (uint32_t m = 0; x->program.term && m < r.makes; ++m) {
+                size_t idx = (size_t)r.terms + r.takes + r.reads + 2 * (size_t)r.tells + m;
+                TcTerm raw = x->program.term[idx];
+                TcSpelling sp = tc_spell_get(x->terms, r.products, m, 0, tc_spelling(x->terms, raw));
+                TcTerm norm = x->terms->spelling ? tc_normalize_term(x->terms, raw, &sp)
+                                                 : tc_normalize_term(x->terms, raw, NULL);
+                if (!norm || x->terms->failed) return false;
+                x->norm_term[idx] = norm;
+                if (x->terms->spelling && tc_has_binding(x->terms, norm)) {
+                    prods = tc_spell_cons(x->terms, prods, m, sp);
+                    if (x->terms->failed) return false;
+                }
+            }
+            x->norm_products[ri] = prods ? prods : r.products;
+            for (uint32_t ci = 0; x->program.check && ci < r.check_count; ++ci) {
+                size_t off = 4 * ((size_t)r.checks + ci);
+                TcCheckKind ck = (TcCheckKind)x->program.check[off];
+                if (check_binary(ck)) {
+                    TcTerm nl = tc_normalize_term(x->terms, (TcTerm)x->program.check[off + 1], NULL);
+                    TcTerm nr = tc_normalize_term(x->terms, (TcTerm)x->program.check[off + 2], NULL);
+                    if (!nl || !nr || x->terms->failed) return false;
+                    x->norm_check[off + 1] = nl;
+                    x->norm_check[off + 2] = nr;
+                }
+            }
+        }
+    }
     if (x->how.backend != TC_BACKEND_X86_FLAT) return true;
     struct FlatPlan *plans = calloc(x->program.rules ? x->program.rules : 1, sizeof *plans);
     if (!plans) return false;
@@ -3629,15 +4946,25 @@ static bool explorer_start(Explorer *x) {
     return flat_start(x);
 }
 
+static void explorer_pop_norms(Explorer *x) {
+    if (x->norm_pushed) {
+        tc_terms_pop_norms(x->terms, &x->norm_saved);
+        x->norm_pushed = false;
+    }
+}
+
 /* Releases the exploration's storage; every map of atoms goes with the pool. */
 static void explorer_free(Explorer *x) {
-    free(x->member); free(x->selection); free(x->next); free(x->known); free(x->pick);
+    free(x->norm_saved.extra);
+    free(x->norm_term); free(x->norm_check); free(x->norm_halt); free(x->norm_products);
+    free(x->member); free(x->member_spelling); free(x->selection); free(x->next); free(x->known); free(x->pick);
     free(x->plans); free(x->flat_words); free(x->key);
     free(x->batch_cursor); free(x->batch_output); free(x->batch_atom); free(x->batch_occurrence);
     free(x->view.loose); free(x->view.shape); free(x->present.loose); free(x->present.shape);
     free(x->loose_next); free(x->shape_next); free(x->change); free(x->gone); free(x->listed);
     occurrences_free(&x->taken); occurrences_free(&x->read);
     delta_free(&x->delta_store);
+    delta_run_free(&x->delta_run);
     fired_free(&x->fired);
     solver_free(&x->solver);
     states_free(&x->states);
@@ -3714,9 +5041,18 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
     if (!o) return NULL;
     *o = (TcOutcomes){0};
     o->memory_ok = true;
+    bool has_normals = tc_program_has_normals(program);
+    if (has_normals) {
+        TcDecision nst = tc_program_check_normals(program, how->store, NULL, 0);
+        if (nst == TC_DECIDED_NO_MEMORY) { o->memory_ok = false; return o; }
+        if (nst != TC_DECIDED_ADMITTED) { free(o); return NULL; }
+    }
+    bool has_open = false;
+    for (size_t i = 0; i < program->norm_carriers; ++i)
+        if (program->norm_carrier[i].open) has_open = true;
     bool scoped = tc_program_has_binding(program);
     bool contextual = tc_program_has_contexts(program);
-    if (!scoped && !contextual && how->backend==TC_BACKEND_C &&
+    if (!scoped && !contextual && !has_normals && how->backend==TC_BACKEND_C &&
         how->step==TC_STEP_ONE && how->shortcuts!=TC_SHORTCUTS_NONE) resident_prepare(program);
     bool planned = plans_prepare(program);   /* the rules' plans, chosen once (tcalc_plan.c) */
     Explorer x = {.terms = program->terms, .program = program_view(program),
@@ -3730,6 +5066,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         o->work = x.budget.spent;
         count_work(o, &x);
         bool memory_ok = ok && !x.solver.failed && !x.terms->failed && !x.trie.failed;
+        explorer_pop_norms(&x);
         explorer_free(&x);   /* the term table is the program's again */
         o->memory_ok = memory_ok;
         return o;
@@ -3741,6 +5078,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         o->work = x.budget.spent;
         count_work(o, &x);
         bool memory_ok = x.flat_failed && !x.solver.failed && !x.terms->failed && !x.trie.failed;
+        explorer_pop_norms(&x);
         explorer_free(&x);
         o->memory_ok = memory_ok;
         return o;
@@ -3754,25 +5092,28 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         count_work(o, &x);
         bool memory_ok = (x.flat_failed || x.solver.incomplete) &&
                          !x.solver.failed && !x.terms->failed && !x.trie.failed;
+        explorer_pop_norms(&x);
         explorer_free(&x);
         o->memory_ok = memory_ok;
         return o;
     }
-    if (how->observe == TC_OBSERVE_RUN) {   /* one run instead of every outcome */
-        ok = run_path(&x, o, initial, &finished);
-        o->states = o->outcomes;
+    if (how->observe == TC_OBSERVE_RUN || how->observe == TC_OBSERVE_FINAL) {   /* one run instead of every outcome */
+        uint64_t states = 0;
+        ok = run_path(&x, o, initial, &finished, &states);
+        o->states = states;
         o->finished = ok && finished;
         o->decider_failed = x.flat_failed;
         o->disagreed = x.disagreed;
         o->work = x.budget.spent;
         count_work(o, &x);
         bool memory_ok = (ok || x.flat_failed) && !x.solver.failed && !x.terms->failed && !x.trie.failed;
+        explorer_pop_norms(&x);
         explorer_free(&x);   /* the term table is the program's again */
         o->memory_ok = memory_ok;
         return o;
     } else {
         /* step one keeps the firings met, to look up independent ones (section 5) */
-        x.derive = !scoped && !contextual &&
+        x.derive = !scoped && !contextual && !has_open &&
                    how->step == TC_STEP_ONE && how->store == TC_STORE_MULTISET &&
                    how->backend == TC_BACKEND_C && how->shortcuts != TC_SHORTCUTS_NONE;
         bool memory_ok;
@@ -3783,7 +5124,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         e.o->states = graph.len;
         ok = ok && run_cyclic(&graph, &e.o->cyclic);
         run_graph_free(&graph);
-        free(e.next.state);
+        successors_free(&e.next);
         e.o->finished = ok && finished;
         e.o->decider_failed = e.x->flat_failed;
         e.o->disagreed = e.x->disagreed;
@@ -3793,6 +5134,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         bool solver_failed = e.x->solver.failed;
         bool terms_failed = e.x->terms->failed || e.x->trie.failed;
         memory_ok = (ok || flat_failed) && !solver_failed && !terms_failed;
+        explorer_pop_norms(e.x);
         explorer_free(e.x);   /* the term table is the program's again */
         }
         o->memory_ok = memory_ok;
@@ -3807,12 +5149,22 @@ static TcOutcomes *successors_from(TcProgram *program, const TcInterpretation *h
         for (size_t i = 1; i < n; i++)
             if (!state_term_ok(program->terms, atoms[i])) return NULL;
     }
+    bool has_normals = tc_program_has_normals(program);
+    if (has_normals && atoms) {
+        for (size_t i = 0; i < n; i++)
+            if (!tc_ground(program->terms, atoms[i])) return NULL;
+    }
     TcOutcomes *o = calloc(1, sizeof *o);
     if (!o) return NULL;
     *o = (TcOutcomes){0};
+    if (has_normals) {
+        TcDecision nst = tc_program_check_normals(program, how->store, NULL, 0);
+        if (nst == TC_DECIDED_NO_MEMORY) { o->memory_ok = false; return o; }
+        if (nst != TC_DECIDED_ADMITTED) { free(o); return NULL; }
+    }
     bool scoped = program_bindings(program, atoms, n);
     bool contextual = tc_program_has_contexts(program);
-    if (!scoped && !contextual &&
+    if (!scoped && !contextual && !has_normals &&
         how->backend==TC_BACKEND_C && how->step==TC_STEP_ONE && how->shortcuts!=TC_SHORTCUTS_NONE) resident_prepare(program);
     bool planned = plans_prepare(program);
     Explorer x = {.terms = program->terms, .program = program_view(program),
@@ -3828,8 +5180,9 @@ static TcOutcomes *successors_from(TcProgram *program, const TcInterpretation *h
         o->states = x.states.states; \
         o->work = x.budget.spent; \
         count_work(o, &x); \
-        free(next.state); \
+        successors_free(&next); \
         bool memory_ok = (ok || x.flat_failed) && !x.solver.failed && !x.terms->failed && !x.trie.failed; \
+        explorer_pop_norms(&x); \
         explorer_free(&x); \
         o->memory_ok = memory_ok; \
         return o; \
@@ -3999,12 +5352,16 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
         return TC_DECIDED_DECLINED;
     if (!ops->open || !ops->next || !ops->close || !ops->import || !ops->commit)
         return TC_DECIDED_DECLINED;
+    if (tc_program_has_normals(p)) {
+        TcDecision nst = tc_program_check_normals(p, how->store, NULL, 0);
+        if (nst != TC_DECIDED_ADMITTED) return nst;
+    }
     TcInterpretation one = *how;
     one.step = TC_STEP_ONE;                       /* one decision, one match */
     one.backend = TC_BACKEND_C;
     Explorer x = {.terms = t, .program = program_view(p),
                   .how = one, .budget = {.limit = one.budget}};
-    if (!explorer_start(&x)) { explorer_free(&x); return TC_DECIDED_NO_MEMORY; }
+    if (!explorer_start(&x)) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_NO_MEMORY; }
     x.store = *ops;
     x.has_store = true;
     x.selected = selected;
@@ -4012,6 +5369,7 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
     x.commit = TC_COMMIT_NO_MEMORY;
     x.terms->decided_len = 0;
     TcDecision d = decide_match(&x, rule, selected, nselected);
+    explorer_pop_norms(&x);
     if (d == TC_DECIDED_ADMITTED) {
         const TcTerm *decided = x.terms->decided;
         size_t decided_len = x.terms->decided_len;
@@ -4097,6 +5455,10 @@ TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpreta
     if (!p || !how || !ops || rule >= p->rules ||
         !ops->open || !ops->next || !ops->close || !ops->import || !ops->commit)
         return TC_DECIDED_DECLINED;
+    if (tc_program_has_normals(p)) {
+        TcDecision nst = tc_program_check_normals(p, how->store, NULL, 0);
+        if (nst != TC_DECIDED_ADMITTED) return nst;
+    }
     TcInterpretation one = *how;
     one.step = TC_STEP_ONE;
     one.backend = TC_BACKEND_C;
@@ -4104,19 +5466,21 @@ TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpreta
                   .budget = {.limit = one.budget}, .has_store = true,
                   .store_status = TC_STORE_READY, .commit = TC_COMMIT_NO_MEMORY};
     x.store = *ops;
+    if (!explorer_start(&x)) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_NO_MEMORY; }
     TcStoredRule r = rule_at(&x.program, rule);
     size_t total = (size_t)r.takes + r.reads;
-    if (first && !total) return TC_DECIDED_DECLINED;
+    if (first && !total) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_DECLINED; }
     TcOccurrence *selected = calloc(total ? total : 1, sizeof *selected);
-    if (!selected) return TC_DECIDED_NO_MEMORY;
+    if (!selected) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_NO_MEMORY; }
     x.terms->decided_len = 0;
     TcDecision result = find_ready(&x, &r, selected, first != NULL, first ? *first : 0);
     if (result == TC_DECIDED_ADMITTED)
-        result = store_admit_selected(&x, &r, selected) ?
+        result = store_admit_selected(&x, rule, &r, selected) ?
             commit_decision(x.commit) : TC_DECIDED_NO_MEMORY;
     if (trace && result == TC_DECIDED_ADMITTED)
         write_match_witness(trace, &r, &x.solver, selected);
     free(selected);
+    explorer_pop_norms(&x);
     explorer_free(&x);
     return result;
 }
@@ -4153,7 +5517,38 @@ static TcDecision match_place(Explorer *x, const TcStoredRule *r, TcTerm place) 
  * first of the copies a cursor lists one after another (plan_probe does the
  * same over the explorer's own views).  A host that lists an atom's copies
  * apart has its selections met more than once, each with the same result. */
-static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
+
+/* What a firing kept at a premise needs in order to go on: the values of its
+ * locals and unknowns, after a word of flags and the number of unknowns. */
+enum { KEPT_BINDING_FREE = 1, KEPT_OPEN_VALUES = 2, KEPT_SHORT_VALUES = 4, KEPT_UNFIXED = 8 };
+
+static bool keep_values(Explorer *x, const TcStoredRule *r) {
+    uint32_t flags = (x->program.binding_free ? KEPT_BINDING_FREE : 0u) | (x->solver.open_values ? KEPT_OPEN_VALUES : 0u) |
+                     (x->solver.short_values ? KEPT_SHORT_VALUES : 0u) | (x->solver.unfixed ? KEPT_UNFIXED : 0u);
+    x->listed_len = 0;
+    bool ok = tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, flags) &&
+              tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, x->solver.unknowns);
+    for (uint32_t i = 0; ok && i < r->locals; ++i)
+        ok = tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, local_at(&x->solver, i));
+    for (uint32_t i = 0; ok && i < x->solver.unknowns; ++i)
+        ok = tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, unknown_at(&x->solver, i));
+    return ok && tc_keep_firing(&x->store, x->listed, x->listed_len);
+}
+
+static bool restore_values(Explorer *x, const TcStoredRule *r, const uint32_t *value, size_t values) {
+    if (values < 2 || values - 2 < r->locals || values - 2 - r->locals != value[1] ||
+        !reserve(&x->solver.unknown, &x->solver.unknown_cap, (size_t)value[1] + 1)) return false;
+    x->program.binding_free = (value[0] & KEPT_BINDING_FREE) != 0;
+    x->solver.open_values = (value[0] & KEPT_OPEN_VALUES) != 0;
+    x->solver.short_values = (value[0] & KEPT_SHORT_VALUES) != 0;
+    x->solver.unfixed = (value[0] & KEPT_UNFIXED) != 0;
+    x->solver.unknowns = value[1];
+    for (uint32_t i = 0; i < r->locals; ++i) x->solver.local[i] = value[2 + (size_t)i];
+    for (uint32_t i = 0; i < x->solver.unknowns; ++i) x->solver.unknown[i] = value[2 + (size_t)r->locals + i];
+    return true;
+}
+
+static TcDecision firings_selection(Explorer *x, uint32_t rule_idx, const TcStoredRule *r, TcOccurrence *selected,
                                     uint32_t leg, bool premises, uint64_t *count) {
     if (x->solver.incomplete) return TC_DECIDED_INTERRUPTED;
     if (leg == r->takes && x->image && x->image->place) {
@@ -4164,7 +5559,7 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
         Mark before = mark(&x->solver);
         TcDecision result = TC_DECIDED_DECLINED;
         if (admitted(x, r, 0)) {
-            if (!store_admit_selected(x, r, selected))
+            if (!store_admit_selected(x, rule_idx, r, selected))
                 result = x->solver.incomplete ? TC_DECIDED_INTERRUPTED : TC_DECIDED_NO_MEMORY;
             else if (x->commit == TC_COMMIT_DONE) (*count)++;
             else if (x->commit != TC_COMMIT_REFUSED) result = commit_decision(x->commit);
@@ -4204,10 +5599,15 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
     TcStoreStatus status = tc_open_firing_cursor(&x->store, x->terms, probe, read_premise, index,
                                                  &cursor, &remaining, &keeps_bindings, later);
     x->budget.spent = x->budget.limit - remaining;
+    if (read_premise && tc_firing_kept(&x->store) && !keep_values(x, r)) {
+        if (status == TC_STORE_READY) close(cursor);
+        return TC_DECIDED_NO_MEMORY;
+    }
     if (read_premise && status == TC_STORE_END) return TC_DECIDED_DECLINED;
     if (status != TC_STORE_READY) return store_decision(status);
     TcDecision result = TC_DECIDED_DECLINED;
     TcTerm tried = 0;   /* the atom term last tried at this pattern */
+    bool undecided = false;
     for (;;) {
         TcOccurrence at = 0;
         status = next(cursor, &at);
@@ -4234,17 +5634,24 @@ static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurr
         if (keeps_bindings || unify(x, pattern, 0, atom, 0)) {
             selected[leg] = at;
             if (x->pick) pick_put(x, leg, occurrence(atom, (uint32_t)held));
-            result = firings_selection(x, r, selected, leg + 1, premises, count);
+            result = firings_selection(x, rule_idx, r, selected, leg + 1, premises, count);
         } else if (x->solver.incomplete) {
             result = TC_DECIDED_INTERRUPTED;
         } else if (x->solver.failed || x->terms->failed) {
             result = TC_DECIDED_NO_MEMORY;
         }
         undo(&x->solver, before);
+        /* An answer that is left undecided says nothing about the others,
+         * whichever of them came first. */
+        if (read_premise && result == TC_DECIDED_INTERRUPTED && x->budget.spent < x->budget.limit) {
+            x->solver.incomplete = false;
+            undecided = true;
+            result = TC_DECIDED_DECLINED;
+        }
         if (result != TC_DECIDED_DECLINED) break;
     }
     close(cursor);
-    return result;
+    return undecided && result == TC_DECIDED_DECLINED ? TC_DECIDED_INTERRUPTED : result;
 }
 
 static TcDecision common_in(Explorer *x, TcTerm input, uint32_t caller_locals,
@@ -4345,18 +5752,40 @@ TcDecision tc_diagonal_input(TcTerms *terms, TcTerm input, TcKind kind, uint32_t
     return status;
 }
 
-static TcDecision firings_ready(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
+static TcDecision firings_ready(Explorer *x, uint32_t rule_idx, const TcStoredRule *r, TcOccurrence *selected,
                                 bool premises, uint64_t *count) {
     if (!frame(x, 0, r)) return TC_DECIDED_NO_MEMORY;
     if (x->image && x->terms->spelling && !ensure_pick(x, (size_t)r->takes + r->reads + 1))
         return TC_DECIDED_NO_MEMORY;
-    return firings_selection(x, r, selected, 0, premises, count);
+    return firings_selection(x, rule_idx, r, selected, 0, premises, count);
 }
 
-TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
-                                   const TcInterpretation *how, const TcStoreOps *ops,
-                                   bool premises, uint64_t *count, uint64_t *remaining,
-                                   TcFiringImage *image) {
+/* The patterns before the premise had their turn. Say what they met, so that
+ * a later refusal and the names of the result see all of them. */
+static TcDecision firings_from(Explorer *x, uint32_t rule_idx, const TcStoredRule *r, TcOccurrence *selected,
+                               TcFiringPoint from, uint64_t *count) {
+    if (from.leg < r->takes || from.leg >= r->takes + r->reads || !from.met) return TC_DECIDED_DECLINED;
+    if (!frame(x, 0, r) || !restore_values(x, r, from.value, from.values)) return TC_DECIDED_NO_MEMORY;
+    if (x->image && x->terms->spelling && !ensure_pick(x, (size_t)r->takes + r->reads + 1))
+        return TC_DECIDED_NO_MEMORY;
+    Solver *s = &x->solver;
+    for (uint32_t i = 0; i < from.leg; ++i) {
+        TcMetAtom met = from.met[i];
+        selected[i] = met.at;
+        if (x->pick) pick_put(x, i, occurrence(met.atom, 0));
+        if (!met.matched) continue;
+        if (!tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, pattern_at(&x->program, r, i)) ||
+            !tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, 0) ||
+            !tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, met.atom) ||
+            !tc_push_u32(realloc, &s->asked, &s->asked_len, &s->asked_cap, 0)) return TC_DECIDED_NO_MEMORY;
+    }
+    return firings_selection(x, rule_idx, r, selected, from.leg, true, count);
+}
+
+static TcDecision find_firings(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                               const TcInterpretation *how, const TcStoreOps *ops,
+                               bool premises, TcFiringPoint from, uint64_t *count, uint64_t *remaining,
+                               TcFiringImage *image) {
     if (!count) return TC_DECIDED_DECLINED;
     *count = 0;
     if (!program || !how || !ops || rule >= program->rules ||
@@ -4370,18 +5799,37 @@ TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, u
                   .budget = {.limit = one.budget}, .has_store = true, .image = image,
                   .store_status = TC_STORE_READY, .commit = TC_COMMIT_NO_MEMORY};
     x.store = *ops;
+    if (!explorer_start(&x)) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_NO_MEMORY; }
     TcStoredRule r = rule_at(&x.program, rule);
-    if (r.same != rule) return TC_DECIDED_DECLINED;   /* that rule again: its firings are met there */
+    if (r.same != rule) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_DECLINED; }   /* that rule again: its firings are met there */
     size_t total = (size_t)r.takes + r.reads;
     TcOccurrence *selected = calloc(total ? total : 1, sizeof *selected);
-    if (!selected) return TC_DECIDED_NO_MEMORY;
+    if (!selected) { explorer_pop_norms(&x); explorer_free(&x); return TC_DECIDED_NO_MEMORY; }
     x.terms->decided_len = 0;
-    TcDecision result = firings_ready(&x, &r, selected, premises, count);
+    TcDecision result = from.leg ? firings_from(&x, rule, &r, selected, from, count) :
+        firings_ready(&x, rule, &r, selected, premises, count);
     if (result == TC_DECIDED_DECLINED && *count) result = TC_DECIDED_ADMITTED;
     if (remaining) *remaining -= x.budget.spent;
     free(selected);
+    explorer_pop_norms(&x);
     explorer_free(&x);
     return result;
+}
+
+TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                                   const TcInterpretation *how, const TcStoreOps *ops,
+                                   bool premises, uint64_t *count, uint64_t *remaining,
+                                   TcFiringImage *image) {
+    uint32_t value[1] = {0};
+    TcMetAtom met[1] = {0};
+    TcFiringPoint start = {.value = value, .met = met};
+    return find_firings(terms, program, rule, how, ops, premises, start, count, remaining, image);
+}
+
+TcDecision tc_continue_firing(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                              const TcInterpretation *how, const TcStoreOps *ops, TcFiringPoint from,
+                              uint64_t *count, uint64_t *remaining, TcFiringImage *image) {
+    return find_firings(terms, program, rule, how, ops, true, from, count, remaining, image);
 }
 
 TcDecision tc_find_firings_budgeted(TcProgram *p, uint32_t rule, const TcInterpretation *how,
@@ -4390,6 +5838,10 @@ TcDecision tc_find_firings_budgeted(TcProgram *p, uint32_t rule, const TcInterpr
         if (count) *count = 0;
         return TC_DECIDED_DECLINED;
     }
+    if (how && tc_program_has_normals(p)) {
+        TcDecision nst = tc_program_check_normals(p, how->store, NULL, 0);
+        if (nst != TC_DECIDED_ADMITTED) { if (count) *count = 0; return nst; }
+    }
     ProgramView program = program_view(p);
     return tc_find_firings_in_view(p->terms, &program, rule, how, ops, false, count, remaining, NULL);
 }
@@ -4397,12 +5849,14 @@ TcDecision tc_find_firings_budgeted(TcProgram *p, uint32_t rule, const TcInterpr
 TcDecision tc_contract_at(TcProgram *p, uint32_t rule, const TcInterpretation *how,
                           TcTerm subject, const uint32_t *ports, size_t depth,
                           TcTerm *result, uint64_t *remaining) {
+    if (!p || tc_program_has_normals(p)) return TC_DECIDED_DECLINED;
     ProgramView program = program_view(p);
     return tc_contract_at_in_view(p->terms, &program, rule, how, subject, ports, depth, result, remaining);
 }
 
 TcDecision tc_prove(TcProgram *p, const TcInterpretation *how, TcGoal goal,
                     uint64_t *remaining, FILE *out) {
+    if (!p || tc_program_has_normals(p)) return TC_DECIDED_DECLINED;
     ProgramView program = program_view(p);
     return tc_prove_in_view(p->terms, &program, how, goal, remaining, out);
 }

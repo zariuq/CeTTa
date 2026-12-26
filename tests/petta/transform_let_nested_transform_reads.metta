@@ -31,6 +31,22 @@
     (let $_ (add-atom &s3 (item 1)) (empty)))))
   (done $v))) (sorted &s3))
 
+; The inner let has only looked for its first result, and another result then
+; replaces what it had read.  So it is evaluated again, and the outer match rests
+; on what it reads then: what followed on its path stays, too.
+(= (looks) (let $n (get-state seen) three))
+(= (sees) (let $_ (change-state! seen 1) one))
+!(change-state! seen 1)
+!(bind! &s5 (new-space))
+!(add-atom &s5 (item 3))
+!(nested-let-again (collapse (transform &r1
+  (let $v (transform &s5 (, (take (item $x)) (let $u (superpose ((looks) (sees))))) ($x $u)))
+  (done $v))) (sorted &s5))
+!(add-atom &s5 (item 3))
+!(nested-let-again-and-one-more (collapse (transform &r1
+  (let $v (transform &s5 (, (take (item $x)) (let $u (superpose ((looks) (sees)))) (let $w (looks))) ($x $u $w)))
+  (done $v))) (sorted &s5))
+
 ; A nested once(take ...) on the rule's own space consumes one job; subsequent
 ; outer firings taking the remaining jobs must all succeed.
 !(bind! &r4 (new-space))

@@ -839,6 +839,9 @@ Atom *authored_parser_parse_bytes(
             goto done;
         }
     }
+    /* Only the evidence shows the forest, and the answer to a cyclic one names it. */
+    parsed.without_identity = !include_forest;
+again:
     if (!(resource->compiled.tokenized ?
         cetta_parser_token_runtime_v1_parse(&resource->token_runtime, &token_scan, false,
             authored_parser_work_limit(len), LANGDEF_DEFAULT_REPLAY_DEPTH,
@@ -852,6 +855,11 @@ Atom *authored_parser_parse_bytes(
         result = gslt_core_refuse(refusal, GSLT_CORE_REFUSAL_FAILED,
             error[0] ? error : "authored parser execution failed");
         goto done;
+    }
+    if (parsed.without_identity && parsed.outcome == PPNATIVE_V1_CYCLIC_FOREST) {
+        ppnative_v1_result_free(&parsed);
+        ppnative_v1_result_init(&parsed);
+        goto again;
     }
     if (authored_parser_resource_outcome(parsed.outcome)) {
         result = authored_parser_incomplete(

@@ -2,7 +2,9 @@
 # name if its page has one entry. A rule is refused if a constructor of its page is written like a bare collection of it,
 # or if the collection stands for several constructors, which no notation says.
 gslt/module/MeTTaToMegalodon.module	ComposeOver		a theory applied to another number of arguments than it takes
-tests/langdef/notation/mixed_names.module	Undeclared		a rule has two readings
+tests/langdef/notation/constants.module	Twice		repeated declaration
+tests/langdef/notation/constants.module	TwoSorts		a join of declarations that collide
+tests/langdef/notation/plain_names.module	Unbound		a name without a declaration is written like a constructor
 tests/langdef/notation/unclosed.module			the module does not parse
 tests/tcalc/collection_alternatives.module	Choices	Remainder	a collection that stands for several constructors
 tests/tcalc/collection_alternatives.module	Choices	Select	a collection that stands for several constructors

@@ -1,0 +1,73 @@
+-- A layer lays something beside the terms of a language: coins that a step takes, keys that it asks and puts back, a number
+-- that it counts down. The language below is written without knowing of it. The layer has rewrites of the purse. Each goes
+-- with the rewrite of its name, and a rewrite that the layer does not name is free. A step inside a term pays from the purse
+-- of the whole.
+Module Purses {
+  Theory Rho() {
+    Types { Proc; Name; }
+    Terms {
+      Nil . |- "0" : Proc;
+      Drop . x:Name |- "*" x : Proc;
+      Quote . p:Proc |- "@" p : Name;
+      Par . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![flatten, unit "Nil"];
+      Send . x:Name, q:Proc |- x "!" "(" q ")" : Proc;
+      Receive . x:Name, ^y.p:[Name -> Proc] |- "for" "(" y "<-" x ")" p : Proc;
+      priorities Quote > Drop > Send > Receive;
+    }
+    Equations { QuoteDrop . x:Name |- @ *x = x; }
+    Rewrites { Comm . x:Name, p:Name -> Proc, q:Proc |- {for(y <- x) ?p[y] | x!(q) | ...rest} ~> {?p[@q] | ...rest}; }
+  }
+
+  -- One coin for each communication
+  Theory PaidRho() {
+    Rho()
+    Types { Coins; }
+    Terms { None . |- "none" : Coins;  Coin . R:Coins |- "coin" "." R : Coins; }
+    Layer Paid . p:Proc, R:Coins |- p "with" R : Account { Comm . |- coin.R ~> R; }
+  }
+
+  Theory Commands() {
+    Types { File; Command; }
+    Terms {
+      File ::= "diary" | "letter";
+      Read . f:File |- "read" f : Command;
+      Write . f:File |- "write" f : Command;
+      Done . |- "done" : Command;
+      Then . a:Command, b:Command |- a "then" b : Command;
+      priorities right Then;
+    }
+    Rewrites {
+      Read . f:File |- read f ~> done;
+      Write . f:File |- write f ~> done;
+      Next . b:Command |- done then b ~> b;
+      First . a:Command, b:Command, c:Command | a ~> c |- a then b ~> c then b;
+    }
+  }
+
+  -- Who writes a file shows the key and keeps it. Reading is free.
+  Theory GuardedCommands() {
+    Commands()
+    Types { Keys; }
+    Terms { NoKey . |- "nothing" : Keys;  Key . f:File, K:Keys |- "key" f "," K : Keys; }
+    Layer Guarded . a:Command, K:Keys |- a "holding" K : User { Write . |- key f, K ~> key f, K; }
+  }
+
+  -- A layer over the layer: a number of commands. Whether the number is large enough is asked before the step, and pred n is
+  -- the number before n.
+  Theory CountedCommands() {
+    GuardedCommands()
+    Types { Number; }
+    Terms { Zero . |- "zero" : Number;  Succ . n:Number |- "succ" n : Number;  Pred . n:Number |- "pred" n : Number; }
+    Judgments { less(Number, Number); }
+    Inferences {
+      Zero . |- less(zero, succ n);
+      Succ . | less(m, n) |- less(succ m, succ n);
+      Pred . | less(succ m, n) |- less(m, pred n);
+    }
+    Layer Counted . u:User, n:Number |- u "within" n : Budget {
+      Read . | less(zero, n) |- n ~> pred n;
+      Write . | less(zero, n) |- n ~> pred n;
+    }
+  }
+  theory PaidRho()
+}

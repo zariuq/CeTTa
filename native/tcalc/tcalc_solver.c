@@ -682,8 +682,6 @@ static tr_ctx *context_on(TcTerms *terms, bool own_terms, bool by_fields) {
   if (!reserve_places(c, 1) || !reserve_record(c)) tc_out_of_memory();
   c->read[c->nread++] = (term_record){.node.kind = 0xff};
   symbol_entry(c, "", 0, TR_NONE);
-  ensure_pairs(c, 256);
-  ensure_x86_work(c, 1024);
   return c;
 }
 
@@ -1414,7 +1412,7 @@ bool tr_atom_kind(const tr_ctx *c, tr_term x, tr_term k) {
 
 static void pairs_begin(tr_ctx *c) {
   if (++c->pairgen == 0) {
-    memset(c->pairs, 0, c->cappairs * sizeof *c->pairs);
+    if (c->pairs) memset(c->pairs, 0, c->cappairs * sizeof *c->pairs);
     c->pairgen = 1;
   }
   c->npairs = 0;
@@ -1641,12 +1639,20 @@ static tr_backend backend_for(const tr_ctx *c, tr_backend wanted) {
 }
 
 static tr_backend default_env_backend(void) {
-  const char *v = getenv("TCALC_REF_BACKEND");
-  if (!v) return TR_BACKEND_C;
-  if (strcmp(v, "x86") == 0) return TR_BACKEND_X86;
-  if (strcmp(v, "checked") == 0) return TR_BACKEND_CHECKED;
-  if (strcmp(v, "vericore") == 0) return TR_BACKEND_VERICORE;
-  return TR_BACKEND_C;
+  static _Atomic int cached = -1;
+  int v = atomic_load_explicit(&cached, memory_order_relaxed);
+  if (v < 0) {
+    const char *env = getenv("TCALC_REF_BACKEND");
+    tr_backend b = TR_BACKEND_C;
+    if (env) {
+      if (strcmp(env, "x86") == 0) b = TR_BACKEND_X86;
+      else if (strcmp(env, "checked") == 0) b = TR_BACKEND_CHECKED;
+      else if (strcmp(env, "vericore") == 0) b = TR_BACKEND_VERICORE;
+    }
+    v = (int)b;
+    atomic_store_explicit(&cached, v, memory_order_relaxed);
+  }
+  return (tr_backend)v;
 }
 
 static uint64_t new_state_lifetime(void) {

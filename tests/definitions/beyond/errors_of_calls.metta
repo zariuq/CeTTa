@@ -1,0 +1,10 @@
+; An error of a call through a value is no result on its own path, and its other paths go on.
+(= (add $x $y) (+ $x $y))
+(= (pick) (add 1))
+(= (some $x) (superpose (1 (+ a $x) 2)))
+!((pick) word)
+!(let $f (add 1) ($f word))
+!(let $f some ($f 1))
+!((pick) 2)
+!((add 1) 2)
+!(collapse (let $f add ($f 1 a)))

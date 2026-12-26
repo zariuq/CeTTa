@@ -1570,7 +1570,7 @@ static void check_functional_calls(void) {
             assert(tc_proof_cursor_open(t, &view, &how, d.goal, (TcOpenScope){0}, &remaining,
                                         &cursor) == TC_DECIDED_ADMITTED);
             TcProofAnswer expected;
-            do { expected = tc_proof_cursor_next(cursor, &remaining); } while (!expected.value && expected.more);
+            do { expected = tc_proof_cursor_next(cursor, TC_PROOF_WHEN_NEEDED, &remaining); } while (!expected.value && expected.more);
             assert(expected.value == answer.value && expected.claim == answer.claim);
             tc_proof_cursor_free(cursor);
             TcGoal changed = {0};

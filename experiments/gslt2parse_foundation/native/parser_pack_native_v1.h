@@ -153,6 +153,9 @@ typedef struct {
     Atom **semantic_results;
     uint32_t semantic_result_len;
     bool accepted;
+    /* Set by a caller that reads only the values, before the parse: the
+     * forest then gets no digest, which costs more than the parse. */
+    bool without_identity;
     char forest_digest[65];
     char detail[512];
 } PPNativeV1Result;

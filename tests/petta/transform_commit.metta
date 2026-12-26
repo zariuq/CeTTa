@@ -1,12 +1,13 @@
 ; A firing commits against the store it is validated on: every atom it reads
-; is stored when it commits, and its takes leave together or not at all.
+; is stored when it commits, or its own code has taken it away, and its takes
+; leave together or not at all.
 !(import! &self (library lib_transform))
 !(import! &self seal)
 (= (show $s) (sort-atom (collapse (get-atoms $s))))
 
-; Reads are checked at the commit.  The extension's code removes the atom the
-; kernel read before the commit: the firing does not commit and its token
-; stays.
+; Reads are checked at the commit.  The premises follow one another: the
+; extension's code removes the atom after the kernel has read it, and the firing
+; commits.
 !(bind! &c (new-space))
 !(add-atom &c (r 1))
 !(add-atom &c (tok 1))
@@ -20,8 +21,8 @@
 !(reads-alone-left (show &d))
 
 ; Branches continued in turn: the first branch's firing raises a flag, and
-; the second branch's own code then removes the atom that branch read.  The
-; second branch does not commit; its token stays.
+; the second branch's own code then removes the atom that branch read.  Both
+; commit.
 !(bind! &b (new-space))
 !(add-atom &b (r 1))
 !(add-atom &b (r 2))
@@ -32,6 +33,16 @@
                                                       (let $_ (remove-atom &b (r $x)) ok))))
                           (let $_ (add-atom &b (flag)) (fired $x)))))
 !(later-branch-left (show &b))
+
+; Where what follows the first branch removes it, the second does not commit, and
+; its token stays.
+!(bind! &b2 (new-space))
+!(add-atom &b2 (r 1))
+!(add-atom &b2 (tok 1))
+!(add-atom &b2 (tok 2))
+!(earlier-branch (collapse (transform &b2 (, (read (r 1)) (take (tok $x)) (let ok ok))
+                           (let $_ (remove-atom &b2 (r 1)) (fired $x)))))
+!(earlier-branch-left (show &b2))
 
 ; Control: code that leaves the atom read alone, and removes another, commits.
 !(bind! &e (new-space))
@@ -81,10 +92,10 @@
    (((Error $c $why) (first-refused $why)) ($r (first-committed $r))))
 !(sealed-left (size-atom (collapse (match &p (vault $v) $v))) (size-atom (collapse (match &p (coin 1) x))))
 
-; Conditions are asked again at the commit.  Each firing's code changes what
-; a condition asked after the walk asked it: it fills an absence, doubles a
-; unique, grows a collection, shrinks one.  None commits, and its token
-; stays.
+; Conditions are checked at the commit.  Each firing's own code changes what a
+; condition asked after the walk asked it: it fills an absence, doubles a unique,
+; grows a collection, shrinks one.  That is no change for the condition, and all
+; commit.
 !(bind! &a (new-space))
 !(add-atom &a (tok 1))
 !(absence-filled (collapse (transform &a (once (, (take (tok $x)) (absent (done $x)) (let $_ (add-atom &a (done $x))))) (fired $x))))
@@ -105,6 +116,22 @@
 !(add-atom &h (tok 1))
 !(collection-shrunk (collapse (transform &h (once (, (take (tok $t)) (collect (r $x) $xs) (let $_ (remove-atom &h (r 2))))) (fired $xs))))
 !(collection-shrunk-left (show &h))
+
+; The same in a space that has nothing yet, when the condition is asked.
+!(bind! &a3 (new-space))
+!(bind! &empty (new-space))
+!(add-atom &a3 (tok 1))
+!(absence-filled-in-an-empty-space (collapse (transform &a3 (, (take (tok $x)) (absent &empty (done $y)) (let $_ (add-atom &empty (done $x)))) (fired $x))))
+!(absence-filled-in-an-empty-space-left (show &a3) (show &empty))
+
+; What follows the firing of another branch is one: the second does not commit,
+; and its token stays.
+!(bind! &a2 (new-space))
+!(add-atom &a2 (tok 1))
+!(add-atom &a2 (tok 2))
+!(absence-filled-before (collapse (transform &a2 (, (take (tok $x)) (absent (done)) (let ok ok))
+                                  (let $_ (add-atom &a2 (done)) (fired $x)))))
+!(absence-filled-before-left (show &a2))
 
 ; Control: code that changes another space leaves every condition as the
 ; walk asked it, and the firing commits.

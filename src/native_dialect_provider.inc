@@ -1273,6 +1273,8 @@ static bool native_dialect_schedule_type(PrimeNativeControl *control, Space *spa
     host.capture_resource = native_dialect_capture_resource;
     host.permit_operation = native_dialect_permit_operation;
     host.empty_symbol_is_no_result = owner->portable;
+    /* HE: a call that no equation answers is its own value. */
+    host.unmatched_call_is_value = owner->portable;
     host.prepare_he_type = owner->portable ? native_dialect_prepare_he_type : NULL;
     host.reduce_he_call = owner->portable ? native_dialect_reduce_he_call : NULL;
     host.external_he_sources = owner->portable;

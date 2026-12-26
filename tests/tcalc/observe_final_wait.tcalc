@@ -1,0 +1,6 @@
+; The run of observe_run_wait, of which only the last state is printed.
+(step one)
+(observe final)
+(wait)
+(rule stay (take (wait)) (make (wait)))
+(rule wake (take (wait)) (make (wake)))

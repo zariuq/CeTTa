@@ -1,0 +1,18 @@
+; A step can ask for no more than that a sort has a term. The first proposals are no terms of the sort "Tree", so the
+; premise asks for others. As soon as it has one the list of steps is complete.
+(budget 8000)
+(step one)
+(result-sort "zero" "Nat")
+(result-sort "leaf" "Tree")
+(congruence "leaf" 0 "Nat")
+(result-sort "node" "Tree")
+(congruence "node" 0 "Tree")
+(congruence "node" 1 "Tree")
+(result-sort "one" "P")
+(result-sort "hold" "P")
+(congruence "hold" 0 "P")
+(result-sort "run" "P")
+(congruence "run" 0 "P")
+(rewrite "Hold" (at "P" ("hold" $p) ~> ("one") (when (inhabited "Tree"))))
+(rewrite "Run" (at "P" ("run" $p) ~> ("hold" $p)))
+(outgoing "P" ("hold" ("one")))

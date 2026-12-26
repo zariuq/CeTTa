@@ -3,6 +3,10 @@
 ; call gives it again. Conditions written as absent, unique or collect are
 ; checked by the reference in MeTTa as well.
 !(import! &self (library lib_transform))
+; A let that does something first (begin) is not evaluated again: what its
+; results have read decides.
+!(bind! &begun (new-space))
+(= (begin) (add-atom &begun begun))
 (= (sorted $s) (msort (collapse (get-atoms $s))))
 
 ; Here the first firing withdraws the answers of the rest.
@@ -30,9 +34,9 @@
 
 ; A space that is made meanwhile, and is empty again, is as empty as it was.
 !(bind! &one (new-space))
-!(still-empty (collapse (transform &one (let $x (superpose ((length (collapse (match &made (job $y) $y)))
-                                                          (let $_ (add-atom &made (job 1)) (let $_ (remove-atom &made (job 1)) (empty))))))
+!(still-empty (collapse (transform &one (let $x (let $_0 (begin) (superpose ((length (collapse (match &made (job $y) $y)))
+                                                          (let $_ (add-atom &made (job 1)) (let $_ (remove-atom &made (job 1)) (empty)))))))
                                         (found $x))))
-!(no-longer-empty (collapse (transform &one (let $x (superpose ((length (collapse (match &new (job $y) $y)))
-                                                              (let $_ (add-atom &new (job 1)) (empty)))))
+!(no-longer-empty (collapse (transform &one (let $x (let $_0 (begin) (superpose ((length (collapse (match &new (job $y) $y)))
+                                                              (let $_ (add-atom &new (job 1)) (empty))))))
                                             (found $x))))

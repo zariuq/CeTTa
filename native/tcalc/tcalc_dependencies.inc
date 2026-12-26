@@ -218,13 +218,18 @@ static void spread_dependencies(TcInferenceIndex *x) {
   }
 }
 
+static TcHead head_in_judgment(const void *owner, const TcTerms *terms, TcTerm term, bool whole) {
+  (void)owner;
+  return tc_operation_head(terms, term, whole, plain_operation);
+}
+
 /* The index of the inferences of a run, with those that have come since it was used last. */
 static TcInferenceIndex *rule_index(run *r) {
   TcInferenceIndex *x = r->index;
   if (x->count >= r->nrules && x->conclusions) return x;
   const tr_ctx *ctx = tr_state_ctx(r->snapshot);
   if (!x->numbers) x->numbers = tc_numbers_new();
-  if (!x->conclusions && !(x->conclusions = tc_conclusions_new(tr_ctx_table(ctx), plain_operation))) tc_out_of_memory();
+  if (!x->conclusions && !(x->conclusions = tc_conclusions_new(tr_ctx_table(ctx), head_in_judgment, NULL, false))) tc_out_of_memory();
   for (; x->count < r->nrules; ++x->count) {
     if (r->views.only_cited && r->views.only_cited(r->views.data, x->count)) continue;
     const tc_call_rule *rule = &r->rules[x->count];

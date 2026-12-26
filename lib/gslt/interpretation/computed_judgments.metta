@@ -21,7 +21,9 @@
 ; Its last premise is what is assumed there, and the others are assumed around it.
 ;
 ; The judgments that are only computed lose their own inferences. An inference
-; with a premise that nothing computes is left out and reported.
+; with a premise that nothing computes is left out and reported. A computation says
+; what holds, and it can miss an answer. So a premise not J(a, ..) stays only where all
+; inferences that J leads to stay as they are.
 
 ; ---- the ports ----
 
@@ -218,6 +220,7 @@
                               (none (gslt:bad "no judgment stands for a hypothesis" (judgment $head $arguments)))))
                            (judgment $head $arguments))))
            (Computed (assuming $fact $inside) $next)))
+        ; Neither a test nor what follows not finds a value.
         ($test (Computed $test $open))))))
 
 ; ---- the page ----
@@ -265,12 +268,47 @@
           ($page (gslt:other-items $instance $items))
           ($inputs (gslt:append (gslt:chosen-inputs $chosen)
                      (gslt:declared-inputs (gslt:items-of-kind judgment $page))))
-          ((Computed $kept $left)
+          ((Computed $asked $lost)
             (gslt:compute-items
               (Computing (gslt:own-inferences $instance $items) $inputs $computed
-                         (gslt:concluded-judgments (gslt:items-of-kind inference $page))) $page)))
+                         (gslt:concluded-judgments (gslt:items-of-kind inference $page))) $page))
+          ((Computed $kept $left)
+            (if (== (gslt:first-absence $asked) none) (Computed $asked $lost)
+                (let $declared (gslt:declared-in $page)
+                  (gslt:sure-absences $declared (gslt:edges-between $page $declared) $page $computed $asked $lost)))))
      (Computed (gvalue (if (gslt:any-test (gslt:items-of-kind inference $kept)) $kept (gslt:without-equations $kept))
                        $exports $origins $collections $bare) $left)))
+
+; An inference with not J(a, ..) stays if J leads only to judgments with all their inferences as they are written.
+; One that is left out can make others unsure.
+(= (gslt:edges-between $page $declared)
+   (gslt:str-map-build (gslt:asked-edges $declared
+     (gslt:computed-edges (gslt:read-judgment-ports LNil (gslt:items-of-kind judgment $page))))))
+(= (gslt:sure-absences $declared $edges $page $computed $kept $left)
+   (case (gslt:unsure $edges (gslt:append $computed (gslt:changed-judgments $kept $page)) $kept)
+     ((none (Computed $kept $left))
+      ((some $item $name $premise)
+       (gslt:sure-absences $declared $edges $page $computed (gslt:remove-name $item $kept)
+         (LCons ((gslt:asking-name $name $declared) (gslt:bad "a computation can miss an answer" (absent $premise))) $left))))))
+(= (gslt:changed-judgments $kept LNil) LNil)
+(= (gslt:changed-judgments $kept (LCons (item $origin $label $body) $rest))
+   (let $more (gslt:changed-judgments $kept $rest)
+     (case $body
+       (((dinference $name $context $premises (judgment $head $arguments))
+         (if (gslt:member (item $origin $label $body) $kept) $more (LCons $head $more)))
+        ($other $more)))))
+(= (gslt:unsure $edges $changed LNil) none)
+(= (gslt:unsure $edges $changed (LCons (item $origin $label $body) $rest))
+   (case $body
+     (((dinference $name $context $premises $conclusion)
+       (case (gslt:unsure-premise $edges $changed (condition:absences $premises))
+         ((none (gslt:unsure $edges $changed $rest))
+          ((some $premise) (some (item $origin $label $body) $name $premise)))))
+      ($other (gslt:unsure $edges $changed $rest)))))
+(= (gslt:unsure-premise $edges $changed LNil) none)
+(= (gslt:unsure-premise $edges $changed (LCons (judgment $name $arguments) $calls))
+   (if (gslt:any-member (gslt:leads-to $edges (LCons $name LNil) LNil) $changed) (some (judgment $name $arguments))
+       (gslt:unsure-premise $edges $changed $calls)))
 
 ; Where no premise compares two terms up to the equations, the equations are not used.
 (= (gslt:any-test LNil) False)
@@ -282,6 +320,7 @@
          (((judgment $head $arguments) False)
           ((opening $hint $type $body) (gslt:tests-in $body))
           ((assuming $fact $body) (gslt:tests-in $body))
+          ((absent $call) False)
           ($test True)))
        True (gslt:tests-in $rest)))
 (= (gslt:without-equations LNil) LNil)

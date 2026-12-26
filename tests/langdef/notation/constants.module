@@ -1,0 +1,34 @@
+-- The constants of a sort at once, each called as it is written. The first theory declares them one by one.
+Module Constants {
+  Theory OneByOne() {
+    Types { Name; Order; Atom; }
+    Terms {
+      Word . w:Name |- w : Atom;
+      "let" . |- "let" : Name;
+      "let*" . |- "let*" : Name;
+      "if" . |- "if" : Name;
+      "==" . |- "==" : Name;
+      "begins with" . |- "begins with" : Name;
+      "less" . |- "less" : Order;
+      "same" . |- "same" : Order;
+      Pair . a:Atom, b:Atom |- a "," b : Atom;
+      priorities left Pair;
+    }
+    Rewrites { Turn . |- "Pair"("Word"("let"()), "Word"("begins with"())) ~> "Pair"("Word"("=="()), "Word"("let*"())); }
+  }
+  Theory AtOnce() {
+    Types { Name; Order; Atom; }
+    Terms {
+      Word . w:Name |- w : Atom;
+      Name ::= "let" | "let*" | "if" | "==" | "begins with";
+      Order ::= "less" | "same";
+      Pair . a:Atom, b:Atom |- a "," b : Atom;
+      priorities left Pair;
+    }
+    Rewrites { Turn . |- let, begins with ~> ==, let*; }
+  }
+
+  -- A word is a constant once, and of one sort.
+  Theory Twice() { Types { Name; } Terms { Name ::= "x" | "y" | "x"; } }
+  Theory TwoSorts() { AtOnce() Terms { Order ::= "more" | "let"; } }
+}

@@ -1,0 +1,259 @@
+-- A layer lays a purse beside every term of a sort. Beside each layer stands the theory that it comes out as, written by
+-- hand. Below come the theories over which no layer can stand and the layers that no rewrite can follow, each with its reason.
+Module PurseLayers {
+  Theory Trees() {
+    Types { Tree; Name; }
+    Terms {
+      A . |- "a" : Tree;  B . |- "b" : Tree;  C . |- "c" : Tree;
+      Wrap . t:Tree |- "wrap" t : Tree;  Two . t:Tree, u:Tree |- "two" t u : Tree;  Lam . ^x.t:[Tree -> Tree] |- "lam" t : Tree;
+      Some . ts:HashBag(Tree) |- "{" ts "}" : Tree;  Is . n:Name |- "is" n : Tree;
+      Name ::= "left" | "right";
+    }
+    Judgments { good(Tree); }
+    Inferences { Good . |- good((B)); }
+    Rewrites {
+      Go . |- (A) ~> (B);
+      Turn . n:Name |- (Is n) ~> (C);
+      In : if t ~> u then (Wrap t) ~> (Wrap u);
+      Both . t:Tree, u:Tree, v:Tree, w:Tree | t ~> v, good(v), u ~> w |- (Two t u) ~> (Two v w);
+      Under . t:Tree -> Tree, u:Tree -> Tree | scopedStep([Tree], Tree, ?t[#0], ?u[#0]) |- (Lam ^x.?t[x]) ~> (Lam ^x.?u[x]);
+      One . t:Tree, u:Tree | t ~> u |- {t, ...rest} ~> {u, ...rest};
+    }
+  }
+  Theory Coins() {
+    Trees()
+    Types { Coins; }
+    Terms { None . |- "none" : Coins;  Coin . r:Coins |- "coin" r : Coins;  For . n:Name, r:Coins |- "for" n r : Coins; }
+    Judgments { rich(Coins); }
+    Inferences { Rich . r:Coins |- rich((Coin (Coin r))); }
+  }
+  -- Go takes a coin, Turn shows what is laid by for its name and keeps it, Both gives one of two coins back at the end.
+  Theory Paid() {
+    Coins()
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account {
+      Go . |- (Coin R) ~> R;
+      Turn . |- (For n R) ~> (For n R);
+      Both . | rich(R) |- (Coin (Coin R)) ~> (Coin R);
+    }
+  }
+  Theory PaidByHand() {
+    Types { Tree; Name; Coins; }
+    Terms {
+      A . |- "a" : Tree;  B . |- "b" : Tree;  C . |- "c" : Tree;
+      Wrap . t:Tree |- "wrap" t : Tree;  Two . t:Tree, u:Tree |- "two" t u : Tree;  Lam . ^x.t:[Tree -> Tree] |- "lam" t : Tree;
+      Some . ts:HashBag(Tree) |- "{" ts "}" : Tree;  Is . n:Name |- "is" n : Tree;
+      Name ::= "left" | "right";
+      None . |- "none" : Coins;  Coin . r:Coins |- "coin" r : Coins;  For . n:Name, r:Coins |- "for" n r : Coins;
+      Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account;
+    }
+    Judgments { good(Tree); rich(Coins); }
+    Inferences { Good . |- good((B));  Rich . r:Coins |- rich((Coin (Coin r))); }
+    Rewrites {
+      Go . R:Coins |- (Paid (A) (Coin R)) ~> (Paid (B) R);
+      Turn . n:Name, R:Coins |- (Paid (Is n) (For n R)) ~> (Paid (C) (For n R));
+      In . R:Coins, R':Coins | (Paid t R) ~> (Paid u R') |- (Paid (Wrap t) R) ~> (Paid (Wrap u) R');
+      Both . t:Tree, u:Tree, v:Tree, w:Tree, R:Coins, R':Coins, R'':Coins |
+        rich(R), (Paid t R) ~> (Paid v R'), good(v), (Paid u R') ~> (Paid w R'')
+        |- (Paid (Two t u) (Coin (Coin R))) ~> (Paid (Two v w) (Coin R''));
+      Under . t:Tree -> Tree, u:Tree -> Tree, R:Coins, R':Coins | scopedStep([Tree], Account, (Paid ?t[#0] R), (Paid ?u[#0] R'))
+        |- (Paid (Lam ^x.?t[x]) R) ~> (Paid (Lam ^x.?u[x]) R');
+      One . t:Tree, u:Tree, R:Coins, R':Coins | (Paid t R) ~> (Paid u R') |- (Paid {t, ...rest} R) ~> (Paid {u, ...rest} R');
+    }
+  }
+  -- The same with one letter changed in In: what is left inside is forgotten, and a step inside costs nothing.
+  Theory Careless() {
+    Coins()
+    Terms { Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account; }
+    Rewrites {
+      Pay . R:Coins |- (Paid (A) (Coin R)) ~> (Paid (B) R);
+      Within . R:Coins, R':Coins | (Paid t R) ~> (Paid u R') |- (Paid (Wrap t) R) ~> (Paid (Wrap u) R);
+    }
+  }
+  -- A layer over a layer. It speaks of the names of the first purse, too.
+  Theory Small() {
+    Types { Tree; Coins; Time; }
+    Terms {
+      A . |- "a" : Tree;  B . |- "b" : Tree;  Wrap . t:Tree |- "wrap" t : Tree;
+      None . |- "none" : Coins;  Coin . r:Coins |- "coin" r : Coins;  Heap . r:Coins, s:Coins |- "heap" r s : Coins;
+      Now . |- "now" : Time;  Tick . T:Time |- "tick" T : Time;  Note . r:Coins, T:Time |- "note" r T : Time;
+      Seen . t:Tree, T:Time |- "seen" t T : Time;
+    }
+  }
+  Theory SmallSteps() { Small() Rewrites { Go . |- (A) ~> (B);  In : if t ~> u then (Wrap t) ~> (Wrap u); } }
+  Theory PaidSmall() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . |- (Coin R) ~> R; } }
+  Theory Timed() { PaidSmall() Layer Timed . a:Account, T:Time |- a "at" T : Session { Go . |- (Tick T) ~> (Note R T); } }
+  Theory TimedByHand() {
+    Small()
+    Terms { Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account;  Timed . a:Account, T:Time |- a "at" T : Session; }
+    Rewrites {
+      Go . R:Coins, T:Time |- (Timed (Paid (A) (Coin R)) (Tick T)) ~> (Timed (Paid (B) R) (Note R T));
+      In . R:Coins, R':Coins, T:Time, T':Time | (Timed (Paid t R) T) ~> (Timed (Paid u R') T')
+        |- (Timed (Paid (Wrap t) R) T) ~> (Timed (Paid (Wrap u) R') T');
+    }
+  }
+
+  -- Terms in a bag that flattens. The rewrites get the other members, and the congruence of the bag goes. It stays if a rewrite
+  -- does something else with the other members, if the layer names it, and if a part of a bag can be equal to what a rewrite
+  -- takes.
+  Theory Bag() {
+    Types { Proc; Coins; }
+    Terms {
+      Zero . |- "0" : Proc;  A . |- "a" : Proc;  B . |- "b" : Proc;  C . |- "c" : Proc;  Box . p:Proc |- "box" p : Proc;
+      Par . ps:HashBag(Proc) |- "{" ps "}" : Proc ![flatten, unit "Zero"];
+      None . |- "none" : Coins;  Coin . r:Coins |- "coin" r : Coins;
+    }
+  }
+  Theory InABag() { Bag() Rewrites { One . |- (A) ~> (B);  Among : if s ~> t then {s, ...others} ~> {t, ...others}; } }
+  Theory Passing() {
+    InABag()
+    Rewrites { Two . |- {(B), (C)} ~> (Box (A));  Rest . |- {(C), (C), ...r} ~> {(B), ...r};  Inside : if s ~> t then (Box s) ~> (Box t); }
+    Layer Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account { One . |- (Coin R) ~> R;  Rest . |- R ~> (Coin R); }
+  }
+  Theory PassingByHand() {
+    Bag()
+    Terms { Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account; }
+    Rewrites {
+      One . |- (Paid {(A), ...rest} (Coin R)) ~> (Paid {(B), ...rest} R);
+      Two . |- (Paid {(B), (C), ...rest} R) ~> (Paid {(Box (A)), ...rest} R);
+      Rest . |- (Paid {(C), (C), ...r} R) ~> (Paid {(B), ...r} (Coin R));
+      Inside . | (Paid s R) ~> (Paid t R') |- (Paid {(Box s), ...rest} R) ~> (Paid {(Box t), ...rest} R');
+    }
+  }
+  Theory Counting() {
+    InABag()
+    Rewrites { All . |- {(C), ...others} ~> (Box {...others}); }
+    Layer Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account { One . |- (Coin R) ~> R; }
+  }
+  Theory CountingByHand() {
+    Bag()
+    Terms { Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account; }
+    Rewrites {
+      One . |- (Paid (A) (Coin R)) ~> (Paid (B) R);
+      Among . | (Paid s R) ~> (Paid t R') |- (Paid {s, ...others} R) ~> (Paid {t, ...others} R');
+      All . |- (Paid {(C), ...others} R) ~> (Paid (Box {...others}) R);
+    }
+  }
+  Theory Tolled() { InABag() Layer Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account { One . |- (Coin R) ~> R;  Among . |- (Coin R) ~> R; } }
+  Theory TolledByHand() {
+    Bag()
+    Terms { Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account; }
+    Rewrites {
+      One . |- (Paid (A) (Coin R)) ~> (Paid (B) R);
+      Among . | (Paid s R) ~> (Paid t R') |- (Paid {s, ...others} (Coin R)) ~> (Paid {t, ...others} R');
+    }
+  }
+  Theory Folded() {
+    InABag()
+    Equations { Twice . p:Proc |- (Box (Box p)) = p; }
+    Layer Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account { One . |- (Coin R) ~> R; }
+  }
+  Theory FoldedByHand() {
+    Bag()
+    Equations { Twice . p:Proc |- (Box (Box p)) = p; }
+    Terms { Paid . p:Proc, R:Coins |- "<" p "," R ">" : Account; }
+    Rewrites {
+      One . |- (Paid (A) (Coin R)) ~> (Paid (B) R);
+      Among . | (Paid s R) ~> (Paid t R') |- (Paid {s, ...others} R) ~> (Paid {t, ...others} R');
+    }
+  }
+
+  -- Sorts with parameters, a purse that is a list from a library, equations with a rest and with a condition, and an
+  -- equation of the purse itself
+  Theory GenericTerms() {
+    Types { Proc; Coin; List(T); }
+    Terms {
+      Nil[T] . |- "[]" : List(T);  Cons[T] . x:T, xs:List(T) |- x ":" xs : List(T);
+      Gold . |- "gold" : Coin;  Iron . |- "iron" : Coin;
+      Stop . |- "stop" : Proc;  Par . ps:HashBag(Proc) |- "{" ps "}" : Proc;
+      Drop[T] . x:T, p:Proc |- "drop" x p : Proc;  Two . c:Coin, d:Coin |- c "or" d : Coin;
+    }
+    Judgments { same(Coin, Coin); }
+    Inferences { Same . c:Coin |- same(c, c); }
+    Equations {
+      Rest . p:Proc |- {p, (Stop), ...rest} = {p, ...rest};
+      Either . c:Coin, d:Coin | same(c, d) |- (Two c d) = c;
+    }
+  }
+  Theory Generic() { GenericTerms() Rewrites { Dropped[T] . x:T, p:Proc |- (Drop x p) ~> p; } }
+  Theory Purse() {
+    Generic()
+    Layer With . p:Proc, R:List(Coin) |- p "with" R : Account { Dropped . |- (Cons (Gold) R) ~> R; }
+  }
+  Theory PurseByHand() {
+    GenericTerms()
+    Terms { With . p:Proc, R:List(Coin) |- p "with" R : Account; }
+    Rewrites { Dropped[T] . x:T, p:Proc, R:List(Coin) |- (With (Drop x p) (Cons (Gold) R)) ~> (With p R); }
+  }
+
+  -- ---- what is refused ----
+  Theory OneField() { SmallSteps() Layer Paid . t:Tree |- "<" t ">" : Account { } }
+  Theory AnotherWord() { SmallSteps() Lager Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+  Theory UsedLabel() { SmallSteps() Layer Wrap . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+
+  -- The theory below
+  Theory StepsElsewhere() { SmallSteps() Rewrites { Spend . r:Coins |- (Coin r) ~> r; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+  Theory AsksElsewhere() {
+    SmallSteps() Rewrites { Odd . t:Tree, r:Coins | scopedStep([], Coins, (Coin r), r) |- (Wrap t) ~> t; }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { }
+  }
+  Theory AnyTerm() { SmallSteps() Rewrites { Any : x ~> x; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+  Theory AnyTree() { SmallSteps() Rewrites { Any . x:Tree |- x ~> x; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+  Theory AsksPath() { SmallSteps() Rewrites { Far : if t ~>* u then (Wrap t) ~> u; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+  Theory AsksEach() {
+    SmallSteps() Terms { All . ts:Vec(Tree) |- "all" ts : Tree; }
+    Rewrites { Each . ts:Vec(Tree) | forAll(ts, t, t ~> (B)) |- (All ts) ~> (B); }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { }
+  }
+  Theory TakenName() { SmallSteps() Rewrites { Name . R':Tree |- (Wrap (Wrap R')) ~> R'; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+  Theory JudgmentAsks() {
+    SmallSteps() Judgments { next(Tree) ~> (Tree); rests(Tree); }
+    Inferences { Rests . t:Tree | [Tree] t ~> t |- rests(t); }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { }
+  }
+  Theory EquationAsks() {
+    SmallSteps() Equations { Reach . t:Tree, u:Tree | t ~> u |- (Wrap (Wrap t)) = (Wrap u); }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { }
+  }
+  Theory AboutPairs() {
+    SmallSteps() Types { Account; } Equations { All . a:Account, b:Account |- a = b; }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { }
+  }
+  Theory OtherPairs() { SmallSteps() Terms { Broke . t:Tree |- "broke" t : Account; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } }
+
+  -- The rewrites of the purse
+  Theory NoSuchRewrite() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Gone . |- (Coin R) ~> R; } }
+  Theory NamedTwice() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . |- (Coin R) ~> R;  Go . |- R ~> R; } }
+  Theory Backwards(T: Small) { T Rewrites { Back . |- (B) ~> (A); } }
+  Theory TwiceBackwards() { let s = SmallSteps() in Backwards(s) \/ Backwards(s) }
+  Theory TwoRewrites() { TwiceBackwards() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Back . |- (Coin R) ~> R; } }
+  Theory NoConstructor() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . |- (Cone R) ~> R; } }
+  Theory NoRest() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . |- (Coin (None)) ~> R; } }
+  Theory TwoRests() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . |- (Coin R) ~> (Heap R R); } }
+  Theory NoPattern() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . |- {R} ~> R; } }
+  Theory TakesUnknown() { SmallSteps() Layer Paid . t:Tree, T:Time |- "<" t "," T ">" : Account { Go . |- (Note r T) ~> T; } }
+  Theory TakesLater() { SmallSteps() Layer Paid . t:Tree, T:Time |- "<" t "," T ">" : Account { In . |- (Seen u T) ~> T; } }
+  Theory LeavesUnknown() { SmallSteps() Layer Paid . t:Tree, T:Time |- "<" t "," T ">" : Account { Go . |- (Tick T) ~> (Note r T); } }
+  Theory AsksStep() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { In . | t ~> t |- (Coin R) ~> R; } }
+  Theory AsksNew() {
+    SmallSteps() Judgments { less(Coins, Coins) -> (Coins); }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . | less(R, (Coin (None)), S) |- R ~> R; }
+  }
+  Theory AsksLater() {
+    SmallSteps() Judgments { small(Tree); } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { In . | small(u) |- (Coin R) ~> R; }
+  }
+  Theory OtherSort() { Trees() Types { Coins; } Terms { For . n:Tree, r:Coins |- "for" n r : Coins; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Turn . n:Tree |- (For n R) ~> R; } }
+  Theory WrongPlace() { Trees() Types { Coins; } Terms { For . n:Tree, r:Coins |- "for" n r : Coins; } Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Turn . |- (For n R) ~> R; } }
+  Theory DeclaresUnknown() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go . s:Coins |- (Coin R) ~> R; } }
+  Theory OwnParameters() { SmallSteps() Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Go[T] . |- (Coin R) ~> R; } }
+  Theory Several() {
+    SmallSteps() Rewrites { Spend . r:Coins |- (Coin r) ~> r; }
+    Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { Gone . |- (Coin R) ~> R;  Go . |- (Coin (None)) ~> R; }
+  }
+
+  -- A theory with a layer over it is no instance of the one below, and stands not beside it.
+  Theory Uses(T: SmallSteps) { T Judgments { steps(Tree, Tree); } Inferences { Steps . t:Tree, u:Tree | [Tree] t ~> u |- steps(t, u); } }
+  Theory OnSmall() { Uses(SmallSteps()) }
+  Theory OnPaid() { Uses(PaidSmall()) }
+  Theory BesideItself() { let s = SmallSteps() in s \/ { s Layer Paid . t:Tree, R:Coins |- "<" t "," R ">" : Account { } } }
+  theory Paid()
+}

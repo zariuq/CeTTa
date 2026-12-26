@@ -58,6 +58,15 @@ RELATIONS = TOKENS + f"""
 (= (rolled $file) (let $r (rolls $file $y) ($y $r)))
 (= (looked-up $value) (let $r (system:getenv-or-default "NO_SUCH_NAME" (set $x)) (let $x $value $r)))"""
 
+REMEMBERS = TOKENS + """
+!(import! &self (library lib_tabling))
+!(import! &self (library lib_memo))
+(= (tokens) (length (collapse (match &s (tok $x) $x))))
+(= (tabled-tokens) (let $n (tokens) (let $_ (progn (fs:append-text READ "x") (until CHANGED 4000)) $n)))
+!(tabled (tabled-tokens))
+(= (kept-tokens) (tokens))
+!(memoize kept-tokens)"""
+
 
 LAID = "\n!(add-atom &b (tok 2))\n!(add-atom &b (tok 3))"
 PAIRS = "((1 1) (1 2) (2 1) (2 2))"
@@ -207,6 +216,11 @@ STEPS = {
         "(length (collapse (match &s (tok $x) $x)))", "(add-atom &s (tok 9))", True, "3"),
     "one comes and all are counted": (TOKENS, "(length (collapse (match &s (tok $x) $x)))",
                                       "(add-atom &s (tok 9))", True, "3"),
+    # What a function answered before the transaction reads again is not kept.
+    "one comes while a tabled function is evaluated": (
+        REMEMBERS, "(tabled-tokens)", "(add-atom &s (tok 9))", True, "3"),
+    "one comes when a memoized function has answered": (
+        REMEMBERS, "(let $n (kept-tokens) ($n (tokens)))", "(add-atom &s (tok 9))", True, "(3 3)"),
     # Its time is not longer because it asks something else and acts again meanwhile.
     "it asks and acts on and on": (
         ACTING, "(let* (($all (collapse (match &s (tok $x) $x))) ($_ (acting 4000))) $all)",

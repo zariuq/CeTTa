@@ -1,0 +1,10 @@
+; The pattern Empty stands for no result at all, and not for the word Empty.
+!(case (empty) ((1 first) (Empty none)))
+!(case (superpose (1 2)) ((1 first) (Empty none)))
+!(case (superpose (2 3)) ((1 first) (Empty none)))
+!(case (empty) ((Empty first) (Empty second)))
+!(case (empty) ((1 first)))
+!(case Empty ((1 one) (Empty found)))
+!(case (quote (a b)) ((Empty x) (($a $b) $a)))
+!(collapse (case (superpose (1 2 1)) ((1 a) ($x (b $x)) (Empty c))))
+!(case (empty) ((Empty (superpose (1 2)))))

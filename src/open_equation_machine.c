@@ -529,6 +529,7 @@ typedef enum {
     OEM_READ_RELATION, OEM_READ_PROTOCOL, OEM_READ_BODY, OEM_READ_HEAD,
     OEM_READ_BUILTIN, OEM_READ_BUILTIN_EQUATIONS, OEM_READ_DELAY,
     OEM_READ_IDENTITY, OEM_READ_LIBRARY_FUNCTION, OEM_READ_NATIVE,
+    OEM_READ_WAITS,
 } OemHostReadKind;
 
 typedef struct {
@@ -995,7 +996,8 @@ static uint32_t oem_host_read_mask(const CettaOpenEquationHost *host) {
         (!!host->may_delay << OEM_READ_DELAY) |
         (!!host->retains_variable_identity << OEM_READ_IDENTITY) |
         (!!host->library_function_current << OEM_READ_LIBRARY_FUNCTION) |
-        (!!host->native_admitted << OEM_READ_NATIVE);
+        (!!host->native_admitted << OEM_READ_NATIVE) |
+        (!!host->application_waits << OEM_READ_WAITS);
 }
 
 static bool oem_host_query(const CettaOpenEquationHost *host, Space *space,
@@ -1023,6 +1025,9 @@ static bool oem_host_query(const CettaOpenEquationHost *host, Space *space,
     case OEM_READ_NATIVE:
         return host->native_admitted(host->context, space, read->head,
                                      read->arity);
+    case OEM_READ_WAITS:
+        return host->application_waits(host->context, space, read->head,
+                                       read->arity);
     }
     return false;
 }
@@ -1090,6 +1095,7 @@ OEM_RECORD_NAMED(oem_record_protocol, OEM_READ_PROTOCOL)
 OEM_RECORD_NAMED(oem_record_body, OEM_READ_BODY)
 OEM_RECORD_NAMED(oem_record_builtin_equations, OEM_READ_BUILTIN_EQUATIONS)
 OEM_RECORD_NAMED(oem_record_native, OEM_READ_NATIVE)
+OEM_RECORD_NAMED(oem_record_waits, OEM_READ_WAITS)
 #undef OEM_RECORD_NAMED
 static bool oem_record_head(void *context, Space *space, Atom *expression) {
     return oem_host_record(context, space, (OemHostRead){
@@ -1179,6 +1185,8 @@ static CettaOpenEquationHost oem_recording_host(OemHostRecorder *recorder) {
         host.library_function_current = oem_record_library_function;
     if (host.native_admitted)
         host.native_admitted = oem_record_native;
+    if (host.application_waits)
+        host.application_waits = oem_record_waits;
     return host;
 }
 
@@ -1294,6 +1302,9 @@ typedef struct {
     bool late_output;
     uint32_t late_first;
     uint32_t late_count;
+    /* A let's value as the plan knows it before the value's goals run, plus
+     * one, where the pattern meets it first (oem_let_known_value). */
+    uint32_t known;
     /* For a selected branch, a projected result checked at entry while
      * the program observations still hold. Zero means no projection. */
     uint32_t branch_projection;
@@ -1850,12 +1861,17 @@ static uint64_t oem_var_occurrences(const Atom *atom, VarId id,
  * by an already-value native test are inactive; its condition still counts.
  * Nothing then binds the head before the pattern. A bound head, as in `(let $h f (let ($h 2) 3 ...))`, makes a
  * call, and stays outside the fragment. */
+static bool oem_let_variable_fresh(const OemCompile *compile, VarId id);
+
 static bool oem_pattern_head_fresh(const OemCompile *compile,
                                    const Atom *pattern) {
-    if (!compile->let_scope || pattern->kind != ATOM_EXPR ||
-        pattern->expr.len == 0u || pattern->expr.elems[0]->kind != ATOM_VAR)
-        return false;
-    VarId id = pattern->expr.elems[0]->var_id;
+    return compile->let_scope && pattern->kind == ATOM_EXPR &&
+        pattern->expr.len != 0u && pattern->expr.elems[0]->kind == ATOM_VAR &&
+        oem_let_variable_fresh(compile, pattern->expr.elems[0]->var_id);
+}
+
+/* Nothing binds the variable before the let whose pattern has it. */
+static bool oem_let_variable_fresh(const OemCompile *compile, VarId id) {
     uint64_t deep = UINT64_MAX / 4u;
     uint64_t in_head = oem_var_occurrences(compile->lhs, id, 0u);
     uint64_t in_body = oem_var_occurrences(compile->rhs, id, 0u);
@@ -2769,6 +2785,42 @@ static bool oem_host_arguments_written(const Atom *expr) {
     return true;
 }
 
+static bool oem_application_waits(void *context, Atom *function,
+                                  CettaExprLen given) {
+    const OemCompile *compile = context;
+    return given <= UINT32_MAX && compile->host->application_waits(
+        compile->host->context, compile->program->space,
+        atom_symbol_current_id(function), (uint32_t)given);
+}
+
+/* The plan of the occurrence `expr`: the direct call's, without a dispatch's
+ * handler, where its head is an application that waits for more inputs, as
+ * the search machine reads it (petta_machine_reached_plan).  NULL: out of
+ * memory. */
+static const PettaPlanNode *oem_reached_plan(OemCompile *compile, Atom *expr,
+                                             const PettaPlanNode *plan) {
+    CettaOpenEquationProgram *program = compile->program;
+    if (!plan->dispatch_handler || plan->role != PETTA_PLAN_DYNAMIC_CALL ||
+        expr->kind != ATOM_EXPR || expr->expr.len == 0u ||
+        expr->expr.elems[0]->kind != ATOM_EXPR || !compile->host ||
+        !compile->host->application_waits ||
+        !petta_plan_call_is_known(expr, plan, oem_application_waits, compile))
+        return plan;
+    if (!program->atoms_ready) {
+        arena_init(&program->atoms);
+        arena_set_hashcons(&program->atoms, NULL);
+        program->atoms_ready = true;
+    }
+    PettaPlanNode *direct = arena_alloc(&program->atoms, sizeof(*direct));
+    if (!direct)
+        return NULL;
+    *direct = *plan;
+    direct->dispatch_handler = false;
+    direct->deterministic_region = NULL;
+    direct->region_hole_program = NULL;
+    return direct;
+}
+
 /* An operation outside the fragment, as a goal for the host: the whole
  * expression over the equation's variables, whose value fills a hole. */
 static bool oem_build_host_goal(OemCompile *compile, Atom *expr,
@@ -2778,6 +2830,9 @@ static bool oem_build_host_goal(OemCompile *compile, Atom *expr,
     if (!plan || !oem_host_goal_admitted(compile, expr, 0u))
         return oem_reject(compile, reason);
     CettaOpenEquationProgram *program = compile->program;
+    plan = oem_reached_plan(compile, expr, plan);
+    if (!plan)
+        return oem_reject(compile, "out of memory");
     if (!oem_reserve((void **)&program->host_plans, &program->host_plan_cap,
                      program->host_plan_len + 1u,
                      sizeof(*program->host_plans)))
@@ -3019,6 +3074,9 @@ static bool oem_build_apply(OemCompile *compile, Atom *expr,
                             const PettaPlanNode *plan, uint32_t depth,
                             uint32_t *out) {
     CettaOpenEquationProgram *program = compile->program;
+    plan = oem_reached_plan(compile, expr, plan);
+    if (!plan)
+        return oem_reject(compile, "out of memory");
     OemNode node = {.kind = OEM_N_APPLY, .relation = program->host_plan_len,
                     .recovers = plan->dispatch_handler};
     /* PeTTa's sort takes its argument's value once; applying the head to
@@ -4307,8 +4365,8 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
     /* A written head of a declared function may be a partial application
      * whose call continues under the function's declarations, a decision
      * the host makes when the call runs (petta_machine_try_staged_call).
-     * So may a head written as a form whose result position holds one
-     * (petta_semantics_head_result_child). */
+     * So may a head written as a form whose result position holds one, or
+     * the function's name (petta_semantics_head_result_child). */
     if (!undefined && oem_apply_call(expr, plan) &&
         expr->expr.elems[0]->kind == ATOM_EXPR &&
         compile->host && compile->host->declared_builtin_protocol) {
@@ -4322,10 +4380,11 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
                 break;
             innermost = innermost->expr.elems[result];
         }
-        if (innermost->kind == ATOM_EXPR && innermost->expr.len > 0u &&
-            innermost->expr.elems[0]->kind == ATOM_SYMBOL &&
+        if (innermost->kind == ATOM_EXPR && innermost->expr.len > 0u)
+            innermost = innermost->expr.elems[0];
+        if (innermost->kind == ATOM_SYMBOL &&
             space_head_declares_type(
-                compile->program->space, atom_symbol_current_id(innermost->expr.elems[0])))
+                compile->program->space, atom_symbol_current_id(innermost)))
             return oem_build_host(compile, expr, plan, depth,
                                   "written head of a declared function", out);
     }
@@ -4363,6 +4422,78 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
     return ok && oem_node(compile, node, out);
 }
 
+/* Whether a variable of a let's pattern takes whatever it meets: it is new,
+ * stands there once, and the value does not use it. */
+static bool oem_pattern_takes_any(const OemCompile *compile,
+                                  const Atom *pattern, const Atom *producer,
+                                  const OemTemplate *item) {
+    if (item->kind != OEM_T_SLOT || item->slot >= compile->var_len)
+        return false;
+    VarId id = compile->vars[item->slot];
+    return oem_var_occurrences(pattern, id, 0u) == 1u &&
+        oem_var_occurrences(producer, id, 0u) == 0u &&
+        oem_let_variable_fresh(compile, id);
+}
+
+/* Whether a let's pattern that meets KNOWN can refuse it or learn anything
+ * the value's goals would see.  A slot from HOLES on is a part of the value
+ * that is not known. */
+static bool oem_known_decides(const OemCompile *compile, const Atom *pattern,
+                              const Atom *producer, uint32_t met,
+                              uint32_t known, uint32_t holes, uint32_t depth) {
+    const CettaOpenEquationProgram *program = compile->program;
+    const OemTemplate *left = &program->templates[met];
+    const OemTemplate *right = &program->templates[known];
+    if ((right->kind == OEM_T_SLOT && right->slot >= holes) ||
+        oem_pattern_takes_any(compile, pattern, producer, left))
+        return false;
+    if (left->kind == OEM_T_LITERAL && right->kind == OEM_T_LITERAL)
+        return !atom_eq(left->literal, right->literal);
+    if (left->kind != OEM_T_BUILD || right->kind != OEM_T_BUILD ||
+        left->count != right->count || depth > OEM_MAX_DEPTH)
+        return true;
+    for (uint32_t child = 0u; child < left->count; child++) {
+        if (oem_known_decides(compile, pattern, producer,
+                              program->template_children[left->first + child],
+                              program->template_children[right->first + child],
+                              holes, depth + 1u))
+            return true;
+    }
+    return false;
+}
+
+/* PeTTa's translation joins a let's pattern with what the value is before
+ * any goal of the value runs, so that a value of another shape runs nothing
+ * and a goal sees what the pattern says of its variables.  The search machine
+ * does so for each value it runs (petta_machine_constrain_output); here the
+ * value's own output may be a hole until its last occurrence is reached. */
+static bool oem_let_known_value(OemCompile *compile, const Atom *pattern,
+                                Atom *producer, const PettaPlanNode *plan,
+                                OemNode *let) {
+    if (!compile->host || !compile->host->known_output_first || !plan ||
+        !plan->contains_call ||
+        oem_pattern_takes_any(compile, pattern, producer,
+                              &compile->program->templates[let->pattern]))
+        return true;
+    uint32_t holes = compile->slot_count;
+    uint8_t kind = OEM_OUTPUT_OPEN;
+    uint32_t known = 0u;
+    bool relied_unchanged = false;
+    if (!oem_known_output(compile, producer, plan, 0u, true, false, &kind,
+                          &known, &relied_unchanged))
+        return false;
+    if (kind != OEM_OUTPUT_TEMPLATE ||
+        !oem_known_decides(compile, pattern, producer, let->pattern, known,
+                           holes, 0u)) {
+        compile->slot_count = holes;
+        return true;
+    }
+    if (relied_unchanged)
+        compile->program->assumes_unchanged_callees = true;
+    let->known = known + 1u;
+    return true;
+}
+
 /* The same binding construction in tail and value positions: a producer
  * meets its pattern before its goals, and the body exposes its own value.
  * Only the body's continuation differs; neither position adds a cut scope. */
@@ -4392,7 +4523,10 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
         compile->let_before_len = 0u;
         bool lowered = oem_lower_pattern(compile, expr->expr.elems[pattern],
                                          petta_plan_child(plan, pattern),
-                                         depth + 1u, true, &node.pattern);
+                                         depth + 1u, true, &node.pattern) &&
+            oem_let_known_value(compile, expr->expr.elems[pattern],
+                                expr->expr.elems[producer],
+                                petta_plan_child(plan, producer), &node);
         compile->let_scope = NULL;
         if (!lowered ||
             !oem_build_producer(compile, expr->expr.elems[producer],
@@ -4453,7 +4587,10 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
             compile->let_before_len = index;
             bool lowered = oem_lower_pattern(compile, pair->expr.elems[0],
                                              petta_plan_child(pair_plan, 0u),
-                                             depth + 1u, true, &let.pattern);
+                                             depth + 1u, true, &let.pattern) &&
+                oem_let_known_value(compile, pair->expr.elems[0],
+                                    pair->expr.elems[1],
+                                    petta_plan_child(pair_plan, 1u), &let);
             compile->let_scope = NULL;
             bool late = false;
             if (!lowered ||
@@ -5199,6 +5336,22 @@ static bool oem_emit_element_goals(OemCompile *compile, const OemNode *node,
     return ok;
 }
 
+/* A let's pattern meets what the value is known to be, where that decides
+ * anything, and the output that the value's goals fill. */
+static bool oem_emit_let_pattern(OemCompile *compile, const OemNode *let) {
+    uint32_t output = compile->nodes[let->value].exposed;
+    return (let->known == 0u ||
+            oem_emit(compile, (OemStep){
+                         .kind = OEM_S_BIND, .pattern = let->pattern,
+                         .value = let->known - 1u,
+                     }, NULL)) &&
+        (let->pattern == output ||
+         oem_emit(compile, (OemStep){
+                      .kind = OEM_S_BIND, .pattern = let->pattern,
+                      .value = output,
+                  }, NULL));
+}
+
 /* The goals that compute a value's holes, in PeTTa's order: elements left
  * to right, each call after its arguments. */
 static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
@@ -5221,11 +5374,7 @@ static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
         return ok;
     }
     case OEM_N_LET:
-        return (node.pattern == compile->nodes[node.value].exposed ||
-                oem_emit(compile, (OemStep){
-                             .kind = OEM_S_BIND, .pattern = node.pattern,
-                             .value = compile->nodes[node.value].exposed,
-                         }, NULL)) &&
+        return oem_emit_let_pattern(compile, &node) &&
             oem_emit_goals(compile, node.value) &&
             oem_emit_goals(compile, node.body) &&
             (!node.late_output || oem_emit_late_binds(compile, &node));
@@ -5418,11 +5567,7 @@ static bool oem_emit_result_goals(OemCompile *compile, uint32_t index,
     case OEM_N_LET:
         if (!oem_identity_let(compile, &node))
             return oem_emit_goals(compile, index);
-        return (node.pattern == compile->nodes[node.value].exposed ||
-                oem_emit(compile, (OemStep){
-                             .kind = OEM_S_BIND, .pattern = node.pattern,
-                             .value = compile->nodes[node.value].exposed,
-                         }, NULL)) &&
+        return oem_emit_let_pattern(compile, &node) &&
             oem_emit_result_goals(compile, node.value, output) &&
             oem_emit_goals(compile, node.body);
     case OEM_N_ALTERNATIVES:
@@ -5521,11 +5666,7 @@ static bool oem_emit_tail(OemCompile *compile, uint32_t index) {
             return oem_emit_goals(compile, index) &&
                 oem_emit(compile, (OemStep){.kind = OEM_S_RET,
                                             .value = compile->output}, NULL);
-        return (node.pattern == compile->nodes[node.value].exposed ||
-                oem_emit(compile, (OemStep){
-                             .kind = OEM_S_BIND, .pattern = node.pattern,
-                             .value = compile->nodes[node.value].exposed,
-                         }, NULL)) &&
+        return oem_emit_let_pattern(compile, &node) &&
             (oem_identity_let(compile, &node)
                  ? oem_emit_result_goals(compile, node.value, true)
                  : oem_emit_goals(compile, node.value)) &&
@@ -13682,6 +13823,20 @@ static CettaOpenEquationHostMode oem_host_step_mode(const OemStep *step,
                 : CETTA_OPEN_EQUATION_HOST_APPLY;
 }
 
+/* The plan that goes with a goal of `step`.  An application over values has
+ * none, and the host dispatches it under the handler; a direct call's says
+ * that it has no handler. */
+static const PettaPlanNode *oem_host_step_plan(
+    const OemStep *step, CettaOpenEquationHostMode mode,
+    const PettaPlanNode *plan) {
+    static const PettaPlanNode direct = {
+        .role = PETTA_PLAN_DYNAMIC_CALL,
+        .computation.control = CETTA_CONTROL_INVOKE_PLAN,
+    };
+    return mode == CETTA_OPEN_EQUATION_HOST_APPLY && !step->recovers
+        ? &direct : plan;
+}
+
 static __attribute__((noinline)) OemRun oem_host_step(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     uint32_t pc, Atom **locals, uint32_t local_count, const OemCont *cont,
@@ -13716,7 +13871,9 @@ static __attribute__((noinline)) OemRun oem_host_step(
         }
     }
     OemRun run = oem_host_goal(cursor, program, pc + 1u, locals, local_count,
-                               cont, depth, goal, destination, plan, mode, step->tail != 0u);
+                               cont, depth, goal, destination,
+                               oem_host_step_plan(step, mode, plan), mode,
+                               step->tail != 0u);
     cursor->host_written = false;
     return run;
 }
@@ -23160,7 +23317,7 @@ static bool oem_export_activation(OemContinuationExport *export,
             if (!oem_export_emit(export, mode,
                 oem_export_template(export, program, locals, step->value),
                 oem_export_template(export, program, locals, step->pattern),
-                plan))
+                oem_host_step_plan(step, mode, plan)))
                 return false;
             pc++;
             break;

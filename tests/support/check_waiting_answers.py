@@ -78,9 +78,10 @@ CASES = {
     "that there is none, asked after": (
         "", "(transform &s (, (let $y (put &s (mark))) (absent (gone))) (got $y))", EACH),
     "that there is none, and then it wrote one": (
-        "", "(transform &s (, (absent (gone)) (let $y (put &s (gone)))) (got $y))", ""),
+        "", "(transform &s (, (absent (gone)) (let $y (put &s (gone)))) (got $y))", EACH),
     "all of a kind, and then it wrote one more": (
-        "", "(transform &s (, (collect (item $i) $all) (let $y (put &s (item 2)))) (got ($all $y)))", ""),
+        "", "(transform &s (, (collect (item $i) $all) (let $y (put &s (item 2)))) (got ($all $y)))",
+        with_each("((item 1))")),
     "all of a kind": ("", "(transform &s (, (collect (item $i) $all) (let $y (put &s (mark)))) (got ($all $y)))",
                       with_each("((item 1))")),
     "all of a kind, asked after": (
@@ -88,7 +89,7 @@ CASES = {
         with_each("((item 1) (item 2))")),
     "the only one": ("", "(transform &s (, (let $y (put &s (mark))) (unique (item $i))) (got $y))", EACH),
     "the only one, and then it wrote another": (
-        "", "(transform &s (, (unique (item $i)) (let $y (put &s (item 2)))) (got $y))", ""),
+        "", "(transform &s (, (unique (item $i)) (let $y (put &s (item 2)))) (got $y))", EACH),
     "every row": ("", "(transform &s (, (let $y (put &s (mark))) (all (item $x))) (got $y))", EACH),
     "rows, made into a space": ("", "(transform &s (let $y (put &s (mark))) (got $y) &log)", "1 1 1"),
     # What the question has read.

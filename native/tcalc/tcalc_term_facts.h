@@ -10,8 +10,8 @@
  * questions about the program share it. A term without a fact is looked at,
  * and so is every term once memory is refused.
  *
- * A question pays for a known term what looking at it costs. How much work
- * it takes, and so where a budget ends, does not depend on earlier ones. */
+ * What is known of a term is looked up for one unit. So a question that comes
+ * after others can take less work than it would alone. */
 enum { TC_NORMAL_BY_LAWS = 1, TC_NORMAL_WITH_CANCELLATION = 2 };
 enum { TC_PLAIN_SYNTAX = 1, TC_OTHER_SYNTAX = 2 };
 
@@ -21,12 +21,10 @@ enum { TC_PLAIN_SYNTAX = 1, TC_OTHER_SYNTAX = 2 };
 static inline TcTermFacts *tc_term_facts(const TcTerms *terms, const ProgramView *program) {
     TcTermFacts *facts = (TcTermFacts *)program->facts;
     if (!facts) return NULL;
-    if (facts->collection != terms->collections || facts->laws != program->collections ||
-        facts->walk == UINT32_MAX) {
+    if (facts->collection != terms->collections || facts->laws != program->collections) {
         facts->pages = 0;
         facts->collection = terms->collections;
         facts->laws = program->collections;
-        facts->walk = 0;
     }
     return facts;
 }

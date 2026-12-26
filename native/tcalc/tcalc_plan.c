@@ -27,9 +27,8 @@
  *   take P       the atom pattern P met leaves
  *   make M       made atom M arrives
  *
- * Each probe is followed by the unify of its pattern, then the checks its
- * bindings complete; the tells, takes and makes end the plan, in the order of
- * the firing's protocol (Fire.module).  A check placed at a step is decided
+ * Each unify is followed by the checks its bindings complete; the tells, takes
+ * and makes end the plan, in the order of the firing's protocol (Fire.module).  A check placed at a step is decided
  * there when the values it reads are fixed from that step on: the rule tells
  * nothing and the store holds fixed terms, so the patterns met bind the
  * locals they mention to fixed terms and nothing later binds them again
@@ -46,6 +45,12 @@
  *     then one read by its whole relation, then one of no fixed relation;
  *   - within these, the one after which more checks are decided, then the
  *     one with more keys, then the one written first.
+ * An unknown that stands alone in a pattern gets the value that the atom has
+ * there. Applied to variables of the binders around it, it gets a function
+ * that can have a shorter form, and applied to anything else, no value at
+ * all. So a pattern waits for those that say more about an unknown of it, and
+ * patterns that wait for each other are met last, in the order written. The
+ * atom of an entry that waits is there from the start, and unified in its turn.
  * A pattern is never taken before an identical pattern of its part written
  * before it, so that the symmetric reading of matches (occurrences rising
  * along a run of identical patterns) is met in the order it is defined in.
@@ -199,14 +204,13 @@ static bool check_ready(const TcTerms *t, TcTerm term, const bool *bound, const 
 /* ---- Places and relations ------------------------------------------------------- */
 
 /* The relation a term is met in: its head symbol and length, or PLAN_OPEN
- * when no symbol is fixed at its head (a local, or an expression headed by
- * another term); a term with no items is of the relation (0, 0). */
-static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_t *length, bool binding_free) {
+ * when no symbol is fixed at its head (a local, an abstraction or an
+ * application, or an expression headed by another term); a term with no items
+ * is of the relation (0, 0). */
+static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_t *length) {
     TcNode n = term_node(t, term);
     *head = 0;
     *length = 0;
-    /* A beta redex in the program can change the head and width. */
-    if (!binding_free) { *head = PLAN_OPEN; return; }
     if (n.kind == TC_LOCAL) { *head = PLAN_OPEN; return; }
     if (n.kind != TC_EXPRESSION || n.length == 0) return;
     if (term_node(t, term_item(t, n.start)).kind != TC_SYMBOL) { *head = PLAN_OPEN; return; }
@@ -215,11 +219,14 @@ static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_
 }
 
 /* Appends the places of `term`, at `path` and `depth` (1: an argument), to
- * paths[] and their terms to at[], up to PLAN_PLACES. */
+ * paths[] and their terms to at[], up to PLAN_PLACES. There is none below a
+ * binder, and a part with binders is no constant, since it can still have
+ * something to compute. */
 static void places_below(const TcTerms *t, TcTerm term, uint32_t path, uint32_t depth, uint32_t *paths,
                          TcTerm *at, uint32_t *n) {
     if (*n == PLAN_PLACES) return;
     TcNode tn = term_node(t, term);
+    if (tc_binder_tag(t, term) != TC_SYNTAX || (tn.ground && depth == 3 && tc_has_binding(t, term))) return;
     if (tn.kind == TC_LOCAL || (tn.ground && (tn.kind != TC_EXPRESSION || tn.length == 0 || depth == 3))) {
         paths[*n] = path;
         at[*n] = term;
@@ -346,12 +353,11 @@ static uint32_t planner_search(Planner *pl, uint32_t head, uint32_t length, cons
 
 /* A probe of `term` given the bound locals, among the plan's pending ones:
  * its position.  UINT32_MAX when memory ran out. */
-static uint32_t planner_probe(Planner *pl, const TcTerms *t, TcTerm term, const bool *bound, uint32_t locals,
-                              bool binding_free) {
+static uint32_t planner_probe(Planner *pl, const TcTerms *t, TcTerm term, const bool *bound, uint32_t locals) {
     uint32_t head = 0, length = 0, paths[PLAN_KEYS] = {0}, search = 0, constants = 0, split = 0;
     TcTerm split_key = 0;
     bool joined = false;
-    term_relation(t, term, &head, &length, binding_free);
+    term_relation(t, term, &head, &length);
     if (head != PLAN_OPEN) {
         uint32_t n = term_search(t, term, bound, locals, paths, &constants, &split, &split_key, &joined);
         search = planner_search(pl, head, length, paths, n, constants, split, split_key);
@@ -387,12 +393,66 @@ static bool planner_op(Planner *pl, uint32_t op, uint32_t a, uint32_t b) {
     return true;
 }
 
+/* What a pattern says about a local of it: the value itself, a function, or
+ * nothing that would be sure alone. */
+enum { SAYS_VALUE, SAYS_FUNCTION, SAYS_LITTLE, SAYS_NOTHING };
+
 /* The scratch of one rule's planning: the bound locals, the locals some
- * pattern binds, a trial binding, the patterns met, the checks placed. */
+ * pattern binds, a trial binding, the patterns met, the checks placed; what
+ * each pattern says about each local, and all patterns met together. */
 typedef struct {
     bool *bound; bool *bound_by; bool *trial; bool *met; bool *placed;
+    uint8_t *says; uint8_t *known;
     uint32_t locals, patterns, checks;
+    size_t says_len;
 } RulePlanning;
+
+/* Whether an application is one of a local to different variables. */
+static bool applied_to_variables(const TcTerms *t, TcTerm term) {
+    uint32_t length = tc_length(t, term);
+    if (length < 3 || tc_kind(t, tc_item(t, term, 1)) != TC_LOCAL) return false;
+    for (uint32_t i = 2; i < length; i++) {
+        if (tc_binder_tag(t, tc_item(t, term, i)) != TC_BINDER_INDEX) return false;
+        for (uint32_t j = 2; j < i; j++)
+            if (tc_item(t, term, j) == tc_item(t, term, i)) return false;
+    }
+    return true;
+}
+
+/* What the term says about the locals of it, in says[], where a pattern says
+ * more already. `sure`: it is no part of an application or a text. */
+static void locals_said(const TcTerms *t, TcTerm term, bool sure, uint8_t *says, uint32_t locals) {
+    TcNode tn = term_node(t, term);
+    if (tn.ground) return;
+    if (tn.kind == TC_LOCAL) {
+        uint8_t said = sure ? SAYS_VALUE : SAYS_LITTLE;
+        if (tn.value < (int64_t)locals && said < says[tn.value]) says[tn.value] = said;
+        return;
+    }
+    if (tn.kind != TC_EXPRESSION) return;
+    int64_t tag = tc_binder_tag(t, term);
+    if (sure && tag == TC_BINDER_APPLY && applied_to_variables(t, term)) {
+        uint32_t function = tc_index(t, tc_item(t, term, 1));
+        if (function < locals && says[function] > SAYS_FUNCTION) says[function] = SAYS_FUNCTION;
+        return;
+    }
+    sure = sure && (tag == TC_SYNTAX || tag == TC_BINDER_LAMBDA);
+    for (uint32_t i = 0; i < tn.length; i++) locals_said(t, term_item(t, tn.start + i), sure, says, locals);
+}
+
+/* Whether pattern k has to wait: together with those met it does not give a
+ * local of it a value, or one still to be met says more about it. */
+static bool pattern_waits(const RulePlanning *rp, uint32_t k) {
+    for (uint32_t i = 0; i < rp->locals; i++) {
+        uint8_t said = rp->says[k * (size_t)rp->locals + i];
+        if (said == SAYS_NOTHING) continue;
+        if (rp->known[i] < said) said = rp->known[i];
+        if (said == SAYS_LITTLE) return true;
+        for (uint32_t j = 0; j < rp->patterns; j++)
+            if (j != k && !rp->met[j] && rp->says[j * (size_t)rp->locals + i] < said) return true;
+    }
+    return false;
+}
 
 /* Places every check not yet placed whose locals that patterns bind are
  * bound: the equations and guards, then the checks that read atoms (their
@@ -420,7 +480,8 @@ static uint64_t pattern_rank(const TcTerms *t, const ProgramView *v, const TcSto
     TcTerm pattern = pattern_at(v, r, k);
     uint32_t head = 0, length = 0, paths[PLAN_KEYS] = {0}, keys = 0, rank_class = 3, completes = 0;
     bool joined = false;
-    term_relation(t, pattern, &head, &length, v->binding_free);
+    if (pattern_waits(rp, k)) return UINT64_C(5) << 48 | k;
+    term_relation(t, pattern, &head, &length);
     if (head == PLAN_OPEN) rank_class = 4;
     else {
         uint32_t constants = 0, split = 0;
@@ -456,15 +517,21 @@ static bool pattern_eligible(const ProgramView *v, const TcStoredRule *r, const 
 static uint32_t planner_plan(Planner *pl, const TcTerms *t, const ProgramView *v, const TcStoredRule *r,
                              RulePlanning *rp, const uint32_t *probes, uint32_t entry) {
     uint32_t total = r->takes + r->reads;
+    bool entered = entry < total;
     for (uint32_t i = 0; i < rp->locals; i++) rp->bound[i] = false;
+    for (uint32_t i = 0; i < rp->locals; i++) rp->known[i] = SAYS_NOTHING;
     for (uint32_t k = 0; k < total; k++) rp->met[k] = false;
     for (uint32_t i = 0; i < r->check_count; i++) rp->placed[i] = false;
     pl->ops = 0;
     pl->pendings = 0;
     if (!planner_checks(pl, t, v, r, rp, probes)) return 0;   /* checks no pattern binds a local of */
+    if (entered) {
+        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, entry), rp->bound, rp->locals);
+        if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, entry, probe)) return 0;
+    }
     for (uint32_t step = 0; step < total; step++) {
         uint32_t k = entry;
-        if (step > 0 || entry >= total) {
+        if (step > 0 || !entered || pattern_waits(rp, entry)) {
             uint64_t best = UINT64_MAX;
             for (uint32_t j = 0; j < total; j++) {
                 if (rp->met[j] || !pattern_eligible(v, r, rp, j)) continue;
@@ -472,11 +539,17 @@ static uint32_t planner_plan(Planner *pl, const TcTerms *t, const ProgramView *v
                 if (rank < best) { best = rank; k = j; }
             }
         }
-        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals, v->binding_free);
-        if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, k, probe) || !planner_op(pl, PLAN_UNIFY, k, 0))
-            return 0;
+        if (!entered || k != entry) {
+            uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals);
+            if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, k, probe)) return 0;
+        }
+        if (!planner_op(pl, PLAN_UNIFY, k, 0)) return 0;
         rp->met[k] = true;
         (void)locals_in(t, pattern_at(v, r, k), rp->bound, rp->locals, true);
+        for (uint32_t i = 0; i < rp->locals; i++) {
+            uint8_t said = rp->says[k * (size_t)rp->locals + i];
+            if (said < rp->known[i]) rp->known[i] = said;
+        }
         if (!planner_checks(pl, t, v, r, rp, probes)) return 0;
     }
     for (uint32_t i = 0; i < r->tells; i++) if (!planner_op(pl, PLAN_TELL, i, 0)) return 0;
@@ -498,27 +571,34 @@ static uint32_t planner_plan(Planner *pl, const TcTerms *t, const ProgramView *v
 /* Writes rule r's plans: its record's offset, 0 when memory ran out. */
 static uint32_t planner_rule(Planner *pl, const TcTerms *t, const ProgramView *v, const TcStoredRule *r) {
     uint32_t total = r->takes + r->reads;
-    RulePlanning rp = {.locals = r->locals, .patterns = total, .checks = r->check_count};
     size_t locals = r->locals ? r->locals : 1;
+    size_t says_len = (total ? total : 1) * locals;
+    RulePlanning rp = {.locals = r->locals, .patterns = total, .checks = r->check_count, .says_len = says_len};
     rp.bound = calloc(locals, sizeof *rp.bound);
     rp.bound_by = calloc(locals, sizeof *rp.bound_by);
     rp.trial = calloc(locals, sizeof *rp.trial);
     rp.met = calloc(total ? total : 1, sizeof *rp.met);
     rp.placed = calloc(r->check_count ? r->check_count : 1, sizeof *rp.placed);
+    rp.says = malloc(says_len);
+    rp.known = malloc(locals);
     uint32_t *probes = calloc(r->check_count ? r->check_count : 1, sizeof *probes);
     uint32_t at = 0;
-    if (!rp.bound || !rp.bound_by || !rp.trial || !rp.met || !rp.placed || !probes) {
-        free(rp.bound); free(rp.bound_by); free(rp.trial); free(rp.met); free(rp.placed); free(probes);
+    if (!rp.bound || !rp.bound_by || !rp.trial || !rp.met || !rp.placed || !rp.says || !rp.known || !probes) {
+        free(rp.bound); free(rp.bound_by); free(rp.trial); free(rp.met); free(rp.placed);
+        free(rp.says); free(rp.known); free(probes);
         return 0;
     }
     bool ok = true;
+    memset(rp.says, SAYS_NOTHING, (total ? total : 1) * locals);
+    for (uint32_t k = 0; k < total; k++)
+        locals_said(t, pattern_at(v, r, k), true, rp.says + k * (size_t)rp.locals, rp.locals);
     for (uint32_t k = 0; k < total; k++)
         (void)locals_in(t, pattern_at(v, r, k), rp.bound_by, rp.locals, true);
     for (uint32_t i = 0; ok && i < r->check_count; i++) {   /* the probes of the checks that read atoms */
         TcCheck c = check_at(v, r, i);
         if (check_binary(c.kind)) continue;
         pl->pendings = 0;
-        uint32_t p = planner_probe(pl, t, c.left, rp.bound_by, rp.locals, v->binding_free);
+        uint32_t p = planner_probe(pl, t, c.left, rp.bound_by, rp.locals);
         ok = p != UINT32_MAX && (probes[i] = planner_write_probe(pl, p)) != 0;
     }
     if (ok) {   /* the rule's record, its plan offsets filled in as they are written */
@@ -533,7 +613,8 @@ static uint32_t planner_rule(Planner *pl, const TcTerms *t, const ProgramView *v
         ok = plan != 0;
         planner_put(pl, (size_t)at + 1 + e, plan);
     }
-    free(rp.bound); free(rp.bound_by); free(rp.trial); free(rp.met); free(rp.placed); free(probes);
+    free(rp.bound); free(rp.bound_by); free(rp.trial); free(rp.met); free(rp.placed);
+    free(rp.says); free(rp.known); free(probes);
     return ok ? at : 0;
 }
 
@@ -686,7 +767,7 @@ static bool planner_indexes(Planner *pl, const TcTerms *t) {
 
 /* Writes the plans of the program's rules into pl's pool: its header, each
  * rule's plans, the indexes.  False when memory ran out. */
-static bool planner_program(Planner *pl, const TcProgram *p, bool binding_free) {
+static bool planner_program(Planner *pl, const TcProgram *p) {
     /* the rules as the planner reads them: no plans yet */
     ProgramView v = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
                      .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
@@ -695,7 +776,7 @@ static bool planner_program(Planner *pl, const TcProgram *p, bool binding_free) 
                          .constructor_slot = p->constructor_slot, .constructor_link = p->constructor_link,
                          .constructor_slots = p->constructor_slots, .collection = p->collection, .collections = p->collections,
                      .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
-                     .contextual = p->contextual, .equations = p->equations, .binding_free = binding_free};
+                     .contextual = p->contextual, .equations = p->equations};
     bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);
     for (size_t r = 0; ok && r < p->rules; r++) ok = planner_word(pl, 0);
     for (uint32_t r = 0; ok && r < p->rules; r++) {
@@ -711,17 +792,15 @@ static bool planner_program(Planner *pl, const TcProgram *p, bool binding_free) 
 /* The program's plans, chosen when it is first explored and again when rules
  * were added since.  False when memory ran out (the program then has none). */
 static bool plans_prepare(TcProgram *p) {
-    bool binding_free = !tc_program_has_binding(p);
-    if (p->plan_len && p->plan && p->plan[0] == p->rules && binding_free == p->plan_binding_free) return true;
+    if (p->plan_len && p->plan && p->plan[0] == p->rules) return true;
     Planner pl = {0};
-    if (!planner_program(&pl, p, binding_free) || !pl.word) { planner_free(&pl); return false; }
+    if (!planner_program(&pl, p) || !pl.word) { planner_free(&pl); return false; }
     uint32_t *plan = malloc(pl.words * sizeof *plan);
     if (!plan) { planner_free(&pl); return false; }
     memcpy(plan, pl.word, pl.words * sizeof *plan);
     free(p->plan);
     p->plan = plan;
     p->plan_len = p->plan_cap = pl.words;
-    p->plan_binding_free = binding_free;
     planner_free(&pl);
     return true;
 }

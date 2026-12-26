@@ -19,6 +19,10 @@
 !(start () ())
 !(tick-then-read (collapse (transform &rules (, (let $a (tick)) (let $b (get-state clock))) (done $a $b))))
 
+; Another path may set it again: what this one has read was its own.
+!(start () ())
+!(own-time-set-again (collapse (transform &rules (let $a (superpose ((let $_ (tick) (get-state clock)) (let $_ (tick) (empty))))) (done $a))) (get-state clock))
+
 ; The first of two ticks replaces the time that was read before them. For the
 ; second it is over.
 !(start () ())
@@ -40,11 +44,16 @@
 !(start ((job a) (job b)) ())
 !(same-number (collapse (transform &rules (, (let $n (tick)) (take (job $j))) (done $j $n))) (collapse (get-atoms &rules)))
 
-; An atom that the path has put into the box itself is no condition, once a
-; premise has read the box. Here another path removes it.
+; An atom that the match has put into the box itself is there for all.  Where the
+; match has asked about it, it counts when another path removes it.
 !(start () (other))
-!(own-atom (collapse (transform &rules (, (let $before (length (collapse (get-atoms &box))))
+!(own-atom-asked (collapse (transform &rules (, (let $before (length (collapse (get-atoms &box))))
                                           (let $b (superpose ((let $_ (add-atom &box (item 1)) (match &box (item $x) $x))
+                                                              (let $_ (remove-atom &box (item 1)) (empty))))))
+                                       (done $before $b))))
+!(start () (other))
+!(own-atom-not-asked (collapse (transform &rules (, (let $before (length (collapse (match &box other here))))
+                                          (let $b (superpose ((let $_ (add-atom &box (item 1)) 1)
                                                               (let $_ (remove-atom &box (item 1)) (empty))))))
                                        (done $before $b))))
 
@@ -58,18 +67,24 @@
 !(start () ())
 !(writes-in-an-argument (collapse (transform &rules (let $v (superpose ((last-of (let $_ (add-atom &box (item 1)) 1) (get-state clock)) (let $_ (tick) (empty))))) (done $v))) (collapse (get-atoms &box)))
 
-; Evaluation reads the equations and declarations of its space. A fact that
-; another path notes there changes neither. A premise that has done something
-; ran by the program of its time.
+; Evaluation reads the rewrites and declarations of its space. A fact that
+; another way notes there changes neither. A let that has done something ran by
+; the program of its time. One that has only looked is evaluated again, and there
+; what it gave then does not come any more.
 (= (note $x) (let $_ (add-atom &self (noted $x)) $x))
 !(start () ())
 !(facts (collapse (transform &rules (let $v (note (superpose (1 2 3)))) (done $v))))
 (= (known) 1)
-!(equation-removed (collapse (transform &rules (let $v (superpose ((known) (let $_ (remove-atom &self (= (known) 1)) (empty))))) (done $v))))
+!(rewrite-removed (collapse (transform &rules (let $v (let $_ (tick) (superpose ((known) (let $_1 (remove-atom &self (= (known) 1)) (empty)))))) (done $v))))
+(= (known) 1)
+!(rewrite-removed-only-looked (collapse (transform &rules (let $v (superpose ((known) (let $_ (remove-atom &self (= (known) 1)) (empty))))) (done $v))))
+(= (known) 1)
+!(rewrite-added-only-looked (collapse (transform &rules (let $v (superpose ((known) (let $_ (add-atom &self (= (known) 2)) (empty))))) (done $v))))
 
-; The same for a program that is not the rule's own.
+; The same for a program that is not the transform's own.
 !(bind! &program (new-space))
 !(add-atom &program (= (f) 1))
-!(facts-there (collapse (transform &rules (let $v (superpose ((evalc (f) &program) (let $_ (add-atom &program (fact)) (empty))))) (done $v))))
-!(equation-there (collapse (transform &rules (let $v (superpose ((evalc (f) &program) (let $_ (add-atom &program (= (f) 2)) (empty))))) (done $v))))
-!(own-equation-there (collapse (transform &rules (let $v (let $_ (add-atom &program (= (g) 3)) (evalc (g) &program))) (done $v))))
+!(facts-there (collapse (transform &rules (let $v (let $_ (tick) (superpose ((evalc (f) &program) (let $_1 (add-atom &program (fact)) (empty)))))) (done $v))))
+!(rewrite-there (collapse (transform &rules (let $v (let $_ (tick) (superpose ((evalc (f) &program) (let $_1 (add-atom &program (= (f) 2)) (empty)))))) (done $v))))
+!(rewrite-there-only-looked (collapse (transform &rules (let $v (superpose ((evalc (f) &program) (let $_ (remove-atom &program (= (f) 1)) (empty))))) (done $v))))
+!(own-rewrite-there (collapse (transform &rules (let $v (let $_ (add-atom &program (= (g) 3)) (evalc (g) &program))) (done $v))))

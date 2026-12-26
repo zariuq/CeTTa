@@ -1,0 +1,14 @@
+("{for(x <- @0) x!(0) | for(y <- @0) 0 | @0!(0)}" ("0" "for(x <- @0) x!(0)"))
+("{for(x <- @0) x!(0) | for(y <- @0) 0 | @0!(0)} with none" ("{ for(y <- @0) 0 | for(x <- @0) x!(0) | @0!(0) } with none"))
+("{for(x <- @0) x!(0) | for(y <- @0) 0 | @0!(0)} with coin.none" ("{ for(y <- @0) 0 | @0!(0) } with none" "for(x <- @0) x!(0) with none"))
+("{for(x <- @0) x!(0) | for(y <- @0) 0 | @0!(0)} with coin.coin.none" ("0 with none" "for(x <- @0) x!(0) with coin. none"))
+("{for(x <- @0) x!(0) | for(y <- @0) 0 | @0!(0)} with coin.coin.coin.none" ("0 with coin. none" "for(x <- @0) x!(0) with coin. coin. none"))
+("read diary then write letter holding key letter, nothing within succ succ succ zero" ("done holding key letter, nothing within pred pred succ succ succ zero"))
+("read diary then write letter holding key diary, nothing within succ succ succ zero" ("write letter holding key diary, nothing within pred succ succ succ zero"))
+("read diary then write letter holding key letter, nothing within succ zero" ("write letter holding key letter, nothing within pred succ zero"))
+("read diary then write letter holding key letter, nothing within zero" ("read diary then write letter holding key letter, nothing within zero"))
+true
+true
+true
+true
+true

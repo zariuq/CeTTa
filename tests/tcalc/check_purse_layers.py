@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""Ask languages with a layer over them for the steps of their terms.
+
+The theories and questions of purse_layers.metta have the answers of purse_layers.expected. After them come random
+languages with one or two layers. The steps of each term are computed here in the language below, with all that fires for
+each of them: the rewrite, and what has fired in its conditions. Each of these takes from the purse and puts back in turn.
+The engine has to find exactly these steps in the theory that the layer makes, each with the purse that is left. Some of the
+languages put terms together in a bag, where a step of some members is a step of the whole. At last the work for n messages
+and n receivers in such a bag, which pay, may grow as a power of n only."""
+
+import argparse
+from dataclasses import dataclass, field
+from itertools import combinations, permutations, product
+import json
+from pathlib import Path
+import random
+import re
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+
+# ---- the languages ----
+# A term is (CONSTRUCTOR, ARGUMENT, ..) or the name of a variable. A purse is a list of coins with the uppermost first. A
+# coin is a term, too: its constructor has the rest of the purse for a further argument, before or behind the others.
+# (BAG, MEMBERS) is a bag of two terms or more, none of which is a bag, in alphabetical order. NOTHING is the empty bag. In a
+# rewrite there can be (BAG, PATTERNS, REST) with a name for the other members, or none.
+
+BAG, NOTHING = "bag", ("nothing",)
+
+
+def members(term):
+    return term[1] if term[0] == BAG else () if term == NOTHING else (term,)
+
+
+def together(terms):
+    flat = tuple(sorted(member for term in terms for member in members(term)))
+    return NOTHING if not flat else flat[0] if len(flat) == 1 else (BAG, flat)
+
+
+@dataclass(frozen=True)
+class Rewrite:
+    """if CONDITIONS then LEFT ~> RIGHT. A condition is a pair of variables, a step from one to the other, or the one
+    variable of which a judgment is asked."""
+    left: tuple
+    conditions: tuple
+    right: object
+
+
+@dataclass(frozen=True)
+class Toll:
+    """What the rewrite takes from the purse and what it puts back, and the judgments that it asks of the rest: the
+    number of a judgment, with a name or none"""
+    takes: tuple
+    leaves: tuple
+    asks: tuple
+
+
+@dataclass
+class Layer:
+    coins: dict         # of each constructor of a coin, the sorts of its arguments
+    behind: set         # those with the rest behind the other arguments
+    tolls: dict         # of some rewrites, by their numbers
+
+
+@dataclass
+class Language:
+    constructors: dict = field(default_factory=dict)    # of each constructor of a term, the sorts of its arguments
+    good: frozenset = frozenset()                       # the constructors of terms that are good
+    rewrites: list = field(default_factory=list)
+    layers: list = field(default_factory=list)
+    bag: bool = False   # whether terms are put together in a bag, where a member can step
+
+
+NAMES = ("n0", "n1")
+
+
+class Drawing:
+    """A random language."""
+
+    def __init__(self, rng):
+        self.rng, language = rng, Language()
+        for i in range(rng.randint(2, 3)):
+            language.constructors[f"c{i}"] = ()
+        for i in range(rng.randint(2, 4)):
+            language.constructors[f"f{i}"] = tuple(rng.choices("TTN", k=rng.randint(1, 2)))
+        language.good = frozenset(rng.sample(sorted(language.constructors), 2))
+        self.language = language
+        for _ in range(rng.randint(1, 2)):
+            language.rewrites.append(self.rewrite(False))
+        for _ in range(rng.randint(2, 5)):
+            language.rewrites.append(self.rewrite(True))
+        if rng.random() < 0.5:
+            language.bag = True
+            for _ in range(rng.randint(1, 3)):
+                language.rewrites.insert(rng.randint(0, len(language.rewrites)), self.among())
+        for depth in range(rng.choice((1, 1, 2))):
+            language.layers.append(self.layer("AB"[depth], depth))
+
+    def rewrite(self, within):
+        """The conditions step from variables of the left side, so that they are about smaller terms. WITHIN tells whether
+        there can be some."""
+        rng = self.rng
+        label = rng.choice([c for c, sorts in self.language.constructors.items() if bool(sorts) == within])
+        variables, left = {"T": [], "N": []}, [label]
+        for sort in self.language.constructors[label]:
+            left.append(self.pattern(sort, variables, 1))
+        conditions, results = [], []
+        for x in variables["T"]:
+            if rng.random() < 0.65:
+                results.append(f"y{len(results)}")
+                conditions.append((x, results[-1]))
+        if variables["T"] and rng.random() < 0.25:
+            conditions.insert(rng.randint(0, len(conditions)), rng.choice(variables["T"] + results))
+            conditions = self.known_first(conditions, variables["T"])
+        right = self.term({"T": variables["T"] + results * 3, "N": variables["N"]}, 2)
+        return Rewrite(tuple(left), tuple(conditions), right)
+
+    def among(self):
+        """A rewrite of some members of a bag. Most of them leave the others as they are."""
+        rng, variables = self.rng, {"T": [], "N": []}
+        labels = sorted(self.language.constructors)
+        fields = []
+        for _ in range(rng.choice((1, 2, 2, 3))):
+            label = rng.choice(labels)
+            fields.append((label, *(self.pattern(sort, variables, 0) for sort in self.language.constructors[label])))
+        conditions = ()
+        if variables["T"] and rng.random() < 0.3:
+            conditions = ((rng.choice(variables["T"]), "y0"),)
+        known = {"T": variables["T"] + ["y0"] * 2 * len(conditions), "N": variables["N"]}
+        made, others = tuple(self.term(known, 1) for _ in range(rng.choice((0, 1, 1, 2)))), rng.choice((None, "rest", "rest"))
+        if others and rng.random() < 0.15:      # the others are gone, or they are all in one term
+            label = next((c for c, sorts in self.language.constructors.items() if sorts == ("T",)), None)
+            right = (label, (BAG, made, others)) if label and rng.random() < 0.5 else (BAG, made, None)
+        else:
+            right = (BAG, made, others)
+        return Rewrite((BAG, tuple(fields), others), conditions, right)
+
+    @staticmethod
+    def known_first(conditions, known):
+        """A judgment is asked of a variable behind the step that gives its value."""
+        steps, known = [c for c in conditions if isinstance(c, tuple)], set(known)
+        for condition in conditions:
+            if isinstance(condition, str) and condition not in known:
+                at = next(i for i, step in enumerate(steps) if step[1] == condition)
+                return steps[:at + 1] + [condition] + steps[at + 1:]
+        return conditions
+
+    def pattern(self, sort, variables, depth):
+        rng = self.rng
+        if sort == "N":
+            if rng.random() < 0.3:
+                return rng.choice(NAMES)
+        elif depth and rng.random() < 0.25:
+            label = rng.choice(sorted(self.language.constructors))
+            return (label, *(self.pattern(s, variables, 0) for s in self.language.constructors[label]))
+        name = f"{'x' if sort == 'T' else 'm'}{len(variables[sort])}"
+        variables[sort].append(name)
+        return name
+
+    def term(self, variables, depth):
+        rng = self.rng
+        if variables["T"] and rng.random() < 0.6:
+            return rng.choice(variables["T"])
+        labels = [c for c, sorts in self.language.constructors.items() if depth or not sorts]
+        label = rng.choice(labels)
+        return (label, *(self.term(variables, depth - 1) if sort == "T" else rng.choice(variables["N"] or NAMES)
+                         for sort in self.language.constructors[label]))
+
+    def layer(self, letter, depth):
+        """The coins of the second layer can hold the rest of the first purse, R0."""
+        rng = self.rng
+        coins = {f"{letter.lower()}{i}": () for i in range(2)}
+        coins[f"{letter.lower()}n"] = ("N",)
+        coins[f"{letter.lower()}t"] = ("T",) if rng.random() < 0.5 else ("N", "T")
+        if depth:
+            coins[f"{letter.lower()}r"] = ("P",)
+        tolls = {}
+        for i, rewrite in enumerate(self.language.rewrites):
+            if rng.random() < 0.7:
+                left = {"N": names_in(rewrite.left, "m"), "T": names_in(rewrite.left, "x"), "P": ["R0"]}
+                every = {**left, "T": left["T"] + [c[1] for c in rewrite.conditions if isinstance(c, tuple)]}
+                asks = []
+                if rng.random() < 0.3:
+                    asks.append((0, None))
+                if rng.random() < 0.3:
+                    asks.append((1, rng.choice(left["N"] or NAMES)))
+                tolls[i] = Toll(self.coins(coins, left), self.coins(coins, every), tuple(asks))
+        return Layer(coins, {c for c in coins if rng.random() < 0.7}, tolls)
+
+    def coins(self, coins, variables):
+        rng, drawn = self.rng, []
+        for _ in range(rng.choice((0, 0, 1, 1, 1, 2))):
+            coin = rng.choice(sorted(coins))
+            if all(sort == "N" or variables[sort] for sort in coins[coin]):
+                drawn.append((coin, *(rng.choice(variables[sort] or NAMES) for sort in coins[coin])))
+        return tuple(drawn)
+
+
+def names_in(term, letter):
+    if isinstance(term, str):
+        return [term] if term.startswith(letter) else []
+    if term[0] == BAG:
+        return [name for part in term[1] for name in names_in(part, letter)]
+    return [name for part in term[1:] for name in names_in(part, letter)]
+
+
+# ---- as a module ----
+
+def written(term):
+    if isinstance(term, str):
+        return f"({term.upper()})" if term in NAMES else term
+    if term[0] == BAG:
+        return f"{{{', '.join([*map(written, term[1]), *(f'...{rest}' for rest in term[2:] if rest)])}}}"
+    return f"({' '.join([term[0].upper(), *map(written, term[1:])])})"
+
+
+def stacked(coins, behind, rest):
+    """The coins on what is below them"""
+    for coin in reversed(coins):
+        parts = [*coin[1:], rest] if coin[0] in behind else [rest, *coin[1:]]
+        rest = (coin[0], *parts)
+    return rest
+
+
+def condition_text(condition):
+    return f"{condition[0]} ~> {condition[1]}" if isinstance(condition, tuple) else f"good({condition})"
+
+
+def layer_text(language, depth):
+    layer, letter = language.layers[depth], "AB"[depth]
+    purse, held, below = f"P{depth}", f"R{depth}", "T" if depth == 0 else f"S{depth - 1}"
+    kinds = {"T": "T", "N": "N", "P": "P0"}
+    text = f"    Types {{ {purse}; }}\n    Terms {{\n      E{depth} . |- \"e{depth}\" : {purse};\n"
+    for coin, sorts in layer.coins.items():
+        fields = [f"a{i}:{kinds[sort]}" for i, sort in enumerate(sorts)]
+        fields = fields + [f"r:{purse}"] if coin in layer.behind else [f"r:{purse}"] + fields
+        words = " ".join(f.split(":")[0] for f in fields)
+        text += f'      {coin.upper()} . {", ".join(fields)} |- "{coin}" {words} : {purse};\n'
+    text += f"    }}\n    Judgments {{ rich{depth}({purse}); has{depth}(N, {purse}); }}\n    Inferences {{\n"
+    first, named = f"{letter.lower()}0", f"{letter.lower()}n"
+    text += f"      Rich{depth} . r:{purse} |- rich{depth}({written(stacked([(first,)], layer.behind, 'r'))});\n"
+    text += f"      Has{depth} . m:N, r:{purse} |- has{depth}(m, {written(stacked([(named, 'm')], layer.behind, 'r'))});\n"
+    for coin, sorts in layer.coins.items():
+        parts = [f"a{i}" for i in range(len(sorts))]
+        fields = ", ".join(["m:N", f"r:{purse}", *(f"a{i}:{kinds[sort]}" for i, sort in enumerate(sorts))])
+        text += (f"      Below{coin.upper()} . {fields} | has{depth}(m, r) "
+                 f"|- has{depth}(m, {written(stacked([(coin, *parts)], layer.behind, 'r'))});\n")
+    text += f"    }}\n    Layer Beside{depth} . t:{below}, {held}:{purse} |- t \"beside{depth}\" {held} : S{depth} {{\n"
+    for i, toll in layer.tolls.items():
+        asks = [f"rich{depth}({held})" if judgment == 0 else f"has{depth}({written(name)}, {held})" for judgment, name in toll.asks]
+        text += (f"      W{i} . {'| ' + ', '.join(asks) + ' ' if asks else ''}|- "
+                 f"{written(stacked(toll.takes, layer.behind, held))} ~> {written(stacked(toll.leaves, layer.behind, held))};\n")
+    return text + "    }\n"
+
+
+def module_text(language):
+    text = "Module Random {\n  Theory Drawn() {\n    Types { T; N; }\n    Terms {\n      N0 . |- \"n0\" : N;  N1 . |- \"n1\" : N;\n"
+    if language.bag:
+        text += f'      {NOTHING[0].upper()} . |- "0" : T;\n      {BAG.upper()} . ts:HashBag(T) |- "{{" ts sep("|") "}}" : T ![flatten, unit "{NOTHING[0].upper()}"];\n'
+    for label, sorts in language.constructors.items():
+        fields = [f"a{i}:{sort}" for i, sort in enumerate(sorts)]
+        text += f'      {label.upper()} . {", ".join(fields)} |- "{label}" {" ".join(f"a{i}" for i in range(len(sorts)))} : T;\n'
+    text += "    }\n    Judgments { good(T); }\n    Inferences {\n"
+    for label in sorted(language.good):
+        sorts = language.constructors[label]
+        fields = ", ".join(f"a{i}:{sort}" for i, sort in enumerate(sorts))
+        text += f"      Good{label.upper()} . {fields} |- good({written((label, *(f'a{i}' for i in range(len(sorts)))))});\n"
+    text += "    }\n    Rewrites {\n"
+    for i, rewrite in enumerate(language.rewrites):
+        conditions = ", ".join(map(condition_text, rewrite.conditions))
+        left, right = written(rewrite.left), written(rewrite.right)
+        # Every other rewrite leaves out the declarations of its variables.
+        if i % 2:
+            text += f"      W{i} : {f'if {conditions} then ' if conditions else ''}{left} ~> {right};\n"
+        else:
+            known = names_in(rewrite.left, "x") + [c[1] for c in rewrite.conditions if isinstance(c, tuple)]
+            fields = [f"{x}:T" for x in known] + [f"{m}:N" for m in names_in(rewrite.left, "m")]
+            text += f"      W{i} . {', '.join(fields)} {f'| {conditions} ' if conditions else ''}|- {left} ~> {right};\n"
+    if language.bag:
+        text += "      Within : if s ~> t then {s, ...rest} ~> {t, ...rest};\n"
+    text += "    }\n" + "".join(layer_text(language, depth) for depth in range(len(language.layers)))
+    top = f"S{len(language.layers) - 1}"
+    return text + f"    Judgments {{ step({top}) ~> ({top}); }}\n  }}\n}}\n"
+
+
+# ---- the steps of a language, and what they pay ----
+
+def matches(pattern, term, found):
+    """All values of the variables with which the pattern is this term. A pattern in a bag takes one member."""
+    if isinstance(pattern, str) or pattern[0] != BAG:
+        if isinstance(pattern, str) or isinstance(term, str) or pattern[0] != term[0]:
+            values = matched(pattern, term, found)
+            yield from [] if values is None else [values]
+            return
+        rests = [found]
+        for part, other in zip(pattern[1:], term[1:]):
+            rests = [values for rest in rests for values in matches(part, other, rest)]
+        yield from rests
+        return
+    _, fields, others = pattern
+    for chosen in permutations(range(len(members(term))), len(fields)):
+        left = tuple(member for i, member in enumerate(members(term)) if i not in chosen)
+        if others is None and left:
+            continue
+        rests = [{**found, others: left} if others else found]
+        for part, i in zip(fields, chosen):
+            rests = [values for rest in rests for values in matches(part, members(term)[i], rest)]
+        yield from rests
+
+
+def matched(pattern, term, found):
+    """The values of the variables, or None"""
+    if isinstance(pattern, str) and pattern not in NAMES:
+        return {**found, pattern: term} if found.get(pattern, term) == term else None
+    if isinstance(pattern, str) or isinstance(term, str) or pattern[0] != term[0]:
+        return found if pattern == term else None
+    for part, other in zip(pattern[1:], term[1:]):
+        found = matched(part, other, found)
+        if found is None:
+            return None
+    return found
+
+
+def filled(pattern, found):
+    if isinstance(pattern, str):
+        return found.get(pattern, pattern)
+    if pattern[0] == BAG:
+        return together([*(filled(part, found) for part in pattern[1]), *(member for name in pattern[2:] if name for member in found[name])])
+    return (pattern[0], *(filled(part, found) for part in pattern[1:]))
+
+
+def parts(language, term):
+    """The term, and if there is a bag, each part of it that is none, with the other members"""
+    yield term, ()
+    if language.bag:
+        here = members(term)
+        for size in range(1, len(here)):
+            for chosen in combinations(range(len(here)), size):
+                yield together([here[i] for i in chosen]), tuple(member for i, member in enumerate(here) if i not in chosen)
+
+
+def firings(language, term):
+    """Each step of a term as (RESULT, NUMBER OF THE REWRITE, VALUES, FIRINGS IN ITS CONDITIONS)"""
+    for part, others in parts(language, term):
+        for i, rewrite in enumerate(language.rewrites):
+            for found in matches(rewrite.left, part, {}):
+                for values, within in answered(language, rewrite.conditions, found):
+                    result = filled(rewrite.right, values)
+                    yield together([result, *others]) if others else result, i, values, within
+
+
+def answered(language, conditions, found):
+    if not conditions:
+        yield found, ()
+        return
+    first, later = conditions[0], conditions[1:]
+    if isinstance(first, str):
+        if found[first][0] in language.good:
+            yield from answered(language, later, found)
+        return
+    for firing in list(firings(language, found[first[0]])):
+        for values, within in answered(language, later, {**found, first[1]: firing[0]}):
+            yield values, (firing, *within)
+
+
+def pays(language, firing, purses, backwards=False):
+    """The purses that are left, or None. A purse is taken from in the order in which the conditions stand."""
+    _, i, found, within = firing
+    after = []
+    for depth, layer in enumerate(language.layers):
+        toll, purse = layer.tolls.get(i, Toll((), (), ())), purses[depth]
+        for coin in toll.takes:
+            found_too = matched(coin, purse[0], found) if purse else None
+            if found_too != found:
+                return None
+            purse = purse[1:]
+        found = {**found, f"R{depth}": purse}
+        for judgment, name in toll.asks:
+            holds = any(c == (f"{'ab'[depth]}n", filled(name, found)) for c in purse) if judgment else bool(
+                purse) and purse[0][0] == f"{'ab'[depth]}0"
+            if not holds:
+                return None
+        after.append(purse)
+    for part in reversed(within) if backwards else within:
+        after = pays(language, part, after, backwards)
+        if after is None:
+            return None
+    left = []
+    for depth, layer in enumerate(language.layers):
+        # The second layer speaks of the rest that was there when the rewrite began.
+        toll = layer.tolls.get(i, Toll((), (), ()))
+        left.append(tuple(filled(coin, found) for coin in toll.leaves) + tuple(after[depth]))
+    return left
+
+
+def wanted(language, firing, drawn):
+    """Purses that are likely to be enough: what the firing takes on top of what was drawn"""
+    purses = [list(purse) for purse in drawn]
+    for _ in range(12):
+        paid = pays(language, firing, [tuple(p) for p in purses])
+        if paid is not None:
+            break
+        missing = first_missing(language, firing, [tuple(p) for p in purses])
+        if missing is None:
+            break
+        depth, coin, at = missing
+        purses[depth].insert(at, coin)
+    return [tuple(p) for p in purses]
+
+
+def first_missing(language, firing, purses):
+    """The first coin that is not there, with its layer and its place in the purse at the beginning, or None"""
+    placed = [list(range(len(p))) for p in purses]
+    now = [list(zip(p, places)) for p, places in zip(purses, placed)]
+
+    def walk(part):
+        _, i, found, within = part
+        for depth, layer in enumerate(language.layers):
+            toll = layer.tolls.get(i, Toll((), (), ()))
+            for coin in toll.takes:
+                if any(name.startswith("R") for name in coin[1:]):
+                    coin = (coin[0], tuple(c for c, _ in now[0]))
+                else:
+                    coin = filled(coin, found)
+                if not now[depth] or now[depth][0][0] != coin:
+                    at = next((place for _, place in now[depth] if place is not None), len(purses[depth]))
+                    return depth, coin, at
+                now[depth].pop(0)
+        for inner in within:
+            missing = walk(inner)
+            if missing:
+                return missing
+        for depth, layer in enumerate(language.layers):
+            toll = layer.tolls.get(i, Toll((), (), ()))
+            put = [(filled(coin, found), None) for coin in toll.leaves]
+            now[depth][:0] = put
+        return None
+
+    return walk(firing)
+
+
+# ---- the questions ----
+
+def every_term(language, depth):
+    if depth == 0:
+        return [(c,) for c, sorts in language.constructors.items() if not sorts]
+    below = every_term(language, depth - 1)
+    terms = [(c,) for c, sorts in language.constructors.items() if not sorts]
+    for label, sorts in language.constructors.items():
+        if sorts:
+            terms += [(label, *parts) for parts in product(*(below if sort == "T" else NAMES for sort in sorts))]
+    return terms
+
+
+def drawn_purse(language, depth, terms, rng):
+    layer, purse = language.layers[depth], []
+    for _ in range(rng.randint(0, 3)):
+        coin = rng.choice([c for c, sorts in layer.coins.items() if "P" not in sorts])
+        purse.append((coin, *(rng.choice(terms) if sort == "T" else rng.choice(NAMES) for sort in layer.coins[coin])))
+    return tuple(purse)
+
+
+def object_text(language, term):
+    """A term as the program writes it"""
+    if isinstance(term, str):
+        return f'("{term.upper()}")'
+    if term[0] == BAG:
+        return f'("{BAG.upper()}" {" ".join(object_text(language, member) for member in term[1])})'
+    return "(" + " ".join([f'"{term[0].upper()}"', *(object_text(language, part) for part in term[1:])]) + ")"
+
+
+def purse_text(language, depth, purse):
+    text = f'("E{depth}")'
+    for coin in reversed(purse):
+        parts = [purse_text(language, 0, part) if isinstance(part, tuple) and (not part or isinstance(part[0], tuple))
+                 else object_text(language, part) for part in coin[1:]]
+        parts = [*parts, text] if coin[0] in language.layers[depth].behind else [text, *parts]
+        text = "(" + " ".join([f'"{coin[0].upper()}"', *parts]) + ")"
+    return text
+
+
+def beside(language, term, purses):
+    text = object_text(language, term)
+    for depth, purse in enumerate(purses):
+        text = f'("Beside{depth}" {text} {purse_text(language, depth, purse)})'
+    return text
+
+
+def bags(language, rng, count):
+    """Some bags with what a rewrite can take and other members"""
+    small, found = every_term(language, 1), []
+    for _ in range(count):
+        drawn = [rng.choice(small) for _ in range(rng.choice((0, 1, 1, 2)))]
+        for rewrite in rng.choices(language.rewrites, k=rng.choice((1, 1, 2))):
+            values = {**{x: rng.choice(small) for x in names_in(rewrite.left, "x")}, **{m: rng.choice(NAMES) for m in names_in(rewrite.left, "m")}}
+            drawn.append(filled(rewrite.left, {**values, "rest": ()}))
+        found.append(together(drawn))
+    return [term for term in found if len(members(term)) < 6]
+
+
+def questions(language, rng, count, backwards):
+    """Each question with the steps that are its answers"""
+    terms, asked = bags(language, rng, 60) if language.bag else every_term(language, 2), []
+    moving = [t for t in terms if any(True for _ in firings(language, t))]
+    for k in range(count):
+        term = rng.choice(moving if moving and k % 4 else terms)
+        purses = [drawn_purse(language, depth, every_term(language, 1), rng) for depth in range(len(language.layers))]
+        steps = list(firings(language, term))
+        if steps and rng.random() < 0.8:
+            purses = wanted(language, rng.choice(steps), purses)
+        ends = set()
+        for firing in steps:
+            left = pays(language, firing, purses, backwards)
+            if left is not None:
+                ends.add(beside(language, firing[0], left))
+        asked.append((beside(language, term, purses), ends))
+    return asked
+
+
+# ---- the engine ----
+
+def run(command, **options):
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, **options)
+
+
+def compiled(binary, languages, work):
+    """The programs of the languages, each in a file beside its module"""
+    lines = [f'!(import! &self {json.dumps(str(ROOT / "lib/tcalc_gslt_transform.metta"))})', "!(import! &self (library fs))"]
+    for i, language in enumerate(languages):
+        module, program = work / f"random-{i}.module", work / f"random-{i}.tcalc"
+        module.write_text(module_text(language))
+        lines.append(f'''!(case (gslt:compile-transform {json.dumps(str(module))} "Drawn" LNil)
+  (((Compiled $rules $frames $text) (let $_ (fs:write {json.dumps(str(program))} $text) (println! (made {i}))))
+   ($other (println! ({i} $other)))))''')
+    driver = work / "random.metta"
+    driver.write_text("\n".join(lines) + "\n")
+    result = run([binary, "--no-results", driver])
+    said = [line for line in result.stdout.splitlines() if line not in ("", "true", "()")]
+    assert result.returncode == 0 and said == [f"(made {i})" for i in range(len(languages))], (
+        str(work), [line[:300] for line in said if not line.startswith("(made ")][:3], result.stderr[-400:])
+
+
+def in_order(text):
+    """A text with the members of its bags in alphabetical order"""
+    stack = [[]]
+    for token in re.findall(r'[()]|"[^"]*"', text):
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            head, *inner = stack.pop()
+            stack[-1].append(f"({' '.join([head, *(sorted(inner) if head == json.dumps(BAG.upper()) else inner)])})")
+        else:
+            stack[-1].append(token)
+    return " ".join(stack[0])
+
+
+def asked_steps(binary, program, texts):
+    """The verdict on each term, and the ends of its steps"""
+    asked = "\n".join(f"(query step {text})" for text in texts)
+    result = run([binary, "--lang", "tcalc", "/dev/stdin"], input=f"{program}(budget 4000000)\n{asked}\n")
+    assert result.returncode == 0, (result.returncode, result.stderr[-400:])
+    replies, ends = [], set()
+    for line in result.stdout.splitlines():
+        answer = re.match(r"\(answer step \(arguments (.*)\) \(evidence \d+\)\)$", line)
+        told = re.match(r"\(queried step (\w+)\)$", line)
+        if answer:
+            ends.add(in_order(answer[1]))
+        elif told:
+            replies.append((told[1], ends))
+            ends = set()
+    return replies
+
+
+def check_random(binary, work, count, seed, backwards):
+    rng = random.Random(seed)
+    languages = [Drawing(rng).language for _ in range(count)]
+    compiled(binary, languages, work)
+    steps = still = second = among = 0
+    for i, language in enumerate(languages):
+        asked = questions(language, rng, 16, backwards)
+        replies = asked_steps(binary, (work / f"random-{i}.tcalc").read_text(), [text for text, _ in asked])
+        assert len(replies) == len(asked), (i, len(replies), len(asked))
+        for (text, ends), (said, found) in zip(asked, replies):
+            ends = set(map(in_order, ends))
+            assert (said, found) == ("answered" if ends else "refused", ends), (
+                f"{work}/random-{i}.module", text, "expected", sorted(ends), "but", said, sorted(found))
+            steps += len(ends)
+            still += not ends
+            second += len(language.layers) > 1
+            among += bool(language.bag)
+    print(f"{count} random languages: {steps} paid steps, and {still} terms that wait; {second} questions with two layers, "
+          f"{among} about terms in a bag.")
+
+
+def check_growth(binary, work):
+    """n messages and n receivers, each on a channel of its own, and a coin for each of them"""
+    module = work / "growth.module"
+    module.write_text("""Module Growth {
+  Theory Messages() {
+    Types { P; N; Coins; }
+    Terms {
+      Zero . |- "0" : P;  Bag . ps:HashBag(P) |- "{" ps sep("|") "}" : P ![flatten, unit "Zero"];
+      Send . n:N |- "send" n : P;  Get . n:N |- "get" n : P;  Done . |- "done" : P;
+      One . |- "one" : N;  Twice . n:N |- "twice" n : N;  More . n:N |- "more" n : N;
+      None . |- "none" : Coins;  Coin . r:Coins |- "coin" r : Coins;
+    }
+    Rewrites { Meet . |- {(Send n), (Get n)} ~> (Done);  Among : if s ~> t then {s, ...others} ~> {t, ...others}; }
+    Layer Paid . p:P, R:Coins |- p "with" R : Account { Meet . |- (Coin R) ~> R; }
+  }
+}
+""")
+    program = work / "growth.tcalc"
+    driver = work / "growth.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(ROOT / "lib/tcalc_gslt_transform.metta"))})
+!(import! &self (library fs))
+!(let (Compiled $rules $frames $text) (gslt:compile-transform {json.dumps(str(module))} "Messages" LNil) (fs:write {json.dumps(str(program))} $text))
+''')
+    run([binary, "--no-results", driver])
+    spent = []
+    for n in (6, 12):
+        names = ["".join(f'("{"More" if (i >> bit) & 1 else "Twice"}" ' for bit in range(4)) + '("One")' + ")" * 4 for i in range(n)]
+        bag = " ".join(f'("Send" {name}) ("Get" {name})' for name in names)
+        coins = "".join('("Coin" ' for _ in range(n)) + '("None")' + ")" * n
+        asked = work / f"growth-{n}.tcalc"
+        asked.write_text(f'{program.read_text()}("Paid" ("Bag" {bag}) {coins})\n')
+        told = run([binary, "--quiet", "--lang", "tcalc", "--profile", "observe=run;budget=30000000", asked]).stdout
+        states, cost, finished = re.search(r"\(states (\d+)\) \(work (\d+)\) \(finished (\w+)\)", told).groups()
+        assert finished == "true" and int(states) == n + 1, (str(asked), told[-300:])
+        spent.append(int(cost))
+    assert spent[1] <= 16 * spent[0], f"twice as many messages cost {spent[1]} units instead of {spent[0]}"
+    print(f"{6} messages that pay cost {spent[0]} units, {12} of them {spent[1]}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--count", type=int, default=40, help="random languages")
+    parser.add_argument("--seed", type=int, default=20261226)
+    parser.add_argument("--backwards", action="store_true",
+                        help="expect the last condition to be paid first, so that the check has to fail")
+    options = parser.parse_args()
+    binary, work = options.cetta.resolve(), options.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    told = run([binary, "--no-results", HERE / "purse_layers.metta"])
+    (work / "purse_layers.out").write_text(told.stdout)
+    expected = (HERE / "purse_layers.expected").read_text()
+    assert told.returncode == 0 and told.stdout == expected, (
+        [pair for pair in zip(told.stdout.splitlines(), expected.splitlines()) if pair[0] != pair[1]][:3],
+        len(told.stdout), len(expected), told.stderr[-400:])
+    print(f"purse_layers.metta: {len(expected.splitlines())} lines as expected.")
+    check_random(binary, work, options.count, options.seed, options.backwards)
+    check_growth(binary, work)
+
+
+if __name__ == "__main__":
+    main()

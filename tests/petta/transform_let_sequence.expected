@@ -4,6 +4,8 @@ ready
 ready
 (tick-then-read ((done 1 1)))
 ready
+(own-time-set-again ((done 1)) 2)
+ready
 (two-ticks ((done 0 1)))
 ready
 (asked-again ((done true 1) (done true 2)))
@@ -14,15 +16,20 @@ ready
 ready
 (same-number ((done a 1) (done b 1)) ())
 ready
-(own-atom ((done 1 1)))
+(own-atom-asked ())
+ready
+(own-atom-not-asked ((done 1 1)))
 ready
 (through-a-function ((done 1) (done 2) (done 3)) ())
 ready
 (writes-in-an-argument () ((item 1)))
 ready
 (facts ((done 1) (done 2) (done 3)))
-(equation-removed ((done 1)))
+(rewrite-removed ((done 1)))
+(rewrite-removed-only-looked ())
+(rewrite-added-only-looked ((done 1)))
 true
 (facts-there ((done 1)))
-(equation-there ((done 1)))
-(own-equation-there ((done 3)))
+(rewrite-there ((done 1)))
+(rewrite-there-only-looked ((done 2)))
+(own-rewrite-there ((done 3)))

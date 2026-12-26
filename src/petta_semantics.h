@@ -100,6 +100,19 @@ typedef struct {
     bool smaller;
 } PeTTaNamedArity;
 
+static inline PeTTaNamedArity petta_named_arity_join(
+    PeTTaNamedArity a, PeTTaNamedArity b) {
+    return (PeTTaNamedArity){
+        .known = a.known || b.known, .exact = a.exact || b.exact,
+        .larger = a.larger || b.larger, .smaller = a.smaller || b.smaller,
+    };
+}
+
+/* Whether the application is a value that waits for more inputs. */
+static inline bool petta_named_arity_waits(PeTTaNamedArity arity) {
+    return arity.known && !arity.exact && (arity.larger || !arity.smaller);
+}
+
 /* PeTTa has two distinct library-reference constructors.  Standard members
  * are resolved only through the language library overlay; rooted members are
  * resolved only through the named registered package root. */
@@ -334,6 +347,9 @@ Atom *petta_semantics_builtin_definition_error(
  * bit n for n arguments.  A registered name may have none. */
 bool petta_semantics_registered_builtin_arities(SymbolId symbol,
                                                 uint16_t *arities);
+/* The answer of the rewrites of HEAD that carry a weight. */
+PeTTaNamedArity petta_semantics_weighted_named_arity(
+    Space *space, SymbolId head, CettaExprLen supplied);
 /* A registered name's answer about an application to `supplied` arguments:
  * known, and exact, larger or smaller by its recorded arities. */
 PeTTaNamedArity petta_semantics_registered_named_arity(

@@ -208,6 +208,16 @@ tc_admission_status tc_prepare_admission_with_views(tr_state *state, const tc_ca
                                                     TcInputViews views, tc_prepared_admission **proposal,
                                                     tc_call_report *report, TcDerivationScopes *scopes);
 
+/* A producer that asks questions keeps its cursor to the end. It can tell
+ * the question it read last by its number among its questions, and at its
+ * next turn those that got a reply since. */
+size_t tc_producer_question(const tc_producer_table *table);
+bool tc_producer_news(tc_producer_table *table, size_t *question);
+/* It can give several answers in one turn. With an answer it says that there
+ * is room for MORE. Then it is called again at once, and the turn GOES ON. */
+void tc_producer_more(tc_producer_table *table);
+bool tc_producer_goes_on(const tc_producer_table *table);
+
 /* An optional index on a borrowed source. The reader may consume up to
  * limit consecutive occurrences whose outer constructors are refuted in
  * the supplied world. Zero asks for an ordinary read. */

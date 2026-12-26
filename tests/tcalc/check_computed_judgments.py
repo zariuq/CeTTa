@@ -231,9 +231,10 @@ def main():
     assert len(claims(opened, "stepOf")) == 2, opened
     assert len(claims(shared, "stepOf")) == 2, shared
     assert answers(shared, "twoAnswers") == {f'(arguments {x} {y})' for x in (zero, one) for y in (zero, one)}, shared
-    assert [line for line in shared if ' Ordered (parents ' in line] == [
-        '(evidence 3 Ordered (parents 1 1))', '(evidence 4 Ordered (parents 1 2))',
-        '(evidence 5 Ordered (parents 2 1))', '(evidence 6 Ordered (parents 2 2))'], shared
+    # each step is proved once, and every pair of the two is cited; the numbers only tell the order in which they came
+    steps = [line.split()[1] for line in shared if line.startswith("(evidence ") and " stepOf " in line]
+    cited = [line.split("(parents ")[1].rstrip(")") for line in shared if " Ordered (parents " in line]
+    assert sorted(cited) == sorted(f"{x} {y}" for x in steps for y in steps), shared
     assert answers(heterogeneous, "payloadStep") == {f'(arguments {zero})'}, heterogeneous
     assert answers(eq, "equationClass") == {f'(arguments ("AliasFamily" {zero}))',
                                            f'(arguments ("App" ("Const" ("Family")) {zero}))'}, eq

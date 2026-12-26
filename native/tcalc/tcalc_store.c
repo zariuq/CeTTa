@@ -63,7 +63,6 @@ static bool sort_positions(const AtomOrder *o, uint32_t *pos, uint32_t n) {
     free(tmp);
     return true;
 }
-
 /* The atom with every unknown replaced by `blank`. */
 static TcTerm blank_from(TcTerms *t, TcTerm atom, TcTerm blank) {
     const TcNode *n = node_of(t, atom);
@@ -944,6 +943,8 @@ struct TcProgram {
     uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
     TcCollectionLaw *collection; size_t collections;
     TcConstructor *constructor; size_t constructors, constructor_cap;
+    TcNormCancel *norm_cancel; size_t norm_cancels;
+    TcNormCarrier *norm_carrier; size_t norm_carriers;
     TcTerm *relation; size_t relations, relation_cap;
     TcCancellation cancellation;
     TcTerm object_signature;
@@ -951,7 +952,7 @@ struct TcProgram {
     TcTermFacts facts;                               /* found out by its questions    */
     bool contextual;
     bool equations;
-    bool plan_binding_free;
+    TcRuleIndex index;                               /* its rules by their left sides */
     FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
     uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
                                                          made when first explored     */
@@ -973,9 +974,13 @@ static void program_release(TcProgram *p) {
     free(p->constructor_slot); free(p->constructor_link);
     free(p->collection);
     free(p->constructor);
+    free(p->norm_cancel);
+    free(p->norm_carrier);
     free(p->relation);
     free(p->facts.place);
     free(p->facts.page);
+    if (p->index.left && p->index.free_left) p->index.free_left(p->index.left);
+    free(p->index.open);
     free(p);
 }
 
@@ -1015,12 +1020,85 @@ bool tc_program_has_contexts(const TcProgram *p) {
     return p->ports != 0 || p->contextual || p->collections != 0 || p->cancellation.outer != 0 || p->relations != 0;
 }
 
+bool tc_program_has_normals(const TcProgram *p) {
+    return p->norm_cancels != 0 || p->norm_carriers != 0;
+}
+
+static bool program_has_norm_head(const TcProgram *p, TcTerm head) {
+    for (size_t i = 0; i < p->norm_cancels; ++i)
+        if (p->norm_cancel[i].outer == head) return true;
+    for (size_t i = 0; i < p->norm_carriers; ++i)
+        if (p->norm_carrier[i].head == head) return true;
+    return false;
+}
+
 /* The ports, laws, constructors and literals decide which terms are formed.
  * With one more of them they get another number, which no program of this
  * table of terms had before, so nothing remembered under the old number is
  * taken for the new ones. */
 static void declared(TcProgram *p) {
     p->declarations = p->terms->declarations < UINT32_MAX ? ++p->terms->declarations : 0;
+}
+
+static bool norm_word_is(const char *word, const char *text, size_t len) {
+    size_t wlen = strlen(word);
+    return wlen == len && memcmp(word, text, len) == 0;
+}
+
+static bool norm_head_valid(const TcTerms *t, TcTerm head) {
+    if (!head || head >= t->nodes) return false;
+    TcKind k = tc_kind(t, head);
+    if (k != TC_SYMBOL && k != TC_STRING) return false;
+    if (tc_builtin_collection_kind(t, head) != TC_NOT_COLLECTION) return false;
+    if (t->digits && tc_digits_name(t, head)) return false;
+    if (k == TC_SYMBOL) {
+        size_t len = 0;
+        const char *text = tc_bytes(t, head, &len);
+        if (norm_word_is("@apply", text, len) || norm_word_is("@text", text, len) ||
+            norm_word_is("lam", text, len) || norm_word_is("arguments", text, len) ||
+            norm_word_is("sequent", text, len) || norm_word_is("given", text, len))
+            return false;
+    }
+    return true;
+}
+
+TcDecision tc_program_add_norm_cancel(TcProgram *p, TcNormCancel law) {
+    if (!p || p->terms->digits) return TC_DECIDED_DECLINED;
+    if (!norm_head_valid(p->terms, law.outer) || !norm_head_valid(p->terms, law.inner) || law.outer == law.inner)
+        return TC_DECIDED_DECLINED;
+    if (program_has_norm_head(p, law.outer)) return TC_DECIDED_DECLINED;
+    if (p->norm_cancels == SIZE_MAX / sizeof(*p->norm_cancel)) return TC_DECIDED_NO_MEMORY;
+    TcNormCancel *grown = realloc(p->norm_cancel, (p->norm_cancels + 1) * sizeof(*grown));
+    if (!grown) return TC_DECIDED_NO_MEMORY;
+    p->norm_cancel = grown;
+    p->norm_cancel[p->norm_cancels++] = law;
+    p->prepared_count = 0;
+    p->plan_len = 0;
+    declared(p);
+    return TC_DECIDED_ADMITTED;
+}
+
+TcDecision tc_program_add_norm_carrier(TcProgram *p, TcNormCarrier law) {
+    if (!p || p->terms->digits) return TC_DECIDED_DECLINED;
+    if (!norm_head_valid(p->terms, law.head) ||
+        (law.kind != TC_BAG && law.kind != TC_SET && law.kind != TC_VECTOR))
+        return TC_DECIDED_DECLINED;
+    if (law.open && (!law.flatten || law.kind == TC_VECTOR))
+        return TC_DECIDED_DECLINED;
+    if (program_has_norm_head(p, law.head)) return TC_DECIDED_DECLINED;
+    if (law.open) {
+        for (size_t i = 0; i < p->norm_carriers; ++i)
+            if (p->norm_carrier[i].open) return TC_DECIDED_DECLINED;
+    }
+    if (p->norm_carriers == SIZE_MAX / sizeof(*p->norm_carrier)) return TC_DECIDED_NO_MEMORY;
+    TcNormCarrier *grown = realloc(p->norm_carrier, (p->norm_carriers + 1) * sizeof(*grown));
+    if (!grown) return TC_DECIDED_NO_MEMORY;
+    p->norm_carrier = grown;
+    p->norm_carrier[p->norm_carriers++] = law;
+    p->prepared_count = 0;
+    p->plan_len = 0;
+    declared(p);
+    return TC_DECIDED_ADMITTED;
 }
 
 static bool port_room(TcProgram *p) {
@@ -1160,6 +1238,7 @@ bool tc_program_set_cancellation(TcProgram *p, TcCancellation equation) {
     if (p->cancellation.outer)
         return p->cancellation.outer == equation.outer && p->cancellation.inner == equation.inner;
     p->cancellation = equation;
+    p->index.law = equation.outer;
     return true;
 }
 
@@ -1512,8 +1591,11 @@ static ProgramView program_view(const TcProgram *p) {
                          .constructor_slot = p->constructor_slot, .constructor_link = p->constructor_link,
                          .constructor_slots = p->constructor_slots, .collection = p->collection,
                          .collections = p->collections, .constructor = p->constructor, .constructors = p->constructors,
+                         .norm_cancel = p->norm_cancel, .norm_cancels = p->norm_cancels,
+                         .norm_carrier = p->norm_carrier, .norm_carriers = p->norm_carriers,
                          .cancellation = p->cancellation, .contextual = p->contextual, .equations = p->equations,
-                         .relation = p->relation, .relations = p->relations, .facts = &p->facts};
+                         .relation = p->relation, .relations = p->relations, .facts = &p->facts,
+                         .index = &p->index};
 }
 
 ProgramView tc_program_view(const TcProgram *p) { return program_view(p); }
@@ -1698,6 +1780,694 @@ bool tc_sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
     }
     free(tmp);
     return true;
+}
+
+/* ---- Construction-time normalization laws (a) + (b) ----------------------- */
+
+static bool tc_terms_activate_norms(TcTerms *t, const TcNormCancel *cancels, size_t ncancels,
+                                    const TcNormCarrier *carriers, size_t ncarriers) {
+    size_t total = ncancels + ncarriers;
+    if (!total) {
+        if (t->norm_count) {
+            t->norm_count = 0;
+            t->norm_open_idx = UINT32_MAX;
+            tc_terms_reset_binder(t);
+        }
+        return true;
+    }
+    if (total > UINT32_MAX) { t->failed = true; return false; }
+    if (total > TC_NORM_INLINE) {
+        size_t need = total - TC_NORM_INLINE;
+        if (need > t->norm_extra_cap) {
+            TcNormEntry *grown = realloc(t->norm_extra, need * sizeof *grown);
+            if (!grown) { t->failed = true; return false; }
+            t->norm_extra = grown;
+            t->norm_extra_cap = need;
+        }
+    }
+    tc_terms_reset_binder(t);
+    uint32_t idx = 0;
+    uint32_t open_idx = UINT32_MAX;
+    for (size_t i = 0; cancels && i < ncancels; ++i) {
+        TcNormEntry e = {
+            .head = cancels[i].outer,
+            .aux = cancels[i].inner,
+            .norm_kind = TC_NORM_CANCEL,
+        };
+        if (idx < TC_NORM_INLINE) t->norm_inline[idx] = e;
+        else if (t->norm_extra) t->norm_extra[idx - TC_NORM_INLINE] = e;
+        ++idx;
+    }
+    for (size_t i = 0; carriers && i < ncarriers; ++i) {
+        TcNormEntry e = {
+            .head = carriers[i].head,
+            .aux = carriers[i].unit,
+            .norm_kind = TC_NORM_CARRIER,
+            .coll_kind = (uint8_t)carriers[i].kind,
+            .flatten = carriers[i].flatten,
+            .open = carriers[i].open,
+        };
+        if (carriers[i].open) open_idx = idx;
+        if (idx < TC_NORM_INLINE) t->norm_inline[idx] = e;
+        else if (t->norm_extra) t->norm_extra[idx - TC_NORM_INLINE] = e;
+        ++idx;
+    }
+    t->norm_count = idx;
+    t->norm_open_idx = open_idx;
+    return true;
+}
+
+static bool tc_terms_push_norms(TcTerms *t, TcNormSnapshot *saved,
+                                const TcNormCancel *cancels, size_t ncancels,
+                                const TcNormCarrier *carriers, size_t ncarriers) {
+    uint32_t old_count = t->norm_count;
+    uint32_t old_open = t->norm_open_idx;
+    TcNormEntry old_inline[TC_NORM_INLINE];
+    uint32_t inl = old_count < TC_NORM_INLINE ? old_count : TC_NORM_INLINE;
+    for (uint32_t i = 0; i < inl; ++i) old_inline[i] = t->norm_inline[i];
+    if (old_count <= TC_NORM_INLINE) {
+        if (!tc_terms_activate_norms(t, cancels, ncancels, carriers, ncarriers)) return false;
+        saved->count = old_count;
+        saved->open_idx = old_open;
+        for (uint32_t i = 0; i < inl; ++i) saved->inline_entries[i] = old_inline[i];
+        saved->extra_len = 0;
+        return true;
+    }
+    size_t extra_n = (size_t)(old_count - TC_NORM_INLINE);
+    TcNormEntry *copy = malloc(extra_n * sizeof *copy);
+    if (!copy) { t->failed = true; return false; }
+    if (t->norm_extra) memcpy(copy, t->norm_extra, extra_n * sizeof *copy);
+    if (!tc_terms_activate_norms(t, cancels, ncancels, carriers, ncarriers)) {
+        free(copy);
+        return false;
+    }
+    saved->count = old_count;
+    saved->open_idx = old_open;
+    for (uint32_t i = 0; i < inl; ++i) saved->inline_entries[i] = old_inline[i];
+    free(saved->extra);
+    saved->extra = copy;
+    saved->extra_len = extra_n;
+    return true;
+}
+
+static void tc_terms_pop_norms(TcTerms *t, const TcNormSnapshot *saved) {
+    bool changed = t->norm_count != saved->count || t->norm_open_idx != saved->open_idx || t->norm_count != 0;
+    t->norm_count = saved->count;
+    t->norm_open_idx = saved->open_idx;
+    uint32_t inl = saved->count < TC_NORM_INLINE ? saved->count : TC_NORM_INLINE;
+    for (uint32_t i = 0; i < inl; ++i) t->norm_inline[i] = saved->inline_entries[i];
+    if (saved->extra_len && saved->extra && t->norm_extra && saved->extra_len <= t->norm_extra_cap)
+        memcpy(t->norm_extra, saved->extra, saved->extra_len * sizeof *saved->extra);
+    if (changed) tc_terms_reset_binder(t);
+}
+
+static bool find_norm_entry(const TcTerms *t, TcTerm head, TcNormEntry *out) {
+    for (uint32_t i = 0; i < t->norm_count; ++i) {
+        TcNormEntry e = tc_norm_entry_at(t, i);
+        if (e.head == head) { *out = e; return true; }
+    }
+    return false;
+}
+
+static bool sort_terms_with_spellings(const TcTerms *t, TcTerm *items, TcSpelling *sps, uint32_t n) {
+    if (n <= 1) return true;
+    if (n <= 16) {
+        for (uint32_t i = 1; i < n; ++i) {
+            TcTerm v = items[i];
+            TcSpelling sv = sps ? sps[i] : 0;
+            uint32_t j = i;
+            while (j > 0 && term_order(t, items[j - 1], v) > 0) {
+                items[j] = items[j - 1];
+                if (sps) sps[j] = sps[j - 1];
+                --j;
+            }
+            items[j] = v;
+            if (sps) sps[j] = sv;
+        }
+        return true;
+    }
+    if (!sps) return tc_sort_terms(t, items, n);
+    TcTerm *tmp_t = malloc(n * sizeof *tmp_t);
+    TcSpelling *tmp_s = malloc(n * sizeof *tmp_s);
+    if (!tmp_t || !tmp_s) { free(tmp_t); free(tmp_s); return false; }
+    for (uint32_t width = 1; width < n; width *= 2) {
+        for (uint32_t lo = 0; lo < n; lo += 2 * width) {
+            uint32_t mid = lo + width < n ? lo + width : n;
+            uint32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            uint32_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (term_order(t, items[i], items[j]) <= 0) {
+                    tmp_t[k] = items[i]; tmp_s[k] = sps[i]; ++i; ++k;
+                } else {
+                    tmp_t[k] = items[j]; tmp_s[k] = sps[j]; ++j; ++k;
+                }
+            }
+            while (i < mid) { tmp_t[k] = items[i]; tmp_s[k] = sps[i]; ++i; ++k; }
+            while (j < hi) { tmp_t[k] = items[j]; tmp_s[k] = sps[j]; ++j; ++k; }
+        }
+        memcpy(items, tmp_t, n * sizeof *items);
+        memcpy(sps, tmp_s, n * sizeof *sps);
+    }
+    free(tmp_t);
+    free(tmp_s);
+    return true;
+}
+
+static TcTerm finish_carrier(TcTerms *t, TcNormEntry e, TcTerm *buf, uint32_t m) {
+    if (m == 0) return e.aux ? e.aux : expression(t, &e.head, 1);
+    if (m == 1 && e.flatten) return buf[1];
+    if ((e.coll_kind == TC_BAG || e.coll_kind == TC_SET) && m > 1) {
+        if (!sort_terms_with_spellings(t, buf + 1, NULL, m)) {
+            t->failed = true;
+            return 0;
+        }
+    }
+    if (e.coll_kind == TC_SET && m > 1) {
+        uint32_t uniq = 1;
+        for (uint32_t i = 2; i <= m; ++i)
+            if (buf[i] != buf[uniq]) buf[++uniq] = buf[i];
+        m = uniq;
+        if (m == 1 && e.flatten) return buf[1];
+    }
+    buf[0] = e.head;
+    return expression(t, buf, m + 1);
+}
+
+static TcTerm normalize_carrier_expr(TcTerms *t, TcNormEntry e, const TcTerm *items, uint32_t count) {
+    size_t total = 0;
+    for (uint32_t i = 1; i < count; ++i) {
+        TcTerm child = items[i];
+        if (e.flatten) {
+            const TcNode *cn = node_of(t, child);
+            if (cn->kind == TC_EXPRESSION && cn->length >= 1 && tc_read_item(t, cn->start) == e.head) {
+                for (uint32_t j = 1; j < cn->length; ++j) {
+                    TcTerm sub = tc_read_item(t, cn->start + j);
+                    if (e.aux && sub == e.aux) continue;
+                    ++total;
+                }
+                continue;
+            }
+        }
+        if (e.aux && child == e.aux) continue;
+        ++total;
+    }
+    if (total > UINT32_MAX - 1) { t->failed = true; return 0; }
+    if (total == 0) return e.aux ? e.aux : expression(t, &e.head, 1);
+    if (total <= 63) {
+        TcTerm buf[64] = {0};
+        uint32_t m = 0;
+        for (uint32_t i = 1; i < count; ++i) {
+            TcTerm child = items[i];
+            if (e.flatten) {
+                const TcNode *cn = node_of(t, child);
+                if (cn->kind == TC_EXPRESSION && cn->length >= 1 && tc_read_item(t, cn->start) == e.head) {
+                    for (uint32_t j = 1; j < cn->length; ++j) {
+                        TcTerm sub = tc_read_item(t, cn->start + j);
+                        if (e.aux && sub == e.aux) continue;
+                        buf[++m] = sub;
+                    }
+                    continue;
+                }
+            }
+            if (e.aux && child == e.aux) continue;
+            buf[++m] = child;
+        }
+        return finish_carrier(t, e, buf, m);
+    }
+    TcTerm *heap = malloc((total + 1) * sizeof *heap);
+    if (!heap) { t->failed = true; return 0; }
+    uint32_t m = 0;
+    for (uint32_t i = 1; i < count; ++i) {
+        TcTerm child = items[i];
+        if (e.flatten) {
+            const TcNode *cn = node_of(t, child);
+            if (cn->kind == TC_EXPRESSION && cn->length >= 1 && tc_read_item(t, cn->start) == e.head) {
+                for (uint32_t j = 1; j < cn->length; ++j) {
+                    TcTerm sub = tc_read_item(t, cn->start + j);
+                    if (e.aux && sub == e.aux) continue;
+                    heap[++m] = sub;
+                }
+                continue;
+            }
+        }
+        if (e.aux && child == e.aux) continue;
+        heap[++m] = child;
+    }
+    TcTerm out = finish_carrier(t, e, heap, m);
+    free(heap);
+    return out;
+}
+
+static TcTerm normalize_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
+    if (t->failed) return 0;
+    for (uint32_t i = 0; i < count; ++i) if (!items[i]) return 0;
+    TcNormEntry e = {0};
+    if (!find_norm_entry(t, items[0], &e)) {
+        if (count == 3) return expression(t, items, 3);
+        if (count == 2) return expression(t, items, 2);
+        return expression(t, items, count);
+    }
+    if (e.norm_kind == TC_NORM_CANCEL) {
+        if (count == 2) {
+            const TcNode *an = node_of(t, items[1]);
+            if (an->kind == TC_EXPRESSION && an->length == 2 && tc_read_item(t, an->start) == e.aux)
+                return tc_read_item(t, an->start + 1);
+        }
+        return expression(t, items, count);
+    }
+    return normalize_carrier_expr(t, e, items, count);
+}
+
+/* Iterative bottom-up normalization preserving display spellings. */
+static TcTerm tc_normalize_term(TcTerms *t, TcTerm root, TcSpelling *sp_io) {
+    if (!root || !t->norm_count) return root;
+    bool want_sp = sp_io != NULL && t->spelling != NULL;
+    walk_begin(t);
+    uint32_t *b_frame = malloc(16 * sizeof *b_frame);
+    uint32_t *b_out = malloc(16 * sizeof *b_out);
+    uint32_t *b_out_sp = malloc(16 * sizeof *b_out_sp);
+    uint32_t *b_tmp_t = malloc(16 * sizeof *b_tmp_t);
+    uint32_t *b_tmp_s = malloc(16 * sizeof *b_tmp_s);
+    if (!b_frame || !b_out || !b_out_sp || !b_tmp_t || !b_tmp_s) {
+        free(b_frame); free(b_out); free(b_out_sp); free(b_tmp_t); free(b_tmp_s);
+        t->failed = true;
+        return 0;
+    }
+    OpenLists frame = {.place = b_frame, .capacity = 16};
+    OpenLists out = {.place = b_out, .capacity = 16};
+    OpenLists out_sp = {.place = b_out_sp, .capacity = 16};
+    OpenLists tmp_t = {.place = b_tmp_t, .capacity = 16};
+    OpenLists tmp_s = {.place = b_tmp_s, .capacity = 16};
+    TcTerm cur = root, res = 0;
+    TcSpelling cur_sp = (sp_io && t->spelling) ? *sp_io : 0, res_sp = 0;
+    bool ok = true;
+    for (;;) {
+        if (cur) {
+            TcNode n = term_node(t, cur);
+            bool memo_ok = !want_sp || !tc_has_binding(t, cur);
+            TcTerm done = 0;
+            if (n.kind != TC_EXPRESSION || n.length == 0 || (n.ground & TC_NODE_NUMBER)) {
+                res = cur;
+                res_sp = want_sp && tc_has_binding(t, cur) ? cur_sp : 0;
+            } else if (memo_ok && walk_seen(t, cur, &done)) {
+                res = done;
+                res_sp = 0;
+            } else {
+                uint32_t words[6] = {cur, cur_sp, 0, n.length, (uint32_t)out.count, 0};
+                for (int k = 0; ok && k < 6; ++k)
+                    ok = tc_push_u32(realloc, &frame.place, &frame.count, &frame.capacity, words[k]);
+                if (!ok) { t->failed = true; break; }
+                cur = tc_read_item(t, n.start);
+                cur_sp = want_sp ? tc_spell_child(t, cur_sp, 0) : 0;
+                continue;
+            }
+        }
+        if (!frame.count) break;
+        size_t f = frame.count - 6;
+        if (!frame.place) { ok = false; t->failed = true; break; }
+        TcTerm orig = frame.place[f];
+        TcSpelling orig_sp = frame.place[f + 1];
+        uint32_t next = frame.place[f + 2];
+        uint32_t len = frame.place[f + 3];
+        uint32_t base = frame.place[f + 4];
+        uint32_t changed = frame.place[f + 5];
+        ok = tc_push_u32(realloc, &out.place, &out.count, &out.capacity, res) &&
+             (!want_sp || tc_push_u32(realloc, &out_sp.place, &out_sp.count, &out_sp.capacity, res_sp));
+        if (!ok) { t->failed = true; break; }
+        TcNode on = term_node(t, orig);
+        if (res != tc_read_item(t, on.start + next)) { changed = 1; frame.place[f + 5] = 1; }
+        ++next;
+        frame.place[f + 2] = next;
+        if (next < len) {
+            cur = tc_read_item(t, on.start + next);
+            cur_sp = want_sp ? tc_spell_child(t, orig_sp, next) : 0;
+            continue;
+        }
+        frame.count = f;
+        if (!out.place || (want_sp && !out_sp.place)) { ok = false; t->failed = true; break; }
+        TcTerm head = out.place[base];
+        TcNormEntry e = {0};
+        if (!find_norm_entry(t, head, &e)) {
+            res = changed ? expression(t, out.place + base, len) : orig;
+            if (!res) { ok = false; break; }
+            res_sp = want_sp && out_sp.place && tc_has_binding(t, res) ?
+                tc_spell_like(t, res, orig_sp, out_sp.place + base, len) : 0;
+        } else if (e.norm_kind == TC_NORM_CANCEL) {
+            bool cancelled = false;
+            if (len == 2) {
+                TcTerm arg = out.place[base + 1];
+                const TcNode *an = node_of(t, arg);
+                if (an->kind == TC_EXPRESSION && an->length == 2 && tc_read_item(t, an->start) == e.aux) {
+                    res = tc_read_item(t, an->start + 1);
+                    res_sp = want_sp && out_sp.place && tc_has_binding(t, res) ?
+                        tc_spell_child(t, out_sp.place[base + 1], 1) : 0;
+                    cancelled = true;
+                }
+            }
+            if (!cancelled) {
+                res = changed ? expression(t, out.place + base, len) : orig;
+                if (!res) { ok = false; break; }
+                res_sp = want_sp && out_sp.place && tc_has_binding(t, res) ?
+                    tc_spell_like(t, res, orig_sp, out_sp.place + base, len) : 0;
+            }
+        } else {
+            tmp_t.count = 0;
+            tmp_s.count = 0;
+            ok = tc_push_u32(realloc, &tmp_t.place, &tmp_t.count, &tmp_t.capacity, e.head) &&
+                 (!want_sp || tc_push_u32(realloc, &tmp_s.place, &tmp_s.count, &tmp_s.capacity, 0));
+            for (uint32_t j = 1; ok && j < len; ++j) {
+                TcTerm ch = out.place[base + j];
+                TcSpelling csp = want_sp && out_sp.place ? out_sp.place[base + j] : 0;
+                if (e.flatten) {
+                    const TcNode *cn = node_of(t, ch);
+                    if (cn->kind == TC_EXPRESSION && cn->length >= 1 && tc_read_item(t, cn->start) == e.head) {
+                        for (uint32_t k = 1; ok && k < cn->length; ++k) {
+                            TcTerm sub = tc_read_item(t, cn->start + k);
+                            if (e.aux && sub == e.aux) continue;
+                            TcSpelling ssp = want_sp ? tc_spell_child(t, csp, k) : 0;
+                            ok = tc_push_u32(realloc, &tmp_t.place, &tmp_t.count, &tmp_t.capacity, sub) &&
+                                 (!want_sp || tc_push_u32(realloc, &tmp_s.place, &tmp_s.count, &tmp_s.capacity, ssp));
+                        }
+                        continue;
+                    }
+                }
+                if (e.aux && ch == e.aux) continue;
+                ok = tc_push_u32(realloc, &tmp_t.place, &tmp_t.count, &tmp_t.capacity, ch) &&
+                     (!want_sp || tc_push_u32(realloc, &tmp_s.place, &tmp_s.count, &tmp_s.capacity, csp));
+            }
+            if (!ok || !tmp_t.place || (want_sp && !tmp_s.place)) { ok = false; t->failed = true; break; }
+            uint32_t m = (uint32_t)(tmp_t.count - 1);
+            if (m == 0) {
+                res = e.aux ? e.aux : expression(t, &e.head, 1);
+                res_sp = 0;
+            } else if (m == 1 && e.flatten) {
+                res = tmp_t.place[1];
+                res_sp = want_sp && tmp_s.place && tc_has_binding(t, res) ? tmp_s.place[1] : 0;
+            } else {
+                if ((e.coll_kind == TC_BAG || e.coll_kind == TC_SET) && m > 1) {
+                    bool sorted = want_sp && tmp_s.place ?
+                        sort_terms_with_spellings(t, tmp_t.place + 1, tmp_s.place + 1, m) :
+                        sort_terms_with_spellings(t, tmp_t.place + 1, NULL, m);
+                    if (!sorted) {
+                        ok = false; t->failed = true; break;
+                    }
+                }
+                if (e.coll_kind == TC_SET && m > 1) {
+                    uint32_t uniq = 1;
+                    for (uint32_t j = 2; j <= m; ++j)
+                        if (tmp_t.place[j] != tmp_t.place[uniq]) {
+                            ++uniq;
+                            tmp_t.place[uniq] = tmp_t.place[j];
+                            if (want_sp && tmp_s.place) tmp_s.place[uniq] = tmp_s.place[j];
+                        }
+                    m = uniq;
+                }
+                if (m == 1 && e.flatten) {
+                    res = tmp_t.place[1];
+                    res_sp = want_sp && tmp_s.place && tc_has_binding(t, res) ? tmp_s.place[1] : 0;
+                } else {
+                    res = expression(t, tmp_t.place, m + 1);
+                    res_sp = want_sp && tmp_s.place && res && tc_has_binding(t, res) ?
+                        tc_spell_like(t, res, 0, tmp_s.place, m + 1) : 0;
+                }
+            }
+            if (!res) { ok = false; break; }
+        }
+        if (t->failed) { ok = false; break; }
+        if (!want_sp || !tc_has_binding(t, orig)) walk_record(t, orig, res);
+        out.count = base;
+        if (want_sp) out_sp.count = base;
+        cur = 0;
+    }
+    free(frame.place); free(out.place); free(out_sp.place); free(tmp_t.place); free(tmp_s.place);
+    if (!ok || t->failed) return 0;
+    if (sp_io) *sp_io = res_sp;
+    return res;
+}
+
+static void norm_why_text(char *why, size_t why_size, const char *msg) {
+    if (why && why_size) snprintf(why, why_size, "%s", msg);
+}
+
+static void norm_why_head(const TcTerms *t, TcTerm head, char *why, size_t why_size, const char *prefix) {
+    if (!why || !why_size) return;
+    if (head && tc_kind_has_bytes(tc_kind(t, head))) {
+        size_t len = 0;
+        const char *bytes = tc_bytes(t, head, &len);
+        snprintf(why, why_size, "%s '%.*s'", prefix, (int)(len > 64 ? 64 : len), bytes);
+    } else {
+        snprintf(why, why_size, "%s", prefix);
+    }
+}
+
+/* Iterative check over a term's subterms: refuses any expression headed by a
+ * constructor with a normalization law (and, if check_var_head, any dynamic
+ * variable head TC_LOCAL / TC_UNKNOWN). */
+static TcDecision norm_check_subterms(const TcProgram *p, TcTerm root, bool check_var_head,
+                                      bool forbid_bare_law_head, char *why, size_t why_size) {
+    const TcTerms *t = p->terms;
+    uint32_t *buf = malloc(16 * sizeof *buf);
+    if (!buf) return TC_DECIDED_NO_MEMORY;
+    OpenLists stack = {.place = buf, .capacity = 16};
+    if (!tc_push_u32(realloc, &stack.place, &stack.count, &stack.capacity, root)) {
+        free(stack.place);
+        return TC_DECIDED_NO_MEMORY;
+    }
+    TcDecision status = TC_DECIDED_ADMITTED;
+    while (stack.count && status == TC_DECIDED_ADMITTED) {
+        if (!stack.place) { status = TC_DECIDED_NO_MEMORY; break; }
+        TcTerm cur = stack.place[--stack.count];
+        TcNode n = term_node(t, cur);
+        if (forbid_bare_law_head && (n.kind == TC_SYMBOL || n.kind == TC_STRING) &&
+            program_has_norm_head(p, cur)) {
+            norm_why_head(t, cur, why, why_size, "normal-carrier unit must not use constructor with a law");
+            status = TC_DECIDED_DECLINED;
+            break;
+        }
+        if (n.kind != TC_EXPRESSION || n.length == 0 || (n.ground & TC_NODE_NUMBER)) continue;
+        TcTerm head = tc_read_item(t, n.start);
+        TcKind hk = tc_kind(t, head);
+        if (check_var_head && (hk == TC_LOCAL || hk == TC_UNKNOWN)) {
+            norm_why_text(why, why_size, "rule pattern must not have a dynamic variable head when normalization laws are active");
+            status = TC_DECIDED_DECLINED;
+            break;
+        }
+        if (check_var_head && tc_builtin_collection_kind(t, head) != TC_NOT_COLLECTION) {
+            norm_why_head(t, head, why, why_size, "rule pattern must not contain a builtin collection when normalization laws are active");
+            status = TC_DECIDED_DECLINED;
+            break;
+        }
+        if (program_has_norm_head(p, head)) {
+            norm_why_head(t, head, why, why_size, check_var_head ?
+                "rule pattern contains constructor with a normalization law" :
+                "normal-carrier unit must not contain constructor with a normalization law");
+            status = TC_DECIDED_DECLINED;
+            break;
+        }
+        for (uint32_t i = 0; i < n.length; ++i) {
+            if (!tc_push_u32(realloc, &stack.place, &stack.count, &stack.capacity, tc_read_item(t, (size_t)n.start + i))) {
+                status = TC_DECIDED_NO_MEMORY;
+                break;
+            }
+        }
+    }
+    free(stack.place);
+    return status;
+}
+
+TcDecision tc_program_check_query_pattern(const TcProgram *p, TcTerm pattern, char *why, size_t why_size) {
+    if (why && why_size) why[0] = 0;
+    if (!p || !pattern) return TC_DECIDED_DECLINED;
+    if (!p->norm_cancels && !p->norm_carriers) return TC_DECIDED_ADMITTED;
+    for (size_t i = 0; i < p->norm_carriers; ++i) {
+        if (p->norm_carrier[i].open && p->norm_carrier[i].unit && pattern == p->norm_carrier[i].unit) {
+            norm_why_text(why, why_size, "query pattern must not match the unit of an open normal-carrier");
+            return TC_DECIDED_DECLINED;
+        }
+    }
+    return norm_check_subterms(p, pattern, true, false, why, why_size);
+}
+
+TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size_t why_size) {
+    if (why && why_size) why[0] = 0;
+    if (!p) return TC_DECIDED_DECLINED;
+    if (!p->norm_cancels && !p->norm_carriers) return TC_DECIDED_ADMITTED;
+    /* 4. No mixing with contextual laws/rewrites or binary-digits. */
+    if (p->terms->digits) {
+        norm_why_text(why, why_size, "normalization laws cannot be combined with binary-digits");
+        return TC_DECIDED_DECLINED;
+    }
+    if (p->contextual || p->collections || p->cancellation.outer || p->ports || p->relations) {
+        norm_why_text(why, why_size, "normalization laws cannot be combined with contextual rewrites, collections, equations or ports");
+        return TC_DECIDED_DECLINED;
+    }
+    /* 1. One law per constructor, valid non-reserved heads, distinct outer/inner, at most one open carrier. */
+    size_t open_idx = SIZE_MAX;
+    for (size_t i = 0; i < p->norm_cancels; ++i) {
+        TcNormCancel a = p->norm_cancel[i];
+        if (!norm_head_valid(p->terms, a.outer) || !norm_head_valid(p->terms, a.inner) || a.outer == a.inner) {
+            norm_why_text(why, why_size, "a normal cancellation requires distinct non-reserved outer and inner constructors");
+            return TC_DECIDED_DECLINED;
+        }
+        for (size_t j = i + 1; j < p->norm_cancels; ++j) {
+            if (p->norm_cancel[j].outer == a.outer) {
+                norm_why_head(p->terms, a.outer, why, why_size, "duplicate normalization law on constructor");
+                return TC_DECIDED_DECLINED;
+            }
+        }
+    }
+    for (size_t i = 0; i < p->norm_carriers; ++i) {
+        TcNormCarrier c = p->norm_carrier[i];
+        if (!norm_head_valid(p->terms, c.head) || (c.kind != TC_BAG && c.kind != TC_SET && c.kind != TC_VECTOR)) {
+            norm_why_text(why, why_size, "invalid normal-carrier declaration");
+            return TC_DECIDED_DECLINED;
+        }
+        for (size_t j = 0; j < p->norm_cancels; ++j) {
+            if (p->norm_cancel[j].outer == c.head || p->norm_cancel[j].inner == c.head) {
+                norm_why_head(p->terms, c.head, why, why_size, "normal-carrier head conflicts with normal cancellation constructor");
+                return TC_DECIDED_DECLINED;
+            }
+        }
+        for (size_t j = i + 1; j < p->norm_carriers; ++j) {
+            if (p->norm_carrier[j].head == c.head) {
+                norm_why_head(p->terms, c.head, why, why_size, "duplicate normalization law on constructor");
+                return TC_DECIDED_DECLINED;
+            }
+        }
+        if (c.open) {
+            if (open_idx != SIZE_MAX) {
+                norm_why_text(why, why_size, "at most one open normal-carrier may be declared");
+                return TC_DECIDED_DECLINED;
+            }
+            if (!c.flatten) {
+                norm_why_text(why, why_size, "an open normal-carrier requires flatten");
+                return TC_DECIDED_DECLINED;
+            }
+            if (c.kind == TC_VECTOR) {
+                norm_why_text(why, why_size, "an open normal-carrier must be bag or set, not vec");
+                return TC_DECIDED_DECLINED;
+            }
+            if ((c.kind == TC_BAG && store != TC_STORE_MULTISET) ||
+                (c.kind == TC_SET && store != TC_STORE_SET)) {
+                norm_why_text(why, why_size, "open normal-carrier kind does not match store (bag requires multiset, set requires set)");
+                return TC_DECIDED_DECLINED;
+            }
+            open_idx = i;
+        }
+    }
+    /* 3. Strict Laws.Apart: no constructor may both cancel and be cancelled. */
+    for (size_t i = 0; i < p->norm_cancels; ++i) {
+        TcNormCancel a = p->norm_cancel[i];
+        for (size_t j = 0; j < p->norm_cancels; ++j) {
+            TcNormCancel b = p->norm_cancel[j];
+            if (a.inner == b.outer) {
+                norm_why_head(p->terms, a.inner, why, why_size, "constructor both cancels and is cancelled");
+                return TC_DECIDED_DECLINED;
+            }
+        }
+    }
+    /* 2. Carrier unit termination / closed ground / no law heads / not cancel inner. */
+    for (size_t i = 0; i < p->norm_carriers; ++i) {
+        TcTerm unit = p->norm_carrier[i].unit;
+        if (!unit) continue;
+        if (!tc_ground(p->terms, unit) || tc_has_binding(p->terms, unit)) {
+            norm_why_text(why, why_size, "normal-carrier unit must be a closed ground term without binders");
+            return TC_DECIDED_DECLINED;
+        }
+        TcDecision st = norm_check_subterms(p, unit, false, true, why, why_size);
+        if (st != TC_DECIDED_ADMITTED) return st;
+        if (tc_kind(p->terms, unit) == TC_EXPRESSION && tc_length(p->terms, unit) == 2) {
+            TcTerm uhead = tc_item(p->terms, unit, 0);
+            for (size_t j = 0; j < p->norm_cancels; ++j) {
+                if (p->norm_cancel[j].inner == uhead) {
+                    norm_why_head(p->terms, uhead, why, why_size, "normal-carrier unit must not be headed by cancellation inner constructor");
+                    return TC_DECIDED_DECLINED;
+                }
+            }
+        }
+    }
+    TcNormCarrier open_c = open_idx != SIZE_MAX ? p->norm_carrier[open_idx] : (TcNormCarrier){0};
+    /* 5 & 6. Rule pattern checks, no tells, bound locals in make & equality checks. */
+    for (size_t ri = 0; ri < p->rules; ++ri) {
+        TcStoredRule r = p->rule[ri];
+        if (r.tells > 0) {
+            norm_why_text(why, why_size, "rules with tell are not allowed when normalization laws are active");
+            return TC_DECIDED_DECLINED;
+        }
+        bool *bound = calloc(r.locals ? r.locals : 1, sizeof *bound);
+        if (!bound) return TC_DECIDED_NO_MEMORY;
+        uint32_t unused = 0;
+        TcDecision st = TC_DECIDED_ADMITTED;
+        for (uint32_t k = 0; st == TC_DECIDED_ADMITTED && k < r.takes + r.reads; ++k) {
+            TcTerm pat = p->term[r.terms + k];
+            if (open_c.open && open_c.unit && pat == open_c.unit) {
+                norm_why_text(why, why_size, "rule pattern must not match the unit of an open normal-carrier");
+                st = TC_DECIDED_DECLINED;
+                break;
+            }
+            st = norm_check_subterms(p, pat, true, false, why, why_size);
+            if (st == TC_DECIDED_ADMITTED)
+                (void)locals_bound(p->terms, pat, bound, r.locals, true, &unused);
+        }
+        for (uint32_t k = 0; st == TC_DECIDED_ADMITTED && k < r.check_count; ++k) {
+            const uint64_t *w = p->check + 4 * ((size_t)r.checks + k);
+            TcCheck c = {(TcCheckKind)w[0], (TcTerm)w[1], (TcTerm)w[2], w[3]};
+            if (c.kind == TC_CHECK_ABSENT || c.kind == TC_CHECK_COUNT || c.kind == TC_CHECK_QUERY) {
+                if (open_c.open && open_c.unit && c.left == open_c.unit) {
+                    norm_why_text(why, why_size, "check pattern must not match the unit of an open normal-carrier");
+                    st = TC_DECIDED_DECLINED;
+                    break;
+                }
+                st = norm_check_subterms(p, c.left, true, false, why, why_size);
+            } else if (c.kind == TC_CHECK_EQUAL) {
+                uint32_t missing = 0;
+                if (!locals_bound(p->terms, c.left, bound, r.locals, false, &missing) ||
+                    !locals_bound(p->terms, c.right, bound, r.locals, false, &missing)) {
+                    norm_why_text(why, why_size, "equality check mentions a variable not bound by take or read when normalization laws are active");
+                    st = TC_DECIDED_DECLINED;
+                }
+            }
+        }
+        for (uint32_t k = 0; st == TC_DECIDED_ADMITTED && k < r.makes; ++k) {
+            TcTerm made = p->term[r.terms + r.takes + r.reads + 2 * r.tells + k];
+            uint32_t missing = 0;
+            if (!locals_bound(p->terms, made, bound, r.locals, false, &missing)) {
+                norm_why_text(why, why_size, "made term mentions a variable not bound by take or read when normalization laws are active");
+                st = TC_DECIDED_DECLINED;
+            }
+        }
+        free(bound);
+        if (st != TC_DECIDED_ADMITTED) return st;
+    }
+    /* 6. Initial atoms must be ground. */
+    for (size_t i = 0; i < p->atoms; ++i) {
+        if (!tc_ground(p->terms, p->atom[i])) {
+            norm_why_text(why, why_size, "initial atoms must be ground when normalization laws are active");
+            return TC_DECIDED_DECLINED;
+        }
+    }
+    /* 7. Halt atoms under open carrier: normalized form cannot be open unit or open carrier. */
+    if (open_c.open && p->halts > 0) {
+        TcNormSnapshot saved = {0};
+        if (!tc_terms_push_norms(p->terms, &saved, p->norm_cancel, p->norm_cancels, p->norm_carrier, p->norm_carriers)) {
+            free(saved.extra);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        TcDecision st = TC_DECIDED_ADMITTED;
+        for (size_t i = 0; st == TC_DECIDED_ADMITTED && i < p->halts; ++i) {
+            TcTerm norm = tc_normalize_term(p->terms, p->halt[i], NULL);
+            if (!norm) { st = TC_DECIDED_NO_MEMORY; break; }
+            if ((open_c.unit && norm == open_c.unit) ||
+                (tc_kind(p->terms, norm) == TC_EXPRESSION && tc_length(p->terms, norm) >= 1 && tc_item(p->terms, norm, 0) == open_c.head)) {
+                norm_why_text(why, why_size, "halt atom normalizes to the open normal-carrier or its unit");
+                st = TC_DECIDED_DECLINED;
+            }
+        }
+        tc_terms_pop_norms(p->terms, &saved);
+        free(saved.extra);
+        if (st != TC_DECIDED_ADMITTED) return st;
+    }
+    return TC_DECIDED_ADMITTED;
 }
 
 /* The structural order of two lists of atoms, atoms[0 .. na) and the nb after

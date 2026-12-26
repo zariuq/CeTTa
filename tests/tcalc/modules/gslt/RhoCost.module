@@ -1,0 +1,57 @@
+Module RhoCost {
+  Theory RhoCost() {
+    Types {
+      Sym = String;
+      Sig;
+      Stack;
+      Name;
+      Proc;
+      Term;
+    }
+    Terms {
+      SymSig . s:Sym |- "sym" s : Sig;
+      SigMul . ss:HashBag(Sig) |- "sig" "(" ss sep("*") ")" : Sig ![flatten];
+      SEmpty . |- "()" : Stack;
+      SCons . s:Sig, st:Stack |- s ":" st : Stack;
+      NSig . s:Sig |- "nsig" s : Name;
+      NQuote . t:Term |- "@" "(" t ")" : Name;
+      PNil . |- "pnil" : Proc;
+      PPar . ps:HashBag(Proc) |- "ppar" "{" ps sep("|") "}" : Proc ![flatten, unit "PNil"];
+      PSend . c:Name, q:Term |- c "!" "(" q ")" : Proc;
+      PRecv . c:Name, ^x.body:[Name -> Term] |- "for" "(" x "<-" c ")" "{" body "}" : Proc;
+      CNil . |- "cnil" : Term;
+      CDrop . n:Name |- "*" "(" n ")" : Term;
+      CSigned . p:Proc, s:Sig |- "{" p "}" s : Term;
+      CPurse . c:Name, st:Stack |- "purse" c "{" st "}" : Term;
+      CPar . ts:HashBag(Term) |- "cpar" "{" ts sep("|") "}" : Term ![flatten, unit "CNil"];
+    }
+    Equations {
+      QuoteDrop . n:Name |- "NQuote"("CDrop"(n)) = n;
+    }
+    Judgments {
+      cover(Name, Term, Sig) -> (Term);
+      step(Term) -> (Term);
+    }
+    Inferences {
+      CoverOne . c:Name, t:Sig, st:Stack, rest:HashBag(Term) |-
+        cover(c, "CPar"({"CPurse"(c, "SCons"(t, st)), ...rest}), t,
+              "CPar"({"CPurse"(c, st), ...rest}));
+
+      CoverStep . c:Name, t:Sig, rem:HashBag(Sig), st:Stack, rest:HashBag(Term), out:Term |
+        cover(c, "CPar"({...rest}), "SigMul"({...rem}), out)
+        |- cover(c, "CPar"({"CPurse"(c, "SCons"(t, st)), ...rest}), "SigMul"({t, ...rem}),
+                 "CPar"({"CPurse"(c, st), out}));
+
+      CommWhole . c:Name, body:Name -> Term, q:Term, s:Sig, rest:HashBag(Term), funded:Term |
+        cover(c, "CPar"({...rest}), s, funded)
+        |- step("CPar"({"CSigned"("PPar"({"PRecv"(c, ^x.?body[x]), "PSend"(c, q)}), s), ...rest}),
+                "CPar"({?body["NQuote"(q)], funded}));
+
+      CommSplit . c:Name, body:Name -> Term, q:Term, s1:Sig, s2:Sig, rest:HashBag(Term), funded:Term |
+        cover(c, "CPar"({...rest}), "SigMul"({s1, s2}), funded)
+        |- step("CPar"({"CSigned"("PRecv"(c, ^x.?body[x]), s1), "CSigned"("PSend"(c, q), s2), ...rest}),
+                "CPar"({?body["NQuote"(q)], funded}));
+    }
+  }
+  theory RhoCost()
+}

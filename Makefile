@@ -31192,7 +31192,7 @@ test-absolute-module-import: $(BIN)
 # Each module of a chain imports the one before it. An evaluation step reads
 # each module once, and does not follow every way of imports.
 .PHONY: test-import-chain
-test-asymptotic: test-import-chain
+SUITE_ASYMPTOTIC_GATES += test-import-chain
 test-import-chain: $(BIN) tests/support/check_import_chain.py
 	@python3 tests/support/check_import_chain.py ./$(BIN)
 
@@ -36117,33 +36117,34 @@ test-petta-transform-memoized-premises: $(BIN) \
 	done; \
 	echo 'PASS: a rule rests on the answer a memoized call keeps'
 
-# An answer of a premise is used as long as nothing but its own path has
-# changed what it was found from.
+# An answer of a let is used as long as nothing but its own path has changed
+# what it was found from. The examples of the manual are here, too.
 .PHONY: test-transform-let-answers test-transform-read-reports \
-	test-transform-answer-paths-random
+	test-transform-reads-noted test-transform-answer-paths-random
 SUITE_CORRECTNESS_GATES += test-transform-let-answers test-transform-read-reports \
-	test-transform-answer-paths-random
-TRANSFORM_LET_ANSWERS := paths again unseen_reads sequence
+	test-transform-reads-noted test-transform-answer-paths-random
+TRANSFORM_LET_ANSWERS := manual indirect_cycles let_paths let_again let_unseen_reads let_sequence
 test-transform-let-answers: $(BIN) \
-		$(TRANSFORM_LET_ANSWERS:%=tests/petta/transform_let_%.metta) \
-		$(TRANSFORM_LET_ANSWERS:%=tests/petta/transform_let_%.expected) \
-		$(TRANSFORM_LET_ANSWERS:%=tests/he/transform_let_%.metta) \
-		$(TRANSFORM_LET_ANSWERS:%=tests/he/transform_let_%.expected)
+		$(TRANSFORM_LET_ANSWERS:%=tests/petta/transform_%.metta) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/petta/transform_%.expected) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/he/transform_%.metta) \
+		$(TRANSFORM_LET_ANSWERS:%=tests/he/transform_%.expected)
 	@set -eu -o pipefail; \
 	for stem in $(TRANSFORM_LET_ANSWERS); do \
 	for shared in 1 0; do \
 		CETTA_PETTA_SEARCH_MACHINE=$$shared $(CETTA_BIN_INVOKE) --lang petta \
-			tests/petta/transform_let_$$stem.metta \
-			| diff -u tests/petta/transform_let_$$stem.expected -; \
+			tests/petta/transform_$$stem.metta \
+			| diff -u tests/petta/transform_$$stem.expected -; \
 		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) --lang he --profile extended \
-			tests/he/transform_let_$$stem.metta \
-			| diff -u tests/he/transform_let_$$stem.expected -; \
+			tests/he/transform_$$stem.metta \
+			| diff -u tests/he/transform_$$stem.expected -; \
 	done; \
 	done; \
 	echo 'PASS: an answer rests on what was read on its own path'
 
-# PeTTa alone, in both executions: once, cut and catch, remembered functions,
-# transforms inside a condition, and rules that take several equal atoms.
+# PeTTa alone, in both executions, and where each transform is a step as beside
+# other branches: once, cut and catch, remembered functions, transforms inside a
+# let, and transforms that take several equal atoms.
 .PHONY: test-petta-transform-let-answers
 SUITE_CORRECTNESS_GATES += test-petta-transform-let-answers
 PETTA_TRANSFORM_LET_ANSWERS := cut_commits_its_body \
@@ -36155,8 +36156,8 @@ test-petta-transform-let-answers: $(BIN) \
 		$(PETTA_TRANSFORM_LET_ANSWERS:%=tests/petta/%.expected)
 	@set -eu -o pipefail; \
 	for stem in $(PETTA_TRANSFORM_LET_ANSWERS); do \
-	for reference in "" 1; do \
-		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+	for route in "" CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_TRANSACTION_STEPS=1; do \
+		env $$route $(CETTA_BIN_INVOKE) \
 			--lang petta tests/petta/$$stem.metta \
 			| diff -u tests/petta/$$stem.expected -; \
 	done; \
@@ -36187,7 +36188,16 @@ test-transform-read-reports: $(BIN) tests/support/check_transform_read_reports.p
 			./$(BIN) $$lane "$$work"; \
 	done
 
-# Random rules whose premises read and write, against a model of the paths.
+# With CETTA_CHECK_READS=1 the engine names what a let has read and its firing
+# does not know. In these programs and in random ones there is nothing to name.
+test-transform-reads-noted: $(BIN) tests/support/check_reads_noted.py \
+		tests/support/check_transform_answer_paths.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_reads_noted.py ./$(BIN) petta 200 \
+		$(wildcard tests/petta/transform_*.metta tests/waiting/petta/*.metta)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_reads_noted.py ./$(BIN) he 200 \
+		$(wildcard tests/he/transform_*.metta tests/waiting/he/*.metta)
+
+# Random transforms whose lets read and write, against a model of the paths.
 test-transform-answer-paths-random: $(BIN) tests/support/check_transform_answer_paths.py
 	@set -eu; mkdir -p runtime; \
 	work=$$(mktemp -d runtime/transform-answer-paths.XXXXXX); \
@@ -36195,7 +36205,10 @@ test-transform-answer-paths-random: $(BIN) tests/support/check_transform_answer_
 	for lane in petta he; do \
 		$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_answer_paths.py \
 			./$(BIN) $$lane 1 400 20 "$$work/$$lane"; \
-	done
+	done; \
+	CETTA_TRANSACTION_STEPS=1 \
+		$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_answer_paths.py \
+			./$(BIN) petta 1 400 20 "$$work/steps"
 
 # Random rules with a let premise, each against a model that tries every
 # order of firing: the engine's result is one of the model's.
@@ -38229,7 +38242,7 @@ test-he-collections-read-later: $(BIN) tests/he/collections_read_later.metta tes
 # checked against a declared result type in he and he-dtt, as HE-fixed #1154
 # checks it, and answered unchecked in he-compat, as Rust HE main does.  A
 # call that comes back stuck after its arguments are evaluated is a value in
-# he and he-dtt; he-compat evaluates it again where Rust HE does.
+# he; he-compat and he-dtt evaluate it again where Rust HE does.
 .PHONY: test-he-evaluated-values
 SUITE_CORRECTNESS_GATES += test-he-evaluated-values
 test-he-evaluated-values: $(BIN) tests/he/evaluated_values.metta \
@@ -38255,6 +38268,8 @@ test-he-evaluated-values: $(BIN) tests/he/evaluated_values.metta \
 		for program in evaluated_values_typed evaluated_values_stuck prepared_completed_values; do \
 		expected=tests/he/$$program.expected; \
 		case "$$lane" in *he-compat*) \
+			expected=tests/he/$$program.compat.expected;; \
+		*he-dtt*) [ $$program != evaluated_values_stuck ] || \
 			expected=tests/he/$$program.compat.expected;; esac; \
 		env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
 			tests/he/$$program.metta \
@@ -38356,7 +38371,7 @@ test-he-delivery: $(BIN) tests/support/check_he_delivery.py
 .PHONY: test-he-written-arguments
 SUITE_CORRECTNESS_GATES += test-he-written-arguments
 test-he-written-arguments: $(BIN) \
-		$(foreach f,written_car_cdr written_control_operands computed_argument_errors bind_argument_results written_binding_capture prepared_collapse bounded_select_successes arithmetic_application,tests/he/$(f).metta tests/he/$(f).expected) \
+		$(foreach f,written_car_cdr written_control_operands computed_argument_errors bind_argument_results written_binding_capture prepared_collapse bounded_select_successes policy_select_data arithmetic_application,tests/he/$(f).metta tests/he/$(f).expected) \
 		tests/he/arithmetic_application.extended.expected \
 		tests/test_he_raise_completion.metta tests/test_he_raise_completion.expected
 	@set -eu -o pipefail; \
@@ -38366,9 +38381,11 @@ test-he-written-arguments: $(BIN) \
 				--lang he tests/he/$$stem.metta \
 				| diff -u tests/he/$$stem.expected /dev/stdin; \
 		done; \
-		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
-			--lang he --profile extended tests/he/bounded_select_successes.metta \
-			| diff -u tests/he/bounded_select_successes.expected /dev/stdin; \
+		for stem in bounded_select_successes policy_select_data; do \
+			CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+				--lang he --profile extended tests/he/$$stem.metta \
+				| diff -u tests/he/$$stem.expected /dev/stdin; \
+		done; \
 		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
 			--lang he --profile extended tests/he/arithmetic_application.metta \
 			| diff -u tests/he/arithmetic_application.extended.expected /dev/stdin; \
@@ -51334,7 +51351,7 @@ LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp
 # Generated spellings: every file whose head says that the tool wrote it. A
 # library whose HE text follows HE's function rule keeps its PeTTa and Prime
 # spellings as authored sources instead.
-LIBRARY_PETTA_SPELLING_SOURCES_V1 = lib_ast lib_lbnf lib_module lib_tensor str float integer part \
+LIBRARY_PETTA_SPELLING_SOURCES_V1 = lib_ast lib_lbnf lib_module lib_tensor list waiting str float integer part \
 	math seal syntax binary heap work dag tcalc collection_ingress collection_keys \
 	system fs host_io chroma sqlite shell durable crypto toml tar yaml embedding \
 	postings_descriptors tensor tensor_descriptors holkernel mm0kernel megalodon megalodon_equations

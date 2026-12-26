@@ -51,7 +51,9 @@ typedef struct {
 
 struct TcConclusions {
   const TcTerms *terms;
-  TcKeepsPlaces keeps;
+  TcHeadOf head_of;
+  const void *owner;
+  bool at_once;
   TcTerm *inputs;      /* by number */
   size_t input_capacity;
   uint32_t *roots;     /* by judgment */
@@ -67,9 +69,9 @@ struct TcConclusions {
   bool asked;
 };
 
-TcConclusions *tc_conclusions_new(const TcTerms *terms, TcKeepsPlaces keeps) {
+TcConclusions *tc_conclusions_new(const TcTerms *terms, TcHeadOf head_of, const void *owner, bool at_once) {
   TcConclusions *s = calloc(1, sizeof *s);
-  if (s) *s = (TcConclusions){.terms = terms, .keeps = keeps};
+  if (s) *s = (TcConclusions){.terms = terms, .head_of = head_of, .owner = owner, .at_once = at_once};
   return s;
 }
 
@@ -125,40 +127,28 @@ static bool is_closed(const TcNode *n) {
  * not known here. */
 static bool is_value(const TcNode *n) { return is_closed(n) && !(n->binder_flags & TC_INFO_HAS_LOCAL_NAME); }
 
-/* What leads on from a place: a term, or an operation with so many arguments. */
-typedef struct {
-  bool given;
-  uint32_t what, arguments;
-  size_t items; /* the place of these arguments in the table */
-} direction;
-#define WHOLE_TERM UINT32_MAX /* in place of the arguments */
-
 static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
   return symbol->length == sizeof TR_TUPLE - 1 && !memcmp(terms->byte + symbol->start, TR_TUPLE, sizeof TR_TUPLE - 1);
 }
 
-/* The operation of a term, zero for a tuple. The name of a tuple stands before its fields where the first of them is a
- * symbol. */
-static direction operation_at(const TcConclusions *s, TcTerm term) {
-  const TcTerms *terms = s->terms;
+/* The name of a tuple stands before its fields where the first of them is a symbol. */
+TcHead tc_operation_head(const TcTerms *terms, TcTerm term, bool whole, TcKeepsPlaces keeps) {
   const TcNode *n = &terms->node[term];
-  if (n->kind == TC_SYMBOL) return (direction){s->keeps(terms, term), term, 0, 0};
-  if (n->kind != TC_EXPRESSION) return (direction){0};
-  if (!n->length) return (direction){true, 0, 0, 0};
+  if (n->kind == TC_STRING || n->kind == TC_INTEGER || n->kind == TC_BIG_INTEGER ||
+      (n->kind == TC_EXPRESSION && tc_binder_tag(terms, term) == TC_BINDER_NAME)) return (TcHead){true, term, TC_WHOLE_TERM, 0};
+  if (whole) return (TcHead){is_value(n), term, TC_WHOLE_TERM, 0};
+  if (n->kind == TC_SYMBOL) return (TcHead){keeps(terms, term), term, 0, 0};
+  if (n->kind != TC_EXPRESSION) return (TcHead){0};
+  if (!n->length) return (TcHead){true, 0, 0, 0};
   TcTerm head = terms->item[n->start];
   const TcNode *first = &terms->node[head];
-  if (first->kind == TC_BINDING) return (direction){0};
-  if (first->kind != TC_SYMBOL) return (direction){true, 0, n->length, n->start};
-  return (direction){s->keeps(terms, head), names_tuples(terms, first) ? 0 : head, n->length - 1, (size_t)n->start + 1};
+  if (first->kind == TC_BINDING) return (TcHead){0};
+  if (first->kind != TC_SYMBOL) return (TcHead){true, 0, n->length, n->start};
+  return (TcHead){keeps(terms, head), names_tuples(terms, first) ? 0 : head, n->length - 1, (size_t)n->start + 1};
 }
 
-static direction direction_at(const TcConclusions *s, TcTerm term, bool whole) {
-  if (!term) return (direction){0};
-  const TcNode *n = &s->terms->node[term];
-  if (n->kind == TC_STRING || n->kind == TC_INTEGER || n->kind == TC_BIG_INTEGER ||
-      (n->kind == TC_EXPRESSION && tc_binder_tag(s->terms, term) == TC_BINDER_NAME))
-    return (direction){true, term, WHOLE_TERM, 0};
-  return whole ? (direction){is_value(n), term, WHOLE_TERM, 0} : operation_at(s, term);
+static TcHead head_at(const TcConclusions *s, TcTerm term, bool whole) {
+  return term ? s->head_of(s->owner, s->terms, term, whole) : (TcHead){0};
 }
 
 static way way_to(const TcConclusions *s, uint32_t at) {
@@ -175,8 +165,9 @@ static way way_to(const TcConclusions *s, uint32_t at) {
  * places of the way, counted from one. */
 static TcTerm stated_at(const TcConclusions *s, TcTerm input, const TcTerm *terms, place at) {
   if (!at.step) return input;
-  direction around = terms[at.step] ? operation_at(s, terms[at.step]) : (direction){0};
-  return around.given && at.argument < around.arguments ? tc_read_item(s->terms, around.items + at.argument) : 0;
+  TcHead around = head_at(s, terms[at.step], false);
+  return around.given && around.arguments != TC_WHOLE_TERM && at.argument < around.arguments ?
+         tc_read_item(s->terms, around.items + at.argument) : 0;
 }
 
 static void stated_on(const TcConclusions *s, const way *w, TcTerm input, TcTerm *terms) {
@@ -192,11 +183,11 @@ typedef struct {
 
 /* The most of these inferences that can be left when a question is looked at in this place, and what all of them that
  * say something about it have in common. */
-static uint32_t most_left(const TcConclusions *s, const open_place *p, uint32_t count, bool whole, direction *common) {
-  direction groups[COMPARED];
+static uint32_t most_left(const TcConclusions *s, const open_place *p, uint32_t count, bool whole, TcHead *common) {
+  TcHead groups[COMPARED];
   uint32_t sizes[COMPARED], ngroups = 0, open = 0, most = 0;
   for (uint32_t i = 0; i < count; ++i) {
-    direction d = direction_at(s, p->terms[i], whole);
+    TcHead d = head_at(s, p->terms[i], whole);
     if (!d.given) { ++open; continue; }
     uint32_t g = 0;
     while (g < ngroups && (groups[g].what != d.what || groups[g].arguments != d.arguments)) ++g;
@@ -206,7 +197,7 @@ static uint32_t most_left(const TcConclusions *s, const open_place *p, uint32_t 
     }
     if (++sizes[g] > most) most = sizes[g];
   }
-  *common = ngroups == 1 ? groups[0] : (direction){0};
+  *common = ngroups == 1 ? groups[0] : (TcHead){0};
   return open + most;
 }
 
@@ -249,7 +240,7 @@ static void choose_place(TcConclusions *s, uint32_t at) {
   uint32_t nplaces = next_places(s, n, &w, count, places);
   place best = {0};
   for (uint32_t i = 0; i < nplaces; ++i) {
-    direction operation, term;
+    TcHead operation, term;
     place from = places[i].from;
     uint32_t left = most_left(s, &places[i], count, false, &operation);
     if (left < fewest) {
@@ -261,7 +252,7 @@ static void choose_place(TcConclusions *s, uint32_t at) {
       fewest = left;
       best = places[i].inside ? places[i].from : from;
     }
-    if (!operation.given || operation.arguments == WHOLE_TERM) continue;
+    if (!operation.given || operation.arguments == TC_WHOLE_TERM) continue;
     for (uint32_t k = 0; k < operation.arguments && nplaces < PLACES; ++k, ++nplaces) {
       places[nplaces].from = places[i].from;
       places[nplaces].inside = true;
@@ -285,7 +276,7 @@ static bool leads_on(TcConclusions *s, uint32_t at) {
   node *n = &s->nodes[at - 1];
   if (n->leads) return true;
   if (n->numbers.count < 2 || n->numbers.count / 2 < n->looked) return false;
-  if (n->numbers.count < MANY && n->compared < ENOUGH) {
+  if (!s->at_once && n->numbers.count < MANY && n->compared < ENOUGH) {
     n->compared += n->numbers.count;
     return false;
   }
@@ -303,12 +294,12 @@ static bool hand_on(TcConclusions *s, uint32_t at) {
     uint32_t number = n->numbers.items[n->handed];
     TcTerm terms[LONGEST_WAY + 1];
     stated_on(s, &w, s->inputs[number], terms);
-    direction d = direction_at(s, stated_at(s, s->inputs[number], terms, p), p.whole);
+    TcHead d = head_at(s, stated_at(s, s->inputs[number], terms, p), p.whole);
     number_list *list = &n->open;
     if (d.given) {
       uint32_t next = tc_triple_get(&s->behind, at, d.what, d.arguments);
       if (!next) {
-        next = make_node(s, at, d.arguments == WHOLE_TERM ? 0 : d.arguments);
+        next = make_node(s, at, d.arguments == TC_WHOLE_TERM ? 0 : d.arguments);
         if (!next || !tc_triple_put(&s->behind, at, d.what, d.arguments, next)) return false;
       }
       list = &s->nodes[next - 1].own;
@@ -359,7 +350,7 @@ const uint32_t *tc_conclusions_for(TcConclusions *s, uint32_t judgment, TcTerm i
     if (s->nodes[at - 1].handed < s->nodes[at - 1].numbers.count && !hand_on(s, at)) break;
     const node *n = &s->nodes[at - 1];
     TcTerm term = n->at.step ? tc_read_item(s->terms, items[n->at.step] + n->at.argument) : input;
-    direction d = direction_at(s, term, n->at.whole);
+    TcHead d = head_at(s, term, n->at.whole);
     if (!d.given && !closed) break; /* any term can come to stand there */
     uint32_t next = d.given ? tc_triple_get(&s->behind, at, d.what, d.arguments) : 0;
     if (!next) next = n->others;

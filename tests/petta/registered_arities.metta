@@ -28,3 +28,6 @@
 !(=? (f $x) (f 1))
 !(=? a b)
 !(= $x 5)
+; new-space is registered, too.
+!(is-space (new-space))
+!(let $f new-space (is-space ($f)))

@@ -6532,39 +6532,76 @@ static HeInertPart *he_inert_part(const HeInertWalk *walk, const Atom *part,
         (uint32_t)(((uintptr_t)part >> 4) * 2654435761u) % HE_INERT_PARTS];
 }
 
+/* An expression whose parts before NEXT are inert. */
+typedef struct {
+    const Atom *value;
+    HeInertPart *known;
+    uint64_t epoch;
+    CettaExprIndex next;
+} HeInertFrame;
+
+typedef enum { HE_INERT_NO, HE_INERT_YES, HE_INERT_BY_PARTS } HeInertSight;
+
+/* What VALUE is at sight; FRAME, where its parts decide.  A subexpression met
+ * again was inert where it was first met: the walk stops at the first part that
+ * is not. */
+static inline HeInertSight he_stream_value_sight(HeInertWalk *walk, const Atom *value,
+                                                 HeInertFrame *frame) {
+    if (!value || value->kind == ATOM_VAR)
+        return HE_INERT_NO;
+    if (value->kind == ATOM_GROUNDED)
+        return HE_INERT_YES;
+    if (value->kind == ATOM_SYMBOL)
+        return he_symbol_callable(walk->space, atom_symbol_current_id(value))
+            ? HE_INERT_NO : HE_INERT_YES;
+    uint64_t epoch = 0u;
+    HeInertPart *known = he_inert_part(walk, value, &epoch);
+    if (known && known->part == value && known->arena == value->arena_id &&
+        known->epoch == epoch && known->program == walk->known->program)
+        return HE_INERT_YES;
+    if (value->expr.len > 1u && !walk->fault &&
+        !atom_visit_set_add(&walk->seen, value, &walk->fault) && !walk->fault)
+        return HE_INERT_YES;
+    *frame = (HeInertFrame){.value = value, .known = known, .epoch = epoch};
+    return HE_INERT_BY_PARTS;
+}
+
 /* A value HE would not evaluate further: no variable, and no symbol or
- * expression head with equations, a grounded operation or a builtin. */
-/* A subexpression met again was inert where it was first met: the walk
- * stops at the first part that is not. */
+ * expression head with equations, a grounded operation or a builtin.  However deep
+ * it is, the walk takes no C stack; without the memory for it, it is not. */
 static bool he_stream_value_inert_in(HeInertWalk *walk, const Atom *value) {
-    if (!value)
-        return false;
-    switch (value->kind) {
-    case ATOM_VAR:
-        return false;
-    case ATOM_GROUNDED:
-        return true;
-    case ATOM_SYMBOL:
-        return !he_symbol_callable(walk->space, atom_symbol_current_id(value));
-    case ATOM_EXPR: {
-        uint64_t epoch = 0u;
-        HeInertPart *known = he_inert_part(walk, value, &epoch);
-        if (known && known->part == value && known->arena == value->arena_id &&
-            known->epoch == epoch && known->program == walk->known->program)
-            return true;
-        if (value->expr.len > 1u && !walk->fault &&
-            !atom_visit_set_add(&walk->seen, value, &walk->fault) && !walk->fault)
-            return true;
-        for (CettaExprIndex i = 0u; i < value->expr.len; i++)
-            if (!he_stream_value_inert_in(walk, value->expr.elems[i]))
-                return false;
-        if (known)
-            *known = (HeInertPart){.part = value, .epoch = epoch,
-                .arena = value->arena_id, .program = walk->known->program};
-        return true;
+    HeInertFrame near[16], *frames = near, frame;
+    size_t len = 0u, cap = sizeof(near) / sizeof(near[0]);
+    HeInertSight sight = he_stream_value_sight(walk, value, &frame);
+    for (;;) {
+        if (sight == HE_INERT_BY_PARTS) {
+            if (len == cap) {
+                HeInertFrame *grown = cetta_fallible_realloc(
+                    frames == near ? NULL : frames, 2u * cap * sizeof(*grown));
+                if (!grown) {
+                    sight = HE_INERT_NO;
+                    break;
+                }
+                if (frames == near) memcpy(grown, near, sizeof(near));
+                frames = grown;
+                cap *= 2u;
+            }
+            frames[len++] = frame;
+        } else if (sight == HE_INERT_NO) {
+            break;
+        }
+        HeInertFrame *top = len ? &frames[len - 1u] : NULL;
+        while (top && top->next == top->value->expr.len) {
+            if (top->known)
+                *top->known = (HeInertPart){.part = top->value, .epoch = top->epoch,
+                    .arena = top->value->arena_id, .program = walk->known->program};
+            top = --len ? top - 1u : NULL;
+        }
+        if (!top) break;
+        sight = he_stream_value_sight(walk, top->value->expr.elems[top->next++], &frame);
     }
-    }
-    return false;
+    if (frames != near) free(frames);
+    return sight != HE_INERT_NO;
 }
 
 /* The thread's table, its number that of `space`'s present program. */
@@ -8316,7 +8353,7 @@ static inline __attribute__((always_inline)) bool he_shared_execution_try_kernel
      * window. A suspended program owner alone cannot establish currency.
      * Workers retain their canonical adapter until shared program mutation
      * and compiled episodes have a separately qualified concurrent contract. */
-    CETTA_SCOPED_SPACE_OBSERVE(he_execution_observation, space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(he_execution_observation, space);
     HeSharedExecutionPlan plan;
     if (!he_shared_execution_admit_environment(space, arena, source, preserve_bindings,
                                                environment, &plan))

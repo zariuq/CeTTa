@@ -1,0 +1,36 @@
+true
+true
+true
+((done 1) (done 2))
+()
+true
+true
+(kept ((done 7)))
+(kept-again ())
+()
+(two-to-read-and-take ((took 1 2)) (one))
+(all-stays ())
+(conditions ((2 ((late 2)))))
+(nothing-read (once))
+(space-from-a-part (2))
+true
+1
+((done 3))
+((out 7) (out 8))
+((out 8))
+(either-side (U V))
+true
+true
+((hosts ann))
+()
+((got a 1) (got b 2))
+((got p 3 4))
+true
+((got a 1) (got b 2))
+()
+(two-places ((sit p 1 2)))
+(check-by-itself ())
+true
+(second-path-replaces ())
+true
+(three-ticks (1 2 3))

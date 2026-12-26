@@ -7369,8 +7369,10 @@ static bool petta_libpl_plain_text(const char *bytes, size_t length) {
  * converts to a proper list.  Two such values are the same term for the
  * bridges' comparison (petta_libpl_values_equal) exactly when atom_value_eq
  * holds of them.  A grounded boolean is left out: it crosses as the same
- * atom as PeTTa's truth symbol, which atom_value_eq keeps apart. */
-static bool petta_libpl_plain_value(Atom *value, uint32_t depth) {
+ * atom as PeTTa's truth symbol, which atom_value_eq keeps apart.  A part that
+ * several others share is looked at once: SEEN, until there is a FAULT. */
+static bool petta_libpl_plain_part(AtomVisitSet *seen, bool *fault, Atom *value,
+                                   uint32_t depth) {
     if (!value || depth > 64u)
         return false;
     switch (value->kind) {
@@ -7391,6 +7393,9 @@ static bool petta_libpl_plain_value(Atom *value, uint32_t depth) {
             return false;
         }
     case ATOM_EXPR: {
+        if (value->expr.len > 1u && !*fault &&
+            !atom_visit_set_add(seen, value, fault) && !*fault)
+            return true;
         /* The converter's other expression forms, in its order. */
         Atom *view = NULL;
         if (petta_semantics_lambda_body(value, NULL) ||
@@ -7403,7 +7408,7 @@ static bool petta_libpl_plain_value(Atom *value, uint32_t depth) {
             petta_libpl_predicate_body(value, &view))
             return false;
         for (CettaExprIndex index = 0u; index < value->expr.len; index++)
-            if (!petta_libpl_plain_value(value->expr.elems[index], depth + 1u))
+            if (!petta_libpl_plain_part(seen, fault, value->expr.elems[index], depth + 1u))
                 return false;
         return true;
     }
@@ -7411,6 +7416,14 @@ static bool petta_libpl_plain_value(Atom *value, uint32_t depth) {
         return false;
     }
     return false;
+}
+
+static bool petta_libpl_plain_value(Atom *value) {
+    AtomVisitSet seen = {0};
+    bool fault = false;
+    bool plain = petta_libpl_plain_part(&seen, &fault, value, 0u);
+    atom_visit_set_free(&seen);
+    return plain;
 }
 
 /* The reference's != before the engine starts.  A runtime not yet prepared
@@ -7436,8 +7449,8 @@ static bool petta_libpl_unstarted_not_equal(
     Atom *left = expression->expr.elems[1];
     Atom *right = expression->expr.elems[2];
     if (!result || result->kind != ATOM_VAR ||
-        !petta_libpl_plain_value(left, 0u) ||
-        !petta_libpl_plain_value(right, 0u))
+        !petta_libpl_plain_value(left) ||
+        !petta_libpl_plain_value(right))
         return false;
     bool equal = atom_value_eq(left, right);
     Atom *answer = equal ? atom_symbol_data_n(arena, "false", 5u)

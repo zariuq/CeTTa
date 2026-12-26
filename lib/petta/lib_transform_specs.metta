@@ -1,108 +1,23 @@
-; One general transform over spaces: its specification, written in ordinary MeTTa.
+; transform, written in ordinary MeTTa for PeTTa as directly as it can be said: the operation that
+; docs/transform.txt describes.  lib_transform_swi is the same operation computed with more care.
 ;
-; Each definition here gives the authored reference for transform.
-; Under first-firing demand, select the first firing's packet before running
-; its templates. In this written model tfs:run-first takes that demand
-; explicitly. Returning a call to it, or binding its result and returning
-; the binding unchanged, leaves the selected firing the same. A packet that
-; answers nothing leaves tfs:run-first without an answer, so an enclosing
-; once goes on to its other alternatives.
+; Where only the first firing is wanted, it is chosen before its templates run.  tfs:run-first says that
+; explicitly here.  Whoever gives back a call of it, or binds its result and gives that back unchanged, leaves
+; the firing the same.  A firing that gives no result leaves tfs:run-first without one, so a once around it
+; goes on to its other alternatives.
 ;
-;   (transform SPACE SOURCES TEMPLATE)              instances go to the caller
-;   (transform SPACE SOURCES TEMPLATE DESTINATION)  instances are routed at the commit
+; Code keeps the variables of its pattern as parameters.  Matching supplies their values where
+; the code is called, without inserting quote into data inside its body.
 ;
-; SOURCES is one conjunct, a conjunction (, c1 ... cn), or () for one empty match.
+; A match remembers the atom as it lay in the space, before it was unified.  remove-atom takes
+; away every atom that unifies, so the others among them are kept and put back, as many of
+; each as there were; they can come to stand in another place.
 ;
-;   p                      read a stored atom matching p (one branch per match)
-;   (read [S] p)           the same, explicitly; it also matches atoms headed by a mode word
-;   (take [S] p)           consume the matched occurrence
-;   (absent [S] p)         no stored atom matches p
-;   (unique c)             exactly one match of c (a joint match, when c's pattern is
-;                          a conjunction)
-;   (collect c C)          every match of c, collected as one value matched against C;
-;                          a take-mode c takes every member
-;   (let P E)              E is evaluated before the commit and matched against P;
-;                          no result means no match
-;   (all c)                from here on every match: all of them fire in this one commit
-;   (once c)               from here on the first match that holds: it alone fires
-;
-; S names the space of a conjunct; it defaults to SPACE.
-;
-; Firing starts with the stored prefix before let, once or all. At each
-; visit, evaluate each question once and keep its bindings and value
-; together. Earlier deliveries may change the next visit's collection.
-; Each answer has its own continuation. Keep store dependencies visible
-; as reads, absence, unique or collect so publication can check them.
-; With reads alone a transform gives the answers of match. From the first `all` on, every extension of the branch's
-; kernel match fires in the branch's one commit, so (, (all p) (all q)) is every
-; pair, and a `once` after it is part of that extension.  From a `once` before any
-; `all`, the first extension that holds fires alone.  An enclosing PeTTa `once`
-; requests the first firing from a returned transform with takes or a destination
-; space, and keeps the first answer from its packet; when the packet answers
-; nothing, the `once` goes on to its other alternatives. A `once` among the
-; sources fires one extension in each branch.
-; A footprint
-; validates when each taken atom is stored with at least the multiplicity the firing
-; takes, plus one more copy when the firing also reads that atom.  A read-mode
-; `collect` is a condition on the store before the commit and keeps nothing, so a
-; rule may take what its condition counted.  The commit removes the takes and then
-; routes the instances.  Nothing runs between validation and the commit.  A
-; candidate is validated against the store as the code of the firing's walk left it:
-; every atom it reads is still stored, and every absence, unique and collection it
-; asked answers as it did.  A firing commits its takes, and the atoms it makes in a
-; destination space, together or not at all.  Each write is asked of the host before
-; the first is made: a host that can say what add-atom or remove-atom would refuse
-; without writing (CeTTa, by __cetta_lib_transform_admit) answers or raises that
-; refusal, and the firing then changes nothing, every occurrence in its position.  A
-; refusal during the takes rolls them back together. The destination
-; restores the rows the firing took if an addition raises a refusal.
-;
-; Parts.  Where the module part is imported (lib/part.metta), a read or take of
-; (part:match P) or (part:match P A) reads parts: P matched at every part of each
-; stored atom, at every path, the atom itself first, in preorder, and A with the
-; address (ATOM PATH).  The match is one way: a stored variable is never bound, so a
-; part that holds a variable is not met, and with A given no part of an atom that
-; holds one is.  Its footprint entry is (tf:part-read S (ATOM PATH)) or
-; (tf:part-take S (ATOM PATH)).  A read of a part reads its atom.  A take of a part
-; replaces it where it stands by an atom the firing makes: the atoms the firing makes
-; fill its takes of parts one each, in footprint order, as data, and a firing whose
-; numbers differ, or that has a destination, raises an Error.  The parts taken from
-; equal atoms are parts of as few occurrences as their paths allow, each joining the
-; first whose parts are all apart from it; each occurrence is one take of its atom,
-; and is edited at the commit, after the takes, its write asked first as a take of
-; the atom and a make of its new version.
-;
-; `,` is conjunction where a query is read and a constructor where data is.  A read
-; or take of a pattern headed by `,` reads or takes each part, and absent, unique and
-; collect of one range over its joint matches: reads may meet one occurrence twice,
-; takes need distinct occurrences, and a take never makes an atom.  Templates, let
-; patterns and stored atoms are data, so a stored atom headed by `,` is reached by a
-; pattern that is not (a variable, say), as `match` reaches it.
-;
-; TEMPLATE is instantiated as data by each firing, as add-atom stores its argument;
-; a template (, t1 ... tn) gives n instances per firing, by its own syntax: a value a
-; source bound to a comma expression is one instance.  DESTINATION is a space, which
-; receives the instances and the transform answers how many it routed, or a function,
-; applied to each instance after the commit.  Without one, each instance is evaluated
-; after the commit, as `match` evaluates its template.  A kernel with no match that
-; holds fires nothing and answers nothing; an `all` with no extension fires with no
-; instances.
-;
-; Code keeps its source variables as parameters. Matching supplies their
-; values at the argument boundary, without inserting quote syntax into raw
-; data arguments inside the body.
-;
-; A proposal remembers the stored row before unification. Public removal
-; may also remove other unifying rows. Keep their original values and
-; restore their multiplicities. Restored rows may change position.
-;
-; Hosts whose branches run in parallel.  "Nothing runs between validation and the
-; commit" holds by itself where branches run one after another.  Where hyperpose
-; runs its branches in threads (SWI-PeTTa), !(tf:atomic!) makes the commit a
-; critical section of the host: a firing's reads and takes are validated, its
-; takes are removed and its instances are routed into a destination space with no
-; other commit in between.  Its conditions (absence, counts, collections) are asked
-; again there; its lets are as of its walk, which runs before and may run code.
+; Hosts whose branches run in parallel.  A firing is one step by itself where branches run one after
+; another.  Where hyperpose runs its branches in threads (SWI-PeTTa), !(tf:atomic!) makes the step a critical
+; section of the host: the atoms that a firing reads and takes are checked, those it takes are removed and what
+; it makes goes into a destination space with no other step in between.  Its conditions are asked again there;
+; its lets are as they were evaluated, which was before and may have run code.
 
 ;; ---- the operation ----------------------------------------------------------------
 
@@ -537,7 +452,8 @@
            (let $closed (and (== (size-atom $c) 4) (== (tfs:vars $source ()) ()))
              (tfs:observe $space $pattern $expression $source $closed $rest $fp $template)))
          (let $value (eval $expression)
-           (let $pattern $value (tfs:walk $space $rest $fp $template $phase))))))
+           (let $fp2 (tfs:followed $fp $phase)
+             (let $pattern $value (tfs:walk $space $rest $fp2 $template $phase)))))))
 
 ; Capture value and call together, before the pattern can refine either.
 ; Keep one group per answer, even when a later guard rejects it. Walk
@@ -573,8 +489,9 @@
        (let ($_h $entry $pattern $expression $source) $c
          (let $answers (collapse (let $value (eval $expression) (tfs:answered $value $source)))
            (let (tfs:answered $value $instance) (tfs:selected $entry $source $answers)
-             (let $source $instance
-               (let $pattern $value (tfs:walk $space $rest $fp $template $phase))))))
+             (let $fp2 (tfs:followed $fp $phase)
+               (let $source $instance
+                 (let $pattern $value (tfs:walk $space $rest $fp2 $template $phase)))))))
        (tfs:let-value $space $c $rest $fp $template $phase)))
 
 ; Changed closed inputs may change the result of a function. This requires
@@ -602,9 +519,10 @@
      (let $answers (collapse (let $value (eval $expression) (tfs:answered $value $expression)))
        (let $ordered (tfs:append (tfs:answers-like True $first $answers)
                                   (tfs:answers-like False $first $answers))
-         (let (tfs:answered $value $instance) (superpose $ordered)
-           (let $expression $instance
-             (let $pattern $value (tfs:walk $space $rest $fp $template $phase))))))))
+         (let $fp2 (tfs:followed $fp $phase)
+           (let (tfs:answered $value $instance) (superpose $ordered)
+             (let $expression $instance
+               (let $pattern $value (tfs:walk $space $rest $fp2 $template $phase)))))))))
 
 (= (tfs:answers-like $wanted $first $answers)
    (if (== $answers ()) ()
@@ -658,6 +576,29 @@
 (= (tfs:asked $kind $s $a $phase $fp)
    (if (== $phase tfs:propose) $fp
      (tfs:snoc $fp (tfs:triple $kind $s (copy_term $a)))))
+
+; What a question of the match changes is no change for the patterns before it, since
+; the premises follow one another.  This is the footprint FP as the question leaves it:
+; an atom read that it has taken away is no claim any more, and a condition that has
+; another answer now asks for what its pattern finds now, which others can still change.
+; What each answer of a question with several has changed it cannot tell apart.
+(= (tfs:followed $fp $phase)
+   (if (== $fp ()) ()
+     (let ($e $more) (decons-atom $fp)
+       (let $tail (tfs:followed $more $phase)
+         (let ($mode $s $a) $e
+           (case $mode
+             ((read (if (> (tfs:stored $s $a) 0) (cons-atom $e $tail) $tail))
+              (tf:part-read (let ($w $_path) $a (if (> (tfs:stored $s $w) 0) (cons-atom $e $tail) $tail)))
+              (tfs:asked-absent (tfs:asks-on $e $s $a read $tail))
+              (tfs:asked-unique (tfs:asks-on $e $s $a read $tail))
+              (tfs:asked-collect (let ($p $m $_found) $a (tfs:asks-on $e $s $p $m $tail)))
+              ($_other (cons-atom $e $tail)))))))))
+
+(= (tfs:asks-on $e $s $p $m $tail)
+   (if (tfs:entry-valid $e ()) (cons-atom $e $tail)
+     (let (tfs:collection $now $_rows) (tfs:collected $s $p $m)
+       (cons-atom (tfs:triple tfs:asked-collect $s (copy_term (tfs:triple $p $m $now))) $tail))))
 
 ; A collection observes the answers. Only a take also needs their stored
 ; rows, with distinct occurrences in each joint match.
@@ -1098,7 +1039,8 @@
 
 ; An entry holds against the store as it is now: a taken atom is stored with the
 ; multiplicity the firing takes, plus one more copy when the firing also reads it; an
-; atom read is stored; a condition answers as it did when the walk asked it.
+; atom read is stored; a condition answers as it did when the walk asked it, but for
+; what the firing's own code has changed (tfs:followed).
 (= (tfs:entry-valid $e $all)
    (let ($mode $s $a) $e
      (case $mode

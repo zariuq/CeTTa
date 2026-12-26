@@ -1,0 +1,10 @@
+; Three equal members of a collection, each with three forms: ten collections are reached, and not 27.
+(step one)
+(result-sort "A" "Proc")
+(result-sort "B" "Proc")
+(result-sort "C" "Proc")
+(result-sort "Par" "Proc")
+(collection "Par" bag (rest (HashBag "Proc")) (sort "Proc"))
+(rewrite "First" (at "Proc" ("Par" ("A") (@rest $r)) ~> ("Par" ("B") (@rest $r))))
+(rewrite "Second" (at "Proc" ("Par" ("B") (@rest $r)) ~> ("Par" ("C") (@rest $r))))
+(reachable "Proc" ("Par" ("A") ("A") ("A")))

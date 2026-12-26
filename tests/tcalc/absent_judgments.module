@@ -1,0 +1,338 @@
+-- Premises that say that a judgment has no answer, not J(inputs), in inferences and as conditions of rewrites
+-- and equations. Beside most theories stands one that differs in a single place and gives other answers.
+Module AbsentJudgments {
+  Theory Names() {
+    Types { Name; Kind; }
+    Terms {
+      A . |- "a" : Name;  B . |- "b" : Name;  C . |- "c" : Name;
+      One . |- "one" : Kind;  Two . |- "two" : Kind;  Other . |- "other" : Kind;
+      KindOf . n:Name |- "kind" n : Kind;
+      SortOf . n:Name |- "sort" n : Kind;
+      Unlisted . n:Name |- "unlisted" n : Kind;
+    }
+    Judgments { listed(Name) -> (Kind); kindOf(Name) -> (Kind); }
+    Inferences { OfA . |- listed((A), (One)); OfB . |- listed((B), (Two)); }
+  }
+
+  -- A table with a default. A name that is not listed is of another kind.
+  Theory Table() {
+    Names()
+    Inferences {
+      listed ::= _ ∈ _;
+      Listed . n:Name, k:Kind | n ∈ k |- kindOf(n, k);
+      Default . n:Name | not n ∈ _ |- kindOf(n, (Other));
+    }
+    Rewrites {
+      Listed . n:Name, k:Kind | listed(n, k) |- (KindOf n) ~> k;
+      Default . n:Name | not listed(n) |- (KindOf n) ~> (Other);
+    }
+    Equations { default . n:Name | not listed(n) |- (SortOf n) = (Unlisted n); }
+  }
+  Theory WithoutNot() {
+    Names()
+    Inferences { Listed . n:Name, k:Kind | listed(n, k) |- kindOf(n, k); Default . n:Name |- kindOf(n, (Other)); }
+    Rewrites { Listed . n:Name, k:Kind | listed(n, k) |- (KindOf n) ~> k; Default . n:Name |- (KindOf n) ~> (Other); }
+    Equations { default . n:Name |- (SortOf n) = (Unlisted n); }
+  }
+
+  -- What is assumed counts, and a name that a binder opens is a term like any other.
+  Theory Scopes() {
+    Types { Term; }
+    Terms {
+      Zero . |- "0" : Term;
+      Pair . a:Term, b:Term |- "pair" a b : Term;
+      Fun . ^x.b:[Term -> Term] |- "fun" b : Term;
+      Fix . ^x.b:[Term -> Term] |- "fix" b : Term;
+    }
+    Judgments { bound(Term); loose(Term); closed(Term); splits(Term); }
+    Inferences {
+      Loose . t:Term | not bound(t), not splits(t), [Term] t /= (Zero) |- loose(t);
+      -- In a function its variable is bound, in a fixed point it is not.
+      Function . b:Term -> Term | fresh x:Term with bound(x) in { not loose(?b[x]) } |- closed((Fun ^x.?b[x]));
+      Fixed . b:Term -> Term | fresh x:Term in { not loose(?b[x]) } |- closed((Fix ^x.?b[x]));
+      SplitsPair . a:Term, b:Term |- splits((Pair a b));
+      SplitsFun . b:Term -> Term |- splits((Fun ^x.?b[x]));
+    }
+    Rewrites {
+      -- The variable of the function is open while the condition is asked.
+      Under . b:Term -> Term, c:Term -> Term |
+        scopedStep([Term], Term, ?b[#0], ?c[#0]) |- (Fun ^x.?b[x]) ~> (Fun ^x.?c[x]);
+      Second . a:Term, b:Term | not splits(a) |- (Pair a b) ~> b;
+    }
+  }
+
+  -- An equation of the space is a list that begins with its name. (Any x. e) is closed over x.
+  Theory Spaces() {
+    Types { Name; Atom; Entry; Space; Answer; }
+    Terms {
+      F . |- "f" : Name;  G . |- "g" : Name;
+      Word . f:Name |- "word" f : Atom;
+      Cons . a:Atom, as:Atom |- "cons" a as : Atom;
+      One . a:Atom |- "one" a : Entry;
+      Any . ^x.e:[Atom -> Entry] |- "any" e : Entry;
+      None . |- "none" : Space;
+      Then . e:Entry, s:Space |- "then" e s : Space;
+      Ask . s:Space, f:Name |- "ask" s f : Answer;
+      Ruled . f:Name |- "ruled" f : Answer;
+      Data . f:Name |- "data" f : Answer;
+      Below . ^x.a:[Atom -> Answer] |- "below" a : Answer;
+      Open . a:Atom |- "open" a : Answer;
+      Plain . |- "plain" : Answer;
+    }
+    Judgments { begins(Entry, Name); ruled(Space, Name); opens(Atom); answer(Answer) -> (Answer); }
+    Inferences {
+      BeginsOne . f:Name, as:Atom |- begins((One (Cons (Word f) as)), f);
+      BeginsAny . e:Atom -> Entry, f:Name | fresh x:Atom in { begins(?e[x], f) } |- begins((Any ^x.?e[x]), f);
+      Here . e:Entry, s:Space, f:Name | begins(e, f) |- ruled((Then e s), f);
+      Later . e:Entry, s:Space, f:Name | ruled(s, f) |- ruled((Then e s), f);
+      Opens . a:Atom, as:Atom |- opens((Cons a as));
+      AskRuled . s:Space, f:Name | ruled(s, f) |- answer((Ask s f), (Ruled f));
+      AskData . s:Space, f:Name | not ruled(s, f) |- answer((Ask s f), (Data f));
+      OpenPlain . a:Atom | not opens(a) |- answer((Open a), (Plain));
+      InBelow . a:Atom -> Answer, b:Atom -> Answer | fresh x:Atom in { answer(?a[x], ?b[x]) } |- answer((Below ^x.?a[x]), (Below ^x.?b[x]));
+    }
+  }
+
+  -- Whether a judgment has an answer can be left open. Then nothing follows from it.
+  Theory Searches() {
+    Types { Nat; }
+    Terms { Zero . |- "0" : Nat; Succ . n:Nat |- "s" n : Nat; Test . n:Nat |- "test" n : Nat; }
+    Judgments { endless(Nat); never(Nat); found(Nat); noFound(Nat); falls(Nat); rests(Nat); }
+    Inferences {
+      Endless . n:Nat | endless((Succ n)) |- endless(n);
+      Never . n:Nat | not endless(n) |- never(n);
+      -- Another way answers it although one search does not end.
+      FoundLater . n:Nat | found((Succ n)) |- found(n);
+      Found . n:Nat |- found((Succ n));
+      NoFound . n:Nat | not found(n) |- noFound(n);
+      Falls . n:Nat | falls(n) |- falls((Succ n));
+      Rests . n:Nat | not falls(n) |- rests(n);
+    }
+    Rewrites { Test . n:Nat | not endless(n) |- (Test n) ~> n; TestZero . n:Nat | not falls(n) |- (Succ n) ~> (Test n); }
+  }
+
+  -- Judgments that ask for equal terms or for steps. A judgment compares terms as they are written, so named does
+  -- not hold for b. The terms equal to (Up n) have no end.
+  Theory Classes() {
+    Types { Name; }
+    Terms { A . |- "a" : Name; B . |- "b" : Name; C . |- "c" : Name; Up . n:Name |- "up" n : Name; }
+    Equations { ab . |- (A) = (B); grow . n:Name |- (Up n) = (Up (Up n)); }
+    Judgments { named(Name); isA(Name); isUp(Name); notNamed(Name); notA(Name); notUp(Name); }
+    Inferences {
+      Named . |- named((A));  NotNamed . n:Name | not named(n) |- notNamed(n);
+      IsA . n:Name | [Name] n == (A) |- isA(n);  NotA . n:Name | not isA(n) |- notA(n);
+      IsUp . n:Name | [Name] n == (Up (C)) |- isUp(n);  NotUp . n:Name | not isUp(n) |- notUp(n);
+    }
+  }
+  Theory Results() {
+    Types { Name; }
+    Terms { A . |- "a" : Name; B . |- "b" : Name; C . |- "c" : Name; Loop . n:Name |- "loop" n : Name; }
+    Rewrites { AB . |- (A) ~> (B); BC . |- (B) ~> (C); Loops . n:Name |- (Loop n) ~> (Loop (Loop n)); }
+    Judgments { next(Name) ~> (Name); normal(Name); end(Name) -> (Name); }
+    Inferences {
+      Normal . n:Name | not next(n) |- normal(n);
+      End . n:Name | normal(n) |- end(n, n);
+      Step . n:Name, m:Name, e:Name | next(n, m), end(m, e) |- end(n, e);
+    }
+  }
+
+  -- Several strata: what cannot be reached, and what is cut off from it.
+  Theory Strata() {
+    Types { Place; }
+    Terms { A . |- "a" : Place; B . |- "b" : Place; C . |- "c" : Place; D . |- "d" : Place; }
+    Judgments { edge(Place) -> (Place); reached(Place, Place); apart(Place, Place); within(Place, Place); }
+    Inferences {
+      AB . |- edge((A), (B));  BA . |- edge((B), (A));  BC . |- edge((B), (C));
+      Edge . p:Place, q:Place | edge(p, q) |- reached(p, q);
+      Path . p:Place, q:Place, r:Place | edge(p, q), reached(q, r) |- reached(p, r);
+      Apart . p:Place, q:Place | not reached(p, q) |- apart(p, q);
+      -- q can be reached from p, and there is no way back.
+      Within . p:Place, q:Place | not apart(p, q), not reached(q, p) |- within(p, q);
+    }
+  }
+
+  -- not is no word of the format. It names a constructor, a judgment and a variable here.
+  Theory Negation() {
+    Types { Prop; }
+    Terms { True . |- "true" : Prop; False . |- "false" : Prop; not . a:Prop |- "¬" a : Prop; }
+    Judgments { holds(Prop); not(Prop); fails(Prop); }
+    Inferences {
+      True . |- holds((True));
+      Not . a:Prop | not(a) |- holds((not a));
+      Fails . a:Prop | not holds(a), not not(a) |- fails(a);
+      False . not:Prop | [Prop] not == (False) |- not(not);
+    }
+  }
+
+  -- The inputs of a judgment can have sorts as parameters, and sorts that depend on inputs before them.
+  Theory Lists() {
+    Types { Word; Sign; List(T); }
+    Terms {
+      W . |- "w" : Word; V . |- "v" : Word; S . |- "s" : Sign;
+      Nil[T] . |- "[]" : List(T); Cons[T] . x:T, xs:List(T) |- x ":" xs : List(T);
+      Clean[T] . xs:List(T) |- "clean" xs : List(T);
+    }
+    Judgments { member[T](T, List(T)); distinct[T](List(T)); }
+    Inferences {
+      First[T] . x:T, xs:List(T) |- member(x, (Cons x xs));
+      Later[T] . x:T, y:T, xs:List(T) | member(x, xs) |- member(x, (Cons y xs));
+      NoneTwice[T] . |- distinct("Nil"[T]());
+      OneMore[T] . x:T, xs:List(T) | not member(x, xs), distinct(xs) |- distinct((Cons x xs));
+    }
+    Rewrites { Twice[T] . x:T, xs:List(T) | member(x, xs) |- (Clean (Cons x xs)) ~> (Clean xs);
+               Once[T] . x:T, xs:List(T) | not member(x, xs) |- (Clean (Cons x xs)) ~> (Cons x (Clean xs)); }
+  }
+  Theory Indexed() {
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      Fin parameters () indices (n : Nat) : Type { First (n : Nat) : Fin (Succ n); Next (n : Nat, i : Fin n) : Fin (Succ n); }
+    }
+    Judgments { least[n : Nat, i : Fin n]; later[n : Nat, i : Fin n]; }
+    Inferences {
+      Least[n : Nat] |- least((Succ n), (First n));
+      Later[n : Nat, i : Fin n] | not least(n, i) |- later(n, i);
+    }
+  }
+
+  -- A condition for each member of a collection.
+  Theory Members() {
+    Names()
+    Types { Report; }
+    Terms { All . ns:HashBag(Name) |- "all" ns : Report; Free . |- "free" : Report; Mixed . k:Kind |- "mixed" k : Report; }
+    Rewrites {
+      Free . ns:HashBag(Name) | forAll(ns, n, not listed(n)) |- (All ns) ~> (Free);
+      Mixed . n:Name, k:Kind, ns:HashBag(Name) | listed(n, k) |- (All #{n, ...ns}) ~> (Mixed k);
+    }
+  }
+
+  -- Conditions that compare two terms, as inferences do, and the same by judgments.
+  Theory Pairs() {
+    Types { Name; Pair; Answer; }
+    Terms {
+      A . |- "a" : Name; B . |- "b" : Name; C . |- "c" : Name;
+      Same . n:Name, m:Name |- "same" n m : Answer; Yes . |- "yes" : Answer; No . |- "no" : Answer;
+      Both . n:Name, m:Name |- "both" n m : Pair; Twice . n:Name, m:Name |- "twice" n m : Pair;
+      Bodies . ^x.a:[Name -> Pair], ^x.b:[Name -> Pair] |- "bodies" a b : Answer;
+    }
+  }
+  Theory Different() {
+    Pairs()
+    Rewrites {
+      Differ . n:Name, m:Name | [Name] n /= m |- (Same n m) ~> (No);
+      DifferBelow . a:Name -> Pair, b:Name -> Pair | [Name -> Pair] a /= b |- (Bodies ^x.?a[x] ^x.?b[x]) ~> (No);
+    }
+  }
+  Theory DifferentByJudgments() {
+    Pairs()
+    Judgments { differ(Name, Name); differBelow(Name -> Pair, Name -> Pair); }
+    Inferences {
+      Differ . n:Name, m:Name | [Name] n /= m |- differ(n, m);
+      DifferBelow . a:Name -> Pair, b:Name -> Pair | [Name -> Pair] a /= b |- differBelow(a, b);
+    }
+    Rewrites {
+      Differ . n:Name, m:Name | differ(n, m) |- (Same n m) ~> (No);
+      DifferBelow . a:Name -> Pair, b:Name -> Pair | differBelow(a, b) |- (Bodies ^x.?a[x] ^x.?b[x]) ~> (No);
+    }
+  }
+  Theory Equal() {
+    Pairs()
+    Equations { ab . |- (A) = (B); both . n:Name, m:Name | [Name] n == m |- (Both n m) = (Twice n m); }
+    Rewrites { Equal . n:Name, m:Name | [Name] n == m |- (Same n m) ~> (Yes); }
+  }
+  Theory EqualByJudgments() {
+    Pairs()
+    Judgments { equal(Name, Name); }
+    Inferences { Equal . n:Name, m:Name | [Name] n == m |- equal(n, m); }
+    Equations { ab . |- (A) = (B); both . n:Name, m:Name | equal(n, m) |- (Both n m) = (Twice n m); }
+    Rewrites { Equal . n:Name, m:Name | equal(n, m) |- (Same n m) ~> (Yes); }
+  }
+
+  -- A later theory can list more names. Then what was not listed can be listed.
+  Theory Free() {
+    Types { Name; }
+    Terms { A . |- "a" : Name; B . |- "b" : Name; C . |- "c" : Name; }
+    Judgments { listed(Name); free(Name); }
+    Inferences { ListedA . |- listed((A)); Free . n:Name | not listed(n) |- free(n); }
+  }
+  Theory More(Base:Free) { Base Inferences { ListedB . |- listed((B)); } }
+  Theory FreeAndMore() { More(Free()) }
+  Theory AllFree() {
+    Types { Name; }
+    Terms { A . |- "a" : Name; B . |- "b" : Name; C . |- "c" : Name; }
+    Judgments { listed(Name); free(Name); }
+    Inferences { ListedA . |- listed((A)); Free . n:Name |- free(n); }
+  }
+
+  -- typed is computed by type, and nothing tells which inferences of a computation are missing.
+  Theory Programs() {
+    Types { Ty; Term; Program; }
+    Terms {
+      Num . |- "num" : Ty; Text . |- "text" : Ty;
+      One . |- "one" : Term; Name . |- "name" : Term; Wrong . |- "wrong" : Term;
+      The . t:Term |- "the" t : Program; New . t:Term |- "new" t : Program; Untyped . t:Term |- "untyped" t : Program;
+    }
+    Judgments { typed(Term, Ty); known(Term); runs(Program, Ty); numeral(Term); strange(Term); }
+    Inferences {
+      OneTyped . |- typed((One), (Num));
+      NameTyped . |- typed((Name), (Text));
+      Known . |- known((One));
+      The . t:Term, A:Ty | typed(t, A) |- runs((The t), A);
+      New . t:Term | not known(t) |- runs((New t), (Text));
+      Untyped . t:Term | not typed(t, (Num)) |- runs((Untyped t), (Text));
+      Numeral . t:Term | typed(t, (Num)) |- numeral(t);
+      Strange . t:Term | not numeral(t) |- strange(t);
+    }
+  }
+  Theory Checking() {
+    Programs()
+    Judgments { type(Term) -> (Ty); }
+    Inferences { TypeOne . |- type((One), (Num)); }
+  }
+  Theory Kernel() { Checking() Inferences { Means . t:Term, A:Ty | type(t, A) |- typed(t, A); } }
+
+  -- ---- what is refused ----
+  Theory OutputWritten() { Names() Inferences { Wrong . n:Name | not listed(n, (One)) |- kindOf(n, (Other)); } }
+  Theory OutputInCondition() { Names() Rewrites { Wrong . n:Name | not listed(n, (One)) |- (KindOf n) ~> (Other); } }
+  Theory InputMissing() { Names() Inferences { Wrong . n:Name | not listed() |- kindOf(n, (Other)); } }
+  Theory PlaceOfInput() { Names() Inferences { listed ::= _ ∈ _; Wrong . n:Name | not _ ∈ n |- kindOf(n, (Other)); } }
+  Theory Undeclared() { Names() Inferences { Wrong . n:Name | not known(n) |- kindOf(n, (Other)); } }
+  Theory UndeclaredInCondition() { Names() Equations { wrong . n:Name | not known(n) |- (SortOf n) = (Other); } }
+  Theory AnotherWord() { Names() Inferences { Wrong . n:Name | no listed(n) |- kindOf(n, (Other)); } }
+  Theory AnotherWordInCondition() { Names() Rewrites { Wrong . n:Name | no listed(n) |- (KindOf n) ~> (Other); } }
+  Theory WrongSort() { Names() Judgments { odd(Kind); } Inferences { Wrong . k:Kind | not listed(k) |- odd(k); } }
+  -- Nothing gives m a value where it is asked: neither the inputs of the conclusion nor a premise before.
+  Theory NoValue() { Names() Inferences { Wrong . n:Name, m:Name | not listed(m) |- kindOf(n, (Other)); } }
+  Theory ValueLater() { Names() Inferences { Wrong . n:Name, k:Kind, m:Name | not listed(m), [Name] m == n |- kindOf(n, (Other)); } }
+  Theory ValueBefore() { Names() Inferences { Right . n:Name, k:Kind, m:Name | [Name] m == n, not listed(m) |- kindOf(n, (Other)); } }
+  Theory NoValueAssumed() {
+    Names()
+    Inferences { Wrong . n:Name, m:Name, k:Kind | with listed(m, k) in { not listed(n) } |- kindOf(n, (Other)); }
+  }
+  -- A question has to be decided before the one that rests on its absence.
+  Theory Circle() { Names() Inferences { Wrong . n:Name, k:Kind | not kindOf(n) |- kindOf(n, (Other)); } }
+  Theory CircleOfTwo() {
+    Names()
+    Judgments { p(Name); q(Name); }
+    Inferences { P . n:Name | not q(n) |- p(n); Q . n:Name | p((A)) |- q(n); }
+  }
+  Theory CircleOfSteps() {
+    Names()
+    Judgments { moves(Name); }
+    Inferences { Moves . n:Name, m:Name | [Name] n ~> m |- moves(n); }
+    Rewrites { Wrong . n:Name | not moves(n) |- (KindOf n) ~> (Other); }
+  }
+  Theory CircleOfEquations() {
+    Names()
+    Judgments { equal(Kind, Kind); }
+    Inferences { Equal . k:Kind, l:Kind | [Kind] k == l |- equal(k, l); }
+    Equations { wrong . n:Name | not equal((KindOf n), (One)) |- (KindOf n) = (Other); }
+  }
+  Theory CircleOfResults() {
+    Names()
+    Judgments { next(Kind) ~> (Kind); }
+    Rewrites { Wrong . n:Name | not next((KindOf n)) |- (KindOf n) ~> (Other); }
+  }
+
+  Strategy Answers for Kernel { Given { runs(p, _); strange(t); } computed: typed; type: all; *: first; }
+  theory Table()
+}

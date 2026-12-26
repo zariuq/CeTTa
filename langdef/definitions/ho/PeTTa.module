@@ -1,0 +1,463 @@
+import "BinArithText.module" as numbers
+
+-- PeTTa.  A program is a space of atoms, and (= A B) is one of its atoms like any other: a directed rewrite.
+-- To evaluate a call is to match it against these atoms and to go on with what stands on their right.
+--
+-- What is still to be done is a process.  `v <- a. p` goes on with p for every value v of a, one after another.  A
+-- process can be a choice: p | q does p first, and what fails is gone.  A variable is a name that a process has made,
+-- `new x. p`, and to bind it is to substitute for it.
+--
+-- The world says which atom is in which space, in the order in which they came.  State cells, output and the answers
+-- of a program are atoms in spaces of their own.  What is not here is written in PeTTa: PeTTa.prelude.metta.
+Module PeTTa {
+  Theory Language() {
+    numbers.ArithText()
+    Types { Name; Basic; Atom; Entry; Entries; World; Process; Forms; }
+    Terms {
+      -- Atoms.  A list is () or a first atom and the list of the others.
+      Word . w:Name |- w : Basic;
+      Numeral . z:Z |- "#" z : Basic;
+      Text . t:Name |- "$" t : Basic;
+      Space . z:Z |- "&" z : Basic;
+      Nil . |- "()" : Basic;
+      Basic . c:Basic |- c : Atom;
+      Cons . a:Atom, as:Atom |- a "::" as : Atom;
+      -- A function that waits for more inputs, with those that it has.  It is no list.
+      Partial . f:Atom, as:Atom |- f "holding" as : Atom;
+      -- In code, 'a is an atom that is evaluated already.
+      Value . a:Atom |- "'" a : Atom;
+
+      -- An atom of a space with all its variables, and the world.
+      One . a:Atom |- "<" a ">" : Entry;
+      Any . ^x.e:[Atom -> Entry] |- "all" x "." e : Entry;
+      None . |- "[]" : Entries;
+      Then . e:Entry, es:Entries |- e "," es : Entries;
+      Void . |- "nothing" : World;
+      Holds . w:World, s:Basic, e:Entry |- w "," e "in" s : World;
+
+      -- Processes.
+      Eval . a:Atom, ^v.p:[Atom -> Process] |- v "<-" a "." p : Process;
+      Equal . a:Atom, b:Atom, p:Process |- a "=" b "." p : Process;
+      New . ^x.p:[Atom -> Process] |- "new" x "." p : Process;
+      Or . p:Process, q:Process |- p "|" q : Process;
+      Fail . |- "fail" : Process;
+      Stop . |- "stop" : Process;
+      End . |- "end" : Process;
+      Choose . b:Atom, p:Process, q:Process |- "if" b "then" p "else" q : Process;
+      -- A call of f with inputs that are not yet evaluated; 'f if f is a value, so that an error is no result.  Then its
+      -- inputs one after another (u is taken, us are, as are not yet) by the declarations ts, and what the result has
+      -- to fit; a call with its values, and one rewrite of it.
+      Applied . f:Atom, as:Atom, ^v.p:[Atom -> Process] |- v "<-" f "to" "code" as "." p : Process;
+      Given . f:Atom, as:Atom, ^v.p:[Atom -> Process] |- v "<-" f "given" as "." p : Process;
+      Typed . f:Atom, us:Atom, as:Atom, ts:Atom, ^v.p:[Atom -> Process] |- v "<-" f "with" us "and" as "by" ts "." p : Process;
+      Taking . f:Atom, u:Atom, us:Atom, as:Atom, ts:Atom, ^v.p:[Atom -> Process] |- v "<-" f "with" u "after" us "and" as "by" ts "." p : Process;
+      Fitting . a:Atom, ts:Atom, p:Process |- a "fits" ts "." p : Process;
+      Values . as:Atom, ^v.p:[Atom -> Process] |- v "<-" "values" as "." p : Process;
+      Call . f:Atom, as:Atom, ^v.p:[Atom -> Process] |- v "<-" f "to" as "." p : Process;
+      Use . r:Atom, as:Atom, ^v.p:[Atom -> Process] |- v "<-" "rewrite" r "of" as "." p : Process;
+      -- One alternative for each entry; an entry with new variables, as an atom and as code.
+      Each . es:Entries, ^e.p:[Entry -> Process] |- "each" e "in" es "." p : Process;
+      Open . e:Entry, ^v.p:[Atom -> Process] |- v "<-" "atom" e "." p : Process;
+      Enter . e:Entry, ^v.p:[Atom -> Process] |- v "<-" "code" e "." p : Process;
+      Listed . es:Entries, ^v.p:[Atom -> Process] |- v "<-" "list" es "." p : Process;
+      -- The results that p gives, after those of es.
+      Collect . es:Entries, p:Process, ^r.q:[Entries -> Process] |- r "<-" "all" es "and" "{" p "}" "." q : Process;
+      Give . e:Entry |- "give" e : Process;
+      -- p, whose results are marked by `out`; q if there are none, r if it ends in an error.
+      Try . p:Process, q:Process, r:Process |- "try" "{" p "}" "else" q "error" r : Process;
+      Out . p:Process |- "out" p : Process;
+      -- What reads and changes the world.
+      Match . s:Atom, a:Atom, p:Process |- a "in" s "." p : Process;
+      Put . s:Atom, e:Entry, p:Process |- "add" e "to" s "." p : Process;
+      Drop . s:Atom, e:Entry, ^v.p:[Atom -> Process] |- v "<-" "remove" e "from" s "." p : Process;
+      Alike . r:Entries, s:Entries, ^v.p:[Atom -> Process] |- v "<-" r "alike" s "." p : Process;
+      Do . fs:Forms |- "do" fs : Process;
+      Done . |- "done" : Forms;
+      Fact . e:Entry, fs:Forms |- "fact" e "then" fs : Forms;
+      Query . e:Entry, fs:Forms |- "query" e "then" fs : Forms;
+      -- The words that have a meaning here: forms, what the prelude needs besides, atoms of a program, types, what the
+      -- machine computes, and how one number of inputs stands to another.
+      Name ::= "let" | "let*" | "if" | "case" | "quote" | "eval" | "collapse" | "superpose" | "match" |
+        "add-atom" | "remove-atom" | "test" | "unique" | "new-space" | "=alpha";
+      Name ::= "case!" | "or-else!" | "host!" | "tell!" | "halt!" | "test!" | "new-space!" | "unique-atom" |
+        "unstated!" | "takes!";
+      Name ::= "=" | ":" | "->" | "," | "&self" | "&prelude" | "&answers" | "true" | "false" | "Empty";
+      Name ::= "Atom" | "Number" | "String" | "Bool" | "Symbol" | "Grounded" | "Expression" | "Variable" |
+        "%Undefined%";
+      Name ::= "+" | "-" | "*" | "%" | "<" | "==" | "cons" | "space" | "positive" | "order" | "get-metatype";
+      Name ::= "same" | "more" | "fewer" | "none" | "less" | "free" | "gone";
+      priorities Value > right Cons > Partial;
+      priorities right Then; priorities left Holds;
+      priorities right Or > Eval, Equal, New, Choose, Applied, Given, Typed, Taking, Fitting, Values, Call, Use, Each, Open, Enter, Listed, Collect, Match, Put, Drop, Alike, Try, Out;
+    }
+    Judgments {
+      leaf(World, Process) -> (Process);              -- the running process goes on
+      move(World, Process) -> (World, Process);       -- with what is around it
+      step(World, Process) -> (World, Process);       -- in the first alternative
+      runs(World, Process) -> (World, Process);       -- to the end
+      first(Process) -> (Process, Process);           -- the first alternative and the others
+      form(World, Process) -> (Process);              -- a form of the language
+      list(Atom); conjunction(Atom); built(Atom); clash(Atom, Atom); wants(Process, Atom);
+      data(Atom) -> (Atom);                           -- code as an atom, without marks
+      added(Entries, Entry) -> (Entries);
+      atoms(World, Basic) -> (Entries);
+      equal(Process) -> (Process); joins(Process) -> (Process); ends(Process); meets(Entry, Entry); hits(Basic, Entry, Basic, Entry);
+      without(World, Basic, Entry) -> (World);
+      covers(Entry, Entry); variants(Entry, Entry);
+      shape(Atom) -> (Atom); size(Atom, Atom) -> (Name); joined(Atom, Atom) -> (Atom); turned(Atom, Atom) -> (Atom);
+      status(World, Atom, Atom) -> (Name); empties(Atom) -> (Atom); inside(Atom, Atom); unstated(World, Atom); named(Entry, Atom); among(Atom, Atom); marked(Atom) -> (Atom); part(Atom);
+      known(World, Atom) -> (Atom, Atom);             -- the function that a head calls, and the inputs it has
+      program(Basic); takes(Entry, Atom, Atom, Name); offers(World, Atom, Atom, Name);
+      rewrites(World, Atom, Atom) -> (Entries);
+      words(Atom); typed(Entry, Atom) -> (Atom); declares(Basic, Entry, Atom, Atom, Name); chains(World, Atom, Atom, Name) -> (Atom);
+      held(Atom); sifted(World, Atom, Atom) -> (Atom); open(Atom); suits(World, Atom, Atom); some(World, Atom, Atom);
+      accepts(World, Atom, Atom); is(World, Atom, Atom); kind(World, Atom) -> (Atom); asserted(World, Entry);
+      asserts(World, Atom) -> (Atom); fitted(World, Atom, Atom, Atom);
+      answers(World, Atom, Atom); says(Entry, Atom, Atom); returns(Atom, Atom); quoted(Entry) -> (Entry);
+      host(World, Name, Atom) -> (Atom); truth(Bool) -> (Atom); order(Atom, Atom) -> (Name); rank(Basic) -> (Z); number(Atom); function(World, Name);
+    }
+    Inferences {
+      leaf ::= _ "⊢" _ "→" _;
+      move ::= _ "⊢" _ "⇒" _ "⊢" _;
+      step ::= _ "⊢" _ "⟹" _ "⊢" _;
+      runs ::= _ "⊢" _ "⇓" _ "⊢" _;
+      form ::= _ "⊢" _ "↦" _;
+      first ::= _ "begins" "with" _ "and" "has" _;
+
+      -- What a process does until it ends.
+      EndRuns . |- W ⊢ end ⇓ W ⊢ end;
+      StopRuns . |- W ⊢ stop ⇓ W ⊢ stop;
+      Goes . | W ⊢ p ⟹ V ⊢ q, V ⊢ q ⇓ U ⊢ o |- W ⊢ p ⇓ U ⊢ o;
+
+      -- It moves in its first alternative, and there where it runs.
+      Moves . | W ⊢ p ⇒ V ⊢ q |- W ⊢ p ⟹ V ⊢ q;
+      InFirst . | W ⊢ p ⇒ V ⊢ q |- W ⊢ p | o ⟹ V ⊢ q | o;
+      Nested . |- W ⊢ (p | q) | o ⟹ W ⊢ p | q | o;
+      Gone . |- W ⊢ fail | p ⟹ W ⊢ p;
+      First . |- p | q begins with p and has q;
+      Only . |- p begins with p and has fail;
+      Runs . | W ⊢ p → q |- W ⊢ p ⇒ W ⊢ q;
+      InAll . | W ⊢ p ⟹ V ⊢ q |- W ⊢ r <- all M and {p}. ?h[r] ⇒ V ⊢ r <- all M and {q}. ?h[r];
+      OneMore . | p begins with give m and has q, added(M, m, N) |- W ⊢ r <- all M and {p}. ?h[r] ⇒ W ⊢ r <- all N and {q}. ?h[r];
+      NoMore . |- W ⊢ r <- all M and {fail}. ?h[r] ⇒ W ⊢ ?h[M];
+      AllStops . | p begins with stop and has q |- W ⊢ r <- all M and {p}. ?h[r] ⇒ W ⊢ stop;
+      InTry . | W ⊢ p ⟹ V ⊢ q |- W ⊢ try {p} else p1 error p2 ⇒ V ⊢ try {q} else p1 error p2;
+      Tried . | p begins with out o and has q |- W ⊢ try {p} else p1 error p2 ⇒ W ⊢ o | try {q} else fail error p2;
+      Else . |- W ⊢ try {fail} else p1 error p2 ⇒ W ⊢ p1;
+      Caught . | p begins with stop and has q |- W ⊢ try {p} else p1 error p2 ⇒ W ⊢ p2 | try {q} else fail error p2;
+
+      -- A new variable goes on to where it is used.  What stands beside something else gets one of its own.
+      InNew . | fresh x:Atom in { W ⊢ ?P[x] → ?Q[x] } |- W ⊢ new x. ?P[x] → new x. ?Q[x];
+      NewOr . |- W ⊢ new x. (?P[x] | ?Q[x]) → (new x. ?P[x]) | (new x. ?Q[x]);
+      NewTry . |- W ⊢ new x. try {?P[x]} else ?Q[x] error ?O[x] → try {new x. ?P[x]} else (new x. ?Q[x]) error (new x. ?O[x]);
+      NewAll . |- W ⊢ new x. r <- all M and {?P[x]}. ?H[x, r] → r <- all M and {new x. ?P[x]}. new x. ?H[x, r];
+      NewOut . |- W ⊢ new x. out ?P[x] → out new x. ?P[x];
+      NewGive . |- W ⊢ new x. give ?E[x] → give all x. ?E[x];
+      NewPut . |- W ⊢ new x. add ?E[x] to a. ?P[x] → add (all x. ?E[x]) to a. new x. ?P[x];
+      NewDrop . |- W ⊢ new x. v <- remove ?E[x] from a. ?K[x, v] → v <- remove (all x. ?E[x]) from a. new x. ?K[x, v];
+      NewAlike . |- W ⊢ new x. v <- M alike N. ?K[x, v] → v <- M alike N. new x. ?K[x, v];
+      NewFail . |- W ⊢ new x. fail → fail;
+      NewStop . |- W ⊢ new x. stop → stop;
+      NewEnd . |- equal(new x. end, end);
+      NewDo . |- W ⊢ new x. do F → do F;
+
+      -- Two atoms are made equal.  The binder of a variable sinks to the place where the variable gets its value.
+      Equalities . | equal(p, q) |- W ⊢ p → q;
+      Same . s:Basic |- equal(s = s. p, p);
+      Itself . | not built(a) |- equal(a = a. p, p);
+      Parts . |- equal(a :: as = b :: bs. p, a = b. as = bs. p);
+      Clash . | clash(a, b) |- equal(a = b. p, fail);
+      ClashBasic . | [Basic] s /= t |- clash(s, t);
+      ClashLeft . s:Basic |- clash(s, a :: as);
+      ClashRight . s:Basic |- clash(a :: as, s);
+      PartsHeld . |- equal((a holding as) = (b holding bs). p, a = b. as = bs. p);
+      ClashHeldLeft . s:Basic |- clash(s, a holding as);
+      ClashHeldRight . s:Basic |- clash(a holding as, s);
+      ClashHeldList . |- clash(b holding bs, a :: as);
+      ClashListHeld . |- clash(a :: as, b holding bs);
+      Bind . |- equal(new x. x = a. ?P[x], ?P[a]);
+      Bound . | built(a) |- equal(new x. a = x. ?P[x], ?P[a]);
+      Sinks . | fresh x:Atom in { fresh z:Atom in { wants(?PP[x, z], x) } } |- equal(new x. new z. ?PP[x, z], new z. new x. ?PP[x, z]);
+      WantsLeft . |- wants(a = b. p, a);
+      WantsRight . | built(b) |- wants(b = a. p, a);
+      WantsBelow . | fresh z:Atom in { wants(?P[z], a) } |- wants(new z. ?P[z], a);
+      -- No value is a part of itself.
+      CyclicLeft . | fresh x:Atom in { inside(x, ?A[x]) } |- equal(new x. x = ?A[x]. ?P[x], fail);
+      CyclicRight . | fresh x:Atom in { inside(x, ?A[x]) } |- equal(new x. ?A[x] = x. ?P[x], fail);
+      InsideFirst . |- inside(a, a :: bs);
+      InsideRest . |- inside(a, b :: a);
+      InsideDeeper . | inside(a, b) |- inside(a, b :: bs);
+      InsideLater . | inside(a, bs) |- inside(a, b :: bs);
+      InsideHeld . | inside(a, b :: bs) |- inside(a, b holding bs);
+      -- Two entries meet if making them equal, each with variables of its own, comes to its end.
+      Meets . | ends(u <- atom m. v <- atom n. u = v. end) |- meets(m, n);
+      Ended . |- ends(end);
+      Ends . | joins(p, q), ends(q) |- ends(p);
+      Joins . | equal(p, q) |- joins(p, q);
+      JoinsBelow . | fresh x:Atom in { joins(?P[x], ?Q[x]) } |- joins(new x. ?P[x], new x. ?Q[x]);
+      BuiltBasic . s:Basic |- built(s);
+      BuiltCons . |- built(a :: as);
+      BuiltHeld . |- built(a holding as);
+
+      -- What an atom is worth.  One that is no list stands for itself.
+      Again . |- W ⊢ v <- 'a. ?k[v] → ?k[a];
+      Stands . | not list(a) |- W ⊢ v <- a. ?k[v] → ?k[a];
+      Forms . | W ⊢ p ↦ q |- W ⊢ p → q;
+      -- If it is known where it is written what a head calls, it is evaluated and called.  One that is computed gets
+      -- the values of its inputs.
+      Calls . | known(W, a, c, bs), not form(W, v <- a :: as. ?k[v]) |- W ⊢ v <- a :: as. ?k[v] → u <- a. v <- u to code as. ?k[v];
+      CallsValue . |- W ⊢ v <- 'a :: as. ?k[v] → v <- 'a to code as. ?k[v];
+      CallsResult . | built(a), not known(W, a) |- W ⊢ v <- a :: as. ?k[v] → u <- a. us <- values as. v <- u given us. ?k[v];
+      GivenValues . | marked(bs, cs) |- W ⊢ v <- a given bs. ?k[v] → v <- 'a to code cs. ?k[v];
+      MarkedNone . |- marked((), ());
+      MarkedMore . | marked(as, bs) |- marked(a :: as, 'a :: bs);
+      -- Known are a word, also a quoted one, a call that still wants inputs, and what a let or a match gives of these.
+      KnownWord . w:Name |- known(W, w, w, ());
+      KnownQuote . w:Name |- known(W, quote :: w :: (), w, ());
+      KnownWaits . | known(W, a, c, bs), joined(bs, as, cs), shape(cs, b), status(W, c, b, more) |- known(W, a :: as, c, cs);
+      KnownLet . | known(W, b, c, bs) |- known(W, let :: a :: e :: b :: (), c, bs);
+      KnownLets . | known(W, b, c, bs) |- known(W, let* :: a :: b :: (), c, bs);
+      KnownMatch . | known(W, b, c, bs) |- known(W, match :: d :: a :: b :: (), c, bs);
+      ListCons . |- list(a :: as);
+      ListValue . |- list('a);
+      DataVariable . | not built(a), not list(a) |- data(a, a);
+      DataBasic . s:Basic |- data(s, s);
+      DataValue . |- data('a, a);
+      DataCons . | data(a, c), data(as, cs) |- data(a :: as, c :: cs);
+      DataHeld . |- data(a holding as, a holding as);
+
+      -- The forms of the language.
+      Let . |- W ⊢ v <- let :: a :: e :: b :: (). ?k[v] ↦ u <- a. v <- e. u = v. v <- b. ?k[v];
+      LetNone . |- W ⊢ v <- let* :: () :: b :: (). ?k[v] ↦ v <- b. ?k[v];
+      LetMore . |- W ⊢ v <- let* :: ((a :: e :: ()) :: bs) :: b :: (). ?k[v] ↦ v <- let :: a :: e :: (let* :: bs :: b :: ()) :: (). ?k[v];
+      IfThen . |- W ⊢ v <- if :: c :: a :: (). ?k[v] ↦ u <- c. if u then (v <- a. ?k[v]) else fail;
+      IfElse . |- W ⊢ v <- if :: c :: a :: b :: (). ?k[v] ↦ u <- c. if u then (v <- a. ?k[v]) else (v <- b. ?k[v]);
+      Case . | not empties(cs) |- W ⊢ v <- case :: e :: cs :: (). ?k[v] ↦ u <- e. v <- case! :: 'u :: cs :: (). ?k[v];
+      CaseOrEmpty . | empties(cs, b) |- W ⊢ v <- case :: e :: cs :: (). ?k[v]
+        ↦ try {u <- e. out v <- case! :: 'u :: cs :: (). ?k[v]} else (v <- b. ?k[v]) error stop;
+      EmptiesHere . |- empties((Empty :: b :: ()) :: cs, b);
+      EmptiesLater . | [Atom] c /= Empty, empties(cs, b) |- empties((c :: d :: ()) :: cs, b);
+      NoCase . |- W ⊢ v <- case! :: 'a :: () :: (). ?k[v] ↦ fail;
+      SkipsEmpty . |- W ⊢ v <- case! :: 'a :: ((Empty :: b :: ()) :: cs) :: (). ?k[v] ↦ v <- case! :: 'a :: cs :: (). ?k[v];
+      ACase . | [Atom] c /= Empty |- W ⊢ v <- case! :: 'a :: ((c :: b :: ()) :: cs) :: (). ?k[v]
+        ↦ try {u <- c. u = a. out v <- b. ?k[v]} else (v <- case! :: 'a :: cs :: (). ?k[v]) error stop;
+      Quote . | data(e, a) |- W ⊢ v <- quote :: e :: (). ?k[v] ↦ ?k[a];
+      EvalOf . | data(e, a) |- W ⊢ v <- eval :: e :: (). ?k[v] ↦ v <- a. ?k[v];
+      Collapse . |- W ⊢ v <- collapse :: e :: (). ?k[v] ↦ r <- all [] and {v <- e. give <v>}. v <- list r. ?k[v];
+      Choice . |- W ⊢ v <- superpose :: (e :: as) :: (). ?k[v] ↦ (v <- e. ?k[v]) | (v <- superpose :: as :: (). ?k[v]);
+      Unique . |- W ⊢ v <- unique :: e :: (). ?k[v] ↦ u <- unique-atom :: (collapse :: e :: ()) :: (). v <- superpose :: 'u :: (). ?k[v];
+      Match . | data(a, c) |- W ⊢ v <- match :: d :: a :: b :: (). ?k[v] ↦ u <- d. c in u. v <- b. ?k[v];
+      Add . | data(a, c) |- W ⊢ v <- add-atom :: d :: a :: (). ?k[v] ↦ u <- d. add <c> to u. ?k[true];
+      Remove . | data(a, c) |- W ⊢ v <- remove-atom :: d :: a :: (). ?k[v] ↦ u <- d. v <- remove <c> from u. ?k[v];
+      Test . |- W ⊢ v <- test :: e :: a :: (). ?k[v] ↦ u <- collapse :: e :: (). v <- test! :: 'u :: a :: (). ?k[v];
+      NewSpace . |- W ⊢ v <- new-space :: (). ?k[v] ↦ v <- new-space! :: (). ?k[v];
+      -- What the prelude needs besides.
+      OrElse . |- W ⊢ v <- or-else! :: a :: b :: (). ?k[v] ↦ try {v <- a. out ?k[v]} else (v <- b. ?k[v]) error stop;
+      Alpha . | data(a, c), data(b, d) |- W ⊢ v <- =alpha :: a :: b :: (). ?k[v] ↦ r <- all [] and {give <c>}. rs <- all [] and {give <d>}. v <- r alike rs. ?k[v];
+      Halt . |- W ⊢ v <- halt! :: (). ?k[v] ↦ stop;
+      Host . | data(as, bs), host(W, w, bs, a) |- W ⊢ v <- host! :: w :: as. ?k[v] ↦ ?k[a];
+      NoHost . | data(as, bs), not host(W, w, bs) |- W ⊢ v <- host! :: w :: as. ?k[v] ↦ stop;
+      Tell . | data(as, bs), host(W, w, bs, a) |- W ⊢ v <- tell! :: w :: as. ?k[v] ↦ ?k[a];
+      Then1 . |- W ⊢ if true then p else q → p;
+      Else1 . | [Atom] a /= true |- W ⊢ if a then p else q → q;
+
+      -- A call.  A word without rewrites stays as it is, a function with too few inputs waits for the others, and one
+      -- with too many is an error, where it is written before any of them is evaluated.
+      Unknown . | data(c, a), not part(a), shape(as, b), status(W, a, b, none) |- W ⊢ v <- c to code as. ?k[v] → us <- values as. ?k[a :: us];
+      TooMany . | shape(as, b), status(W, a, b, fewer) |- W ⊢ v <- a to code as. ?k[v] → stop;
+      TooManyValues . | shape(as, b), status(W, a, b, fewer) |- W ⊢ v <- 'a to code as. ?k[v] → us <- values as. stop;
+      TooFew . | data(c, a), shape(as, b), status(W, a, b, more), chains(W, a, b, more, ts) |- W ⊢ v <- c to code as. ?k[v] → v <- c with () and as by ts. ?k[v];
+      Complete . | data(c, a), shape(as, b), status(W, a, b, same), chains(W, a, b, same, ts) |- W ⊢ v <- c to code as. ?k[v] → v <- c with () and as by ts. ?k[v];
+      Waiting . | marked(bs, cs), joined(cs, as, ds) |- W ⊢ v <- (a holding bs) to code as. ?k[v] → v <- a to code ds. ?k[v];
+      WaitingValue . | marked(bs, cs), joined(cs, as, ds) |- W ⊢ v <- '(a holding bs) to code as. ?k[v] → v <- 'a to code ds. ?k[v];
+      Part . |- part(a holding bs);
+      PlainInput . |- W ⊢ v <- a with bs and b :: as by (). ?k[v] → u <- b. v <- a with u :: bs and as by (). ?k[v];
+      HeldInput . | held(ts), data(b, c), sifted(W, c, ts, cs) |- W ⊢ v <- a with bs and b :: as by ts. ?k[v] → v <- a with c :: bs and as by cs. ?k[v];
+      TypedInput . | not held(d :: ts) |- W ⊢ v <- a with bs and b :: as by d :: ts. ?k[v] → u <- b. v <- a with u after bs and as by d :: ts. ?k[v];
+      Taken . | sifted(W, b, ts, cs), open(cs) |- W ⊢ v <- a with b after bs and as by ts. ?k[v] → v <- a with b :: bs and as by cs. ?k[v];
+      Refused . | sifted(W, b, ts, cs), not open(cs) |- W ⊢ v <- a with b after bs and as by ts. ?k[v] → fail;
+      Waits . | data(c, a), turned(bs, (), as), shape(as, b), status(W, a, b, more) |- W ⊢ v <- c with bs and () by ts. ?k[v] → ?k[a holding as];
+      Filled . | built(a), turned(bs, (), as), shape(as, b), status(W, a, b, same) |- W ⊢ v <- a with bs and () by ts. ?k[v] → v <- a to as. v fits ts. ?k[v];
+      -- An error of the call of a value is no result on its path, and the other paths go on.
+      FilledValue . | turned(bs, (), as), shape(as, b), status(W, a, b, same) |- W ⊢ v <- 'a with bs and () by ts. ?k[v] → try {v <- a to as. v fits ts. out ?k[v]} else fail error fail;
+      Fits . | suits(W, a, ts) |- W ⊢ a fits ts. p → p;
+      Misfits . | not suits(W, a, ts) |- W ⊢ a fits ts. p → fail;
+      NoValue . |- W ⊢ v <- values (). ?k[v] → ?k[()];
+      AValue . |- W ⊢ v <- values a :: as. ?k[v] → u <- a. us <- values as. ?k[u :: us];
+
+      Function . | shape(as, b), status(W, a, b, same), rewrites(W, a, b, M) |- W ⊢ v <- a to as. ?k[v] → each n in M. u <- code n. v <- rewrite u of as. ?k[v];
+      Uses . |- W ⊢ v <- rewrite = :: (a :: bs) :: b :: () of as. ?k[v] → us <- values bs. us = as. v <- b. ?k[v];
+      JoinedNone . |- joined((), bs, bs);
+      JoinedMore . | joined(as, bs, cs) |- joined(a :: as, bs, a :: cs);
+      TurnedNone . |- turned((), bs, bs);
+      TurnedMore . | turned(as, a :: bs, cs) |- turned(a :: as, bs, cs);
+      ShapeNone . |- shape((), ());
+      ShapeMore . | shape(as, bs) |- shape(a :: as, () :: bs);
+
+      -- The rewrites of a function: the atoms (= A B) of &self and of the prelude whose A is one of its calls.  Some
+      -- forms are functions, too, and the prelude says how many inputs they take.
+      StatusSame . | not unstated(W, a), offers(W, a, bs, same) |- status(W, a, bs, same);
+      StatusMore . | not unstated(W, a), not offers(W, a, bs, same), offers(W, a, bs, more) |- status(W, a, bs, more);
+      StatusFewer . | not unstated(W, a), not offers(W, a, bs, same), not offers(W, a, bs, more), offers(W, a, bs, fewer) |- status(W, a, bs, fewer);
+      StatusNone . | not unstated(W, a), not offers(W, a, bs, same), not offers(W, a, bs, more), not offers(W, a, bs, fewer) |- status(W, a, bs, none);
+      -- The prelude names the functions of PeTTa that this definition does not state: a call of one has no meaning here.
+      UnstatedHere . | named(m, a) |- unstated((W, m in &prelude), a);
+      UnstatedBefore . | unstated(W, a) |- unstated((W, m in s), a);
+      NamedOne . | among(a, as) |- named(<unstated! :: as>, a);
+      AmongFirst . |- among(a, a :: as);
+      AmongLater . | among(a, as) |- among(a, b :: as);
+      SizeSame . |- size((), (), same);
+      SizeMore . |- size(a :: as, (), more);
+      SizeFewer . |- size((), a :: as, fewer);
+      SizeNext . | size(as, bs, w) |- size(a :: as, b :: bs, w);
+      TakesOne . | size(as, bs, w) |- takes(<= :: (a :: as) :: b :: ()>, a, bs, w);
+      TakesAny . | fresh x:Atom in { takes(?E[x], a, bs, w) } |- takes(all x. ?E[x], a, bs, w);
+      TakesForm . | size(as, bs, w) |- takes(<takes! :: a :: as>, a, bs, w);
+      OwnProgram . |- program(&self);
+      Prelude . |- program(&prelude);
+      OffersHere . | program(s), takes(m, a, bs, w) |- offers((W, m in s), a, bs, w);
+      OffersBefore . | offers(W, a, bs, w) |- offers((W, m in s), a, bs, w);
+      NoRewrite . |- rewrites(nothing, a, bs, []);
+      ARewrite . | program(s), takes(m, a, bs, same), not answers(W, a, bs), rewrites(W, a, bs, M), added(M, m, N) |- rewrites((W, m in s), a, bs, N);
+      -- One that is declared to answer with an Atom before gives its right side as it stands.
+      AsItStands . | program(s), takes(m, a, bs, same), answers(W, a, bs), quoted(m, n), rewrites(W, a, bs, M), added(M, n, N) |- rewrites((W, m in s), a, bs, N);
+      AnswersHere . | says(m, a, bs) |- answers((W, m in &self), a, bs);
+      AnswersBefore . | answers(W, a, bs) |- answers((W, m in s), a, bs);
+      SaysOne . | returns(ts, bs) |- says(<: :: a :: (-> :: ts) :: ()>, a, bs);
+      ReturnsNow . |- returns(Atom :: (), ());
+      ReturnsLater . | returns(ts, bs) |- returns(a :: ts, b :: bs);
+      QuotedOne . |- quoted(<= :: a :: b :: ()>, <= :: a :: (quote :: b :: ()) :: ()>);
+      QuotedAny . | fresh x:Atom in { quoted(?E[x], ?EE[x]) } |- quoted(all x. ?E[x], all x. ?EE[x]);
+      NotThis . | program(s), not takes(m, a, bs, same), rewrites(W, a, bs, M) |- rewrites((W, m in s), a, bs, M);
+      NotHere . | not program(s), rewrites(W, a, bs, M) |- rewrites((W, m in s), a, bs, M);
+
+      -- What the declarations (: F (-> A ... B)) of a function say, all that fit the number of its inputs.  An input
+      -- that each of them calls Atom is held: it is not evaluated.  Any other is evaluated, and those declarations are
+      -- gone that do not accept its value; the result has to suit one that is left.  A declaration with a variable or
+      -- a type that is no word is left open.
+      ChainsNone . |- chains(nothing, a, bs, w, ());
+      ChainsHere . | typed(m, a, ts), size(ts, () :: bs, w), chains(W, a, bs, w, cs), joined(cs, (free :: ts) :: (), ds) |- chains((W, m in &self), a, bs, w, ds);
+      ChainsNot . | not declares(s, m, a, bs, w), chains(W, a, bs, w, cs) |- chains((W, m in s), a, bs, w, cs);
+      DeclaresOne . | size(ts, () :: bs, w) |- declares(&self, <: :: a :: (-> :: ts) :: ()>, a, bs, w);
+      DeclaresAny . | fresh x:Atom in { declares(s, ?E[x], a, bs, w) } |- declares(s, all x. ?E[x], a, bs, w);
+      TypedOne . | words(ts) |- typed(<: :: a :: (-> :: ts) :: ()>, a, ts);
+      WordsNone . |- words(());
+      WordsMore . w:Name | words(ts) |- words(w :: ts);
+      HeldOne . |- held((a :: Atom :: as) :: ());
+      HeldMore . | held(ts) |- held((a :: Atom :: as) :: ts);
+      SiftedNone . |- sifted(W, a, (), ());
+      SiftedOn . | accepts(W, a, b), sifted(W, a, ts, cs) |- sifted(W, a, (c :: b :: as) :: ts, (c :: as) :: cs);
+      SiftedOut . | not accepts(W, a, b), sifted(W, a, ts, cs) |- sifted(W, a, (c :: b :: as) :: ts, (gone :: as) :: cs);
+      OpenHere . |- open((free :: as) :: ts);
+      OpenLater . | open(ts) |- open(a :: ts);
+      SuitsAny . |- suits(W, a, ());
+      SuitsSome . | some(W, a, ts) |- suits(W, a, ts);
+      SomeHere . | accepts(W, a, b) |- some(W, a, (free :: b :: ()) :: ts);
+      SomeLater . | some(W, a, ts) |- some(W, a, c :: ts);
+      AcceptsAny . |- accepts(W, a, %Undefined%);
+      AcceptsAtom . |- accepts(W, a, Atom);
+      AcceptsType . | is(W, a, b) |- accepts(W, a, b);
+      AcceptsKind . | kind(W, a, b) |- accepts(W, a, b);
+      OfNumber . |- is(W, #i, Number);
+      OfString . |- is(W, $w, String);
+      OfTrue . |- is(W, true, Bool);
+      OfFalse . |- is(W, false, Bool);
+      OfVariable . | not built(a) |- is(W, a, b);
+      OfDeclared . | asserted(W, <: :: a :: b :: ()>) |- is(W, a, b);
+      OfResult . | asserts(W, a, ts), fitted(W, ts, as, b) |- is(W, a :: as, b);
+      AssertedHere . | meets(m, n) |- asserted((W, m in &self), n);
+      AssertedBefore . | asserted(W, n) |- asserted((W, m in s), n);
+      AssertsHere . | typed(m, a, ts) |- asserts((W, m in &self), a, ts);
+      AssertsBefore . | asserts(W, a, ts) |- asserts((W, m in s), a, ts);
+      FittedNone . |- fitted(W, b :: (), (), b);
+      FittedAny . | fitted(W, ts, as, b) |- fitted(W, %Undefined% :: ts, a :: as, b);
+      FittedMore . | [Atom] c /= %Undefined%, is(W, a, c), fitted(W, ts, as, b) |- fitted(W, c :: ts, a :: as, b);
+
+      -- Entries.
+      OpenOne . |- equal(v <- atom <a>. ?k[v], ?k[a]);
+      OpenAny . |- equal(v <- atom all x. ?E[x]. ?k[v], new x. v <- atom ?E[x]. ?k[v]);
+      EnterOne . |- W ⊢ v <- code <a>. ?k[v] → ?k[a];
+      EnterAny . |- W ⊢ v <- code all x. ?E[x]. ?k[v] → new x. v <- code ?E['x]. ?k[v];
+      EachNone . |- W ⊢ each n in []. ?j[n] → fail;
+      EachMore . |- W ⊢ each n in m, M. ?j[n] → ?j[m] | each n in M. ?j[n];
+      ListNone . |- W ⊢ v <- list []. ?k[v] → ?k[()];
+      ListMore . |- W ⊢ v <- list m, M. ?k[v] → u <- atom m. us <- list M. ?k[u :: us];
+      AddedFirst . |- added([], m, (m, []));
+      AddedLater . | added(M, m, N) |- added((n, M), m, (n, N));
+
+      -- Spaces.
+      Conjunction . |- conjunction(, :: as);
+      MatchNone . |- W ⊢ (, :: ()) in a. p → p;
+      MatchMore . |- W ⊢ (, :: b :: as) in a. p → b in a. (, :: as) in a. p;
+      Matches . | not conjunction(a), atoms(W, s, M) |- W ⊢ a in s. p → each n in M. u <- atom n. u = a. p;
+      NoAtoms . |- atoms(nothing, s, []);
+      AnAtom . | atoms(W, s, M), added(M, m, N) |- atoms((W, m in s), s, N);
+      Elsewhere . | [Basic] t /= s, atoms(W, s, M) |- atoms((W, m in t), s, M);
+      Adds . |- W ⊢ add m to s. p ⇒ W, m in s ⊢ p;
+      Removes . | without(W, s, m, V), [World] V /= W |- W ⊢ v <- remove m from s. ?k[v] ⇒ V ⊢ ?k[true];
+      RemovesNone . | without(W, s, m, W) |- W ⊢ v <- remove m from s. ?k[v] ⇒ W ⊢ ?k[false];
+      -- Every atom goes that can be made equal to the one that is given.
+      WithoutNone . |- without(nothing, s, m, nothing);
+      WithoutThis . | hits(s, n, t, m), without(W, t, m, V) |- without((W, n in s), t, m, V);
+      WithoutLater . | not hits(s, n, t, m), without(W, t, m, V) |- without((W, n in s), t, m, (V, n in s));
+      Hits . | meets(n, m) |- hits(s, n, s, m);
+      -- Two atoms are alike if they differ only in the names of their variables.
+      AreAlike . | variants(m, n) |- W ⊢ v <- m, [] alike n, []. ?k[v] ⇒ W ⊢ ?k[true];
+      NotAlike . | not variants(m, n) |- W ⊢ v <- m, [] alike n, []. ?k[v] ⇒ W ⊢ ?k[false];
+      Variants . | covers(m, n), covers(n, m) |- variants(m, n);
+      CoversAny . | fresh x:Atom in { covers(?E[x], n) } |- covers(all x. ?E[x], n);
+      CoversOne . | ends(v <- atom n. v = a. end) |- covers(<a>, n);
+
+      -- What the machine computes.
+      Pairs . |- host(W, cons, a :: as :: (), a :: as);
+      Handle . |- host(W, space, #i :: (), & i);
+      Plus . | zAdd(i, i1, i2) |- host(W, +, #i :: #i1 :: (), #i2);
+      Minus . | zSub(i, i1, i2) |- host(W, -, #i :: #i1 :: (), #i2);
+      Times . | zMul(i, i1, i2) |- host(W, *, #i :: #i1 :: (), #i2);
+      Rest . | zMod(i, i1, (zSome i2)) |- host(W, %, #i :: #i1 :: (), #i2);
+      Less . | zLess(i, i1, y), truth(y, a) |- host(W, <, #i :: #i1 :: (), a);
+      TruthYes . |- truth((tt), true);
+      TruthNo . |- truth((ff), false);
+      Equals . |- host(W, ==, a :: a :: (), true);
+      Differs . | [Atom] a /= b |- host(W, ==, a :: b :: (), false);
+      Positive . | zLess((zZero), i, y), truth(y, a) |- host(W, positive, #i :: (), a);
+      NotPositive . | not number(a) |- host(W, positive, a :: (), false);
+      IsNumber . |- number(#i);
+      -- The order of atoms: numbers, texts, (), words, lists.  How two different words or texts stand is left open.
+      Orders . | order(a, b, w) |- host(W, order, a :: b :: (), w);
+      OrderSame . s:Basic |- order(s, s, same);
+      OrderLess . | zLess(i, i1, (tt)) |- order(#i, #i1, less);
+      OrderMore . | zLess(i1, i, (tt)) |- order(#i, #i1, more);
+      OrderKind . | rank(s, i), rank(t, i1), zLess(i, i1, (tt)) |- order(s, t, less);
+      OrderKinds . | rank(s, i), rank(t, i1), zLess(i1, i, (tt)) |- order(s, t, more);
+      OrderLeft . s:Basic |- order(s, a :: as, less);
+      OrderRight . s:Basic |- order(a :: as, s, more);
+      OrderFirst . | order(a, b, w), [Name] w /= same |- order(a :: as, b :: bs, w);
+      OrderRest . | order(a, b, same), order(as, bs, w) |- order(a :: as, b :: bs, w);
+      RankNumber . |- rank(#i, (zZero));
+      RankNil . |- rank((), (zPos (Even (Odd (Zero)))));
+      RankWord . w:Name |- rank(w, (zPos (Odd (Odd (Zero)))));
+      RankString . |- rank($w, (zPos (Odd (Zero))));
+      Kinds . | kind(W, a, b) |- host(W, get-metatype, a :: (), b);
+      KindNumber . |- kind(W, #i, Grounded);
+      KindString . |- kind(W, $w, Grounded);
+      KindFunction . | function(W, w) |- kind(W, w, Grounded);
+      KindSymbol . | not function(W, w) |- kind(W, w, Symbol);
+      KindSpace . |- kind(W, & i, Symbol);
+      KindNil . |- kind(W, (), Expression);
+      KindList . |- kind(W, a :: as, Expression);
+      KindVariable . | not built(a) |- kind(W, a, Variable);
+      TakesNone . | offers(W, w, (), same) |- function(W, w);
+      TakesSome . | offers(W, w, (), more) |- function(W, w);
+      IsUnstated . | unstated(W, w) |- function(W, w);
+      IsTrue . |- function(W, true);
+      IsFalse . |- function(W, false);
+
+      -- A program: atoms and queries, one after another.
+      Finished . |- W ⊢ do done ⇒ W ⊢ end;
+      Facts . |- W ⊢ do fact m then F ⇒ W, m in &self ⊢ do F;
+      Queries . |- W ⊢ do query m then F ⇒ W ⊢ r <- all [] and {u <- code m. v <- u. give <v>}. u <- list r. add <u> to &answers. do F;
+    }
+  }
+  theory Language()
+}

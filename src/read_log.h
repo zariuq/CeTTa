@@ -325,6 +325,47 @@ static inline void cetta_read_log_go(CettaReadLog *log, CettaReadPath path) {
     log->parted = log->len;
 }
 
+/* Whether the entry PLACE itself is on the present path. */
+static inline bool cetta_read_log_stands(const CettaReadLog *log, CettaReadPath place) {
+    return place && place < log->len && cetta_read_log_find(log, place) == place;
+}
+
+/* The present path goes on with what PATH has behind its entry AFTER. */
+static inline void cetta_read_log_graft(CettaReadLog *log, CettaReadPath after,
+                                        CettaReadPath path) {
+    const uint32_t len = log->entries[path].depth - log->entries[after].depth;
+    if (!len) return;
+    CettaReadPath *was = malloc(2u * (size_t)len * sizeof(*was)), *is = was + len;
+    if (!was) {
+        log->failed = true;
+        return;
+    }
+    for (uint32_t i = len; i-- > 0u; path = log->entries[path].before) was[i] = path;
+    const CettaReadPath begun = log->path;
+    for (uint32_t i = 0u; i < len && !log->failed; ++i) {
+        CettaReadEntry entry = log->entries[was[i]];
+        const uint64_t number = entry.number;
+        if (entry.choice) {
+            uint32_t at = i;
+            while (at > 0u && was[at - 1u] >= entry.from) --at;
+            entry.from = at < i && was[at] == entry.from ? is[at] : begun;
+        } else if (entry.join) {
+            if (entry.cut) entry.own -= log->entries[entry.before].own;
+            else entry.number += log->len - was[i];
+        } else if (entry.report) {
+            entry.from = entry.report->place;
+            entry.number = log->appended + 1u;
+        }
+        cetta_read_log_append(log, log->path, entry);
+        if (log->failed) break;
+        is[i] = log->path;
+        if (entry.join && entry.cut) log->entries[is[i]].number = number;
+        if (!entry.join && !entry.choice && entry.report) entry.report->place = is[i];
+    }
+    free(was);
+    log->parted = log->len;
+}
+
 static inline CettaReadMark cetta_read_log_mark(const CettaReadLog *log) {
     return (CettaReadMark){.path = log->path, .first = log->len, .packed = log->len,
                            .parted = log->parted, .cut = log->cut};
@@ -404,7 +445,8 @@ static inline uint32_t cetta_read_log_given(const CettaReadLog *log,
 /* The next alternative since MARK begins, from the answer found on the path
  * ANSWER, or where they part when that is 0.  When those before it left
  * something that counts for it, or what was reported before it was found is
- * not all on its way, it rests on all of this. */
+ * not all on its way, it rests on all of this: then it does not go on from one
+ * atom of a match only, as in cetta_read_log_choose. */
 static inline void cetta_read_log_part(CettaReadLog *log, const CettaReadMark *mark,
                                        CettaReadPath answer) {
     const CettaReadEntry *all = log->entries;
@@ -419,7 +461,7 @@ static inline void cetta_read_log_part(CettaReadLog *log, const CettaReadMark *m
     uint32_t from = mark->first;
     if (mark->given && answer) {
         from = cetta_read_log_given(log, mark) + 1u;
-        if (others)
+        if (others || mark->left)
             cetta_read_log_append(log, mark->path, (CettaReadEntry){
                 .from = mark->first, .number = log->len - 1u - answer,
                 .join = 1u, .together = 1u});

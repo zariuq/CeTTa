@@ -124,6 +124,10 @@ bool tc_program_flat(const TcProgram *p, char *why, size_t why_size) {
         snprintf(why, why_size, "contextual rewrites need the scoped interpreter");
         return false;
     }
+    if (p->norm_cancels || p->norm_carriers) {
+        snprintf(why, why_size, "programs with normalization laws need the C backend");
+        return false;
+    }
     FlatPlan plan = {0};
     ProgramView view = program_view(p);
     for (size_t i = 0; i < p->atoms; i++)

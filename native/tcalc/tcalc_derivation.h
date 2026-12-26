@@ -18,15 +18,29 @@ typedef struct {
     uint32_t spelling;
 } TcPremiseAnswer;
 
+/* A question that a premise has asked, and how many of its answers it has
+ * read. The questions about steps and about judgments are counted apart. */
+typedef struct { size_t question, read; } TcReading;
+typedef struct { TcReading *item; size_t count, capacity; } TcReadings;
+
+static inline size_t tc_step_question(size_t request) { return 2 * request; }
+static inline size_t tc_judgment_question(size_t ordinal) { return 2 * ordinal + 1; }
+
+/* The answers from here on are new to the reader. Its questions are in order. */
+size_t tc_first_unread(const TcReadings *known, size_t question);
+
 /* A relation guard can read a declared judgment at its actual scope.
- * Search borrows a finite set of replies. Replay sees only the ordered
- * children of this particular proof. */
+ * Search borrows a finite set of replies, those after the ones it KNOWS.
+ * If it reads them LATER, it only learns how many are there. NEWS gives the next judgment question that got a reply since it was
+ * read. Replay sees only the ordered children of this particular proof. */
 typedef struct TcJudgmentPremises {
     void *state;
     struct tr_ctx *context; /* declaration's ordinary argument representation */
     TcDecision (*request)(void *state, TcTerm goal, TcTerm *input);
     TcDecision (*ask)(void *state, TcTerm input, TcOpenScope scope, uint32_t names,
+                      const TcReadings *known, bool later, TcReading *asked,
                       TcPremiseAnswer **items, size_t *count, uint64_t *remaining);
+    bool (*news)(void *state, size_t *question);
     TcTerm *children;
     size_t count;
 } TcJudgmentPremises;
@@ -78,6 +92,7 @@ TcContextMoves *tc_derive_moves(TcTerms *terms, const ProgramView *program,
 typedef struct {
     TcDecision status;
     bool ready, pending;
+    bool cut; /* the visit has to begin again, with more work */
 } TcPremiseRound;
 
 /* The ordinal of a term is independent of its use. A slot can be empty
@@ -105,6 +120,11 @@ TcStoreStatus tc_premise_values(TcTerms *terms, const ProgramView *program, TcPr
                                 TcTerm **values, size_t *count, uint64_t *remaining);
 TcPremiseTable *tc_premise_table_new(const TcTerms *terms, const ProgramView *program);
 void tc_premise_table_free(TcPremiseTable *table);
+/* For a program whose equation only cancels, while no rule looks at what it cancels (tc_program_check_value_laws): use it
+ * in this direction only. Every step, path or equality between two terms has a proof that first cancels all that can be
+ * cancelled, so nothing is lost, and each term has finitely many forms on the way instead of infinitely many. */
+bool tc_cancel_only(TcPremiseTable *table, const TcTerms *terms, const ProgramView *program);
+bool tc_cancels_only(const TcPremiseTable *table);
 TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                  TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining);
 /* WANTED is what the one step asked for has to make. Zero asks for
@@ -121,6 +141,36 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers);
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
+
+/* An answer goes to those who wait for it, and only they are visited again.
+ *
+ * A premise under evaluation collects the questions it reads. A firing kept
+ * at that premise then waits for their next answers. */
+void tc_begin_reading(TcPremiseTable *table);
+/* The questions read since then, each once and in order. GENERATING tells
+ * whether the premise was given generated values, and could get more. */
+const TcReadings *tc_end_reading(TcPremiseTable *table, bool *generating);
+bool tc_note_reading(TcPremiseTable *table, TcReading reading);
+bool tc_await(TcPremiseTable *table, size_t question, uint32_t firing, uint32_t premise);
+bool tc_wake_judgment(TcPremiseTable *table, size_t ordinal);
+/* At its first visit a request reads no replies. Those that are there come
+ * to it like later ones, so what holds without them is found first, however
+ * often the visit was cut off. A premise says that it left some, and what
+ * waits there then has to go on. */
+bool tc_replies_later(const TcPremiseTable *table);
+/* Whether a reply set the last visit going, however many visits lie between. */
+bool tc_after_reply(const TcPremiseTable *table);
+void tc_leave_replies(TcPremiseTable *table);
+bool tc_replies_left(TcPremiseTable *table);
+struct TcFirings *tc_waiting_firings(TcPremiseTable *table);
+
+/* The states of a frontier that have answers to read, the LEFT ones of the
+ * last time first. The outermost frontier follows its questions as
+ * TC_OUTERMOST. */
+typedef struct { size_t *item; size_t count, left, capacity; } TcStates;
+#define TC_OUTERMOST SIZE_MAX
+bool tc_follow_answers(TcPremiseTable *table, size_t request, size_t reader, size_t state);
+TcStates *tc_awake_states(TcPremiseTable *table, size_t reader);
 bool tc_equation_exhausted(const TcPremiseTable *table, size_t request, size_t consumed);
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
                                   TcOpenScope scope, uint32_t spelling);
@@ -136,7 +186,7 @@ TcTerm tc_suggested_endpoint(const TcPremiseTable *table);
 typedef struct TcReachability TcReachability;
 TcReachability *tc_reachability_new(TcTerm sort, TcTerm value, TcPremiseRelation relation, uint32_t spelling);
 void tc_reachability_free(TcReachability *reach);
-TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table, size_t request,
                                     TcReachability *reach, TcOpenScope scope, TcInternalPolicy internal, bool witness,
                                     bool *advanced, bool *pending, uint64_t *remaining);
 size_t tc_reachability_count(const TcReachability *reach);

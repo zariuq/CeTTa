@@ -423,6 +423,165 @@ TcSpelling tc_spell_like(TcTerms *terms, TcTerm target, TcSpelling spelling,
     return spell_ports(terms, target, spelling_name(terms, spelling), NULL, 0, children, n);
 }
 
+static TcNormEntry spelling_norm_for(const TcTerms *terms, TcTerm head) {
+    for (uint32_t i = 0; i < terms->norm_count; ++i) {
+        TcNormEntry e = tc_norm_entry_at(terms, i);
+        if (e.head == head) return e;
+    }
+    return (TcNormEntry){0};
+}
+
+static bool spelling_sort_pairs(const TcTerms *terms, TcTerm *items, TcSpelling *sps, uint32_t n) {
+    if (n <= 1) return true;
+    if (n <= 16) {
+        for (uint32_t i = 1; i < n; ++i) {
+            TcTerm vt = items[i];
+            TcSpelling vs = sps[i];
+            uint32_t j = i;
+            while (j > 0 && tc_term_order(terms, items[j - 1], vt) > 0) {
+                items[j] = items[j - 1];
+                sps[j] = sps[j - 1];
+                --j;
+            }
+            items[j] = vt;
+            sps[j] = vs;
+        }
+        return true;
+    }
+    TcTerm *tt = malloc(n * sizeof *tt);
+    TcSpelling *ts = malloc(n * sizeof *ts);
+    if (!tt || !ts) { free(tt); free(ts); return false; }
+    for (uint32_t width = 1; width < n; width *= 2) {
+        for (uint32_t lo = 0; lo < n; lo += 2 * width) {
+            uint32_t mid = lo + width < n ? lo + width : n;
+            uint32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            uint32_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (tc_term_order(terms, items[i], items[j]) <= 0) {
+                    tt[k] = items[i]; ts[k] = sps[i]; ++i; ++k;
+                } else {
+                    tt[k] = items[j]; ts[k] = sps[j]; ++j; ++k;
+                }
+            }
+            while (i < mid) { tt[k] = items[i]; ts[k] = sps[i]; ++i; ++k; }
+            while (j < hi) { tt[k] = items[j]; ts[k] = sps[j]; ++j; ++k; }
+        }
+        memcpy(items, tt, n * sizeof *items);
+        memcpy(sps, ts, n * sizeof *sps);
+    }
+    free(tt);
+    free(ts);
+    return true;
+}
+
+static bool spelling_push_pair(TcTerm **items, TcSpelling **sps, uint32_t *len, uint32_t *cap,
+                               TcTerm term, TcSpelling sp) {
+    if (*len == *cap) {
+        uint32_t ncap = *cap ? (*cap <= UINT32_MAX / 2 ? *cap * 2 : 0) : 8;
+        if (!ncap) return false;
+        TcTerm *nt = realloc(*items, ncap * sizeof *nt);
+        if (!nt) return false;
+        *items = nt;
+        TcSpelling *ns = realloc(*sps, ncap * sizeof *ns);
+        if (!ns) return false;
+        *sps = ns;
+        *cap = ncap;
+    }
+    (*items)[*len] = term;
+    (*sps)[*len] = sp;
+    ++*len;
+    return true;
+}
+
+static TcSpelling finish_carrier_spelling(TcTerms *terms, TcNormEntry e, TcTerm *items,
+                                          TcSpelling *sps, uint32_t m, TcTerm result) {
+    if (!tc_has_binding(terms, result)) return 0;
+    if (m == 0) return 0;
+    if (m == 1 && e.flatten)
+        return items[0] == result ? sps[0] : tc_spelling(terms, result);
+    if ((e.coll_kind == TC_BAG || e.coll_kind == TC_SET) && m > 1) {
+        if (!spelling_sort_pairs(terms, items, sps, m)) {
+            terms->failed = true;
+            return 0;
+        }
+    }
+    if (e.coll_kind == TC_SET && m > 1) {
+        uint32_t uniq = 0;
+        for (uint32_t i = 1; i < m; ++i) {
+            if (items[i] != items[uniq]) {
+                ++uniq;
+                items[uniq] = items[i];
+                sps[uniq] = sps[i];
+            }
+        }
+        m = uniq + 1;
+        if (m == 1 && e.flatten)
+            return items[0] == result ? sps[0] : tc_spelling(terms, result);
+    }
+    uint32_t rlen = tc_length(terms, result);
+    if (rlen == m + 1 && tc_item(terms, result, 0) == e.head) {
+        bool aligned = true;
+        for (uint32_t i = 0; i < m; ++i)
+            if (items[i] != tc_item(terms, result, i + 1)) { aligned = false; break; }
+        TcSpelling *fields = calloc(rlen, sizeof *fields);
+        if (!fields) { terms->failed = true; return 0; }
+        if (aligned) {
+            for (uint32_t i = 0; i < m; ++i)
+                if (tc_has_binding(terms, items[i])) fields[i + 1] = sps[i];
+        } else {
+            bool *used = calloc(m, sizeof *used);
+            if (!used) { free(fields); terms->failed = true; return 0; }
+            for (uint32_t k = 1; k < rlen; ++k) {
+                TcTerm elem = tc_item(terms, result, k);
+                if (!tc_has_binding(terms, elem)) continue;
+                TcSpelling found = 0;
+                for (uint32_t j = 0; j < m; ++j) {
+                    if (!used[j] && items[j] == elem) {
+                        used[j] = true;
+                        found = sps[j];
+                        break;
+                    }
+                }
+                fields[k] = found ? found : tc_spelling(terms, elem);
+            }
+            free(used);
+        }
+        TcSpelling out = tc_spell_like(terms, result, 0, fields, rlen);
+        free(fields);
+        return out;
+    }
+    for (uint32_t i = 0; i < m; ++i)
+        if (items[i] == result) return sps[i];
+    return tc_spelling(terms, result);
+}
+
+static TcTerm fill_subst_term(TcTerms *terms, const TcDisplayBindings *slots, TcTerm pat, uint32_t level) {
+    if (!pat || level == TC_RULE_DEPTH) return pat;
+    if (tc_ground(terms, pat)) return pat;
+    if (tc_kind(terms, pat) == TC_LOCAL) {
+        uint32_t slot = tc_index(terms, pat);
+        if (slot < slots->size && slots->entry[slot].term) return slots->entry[slot].term;
+        return pat;
+    }
+    if (tc_kind(terms, pat) != TC_EXPRESSION || tc_is_number(terms, pat)) return pat;
+    uint32_t n = tc_length(terms, pat);
+    if (!n) return pat;
+    TcTerm small[16];
+    TcTerm *args = n <= 16 ? small : malloc(n * sizeof *args);
+    if (!args) { terms->failed = true; return 0; }
+    bool changed = false;
+    for (uint32_t i = 0; i < n; ++i) {
+        TcTerm orig = tc_item(terms, pat, i);
+        TcTerm sub = fill_subst_term(terms, slots, orig, level + 1);
+        if (!sub) { if (args != small) free(args); return 0; }
+        args[i] = sub;
+        if (sub != orig) changed = true;
+    }
+    TcTerm out = changed ? tc_expression(terms, args, n) : pat;
+    if (args != small) free(args);
+    return out;
+}
+
 static TcSpelling fill_labels(TcTerms *terms, const TcDisplayBindings *slots, TcTerm pattern,
                               TcSpelling style, TcTerm result) {
     if (!tc_has_binding(terms, result)) return 0;
@@ -434,6 +593,56 @@ static TcSpelling fill_labels(TcTerms *terms, const TcDisplayBindings *slots, Tc
     }
     if (pattern == result) return style;
     uint32_t n = tc_length(terms, pattern);
+    if (terms->norm_count && n) {
+        TcNormEntry e = spelling_norm_for(terms, tc_item(terms, pattern, 0));
+        if (e.norm_kind == TC_NORM_CANCEL && n == 2) {
+            TcTerm pat_arg = tc_item(terms, pattern, 1);
+            TcTerm val_arg = fill_subst_term(terms, slots, pat_arg, 0);
+            if (!val_arg) return 0;
+            if (tc_kind(terms, val_arg) == TC_EXPRESSION && tc_length(terms, val_arg) == 2 &&
+                tc_item(terms, val_arg, 0) == e.aux && tc_item(terms, val_arg, 1) == result) {
+                TcSpelling arg_sp = fill_labels(terms, slots, pat_arg, tc_spell_child(terms, style, 1), val_arg);
+                return tc_spell_child(terms, arg_sp, 1);
+            }
+        } else if (e.norm_kind == TC_NORM_CARRIER) {
+            TcTerm *items = NULL;
+            TcSpelling *sps = NULL;
+            uint32_t m = 0, cap = 0;
+            bool ok = true;
+            for (uint32_t j = 1; ok && j < n; ++j) {
+                TcTerm pj = tc_item(terms, pattern, j);
+                TcTerm vj = fill_subst_term(terms, slots, pj, 0);
+                if (!vj) { ok = false; break; }
+                TcSpelling spj = tc_has_binding(terms, vj) ?
+                    fill_labels(terms, slots, pj, tc_spell_child(terms, style, j), vj) : 0;
+                if (terms->failed) { ok = false; break; }
+                if (e.flatten && tc_kind(terms, vj) == TC_EXPRESSION && tc_length(terms, vj) >= 1 &&
+                    tc_item(terms, vj, 0) == e.head) {
+                    uint32_t clen = tc_length(terms, vj);
+                    for (uint32_t k = 1; ok && k < clen; ++k) {
+                        TcTerm sub = tc_item(terms, vj, k);
+                        if (e.aux && sub == e.aux) continue;
+                        TcSpelling ssp = tc_has_binding(terms, sub) ? tc_spell_child(terms, spj, k) : 0;
+                        if (!spelling_push_pair(&items, &sps, &m, &cap, sub, ssp)) {
+                            terms->failed = true;
+                            ok = false;
+                        }
+                    }
+                    continue;
+                }
+                if (e.aux && vj == e.aux) continue;
+                if (!spelling_push_pair(&items, &sps, &m, &cap, vj, spj)) {
+                    terms->failed = true;
+                    ok = false;
+                }
+            }
+            TcSpelling out = ok ? finish_carrier_spelling(terms, e, items, sps, m, result)
+                                : (terms->failed ? 0 : tc_spelling(terms, result));
+            free(items);
+            free(sps);
+            return out;
+        }
+    }
     if (!n || n != tc_length(terms, result)) return tc_spelling(terms, result);
     TcSpelling *fields = calloc(n, sizeof *fields);
     if (!fields) { terms->failed = true; return 0; }
@@ -462,6 +671,107 @@ static NameOrigin child_origin(const TcTerms *terms, NameOrigin parent, uint32_t
 
 static const DisplayArgs *next_argument(const TcTerms *terms, DisplayArgs *args) {
     return ++args->at < tc_length(terms, args->application.term) ? args : args->more;
+}
+
+static TcTerm eval_origin_term(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, uint32_t level);
+
+static TcTerm eval_apply_pending(TcTerms *terms, TcTerm fn, const DisplayArgs *args, uint32_t level) {
+    if (!fn || !args) return fn;
+    uint32_t argc = 0;
+    for (const DisplayArgs *a = args; a; a = a->more) {
+        uint32_t len = tc_length(terms, a->application.term);
+        if (len > a->at) argc += len - a->at;
+    }
+    if (!argc) return fn;
+    TcTerm small[8];
+    TcTerm *vals = argc <= 8 ? small : malloc(argc * sizeof *vals);
+    if (!vals) { terms->failed = true; return 0; }
+    uint32_t k = 0;
+    for (const DisplayArgs *a = args; a; a = a->more) {
+        uint32_t len = tc_length(terms, a->application.term);
+        for (uint32_t p = a->at; p < len; ++p) {
+            vals[k] = eval_origin_term(terms, child_origin(terms, a->application, p), NULL, level + 1);
+            if (!vals[k]) { if (vals != small) free(vals); return 0; }
+            ++k;
+        }
+    }
+    TcBinder *b = tc_binder_new(terms);
+    TcTerm out = b ? tc_binder_apply(b, fn, vals, argc) : 0;
+    tc_binder_free(b);
+    if (vals != small) free(vals);
+    return out;
+}
+
+static TcTerm eval_origin_term(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, uint32_t level) {
+    if (level == TC_RULE_DEPTH || !origin.term) return 0;
+    if (!args && !origin.scope && !origin.locals && tc_fixed_form(terms, origin.term))
+        return origin.term;
+    if (origin.locals && tc_kind(terms, origin.term) == TC_LOCAL) {
+        uint32_t slot = tc_index(terms, origin.term);
+        if (slot >= origin.locals->size) return 0;
+        NameOrigin binding = origin.locals->entry[slot];
+        return binding.term ? eval_origin_term(terms, binding, args, level + 1) : 0;
+    }
+    TcBinderTag tag = tc_binder_tag(terms, origin.term);
+    if (tag == TC_BINDER_INDEX) {
+        uint32_t idx = tc_index(terms, tc_item(terms, origin.term, 1));
+        uint32_t retained = 0, k = 0;
+        const NameBindings *scope = origin.scope;
+        while (scope && k < idx) {
+            if (!scope->value.term) ++retained;
+            scope = scope->outer;
+            ++k;
+        }
+        if (scope && scope->value.term) {
+            TcTerm val = eval_origin_term(terms, scope->value, NULL, level + 1);
+            if (!val) return 0;
+            if (retained) {
+                TcBinder *b = tc_binder_new(terms);
+                if (!b) return 0;
+                val = tc_binder_shift(b, val, retained);
+                tc_binder_free(b);
+                if (!val) return 0;
+            }
+            return eval_apply_pending(terms, val, args, level);
+        }
+        uint32_t target_idx = retained + (idx - k);
+        TcTerm idx_term = origin.term;
+        if (target_idx != idx) {
+            TcTerm num = tc_integer(terms, (int64_t)target_idx);
+            idx_term = num ? tc_binding_form(terms, TC_BINDER_INDEX, &num, 1) : 0;
+        }
+        return eval_apply_pending(terms, idx_term, args, level);
+    }
+    uint32_t n = tc_length(terms, origin.term);
+    if (tag == TC_BINDER_TEXT && n == 2)
+        return eval_origin_term(terms, child_origin(terms, origin, 1), args, level + 1);
+    if (tag == TC_BINDER_APPLY && n >= 2) {
+        DisplayArgs more = {origin, 2, args};
+        return eval_origin_term(terms, child_origin(terms, origin, 1), n > 2 ? &more : args, level + 1);
+    }
+    if (tag == TC_BINDER_LAMBDA && n == 2 && args) {
+        DisplayArgs pending = *args;
+        NameBindings substituted = {child_origin(terms, args->application, args->at), origin.scope};
+        NameOrigin body = child_origin(terms, origin, 1);
+        body.scope = &substituted;
+        return eval_origin_term(terms, body, next_argument(terms, &pending), level + 1);
+    }
+    TcTerm base = origin.term;
+    if (tc_kind(terms, origin.term) == TC_EXPRESSION && n && !tc_is_number(terms, origin.term)) {
+        TcTerm small[16];
+        TcTerm *parts = n <= 16 ? small : malloc(n * sizeof *parts);
+        if (!parts) { terms->failed = true; return 0; }
+        NameBindings retained = {{0}, origin.scope};
+        for (uint32_t i = 0; i < n; ++i) {
+            NameOrigin child = child_origin(terms, origin, i);
+            if (tag == TC_BINDER_LAMBDA && i == 1) child.scope = &retained;
+            parts[i] = eval_origin_term(terms, child, NULL, level + 1);
+            if (!parts[i]) { if (parts != small) free(parts); return 0; }
+        }
+        base = tc_expression(terms, parts, n);
+        if (parts != small) free(parts);
+    }
+    return eval_apply_pending(terms, base, args, level);
 }
 
 static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, TcTerm result,
@@ -496,6 +806,55 @@ static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const Displa
         NameOrigin body = child_origin(terms, origin, 1);
         body.scope = &substituted;
         return residual_names(terms, body, next_argument(terms, &pending), result, level + 1);
+    }
+    if (terms->norm_count && !args && n) {
+        TcNormEntry e = spelling_norm_for(terms, tc_item(terms, origin.term, 0));
+        if (e.norm_kind == TC_NORM_CANCEL && n == 2) {
+            NameOrigin arg_orig = child_origin(terms, origin, 1);
+            TcTerm arg_val = eval_origin_term(terms, arg_orig, NULL, level + 1);
+            if (arg_val && tc_kind(terms, arg_val) == TC_EXPRESSION && tc_length(terms, arg_val) == 2 &&
+                tc_item(terms, arg_val, 0) == e.aux && tc_item(terms, arg_val, 1) == result) {
+                TcSpelling arg_sp = residual_names(terms, arg_orig, NULL, arg_val, level + 1);
+                return tc_spell_child(terms, arg_sp, 1);
+            }
+        } else if (e.norm_kind == TC_NORM_CARRIER) {
+            TcTerm *items = NULL;
+            TcSpelling *sps = NULL;
+            uint32_t m = 0, cap = 0;
+            bool ok = true;
+            for (uint32_t j = 1; ok && j < n; ++j) {
+                NameOrigin cj = child_origin(terms, origin, j);
+                TcTerm vj = eval_origin_term(terms, cj, NULL, level + 1);
+                if (!vj) { ok = false; break; }
+                TcSpelling spj = tc_has_binding(terms, vj) ?
+                    residual_names(terms, cj, NULL, vj, level + 1) : 0;
+                if (terms->failed) { ok = false; break; }
+                if (e.flatten && tc_kind(terms, vj) == TC_EXPRESSION && tc_length(terms, vj) >= 1 &&
+                    tc_item(terms, vj, 0) == e.head) {
+                    uint32_t clen = tc_length(terms, vj);
+                    for (uint32_t k = 1; ok && k < clen; ++k) {
+                        TcTerm sub = tc_item(terms, vj, k);
+                        if (e.aux && sub == e.aux) continue;
+                        TcSpelling ssp = tc_has_binding(terms, sub) ? tc_spell_child(terms, spj, k) : 0;
+                        if (!spelling_push_pair(&items, &sps, &m, &cap, sub, ssp)) {
+                            terms->failed = true;
+                            ok = false;
+                        }
+                    }
+                    continue;
+                }
+                if (e.aux && vj == e.aux) continue;
+                if (!spelling_push_pair(&items, &sps, &m, &cap, vj, spj)) {
+                    terms->failed = true;
+                    ok = false;
+                }
+            }
+            TcSpelling out = ok ? finish_carrier_spelling(terms, e, items, sps, m, result)
+                                : (terms->failed ? 0 : tc_spelling(terms, result));
+            free(items);
+            free(sps);
+            return out;
+        }
     }
     uint32_t count = tc_length(terms, result);
     if (!count || (args ? tc_binder_tag(terms, result) != TC_BINDER_APPLY || count < 2 : n != count))
@@ -552,7 +911,8 @@ TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uin
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
                                TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports) {
     if (!terms->spelling || !tc_has_binding(terms, made)) return 0;
-    TcDisplayBindings slots = {.size = locals, .entry = locals ? calloc(locals, sizeof *slots.entry) : NULL};
+    TcDisplayBindings slots = {.size = locals, .abstract = terms->norm_count != 0,
+                               .entry = locals ? calloc(locals, sizeof *slots.entry) : NULL};
     if (locals && !slots.entry) { terms->failed = true; return 0; }
     for (uint32_t i = 0; i < count; ++i) {
         TcTerm value = (TcTerm)selection[i];
@@ -560,9 +920,11 @@ TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uin
         TcSpelling view = ports ? tc_spell_get(terms, ports, i, 0, 0) :
             tc_spell_get(terms, state, value, copy, tc_spelling(terms, value));
         capture_labels(terms, &slots, patterns[i], value, view, NULL);
+        if (terms->failed) { free(slots.entry); return 0; }
     }
     TcSpelling raw = fill_labels(terms, &slots, pattern, spelling, closed);
     free(slots.entry);
+    if (terms->failed) return 0;
     return residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made, 0);
 }
 

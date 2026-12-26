@@ -161,6 +161,21 @@ typedef struct {
 /* The equation outer(inner(x)) = x on two unary constructors. */
 typedef struct { TcTerm outer, inner; } TcCancellation;
 
+/* Construction-time normalization laws: unary cancellation outer(inner(x)) -> x
+ * and canonical flattening/unit/commutative carriers. */
+typedef struct {
+    TcTerm outer;
+    TcTerm inner;
+} TcNormCancel;
+
+typedef struct {
+    TcTerm head;
+    TcTerm unit;            /* 0 when none */
+    TcCollectionKind kind;  /* TC_BAG, TC_SET or TC_VECTOR */
+    bool flatten;
+    bool open;
+} TcNormCarrier;
+
 TcProgram *tc_program_new(TcTerms *terms);
 void tc_program_free(TcProgram *program);
 /* Copies the rule.  A rule is refused (false) when a term mentions a local
@@ -373,9 +388,11 @@ typedef struct {
     TcFlatDecider flat;
     TcObserve observe;      /* run: the outcomes are instead the states of one
                                run, in order, its steps chosen by the
-                               schedule; the run ends with no step, at a state
-                               it has been in (cyclic), or when the budget is
-                               spent                                          */
+                               schedule; final: only the last state reached on
+                               that same run (with the same states count, work,
+                               finished, and cyclic flags); the run ends with
+                               no step, at a state it has been in (cyclic), or
+                               when the budget is spent                       */
     RunSchedule schedule;   /* the runner's, shared with rho (lib/runner_axes
                                .data).  Each step of a run takes, of its
                                successors in a structural order of states (atoms
@@ -633,6 +650,11 @@ void tc_program_withdraw(TcProgram *program);
 TcDecision tc_program_add_relation_table(TcProgram *program, TcTerm table);
 TcDecision tc_program_check_relation_tables(TcProgram *program);
 TcDecision tc_program_check_value_laws(const TcProgram *program);
+TcDecision tc_program_add_norm_cancel(TcProgram *program, TcNormCancel law);
+TcDecision tc_program_add_norm_carrier(TcProgram *program, TcNormCarrier law);
+TcDecision tc_program_check_normals(TcProgram *program, TcStore store, char *why, size_t why_size);
+TcDecision tc_program_check_query_pattern(const TcProgram *program, TcTerm pattern, char *why, size_t why_size);
+bool tc_program_has_normals(const TcProgram *program);
 
 /* Decide RULE of P at SELECTED (one occurrence per take and read pattern, in
  * the rule's order) under HOW, by tc_fire as one match (the step is one):

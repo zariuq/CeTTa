@@ -2,17 +2,22 @@ true
 true
 true
 true
-(read-removed ())
-(read-removed-left ((tok 1)))
+(read-removed ((fired 1)))
+(read-removed-left ())
 true
-(reads-alone ())
+(reads-alone ((seen 1)))
 (reads-alone-left ())
 true
 true
 true
 true
-(later-branch ((fired 1)))
-(later-branch-left ((flag) (r 1) (tok 2)))
+(later-branch ((fired 1) (fired 2)))
+(later-branch-left ((flag) (flag) (r 1)))
+true
+true
+true
+(earlier-branch ((fired 1)))
+(earlier-branch-left ((tok 2)))
 true
 true
 true
@@ -39,21 +44,28 @@ true
 (first-refused (SealFault head-sealed))
 (sealed-left 1 1)
 true
-(absence-filled ())
-(absence-filled-left ((done 1) (tok 1)))
+(absence-filled ((fired 1)))
+(absence-filled-left ((done 1)))
 true
 true
-(unique-doubled ())
-(unique-doubled-left ((r 1) (r 2) (tok 1)))
+(unique-doubled ((fired 1)))
+(unique-doubled-left ((r 1) (r 2)))
 true
 true
-(collection-grown ())
-(collection-grown-left ((r 1) (r 9) (tok 1)))
+(collection-grown ((fired ((r 1)))))
+(collection-grown-left ((r 1) (r 9)))
 true
 true
 true
-(collection-shrunk ())
-(collection-shrunk-left ((r 1) (tok 1)))
+(collection-shrunk ((fired ((r 1) (r 2)))))
+(collection-shrunk-left ((r 1)))
+true
+(absence-filled-in-an-empty-space ((fired 1)))
+(absence-filled-in-an-empty-space-left () ((done 1)))
+true
+true
+(absence-filled-before ((fired 1)))
+(absence-filled-before-left ((done) (tok 2)))
 true
 true
 (conditions-kept ((fired 1 ((r 1)))))

@@ -555,6 +555,16 @@ CASES = {
     "fixtures/modules/refused_relation_demand": Case(
         "g-r", '(prove "Node" ("n:g" ("n:a")) ~> ("n:a"))',
         '(relation-table "demand" (sorts "Node") (tuple ("n:a")))'),
+    "fixtures/absent_judgments": Case("Default", '(derive (kindOf ("C") ("Other")))', changed='(kindOf ("C") ("One"))'),
+    "fixtures/absent_judgments_in_words": Case("Free", '(derive (free ("App" ("Nat") ("App" ("Nat") ("Nat")))))',
+        changed='(free ("App" ("Nat") ("Nat")))'),
+    "fixtures/purse_layers_in_words": Case(
+        "Comm", '(prove "Account" ("Paid" ("Par" ("Input" ((Free "Name") "a") (x. ("Drop" x))) '
+        '("Output" ((Free "Name") "a") ("Zero"))) ("Coin" ("For" ((Free "Name") "a") ("None")))) '
+        '~> ("Paid" ("Drop" ("Quote" ("Zero"))) ("For" ((Free "Name") "a") ("None"))))',
+        changed='(prove "Account" ("Paid" ("Par" ("Input" ((Free "Name") "a") (x. ("Drop" x))) '
+        '("Output" ((Free "Name") "a") ("Zero"))) ("Coin" ("For" ((Free "Name") "a") ("None")))) '
+        '~> ("Paid" ("Drop" ("Quote" ("Zero"))) ("Coin" ("For" ((Free "Name") "a") ("None")))))'),
     "fixtures/judgment_apartness": Case("TwoNames", "(derive scoped)"),
     "fixtures/judgment_telescopes": Case("Scoped", "(derive scoped)"),
     "fixtures/freshness_scopes": Case(

@@ -790,7 +790,7 @@ test-tcalc-apart-open-rest: $(BIN)
 
 # Four small uses: a vote, a check for double votes, a library that grows, and
 # secrets. Each has a wrong variant that has to be noticed.
-TCALC_USES = voting double_votes growing_library secrets
+TCALC_USES = voting double_votes growing_library secrets purses
 .PHONY: test-tcalc-uses
 test-tcalc-modules: test-tcalc-uses
 test-tcalc-uses: $(BIN)
@@ -799,6 +799,8 @@ test-tcalc-uses: $(BIN)
 		$(abspath $(BIN)) --lang petta examples/tcalc_$$use.metta > "$(TCALC_TEST_DIR)/use-$$use.out"; \
 		diff -u examples/tcalc_$$use.expected "$(TCALC_TEST_DIR)/use-$$use.out"; \
 	done
+	@$(abspath $(BIN)) --lang tcalc examples/rho_in_one_transform.tcalc > "$(TCALC_TEST_DIR)/use-rho.out"
+	@grep '^(outcome' "$(TCALC_TEST_DIR)/use-rho.out" | LC_ALL=C sort | diff -u examples/rho_in_one_transform.expected -
 
 # Several premises about each member of a collection, and the proofs of them.
 .PHONY: test-tcalc-member-premises

@@ -151,10 +151,10 @@
 ; ---- priorities ----
 ; (Priorities GROUPS), the tightest group first: (note:group SIDE LABELS) with SIDE left, right or none
 (= (gslt:priority-names LNil) LNil)
-(= (gslt:priority-names (LCons $name $names))
-   (LCons (case (gslt:label $name)
-            (("PName" (gslt:token (gslt:child (gslt:child $name 0) 0))) ($_ (gslt:token (gslt:child $name 0)))))
-     (gslt:priority-names $names)))
+(= (gslt:priority-names (LCons $name $names)) (LCons (gslt:priority-name $name) (gslt:priority-names $names)))
+(= (gslt:priority-name $name)
+   (case (gslt:label $name)
+     (("PName" (gslt:token (gslt:child (gslt:child $name 0) 0))) ($_ (gslt:token (gslt:child $name 0))))))
 (= (gslt:priority-group $group)
    (case (gslt:label $group)
      (("PGroup" (note:group none (gslt:priority-names (gslt:items (gslt:child $group 0)))))
@@ -171,7 +171,8 @@
          (Priorities (gslt:bad "a declaration of Terms that is no constructor and no priorities" $word)))))
 
 ; a declaration of a Terms block: a constructor (Declared RULE BARE), read with its notation as
-; (Declared RULE BARE NOTATION), the order of its operators (Priorities GROUPS), or a lexical rule of labelled BNF
+; (Declared RULE BARE NOTATION), some constants whose names are their words (Constants SORT WORDS), the order of its
+; operators (Priorities GROUPS), or a lexical rule of labelled BNF
 ; (Grammar LEXICAL): (lexComment S) (lexComments S T) (lexToken NAME REGEX) (lexLayout STRINGS)
 ; (lexLayoutStop STRINGS) lexLayoutToplevel, (listOf CATEGORY MINIMUM SEPARATOR KIND), (coercionsOf
 ; CATEGORY LEVELS); a token's regular expression kept as its source tokens
@@ -200,6 +201,7 @@
         ("TLayoutStop" (Grammar (lexLayoutStop (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutTop" (Grammar lexLayoutToplevel))
         ("TPriorities" (gslt:priorities $atom))
+        ("TConstants" (let $words (gslt:constant-words (gslt:items (gslt:child $atom 1))) (Constants (gslt:token (gslt:child $atom 0)) $words)))
         ($constructor (case (gslt:constructor-decl $atom)
            (((Declared $rule $bare) (Declared $rule $bare (gslt:notation $atom $rule))))))))))
 (= (gslt:sort-parameters $atom) (gslt:strings (gslt:items (gslt:child $atom 1))))
@@ -338,8 +340,19 @@
                                 (gslt:pattern LNil (gslt:child $atom 3)) (gslt:pattern LNil (gslt:child $atom 4))))
         ("PrQuery" (query (gslt:token (gslt:child $atom 0)) (gslt:call-arguments LNil (gslt:items (gslt:child $atom 1)))))
         ("PrNamedQuery" (query (gslt:token (gslt:child $atom 0)) (gslt:call-arguments LNil (gslt:items (gslt:child $atom 1)))))
+        ("PrAbsent"
+          (if (== (gslt:token (gslt:child $atom 0)) "not") (gslt:absence-query (gslt:child $atom 1) (gslt:child $atom 2))
+              (gslt:bad "an absence premise begins with not" (gslt:token (gslt:child $atom 0)))))
+        ("PrNot" (gslt:absence-query (gslt:child $atom 0) (gslt:child $atom 1)))
+        ("PrEquation" (gslt:comparison "=" $atom))
+        ("PrApart" (gslt:comparison "/=" $atom))
         ("PrForAll" (allof (gslt:token (gslt:child $atom 0)) (gslt:token (gslt:child $atom 1)) (gslt:premise (gslt:child $atom 2))))
         ($other (gslt:bad "a premise form" $l))))))
+; What a condition asks beside judgments (gslt/formation/conditions.metta)
+(= (gslt:absence-query $name $arguments) (query (absence (gslt:token $name)) (gslt:call-arguments LNil (gslt:items $arguments))))
+(= (gslt:comparison $sign $atom)
+   (query (condition:comparison $sign (gslt:type (gslt:child $atom 0)))
+     (LCons (gslt:pattern LNil (gslt:child $atom 1)) (LCons (gslt:pattern LNil (gslt:child $atom 2)) LNil))))
 (= (gslt:premises LNil) LNil)
 (= (gslt:premises (LCons $a $as)) (LCons (gslt:premise $a) (gslt:premises $as)))
 (= (gslt:bindings LNil) LNil)
@@ -406,8 +419,17 @@
        (let $label (gslt:rule-label $rule)
          (gslt:term-decls $rs (LCons $rule $terms) (if $marked (LCons $label $bare) $bare) $grammar
            (case $notation (((some $items) (LCons ($label $items) $written)) (none $written))) $order)))
+      ((Constants $sort $words)
+       (gslt:term-decls $rs (gslt:constants $sort $words $terms) $bare $grammar (gslt:constant-notations $words $written) $order))
       ((Priorities $groups) (gslt:term-decls $rs $terms $bare $grammar $written (LCons $groups $order)))
       ((Grammar $lexical) (gslt:term-decls $rs $terms $bare (LCons $lexical $grammar) $written $order)))))
+(= (gslt:constant-words LNil) LNil)
+(= (gslt:constant-words (LCons $word $words)) (LCons (gslt:token (gslt:child $word 0)) (gslt:constant-words $words)))
+(= (gslt:constants $sort LNil $terms) $terms)
+(= (gslt:constants $sort (LCons $word $words) $terms) (gslt:constants $sort $words (LCons (grule $word $sort LNil none bare) $terms)))
+(= (gslt:constant-notations LNil $written) $written)
+(= (gslt:constant-notations (LCons $word $words) $written)
+   (gslt:constant-notations $words (LCons ($word (LCons (note:word $word) LNil)) $written)))
 (= (gslt:rule-label (grule $l $c $p $a $r)) $l)
 (= (gslt:rule-label (gslt:bad $why $what)) "?")
 (= (gslt:equation-decls $theory LNil $acc $n) (Equations $acc $n))

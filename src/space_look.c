@@ -6,12 +6,14 @@
 #include "space_alias.h"
 #include "term_equality.h"
 #include "waiting_rules.h"
+#include <inttypes.h>
 
 #include <stdlib.h>
 #include <string.h>
 
 _Thread_local CettaLook *cetta_look;
 _Thread_local uint32_t cetta_look_covered;
+_Thread_local uint32_t cetta_look_checks;
 
 /* ── Questions ──────────────────────────────────────────────────────────────
  *
@@ -805,6 +807,7 @@ void space_look_read(CettaLook *look) {
     look->reads = true;
     cetta_look = look;
     cetta_look_covered = 0u;
+    cetta_look_checks += look->checks;
 }
 
 void space_look_rest(CettaLook *look) {
@@ -816,6 +819,7 @@ void space_look_rest(CettaLook *look) {
     }
     cetta_look = look->enclosing;
     cetta_look_covered = look->covered;
+    cetta_look_checks -= look->checks;
     look->enclosing = NULL;
     look->reads = false;
     if (__builtin_expect(look->rule != NULL, 0))
@@ -1115,6 +1119,83 @@ void space_look_ask_name(const void *table, SymbolId id) {
     question_name(&question, id);
     (void)ask_here(table, &(Asked){.names = true,
         .question = id != SYMBOL_ID_NONE ? &question : NULL});
+}
+
+/* ── What a look has asked, for those who check it ──────────────────────── */
+
+bool space_look_each_question(const CettaLook *look, SpaceLookQuestion visit, void *context) {
+    for (const SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        const void *subject = __atomic_load_n(&watch->subject, __ATOMIC_ACQUIRE);
+        const QuestionSet *asked = &watch->asked;
+        if (!subject || watch->names)
+            continue;
+        if (asked->whole && !visit(context, subject, SPACE_LOOK_ALL, NULL))
+            return false;
+        if (asked->definitions && !visit(context, subject, SPACE_LOOK_DEFINITIONS, NULL))
+            return false;
+        for (uint32_t i = 0u; !asked->whole && i < asked->len; i++)
+            if (!visit(context, subject, SPACE_LOOK_MATCHES, asked->items[i]))
+                return false;
+    }
+    return true;
+}
+
+/* Whether the node AT of WIDE may meet all that the node OF of NARROW may meet. */
+static bool nodes_within(const Question *narrow, uint32_t of, const Question *wide, uint32_t at) {
+    const AskNode *n = &narrow->nodes[of], *w = &wide->nodes[at];
+    if (w->kind == ASK_ANY)
+        return true;
+    if (w->kind != n->kind)
+        return w->kind == ASK_VALUE &&
+            (n->kind == ASK_INTEGER || n->kind == ASK_STRING || n->kind == ASK_HANDLE);
+    if (w->kind != ASK_EXPR)
+        return w->kind == ASK_VALUE || w->value == n->value;
+    if (w->arity != 0u && w->arity != n->arity)
+        return false;
+    uint32_t left = of + 1u, right = at + 1u;
+    for (uint32_t i = 0u; i < w->known; i++) {
+        if (i < n->known) {
+            if (!nodes_within(narrow, left, wide, right))
+                return false;
+            left = narrow->nodes[left].end;
+        } else if (wide->nodes[right].kind != ASK_ANY) {
+            return false;
+        }
+        right = wide->nodes[right].end;
+    }
+    return true;
+}
+
+bool space_look_question_within(const void *question, const Atom *pattern) {
+    Question wide = {.len = 0u};
+    question_describe(&wide, pattern);
+    return nodes_within(question, 0u, &wide, 0u);
+}
+
+static uint32_t node_print(const Question *q, uint32_t at, FILE *out) {
+    const AskNode *node = &q->nodes[at];
+    switch ((AskKind)node->kind) {
+    case ASK_ANY: fputs("_", out); break;
+    case ASK_VALUE: fputs("VALUE", out); break;
+    case ASK_SYMBOL: fputs(symbol_bytes(g_symbols, (SymbolId)node->value), out); break;
+    case ASK_INTEGER: fprintf(out, "%" PRId64, (int64_t)node->value); break;
+    case ASK_STRING: fputs("STRING", out); break;
+    case ASK_HANDLE: fputs("HANDLE", out); break;
+    case ASK_EXPR:
+        fputc('(', out);
+        for (uint32_t i = 0u, child = at + 1u; i < node->known; i++) {
+            if (i) fputc(' ', out);
+            child = node_print(q, child, out);
+        }
+        if (node->arity == 0u || node->known < node->arity) fputs(" ...", out);
+        fputc(')', out);
+        break;
+    }
+    return node->end;
+}
+
+void space_look_question_print(const void *question, FILE *out) {
+    (void)node_print(question, 0u, out);
 }
 
 /* ── What a rule does itself ────────────────────────────────────────────── */
@@ -1556,6 +1637,12 @@ static bool question_defines(const Question *q) {
          (node->arity == 0u || node->known == 0u || q->nodes[1].kind != ASK_SYMBOL ||
           space_theory_classify_head_arity((SymbolId)q->nodes[1].value, node->arity) !=
               SPACE_THEORY_ATOM_DATA));
+}
+
+bool space_look_question_defines(const void *question) {
+    const Question *q = question;
+    return q->nodes[0].kind == ASK_EXPR && q->nodes[0].known != 0u &&
+        q->nodes[1].kind == ASK_SYMBOL && question_defines(q);
 }
 
 static void claim_change_at(CettaClaim **claim, const void *subject, bool names,

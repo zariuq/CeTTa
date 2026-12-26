@@ -1,4 +1,26 @@
+3
 7
 4
 (partial max ())
 9
+(two 1 2)
+true
+(two 1 2)
+"(a b)"
+(two 1 2)
+Grounded
+(two 1 2)
+false
+(mine 1 2 3 4)
+true
+(two 1 2)
+(a b)
+(one 1)
+5
+none
+true
+none
+(1 2)
+(pair (two 2 1) (two 2 1) (1 2))
+(partial println! ())
+(two 1 2)

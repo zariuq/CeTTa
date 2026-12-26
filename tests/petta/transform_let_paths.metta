@@ -2,6 +2,10 @@
 ; answer rests on what was read on its path. What another path wrote in
 ; between makes it stale. What its own path wrote does not.
 !(import! &self (library lib_transform))
+; A let that does something first (begin) is not evaluated again: what its
+; results have read decides.
+!(bind! &begun (new-space))
+(= (begin) (add-atom &begun begun))
 !(bind! &rules (new-space))
 !(bind! &box (new-space))
 (= (set! $state $value) (let $_ (change-state! $state $value) $value))
@@ -23,7 +27,7 @@
 ; The time read before another path's tick is over. The time read after it is
 ; not, unless a third path ticks again.
 !(start ())
-!(read-then-tick (collapse (transform &rules (let $v (superpose ((get-state clock) (tick)))) (done $v))))
+!(read-then-tick (collapse (transform &rules (let $v (let $_ (begin) (superpose ((get-state clock) (tick))))) (done $v))))
 !(start ())
 !(tick-then-read (collapse (transform &rules (let $v (superpose ((tick) (get-state clock)))) (done $v))))
 !(start ())
@@ -33,13 +37,13 @@
 !(start ())
 !(first-writes (collapse (transform &rules (let $v (let $n (get-state clock) (superpose ((set! clock (+ $n 1)) $n)))) (done $v))))
 !(start ())
-!(second-writes (collapse (transform &rules (let $v (let $n (get-state clock) (superpose ($n (set! clock (+ $n 1)))))) (done $v))))
+!(second-writes (collapse (transform &rules (let $v (let* (($_ (begin)) ($n (get-state clock))) (superpose ($n (set! clock (+ $n 1)))))) (done $v))))
 !(start ())
 !(both-write (collapse (transform &rules (let $v (let $n (get-state clock) (superpose ((set! clock (+ $n 1)) (set! clock (+ $n 2)))))) (done $v))))
 
 ; A path that gave no answer wrote all the same.
 !(start ())
-!(write-and-fail (collapse (transform &rules (let $v (let $n (get-state clock) (superpose ($n (let $_ (set! clock 5) (empty)))))) (done $v))))
+!(write-and-fail (collapse (transform &rules (let $v (let* (($_ (begin)) ($n (get-state clock))) (superpose ($n (let $_1 (set! clock 5) (empty)))))) (done $v))))
 !(start ())
 !(failed-tick (collapse (transform &rules (let $v (superpose ((let $_ (tick) (empty)) (tick)))) (done $v))))
 

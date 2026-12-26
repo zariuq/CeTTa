@@ -1,0 +1,32 @@
+; The rho calculus as one transform. Run it with
+;   cetta --lang tcalc examples/rho_in_one_transform.tcalc
+; A parallel composition is the space: its processes are the atoms. A step
+; takes two of them at the same name and leaves the others where they are, so
+; the congruence of | needs no transform of its own.
+(tcalc 0.1)
+(step one)
+(store multiset)
+
+; { P | Q | ... } is flat, Nil is none of its members, and the members of an
+; outermost one are atoms of the space.
+(normal-carrier Par bag flatten (unit (Nil)) open)
+; @ *x is x.
+(normal-cancel (Quote (Drop $x)) $x)
+
+; for(x <- n) P | n!(Q)  becomes  P, with the name @Q for x and Q for *x.
+; The body P binds both, so an unquoted x is the process at once.
+(rule Comm
+  (take (For $n (x. (px. (@apply $p x px)))) (Send $n $q))
+  (make (@apply $p (Quote $q) $q)))
+
+; Two messages wait at the name a, and one receiver: a race with two ends.
+; The receiver hands on what it got at the name b.
+(Par (Send (Name a) (Send (Name c) (Nil)))
+     (Par (Send (Name a) (Done)) (Nil))
+     (For (Name a) (x. (px. (Send (Name b) px)))))
+
+; A name travels: whoever listens at d gets the name @(Hello) and sends there.
+; The listener waits at @ *y, where y is this name, and that is the name.
+(Send (Name d) (Hello))
+(For (Name d) (x. (px. (Par (Send x (World))
+                            (For (Quote (Drop (Quote (Hello)))) (y. (py. py)))))))

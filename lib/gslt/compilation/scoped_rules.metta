@@ -546,7 +546,8 @@
       ($_ (gslt:premise-typed-variables $body)))))
 ; A name that has to be absent from each member gets its value beside the
 ; test. The value is closed, as for every tested name, so the binders
-; around the test are absent from it.
+; around the test are absent from it. So does a name of a member that only
+; a test uses (condition:is-test), which finds no value for it.
 (= (gslt:absent-values $body LNil) LNil)
 (= (gslt:absent-values $body (LCons ($name $own) $values))
    (LCons ($name (case $body (((fresh $name $_) (gslt:absent $own)) ($_2 $own)))) (gslt:absent-values $body $values)))
@@ -560,7 +561,15 @@
                (LCons (form (LCons (token "inhabited") (LCons $sort (LCons (token $own) LNil))))
                  (gslt:kept-apart $sort $own $scope (LCons $goal LNil)))))))
           ($_2 $goal))))
+      ((query $relation $_4)
+       (if (or (== $values LNil) (not (condition:is-test $relation))) $goal
+           (form (LCons (token "when") (gslt:append (gslt:some-values $context $values) (LCons $goal LNil))))))
       ($_3 $goal))))
+(= (gslt:some-values $context LNil) LNil)
+(= (gslt:some-values $context (LCons ($name $own) $values))
+   (let (some $type) (gslt:lookup-type $context $name)
+     (LCons (form (LCons (token "inhabited") (LCons (gslt:type-tree LNil $type) (LCons (token $own) LNil))))
+       (gslt:some-values $context $values))))
 (= (gslt:kept-apart $sort $own LNil $goals) $goals)
 (= (gslt:kept-apart $sort $own (LCons $name $names) $goals)
    (LCons (form (LCons (token "fresh") (LCons $sort (LCons (token $name) (LCons (token $own) LNil)))))

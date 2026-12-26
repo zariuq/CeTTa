@@ -287,7 +287,8 @@ static bool delta_probe(Explorer *x, uint32_t probe, uint32_t base, uint32_t lo,
         length = pn.length;
     } else
         for (uint32_t l = 0; l < probe_level(v, probe); l++, keys++)
-            if (!term_node(t, key[l] = walk(t, &x->solver, probe_key(v, probe, l), base)).ground) break;
+            if (!term_node(t, key[l] = walk(t, &x->solver, probe_key(v, probe, l), base)).ground || !values_fixed(x))
+                break;
     if (!head) {   /* a relation of no symbol head: every position */
         c->scan = true;
         c->at = hi;

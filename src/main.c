@@ -2023,9 +2023,8 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1|frame-cache-diagnostic-v1> <file>\n", out);
 #else
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1> <file>\n", out);
-    fputs("       cetta --lang <langdef> --stage <name> <file> # print what one stage of a pipeline language gives, without running the program\n", out);
 #endif
-    fputs("       cetta --lang <langdef> --stage <name> <file> # a pipeline language stops after its stage and prints it\n", out);
+    fputs("       cetta --lang <langdef> --stage <name> <file> # print what one stage of a pipeline language gives, without running the program\n", out);
     fputs("       note: repeated --lang under --translate means source then target endpoint\n", out);
     fputs("       note: --lang petta consumes consecutive .metta files in order\n", out);
     fputs("       --source-origin N PATH gives input document N its logical origin (zero based)\n", out);

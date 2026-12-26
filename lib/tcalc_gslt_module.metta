@@ -12,8 +12,8 @@
 ;   expr      (eref NAME) (eapply PATH ARGS) (ejoin LEFT RIGHT) (eextend BASE BLOCKS) (elet NAME VALUE BODY),
 ;             BASE none | (some EXPR)
 ;   block     (btypes SORTS) (bterms RULES BARE GRAMMAR) (bequations EQUATIONS) (brewrites REWRITES)
-;             (bexports EXPORTS) (breplacements REPLACEMENTS) (binductives FAMILIES); sort declaration
-;             (sortdecl NAME CARRIER), export (export SORT TARGET), replacement (replacement OLD RULE)
+;             (bexports EXPORTS) (breplacements REPLACEMENTS) (binductives FAMILIES) (layer:block PAIR NOTATION
+;             TOLLS); sort declaration (sortdecl NAME CARRIER), export (export SORT TARGET), replacement (replacement OLD RULE)
 ;   value     (gvalue ITEMS EXPORTS INSTANCES BINARY NOTATION), item (item ORIGIN LABEL BODY),
 ;             ORIGIN (origin INST KIND NAME), LABEL (lbl KIND NAME), KIND sort | term | equation |
 ;             rewrite | grammar, BODY (dsort NAME CARRIER) (dterm RULE) (dequation EQUATION)

@@ -1,0 +1,37 @@
+-- The premises of absent_judgments.module in languages with a notation of their own. In the first one a function stands
+-- before its argument without a sign, and in the second one not is a word of the language, too.
+Module AbsentJudgmentsInWords {
+  Theory Words() {
+    Types { Expr; }
+    Terms { Nat . |- "Nat" : Expr; Type . |- "Type" : Expr; App . f:Expr, a:Expr |- f a : Expr; }
+    Judgments { typed(Expr) -> (Expr); equal(Expr, Expr); free(Expr); odd(Expr); }
+    Inferences {
+      typed ::= _ "in" _;
+      equal ::= _ ≡ _;
+      NatTyped . |- Nat in Type;
+      Same . a:Expr |- a ≡ a;
+      Free . f:Expr, a:Expr, A:Expr | f in A, not a in _ |- free(f a);
+      Odd . a:Expr, b:Expr | not a b in _, not a ≡ b |- odd(a b);
+    }
+    Rewrites { Drop . f:Expr, a:Expr | not typed(a), [Expr] f /= a |- f a ~> f; }
+  }
+  Theory Sentences() {
+    Types { Prop; }
+    Terms { True . |- "true" : Prop; Not . a:Prop |- "not" a : Prop; And . a:Prop, b:Prop |- a "and" b : Prop; priorities Not > left And; }
+    Judgments { holds(Prop); entails(Prop, Prop); fails(Prop); }
+    Inferences {
+      holds ::= "⊢" _;
+      entails ::= _ "⇒" _;
+      True . |- ⊢ true;
+      FromFalse . a:Prop |- not true ⇒ a;
+      Fails . a:Prop | not ⊢ a |- fails(a);
+      Weaker . a:Prop, b:Prop | (not a) ⇒ b, not entails(a, b) |- fails(a and b);
+    }
+  }
+
+  -- What is refused
+  Theory OutputInWords() { Words() Inferences { typed ::= _ "in" _; Wrong . a:Expr | not a a in Type |- odd(a); } }
+  Theory PlaceWithoutNot() { Words() Inferences { typed ::= _ "in" _; Wrong . a:Expr | a a in _ |- odd(a); } }
+  Theory TwoReadings() { Sentences() Inferences { entails ::= _ "⇒" _; Wrong . a:Prop | not a ⇒ a |- fails(a and a); } }
+  theory Words()
+}

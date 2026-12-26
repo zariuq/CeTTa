@@ -329,7 +329,8 @@ tutorial for PeTTa and HE.
 | Python getting-started notebook | [`examples/python/getting_started.ipynb`](examples/python/getting_started.ipynb) |
 | Python & C ABI embedding guide | [`docs/python_embedding.txt`](docs/python_embedding.txt) |
 | Forward & backward chaining (PeTTa and HE) | [`docs/chaining-tutorial.pdf`](docs/chaining-tutorial.pdf) and [`examples/chaining/tutorial/`](examples/chaining/tutorial/) (`make test-chaining-tutorial`) |
-| Rules that wait at a space: `await`, `whenever`, `choose`, `par` (PeTTa and HE) | [`docs/waiting.txt`](docs/waiting.txt) |
+| `transform`: take, read and make atoms of spaces in one step (PeTTa and HE) | [`docs/transform.txt`](docs/transform.txt) |
+| Transforms that wait in a space until they can fire: `await`, `whenever`, `choose`, `par` (PeTTa and HE) | [`docs/waiting.txt`](docs/waiting.txt) |
 | Rho-calculus and resource-accounted reactions | [`docs/rhocalc.md`](docs/rhocalc.md) and [`examples/rho/`](examples/rho/) (`make test-rho-examples`) |
 | MORK, MM2 and PathMap spaces | [`MORK_TUTORIAL.md`](MORK_TUTORIAL.md) (bridge build; HE examples) |
 | Packed dense/sparse tensors & certified bounds | [`docs/tensor_support_v1.txt`](docs/tensor_support_v1.txt) |
@@ -365,7 +366,8 @@ example for the selected dialect.
 | `re` | regular expressions with a module-authored syntax: compiled and reusable patterns, ordered captures, look-around, Unicode classes, and scalar tries for literal search (`examples/regex_*.metta`) |
 | `fs`, `io` | owned files and directories, streaming text input and output (`docs/filesystem_observations_v1.txt`, `docs/text_preparation_v1.txt`) |
 | `json` | JSON reading and writing |
-| `waiting` | rules that wait at a space until they can fire, choices among them, and processes side by side ([guide](docs/waiting.txt)) |
+| `(library lib_transform)` | `transform`, which takes and reads atoms of spaces and makes others in one step ([guide](docs/transform.txt)); the extended profiles have it without the import |
+| `waiting` | transforms that wait in a space until they can fire, choices among them, and processes side by side ([guide](docs/waiting.txt)) |
 | `math` | native numerical operations, including `math:exp`, `math:ln` and base-specific `math:log` (`lib/math.metta`) |
 | `(library tensor)` | packed dense and support-aware sparse (`coo`, `csr`, `csc`) tensors, NumPy/C buffer views, retrieval indices, and opt-in `tensor:dot-bounds` / `tensor:matvec-bounds` error enclosures ([contract](docs/tensor_support_v1.txt)) |
 | `holkernel` | the native HOL Light kernel (`docs/hol_light.txt`) |

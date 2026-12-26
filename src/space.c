@@ -176,7 +176,10 @@ static void space_advance_global_program_epoch(void) {
     }
 }
 
+_Thread_local uint64_t space_theory_changes;
+
 static void space_advance_global_theory_epoch(void) {
+    space_theory_changes++;
     uint64_t prior = atomic_fetch_add_explicit(
         &cetta_space_global_theory_epoch, 1u, memory_order_release);
     if (prior == UINT64_MAX) {
@@ -3602,6 +3605,24 @@ static struct SpaceJournal *space_journal_of(Space *s) {
     return j;
 }
 
+/* No reader holds a point of J: what it lists nobody reads any more.  Points
+ * taken since the last write stay. */
+static void space_journal_forget(struct SpaceJournal *j) {
+    if (j->len == 0u)
+        return;
+    for (uint32_t i = 0u; i < j->len; i++) {
+        term_universe_release(j->universe, j->atoms[i].id);
+        free(j->atoms[i].more);
+    }
+    free(j->slots);
+    j->slots = NULL;
+    disc_node_free(j->removed);
+    j->removed = NULL;
+    j->len = j->last = j->slot_mask = j->placed_len = 0u;
+    j->removed_count = j->removed_open = 0u;
+    j->lost = j->serial;
+}
+
 /* Begin a point on S, holding it when HOLD; a reader that names no pattern
  * (WATCHING false) reads every atom, and any other asks for those it names. */
 static bool space_entry_start(Space *s, SpaceEntry *entry, bool hold,
@@ -3615,6 +3636,8 @@ static bool space_entry_start(Space *s, SpaceEntry *entry, bool hold,
     struct SpaceJournal *j = space_journal_of(s);
     if (!j)
         return false;
+    if (j->readers == 0u)
+        space_journal_forget(j);
     if (!watching && !j->watch_all)
         j->watch_all = true;
     if (hold)
@@ -3680,6 +3703,8 @@ static SymbolId space_entry_pattern_head(const Atom *pattern) {
 }
 
 void space_entry_watch(Space *s, const Atom *pattern) {
+    /* Said now, for what changes until PATTERN is read; it may never be read. */
+    CETTA_LOOK_FOR_NEWS(ahead);
     space_look_ask_matches(s, pattern);
     space_entry_register_head(s, space_entry_pattern_head(pattern));
 }
@@ -3932,21 +3957,10 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *pattern,
             if (named ? !atom_eq(changed, pattern) : disjoint(context, pattern, changed))
                 continue;
         }
-        /* Of equal copies others take first what the reader has brought. */
-        size_t brought = 0u;
         for (uint32_t k = space_journal_steps_until(a, entry->serial); k <= a->more_len; ++k) {
             int64_t delta;
-            uint64_t serial = space_journal_atom_step(a, k, &delta);
-            const size_t gone = delta < 0 ? (size_t)-delta : 0u;
-            if (!space_entry_own_step(own, own_len, serial)) {
-                if (gone == 0u || gone > brought)
-                    return false;
-                brought -= gone;
-            } else if (gone) {
-                brought -= gone < brought ? gone : brought;
-            } else {
-                brought += (size_t)delta;
-            }
+            if (!space_entry_own_step(own, own_len, space_journal_atom_step(a, k, &delta)))
+                return false;
         }
         if (named) break;
     }
@@ -3980,26 +3994,6 @@ bool space_entry_copies_current(const SpaceEntry *entry, AtomId id, size_t *befo
         }
     }
     return true;
-}
-
-bool space_entry_copy_added(const SpaceEntry *entry, AtomId id,
-                            const SpaceEntrySteps *own, size_t own_len, int64_t *since) {
-    *since = 0;
-    if (!entry || !entry->space)
-        return false;
-    CETTA_SCOPED_SPACE_ASKED(observe, entry->space);
-    const struct SpaceJournal *j = space_entry_itemized(entry);
-    const SpaceJournalAtom *a = j ? space_journal_find(j, id) : NULL;
-    if (!a || !a->first.serial)
-        return false;
-    *since = space_journal_total(a) - space_journal_total_at(a, entry->serial);
-    for (uint32_t k = a->more_len + 1u; k-- > 0u;) {
-        int64_t delta;
-        uint64_t serial = space_journal_atom_step(a, k, &delta);
-        if (serial <= entry->serial)
-            return delta > 0 && space_entry_own_step(own, own_len, serial);
-    }
-    return false;
 }
 
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id) {
@@ -24313,15 +24307,33 @@ static bool space_priority_remove_ground(Space *s, Atom *atom,
     return count == 0u || *removed_out;
 }
 
+/* Whether two atoms that are alike have the same names for their variables. */
+static bool space_names_agree(const Atom *left, const Atom *right) {
+    while (left->kind == ATOM_EXPR && atom_has_vars(left) && atom_authored_len(left)) {
+        CettaExprIndex last = atom_authored_len(left) - 1u;
+        for (CettaExprIndex i = 0u; i < last; ++i)
+            if (!space_names_agree(left->expr.elems[i], right->expr.elems[i]))
+                return false;
+        left = left->expr.elems[last];
+        right = right->expr.elems[last];
+    }
+    if (left->kind != ATOM_VAR)
+        return true;
+    if (left->name_key || right->name_key)
+        return left->name_key && right->name_key && atom_eq(left->name_key, right->name_key);
+    return atom_symbol_current_id(left) == atom_symbol_current_id(right);
+}
+
 /* Remove one copy of an atom with variables from a priority space, as any
  * other space removes one: the stored atom that is the atom itself, its
- * variables too, where one is held; else the stored atom that is the same
+ * variables too, where one is held; else, with COPIES, the first that has the
+ * same names for its variables; else the stored atom that is the same
  * but for its variables' names, where exactly one is.  The atoms that are
  * the same but for those names stand together in the order, under one key,
  * so they are found by a search and one is removed as any data occurrence is.
  * *REMOVED_OUT says whether one was; false when the order could not answer:
  * the atom's key does not form, or a search could not be made. */
-static bool space_priority_remove_open(Space *s, Atom *atom,
+static bool space_priority_remove_open(Space *s, Atom *atom, bool copies,
                                        bool *removed_out) {
     *removed_out = false;
     if (!s || !atom || !space_is_priority(s) || space_has_overlay_base(s) ||
@@ -24343,7 +24355,9 @@ static bool space_priority_remove_open(Space *s, Atom *atom,
     bool found = cetta_order_lower_bound(&order->tree, space_order_probe_atom,
                                          &probe, &slot);
     uint32_t same = CETTA_ORDER_NONE, alike = CETTA_ORDER_NONE;
+    uint32_t named = CETTA_ORDER_NONE;
     CettaCount alike_count = 0u;
+    SpaceScopedReads reads __attribute__((cleanup(space_scoped_reads_close))) = {0};
     while (found && slot != CETTA_ORDER_NONE) {
         int placed = 0;
         if (!space_order_probe_atom(&probe, slot, &placed)) {
@@ -24359,6 +24373,12 @@ static bool space_priority_remove_open(Space *s, Atom *atom,
             same = slot;
         if (alike == CETTA_ORDER_NONE || slot < alike)
             alike = slot;
+        if (copies && (named == CETTA_ORDER_NONE || slot < named)) {
+            Atom *candidate = space_scoped_read_at(&reads, s,
+                space_has_marks(s) ? space_occurrence_logical(s, slot) : slot);
+            if (candidate && space_names_agree(candidate, atom))
+                named = slot;
+        }
         alike_count++;
         /* Two alike and none the atom itself so far: the rest are read only
          * to find the atom itself, which stands among them. */
@@ -24368,6 +24388,7 @@ static bool space_priority_remove_open(Space *s, Atom *atom,
     if (!found)
         return false;
     uint32_t chosen = same != CETTA_ORDER_NONE ? same
+        : named != CETTA_ORDER_NONE ? named
         : alike_count == 1u ? alike : CETTA_ORDER_NONE;
     if (chosen == CETTA_ORDER_NONE)
         return true;
@@ -24449,23 +24470,6 @@ static bool space_first_equal(Space *s, CettaIndex begin, CettaIndex end,
     return false;
 }
 
-/* Whether two atoms that are alike have the same names for their variables. */
-static bool space_names_agree(const Atom *left, const Atom *right) {
-    while (left->kind == ATOM_EXPR && atom_has_vars(left) && atom_authored_len(left)) {
-        CettaExprIndex last = atom_authored_len(left) - 1u;
-        for (CettaExprIndex i = 0u; i < last; ++i)
-            if (!space_names_agree(left->expr.elems[i], right->expr.elems[i]))
-                return false;
-        left = left->expr.elems[last];
-        right = right->expr.elems[last];
-    }
-    if (left->kind != ATOM_VAR)
-        return true;
-    if (left->name_key || right->name_key)
-        return left->name_key && right->name_key && atom_eq(left->name_key, right->name_key);
-    return atom_symbol_current_id(left) == atom_symbol_current_id(right);
-}
-
 /* Which atom goes where none is equal to the one named: the only one that is alike, and with
  * COPIES before it the first that has the same names for its variables too. */
 typedef struct {
@@ -24501,7 +24505,7 @@ static bool space_remove_one(Space *s, Atom *atom, bool copies) {
                                      &removed))
         return removed;
     if (by_identity &&
-        space_priority_remove_open(space_mutation_target(s), atom, &removed))
+        space_priority_remove_open(space_mutation_target(s), atom, copies, &removed))
         return removed;
     /* A log keeps its marks: its removal below is one more (its occurrences
      * are read by logical position until then).  A queue's front its pops
@@ -26987,7 +26991,7 @@ uint32_t space_exact_match_indices(Space *s, Atom *atom, uint32_t **out) {
 }
 
 bool space_contains_exact(Space *s, Atom *atom) {
-    CETTA_SCOPED_SPACE_OBSERVE(observation, s);
+    CETTA_SCOPED_SPACE_MATCHES(observation, s, atom);
     if (!space_prepare_proof_read(s, atom)) return false;
     if (space_dense_holds_atom(s, atom))
         return true;
@@ -27010,7 +27014,7 @@ bool space_contains_exact(Space *s, Atom *atom) {
         /* A removal leaves the presence bitset to a full resync; the exact
            index, which marked and swapped removals keep current, answers in
            its place. */
-        CETTA_SCOPED_SPACE_OBSERVE(exact_membership, s);
+        CETTA_SCOPED_SPACE_ASKED(exact_membership, s);
         if (s->native.id_present_dirty && !s->native.exact_idx_dirty &&
             !space_has_overlay_base(s) &&
             (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
@@ -27098,7 +27102,7 @@ static bool space_match_pattern_is_connective(Atom *const *elems,
 
 bool space_match_exists_ground_exact(Space *s, Atom *pattern,
                                      bool *out_applicable) {
-    CETTA_SCOPED_SPACE_OBSERVE(observation, s);
+    CETTA_SCOPED_SPACE_MATCHES(observation, s, pattern);
     bool found = false;
 
     if (out_applicable)
@@ -27363,8 +27367,9 @@ bool space_exact_frontier_certified_head(Space *s, SymbolId head,
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
     /* The index is read, and rebuilt by its first reader, as one physical
-     * transition of the space. */
-    CETTA_SCOPED_SPACE_OBSERVE(exact_frontier, s);
+     * transition of the space.  It says how the pattern is looked for, which
+     * the caller has asked. */
+    CETTA_SCOPED_SPACE_ASKED(exact_frontier, s);
     if (!exact_index_head_exact(s, head))
         return false;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_EXACT_FRONTIER_CERTIFIED);
@@ -27377,7 +27382,8 @@ bool space_exact_head_certified(Space *s, SymbolId head) {
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
-    CETTA_SCOPED_SPACE_OBSERVE(exact_head, s);
+    /* How the atoms are looked for, as above. */
+    CETTA_SCOPED_SPACE_ASKED(exact_head, s);
     return exact_index_head_exact(s, head);
 }
 
@@ -35159,11 +35165,10 @@ static bool space_member_directional_rules_may_match(Space *s, SymbolId head) {
 
 bool space_directional_rules_may_match_general(Space *s, SymbolId head) {
     CETTA_SCOPED_SPACE_DEFINITIONS(observation, s);
-    if (space_member_directional_rules_may_match(s, head)) return true;
-    for (uint32_t i = 0u; i < space_dependency_count(s); ++i)
-        if (space_member_directional_rules_may_match(space_dependency_at(s, i), head))
-            return true;
-    return false;
+    static _Thread_local SpaceHeadAnswer answers[SPACE_HEAD_ANSWER_SLOTS];
+    return space_member_directional_rules_may_match(s, head) ||
+        (s && space_dependencies_answer(s, head, answers, SPACE_HEAD_ANSWER_SLOTS,
+                                        space_member_directional_rules_may_match));
 }
 
 /* Whether `s` itself holds an equation whose left side has no head symbol: a

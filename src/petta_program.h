@@ -232,7 +232,9 @@ struct PettaPlanNode {
      * PeTTa runs its body under an implicit handler, under which an error
      * the body raises fails that path alone (DispatchErrorScope).  It is
      * derived from the syntax, so every translation of the occurrence
-     * carries the handler, a specialized one included. */
+     * carries the handler, a specialized one included.  Whoever runs the
+     * occurrence drops it where the head is an application of a name that
+     * waits for more inputs (petta_plan_call_is_known). */
     bool dispatch_handler;
     /* An admitted equation occurrence may refer directly to its finite
      * activation-frame slot.  This is derived program data: source variables
@@ -591,6 +593,12 @@ bool petta_program_head_is_intrinsic(SymbolId head);
  * PeTTa has all its own words; another language has those that its own table
  * gives it, and every other name is the program's to define. */
 bool petta_program_language_has_word(SymbolId head);
+/* The arities that the reference's prelude registers for HEAD, whichever route
+ * implements it: outside a form's own shapes an application is partial or
+ * over-applied as there (RegisteredArity.classify_or).  `let` and `let*`
+ * reached at run time are data (swi_differences, entry 3). */
+PeTTaNamedArity petta_program_prelude_named_arity(SymbolId head,
+                                                  CettaExprLen supplied);
 /* A name the engine provides and this session offers is applied at any
  * arity, whether the application is written or reached at run time: a call
  * at one of its arities, otherwise a partial application or an
@@ -1042,6 +1050,20 @@ static inline const PettaPlanNode *petta_plan_child(
     return plan && index < plan->child_count
         ? &plan->children[index] : NULL;
 }
+
+/* Whether FUNCTION, a name, applied to GIVEN inputs waits for more. */
+typedef bool (*PettaApplicationWaits)(void *context, Atom *function,
+                                      CettaExprLen given);
+/* Whether the function that CALL applies is known where CALL is written: its
+ * head is a lambda, an application of a name or a lambda that waits for more
+ * inputs, or a form that answers one of these, or a name, by a child
+ * (petta_semantics_head_result_child, quote).  Such a call is that function's
+ * own.
+ * What a call, a choice or a variable gives is known only when it is there.
+ * PLAN is CALL's: it tells a written name from the value of a variable, and is
+ * NULL for source.  Without WAITS an application of a name is not known. */
+bool petta_plan_call_is_known(Atom *call, const PettaPlanNode *plan,
+                              PettaApplicationWaits waits, void *context);
 
 /* Link one projection's prepared-call meaning to its authored argument.
  * The interpreter still installs dispatch/type/effect protocols separately.

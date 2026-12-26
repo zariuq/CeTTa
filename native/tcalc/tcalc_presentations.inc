@@ -158,7 +158,8 @@ static TcStoreStatus listed_steps(TcTerms *terms, PartCursor *read, TcTerm goal,
                                         TC_STEP_EDGE, TC_INTERNAL_PRESENTED, &request, &count);
             if (status != TC_STORE_READY) break;
         }
-        for (size_t j = 0; j < count; ++j) {
+        size_t j = provided ? 0 : tc_first_unread(read->known, tc_step_question(request));
+        for (; j < count; ++j) {
             if (!*remaining) { status = TC_STORE_INTERRUPTED; goto done; }
             --*remaining;
             TcPremiseAnswer raw = provided ? *provided :

@@ -1,0 +1,2 @@
+(outcome (Send (Name a) (Done)) (Send (Name b) (Send (Name c) (Nil))) (World))
+(outcome (Send (Name a) (Send (Name c) (Nil))) (Send (Name b) (Done)) (World))

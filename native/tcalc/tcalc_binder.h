@@ -62,6 +62,7 @@ typedef struct TcBinder TcBinder;
 TcBinder *tc_binder_new(TcTerms *terms);
 void tc_binder_free(TcBinder *binder);
 void tc_binder_forget_recycled(TcBinder *binder);
+void tc_terms_reset_binder(TcTerms *terms);
 /* Strip leading binary applications of the given tag, returning the
  * function and the number of peeled arguments. */
 TcTerm tc_binder_spine(TcBinder *binder, TcTerm tag, TcTerm call, uint32_t *argc);
@@ -84,6 +85,12 @@ bool tc_binder_solve_pattern(TcTerms *terms, TcTerm pattern, TcTerm subject,
                              uint32_t unknowns, TcTerm *values, uint64_t *fuel);
 /* A ground term independent of surrounding indices and private openings. */
 TcDecision tc_locally_closed(TcTerms *terms, TcTerm term);
+/* Whether nothing is left to compute in a closed term: it has no application
+ * and no text. Two such terms are equal only if they are one term. */
+bool tc_fixed_form(TcTerms *terms, TcTerm term);
+/* The value of a closed term in which nothing but applications can be left to
+ * compute, for one unit each. DECLINED for any other term. */
+TcDecision tc_closed_value(TcTerms *terms, TcTerm term, TcTerm *value, uint64_t *remaining);
 /* The binders around a ground term to which its indices refer. They are among
  * the *range innermost ones, and the one with the number i, from zero on, is
  * among them only if bit i modulo 32 of *slots is set. False when the table

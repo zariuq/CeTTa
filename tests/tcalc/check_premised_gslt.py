@@ -278,8 +278,9 @@ def check_argument_search(binary, work, lib):
 
 def derivations(binary, work, name, rules, goal, complete=True, profile="", budget=7500):
     source = write_goal(work, name, rules, goal)
-    options = ["--profile", f"{profile}budget={budget}"]
-    lines = run(binary, "--lang", "tcalc", *options, source).splitlines()
+    lines = run(binary, "--lang", "tcalc", "--profile", f"{profile}budget={budget}", source).splitlines()
+    # A listing shares the steps of its proofs, and each of them is read alone.
+    options = ["--profile", f"{profile}budget=100000"]
     status = "complete" if complete else "unfinished"
     assert lines[-1].startswith(f"(derivations {status} "), (name, lines[-1:])
     claims = []

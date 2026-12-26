@@ -768,7 +768,11 @@ Space *eval_observe_space_read(Space *space) __attribute__((weak));
 struct StateCellImage;
 struct CettaEvalPayloadFrame;
 typedef struct {
-    CettaReadPath *items;
+    CettaReadPath path;
+    bool did;               /* the code had done something by then */
+} CettaEvalAnswerPath;
+typedef struct {
+    CettaEvalAnswerPath *items;
     size_t len, cap;
 } CettaEvalAnswerPaths;
 /* The run of code that may only look.  It is stopped where it would do something, and

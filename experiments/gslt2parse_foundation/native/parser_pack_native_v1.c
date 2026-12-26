@@ -3691,10 +3691,11 @@ static bool ppnative_v1_finish_validated(
                               "bad ParserPack finish arguments");
         return false;
     }
-    return ppnative_v1_forest_canonicalize(
+    return (result->without_identity ||
+            ppnative_v1_forest_canonicalize(
                result, pack, start_state, extension,
                PPNATIVE_V1_CANONICAL_LIST_MATERIALIZE_LIMIT,
-               error_buf, error_buf_size) &&
+               error_buf, error_buf_size)) &&
         ppnative_v1_replay(
                result, pack, extension, replay_depth, result_limit,
                false, NULL, error_buf, error_buf_size);

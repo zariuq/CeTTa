@@ -24,14 +24,14 @@ typedef struct {
     size_t request[TC_EDGE_RELATIONS], consumed[TC_EDGE_RELATIONS];
     ProofPhase phase;
     bool contraction, supplied;
+    bool replied; /* found after a reply to a question about a judgment */
 } ProofNode;
 
 typedef struct {
     ProofNode *nodes;
     size_t count, capacity, asked, assumed;
     uint32_t premise;
-    unsigned char *seen;
-    size_t seen_count;
+    TcTermMemo first[FROM_TARGET + 1]; /* by phase: the first node with a value, by its number from one */
     bool typed, pending, outside;
     size_t rank;
     TcTerm requested;
@@ -570,18 +570,19 @@ static TcDecision replay_goal(TcTerms *terms, const ProgramView *program, const 
 
 static void proof_free(ProofSearch *search) {
     free(search->nodes);
-    free(search->seen);
+    for (size_t i = 0; i < sizeof search->first / sizeof *search->first; ++i) free(search->first[i].slots);
 }
 
 /* A value can be reached before or after a rewrite, or by equations from
  * the requested target. Each of these visits keeps its own predecessor. */
-static bool proof_seen(const ProofSearch *search, TcTerm sort, TcTerm value, ProofPhase phase) {
-    if (!search->typed) return value < search->seen_count && (search->seen[value] & phase);
-    for (size_t i = 0; i < search->count; ++i) {
-        const ProofNode *node = &search->nodes[i];
-        if (node->value == value && node->sort == sort && node->phase == phase) return true;
-    }
-    return false;
+static uint64_t node_key(const ProofSearch *search, TcTerm sort, TcTerm value) {
+    return (uint64_t)value << 32 | (search->typed ? sort : 0);
+}
+
+/* The first node with this value in this phase, from one, or zero. A typed
+ * search tells its sorts apart. */
+static size_t proof_seen(const ProofSearch *search, TcTerm sort, TcTerm value, ProofPhase phase) {
+    return tc_memo_get(&search->first[phase], node_key(search, sort, value));
 }
 
 /* Change of representative has no observable loop. Only the current
@@ -601,16 +602,6 @@ static bool on_conversion_path(const ProofSearch *search, size_t at, TcTerm sort
  * tested endpoint identity or selected a distinct proof occurrence. */
 static bool discover(ProofSearch *search, TcTerm sort, TcTerm value, ProofPhase phase,
                      size_t parent, TcTerm edge) {
-    if (!search->typed && value >= search->seen_count) {
-        size_t count = (size_t)value + 1;
-        if (!count) return false;
-        if (count < SIZE_MAX / 2) count *= 2;
-        unsigned char *grown = realloc(search->seen, count);
-        if (!grown) return false;
-        memset(grown + search->seen_count, 0, count - search->seen_count);
-        search->seen = grown;
-        search->seen_count = count;
-    }
     if (search->count == search->capacity) {
         if (search->capacity > SIZE_MAX / 2 / sizeof(*search->nodes)) return false;
         size_t capacity = search->capacity ? 2 * search->capacity : 16;
@@ -619,7 +610,8 @@ static bool discover(ProofSearch *search, TcTerm sort, TcTerm value, ProofPhase 
         search->nodes = grown;
         search->capacity = capacity;
     }
-    if (!search->typed) search->seen[value] |= (unsigned char)phase;
+    if (search->count >= UINT32_MAX || (!proof_seen(search, sort, value, phase) &&
+        !tc_memo_put(&search->first[phase], node_key(search, sort, value), (TcTerm)search->count + 1))) return false;
     search->nodes[search->count++] = (ProofNode){.sort = sort, .value = value, .edge = edge, .parent = parent,
         .request = {[TC_STEP_EDGE] = SIZE_MAX, [TC_EQUATION_EDGE] = SIZE_MAX}, .phase = phase};
     return true;
@@ -661,14 +653,10 @@ static bool join_paths(const ProofSearch *search, TcGoal goal, size_t last, Proo
     }
     if (node.phase != finish && node.phase != FROM_TARGET) return false;
     ProofPhase opposite = node.phase == FROM_TARGET ? finish : FROM_TARGET;
-    if (!search->typed && !(search->seen[node.value] & opposite)) return false;
-    for (size_t i = 0; i < last; ++i) {
-        if (search->nodes[i].value != node.value || search->nodes[i].sort != node.sort ||
-            search->nodes[i].phase != opposite) continue;
-        *join = node.phase == FROM_TARGET ? (ProofJoin){i, last} : (ProofJoin){last, i};
-        return true;
-    }
-    return false;
+    size_t i = proof_seen(search, node.sort, node.value, opposite);
+    if (!i || --i >= last || search->nodes[i].sort != node.sort) return false;
+    *join = node.phase == FROM_TARGET ? (ProofJoin){i, last} : (ProofJoin){last, i};
+    return true;
 }
 
 /* A supplied path can be composed with earlier and later firings.
@@ -804,6 +792,7 @@ static TcDecision read_firings(TcTerms *terms, const TcPremiseTable *table, Proo
         ProofNode *child = &search->nodes[search->count - 1];
         child->spelling = answer.spelling;
         child->height = answer.height > search->nodes[at].height ? answer.height : search->nodes[at].height;
+        child->replied = search->nodes[at].replied || tc_after_reply(table);
         child->contraction = relation == TC_STEP_EDGE;
         child->rewrites = search->nodes[at].rewrites + (size_t)child->contraction;
         child->conversions = child->contraction ? 0 : search->nodes[at].conversions + 1;
@@ -812,21 +801,26 @@ static TcDecision read_firings(TcTerms *terms, const TcPremiseTable *table, Proo
     return TC_DECIDED_DECLINED;
 }
 
+/* READER is the request whose frontier this is. It follows the questions of
+ * its states from here on. */
 static TcDecision ask_firings(TcTerms *terms, const ProgramView *program, TcGoal goal, TcOpenScope scope,
-                               TcInternalPolicy internal,
+                               TcInternalPolicy internal, size_t reader,
                                ProofSearch *search, TcPremiseTable *table, size_t visible) {
     TcTerm target = goal.target ? goal.target : search->requested;
     while (search->asked < visible) {
-        ProofNode *node = &search->nodes[search->asked++];
+        size_t at = search->asked++;
+        ProofNode *node = &search->nodes[at];
         size_t count;
         TcTerm sort = node->sort;
         if (goal.step && node->phase == BEFORE_REWRITE &&
-            tc_request_at(terms, table, sort, node->value, goal.path ? 0 : target, scope, TC_STEP_EDGE, internal,
-                          goal.places, node->spelling, &node->request[TC_STEP_EDGE], &count) != TC_STORE_READY)
+            (tc_request_at(terms, table, sort, node->value, goal.path ? 0 : target, scope, TC_STEP_EDGE, internal,
+                           goal.places, node->spelling, &node->request[TC_STEP_EDGE], &count) != TC_STORE_READY ||
+             !tc_follow_answers(table, node->request[TC_STEP_EDGE], reader, at)))
             return TC_DECIDED_NO_MEMORY;
         if (program->equations &&
-            tc_request_at(terms, table, sort, node->value, 0, scope, TC_EQUATION_EDGE, internal,
-                          TC_DECLARED_PLACES, node->spelling, &node->request[TC_EQUATION_EDGE], &count) != TC_STORE_READY)
+            (tc_request_at(terms, table, sort, node->value, 0, scope, TC_EQUATION_EDGE, internal,
+                           TC_DECLARED_PLACES, node->spelling, &node->request[TC_EQUATION_EDGE], &count) != TC_STORE_READY ||
+             !tc_follow_answers(table, node->request[TC_EQUATION_EDGE], reader, at)))
             return TC_DECIDED_NO_MEMORY;
         if (program->equations && node->phase == answer_phase(goal) &&
             sort == goal.target_sort) {
@@ -837,17 +831,31 @@ static TcDecision ask_firings(TcTerms *terms, const ProgramView *program, TcGoal
     return TC_DECIDED_ADMITTED;
 }
 
-/* Read each answer at most once. DECLINED means this frontier has
- * no further join. The caller still owns every discovered path. */
-static TcDecision read_frontier(TcTerms *terms, const TcPremiseTable *table, ProofSearch *search,
-                                 size_t visible, TcGoal goal, TcOpenScope scope, bool witness,
+static int state_order(const void *left, const void *right) {
+    size_t a = *(const size_t *)left, b = *(const size_t *)right;
+    return a < b ? -1 : a > b;
+}
+
+/* Read each answer at most once, at the states whose questions got one. New
+ * ones wait behind those that a cut has left, so every state has its turn.
+ * DECLINED means this frontier has no further join. The caller still owns
+ * every discovered path. */
+static TcDecision read_frontier(TcTerms *terms, TcPremiseTable *table, size_t reader, ProofSearch *search,
+                                 TcGoal goal, TcOpenScope scope, bool witness,
                                  ProofJoin *join, uint64_t *remaining) {
-    for (size_t at = 0; at < visible; ++at)
-        for (TcPremiseRelation relation = TC_STEP_EDGE; relation < TC_EDGE_RELATIONS; ++relation) {
-            TcDecision found = read_firings(terms, table, search, at, relation, goal, scope, witness, join, remaining);
-            if (found != TC_DECIDED_DECLINED) return found;
-        }
-    return TC_DECIDED_DECLINED;
+    TcStates *awake = tc_awake_states(table, reader);
+    if (awake->count > awake->left + 1)
+        qsort(awake->item + awake->left, awake->count - awake->left, sizeof(*awake->item), state_order);
+    TcDecision found = TC_DECIDED_DECLINED;
+    size_t read = 0;
+    for (; read < awake->count; ++read) {
+        for (TcPremiseRelation relation = TC_STEP_EDGE; relation < TC_EDGE_RELATIONS && found == TC_DECIDED_DECLINED; ++relation)
+            found = read_firings(terms, table, search, awake->item[read], relation, goal, scope, witness, join, remaining);
+        if (found != TC_DECIDED_DECLINED) break;
+    }
+    awake->left = awake->count -= read;
+    if (read && awake->count) memmove(awake->item, awake->item + read, awake->count * sizeof(*awake->item));
+    return found;
 }
 
 /* A complete component disjoint from the other seed refutes an
@@ -874,7 +882,7 @@ static TcPremiseRound search_round(TcTerms *terms, const ProgramView *program, c
     size_t visible = search->count;
     TcDecision known = read_assumptions(terms, program, search, visible, goal, scope, witness, join, remaining);
     if (known != TC_DECIDED_DECLINED) return (TcPremiseRound){.status = known};
-    TcDecision asked = ask_firings(terms, program, goal, scope, how->internal, search, table, visible);
+    TcDecision asked = ask_firings(terms, program, goal, scope, how->internal, TC_OUTERMOST, search, table, visible);
     if (asked != TC_DECIDED_ADMITTED) return (TcPremiseRound){.status = asked};
     TcPremiseRound round = tc_premise_round(terms, program, how, table, witness, NULL, remaining);
     if (round.status != TC_DECIDED_ADMITTED && round.status != TC_DECIDED_INTERRUPTED) return round;
@@ -882,12 +890,16 @@ static TcPremiseRound search_round(TcTerms *terms, const ProgramView *program, c
      * each use in a proof family even when no new demand was issued.
      * Each node remembers its next answer across a yield. */
     uint64_t *work = tc_observe_proofs(goal.observation) ? remaining : NULL;
-    TcDecision found = read_frontier(terms, table, search, visible, goal, scope, witness, join, work);
-    if (found != TC_DECIDED_DECLINED) return (TcPremiseRound){.status = found};
+    bool cut = round.cut || !*remaining;   /* nothing is left for the answers that wait */
+    TcDecision found = read_frontier(terms, table, TC_OUTERMOST, search, goal, scope, witness, join, work);
+    if (found != TC_DECIDED_DECLINED) return (TcPremiseRound){.status = found, .cut = cut && found == TC_DECIDED_INTERRUPTED};
     if (round.status == TC_DECIDED_ADMITTED && *remaining && !search->pending &&
-        !goal.step && goal.target && !tc_observe_proofs(goal.observation) &&
-        (closed_side(search, table, BEFORE_REWRITE) || closed_side(search, table, FROM_TARGET)))
-        return (TcPremiseRound){.status = TC_DECIDED_DECLINED};
+        !goal.step && goal.target && !tc_observe_proofs(goal.observation)) {
+        /* Where equations only cancel, a side without news can still be met by the other one. */
+        bool source = closed_side(search, table, BEFORE_REWRITE), result = closed_side(search, table, FROM_TARGET);
+        if (tc_cancels_only(table) ? source && result : source || result)
+            return (TcPremiseRound){.status = TC_DECIDED_DECLINED};
+    }
     round.ready |= search->count > visible;
     /* A cut may hide arbitrarily many walks but no new endpoint.
      * Once the demands settle, every recorded state has been expanded.
@@ -934,7 +946,7 @@ size_t tc_reachability_count(const TcReachability *reach) {
     return reach->selected || reach->relation == TC_MODULO_STEP ? reach->count : reach->search.count;
 }
 
-TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table, size_t request,
                                     TcReachability *reach, TcOpenScope scope, TcInternalPolicy internal, bool witness,
                                     bool *advanced, bool *pending, uint64_t *remaining) {
     ProofSearch *search = &reach->search;
@@ -943,11 +955,11 @@ TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, T
     TcGoal goal = {.step = reach->relation != TC_EQUIVALENCE, .path = reach->relation == TC_REACHABILITY,
                    .observation = program->proof_alternatives ? TC_PROOF_DERIVATIONS : TC_PROOF_ENDPOINTS};
     size_t visible = search->count;
-    TcDecision status = ask_firings(terms, program, goal, scope, internal, search, table, visible);
+    TcDecision status = ask_firings(terms, program, goal, scope, internal, request, search, table, visible);
     if (status != TC_DECIDED_ADMITTED) return status;
     status = read_assumptions(terms, program, search, visible, goal, scope, witness, NULL, remaining);
     if (status == TC_DECIDED_DECLINED)
-        status = read_frontier(terms, table, search, visible, goal, scope, witness, NULL, remaining);
+        status = read_frontier(terms, table, request, search, goal, scope, witness, NULL, remaining);
     /* A suspended reader has advanced its consumed offsets. Publish
      * exactly the corresponding new states before returning to it. */
     *advanced = search->count != visible;
@@ -1257,7 +1269,8 @@ struct TcProofCursor {
     ProofSearch search;
     ProofJoin join;
     TcPremiseTable *table;
-    size_t returned;
+    size_t returned[2];     /* without a reply, and after one */
+    bool replied;           /* the last result was one of those after a reply */
     TcTerm unknown;         /* the free atoms of the question, if one of them stands for a collection */
     TcProofCursor *value;   /* the question at one value of these collections */
     uint32_t members, most; /* of each collection, now and at last */
@@ -1349,7 +1362,9 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
         cursor->ready = seed.ready;
         if (seed.ready) {
             cursor->table = tc_premise_table_new(terms, &cursor->program);
-            if (!cursor->table) status = TC_DECIDED_NO_MEMORY;
+            if (!cursor->table || (program->cancellation.outer && goal.target && !program->proof_assumptions &&
+                                   !program->judgments && !tc_cancel_only(cursor->table, terms, program)))
+                status = TC_DECIDED_NO_MEMORY;
         }
     }
     if (status != TC_DECIDED_ADMITTED) {
@@ -1362,20 +1377,28 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
     return TC_DECIDED_ADMITTED;
 }
 
+/* What is found without a reply and what comes after one are given in turns.
+ * A judgment can be a premise of itself. Then each result brings further ones,
+ * and those must not keep the others waiting. */
 static ProofJoin next_result(TcProofCursor *cursor) {
-    if (cursor->goal.target && !cursor->returned && cursor->join.source != SIZE_MAX) {
-        cursor->returned = 1;
+    if (cursor->goal.target) {
+        if (cursor->returned[0] || cursor->join.source == SIZE_MAX) return (ProofJoin){SIZE_MAX, SIZE_MAX};
+        cursor->returned[0] = 1;
         return cursor->join;
     }
+    const ProofSearch *search = &cursor->search;
     ProofPhase finish = answer_phase(cursor->goal);
-    while (!cursor->goal.target && cursor->returned < cursor->search.count) {
-        size_t at = cursor->returned++;
-        const ProofNode *node = &cursor->search.nodes[at];
-        if (node->phase != finish) continue;
-        if (cursor->search.requested &&
-            (cursor->search.requested != node->value ||
-             cursor->goal.target_sort != node->sort)) continue;
-        return (ProofJoin){at, SIZE_MAX};
+    for (int k = 0; k < 2; ++k) {
+        bool replied = cursor->replied == (k != 0);
+        for (size_t *next = &cursor->returned[replied]; *next < search->count;) {
+            size_t at = (*next)++;
+            const ProofNode *node = &search->nodes[at];
+            if (node->phase != finish || node->replied != replied ||
+                (search->requested && (search->requested != node->value ||
+                                       cursor->goal.target_sort != node->sort))) continue;
+            cursor->replied = replied;
+            return (ProofJoin){at, SIZE_MAX};
+        }
     }
     return (ProofJoin){SIZE_MAX, SIZE_MAX};
 }
@@ -1484,14 +1507,17 @@ static TcDecision open_at_value(TcProofCursor *cursor, uint64_t *remaining) {
  * unknown collections, up to one more than any rule writes. The question
  * stays unfinished if none of these values refutes it. */
 static TcProofAnswer ask_at_values(TcProofCursor *cursor, uint64_t *remaining) {
+    bool cut = false;
     if (!cursor->most) cursor->most = most_members(cursor->terms, &cursor->program) + 1;
     while (*remaining && cursor->members <= cursor->most) {
         TcProofAnswer answer = {0};
-        if (cursor->value) answer = tc_proof_cursor_next(cursor->value, remaining);
+        if (cursor->value) answer = tc_proof_cursor_next(cursor->value, TC_PROOF_WHEN_NEEDED, remaining);
         else {
             answer.status = open_at_value(cursor, remaining);
             answer.more = answer.status == TC_DECIDED_ADMITTED;
+            answer.cut = !answer.more;
         }
+        cut = answer.cut;
         if (!answer.claim && answer.more) continue;
         if (!answer.claim && answer.status == TC_DECIDED_INTERRUPTED && !*remaining) break;
         if (!answer.claim && answer.status != TC_DECIDED_INTERRUPTED) {
@@ -1503,17 +1529,32 @@ static TcProofAnswer ask_at_values(TcProofCursor *cursor, uint64_t *remaining) {
         cursor->value = NULL;
         ++cursor->members;
     }
-    return (TcProofAnswer){.status = TC_DECIDED_INTERRUPTED, .more = cursor->members <= cursor->most};
+    return (TcProofAnswer){.status = TC_DECIDED_INTERRUPTED, .more = cursor->members <= cursor->most, .cut = cut};
 }
 
-TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining) {
+/* A question about a judgment got an answer. The search goes on there, also
+ * if it had come to its end. One proof of a fixed claim is enough. */
+static bool wake_cursor(TcProofCursor *cursor, size_t question) {
+    if (!cursor || (cursor->goal.target && cursor->returned[0])) return true;
+    cursor->ready = cursor->ready || cursor->table;
+    return (!cursor->table || tc_wake_judgment(cursor->table, question)) && wake_cursor(cursor->value, question);
+}
+
+TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining) {
     TcTerms *terms = cursor->terms;
     TcOpenScope scope = {cursor->opened, cursor->names};
-    ProofJoin join = next_result(cursor);
+    const TcJudgmentPremises *calls = cursor->program.judgments;
+    for (size_t question; searching != TC_PROOF_AT_HAND && calls && calls->news && calls->news(calls->state, &question);)
+        if (!wake_cursor(cursor, question)) return (TcProofAnswer){.status = TC_DECIDED_NO_MEMORY};
+    ProofJoin join = searching == TC_PROOF_GO_ON && cursor->ready ? (ProofJoin){SIZE_MAX, SIZE_MAX} : next_result(cursor);
+    bool cut = false;
+    if (join.source == SIZE_MAX && searching == TC_PROOF_AT_HAND)
+        return (TcProofAnswer){.status = TC_DECIDED_ADMITTED, .more = true};
     if (join.source == SIZE_MAX && cursor->ready && *remaining) {
         TcPremiseRound round = search_round(terms, &cursor->program, cursor->how, cursor->goal, scope,
                                             &cursor->search, cursor->table, true, &cursor->join, remaining);
         cursor->status = round.status;
+        cut = round.cut;
         cursor->ready = round.status == TC_DECIDED_ADMITTED ? round.ready :
                         round.status == TC_DECIDED_INTERRUPTED && !*remaining;
         join = next_result(cursor);
@@ -1525,7 +1566,7 @@ TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining) {
             if (cursor->written.target && !cursor->answered) return ask_at_values(cursor, remaining);
             status = TC_DECIDED_INTERRUPTED;
         }
-        return (TcProofAnswer){.status = status, .more = cursor->ready};
+        return (TcProofAnswer){.status = status, .more = cursor->ready, .cut = cut};
     }
     cursor->answered = true;
     TcGoal goal = cursor->written;
@@ -1544,7 +1585,7 @@ TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining) {
         TcDecision status = tc_open_premise_proof(terms, closed, (TcOpenScope){cursor->caller, scope.count}, &value);
         if (status != TC_DECIDED_ADMITTED) return (TcProofAnswer){.status = status};
     }
-    return (TcProofAnswer){.status = TC_DECIDED_ADMITTED, .more = !cursor->goal.target,
+    return (TcProofAnswer){.status = TC_DECIDED_ADMITTED, .more = !cursor->goal.target, .cut = cut,
                            .value = value, .claim = claim, .sort = goal.target_sort,
                            .spelling = cursor->search.nodes[join.source].spelling};
 }
@@ -1560,7 +1601,7 @@ static TcDecision find_proof(TcTerms *terms, const ProgramView *program, const T
     TcDecision status = tc_proof_cursor_open(terms, program, how, goal, (TcOpenScope){0}, remaining, &cursor);
     if (status != TC_DECIDED_ADMITTED) return status;
     TcProofAnswer answer;
-    do { answer = tc_proof_cursor_next(cursor, remaining); } while (!answer.claim && answer.more && *remaining);
+    do { answer = tc_proof_cursor_next(cursor, TC_PROOF_WHEN_NEEDED, remaining); } while (!answer.claim && answer.more && *remaining);
     tc_proof_cursor_free(cursor);
     *claim = answer.claim;
     return !answer.claim && answer.status == TC_DECIDED_ADMITTED ? TC_DECIDED_DECLINED : answer.status;
@@ -1572,7 +1613,7 @@ static TcDecision write_endpoints(TcTerms *terms, const ProgramView *program, co
     TcDecision status = tc_proof_cursor_open(terms, program, how, goal, (TcOpenScope){0}, remaining, &cursor);
     if (status != TC_DECIDED_ADMITTED) return status;
     for (;;) {
-        TcProofAnswer answer = tc_proof_cursor_next(cursor, remaining);
+        TcProofAnswer answer = tc_proof_cursor_next(cursor, TC_PROOF_WHEN_NEEDED, remaining);
         status = answer.status;
         if (answer.value) {
             if (tc_lists_claims(goal)) {

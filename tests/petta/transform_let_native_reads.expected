@@ -47,4 +47,6 @@ ready
 ready
 (folded-two something-else (3))
 ready
-(either-of-two second-more ())
+(with-a-bar neither-part (0))
+ready
+(with-a-bar the-whole ())

@@ -49,7 +49,10 @@
    (case $premise
      (((proving "=" $a $b $l $r) (gslt:equal-at $a $l $r))
       ((judgment $head $arguments) (judgment $head $arguments))
+      ((query (absence $judgment) $inputs) (absent (judgment $judgment $inputs)))
+      ((query (condition:comparison $sign $sort) (LCons $l2 (LCons $r2 LNil))) (gslt:prove-claim (proving $sign $sort $sort $l2 $r2)))
       ((query $head $arguments) (judgment $head $arguments))
+      ((absent $call) $premise)
       ((opening $hint $type $body) (opening $hint $type (gslt:prove-claims $body)))
       ((assuming $fact $body) (assuming $fact (gslt:prove-claims $body)))
       ($other (gslt:bad "a premise that is read up to the equations" $other)))))

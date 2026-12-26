@@ -69,7 +69,7 @@ form is an atom of the initial state.
 | `(store S)` | `multiset` or `set` |
 | `(matches M)` | what counts as one match: `symmetric` or `keys` |
 | `(backend B)` | what decides the firings: `c` or `x86-flat` |
-| `(observe O)` | `outcomes`, or one `run` |
+| `(observe O)` | `outcomes`, one `run`, or only the `final` state of one |
 | `(schedule S)` | how a run chooses its steps: `canonical` or `rotating` |
 | `(budget N)`, `(budget N (again M))` | units of work for the exploration, and of them for a second search for every answer (section 1) |
 | `(region NAME ...)` | the rules `every` and `unique` range over |
@@ -195,6 +195,16 @@ also places for rewriting. The same declarations on `vec` keep the order of
 its members and use contiguous sub-vectors as places. A unit without
 `flatten` is still no member, so a variable of the pattern can take one
 member, or no member and be the unit.
+
+A bag has as many sub-bags as subsets. The search tries only those that a
+rewrite can meet, in a bag or a set. One that passes the other members on, as
+`(bag A B (@rest $r)) ~> (bag C (@rest $r))`, takes all its steps at the whole
+collection. One that lists k members, each with a constructor of its own, needs
+the parts with k members. One with another constructor outermost needs none, or
+the empty part if the unit has this constructor. The rest needs all of them: a
+rewrite that drops the others, or puts them inside another term, does something
+else for each part. A proof can cite any part that takes the step, and
+`(derivations SORT TERM)` lists all of them.
 
 Two flattening operations can share a sort. If `D` erases its singleton
 wrapper, `D(C(A,B))` can match the part `C(A,B)` of `C(A,B,K)`.
@@ -1192,6 +1202,13 @@ the inverse equation to use the relation. Exploration follows explicit
 equation steps and can remain unfinished. Proof queries name the
 equation in either case.
 
+Where that normal-form reading applies, a `prove` question between two terms
+uses the equation in the direction in which it cancels only. If there is a
+proof, there is one that first cancels all that can be cancelled. Each term has
+finitely many forms on the way, so a step or an equality that does not hold is
+refused. In the other direction `$x = F(G $x)` would give ever more spellings.
+`derivations` uses both directions.
+
 Premised rules can be interpreted directly.
 
 ```lisp
@@ -1338,6 +1355,12 @@ used differ, too: with a budget or an allowance that is just enough, one way can
 end `incomplete`, or go on to the next inference, where the other has its answer.
 With `CETTA_CHECK=tcalc.shortcuts=reference` every question goes through the
 queue, and finds out by itself what it needs to know of the inferences.
+
+A computed judgment can have answers without end, for example when it is a
+premise of one of its own steps, or when an equation gives each term ever more
+spellings. In each of its turns the search for it goes on, and then gives what it
+has found. So every answer comes with a large enough budget. No order is promised,
+and further proofs of a known answer can come before a new one.
 
 The full forms `(query (J ARG ...))` and `(derive (J ARG ...))` always
 take the arguments in declaration order. The selected mode determines
@@ -1687,6 +1710,43 @@ order the members of its sets and bags are written: publishing it again
 changes nothing, and one take removes it. `(published ATOM)` is printed for
 each atom of the command, also for one that the set had before.
 
+### Terms that are normal when they are built
+
+Some equations have a direction in which they always end. A program can declare
+such a law, and then every term is normal as soon as it is built. Equal terms
+are the same term, so no step has to look for an equation.
+
+```lisp
+(normal-cancel (Quote (Drop $x)) $x)
+(normal-carrier Par bag flatten (unit (Nil)) open)
+```
+
+The first line builds `t` where `Quote(Drop(t))` is written. In the second the
+arguments of `Par` are a `bag`: their order does not count. In a `set`
+repetitions do not count either, and in a `vec` the order does. With `flatten`
+the members of a `Par` inside a `Par` are members of the outer one, and a `Par`
+of one member is this member. The unit is no member, and a `Par` without
+members is the unit.
+
+With `open` an atom `Par(P, Q)` of the space is the two atoms `P` and `Q`. A
+parallel composition is then the space itself. One constructor can be open. It
+needs `flatten`, and it is a `bag` with `(store multiset)` or a `set` with
+`(store set)`.
+
+[`examples/rho_in_one_transform.tcalc`](../examples/rho_in_one_transform.tcalc)
+is the ρ calculus in this form. A step takes two atoms at the same name,
+whatever else is in the space, and no context has to be listed. A definition
+can be written like this if each of its rewrites takes members of the
+composition and leaves the others alone, and nothing else looks into a
+composition. Then the space takes the same steps as the definition with its
+congruence, up to its equations (MeTTapedia, `OwnSteps.step_iff_fires`).
+
+A pattern cannot name a constructor with such a law, since a normal term need
+not contain it where the pattern expects it. The laws do not go together with
+equations, contexts, collections in patterns, `tell` and binary digits, and
+there are no proofs for such a program. What breaks a condition is refused, and
+the refusal names it.
+
 Scoped judgments use CeTTa's [inference service](../native/tcalc/tcalc_inference.c).
 Batch queries over a versioned Space and resumable clients use the same
 frontier. A turn advances search, a work unit spends source fuel, and
@@ -2024,6 +2084,7 @@ are proved to decide a firing's identity, admission and result separately
 | `region` | rule names | the rules `every` and `unique` range over | every rule |
 | `observe` | `outcomes` | the outcomes, explored breadth first | `outcomes` |
 | | `run` | one run, its steps chosen by the schedule, printed as `(state …)` lines in order; it ends with no step, back at a configuration it has been in (`(cycle true)`, section 5), or at the budget | |
+| | `final` | the same run, and only its last state is printed; that is much cheaper where the states are large | |
 | `schedule` | `canonical` | each step of a run to the least successor in a structural order of states (atoms compared as terms, never by identity) | `canonical` |
 | | `rotating` | the n-th step of a run to the n-th successor in that order, counted round | |
 
@@ -2604,8 +2665,8 @@ Each operation has the whole budget of the program. When it ends before the
 answer is known, the verdict is `incomplete`, or there is an `Error` that names
 the budget where an operation has no verdict. No limit is told as a refusal, and
 what a limit has ended has added nothing. The terms that were found to be formed
-stay known until terms are dropped (below), so the same operation can come further
-when it is asked again. The limits that do not depend on the budget are those of a
+and the normal forms that were found stay known until terms are dropped (below), so
+the same operation can come further when it is asked again. The limits that do not depend on the budget are those of a
 program's text (section 1), which are an `Error` of `tcalc:open`, and three that an
 operation can meet: a term that nests too deeply, one step that goes through too many
 terms, and memory. The operation then answers with an `Error` that names the limit,
@@ -2641,8 +2702,8 @@ entries that were not released, the lines, and the atoms of the store. So the me
 of a session follows from what it holds and not from the number of its operations.
 Within one operation nothing is dropped. No answer changes by it, nor the number of an
 entry or the name of a variable. But the next operations have to find again that their
-terms are formed, and that counts against their budgets: about one unit for each
-different part of a term. So a budget that is hardly larger than the terms of an
+terms are formed and in normal form, and that counts against their budgets: about one
+unit for each different part of a term. So a budget that is hardly larger than the terms of an
 operation can suffice at one time and not at another. The budgets of the proof checkers
 are far from that: the largest operation for Lean's `Init.Core` needs 567,452 units
 instead of 562,161, and it may use more than a million times as many.
@@ -3145,6 +3206,61 @@ when a proper step connects different sorts. The inference supplies both
 endpoints from its inputs or earlier premises. Each successful request
 records a `prove` premise whose claim can be checked with `read-proof`.
 
+The premise `not listed(n)` holds if the judgment `listed` has no answer for the
+input `n`. The outputs are left out. Where the judgment has a notation of its own
+each of them is written `_`. So a table can end with a default:
+
+```
+Judgments { listed(Name) -> (Kind); kindOf(Name) -> (Kind); }
+Inferences {
+  listed ::= _ ∈ _;
+  Listed . n:Name, k:Kind | n ∈ k |- kindOf(n, k);
+  Default . n:Name | not n ∈ _ |- kindOf(n, (Other));
+}
+```
+
+`Default` becomes `(infer Default (($n "Name")) (absent (listed $n)) --- (kindOf $n ("Other")))`.
+What is assumed around the premise counts, and a search for `listed` that does
+not end leaves `kindOf` undecided. Two uses would never be decided, and the
+compiler refuses them with the names of the inference and the judgment: nothing
+before `not J(a)` gives `a` a value, or `J` leads back to the judgment that asks,
+be it through steps, equations or their conditions.
+
+Rewrites and equations take `not listed(n)`, `[Name] a == b` and `[Name] a /= b`
+as conditions, too. Each of them asks a judgment that the compiler adds, here
+`(infer not:listed (($index0 "Name")) (absent (listed $index0)) --- (not:listed $index0))`.
+
+Judgments compare terms as they are written. With an equation `a = b`,
+`not named(b)` holds although `named(a)` does, unless an inference of `named` asks
+for equal terms itself. And an inference should know the inputs of what it asks.
+If `edge(p, q)` with an unknown `q` stands in an inference of `reached`, declare
+`edge(Place) -> (Place)`. With `edge(Place, Place)` a path is still found, but
+`not reached(a, c)` can stay undecided. `tests/tcalc/absent_judgments.module` has
+theories for all of this, and `make test-tcalc-script-absent_judgments` compares
+random ones with their least models.
+
+An inference can leave out the declarations of its names. Every place of a name
+gives it a sort, and in `?k[a]` the sorts of `a` and of the whole give the one of `k`:
+
+```
+Again . | value(a) |- leaf(w, (Eval a ^v.?k[v]), ?k[a]);
+```
+
+Here `a` is an `Atom`, `w` a `World` and `k` an `Atom -> Process`. Some names can be
+declared and others not. The compiled inference declares all of them, those of the
+module first and then the others in the order in which they stand. A name is refused
+if its places have different sorts, or if none of them tells its sort. The
+constructors and judgments of these places stand in front of the block. If an
+inference asks a judgment that only a later theory declares, its names wait for this
+theory. If a later theory brings a constructor with such a name, the inference has to
+declare the name, and the compiler says so. A misspelt name is a new variable, as in
+rewrites.
+
+A declaration can say less than the places. If `Basic . c:Basic |- c : Atom` has no
+word, `ClashLeft . s:Basic |- clash(s, ...)` speaks of basic atoms, and without the
+declaration it speaks of all atoms. `make test-tcalc-script-undeclared_names` takes
+the declarations of other modules away and finds them again.
+
 `Judgments { reductions(Expr) ~> (Expr); }` gives the step relation a
 callable name. A premise `reductions(t,u)` asks for the results at `t` and
 binds `u` to each answer. With `==` in the declaration, it reads the
@@ -3265,8 +3381,8 @@ takes a proof of the equality:
 A page that the compiler refuses has no checker, and some pages with a
 program have none. A condition of an equation or a rewrite has no place for
 the proof of a judgment, a computed judgment has no inferences to prove it,
-and equations that a `Formation` judgment restricts do not hold for all
-terms. With recorded equality the condition of an equation may ask a
+no proof shows that a judgment has no answer (`not J(a)`), and equations that
+a `Formation` judgment restricts do not hold for all terms. With recorded equality the condition of an equation may ask a
 judgment, and rewrites, distinctness and collections are refused. Each
 refusal names the declaration. `make test-tcalc-script-judgments_with_proofs`
 checks both translations in HE and PeTTa.
@@ -3345,6 +3461,10 @@ inferences that are not in the program, each with the reason. Here it is
 ```lisp
 (LCons ("Witness" (gslt:bad "nothing computes a premise" (judgment "typed" ...))) LNil)
 ```
+
+An inference with `not J(a)` is among them if `J` leads to a judgment that is
+computed or that has lost an inference. A computation tells what holds, and it can
+miss an answer.
 
 The words `all` and `first` say which answers a question wants of a judgment.
 In the program `first` is `(first)` at the end of a `mode`. Such a question
@@ -3510,6 +3630,12 @@ its own proof nodes. The receiver checks the resulting derivation again.
 Judgment premises in a schematic proof must be stable under substitution.
 For example, deriving a premise by testing that an unknown `x` differs
 from `A` leaves the interpretation pending. That test fails at `x = A`.
+So does a premise `not J(x)`, because `J` can have an answer at some `x`.
+
+A theory that uses `not J(a)` itself has no interpretation in another one
+(`absence-map`): the receiver could answer `J`. A route to an extension
+(`gslt:compile-transform-route`) carries its derivations one by one. Each is
+replayed there and refused if `J` has an answer now.
 
 The reader checks the selected action on every typed reading
 of the source declaration. For contextual templates it can replay the
@@ -5151,6 +5277,10 @@ joins, and lines that contradict each other are refused. An operator limits
 an operand only on a side where this one is open, so `1 + fun x => x` needs
 no brackets. The body of a binder goes on to the end of its row.
 
+**Constants.** `Name ::= "let" | "let*" | "if";` in `Terms` declares constructors
+without arguments that are called as they are written. The first one is
+`"let" . |- "let" : Name;`.
+
 **Lists.** `xs sep(",")` is a list of any length. At the end of an operator
 no word closes it: it goes on wherever its separator follows, until an outer
 operator takes its operator, and of several such lists the one that began
@@ -5178,14 +5308,94 @@ terms in any other data as texts.
 as `Beta` is, or with the names of the constructors,
 `"Call"("Fun"(^x.?b[x]), a) ~> ?b[a]`, each rule in one of the two ways. In the
 second one a name that nothing declares is a variable, unless a constructor
-without arguments has this name. In an `Inferences` block a line
-`typed ::= _ "in" _;` gives a judgment its notation.
+without arguments has this name or is written like it: `known(true)` and
+`flip(true) ~> false` speak of the constructors that are written `true` and `false`.
+A declared variable or a bound name hides the constructor. Where no rule of a module
+is in its own notation, the format alone reads the module. There an inference has to
+declare such a name, and so has a rewrite if the name stands on its right side only.
+In an `Inferences` block a line
+`typed ::= _ "in" _;` gives a judgment its notation. After `not` its outputs are
+written `_`, as in `not a in _`. At the beginning of a premise `not` is a word, and
+a variable with this name is `«not»` there. If the language has a word `not` of its
+own, `not a in B` has two readings and is refused. `(not a) in B` and `not typed(a)`
+have one each.
+
+`ParCong : if S ~> T then {S | ...rest} ~> {T | ...rest};` lets a member of a collection
+go on. This is a context, as it is with the commas of the format.
 
 **Refusals.** A text that is no term is refused with its line and column and
-with what can stand there, a text with two readings with both of them.
+with what can stand there, a text with two readings with both of them. All refused
+clauses of a block are told at once.
 `lang:repr` reads back what it writes, so a printed text is a text of this
 term, up to the names of its bound variables. A term without a text, such as
 one with a free name that contains `»`, is refused too.
+
+### A purse beside every term
+
+A `Layer` lays something beside the terms that a theory rewrites: coins, keys, a
+number, time. The theory below does not know of it, and somebody else can have
+written it.
+
+```text
+Theory PaidRho() {
+  Rho()
+  Types { Coins; }
+  Terms { None . |- "none" : Coins;  Coin . R:Coins |- "coin" "." R : Coins; }
+  Layer Paid . p:Proc, R:Coins |- p "with" R : Account { Comm . |- coin.R ~> R; }
+}
+```
+
+The head is like a declaration in `Terms`. It declares the constructor of the pair:
+a term of the sort that steps, what stands beside it, with the name `R` for its rest,
+and the sort of both together. Then come rewrites of the purse, each with the name of
+the rewrite below that it goes with. A communication takes the coin on top. A rewrite
+that the layer does not name leaves the purse as it is. The equations stay as they
+are, and the rewrites of the theory that comes out are
+
+```text
+Comm . n:Name, p:Name -> Proc, q:Proc, R:Coins
+  |- {for(x <- n) ?p[x] | n!(q) | ...rest} with coin.R ~> {?p[@q] | ...rest} with R;
+```
+
+and nothing else. `ParCong : if S ~> T then {S | ...rest} ~> {T | ...rest}` adds no step to a
+rewrite that leaves the other members of the bag as they are. So the layer leaves it out,
+and it gives `...rest` to a rewrite that does not have it: `Go . |- a ~> b` becomes
+`Go . |- {a | ...rest} with R ~> {b | ...rest} with R`. This is so for a bag that flattens, unless
+the layer names this rewrite, another rewrite does something else with the other members, or an
+equation makes a bag equal to a single term. Any other rewrite that lets a part go on, such as
+`Left : if S ~> T then (App S x) ~> (App T x)`, becomes a condition with purses,
+`Left . | S with R ~> T with R' |- (App S x) with R ~> (App T x) with R'`. A step inside pays from
+the purse of the whole, and of several conditions that are steps each one gets what the one before
+has left. So `P with R` has the steps of `P` for which the purse is enough, neither more nor fewer
+(MeTTapedia, `LayeredAtSorts.modulo_iff_of_acceptsAtSorts`).
+
+A rewrite of the purse speaks of the variables of the rewrite below.
+`Write . |- key f, K ~> key f, K;` asks for the key of the file `f` that `Write` is
+about, and puts it back. There can be conditions, too:
+`Comm . | less(zero, n) |- n ~> pred n;`. They are asked before those of the rewrite
+below, so they know the variables of its left side only. A second layer can stand over
+the first one, and it can speak of `R`.
+
+A layer is refused, with the names of the declaration and the variable, where a purse
+could not do its part:
+
+* below, if a rewrite or a condition steps at another sort, if a condition is a path
+  or asks a step of each member of a collection, if a judgment, an inference or an
+  equation asks for a step, if another constructor makes a term of the sort of the
+  pairs or an equation is about them, or if a rewrite has a variable `R`, `R'`, ...;
+* in the layer, if the rest does not stand once on each side, if anything but
+  constructors and variables stands around it, if the layer takes or asks what the left
+  side of the rewrite does not have, or if there is no such rewrite, or several.
+
+A theory with a layer is no instance of the one below, because its terms step only
+beside a purse. `examples/tcalc_purses.metta` runs ρ with coins and commands with keys,
+with a number and with time. `make test-tcalc-script-purse_layers` draws languages and
+layers and computes the steps and what they pay by itself.
+
+A rewrite with a condition, one with purses or one that the layer asks of the purse, costs more than
+a context. Together with an equation that can be read backwards for ever, such as `@ *x = x`, all
+steps are found, but the search does not end. Without conditions it does: ρ with coins ends when it
+has no more steps, and twice as many messages do not take more than sixteen times the work.
 
 ### The clauses
 

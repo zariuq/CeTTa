@@ -157,3 +157,75 @@
 ; The dispatch's own argument and the sum around it are outside it.
 !(formal-of (catch (some + (max a 1) 1)))
 !(formal-of (catch (+ a (some + 1 1))))
+
+; A head that is an application which waits for more inputs, a lambda, or a
+; form that answers one of these or a name, names its function where it is
+; written: the call is a direct one, and its error reaches the catch.
+(= (over $x $y) (/ $x $y))
+(= (ratio $x $y) (/ $x $y))
+(= (over3 $x $y $z) (/ $x (* $y $z)))
+(= (one-over) (over 1))
+(= (written $x) ((over 1) $x))
+(= (computed $x) ((one-over) $x))
+(= (curried $f $x $y) (($f $x) $y))
+(= (with-lambda $x $y) ((|-> ($z) (/ $x $z)) $y))
+(one 1)
+!(formal-of (catch ((/ 1) 0)))
+!(formal-of (catch ((over 1) 0)))
+!(formal-of (catch (((over3 1) 2) 0)))
+!(formal-of (catch ((over3 1 2) 0)))
+!(formal-of (catch ((let $x 1 (over $x)) 0)))
+!(formal-of (catch ((let* (($x 1) ($y 2)) (over3 $x $y)) 0)))
+!(formal-of (catch ((progn 2 (over 1)) 0)))
+!(formal-of (catch ((once over) 1 0)))
+!(formal-of (catch ((match &self (one $x) (over $x)) 0)))
+!(formal-of (catch (with-lambda 1 0)))
+!(formal-of (catch (((|-> ($x $y) (/ $x $y)) 1) 0)))
+!(formal-of (catch (written 0)))
+!(formal-of (catch (map-atom (1 0) $x ((over 1) $x))))
+!(let $c (quote ((over 1) 0)) (formal-of (catch (eval $c))))
+; What a call, a choice or a variable gives is known only when it is there.
+!(collapse ((one-over) 0))
+!(collapse ((id2 (over 1)) 0))
+!(collapse ((if True (over 1) (over 2)) 0))
+!(msort (collapse ((superpose ((over 1) (+ 2))) 0)))
+!(collapse (let $f (over 1) ($f 0)))
+!(collapse (computed 0))
+!(collapse (curried over 1 0))
+; A function of one more number of inputs makes the head a call.
+!(add-atom &self (= (over $x) (id2 (over3 1 $x))))
+!(collapse (written 0))
+!(collapse ((over 1) 0))
+!(remove-atom &self (= (over $x) (id2 (over3 1 $x))))
+!(formal-of (catch (written 0)))
+
+; A declared function that is called through a value has the handler, too, and
+; its arguments are outside it.
+(: rate (-> Number Number Number))
+(= (rate $x $y) (/ $x $y))
+(: share (-> Number Number))
+(= (share $x) 5)
+(= (share $x) (/ 1 $x))
+(= (one-rate) (rate 1))
+(= (apply1 $f $x) ($f $x))
+!(collapse (let $f rate ($f 1 0)))
+!(collapse (let $f (rate 1) ($f 0)))
+!(collapse ((one-rate) 0))
+!(collapse ((id2 share) 0))
+!(collapse (apply1 share 0))
+!(collapse (apply1 (rate 1) 0))
+!(collapse (map-atom (1 0) (rate 1)))
+!(filter-atom (1 0) (|-> ($x) (> (share $x) 0)))
+!(collapse (reduce (rate 1 0)))
+!(formal-of (catch (let $f share ($f (/ 1 0)))))
+!(formal-of (catch ((rate 1) 0)))
+
+; The generator of forall is dispatched at run time, whatever its head, and so
+; is an application that reduce is given.
+!(forall ((ratio 1) 0) id2)
+!(forall ((|-> ($x) (/ 1 $x)) 0) id2)
+!(collapse (reduce (ratio 1 0)))
+; A form that is taken apart before it runs keeps the errors of its parts.
+!(cons (formal-of (catch ((ratio 1) 0))) ())
+!(formal-of (catch (progn ((ratio 1) 0) 5)))
+!(formal-of (catch ((quote ratio) 1 0)))

@@ -2317,6 +2317,9 @@ void space_entry_end(SpaceEntry *entry);
  * back holds nothing. */
 Atom *space_entry_point(Arena *arena, const SpaceEntry *entry);
 bool space_entry_from_point(const Atom *point, SpaceEntry *entry);
+/* How often this thread has advanced the number of what all programs say
+ * (space_global_theory_epoch). */
+extern _Thread_local uint64_t space_theory_changes;
 /* How many questions of the thread are to hear, through eval_note_space_change, of
  * each atom that the thread itself brings to a space or takes from it. */
 extern _Thread_local uint32_t space_changes_told;
@@ -2375,10 +2378,9 @@ typedef struct {
 /* The number of the journal's last step, 0 while the space keeps none. */
 uint64_t space_entry_serial(Space *s);
 /* Whether no one but the reader changed, since it began, an atom that
- * PATTERN could match, or for NULL any atom.  Others may take what the reader
- * has brought itself: it is as it was before.  DISJOINT, asked with CONTEXT,
- * says that the atom CHANGED certainly does not match.  OWN are the reader's
- * own writes, the latest first. */
+ * PATTERN could match, or for NULL any atom, whoever had brought it.
+ * DISJOINT, asked with CONTEXT, says that the atom CHANGED certainly does not
+ * match.  OWN are the reader's own writes, the latest first. */
 bool space_entry_pattern_current(const SpaceEntry *entry, Atom *pattern,
                                  const SpaceEntrySteps *own, size_t own_len,
                                  bool (*disjoint)(void *context, Atom *pattern,
@@ -2392,10 +2394,6 @@ bool space_entry_pattern_current(const SpaceEntry *entry, Atom *pattern,
 bool space_entry_copies_current(const SpaceEntry *entry, AtomId id, size_t *before,
                                 size_t *needed,
                                 const SpaceEntrySteps *own, size_t own_len);
-/* Whether the last write of the atom ID before the reader began added it and
- * is one of OWN.  *SINCE is how many copies the space gained afterwards. */
-bool space_entry_copy_added(const SpaceEntry *entry, AtomId id,
-                            const SpaceEntrySteps *own, size_t own_len, int64_t *since);
 /* How many more times the space holds the atom ID than when the reader
  * began: its adds since, less its removals since. */
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id);

@@ -4938,14 +4938,27 @@ static void test_program_safety_foreign_callability(
     assert(petta_program_relation_safety(program, &home, caller, 0u) ==
            PETTA_RELATION_SAFETY_STATIC);
 
-    /* A temporarily unavailable current view must not cache a permanent
-     * unsafe answer for a later, fully prepared pure relation. */
+    /* A branch on a worker thread reads the definitions as they stand: one
+     * added since the last captured view counts at once, whatever it does,
+     * and so does its removal. */
     add_compiled_program_equation(program, &home, arena,
         "(= (cache-late-pure) 11)");
     SymbolId late = symbol_intern_cstr(g_symbols, "cache-late-pure");
     cetta_shared_transition_scope_enter();
     assert(petta_program_relation_safety(program, &home, late, 0u) ==
+           PETTA_RELATION_SAFETY_STATIC);
+    cetta_shared_transition_scope_leave();
+    Atom *printing = add_compiled_program_equation(program, &home, arena,
+        "(= (cache-late-pure) (println! 12))");
+    cetta_shared_transition_scope_enter();
+    assert(petta_program_relation_safety(program, &home, late, 0u) ==
            PETTA_RELATION_SAFETY_UNSAFE);
+    cetta_shared_transition_scope_leave();
+    assert(space_remove(&home, printing));
+    petta_program_note_remove_one(program, &home, printing);
+    cetta_shared_transition_scope_enter();
+    assert(petta_program_relation_safety(program, &home, late, 0u) ==
+           PETTA_RELATION_SAFETY_STATIC);
     cetta_shared_transition_scope_leave();
     PettaProgramRevisionView *fresh = petta_program_revision_view_capture(program, &home);
     assert(fresh);

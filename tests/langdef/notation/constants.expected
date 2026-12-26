@@ -1,0 +1,7 @@
+(the same declarations)
+("Pair" ("Pair" ("Word" ("let*")) ("Word" ("begins with"))) ("Word" ("==")))
+(a-text "==, begins with")
+(LangTextRefusedV1 "less has the sort Order, but Atom is expected there")
+("Pair" ("Word" ("let")) ((Free "Atom") "more"))
+(gslt:refused "repeated declaration" (lbl term "x"))
+(gslt:refused "a join of declarations that collide" (collision (lbl term "let") 1 "let" (lbl term "let") 0 "let"))

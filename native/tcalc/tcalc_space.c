@@ -881,7 +881,7 @@ static bool sp_closed_input(TcProgram *program) {
  * tcalc_cli.c explores any other on tcalc's own store. */
 static bool sp_runs(void *env, TcProgram *program, const TcInterpretation *how) {
     (void)env;
-    if (tc_program_has_contexts(program)) return false;
+    if (tc_program_has_contexts(program) || tc_program_has_normals(program)) return false;
     if (how->step != TC_STEP_ONE || how->store != TC_STORE_MULTISET ||
         how->observe != TC_OBSERVE_OUTCOMES || how->backend != TC_BACKEND_C)
         return false;

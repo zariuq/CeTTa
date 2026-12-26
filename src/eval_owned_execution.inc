@@ -421,7 +421,7 @@ static inline __attribute__((always_inline)) bool eval_owned_answers_open_kernel
          * compilation read the program as one observation of the shared
          * space; the cursor checks the program's token again where it
          * continues. */
-        CETTA_SCOPED_SPACE_OBSERVE(owned_producer_admission, space);
+        CETTA_SCOPED_SPACE_DEFINITIONS(owned_producer_admission, space);
         if (!eval_owned_producer_admitted(space, closed, shape))
             goto declined;
         /* Only already-completed entry arguments cross this boundary. A source

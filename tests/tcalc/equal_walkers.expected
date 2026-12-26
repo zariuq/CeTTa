@@ -1,0 +1,3 @@
+(interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c))
+(outcome (at c) (at c) (at c) (at c) (at c) (at c) (at c) (at c))
+(explored (states 45) (work 45) (finished true) (cycle false))

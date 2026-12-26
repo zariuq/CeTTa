@@ -44,6 +44,7 @@ static bool ppgll_v1_parse_input(
         }
         goto done;
     }
+    result.without_identity = out->without_identity;
     if (prepared) {
         if (!(occurrence_values
               ? ppnative_v1_prepared_immutable_view(prepared, &prepared_view)

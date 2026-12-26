@@ -40,9 +40,11 @@
      (print-each $c $value $items)))
 !(print-rules "mixed_names" "Before")
 
-; A name that nothing declares is a variable in the format. Where the notation reads a constant, the rule is refused.
+; A name that nothing declares and that is written like a constant is this constant. Where the format alone reads a page,
+; it is a variable, but it is refused if nothing binds it.
+!(println! (a-constant (rules-of "mixed_names" "Undeclared")))
 !(println! (a-variable (rules-of "plain_names" "Undeclared")))
-!(println! (two-readings (rules-of "mixed_names" "Undeclared")))
+!(println! (unbound (rules-of "plain_names" "Unbound")))
 
 ; So it is in terms: a bound name hides the constant, which is printed by its own name then.
 !(lang:use names "tests/langdef/notation/mixed_names.module" "Calculus")

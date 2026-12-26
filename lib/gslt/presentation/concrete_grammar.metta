@@ -317,9 +317,11 @@
    (let $all (gslt:member any $wanted) (concrete:selected $sorts $wanted $all "" LNil)))
 (= (concrete:selected LNil $wanted $all $key $members) (note:set $key (gslt:reverse $members)))
 (= (concrete:selected (LCons (note:code $s $code) $sorts) $wanted $all $key $members)
-   (if (if (and $all (not (== (Key $s) (Key judgment)))) True (gslt:member $s $wanted))
+   (if (if (and $all (not (concrete:is-judged $s))) True (gslt:member $s $wanted))
        (concrete:selected $sorts $wanted $all (str:concat $key $code) (LCons $s $members))
        (concrete:selected $sorts $wanted $all $key $members)))
+; What no term is: a judgment, and what is asked after not, a judgment without its outputs
+(= (concrete:is-judged $s) (or (== (Key $s) (Key judgment)) (== (Key $s) (Key asked))))
 (= (concrete:set-key (note:set $key $members)) $key)
 (= (concrete:set-members (note:set $key $members)) $members)
 (= (concrete:sets $sorts $map LNil) LNil)
@@ -1046,14 +1048,17 @@
 
 ; In a page the rows of a term and of a judgment stand at two places of its grammar.
 (= (concrete:page-starts $env)
-   (let $term (note:alt (LCons (note:n (concrete:row-for $env any False LNil)) LNil) row)
-     (if (== (concrete:sort-code $env judgment) "") (LCons $term LNil)
-         (LCons $term (LCons (note:alt (LCons (note:n (concrete:row-for $env judgment False LNil)) LNil) row) LNil)))))
+   (LCons (note:alt (LCons (note:n (concrete:row-for $env any False LNil)) LNil) row)
+     (concrete:starts-at $env judgment (concrete:starts-at $env asked LNil))))
+(= (concrete:starts-at $env $s $rest)
+   (if (== (concrete:sort-code $env $s) "") $rest
+       (LCons (note:alt (LCons (note:n (concrete:row-for $env $s False LNil)) LNil) row) $rest)))
 (= (concrete:page-entries (LCons (note:alt $term $_1) $judgments) $page)
    (concrete:fixed "PNotation" "Pattern" (concrete:symbols $term)
-     (case $judgments
-       (((LCons (note:alt $judgment $_2) $_3) (concrete:fixed "JNotation" "JudgmentCall" (concrete:symbols $judgment) $page))
-        ($none $page)))))
+     (concrete:judged-entries (LCons "JNotation" (LCons "JAsked" LNil)) $judgments $page)))
+(= (concrete:judged-entries $labels LNil $page) $page)
+(= (concrete:judged-entries (LCons $label $labels) (LCons (note:alt $symbols $_1) $more) $page)
+   (concrete:fixed $label "JudgmentCall" (concrete:symbols $symbols) (concrete:judged-entries $labels $more $page)))
 
 (= (concrete:symbols LNil) LNil)
 (= (concrete:symbols (LCons $symbol $symbols))

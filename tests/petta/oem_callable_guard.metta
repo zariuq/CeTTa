@@ -32,5 +32,7 @@
      ($f ignored)))
 !(collapse (let $duplicate (superpose (same same)) (guard-effect $duplicate stamp)))
 !(collapse (match &guard-effects $item $item))
-; Overapplication must keep the canonical route and preserve supplied effects.
-!(collapse ((|-> ($a) $a) (println! arg-first) (println! arg-second)))
+; Too many inputs of a function that is a value are an error once they have
+; run, on the canonical route.
+!(let $f (|-> ($a) $a)
+   (let (Error $reason $_) (catch ($f (println! arg-first) (println! arg-second))) too-many))

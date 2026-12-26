@@ -857,6 +857,21 @@ PeTTaNamedArity petta_semantics_named_arity(
     return info;
 }
 
+PeTTaNamedArity petta_semantics_weighted_named_arity(
+    Space *space, SymbolId head, CettaExprLen supplied) {
+    CettaExprLen minimum = 0u;
+    CettaExprLen maximum = 0u;
+    bool exact = false;
+    if (!space_has_graded_equations(space) ||
+        !space_equation_head_arity_bounds_view(
+            space, head, &minimum, &maximum, &exact, supplied))
+        return (PeTTaNamedArity){0};
+    return (PeTTaNamedArity){
+        .known = true, .exact = exact,
+        .larger = maximum > supplied, .smaller = minimum < supplied,
+    };
+}
+
 Atom *petta_semantics_function_overapplication_error(
     Arena *arena, Atom *head,
     const CettaExprLen *known_input_arities,
@@ -4254,6 +4269,8 @@ static const struct {
     {"add-atom", PETTA_ARITY(2)},
     {"remove-atom", PETTA_ARITY(2) | PETTA_ARITY(3)},
     {"get-atoms", PETTA_ARITY(1)},
+    /* Here it also takes the kind of the space and how it holds its atoms. */
+    {"new-space", PETTA_ARITY(0) | PETTA_ARITY(1) | PETTA_ARITY(2) | PETTA_ARITY(3)},
     {"match", PETTA_ARITY(3)},
     {"is-var", PETTA_ARITY(1)},
     {"is-ground", PETTA_ARITY(1)},
@@ -5266,6 +5283,23 @@ Atom *petta_semantics_forall_generator(Arena *a, Atom *generator) {
     if (generator->kind != ATOM_EXPR || generator->expr.len == 0u)
         return atom_expr(a, &generator, 1u);
     Atom *head = generator->expr.elems[0];
+    if (head->kind == ATOM_EXPR &&
+        cetta_expr_len_mul_fits_size(generator->expr.len, sizeof(Atom *))) {
+        /* (let F HEAD (F arguments)): a call through a variable is one. */
+        Atom **call = arena_alloc(
+            a, sizeof(*call) * (size_t)generator->expr.len);
+        Atom *function = atom_var_with_id(a, "$__generator", fresh_var_id());
+        if (!call || !function)
+            return generator;
+        memcpy(call, generator->expr.elems,
+               sizeof(*call) * (size_t)generator->expr.len);
+        call[0] = function;
+        Atom *applied[4] = {
+            atom_symbol_id(a, g_builtin_syms.let), function, head,
+            atom_expr(a, call, generator->expr.len),
+        };
+        return atom_expr(a, applied, 4u);
+    }
     if (head->kind == ATOM_VAR ||
         (head->kind == ATOM_SYMBOL &&
          petta_semantics_runtime_head(atom_symbol_current_id(head)) ==

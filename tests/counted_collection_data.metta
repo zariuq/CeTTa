@@ -24,3 +24,12 @@
 !(let $ts (tasks) (size-atom $ts))
 !(let $ts (tasks) (if (== (size-atom $ts) 2) two other))
 !(let $ts (tasks) (pair (size-atom $ts) (size-atom $ts)))
+; A match with several patterns has as many answers as its patterns give together.
+; HE reads (| A B) as a choice of patterns; in PeTTa it is one pattern like any other.
+!(add-atom &q (job 2))
+!(add-atom &q (job 3))
+!(let $ts (collapse (match &q (| (task $t) (job $t)) $t)) (size-atom $ts))
+!(let $ts (collapse (match &q (, (task $t) (job $t)) $t)) (size-atom $ts))
+!(let $ts (collapse (match &q (, (| (task $t) (job $t)) (job $t)) $t)) (size-atom $ts))
+!(let $ts (collapse (match &q (, (task $t)) $t)) (size-atom $ts))
+!(let $ts (collapse (match &q (,) one)) (size-atom $ts))

@@ -97,6 +97,11 @@ typedef struct {
      * unified with the query subterm, rather than data.  It mirrors the
      * search machine's own classification of equation heads. */
     bool (*head_callable)(void *context, Space *space, Atom *expression);
+    /* Whether `head` applied to `arity` arguments is a value that waits for
+     * more, as the search machine decides a partial application.  NULL: no
+     * call through one is direct. */
+    bool (*application_waits)(void *context, Space *space, SymbolId head,
+                              uint32_t arity);
     /* Whether the language profile offers the grounded operation `head`,
      * which the search machine consults before running one directly. */
     bool (*builtin_allowed)(void *context, SymbolId head);
@@ -168,6 +173,9 @@ typedef struct {
     bool call_contracts;
     /* PeTTa selects live declarations before entering intrinsic functions. */
     bool declared_builtin_protocol;
+    /* What a value is known to be before its goals run meets the pattern of
+     * its let first (the search machine's source_output_constraints). */
+    bool known_output_first;
     /* When a transform with takes or a destination space returns its
      * result to a `once`, the once limits it to its first firing.  The
      * region runs such a once itself and tells the host, with each host

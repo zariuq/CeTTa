@@ -80,3 +80,20 @@
 !(let (Error $reason $where) (catch (held-maker 1 2)) held)
 (= (data-maker $k) (quote (Q $k)))
 !(let (Error $reason $where) (catch (data-maker 1 2)) data)
+
+; A lambda takes as many inputs as it has parameters, those that hold what it
+; captured among them, and more are an error, as for any function.  Only a
+; function that is a value or a result has its inputs evaluated before.
+(= (widths (Error (domain_error (function_input_arities $function $takes) $given) $_))
+   ($takes $given))
+!(widths (catch ((|-> ($x) (+ $x 1)) 1 2)))
+!(widths (catch ((adder 5) 1 2)))
+!(widths (catch (let $f ((adder2 1) 2) ($f 3 4))))
+!(widths (catch (let $f (|-> () 5) ($f 1))))
+!(widths (catch ((|-> ($x) (|-> ($y) (+ $x $y))) 1 2)))
+!(((|-> ($x) (|-> ($y) (+ $x $y))) 1) 2)
+!(widths (catch (map-atom (1 2) (|-> ($x $y $z) $x))))
+!(widths (catch (foldl-atom (1 2) 0 (|-> ($x) $x))))
+!(widths (catch ((|-> ($x) $x) (println! unreached) 2)))
+!(let $f (|-> ($x) $x) (widths (catch ($f (println! reached) 2))))
+!(let $f ((|-> ($x) (+ $x 1))) ($f 2))

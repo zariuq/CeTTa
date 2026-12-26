@@ -14,6 +14,20 @@ typedef struct {
     TcTermMemo seen;
 } Preimages;
 
+/* Who goes on with the next answers of a question: a firing of a request
+ * at one of its premises, or a state of a frontier. The rules of a
+ * request can begin again. What waited for them before is then void. */
+typedef struct {
+    size_t reader, at;
+    uint32_t firing, turn;
+} Waiting;
+typedef struct { Waiting *item; size_t count, capacity; } Readers;
+
+/* The requests to visit stand in the rounds of the search. What a reply to
+ * a judgment question sets going also stands in rounds that begin there. */
+enum { SEARCH, REPLIES, ORDERS };
+typedef struct { size_t round, place; } Due; /* PLACE in the queue from one, or zero */
+
 typedef struct {
     TcTerm sort, source, closed_source, closed_sort, sorts, suggestion;
     TcTerm wanted, closed_wanted; /* what the step has to make, or zero */
@@ -24,23 +38,46 @@ typedef struct {
     TcPremiseAnswer *answer;
     TcReachability *reach;
     size_t answers, capacity;
-    uint64_t answer_revision;
+    TcTermMemo seen;  /* the answers by their values, or by their proofs */
+    Readers readers;
+    struct TcFirings *firings;
+    TcStates states;  /* of its own frontier, with answers to read */
     TcPremiseRelation relation;
     TcInternalPolicy internal;
     TcPlaces places;
     size_t input_prefix;
+    uint32_t turn;    /* how often its rules began */
+    Due due[ORDERS];
+    bool begin;       /* its rules begin (again) at the next visit */
     bool visited, settled, pending, generating;
 } Demand;
 
+typedef struct { size_t *item, count; } Requests; /* a heap by round, and by number in it */
+
 struct TcPremiseTable {
     Demand *demand;
-    size_t count, capacity, next, boundary;
-    uint64_t answer_revision;
+    size_t count, capacity;
+    size_t *slot, slots;     /* the requests by their keys */
+    Requests queue[ORDERS];
+    /* ROUND of the search has passed the requests before NEXT, and those
+     * from BOUNDARY on join the one after it. */
+    size_t round, next, boundary;
+    size_t since;            /* the round after a reply for what the last visit sets going, or SIZE_MAX */
+    size_t visiting, pendings;
+    bool again;              /* the visited request got news for itself */
+    bool replied;            /* the last visit was one of those after a reply */
+    bool left, replies;      /* by the premise under evaluation, and what now waits for them */
+    Readers *judgment;       /* of the judgment questions, by their ordinals */
+    size_t judgments;
+    TcStates states;         /* of the outermost frontier, with answers to read */
+    TcReadings read;         /* by the premise under evaluation */
+    bool reading, outside;
     bool with_premises[TC_EDGE_RELATIONS];
-    bool unresolved, has_paths, paired_equations, asks_results;
+    bool unresolved, paired_equations, asks_results;
     TcTermSupply *supply;
     size_t current;  /* requests can reallocate the demand array */
     bool *incoming; /* permitted orientations for this one equation request */
+    bool *cancelling; /* the rules that take a pair of constructors away, if no other equation is used */
     bool seeking, collecting;
     TcTerm suggestion, wanted;
     size_t input_prefix;
@@ -215,9 +252,14 @@ TcTerm tc_close_telescope(TcTerms *terms, TcOpenScope scope, TcTerm tail) {
 
 static TcTerm scope_sorts(TcTerms *terms, TcOpenScope scope) {
     if (scope.count >= UINT32_MAX || scope.count >= SIZE_MAX / sizeof(TcTerm)) return 0;
-    for (size_t i = 0; i < scope.count; ++i)
-        if (uses_scope_name(terms, scope.name[i].sort, scope))
+    TcTerm looked[4] = {0};  /* a scope has few sorts */
+    for (size_t i = 0; i < scope.count; ++i) {
+        TcTerm sort = scope.name[i].sort;
+        if (sort == looked[0] || sort == looked[1] || sort == looked[2] || sort == looked[3]) continue;
+        if (uses_scope_name(terms, sort, scope))
             return tc_close_telescope(terms, scope, tc_expression(terms, NULL, 0));
+        looked[i % 4] = sort;
+    }
     TcTerm local[8];
     TcTerm *fields = scope.count < 8 ? local : malloc((scope.count + 1) * sizeof(*fields));
     if (!fields) return 0;
@@ -527,6 +569,269 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
     return tc_expression(terms, inverse, 3);
 }
 
+/* A request is made at most once, and stands in a queue at most once. So
+ * the queues of a table have room for every request. */
+static bool more_requests(TcPremiseTable *table) {
+    if (table->count < table->capacity) return true;
+    size_t capacity = table->capacity;
+    Demand *demand = grow(table->demand, &capacity, sizeof(*demand));
+    if (!demand) return false;
+    table->demand = demand;
+    if (capacity > SIZE_MAX / sizeof(size_t)) return false;
+    for (int order = 0; order < ORDERS; ++order) {
+        size_t *item = realloc(table->queue[order].item, capacity * sizeof(*item));
+        if (!item) return false;
+        table->queue[order].item = item;
+    }
+    table->capacity = capacity;
+    return true;
+}
+
+static bool comes_before(const TcPremiseTable *table, int order, size_t a, size_t b) {
+    size_t left = table->demand[a].due[order].round, right = table->demand[b].due[order].round;
+    return left < right || (left == right && a < b);
+}
+
+/* Request I goes to its place in the queue, from the free place AT on. */
+static void settle(TcPremiseTable *table, int order, size_t at, size_t i) {
+    Requests *queue = &table->queue[order];
+    for (size_t above; at && comes_before(table, order, i, queue->item[above = (at - 1) / 2]); at = above) {
+        queue->item[at] = queue->item[above];
+        table->demand[queue->item[at]].due[order].place = at + 1;
+    }
+    for (size_t below; (below = 2 * at + 1) < queue->count; at = below) {
+        if (below + 1 < queue->count && comes_before(table, order, queue->item[below + 1], queue->item[below])) ++below;
+        if (!comes_before(table, order, queue->item[below], i)) break;
+        queue->item[at] = queue->item[below];
+        table->demand[queue->item[at]].due[order].place = at + 1;
+    }
+    queue->item[at] = i;
+    table->demand[i].due[order].place = at + 1;
+}
+
+static void join_queue(TcPremiseTable *table, int order, size_t i, size_t round) {
+    Due *due = &table->demand[i].due[order];
+    if (due->place && due->round <= round) return;
+    due->round = round;
+    settle(table, order, due->place ? due->place - 1 : table->queue[order].count++, i);
+}
+
+static void leave_queue(TcPremiseTable *table, int order, size_t i) {
+    Requests *queue = &table->queue[order];
+    size_t place = table->demand[i].due[order].place;
+    if (!place) return;
+    table->demand[i].due[order].place = 0;
+    size_t last = queue->item[--queue->count];
+    if (last != i) settle(table, order, place - 1, last);
+}
+
+/* A new question joins the next round, and so does news for a request that
+ * this round has passed. */
+static void schedule(TcPremiseTable *table, size_t i) {
+    if (i == table->visiting) { table->again = true; return; }
+    join_queue(table, SEARCH, i, table->round + (i < table->next || i >= table->boundary));
+    if (table->since != SIZE_MAX) join_queue(table, REPLIES, i, table->since);
+}
+
+static void set_pending(TcPremiseTable *table, Demand *demand, bool pending) {
+    if (demand->pending == pending) return;
+    demand->pending = pending;
+    if (pending) ++table->pendings;
+    else --table->pendings;
+}
+
+static bool still_waits(const TcPremiseTable *table, const Waiting *waiting) {
+    if (waiting->reader == TC_OUTERMOST) return true;
+    const Demand *reader = &table->demand[waiting->reader];
+    return reader->reach || (waiting->turn == reader->turn &&
+                             tc_firing_waits_at(reader->firings, waiting->firing, waiting->at));
+}
+
+/* Before the list of a question grows, those leave it who no longer wait. */
+static bool add_reader(TcPremiseTable *table, Readers *readers, Waiting waiting) {
+    if (readers->count == readers->capacity) {
+        size_t kept = 0;
+        for (size_t i = 0; i < readers->count; ++i)
+            if (still_waits(table, &readers->item[i])) readers->item[kept++] = readers->item[i];
+        readers->count = kept;
+        if (kept >= readers->capacity / 2) {
+            Waiting *item = grow(readers->item, &readers->capacity, sizeof(*item));
+            if (!item) return false;
+            readers->item = item;
+        }
+    }
+    readers->item[readers->count++] = waiting;
+    return true;
+}
+
+static bool awake(TcStates *states, size_t state) {
+    if (states->count == states->capacity) {
+        size_t *item = grow(states->item, &states->capacity, sizeof(*item));
+        if (!item) return false;
+        states->item = item;
+    }
+    states->item[states->count++] = state;
+    return true;
+}
+
+static bool wake(TcPremiseTable *table, Readers *readers) {
+    size_t kept = 0, count = readers->count;
+    bool ok = true;
+    for (size_t i = 0; i < count; ++i) {
+        Waiting waiting = readers->item[i];
+        if (!still_waits(table, &waiting)) continue;
+        readers->item[kept++] = waiting;
+        if (waiting.reader == TC_OUTERMOST) { ok = awake(&table->states, waiting.at) && ok; continue; }
+        Demand *reader = &table->demand[waiting.reader];
+        if (reader->reach) ok = awake(&reader->states, waiting.at) && ok;
+        else tc_wake_firing(reader->firings, waiting.firing, waiting.at);
+        schedule(table, waiting.reader);
+    }
+    readers->count = kept;
+    return ok;
+}
+
+bool tc_wake_judgment(TcPremiseTable *table, size_t ordinal) {
+    size_t since = table->since;
+    table->since = 0;
+    bool ok = ordinal >= table->judgments || wake(table, &table->judgment[ordinal]);
+    table->since = since;
+    return ok;
+}
+
+bool tc_replies_later(const TcPremiseTable *table) { return !table->demand[table->current].visited; }
+
+bool tc_after_reply(const TcPremiseTable *table) { return table->since != SIZE_MAX; }
+
+void tc_leave_replies(TcPremiseTable *table) { table->left = true; }
+
+bool tc_replies_left(TcPremiseTable *table) {
+    bool left = table->left;
+    table->left = false;
+    table->replies |= left;
+    return left;
+}
+
+bool tc_await(TcPremiseTable *table, size_t question, uint32_t firing, uint32_t premise) {
+    Waiting waiting = {.reader = table->current, .at = premise, .firing = firing,
+                       .turn = table->demand[table->current].turn};
+    size_t number = question / 2;
+    if (question == tc_step_question(number)) return add_reader(table, &table->demand[number].readers, waiting);
+    if (number >= table->judgments) {
+        size_t count = 2 * table->judgments > number ? 2 * table->judgments : number + 8;
+        if (count > SIZE_MAX / sizeof(Readers)) return false;
+        Readers *judgment = realloc(table->judgment, count * sizeof(*judgment));
+        if (!judgment) return false;
+        memset(judgment + table->judgments, 0, (count - table->judgments) * sizeof(*judgment));
+        table->judgment = judgment;
+        table->judgments = count;
+    }
+    return add_reader(table, &table->judgment[number], waiting);
+}
+
+/* A state asks its question once. Answers that are there already are read
+ * in the same round. */
+bool tc_follow_answers(TcPremiseTable *table, size_t request, size_t reader, size_t state) {
+    Waiting waiting = {.reader = reader, .at = state};
+    return add_reader(table, &table->demand[request].readers, waiting) &&
+        (!table->demand[request].answers || awake(tc_awake_states(table, reader), state));
+}
+
+TcStates *tc_awake_states(TcPremiseTable *table, size_t reader) {
+    return reader == TC_OUTERMOST ? &table->states : &table->demand[reader].states;
+}
+
+size_t tc_first_unread(const TcReadings *known, size_t question) {
+    size_t low = 0, high = known ? known->count : 0;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (known->item[middle].question < question) low = middle + 1;
+        else high = middle;
+    }
+    return known && low < known->count && known->item[low].question == question ? known->item[low].read : 0;
+}
+
+bool tc_note_reading(TcPremiseTable *table, TcReading reading) {
+    if (!table->reading) return true;
+    if (table->read.count == table->read.capacity) {
+        TcReading *item = grow(table->read.item, &table->read.capacity, sizeof(*item));
+        if (!item) return false;
+        table->read.item = item;
+    }
+    table->read.item[table->read.count++] = reading;
+    return true;
+}
+
+void tc_begin_reading(TcPremiseTable *table) {
+    table->read.count = 0;
+    table->left = false;
+    table->reading = true;
+    table->outside = table->generating;
+    table->generating = false;
+}
+
+static int reading_order(const void *left, const void *right) {
+    const TcReading *a = left, *b = right;
+    if (a->question != b->question) return a->question < b->question ? -1 : 1;
+    return a->read < b->read ? -1 : a->read > b->read;
+}
+
+const TcReadings *tc_end_reading(TcPremiseTable *table, bool *generating) {
+    TcReadings *read = &table->read;
+    if (read->count > 1) qsort(read->item, read->count, sizeof(*read->item), reading_order);
+    size_t kept = 0;
+    for (size_t i = 0; i < read->count; ++i) {
+        if (kept && read->item[kept - 1].question == read->item[i].question) --kept;
+        read->item[kept++] = read->item[i];
+    }
+    read->count = kept;
+    *generating = table->generating;
+    table->generating = table->outside;
+    table->reading = false;
+    return read;
+}
+
+struct TcFirings *tc_waiting_firings(TcPremiseTable *table) {
+    Demand *demand = &table->demand[table->current];
+    if (!demand->firings) demand->firings = tc_firings_new();
+    return demand->firings;
+}
+
+static size_t request_place(const TcPremiseTable *table, const Demand *key) {
+    uint64_t hash = (uint64_t)key->closed_source << 32 | key->closed_wanted;
+    hash = (hash ^ hash >> 29) * UINT64_C(0x9e3779b97f4a7c15);
+    hash ^= (uint64_t)key->sorts << 32 | (uint64_t)key->relation << 8 | (uint64_t)key->internal << 4 | key->places;
+    hash = (hash ^ hash >> 30) * UINT64_C(0xbf58476d1ce4e5b9);
+    return (size_t)(hash ^ hash >> 32) & (table->slots - 1);
+}
+
+static bool same_request(const Demand *a, const Demand *b) {
+    return a->closed_source == b->closed_source && a->sorts == b->sorts && a->closed_wanted == b->closed_wanted &&
+        a->relation == b->relation && a->internal == b->internal && a->places == b->places &&
+        a->closed_sort == b->closed_sort;
+}
+
+/* The place of a request with this key, or the free one for it. */
+static size_t *request_slot(TcPremiseTable *table, const Demand *key) {
+    size_t at = request_place(table, key);
+    while (table->slot[at] && !same_request(&table->demand[table->slot[at] - 1], key))
+        at = (at + 1) & (table->slots - 1);
+    return &table->slot[at];
+}
+
+static bool more_slots(TcPremiseTable *table) {
+    if (table->count < table->slots / 2) return true;
+    if (table->slots > SIZE_MAX / 2 / sizeof(*table->slot)) return false;
+    size_t *before = table->slot, slots = table->slots;
+    size_t *slot = calloc(slots ? 2 * slots : 16, sizeof(*slot));
+    if (!slot) return false;
+    table->slot = slot;
+    table->slots = slots ? 2 * slots : 16;
+    for (size_t i = 0; i < table->count; ++i) *request_slot(table, &table->demand[i]) = i + 1;
+    free(before);
+    return true;
+}
+
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
                                    TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
                                    size_t *request, size_t *answers) {
@@ -548,19 +853,16 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
     if (!table->asks_results || relation != TC_STEP_EDGE) wanted = 0;
     TcTerm closed_wanted = wanted ? close_scope(terms, wanted, scope) : 0;
     if (!closed || !closed_sort || (wanted && !closed_wanted)) return TC_STORE_NO_MEMORY;
-    for (size_t i = 0; i < table->count; ++i) {
-        Demand *entry = &table->demand[i];
-        if (entry->closed_source != closed || entry->closed_sort != closed_sort || entry->sorts != sorts ||
-            entry->closed_wanted != closed_wanted ||
-            entry->relation != relation || entry->internal != internal || entry->places != places) continue;
-        *request = i;
-        *answers = entry->answers;
-        return TC_STORE_READY;
-    }
-    if (table->count == table->capacity) {
-        Demand *entries = grow(table->demand, &table->capacity, sizeof(*entries));
-        if (!entries) return TC_STORE_NO_MEMORY;
-        table->demand = entries;
+    Demand asked = {.sort = sort, .source = source, .closed_source = closed, .closed_sort = closed_sort,
+                    .wanted = wanted, .closed_wanted = closed_wanted, .sorts = sorts, .openings = scope.count,
+                    .relation = relation, .internal = internal, .places = places, .begin = true};
+    if (!more_requests(table) || !more_slots(table)) return TC_STORE_NO_MEMORY;
+    size_t *slot = request_slot(table, &asked);
+    if (*slot) {
+        *request = *slot - 1;
+        *answers = table->demand[*request].answers;
+        return tc_note_reading(table, (TcReading){tc_step_question(*request), *answers}) ?
+            TC_STORE_READY : TC_STORE_NO_MEMORY;
     }
     TcSortEntry *opened = NULL;
     if (scope.count) {
@@ -569,15 +871,14 @@ TcStoreStatus tc_request_at(TcTerms *terms, TcPremiseTable *table, TcTerm sort, 
         if (!opened) return TC_STORE_NO_MEMORY;
         memcpy(opened, scope.name, scope.count * sizeof(*opened));
     }
-    *request = table->count++;
+    asked.opened = opened;
+    asked.spelling = tc_spelling_parameters(terms, source, spelling);
     *answers = 0;
-    if (relation >= TC_EDGE_RELATIONS) table->has_paths = true;
-    table->demand[*request] = (Demand){.sort = sort, .source = source, .closed_source = closed, .closed_sort = closed_sort,
-                                     .wanted = wanted, .closed_wanted = closed_wanted,
-                                     .sorts = sorts, .opened = opened, .openings = scope.count,
-                                     .relation = relation, .internal = internal, .places = places,
-                                     .spelling = tc_spelling_parameters(terms, source, spelling)};
-    return TC_STORE_READY;
+    *request = table->count++;
+    table->demand[*request] = asked;
+    *slot = table->count;
+    schedule(table, *request);
+    return tc_note_reading(table, (TcReading){tc_step_question(*request), 0}) ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
@@ -607,7 +908,12 @@ TcDecision tc_suggest_endpoint(TcTerms *terms, TcPremiseTable *table, size_t i,
     if (demand->suggestion || !value) return TC_DECIDED_ADMITTED;
     TcTerm closed = close_scope(terms, value, scope);
     if (!closed) return TC_DECIDED_NO_MEMORY;
-    return open_scope(terms, closed, (TcOpenScope){demand->opened, demand->openings}, &demand->suggestion);
+    TcDecision status = open_scope(terms, closed, (TcOpenScope){demand->opened, demand->openings}, &demand->suggestion);
+    if (status == TC_DECIDED_ADMITTED && demand->visited && !demand->settled) {
+        demand->begin = true;
+        schedule(table, i);
+    }
+    return status;
 }
 
 TcTerm tc_suggested_endpoint(const TcPremiseTable *table) { return table->suggestion; }
@@ -654,7 +960,7 @@ TcDecision tc_inhabitant(TcTerms *terms, const ProgramView *program, TcPremiseTa
     }
     if (start < table->input_prefix && table->input_prefix <= UINT32_MAX)
         tc_memo_put(&table->attempted, key, (TcTerm)table->input_prefix);
-    table->generating = table->unresolved = true;
+    table->generating = true;
     return TC_DECIDED_DECLINED;
 }
 
@@ -667,7 +973,7 @@ void tc_premise_unresolved(TcPremiseTable *table) {
 bool tc_premise_expand(TcPremiseTable *table, size_t needed) {
     if (!table) return false;
     if (needed <= table->input_prefix) return true;
-    table->generating = table->unresolved = true;
+    table->generating = true;
     return false;
 }
 
@@ -677,7 +983,6 @@ bool tc_premise_expand(TcPremiseTable *table, size_t needed) {
 TcStoreStatus tc_premise_values(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
                                 TcOpenScope scope, TcTerm goal, TcTerm later,
                                 TcTerm **values, size_t *count, uint64_t *remaining) {
-    table->unresolved = true;
     table->generating = true;
     *count = table->input_prefix;
     TcDecision status = tc_term_prefix(terms, program, &table->supply, scope, goal, later,
@@ -686,10 +991,14 @@ TcStoreStatus tc_premise_values(TcTerms *terms, const ProgramView *program, TcPr
     return status == TC_DECIDED_NO_MEMORY ? TC_STORE_NO_MEMORY : TC_STORE_INTERRUPTED;
 }
 
-static bool answered(const Demand *demand, TcTerm value, TcTerm sort) {
-    for (size_t i = 0; i < demand->answers; ++i)
-        if (demand->answer[i].output == value && demand->answer[i].sort == sort) return true;
-    return false;
+/* Answers of one value can differ in their sorts. COUNT gives how many are
+ * known when none has this one. */
+static bool answered(const Demand *demand, TcTerm value, TcTerm sort, uint32_t *count) {
+    for (*count = 0;; ++*count) {
+        TcTerm at = tc_memo_get(&demand->seen, (uint64_t)value << 32 | *count);
+        if (!at) return false;
+        if (demand->answer[at - 1].sort == sort) return true;
+    }
 }
 
 static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
@@ -720,10 +1029,16 @@ static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
             if (!proof) return false;
         }
     }
-    if (program->proof_alternatives && proof)
-        for (size_t i = 0; i < demand->answers; ++i)
-            if (demand->answer[i].proof == proof) return true;
-    if (move.premise_height == UINT32_MAX) return false;
+    uint32_t known = 0;
+    uint64_t key = (uint64_t)proof << 32;
+    if (program->proof_alternatives && proof) {
+        if (tc_memo_get(&demand->seen, key)) return true;
+    } else {
+        answered(demand, move.value, move.sort, &known);
+        key = (uint64_t)move.value << 32 | known;
+    }
+    if (move.premise_height == UINT32_MAX || demand->answers >= UINT32_MAX - 1 ||
+        !tc_memo_put(&demand->seen, key, (TcTerm)demand->answers + 1)) return false;
     demand->answer[demand->answers++] =
         (TcPremiseAnswer){statement, proof, move.value, move.sort, move.premise_height + 1, move.spelling};
     return true;
@@ -775,6 +1090,7 @@ TcPremiseTable *tc_premise_table_new(const TcTerms *terms, const ProgramView *pr
     TcPremiseTable *table = calloc(1, sizeof(*table));
     if (!table) return NULL;
     table->paired_equations = program->equations;
+    table->visiting = table->since = SIZE_MAX;
     /* Between equal terms the step can start and end elsewhere. */
     for (size_t i = 0; !program->equations && !table->asks_results && i < program->rules; ++i)
         table->asks_results = asks_result(terms, program, program->rule[i]);
@@ -788,11 +1104,24 @@ TcPremiseTable *tc_premise_table_new(const TcTerms *terms, const ProgramView *pr
     return table;
 }
 
+bool tc_cancel_only(TcPremiseTable *table, const TcTerms *terms, const ProgramView *program) {
+    if (!(table->cancelling = calloc(program->rules + 1, sizeof(*table->cancelling)))) return false;
+    for (size_t i = 0; i < program->rules; ++i)
+        table->cancelling[i] = tc_kind(terms, program->term[program->rule[i].terms]) == TC_EXPRESSION;
+    return true;
+}
+
+bool tc_cancels_only(const TcPremiseTable *table) { return table->cancelling; }
+
 void tc_premise_table_free(TcPremiseTable *table) {
     if (!table) return;
     for (size_t i = 0; i < table->count; ++i) {
         free(table->demand[i].opened);
         free(table->demand[i].answer);
+        free(table->demand[i].seen.slots);
+        free(table->demand[i].readers.item);
+        free(table->demand[i].states.item);
+        tc_firings_free(table->demand[i].firings);
         Preimages *sources = table->demand[i].preimages;
         if (sources) {
             free(sources->seen.slots);
@@ -801,9 +1130,16 @@ void tc_premise_table_free(TcPremiseTable *table) {
         }
         tc_reachability_free(table->demand[i].reach);
     }
+    for (size_t i = 0; i < table->judgments; ++i) free(table->judgment[i].item);
+    free(table->judgment);
+    free(table->states.item);
+    free(table->read.item);
+    free(table->slot);
+    for (int order = 0; order < ORDERS; ++order) free(table->queue[order].item);
     free(table->attempted.slots);
     tc_term_supply_free(table->supply);
     free(table->incoming);
+    free(table->cancelling);
     free(table->demand);
     free(table);
 }
@@ -821,23 +1157,15 @@ bool tc_equation_exhausted(const TcPremiseTable *table, size_t request, size_t c
         !d->pending && !d->generating && d->answers == consumed;
 }
 
-/* Revisit a request after growth of a relevant proof frontier. */
-static bool ready(const TcPremiseTable *table, size_t i) {
-    const Demand *demand = &table->demand[i];
-    return !demand->settled && (!demand->visited || demand->generating ||
-                                demand->answer_revision != table->answer_revision);
-}
-
 static TcDecision visit_reachability(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
                                       size_t i, bool witness, uint64_t *remaining) {
     Demand request = table->demand[i];
     TcOpenScope scope = {request.opened, request.openings};
-    uint64_t revision = table->answer_revision;
     if (!request.reach) {
         TcDecision status = tc_formed_in(terms, program, request.source, request.sort, scope, remaining);
         if (status == TC_DECIDED_DECLINED || (status == TC_DECIDED_INTERRUPTED && *remaining)) {
             table->demand[i].settled = true;
-            table->demand[i].pending = status == TC_DECIDED_INTERRUPTED;
+            set_pending(table, &table->demand[i], status == TC_DECIDED_INTERRUPTED);
             return TC_DECIDED_ADMITTED;
         }
         if (status != TC_DECIDED_ADMITTED) return status;
@@ -846,19 +1174,15 @@ static TcDecision visit_reachability(TcTerms *terms, const ProgramView *program,
         table->demand[i].reach = request.reach;
     }
     bool advanced = false, pending = false;
-    TcDecision status = tc_reachability_advance(terms, program, table, request.reach, scope, request.internal, witness,
-                                                &advanced, &pending, remaining);
+    TcDecision status = tc_reachability_advance(terms, program, table, i, request.reach, scope, request.internal,
+                                                witness, &advanced, &pending, remaining);
     Demand *entry = &table->demand[i];
-    entry->pending |= pending;
+    if (pending) set_pending(table, entry, true);
     entry->answers = tc_reachability_count(request.reach);
-    if (advanced || entry->answers != request.answers) {
-        if (table->answer_revision == UINT64_MAX) return TC_DECIDED_NO_MEMORY;
-        ++table->answer_revision;
-    }
-    if (status == TC_DECIDED_ADMITTED) {
-        entry->visited = true;
-        entry->answer_revision = revision;
-    }
+    if (entry->answers != request.answers && !wake(table, &entry->readers)) return TC_DECIDED_NO_MEMORY;
+    /* The states found now ask their own questions in the next round. */
+    if (advanced) schedule(table, i);
+    if (status == TC_DECIDED_ADMITTED) table->demand[i].visited = true;
     return status;
 }
 
@@ -913,7 +1237,7 @@ bool tc_premise_offer(TcPremiseTable *table, TcTerm value, bool preferred) {
 static TcDecision seek_preimage(TcTerms *terms, const ProgramView *program,
                                 const TcInterpretation *how, TcPremiseTable *table,
                                 Demand request, TcContextMoves **moves, uint64_t *remaining) {
-    table->generating = table->unresolved = true;
+    table->generating = true;
     if (!request.input_prefix) return TC_DECIDED_ADMITTED;
     /* A new source gets a turn with the known endpoint first. Interleave
      * every source with every prefix of its own call and filling search. */
@@ -962,27 +1286,36 @@ static TcDecision seek_preimage(TcTerms *terms, const ProgramView *program,
     return status;
 }
 
+static void begin_turn(TcPremiseTable *table, const Demand *request) {
+    table->unresolved = false;
+    table->generating = false;
+    table->input_prefix = request->input_prefix;
+    table->suggestion = request->input_prefix ? 0 : request->suggestion;
+    table->wanted = request->wanted;
+}
+
+/* The first visit tries the rules. A rule with premises then waits at them,
+ * and a later visit goes on from the premises that got an answer. The rules
+ * begin again after an interruption, or if there is more to generate beside
+ * their premises. */
 static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                         TcPremiseTable *table, size_t i, bool witness, TcContextMoves **first,
                         uint64_t *remaining) {
     Demand request = table->demand[i];
     bool equation = request.relation == TC_EQUATION_EDGE;
-    bool wakes_goals = !equation || table->has_paths;
-    uint64_t revision = table->answer_revision;
-    table->unresolved = false;
-    table->generating = false;
-    table->input_prefix = request.input_prefix;
-    table->suggestion = request.input_prefix ? 0 : request.suggestion;
-    table->wanted = request.wanted;
+    begin_turn(table, &request);
     TcTerm input = request.source, type = request.sort;
     TcOpenScope scope = {request.opened, request.openings};
-    TcDecision status = tc_formed_in(terms, program, input, type, scope, remaining);
-    if (status == TC_DECIDED_DECLINED || (status == TC_DECIDED_INTERRUPTED && *remaining)) {
-        table->demand[i].settled = true;
-        table->demand[i].pending = status == TC_DECIDED_INTERRUPTED;
-        return TC_DECIDED_ADMITTED;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    if (request.begin) {
+        status = tc_formed_in(terms, program, input, type, scope, remaining);
+        if (status == TC_DECIDED_DECLINED || (status == TC_DECIDED_INTERRUPTED && *remaining)) {
+            table->demand[i].settled = true;
+            set_pending(table, &table->demand[i], status == TC_DECIDED_INTERRUPTED);
+            return TC_DECIDED_ADMITTED;
+        }
+        if (status != TC_DECIDED_ADMITTED) return status;
     }
-    if (status != TC_DECIDED_ADMITTED) return status;
     TcInterpretation local = *how;
     local.internal = request.internal;
     ProgramView selected = *program;
@@ -993,25 +1326,39 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
     table->collecting = equation;
     if (equation && table->incoming)
         memset(table->incoming, 0, program->rules * sizeof(*table->incoming));
-    TcContextMoves *moves = tc_labeled_moves_in(terms, &selected, &local, input, type, equation,
-                                                request.places, witness, table, scope, NULL, remaining);
+    TcContextMoves *moves = NULL;
+    if (!request.begin) {
+        moves = tc_resume_firings(terms, &selected, &local, request.firings, table, witness, &request.begin, remaining);
+        if (request.begin) {
+            tc_contextual_free(moves);
+            begin_turn(table, &request);
+        }
+    }
+    if (request.begin) {
+        tc_firings_clear(request.firings);
+        ++table->demand[i].turn;
+        moves = tc_labeled_moves_in(terms, &selected, &local, input, type, equation,
+                                    request.places, witness, table, scope, equation ? table->cancelling : NULL, remaining);
+    }
     table->collecting = false;
-    if (!moves) return TC_DECIDED_NO_MEMORY;
-    if (equation && table->seeking && *remaining) {
+    if (!moves) { table->demand[i].begin = true; return TC_DECIDED_NO_MEMORY; }
+    if (request.begin && equation && table->seeking && !table->cancelling && *remaining) {
         TcDecision attempt = seek_preimage(terms, &selected, &local, table, request, &moves, remaining);
         if (attempt == TC_DECIDED_INTERRUPTED && !*remaining) status = attempt;
         if (attempt != TC_DECIDED_ADMITTED && attempt != TC_DECIDED_DECLINED &&
             attempt != TC_DECIDED_INTERRUPTED) {
             tc_contextual_free(moves);
+            table->demand[i].begin = true;
             return attempt;
         }
     }
     for (size_t j = 0; j < moves->count; ++j) {
         TcContextMove move = moves->move[j];
         Demand *entry = &table->demand[i];
+        uint32_t known;
         if (!move.sort) move.sort = type;
         if ((!program->proof_alternatives || !witness) &&
-            answered(entry, move.value, move.sort)) continue;
+            answered(entry, move.value, move.sort, &known)) continue;
         const TcContextSelector *place = tc_move_place(moves, move);
         TcDecision target = move.formed ? TC_DECIDED_ADMITTED :
             tc_formed_in(terms, program, move.value, move.sort, scope, remaining);
@@ -1028,57 +1375,79 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         size_t prior = entry->answers;
         if (!remember(terms, program, entry, move, place, witness)) { status = TC_DECIDED_NO_MEMORY; break; }
         if (entry->answers == prior) continue;
-        if ((wakes_goals && table->answer_revision == UINT64_MAX) ||
-            (!i && first && !tc_record_move(first, move, place))) {
+        if (!i && first && !tc_record_move(first, move, place)) {
             status = TC_DECIDED_NO_MEMORY;
             break;
         }
-        if (wakes_goals) ++table->answer_revision;
     }
+    if (table->demand[i].answers != request.answers && !wake(table, &table->demand[i].readers))
+        status = TC_DECIDED_NO_MEMORY;
     if (status == TC_DECIDED_ADMITTED) {
         TcDecision reading = tc_contextual_status(moves);
         if (reading == TC_DECIDED_INTERRUPTED && *remaining) table->unresolved = true;
         else if (reading != TC_DECIDED_DECLINED) status = reading;
     }
     tc_contextual_free(moves);
+    Demand *entry = &table->demand[i];
+    entry->begin = status != TC_DECIDED_ADMITTED || table->generating;
     if (status == TC_DECIDED_ADMITTED) {
-        table->demand[i].visited = true;
-        table->demand[i].settled = !table->generating && !table->with_premises[request.relation];
-        table->demand[i].pending = table->unresolved;
-        table->demand[i].generating = table->generating &&
-            (!program->proof_rank || request.input_prefix < program->proof_rank);
-        if (table->demand[i].generating) {
+        bool generating = table->generating || tc_firings_generate(entry->firings);
+        entry->visited = true;
+        entry->settled = !generating && !table->with_premises[request.relation];
+        entry->generating = generating && (!program->proof_rank || request.input_prefix < program->proof_rank);
+        /* what an earlier visit left undecided is not looked at again, but for more proposals each one asks */
+        set_pending(table, entry, table->unresolved || generating != entry->generating || (entry->pending && !request.begin));
+        if (entry->generating) {
             if (request.input_prefix == SIZE_MAX) return TC_DECIDED_INTERRUPTED;
-            table->demand[i].input_prefix = request.input_prefix + 1;
+            entry->input_prefix = request.input_prefix + 1;
         }
-        table->demand[i].answer_revision = revision;
     }
     return status;
 }
 
-/* Take one ready demand from a finite round. New calls join the next
- * round, so growing a stream cannot move the end away from the reader.
- * A local work cut retries the same demand with the larger allowance. */
+/* Visit the first request of a finite round. New calls join the next round,
+ * so growing a stream cannot move the end away from the reader. The rounds
+ * can grow long before a reply comes. What it sets going then has every
+ * second visit, the nearest to the reply first, so it waits neither for the
+ * round to end nor keeps the round waiting. A local work cut retries the
+ * same request with the larger allowance. */
 TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                  TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining) {
     TcPremiseRound round = {.status = TC_DECIDED_ADMITTED};
-    if (table->next == table->boundary) {
-        table->next = 0;
-        table->boundary = table->count;
-    }
-    while (table->next < table->boundary) {
-        size_t i = table->next;
-        if (!ready(table, i)) { ++table->next; continue; }
+    int order = table->queue[REPLIES].count && !table->replied ? REPLIES : SEARCH;
+    size_t i = table->queue[order].count ? table->queue[order].item[0] : SIZE_MAX;
+    /* A visit takes a turn, and its scope is opened and closed again. */
+    uint64_t turn = i == SIZE_MAX ? 0 : 1 + (uint64_t)table->demand[i].openings;
+    if (turn > *remaining) {
+        *remaining = 0;
+        round.status = TC_DECIDED_INTERRUPTED;
+        round.cut = true;
+    } else if (turn) {
+        *remaining -= turn;
+        const Due *due = table->demand[i].due;
+        if (order == SEARCH) {
+            if (due[SEARCH].round != table->round) table->boundary = table->count;
+            table->round = due[SEARCH].round;
+            table->next = i;
+        }
+        table->since = due[REPLIES].place ? due[REPLIES].round + 1 : SIZE_MAX;
+        table->visiting = i;
+        table->again = table->replies = false;
         round.status = table->demand[i].relation < TC_EDGE_RELATIONS
             ? visit(terms, program, how, table, i, witness, first, remaining)
             : visit_reachability(terms, program, table, i, witness, remaining);
-        if (round.status != TC_DECIDED_INTERRUPTED || *remaining) ++table->next;
-        break;
+        table->visiting = SIZE_MAX;
+        round.cut = round.status == TC_DECIDED_INTERRUPTED && !*remaining;
+        if (!round.cut) {
+            for (int from = 0; from < ORDERS; ++from) leave_queue(table, from, i);
+            if (order == SEARCH) table->next = i + 1;
+            table->replied = order == REPLIES;
+            if (table->replies) join_queue(table, REPLIES, i, 0);
+            if (table->again || table->replies || table->demand[i].generating) schedule(table, i);
+        }
     }
-    for (size_t i = 0; i < table->count; ++i) {
-        round.ready |= ready(table, i);
-        round.pending |= table->demand[i].pending;
-    }
+    round.ready = table->queue[SEARCH].count != 0;
+    round.pending = table->pendings != 0;
     return round;
 }
 

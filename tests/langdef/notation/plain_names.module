@@ -30,7 +30,10 @@ Module PlainNames {
       Held . n:Name, stop:Proc | sent(n, stop) |- sent(n, "Hold"(stop));
     }
   }
+  -- The format does not know that the constant Stop is written stop. In the first rule stop is any process. In the second one
+  -- nothing says which process it is, so the constant must be meant.
   Theory Undeclared() { Calculus() Rewrites { Free . |- "Hold"(stop) ~> stop; } }
+  Theory Unbound() { Calculus() Rewrites { Made . n:Name |- "Send"(n) ~> "Hold"(stop); } }
 
   -- No name of the format has a ! or a ? in it: such a name stands between
   -- guillemets or quotes. A name can have a '.

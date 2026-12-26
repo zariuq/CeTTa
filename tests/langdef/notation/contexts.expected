@@ -1,0 +1,5 @@
+(in-the-notation ((coll bag (LCons (fvar "S") LNil) (some "rest")) (coll bag (LCons (fvar "T") LNil) (some "rest"))))
+(the format says the same)
+(with-constructor ((apply "Par" (LCons (coll bag (LCons (fvar "S") LNil) (some "rest")) LNil)) (apply "Par" (LCons (coll bag (LCons (fvar "T") LNil) (some "rest")) LNil))))
+(another-side ((coll bag (LCons (fvar "S") LNil) (some "rest")) (coll bag (LCons (apply "A" LNil) (LCons (fvar "T") LNil)) (some "rest"))))
+(two-kinds ((apply "Par" (LCons (coll bag (LCons (fvar "S") LNil) (some "rest")) LNil)) (apply "Par" (LCons (coll bag (LCons (fvar "T") LNil) (some "rest")) LNil))))

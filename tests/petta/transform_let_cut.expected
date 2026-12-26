@@ -79,3 +79,13 @@ ready
 (first-answer-now ())
 ready
 (second-answer ((done 2)))
+ready
+(listed-passes-now ())
+ready
+(counts-in-a-catch ((done 1) (done 2)))
+ready
+(one-more-listed ((done 1)))
+ready
+(first-taken-away ())
+ready
+(without-a-catch ((done 2)))

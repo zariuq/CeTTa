@@ -2,8 +2,8 @@ Language definitions
 ====================
 
 langdef/definitions holds PeTTa and HE as definitions: one file for each
-language, which states its evaluation by rules. CeTTa can compile such a
-file and run programs on it. The definition is a reference beside the
+language, which says what each step of its evaluation is. CeTTa can compile
+such a file and run programs on it. The definition is a reference beside the
 engines. It is slower than they are, and it replaces none of them.
 
   PeTTa.module       the machine that evaluates PeTTa, one answer at a time
@@ -21,6 +21,41 @@ Build a definition and run a program on it:
 A definition says where it ends. A query that needs something it does not
 state, such as import!, is reported as open, with the reason. It is never
 answered by guessing.
+
+PeTTa in a notation of its own
+------------------------------
+
+langdef/definitions/ho/PeTTa.module says what PeTTa does in fewer than three
+hundred clauses, written in the notation that its own terms declare. Nothing runs
+it but the calculus of docs/tcalc.md. This is the clause for let:
+
+  W ⊢ v <- let :: a :: e :: b :: (). ?k[v]  ↦  u <- a. v <- e. u = v. v <- b. ?k[v]
+
+In the world W, to go on with each value v of (let a e b) is to take each value
+u of the pattern a and each value v of e, to make them equal, and to go on with
+each value of b. A program is a space of atoms, a call is a match with the atoms
+(= A B) in it, and a variable is a name whose binding is its substitution. State
+cells, output and the answers of a program are atoms in spaces of their own. What
+can be written in PeTTa stands in PeTTa.prelude.metta beside it: lists, truth
+values, output, cells, new spaces.
+
+  python3 tests/tcalc/check_petta_definition.py ./cetta WORK
+
+runs the programs of tests/definitions/petta, beyond and open/petta by the
+definition and by the engine, compares the answers, the output and the end of each
+query, and replays the derivations. --generated N takes N generated programs as
+well. --every-clause takes away one clause at a time, which some program must
+notice.
+
+A program that needs what the definition does not state has no derivation: numbers
+with a fraction, import!, the order of two different words, a declared type with a
+variable, and the functions that the prelude lists as (unstated! NAME ...). Without
+that list a function that is missing here would be taken for data.
+
+In one respect the definition is not PeTTa yet. PeTTa joins the pattern of a let
+with what its value is known to be before it evaluates the value; the definition
+evaluates first. So (let (p 1) (pair (get-state no-such-cell) 1) yes) is an error by
+the definition, and has no result in PeTTa, where p never meets pair.
 
 Comparison with the engine
 --------------------------

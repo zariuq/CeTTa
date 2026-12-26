@@ -1,0 +1,20 @@
+-- A rewrite that lets a member of a collection go on. Written in the notation it is the same as in the format, where both
+-- sides are collections. The compiler takes this form for a context.
+Module Contexts {
+  Theory Bags() {
+    Types { Proc; }
+    Terms { A . |- "a" : Proc;  B . |- "b" : Proc;  Par . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc; }
+    Rewrites { Go . |- "A"() ~> "B"(); }
+  }
+  Theory InTheNotation() { Bags() Rewrites { In : if S ~> T then {S | ...rest} ~> {T | ...rest}; } }
+  Theory InTheFormat() { Bags() Rewrites { In : if S ~> T then {S, ...rest} ~> {T, ...rest}; } }
+  -- These two are no contexts: one names the constructor as the format does, the other one has another right side.
+  Theory WithConstructor() { Bags() Rewrites { In : if S ~> T then "Par"({S, ...rest}) ~> "Par"({T, ...rest}); } }
+  Theory AnotherSide() { Bags() Rewrites { In : if S ~> T then {S | ...rest} ~> {a | T | ...rest}; } }
+  -- The brackets stand for one of two constructors here. The notation tells which, and a collection would not.
+  Theory TwoKinds() {
+    Bags()
+    Terms { Any . ps:HashBag(Proc) |- "any" "{" ps sep("|") "}" : Proc; }
+    Rewrites { In : if S ~> T then {S | ...rest} ~> {T | ...rest}; }
+  }
+}

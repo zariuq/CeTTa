@@ -6,6 +6,7 @@
 #include "tcalc_solver.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -180,12 +181,20 @@ bool tc_scoped_shorter_form(TcTerms *terms, TcTerm value) {
     /* A part without x stays itself when a number stands for x. */
     TcBinder *binder = tc_binder_new(terms);
     TcTerm number = tc_integer(terms, 0);
-    bool without = binder && number;
+    if (!binder || !number) {
+        terms->failed = true;
+        tc_binder_free(binder);
+        return true;
+    }
+    bool without = true;
     for (uint32_t i = 1; without && i + 1 < count; ++i) {
         TcTerm part = tc_item(terms, value, i);
         if (!tc_ground(terms, part)) continue;
         TcTerm other = tc_binder_substitute(binder, part, number);
-        without = other && tc_binder_shift(binder, other, 1) == part;
+        if (!other) { terms->failed = true; without = true; break; }
+        TcTerm shifted = tc_binder_shift(binder, other, 1);
+        if (!shifted) { terms->failed = true; without = true; break; }
+        without = shifted == part;
     }
     tc_binder_free(binder);
     return without;
@@ -315,6 +324,17 @@ static bool matching_pattern(PatternCheck *check, TcTerm pattern) {
     return matches;
 }
 
+static bool allow_native_pattern(void) {
+    static _Atomic int allow = -1;
+    int v = atomic_load_explicit(&allow, memory_order_relaxed);
+    if (v < 0) {
+        const char *backend = getenv("TCALC_REF_BACKEND");
+        v = (!backend || !*backend || !strcmp(backend, "c")) ? 1 : 0;
+        atomic_store_explicit(&allow, v, memory_order_relaxed);
+    }
+    return v != 0;
+}
+
 TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                   TcTerm left, TcTerm right, uint32_t unknowns,
                                   TcTerm *values, uint32_t *total, uint64_t *fuel) {
@@ -323,8 +343,7 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     bool solve = request == TC_SCOPED_SOLVE, normalize = request == TC_SCOPED_NORMALIZE || request == TC_SCOPED_MAKE;
     if (solve && unknowns && right && left && tc_has_binding(terms, left)) {
         /* Respect explicit comparison and strict kernel requests. */
-        const char *backend = getenv("TCALC_REF_BACKEND");
-        if ((!backend || !*backend || !strcmp(backend, "c")) &&
+        if (allow_native_pattern() &&
             tc_binder_solve_pattern(terms, left, right, unknowns, values, fuel)) {
             *total = unknowns;
             return TC_SCOPED_ADMITTED;

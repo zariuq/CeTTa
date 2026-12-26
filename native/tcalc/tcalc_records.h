@@ -84,6 +84,26 @@ typedef struct TcTermReader {
     void (*collected)(struct TcTermReader *);
 } TcTermReader;
 
+/* Active construction-time normalizer entry owned directly by TcTerms. */
+enum { TC_NORM_NONE = 0, TC_NORM_CANCEL = 1, TC_NORM_CARRIER = 2 };
+enum { TC_NORM_INLINE = 8 };
+typedef struct {
+    TcTerm head;        /* cancel.outer or carrier.head */
+    TcTerm aux;         /* cancel.inner or carrier.unit (0 when none) */
+    uint8_t norm_kind;  /* TC_NORM_CANCEL or TC_NORM_CARRIER */
+    uint8_t coll_kind;  /* TC_BAG, TC_SET or TC_VECTOR */
+    bool flatten;
+    bool open;
+} TcNormEntry;
+
+typedef struct {
+    uint32_t count;
+    uint32_t open_idx;
+    TcNormEntry inline_entries[TC_NORM_INLINE];
+    TcNormEntry *extra;
+    size_t extra_len;
+} TcNormSnapshot;
+
 struct TcTerms {
     TcNode *node;
     size_t nodes, node_cap, live;
@@ -109,6 +129,12 @@ struct TcTerms {
     /* A compiled rule image marks its binder forms by integers. In every
      * other table an integer at the head of an expression is a field. */
     bool integer_marks;
+    /* Active construction-time normalization laws (0 when inactive). */
+    uint32_t norm_count;
+    uint32_t norm_open_idx;
+    TcNormEntry norm_inline[TC_NORM_INLINE];
+    TcNormEntry *norm_extra;
+    size_t norm_extra_cap;
     TcTerm tracked_head;
     TcTerm tracked_keys[TC_TRACKED_SLOTS];
     unsigned tracked_count;
@@ -128,6 +154,10 @@ struct TcTerms {
     /* The natural numbers, once a program has named their constructors (tcalc_digits.c). */
     void *digits;
 };
+
+static inline TcNormEntry tc_norm_entry_at(const TcTerms *t, uint32_t i) {
+    return i < TC_NORM_INLINE ? t->norm_inline[i] : t->norm_extra[i - TC_NORM_INLINE];
+}
 
 /* The term that stands for the half of a number. It is made if the table does not have it, and then no address in the
  * table changes: who only reads the terms can not tell. Zero without memory. */
@@ -223,12 +253,8 @@ typedef struct {
 /* What is known of one term: that it is its own normal form under the value
  * laws, and that nothing in it could be a collection or a binder. */
 typedef struct {
-    uint32_t assembling;  /* the work of assembling the term alone, zero while not measured */
-    uint32_t walk;        /* the last walk that paid for its parts */
-    TcTerm next;          /* the parts which that walk has still to open */
     uint8_t normal;       /* the laws under which it is its own normal form */
     uint8_t syntax;       /* zero while it was not looked at */
-    bool carrier;         /* a collection: its members are visited and then placed */
 } TcTermFact;
 
 enum { TC_FACTS_PAGE = 256 };
@@ -243,8 +269,20 @@ typedef struct {
     TcFactsPage *page; size_t pages, page_cap;
     uint64_t collection;  /* a collection of the table gives the numbers to other terms */
     size_t laws;          /* a value law added later can change an answer */
-    uint32_t walk;
 } TcTermFacts;
+
+/* The contextual rules by their left sides (tcalc_context.c), so that a part
+ * of a term is compared only with those that can fit it. It is made again when
+ * declarations are added. LAW is the constructor that the cancellation of the
+ * program takes away, for the views without this law as well. */
+typedef struct {
+    void *left; void (*free_left)(void *);
+    bool *open; size_t rules;        /* whether the left side can meet a unit */
+    size_t collections;
+    TcTerm law, cancelled;           /* and the one at the time it was made */
+    bool any[2], premised[2];
+    const void *program;             /* the view of the question that asks last */
+} TcRuleIndex;
 
 /* A borrowed view of the declarations, separate from the term table they
  * are interpreted in. */
@@ -262,6 +300,8 @@ typedef struct {
     const uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
     const TcCollectionLaw *collection; size_t collections;
     const TcConstructor *constructor; size_t constructors;
+    const TcNormCancel *norm_cancel; size_t norm_cancels;
+    const TcNormCarrier *norm_carrier; size_t norm_carriers;
     TcCancellation cancellation;
     TcTerm object_signature; /* zero for a partial signature */
     uint32_t declarations;   /* the number of these ports, laws, constructors and literals, or zero */
@@ -284,6 +324,7 @@ typedef struct {
     const struct TcQuestionAtoms *atoms; /* the free atoms of one question, found once */
     size_t items_before;       /* in a replay: the items of the terms made before it */
     const TcTermFacts *facts;  /* what the program has found out about single terms */
+    const TcRuleIndex *index;
 } ProgramView;
 
 static inline size_t tc_head_place(TcTerm head, size_t slots) {

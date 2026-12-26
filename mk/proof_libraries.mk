@@ -49,7 +49,8 @@ $(TCALC_TEST_DIR)/hol_light_inferences.txt: $(PROOF_LIBRARIES)/hol_light_record.
 $(TCALC_TEST_DIR)/hol_light_record.txt: $(PROOF_LIBRARIES)/hol_light_proofs.py $(TCALC_TEST_DIR)/hol_light_inferences.txt
 	python3 -B $^ $@.part
 	@mv $@.part $@
-endif
 test-tcalc-hol-library: $(HOL_LIGHT_RECORD)
+endif
+test-tcalc-hol-library:
 	@test -n "$(HOL_LIGHT_RECORD)" || { echo "set HOL_LIGHT_ROOT to a built HOL Light, or HOL_LIGHT_RECORD to a record of one" >&2; exit 2; }
 	$(CHECK_HOL_LIBRARY) "$(HOL_LIGHT_RECORD)"

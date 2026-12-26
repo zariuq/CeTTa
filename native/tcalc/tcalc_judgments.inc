@@ -3514,7 +3514,7 @@ typedef struct {
     TcProofCursor *cursor;
     JudgmentRelations links;
     TcSpelling parameters;
-    uint64_t allowance;
+    uint64_t allowance, spent; /* for one turn, and in the present one */
 } JudgmentCursorState;
 
 static bool judgment_exact_goal(TcTerms *terms, TcTerm arguments, TcGoal *goal) {
@@ -3606,7 +3606,10 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
                                               const tc_producer_request *request, size_t *work) {
     TcTerms *terms = source->proof.terms;
     tr_ctx *context = tr_state_ctx(request->snapshot);
-    uint64_t limit = *work < cursor->allowance ? *work : cursor->allowance;
+    bool goes_on = tc_producer_goes_on(request->table);
+    if (!goes_on) cursor->spent = 0;
+    uint64_t limit = cursor->allowance - cursor->spent;
+    if (limit > *work) limit = *work;
     uint64_t left = limit;
     TcProofAnswer answer = {0};
     const TcJudgments *js = source->declarations;
@@ -3618,7 +3621,7 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
             TcTerm arguments = judgment_requested(source, context, request->input);
             if (!arguments) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
             answer.status = judgment_source_goal(source, arguments, &goal, &left);
-            if (answer.status != TC_DECIDED_ADMITTED) goto settle;
+            if (answer.status != TC_DECIDED_ADMITTED) { answer.cut = !left; goto settle; }
         }
         /* An ordinary inline premise asks whether a proof exists.
          * An explicit family also observes its internal choices. */
@@ -3640,7 +3643,7 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
                 cursor->links.source = source;
                 cursor->links.calls = (TcJudgmentPremises){.state = &cursor->links,
                     .context = context,
-                    .request = relation_request, .ask = relation_replies};
+                    .request = relation_request, .ask = relation_replies, .news = relation_news};
                 program.judgments = &cursor->links.calls;
             }
             answer.status = tc_proof_cursor_open(terms, &program, source->proof.how, goal,
@@ -3652,9 +3655,20 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
         }
         free(opened.entry);
         answer.more = answer.status == TC_DECIDED_ADMITTED;
-    } else answer = tc_proof_cursor_next(cursor->cursor, &left);
+        answer.cut = answer.status == TC_DECIDED_INTERRUPTED && !left;
+    } else {
+        /* Only a question that asks others can feed on its own results. */
+        TcProofSearching searching = !request->table ? TC_PROOF_WHEN_NEEDED : goes_on ? TC_PROOF_AT_HAND : TC_PROOF_GO_ON;
+        answer = tc_proof_cursor_next(cursor->cursor, searching, &left);
+    }
 settle:
     *work -= (size_t)(limit - left);
+    cursor->spent += limit - left;
+    /* A local work cut yields the request. Increase its next turn so that a
+     * single expensive matching round can eventually finish. A list of paths
+     * goes on where it stopped. Without a longer turn it does not keep the
+     * other questions waiting, however long it is. */
+    if (answer.cut) cursor->allowance = cursor->allowance > UINT64_MAX / 2 ? UINT64_MAX : 2 * cursor->allowance;
     if (answer.status == TC_DECIDED_NO_MEMORY) terms->failed = true;
     if (answer.value) {
         tr_term value = source->exact ? TR_NONE : tr_term_of(context, answer.value);
@@ -3682,13 +3696,11 @@ settle:
         }
         tr_term proof = tr_code(context, claim);
         if (!tuple || !proof) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
+        if (cursor->spent < cursor->allowance && *work) tc_producer_more(request->table);
         return (tc_producer_answer){TC_PRODUCER_ANSWER, tuple, proof};
     }
     if (answer.status == TC_DECIDED_INTERRUPTED && !left) {
         if (!*work) return (tc_producer_answer){.status = TC_PRODUCER_EXHAUSTED};
-        /* A local work cut yields the request. Increase its next turn so
-         * that a single expensive matching round can eventually finish. */
-        cursor->allowance = cursor->allowance > UINT64_MAX / 2 ? UINT64_MAX : 2 * cursor->allowance;
         return (tc_producer_answer){.status = TC_PRODUCER_PENDING};
     }
     if (answer.more) return (tc_producer_answer){.status = TC_PRODUCER_PENDING};

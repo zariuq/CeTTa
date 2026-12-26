@@ -1,0 +1,13 @@
+; A context is written in the notation of its language, and it is one.
+!(import! &self (library lang))
+(= (steps-inside $theory)
+   (case (gslt:read-theory-in "tests/langdef/notation/contexts.module" $theory ())
+     (((gslt:theory-document $name (gvalue $items $exports $instances $binary $notation) $blocks) (rule-in $items))
+      ($refused $refused))))
+(= (rule-in (LCons (item $origin $label $body) $items))
+   (case $body (((drewrite (rewrite "In" $context $conditions $left $right $parameters)) ($left $right)) ($other (rule-in $items)))))
+!(println! (in-the-notation (steps-inside "InTheNotation")))
+!(println! (if (== (steps-inside "InTheNotation") (steps-inside "InTheFormat")) (the format says the same) (the format says something else)))
+!(println! (with-constructor (steps-inside "WithConstructor")))
+!(println! (another-side (steps-inside "AnotherSide")))
+!(println! (two-kinds (steps-inside "TwoKinds")))

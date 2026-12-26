@@ -20,6 +20,10 @@
 !(start () ())
 !(tick-then-read (collapse (transform &rules (, (let $a (tick)) (let $b (get-state &clock))) (done $a $b))))
 
+; Another path may set it again: what this one has read was its own.
+!(start () ())
+!(own-time-set-again (collapse (transform &rules (let $a (superpose ((let $t (tick) (get-state &clock)) (let $u (tick) (empty))))) (done $a))) (get-state &clock))
+
 ; The first of two ticks replaces the time that was read before them. For the
 ; second it is over.
 !(start () ())
@@ -41,11 +45,16 @@
 !(start ((job a) (job b)) ())
 !(same-number (collapse (transform &rules (, (let $n (tick)) (take (job $j))) (done $j $n))) (collapse (get-atoms &rules)))
 
-; An atom that the path has put into the box itself is no condition, once a
-; premise has read the box. Here another path removes it.
+; An atom that the match has put into the box itself is there for all.  Where the
+; match has asked about it, it counts when another path removes it.
 !(start () (other))
-!(own-atom (collapse (transform &rules (, (let $before (let $all (collapse (get-atoms &box)) (size-atom $all)))
+!(own-atom-asked (collapse (transform &rules (, (let $before (let $all (collapse (get-atoms &box)) (size-atom $all)))
                                           (let $b (superpose ((let $_ (add-atom &box (item 1)) (match &box (item $x) $x))
+                                                              (let $_ (remove-atom &box (item 1)) (empty))))))
+                                       (done $before $b))))
+!(start () (other))
+!(own-atom-not-asked (collapse (transform &rules (, (let $before (let $all (collapse (match &box other here)) (size-atom $all)))
+                                          (let $b (superpose ((let $_ (add-atom &box (item 1)) 1)
                                                               (let $_ (remove-atom &box (item 1)) (empty))))))
                                        (done $before $b))))
 

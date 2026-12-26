@@ -1,0 +1,5 @@
+; The run of observe_run_cycle, of which only the last state is printed.
+(step one)
+(observe final)
+(light)
+(rule toggle (take (light)) (make (light)))

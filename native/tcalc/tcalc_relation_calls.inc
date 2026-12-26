@@ -190,7 +190,12 @@ static TcSpelling relation_names(TcTerms *terms, const TcJudgments *program, con
     return result;
 }
 
+static bool relation_news(void *state, size_t *question) {
+    return tc_producer_news(((JudgmentRelations *)state)->turn, question);
+}
+
 static TcDecision relation_replies(void *state, TcTerm request, TcOpenScope scope, uint32_t names,
+                                  const TcReadings *known, bool later, TcReading *asked,
                                   TcPremiseAnswer **items, size_t *count, uint64_t *remaining) {
     JudgmentRelations *reading = state;
     const JudgmentSource *source = reading->source;
@@ -238,8 +243,13 @@ static TcDecision relation_replies(void *state, TcTerm request, TcOpenScope scop
         status = TC_DECIDED_INTERRUPTED;
         goto done;
     }
+    *asked = (TcReading){tc_judgment_question(tc_producer_question(reading->turn)), later ? 0 : size};
+    size_t unread = tc_first_unread(known, asked->question);
+    replies += unread;
+    size = size > unread ? size - unread : 0;
     status = TC_DECIDED_ADMITTED;
-    if (!size) goto done;
+    if (later) *count = size;
+    if (later || !size) goto done;
     if (!reading->marker) reading->marker = tc_private_name(terms);
     TcPremiseAnswer *found = calloc(size, sizeof *found);
     if (!found || !reading->marker) { free(found); status = TC_DECIDED_NO_MEMORY; goto done; }

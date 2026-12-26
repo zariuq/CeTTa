@@ -126,11 +126,12 @@
 ; ---- the page ----
 
 ; A condition of an equation or a rewrite can be a test. An answer has a
-; proof, and there is no place for one.
+; proof, and there is no place for one. Two terms are compared by a judgment
+; that takes no proof (condition:is-test).
 (= (gslt:asks-judgment LNil) False)
 (= (gslt:asks-judgment (LCons $condition $rest))
    (case $condition
-     (((query $head $arguments) True)
+     (((query $head $arguments) (if (condition:is-test $head) (gslt:asks-judgment $rest) True))
       ((judgment $head $arguments) True)
       ((opening $hint $type $body) (gslt:asks-judgment (gslt:append $body $rest)))
       ((assuming $fact $body) True)
@@ -149,8 +150,10 @@
               (if $plain none (indexed $names $codes $sort)) bare))))
 
 (= (gslt:prove-items $sort LNil) LNil)
-(= (gslt:prove-items $sort (LCons (item $origin $label $body) $rest))
+(= (gslt:prove-items $sort (LCons $item $rest))
    (let $others (gslt:prove-items $sort $rest)
+     (if (condition:is-own $item) (LCons $item $others) (gslt:prove-item $sort $item $others))))
+(= (gslt:prove-item $sort (item $origin $label $body) $others)
      (case $body
        (((djudgment $name (PortTelescope $names $types) $inputs $observation)
          (LCons
@@ -179,9 +182,10 @@
         ((drewrite (rewrite $name $context $conditions $l $r $given))
          (LCons (gslt:tested-conditions (item $origin $label $body) $conditions $label) $others))
         ((dformation $_3 $_4) $others)
-        ($other (LCons (item $origin $label $other) $others))))))
+        ($other (LCons (item $origin $label $other) $others)))))
 
-; A formation judgment says for which terms the equations hold.
+; A formation judgment says for which terms the equations hold. No proof
+; shows that a judgment has no answer.
 (= (gslt:formed-terms-equated $items)
    (if (== (gslt:items-of-kind equation $items) LNil) LNil (gslt:items-of-kind formation $items)))
 
@@ -190,7 +194,10 @@
                                (scheme:op-labels (gslt:term-rules (gslt:items-of-kind term $items)))))
           ($sort (gslt:unused-binder-name "Proof" $taken))
           ($formed (gslt:formed-terms-equated $items))
-          ($proved (if (== $formed LNil) (gslt:prove-items $sort $items)
+          ($proved (if (== $formed LNil)
+                       (case (gslt:first-absence $items)
+                         (((some $asking $judgment) (gslt:bad "no proof shows that a judgment has no answer" ($asking $judgment)))
+                          ($none (gslt:prove-items $sort $items))))
                        (gslt:bad "a formation judgment restricts the equations" $formed))))
      (case (gslt:bad-in $proved)
        (((some $bad) $bad)
@@ -207,7 +214,8 @@
 ; In a checker the proof is the input of each judgment, and the rest is
 ; the answer. A page has the inputs that its judgments declare.
 (= (gslt:proof-inputs LNil) LNil)
-(= (gslt:proof-inputs (LCons $name $names)) (LCons ($name (0)) (gslt:proof-inputs $names)))
+(= (gslt:proof-inputs (LCons $name $names))
+   (let $rest (gslt:proof-inputs $names) (if (condition:is-test $name) $rest (LCons ($name (0)) $rest))))
 (= (gslt:transform-page $name $value $inputs)
    (case (gslt:transform-presentation $name $value ())
      (((Presentation $language (gvalue $items $exports $origins $collections $bare))

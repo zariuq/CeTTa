@@ -7,4 +7,4 @@ done
 (Pair (Node capture) stamp)
 (true true)
 ((Seen same stamp) (Seen same stamp))
-((true true))
+too-many

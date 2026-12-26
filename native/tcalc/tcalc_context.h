@@ -45,10 +45,25 @@ typedef struct {
     uint32_t port_names; /* ordered premise uses in this firing */
 } TcFiringImage;
 
+/* A firing with premises can stop where a premise may get another answer,
+ * and go on from there. The core gives the values found so far as words. The
+ * keeper adds what each earlier pattern met. A premise that was only checked
+ * matched nothing. */
+typedef struct { TcOccurrence at; TcTerm atom; bool matched; } TcMetAtom;
+typedef struct {
+    const uint32_t *value; size_t values;
+    const TcMetAtom *met; uint32_t leg;
+} TcFiringPoint;
+bool tc_firing_kept(const TcStoreOps *ops);
+bool tc_keep_firing(const TcStoreOps *ops, const uint32_t *value, size_t values);
+
 TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                    const TcInterpretation *how, const TcStoreOps *ops,
                                    bool premises, uint64_t *count, uint64_t *remaining,
                                    TcFiringImage *image);
+TcDecision tc_continue_firing(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                              const TcInterpretation *how, const TcStoreOps *ops, TcFiringPoint from,
+                              uint64_t *count, uint64_t *remaining, TcFiringImage *image);
 TcDecision tc_contract_at_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                   const TcInterpretation *how, TcTerm subject, const uint32_t *ports,
                                   size_t depth, TcTerm *result, uint64_t *remaining);
@@ -138,6 +153,19 @@ TcContextMoves *tc_labeled_moves_in(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm subject, TcTerm sort,
                                     bool equational, TcPlaces places, bool witness, TcPremiseTable *table,
                                     TcOpenScope scope, const bool *only, uint64_t *remaining);
+/* The firings of one request that wait at a premise. The questions it read
+ * wake it, and tc_resume_firings goes on from there. AGAIN is set if the
+ * rules have to be tried from the start instead. */
+typedef struct TcFirings TcFirings;
+TcFirings *tc_firings_new(void);
+void tc_firings_clear(TcFirings *firings);
+void tc_firings_free(TcFirings *firings);
+bool tc_firing_waits_at(const TcFirings *firings, uint32_t firing, size_t premise);
+void tc_wake_firing(TcFirings *firings, uint32_t firing, size_t premise);
+bool tc_firings_generate(const TcFirings *firings);
+TcContextMoves *tc_resume_firings(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
+                                  TcFirings *firings, TcPremiseTable *table, bool witness, bool *again,
+                                  uint64_t *remaining);
 bool tc_typed_rewrites(const ProgramView *program);
 bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term);
 TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
@@ -154,10 +182,15 @@ typedef struct {
     bool more;
     TcTerm value, claim, sort;
     uint32_t spelling;
+    bool cut; /* without more work than this time it does not get further */
 } TcProofAnswer;
 TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                 TcGoal goal, TcOpenScope caller, uint64_t *remaining, TcProofCursor **result);
-TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining);
+/* The next result. The search goes on if none is there. A question that has
+ * its turns among others goes on in each of them, however many results wait,
+ * and then gives what is at hand without going on again. */
+typedef enum { TC_PROOF_WHEN_NEEDED, TC_PROOF_GO_ON, TC_PROOF_AT_HAND } TcProofSearching;
+TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining);
 void tc_proof_cursor_free(TcProofCursor *cursor);
 TcTerm tc_close_proof_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness);
 TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal,

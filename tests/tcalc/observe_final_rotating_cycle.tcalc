@@ -1,0 +1,8 @@
+; The run of observe_run_rotating_cycle, of which only the last state is printed.
+(step one)
+(observe final)
+(schedule rotating)
+(wait)
+(rule stay (take (wait)) (make (wait)))
+(rule wake (take (wait)) (make (wake)))
+(rule sleep (take (wake)) (make (wait)))

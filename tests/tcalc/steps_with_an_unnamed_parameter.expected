@@ -1,0 +1,2 @@
+(edge (prove "P" ("hold" ("one")) ~> ("one") (witness (rewrite "Hold" (at) ("one") (premises (inhabitant ("leaf" ("zero"))))))))
+(outgoing complete (work 62))

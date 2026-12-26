@@ -46,6 +46,7 @@ static const char *const tc_internal_spellings[TC_INTERNAL_COUNT] = {
 static const char *const tc_observe_spellings[TC_OBSERVE_COUNT] = {
     [0] = "outcomes",
     [1] = "run",
+    [2] = "final",
 };
 
 

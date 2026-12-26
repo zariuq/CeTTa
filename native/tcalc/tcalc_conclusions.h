@@ -3,7 +3,9 @@
 
 #include "tcalc_core.h"
 
-/* The conclusions of a list of inferences, found by the input of a question.
+/* The conclusions of a list of inferences, found by the input of a question,
+ * and the left sides of a list of rules, found by a term where a rule is to be
+ * tried.
  *
  * The unknowns of an inference can have any values. Around them it has
  * operations whose arguments stay at their places at all values, and values
@@ -15,17 +17,32 @@
  * other things.
  *
  * Which places these are is found out where questions come. Before that, and
- * where memory is short, a question gets more inferences than it could.
- *
- * The terms are read as the table has them: an operation before its arguments,
- * and a tuple as its fields. */
+ * where memory is short, a question gets more inferences than it could. */
 typedef struct TcConclusions TcConclusions;
 
-/* Whether the arguments of an operation with this name stay at their places
+/* What a term has outermost, at all values of its unknowns: an operation, or
+ * zero for a tuple, with so many arguments, which stand in the table from
+ * `items` on, or this term as a whole. Where nothing is given, a term with
+ * another head can come to stand there. */
+typedef struct {
+  bool given;
+  uint32_t what, arguments;
+  size_t items;
+} TcHead;
+#define TC_WHOLE_TERM UINT32_MAX /* in place of the arguments */
+
+/* The head of a term, or with `whole` the term itself, where no other one is equal to it. */
+typedef TcHead (*TcHeadOf)(const void *owner, const TcTerms *terms, TcTerm term, bool whole);
+
+/* The head in a judgment. The terms are read as the table has them: an
+ * operation before its arguments, and a tuple as its fields. `keeps` tells
+ * whether the arguments of an operation with this name stay at their places
  * when the unknowns in them get values. */
 typedef bool (*TcKeepsPlaces)(const TcTerms *terms, TcTerm name);
+TcHead tc_operation_head(const TcTerms *terms, TcTerm term, bool whole, TcKeepsPlaces keeps);
 
-TcConclusions *tc_conclusions_new(const TcTerms *terms, TcKeepsPlaces keeps);
+/* `at_once`: a question always gets the same inferences, however many others have come before it. */
+TcConclusions *tc_conclusions_new(const TcTerms *terms, TcHeadOf head_of, const void *owner, bool at_once);
 void tc_conclusions_free(TcConclusions *conclusions);
 
 /* The input of an inference for a judgment, with a number that is larger than

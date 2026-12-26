@@ -111,6 +111,10 @@ BOperations   . Block ::= Ident "{" [OperationRow] "}" ;
 BJudgments    . Block ::= "Judgments" "{" [JudgmentRow] "}" ;
 BInferences   . Block ::= "Inferences" "{" [InferenceRow] "}" ;
 BFormation    . Block ::= "Formation" "{" [FormationRow] "}" ;
+-- What stands beside every term of a sort, and what the rewrites do with it (its word is a name, too). The head is like a
+-- declaration in Terms. Then come rewrites of the purse, each with the name of the rewrite that it goes with:
+--   Layer Paid . p:Proc, R:Coins |- p "|" R : Account { Comm . |- coin.R ~> R; }
+BLayer        . Block ::= Ident PriorityName "." [TermParam] "|-" [SyntaxItem] ":" Ident "{" [RewriteRow] "}" ;
 
 FConversion . FormationRow ::= Ident ":" Ident ";" ;
 terminator FormationRow "" ;
@@ -181,6 +185,10 @@ RITerminal . RuleItem ::= String ;
 RICategory . RuleItem ::= Ident ;
 RIList . RuleItem ::= "[" Ident "]" ;
 terminator RuleItem "" ;
+-- Constants of a sort whose names are their words:  Name ::= "let" | "let*" | "if" ;
+TConstants . TermDecl ::= Ident "::=" [ConstantWord] ";" ;
+CWord . ConstantWord ::= String ;
+separator nonempty ConstantWord "|" ;
 -- The lexical rows of labelled BNF, as a presentation writes them inside Terms: comments, tokens
 -- (a regular expression read as its sequence of tokens), layout, and the lists and precedence
 -- levels of categories (separator, terminator, coercions).
@@ -316,6 +324,8 @@ JPFresh . JudgmentPremise ::= Ident Ident ":" TypeExpr "in" "{" [JudgmentPremise
 -- variable scopes over both the assumed judgment and the body.
 JPFreshWith . JudgmentPremise ::= Ident Ident ":" TypeExpr Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 JPWith . JudgmentPremise ::= Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
+-- not J(a): J has no answer at these inputs. Its outputs are left out. In a spelling of its own they are _:  not a ∈ _
+JPAbsent . JudgmentPremise ::= Ident JudgmentCall ;
 JPEquation . JudgmentPremise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
 JPApart . JudgmentPremise ::= "[" TypeExpr "]" Pattern "/=" Pattern ;
 JPStep . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>" Pattern ;
@@ -332,6 +342,9 @@ PrScopedPath . Premise ::= "scopedPath" "(" "[" [TypeExpr] "]" "," TypeExpr "," 
 PrScopedPathBetween . Premise ::= "scopedPath" "(" "[" [TypeExpr] "]" "," "[" TypeExpr "," TypeExpr "]" "," Pattern "," Pattern ")" ;
 PrQuery . Premise ::= String "(" [CallArg] ")" ;
 PrNamedQuery . Premise ::= Ident "(" [CallArg] ")" ;
+PrAbsent . Premise ::= Ident Ident "(" [CallArg] ")" ;
+PrEquation . Premise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
+PrApart . Premise ::= "[" TypeExpr "]" Pattern "/=" Pattern ;
 PrForAll . Premise ::= "forAll" "(" Ident "," Ident "," Premise ")" ;
 separator nonempty Premise "," ;
 separator TypeExpr "," ;

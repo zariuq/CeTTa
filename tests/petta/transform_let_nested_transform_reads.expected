@@ -5,5 +5,10 @@ true
 (nested-once-take-then-add ((done 1)) ((item 3)))
 true
 (nested-read-then-add ((done 2)) ((item 1) (item 2)))
+true
+true
+(nested-let-again ((done (3 three))) ())
+true
+(nested-let-again-and-one-more ((done (3 three three))) ())
 ()
 (nested-take-own-space ((done 1 1) (done 1 2)) ())

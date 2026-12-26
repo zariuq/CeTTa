@@ -17,4 +17,5 @@
     (Key id) (Unique code) (Unique spelling) (Dense id)
     (Rows
       (Row 0 OUTCOMES "outcomes" "every state reached in which no step is admitted")
-      (Row 1 RUN "run" "one run, its steps chosen by the schedule"))))
+      (Row 1 RUN "run" "one run, its steps chosen by the schedule")
+      (Row 2 FINAL "final" "the final state of one run, its steps chosen by the schedule"))))

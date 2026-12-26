@@ -83,6 +83,7 @@
      (((some $role) (token (gslt:role-head $kind $role)))
       (none (gslt:bad "missing collection formation" $path)))))
 (= (gslt:transform-collection-head object $path $kind) (token (repr $kind)))
+(= (gslt:transform-collection-head inference $path $kind) (token (repr $kind)))
 (= (gslt:transform-collection-head (schema $rule) $path $kind) (token (repr $kind)))
 
 ; At an indexed operation a bracketed argument binds its own locals.
@@ -189,14 +190,15 @@
 (= (gslt:transform-rest object $side $scope $path (some $name))
    (LCons (gslt:bad "object contains a collection rest" $name) LNil))
 (= (gslt:transform-rest inference $side $scope $path (some $name))
-   (LCons (gslt:bad "a collection remainder in an inference needs a collection premise" $name) LNil))
+   (LCons (gslt:bad "a collection remainder cannot appear in an unformed sort expression" $name) LNil))
 (= (gslt:transform-rest (schema $rule) $side $scope $path (some $name))
    (gslt:rest-form (gslt:transform-variable (schema $rule) $side $scope $path $name)))
 (= (gslt:transform-rest (lexical $parameter $binder $depth $locals $parent) $side $scope $path (some $name))
    (gslt:rest-form (gslt:transform-variable (lexical $parameter $binder $depth $locals $parent) $side $scope $path $name)))
 ; The sorts of a formed pattern hold at a rest as at any variable.
+; A bare inference mode only renders unformed sort expressions.
 (= (gslt:transform-rest (formed $mode $annotations) $side $scope $path (some $name))
-   (if (or (== $mode object) (== $mode inference)) (gslt:transform-rest $mode $side $scope $path (some $name))
+   (if (== $mode object) (gslt:transform-rest object $side $scope $path (some $name))
        (gslt:rest-form (gslt:transform-variable (formed $mode $annotations) $side $scope $path $name))))
 (= (gslt:rest-form $variable) (LCons (form (LCons (token "@rest") (LCons $variable LNil))) LNil))
 

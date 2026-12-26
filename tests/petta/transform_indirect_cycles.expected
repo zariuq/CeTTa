@@ -1,0 +1,10 @@
+true
+true
+(itself 0)
+(two 0)
+(three 0)
+(with-a-let 0)
+(matched 0)
+(open 1)
+(closed (((f (g 1)) (g 1) 1)))
+(closed-by-a-match (((f (g 1)) (g 1))))

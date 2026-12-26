@@ -157,7 +157,7 @@ def unreadable_files(binary, work):
     """A file that cannot be read gives a refusal, also where the reader answers with an Error."""
     encoded = work / "latin.module"
     encoded.write_bytes("Module { theory Größe }".encode("latin-1"))
-    files = {work: "cannot read", encoded: "invalid UTF-8"}
+    files = {work: "cannot ", encoded: "invalid UTF-8"}  # a folder cannot be sized or not be read, as its file system has it
     forms = [form for path in map(json.dumps, map(str, files)) for form in (
         f'!(gslt:compile-transform {path} "" LNil)',
         f'!(gslt:compile-transform-route {path} "A" "B" LNil)',

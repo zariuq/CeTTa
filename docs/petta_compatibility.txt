@@ -73,7 +73,18 @@ nested calls, argument bindings and the order of writes.
 In fd445de a known direct call with excess inputs raises when reached,
 before running the new arguments. Effects of obtaining an earlier
 partial survive. Calls through variables and reduce keep their own
-dispatch rules.
+dispatch rules. A lambda takes as many inputs as it has parameters, and
+more are an error in the same way.
+
+A call is a direct one if its function is known where it is written: the
+head is a name, a lambda, an application of one of them that waits for
+more inputs, or a form that answers one of these, such as let, progn,
+once or match. An error in it reaches the nearest catch or ends the run.
+A function that a call, a choice or a variable gives is dispatched when
+it is there, declared or not, and an error in its body fails that path
+alone; the errors of its arguments are outside. Whether an application
+waits for more inputs is decided by what defines the function when the
+call is reached.
 
 An equation containing a lambda remains inspectable and removable by
 its written terms. Its compiled closure belongs to the executable
