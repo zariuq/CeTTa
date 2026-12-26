@@ -1,0 +1,30 @@
+-- Bare names whose sort a question, an exclusion or a step decides.
+Module LoneMore {
+  Theory Words() {
+    Types { T; Coin; Side; }
+    Terms {
+      "A" . |- "a" : T;
+      "Toss" . |- "toss" : Coin;
+      "Heads" . |- "heads" : Side;
+      "Read" . c:Coin |- "read" c : T;
+      "Bag" . cs:HashBag(Coin) |- "bag" "{" cs sep(",") "}" : T;
+    }
+    Judgments { ok(Coin); two(Coin,Side); }
+    Inferences { OkToss . |- ok("Toss"()); TwoToss . |- two("Toss"(),"Heads"()); }
+  }
+  Theory CallLeft() { Words() Rewrites { "Go" . | ok(x) |- x ~> y; } }
+  Theory CallBoth() { Words() Rewrites { "Go" . | two(x,y) |- x ~> y; } }
+  Theory CallRight() { Words() Rewrites { "Go" . | ok(y) |- "A"() ~> y; } }
+  Theory CallRightSame() { Words() Rewrites { "Go" . | ok(y) |- "Toss"() ~> y; } }
+  Theory FreshOnly() { Words() Rewrites { "Go" . | n # x |- "Toss"() ~> x; } }
+  Theory FreshStep() { Words() Rewrites { "Go" . c:Coin | n # x, c ~> x |- "Read"(c) ~> "A"(); } }
+  Theory SharedCoin() {
+    Words()
+    Rewrites { "Go" . cs:HashBag(Coin), s:Coin | forAll(cs, c, c ~> s) |- "Bag"({...cs}) ~> "A"(); }
+  }
+  Theory OneBag() { Words() Rewrites { "Go" . cs:HashBag(Coin) | c ~> s |- "Bag"({c, ...cs}) ~> "A"(); } }
+  Theory OneBagAll() { Words() Rewrites { "Go" . | c ~> s |- "Bag"({c, ...cs}) ~> "A"(); } }
+  Theory LawEnd() { Words() Equations { "Go" . | c ~> s |- "Read"(c) = s; } }
+  Theory LawPremise() { Words() Equations { "Go" . | c ~> s |- "Read"(c) = "A"(); } }
+  theory Words()
+}

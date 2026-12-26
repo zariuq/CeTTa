@@ -89,6 +89,9 @@ CASES = (
       (empty))))))
 !(collapse (match (get-state &left) (key $x) $x))
 """, ["true"] * 4 + ["()", "(7)"]),
+    # A state keeps the name it was given, wherever the bind! stands, and so
+    # reads the space that the name stands for; one that was given the space
+    # itself keeps that space.
     ("named Space publication refreshes aliases without replay",
      """!(bind! &alias (new-space))
 !(add-atom &alias (key 5))
@@ -102,7 +105,14 @@ CASES = (
 !(collapse (transaction (let $_ (collapse (bind! &alias (new-space)))
   (let $_ (add-atom &alias (key 99)) (empty)))))
 !(collapse (match &alias (key $x) $x))
-""", ["true", "true", "(6 6)", "(6)", "(5)", "()", "()"]),
+""", ["true", "true", "(6 6)", "(6)", "(6)", "()", "()"]),
+    ("a state given the Space itself keeps it when a name is published",
+     """!(let $s (new-space) (let $_ (add-atom $s (key 5)) (bind! &kept (new-state $s))))
+!(transaction (let $_ (collapse (bind! &kept_name (new-space)))
+  (add-atom &kept_name (key 6))))
+!(collapse (match &kept_name (key $x) $x))
+!(collapse (match (get-state &kept) (key $x) $x))
+""", ["true", "true", "(6)", "(5)"]),
     ("new named Space preserves intervening local binding delta",
      """!(transaction (let $_ (add-atom &gap (gap 3))
   (let $_ (collapse (bind! &fresh_space (new-space)))

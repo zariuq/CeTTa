@@ -60,7 +60,7 @@ bool cetta_decint_words(const CettaDecInt *a, uint32_t **words, size_t *count);
 bool cetta_decint_set_words(CettaDecInt *x, const uint32_t *words, size_t count,
                             bool neg);
 /* The bits of the magnitude (0 for 0). */
-uint64_t cetta_decint_bit_length(const CettaDecInt *a);
+bool cetta_decint_bit_length(const CettaDecInt *a, uint64_t *bits);
 
 typedef enum {
     CETTA_DECINT_AND,

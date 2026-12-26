@@ -1808,11 +1808,7 @@ def run_bracket_lifecycle_check(binary: Path, work: Path) -> tuple[int, list[str
               ($_ (gslt:close-prepared-language $o)))
          (lc:cycles (- $n 1) $lang))))
 
-(= (lc:store-clean)
-   (let $atoms (collapse (get-atoms &gslt-term-index-store))
-     (case $atoms
-       ((((ref-next $n)) (== (get-type $n) Number))
-        ($other False)))))
+(= (lc:store-clean) (gslt:term-indexes-closed))
 
 !(let* (($r1 (grule "Grow" "RedSort" LNil none wrapped))
         ($r2 (grule "Grow" "BlueSort" LNil none wrapped))

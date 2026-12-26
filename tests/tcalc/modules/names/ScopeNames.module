@@ -1,0 +1,130 @@
+-- A name in a premise about the body of a binder means that binder.
+Module ScopeNames {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "A" . |- "a" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bind" . ^x.p:[Term -> Term] |- "bind" p : Term;
+      "Guard" . ^[x,y].p:[Term -> Term -> Term] |- "guard" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory Step() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+  }
+  Theory StepDeclared() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term, w:Name | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+  }
+  Theory StepBoth() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term | related("Var"(w)), p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Lam"(^w.q);
+    }
+  }
+  Theory StepRight() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Pair"("Var"(w),"Lam"(^w.q));
+    }
+  }
+  Theory StepEnd() { Words() Rewrites { "Go" . p:Term | p ~> w |- "Bind"(^w.p) ~> "Ok"(); } }
+  Theory StepPath() { Words() Rewrites { "Go" . p:Term | p ~>* "Var"(w) |- "Lam"(^w.p) ~> "Ok"(); } }
+  Theory StepRoot() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | w # p, p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> q; }
+  }
+  Theory StepInner() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Lam"(^w."Pair"("Var"(w),q)) |- "Lam"(^w.p) ~> "Ok"(); }
+  }
+  Theory StepConstant() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Pair"(A,q) |- "Guard"(^[A,B].p) ~> "Guard"(^[A,B].q); }
+  }
+  Theory StepExplicit() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Pair"("A"(),q) |- "Guard"(^[A,B].p) ~> "Guard"(^[A,B].q); }
+  }
+  Theory StepChain() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term, r:Term | p ~> q, q ~> "Pair"("Var"(w),r) |- "Lam"(^w.p) ~> "Lam"(^w.r);
+    }
+  }
+  Theory StepTest() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Pair"("Var"(w),q), w # q |- "Lam"(^w.p) ~> q; }
+  }
+  Theory StepBack() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Ok"() ~> "Lam"(^w.p); }
+  }
+  Theory StepLaw() {
+    Words()
+    Equations { "Go" . p:Term, q:Term | p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) = "Lam"(^w.q); }
+  }
+  Theory TwoBodies() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, r:Term | p ~> "Var"(w), r ~> w |- "Pair"("Lam"(^w.p),"Bind"(^w.r)) ~> "Ok"();
+    }
+  }
+  Theory EachTest() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | forAll(xs, x, a # x) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory EachDeclared() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), a:Name | forAll(xs, x, a # x) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory EachOther() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | forAll(xs, x, b # x) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory EachStep() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term) | forAll(xs, x, x ~> "Var"(a)) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory EachCall() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term) | forAll(xs, x, related(x,"Var"(a))) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory EachHides() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term) | forAll(xs, a, a ~> "Ok"()) |- "Bind"(^a."Bag"({...xs})) ~> "Ok"();
+    }
+  }
+  Theory EachReply() {
+    Words()
+    Rewrites {
+      "Go" . xs:HashBag(Term), y:Term | forAll(xs, x, x ~> y) |- "Lam"(^a."Bag"({...xs})) ~> "Lam"(^a.y);
+    }
+  }
+  Theory EachRest() {
+    Words()
+    Rewrites { "Go" . xs:HashBag(Term) | a # "Bag"({...xs}) |- "Lam"(^a."Bag"({...xs})) ~> "Ok"(); }
+  }
+  Theory TestFree() { Words() Rewrites { "Go" . p:Term | a # p |- "Pair"("Lam"(^a.p),"Var"(a)) ~> p; } }
+  Theory TestDeclared() {
+    Words()
+    Rewrites { "Go" . p:Term, a:Name | a # p |- "Pair"("Lam"(^a.p),"Var"(a)) ~> p; }
+  }
+  Theory CallOutside() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | related("Var"(w)), p ~> q |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+  }
+  theory Words()
+}

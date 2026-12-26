@@ -174,6 +174,25 @@
      (chain (eval (__cetta_lib_syntax_gslt_inspect_checked_v1 $value))
        $parts (return $parts))))
 
+; SYNTAX in which every word of the grammar is also a name: a name wherever the
+; grammar cannot go on with the word, and the word wherever it can. What is no
+; syntax, such as a refusal, is returned as it is.
+(: langdef:words-as-names (-> Atom Atom))
+(= (langdef:words-as-names $syntax)
+   (function
+     (chain (eval (langdef:inspect-syntax-gslt $syntax)) $parts
+       (unify $parts
+         (SyntaxGSLTInspectionV1 $language
+           (GSLTParserProfileLayerV2 $name $root $classes $states
+             (ParserTokenLayerV1 $base $tokens $comments $metadata $entries)) $policy $origins)
+         (chain (eval (langdef:syntax-gslt $language
+                        (GSLTParserProfileLayerV2 $name $root $classes $states
+                          (ParserTokenLayerV1 $base $tokens
+                            (LCons (ParserSoftKeywordV1 "every keyword" "all" "parser" (SyntaxOriginV1 "words-as-names" 0)) $comments)
+                            $metadata $entries)) $policy $origins))
+           $changed (return $changed))
+         (return $syntax)))))
+
 ; Origin-view join refines the existing Lean module algebra: identical full
 ; origin/label/body entries share their first position; renamed views at one
 ; origin remain distinct; unequal entries at one exposed label conflict.
@@ -282,6 +301,9 @@
 (: __cetta_lib_parser_parse_file (-> %Undefined% String Atom))
 (: __cetta_lib_parser_info (-> %Undefined% Atom))
 (: langdef:parser-parse-text (-> %Undefined% %Undefined% Atom))
+(: ParserSharedV1 (-> Atom Atom Atom Atom))
+(: __cetta_lib_parser_parse_text_shared (-> %Undefined% String %Undefined% %Undefined% Atom))
+(: langdef:parser-parse-text-shared (-> %Undefined% %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_parser_parse_text_forest (-> %Undefined% String %Undefined% Atom))
 (: langdef:parser-parse-text-forest (-> %Undefined% %Undefined% %Undefined% Atom))
 (: ParserSelectionV1 (-> Atom Atom))
@@ -296,6 +318,15 @@
 (= (langdef:parser-parse-text $handle $text)
    (function
      (chain (eval (__cetta_lib_parser_parse_text $handle $text))
+       $result (return $result))))
+; The trees of a text by the parts that they share, (ParserSharedV1 RESULT PARTS MORE). A part is a piece of the text that has
+; several trees and a category, no list, whose name begins with one of NAMES, a tuple of strings. In a tree there is the token
+; (LbnfAstTokenV1 CATEGORY ParserPartV1 K POSITION SPAN K) in its place, and the K-th member of PARTS, counted from 1, has its
+; trees. What stands in a part has a larger number. Of the text and of each part at most COUNT trees are made; MORE tells
+; whether others are left out. So a text with very many trees costs no more than its parts.
+(= (langdef:parser-parse-text-shared $handle $text $names $count)
+   (function
+     (chain (eval (__cetta_lib_parser_parse_text_shared $handle $text $names $count))
        $result (return $result))))
 ; Retain the existing complete packed forest alongside the ordinary result.
 ; This is evidence generation, not the separate GLL/GLR agreement audit.

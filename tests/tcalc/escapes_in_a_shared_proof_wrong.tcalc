@@ -1,0 +1,8 @@
+; The rule is called "r". A proof that cites "\r" cites no rule of this program.
+(step one)
+(result-sort "T" "Sort")
+(result-sort "A" "T")
+(result-sort "B" "T")
+(rewrite "r" (at "T" ("A") ~> ("B")))
+(check-proof (shared (terms "T" "A" "B" "\r" (app "at") (app "@tuple" 5) (app "@tuple" 2) (app "@tuple" 3)
+  (app "rewrite" 4 6 8) (app "witness" 9) (app "~>") (app "prove" 1 7 11 8 10)) 12))

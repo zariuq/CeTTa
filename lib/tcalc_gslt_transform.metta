@@ -7,3 +7,5 @@
 !(import! &self "gslt/compilation/syntax.metta")
 !(import! &self "gslt/compilation/direct_output.metta")
 !(import! &self "gslt/compilation/scoped_rules.metta")
+!(import! &self "gslt/compilation/quasiquotation.metta")
+!(import! &self str)

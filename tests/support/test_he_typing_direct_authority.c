@@ -196,26 +196,30 @@ static void test_he_type_policy_component(Arena *arena) {
 typedef struct {
     Space *space;
     Arena *arena;
-    unsigned probes, scans, solves;
-    bool one_row_only;
+    unsigned solves;
+    /* A provider that knows the first typing and cannot give the others. */
+    bool first_row_only;
 } TupleInference;
 
-static uint32_t tuple_probe(void *context, Atom *subject, Atom ***types,
-                            bool first_suffices, bool *shortened) {
+static uint32_t tuple_leading(void *context, Atom *subject, Atom ***types,
+                              bool *more) {
     TupleInference *inference = context;
-    ++inference->probes;
-    CettaHeTupleRead read = {.first_suffices = first_suffices || inference->one_row_only};
-    uint32_t count = space_he_type_answers_for(inference->space, inference->arena,
-                                               subject, types, &read);
-    *shortened = read.shortened;
-    if (!read.shortened) ++inference->scans;
-    else assert(count == 1u);
-    return count;
+    SpaceHeTypings read;
+    space_he_typings(inference->space, inference->arena, subject, true, &read);
+    assert(!read.exhausted);
+    free(read.errors);
+    *types = read.types;
+    *more = read.more;
+    if (!inference->first_row_only || read.type_count < 2u)
+        return read.type_count;
+    *more = true;
+    return 1u;
 }
 
-static uint32_t tuple_scan(void *context, Atom *subject, Atom ***types) {
+static uint32_t tuple_types(void *context, Atom *subject, Atom ***types) {
     TupleInference *inference = context;
-    ++inference->scans;
+    if (inference->first_row_only && subject->kind == ATOM_EXPR)
+        return HE_TYPES_UNREAD;
     return space_he_type_answers(inference->space, inference->arena, subject, types);
 }
 
@@ -223,11 +227,15 @@ static uint32_t tuple_solve(void *context, Arena *arena, Atom *call,
                             Atom *signature, Atom ***types) {
     TupleInference *inference = context;
     ++inference->solves;
-    return space_he_call_types(inference->space, arena, call, signature, types);
+    bool limited = false;
+    uint32_t count = space_he_call_types(inference->space, arena, call, signature,
+                                         types, &limited);
+    return limited ? HE_TYPES_UNREAD : count;
 }
 
-/* The contract and rejection checks are semantic. The probe, scan and
- * solve counts separately guard the cost of obtaining those answers. */
+/* The first path that applies, in the order of HE's search, whether the
+ * leading typings of an argument decide it or only all of them do; every
+ * path's error where none applies. */
 static void test_tuple_applicability(Arena *arena) {
     Space space;
     space_init(&space);
@@ -250,7 +258,7 @@ static void test_tuple_applicability(Arena *arena) {
 
     TupleInference inference = {.space = &space, .arena = arena};
     HeTypeApplicationServices services = {
-        .context = &inference, .infer = tuple_scan, .infer_prefix = tuple_probe,
+        .context = &inference, .infer = tuple_types, .infer_leading = tuple_leading,
         .first_applicable = true, .depth_first_errors = true,
     };
     HeTypeErrors errors;
@@ -263,7 +271,6 @@ static void test_tuple_applicability(Arena *arena) {
     /* A head arrow is not the first tuple coordinate. */
     assert(he_type_call_applicable(arena, call, both, any, false,
                                   &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
-    assert(inference.probes == 1u && !inference.scans);
     assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], bb));
     he_type_contracts_free(&contracts);
 
@@ -275,7 +282,6 @@ static void test_tuple_applicability(Arena *arena) {
     assert(he_type_call_applicable(arena, two, independent, any, false,
                                   &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
     assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], b));
-    assert(inference.probes == 2u && !inference.scans);
     he_type_contracts_free(&contracts);
 
     Atom *related = atom_expr(arena, (Atom *[]){arrow, t, t, t}, 4u);
@@ -286,27 +292,44 @@ static void test_tuple_applicability(Arena *arena) {
                                   &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
     assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], ab));
     he_type_contracts_free(&contracts);
-    inference.scans = 0u;
 
-    /* With at least two types per field, exhaustive enumeration cannot
-     * fit in a uint32_t. An existential read can still return a witness. */
-    Atom *fields[34], **types = NULL;
+    /* A leading reading is the beginning of HE's list, and says when the
+     * list goes on. */
+    Atom *fields[34];
     for (size_t j = 0; j < 34; ++j) fields[j] = field;
+    Atom *six = atom_expr(arena, fields, 6u);
+    SpaceHeTypings all, leading;
+    space_he_typings(&space, arena, six, false, &all);
+    /* Its head takes part with its two values, the others also as functions. */
+    assert(all.type_count == 2u * 3u * 3u * 3u * 3u * 3u && !all.more && !all.exhausted);
+    space_he_typings(&space, arena, six, true, &leading);
+    assert(leading.type_count && leading.more && !leading.exhausted);
+    for (uint32_t j = 0u; j < leading.type_count; j++)
+        assert(atom_eq(leading.types[j], all.types[j]));
+    space_he_typings_free(&all);
+    space_he_typings_free(&leading);
+
+    /* With three types per field, all typings together do not fit in a
+     * uint32_t. The leading ones can still be read, and where all are asked
+     * for, those come with the word that they are not all. */
     Atom *wide = atom_expr(arena, fields, 34u);
-    CettaHeTupleRead read = {.all = true};
-    assert(!space_he_type_answers_for(&space, arena, wide, &types, &read));
-    assert(read.exhausted && !read.shortened && !types);
-    read = (CettaHeTupleRead){.first_suffices = true};
-    assert(space_he_type_answers_for(&space, arena, wide, &types, &read) == 1u);
-    assert(!read.exhausted && read.shortened && types[0]->expr.len == 34u);
-    free(types);
+    space_he_typings(&space, arena, wide, true, &leading);
+    assert(leading.type_count && leading.more && !leading.exhausted);
+    assert(leading.types[0]->expr.len == 34u);
+    space_he_typings(&space, arena, wide, false, &all);
+    assert(all.limited && !all.more && !all.exhausted && !all.error_count);
+    assert(all.type_count == leading.type_count);
+    for (uint32_t j = 0u; j < all.type_count; j++)
+        assert(atom_eq(all.types[j], leading.types[j]));
+    space_he_typings_free(&all);
+    space_he_typings_free(&leading);
 
     /* A later return constraint can disqualify an earlier match. The
      * entire search must run before solving for a different signature. */
     services.call_types = tuple_solve;
     assert(he_type_call_applicable(arena, call, both, ab, false,
                                   &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
-    assert(inference.scans && !inference.solves);
+    assert(!inference.solves);
     assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], ab));
     services.call_types = NULL;
     he_type_contracts_free(&contracts);
@@ -315,33 +338,44 @@ static void test_tuple_applicability(Arena *arena) {
     assert(errors.len == 2u && !contracts.len);
     he_type_errors_free(&errors);
 
-    /* Simulate a provider that cannot represent the remaining rows.
-     * Failure on just the first row cannot become a negative answer. */
-    inference.one_row_only = true;
+    /* A provider that cannot give the remaining typings: that the first
+     * one fails is no negative answer. */
+    inference.first_row_only = true;
     assert(he_type_call_applicable(arena, call, both, ab, false,
                                   &services, &errors, &contracts) == HE_TYPE_APPLICATION_INCOMPLETE);
     assert(!errors.len && !contracts.len);
-    inference.one_row_only = false;
+    /* The first one alone does decide where it applies. */
+    assert(he_type_call_applicable(arena, call, both, bb, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
+    assert(!errors.len && contracts.len == 1u && atom_eq(contracts.items[0], bb));
+    he_type_contracts_free(&contracts);
+    inference.first_row_only = false;
 
-    /* The older path's second choice precedes the newer path's first.
-     * Probing once per parent would choose BB instead of AB. */
-    inference.probes = 0u;
+    /* The older path's second choice precedes the newer path's first: AB,
+     * not BB. */
     Atom *pair = atom_expr3(arena, op, earlier, row);
     assert(he_type_call_applicable(arena, pair, related, any, false,
                                   &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
-    assert(!inference.probes && !errors.len && contracts.len == 1u);
+    assert(!errors.len && contracts.len == 1u);
     assert(atom_eq(contracts.items[0], ab));
     he_type_contracts_free(&contracts);
+    /* Where the older path's second choice is not known, the newer path's
+     * first is no answer either. */
+    inference.first_row_only = true;
+    assert(he_type_call_applicable(arena, pair, related, any, false,
+                                  &services, &errors, &contracts) == HE_TYPE_APPLICATION_INCOMPLETE);
+    assert(!errors.len && !contracts.len);
+    inference.first_row_only = false;
 
     services.first_applicable = false;
     assert(he_type_call_applicable(arena, call, both, any, false,
                                   &services, &errors, &contracts) == HE_TYPE_APPLICABLE);
-    assert(!inference.probes && !errors.len && contracts.len == 2u);
+    assert(!errors.len && contracts.len == 2u);
     assert(atom_eq(contracts.items[0], bb) && atom_eq(contracts.items[1], ab));
     he_type_contracts_free(&contracts);
     he_type_errors_free(&errors);
     space_free(&space);
-    puts("PASS: HE tuple type probes preserve the first complete path and full rejection");
+    puts("PASS: leading and complete typings choose the first applicable path and reject a call in full");
 }
 
 

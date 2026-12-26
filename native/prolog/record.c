@@ -64,7 +64,9 @@ static size_t large(Bytes *b, Term *v) {
     cetta_big_init(&x);
     bool ok = pl_tag(v) == INTEGER ? cetta_big_set_i64(&x, pl_i64(v))
                                    : cetta_big_set_atom(&x, pl_leaf_atom(v));
-    size_t n = (cetta_big_bit_length(&x) + 7) / 8;
+    uint64_t bits = 0;
+    ok = ok && cetta_big_bit_length(&x, &bits);
+    size_t n = (bits + 7) / 8;
     if (!ok || !n || n > INT32_MAX) {
         cetta_big_free(&x);
         pl_exhausted();

@@ -12,3 +12,7 @@
 (: syntax:write (-> %Undefined% %Undefined%))
 ; Conservative PeTTa intrinsic head classification. False is not purity evidence.
 (: syntax:intrinsic-head? (-> %Undefined% %Undefined%))
+; (syntax:inert? ATOM) is true if no part of ATOM is a call where it is asked:
+; evaluating ATOM, or any part of it, runs nothing. ATOM itself is not
+; evaluated. A variable in it is not looked into.
+(: syntax:inert? (-> Atom Bool))

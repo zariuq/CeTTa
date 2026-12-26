@@ -113,12 +113,15 @@
        ((none $decl)
         ((some $_owners)
          (let $local (literal:at (language $n $sorts $terms $es $rs) $key)
-           (case (literal:formation $key (if (== $kind equation) homogeneous rewrite) $local $types $ps $l $r)
+           (case (gslt:reading-plan $kind $local $types $l $r $ps)
              (((gslt:bad $reason $where) (gslt:bad $reason ($name $where)))
-              ((Formation $_source $_target $_ctx $left $right)
-               ($kind $name $types (gslt:step-premises select (gslt:language-term-index $local) $ps)
-                 (gslt:pattern-in-view keep $left left 0 LNil $l)
-                 (gslt:pattern-in-view keep $right right 0 LNil $r) $b))))))))))
+              ((gslt:plan $_calls $_mask $_seen $read)
+               (case (literal:formation $key (if (== $kind equation) homogeneous rewrite) $local $types $read $l $r)
+                 (((gslt:bad $reason $where) (gslt:bad $reason ($name $where)))
+                  ((Formation $_source $_target $_ctx $left $right)
+                   ($kind $name $types (gslt:step-premises select (gslt:language-term-index $local) $ps)
+                     (gslt:pattern-in-view keep $left left 0 LNil $l)
+                     (gslt:pattern-in-view keep $right right 0 LNil $r) $b)))))))))))))
 
 ; A reader without notation scopes can enumerate raw declarations.
 ; A scoped module supplies its own table of visible carriers and calls.

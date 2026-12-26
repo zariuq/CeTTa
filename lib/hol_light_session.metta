@@ -3,9 +3,15 @@
 ;   (hol-session:check PROGRAM FILE)
 ;   (hol-session:check-by TEXT SOURCE)   the same with the text of the program, and with (File FILE) or
 ;                                        (Lines LINES)
+;   (hol-session:use-reader NAME)        what reads the lines from now on. transform is a session of the calculus
+;                                        with the program that derives the trees of lines, and parser is a parser of
+;                                        this cetta, both made from the grammar langdef/hol_light/HolSyntax.module.
+;                                        lines cuts the lines at their signs (hol_light_source), between which there
+;                                        may be no more spaces than hol_light_proofs.py writes. It is true, or false
+;                                        for another NAME, and a directive of its own, since it loads a library
 ;
 ; PROGRAM is the compiled definition, langdef/hol_light/HOLLogic.module (theory HOL) as a program of the
-; calculus. FILE is a record: hol_light_source.metta says what stands in its lines. They are put to a session of
+; calculus. FILE is a record: its grammar says what stands in its lines. They are put to a session of
 ; the calculus one after the other. A theorem with its proof is a question for the program. The rest is told to
 ; the session, as HOL Light's kernel does it, and under the same conditions:
 ;   a type, a constant   is new.
@@ -24,8 +30,9 @@
 ;                          (NotFormed TEXT) or (NotInOrder TEXT), where something is no term, no step or no
 ;                          declaration. TEXT is the calculus' reason. Or it is one of these reasons of this file
 ;                          and of the reader:
-;     (NoLine TEXT), (NoNumber TEXT), (NoTerm TEXT), (NoScope TEXT), (NoStep TEXT)     this has none of the forms.
-;                              TEXT is its beginning, at most 40 characters
+;     (NoParse LINE COLUMN (expected ...)), (NoToken LINE COLUMN)     here the line goes wrong, as the grammar says
+;     (NoLine TEXT), (NoNumber TEXT), (NoName TEXT), (NoTerm TEXT), (NoScope TEXT), (NoStep TEXT)     this has none of
+;                              the forms, as the reader of lines says. TEXT is its beginning, at most 40 characters
 ;     (AnotherNumber ID)       the theorems are not numbered one after the other
 ;     (NoType N)               this is the number of no type
 ;     (NoTypeVariable N)       an axiom is for all types, and this is the number of no type variable
@@ -48,18 +55,20 @@
 !(import! &self "checker_session.metta")
 !(import! &self "hol_light_source.metta")
 !(bind! &hol-session:program (new-state none))
-; The number of the line, of the last theorem, of the first one of this part, and of the last variable, and what the
-; end says.
-!(bind! &hol-session:line (new-state 0))
-!(bind! &hol-session:variables (new-state 0))
-!(bind! &hol-session:theorems (new-state 0))
-!(bind! &hol-session:first (new-state 1))
-!(bind! &hol-session:end (new-state none))
-; The declarations of types and constants, the last one first.
-!(bind! &hol-session:declared (new-state ()))
-; What was said: (Entry N (Variable NAME)) and (Entry N (HEAD T ...)) for the types of this part, (Name NAME),
-; (Axiom NAME), (Defined HEAD), (DefinedType HEAD), (Declared HEAD), and (HolLights HEAD) for what is HOL Light's own.
-!(bind! &hol-session:said (new-space))
+; What reads a line: a function of the text and the number of the line. The parser is made from the grammar, or read,
+; when the first line comes, and is kept for the next file.
+!(bind! &hol-session:reads (new-state hol-session:by-signs))
+!(bind! &hol-session:parser (new-state none))
+(= (hol-session:use-reader $name)
+   (if (== $name "lines") (let $_reads (change-state! &hol-session:reads hol-session:by-signs) true)
+       (let* (($_reads (change-state! &hol-session:reads hol-session:by-grammar))
+              ($_parser (change-state! &hol-session:parser none)))
+         (checker:use-reader $name))))
+(= (hol-session:by-signs $text $_line) (hol-record:line $text))
+(= (hol-session:by-grammar $text $line)
+   (let* (($kept (get-state &hol-session:parser)) ($parser (if (== $kept none) (hol-record:source-parser) $kept))
+          ($_kept (change-state! &hol-session:parser $parser)))
+     (hol-record:read $parser $text $line)))
 
 (= (hol-session:check $program $file)
    (let $definition (checker:definition $program) (hol-session:check-by $definition (File $file))))
@@ -110,7 +119,7 @@
          (if (== $lines (+ $end 1)) (Accepted $lines) (hol-session:stopped (NotTheEnd $end))))))
 (= (hol-session:line $text)
    (let* (($line (+ (get-state &hol-session:line) 1)) ($_line (change-state! &hol-session:line $line))
-          ($_right (checker:begin-entry)) ($record (hol-record:line $text))
+          ($_right (checker:begin-entry)) ($reads (get-state &hol-session:reads)) ($record ($reads $text $line))
           ($said (if (== (checker:wrong) none) (hol-session:say $record) wrong)) ($wrong (checker:wrong)))
      (if (== $wrong none) (if (== $said true) true (Stopped $said)) (Stopped $wrong))))
 (= (hol-session:stopped $why)
@@ -168,7 +177,9 @@
        (let $before (- (get-state &hol-session:line) 1)
          (if (and (== $n $before) (== (get-state &hol-session:end) none))
              (let $_end (change-state! &hol-session:end $n) true)
-             (checker:is-wrong (NotTheEnd $n))))))))
+             (checker:is-wrong (NotTheEnd $n)))))
+      ; why a line has no tree
+      ($why $why))))
 ; The next COUNT theorems begin with the number ID.
 (= (hol-session:numbered $id $count)
    (let $last (get-state &hol-session:theorems)

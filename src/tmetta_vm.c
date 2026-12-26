@@ -1533,10 +1533,12 @@ static SymbolId primitive(Atom *head) {
 }
 
 bool cetta_relay_operation_named(SymbolId name) {
-    Atom head = {.kind = ATOM_SYMBOL, .sym_id = name}, none = {.kind = ATOM_EXPR};
+    Atom head, none, call;
+    atom_init_symbol(&head, name);
+    atom_init_expr_view(&none, NULL, 0u);
     Atom *items[] = {&head, &none, &none, &none, &none, &none};
     for (uint32_t len = 1; len <= sizeof items / sizeof *items; ++len) {
-        Atom call = {.kind = ATOM_EXPR, .expr = {.elems = items, .len = len}};
+        atom_init_expr_view(&call, items, len);
         if (tm_expression_opcode(&call, true) != TM_CALL) return true;
     }
     return primitive(&head) != SYMBOL_ID_NONE;

@@ -1,6 +1,6 @@
 ; Checks documents of Megalodon by a compiled definition of Megalodon's logic:
 ;
-;   cetta --no-results --lang petta tools/check_megalodon.metta [--budget N] PROGRAM FILE...
+;   cetta --no-results --lang petta tools/check_megalodon.metta [OPTION...] PROGRAM FILE...
 ;
 ; PROGRAM is the compiled definition, langdef/megalodon/MegalodonComputation.module as a program of
 ; Transform. A FILE is what `megalodon -sexprinfo` prints about a document. For each FILE there is one line
@@ -9,6 +9,12 @@
 ;   1   a record is wrong: it is refused, by the reader or by the program
 ;   2   nothing is known: a question was left undecided or met a limit, or a record is not read here
 ;   3   there is no verdict: PROGRAM is no such program, a FILE cannot be read, or the arguments are wrong
-; With --budget N a question may take as much work as N says.
+; The options are
+;   --budget N     a question may take as much work as N says
+;   --reader NAME  what reads the files: transform, a program of the calculus that is made from their
+;                  grammar, or parser, a parser that is made from it. Without this option it is transform
 !(import! &self "../lib/mg_session.metta")
-!(checker:run "arguments: [--budget N] PROGRAM FILE..." mg-session:check)
+(= (checker:option "--reader" $name) (checker:use-reader $name))
+!(checker:use-reader "transform")
+!(checker:options)
+!(checker:run "arguments: [--budget N] [--reader NAME] PROGRAM FILE..." mg-session:check)

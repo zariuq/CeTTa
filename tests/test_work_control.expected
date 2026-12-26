@@ -8,4 +8,6 @@
 [((taken (1) more-possible) (1 2 3) (taken (2 3) complete))]
 [(1 2 3)]
 [((taken (b) more-possible) (taken (c) complete) (completed canonical-complete prefix unmetered True complete 2))]
-[(Error (work-take (NativeHandle "work" 7) 1) WorkReleased)]
+[yes]
+[((Error (taken (1 "b") complete) (BadType (Prefix (Number Number) End) (Prefix (Number String) End))))]
+[(Error (work-take (NativeHandle "work" 9) 1) WorkReleased)]

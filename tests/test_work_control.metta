@@ -86,6 +86,16 @@
    (let $a (work-take $h 1)
      (let $b (work-take $h 5) ($a $b (record-summary (work-record $h))))))
 
+; The range Expression of a take leaves a tuple type that is asked for to
+; what is taken.
+(: taken Prefix)
+(: complete End)
+(: taken-numbers (-> (Prefix (Number Number) End) Yes))
+(= (taken-numbers $x) yes)
+(= (take-both $x) (let $h (work-new (superpose (1 $x))) (work-take $h 5)))
+!(taken-numbers (take-both 2))
+!(collapse (taken-numbers (take-both "b")))
+
 ; Cancel releases the computation: its handle names none afterwards.
 !(let $h (work-new (ancestors p0))
    (let $a (work-take $h 1)

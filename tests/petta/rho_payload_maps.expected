@@ -1,0 +1,37 @@
+(held-key (rho:val ((pear 30) (kiwi 5) (fig 9))))
+(another-key (rho:val ((pear 20) (kiwi 5) (fig 9) (plum 7))))
+(same-atom (rho:val ((pear 20) (kiwi 5) (fig 9))))
+(one-after-the-other (rho:val ((pear 30) (kiwi 7) (fig 9))))
+(removed-before (rho:val ((kiwi 5) (fig 9) (pear 30))))
+(failed error)
+(unchanged ((pear 20) (kiwi 5) (fig 9)))
+(refused ((pear 20)))
+(held-key-outside ((pear 30) (kiwi 5) (fig 9)))
+(another-key-outside ((pear 30) (kiwi 5) (fig 9) (plum 7)))
+(filled 3)
+(queue (rho:val (0 1 2 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 3)))
+(stack (rho:val (3 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 2 1 0)))
+(priority (rho:val (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19)))
+(payload-of-a-payload (rho:val ()) (rho:val (here)) (rho:val ()) (rho:val (here)))
+(kinds-unchanged (here) (19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0))
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

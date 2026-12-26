@@ -1,0 +1,24 @@
+true
+(Error (domain_error (function_input_arities get-state (1)) 2) none)
+(Error (domain_error (function_input_arities change-state! (2)) 3) none)
+(Error (domain_error (function_input_arities bind! (2)) 3) none)
+(Error (domain_error (function_input_arities new-space (0)) 1) none)
+1
+(partial get-state ())
+(partial change-state! (&box))
+(partial bind! (&box))
+true
+5
+5
+true
+8
+(Error (domain_error (function_input_arities get-state (1)) 2) none)
+(Error (domain_error (function_input_arities change-state! (2)) 3) none)
+(Error (domain_error (function_input_arities new-space (0)) 1) none)
+8
+(partial change-state! (&box))
+(&box)
+true
+(1)
+true
+9

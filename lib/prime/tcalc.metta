@@ -44,6 +44,8 @@
 (= (tcalc:line $session $label) (function (case (__cetta_lib_tcalc_line $session $label) (($result (return $result))))))
 (: tcalc:ask (-> %Undefined% Atom Atom %Undefined%))
 (= (tcalc:ask $session $table $question) (function (case (__cetta_lib_tcalc_ask $session $table $question) (($result (return $result))))))
+(: tcalc:refusals (-> %Undefined% Atom Atom %Undefined%))
+(= (tcalc:refusals $session $table $question) (function (case (__cetta_lib_tcalc_refusals $session $table $question) (($result (return $result))))))
 (: tcalc:fire (-> %Undefined% Atom Atom %Undefined%))
 (= (tcalc:fire $session $table $command) (function (case (__cetta_lib_tcalc_fire $session $table $command) (($result (return $result))))))
 (: tcalc:command (-> %Undefined% Atom %Undefined%))

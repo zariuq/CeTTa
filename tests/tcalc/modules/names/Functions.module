@@ -1,0 +1,18 @@
+-- A name that is declared as a function can stand for a whole body. A
+-- name without a declaration there depends on the binders around it.
+Module Functions {
+  Theory Words() {
+    Types { X; Y; }
+    Terms {
+      End . |- "end" : Y;
+      One . |- "one" : X;
+      Hold . ^x.p:[X -> Y] |- "hold" x "." p : X;
+      Bind . ^x.p:[X -> X] |- "bind" x "." p : X;
+    }
+  }
+  Theory Declared() { Words() Rewrites { Go . f:X -> Y |- "Bind"(^x."Hold"(f)) ~> "Hold"(f); } }
+  Theory Undeclared() { Words() Rewrites { Go . |- "Bind"(^x."Hold"(f)) ~> "One"(); } }
+  Theory Written() { Words() Rewrites { Go . f:X -> Y |- "Bind"(^x."Hold"(^y.?f[y])) ~> "Hold"(f); } }
+  Theory Body() { Words() Rewrites { Go . p:X |- "Bind"(^x."Bind"(^y.p)) ~> "Bind"(^y.p); } }
+  theory Words()
+}

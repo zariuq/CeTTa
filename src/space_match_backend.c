@@ -11905,6 +11905,52 @@ CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
     return space_match_backend_candidates64(s, pattern, out);
 }
 
+CettaIndex space_view_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
+    CETTA_SCOPED_SPACE_OBSERVE(view_candidates, s);
+    *out = NULL;
+    Space *base = (Space *)s->overlay_base;
+    CettaIndex *positions = NULL;
+    CettaIndex count = 0u, next = 0u, end = space_view_length64(s);
+    if ((s->match_backend.kind == SPACE_ENGINE_NATIVE ||
+         s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) &&
+        (!s->strict || space_is_priority(s))) {
+        CettaIndex *own = NULL;
+        CettaIndex own_count = space_match_candidates64(s, pattern, &own);
+        if (base) {
+            count = space_view_candidates64(base, pattern, &positions);
+            count = space_overlay_keep_shown(s, positions, count);
+        }
+        next = space_length64(s);
+        CettaIndex own_begin =
+            next - space_match_backend_logical_len64(s);
+        CettaIndex *more = cetta_realloc(
+            positions, sizeof(*positions) * (size_t)(count + own_count));
+        if (!more) {
+            free(own);
+            free(positions);
+            return 0u;
+        }
+        positions = more;
+        for (CettaIndex i = 0u; i < own_count; i++)
+            positions[count++] = own_begin + own[i];
+        free(own);
+        count = sort_unique_cetta_index(positions, count);
+    }
+    if (next < end) {
+        CettaIndex *more = cetta_realloc(
+            positions, sizeof(*positions) * (size_t)(count + (end - next)));
+        if (!more) {
+            free(positions);
+            return 0u;
+        }
+        positions = more;
+        while (next < end)
+            positions[count++] = next++;
+    }
+    *out = positions;
+    return count;
+}
+
 /* Whether a match compares numbers by value across representations, as HE
  * promotes them. */
 static bool he_numbers_promote(void) {
@@ -12217,11 +12263,42 @@ bool space_match_count_conjunction64(
 static inline __attribute__((always_inline)) void space_subst_query_member(
         Space *s, Arena *a, Atom *query, SubstMatchSet *out);
 
+/* The matches of a space of an ordered kind in the order its reads answer
+ * them. They stand by ascending position, each position once. */
+static void subst_matchset_in_kind_order(Space *s, SubstMatchSet *set) {
+    if (!space_is_ordered(s) || set->len < 2u)
+        return;
+    CettaIndex *order = cetta_malloc(sizeof(*order) * (size_t)set->len);
+    SubstMatch *sorted = cetta_malloc(sizeof(*sorted) * (size_t)set->len);
+    if (!order || !sorted) {
+        free(sorted);
+        free(order);
+        return;
+    }
+    for (CettaIndex i = 0u; i < set->len; i++)
+        order[i] = set->items[i].atom_idx;
+    native_atoms_in_kind_order(s, order, set->len);
+    for (CettaIndex i = 0u; i < set->len; i++) {
+        CettaIndex at = 0u, end = set->len;
+        while (end - at > 1u) {
+            CettaIndex middle = at + (end - at) / 2u;
+            if (set->items[middle].atom_idx <= order[i]) at = middle;
+            else end = middle;
+        }
+        subst_match_move(&sorted[i], &set->items[at]);
+    }
+    for (CettaIndex i = 0u; i < set->len; i++)
+        subst_match_move(&set->items[i], &sorted[i]);
+    free(sorted);
+    free(order);
+}
+
 /* Overlay spaces resolve reads through their base.  A base query may be
  * delegated to its indexed backend only when the entire current base is
  * visible, or when its match atoms carry authoritative physical atom
- * indices that can enforce the overlay's frozen prefix.  Otherwise the
- * logical overlay view is walked so later base appends and removals remain
+ * indices that can enforce the overlay's frozen prefix.  Otherwise, and
+ * where the kind of space has an order that both layers share, the logical
+ * overlay view is read, so later base appends and removals remain
  * invisible.  Local scratch atoms are matched directly.  Results carry
  * finalized bindings because overlay logical indices need not address
  * backend storage. Module own-storage views instead expose the base's live
@@ -12240,7 +12317,7 @@ static void overlay_subst_query(Space *s, Arena *a, Atom *query,
     bool base_matches_have_physical_indices =
         base->match_backend.kind == SPACE_ENGINE_NATIVE ||
         base->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
-    if (s->overlay_removed_base_len == 0 &&
+    if (s->overlay_removed_base_len == 0 && !space_is_ordered(s) &&
         (base_is_fully_visible || base_matches_have_physical_indices)) {
         SubstMatchSet base_matches;
         /* The outer composed query appends dependencies once. This walk
@@ -12276,9 +12353,14 @@ static void overlay_subst_query(Space *s, Arena *a, Atom *query,
         return;
     }
     CettaCount logical_len = space_length64(s);
-    for (CettaIndex i = 0; i < logical_len; i++) {
+    CettaIndex *positions = NULL;
+    CettaIndex count = space_view_candidates64(s, query, &positions);
+    /* The outer composed query appends the dependencies' atoms. */
+    while (count != 0u && positions[count - 1u] >= logical_len)
+        count--;
+    for (CettaIndex i = 0; i < count; i++) {
         CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-        Atom *atom = space_get_at64(s, i);
+        Atom *atom = space_get_at64(s, positions[i]);
         CettaFrameIdentity epoch;
         Bindings b;
         if (!atom)
@@ -12287,10 +12369,12 @@ static void overlay_subst_query(Space *s, Arena *a, Atom *query,
             ? cetta_frame_identity_scope_fresh(&frame_identity_scope) : CETTA_FRAME_IDENTITY_NONE;
         bindings_init(&b);
         if (match_atoms_epoch(query, atom, &b, a, epoch)) {
-            subst_matchset_push(out, i, epoch, &b, true);
+            subst_matchset_push(out, positions[i], epoch, &b, true);
         }
         bindings_free(&b);
     }
+    free(positions);
+    subst_matchset_in_kind_order(s, out);
 }
 
 static bool atom_is_he_promotable_number(const Atom *atom, void *context) {

@@ -12,6 +12,7 @@
 #include "generated/runner_axes.generated.h"
 
 typedef struct CettaLibraryContext CettaLibraryContext;
+typedef struct CettaImportAlias CettaImportAlias;
 
 typedef enum {
     RHOCALC_SEMANTIC_PROFILE_STRICT_CORE = 0,
@@ -28,17 +29,29 @@ typedef struct {
 
 typedef enum {
     RHOCALC_PAYLOAD_FAILURE_NONE = 0,
-    RHOCALC_PAYLOAD_FAILURE_OWNED_EXPORT_ALIASED
+    RHOCALC_PAYLOAD_FAILURE_OWNED_EXPORT_ALIASED,
+    /* It raised an error that it did not catch. */
+    RHOCALC_PAYLOAD_FAILURE_RAISED
 } RhocalcPayloadFailure;
+
+/* Why a payload of a run gave no answers.  Workers may report it, the first
+ * report stands, and the caller reads it after they join. */
+typedef struct {
+    _Atomic(RhocalcPayloadFailure) failure;
+    /* The error a payload raised, copied into ARENA, the caller's. */
+    Arena *arena;
+    Atom *raised;
+} RhocalcPayloadReport;
 
 typedef struct {
     Space *space;
     Registry *registry;
     Arena *persistent_arena;
     CettaLibraryContext *library_context;
-    /* Optional invocation-owned diagnostic, separate from language results.
-     * Workers may report a failure; the caller reads it after they join. */
-    _Atomic(RhocalcPayloadFailure) *payload_failure;
+    /* The imports the run is in, which its payloads run in on any thread. */
+    const CettaImportAlias *import_aliases;
+    /* Optional invocation-owned diagnostic, separate from language results. */
+    RhocalcPayloadReport *payload_report;
 } RhocalcEvalContext;
 
 typedef enum {

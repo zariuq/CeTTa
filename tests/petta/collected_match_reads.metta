@@ -17,6 +17,7 @@
 (= (upto $n) (if (< $n 1) (empty) (let $m (- $n 1) (upto $m))))
 (= (writes $n) (if (< $n 0) (empty) (quote (add-atom &self (took $n)))))
 (= (writes $n) (if (< $n 1) (empty) (let $m (- $n 1) (writes $m))))
+(= (run-writes) (let* (($s (writes 1))) (match &self (item $m) $s)))
 (= (tick $x $a) (+ $a 1))
 (= (tock $a $x) (+ $a 1))
 ; What was added since the last question, sorted, which is taken out again.
@@ -31,6 +32,8 @@
 (form (and p q))
 (effect (add-atom &self (took 1)))
 (nothing (empty))
+(edge 1 2)
+(edge 2 3)
 
 ; A value as the template: made by cons, and stored in the space.
 !(let $v (cons one (1)) (collapse (match &self (item $m) $v)))
@@ -70,12 +73,16 @@
                             (let $q (collapse (let $x (superpose $l) $x)) ($q (added)))))
 !(match &self (effect $v) (let $l (collapse (match &self (item $m) $m))
                             (let $q (collapse (let $x (superpose $l) $v)) ($q (added)))))
+!(match &self (effect $v) (let $l (collapse (match &self (item $m) $m))
+                            (let $n (size-atom (collapse (let $x (superpose $l) $v))) ($n (added)))))
+!(match &self (call $v) (let $l (collapse (match &self (item $m) $m)) (collapse (let $x (superpose $l) $v))))
 
 ; The same for the answers of a function that a let* hands on one by one: an
 ; answer that is an addition stays data, whether it is the template, does not
 ; fit the binding, or is not there at all.  The additions that are written are
 ; made once for each solution.
 !(let $n (size-atom (collapse (let* (($s (writes 1))) (match &self (item $m) $s)))) ($n (added)))
+!(let $n (size-atom (collapse (run-writes))) ($n (added)))
 !(let $n (size-atom (collapse (let* (($s (upto 1))) (match &self (item $m) (add-atom &self (took $s)))))) ($n (added)))
 !(let $n (size-atom (collapse (let* (($s (writes 1))) (match &self (item $m) (let $_ (add-atom &self (took $m)) $s))))) ($n (added)))
 !(let $n (size-atom (collapse (let* (((other $x) (writes 1))) (match &self (item $m) (add-atom &self (took $m)))))) ($n (added)))
@@ -114,8 +121,16 @@
 !(collapse (match &self (calls $c) (case $c ((($a $b) ($b $a)) ($o (empty))))))
 !(collapse (match &self (call (one $k)) $k))
 !(let $l (collapse (let (one $k) (superpose ((one 1) (got 2))) (add-atom &self (took $k)))) ($l (added)))
+; The same over a list that is long enough to be joined with the relation.
+!(sort-atom (collapse (let (one $k) (superpose ((got 1) (got 2) (got 3) (got 1) (got 1) (got 1) (got 1) (got 1) (got 1)
+                                                (got 1) (got 1) (got 1) (got 1) (got 1) (got 1) (got 1) (got 1)))
+                        (match &self (edge $k $j) ($k $j)))))
 
 ; A test that is a value is no comparison.
 !(match &self (truth $b) (collapse (match &self (item $m) (if $b $m (empty)))))
 !(match &self (truth $b) (collapse (match &self (item $m) (if (and (== $m 1) $b) $m (empty)))))
 !(collapse (match &self (item $m) (if (and (== $m 1) (== 1 1)) $m (empty))))
+; One that is an expression is not run, whatever the match binds in it.
+!(collapse (let $t (quote (== $m 1)) (match &self (item $m) (if $t $m (empty)))))
+!(collapse (let $t (quote (== $m 1)) (match &self (item $m) (if $t (empty) $m))))
+!(let $t (quote (== $m 1)) (match &self (item $m) (if $t (empty) $m)))

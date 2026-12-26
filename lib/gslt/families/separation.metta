@@ -146,4 +146,4 @@
 
 (: gslt:check-transform-diagram-separation (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-diagram-separation $arrows $left $right $receipt $library $work)
-   (sep:query $arrows $left $right $library $work (verify $receipt)))
+   (sep:query $arrows $left $right $library $work (verify (gslt:given-data $receipt))))

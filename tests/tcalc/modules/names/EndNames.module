@@ -1,0 +1,28 @@
+-- Names without a declaration at the ends of steps and equations, in a
+-- language with several sorts.
+Module EndNames {
+  Theory Coins() {
+    Types { Coin; Side; Request; }
+    Terms {
+      Toss . |- "toss" : Coin;
+      Spare . |- "spare" : Coin;
+      Flip . c:Coin |- "flip" c : Coin;
+      Heads . |- "heads" : Side;
+      Tails . |- "tails" : Side;
+      Read . c:Coin |- "read" c : Request;
+      Ask . c:Coin |- "ask" c : Request;
+      Yes . |- "yes" : Request;
+    }
+    Rewrites {
+      TossH . |- "Toss"() ~> "Heads"();
+      TossT . |- "Toss"() ~> "Tails"();
+    }
+  }
+  -- The premise is the only other place of the name.
+  Theory Passes() { Coins() Rewrites { Pass . c:Coin | c ~> s |- "Read"(c) ~> s; } }
+  -- No other place at all.
+  Theory Moves() { Coins() Rewrites { Move . c:Coin | c ~> y |- "Ask"(c) ~> "Yes"(); } }
+  Theory Becomes() { Coins() Rewrites { Become . |- "Spare"() ~> x; } }
+  Theory Falls() { Coins() Rewrites { Fall . |- x ~> "Spare"(); } }
+  theory Coins()
+}

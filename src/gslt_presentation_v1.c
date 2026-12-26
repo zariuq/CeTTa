@@ -1997,6 +1997,11 @@ static bool render_leaf(Pr *p, PT t, int fam) {
         Atom *a = term_universe_get_atom(p->u, t.id);
         const char *sv = a->ground.sval;
         size_t n = a->ground.slen;
+        /* What is printed is a C string, which would end there. */
+        if (memchr(sv, '\0', n)) {
+            set_error(p->err, p->errsz, "no spelling for a string that holds a zero character");
+            return false;
+        }
         bool newline = memchr(sv, '\n', n) != NULL;
         bool fence = false;
         for (size_t i = 0; i + 1 < n; i++) if (sv[i] == '"' && sv[i + 1] == '#') fence = true;
@@ -2623,6 +2628,7 @@ static void put_quoted(SB *b, const char *s, size_t n) {
         else if (c == '\n') sb_put(b, "\\n", 2);
         else if (c == '\t') sb_put(b, "\\t", 2);
         else if (c == '\r') sb_put(b, "\\r", 2);
+        else if (c == '\0') sb_put(b, "\\x00", 4); /* a view is a C string */
         else sb_put(b, &c, 1);
     }
     sb_put(b, "\"", 1);

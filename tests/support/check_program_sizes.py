@@ -5,8 +5,9 @@ A table, a stack or a counter that ends somewhere shows here as a wrong answer,
 an error or a crash. Each function below makes programs of one kind of size: how
 many patterns a match has, how many variables a pattern, how many arguments a
 function, how deep a term is nested, and so on. The sizes are those around powers
-of two, where such tables end. Every program runs in PeTTa and in HE, there also
-in the profile he-compat, which reads no number that has more than 64 bits.
+of two, where such tables end, and the largest one of each kind. Every program
+runs in PeTTa and in HE, there also in the profile he-compat, which reads no
+number that has more than 64 bits.
 
 Usage: check_program_sizes.py BINARY [KIND...]"""
 import os
@@ -17,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LANGUAGES = {'petta': [], 'he': [], 'he-compat': ['--profile', 'he-compat']}
-SIZES = (1, 2, 33, 64, 65, 128, 129, 257, 1025, 4097, 65537)
+SIZES = (1, 2, 33, 64, 65, 128, 129, 257, 1025, 4097, 65537, 131073, 262145, 524289)
 SECONDS = 300
 KINDS = {}
 
@@ -234,6 +235,27 @@ def second_of_a_list(n):
     return with_lists('(let $rest (cdr-atom $l0) (car-atom $rest))', range(n)), 1
 
 
+def grown_lists(ask):
+    """`grow` puts an element before a list at each step, `look` takes the second element of the same list at each step"""
+    return ('!(bind! &step (new-state 0))\n(= (grow $n $list) (if (== $n 0) $list\n'
+            '   (let $_ (change-state! &step $n) (grow (- $n 1) (cons-atom $n $list)))))\n'
+            '(= (look $n $list) (if (== $n 0) (ends (get-state &step) (size-atom $list))\n'
+            '   (let ($first $rest) (decons-atom $list)\n'
+            '      (let $_ (change-state! &step (car-atom $rest)) (look (- $n 1) $list)))))\n' + ask)
+
+
+@kind(524289, he=4097)
+def elements_put_before_a_list(n):
+    return grown_lists('!(let $list (grow %d ()) (ends (car-atom $list) (index-atom $list %d) (size-atom $list)))'
+                       % (n, n - 1)), '(ends 1 %d %d)' % (n, n)
+
+
+@kind(524289, he=4097, low=2)
+def looks_at_a_list(n):
+    return grown_lists('(= (both $n) (look $n (grow $n ())))\n!(both %d)' % n), '(ends 2 %d)' % n
+
+
+
 @kind(4097)
 def different_in_a_list(n):
     return with_lists('(let $u (unique-atom $l0) (size-atom $u))', symbols(n) * 2), n
@@ -313,7 +335,7 @@ def length_of_a_module_name(n):
     return '!(import! &self %s)\n!(match &self (from $x) $x)' % name, 'module', {name: '(from module)\n'}
 
 
-@kind(65)
+@kind(120)
 def modules_that_import_the_next(n):
     files = {'module%d' % i: ('!(import! &self module%d)\n' % (i + 1) if i + 1 < n else '') + '(from %d)\n' % i for i in range(n)}
     return '!(import! &self module0)\n' + count('(match &self (from $x) $x)'), n, files
@@ -340,7 +362,8 @@ def run(binary, place, language, name, size):
 
 def main():
     binary, chosen = os.path.abspath(sys.argv[1]), sys.argv[2:] or list(KINDS)
-    jobs = [(language, name, size) for language in LANGUAGES for name in chosen for size in SIZES
+    jobs = [(language, name, size) for language in LANGUAGES for name in chosen
+            for size in sorted({*SIZES, KINDS[name][2][language]})
             if KINDS[name][1] <= size <= KINDS[name][2][language]]
     with tempfile.TemporaryDirectory(prefix='program-sizes-') as place, ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
         results = list(pool.map(lambda job: run(binary, place, *job), jobs))

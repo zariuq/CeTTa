@@ -21,6 +21,9 @@
  * (petta_semantics_arithmetic_operand_error):
  *
  *   a string or expression operand   type_error(evaluable, X), context _
+ *     of an operation
+ *   one that is/2 is called with     type_error(character, X) in is/2
+ *     itself and that is not one character, whose code it has
  *   any other symbol                 type_error(evaluable, Name/0) in is/2
  *   an unbound operand               instantiation_error in is/2
  *   a zero divisor                   evaluation_error(zero_divisor) in F/2

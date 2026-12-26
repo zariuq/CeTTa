@@ -3084,8 +3084,6 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
     }
     const char *text = NULL;
     size_t text_len = 0u;
-    char *printed = NULL;
-    size_t printed_len = 0u;
     if (argument->kind == ATOM_GROUNDED &&
         argument->ground.gkind == GV_STRING) {
         /* Every byte of the string, a NUL among them. */
@@ -3095,16 +3093,7 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
         text = atom_name_cstr(argument);
         text_len = text ? strlen(text) : 0u;
     } else if (atom_is_number(argument)) {
-        FILE *stream = open_memstream(&printed, &printed_len);
-        if (!stream)
-            return NULL;
-        atom_print_petta(argument, stream);
-        if (fclose(stream) != 0) {
-            free(printed);
-            return NULL;
-        }
-        text = printed;
-        text_len = printed_len;
+        text = atom_to_parseable_bytes(a, argument, true, &text_len);
     }
     if (!text)
         return NULL;
@@ -3124,11 +3113,18 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
         }
         parser_set_rational_literals_enabled(old_rational_literals);
     }
-    if (!parsed) {
+    CettaRegionReader regions = {
+        .registry = eval_current_registry ? eval_current_registry() : NULL};
+    if (parsed && regions.registry && eval_read_registry_words)
+        parsed = eval_read_registry_words(NULL, &regions, a, parsed);
+    if (regions.refused) {
+        Atom *const *part = regions.refused->expr.elems;
+        g_grounded_raised = true;
+        parsed = atom_error(a, atom_expr2(a, part[0], part[1]), part[2]);
+    } else if (!parsed) {
         g_grounded_raised = true;
         parsed = petta_semantics_syntax_error(a, text);
     }
-    free(printed);
     return parsed;
 }
 
@@ -3195,8 +3191,12 @@ static Atom *grounded_parse_text(Arena *a, Atom *head, Atom **args,
      * program's forms. */
     if (eval_current_language_id && eval_current_registry &&
         eval_read_registry_words &&
-        eval_current_language_id() == CETTA_LANGUAGE_HE)
-        parsed = eval_read_registry_words(eval_current_registry(), a, parsed);
+        eval_current_language_id() == CETTA_LANGUAGE_HE) {
+        CettaRegionReader regions = {.registry = eval_current_registry()};
+        parsed = eval_read_registry_words(eval_current_registry(), &regions, a, parsed);
+        if (regions.refused)
+            return grounded_raise(a, head, args, nargs, regions.refused->expr.elems[2]);
+    }
     return parsed;
 }
 

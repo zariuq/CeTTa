@@ -124,20 +124,26 @@ static bool open_world(run *r, frame *f) {
   return true;
 }
 
+/* Another term can have the number of one that is gone. */
+static void index_collected(TcTermReader *reader) {
+  TcInferenceIndex *x = (TcInferenceIndex *)reader;
+  if (x->closed) tc_closed_clear(x->closed);
+  free_stack_program(x->stack);
+  x->stack = NULL;
+  if (x->conclusions) tc_conclusions_forget(x->conclusions);
+  let_go_of_contexts(x);
+}
+
 /* What is known of closed terms, for all runs over a list of inferences with one table of terms. NULL where terms
  * are not compared as they are written. */
 static TcClosed *closed_terms(TcInferenceIndex *x, const tr_state *snapshot) {
-  if (!free_comparison(snapshot)) return NULL;
   tr_ctx *ctx = tr_state_ctx(snapshot);
-  uint64_t collections = tr_ctx_table(ctx)->collections;
-  if (!x->closed) x->closed = tc_closed_new(ctx);
-  else if (x->collections != collections) { /* another term can have the number of one that is gone */
-    tc_closed_clear(x->closed);
-    free_stack_program(x->stack);
-    x->stack = NULL;
-    if (x->conclusions) tc_conclusions_forget(x->conclusions);
+  if (!x->terms) {
+    x->terms = tr_ctx_table(ctx);
+    tc_add_reader(x->terms, &x->reader, index_collected);
   }
-  x->collections = collections;
+  if (!free_comparison(snapshot)) return NULL;
+  if (!x->closed) x->closed = tc_closed_new(ctx);
   return x->closed;
 }
 

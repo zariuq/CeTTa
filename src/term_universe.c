@@ -254,7 +254,7 @@ void term_universe_resource_hold(TermUniverse *universe, AtomId id,
             abort();
         TermUniverseResourceEdge **buckets = calloc(capacity, sizeof(*buckets));
         if (!buckets)
-            abort();
+            cetta_oom(capacity * sizeof(*buckets));
         TermUniverseResourceOwner grown = {.capacity = capacity};
         for (size_t i = 0u; i < owner->capacity; i++) {
             TermUniverseResourceEdge *edge = owner->buckets[i];
@@ -7616,8 +7616,10 @@ static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id,
     return false;
 }
 
-static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
-                                        Atom *src) {
+/* A pair of a stored expression and an equal one is compared once. */
+static bool term_universe_entry_eq_atom_in(
+    const TermUniverse *universe, AtomId id, Atom *src,
+    AtomPairMemory *equal) {
     const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!src)
         return false;
@@ -7692,19 +7694,32 @@ static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
             return false;
         if (atom_head_symbol_id(src) != hdr->sym_or_head)
             return false;
+        AtomPair pair = {(uint64_t)id, 0u, (uint64_t)(uintptr_t)src, 0u};
+        if (atom_pair_memory_knows(equal, pair))
+            return true;
+        uint64_t begun = atom_pair_memory_begin(equal, len);
         size_t atom_id_width = term_universe_atom_id_storage_width_bytes(universe);
         for (uint32_t i = 0; i < len; i++) {
             AtomId child_id = term_universe_load_stored_atom_id(
                 universe, payload + ((size_t)i * atom_id_width));
-            if (!term_universe_entry_eq_atom(universe, child_id,
-                                             src->expr.elems[i])) {
+            if (!term_universe_entry_eq_atom_in(universe, child_id,
+                                                src->expr.elems[i], equal)) {
                 return false;
             }
         }
+        atom_pair_memory_finish(equal, pair, begun);
         return true;
     }
     }
     return false;
+}
+
+static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
+                                        Atom *src) {
+    AtomPairMemory equal = {0};
+    bool same = term_universe_entry_eq_atom_in(universe, id, src, &equal);
+    atom_pair_memory_end(&equal);
+    return same;
 }
 
 static AtomId term_universe_lookup_stable_id_probing(
@@ -10770,8 +10785,11 @@ bool term_universe_collect(TermUniverse *universe,
         if (!universe->counting)
             return false;
     }
-    if (universe->counting && universe->resource_collector)
-        universe->resource_collector(universe);
+    void (*resource_collector)(TermUniverse *) =
+        atomic_load_explicit(&universe->resource_collector,
+                             memory_order_relaxed);
+    if (universe->counting && resource_collector)
+        resource_collector(universe);
     bool collected = universe->counting
         ? term_universe_collect_counted(universe, &report)
         : term_universe_collect_traced(universe, &report);

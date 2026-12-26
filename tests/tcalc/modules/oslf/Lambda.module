@@ -6,6 +6,7 @@ Module LambdaCalc {
     Terms {
       "App" . f:Term, a:Term |- f a : Term;
       "Lam" . ^body:[Term -> Term] |- "λ" "." body : Term;
+      priorities left App;
     }
     Equations {
     }

@@ -1,0 +1,35 @@
+-- Names that only one side of an equation or a step uses.
+Module OneSided {
+  Theory Pairs() {
+    Types { T; }
+    Terms { "A" . |- "a" : T; "Fst" . x:T |- "fst" x : T; "Pair" . x:T, y:T |- "pair" x y : T; }
+  }
+  Theory Products() {
+    Types { T; }
+    Terms { "Zero" . |- "0" : T; "Mul" . x:T, y:T |- x "*" y : T; }
+  }
+  Theory TwoSortProducts() {
+    Types { T; S; }
+    Terms { "Zero" . |- "0" : T; "One" . |- "1" : S; "Mul" . x:T, y:S |- x "*" y : T; }
+  }
+  Theory Bags() {
+    Types { T; }
+    Terms { "Zero" . |- "0" : T; "Bag" . xs:HashBag(T) |- "{" xs sep(",") "}" : T; }
+  }
+  Theory Projection() { Pairs() Equations { "First" . |- "Fst"("Pair"(x,y)) = x; } }
+  Theory ProjectionDeclared() { Pairs() Equations { "First" . x:T, y:T |- "Fst"("Pair"(x,y)) = x; } }
+  Theory ProjectionHalf() { Pairs() Equations { "First" . x:T |- "Fst"("Pair"(x,y)) = x; } }
+  Theory OnRight() { Pairs() Equations { "First" . |- x = "Fst"("Pair"(x,y)); } }
+  Theory Absorbing() { Products() Equations { "Absorb" . |- "Mul"("Zero"(),x) = "Zero"(); } }
+  Theory AbsorbingRight() { Products() Equations { "Absorb" . |- "Zero"() = "Mul"("Zero"(),x); } }
+  Theory AbsorbingDeclared() { Products() Equations { "Absorb" . x:T |- "Mul"("Zero"(),x) = "Zero"(); } }
+  Theory BothSides() { Products() Equations { "Turn" . |- "Mul"(x,y) = "Mul"(y,x); } }
+  Theory TwoSorts() { TwoSortProducts() Equations { "Absorb" . |- "Mul"("Zero"(),x) = "Zero"(); } }
+  Theory RewriteLeft() { Products() Rewrites { "Absorb" . |- "Mul"("Zero"(),x) ~> "Zero"(); } }
+  Theory RestOneSide() { Bags() Equations { "Absorb" . |- "Bag"({"Zero"(),...xs}) = "Zero"(); } }
+  Theory RestOneSideDeclared() {
+    Bags()
+    Equations { "Absorb" . xs:HashBag(T) |- "Bag"({"Zero"(),...xs}) = "Zero"(); }
+  }
+  theory Pairs()
+}

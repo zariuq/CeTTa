@@ -129,3 +129,19 @@
        $missing))
 !(fill-spaces 0 6000)
 !(spaces-held (size &spaces) (missing-keys 0 6000 0))
+
+; A refused addition raises its error, whichever operation adds the atom and
+; wherever the call stands. The held atom stays.
+!(bind! &settled (new-space map refuse))
+!(add-atom &settled (pear 20))
+(= (settle $n) (add-atom &settled (pear $n)))
+!(alone (catch (let $x (add-atom &settled (pear 30)) (went-on $x))))
+!(called (catch (let $x (settle 30) (went-on $x))))
+!(around (catch (let $x (transaction (settle 30)) (went-on $x))))
+!(inside (catch (transaction (let $x (settle 30) (went-on $x)))))
+!(one-of (catch (let $x (hyperpose ((settle 30) (settle 40))) (went-on $x))))
+!(together (catch (let $x (add-atoms &settled ((pear 30) (pear 40))) (went-on $x))))
+!(once-only (catch (let $x (add-atom-nodup &settled (pear 30)) (went-on $x))))
+!(open (catch (let $x (add-atom &settled (pear $n)) (went-on $n $x))))
+!(folded (catch (foldl-atom (1 2) 0 $sum $n (settle $n))))
+!(held (collapse (get-atoms &settled)))

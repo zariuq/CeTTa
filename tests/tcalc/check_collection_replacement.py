@@ -53,7 +53,7 @@ def arities(binary, work, lib):
         '(LCons (psimple "xs" (tcoll bag (tbase "Point"))) LNil) LNil bare))))',
         '!(check-image (bag-packing) (a b))',
         '!(check-image (bag-packing) (a))',
-        '!(check-image (collect bare) (a b))',
+        '!(check-image (gathered bare) (a b))',
         '!(check-image (members bare) (a b c))',
         '!(check-image (members bare) ())',
     ]

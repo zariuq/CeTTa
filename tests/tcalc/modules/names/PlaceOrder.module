@@ -1,0 +1,95 @@
+-- What a name can use does not depend on the order of the premises.
+Module PlaceOrder {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Bind" . ^x.p:[Term -> Term] |- "bind" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Three" . ^[x,y,v].p:[Name -> Name -> Name -> Term] |- "three" p : Term;
+      "Mix" . ^[x,y].p:[Name -> Term -> Term] |- "mix" p : Term;
+      "Check" . p:Term |- "check" p : Term;
+    }
+  }
+  Theory Late() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term, r:Term | w # q, q ~> r, p ~> q |- "Pair"("Lam"(^v.q),"Lam"(^w.p)) ~> "Lam"(^v.r);
+    }
+  }
+  Theory LateBack() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term, r:Term | w # q, p ~> q, q ~> r |- "Pair"("Lam"(^w.p),"Lam"(^v.q)) ~> "Lam"(^v.r);
+    }
+  }
+  Theory Alone() {
+    Words()
+    Rewrites { "Go" . a:Term, b:Term, c:Term | a ~> "Lam"(^v.b), b ~> c |- "Ok"() ~> "Lam"(^v.c); }
+  }
+  Theory AloneBack() {
+    Words()
+    Rewrites { "Go" . a:Term, b:Term, c:Term | b ~> c, a ~> "Lam"(^v.b) |- "Ok"() ~> "Lam"(^v.c); }
+  }
+  Theory Circle() {
+    Words()
+    Rewrites { "Go" . a:Term, b:Term | a ~> "Lam"(^v.b), b ~> "Lam"(^u.a) |- "Ok"() ~> "Ok"(); }
+  }
+  Theory ThreeWays() {
+    Words()
+    Judgments { ok(Term); }
+    Rewrites { "Go" . p:Term | ok("Two"(^a.^b.p)), ok("Two"(^b.^a.p)) |- "Two"(^c.^d.p) ~> "Ok"(); }
+  }
+  Theory ThreeWaysBack() {
+    Words()
+    Judgments { ok(Term); }
+    Rewrites { "Go" . p:Term | ok("Two"(^b.^a.p)), ok("Two"(^a.^b.p)) |- "Ok"() ~> "Two"(^c.^d.p); }
+  }
+  Theory TwoWays() {
+    Words()
+    Judgments { ok(Term); }
+    Rewrites { "Go" . p:Term | ok("Two"(^b.^a.p)) |- "Two"(^a.^b.p) ~> "Ok"(); }
+  }
+  Theory Falls() {
+    Words()
+    Rewrites { "Go" . x:Term, r:Term | x ~> r, r ~> "Lam"(^v.x) |- "Two"(^a.^b.x) ~> "Ok"(); }
+  }
+  Theory FallsExcluded() {
+    Words()
+    Rewrites {
+      "Go" . x:Term, r:Term | a # r, b # r, x ~> r, r ~> "Lam"(^v.x) |- "Two"(^a.^b.x) ~> "Ok"();
+    }
+  }
+  Theory CallAndStep() {
+    Words()
+    Judgments { ok(Term); }
+    Rewrites { "Go" . p:Term, q:Term | p ~> q, ok("Lam"(^n.q)) |- "Lam"(^w.p) ~> "Ok"(); }
+  }
+  Theory StepAndCall() {
+    Words()
+    Judgments { ok(Term); }
+    Rewrites { "Go" . p:Term, q:Term | ok("Lam"(^n.q)), p ~> q |- "Lam"(^w.p) ~> "Ok"(); }
+  }
+  Theory NearerLater() {
+    Words()
+    Rewrites {
+      "Go" . r:Term, q:Term, p:Term, s:Term | a # q, b # q, c # q, p ~> s, r ~> q, q ~> "Lam"(^v.p) |- "Pair"("Three"(^a.^b.^c.r),"Two"(^x.^y.p)) ~> "Ok"();
+    }
+  }
+  Theory NearerLaterBack() {
+    Words()
+    Rewrites {
+      "Go" . r:Term, q:Term, p:Term, s:Term | a # q, b # q, c # q, q ~> "Lam"(^v.p), r ~> q, p ~> s |- "Pair"("Three"(^a.^b.^c.r),"Two"(^x.^y.p)) ~> "Ok"();
+    }
+  }
+  Theory FallsExcludedBack() {
+    Words()
+    Rewrites {
+      "Go" . x:Term, r:Term | a # r, b # r, r ~> "Lam"(^v.x), x ~> r |- "Two"(^a.^b.x) ~> "Ok"();
+    }
+  }
+  theory Words()
+}

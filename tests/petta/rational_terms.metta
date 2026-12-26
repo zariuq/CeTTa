@@ -4,9 +4,9 @@
 ; Operations read a node of such a term as its term one level open, and
 ; unification meets two of them by their unfoldings.  A free variable of
 ; such a term is a variable of the program: binding it anywhere binds it in
-; the term.  Run-time dispatch leaves no cyclic data, a match answers no
-; cyclic template, and a space refuses such a term.  The answers are
-; SWI-PeTTa's.
+; the term.  Run-time dispatch leaves no cyclic data, a list whose head is
+; written as data holds it, a match answers no cyclic template, and a space
+; refuses such a term.  The answers are SWI-PeTTa's.
 (item 1)
 (item 2)
 !(let $_ (translatePredicate (= $c (f $c))) (== $c $c))
@@ -55,3 +55,19 @@
 !(let* (($_ (translatePredicate (= $c (f $x $c)))) ($_ (translatePredicate (= $x 9)))) (translatePredicate (== $c (f 9 $c))))
 !(let* (($_ (translatePredicate (= $c (f $x $c)))) ($_ (translatePredicate (= $c (f 4 $w))))) $x)
 !(let* (($_ (translatePredicate (= $c ($x $y $c)))) ($x $y)) (== (index-atom $c 0) (index-atom $c 1)))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom (3 1 $c)))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom ("s" 1 $c)))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom ((a b) 1 $c)))
+!(let $_ (translatePredicate (= $c (f $c))) (let (3 $y $z) (3 1 $c) (== $z $c)))
+!(let* (($_ (translatePredicate (= $c ((a b) q $c)))) (((a b) $y $z) $c)) (== $z $c))
+!(let $_ (translatePredicate (= $c (3 q $c))) (chain $c (3 $y $z) (== $z $c)))
+!(let $_ (translatePredicate (= $c (f $c))) (let $n 3 (size-atom (collapse ($n 1 $c)))))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom (collapse ((id foo) 1 $c))))
+(= (rational-put $head $c) ($head 1 $c))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom (collapse (let $n 3 ($n 1 $c)))))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom (collapse (rational-put foo (g $c)))))
+!(let $_ (translatePredicate (= $c (f $c))) (collapse (rational-put foo (g 2))))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom (collapse (let $n foo ($n 1 $c)))))
+!(let $_ (translatePredicate (= $c (f $c))) (collapse (let $n foo (size-atom ($n 1 $c)))))
+!(let $_ (translatePredicate (= $c (f $c))) (collapse (let $n foo (size-atom ($n 1 2)))))
+!(let $_ (translatePredicate (= $c (f $c))) (size-atom (collapse (foo 1 $c))))

@@ -1279,7 +1279,7 @@ static bool registry_read_id_contract(void) {
             Atom *source = module_atom(&scratch, cases[i].source);
             Atom *expected = module_atom(&scratch, cases[i].expected);
             AtomId written = term_universe_store_atom_id(&universe, NULL, source);
-            AtomId read = eval_read_registry_words_id(&registry, &universe,
+            AtomId read = eval_read_registry_words_id(&registry, NULL, &universe,
                 &scratch, &persistent, written);
             Atom *actual = term_universe_get_atom(&universe, read);
             ok = ok && actual && atom_alpha_eq(expected, actual);
@@ -1292,7 +1292,7 @@ static bool registry_read_id_contract(void) {
             "(reader-holder &reader-value reader-word)");
         Atom *expected = module_atom(&scratch, "(reader-holder reader-word 9)");
         AtomId written = term_universe_store_atom_id(&universe, NULL, source);
-        AtomId read = eval_read_registry_words_id(&registry, &universe,
+        AtomId read = eval_read_registry_words_id(&registry, NULL, &universe,
             &scratch, &persistent, written);
         Atom *actual = term_universe_get_atom(&universe, read);
         ok = ok && actual && atom_alpha_eq(expected, actual);

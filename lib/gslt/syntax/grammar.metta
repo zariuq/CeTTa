@@ -94,13 +94,88 @@
            (case $unit
              ((none (algebra (gslt:member "flatten" $words) none))
               ($other (gslt:bad "unit takes the unit's label" $words)))))))
-; a declaration of a Terms block: a constructor (Declared RULE BARE), or a lexical rule of labelled BNF
+; ---- notation ----
+; What a declaration writes for its constructor: (note:word TEXT), (note:field I) for the I-th argument,
+; (note:binder I J) for the J-th name bound in the I-th argument, (note:fields I SEPARATOR) for its members,
+; (note:delimited I OPEN CLOSE) for each member between two words, (note:unknown NAME) for a name that is no
+; argument. none if the declaration writes nothing.
+(= (gslt:notation-place $name $i LNil) (note:unknown $name))
+(= (gslt:notation-place $name $i (LCons $p $ps))
+   (case $p
+     (((psimple $x $_) (if (== $x $name) (note:field $i) (gslt:notation-place $name (+ $i 1) $ps)))
+      ((pabs $binder $x $_2) (gslt:notation-binder $name $i $x (case $binder (((some $b) (LCons $b LNil)) (none LNil))) $ps))
+      ((pmulti $binders $x $_3) (gslt:notation-binder $name $i $x $binders $ps)))))
+(= (gslt:notation-binder $name $i $x $binders $ps)
+   (if (== $x $name) (note:field $i)
+       (case (gslt:index-of $name $binders 0)
+         (((some $j) (note:binder $i $j))
+          (none (gslt:notation-place $name (+ $i 1) $ps))))))
+(= (gslt:notation-members $place $form)
+   (case ($place $form)
+     ((((note:field $i) (note:fields $separator)) (note:fields $i $separator))
+      (((note:field $i) (note:delimited $open $close)) (note:delimited $i $open $close))
+      ($_ $place))))
+(= (gslt:notation-items $params LNil) LNil)
+(= (gslt:notation-items $params (LCons $item $items))
+   (let $rest (gslt:notation-items $params $items)
+     (case (gslt:label $item)
+       (("SITerminal" (LCons (note:word (gslt:token (gslt:child $item 0))) $rest))
+        ("SIVariable"
+         (let $place (gslt:notation-place (gslt:token (gslt:child $item 0)) 0 $params)
+           (case $rest
+             (((LCons (note:members $separator) $more) (LCons (gslt:notation-members $place (note:fields $separator)) $more))
+              ($_ (LCons $place $rest))))))
+        ("SISepItem" (LCons (note:members (gslt:token (gslt:child $item 0))) $rest))
+        ("SISep" (LCons (gslt:notation-members (gslt:notation-place (gslt:token (gslt:child $item 0)) 0 $params)
+                          (note:fields (gslt:token (gslt:child $item 1)))) $rest))
+        ("SIDelim" (LCons (gslt:notation-members (gslt:notation-place (gslt:token (gslt:child $item 0)) 0 $params)
+                            (note:delimited (gslt:token (gslt:child $item 1)) (gslt:token (gslt:child $item 2)))) $rest))
+        ($other (LCons (note:unknown $other) $rest))))))
+(= (gslt:rule-notation $i LNil) LNil)
+(= (gslt:rule-notation $i (LCons $item $items))
+   (if (== (gslt:label $item) "RITerminal")
+       (LCons (note:word (gslt:token (gslt:child $item 0))) (gslt:rule-notation $i $items))
+       (LCons (note:field $i) (gslt:rule-notation (+ $i 1) $items))))
+(= (gslt:declared-notation $params $items)
+   (if (== $items LNil) none (some (gslt:notation-items $params $items))))
+(= (gslt:notation $atom $rule)
+   (case $rule
+     (((grule $l $c $params $a $r)
+       (case (gslt:label $atom)
+         (("TRule" (some (gslt:rule-notation 0 (gslt:items (gslt:child $atom 2)))))
+          ("TPoly" (gslt:declared-notation $params (gslt:items (gslt:child $atom 3))))
+          ("TPolyCore" (gslt:declared-notation $params (gslt:items (gslt:child $atom 3))))
+          ($_ (gslt:declared-notation $params (gslt:items (gslt:child $atom 2)))))))
+      ($bad none))))
+
+; ---- priorities ----
+; (Priorities GROUPS), the tightest group first: (note:group SIDE LABELS) with SIDE left, right or none
+(= (gslt:priority-names LNil) LNil)
+(= (gslt:priority-names (LCons $name $names))
+   (LCons (case (gslt:label $name)
+            (("PName" (gslt:token (gslt:child (gslt:child $name 0) 0))) ($_ (gslt:token (gslt:child $name 0)))))
+     (gslt:priority-names $names)))
+(= (gslt:priority-group $group)
+   (case (gslt:label $group)
+     (("PGroup" (note:group none (gslt:priority-names (gslt:items (gslt:child $group 0)))))
+      ($_ (let $side (gslt:token (gslt:child $group 0))
+            (case $side
+              (("left" (note:group left (gslt:priority-names (gslt:items (gslt:child $group 1)))))
+               ("right" (note:group right (gslt:priority-names (gslt:items (gslt:child $group 1)))))
+               ($other (gslt:bad "a group of operators repeats from the left or from the right" $other)))))))))
+(= (gslt:priority-groups LNil) LNil)
+(= (gslt:priority-groups (LCons $group $groups)) (LCons (gslt:priority-group $group) (gslt:priority-groups $groups)))
+(= (gslt:priorities $atom)
+   (let $word (gslt:token (gslt:child $atom 0))
+     (if (== $word "priorities") (Priorities (gslt:priority-groups (gslt:items (gslt:child $atom 1))))
+         (Priorities (gslt:bad "a declaration of Terms that is no constructor and no priorities" $word)))))
+
+; a declaration of a Terms block: a constructor (Declared RULE BARE), read with its notation as
+; (Declared RULE BARE NOTATION), the order of its operators (Priorities GROUPS), or a lexical rule of labelled BNF
 ; (Grammar LEXICAL): (lexComment S) (lexComments S T) (lexToken NAME REGEX) (lexLayout STRINGS)
 ; (lexLayoutStop STRINGS) lexLayoutToplevel, (listOf CATEGORY MINIMUM SEPARATOR KIND), (coercionsOf
 ; CATEGORY LEVELS); a token's regular expression kept as its source tokens
 (= (gslt:raw-token $atom) (case $atom (((LbnfAstTokenV1 $c $k $value $p $s $raw) (gslt:text $raw)) ($other "?"))))
-(= (gslt:raw-tokens LNil) LNil)
-(= (gslt:raw-tokens (LCons $a $as)) (LCons (gslt:raw-token (gslt:child $a 0)) (gslt:raw-tokens $as)))
 (= (gslt:reg-items LNil) LNil)
 (= (gslt:reg-items (LCons $a $as))
    (LCons (case (gslt:children $a) (((LCons $tok LNil) (gslt:raw-token $tok)) ($none (gslt:reg-symbol (gslt:label $a)))))
@@ -124,7 +199,9 @@
         ("TLayout" (Grammar (lexLayout (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutStop" (Grammar (lexLayoutStop (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutTop" (Grammar lexLayoutToplevel))
-        ($constructor (gslt:constructor-decl $atom))))))
+        ("TPriorities" (gslt:priorities $atom))
+        ($constructor (case (gslt:constructor-decl $atom)
+           (((Declared $rule $bare) (Declared $rule $bare (gslt:notation $atom $rule))))))))))
 (= (gslt:sort-parameters $atom) (gslt:strings (gslt:items (gslt:child $atom 1))))
 (= (gslt:parameterized-constructor $label $parameters $fields $type)
    (let $category (case $type
@@ -226,6 +303,7 @@
         ("PApplyFormal" (apply invoke (LCons (gslt:name-at $b (gslt:token (gslt:child $atom 0)))
                                                 (gslt:call-arguments $b (gslt:items (gslt:child $atom 1))))))
         ("PConst" (apply (gslt:token (gslt:child $atom 0)) LNil))
+        ("PNotation" (note:written $atom))
         ($other (gslt:bad "a pattern form" $l))))))
 (= (gslt:name-at $b $name)
    (case (gslt:index-of $name $b 0) (((some $i) (bvar $i)) (none (fvar $name)))))
@@ -321,12 +399,15 @@
      (gslt:pattern LNil (gslt:child $atom $at)) (gslt:pattern LNil (gslt:child $atom (+ $at 1))) none))
 
 ; ---- the declarations of a block ----
-(= (gslt:term-decls LNil $terms $bare $grammar) (Terms $terms $bare $grammar))
-(= (gslt:term-decls (LCons $r $rs) $terms $bare $grammar)
+(= (gslt:term-decls LNil $terms $bare $grammar $written $order) (Terms $terms $bare $grammar $written $order))
+(= (gslt:term-decls (LCons $r $rs) $terms $bare $grammar $written $order)
    (case (gslt:term-decl $r)
-     (((Declared $rule True) (gslt:term-decls $rs (LCons $rule $terms) (LCons (gslt:rule-label $rule) $bare) $grammar))
-      ((Declared $rule False) (gslt:term-decls $rs (LCons $rule $terms) $bare $grammar))
-      ((Grammar $lexical) (gslt:term-decls $rs $terms $bare (LCons $lexical $grammar))))))
+     (((Declared $rule $marked $notation)
+       (let $label (gslt:rule-label $rule)
+         (gslt:term-decls $rs (LCons $rule $terms) (if $marked (LCons $label $bare) $bare) $grammar
+           (case $notation (((some $items) (LCons ($label $items) $written)) (none $written))) $order)))
+      ((Priorities $groups) (gslt:term-decls $rs $terms $bare $grammar $written (LCons $groups $order)))
+      ((Grammar $lexical) (gslt:term-decls $rs $terms $bare (LCons $lexical $grammar) $written $order)))))
 (= (gslt:rule-label (grule $l $c $p $a $r)) $l)
 (= (gslt:rule-label (gslt:bad $why $what)) "?")
 (= (gslt:equation-decls $theory LNil $acc $n) (Equations $acc $n))

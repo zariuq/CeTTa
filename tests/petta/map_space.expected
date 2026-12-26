@@ -54,7 +54,7 @@ true
 true
 (numbers MapTable)
 (open-keys MapTable)
-(not-a-map (space:map:shape &space(9)))
+(not-a-map (space:map:shape &plain))
 true
 true
 true
@@ -67,3 +67,14 @@ true
 (strict-atoms ((x 10) (y 2)))
 done
 (spaces-held 6000 0)
+true
+(alone (Error (add-atom &settled (pear 30)) DuplicateKey))
+(called (Error (add-atom &settled (pear 30)) DuplicateKey))
+(around (Error (add-atom &settled (pear 30)) DuplicateKey))
+(inside (Error (add-atom &settled (pear 30)) DuplicateKey))
+(one-of (Error (add-atom &settled (pear 30)) DuplicateKey))
+(together (Error (add-atoms &settled ((pear 30) (pear 40))) DuplicateKey))
+(once-only (Error (add-atom-nodup &settled (pear 30)) DuplicateKey))
+(open (Error (add-atom &settled (pear $V0)) DuplicateKey))
+(folded (Error (add-atom &settled (pear 1)) DuplicateKey))
+(held ((pear 20)))

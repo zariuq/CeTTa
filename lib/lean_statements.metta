@@ -11,13 +11,16 @@
 ;   (terms TABLE FIRST ENTRIES)   TABLE goes on with these entries, the first has this number
 ;   (publish C S)                 the scheme S has to be admitted, and then it is issued as C
 ;   (also S)                      the scheme S has to be admitted
+;   (signature S)                 S gives the exact type of a generated primitive
+;   (header N S)                  recursor type and equation share their first N domains
+;   (challenge S)                 try to derive a contradiction from S before checking its proof
 ;   (hint J)                      J claims nothing, it says what may be tried first (Hints, below)
 ;   (assumes C)                   C, which is published, is an axiom: nothing proves it
 ;   (aside C)                     C is marked unsafe or partial, and nothing is published for it
 ; C, S and the parts of J are entries, each of them (of TABLE N). The last two are for those who
 ; want to know what a file rests on.
 ; So what is published and what is also asked for is the article that the file is on that page.
-; The tables in, il and ie have the numbers of the file. The entry K of place is the place
+; The tables in, il and ie count entries in file order. The entry K of place is the place
 ; number K, the entry N of byte is the number N by its digits, and made has all else.
 ;
 ; Sometimes a type of the file does not show its form: it is a definition, or a function at an
@@ -26,9 +29,82 @@
 ; answer (statement:computed). In the same way it asks whether recursors could do more, where the
 ; format does not let the file say that they do less than they can (statement:weaker).
 !(import! &self json)
-!(import! &self fs)
 !(import! &self str)
 !(import! &self integer)
+!(import! &self "checker_session.metta")
+
+; Edition of one export. Format 3.2 has explicit permissions. A 3.1 file
+; can use those records too, but cannot change logic after a declaration.
+!(bind! &statement:release (new-state Unset))
+(= (statement:metadata $key $pairs)
+   (case $pairs
+     ((() ())
+      ((cons (JsonPair $k $x) $more)
+       (let $rest (statement:metadata $key $more) (if (== $k $key) (cons $x $rest) $rest))))))
+(= (statement:header $pairs)
+   (let* (((cons (JsonObject $format) ()) (statement:metadata "format" $pairs))
+          ((cons $version $_more) (statement:metadata "version" $format))
+          ($release (case $version
+                      (("3.2.0" Lean438)
+                       ("3.1.0" (statement:builds (statement:metadata "lean" $pairs) Unset))
+                       ($_ (statement:refuse ExportVersion)))))
+          ($_release (change-state! &statement:release $release)))
+     true))
+(= (statement:builds $builds $edition)
+   (case $builds
+     ((() (if (== $edition Unset) Lean436 $edition))
+      ((cons (JsonObject $fields) $more)
+       (let $next (statement:labels (statement:metadata "version" $fields) $edition)
+         (statement:builds $more $next)))
+      ((cons $_other $more) (statement:builds $more $edition)))))
+(= (statement:labels $labels $edition)
+   (case $labels
+     ((() $edition)
+      ((cons $s $more)
+       (let* (($next (statement:release $s))
+              (true (statement:hold (or (== $edition Unset) (== $edition $next)) ConflictingEditions)))
+         (statement:labels $more $next))))))
+(= (statement:release $s)
+   (if (statement:string $s)
+       (if (str:starts-with $s "4.37.")
+           (statement:release-tag $s ("4.37.0" "4.37.0-rc1" "4.37.1") Lean437)
+           (if (str:starts-with $s "4.38.")
+               (statement:release-tag $s ("4.38.0" "4.38.0-rc1") Lean438)
+               Lean436))
+       Lean436))
+(= (statement:release-tag $s $tags $release)
+   (case (str:split ", commit " $s)
+     (((cons $tag ()) (if (is-member $tag $tags) $release (statement:refuse ExportVersion)))
+      ((cons $tag (cons $id ()))
+       (if (and (is-member $tag $tags)
+                (and (== (str:byte-length $id) 40) (str:is-all-in xdigit $id)))
+           $release (statement:refuse ExportVersion)))
+      ($_ (statement:refuse ExportVersion)))))
+(= (statement:edition-of-types $types)
+   (case $types
+     (((cons (NewType $_c $_t $_ps $_u $_all $_cs $_flags $structure $_counts) $more)
+       (let* (($explicit (not (== $structure Unsaid))) ($current (get-state &statement:release))
+              ($_switch (if (and $explicit (not (== $current Lean438)))
+                            (let true (statement:hold (== 0 (get-state &statement:stated)) ChangedEdition)
+                              (change-state! &statement:release Lean438)) true))
+              (true (statement:hold (== $explicit (== (get-state &statement:release) Lean438))
+                      MissingFeatures)))
+         (statement:consistent-types $more $explicit)))
+      ($_ (statement:refuse EmptyBlock)))))
+; The first declaration locks in the release. Only 4.36 inspects
+; proofs by default. This is a strategy hint and supplies no evidence.
+(= (statement:select-edition $declaration)
+   (let true (case $declaration
+               (((Types $types $_constructors $_recursors) (statement:edition-of-types $types))
+                ($_ true)))
+     (if (and (== (get-state &statement:stated) 0) (== (get-state &statement:release) Lean436))
+         (statement:hint (eager (of il 0))) true)))
+(= (statement:consistent-types $types $explicit)
+   (case $types
+     ((() true)
+      ((cons (NewType $_c $_t $_ps $_u $_all $_cs $_flags $structure $_counts) $more)
+       (let true (statement:hold (== $explicit (not (== $structure Unsaid))) MixedFeatures)
+         (statement:consistent-types $more $explicit))))))
 
 ; ---- What was read so far.
 ;   &statement:names       (Name N P X)      the name N is the part X after the name P
@@ -46,6 +122,8 @@
 ;                          (Digits N M)      the entry M of made is the number N by its digits
 ;                          (Chooses)         it is said what may choose by a test
 ;                          (Foreseen C WHAT) what C will be when it is declared
+;   &statement:waiting     (Waits TABLE N C) the entry N of TABLE mentions the name C, for which
+;                                            nothing was published when this was written
 ;   &statement:made        (Form E M)        the entry M of the table made is E
 ;   &statement:text        what is known while the text of a declaration of types is made
 ; A name is meant by the number that it has where it stands first in the file.
@@ -54,13 +132,20 @@
 ; is refused at that line.
 (= (statement:start $to)
    (let* (($_names (statement:forget-names)) ($_constants (statement:forget-constants))
+          ($_slots (statement:forget-slots))
           ($_made (remove-atom &statement:made (Form $_e $_m)))
+          ($_thin (remove-atom &statement:made (Thinned $_e1 $_d1 $_gap1 $_r1)))
+          ($_waiting (remove-atom &statement:waiting (Waits $_table $_n $_c)))
+          ($_some (change-state! &statement:some-wait false))
           ($_level (add-atom &statement:terms (Level 0 Zero)))
           ($_to (change-state! &statement:to $to))
           ($_line (change-state! &statement:line 0))
           ($_read (change-state! &statement:read (1 1 0)))
           ($_why (change-state! &statement:why Form))
           ($_stated (change-state! &statement:stated 0))
+          ($_closing (change-state! &statement:closing false))
+          ($_edition (change-state! &statement:release Unset))
+          ($_pending (change-state! &statement:pending-classes ()))
           ($_doubled (change-state! &statement:doubled false))
           ($_entered (change-state! &statement:entered (1 1 0)))
           ($_next (change-state! &statement:next 0))
@@ -99,8 +184,11 @@
 ;   (Telescope A)   the type A as (x : A1) -> .. -> W, where W begins with its head and is no such
 ;                   product. The answer is (Arity B N L): B is this type, and it has N variables and
 ;                   ends in the universe L.
+;   (Applied M)     the type of the term M in the same way, with the same answer.
 ;   (Fields C)      the type C of a constructor with each of its fields in this form. The answer is
 ;                   (Type D).
+;   (Candidate S)   (Ready) only after successful admission. Failure
+;                   leaves the original spelling available.
 ;   (Admitted S)    whether the scheme S is admitted here. The answer is (Admitted) or
 ;                   (NotAdmitted), and there is none if that is not decided. It claims nothing and
 ;                   publishes nothing.
@@ -121,21 +209,94 @@
 ; ---- The records. A line is one object, and a record has the fields of its form, each of them
 ; once and no others. They are read in the order of the alphabet. A record names only what
 ; stands before it.
+; What gives the value of a line: json:parse, or another function of the line with the same values.
+; Where the line has no value, this function has no answer, and it can say why (statement:refuse).
+!(bind! &statement:reads (new-state json:parse))
+(= (statement:json $line)
+   (let $reads (get-state &statement:reads)
+     (if (== $reads json:parse) (json:parse $line) ($reads $line))))
 (= (statement:pairs (JsonObject $pairs)) (msort $pairs))
 
-; What a line says after so many names, levels and terms: (Name N P X), (Level N L), (Term N E)
-; or a declaration.
+; A reference names an earlier entry of its own table. The usual numbering
+; needs no dictionary. At the first gap, keep the dense prefix and map
+; subsequent labels to their positions, even if they arrive out of order.
+!(bind! &statement:slots (new-space))
+!(bind! &statement:sparse (new-state false))
+(= (statement:forget-slots)
+   (let* (($_dense (remove-atom &statement:slots (Prefix $_a $_b)))
+          ($_kept (remove-atom &statement:slots (Slot $_i $_j $_k)))
+          ($_sparse (change-state! &statement:sparse false)))
+     true))
+(= (statement:prefix $table)
+   (collapse (match &statement:slots (Prefix $table $n) $n)))
+(= (statement:slot $table $label $next)
+   (let true (statement:hold (statement:natural $label) Number)
+     (if (and (== $label $next) (not (get-state &statement:sparse))) $next
+         (case (statement:prefix $table)
+           ((() (if (== $label $next) $next
+                    (let* ((true (statement:hold (< $next $label) Number))
+                           ($_sparse (change-state! &statement:sparse true))
+                           ($_prefix (add-atom &statement:slots (Prefix $table $next)))
+                           ($_put (add-atom &statement:slots (Slot $table $label $next))))
+                      $next)))
+            ((cons $prefix ())
+             (let* ((true (statement:hold (<= $prefix $label) Number))
+                    ($known (collapse (match &statement:slots (Slot $table $label $_x) true)))
+                    (true (statement:hold (== $known ()) Number))
+                    ($_put (add-atom &statement:slots (Slot $table $label $next))))
+               $next)))))))
+(= (statement:reference $table $id)
+   (case (statement:prefix $table)
+     ((() $id)
+      ((cons $prefix ())
+       (let true (statement:hold (statement:natural $id) Number)
+         (if (< $id $prefix) $id (match &statement:slots (Slot $table $id $index) $index)))))))
+; Only reference fields are renumbered. A scalar payload (e.g. a bound
+; variable), an annotation and an object key remain exactly as written.
+(= (statement:references $key $value)
+   (if (statement:among $key ("meta" "data" "hints")) $value
+       (case $value
+         (((JsonObject $pairs) (let $body (statement:reference-fields $pairs) (JsonObject $body)))
+          ((JsonArray $items) (let $body (statement:reference-list $key $items) (JsonArray $body)))
+          ($_ (if (statement:among $key ("name" "pre" "all" "ctors" "induct" "levelParams" "typeName" "param" "ctor"))
+                  (statement:reference in $value)
+                  (if (statement:among $key ("sort" "us" "succ" "max" "imax"))
+                      (statement:reference il $value)
+                      (if (statement:among $key ("type" "value" "body" "expr" "struct" "fn" "arg" "rhs"))
+                          (statement:reference ie $value) $value))))))))
+(= (statement:reference-list $key $items)
+   (case $items
+     ((() ())
+      ((cons $x $more)
+       (let* (($y (statement:references $key $x)) ($rest (statement:reference-list $key $more)))
+         (cons $y $rest))))))
+(= (statement:reference-fields $pairs)
+   (case $pairs
+     ((() ())
+      ((cons (JsonPair $key $x) $more)
+       (let* (($y (statement:references $key $x)) ($rest (statement:reference-fields $more)))
+         (cons (JsonPair $key $y) $rest))))))
+
+; Resolve arguments before entering their result. A reference to the
+; record being read is never a reference to a preceding entry.
 (= (statement:record $line $names $levels $terms)
-   (case (statement:pairs (json:parse $line))
-     ((((JsonPair "ie" $n) (JsonPair $form $x))
-       (let $e (statement:term $form $x $names $levels $terms) (Term $n $e)))
-      (((JsonPair $form $x) (JsonPair "ie" $n))
-       (let $e (statement:term $form $x $names $levels $terms) (Term $n $e)))
-      (((JsonPair "in" $n) (JsonPair $form $x)) (statement:name $n $form (statement:pairs $x)))
-      (((JsonPair "il" $n) (JsonPair $form $x))
-       (let $l (statement:level $form $x $names $levels) (Level $n $l)))
-      (((JsonPair $form $x))
-       (statement:declaration $form (statement:pairs $x) $names $terms)))))
+   (let* (($raw (statement:pairs (statement:json $line)))
+          ($pairs (if (get-state &statement:sparse) (statement:reference-fields $raw) $raw)))
+     (case $pairs
+       ((((JsonPair "ie" $n) (JsonPair $form $x))
+         (statement:term-record $n $form $x $names $levels $terms))
+        (((JsonPair $form $x) (JsonPair "ie" $n))
+         (statement:term-record $n $form $x $names $levels $terms))
+        (((JsonPair "in" $n) (JsonPair $form $x))
+         (let $i (statement:slot in $n $names) (statement:name $i $form (statement:pairs $x))))
+        (((JsonPair "il" $n) (JsonPair $form $x))
+         (let* (($l (statement:level $form $x $names $levels)) ($i (statement:slot il $n $levels)))
+           (Level $i $l)))
+        (((JsonPair $form $x))
+         (statement:declaration $form (statement:pairs $x) $names $terms))))))
+(= (statement:term-record $n $form $x $names $levels $terms)
+   (let* (($e (statement:term $form $x $names $levels $terms)) ($i (statement:slot ie $n $terms)))
+     (Term $i $e)))
 
 ; Reading fails at a number that is no integer.
 (= (statement:natural $n) (let 0 (% $n 1) (<= 0 $n)))
@@ -153,7 +314,7 @@
 (= (statement:all-natural $ns)
    (case $ns
      ((() true)
-      ((cons $n $more) (if (statement:natural $n) (statement:all-natural $more) false)))))
+      ((cons $n $more) (if (statement:below $n 4294967295) (statement:all-natural $more) false)))))
 (= (statement:all-truths $xs)
    (case $xs
      ((() true)
@@ -176,11 +337,11 @@
       (("param" $n) (let true (statement:below $n $names) (Param $n))))))
 
 ; The name of a bound variable and its kind say nothing, but they tell nested types apart. No
-; variable has 2^60 binders around it.
+; bound-variable index may use the reserved 32-bit sentinel or overflow it.
 (= (statement:term $form $x $names $levels $terms)
    (case $form
      (("app" (statement:call (statement:pairs $x) $terms))
-      ("bvar" (let true (statement:below $x 1152921504606846976) (Bound $x)))
+      ("bvar" (let true (statement:below $x 4294967295) (Bound $x)))
       ("const" (statement:constant (statement:pairs $x) $names $levels))
       ("lam" (statement:binder Lambda (statement:pairs $x) $names $terms))
       ("forallE" (statement:binder Product (statement:pairs $x) $names $terms))
@@ -239,7 +400,7 @@
        (if (<= 48 $code) (if (<= $code 57) (- $code 48) (empty)) (empty))))
 
 ; A declaration:
-;   (Header)
+;   (Header FIELDS)
 ;   (Value KIND C PS T V HEIGHT COUNTS)  V is () for an axiom, and only a definition has a HEIGHT,
 ;                                        a number; without one it is none
 ;   (Quotient KIND C PS T)
@@ -255,6 +416,10 @@
       (("thm" ((JsonPair "all" $all) (JsonPair "levelParams" $ps) (JsonPair "name" $c)
                (JsonPair "type" $t) (JsonPair "value" $v)))
        (statement:with-value "Proved" $all $c $ps $t $v none true $names $terms))
+      (("opaque" ((JsonPair "all" $all) (JsonPair "levelParams" $ps)
+                  (JsonPair "name" $c) (JsonPair "type" $t) (JsonPair "value" $v)))
+       (if (== (get-state &statement:release) Lean438) (statement:refuse MissingSafety)
+           (statement:with-value "Hidden" $all $c $ps $t $v none true $names $terms)))
       (("opaque" ((JsonPair "all" $all) (JsonPair "isUnsafe" $unsafe)
                   (JsonPair "levelParams" $ps) (JsonPair "name" $c) (JsonPair "type" $t)
                   (JsonPair "value" $v)))
@@ -276,8 +441,7 @@
               ($constructors (statement:new-constructors $cs $names $terms))
               ($recursors (statement:new-recursors $rs $names $terms)))
          (Types $types $constructors $recursors)))
-      ; What the header says of the exporter and of the versions is not needed.
-      (("meta" $_any) (Header)))))
+      (("meta" $fields) (Header $fields)))))
 (= (statement:with-value $kind $all $c $ps $t $v $height $counts $names $terms)
    (let* (($_all (statement:names-of $all $names)) ($d (statement:name-of $c $names))
           ($qs (statement:names-of $ps $names)) (true (statement:all-below ($t $v) $terms)))
@@ -376,7 +540,7 @@
          (cons $y $ys))))))
 (= (statement:rule ((JsonPair "ctor" $c) (JsonPair "nfields" $fields) (JsonPair "rhs" $e))
                    $names $terms)
-   (let* (($d (statement:name-of $c $names)) (true (statement:natural $fields))
+   (let* (($d (statement:name-of $c $names)) (true (statement:below $fields 4294967295))
           (true (statement:below $e $terms)))
      (Computes $d $fields $e)))
 
@@ -441,6 +605,7 @@
 ; The same for a file whose lines are given.
 (= (statement:read $lines $to) (statement:source (Lines $lines) $to))
 !(bind! &statement:longest (new-state 67108864))
+!(bind! &statement:closing (new-state false))
 ; A file may mention a constant, or have a number, before the declaration that says what it is.
 ; Then it is looked through once for all such declarations, and read again from the beginning.
 (= (statement:source $source $to)
@@ -448,7 +613,22 @@
      (case $verdict
        (((Refused $_n $_line (Before $_c)) (statement:second-verdict $source $to))
         ((Refused $_n $_line NoNumbers) (statement:second-verdict $source $to))
+        ((Refused 0 1 ExportVersion) (statement:unknown-format $source $verdict))
         ($_ $verdict)))))
+; An unknown version leaves the contents undecided. The envelope still has
+; exactly one header. A later one cannot restart the file in another edition.
+(= (statement:unknown-format $source $verdict)
+   (let* (($_first (change-state! &statement:line 0))
+          ($end (collapse (catch (statement:each $source statement:envelope)))))
+     (if (== (get-state &statement:why) RepeatedHeader)
+         (Refused 0 (get-state &statement:line) RepeatedHeader)
+         (case $end (((cons (Unread $path $why) ()) (Unread $path $why)) ($_ $verdict))))))
+(= (statement:envelope $text)
+   (let* (($n (+ 1 (get-state &statement:line))) ($_line (change-state! &statement:line $n)))
+     (if (== $n 1) true
+         (case (collapse (statement:json $text))
+           (((cons (JsonObject ((JsonPair "meta" $_fields))) ()) (statement:refuse RepeatedHeader))
+            ($_ true))))))
 (= (statement:second-verdict $source $to)
    (case (statement:foresee $source)
      (((Unread $path $why) (Unread $path $why)) ($_ (statement:verdict $source $to)))))
@@ -465,40 +645,35 @@
 ; What stands after the last declaration.
 (= (statement:rest)
    (let* ((true (statement:hold (< 0 (get-state &statement:line)) Header))
+          (true (statement:hold (== (get-state &statement:pending-classes) ()) MissingQuotient))
+          ($_closing (change-state! &statement:closing true))
           (($names $levels $terms) (get-state &statement:read))
           ($_entries (statement:enter $names $levels $terms)) ($n (get-state &statement:stated)))
      (Stated $n)))
 ; DO has one answer for each of the lines, one after the other, and it is true. Then this is
 ; done, and without an answer if that is not so for a line. A second answer for a line has to end
 ; the reading, too: what is read does not go back with it, and so it would go on behind a line
-; that is refused. Nothing is left to do for a line when the next one is read: so a long file
-; needs memory for what is known of it, and not for the way to it.
+; that is refused. The last line of a file is whole, or the file was cut off within it.
 (= (statement:each $source $do)
    (case $source
      (((Lines $lines) (statement:each-given $do $lines))
       ((File $path)
-       (case (fs:with-open-read $path (statement:each-read $path $do))
-         (((fs:failed $_kind $_call $_path $_number $_progress $why) (Unread $path $why))
-          ($end $end)))))))
+       (case (checker:whole-lines $path (get-state &statement:longest) $do)
+         (((Rest "") done)
+          ((Rest $line)
+           (if (statement:is-whole $line) (statement:each-given $do ($line))
+               (statement:unread $path Unfinished)))
+          ((Other $_answers) (empty))
+          (TooLong (statement:unread $path TooLong))
+          ((NoFile $_path $why) (Unread $path $why))))))))
 (= (statement:each-given $do $lines)
    (case $lines
      ((() done)
       ((cons $line $more)
        (case (collapse ($do $line))
          (((true) (statement:each-given $do $more)) ($_ (empty))))))))
-(= (statement:each-read $path $do $open)
-   (case (fs:read-line $open (get-state &statement:longest))
-     (((fs:record $line $_before)
-       (if (or (str:ends-with $line "\n") (statement:is-whole $line))
-           (case (collapse ($do $line))
-             (((true) (statement:each-read $path $do $open)) ($_ (empty))))
-           (statement:unread $path Unfinished)))
-      ((fs:end $_bytes) done)
-      ((fs:failed fs:limit-exceeded $_call $_path $_number $_progress $_why)
-       (statement:unread $path TooLong))
-      ((fs:failed $_kind $_call $_path $_number $_progress $why) (Unread $path $why)))))
-; The last line of a file is whole, or the file was cut off within it.
-(= (statement:is-whole $line) (case (json:parse $line) (((JsonObject $_pairs) true) ($_ false))))
+(= (statement:is-whole $line)
+   (case (collapse (statement:json $line)) (((cons (JsonObject $_pairs) ()) true) ($_ false))))
 (= (statement:unread $path $what)
    (let $line (+ (get-state &statement:line) 1) (Unread $path ($what $line))))
 
@@ -521,12 +696,14 @@
       ((cons $fact $more)
        (let $_kept (add-atom &statement:constants $fact) (statement:keep-foreseen $more))))))
 (= (statement:look-at $text)
-   (let* ((($names $_levels $_terms) (get-state &statement:read)) ($many 1152921504606846976)
-          ($record (statement:record $text $names $many $many)))
+   (let* ((($names $levels $terms) (get-state &statement:read))
+          ($record (statement:record $text $names $levels $terms)))
      (case $record
        (((Name $names $p $x)
          (let* (($_kept (statement:keep-name $names $p $x)) ($next (+ $names 1)))
-           (statement:have-read $next 1 0)))
+           (statement:have-read $next $levels $terms)))
+        ((Level $levels $_l) (statement:have-read $names (+ $levels 1) $terms))
+        ((Term $terms $_e) (statement:have-read $names $levels (+ $terms 1)))
         ((Types $types $constructors $recursors)
          (let $_family (statement:family $types $constructors $recursors)
            (statement:look-for-numbers $types)))
@@ -546,7 +723,8 @@
    (let* (($line (+ (get-state &statement:line) 1)) ($_line (change-state! &statement:line $line))
           (($names $levels $terms) (get-state &statement:read))
           ($record (statement:record $text $names $levels $terms)))
-     (if (== $line 1) (statement:hold (== $record (Header)) Header)
+     (if (== $line 1)
+         (case $record (((Header $fields) (statement:header $fields)) ($_ (statement:refuse Header))))
          (statement:take-in $record $names $levels $terms))))
 (= (statement:take-in $record $names $levels $terms)
    (case $record
@@ -562,9 +740,10 @@
       ((Term $_n $_e) (statement:refuse Number))
       ((Level $_n $_l) (statement:refuse Number))
       ((Name $_n $_p $_x) (statement:refuse Number))
-      ((Header) (statement:refuse Header))
+      ((Header $_fields) (statement:refuse Header))
       ($declaration
-       (let* (($_said (statement:group $declaration $names $levels $terms))
+       (let* (($_format (statement:select-edition $declaration))
+              ($_said (statement:group $declaration $names $levels $terms))
               ($n (+ (get-state &statement:stated) 1)) ($_n (change-state! &statement:stated $n)))
          true)))))
 
@@ -588,15 +767,15 @@
 (= (statement:group $declaration $names $levels $terms)
    (case $declaration
      (((Value $kind $c $ps $t $v $height $counts)
-       (let* (($_name (statement:take $c)) ($_stands (statement:stands $c Itself))
-              ($_entries (statement:enter $names $levels $terms)))
+       (let* (($_name (statement:take $c)) ($_entries (statement:enter $names $levels $terms)))
          (if $counts
-             (let $_said (statement:value $kind $c $ps $t $v)
+             (let* (($_said (statement:value $kind $c $ps $t $v))
+                    ($_stands (statement:stands $c Itself)))
                (case $kind
                  (("Defined" (statement:hints $c $height))
                   ("Assumed" (statement:say (assumes (of in $c))))
                   ($_ true))))
-             (statement:say (aside (of in $c))))))
+             (let $_stands (statement:stands $c Aside) (statement:say (aside (of in $c)))))))
       ((Quotient $kind $c $ps $t)
        (let* (($_stands (statement:class-constant $kind $c))
               ($_entries (statement:enter $names $levels $terms)))
@@ -617,33 +796,89 @@
 
 ; One name is declared once.
 (= (statement:take $c)
-   (let ($p $x) (statement:parts $c) (statement:take-parts $p $x)))
+   (let* ((($p $x) (statement:parts $c))
+          (true (statement:hold (== (statement:class-role $p $x) none) (Reserved $c))))
+     (statement:take-parts $p $x)))
+; The four quotient heads belong to a single package. Their spelling has
+; meaning even when an export omits the redundant secondary descriptors.
+(= (statement:class-role $p $x)
+   (if (== $p 0) (if (== $x "Quot") Root none)
+       (if (statement:among $x ("mk" "lift" "ind"))
+           (if (== (statement:parts $p) (0 "Quot"))
+               (case $x (("mk" (Constructor $p 0 0)) ("lift" (Lift $p)) ("ind" (Induction $p)))) none)
+           none)))
 (= (statement:take-parts $p $x)
    (case (collapse (match &statement:names (Taken $p $x) true))
      ((() (add-atom &statement:names (Taken $p $x)))
       ($_ (statement:refuse (Twice $p $x))))))
 ; What a constant is has to be known before an entry mentions it. One that is not declared yet
-; is taken for what a definition is.
+; is taken for what a definition is. One that is marked unsafe or partial is only Aside.
 (= (statement:stands $c $what)
    (case (collapse (match &statement:constants (Stands $c $before) $before))
      ((()
        (let true (statement:hold (statement:foreseen $c $what) (Foreseen $c))
          (add-atom &statement:constants (Stands $c $what))))
       ((cons Unknown ())
-       (let* ((true (statement:hold (== $what Itself) (Before $c)))
+       (let* ((true (statement:hold (statement:among $what (Itself Aside)) (Before $c)))
               ($_unknown (remove-atom &statement:constants (Stands $c Unknown))))
-         (add-atom &statement:constants (Stands $c Itself))))
+         (add-atom &statement:constants (Stands $c $what))))
       ($_ (statement:refuse (Declared $c))))))
 (= (statement:foreseen $c $what)
    (case (collapse (match &statement:constants (Foreseen $c $before) $before))
      ((() true) ((cons $before ()) (== $before $what)))))
 (= (statement:standing $c)
    (case (collapse (match &statement:constants (Stands $c $what) $what))
-     (((cons $what ()) $what)
+     (((cons $what ()) (if (== $what Aside) (statement:unpublished $what) $what))
       (()
        (case (collapse (match &statement:constants (Foreseen $c $what) $what))
-         (((cons $what ()) $what)
-          (() (let $_unknown (add-atom &statement:constants (Stands $c Unknown)) Unknown))))))))
+         (((cons $what ()) (statement:unpublished $what))
+          (() (let $_unknown (add-atom &statement:constants (Stands $c Unknown))
+                (statement:unpublished Unknown)))))))))
+
+; ---- What is published or asked for mentions only names that are published before. A file may have
+; an entry with a name that is declared further down, or only as an unsafe one, or nowhere. Then
+; this entry waits for the name, and so does each entry that has it as a part, and nothing is said
+; of them. The types of a declaration mention nothing else of it (statement:earlier).
+(= (statement:is-published $c)
+   (case (collapse (match &statement:constants (Stands $c $what) $what))
+     ((() false) ((cons Unknown ()) false) ((cons Aside ()) false) ($_ true))))
+; An entry is going to mention such a name. Before the first one there is nothing to look for.
+(= (statement:unpublished $x) (let $_some (change-state! &statement:some-wait true) $x))
+(= (statement:note $table $n $entries)
+   (if (get-state &statement:some-wait) (statement:note-each $table $n $entries) true))
+(= (statement:note-each $table $n $entries)
+   (case $entries
+     ((() true)
+      ((cons $form $more)
+       (let* (($all (collapse (statement:waits-for $table $form)))
+              ($_kept (statement:keep-waiting $table $n (unique-atom $all))) ($next (+ $n 1)))
+         (statement:note-each $table $next $more))))))
+(= (statement:keep-waiting $table $n $names)
+   (case $names
+     ((() true)
+      ((cons $c $more)
+       (let $_kept (add-atom &statement:waiting (Waits $table $n $c))
+         (statement:keep-waiting $table $n $more))))))
+; The names that this form of an entry of TABLE waits for. A number stands for an entry of TABLE.
+(= (statement:waits-for $table $form)
+   (case $form
+     (((of in $c) (if (statement:is-published $c) (empty) $c))
+      ((of $other $n) (statement:awaited $other $n))
+      ((name $_v) (empty))
+      ((bound $_i) (empty))
+      ((integer $_x) (empty))
+      ((cons $x $more)
+       (superpose ((statement:waits-for $table $x) (statement:waits-for $table $more))))
+      ($_ (if (== (get-type $form) Number) (statement:awaited $table $form) (empty))))))
+(= (statement:awaited $table $n)
+   (let $c (match &statement:waiting (Waits $table $n $c) $c)
+     (if (statement:is-published $c) (empty) $c)))
+; The entry M of made may be said.
+(= (statement:grounded $m)
+   (if (get-state &statement:some-wait)
+       (case (collapse (statement:awaited made $m))
+         ((() true) ((cons $c $_more) (statement:refuse (Undeclared $c)))))
+       true))
 
 ; ---- Entries. An entry of the file is a form of the calculus whose parts are other entries.
 ; A name has parts that are names, and a level has levels. So of the records of a group first
@@ -657,7 +892,8 @@
 (= (statement:go-on $table $n $count)
    (if (== $n $count) true
        (let* (($end (min $count (+ $n 256))) ($entries (statement:entries $table $n $end))
-              ($_said (statement:say (terms $table $n $entries))))
+              ($_said (statement:say (terms $table $n $entries)))
+              ($_waiting (statement:note $table $n $entries)))
          (statement:go-on $table $end $count))))
 (= (statement:entries $table $n $end)
    (if (== $n $end) ()
@@ -686,7 +922,9 @@
       ((Let $_x $_d $t $v $b) (app "@tuple" "lean:let" (of $ts $v) (of $ts $t) (lam (of $ts $b))))
       ((Field $s $i $x) (statement:field-form $s $i (of $ts $x)))
       ((Number $n) (statement:number $n))
-      ((Text $bytes) (statement:written "texts" $bytes))
+      ((Text $bytes)
+       (if (== (get-state &statement:release) Lean438)
+           (statement:written "texts" $bytes) (statement:written "characters" $bytes)))
       ((Bytes $bytes) (statement:written "bytes" $bytes))
       ((Variable $i) (let $v (statement:variable $i) (name $v))))))
 (= (statement:level-form $l $ls)
@@ -702,7 +940,7 @@
 ; universe has a level of its own, the universe of its results: the first one, and the second
 ; one for classes.
 (= (statement:head $n $us $ls)
-   (let* (($c (statement:first-name $n)) ($what (statement:standing $c)))
+   (let* (($c (statement:first-name $n)) ($what (statement:head-role $c)))
      (case $what
        (((Type $d $k) (statement:member $d $us $k $ls))
         ((Constructor $d $k $i)
@@ -724,6 +962,12 @@
             ($_ (statement:declared $c $us $ls)))))
         ((Induction $d) (let $m (statement:member $d $us 0 $ls) (app "@tuple" "Induction" $m)))
         ($_ (statement:declared $c $us $ls))))))
+(= (statement:head-role $c)
+   (let* ((($p $x) (statement:parts $c)) ($role (statement:class-role $p $x)))
+     (case $role
+       ((none (statement:standing $c))
+        (Root (if (statement:is-published $c) (Type $c 0) (statement:unpublished (Type $c 0))))
+        ($_ (if (statement:is-published $p) $role (statement:unpublished $role)))))))
 (= (statement:member $d $us $k $ls)
    (let* (($head (statement:declared $d $us $ls)) ($place (statement:place $k)))
      (app "@tuple" "Member" $head $place)))
@@ -756,6 +1000,7 @@
 (= (statement:made $entries)
    (let* (($first (get-state &statement:next)) ($next (+ $first (size-atom $entries)))
           ($_said (statement:say (terms made $first $entries)))
+          ($_waiting (statement:note made $first $entries))
           ($_next (change-state! &statement:next $next)))
      (- $next 1)))
 ; What a sentence names is an entry.
@@ -812,7 +1057,7 @@
      (((cons $c ()) $c)
       (()
        (case (collapse (match &statement:constants (Foreseen Numbers $c) $c))
-         (((cons $c ()) $c) ($_ (statement:refuse NoNumbers))))))))
+         (((cons $c ()) (statement:unpublished $c)) ($_ (statement:refuse NoNumbers))))))))
 (= (statement:bits $codes $links)
    (case $codes
      ((() (reverse $links))
@@ -820,16 +1065,32 @@
        (let $digit (if (== $code 49) "Odd" "Even")
          (statement:bits $more (cons ($digit ()) $links)))))))
 
-; An array of bytes or a text is the list of its bytes; a text has those of its UTF-8 form. What
+; A text is a sequence of Unicode scalars through 4.37 and of UTF-8 bytes from 4.38. What
 ; they stand for is declared at the first of them, under names that no file can write.
+; A trailing entry has no declaration to use it. Its syntax is checked
+; and its bytes are written, but no auxiliary declaration may be needed
+; or installed just because an unused literal is present.
 (= (statement:written $kind $bytes)
-   (let* (($_bytes (statement:literals "bytes")) ($_texts (statement:literals $kind))
-          ($links (statement:byte-links (reverse $bytes) ()))
+   (let* (($closing (get-state &statement:closing))
+          ($chars (== $kind "characters"))
+          ($_table (if $chars true (statement:byte-table-once)))
+          ($_bytes (if (or $closing (not (== $kind "texts"))) true (statement:literals "bytes")))
+          ($_texts (if $closing true (statement:literals $kind)))
+          ($links (if $chars (statement:scalar-links (statement:characters $bytes ()) ())
+                      (statement:byte-links (reverse $bytes) ())))
           ($list (of made (statement:chain (app "@tuple" "Empty") $links)))
           ($declared (app "@tuple" "Declared" (statement:own-name $kind)))
-          ($_proof (statement:hint-proof $kind $declared $list $bytes)))
+          ($_payload (if (or $closing (not (== $kind "texts"))) true
+                         (statement:hint-proof "bytes" (statement:byte-head) $list $bytes)))
+          ($_proof (if $closing true (statement:hint-proof $kind $declared $list $bytes))))
      (app "@tuple" "lean:lit" (app "@tuple" "Written" $declared $list))))
-; The last byte is the first link.
+; The last element is the first link. A scalar can require more than eight bits.
+(= (statement:scalar-links $numbers $links)
+   (case $numbers
+     ((() (reverse $links))
+      ((cons $n $more)
+       (let $digits (statement:digits $n)
+         (statement:scalar-links $more (cons ("Then" ((of made $digits))) $links)))))))
 (= (statement:byte-links $bytes $links)
    (case $bytes
      ((() (reverse $links))
@@ -840,12 +1101,16 @@
 (= (statement:literals $kind)
    (case (collapse (match &statement:constants (Literals $kind) true))
      (((cons true ()) true)
-      (() (let* (($_digits (if (== $kind "bytes") (statement:byte-table) true))
-                 ($form (statement:literal-form $kind))
+      (() (let* (($form (statement:literal-form $kind))
                  ($_element (statement:hint-element $kind $form)) ($m (statement:made ($form)))
                  ($name (statement:as-entry (statement:own-name $kind)))
+                 ($_grounded (statement:grounded $m))
                  ($_said (statement:say (publish $name (of made $m)))))
             (add-atom &statement:constants (Literals $kind)))))))
+(= (statement:byte-table-once)
+   (case (collapse (match &statement:constants (Literals digits) true))
+     (((cons true ()) true)
+      (() (let $_stored (statement:byte-table) (add-atom &statement:constants (Literals digits)))))))
 (= (statement:byte-table)
    (let* (($zero (app "@tuple" "Zero")) ($entries (statement:byte-entries 255 ())))
      (statement:say (terms byte 0 (cons $zero $entries)))))
@@ -858,36 +1123,47 @@
 ; UInt8.ofNat at its number, and b is the only constructor of ByteArray. It asks for no proof,
 ; so what it asks for is true. A text is c (b (Array.mk UInt8 l)) q, where c is the only
 ; constructor of String and q the proof that c asks for.
+(= (statement:byte-head) (app "@tuple" "Declared" (statement:own-name "bytes")))
 (= (statement:literal-form $kind)
-   (let* (($nat (statement:numbers)) ($zero (app "@tuple" "lean:zero"))
-          ($byte (statement:known ("UInt8") ())) ($of-number (statement:known ("UInt8" "ofNat") ()))
-          ($list (statement:known ("List") ($zero))) ($nil (statement:known ("List" "nil") ($zero)))
-          ($cons (statement:known ("List" "cons") ($zero)))
-          ((Literal $type $asks $made)
-           (if (== $kind "bytes")
-               (Literal (statement:known ("ByteArray") ())
-                 (app "@tuple" "lean:pi" (app "@tuple" "lean:sort" $zero)
-                   (lam (app "@tuple" "lean:pi" (bound 0) (lam (bound 1)))))
-                 (statement:array-of (bound 1)))
-               (statement:text-form))))
-     (app "@tuple" "Texts" (app "@tuple" "Declared" (of in $nat)) $type $of-number
-       (app "@tuple" "lean:app" $nil $byte) (app "@tuple" "lean:app" $cons $byte) (lam $asks)
-       (app "@tuple" "lean:lam" (app "@tuple" "lean:app" $list $byte)
-         (lam (app "@tuple" "lean:lam" $asks (lam $made)))))))
+   (if (== $kind "texts") (statement:text-form)
+       (let* (($chars (== $kind "characters")) ($name (if $chars "Char" "UInt8"))
+              ($nat (statement:numbers)) ($zero (app "@tuple" "lean:zero"))
+              ($item (statement:known ($name) ())) ($of-number (statement:known ($name "ofNat") ()))
+              ($list (statement:known ("List") ($zero))) ($nil (statement:known ("List" "nil") ($zero)))
+              ($cons (statement:known ("List" "cons") ($zero)))
+              ($type (if $chars (statement:known ("String") ()) (statement:known ("ByteArray") ())))
+              ($asks (statement:truth-type))
+              ($made (if $chars (let $mk (statement:known ("String" "ofList") ())
+                                  (app "@tuple" "lean:app" $mk (bound 1)))
+                         (statement:array-of (bound 1)))))
+         (app "@tuple" "Texts" (if $chars (app "@tuple" "FromShape") (app "@tuple" "FromFeatures"))
+           (app "@tuple" "Declared" (of in $nat)) $type $of-number
+           (app "@tuple" "lean:app" $nil $item) (app "@tuple" "lean:app" $cons $item) (lam $asks)
+           (app "@tuple" "lean:lam" (app "@tuple" "lean:app" $list $item)
+             (lam (app "@tuple" "lean:lam" $asks (lam $made))))))))
 (= (statement:array-of $list)
    (let* (((Only $_type $of-array $_fields) (statement:only-constructor "ByteArray"))
           ($array (statement:known ("Array" "mk") ((app "@tuple" "lean:zero"))))
           ($byte (statement:known ("UInt8") ())))
      (app "@tuple" "lean:app" $of-array (app "@tuple" "lean:app" (app "@tuple" "lean:app" $array $byte) $list))))
+(= (statement:truth-type)
+   (app "@tuple" "lean:pi" (app "@tuple" "lean:sort" (app "@tuple" "lean:zero"))
+     (lam (app "@tuple" "lean:pi" (bound 0) (lam (bound 1))))))
+; A one-field string constructor has no validity argument. A
+; two-field constructor must receive evidence at its own predicate.
 (= (statement:text-form)
    (let* (((Only $type $of-bytes $fields) (statement:only-constructor "String"))
           ((Product $_x $_i $first $rest) (statement:term-at $fields))
-          ((Product $_y $_j $asked $_end) (statement:term-at $rest)))
-     (Literal $type
-       (app "@tuple" "lean:app" (app "@tuple" "lean:lam" (of ie $first) (lam (of ie $asked)))
-         (statement:array-of (bound 0)))
-       (app "@tuple" "lean:app" (app "@tuple" "lean:app" $of-bytes (statement:array-of (bound 1)))
-         (bound 0)))))
+          (($asks $pack) (statement:wrapper $first $rest $of-bytes)))
+     (app "@tuple" "Encoded" (statement:byte-head) $type (lam $asks) $pack)))
+(= (statement:wrapper $first $rest $ctor)
+   (case (statement:term-at $rest)
+     (((Product $_y $_j $asked $_end) ((of ie $asked) $ctor))
+      ((Constant $_head ())
+       (let* (($truth (statement:truth-type)) ($made (app "@tuple" "lean:app" $ctor (bound 1)))
+              ($pack (app "@tuple" "lean:lam" (of ie $first)
+                       (lam (app "@tuple" "lean:lam" $truth (lam $made))))))
+         ($truth $pack))))))
 ; The constant with these parts of its name, at levels that are written in place.
 (= (statement:known $parts $levels)
    (let* (($c (statement:called 0 $parts)) ($head (statement:head $c $levels written)))
@@ -903,9 +1179,11 @@
         ($_ (statement:refuse (NotOneConstructor $text)))))))
 
 ; ---- What is stated. A declaration says for all levels what the entry M is.
-(= (statement:publish $c $m) (statement:say (publish (of in $c) (of made $m))))
+(= (statement:publish $c $m)
+   (let $_grounded (statement:grounded $m) (statement:say (publish (of in $c) (of made $m)))))
 (= (statement:also $ps $form)
-   (let $m (statement:chain $form (statement:level-links $ps ()))
+   (let* (($m (statement:chain $form (statement:level-links $ps ())))
+          ($_grounded (statement:grounded $m)))
      (statement:say (also (of made $m)))))
 (= (statement:level-links $ps $links)
    (case $ps
@@ -916,11 +1194,120 @@
    (statement:also $ps
      (app "@tuple" "Says" (of ie $t) (app "@tuple" "Defined" (app "@tuple" "Const" $head)))))
 
+; Equal consecutive let bodies can be written by repeated composition.
+; Keep the first binding. Each remaining body is a closed endomorphism
+; application, with the most recent binding as argument. A use of any
+; omitted intermediate binding rules this presentation out.
+(= (statement:short-value $kind $ps $t $v $m)
+   (if (and (== $kind "Defined") (and (== $ps ()) (== (get-state &statement:to) Session)))
+       (case (collapse (statement:let-plan $v ()))
+         (((cons (Iteration $outer $a $step $n $body) ())
+           (let* (($_closed (statement:grounded $m))
+                  ($proposed (collapse (statement:iterate $outer $a $step $n $body $t))))
+             (case $proposed (((cons $result ()) $result) ($_ $m)))))
+          ($_ $m)))
+       $m))
+(= (statement:let-plan $e $outer)
+   (let (Let $_x $_d $a $v $b) (statement:term-at $e)
+     (case (statement:term-at $b)
+       (((Let $_y $_dependency $a $v $c) (statement:run $outer $a $v 1 $c))
+        ($_ (statement:let-plan $b (cons ($a $v) $outer)))))))
+(= (statement:run $outer $a $v $n $b)
+   (case (statement:term-at $b)
+     (((Let $_x $_d $a $v $c) (statement:run $outer $a $v (+ $n 1) $c))
+      ($_ (if (< 1 $n) (Iteration $outer $a $v $n $b) (empty))))))
+
+; A question about a candidate publishes nothing. Both the common
+; endomorphism and the compact definition must check in the same theory.
+(= (statement:iterate $outer $a $step $n $body $t)
+   (let* (($A (of ie $a))
+          ($f (statement:as-entry (app "@tuple" "lean:lam" $A (lam (of ie $step)))))
+          ($T (app "@tuple" "lean:pi" $A (lam $A)))
+          ($open (app "@tuple" "lean:let" (of ie $step) $A (lam (bound 0))))
+          ($fn (app "@tuple" "lean:lam" $A (lam $open)))
+          ($law (statement:as-entry (app "@tuple" "Says" $T (app "@tuple" "Defined" $fn))))
+          ((Ready) (statement:computes (Candidate $law) () ()))
+          ($rest (statement:thin $body 0 (- $n 1)))
+          ($power (statement:power-of $A $f $n))
+          ($use (app "@tuple" "lean:app" $power (bound 0)))
+          ($checked (app "@tuple" "lean:let" $rest (of ie $t) (lam (bound 0))))
+          ($call (app "@tuple" "lean:app" (app "@tuple" "lean:lam" $A (lam $checked)) $use))
+          ($start (statement:as-entry (app "@tuple" "lean:let" (of ie $step) $A (lam $call))))
+          ($result (statement:surround $outer $start))
+          ($m (statement:made ((app "@tuple" "Says" (of ie $t) (app "@tuple" "Defined" $result)))))
+          ((Ready) (statement:computes (Candidate (of made $m)) () ())))
+     $m))
+(= (statement:power-of $a $f $n)
+   (if (== $n 1) $f
+       (let* (($half (statement:power-of $a $f (integer:shift-right $n 1)))
+              ($pair (app "@tuple" "lean:app" $half (app "@tuple" "lean:app" $half (bound 0))))
+              ($twice (statement:as-entry (app "@tuple" "lean:lam" $a (lam $pair)))))
+         (if (== (% $n 2) 0) $twice
+             (let $one (app "@tuple" "lean:app" $f (app "@tuple" "lean:app" $twice (bound 0)))
+               (statement:as-entry (app "@tuple" "lean:lam" $a (lam $one))))))))
+(= (statement:surround $outer $e)
+   (case $outer
+     ((() $e)
+      ((cons ($a $v) $more)
+       (let $body (statement:as-entry (app "@tuple" "lean:let" (of ie $v) (of ie $a) (lam $e)))
+         (statement:surround $more $body))))))
+
+; The inverse of weakening at depth D+1. A variable in the gap has
+; no image. A binder introduced by the body increments D.
+(= (statement:thin $e $d $gap)
+   (case (collapse (match &statement:made (Thinned $e $d $gap $r) $r))
+     (((cons $result ()) $result)
+      (() (let* (($result (statement:thin-part $e $d $gap))
+                 ($_kept (add-atom &statement:made (Thinned $e $d $gap $result))))
+            $result)))))
+(= (statement:thin-part $e $d $gap)
+   (case (statement:term-at $e)
+     (((Bound $i)
+       (if (<= $i $d) (of ie $e)
+           (if (< (+ $d $gap) $i) (statement:as-entry (bound (- $i $gap))) (empty))))
+      ((App $f $a)
+       (let* (($l (statement:thin $f $d $gap)) ($r (statement:thin $a $d $gap)))
+         (statement:as-entry (app "@tuple" "lean:app" $l $r))))
+      ((Lambda $_x $_b $t $b) (statement:thin-under "lean:lam" $t $b $d $gap))
+      ((Product $_x $_b $t $b) (statement:thin-under "lean:pi" $t $b $d $gap))
+      ((Let $_x $_b $t $v $b)
+       (let* (($type (statement:thin $t $d $gap)) ($value (statement:thin $v $d $gap))
+              ($tail (statement:thin $b (+ $d 1) $gap)))
+         (statement:as-entry (app "@tuple" "lean:let" $value $type (lam $tail)))))
+      ((Field $s $i $b)
+       (let $value (statement:thin $b $d $gap)
+         (statement:as-entry (statement:field-form $s $i $value))))
+      ((Sort $_u) (of ie $e))
+      ((Number $_n) (of ie $e))
+      ((Text $_text) (of ie $e))
+      ((Bytes $_bytes) (of ie $e))
+      ((Constant $_head $_levels) (of ie $e))
+      ($_ (empty)))))
+(= (statement:thin-under $kind $t $b $d $gap)
+   (let* (($type (statement:thin $t $d $gap)) ($body (statement:thin $b (+ $d 1) $gap)))
+     (statement:as-entry (app "@tuple" $kind $type (lam $body)))))
+
 (= (statement:value $kind $c $ps $t $v)
    (let* ((true (statement:distinct $ps))
           ($value (if (== $v ()) (app "@tuple" $kind) (app "@tuple" $kind (of ie $v))))
-          ($m (statement:chain (app "@tuple" "Says" (of ie $t) $value) (statement:level-links $ps ()))))
-     (statement:publish $c $m)))
+          ($m (statement:chain (app "@tuple" "Says" (of ie $t) $value) (statement:level-links $ps ())))
+          ($_early (if (and (== $kind "Proved") (statement:try-first $t))
+                       (let $_closed (statement:grounded $m) (statement:say (challenge (of made $m)))) true)))
+     (let* (($chosen (statement:short-value $kind $ps $t $v $m)) ($_pub (statement:publish $c $chosen)))
+       (if (and (== $kind "Proved") (not (== (get-state &statement:release) Lean438)))
+           (statement:hint (earlierProof (app "@tuple" "Declared" (of in $c)) (of made $m)))
+           true))))
+; A direct power can take far more space than an induction on its
+; exponent. This hint changes only which proof is requested first.
+(= (statement:try-first $t)
+   (case (collapse (statement:power-equation $t)) (((cons true ()) true) ($_ false))))
+(= (statement:power-equation $t)
+   (let* (((App $left $z) (statement:term-at $t)) ((Number 0) (statement:term-at $z))
+          ((App $_eq $power) (statement:term-at $left))
+          ((App $part $_exponent) (statement:term-at $power))
+          ((App $op $base) (statement:term-at $part))
+          ((Number $n) (statement:term-at $base)) ((Constant $c ()) (statement:term-at $op)))
+     (and (< 0 $n) (== (statement:first-name $c) (statement:if-declared ("Nat" "pow"))))))
 (= (statement:distinct $xs)
    (case $xs
      ((() true)
@@ -942,6 +1329,7 @@
 ;   (loops F C)             F may go on through the function C
 ;   (chooses H C)           C may choose by the result of a test
 ;   (sample K X)            X may be an element of the type K
+;   (earlierProof H S)      in the earlier releases, S may supply a constructor at H
 ;   (witness D S Q)         Q may be the proof that the declaration D asks for the bytes S
 ; The functions are looked for under the names of the library.
 (= (statement:hint (cons $family $parts))
@@ -1005,15 +1393,24 @@
 ; An element of the type of all arrays or texts: the one without bytes. It is known before the
 ; first of them, if the library can make a text from characters.
 (= (statement:hint-element $kind $form)
-   (let* (((app "@tuple" "Texts" $_h $type $_f $nil $_cons $_asks $_made) $form)
-          ($element (if (== $kind "bytes") (statement:array-of $nil) (statement:text-of ()))))
-     (if (== $element none) true (statement:hint (sample $type $element)))))
+   (case $form
+     (((app "@tuple" "Texts" $_edition $_h $type $_f $nil $_cons $_asks $_made)
+       (let $element (if (== $kind "characters") (statement:text-of ()) (statement:array-of $nil))
+         (statement:hint (sample $type $element))))
+      ((app "@tuple" "Encoded" $_b $type $_asks $_pack)
+       (let $element (statement:text-of ())
+         (if (== $element none) true (statement:hint (sample $type $element))))))))
 ; An array of bytes asks for no proof, and any proof of what is true is one. A text asks that its
 ; bytes encode characters. This is what the second field says of the text that the library
 ; makes from these characters.
+(= (statement:needs-proof $kind)
+   (if (not (== $kind "texts")) false
+       (let* (((Only $_type $_of $fields) (statement:only-constructor "String"))
+              ((Product $_x $_i $_first $rest) (statement:term-at $fields)))
+         (case (statement:term-at $rest) (((Product $_a $_b $_c $_d) true) ($_ false))))))
 (= (statement:hint-proof $kind $declared $list $bytes)
    (let $proof
-     (if (== $kind "bytes")
+     (if (not (statement:needs-proof $kind))
          (app "@tuple" "lean:lam" (app "@tuple" "lean:sort" (app "@tuple" "lean:zero"))
            (lam (app "@tuple" "lean:lam" (bound 0) (lam (bound 0)))))
          (let $text (statement:text-of (statement:characters $bytes ()))
@@ -1055,11 +1452,9 @@
    (if (== $left 0) (statement:characters $bytes (cons $n $numbers))
        (let* (((cons $b $more) $bytes) ($m (+ (* $n 64) (- $b 128))) ($after (- $left 1)))
          (statement:character $more $m $after $numbers))))
-; The constant with these parts of its name if it is declared, or none.
+; The constant with these parts of its name if it is published, or none.
 (= (statement:if-declared $parts)
-   (let $c (statement:named 0 $parts)
-     (case (collapse (match &statement:constants (Stands $c $what) $what))
-       ((() none) ((cons Unknown ()) none) ($_ $c)))))
+   (let $c (statement:named 0 $parts) (if (statement:is-published $c) $c none)))
 
 ; ---- Classes. Four constants with fixed names belong to one declaration, which is named after
 ; the type and speaks of the equality of the library. It is stated with the first of them.
@@ -1075,20 +1470,53 @@
 (= (statement:classes $q)
    (case (collapse (match &statement:constants (Classes) true))
      (((cons true ()) true)
-      (() (let* (($_type (statement:take $q)) ($_mk (statement:take-parts $q "mk"))
+      (() (let* (($_type (statement:take-parts 0 "Quot")) ($_mk (statement:take-parts $q "mk"))
                  ($_lift (statement:take-parts $q "lift")) ($_ind (statement:take-parts $q "ind")))
             (add-atom &statement:constants (Classes)))))))
+!(bind! &statement:pending-classes (new-state ()))
+; A secondary descriptor is an assertion about a member of Quot. It may
+; precede the package, but cannot introduce it or make its members usable.
 (= (statement:quotient $c $ps $t)
-   (let* (($q (statement:called 0 ("Quot"))) ($_scheme (statement:class-scheme $q))
-          (true (statement:distinct $ps)) ($head (statement:head $c $ps parameters)))
-     (statement:has-type $ps $head $t)))
+   (let* (($q (statement:called 0 ("Quot"))) ($u (statement:called 0 ("u")))
+          ($wanted (if (== $c (statement:named $q ("lift")))
+                       (let $v (statement:called 0 ("v")) ($u $v)) ($u)))
+          (true (statement:agree Levels $c $ps $wanted))
+          ($head (statement:head $c $ps parameters))
+          ($pending (get-state &statement:pending-classes)))
+     (if (== $q $c)
+         (let* (($_said (statement:class-scheme $q))
+                ($_own (statement:signature $ps $head $t))
+                ($_other (statement:secondary (reverse $pending))))
+           (change-state! &statement:pending-classes ()))
+         (if (statement:is-published $q) (statement:signature $ps $head $t)
+             (change-state! &statement:pending-classes (cons ($ps $head $t) $pending))))))
+(= (statement:secondary $pending)
+   (case $pending
+     ((() true)
+      ((cons ($ps $head $t) $more)
+       (let $_checked (statement:signature $ps $head $t) (statement:secondary $more))))))
+; Compare the written signature to the one generated by the declaration.
+; A definitionally equal replacement is insufficient for a primitive.
+(= (statement:signature $ps $head $t)
+   (let* (($form (app "@tuple" "Says" (of ie $t)
+                  (app "@tuple" "Defined" (app "@tuple" "Const" $head))))
+          ($m (statement:chain $form (statement:level-links $ps ())))
+          ($_grounded (statement:grounded $m)))
+     (statement:say (signature (of made $m)))))
 (= (statement:class-scheme $q)
-   (case (collapse (match &statement:constants (Types $q $_ps $_n) true))
-     (((cons true ()) true)
-      (() (let* (($eq (statement:called 0 ("Eq"))) ($head (app "@tuple" "Declared" (of in $eq)))
-                 ($m (statement:chain (app "@tuple" "Quotient" $head (name 0)) (("ForLevels" () 0))))
-                 ($_said (statement:publish $q $m)))
-            (add-atom &statement:constants (Types $q (0) 0)))))))
+   (let* (($eq (statement:called 0 ("Eq")))
+          ($ps (match &statement:constants (Types $eq $ps 1) $ps))
+          ($type (match &statement:constants (Type $eq 0 $eq $_np $_ni 1 $type) $type))
+          ($intro (match &statement:constants (Constructor $eq 0 0 $_c $intro $_nf) $intro))
+          ($family (statement:member $eq $ps 0 parameters))
+          ($_exact (statement:signature $ps $family $type))
+          ($_refl (statement:signature $ps (statement:constructor-head $family 0) $intro))
+          ($head (app "@tuple" "Declared" (of in $eq)))
+          ($choice (if (== (get-state &statement:release) Lean438) "FromFeatures" "FromShape"))
+          ($m (statement:chain (app "@tuple" "Quotient" $head (name 0) (app "@tuple" $choice))
+                               (("ForLevels" () 0))))
+          ($_said (statement:publish $q $m)))
+     (add-atom &statement:constants (Types $q (0) 0))))
 
 ; ---- Declarations of types. The declaration is named after its first type. Its text gives the
 ; parameters, the types and the constructors once, and it has the flags of the record. What
@@ -1183,7 +1611,7 @@
    (case $members
      ((() true)
       ((cons (cons $_form (cons $c $_rest)) $more)
-       (let* (($_name (statement:take $c)) ($_stands (statement:stands $c Itself)))
+       (let* (($_name (statement:take $c)) ($_stands (statement:stands $c Aside)))
          (statement:set-aside $more))))))
 
 ; The members with these names, and those that are left.
@@ -1234,7 +1662,7 @@
       ((cons $r $more)
        (let (NewRecursor $c $_t $_ps $unsafe $_all $_k $_rules $_counts) $r
          (if $unsafe
-             (let $_stands (statement:stands $c Itself)
+             (let $_stands (statement:stands $c Aside)
                (statement:recursors-stand $d $all $large $more $places))
              (let* (($k (statement:recursor-place $d $all $c))
                     ($what (if $large (RecursorInto $d $k) (Recursor $d $k)))
@@ -1328,7 +1756,9 @@
 (= (statement:declaration-link $level ($k $impredicative $large $recursive))
    (let* ((true (statement:hold (not (and $impredicative $large)) ImpredicativeAndLarge))
           ($into (if $impredicative "Unbounded" (if $large "Large" "Small")))
-          ($permits (if $k (app "@tuple" "WithK" (app "@tuple" $into)) (app "@tuple" $into)))
+          ($mode (if (== (get-state &statement:release) Lean438) (app "@tuple" $into)
+                     (app "@tuple" "Inferred" (app "@tuple" $into))))
+          ($permits (if $k (app "@tuple" "WithK" $mode) $mode))
           ($recurses (if $recursive "Recursive" "NonRecursive"))
           ($parts (cons $level (cons $permits (cons (app "@tuple" $recurses) ())))))
      ("Inductive" $parts)))
@@ -1366,12 +1796,27 @@
 (= (statement:recursor-claims $d $ps $large $recursors)
    (case $recursors
      ((() true)
-      ((cons ($k (NewRecursor $_c $t $qs $_u $_all $_k $rules $_counts)) $more)
+      ((cons ($k (NewRecursor $_c $t $qs $_u $_all $_k $rules ($np $_ni $nm $nc))) $more)
        (let* (($member (statement:member $d $ps $k parameters))
               ($level (if $large (let (cons $own $_ps) $qs (name $own)) (app "@tuple" "lean:zero")))
+              ($_matched (statement:headers $qs $t (+ $np (+ $nm $nc)) $rules))
               ($_said (statement:has-type $qs (app "@tuple" "Recursor" $member $level) $t))
               ($_rules (statement:rule-claims $qs $member $level 0 $rules)))
          (statement:recursor-claims $d $ps $large $more))))))
+; The type and every equation share the parameters, motives and minors.
+; Open them together, even for an auxiliary recursor or a rule in Prop.
+(= (statement:headers $ps $t $depth $rules)
+   (case $rules
+     ((() true)
+      ((cons (Computes $_c $_nf $e) $more)
+       (let $_checked (statement:header $ps $depth $t $e)
+         (statement:headers $ps $t $depth $more))))))
+(= (statement:header $ps $depth $t $e)
+   (let* (($place (statement:place $depth))
+          ($form (app "@tuple" "Says" (of ie $t) (app "@tuple" "Defined" (of ie $e))))
+          ($m (statement:chain $form (statement:level-links $ps ())))
+          ($_grounded (statement:grounded $m)))
+     (statement:say (header $place (of made $m)))))
 (= (statement:rule-claims $qs $member $level $i $rules)
    (case $rules
      ((() true)
@@ -1438,8 +1883,30 @@
               (true (statement:agree Minors $c $nc $minors))
               ($none (and (not $large) (or (not $older) (== $computes ()))))
               (true (statement:agree Rules $c $computes (if $none () $cs)))
+              (true (statement:minor-heads $motives $place $rules (+ $np (+ $nm $nc))))
               (true (statement:recursor-levels $c $qs $ps $large)))
          (statement:recursors-agree $more $all $ps $k $large $older $np $motives))))))
+; All minors of a mutual or nested block are bound together. Each
+; constructor record selects its own minor, offset by its field binders.
+; The domains and arguments still have to pass the generated checker.
+(= (statement:minor-heads $motives $place $rules $depth)
+   (if (== $place 0)
+       (statement:selected-minors $rules $depth (statement:minors $motives 0))
+       (let (cons $_first $rest) $motives
+         (statement:minor-heads $rest (- $place 1) $rules $depth))))
+(= (statement:selected-minors $rules $depth $left)
+   (case $rules
+     ((() true)
+      ((cons (Computes $c $nf $rhs) $more)
+       (let* (($next (- $left 1)) ($actual (statement:selected $rhs (+ $depth $nf)))
+              (true (statement:agree Minor $c $actual (+ $nf $next))))
+         (statement:selected-minors $more $depth $next))))))
+(= (statement:selected $t $depth)
+   (if (== $depth 0)
+       (case (statement:term-at $t)
+         (((Bound $i) $i) ((App $f $_argument) (statement:selected $f 0)) ($_ none)))
+       (case (statement:term-at $t)
+         (((Lambda $_x $_kind $_domain $body) (statement:selected $body (- $depth 1))) ($_ none)))))
 (= (statement:rule-fields $rules)
    (case $rules
      ((() ())
@@ -1511,11 +1978,30 @@
    (case $members
      ((() ($links $level))
       ((cons ((NewType $c $t $_ps $_u $_all $_cs $_flags $_structure ($_np $ni $_nn)) $_own) $more)
-       (let* (($b (statement:behind-parameters $t 0 $np)) ($m (statement:plain $b (Front $np)))
-              ((Arity $type $shown $l) (statement:shown-arity $c $b $m $links))
+       (let* (((Arity $type $shown $l) (statement:former-arity $c $t $k $np $links))
               (true (statement:agree Indices $c $ni $shown)) ($first (if (== $k 0) $l $level))
               ($v (statement:variable (+ $np $k))) ($next (+ $k 1)))
          (statement:formers $more $next $np (cons ("Former" (cons $type ()) $v) $links) $first))))))
+; The type T of the type number K at the parameters. The first type has to show them, as in Lean. A
+; later one may hide them, for instance behind a definition. Then the text has what the type of a
+; variable of the type T is when it is applied to them.
+(= (statement:former-arity $c $t $k $np $links)
+   (if (or (== $k 0) (statement:shows $t $np))
+       (let* (($b (statement:behind-parameters $t 0 $np)) ($m (statement:plain $b (Front $np))))
+         (statement:shown-arity $c $b $m $links))
+       (let* (($i (+ $np $k)) ($f (statement:entry (Variable $i))) ($m (statement:at-front $f 0 $np))
+              ($whole (statement:plain $t (Front 0)))
+              ($link ("Former" ((of made $whole)) (statement:variable $i))))
+         (statement:computed-arity $c (Applied (of made $m)) (cons $link $links)))))
+(= (statement:shows $t $np)
+   (if (== $np 0) true
+       (case (statement:term-at $t)
+         (((Product $_x $_kind $_a $b) (let $left (- $np 1) (statement:shows $b $left))) ($_ false)))))
+; The entry F at the variables from I on that stand before the variable NP.
+(= (statement:at-front $f $i $np)
+   (if (== $i $np) $f
+       (let* (($a (statement:entry (Variable $i))) ($m (statement:entry (App $f $a))) ($next (+ $i 1)))
+         (statement:at-front $m $next $np))))
 ; The type of a constructor stands behind the parameters. A declaration recurses if a field
 ; mentions one of its types.
 (= (statement:constructors $members $np $links $recursive)
@@ -1560,18 +2046,19 @@
               ((Made $own 0 $_new $_outer) (statement:instance $b 0 (Nested $g $np) false))
               ((Arity $of $_n $_l) (statement:shown-arity $c $b $own $front))
               ($link ("Nested" ((of made $type) $of) (statement:variable (+ $v $k))))
-              (($after $cs) (statement:repeated $g $i $k $ls $ms $np 0 $nc $body ()))
+              (($after $cs) (statement:repeated $g $i $k $c $ls $ms $np 0 $nc $body ()))
               ($next (+ $k 1)))
          (statement:group-types $g $i $ls $ms $v $next $n $after (cons $link $front)
            (cons (Motive $ni $cs) $motives)))))
-(= (statement:repeated $g $i $k $ls $ms $np $j $nc $body $cs)
+(= (statement:repeated $g $i $k $owner $ls $ms $np $j $nc $body $cs)
    (if (== $j $nc) ((cons ("Complete" ()) $body) (reverse $cs))
        (let* ((($c $t $nf)
                (match &statement:constants (Constructor $i $k $j $c $t $nf) ($c $t $nf)))
+              (true (statement:hold (statement:below-name $c $owner) (NestedConstructor $c)))
               ($constructor (statement:at-parameters $c $ls $ms)) ($b (statement:behind $t $np))
               ((Shown $type $_n $_new) (statement:shown-constructor $c $b (Nested $g $np)))
               ($link ("Repeated" ((of made $constructor) $type))) ($next (+ $j 1)))
-         (statement:repeated $g $i $k $ls $ms $np $next $nc (cons $link $body)
+         (statement:repeated $g $i $k $owner $ls $ms $np $next $nc (cons $link $body)
            (cons ($c $nf) $cs)))))
 (= (statement:at-parameters $c $ls $ms)
    (let $m (statement:entry (Constant $c $ls)) (statement:called-with $m $ms)))
@@ -1603,10 +2090,11 @@
 (= (statement:shown-arity $c $t $m $links)
    (case (statement:arity $t 0)
      (((Arity $n $l) (Arity (of made $m) $n (of il $l)))
-      (Hidden
-       (case (statement:asked (Telescope (of made $m)) $links)
-         (((cons (Arity $type $n $l) ()) (Arity $type $n $l))
-          ($_ (statement:refuse (HiddenUniverse $c)))))))))
+      (Hidden (statement:computed-arity $c (Telescope (of made $m)) $links)))))
+(= (statement:computed-arity $c $question $links)
+   (case (statement:asked $question $links)
+     (((cons (Arity $type $n $l) ()) (Arity $type $n $l))
+      ($_ (statement:refuse (HiddenUniverse $c))))))
 (= (statement:arity $t $n)
    (case (statement:term-at $t)
      (((Product $_x $_kind $_a $b) (let $next (+ $n 1) (statement:arity $b $next)))
@@ -1810,7 +2298,9 @@
 (= (statement:earlier $c)
    (let* (($what (statement:standing $c))
           (($d $_ps $_np $_reserved) (get-state &statement:declaration))
-          (true (statement:hold (not (== $d (statement:declaration-of $what))) (NotYet $c))))
+          (true (statement:hold (not (== $d (statement:declaration-of $what))) (NotYet $c)))
+          (true (if (get-state &statement:some-wait)
+                    (statement:hold (statement:is-published $c) (Undeclared $c)) true)))
      (statement:not-reserved $c)))
 (= (statement:not-reserved $c)
    (let ($_d $_ps $_np $reserved) (get-state &statement:declaration)

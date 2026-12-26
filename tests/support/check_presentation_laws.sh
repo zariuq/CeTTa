@@ -225,6 +225,20 @@ checks=$((checks + 1))
 if run --syntax cstyle --print-syntax rhostyle@0.9 "$work/looks.cm" > /dev/null 2>&1; then
   fail "printing in another major version was accepted"
 fi
+# A string that holds a zero character: the atoms view writes the escape and
+# goes on, a presentation without one refuses the document, and none ends in
+# the middle without a word.
+printf '(a "x\\x00y" b)\n(c d)\n' > "$work/zero.metta"
+printf '((sym "a") (str "x\\x00y") (sym "b"))\n((sym "c") (sym "d"))\n' > "$work/zero.expected"
+checks=$((checks + 1))
+run --print-syntax atoms "$work/zero.metta" > "$work/zero.atoms" 2>&1 || true
+cmp -s "$work/zero.expected" "$work/zero.atoms" || fail "the atoms view lost what stands behind a zero character"
+for p in sexpr cstyle pystyle rhostyle; do
+  checks=$((checks + 1))
+  if run --print-syntax "$p" "$work/zero.metta" > "$work/zero.out" 2>/dev/null || [ -s "$work/zero.out" ]; then
+    fail "$p printed a part of a document with a zero character"
+  fi
+done
 if [ "$failures" -ne 0 ]; then
   echo "presentation laws: $failures of $checks checks failed" >&2
   exit 1

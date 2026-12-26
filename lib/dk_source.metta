@@ -13,21 +13,35 @@
 (= (dk:read-text $s $parser $text)
    (case (dk:text-lines $parser $text) (((DkFileLines $lines) (dk:lines $s $lines 0 ())) ($stop $stop))))
 ; (DkFileLines ENTRIES), the entries of a text as trees, or (dk:parse-failed WHY) if it is none of Dedukti's. WHY is
-; what the parser says, or (At BYTE TEXT) with what goes wrong at this byte.
+; what the parser says, or (At BYTE TEXT) with what goes wrong at this byte. The text is read in parts that end with an
+; entry. So it is the longest entry that decides how much memory the parser needs, and not the text.
 (= (dk:text-lines $parser $text)
    (case (dk:mask $text)
      (((dk:parse-failed $why) (dk:parse-failed $why))
-      ($source (dk:parsed (dk:ascii $source) (langdef:parser-parse-text $parser $source))))))
-(= (dk:parsed $ascii $parsed)
-   (case $parsed
-     (((ParserAcceptedV1 ($tree) $span)
-       (let $byte (if $ascii none (dk:strange $tree))
-         (if (== $byte none)
-           (let $file (dk:tree $tree)
-             (case $file (((DkFileLines $lines) $file) ($other (tcalc:refused "Dedukti document root")))))
-           (dk:parse-failed (At $byte "non-ASCII in an unquoted qualified name")))))
-      ((ParserAcceptedV1 $trees $span) (tcalc:refused "ambiguous Dedukti syntax"))
-      ($other (dk:parse-failed $other)))))
+      ($source (let* (($nul (str:from-codepoints (0))) ($parts (str:split $nul $source))) (dk:part-lines $parser $text $parts 0 ()))))))
+; The parts from the byte AT on. DONE has the entries before them, the last one first.
+(= (dk:part-lines $parser $text $parts $at $done)
+   (if (== $parts ()) (let $lines (dk:turned $done ()) (DkFileLines $lines))
+     (let* ((($part $more) (decons-atom $parts)) ($end (+ $at (str:byte-length $part))))
+       (case (dk:parsed (checker:parse $parser $part))
+         (((DkFileLines $lines) (let $all (dk:turned $lines $done) (dk:part-lines $parser $text $more $end $all)))
+          ((dk:parse-failed $answer) (let $why (dk:of-text $answer $text $at) (dk:parse-failed $why))))))))
+; What is said of a part that begins at the byte AT is said of the whole text.
+(= (dk:of-text $answer $text $at)
+   (case $answer
+     (((ParserRejectedV1 $character $byte $words)
+       (let* (($c (+ $character (dk:characters $text $at))) ($b (+ $byte $at))) (ParserRejectedV1 $c $b $words)))
+      ((ParserLexicalRejectedV1 $character $byte $why)
+       (let* (($c (+ $character (dk:characters $text $at))) ($b (+ $byte $at))) (ParserLexicalRejectedV1 $c $b $why)))
+      ((NoTree $byte $words) (let $b (+ $byte $at) (NoTree $b $words)))
+      ((NoWord $byte) (let $b (+ $byte $at) (NoWord $b)))
+      ((NoText $byte) (let $b (+ $byte $at) (NoText $b)))
+      ($_ $answer))))
+(= (dk:characters $text $at) (str:codepoint-count (str:byte-slice $text 0 $at)))
+; A session has made the tree already.
+(= (dk:parsed $answer)
+   (case $answer
+     (((ParserAcceptedV1 ($tree) $_span) (dk:tree $tree)) ((Tree $tree) $tree) ($_ (dk:parse-failed $answer)))))
 
 ; What a mark means depends on where it stands, so the text is cut at every
 ; mark and its pieces are read from the left, as Dedukti's lexer reads them:
@@ -36,7 +50,8 @@
 ; delimiters inside are masked with equal-sized spaces, so the GSLT sees
 ; exactly its bounds and reports positions in the original UTF-8 input. Quoted
 ; tokens keep their bytes. The GSLT has no form for a pragma, so all of it is
-; masked but the ends of its lines. It is an entry of its own.
+; masked but the ends of its lines. It is an entry of its own. A character of
+; code 0 is put behind each full stop where an entry ends (dk:shown).
 (= (dk:mask $text)
    (let $nul (str:from-codepoints (0))
      (case (str:find $text $nul)
@@ -62,7 +77,7 @@
    (if (== $pieces ()) (dk:masked $state $done $from)
      (let* ((($piece $more) (decons-atom $pieces)) ($mark (dk:mark (str:byte-slice $piece 0 1))) ($text (str:byte-slice $piece 1 (str:byte-length $piece)))
             ((Masked $shown $next) (dk:mask-piece $state $mark $text)) ($all (cons-atom $shown $done))
-            ($end (+ $at (str:byte-length $shown))) ($begun (case $state (((Code $_between) $at) ($_ $from)))))
+            ($end (+ $at (str:byte-length (str:concat $mark $text)))) ($begun (case $state (((Code $_between) $at) ($_ $from)))))
        (dk:mask-pieces $more $next $all $end $begun))))
 (= (dk:masked $state $done $from)
    (case $state
@@ -80,26 +95,32 @@
          (if (== $mark "{|") (let $state (dk:in-name $text) (Masked $all $state))
            (if (and (== $mark "#") (not (dk:begins $text (dk:commands))))
                (if $between (dk:mask-pragma $all) (Masked $all (Wrong "a pragma inside an entry")))
-               (let $state (dk:in-code $all $between) (Masked $all $state))))))))
+               (dk:shown "" $all $between)))))))
 (= (dk:mask-piece (Comment $depth $between) $mark $text)
    (if (== $mark "(;") (let* (($all (str:concat "  " $text)) ($deeper (+ $depth 1))) (Masked $all (Comment $deeper $between)))
      (if (and (== $mark ";)") (> $depth 1))
          (let* (($all (str:concat "  " $text)) ($outer (- $depth 1))) (Masked $all (Comment $outer $between)))
-         (let* (($all (str:concat $mark $text)) ($state (if (== $mark ";)") (dk:in-code $text $between) (Comment $depth $between))))
-           (Masked $all $state)))))
+         (if (== $mark ";)") (dk:shown $mark $text $between)
+             (let $all (str:concat $mark $text) (Masked $all (Comment $depth $between)))))))
 (= (dk:mask-piece (String $escaped) $mark $text)
-   (let* (($all (str:concat $mark $text)) ($ends (and (== $mark "\"") (not $escaped)))
-          ($state (if $ends (dk:in-code $text False) (dk:in-string $text))))
-     (Masked $all $state)))
+   (if (and (== $mark "\"") (not $escaped)) (dk:shown $mark $text False)
+       (let* (($all (str:concat $mark $text)) ($state (dk:in-string $text))) (Masked $all $state))))
 (= (dk:mask-piece Name $mark $text)
-   (let* (($all (str:concat $mark $text)) ($ends (or (== $mark "|}") (and (== $mark "{|") (str:starts-with $text "}"))))
-          ($state (if $ends (dk:in-code $text False) (dk:in-name $text))))
-     (Masked $all $state)))
+   (if (or (== $mark "|}") (and (== $mark "{|") (str:starts-with $text "}"))) (dk:shown $mark $text False)
+       (let* (($all (str:concat $mark $text)) ($state (dk:in-name $text))) (Masked $all $state))))
 (= (dk:mask-piece Pragma $mark $text) (dk:mask-pragma (str:concat $mark $text)))
 (= (dk:mask-piece (Wrong $why) $mark $text) (Masked $text (Wrong $why)))
-; The state behind a text. A full stop with nothing behind it ends an entry.
-(= (dk:in-code $text $between)
-   (let* (($code (str:trim $text)) ($after (if (== $code "") $between (str:ends-with $code ".")))) (Code $after)))
+; A piece that is code behind its first bytes. A full stop with nothing or with a blank behind it is no part of a name,
+; and ends an entry. BETWEEN says whether an entry can begin where the code does.
+(= (dk:shown $first $code $between)
+   (let* (($seen (str:trim $code)) ($after (if (== $seen "") $between (str:ends-with $seen ".")))
+          ($nul (str:from-codepoints (0))) ($marked (dk:marked $code $nul (" " "\t" "\r" "\n"))) ($all (str:concat $first $marked)))
+     (Masked $all (Code $after))))
+(= (dk:marked $code $nul $blanks)
+   (if (== $blanks ()) $code
+     (let* ((($blank $more) (decons-atom $blanks)) ($stops (str:split (str:concat "." $blank) $code))
+            ($sign (str:join "" ("." $nul $blank))) ($cut (str:join $sign $stops)))
+       (dk:marked $cut $nul $more))))
 (= (dk:in-string $text) (let* (($n (str:byte-length $text)) ($escaped (dk:escapes $text $n))) (String $escaped)))
 ; Whether an odd number of backslashes ends at this byte.
 (= (dk:escapes $text $n)
@@ -116,9 +137,8 @@
    (let* (($n (str:byte-length $text)) ($blank (dk:least (dk:find $text ". " $n) (dk:find $text ".\t" $n)))
           ($line (dk:least (dk:find $text ".\r" $n) (dk:find $text ".\n" $n))) ($stop (dk:least $blank $line)))
      (if (== $stop $n) (let $hidden (dk:blank $text) (Masked $hidden Pragma))
-       (let* (($end (+ $stop 1)) ($hidden (dk:blank (str:byte-slice $text 0 $end))) ($code (str:byte-slice $text $end $n))
-              ($all (str:concat $hidden $code)) ($state (dk:in-code $code True)))
-         (Masked $all $state)))))
+       (let* (($end (+ $stop 1)) ($hidden (dk:blank (str:byte-slice $text 0 $end))) ($code (str:byte-slice $text $end $n)))
+         (dk:shown $hidden $code True)))))
 (= (dk:find $s $needle $end)
    (case (str:find $s $needle) (((TextNotFound $why) $end) ($pos $pos))))
 (= (dk:least $m $n) (if (< $m $n) $m $n))
@@ -130,17 +150,6 @@
        (cons-atom $blanks $rest))))
 (= (dk:blanks $some $n)
    (if (< (str:byte-length $some) $n) (let $more (str:concat $some $some) (dk:blanks $more $n)) (str:byte-slice $some 0 $n)))
-
-; The first byte of a qualified name without quotes that has a character outside of ASCII, or none.
-(= (dk:strange $node)
-   (case $node
-     (((LbnfAstNodeV1 $cat $lbl $span $kids) (dk:strange-child $kids))
-      ((LbnfAstListV1 $cat $span $items) (dk:strange-child $items))
-      ((LbnfAstTokenV1 "DkQid" $kind $value $pos (LbnfSourceSpanV1 $_from $_to $byte $_end) $raw)
-       (if (dk:ascii (dk:tree $node)) none $byte))
-      ($token none))))
-(= (dk:strange-child LNil) none)
-(= (dk:strange-child (LCons $h $t)) (let $byte (dk:strange $h) (if (== $byte none) (dk:strange-child $t) $byte)))
 
 ; Strip parser locations and leave every identifier as its original string.
 (= (dk:tree (LbnfAstNodeV1 $cat $label $span $children))
@@ -187,16 +196,12 @@
                                              (dk:name-plan $name $rest $index)))
           ($binder (if (== $name $binder) (dk:op build DB ((dk:val $index)))
                                           (dk:name-plan $name $rest (+ $index 1)))))))))
-(= (dk:ascii $text) (== (str:byte-length $text) (str:codepoint-count $text)))
 (= (dk:qualified $text $quoted-module)
    (let* (($n (str:byte-length $text)) ($sep (if $quoted-module "|}." "."))
           ($pos (str:find $text $sep))
           ($module (str:byte-slice $text (if $quoted-module 2 0) $pos))
           ($id (str:byte-slice $text (+ $pos (str:byte-length $sep)) $n)))
-     (if (and (or $quoted-module (dk:ascii $module))
-              (or (str:starts-with $id "{|") (dk:ascii $id)))
-       (dk:op build GCONST ((dk:val $module) (dk:val $id)))
-       (dk:invalid "non-ASCII in an unquoted qualified name"))))
+     (dk:op build GCONST ((dk:val $module) (dk:val $id)))))
 
 (= (dk:term $tree $scope)
    (case $tree
@@ -299,8 +304,8 @@
        (cons-atom $h $t))))
 (= (dk:rule-plan $rule)
    (case $rule
-     (((DkRuleAnon $decls $pattern $rhs)
-       (let* ((($pat $next) (dk:number-jokers (dk:pattern $pattern) 1))
+     (((DkRuleAnon $context $pattern $rhs)
+       (let* (($decls (dk:context $context)) (($pat $next) (dk:number-jokers (dk:pattern $pattern) 1))
               ($names (dk:pat-order $pat $decls () ()))
               ($scope (dk:pv-scope $names 0)) ($hints (dk:hints $scope))
               ($n (size-atom $scope)) ($lhs (dk:pat-plan $pat $scope)) ($right (dk:term $rhs $scope))
@@ -309,6 +314,9 @@
          (if (dk:fresh-collision $pat $decls) (dk:unsupported "collision between declared and synthesized variable")
              (dk:op declare STAGE $ports))))
       ($other (dk:unsupported "named rewrite rule")))))
+
+; What the context of a rule declares.
+(= (dk:context $context) (case $context (((DkContextNone) ()) ((DkContextSome $decls) $decls))))
 
 (= (dk:pattern $tree)
    (case $tree

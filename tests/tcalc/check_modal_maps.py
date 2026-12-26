@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 from check_modal import Query
 from check_signature_transfers import _SOURCE, _TARGET
 from guest_derivations import display, forms
@@ -371,6 +371,12 @@ def main():
         return (f"!(gslt:transport-transform-modal {route} {q.frames} {q.point} {q.formula} "
                 f"{display(proof)} LNil 22000)")
 
+    refuses_calls(binary, work / "move-call.metta", setup, move("equality", "$record")[1:],
+                  display(source["equality"]), '("A")')
+    q, route, _ = queries["equality"]
+    [hops] = batch("route", ["!" + route])
+    refuses_calls(binary, work / "route-call.metta", setup, "(gslt:transport-transform-modal (parse $record) "
+                  f"{q.frames} {q.point} {q.formula} {display(source['equality'])} LNil 22000)", display(hops), "(sorts)")
     result = dict(zip(queries, batch("move", [move(k, p) for k, p in source.items()])))
     good = []
     for name, (_, _, receiver) in queries.items():

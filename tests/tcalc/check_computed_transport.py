@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from check_authored_judgments import compile_theory, query
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 
 
 def derivation(binary, work, name, program, goal):
@@ -53,12 +53,16 @@ def main():
     }
     heads = " ".join(f'("{name}" {json.dumps(body)})' for name, body in syntax.items())
     driver = work / "transport-computations.metta"
-    driver.write_text(f'''{imports}
+    maps = f'''{imports}
 (= (mapping $source $target $operators $judgments)
    (gslt:check-transform-map ({location} $source) ({location} $target) LNil
      (interpret (sorts) $operators $judgments) "budget=6000"))
 (= (comparison)
    (mapping "ComparisonSource" "ComparisonTarget" (operators {heads}) (judgments ("sourceEq" "targetEq"))))
+'''
+    refuses_calls(binary, work / "proof-call.metta", maps,
+                  '(gslt:transport-theory-proof (comparison) (parse $record) "budget=6000")', original, '(parents 1 1)')
+    driver.write_text(f'''{maps}
 !(gslt:transport-theory-proof (comparison) (parse {json.dumps(original)}) "budget=6000")
 !(let (Transported $proof) (gslt:transport-theory-proof (comparison) (parse {json.dumps(original)}) "budget=6000")
    (gslt:transport-theory-proof (mapping "ComparisonTarget" "ComparisonTarget" (operators) (judgments))

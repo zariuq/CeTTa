@@ -1,0 +1,16 @@
+-- Bare names as sides of equations and steps in a language with one sort.
+Module LoneNames {
+  Theory Words() {
+    Types { T; }
+    Terms { "A" . |- "a" : T; "Tag" . x:T |- "tag" x : T; }
+  }
+  Theory LoneLeft() { Words() Equations { "Lone" . |- x = "A"(); } }
+  Theory LoneRight() { Words() Equations { "Lone" . |- "A"() = x; } }
+  Theory LoneDeclared() { Words() Equations { "Lone" . x:T |- x = "A"(); } }
+  Theory LoneTwo() { Words() Equations { "Lone" . |- x = y; } }
+  Theory LoneTwoDeclared() { Words() Equations { "Lone" . x:T, y:T |- x = y; } }
+  Theory LoneBoth() { Words() Equations { "Lone" . |- "Tag"(x) = x; } }
+  Theory LoneStep() { Words() Rewrites { "Lone" . |- x ~> "A"(); } }
+  Theory LoneStepTwo() { Words() Rewrites { "Lone" . |- x ~> y; } }
+  theory Words()
+}

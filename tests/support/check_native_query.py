@@ -974,7 +974,8 @@ def program(rng):
     # A let destructuring a matched variable inside an equation over atoms
     # holding variables, which the native path declines and the equation
     # compiler runs: the variable read again in the body, passed in by the
-    # caller ground, open or apart, or read nowhere else.
+    # caller ground, open or apart, or read nowhere else.  Only a pattern
+    # without a name can be read as a part of the match's own.
     destruct = random.Random(zlib.crc32(("destruct\n" + "\n".join(lines)).encode()))
     if destruct.random() < 0.5:
         lines += ["(dpair (p 1) 2)", "(dpair (p $q) 3)", "(dpair (r 4) 5)",
@@ -987,6 +988,12 @@ def program(rng):
             ("(ds{i})", "(match &self (dpair $x $y) (let (p $a) $x (dout $a)))",
              ["(ds{i})"]),
             ("(ds{i})", "(match &self (dpair $x $y) (let (p $a) $x (let $u (add-atom &s (dseen $x)) (dout $a))))",
+             ["(ds{i})"]),
+            ("(ds{i})", "(match &self (dpair $x $y) (let ($h $a) $x (dout $a $x)))",
+             ["(ds{i})"]),
+            ("(ds{i} $x)", "(match &self (dpair $x $y) (let ($h $a) $x (dout $a $h $y)))",
+             ["(ds{i} (p 1))", "(ds{i} $z)", "(ds{i} (r 4))"]),
+            ("(ds{i})", "(match &self (dpair $x $y) (let ($h $a) $x (dout $a $h)))",
              ["(ds{i})"]),
         ]
         for i in range(destruct.randrange(1, 4)):

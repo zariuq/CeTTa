@@ -137,6 +137,16 @@ def documents():
                 profile = "extended" if name == "chain" and arity == 1 else None
                 yield f"typed-registry-{name}-{arity}-{position}", source, [], profile
 
+    # At a number of operands that the language's operation does not take, a
+    # name that the language provides is the program's own function.
+    for name, arity in (("last", 2), ("min", 1), ("max", 3), ("length", 2),
+                        ("add-atom", 1)):
+        rest = "".join(f" $v{i}" for i in range(1, arity))
+        source = (f"(= ({name} $n{rest}) (if (== $n 0) done ({name} (- $n 1){rest})))\n"
+                  f"(= (composition-run $free) (Record (is-var $free) ({name} 3"
+                  + " 7" * (arity - 1) + ")))\n!(composition-run $free)\n")
+        yield f"own-{name}-{arity}", source, []
+
     source = ("(: min (-> Atom Atom Atom))\n(= (min $x $y) authored)\n"
               "(= (composition-run $free) (Record (is-var $free) (min (+ 2 3) 7)))\n!(composition-run $free)\n")
     yield "extended-min", source, ["min/2"], "extended"

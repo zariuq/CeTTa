@@ -34,6 +34,7 @@
 #include "he_type_policy.h"
 #include "library.h"
 #include "petta_semantics.h"
+#include "petta_specializer.h"
 #include "text_source.h"
 #include "term_domain.h"
 #include "native_handle.h"
@@ -1289,6 +1290,23 @@ done:
     return rc;
 }
 
+/* Whether the spool has all that was written to it. A write that has failed within an answer leaves its mark on the
+ * stream only: the next one can find room again. */
+static bool output_spool_whole(FILE *spool) {
+    return !spool || (fflush(spool) == 0 && !ferror(spool));
+}
+
+/* PeTTa's runnable driver exposes the answer stream one result per line.
+ * The surrounding result vector is CeTTa's host API container, not part
+ * of PeTTa syntax, so do not print the HE-style square-bracket envelope. */
+static void write_petta_results(FILE *out, const ResultSet *rs) {
+    for (uint32_t index = 0u; index < rs->len; index++) {
+        if (atom_is_petta_no_result(rs->items[index])) continue;
+        atom_print_petta(rs->items[index], out);
+        fputc('\n', out);
+    }
+}
+
 static void write_results(FILE *out, ResultSet *rs,
                           CettaLanguageId language_id,
                           const CettaProfile *profile) {
@@ -1326,8 +1344,7 @@ static void write_results(FILE *out, ResultSet *rs,
         return;
     }
     if (visible_len != rs->len) {
-        visible_items = malloc(sizeof(Atom *) * visible_len);
-        if (!visible_items) return;
+        visible_items = cetta_malloc(sizeof(Atom *) * visible_len);
         uint32_t out_i = 0;
         for (uint32_t i = 0; i < rs->len; i++) {
             if ((!hide_legacy_empty || !atom_is_empty(rs->items[i])) &&
@@ -1356,16 +1373,8 @@ static void write_results(FILE *out, ResultSet *rs,
         goto done;
     }
 
-    /*
-     * PeTTa's runnable driver exposes the answer stream one result per line.
-     * The surrounding result vector is CeTTa's host API container, not part
-     * of PeTTa syntax, so do not print the HE-style square-bracket envelope.
-     */
     if (language_id == CETTA_LANGUAGE_PETTA) {
-        for (uint32_t index = 0u; index < rs->len; index++) {
-            atom_print_petta(rs->items[index], out);
-            fputc('\n', out);
-        }
+        write_petta_results(out, rs);
         goto done;
     }
     if (g_quiet_results && !result_set_has_error(rs) &&
@@ -2206,7 +2215,7 @@ typedef struct {
     bool parser_universal_names_old;
     bool parser_list_syntax_set;
     bool parser_list_syntax_old;
-    ParserRawSourceScanner parser_raw_source_old;
+    const CettaRawSourceReader *parser_raw_source_old;
     bool parser_raw_source_set;
     bool parser_namespace_sugar_set;
     bool parser_namespace_sugar_old;
@@ -2275,7 +2284,7 @@ static bool cetta_main_cleanup(CettaMainCleanup *cleanup) {
         cleanup->parser_list_syntax_set = false;
     }
     if (cleanup->parser_raw_source_set) {
-        parser_set_raw_source_scanner(cleanup->parser_raw_source_old);
+        parser_set_raw_source_reader(cleanup->parser_raw_source_old);
         cleanup->parser_raw_source_set = false;
     }
     if (cleanup->parser_namespace_sugar_set) {
@@ -2593,6 +2602,7 @@ static MainPettaBlockLoadResult main_petta_load_declaration_block(
             break;
         }
         space_add_atom_id(space, atom_ids[index]);
+        petta_specializer_note_mutation(space, source);
         ok = cetta_library_petta_publish(
             libraries, space, registry, NULL, source,
             code[index] == atom_ids[index] ? CETTA_ATOM_ID_NONE : code[index], plan);
@@ -3537,7 +3547,7 @@ static int cetta_main(int argc, char **argv) {
             hol_max_depth = (uint32_t)parsed;
             continue;
         }
-        if (strcmp(argv[i], "--num-threads") == 0) {
+        if (strcmp(argv[i], "--num-threads") == 0 || strcmp(argv[i], "-j") == 0) {
             char *endp = NULL;
             unsigned long long parsed;
             if (i + 1 >= argc) {
@@ -4168,7 +4178,7 @@ static int cetta_main(int argc, char **argv) {
     }
 
     if (lang->id == CETTA_LANGUAGE_LEAN) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+        if (inline_text || compile_mode || compile_stdlib_mode ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
             gslt_realization_requested || langdef_proof_execution_requested) {
@@ -4191,6 +4201,7 @@ static int cetta_main(int argc, char **argv) {
             .emit_mmb = lean_emit_mmb,
             .check_mmb = lean_check_mmb,
             .emit_leanb = lean_emit_leanb,
+            .num_threads = num_threads_requested ? num_threads : 1u,
             .explain = lean_explain,
             .count_only = count_only,
             .no_results = g_no_results,
@@ -4510,8 +4521,8 @@ static int cetta_main(int argc, char **argv) {
     cleanup.parser_list_syntax_old =
         parser_set_list_syntax_enabled(list_syntax);
     cleanup.parser_list_syntax_set = true;
-    cleanup.parser_raw_source_old = parser_set_raw_source_scanner(
-        cetta_language_reads_raw_source(lang->id, profile) ? cetta_raw_source_scan : NULL);
+    cleanup.parser_raw_source_old = parser_set_raw_source_reader(
+        cetta_language_reads_raw_source(lang->id, profile) ? &cetta_raw_source_reader : NULL);
     cleanup.parser_raw_source_set = true;
     cleanup.parser_namespace_sugar_old =
         parser_set_namespace_sugar_enabled(lang->id != CETTA_LANGUAGE_HE &&
@@ -5077,6 +5088,9 @@ static int cetta_main(int argc, char **argv) {
 
     int i = 0;
     bool stop_document_sequence = false;
+    /* An Error answer ends the run, and so does a form that is refused for
+     * its type; PeTTa's runs end at an uncaught error, which is no answer. */
+    bool error_answer_ended = false;
     /* A PeTTa file stopped at an uncaught error: SWI-PeTTa's exit status 2. */
     bool petta_uncaught_error = false;
     bool petta_answer_without_text = false;
@@ -5287,7 +5301,7 @@ petta_next_slice:
                     goto cleanup;
                 }
                 write_results(output_spool, &rs, lang->id, profile);
-                if (output_spool && fflush(output_spool) != 0) {
+                if (!output_spool_whole(output_spool)) {
                     fprintf(stderr, "error: could not write output spool\n");
                     result_set_free(&rs);
                     rc = 1;
@@ -5307,8 +5321,11 @@ petta_next_slice:
                 arena_set_runtime_kind(&eval_arena, CETTA_ARENA_RUNTIME_KIND_EVAL);
                 arena_set_hashcons(
                     &eval_arena, eval_hashcons ? hashcons_table : NULL);
-                if (stop_after_error) break;
                 i += 2;
+                if (stop_after_error) {
+                    error_answer_ended = true;
+                    break;
+                }
                 continue;
             }
 
@@ -5326,7 +5343,18 @@ petta_next_slice:
                 cetta_library_context_universe(&runtime.libraries), atom_ids, n, i,
                 &payload_id, &exec_width)) {
             if (!run_cli_query_begin(run_cli)) { rc=1; goto cleanup; }
+            CettaRegionReader regions = {
+                .registry = &runtime.registry, .space = &runtime.space, .persistent = arena};
             if (lang->id == CETTA_LANGUAGE_PETTA) {
+                AtomId *body = &atom_ids[i + exec_width - 1];
+                *body = eval_read_registry_words_id(NULL, &regions,
+                    cetta_library_context_universe(&runtime.libraries), &eval_arena,
+                    arena, *body);
+                if (regions.refused) {
+                    eval_print_refused_region(stderr, &regions);
+                    rc = 1;
+                    goto cleanup;
+                }
                 cetta_petta_prepare_document_forms(
                     &runtime.space, cetta_library_context_universe(&runtime.libraries), atom_ids + i,
                     exec_width);
@@ -5349,7 +5377,10 @@ petta_next_slice:
             if (lang->id == CETTA_LANGUAGE_PETTA) {
                 Atom *source = term_universe_get_pinned_atom(
                     cetta_library_context_universe(&runtime.libraries), payload_id);
-                source_plan = source
+                /* A thread's definitions stand in the space before the
+                 * program has recorded them. */
+                source_plan = source && petta_program_synchronize_space(
+                        runtime.libraries.petta_program, &runtime.space)
                     ? petta_program_plan_current(
                           runtime.libraries.petta_program, source)
                     : NULL;
@@ -5363,7 +5394,7 @@ petta_next_slice:
             }
             /* HE reads a form with the tokens bound before it. */
             Atom *expr = lang->id == CETTA_LANGUAGE_HE
-                ? eval_copy_read_registry_form(&runtime.registry,
+                ? eval_copy_read_registry_form(&runtime.registry, &regions,
                       cetta_library_context_universe(&runtime.libraries), arena, payload_id)
                 : term_universe_copy_atom(cetta_library_context_universe(&runtime.libraries), arena,
                                            payload_id);
@@ -5375,7 +5406,10 @@ petta_next_slice:
             bool detailed_initialized = false;
             PrimeNeedTracePrinter trace = {0};
             if (!expr) {
-                fprintf(stderr, "error: could not decode top-level eval form\n");
+                if (regions.refused)
+                    eval_print_refused_region(stderr, &regions);
+                else
+                    fprintf(stderr, "error: could not decode top-level eval form\n");
                 rc = 1;
                 goto cleanup;
             }
@@ -5506,6 +5540,7 @@ petta_next_slice:
                 stop_after_error = detailed.petta_raised_error;
                 petta_uncaught_error = detailed.petta_raised_error;
             }
+            error_answer_ended = stop_after_error && !petta_uncaught_error;
             /* An answer that is not a finite tree has no text, and answers
              * are written when the run completes: the queries after it run,
              * and the run then ends with status 2 and no answers
@@ -5544,13 +5579,15 @@ petta_next_slice:
                             &eval_arena, exception, message, sizeof message)) {
                         fprintf(stderr, "PeTTa type error: %s\n", message);
                     } else {
+                        /* No answer: the options that hide or count the
+                         * answers leave its text as it is. */
                         fputs("error: uncaught PeTTa error: ", stderr);
-                        write_results(stderr, results, lang->id, profile);
+                        write_petta_results(stderr, results);
                     }
                 }
             } else if (!petta_answer_without_text) {
                 write_results(output_spool, results, lang->id, profile);
-                if (output_spool && fflush(output_spool) != 0) {
+                if (!output_spool_whole(output_spool)) {
                     fprintf(stderr, "error: could not write output spool\n");
                     if (detailed_initialized)
                         eval_outcome_free(&detailed);
@@ -5585,14 +5622,16 @@ petta_next_slice:
             arena_set_hashcons(
                 &eval_arena, eval_hashcons ? hashcons_table : NULL);
             run_cli_query_end(run_cli, !petta_answer_without_text, true);
+            i += exec_width;
             if (stop_after_error) {
                 stop_document_sequence = true;
                 break;
             }
-            i += exec_width;
             continue;
         }
 
+        CettaRegionReader regions = {
+            .registry = &runtime.registry, .space = &runtime.space, .persistent = arena};
         if (lang->id == CETTA_LANGUAGE_PETTA) {
             int block_end = i + 1;
             while (block_end < n &&
@@ -5600,6 +5639,15 @@ petta_next_slice:
                        cetta_library_context_universe(&runtime.libraries), atom_ids,
                        n, block_end, NULL, NULL)) {
                 block_end++;
+            }
+            for (int form = i; form < block_end && !regions.refused; form++)
+                atom_ids[form] = eval_read_registry_words_id(NULL, &regions,
+                    cetta_library_context_universe(&runtime.libraries), &eval_arena,
+                    arena, atom_ids[form]);
+            if (regions.refused) {
+                eval_print_refused_region(stderr, &regions);
+                rc = 1;
+                goto cleanup;
             }
             MainPettaBlockLoadResult loaded =
                 main_petta_load_declaration_block(
@@ -5628,10 +5676,15 @@ petta_next_slice:
         }
         if (lang->id == CETTA_LANGUAGE_HE) {
             /* HE reads a form with the tokens bound before it. */
-            for (int form = i; form < block_end; form++)
+            for (int form = i; form < block_end && !regions.refused; form++)
                 atom_ids[form] = eval_read_registry_words_id(
-                    &runtime.registry, cetta_library_context_universe(&runtime.libraries), &eval_arena, arena,
+                    &runtime.registry, &regions, cetta_library_context_universe(&runtime.libraries), &eval_arena, arena,
                     atom_ids[form]);
+            if (regions.refused) {
+                eval_print_refused_region(stderr, &regions);
+                rc = 1;
+                goto cleanup;
+            }
         }
         for (int form = i; lang->id == CETTA_LANGUAGE_RELAY && form < block_end; form++)
             if (!main_relay_read(&runtime.libraries, &eval_arena, &atom_ids[form], false)) {
@@ -5649,10 +5702,10 @@ petta_next_slice:
             profile->id == CETTA_PROFILE_HE_DTT &&
             runtime.libraries.session.options.type_check_auto) {
             bool refused_form = false;
-            for (int form = i; form < block_end && !refused_form; form++) {
+            for (; i < block_end && !refused_form; i++) {
                 Atom *atom = term_universe_get_pinned_atom(
                     cetta_library_context_universe(&runtime.libraries),
-                    atom_ids[form]);
+                    atom_ids[i]);
                 ResultSet errors;
                 result_set_init(&errors);
                 if (eval_he_dtt_added_errors(&runtime.space, &eval_arena, atom,
@@ -5663,9 +5716,9 @@ petta_next_slice:
                         ? main_load_planned_declaration_block(
                               runtime.libraries.petta_program, &runtime.space,
                               cetta_library_context_universe(&runtime.libraries),
-                              atom_ids + form, 1)
+                              atom_ids + i, 1)
                         : space_add_atom_ids_batch(&runtime.space,
-                                                   atom_ids + form, 1))) {
+                                                   atom_ids + i, 1))) {
                     fprintf(stderr, "error: could not load declaration block\n");
                     result_set_free(&errors);
                     rc = 1;
@@ -5673,8 +5726,10 @@ petta_next_slice:
                 }
                 result_set_free(&errors);
             }
-            if (refused_form) break;
-            i = block_end;
+            if (refused_form) {
+                stop_document_sequence = error_answer_ended = true;
+                break;
+            }
             continue;
         }
         bool loaded = planned
@@ -5755,6 +5810,11 @@ petta_document_complete:
     if (petta_answer_without_text && !petta_uncaught_error)
         fputs("error: a PeTTa answer is not a finite term, so it has no "
               "text\n", stderr);
+    /* Whoever hides or counts the answers does not see the error among them. */
+    if (error_answer_ended && (g_no_results || g_count_only) &&
+        (i < n || he_source_fault))
+        fputs("warning: an Error answer ended the run; the rest of the "
+              "program was not run\n", stderr);
 publish_answers: ;
     bool he_fault_reached = he_source_fault && !stop_document_sequence;
     if (he_fault_reached) {
@@ -5767,6 +5827,11 @@ publish_answers: ;
     }
     bool write_answers = !g_no_results && !petta_uncaught_error && !petta_answer_without_text &&
         !he_fault_reached;
+    if (write_answers && !output_spool_whole(output_spool)) {
+        fprintf(stderr, "error: could not write output spool\n");
+        rc = 1;
+        goto cleanup;
+    }
     if (write_answers && fseek(output_spool, 0, SEEK_SET) != 0) {
         fprintf(stderr, "error: could not rewind output spool\n");
         rc = 1;
@@ -5781,6 +5846,12 @@ publish_answers: ;
                 rc = 1;
                 goto cleanup;
             }
+        }
+        if (ferror(output_spool) || fflush(stdout) != 0) {
+            fputs(ferror(output_spool) ? "error: could not read output spool\n"
+                                       : "error: could not flush output spool to stdout\n", stderr);
+            rc = 1;
+            goto cleanup;
         }
     }
 

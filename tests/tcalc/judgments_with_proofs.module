@@ -10,6 +10,7 @@ Module TypedTerms {
       Endo . A:Ty |- "endo" A : Ty;
       Fun . ^x.b:[Term -> Term] |- "fun" b : Term;
       App . f:Term, a:Term |- "app" f a : Term;
+      priorities Endo > right Arrow;
     }
     Judgments { typed(Term, Ty); }
     Equations { endo . A:Ty |- (Endo A) = (Arrow A A); }

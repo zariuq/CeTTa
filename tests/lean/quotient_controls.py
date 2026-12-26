@@ -1,16 +1,7 @@
-#!/usr/bin/env python3
-"""Cross-check authored Lean quotient admission, partial exports, and forged records."""
-import argparse
+"""Inputs for checking Lean quotient admission, partial exports and changed records."""
 import json
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-import tempfile
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
-from lean_gslt import Reader, require
+from lean_test_support import require
 
 
 def renamed_lifts(data):
@@ -205,20 +196,6 @@ def _encode(lines):
     return ("\n".join(lines) + "\n").encode()
 
 
-def _find_leanchecker(project, explicit):
-    if explicit:
-        return Path(explicit)
-    lean = shutil.which("lean")
-    if not lean:
-        return None
-    try:
-        prefix = subprocess.check_output([lean, "--print-prefix"], cwd=project, text=True).strip()
-    except subprocess.SubprocessError:
-        return None
-    candidate = Path(prefix) / "bin" / "leanchecker"
-    return candidate if candidate.is_file() else None
-
-
 def _cases():
     full_four = (
         EQ_PREFIX
@@ -317,7 +294,7 @@ def _cases():
     dup_ctor = EQ_PREFIX + QUOT_TYPE_SYNTAX + [QUOT_TYPE_DECL] + QUOT_CTOR_SYNTAX + [QUOT_CTOR_DECL, QUOT_CTOR_DECL]
     yield "quot-duplicate-ctor", dup_ctor, "rejected", "duplicate-quotient", 2, len(dup_ctor), True
 
-    # 19. Missing Eq before quot (refused by LeanKernel.module DECL-QUOT -> quot.eqInstalled)
+    # 19. Missing Eq before quot
     no_eq = [
         META,
         '{"in":1,"str":{"pre":0,"str":"Quot"}}',
@@ -327,14 +304,14 @@ def _cases():
     ]
     yield "quot-missing-eq", no_eq, "refused", "side-condition", 0, len(no_eq), True
 
-    # 20. Reserved quotient name declared as an axiom (refused by LeanKernel.module name.quot)
+    # 20. Reserved quotient name declared as an axiom
     prior_quot_ax = EQ_PREFIX + QUOT_TYPE_SYNTAX + [
         '{"axiom":{"isUnsafe":false,"levelParams":[],"name":15,"type":3}}',
         QUOT_TYPE_DECL,
     ]
     yield "quot-reserved-name-axiom", prior_quot_ax, "refused", "side-condition", 1, len(prior_quot_ax) - 1, True
 
-    # 21. Bogus non-inductive Eq axiom before quot (refused by LeanKernel.module quot.eqInstalled)
+    # 21. Bogus non-inductive Eq axiom before quot
     bogus_eq = [
         META,
         '{"in":1,"str":{"pre":0,"str":"Eq"}}',
@@ -345,58 +322,3 @@ def _cases():
         '{"quot":{"kind":"type","levelParams":[3],"name":2,"type":0}}',
     ]
     yield "quot-bogus-eq-axiom", bogus_eq, "refused", "side-condition", 1, len(bogus_eq), True
-
-
-def check_quotients(reader, project, args):
-    checker = _find_leanchecker(project, getattr(args, "leanchecker", None))
-    fuel = getattr(args, "fuel", 160)
-    work = getattr(args, "work", 160000000)
-    timeout = getattr(args, "timeout", None)
-    for label, lines, status, reason, decls, stop_line, check_stock in _cases():
-        data = _encode(lines)
-        accepted = status == "accepted"
-        if checker and check_stock:
-            stock = subprocess.run([checker, "--from-export", "/dev/stdin"],
-                                   input=data, capture_output=True)
-            out = stock.stdout + stock.stderr
-            if accepted:
-                require(stock.returncode == 0 and b"accepts the solution" in out,
-                        (label, stock.returncode, out[-400:]))
-            else:
-                require(stock.returncode == 1 and (
-                            b"rejects the solution" in out
-                            or b"Duplicate declaration:" in out
-                            or b"quotInfo invalid" in out
-                            or b"Invalid quot" in out
-                            or b"uncaught exception:" in out),
-                        (label, stock.returncode, out[-400:]))
-        obs = reader.read(data, fuel=fuel, work=work, policy="open", timeout=timeout)
-        require((obs.status, obs.reason, obs.declarations, obs.line)
-                == (status, reason, decls, stop_line),
-                (label, obs, (status, reason, decls, stop_line)))
-        print("quotient", label, obs.status, obs.reason, obs.declarations, obs.line, flush=True)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    parser.add_argument("mettapedia", type=Path)
-    parser.add_argument("--leanchecker", type=Path)
-    parser.add_argument("--fuel", type=int, default=160)
-    parser.add_argument("--work", type=int, default=160000000)
-    parser.add_argument("--timeout", type=float)
-    args = parser.parse_args()
-    metta = args.mettapedia.resolve(strict=True) / "metta"
-    with tempfile.TemporaryDirectory() as work:
-        reader = Reader(args.binary.resolve(strict=True), metta / "gslt/module", Path(work))
-        def read_input(data, *, timeout=None, **kwargs):
-            p = subprocess.run(reader.command(**kwargs), input=data, capture_output=True,
-                               cwd=ROOT, timeout=timeout)
-            from lean_gslt import result
-            return result(p.returncode, p.stdout, p.stderr)
-        reader.read = read_input
-        check_quotients(reader, metta.parent / "lean/mettapedia", args)
-
-
-if __name__ == "__main__":
-    main()

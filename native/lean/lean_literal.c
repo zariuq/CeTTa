@@ -151,10 +151,11 @@ bool lean_encoding_check(LeanKernel *k, LeanTerm src, LeanTerm *from, LeanTerm *
 }
 
 bool lean_decode_nat(LeanKernel *k, LeanTerm x, CettaBigInteger *out) {
-    if (x == mono(k, k->nat_zero)) return cetta_big_set_i64(out, 0);
-    if (tag(k, x) != L_NAT) return false;
+    bool zero = x == mono(k, k->nat_zero);
+    if (!zero && tag(k, x) != L_NAT) return false;
     LeanTerm n = first(k, x);
-    if (tc_kind(k->terms, n) == TC_INTEGER) return cetta_big_set_i64(out, tc_value(k->terms, n));
+    if (zero || tc_kind(k->terms, n) == TC_INTEGER)
+        return cetta_big_set_i64(out, zero ? 0 : tc_value(k->terms, n)) || lean_fail(k, LEAN_RESOURCE, "literal");
     if (tc_kind(k->terms, n) != TC_BIG_INTEGER) return false;
     size_t length;
     const char *digits = tc_bytes(k->terms, n, &length);
@@ -164,7 +165,7 @@ bool lean_decode_nat(LeanKernel *k, LeanTerm x, CettaBigInteger *out) {
     text[length] = 0;
     bool ok = cetta_big_set_text(out, text);
     free(text);
-    return ok;
+    return ok || lean_fail(k, LEAN_RESOURCE, "literal");
 }
 
 LeanTerm lean_encode_nat(LeanKernel *k, const CettaBigInteger *n) {
@@ -892,9 +893,10 @@ static bool scale_nat(LeanKernel *k, bool left, LeanTerm radix,
     CettaBigInteger base, factor;
     cetta_big_init(&base);
     cetta_big_init(&factor);
-    bool ok = lean_decode_nat(k, radix, &base);
+    uint64_t bits, size;
+    bool ok = lean_decode_nat(k, radix, &base) && cetta_big_bit_length(&base, &bits) &&
+              cetta_big_bit_length(x, &size);
     if (ok) {
-        uint64_t bits = cetta_big_bit_length(&base), size = cetta_big_bit_length(x);
         int64_t n;
         if (!bits) ok = cetta_big_set_i64(out, 0);
         else if (bits == 1) ok = cetta_big_abs(out, x);
@@ -919,14 +921,14 @@ bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
     *boolean = 0;
     bool ok = false;
     int64_t exponent;
+    uint64_t bits;
     switch (op) {
     case NONE: ok = cetta_big_set_i64(&one, 1) && cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, z, x, &one); break;
     case PRED: ok = !cetta_big_sign(x) || (cetta_big_set_i64(&one, 1) && cetta_big_operation(CETTA_EXACT_INTEGER_V1_SUB, z, x, &one)); break;
-    case LOG2: {
-        uint64_t bits = cetta_big_bit_length(x);
-        ok = bits <= INT64_MAX && cetta_big_set_i64(z, bits ? (int64_t)bits-1 : 0);
+    case LOG2:
+        ok = cetta_big_bit_length(x, &bits) && bits <= INT64_MAX &&
+             cetta_big_set_i64(z, bits ? (int64_t)bits-1 : 0);
         break;
-    }
     case ADD: ok = cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, z, x, y); break;
     case SUB: ok = cetta_big_cmp(x, y) < 0 || cetta_big_operation(CETTA_EXACT_INTEGER_V1_SUB, z, x, y); break;
     case MUL: ok = cetta_big_operation(CETTA_EXACT_INTEGER_V1_MUL, z, x, y); break;
@@ -939,8 +941,8 @@ bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
     case SHR:
         if (radix) { ok = scale_nat(k, false, radix, x, y, z); break; }
         ok = !cetta_big_fits_i64(y, &exponent) ||
-             (uint64_t)exponent >= cetta_big_bit_length(x) ||
-             cetta_big_fdiv_2exp(z, x, (uint64_t)exponent);
+             (cetta_big_bit_length(x, &bits) &&
+              ((uint64_t)exponent >= bits || cetta_big_fdiv_2exp(z, x, (uint64_t)exponent)));
         break;
     case LAND: case LOR: case XOR:
         ok = cetta_big_bitwise(z, op == LAND ? CETTA_DECINT_AND :
@@ -949,12 +951,13 @@ bool lean_compute_nat(LeanKernel *k, unsigned op, LeanTerm radix,
     case POW: case SHL:
         if (radix) { ok = scale_nat(k, true, radix, x, y, z); break; }
         if (!cetta_big_sign(x)) ok = cetta_big_set_i64(z, op == POW && !cetta_big_sign(y));
-        else if (op == POW && cetta_big_bit_length(x) == 1) ok = cetta_big_set_i64(z, 1);
+        else if (!cetta_big_bit_length(x, &bits)) ok = false;
+        else if (op == POW && bits == 1) ok = cetta_big_set_i64(z, 1);
         else if (!cetta_big_fits_i64(y, &exponent)) lean_give_up(k, LEAN_TOO_LARGE, "literal exponent");
         else if (op == POW)
-            ok = output_fits(k, cetta_big_bit_length(x), (uint64_t)exponent, 0) &&
+            ok = output_fits(k, bits, (uint64_t)exponent, 0) &&
                  cetta_big_pow(z, x, (uint64_t)exponent);
-        else ok = output_fits(k, cetta_big_bit_length(x), 1, (uint64_t)exponent) &&
+        else ok = output_fits(k, bits, 1, (uint64_t)exponent) &&
                   cetta_big_mul_2exp(z, x, (uint64_t)exponent);
         break;
     case BEQ: case BLE: {

@@ -39,6 +39,17 @@ Interface
     lang:run LANGUAGE INPUT OUTPUT N SOURCE
     lang:resume PENDING BUDGET
 
+The terms of a page, a .module file whose theories say how their constructors
+are written, have texts:
+
+    lang:load "Page.module" THEORY [FOLDERS]
+    lang:use NAME LANGUAGE
+    lang:use NAME "Page.module" THEORY [FOLDERS]
+    lang:at LANGUAGE SORT
+    lang:parse LANGUAGE TEXT
+    lang:repr LANGUAGE TERM
+    lang:show LANGUAGE DATA
+
 A program plan returned by lang:compile can be passed in place of SOURCE to
 lang:eval or lang:run with the same bound LANGUAGE. Compilation reads the
 program; it takes no input or output space. Each run captures its own input
@@ -231,6 +242,33 @@ one retained computation; a fresh invocation may fire propagation again.
 The compiler-pass example composes Datalog demand analysis with CHR constant
 folding. Datalog's strings pass directly into the CHR adapter. Its checks
 compare guest stores and also check that surviving host strings stay strings.
+
+Texts of a page
+
+    !(import! &self (library lang))
+    !(lang:use calc "tests/langdef/notation/guide.module" "Calculus")
+    !(lang:parse calc "1 + 1 * 1")
+    !(lang:repr calc ("Mul" ("Add" ("One") ("One")) ("One")))
+    (= (twice calc#"$a"#) calc#"$a + $a"#)
+
+lang:use gives a language a name in the program. lang:parse reads a text as a
+term, here ("Add" ("One") ("Mul" ("One") ("One"))), and lang:repr writes a
+term, here "(1 + 1) * 1", as a text that reads as the same term. lang:show
+writes the terms in any other data. lang:at is the same language with its
+texts read as terms of one sort. FOLDERS, (LCons "FOLDER" LNil), are where the
+imports of a page are found besides its own folder.
+
+calc#"TEXT"# is its term where it stands, in a fact, a pattern or a template,
+with $a for a variable of the program. It is a raw region (below) and needs
+the extended profile; the functions above take strings and work in every
+profile. A text that is no term, or that can be read as two, gives
+(LangTextRefusedV1 MESSAGE) with its line and column or with both readings. A
+term without a text gives (LangTermRefusedV1 MESSAGE), and a page that cannot
+be read (LangDefinitionUnadmittedV1 PATH REASON).
+
+docs/tcalc.md, "A language's own notation", describes how a page gives its
+constructors a notation and an order. The example is part of
+tests/langdef/notation/guide.metta, which make test-language-notation runs.
 
 Source views and raw regions
 

@@ -4,7 +4,7 @@
 ;
 ; Covers:
 ;   1. The small library (small.mmu), as it is and with all 5 RIGHT changes.
-;   2. All 35 WRONG changes, asserting each is refused at the exact same operation.
+;   2. All 34 WRONG changes, asserting each is refused at the exact same operation.
 ;   3. Paired adversarial & MM0-verifier tests (each wrong text beside a right twin differing in one place):
 ;      - pieces and text hiding text (comments, quotes, brackets, braces, CR/CRLF, NUL, >70 KiB lines,
 ;        two declarations on one line, mid-line declaration starts, comment without newline)
@@ -96,7 +96,7 @@
 
 !(test (let $t (right-changes) (tally (collapse (run-right $t)))) (5 ()))
 
-; ---- 2. All 35 WRONG changes on small.mmu, checked for refusal at the exact same operation.
+; ---- 2. All 34 WRONG changes on small.mmu, checked for refusal at the exact same operation.
 (= (wrong-changes) (
    ("the parts of ax_mp are exchanged" (Refused "twice" kernel)
     (("(ax_mp (a b) k h)" "(ax_mp (a b) h k)")))
@@ -165,8 +165,6 @@
     (("(def tru () (wff ()) ((x nat)) (al x (eq x x)))" "(def tru () (nat ()) ((x nat)) (al x (eq x x)))")))
    ("a term is declared a second time" (Refused "tru" reader)
     (("-- definitions are opened" "(def tru () (wff ()) () (eq (zero) (zero)))\n-- definitions are opened")))
-   ("a theorem has the name of another one" (Refused "self" reader)
-    (("(theorem al_self " "(theorem self ")))
    ("a term has another number of arguments" (Refused "id" reader)
     (("(theorem id ((a wff ())) () (im a a) ()" "(theorem id ((a wff ())) () (im a) ()")))
    ("a term has an argument of another sort" (Refused "a1i" reader)
@@ -185,7 +183,7 @@
            (if (== $got $expected) right ($what $got expected $expected))))
         ($err ($what $err))))))
 
-!(test (let $t (wrong-changes) (tally (collapse (run-wrong $t)))) (35 ()))
+!(test (let $t (wrong-changes) (tally (collapse (run-wrong $t)))) (34 ()))
 
 ; ---- 3. Paired adversarial tests: each wrong file beside a right twin differing in one place.
 (= (repeat-str $s $n)
@@ -350,6 +348,18 @@
     "(sort string strict free)\n"
     "(sort string strict free)\n(output string)\n"
     (NotRead file))
+   ("two theorems with two names vs two theorems with one name (DeclaredTwice -> NotRead)"
+    (str:concat $base "(theorem t1 ((a nat ())) () (eq a a) () (ax_refl (a)))\n(theorem t2 ((a nat ())) () (eq a a) () (ax_refl (a)))\n")
+    (str:concat $base "(theorem t1 ((a nat ())) () (eq a a) () (ax_refl (a)))\n(theorem t1 ((a nat ())) () (eq a a) () (ax_refl (a)))\n")
+    (NotRead "t1"))
+   ("theorem with a name of its own vs theorem with the name of a term (DeclaredTwice -> NotRead)"
+    (str:concat $base "(theorem zero_refl () () (eq (zero) (zero)) () (ax_refl ((zero))))\n")
+    (str:concat $base "(theorem zero () () (eq (zero) (zero)) () (ax_refl ((zero))))\n")
+    (NotRead "zero"))
+   ("term with a name of its own vs term with the name of an axiom (DeclaredTwice -> NotRead)"
+    (str:concat $base "(term one () (nat ()))\n")
+    (str:concat $base "(term ax_refl () (nat ()))\n")
+    (NotRead "ax_refl"))
    ("inhabited dummy sort vs uninhabited dummy sort (NoClosedTerm -> NotRead)"
     "(sort wff strict provable)\n(sort s)\n(term c () (s ()))\n(term eq ((a s ()) (b s ())) (wff ()))\n(axiom refl ((a s ())) () (eq a a))\n(axiom mp ((a wff ()) (b wff ())) ((eq (c) (c)) a) b)\n(theorem t () () (eq (c) (c)) ((x s)) (mp ((eq x x) (eq (c) (c))) (refl ((c))) (refl (x))))\n"
     "(sort wff strict provable)\n(sort s)\n(sort u)\n(term c () (s ()))\n(term eq ((a s ()) (b s ())) (wff ()))\n(term p ((a u ())) (wff ()))\n(axiom refl ((a s ())) () (eq a a))\n(axiom axp ((a u ())) () (p a))\n(axiom mp ((a wff ()) (b wff ())) ((eq (c) (c)) a) b)\n(theorem t () () (eq (c) (c)) ((x u)) (mp ((p x) (eq (c) (c))) (refl ((c))) (axp (x))))\n"
@@ -363,7 +373,7 @@
        (((Accepted $_n) (if (== $wgot $expected) right ($what wrong-got $wgot expected $expected)))
         ($_ ($what right-failed $rgot))))))
 
-!(test (let $t (adversarial-pairs) (tally (collapse (run-pair $t)))) (37 ()))
+!(test (let $t (adversarial-pairs) (tally (collapse (run-pair $t)))) (40 ()))
 
 ; ---- 3b. MM0 verifier edge-case pairs (sort modifiers, typechecking of unmentioned arguments,
 ;          unused :let, subproof shadowing, conversion side checks, both-right cases, and accepted forms).

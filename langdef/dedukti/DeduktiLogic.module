@@ -22,6 +22,7 @@ Module DeduktiLogic {
       Pi . A:Expr, ^x.B:[Expr -> Expr] |- "!" A B : Expr;
       Lam . A:Expr, ^x.t:[Expr -> Expr] |- "\\" A t : Expr;
       App . f:Expr, a:Expr |- f a : Expr;
+      priorities left App;
     }
     Equations {
       Beta . A:Expr, t:Expr -> Expr, a:Expr |-

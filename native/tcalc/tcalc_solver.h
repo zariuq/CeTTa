@@ -146,7 +146,7 @@ uint64_t tr_bvar_index(const tr_ctx *ctx, tr_term t);     /* BVAR */
  * On success, give the name frontier required to use it in another frame. */
 bool tr_term_closed_scope(const tr_ctx *ctx, tr_term t, uint32_t *names);
 /* How many binders around a term its indices reach: 0 for a term with no loose index, 1 for a binder
- * body whose only loose index is its binder's (held at 65535 past that). */
+ * body whose only loose index is its binder's. UINT32_MAX means out of reach of any term table. */
 uint32_t tr_term_loose(const tr_ctx *ctx, tr_term t);
 /* One more than the greatest name in the term, 0 without a name: a state that has made as many names
  * knows them all. */
@@ -279,6 +279,8 @@ uint32_t tr_vars(const tr_state *s);
 uint32_t tr_names(const tr_state *s);
 size_t tr_present_count(const tr_state *s);
 tr_occ tr_next_present(const tr_state *s, tr_occ after, tr_term *label);
+/* The one that stands behind all others, or 0. What is made next stands behind it. */
+tr_occ tr_last_present(const tr_state *s);
 /* Every term that the state holds between two firings, as it stands there: the values of the unknowns, what is told and
  * what has to stay apart, and the atoms. False as soon as `visit` is. */
 bool tr_state_visit_terms(const tr_state *s, bool (*visit)(tr_term term, void *data), void *data);

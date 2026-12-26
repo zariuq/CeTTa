@@ -1,0 +1,161 @@
+-- (subst ^x.p a) is p with a for x. The rules below need the name x to see
+-- which argument of p gets the value: the binders around p can stand in
+-- another order, have other names, or be excluded.
+Module WrittenValues {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Join" . m:Name, n:Name |- "join" m n : Name;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Wrap" . ^x.p:[Name -> Term] |- "wrap" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Bind" . ^x.p:[Term -> Term] |- "bind" p : Term;
+      "All" . ps:HashBag(Name), t:Term |- "all" ps t : Term;
+    }
+    Judgments { related(Term); }
+  }
+  Theory One() { Words() Rewrites { "Go" . p:Term |- "Lam"(^x.p) ~> "Lam"(^a.(subst ^x.p a)); } }
+  Theory OneBelowTwo() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Lam"(^x.p) ~> "Two"(^a.^b.(subst ^x.p "Join"(a,b))); }
+  }
+  Theory OneSameName() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Lam"(^x.p) ~> "Two"(^x.^b.(subst ^x.p "Join"(x,b))); }
+  }
+  Theory Shadow() { Words() Rewrites { "Go" . p:Term |- "Lam"(^x.p) ~> "Lam"(^x.(subst ^x.p "Join"(x,x))); } }
+  Theory Both() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Two"(^a.^b.(subst (subst ^x.^y.p b) "Join"(b,a))); }
+  }
+  Theory BothLaw() {
+    Words()
+    Equations { "Go" . p:Term |- "Two"(^x.^y.p) = "Wrap"(^a."Lam"(^b.(subst (subst ^x.^y.p b) "Join"(b,a)))); }
+  }
+  Theory Inner() { Words() Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Lam"(^x.(subst ^y.p x)); } }
+  Theory Outer() { Words() Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Lam"(^y.(subst ^x.p y)); } }
+  Theory Exchanged() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Two"(^a.^b.(subst (subst ^y.^x.p a) b)); }
+  }
+  Theory ExchangedLaw() {
+    Words()
+    Equations { "Go" . p:Term |- "Two"(^x.^y.p) = "Two"(^a.^b.(subst (subst ^y.^x.p a) b)); }
+  }
+  Theory Renamed() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Lam"(^z.p) ~> "Two"(^a.^b.(subst ^x.p "Join"(a,b))); }
+  }
+  Theory Different() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term
+        |- "Pair"("Two"(^x.^y.p),"Two"(^y.^x.q)) ~> "Two"(^a.^b.(subst (subst ^x.^y."Pair"(p,q) a) b));
+    }
+  }
+  Theory DecidesLaw() {
+    Words()
+    Equations { "Go" . p:Term |- "Lam"(^a.(subst ^x.p a)) = "Two"(^x.^a.p); }
+  }
+  Theory Blocks() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^[x,y].p) ~> "Two"(^[a,b].(subst (subst ^x.^y.p b) a)); }
+  }
+  Theory Inside() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Lam"(^a.(subst ^x."Lam"(^y.p) "Join"(a,a))); }
+  }
+  Theory InsideRenamed() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Lam"(^a.(subst ^x."Lam"(^b.p) "Join"(a,a))); }
+  }
+  Theory SameTwice() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Two"(^x.^y.p) ~> "Two"(^a.^b.(subst (subst ^x.^x.p a) b)); }
+  }
+  Theory Nested() { Words() Rewrites { "Go" . p:Term |- "Bind"(^x.p) ~> "Bind"(^x.(subst ^x.p (subst ^y.p x))); } }
+  Theory NestedLaw() {
+    Words()
+    Equations { "Go" . p:Term |- "Bind"(^x.p) = "Bind"(^x.(subst ^x.p (subst ^y.p x))); }
+  }
+  Theory AtRoot() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name |- "Pair"("Lam"(^x.p),"Var"(n)) ~> (subst ^x.p n); }
+  }
+  Theory Only() {
+    Words()
+    Rewrites { "Go" . p:Term |- "Ok"() ~> "Two"(^a.^b.(subst ^x.p "Join"(a,b))); }
+  }
+  Theory Beside() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term |- "Lam"(^x.q) ~> "Pair"("Lam"(^x.q),"Two"(^a.^b.(subst ^x.p "Join"(a,b))));
+    }
+  }
+  Theory Excluded() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Two"(^x.^y.p) ~> "Lam"(^y.(subst ^x.p y)); }
+  }
+  Theory ExcludedOnly() {
+    Words()
+    Rewrites { "Go" . p:Term | x # p |- "Ok"() ~> "Lam"(^a.(subst ^x.p a)); }
+  }
+  Theory Rest() {
+    Words()
+    Rewrites {
+      "Go" . ps:HashBag(Name) |- "Lam"(^x."All"({...ps},"Ok"())) ~> "Lam"(^a.(subst ^x."All"({...ps},"Ok"()) a));
+    }
+  }
+  Theory RestMoved() {
+    Words()
+    Rewrites {
+      "Go" . ps:HashBag(Name)
+        |- "Two"(^x.^y."All"({...ps},"Ok"())) ~> "Lam"(^y.(subst ^x."All"({...ps},"Ok"()) y));
+    }
+  }
+  Theory Field() { Words() Rewrites { "Go" . p:Term |- "Lam"(^x.p) ~> "Lam"(^a."Wrap"(p)); } }
+  Theory FieldLaw() { Words() Equations { "Go" . p:Term |- "Lam"(^x.p) = "Lam"(^a."Wrap"(p)); } }
+  Theory FieldSameName() { Words() Rewrites { "Go" . p:Term |- "Lam"(^x.p) ~> "Lam"(^x."Wrap"(p)); } }
+  Theory FieldBoth() { Words() Rewrites { "Go" . p:Term |- "Wrap"(p) ~> "Lam"(^a."Wrap"(p)); } }
+  Theory InCall() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name | related((subst ^x.p n)) |- "Pair"("Lam"(^x.p),"Var"(n)) ~> "Ok"();
+    }
+  }
+  Theory InCallBelow() {
+    Words()
+    Rewrites { "Go" . p:Term | related("Lam"(^a.(subst ^x.p a))) |- "Lam"(^x.p) ~> "Ok"(); }
+  }
+  Theory InCallTwo() {
+    Words()
+    Rewrites {
+      "Go" . p:Term | related("Two"(^a.^b.(subst (subst ^x.^y.p b) "Join"(b,a)))) |- "Two"(^x.^y.p) ~> "Ok"();
+    }
+  }
+  Theory InAnswer() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | p ~> (subst ^z.q x) |- "Lam"(^x.p) ~> "Lam"(^z.q); }
+  }
+  Theory Members() {
+    Words()
+    Rewrites {
+      "Go" . ps:HashBag(Name), p:Term | forAll(ps, m, related((subst ^x.p m))) |- "All"({...ps},"Lam"(^x.p)) ~> "Ok"();
+    }
+  }
+  Theory MembersBelow() {
+    Words()
+    Rewrites {
+      "Go" . ps:HashBag(Name), p:Term
+        | forAll(ps, m, related((subst ^x.p m))) |- "Lam"(^x."All"({...ps},p)) ~> "Ok"();
+    }
+  }
+  Theory BodyStep() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term, n:Name | p ~> q |- "Var"(n) ~> (subst ^x."Pair"(p,q) n); }
+  }
+  theory Words()
+}

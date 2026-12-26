@@ -1,0 +1,6 @@
+; The text in the derivation ends in a backslash and q, the one of the conclusion in q alone.
+(mode same (in $a) (out $b))
+(infer same --- (same $x $x))
+(read-judgment (derivation (terms "a \q" (app "arguments" 1))
+    (inference (sequent 0 2 2 (context)) 0 (fresh 0 0) (parents) (reads) (members)))
+  (conclusion (same "a q" "a q")))

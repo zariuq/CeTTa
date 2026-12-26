@@ -1,0 +1,164 @@
+Readings for theories that the printer of readings.txt does not install or
+reads less fully. They are written by hand in its form, or they name another
+theory of the page that is read in the same way. The lines above each theory
+give the reason. An entry that agrees with readings.txt has no use, and the
+comparison reports it.
+
+AnswerPlaces.module:
+  The sorts of an answer below a binder of two names have to be found: every
+  sort that a step from the sort of b can reach. The printer finds them below a
+  binder of one name. It reads the same rule with a declared answer as here.
+  Outer: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. T)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  Ok : T
+        with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
+    Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. Name)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  Ok : T
+        with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s0)
+  InnerOne: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Look: parameters [Name] |- (Var #0) : T  ~>  (Get #0) : T
+    Hide: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Put #1))) : T
+    Lose: parameters [Name] |- (Get #0) : T  ~>  A : T
+    Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. T)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  Ok : T
+        with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s1)
+    Go: parameters [(Pi Name. (Pi Name. T)), (Pi Name. Name)] |- (Two (fun. (fun. ((#3 #0) #1)))) : T  ~>  Ok : T
+        with [b, y] when in [s0, s1]: (@ $b s0 s1) ~> (@ $y s1)
+
+BareSides.module:
+  The declared judgment gives x its sort, and an equation has one sort.
+  LawTwoAsk: installed
+    Go: parameters [T, T] |- #1  =  #0 : T
+        with [x, y] when ok($x)
+
+Blocks.module:
+  The printer reads the value of the first of several names on a side, see
+  PartBlock, but not in a freshness test. The value takes the first binder of
+  the block, and the constructor has the others.
+  TestBlock: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name] |- ((Pair (Three (fun. (fun. (fun. (((#4 #0) #1) #2)))))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when $$nkName#1 # (Two (@ (\x0. (\y1. (\z2. (@ $p z2 y1 x0)))) $n))
+  TestPart: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), Name] |- ((Pair (Three (fun. (fun. (fun. (((#4 #0) #1) #2)))))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when new $$slot0. [$$nkName#1 # (Lam (@ (\z0. (\x1. (@ $p z0 ^2 x1))) $n))]
+  TestRest: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. (Pi Name. Term)))), Name] |- ((Pair (Four (fun. (fun. (fun. (fun. ((((#5 #0) #1) #2) #3))))))) (Var #0)) : Term  ~>  Ok : Term
+        with [p, n] when new $$slot0. [$$nkName#1 # (Two (@ (\w0. (\x1. (\z2. (@ $p w0 z2 ^3 x1)))) $n))]
+
+FieldNames.module:
+  A name without a binder at a field that has one can stand for the body. The
+  printer sees this on the left side only. It reads the same rules with the
+  binder written.
+  InCall: read as InCallNamed
+  InStep: read as InStepNamed
+  InResult: read as InResultNamed
+  InTest: read as InTestNamed
+  InEach: read as InEachNamed
+  OnlyScoped: read as OnlyScopedNamed
+  OnlyStep: read as OnlyStepNamed
+  The left side shows here that p is the body, and the step uses it there.
+  Scoped: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  B : Term
+        with [p] when (Lam (\x0. (@ $p x0))) ~> Ok
+  ScopedPlain: read as Scoped
+  Only a substitution shows here that p depends on x, see WrittenValues.
+  InTestNamed: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Name] |- (Var #0) : Term  ~>  (#1 #0) : Term
+        with [p, n] when $$nkName#1 # (Lam (\x0. (@ $p x0)))
+  The same holds for m and x. The printer finds no sort for the binder of a
+  substitution, or for a name that stands only below one. Here x has the sort
+  of the value, and m and n have the sorts of their fields.
+  OnlyBelowValueDeclared: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Name. Term), Term, (Pi Name. Name), Name] |- ((Pair (Lam (fun. (#4 #0)))) #2) : Term  ~>  ((Pair (#3 #0)) (Var (#1 #0))) : Term
+  InValue: installed
+    Same: parameters [Term] |- judgment 0
+    Go: parameters [(Pi Term. Term), Name] |- (Bind (fun. (#2 #0))) : Term  ~>  ((Pair (#1 (Var #0))) (Var #0)) : Term
+  AtBinder: read as AtBinderDeclared
+
+Functions.module:
+  A name declared as a function can stand for a whole body, see PlacesMore.
+  Declared: installed
+    Go: parameters [(Pi X. Y)] |- (Bind (fun. (Hold #1))) : X  ~>  (Hold #0) : X
+  Written: installed
+    Go: parameters [(Pi X. Y)] |- (Bind (fun. (Hold (fun. (#2 #0))))) : X  ~>  (Hold #0) : X
+
+LoneCross.module:
+  A sort of functions that a constructor uses is a sort of binders as well.
+  Projection: installed
+    Go: parameters [] |- (fun. #0) : (Pi P. P)  ~>  (fun. #0) : (Pi P. P)
+    Go: parameters [] |- (fun. #0) : (Pi N. N)  ~>  (fun. #0) : (Pi N. N)
+    Go: parameters [] |- (fun. #0) : (Pi (Pi P. P). (Pi P. P))  ~>  (fun. #0) : (Pi (Pi P. P). (Pi P. P))
+  ProjectionLaw: installed
+    Go: parameters [] |- (fun. #0)  =  (fun. #0) : (Pi P. P)
+    Go: parameters [] |- (fun. #0)  =  (fun. #0) : (Pi N. N)
+    Go: parameters [] |- (fun. #0)  =  (fun. #0) : (Pi (Pi P. P). (Pi P. P))
+  A name without a declaration at one end has the sort of the other end.
+  LoneFun: installed
+    Go: parameters [(Pi P. P)] |- (fun. #0) : (Pi P. P)  ~>  #0 : (Pi P. P)
+    Go: parameters [(Pi N. N)] |- (fun. #0) : (Pi N. N)  ~>  #0 : (Pi N. N)
+    Go: parameters [(Pi (Pi P. P). (Pi P. P))] |- (fun. #0) : (Pi (Pi P. P). (Pi P. P))  ~>  #0 : (Pi (Pi P. P). (Pi P. P))
+
+PlacesMore.module:
+  A name declared as a function can stand for a whole body. The printer reads it
+  so in the argument of a judgment, see FunInCall and FunBelowInCall.
+  FunBelow: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (Wrap #1))) : Term  ~>  (Wrap #0) : Term
+  FunBelowRight: installed
+    Go: parameters [(Pi Name. (Pi Name. Term))] |- Ok : Term  ~>  (Lam (fun. (Wrap (#1 #0)))) : Term
+  FunRight: installed
+    Go: parameters [(Pi Name. Term)] |- Ok : Term  ~>  (Wrap #0) : Term
+  Applied: installed
+    Go: parameters [(Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  (Wrap #0) : Term
+        with [f] when $$naName#1 # $f
+
+TestedNames.module:
+  The printer takes no sort from a freshness test, so it refuses a name that
+  has one only there. The field around the name gives the sort. The printer
+  reads the same rule with the name declared.
+  Tested: read as TestedDeclared
+  Twice: read as TwiceDeclared
+  Rest: read as RestDeclared
+  Below: read as BelowDeclared
+  Empty: read as EmptyDeclared
+  Alone: read as AloneDeclared
+  AloneTwice: read as AloneTwiceDeclared
+  Left: read as LeftDeclared
+  Right: read as RightDeclared
+  Other: read as OtherDeclared
+  Both: read as BothDeclared
+  It takes no sort for an equation from a declared judgment either.
+  Known: read as KnownDeclared
+  It reads these rules if another rule of the theory has a value for each
+  member, see WithoutBesideOwn. The exclusion only takes a binder from p, so
+  p stands in one test and has a value for each member here too.
+  Without: installed
+    AB: parameters [] |- A : T  ~>  B : T
+    Const: parameters [Name] |- (Get #0) : T  ~>  (Lam (fun. (Var #1))) : T
+    Go: parameters [(Coll.HashBag T), (Coll.Vec T)] |- (Bag #1) : T  ~>  Ok : T
+        with [xs, p] when each xs c. $c ~> (Lam (\x0. $p))
+  WithoutDeclared: read as Without
+
+TestedValues.module:
+  The printer takes no sort from a freshness test. The field around the name
+  gives the sort, and the same rule with a declared name is read.
+  OneTestFree: read as OneTest
+  TwoTestsFree: read as TwoTests
+
+WrittenValues.module:
+  The printer reads a rule only if a variable stands below a binder outside
+  every applied abstraction, and it finds no sort for the binder of one. Here x
+  has the sort of the value, as it has beside another place of p.
+  Only: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term)))] |- Ok : Term  ~>  (Two (fun. (fun. (((#2 ((Join #1) #0)) #0) #1)))) : Term
+  Beside: installed
+    Go: parameters [(Pi Name. (Pi Name. (Pi Name. Term))), (Pi Name. Term)] |- (Lam (fun. (#1 #0))) : Term  ~>  ((Pair (Lam (fun. (#1 #0)))) (Two (fun. (fun. (((#3 ((Join #1) #0)) #0) #1))))) : Term
+  BodyStep: installed
+    Go: parameters [(Pi Name. Term), (Pi Name. Term), Name] |- (Var #0) : Term  ~>  ((Pair (#2 #0)) (#1 #0)) : Term
+        with [p, q, n] when in [s0]: (@ $p s0) ~> (@ $q s0)
+  The test names the binder of the substitution, which only the sides show.
+  ExcludedOnly: not installed: a freshness test names the binder of a substitution

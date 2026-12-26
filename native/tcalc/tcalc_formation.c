@@ -88,7 +88,11 @@ TcDecision tc_question_atoms(TcTerms *terms, const ProgramView *program, unsigne
             continue;
         }
         /* A sort annotation is not a literal suggestion. */
-        if (literals && tc_form_head(terms, term, "inhabited") && tc_length(terms, term) == 2) continue;
+        if (literals && tc_form_head(terms, term, "inhabited") && tc_length(terms, term) <= 3) {
+            if (tc_length(terms, term) == 3 &&
+                !tc_push_u32(tc_memory_bytes, &stack, &size, &cap, tc_item(terms, term, 2))) goto done;
+            continue;
+        }
         if (tc_free_name(terms, term)) {
             TcDecision closed = tc_locally_closed(terms, term);
             if (closed == TC_DECIDED_NO_MEMORY) goto done;
@@ -858,6 +862,9 @@ typedef struct {
 enum { ROWS_OF_A_TERM = 8 };
 typedef struct {
     TcTermReader reader; /* the first field: the table of terms calls through it */
+    /* Units (FormationUnits): what is kept here saves so many, all that collections took away saved so many, and of these the
+     * present operation has not used so many again. */
+    uint64_t saves, taken, lost;
     FormedRow *row;
     size_t rows, used;
     uint32_t turn;
@@ -878,6 +885,9 @@ static void forget_rows(FormationNotes *notes) {
 
 static void forget_notes(TcTermReader *reader) {
     FormationNotes *notes = (FormationNotes *)reader;
+    notes->taken += notes->saves;
+    notes->lost += notes->saves;
+    notes->saves = 0;
     forget_rows(notes);
     free_pairs(&notes->binders);
     free(notes->computed.slots);
@@ -908,6 +918,37 @@ bool tc_free_atoms_met(const TcTerms *terms) {
     return notes && notes->met_atoms;
 }
 
+uint64_t tc_formation_saves(const TcTerms *terms) {
+    const FormationNotes *notes = terms->formed;
+    return notes ? notes->saves : 0;
+}
+
+void tc_formation_repeats(TcTerms *terms) {
+    FormationNotes *notes = terms->formed;
+    if (notes) notes->lost = notes->taken;
+}
+
+/* To find again what a collection took away is free, so nothing costs more because terms were dropped: whoever has a
+ * unit left has the lost ones too, and spends them first. */
+typedef struct { uint64_t own, all, lost, saves; } FormationUnits;
+
+static FormationUnits begin_units(FormationNotes *notes, uint64_t *remaining) {
+    FormationUnits units = {.own = *remaining, .lost = notes->lost, .saves = notes->saves};
+    units.all = !units.own ? 0 : units.own < UINT64_MAX - units.lost ? units.own + units.lost : UINT64_MAX;
+    *remaining = units.all;
+    notes->lost = 0; /* what begins inside of this has them already */
+    return units;
+}
+
+/* The same would cost `again` units now, and those are never free. */
+static void end_units(FormationNotes *notes, const FormationUnits *units, uint64_t again, uint64_t *remaining) {
+    uint64_t used = units->all - *remaining, saved = used > again ? used - again : 0;
+    uint64_t nothing = saved < units->lost ? saved : units->lost;
+    *remaining = units->own - (used - nothing);
+    notes->lost = units->lost - nothing;
+    notes->saves = units->saves + saved;
+}
+
 TcDecision tc_computed_sort(TcTerms *terms, TcBinder **binder, TcTerm *sort, uint64_t *remaining) {
     if (!*sort) return TC_DECIDED_NO_MEMORY;
     if (!(terms->node[*sort].binder_flags & TC_INFO_HAS_APPLICATION)) {
@@ -920,7 +961,9 @@ TcDecision tc_computed_sort(TcTerms *terms, TcBinder **binder, TcTerm *sort, uin
     if (!form) {
         if (!*binder) *binder = tc_binder_new(terms);
         if (!*binder) return TC_DECIDED_NO_MEMORY;
+        FormationUnits units = begin_units(notes, remaining);
         TcDecision status = tc_binder_compute(*binder, *sort, remaining, &form);
+        end_units(notes, &units, 0, remaining);
         if (status != TC_DECIDED_ADMITTED) return status;
         form = tc_sort_form(terms, form);
         if (!form || !tc_memo_put(&notes->computed, *sort, form)) return TC_DECIDED_NO_MEMORY;
@@ -1265,6 +1308,9 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     FormationCheck check = {.terms = terms, .program = program, .scope = scope, .infer = infer, .absent = &absent,
                             .notes = notes, .remembers = program->declarations && !absent.atom && !absent.tails &&
                                 !hides_declaration(terms, program, scope)};
+    const bool keeps = check.remembers;
+    FormationUnits units = {0};
+    if (keeps) units = begin_units(notes, remaining);
     Formation small[SMALL_STACK], *stack = small;
     size_t capacity = SMALL_STACK, depth = 1;
     stack[0] = (Formation){.value = value, .sort = sort, .asked = sort};
@@ -1591,6 +1637,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             break;
         }
     }
+    if (keeps) end_units(notes, &units, 1, remaining);
     tc_binder_free(substitute);
     if (stack != small) free(stack);
     return status;
@@ -2061,6 +2108,8 @@ static void check_premise_template(TemplateCheck *check, TcTerm goal, const Temp
         check_template(check, tc_item(terms, goal, 2), annotation, scope);
         TemplateScope member = {.outer = scope, .sort = tc_item(terms, annotation, 1)};
         check_premise_template(check, tc_item(terms, tc_item(terms, goal, 3), 1), &member);
+    } else if (tc_form_head(terms, goal, "when")) {
+        for (uint32_t i = 1; i < arity(terms, goal); ++i) check_premise_template(check, tc_item(terms, goal, i), scope);
     } else if (tc_transition_premise(terms, goal, NULL)) {
         TcTerm source, target;
         if (tc_decode_endpoint_sorts(terms, annotation, &source, &target)) {
@@ -2073,6 +2122,8 @@ static void check_premise_template(TemplateCheck *check, TcTerm goal, const Temp
             check_template(check, tc_item(terms, goal, i), tc_item(terms, sorts, i - 2), scope);
     } else if (tc_form_head(terms, goal, "fresh") || tc_form_head(terms, goal, "fresh-literal")) {
         check_template(check, tc_item(terms, goal, 3), annotation, scope);
+    } else if (tc_form_head(terms, goal, "inhabited") && arity(terms, goal) == 3) {
+        check_template(check, tc_item(terms, goal, 2), annotation, scope);
     }
 }
 

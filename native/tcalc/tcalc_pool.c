@@ -8,7 +8,9 @@
 
 size_t tc_terms_live(const TcTerms *t) { return t->live; }
 size_t tc_terms_extent(const TcTerms *t) { return t->nodes; }
-size_t tc_terms_size(const TcTerms *t) { return t->live * sizeof *t->node + t->items * sizeof *t->item + t->bytes; }
+size_t tc_terms_size(const TcTerms *t) {
+    return t->live * sizeof *t->node + t->items * sizeof *t->item + t->bytes + tc_digits_size(t);
+}
 uint64_t tc_terms_collections(const TcTerms *t) { return t->collections; }
 
 /* Each group is built during a single enumeration. A child either
@@ -67,7 +69,7 @@ struct TcRetainer {
     uint8_t *bits;
     TcTerm *stack;
     size_t pending, capacity;
-    size_t nitem, nbyte, alive;
+    size_t nitem, nbyte, alive, digits; /* so many parts, bytes, terms, and bytes for the digits of numbers */
 };
 
 /* A term is immutable while its identifier is live. A successful
@@ -110,6 +112,7 @@ static bool mark(TcRetainer *r, TcTerm id) {
     }
     if (!node->length) return true;
     r->nitem += node->length;
+    if (tc_is_number(t, id)) r->digits += tc_digits_of(t, id);
     if (r->pending == r->capacity) {
         if (r->capacity > SIZE_MAX / 2 / sizeof *r->stack) return false;
         size_t n = r->capacity ? 2 * r->capacity : 64;
@@ -292,6 +295,17 @@ TcTerm tc_stored_term(TcTerms *t, const TcStoredTerm *root) {
     return answer;
 }
 
+/* The numbers before this place that are marked at the beginning count with their digits, which newer ones can share. */
+static void count_digits(TcRetainer *r, TcTerms *t, size_t before) {
+    tc_digits_begin_count(t);
+    for (size_t i = 1; t->digits && i < before; ++i)
+        if (marked(r, i) && tc_is_number(t, (TcTerm)i)) r->digits += tc_digits_of(t, (TcTerm)i);
+}
+
+size_t tc_retained_size(const TcRetainer *r) {
+    return r->alive * sizeof *r->terms->node + r->nitem * sizeof *r->terms->item + r->nbyte + r->digits;
+}
+
 typedef struct { const TcTerm *data; size_t count; } RootArray;
 
 static bool enumerate_array(TcRetainer *r, const void *context) {
@@ -322,6 +336,7 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         r.nbyte = prefix->nbyte;
         r.alive = prefix->alive;
     }
+    count_digits(&r, t, prefix ? prefix->extent : 0);
     uint32_t *items = NULL;
     uint64_t *table = NULL;
     char *bytes = NULL;
@@ -374,7 +389,8 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
             recycled = (TcTerm)i;
             continue;
         }
-        if (node->kind == TC_EXPRESSION && (TcTerm)node->value && !marked(&r, (TcTerm)node->value))
+        if (node->kind == TC_EXPRESSION && (TcTerm)node->value &&
+            ((TcTerm)node->value == i || !marked(&r, (TcTerm)node->value)))
             node->value = tc_expression_word(tc_expression_label(node->value), 0);
         /* Weak parents can refer to an unmarked, younger term even
          * when the current record is old. Clear them before skipping. */
@@ -435,6 +451,13 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
     t->slot = table;
     t->slots = slots;
     t->nodes = extent;
+    /* The nodes stay in their place. What is free behind them goes back if it is most of it. */
+    size_t ncap = extent + extent / 4 + 8;
+    TcNode *nodes = t->node_cap / 4 > ncap ? realloc(t->node, ncap * sizeof *nodes) : NULL;
+    if (nodes) {
+        t->node = nodes;
+        t->node_cap = ncap;
+    }
     t->live = alive;
     t->recycled = recycled;
     t->decided_len = 0;
@@ -469,6 +492,19 @@ done:
     return ok;
 }
 
+void tc_add_reader(TcTerms *t, TcTermReader *reader, void (*collected)(TcTermReader *)) {
+    TcTermReader **last = &t->readers;
+    while (*last) last = &(*last)->next;
+    *reader = (TcTermReader){NULL, collected};
+    *last = reader;
+}
+
+void tc_remove_reader(TcTerms *t, const TcTermReader *reader) {
+    TcTermReader **at = &t->readers;
+    while (*at != reader) at = &(*at)->next;
+    *at = reader->next;
+}
+
 bool tc_terms_collect_from(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate, const void *context) {
     return collect(t, pinned, enumerate, context, NULL);
 }
@@ -484,4 +520,120 @@ bool tc_terms_collect_append(TcTerms *t, size_t pinned, TcEnumerateRoots additio
     }
     *prefix = first;
     return true;
+}
+
+TcTermsMark tc_terms_mark(const TcTerms *t) {
+    return (TcTermsMark){.nodes = t->nodes, .items = t->items, .bytes = t->bytes, .recycled = t->recycled,
+                         .collections = t->collections};
+}
+
+/* A new term takes the lowest identifier that is free. So those below the
+ * first one that was free at the mark are older, and those from its end on
+ * are new. Between them the parts tell a new term, since they are only
+ * appended. One without parts counts as older there. */
+static bool newer(const TcTermsMark *mark, const TcNode *node, size_t id) {
+    if (id >= mark->nodes) return true;
+    return node->length && (node->kind == TC_EXPRESSION ? node->start >= mark->items :
+                            tc_kind_has_bytes((TcKind)node->kind) && node->start >= mark->bytes);
+}
+
+/* Takes the terms that are dropped out of the index, in its place. A term
+ * from `first` on stays if it is marked and below `extent`. An entry that a
+ * search would not find any more, behind a free slot, moves up. */
+static void thin_index(TcTerms *t, const TcRetainer *r, size_t first, size_t extent) {
+    size_t mask = t->slots - 1, at = 0, indexed = 0;
+    while (t->slot[at]) ++at;
+    bool gap = false;
+    for (size_t left = t->slots; left; --left) {
+        at = (at + 1) & mask;
+        uint64_t entry = t->slot[at];
+        TcTerm id = (TcTerm)entry;
+        if (!id) { gap = false; continue; }
+        bool stays = id < first || (id < extent && marked(r, id));
+        indexed += stays;
+        if (stays && !gap) continue;
+        gap = true;
+        t->slot[at] = 0;
+        if (!stays) continue;
+        size_t slot = (entry >> 32) & mask;
+        while (t->slot[slot]) slot = (slot + 1) & mask;
+        t->slot[slot] = entry;
+    }
+    t->indexed = indexed;
+}
+
+bool tc_terms_collect_new(TcTerms *t, TcTermsMark *mark, TcEnumerateRoots enumerate, const void *context) {
+    if (t->failed || !enumerate || t->collections != mark->collections) return false;
+    const size_t first = mark->recycled ? mark->recycled : mark->nodes;
+    TcRetainer r = {.terms = t, .bits = calloc((t->nodes >> 3) + 1, 1), .nitem = mark->items, .nbyte = mark->bytes, .alive = first - 1};
+    uint32_t *items = NULL;
+    char *bytes = NULL;
+    bool ok = false;
+    if (!r.bits) return false;
+    memset(r.bits, UINT8_MAX, first >> 3);
+    for (size_t i = first & ~(size_t)7; i < mark->nodes; ++i) {
+        const TcNode *node = t->node + i;
+        if (i >= first && (node->kind == TC_RECYCLED_NODE || newer(mark, node, i))) continue;
+        r.bits[i >> 3] |= (uint8_t)(1u << (i & 7));
+        r.alive += i >= first;
+    }
+    count_digits(&r, t, mark->nodes);
+    TcTerm digit[3];
+    for (int i = 0; tc_digits_constructors(t, digit) && i < 3; ++i)
+        if (!tc_retain_term(&r, digit[i])) goto done;
+    if (!enumerate(&r, context)) goto done;
+    size_t ni = r.nitem - mark->items, nb = r.nbyte - mark->bytes, extent = t->nodes;
+    items = malloc((ni + 1) * sizeof *items);
+    bytes = malloc(nb + 1);
+    if (!items || !bytes) goto done;
+    ok = true;
+
+    while (extent > mark->nodes && !marked(&r, extent - 1))
+        extent -= !(extent & 7) && extent - mark->nodes >= 8 && !r.bits[(extent - 1) >> 3] ? 8 : 1;
+    size_t ipos = 0, bpos = 0;
+    TcTerm recycled = 0;
+    for (size_t i = extent; i-- > first;) {
+        TcNode *node = t->node + i;
+        if (!marked(&r, i)) {
+            *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = recycled};
+            recycled = (TcTerm)i;
+        } else if (!newer(mark, node, i)) {
+            continue;
+        } else if (node->kind == TC_EXPRESSION) {
+            if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+            node->start = (uint32_t)(mark->items + ipos);
+            ipos += node->length;
+        } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+            if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+            node->start = (uint32_t)(mark->bytes + bpos);
+            bpos += node->length;
+        }
+    }
+    if (ni) memcpy(t->item + mark->items, items, ni * sizeof *items);
+    if (nb) memcpy(t->byte + mark->bytes, bytes, nb);
+    /* A weak parent can be newer than its item. If it goes, the index can still have other parents of the item, which
+     * says so by itself in this place (tc_parent_anchor). */
+    for (size_t i = 1; i < extent; ++i) {
+        TcNode *node = t->node + i;
+        TcTerm parent = node->kind == TC_EXPRESSION ? (TcTerm)node->value : 0;
+        if (parent >= first && (parent >= extent || !marked(&r, parent)))
+            node->value = tc_expression_word(tc_expression_label(node->value), (TcTerm)i);
+    }
+    thin_index(t, &r, first, extent);
+    t->items = r.nitem;
+    t->bytes = r.nbyte;
+    t->nodes = extent;
+    t->live = r.alive;
+    t->recycled = recycled;
+    t->decided_len = 0;
+    mark->collections = ++t->collections;
+    if (t->digits) tc_digits_collected(t);
+    if (t->measure) t->copied_bytes += (ni * sizeof *items + nb) * 2;
+    for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);
+done:
+    free(r.stack);
+    free(r.bits);
+    free(items);
+    free(bytes);
+    return ok;
 }

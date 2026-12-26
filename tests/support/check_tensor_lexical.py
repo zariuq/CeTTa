@@ -57,8 +57,10 @@ def main():
     ]
     prefix = ['!(import! &self (library tensor))']
     prefix += ['(= (lexical-test:look $x) (+ $x 1.0))', '''
+(= (lexical-test:tried $inputs $projection $captures)
+   (__cetta_lib_tensor_try_zip_map f64 $inputs $projection $captures))
 (= (lexical-test:admitted $inputs $projection $captures $expected)
-   (case (__cetta_lib_tensor_try_zip_map f64 $inputs $projection $captures)
+   (case (lexical-test:tried $inputs $projection $captures)
      (((Tensor:Mapped $value) (Native (== $value $expected))) ($other $other))))
 ''']
     command = [str(args.cetta.resolve()), "--lang", "petta"]
@@ -123,7 +125,7 @@ def main():
             native.append(f"!(println! (LexicalCase {i} (lexical-test:admitted {inputs} {projection} {captures} {infinity})))")
             expected_native.append(['LexicalCase', str(i), ['Native', 'true']])
         else:
-            native.append(f"!(println! (LexicalCase {i} (__cetta_lib_tensor_try_zip_map f64 {inputs} {projection} {captures})))")
+            native.append(f"!(println! (LexicalCase {i} (lexical-test:tried {inputs} {projection} {captures})))")
             expected_native.append(["LexicalCase", str(i), "Tensor:Fallback"])
     # A dependency changes after the closure value was created. A new
     # operation must inspect the current source rather than a stale body.
@@ -131,7 +133,7 @@ def main():
     native += [f'''!(let $callback (|-> ($x) (lexical-test:look $x))
       (let* (($first (lexical-test:admitted ({unary}) $callback () {vector(['2.0','1.0','4.0'])}))
              ($changed (add-atom &self (= (lexical-test:look $n) (* $n 2.0))))
-             ($second (__cetta_lib_tensor_try_zip_map f64 ({unary}) $callback ())))
+             ($second (lexical-test:tried ({unary}) $callback ())))
         (println! (LexicalCase {next_case} (Currency $first $second)))))''']
     expected_native.append(["LexicalCase", str(next_case), ["Currency", ["Native", "true"], "Tensor:Fallback"]])
     results = [run("native", native, expected_native),

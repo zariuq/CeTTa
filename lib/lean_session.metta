@@ -17,6 +17,10 @@
 ; In (Refused N LINE WHY) the reason WHY is one of the reader, or one of these:
 ;   (NotAdmitted SENTENCE)       the question about this sentence is refused: there is no proof
 ;   (NotClosed SENTENCE)         it has a variable or a level that nothing binds
+;   (TypeMismatch SENTENCE)      a typed observation of the submitted witness disagrees
+;                                with the required result. Another proof may work.
+;   (Disproved SENTENCE)         every proposition follows from the type of the declaration: the
+;                                program has a proof of this
 ; In (Undecided N LINE WHY) nothing is said about the file, because of one of these:
 ;   (NoProof SENTENCE END)       the search ended without a proof, and it does not show that there is
 ;                                none: it takes the first answer to some of its questions. END is
@@ -26,10 +30,23 @@
 ;                                help, or memory, depth or size
 ;   (NoAnswer SENTENCE WHY)      the program does not know such a question
 ;   (NoProgram WHY)              PROGRAM is no program
+;   (NoFile FILE WHY)            FILE, which the session itself needs, cannot be read
+;
+; A line of FILE is a JSON text. json:parse of CeTTa reads it, or its grammar does:
+;   (lean-session:use-reader NAME)   what reads the lines from now on. json is json:parse. transform is
+;                                a session of the calculus with the program that derives the trees of
+;                                JSON texts, and parser is a parser of this cetta, both made from the
+;                                grammar langdef/json/JsonSyntax.module (json_source). All three find the
+;                                same in a line. It is true, or false for another NAME, and a directive
+;                                of its own, since it loads a library
+; By the grammar WHY says for a line that is no JSON text where it goes wrong: (NoParse LINE COLUMN
+; (expected ...)) or (NoToken LINE COLUMN), as checker:read does, or (NoValue LINE). If the text of a
+; line met a limit, its question is (text LINE).
 ;
 ; What a session is, how a question ends and how much work it may take is in checker_session, for the
 ; files of all provers.
 !(import! &self "checker_session.metta")
+!(import! &self "json_source.metta")
 !(import! &self "lean_statements.metta")
 !(change-state! &checker:budget 1000000000000)
 !(bind! &lean-session:program (new-state none))
@@ -46,6 +63,27 @@
 ; The table asked has the terms of the questions about computed types and of their answers. The next
 ; one gets this number.
 !(bind! &lean-session:next (new-state 0))
+; What reads the lines by their grammar. It is made when the first line comes, and kept for the next file.
+!(bind! &lean-session:parser (new-state none))
+(= (lean-session:use-reader $name)
+   (if (== $name "json") (let $_reads (change-state! &statement:reads json:parse) true)
+       (let* (($_parser (change-state! &lean-session:parser none))
+              ($_reads (change-state! &statement:reads lean-session:json)))
+         (checker:use-reader $name))))
+(= (lean-session:source-parser)
+   (case (get-state &lean-session:parser)
+     ((none (let* (($parser (json:source-parser)) ($_kept (change-state! &lean-session:parser $parser))) $parser))
+      ($parser $parser))))
+(= (lean-session:json $text)
+   (let* (($parser (lean-session:source-parser)) ($line (get-state &statement:line)))
+     (case (json:read $parser $text $line)
+       (((Value $value) $value)
+        ((NoParse $n $column $expected) (statement:refuse (NoParse $n $column $expected)))
+        ((NoToken $n $column) (statement:refuse (NoToken $n $column)))
+        ((NoValue $n) (statement:refuse (NoValue $n)))
+        ((NotRead (NoText $n $column)) (statement:refuse (NoText $n $column)))
+        ((Limited $name) (lean-session:stop (Limit (text $line) $name)))
+        ($why (lean-session:stop (NoAnswer (text $line) $why)))))))
 (= (lean-session:check $receiver $program $file)
    (let $text (checker:definition $program) (lean-session:check-by $receiver $text (File $file))))
 (= (lean-session:check-by $receiver $text $source)
@@ -61,7 +99,8 @@
 ; The reader ends at a declaration when its question is not decided, as it does when it refuses one.
 (= (lean-session:unless $stopped $verdict)
    (case ($stopped $verdict)
-     (((none $_verdict) $verdict) (($_reason (Refused $n $line $_why)) (Undecided $n $line $stopped))
+     (((none (Refused $n $line ExportVersion)) (Undecided $n $line ExportVersion))
+      ((none $_verdict) $verdict) (($_reason (Refused $n $line $_why)) (Undecided $n $line $stopped))
       ($_ $verdict))))
 (= (lean-session:stop $reason)
    (let $_stopped (change-state! &lean-session:stopped $reason) (statement:refuse $reason)))
@@ -72,10 +111,39 @@
      ((true true)
       ((NotAdmitted $_what) (statement:refuse (NotAdmitted $sentence)))
       ((Limited $name) (lean-session:stop (Limit $sentence $name)))
-      ((NoProof $_what $how) (lean-session:stop (NoProof $sentence $how)))
+      ((NoProof $_what $how)
+       (if (lean-session:mismatch underBinder $sentence) (statement:refuse (TypeMismatch $sentence))
+           (if (lean-session:disproved $sentence) (statement:refuse (Disproved $sentence))
+               (if (lean-session:mismatch incompatible $sentence) (statement:refuse (TypeMismatch $sentence))
+                   (lean-session:stop (NoProof $sentence $how))))))
       (($_kind $why)
        (if (lean-session:not-closed $why) (statement:refuse (NotClosed $sentence))
            (lean-session:stop (NoAnswer $sentence $why)))))))
+; A theorem can be true even when its submitted proof has an incompatible
+; type. Only a positive answer to the separate question warrants this reason.
+(= (lean-session:mismatch $which $sentence)
+   (case $sentence
+     (((publish $_c $m)
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
+         (case (tcalc:ask $s said ($which $m))
+           (((cons $_op (cons answered $_terms)) true) ($_ false)))))
+      ($_ false))))
+; Such a search says nothing about the declaration. But there may be a proof that every proposition
+; follows from its type. Then it has no proof, unless the axioms of the file contradict each other. So
+; this is asked only if all of them are axioms of the library.
+(= (lean-session:disproved $sentence)
+   (case $sentence
+     (((publish $_c $m) (lean-session:refuted $m)) ((also $m) (lean-session:refuted $m)) ($_ false))))
+(= (lean-session:refuted $m)
+   (if (lean-session:library-axioms (get-state &lean-session:axioms))
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
+         (case (tcalc:ask $s said (refuted $m)) (((cons $_operation (cons answered $_terms)) true) ($_ false))))
+       false))
+(= (lean-session:library-axioms $names)
+   (case $names
+     ((() true)
+      ((cons $name $more)
+       (if (== (lean-session:policy $name) none) false (lean-session:library-axioms $more))))))
 (= (lean-session:not-closed $why)
    (let $kind (checker:among $why (checker:unformed)) (is-member $kind (index name))))
 
@@ -84,10 +152,20 @@
      (((begin) (lean-session:begin))
       ((terms $table $first $entries)
        (let $end (checker:enter $table $first $entries) (lean-session:ends (terms $table $first) $end)))
+      ((challenge $m)
+       (if (lean-session:refuted $m) (statement:refuse (Disproved $sentence)) true))
       ; What is asked and admitted is published, and nothing else.
       ((publish $c $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
               ($answer (tcalc:fire $s said (publish $c $m))))
+         (lean-session:asked $sentence $answer)))
+      ((header $depth $m)
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+              ($answer (tcalc:ask $s said (header $depth $m))))
+         (lean-session:asked $sentence $answer)))
+      ((signature $m)
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+              ($answer (tcalc:ask $s said (signature $m))))
          (lean-session:asked $sentence $answer)))
       ((also $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
@@ -103,8 +181,9 @@
    (let* (($_next (change-state! &lean-session:next 0)) ($definition (get-state &lean-session:program))
           ($_axioms (change-state! &lean-session:axioms ()))
           ($_aside (change-state! &lean-session:aside ()))
-          ($path (str:concat (system:runtime-root) "/lib/lean_session.tcalc")) ($rules (fs:read-text $path)))
-     (case (checker:open $definition ($rules)) ((true true) ($why (lean-session:stop $why))))))
+          ($rules (checker:own-text "lib/lean_session.tcalc")))
+     (case (case $rules (((NoFile $_file $_why) $rules) ($_ (checker:open $definition ($rules)))))
+       ((true true) ($why (lean-session:stop $why))))))
 (= (lean-session:number)
    (let* (($n (get-state &checker:asked)) ($line (get-state &statement:line))
           ($_shown (if (get-state &lean-session:shows) (println! (Asking $n $line)) true)))
@@ -136,7 +215,7 @@
 ; one of these judgments, by which the definition says what is tried first.
 (= (lean-session:hint $sentence $line)
    (let* (((cons $family $_parts) $line)
-          (true (is-member $family (height suggested serves compares equates loops chooses sample
+          (true (is-member $family (earlierProof eager height suggested serves compares equates loops chooses sample
                                     witness)))
           ($n (get-state &lean-session:hints)) ($_next (change-state! &lean-session:hints (+ $n 1)))
           ($end (checker:given (hint $n) $line)))
@@ -147,7 +226,12 @@
 ; other end is that of the file, as for a declaration.
 (= (statement:computed Session $question $levels $variables)
    (case $question
-     (((Admitted $m)
+     (
+      ((Candidate $m)
+       (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+              ($answer (tcalc:ask $s said (admitted ("Open") $m))))
+         (case $answer (((cons $_op (cons answered $_out)) (Ready)) ($_ (empty))))))
+      ((Admitted $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
               ($answer (tcalc:ask $s said (admitted ("Open") $m))))
          (case $answer
@@ -162,13 +246,16 @@
           ($bound (lean-session:levels $levels (lean-session:variables $variables)))
           ($context (cons context $bound)))
      (case $question
-       (((Telescope $a)
-         (let* ((($type $_universe) (lean-session:answer $context (telescope $a)))
-                (($places $level) (lean-session:answer $context (counted $type)))
-                ($count (lean-session:count $places)))
-           (Arity $type $count $level)))
+       (((Telescope $a) (lean-session:arity $context $a))
+        ((Applied $m)
+         (let ($t) (lean-session:answer $context (type $m)) (lean-session:arity $context $t)))
         ((Fields $a)
          (let (cons $shown $_universe) (lean-session:answer $context (displayed $a)) (Type $shown)))))))
+(= (lean-session:arity $context $a)
+   (let* ((($type $_universe) (lean-session:answer $context (telescope $a)))
+          (($places $level) (lean-session:answer $context (counted $type)))
+          ($count (lean-session:count $places)))
+     (Arity $type $count $level)))
 ; The context: a binding for each name, and what is known of it.
 (= (lean-session:levels $levels $more)
    (case $levels

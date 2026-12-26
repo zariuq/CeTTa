@@ -61,8 +61,10 @@ static double fraction(Number x) {
     cetta_decint_init(&rest);
     if (!load_ratio(&q, x))
         pl_exhausted();
-    int64_t shift = (int64_t)cetta_decint_bit_length(&q.den) -
-                    (int64_t)cetta_decint_bit_length(&q.num) + 64;
+    uint64_t above, below;
+    if (!cetta_decint_bit_length(&q.num, &above) || !cetta_decint_bit_length(&q.den, &below))
+        pl_exhausted();
+    int64_t shift = (int64_t)below - (int64_t)above + 64;
     bool ok = shift >= 0 ? cetta_decint_mul_2exp(&q.num, &q.num, (uint64_t)shift)
                          : cetta_decint_mul_2exp(&q.den, &q.den, (uint64_t)-shift);
     uint32_t *words = NULL;
@@ -278,12 +280,13 @@ static bool wide(Pl *p, Number *out, Function op, Number x, Number y) {
     if (ok && (power || shift)) {
         int64_t n = y.as.integer;
         uint64_t count = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
-        uint64_t bits = cetta_big_bit_length(&a);
+        uint64_t bits = 0;
+        ok = cetta_big_bit_length(&a, &bits);
         bool right = shift && ((op == F_RIGHT) != (n < 0));
         /* Do not pass an unrepresentable result size to an allocator. */
         large = power ? (bits > 1 && count > CETTA_STRING_BYTES_MAX / bits)
                       : !right && bits && count > CETTA_STRING_BYTES_MAX;
-        if (!large)
+        if (ok && !large)
             ok = power   ? cetta_big_pow(&z, &a, count)
                  : right ? cetta_big_fdiv_2exp(&z, &a, count)
                          : cetta_big_mul_2exp(&z, &a, count);
@@ -1637,9 +1640,11 @@ size_t pl_number_words(Pl *p, Atom *x) {
     cetta_big_init(&digits);
     for (int i = number.kind == GV_RATIONAL; i >= 0; --i) {
         Number part = number;
-        if (!part_of_ratio(p, number, !i, &part) || !load_wide(&digits, part))
+        uint64_t bits;
+        if (!part_of_ratio(p, number, !i, &part) || !load_wide(&digits, part) ||
+            !cetta_big_bit_length(&digits, &bits))
             pl_exhausted();
-        words += (cetta_big_bit_length(&digits) + 63) / 64;
+        words += (bits + 63) / 64;
     }
     cetta_big_free(&digits);
     return words;

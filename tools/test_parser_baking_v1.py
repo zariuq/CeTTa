@@ -64,11 +64,8 @@ def main():
                 raise AssertionError((language, name, "artifact identity changed on refreeze"))
             if not headed(record[7], "ParserInfoV1", 6) or record[7][4] != 2:
                 raise AssertionError((language, name, "preparation sharing", record[7]))
-            if name in ("token-word", "predictive-left", "predictive-right", "predictive-joined") and record[7][2:4] != (Symbol("auto"), Symbol("predictive")):
+            if name in ("token-word", "token-joined", "predictive-left", "predictive-right", "predictive-joined") and record[7][2:4] != (Symbol("auto"), Symbol("predictive")):
                 raise AssertionError((language, name, "baked predictive program was not restored", record[7]))
-            if name == "token-joined" and (record[7][3] != Symbol("gll") or
-                                           not headed(record[7][6], "ParserSelectConflictV1", 6)):
-                raise AssertionError((language, name, "layout SELECT conflict must retain the general engine", record[7]))
             if not headed(record[8], "ParserFailureV1", 1):
                 raise AssertionError((language, name, "unknown catalog name", record[8]))
             count += 7

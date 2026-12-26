@@ -98,6 +98,8 @@
        (case (gslt:root-sorts $terms $context $e)
          (((some $sorts) (some (gslt:append (gslt:bare-categories $terms $kind) (gslt:map-collection-type $kind $sorts))))
           (none none))))
+      ; the name of a binder around a premise, with the sort of the binder
+      ((lit-symbol (place:level $_ $sort)) (if (== $sort unsorted) none (some (LCons $sort LNil))))
       ($other none))))
 (= (gslt:candidates $terms (equation $n $c $ps $l $r $b))
    (gslt:dedup (gslt:append (gslt:get-or (gslt:root-sorts $terms $c $l) LNil) (gslt:get-or (gslt:root-sorts $terms $c $r) LNil))))
@@ -118,7 +120,9 @@
       ((apply $label $args)
        (case (gslt:find-rule $label $terms)
          (((some $rule) (gslt:argument-occurrences $terms $bound $args (gslt:occurrence-params $rule $args)))
-          (none (if (gslt:has-indexed $terms) (gslt:operand-occurrences $terms $bound $args) LNil)))))
+          (none (case (if (== $label invoke) (gslt:explicit-subst $p) none)
+                  (((subst $body $value) (gslt:occurrences $terms $bound $expected (subst $body $value)))
+                   ($_ (if (gslt:has-indexed $terms) (gslt:operand-occurrences $terms $bound $args) LNil))))))))
       ((lambda $o $body)
        (case (gslt:open-abstraction-sort $bound single $expected)
          (((Opened $local $result) (gslt:occurrences $terms $local $result $body)) (none LNil))))
@@ -131,7 +135,26 @@
            (gslt:append (gslt:element-occurrences $terms $bound $element $elems)
              (case $rest (((some $r) (LCons (occ $r $bound (tcoll $actual $element)) LNil)) (none LNil)))))
           (none LNil))))
+      ((subst $body $value)
+       (let $domain (gslt:value-sort $terms $bound $expected $body $value)
+         (gslt:append (gslt:occurrences $terms (LCons $domain $bound) (gslt:body-sort $terms $expected) $body)
+                      (gslt:occurrences $terms $bound $domain $value))))
       ($other LNil))))
+; The sort of a value is the sort of its constructor or of its binder,
+; and else the sort of the first place at which the body uses it.
+(= (gslt:value-sort $terms $bound $expected $body $value)
+   (case (case $value
+           (((apply $label $args) (gslt:dedup (gslt:categories-at $label $args $terms)))
+            ((bvar $i) (case (gslt:nth $bound $i)
+                         (((some unsorted) LNil) (none LNil)
+                          ((some $sort) (LCons (gslt:lift-type 0 (+ $i 1) $sort) LNil)))))
+            ($_ LNil)))
+     (((LCons $sort LNil) $sort)
+      ($_2 (let $open (gslt:edit-pattern (SubstituteIndex (fvar place:value)) 0 $body)
+             (gslt:get-or (gslt:first-sort (gslt:occurrences $terms $bound $expected $open) place:value) unsorted))))))
+; In a dependent language the result says nothing about the body itself.
+(= (gslt:body-sort $terms $expected)
+   (if (or (== $expected unsorted) (gslt:has-indexed $terms)) unsorted (gslt:lift-type 0 1 $expected)))
 (= (gslt:argument-occurrences $terms $bound LNil $params) LNil)
 (= (gslt:argument-occurrences $terms $bound (LCons $a $as) LNil) LNil)
 (= (gslt:argument-occurrences $terms $bound (LCons $a $as) (LCons $p $ps))
@@ -151,11 +174,31 @@
       ((scoped-path $bs $from $to $s $t) (gslt:append (gslt:names $s) (gslt:names $t)))
       ((query $r $args) (gslt:names-list $args))
       ((allof $c $x $body) (LCons $c (gslt:drop-name $x (gslt:premise-typed-variables $body))))
+      ((gslt:inhabits $x) (LCons $x LNil))
       ($other LNil))))
 (= (gslt:drop-name $x LNil) LNil)
 (= (gslt:drop-name $x (LCons $y $ys)) (if (== $x $y) (gslt:drop-name $x $ys) (LCons $y (gslt:drop-name $x $ys))))
 (= (gslt:premises-typed-variables LNil) LNil)
 (= (gslt:premises-typed-variables (LCons $p $ps)) (gslt:append (gslt:premise-typed-variables $p) (gslt:premises-typed-variables $ps)))
+; Every name that a premise reads, also the one that a freshness test
+; wants absent. The member of a quantified premise stays inside.
+(= (gslt:names-of-premise $pr)
+   (case $pr
+     (((fresh $x $t) (LCons $x (gslt:names $t)))
+      ((allof $c $x $body) (LCons $c (gslt:drop-name $x (gslt:names-of-premise $body))))
+      ((gslt:inhabits $x) LNil)
+      ($other (gslt:premise-typed-variables $pr)))))
+(= (gslt:names-of-premises LNil) LNil)
+(= (gslt:names-of-premises (LCons $p $ps)) (gslt:append (gslt:names-of-premise $p) (gslt:names-of-premises $ps)))
+; The same without the terms in which a name must be absent.
+(= (gslt:untested-names LNil) LNil)
+(= (gslt:untested-names (LCons $p $ps))
+   (gslt:append
+     (case $p
+       (((fresh $x $t) (LCons $x LNil))
+        ((allof $c $x $body) (LCons $c (gslt:drop-name $x (gslt:untested-names (LCons $body LNil)))))
+        ($other (gslt:names-of-premise $p))))
+     (gslt:untested-names $ps)))
 (= (gslt:schema-variables (schema $ctx $ps $l $r))
    (gslt:dedup (gslt:append (gslt:names $l) (gslt:append (gslt:names $r) (gslt:premises-typed-variables $ps)))))
 (= (gslt:first-sort LNil $name) none)
@@ -177,6 +220,7 @@
       ((fvar $n) (some (LCons $n LNil)))
       ((coll $k $elems (some $r)) (some (LCons $r LNil)))
       ((coll $k (LCons $e $es) none) (gslt:root-variables $e))
+      ((lit-symbol (place:level $_ $sort)) (if (== $sort unsorted) none (some LNil)))
       ($other none))))
 (= (gslt:all-typed $ctx LNil) True)
 (= (gslt:all-typed $ctx (LCons $n $ns)) (if (gslt:is-none-read (gslt:lookup-type $ctx $n)) False (gslt:all-typed $ctx $ns)))
@@ -198,11 +242,14 @@
    (case (gslt:root-candidates $terms $ctx $p)
      ((LNil (LCons (Ok LNil) LNil))
       ($sorts (gslt:map-ok-occurrences $terms $p $sorts)))))
+; A step can change the sort, so an end alone gives the other end none.
+(= (gslt:step-readings apart $terms $ctx $s $t)
+   (gslt:extend-readings (gslt:known-endpoint-readings $terms $ctx $s)
+                         (gslt:known-endpoint-readings $terms $ctx $t)))
 (= (gslt:step-readings directional $terms $ctx $s $t)
    (let* (($left (gslt:root-candidates $terms $ctx $s))
           ($right (gslt:root-candidates $terms $ctx $t))
-          ($separate (gslt:extend-readings (gslt:known-endpoint-readings $terms $ctx $s)
-                                          (gslt:known-endpoint-readings $terms $ctx $t))))
+          ($separate (gslt:step-readings apart $terms $ctx $s $t)))
      ; A bare parameter can learn its sort from the opposite endpoint.
      ; Keep the separate reading so another premise can determine a
      ; different sort. The context checks all occurrences together.
@@ -260,7 +307,7 @@
    (case $pr
      (((fresh $x $t) (gslt:known-endpoint-readings $terms $ctx $t))
       ((step $s $t) (gslt:step-readings $mode $terms $ctx $s $t))
-      ((path $s $t) (gslt:step-readings directional $terms $ctx $s $t))
+      ((path $s $t) (gslt:step-readings (if (== $mode apart) apart directional) $terms $ctx $s $t))
       ((scoped $bs $ty $s $t)
        (LCons (Ok (gslt:append (gslt:occurrences $terms $bs $ty $s) (gslt:occurrences $terms $bs $ty $t))) LNil))
       ((scoped-path $bs $from $to $s $t)
@@ -272,10 +319,17 @@
          (((some (tcoll $k $element)) (gslt:close-readings $x $element (gslt:premise-readings $mode $terms $rs (LCons ($x $element) $ctx) $body)))
           ($o (LCons (Ok LNil) LNil)))))
       ($other (LCons (Ok LNil) LNil)))))
-(= (gslt:premises-readings $mode $terms $rs $schema $found LNil) (LCons (Ok $found) LNil))
-(= (gslt:premises-readings $mode $terms $rs $schema $found (LCons $p $ps))
-   (gslt:continue-readings $mode $terms $rs $schema $found $ps
-     (gslt:premise-readings $mode $terms $rs (gslt:reading-context $schema $found) $p)))
+; The premises hold together, so their written order means nothing. A
+; premise that gives no sort yet waits for the sorts that others give.
+(= (gslt:premises-readings $mode $terms $rs $schema $found $ps)
+   (gslt:waiting-readings $mode $terms $rs $schema $found LNil $ps))
+(= (gslt:waiting-readings $mode $terms $rs $schema $found $waiting LNil) (LCons (Ok $found) LNil))
+(= (gslt:waiting-readings $mode $terms $rs $schema $found $waiting (LCons $p $ps))
+   (case (gslt:premise-readings $mode $terms $rs (gslt:reading-context $schema $found) $p)
+     (((LCons (Ok LNil) LNil)
+       (gslt:waiting-readings $mode $terms $rs $schema $found (LCons $p $waiting) $ps))
+      ($readings (gslt:continue-readings $mode $terms $rs $schema $found
+                   (gslt:append (gslt:reverse $waiting) $ps) $readings)))))
 (= (gslt:continue-readings $mode $terms $rs $schema $found $ps LNil) LNil)
 (= (gslt:continue-readings $mode $terms $rs $schema $found $ps (LCons (Ok $more) $rest))
    (gslt:append (gslt:premises-readings $mode $terms $rs $schema (gslt:append $found $more) $ps)
@@ -345,7 +399,8 @@
 ; a declaration of a language of indexed families whose root no constructor heads is read at no sort
 (= (gslt:indexed-candidates $terms $candidates)
    (if (and (== $candidates LNil) (gslt:has-indexed $terms)) (LCons unsorted LNil) $candidates))
-; every equation and rule with the sorts its positions give its variables, or the refusal
+; every equation and rule with the sorts its positions give its variables, or the refusal. The
+; premises name a binder by its index, as the sides do.
 (= (gslt:infer-decls $terms $rs LNil) (Ok LNil))
 (= (gslt:infer-decls $terms $rs (LCons $decl $decls))
    (case (gslt:infer-decl $terms $rs $decl)
@@ -355,8 +410,8 @@
    (case (gslt:infer-context $terms $rs (gslt:decl-schema $decl) (gslt:indexed-candidates $terms (gslt:decl-candidates $terms $decl)))
      (((Ok $ctx)
        (case $decl
-         (((equation $n $c $ps $l $r $b) (Ok (equation $n $ctx $ps $l $r $b)))
-          ((rewrite $n $c $ps $l $r $b) (Ok (rewrite $n $ctx $ps $l $r $b))))))
+         (((equation $n $c $ps $l $r $b) (Ok (equation $n $ctx (place:indexed $c $l $r $ps) $l $r $b)))
+          ((rewrite $n $c $ps $l $r $b) (Ok (rewrite $n $ctx (place:indexed $c $l $r $ps) $l $r $b))))))
       ((Err $why) (case $decl (((equation $n $c $ps $l $r $b) (Err (declaration $n $why))) ((rewrite $n $c $ps $l $r $b) (Err (declaration $n $why)))))))))
 
 ; ---- the sorts of the relations premises query, learned from their uses

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from check_contextual_gslt import refuses_calls
 from guest_derivations import compile_theory, display, forms
 
 
@@ -169,6 +170,10 @@ class Runner:
         loaded, *answers = forms(result)
         assert loaded == "true" and len(answers) == len(commands), (name, result[:300])
         return answers
+
+    def submit(self, name, request, record, part):
+        refuses_calls(self.binary, self.work / f"{name}.metta", f"!(import! &self {json.dumps(str(LIBRARY))})",
+                      request[1:], record, part)
 
     def native(self, stage, provider, goal, profile=BUDGET):
         program = self.files[stage].read_text() + "\n" + provider + "\n" + goal + "\n"
@@ -369,6 +374,9 @@ def split(run):
         independent = run.derive("Jobs", APPROVED, job(left, SEALED), job(right, SEALED))
         assert run.reading("Jobs", APPROVED, independent) == run.reading("Jobs", APPROVED, display(segment))
     run.accept("split-check", request, sent)
+    run.submit("record-call", request.command("$record"), display(sent), '"First"')
+    run.submit("schedule-call", replace(request, schedule="$record").command(), request.schedule, "(sorts)")
+    run.submit("source-call", replace(request, proof="$record").command(), source, '("B")')
     swapped = replace(request, schedule=split_plan((0, 1, 3), (0, 2)))
     other = run.send("split-swapped", swapped)
     assert other[2] == sent[2] and other[1] != sent[1]

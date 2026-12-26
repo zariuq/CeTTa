@@ -1,0 +1,73 @@
+; A question that comes back to one that is still open has no answer from there. It has not ended yet either: it ends
+; together with that one, or it has an answer when that one has.
+(budget 100000)
+(native-binder lam)
+
+; a asks b, which asks c and d. c asks b again, and d asks a. e asks c. So all of them wait for a, and a has an answer of its own.
+(mode a (in $x)) (mode b (in $x)) (mode c (in $x)) (mode d (in $x)) (mode e (in $x))
+(infer a-by-b (b $x) --- (a $x))
+(infer a-by-e (e $x) --- (a $x))
+(infer a-yes --- (a ("yes")))
+(infer b-by-c (c $x) --- (b $x))
+(infer b-by-d (d $x) --- (b $x))
+(infer c-by-b (b $x) --- (c $x))
+(infer d-by-a (a $x) --- (d $x))
+(infer e-by-c (c $x) --- (e $x))
+(mode all (in $x))
+(infer all (a $x) (e $x) (c $x) (b $x) (d $x) --- (all $x))
+(query (all ("yes")))
+(query (all ("no")))
+(query (e ("yes")))
+(query (e ("no")))
+
+; What is absent has to have ended. Here it rests on the question that asks for it.
+(mode k (in $x)) (mode v (in $x))
+(infer v-by-k (k $x) --- (v $x))
+(infer k-by-v (v $x) --- (k $x))
+(infer k-without-v (absent (v $x)) --- (k $x))
+(query (k ("yes")))
+
+; The first answer of two is not the one that is wanted. So nothing is known about the questions of this circle.
+(mode gives (in $x) (out $y) (first))
+(infer gives-one --- (gives ("yes") ("one")))
+(infer gives-two --- (gives ("yes") ("two")))
+(mode f (in $x)) (mode g (in $x)) (mode h (in $x))
+(infer f-by-g (g $x) --- (f $x))
+(infer g-by-f (f $x) --- (g $x))
+(infer g-gives (gives $x ("two")) --- (g $x))
+(infer h-by-f (f $x) --- (h $x))
+(infer h-by-g (g $x) --- (h $x))
+(query (h ("yes")))
+(query (h ("no")))
+(mode lacks (in $x))
+(infer lacks (absent (h $x)) --- (lacks $x))
+(query (lacks ("yes")))
+(query (lacks ("no")))
+
+; An answer of q leads to one of p, and that to another one of q.
+(mode p (in $x) (out $y)) (mode q (in $x) (out $y))
+(infer q-by-p (p $x $y) --- (q $x $y))
+(infer q-one --- (q ("yes") ("one")))
+(infer p-by-q (q $x ("one")) --- (p $x ("two")))
+(mode has (in $x $y))
+(infer has (q $x $y) --- (has $x $y))
+(query (has ("yes") ("one")))
+(query (has ("yes") ("two")))
+(query (has ("yes") ("three")))
+
+; Here the question that is asked first has the doubt. The one that comes back to it has it as well when both end, or its
+; absence would be an answer.
+(mode i (in $x)) (mode j (in $x)) (mode without (in $x))
+(infer i-by-j (j $x) --- (i $x))
+(infer i-gives (gives $x ("two")) --- (i $x))
+(infer j-by-i (i $x) --- (j $x))
+(infer without-i (i $x) --- (without $x))
+(infer without-j (absent (j $x)) --- (without $x))
+(query (without ("yes")))
+(query (without ("no")))
+
+; And the first question has the doubt of the one that comes back to it.
+(mode lacks-f (in $x))
+(infer lacks-f (absent (f $x)) --- (lacks-f $x))
+(query (lacks-f ("yes")))
+(query (lacks-f ("no")))

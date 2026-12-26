@@ -68,4 +68,31 @@
   (collapse (kernel-says (IMax (Param 0) (IMax (Param 1) (Param 2))) (IMax (Max (Param 0) (Param 1)) (Param 2)))))
 !(answers "a product whose end is another one"
   (collapse (kernel-says (IMax (Param 0) (IMax (Param 1) (Param 2))) (IMax (Max (Param 0) (Param 2)) (Param 1)))) false)
+
+; Compare maxima before assigning signs. This sufficient condition
+; forgets order and duplicate summands, including in the arguments of
+; imax. The guard of imax remains in its original position.
+(= (guarded $r) (IMax (Max (Param 0) (Param 1)) $r))
+(= (guarded-left) (guarded (Max (Param 2) (Param 3))))
+(= (reordered) (IMax (Max (Param 1) (Param 0)) (Max (Param 3) (Max (Param 2) (Param 3)))))
+(= (outer $l) (Succ (IMax $l (Param 4))))
+(= (joined $l) (outer (Max (Param 2) (Max $l (Param 2)))))
+!(holds "nested maxima with reorderings and repetitions"
+  (collapse (kernel:same-joins (joined (guarded-left)) (outer (Max (reordered) (Param 2))))))
+!(holds "the same equality as a sort step"
+  (collapse (kernel-says (joined (guarded-left)) (outer (Max (reordered) (Param 2))))))
+(= (unequal $title $a $b $vs)
+   (holds $title
+     (collapse
+       (let* ((false (== (value $vs $a) (value $vs $b)))
+              (false (kernel:same-joins $a $b)) (false (kernel-says $a $b))) true))))
+!(unequal "a missing left summand" (joined (guarded-left)) (outer (Param 2)) (4 0 0 1 1))
+!(unequal "a missing right summand" (outer (Param 2)) (joined (guarded-left)) (4 0 0 1 1))
+!(unequal "a changed inner guard" (joined (guarded-left)) (joined (guarded (Param 2))) (4 0 0 1 1))
+!(unequal "a changed outer guard" (joined (guarded-left)) (Succ (IMax (Max (Param 2) (guarded-left)) (Param 2))) (4 0 0 1 1))
+!(unequal "imax is ordered" (IMax (u) (v)) (IMax (v) (u)) (4 0))
+!(answers "a guard can hide a difference in the left operand"
+  (collapse (kernel:same-joins (IMax (u) (v)) (IMax (Max (v) (u)) (v)))) false)
+!(holds "the general comparison still detects that equality"
+  (collapse (kernel-says (IMax (u) (v)) (IMax (Max (v) (u)) (v)))))
 !(summary levels)

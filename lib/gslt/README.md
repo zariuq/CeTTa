@@ -52,6 +52,7 @@ compares, and every other answer is lost.
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
 | [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
 | [tcalc_gslt_computed.metta](../tcalc_gslt_computed.metta) | `(gslt:compile-computing PATH THEORY LIBRARY STRATEGY)` | Program that decides what the page's inferences conclude, with a second page computing their premises |
+| [tcalc_gslt_texts.metta](../tcalc_gslt_texts.metta) | `(gslt:compile-texts SYNTAX)` | Program that derives the trees of a page's texts from their characters |
 
 Use `""` for the default theory and `LNil` for an empty library or supply.
 HE and PeTTa share the compiler. Clients that publish to live spaces use
@@ -79,7 +80,7 @@ every other answer, and that both dialects write the same program.
 | 6 | `families`, `observations` | Stages, cones and searches across them. Modal, behavioral and event questions |
 | 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Judgments with their proofs |
 | 4 | `execution` | Strategies, CEK machines, dispatch, and observations of one run |
-| 3 | `compilation` | Scoped rules, demand clauses, and the binding specifications they need |
+| 3 | `compilation` | Scoped rules, demand clauses, the binding specifications they need, and the reading of texts |
 | 2 | `binding`, `presentation`, `formation` | Scopes, module trees, notation, signatures and sorts |
 | 1 | `syntax` | Grammar, identifiers and sequences |
 
@@ -152,7 +153,10 @@ tell the two requests of `TwoVisits` apart. The name view records the
 surrounding telescope and the depth view counts slots. A collection tail
 occupies the next position after the last member. An explicitly applied
 head supplies its own arguments. Its operands can still require ordinary
-implicit arguments.
+implicit arguments. The same file finds all places of a name in a rule,
+also those in the answers of its premises, and the binders that a
+freshness test takes away. The binder of a written substitution has a name
+only while the rule is loaded, so its variables get their arguments there.
 
 Some recursions carry other information. For example, formation uses the
 expected sort to select a collection carrier before reading its members.
@@ -181,11 +185,31 @@ The compiler calls the ordinary structural operations directly.
   `quote` that PeTTa drops. Compare guest terms with `gslt:same`. HE types
   both sides of `==` and rejects two terms of different shapes, and two symbols
   with different declared types. An `Error` in an answer ends the HE call that
-  holds it, so declare an operand that can hold one as `Atom`.
+  holds it, so declare an operand that can hold one as `Atom`. Read the rest of
+  a tuple with `ast:tuple->list`, since it can start with the name of an operation.
   [The immutable multimap](presentation/multimap.metta) retains source order
   and duplicate values for each string key. [The term index](presentation/term_index.metta)
   handles instantiated heads as well. A search branch can share an immutable
   index without communicating writes to another branch.
+* A record that comes from outside can hold a call. HE evaluates arguments, so
+  that call would run and could add equations to the space of the checker. The
+  checkers therefore take a receipt, a formula or a proof unevaluated and refuse
+  one that holds a call (`gslt:given-data`). A map, a listing, a point or a
+  question may be the value of a function, and HE evaluates it before the checker
+  starts. If it comes from outside, ask `gslt:closed-data` first:
+
+      (let $map (parse $text)
+        (if (gslt:closed-data $map)
+            (gslt:check-transform-map $from $to LNil $map $profile)
+            (refused $text)))
+
+  A formula can hold `and`, `or` and `not`, which are operations of HE; ask
+  `modal:closed-formula` about it.
+* HE also applies equations of the program to data of the library when both are
+  in one space, for example when the program defines a function `claim`. Put the
+  library, and the functions that it calls by name, into a file of their own,
+  import that file into a space, `(import! &gslt FILE)`, and ask there:
+  `(metta QUESTION %Undefined% &gslt)`.
 * [Scoped syntax](compilation/syntax.metta) builds trees of tokens and forms.
   Type interpretation consumes the tree directly. [Demand rendering](compilation/render.metta)
   uses the AST library's rule forms, keeping repeated variables shared.

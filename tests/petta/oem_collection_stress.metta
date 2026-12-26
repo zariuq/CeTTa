@@ -1,8 +1,9 @@
 ; Answers the open-equation machine gives across its collections: choice
 ; frames that outlive many collections, cells bound and slots stored after
 ; the activations that own them grew old, backtracking into frames made
-; before a collection, and space effects inside the loop.  The gate runs it
-; with collections forced every few kilobytes and compares with SWI-PeTTa.
+; before a collection, space effects inside the loop, and lists that grow
+; from one collection to the next.  The gate runs it with collections forced
+; every few kilobytes and compares with SWI-PeTTa.
 
 (Evaluation (philosopher Plato))
 (Evaluation (likes-to-wrestle Plato))
@@ -85,3 +86,53 @@
          (Pair $s (length-of $s))))))
 !(trimmed (numbers 300) 4 7)
 !(trimmed (numbers 600) 4 40)
+
+; Lists that grow by one element at a time across collections.  A collection
+; copies such a list with free slots before its first element, and the next
+; element goes into one of them.  Two lists with a common rest, alternatives
+; that put elements before the same list, and elements whose variable is
+; bound later must each keep their own.
+!(bind! &step (new-state 0))
+(= (grow $n $sign $list)
+   (if (< $n 1)
+       $list
+       (let $unused (change-state! &step $n)
+         (grow (- $n 1) $sign (cons-atom (* $sign $n) $list)))))
+(= (sum-of $list $sum)
+   (if (== $list ())
+       $sum
+       (let $first (car-atom $list)
+         (let $rest (cdr-atom $list) (sum-of $rest (+ $sum $first))))))
+(= (grow-both $n $left $right)
+   (if (< $n 1)
+       (Pair (sum-of $left 0) (sum-of $right 0))
+       (let $unused (change-state! &step $n)
+         (grow-both (- $n 1) (cons-atom $n $left) (cons-atom (* 2 $n) $right)))))
+!(let $list (grow 1500 1 ()) (grow-both 1500 $list $list))
+
+; every list grows from the same one, after the work of the others is undone
+!(let $list (grow 1500 1 ())
+   (collapse (let $sign (superpose (1 -1 3)) (sum-of (grow 1500 $sign $list) 0))))
+
+; the first alternative of every step puts an element there and then fails
+(= (grow-or-undo $n $list)
+   (if (< $n 1)
+       (sum-of $list 0)
+       (let $unused (change-state! &step $n)
+         (let $longer (cons-atom (superpose (0 $n)) $list)
+           (if (== (car-atom $longer) 0) (empty) (grow-or-undo (- $n 1) $longer))))))
+!(grow-or-undo 1500 ())
+
+; the variable of each element is bound after the list has been copied
+(= (grow-open $n $list)
+   (if (< $n 1)
+       $list
+       (let $unused (change-state! &step $n)
+         (grow-open (- $n 1) (cons-atom (item $n $value) $list)))))
+(= (fill $list $sum)
+   (if (== $list ())
+       $sum
+       (let (item $n $value) (car-atom $list)
+         (let $value (* 2 $n)
+           (let $rest (cdr-atom $list) (fill $rest (+ $sum $value)))))))
+!(let $list (grow-open 1500 ()) (Pair (fill $list 0) (car-atom $list)))

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Baseline-gated performance-regression ladder for authored Lean and HO Transform.
+"""Baseline-gated performance-regression ladder for computed Lean and HO Transform.
 
 This ladder flags regressions against recorded empirical fits and asserts no
 asymptotic complexity class; a complexity claim requires a formal cost theorem.
 
 Hard gates (fail on regression):
   1. Exact semantic verdict and byte-identical output/proof SHA-256 in the same run.
-  2. No earlier budget/fuel cut rung than recorded in the baseline.
-  3. Deterministic work and call counters within 1.05x baseline on setup (n=0)
+  2. No earlier budget cut rung than recorded in the baseline.
+  3. Work and call measures within 1.05x baseline on setup (n=0)
      and every shared non-cut growth rung (n>0).
   4. Fitted excess-work log-log slope alpha on (work(n) - work(0)) within
      baseline_alpha + 0.25 over shared non-cut n>0 rungs.
+
+For Lean the work measure is a sufficient per-question budget. Bisect
+the range until the endpoints differ by 1% or one unit. Calls count questions. Neither measures CPU instructions.
+For generic Transform tests the program reports work directly.
 
 Advisory telemetry (recorded, warn-only unless --strict-wall):
   - Wall-clock seconds (> 2.0x baseline + 0.25 s).
@@ -25,14 +29,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
-from lean_gslt import quote, require, result
+from lean_test_support import command, prepare, require, result
 
 DEFAULT_BASELINE = Path(__file__).resolve().with_name("perf_ladder_baseline.json")
 
@@ -472,82 +474,64 @@ def fit_log_log_slope(points: list[tuple[float, float]]) -> float | None:
     return round(sxy / sxx, 4)
 
 
-def run_authored_lean(binary: Path, kernel: Path, data: bytes, *,
-                      logic: Path | None = None, policy: str = "open",
-                      fuel: int = 160, work: int = 20_000_000,
-                      output_path: Path | None = None, timeout: float | None = 120.0):
-    defs = f'(fs:read-text {quote(logic)})' if logic else '""'
-    op = "write-derivations" if output_path else "check-authored"
-    dest = f' {quote(output_path)}' if output_path else ""
-    call = (
-        '!(import! &self fs)\n'
-        '!(import! &self lib_lean)\n'
-        f'!(lean:{op} "-" (fs:read-text {quote(kernel)}) {defs} {policy} {fuel} {work}{dest})'
-    )
-    rc, out, err, wall_s, rss_kib = run_measured([binary, "--lang", "petta", "-e", call],
-                                                 input_bytes=data, cwd=ROOT, timeout=timeout)
-    obs = result(rc, out, err)
-    out_sha = sha256_file(output_path) if output_path and output_path.exists() else None
+def quote(path):
+    return json.dumps(str(path), ensure_ascii=False)
+
+
+def run_computed_lean(binary, program, data, *, work, reader="json"):
+    # The prepared program and a new process per input keep the declaration
+    # environment independent. Measure timing at the stated budget only.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "input.ndjson"
+        path.write_bytes(data)
+        args = command(binary, program, path, work, reader)
+        rc, out, err, wall_s, rss_kib = run_measured(args)
+        obs = result(rc, out, err)
+        require(obs.status == "accepted", (obs, path.name))
+        # Never infer a decision from a smaller-budget miss. The upper
+        # endpoint of the interval is always a demonstrated success.
+        low, high = 0, work
+        while high - low > max(1, high // 100):
+            mid = math.isqrt(low * high) if low else math.isqrt(high)
+            if mid <= low:
+                mid = (low + high) // 2
+            trial = subprocess.run(command(binary, program, path, mid, reader),
+                                   cwd=ROOT, capture_output=True)
+            test = result(trial.returncode, trial.stdout, trial.stderr)
+            if test.status == "accepted":
+                require((obs.declarations, obs.axioms, obs.aside) ==
+                        (test.declarations, test.axioms, test.aside), (obs, test))
+                high = mid
+            else:
+                require(test.status == "undecided", test)
+                low = mid
     return {
-        "status": obs.status,
-        "reason": obs.reason,
-        "declarations": obs.declarations,
-        "line": obs.line,
-        "judgments": obs.judgments,
-        "calls": obs.calls,
-        "hits": obs.hits,
-        "work": obs.work,
-        "wall_s": round(wall_s, 4),
-        "rss_kib": rss_kib,
-        **({"output_sha256": out_sha} if out_sha else {}),
+        "status": obs.status, "reason": obs.reason, "declarations": obs.declarations,
+        "line": len(data.splitlines()), "calls": obs.asked, "work": high,
+        "output_sha256": sha256_bytes(out), "wall_s": round(wall_s, 4), "rss_kib": rss_kib,
     }
 
 
-def measure_setup(binary: Path, modules: Path, example: Path, work_dir: Path,
-                  checker: Path | None) -> tuple[dict, Path, Path]:
-    kernel = work_dir / "CheckedCalls.tcalc"
-    logic = work_dir / "LeanLogic.tcalc"
-    driver = work_dir / "prepare.metta"
-    driver.write_text(f'''!(import! &self {quote(ROOT / "lib/lean_gslt.metta")})
-!(case (lean:prepare {quote(modules)})
-    (((LeanPresentations $k $l)
-      (let* (($a (fs:write {quote(kernel)} $k)) ($b (fs:write {quote(logic)} $l)))
-        Prepared))
-     ($err $err)))
-''')
-    rc, out, err, wall_s, rss_kib = run_measured([binary, "--lang", "petta", driver], cwd=ROOT)
-    require(rc == 0 and out.splitlines()[-1:] == [b"Prepared"], (out + err).decode()[-400:])
-    k_sha = sha256_file(kernel)
-    l_sha = sha256_file(logic)
-
-    src = example.read_bytes()
+def measure_setup(binary, example, work_dir, checker):
+    start = time.perf_counter()
+    kernel = prepare(binary, work_dir)
+    elapsed = time.perf_counter() - start
+    data = example.read_bytes()
     if checker:
-        verify_stock_leanchecker(checker, src, "accepted", "setup.013")
-    plain = run_authored_lean(binary, kernel, src, policy="sealed", fuel=160, work=160_000_000)
-    deriv_path = work_dir / "setup_013.derivations.metta"
-    derived = run_authored_lean(binary, kernel, src, logic=logic, policy="sealed",
-                                fuel=160, work=160_000_000, output_path=deriv_path)
-    setup = {
-        "prepare": {
-            "checked_calls_sha256": k_sha,
-            "lean_logic_sha256": l_sha,
-            "wall_s": round(wall_s, 4),
-            "rss_kib": rss_kib,
-        },
-        "empty_history_013_kernel": {
-            "expected_verdict": "accepted",
-            **plain,
-        },
-        "empty_history_013_derived": {
-            "expected_verdict": "accepted",
-            **derived,
-        },
-    }
-    return setup, kernel, logic
+        verify_stock_leanchecker(checker, data, "accepted", example.name)
+    setup = {"prepare": {"program_sha256": sha256_file(kernel),
+                         "reader_sha256": sha256_file(kernel.with_suffix(".reader")),
+                         "wall_s": round(elapsed, 4)}}
+    for reader in ("json", "transform"):
+        run = run_computed_lean(binary, kernel, data, work=160_000_000, reader=reader)
+        setup["empty_history_013_" + reader] = dict(run, expected_verdict="accepted")
+    require(setup["empty_history_013_json"]["output_sha256"] ==
+            setup["empty_history_013_transform"]["output_sha256"], setup)
+    return setup, kernel
 
 
 def measure_lean_family(name: str, gen_fn, sizes: list[int], binary: Path, kernel: Path,
-                        checker: Path | None, *, fuel: int = 160, work_budget: int = 20_000_000,
+                        checker: Path | None, *, work_budget: int = 20_000_000,
                         value_fn=None) -> dict:
     rungs = []
     w0 = None
@@ -557,7 +541,7 @@ def measure_lean_family(name: str, gen_fn, sizes: list[int], binary: Path, kerne
         data = gen_fn(n)
         if checker:
             verify_stock_leanchecker(checker, data, "accepted", f"{name}[{n}]")
-        rec = run_authored_lean(binary, kernel, data, policy="open", fuel=fuel, work=work_budget)
+        rec = run_computed_lean(binary, kernel, data, work=work_budget)
         rec["n"] = n
         rec["expected_verdict"] = "accepted"
         rec["input_sha256"] = sha256_bytes(data)
@@ -576,8 +560,7 @@ def measure_lean_family(name: str, gen_fn, sizes: list[int], binary: Path, kerne
     alpha_work = fit_log_log_slope([(r["n"], r["excess_work"]) for r in non_cut_pos])
     alpha_calls = fit_log_log_slope([(r["n"], r["excess_calls"]) for r in non_cut_pos])
     out = {
-        "kind": "lean_authored",
-        "fuel": fuel,
+        "kind": "lean_question_budget",
         "work_budget": work_budget,
         "cut_rung": cut_rung,
         "alpha_excess_work": alpha_work,
@@ -634,6 +617,9 @@ def measure_b1_tcalc_compile(binary: Path, work_dir: Path, sizes: list[int]) -> 
         require(rc2 == 0, (r_count, err2[-300:]))
         lines = out2.decode().splitlines()
         require(lines and "(successors complete " in lines[-1], (r_count, lines[-3:]))
+        successors = [line for line in lines if line.startswith("(successor ")]
+        require(len(successors) == 1 and '("Step" ("Probe" ("Zero")))' in successors[0],
+                (r_count, successors))
         m = re.search(r"\(work (\d+)\)", lines[-1])
         require(m is not None, lines[-1])
         d_work = int(m.group(1))
@@ -760,22 +746,22 @@ def measure_b2_tcalc_collection_replay(binary: Path, work_dir: Path, sizes: list
 
 
 ARCHIVE_PASSING_ANCHORS = [
-    ("good/tutorial/013_thmProof.ndjson", "accepted", 160, 160_000_000),
-    ("good/tutorial/081_listRecReduction.ndjson", "accepted", 160, 160_000_000),
-    ("good/perf/repeated-subproblem.ndjson", "accepted", 160, 160_000_000),
-    ("good/perf/proj-cheap-struct.ndjson", "accepted", 160, 160_000_000),
+    ("good/tutorial/013_thmProof.ndjson", "accepted", 160_000_000),
+    ("good/tutorial/081_listRecReduction.ndjson", "accepted", 160_000_000),
+    ("good/perf/repeated-subproblem.ndjson", "accepted", 160_000_000),
+    ("good/perf/proj-cheap-struct.ndjson", "accepted", 160_000_000),
 ]
 
 ARCHIVE_HEAVY_ANCHORS = [
-    ("good/tutorial/082_RBTree.id_spec.ndjson", "accepted", 160, 160_000_000),
+    ("good/tutorial/082_RBTree.id_spec.ndjson", "accepted", 160_000_000),
 ]
 
-ARCHIVE_RESOURCE_CUT_ANCHORS = [
-    ("good/perf/discarded-argument.ndjson", "accepted", 160, 20_000_000),
-    ("good/perf/irrelevance-before-evaluation.ndjson", "accepted", 160, 20_000_000),
-    ("good/other/nat-lit-add.ndjson", "accepted", 160, 20_000_000),
-    ("good/perf/proj-lazy-struct.ndjson", "accepted", 160, 20_000_000),
-    ("good/perf/church-numerals.ndjson", "accepted", 160, 20_000_000),
+ARCHIVE_GROWTH_ANCHORS = [
+    ("good/perf/discarded-argument.ndjson", "accepted", 20_000_000),
+    ("good/perf/irrelevance-before-evaluation.ndjson", "accepted", 20_000_000),
+    ("good/other/nat-lit-add.ndjson", "accepted", 20_000_000),
+    ("good/perf/proj-lazy-struct.ndjson", "accepted", 20_000_000),
+    ("good/perf/church-numerals.ndjson", "accepted", 20_000_000),
 ]
 
 
@@ -784,16 +770,15 @@ def measure_archive_anchors(archive: Path, binary: Path, kernel: Path,
     specs = list(ARCHIVE_PASSING_ANCHORS)
     if include_heavy:
         specs.extend(ARCHIVE_HEAVY_ANCHORS)
-    specs.extend(ARCHIVE_RESOURCE_CUT_ANCHORS)
+    specs.extend(ARCHIVE_GROWTH_ANCHORS)
     anchors = {}
     with tarfile.open(archive, "r:*") as tf:
-        for member_name, expected_verdict, fuel, work_budget in specs:
+        for member_name, expected_verdict, work_budget in specs:
             data = tf.extractfile(member_name).read()
             if checker:
                 verify_stock_leanchecker(checker, data, expected_verdict, f"anchor:{member_name}")
-            rec = run_authored_lean(binary, kernel, data, policy="open", fuel=fuel, work=work_budget)
+            rec = run_computed_lean(binary, kernel, data, work=work_budget)
             rec["expected_verdict"] = expected_verdict
-            rec["fuel"] = fuel
             rec["work_budget"] = work_budget
             rec["input_sha256"] = sha256_bytes(data)
             anchors[member_name] = rec
@@ -844,7 +829,7 @@ def compare_against_baseline(current: dict, baseline: dict, *, strict_wall: bool
     cur_setup = current["setup"]
     base_setup = baseline["setup"]
     check_advisory("setup.prepare", cur_setup["prepare"], base_setup["prepare"])
-    for key in ("empty_history_013_kernel", "empty_history_013_derived"):
+    for key in ("empty_history_013_json", "empty_history_013_transform"):
         c, b = cur_setup[key], base_setup[key]
         if not _verdict_ok(c["status"], b["expected_verdict"]):
             failures.append(f"setup.{key}: status {c['status']} ({c['reason']}) != {b['expected_verdict']}")
@@ -976,11 +961,11 @@ def run_self_test():
     base = {
         "setup": {
             "prepare": {"wall_s": 50.0, "rss_kib": 100000},
-            "empty_history_013_kernel": {
+            "empty_history_013_json": {
                 "expected_verdict": "accepted", "status": "accepted", "reason": "complete",
                 "declarations": 2, "line": 26, "work": 100000, "calls": 1000, "wall_s": 0.06, "rss_kib": 30000,
             },
-            "empty_history_013_derived": {
+            "empty_history_013_transform": {
                 "expected_verdict": "accepted", "status": "accepted", "reason": "complete",
                 "declarations": 2, "line": 26, "work": 100000, "calls": 1000, "wall_s": 0.10, "rss_kib": 35000,
                 "output_sha256": "aaa",
@@ -1033,7 +1018,7 @@ def run_self_test():
     require(any("cut moved earlier" in msg for msg in f), f)
     # 4. Output SHA-256 mismatch hard-fails
     cur = copy.deepcopy(base)
-    cur["setup"]["empty_history_013_derived"]["output_sha256"] = "bbb"
+    cur["setup"]["empty_history_013_transform"]["output_sha256"] = "bbb"
     f, _, _ = compare_against_baseline(cur, base)
     require(any("output_sha256 mismatch" in msg for msg in f), f)
     # 5. Cut resolution + flat collapse PASSES and reports improvements
@@ -1062,11 +1047,11 @@ def print_summary(report: dict):
     print(DISCLAIMER, flush=True)
     p = report["setup"]["prepare"]
     print(
-        f"setup.prepare: wall={p['wall_s']:.2f}s rss={p['rss_kib']}KiB "
-        f"kernel={p['checked_calls_sha256'][:12]} logic={p['lean_logic_sha256'][:12]}",
+        f"setup.prepare: wall={p['wall_s']:.2f}s "
+        f"kernel={p['program_sha256'][:12]} reader={p['reader_sha256'][:12]}",
         flush=True,
     )
-    for k in ("empty_history_013_kernel", "empty_history_013_derived"):
+    for k in ("empty_history_013_json", "empty_history_013_transform"):
         r = report["setup"][k]
         print(
             f"setup.{k}: {r['status']} {r['reason']} work={r['work']} calls={r['calls']} "
@@ -1109,9 +1094,11 @@ def main():
     parser.add_argument("--archive", type=Path,
                         help="optional Arena tar archive for Tier-2 pinned anchor checks")
     parser.add_argument("--heavy-anchors", action="store_true",
-                        help="include 082_RBTree.id_spec (~55s) in Tier-2 archive anchors")
+                        help="include 082_RBTree.id_spec in Tier-2 archive anchors")
     parser.add_argument("--leanchecker", type=Path,
                         help="cross-check Lean ladder inputs against stock leanchecker")
+    parser.add_argument("--archive-leanchecker", type=Path,
+                        help="stock checker for the archived release when it differs from the synthetic tests")
     parser.add_argument("--strict-wall", action="store_true",
                         help="promote advisory wall-time warnings to hard failures")
     parser.add_argument("--self-test", action="store_true",
@@ -1130,8 +1117,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="perf-ladder-") as td:
         work_dir = Path(td)
-        setup, kernel, _logic = measure_setup(
-            binary, metta / "gslt/module", metta / "mm0/lean/arena/013_thmProof.ndjson", work_dir, checker
+        setup, kernel = measure_setup(
+            binary, metta / "mm0/lean/arena/013_thmProof.ndjson", work_dir, checker
         )
         families = {
             "A1_irrel": measure_lean_family(
@@ -1153,7 +1140,7 @@ def main():
             ),
         }
         report = {
-            "schema_version": 1,
+            "schema_version": 2,
             "note": DISCLAIMER,
             "binary_sha256": sha256_file(binary),
             "thresholds": {
@@ -1168,7 +1155,9 @@ def main():
         }
         if args.archive:
             report["archive_anchors"] = measure_archive_anchors(
-                args.archive.resolve(strict=True), binary, kernel, checker, args.heavy_anchors
+                args.archive.resolve(strict=True), binary, kernel,
+                args.archive_leanchecker.resolve(strict=True) if args.archive_leanchecker else checker,
+                args.heavy_anchors
             )
 
     print_summary(report)
@@ -1180,6 +1169,7 @@ def main():
 
     require(args.baseline.is_file(), f"baseline not found: {args.baseline} (run with --record first)")
     baseline = json.loads(args.baseline.read_text())
+    require(baseline["schema_version"] == report["schema_version"], "incompatible measurement schema")
     failures, warnings, improvements = compare_against_baseline(
         report, baseline, strict_wall=args.strict_wall
     )

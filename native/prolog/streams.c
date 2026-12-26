@@ -1,5 +1,6 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "streams.h"
+#include "../open_memstream_v1.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -1527,7 +1528,7 @@ bool pl_begin_output(Pl *p, Atom *dest, Goal *marker, struct PlOutput **slot) {
         return false;
     pl_choice(p, marker);
     struct PlOutput *capture = calloc(1, sizeof(*capture));
-    FILE *file = capture && collects ? open_memstream(&capture->data, &capture->size) : NULL;
+    FILE *file = capture && collects ? cetta_open_memstream_v1(&capture->data, &capture->size, NULL) : NULL;
     if (!capture || (collects && !file)) {
         free(capture);
         --p->run.depth;

@@ -172,7 +172,7 @@ def ambient(run):
     ):
         # An unknown body uses fallback sorts. It must not change the
         # context of a candidate or capture b in the result.
-        guesses = f'(collapse (gslt:abstraction-sort {lang} LNil {bound} {mode} (fvar "missing")))'
+        guesses = f'(collapse (gslt:abstraction-sort {lang} LNil {bound} {mode} (fvar "missing") LNil))'
         correct = f'(tarrow {domain} {indexed(2)})'
         wrong = f'(tarrow {domain} {indexed(0)})'
         commands.append(f'!(let $g (gslt:tuple-list {guesses}) (choices (gslt:member {correct} $g) (gslt:member {wrong} $g)))')

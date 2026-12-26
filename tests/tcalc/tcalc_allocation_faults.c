@@ -250,9 +250,19 @@ static const char *line_after(const char *line) {
     return line + (*line == '\n');
 }
 
+/* A verdict on a proof says how much work it took, and that is more where a table that saves work had no room. */
+static char *without_work(char *text) {
+    for (char *line = text; *line; line = (char *)line_after(line)) {
+        char *work = strncmp(line, "(proof ", 7) ? NULL : strstr(line, " (work ");
+        if (work && work < line_after(line)) memmove(work, strchr(work, ')') + 1, strlen(strchr(work, ')')));
+    }
+    return text;
+}
+
 /* The line that ends the first question in the text, or the end of the text. */
 static const char *verdict_line(const char *text) {
-    while (*text && strncmp(text, "(queried ", 9) && strncmp(text, "(fired ", 7) && strncmp(text, "(judgment-proof ", 16))
+    while (*text && strncmp(text, "(queried ", 9) && strncmp(text, "(fired ", 7) && strncmp(text, "(judgment-proof ", 16) &&
+           strncmp(text, "(proof ", 7))
         text = line_after(text);
     return text;
 }
@@ -265,7 +275,8 @@ static const char *behind_verdict(const char *verdict) {
 
 /* Whether a question that has ended early says so, or has an answer and lists only some of the others. */
 static bool ended_early(const char *text, const char *verdict, const char *expected, const char *undisturbed) {
-    const char *unknown = " incomplete)\n", *answered = " answered)\n";
+    const char *unknown = " incomplete)\n", *answered = " answered)\n", *cut = "(proof unfinished)\n";
+    if (!strncmp(verdict, cut, strlen(cut))) return text == verdict && !strncmp(undisturbed, cut, strlen("(proof "));
     const char *end = line_after(verdict), *other_end = line_after(undisturbed);
     size_t length = (size_t)(end - verdict);
     if (length < strlen(unknown)) return false;
@@ -322,6 +333,7 @@ static size_t check_answers(const char *title, const char *page, size_t most, si
     assert(out);
     int status = answer(page, SIZE_MAX, out, out);
     fclose(out);
+    without_work(expected);
     size_t requests = status || !length ? 0 : allocation_calls, tried = 0;
     size_t before = most < requests ? requests - most : 0, apart = 1 + (requests - before) / REQUESTS_OF_A_PAGE;
     for (size_t at = 2 * before; at < 2 * requests; at += apart) {
@@ -329,7 +341,7 @@ static size_t check_answers(const char *title, const char *page, size_t most, si
         fails_from_then_on = at / apart % 2;
         ++tried;
         int ended;
-        char *text = answer_apart(page, failure, &ended);
+        char *text = without_work(answer_apart(page, failure, &ended));
         char *report = strstr(text, "out of memory\n");
         bool told = report && !report[strlen("out of memory\n")];
         if (told) {

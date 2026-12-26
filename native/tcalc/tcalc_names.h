@@ -13,8 +13,8 @@
  *
  * The set of the names of a term is found once for each term, and a term under
  * a renaming once for each set. Both are facts about terms that never change.
- * They are kept by the numbers of the terms, so the table of terms must not
- * drop a term as long as they are in use. */
+ * They are kept by the numbers of the terms. When the table of terms drops
+ * some it says so, and what was known of these is forgotten. */
 typedef struct TcNames TcNames;
 
 TcNames *tc_names_new(TcTerms *terms, TcNumbers *numbers);

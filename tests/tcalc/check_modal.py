@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 
-from check_contextual_gslt import run
+from check_contextual_gslt import refuses_calls, run
 from guest_derivations import compile_source, display, execute, forms
 
 
@@ -105,7 +105,7 @@ def generated_successors(work, batch):
         assert batch(f"words-replay-{mode}", claims) == [("modal-checked", "yes"), ("modal-checked", "no")]
 
 
-def weighted(batch, partial):
+def weighted(batch, partial, submit):
     answer = '(is (point "Goal" ("Answer")))'
     costs = '(weights ("AnswerOnce" 2) ("AnswerAgain" 3))'
     queries = {
@@ -129,6 +129,7 @@ def weighted(batch, partial):
     answers = dict(zip(queries, batch("weighted", [observe(q) for q in queries]), strict=True))
     for q, (_, sign) in queries.items():
         assert answers[q][:2] == ("modal", sign), (q, answers[q])
+    submit("weighted-call", replay("enough", "$record"), display(answers["enough"]), '("Start")')
     checked = batch("weighted-replay", [replay(q, a) for q, a in answers.items()])
     assert checked == [("modal-checked", sign) for _, sign in queries.values()], checked
 
@@ -201,7 +202,10 @@ def main():
             answers.append(answer)
         return answers
 
-    weighted(batch, one_proof)
+    def submit(name, request, record, part):
+        refuses_calls(binary, work / (name + ".metta"), setup, request[1:], record, part)
+
+    weighted(batch, one_proof, submit)
     stuck_states(work, batch)
     generated_successors(work, batch)
     tail = '(dia (is (point "Side" ("T"))))'
@@ -252,6 +256,12 @@ def main():
     assert answers["different"][3] == "different-sort"
     assert "(at 0 0 0)" in display(answers["compatible"])
     assert answers["rescue"][3][0] == "from-right"
+
+    coin = cases["coin"][0]
+    submit("formula-call", replace(coin, formula="$record").ask(), tail, '("T")')
+    [point] = batch("coin-point", ["!" + coin.point])
+    submit("point-call", replace(coin, point="(parse $record)").replay(answers["coin"]), display(point), '("Toss")')
+    submit("receipt-call", coin.replay("$record"), display(answers["coin"]), '("Toss")')
 
     # Replay every decisive answer in a fresh process, with a different allowance.
     settled = [k for k, (_, sign) in cases.items() if sign in ("yes", "no")]

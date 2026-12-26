@@ -1,0 +1,53 @@
+-- The answer of a step on every member of a collection. A name that stands
+-- only in the test has one value for each member, any other name has one
+-- value for all.
+Module MemberResults {
+  Theory Words() {
+    Types { Coin; Side; Request; }
+    Terms {
+      "Toss" . |- "toss" : Coin;
+      "Spare" . |- "spare" : Coin;
+      "Heads" . |- "heads" : Side;
+      "Tails" . |- "tails" : Side;
+      "Ask" . c:Coin |- "ask" c : Request;
+      "Keep" . s:Side |- "keep" s : Request;
+      "Yes" . |- "yes" : Request;
+      "Box" . xs:HashBag(Coin) |- "box" "{" xs sep("|") "}" : Request;
+    }
+  }
+  Theory Shared() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); "SpareT" . |- "Spare"() ~> "Tails"(); }
+    Rewrites { "Go" . cs:HashBag(Coin), s:Side | forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Keep"(s); }
+  }
+  Theory SharedOnly() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); "SpareT" . |- "Spare"() ~> "Tails"(); }
+    Rewrites { "Go" . cs:HashBag(Coin), s:Side | forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Yes"(); }
+  }
+  Theory OwnOnly() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); "SpareT" . |- "Spare"() ~> "Tails"(); }
+    Rewrites { "Go" . cs:HashBag(Coin) | forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Yes"(); }
+  }
+  Theory Own() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); "SpareT" . |- "Spare"() ~> "Tails"(); }
+    Rewrites { "Go" . cs:HashBag(Coin) | forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Keep"(s); }
+  }
+  Theory Given() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); "SpareT" . |- "Spare"() ~> "Tails"(); }
+    Rewrites {
+      "Go" . cs:HashBag(Coin), s:Side | "Toss"() ~> s, forAll(cs, c, c ~> s) |- "Box"({...cs}) ~> "Keep"(s);
+    }
+  }
+  Theory GivenLater() {
+    Words()
+    Rewrites { "TossH" . |- "Toss"() ~> "Heads"(); "SpareT" . |- "Spare"() ~> "Tails"(); }
+    Rewrites {
+      "Go" . cs:HashBag(Coin), s:Side | forAll(cs, c, c ~> s), "Toss"() ~> s |- "Box"({...cs}) ~> "Keep"(s);
+    }
+  }
+  theory Words()
+}

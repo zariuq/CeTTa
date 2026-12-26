@@ -1,0 +1,17 @@
+(no-error ((rho:val 3)))
+(caught-in-the-payload ((rho:val (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))))
+(caught-around-the-run (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught-around-one-sequence (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught-around-a-step (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(outside-a-payload (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(after-an-answer (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(beside-another-payload (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+true
+true
+true
+true
+true
+true
+true
+true
+true

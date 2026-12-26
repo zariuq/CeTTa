@@ -15,7 +15,10 @@ linear, where a pass over the space per lookup grows 64 times:
     removed one by one through a function, as the scan does (they are
     removed by mark, so later lookups meet removed atoms), then per task a
     ground lookup of the removed seen record, a lookup of the pending
-    record and its removal.
+    record and its removal;
+  - a rho payload per task that adds a record of its own, looks both up, the
+    task's and the new one, and removes the task's: the payload reads the
+    space through a layer above it, which must cost no pass over the space.
 
 N is 500: a head with 4096 facts or more has its facts kept in a relation,
 which lookups of another head pass over at once, so the costs measured here
@@ -44,12 +47,20 @@ PRELUDE = """!(import! &self (library str))
 (= (step absent $p $i) (collapse (match $p (F $x) $x)))
 (= (step rare $p $i) (collapse (match $p (Q $x) $x)))
 (= (step bare $p $i) (collapse (match $p (Q) here)))
+(= (step payload $p $i)
+   (let $t (name $i)
+     (rhometta:run (rho:par
+       (rho:send (rho:quote rho:nil)
+         (rhometta:eval (let* (($_1 (add-atom $p (S $i))) ($seen ((seen? $p $t) (seen? $p $i))) ($_2 (unsee $p $t)))
+                          ($seen (seen? $p $t)))))
+       (rho:recv (rho:quote rho:nil) $y (rho:drop $y))))))
 (= (step control $p $i) (collapse (match $p ($h $x $x $a $b) $h)))
 (= (loop $look $p $i $n) (if (>= $i $n) () (let $_ (step $look $p $i) (loop $look $p (+ $i 1) $n))))
 (= (prepare absent $p $n) ())
 (= (prepare rare $p $n) (add-atom $p (Q 7)))
 (= (prepare bare $p $n) (add-atom $p (Q)))
 (= (prepare forget $p $n) (unsee-all $p 0 $n))
+(= (prepare payload $p $n) (import! &self rhometta))
 (= (prepare control $p $n) ())
 (= (run $look $n $lookups)
    (let* (($p (new-space)) ($_1 (fill $p $p 0 $n)) ($_2 (prepare $look $p $n))
@@ -60,7 +71,8 @@ PRELUDE = """!(import! &self (library str))
 WORKLOADS = [("absent", "a head the space does not hold", 8),
              ("rare", "a head one atom holds", 8),
              ("bare", "a head without arguments", 8),
-             ("forget", "a notice scan forgetting its tasks", 1)]
+             ("forget", "a notice scan forgetting its tasks", 1),
+             ("payload", "a rho payload for each task", 1)]
 CONTROL = ("control", "a lookup with no atom (control)", 1)
 
 

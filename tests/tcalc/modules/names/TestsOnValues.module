@@ -1,0 +1,87 @@
+-- (subst ^x.p a) is p with a for the binder x. A freshness test can take
+-- another binder away from p, but not the one that gets the value.
+Module TestsOnValues {
+  Theory Words() {
+    Types { Name; Term; }
+    Terms {
+      "A" . |- "a" : Term;
+      "Ok" . |- "ok" : Term;
+      "Var" . n:Name |- "var" n : Term;
+      "Pair" . u:Term, v:Term |- "pair" u v : Term;
+      "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;
+      "Two" . ^[x,y].p:[Name -> Name -> Term] |- "two" p : Term;
+      "Bag" . xs:HashBag(Term) |- "bag" "{" xs sep("|") "}" : Term;
+    }
+  }
+  Theory Taken() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | x # p |- "Lam"(^x.q) ~> "Lam"(^a.(subst ^x.p a)); }
+  }
+  Theory TakenBeside() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | x # "Pair"(p, q) |- "Lam"(^x.q) ~> "Lam"(^a.(subst ^x.p a)); }
+  }
+  Theory TakenKnown() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | x # "Pair"(p, q) |- "Two"(^x.^y."Pair"(p, q)) ~> "Lam"(^a.(subst ^y.p a)); }
+  }
+  Theory Other() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term | y # "Pair"(p, q)
+        |- "Pair"("Two"(^x.^y.p), "Lam"(^y.q)) ~> "Pair"("Lam"(^a.(subst ^x.p a)), q);
+    }
+  }
+  Theory Beside() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | x # q |- "Pair"("Lam"(^x.p), "Lam"(^x.q)) ~> "Lam"(^a."Pair"((subst ^x.p a), q)); }
+  }
+  Theory BelowBinder() {
+    Words()
+    Rewrites { "Go" . p:Term, q:Term | x # "Lam"(^y."Pair"(p, q)) |- "Two"(^x.^y."Pair"(p, q)) ~> "Lam"(^a.(subst ^y.p a)); }
+  }
+  Theory ValueInTest() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name | x # (subst ^y.p n) |- "Pair"("Two"(^x.^y.p), "Var"(n)) ~> "Ok"(); }
+  }
+  Theory ValueInTestOnly() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name | k # (subst ^y.p n) |- "Pair"("Lam"(^y.p), "Var"(n)) ~> "Ok"(); }
+  }
+  Theory ValueInTestOuter() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name | k # (subst ^x.p n) |- "Pair"("Two"(^x.^y.p), "Var"(n)) ~> "Ok"(); }
+  }
+  Theory ValueInTestOther() {
+    Words()
+    Rewrites { "Go" . p:Term, n:Name | k # (subst ^y.p n) |- "Pair"("Lam"(^x.p), "Var"(n)) ~> "Ok"(); }
+  }
+  Theory ValueInTestBeside() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, q:Term, n:Name | k # "Pair"((subst ^y.p n), q)
+        |- "Pair"("Two"(^x.^y.p), "Pair"("Lam"(^x.q), "Var"(n))) ~> "Ok"();
+    }
+  }
+  Theory ValueInTestBoth() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, m:Name, n:Name | k # (subst (subst ^x.^y.p n) m)
+        |- "Pair"("Two"(^x.^y.p), "Pair"("Var"(m), "Var"(n))) ~> "Ok"();
+    }
+  }
+  Theory ValueInTestEach() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name | forAll(xs, c, k # "Pair"(c, (subst ^y.p n)))
+        |- "Pair"("Two"(^x.^y.p), "Pair"("Bag"({...xs}), "Var"(n))) ~> "Ok"();
+    }
+  }
+  Theory ValueInTestOwn() {
+    Words()
+    Rewrites {
+      "Go" . p:Term, n:Name, q:Term | k # (subst ^y."Pair"(p, q) n) |- "Pair"("Two"(^x.^y.p), "Var"(n)) ~> "Ok"();
+    }
+  }
+  theory Words()
+}

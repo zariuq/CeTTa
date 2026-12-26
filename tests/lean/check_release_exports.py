@@ -8,13 +8,11 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-import sys
 
 import conversion_paths
+from lean_test_support import Reader
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / 'tools'))
-from lean_gslt import Reader
 SOURCE = HERE / 'ReleaseFamilies.lean'
 DATA = """import ReleaseFamilies
 namespace Edition
@@ -147,20 +145,21 @@ def transport(tool, args, release, revision, work):
         if args.petta:
             result = conversion_paths.authored(args.petta.resolve(), path, args.timeout,
                                                args.root.resolve(), args.work)
-            require(result == ('verified' if accept else 'unproved'), kind, result)
+            require(result == ('verified' if accept else 'refused'), kind, result)
         observations[kind] = dict(sha256=hashlib.sha256(raw).hexdigest(),
                                   stock_accepted=stock, derivable=accept)
+        if args.petta:
+            observations[kind]['petta'] = result
         if args.native:
             observations[kind]['native'] = sealed(args, path, raw, accept, len(lines))
         if args.gslt:
             try:
-                reply = args.reader.check_file(path, timeout=args.timeout, policy='sealed',
-                                               work=args.gslt_work)
+                reply = args.reader.check_file(path, timeout=args.timeout, work=args.gslt_work)
                 ok = (reply.status == ('accepted' if accept else 'refused') and
-                      reply.line == len(lines) and not reply.assumptions and
-                      (accept or reply.reason == 'value-check'))
+                      not reply.axioms and not reply.aside and
+                      (accept or (reply.line == len(lines) and reply.reason in ('NotAdmitted', 'Disproved'))))
                 observations[kind]['gslt'] = dict(status=reply.status, reason=reply.reason,
-                                                  line=reply.line, work=reply.work, passed=ok)
+                                                  line=reply.line, asked=reply.asked, passed=ok)
             except subprocess.TimeoutExpired:
                 observations[kind]['gslt'] = dict(status='timeout', passed=False)
             print(release, kind, observations[kind]['gslt'], flush=True)
@@ -199,13 +198,16 @@ def check_pair(tool, args, source, data, bad, line, *, final, count, changed, po
                 and changed_proof['checked'] == position, good, changed_proof)
         result['native'] = dict(original=good, altered=changed_proof)
     if args.gslt:
-        initial = args.reader.check_file(source, timeout=args.timeout, policy='sealed', work=args.gslt_work)
-        require(initial.status == 'accepted' and initial.declarations == count and
-                initial.line == result['records'] and not initial.assumptions, final, initial)
-        altered = args.reader.check_file(bad, timeout=args.timeout, policy='sealed', work=args.gslt_work)
-        require(altered.status == 'refused' and altered.reason == 'value-check' and
-                altered.line == line and altered.declarations == position, changed, altered)
-        result['gslt'] = dict(work=initial.work, altered_line=altered.line)
+        initial = args.reader.check_file(source, timeout=args.timeout, work=args.gslt_work)
+        # One quotient package contributes four statements in the computed logic.
+        extra = 3 * sum('quot' in r and r['quot']['kind'] == 'type'
+                        for r in map(json.loads, data.splitlines()))
+        require(initial.status == 'accepted' and initial.declarations == count + extra
+                and not initial.axioms and not initial.aside, final, initial)
+        altered = args.reader.check_file(bad, timeout=args.timeout, work=args.gslt_work)
+        require(altered.status == 'refused' and altered.reason == 'NotAdmitted' and
+                altered.line == line and altered.declarations == position + extra, changed, altered)
+        result['gslt'] = dict(asked=initial.asked, statements=initial.declarations, altered_line=altered.line)
     if args.petta:
         binary, root = args.petta.resolve(), args.root.resolve()
         answer = conversion_paths.authored(binary, source, args.timeout, root, args.work)
@@ -220,8 +222,13 @@ def check_pair(tool, args, source, data, bad, line, *, final, count, changed, po
                                        bad, args.timeout, cwd=root)
         ns, name = changed.split('.')
         expected = f'(Unproved {position} "thm" ("{ns}" "{name}"))'.encode()
-        require(stale.returncode == 2 and stale.stdout.splitlines() == [expected],
-                'unexpected stale replay', stale.returncode, stale.stdout[-300:])
+        # A structural contradiction can now be found before reading a
+        # witness. Only a refusal of this exact altered record qualifies.
+        refused = conversion_paths.refusal_line(bad, line, position)
+        result['stale_witness'] = 'refused' if stale.returncode == 1 else 'unproved'
+        require((stale.returncode == 2 and stale.stdout.splitlines() == [expected]) or
+                (stale.returncode == 1 and stale.stdout.splitlines() == [refused]),
+                'unexpected stale replay', stale.returncode, stale.stdout[-300:], stale.stderr[-300:])
     require(source.read_bytes() == data, 'modified input')
     return result
 
@@ -291,8 +298,7 @@ def main():
     parser.add_argument('--native', type=Path,
                         help='executable for native verification, under the open and the sealed policy')
     parser.add_argument('--gslt', type=Path, help='CeTTa executable for the Transform checker')
-    parser.add_argument('--gslt-work', type=int, default=160000000, help='Transform work per declaration')
-    parser.add_argument('--mettapedia', type=Path, help='checkout providing the GSLT sources')
+    parser.add_argument('--gslt-work', type=int, default=10**12, help='Transform work per question')
     parser.add_argument('--petta', type=Path, help='executable for authored verification')
     parser.add_argument('--root', type=Path, default=HERE.parents[1],
                         help='checkout with PeTTa sources')
@@ -302,13 +308,9 @@ def main():
     args = parser.parse_args()
     if not 0 < args.timeout < float('inf') or min(args.work, args.gslt_work) <= 0:
         parser.error('limits must be positive and finite')
-    if args.gslt and not args.mettapedia:
-        parser.error('--gslt requires --mettapedia')
     with tempfile.TemporaryDirectory(prefix='lean-presentations-') as tmp:
         if args.gslt:
-            args.reader = Reader(args.gslt.resolve(strict=True),
-                                 args.mettapedia.resolve(strict=True) / 'metta/gslt/module',
-                                 Path(tmp), cache=HERE.parents[1] / 'runtime/lean/gslt-cache')
+            args.reader = Reader(args.gslt.resolve(strict=True), Path(tmp))
         qualify(args)
 
 

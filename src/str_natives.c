@@ -1178,6 +1178,56 @@ static Atom *str_rfind_index(Arena *a, Atom *const *args, CettaStrRefusal *r) {
     return str_find_index_by(a, args, r, true);
 }
 
+/* The width of the character at text[i]: a well-formed UTF-8 sequence, or one
+ * byte for a byte that does not begin one.  Unlike the codepoint operations,
+ * the char operations take any bytes, so a cut never fails on stray input. */
+static size_t str_char_width(const char *text, size_t len, size_t i) {
+    unsigned char c = (unsigned char)text[i];
+    size_t width = c < 0x80u ? 1u : (c >> 5) == 6u ? 2u
+        : (c >> 4) == 14u ? 3u : (c >> 3) == 30u ? 4u : 1u;
+    for (size_t k = 1u; k < width; k++)
+        if (i + k >= len || (((unsigned char)text[i + k]) & 0xc0u) != 0x80u)
+            return 1u;
+    return width;
+}
+
+static Atom *str_char_length(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len, count = 0u;
+    if (!str_text(args[0], &text, &len))
+        return str_expects(r, "expected text argument");
+    for (size_t i = 0u; i < len; i += str_char_width(text, len, i))
+        count++;
+    return atom_int(a, (int64_t)count);
+}
+
+/* Characters start up to end; offsets past the text are clamped to it. */
+static Atom *str_char_slice(Arena *a, Atom *const *args, CettaStrRefusal *r) {
+    const char *text;
+    size_t len, start, stop, count = 0u, from = 0u, to = 0u, i = 0u;
+    if (!str_text(args[0], &text, &len) || !str_offset(args[1], &start) ||
+        !str_offset(args[2], &stop))
+        return str_expects(r, "expected text, non-negative start, non-negative end");
+    if (stop < start)
+        stop = start;
+    from = to = len;
+    for (;;) {
+        if (count == start && from == len)
+            from = i;
+        if (count == stop) {
+            to = i;
+            break;
+        }
+        if (i >= len)
+            break;
+        i += str_char_width(text, len, i);
+        count++;
+    }
+    if (from > to)
+        from = to;
+    return atom_string_n(a, text + from, to - from);
+}
+
 static const CettaStrNative str_natives[] = {
     {"utf8-new", 1u, 0u, cetta_str_utf8_new, CETTA_STR_RESULT_STRUCTURE},
     {"utf8-feed", 3u, 1u << 0, cetta_str_utf8_feed, CETTA_STR_RESULT_STRUCTURE},
@@ -1223,6 +1273,8 @@ static const CettaStrNative str_natives[] = {
     {"escape", 2u, 0u, str_escape, CETTA_STR_RESULT_ATOM},
     {"unescape", 2u, 0u, str_unescape, CETTA_STR_RESULT_ATOM},
     {"sha256", 1u, 0u, str_sha256, CETTA_STR_RESULT_ATOM},
+    {"char-length", 1u, 0u, str_char_length, CETTA_STR_RESULT_ATOM},
+    {"char-slice", 3u, 0u, str_char_slice, CETTA_STR_RESULT_ATOM},
     {"case-map", 2u, 0u, str_case_map, CETTA_STR_RESULT_ATOM},
     {"props-all", 2u, 0u, str_props_all, CETTA_STR_RESULT_ATOM},
     {"props-any", 2u, 0u, str_props_any, CETTA_STR_RESULT_ATOM},

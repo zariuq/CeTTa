@@ -13,3 +13,18 @@
 !(add-atom &s (r c))
 !(add-atom &s (q c))
 !(collapse (match &s (, (p c) (, (r c) (q c))) found))
+; A nested match is a query of its own. A comma that the outer match finds for
+; the head of its pattern, or for the whole of it, joins patterns there.
+!(bind! &t (new-space))
+!(add-atom &t (operator ,))
+!(add-atom &t (p a))
+!(add-atom &t (q b))
+!(add-atom &t (q c))
+!(add-atom &t (, (p stored) (q stored)))
+!(add-atom &t (asked (, (p $i) (q $j))))
+!(collapse (match &t (operator $op) (match &t ($op (p $i) (q $j)) (hit $i $j))))
+!(size-atom (collapse (match &t (operator $op) (match &t ($op (p $i) (q $j)) (hit $i $j)))))
+!(collapse (match &t (operator $op) (match &t (p $k) (match &t ($op (p $i) (q $j)) (hit $k $i $j)))))
+!(collapse (match &t (asked $q) (match &t $q seen)))
+; Within one conjunction the comma that a pattern finds is a datum.
+!(collapse (match &t (, (operator $op) ($op (p $i) (q $j))) (hit $i $j)))

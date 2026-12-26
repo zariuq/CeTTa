@@ -239,6 +239,7 @@ static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
     X(runtime_stats_bang, "runtime-stats!") \
     X(with_space_snapshot, "with-space-snapshot") \
     X(match_at_point, "__match-at-point") \
+    X(match_datum_at_point, "__match-datum-at-point") \
     X(space_set_backend_bang, "space-set-backend!") \
     X(space_set_match_backend_bang, "space-set-match-backend!") \
     X(space_len, "space-len") \
@@ -521,6 +522,7 @@ static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
     X(lib_fs_try_canonical_from_file, "__cetta_lib_fs_try_canonical_from_file") \
     X(lib_fs_try_canonical_under, "__cetta_lib_fs_try_canonical_under") \
     X(lib_fs_read_text, "__cetta_lib_fs_read_text") \
+    X(lib_fs_read_text_result, "__cetta_lib_fs_read_text_result") \
     X(lib_fs_write, "__cetta_lib_fs_write") \
     X(lib_fs_rename, "__cetta_lib_fs_rename") \
     X(lib_fs_append_text, "__cetta_lib_fs_append_text") \
@@ -787,7 +789,11 @@ static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
     X(eq_same, "eq:same") \
     X(eq_class, "eq:class") \
     X(eq_match, "eq:match") \
-    X(prime_structural_eq, "prime-structural-eq")
+    X(prime_structural_eq, "prime-structural-eq") \
+    X(syntax_inert, "syntax:inert?") \
+    X(lang_hole_v1, "LangHoleV1") \
+    X(lang_term_v1, "LangTermV1") \
+    X(lang_text_refused_v1, "LangTextRefusedV1")
 
 /* Libraries may publish native primitives under their public names. The
  * shared registry supplies dispatch and operand-observation capability;
@@ -805,7 +811,7 @@ static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
     X(work_source_after_commit) X(work_committed_epoch) \
     X(dag_from_forest) X(dag_from_records) X(dag_export) X(dag_roots) \
     X(dag_node) X(dag_unfold) X(dag_stats) X(dag_close) \
-    X(syntax_read) X(syntax_read_in) X(syntax_restore) X(syntax_freeze) X(syntax_write) X(syntax_intrinsic_head) \
+    X(syntax_read) X(syntax_read_in) X(syntax_restore) X(syntax_freeze) X(syntax_write) X(syntax_intrinsic_head) X(syntax_inert) \
     X(tensor_from_values) X(tensor_from_json) X(tensor_from_coo) X(tensor_from_coordinates) X(tensor_inspect) \
     X(tensor_shape) X(tensor_dtype) X(tensor_layout) X(tensor_at) X(tensor_is_tensor) \
     X(tensor_entries) X(tensor_gather) X(tensor_gather_rows) X(tensor_where) X(tensor_merge) \

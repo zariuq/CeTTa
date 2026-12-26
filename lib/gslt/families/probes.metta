@@ -113,7 +113,7 @@
 (: gslt:check-transform-diagram
    (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-diagram $arrows $left $right $receipt $library $work)
-   (case $receipt
+   (case (gslt:given-data $receipt)
      (((separation $p $q)
        (gslt:check-transform-diagram-separation $arrows $left $right $receipt $library $work))
       ($other (gslt:check-transform-stages (gslt:diagram-probes $arrows $left $right $library)

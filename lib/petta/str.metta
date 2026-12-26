@@ -52,6 +52,8 @@
 (= (str:props-all $mask $text) (__cetta_lib_str props-all $mask $text))
 (= (str:props-any $mask $text) (__cetta_lib_str props-any $mask $text))
 (= (str:code-props $cp) (__cetta_lib_str code-props $cp))
+(= (str:char-length $text) (__cetta_lib_str char-length $text))
+(= (str:char-slice $text $start $end) (__cetta_lib_str char-slice $text $start $end))
 (= (str:codepoint-slice $text $start $stop) (__cetta_lib_str codepoint-slice $text $start $stop))
 (= (str:props-ranges $mask) (__cetta_lib_str props-ranges $mask))
 (= (str:case-firsts $kind) (__cetta_lib_str case-firsts $kind))

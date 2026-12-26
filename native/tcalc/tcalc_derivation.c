@@ -36,7 +36,7 @@ struct TcPremiseTable {
     size_t count, capacity, next, boundary;
     uint64_t answer_revision;
     bool with_premises[TC_EDGE_RELATIONS];
-    bool unresolved, has_paths;
+    bool unresolved, has_paths, paired_equations;
     TcTermSupply *supply;
     size_t current;  /* requests can reallocate the demand array */
     bool *incoming; /* permitted orientations for this one equation request */
@@ -713,11 +713,37 @@ static bool remember(TcTerms *terms, const ProgramView *program, Demand *demand,
     return true;
 }
 
+static bool opposite_equation(const ProgramView *program, TcStoredRule first, TcStoredRule second) {
+    if (!second.contextual || second.direction == TC_REWRITE || second.direction == first.direction ||
+        second.takes != 1 || second.makes != 1 || second.tells || second.check_count ||
+        second.reads != first.reads || second.sort != first.sort ||
+        second.target_sort != first.target_sort || second.locals != first.locals) return false;
+    const TcTerm *a = program->term + first.terms, *b = program->term + second.terms;
+    return a[0] == b[1 + second.reads] && b[0] == a[1 + second.reads] &&
+        !memcmp(a + 1, b + 1, second.reads * sizeof(*a)) &&
+        !strcmp(program->name + first.name, program->name + second.name);
+}
+
+/* The syntax reader installs adjacent orientations. Programmatic
+ * declarations may supply just one direction. For them, keep searching
+ * both frontiers until the whole table settles. */
+static bool paired_equation(const ProgramView *program, size_t i) {
+    TcStoredRule rule = program->rule[i];
+    if (!rule.contextual || rule.reads || rule.takes != 1 || rule.makes != 1 ||
+        rule.tells || rule.check_count || rule.sort != rule.target_sort) return false;
+    if (rule.direction == TC_FORWARD)
+        return i + 1 < program->rules && opposite_equation(program, rule, program->rule[i + 1]);
+    return i > 0 && opposite_equation(program, rule, program->rule[i - 1]);
+}
+
 TcPremiseTable *tc_premise_table_new(const ProgramView *program) {
     TcPremiseTable *table = calloc(1, sizeof(*table));
     if (!table) return NULL;
+    table->paired_equations = program->equations;
     for (size_t i = 0; i < program->rules; ++i) {
         TcStoredRule rule = program->rule[i];
+        if (table->paired_equations && rule.direction != TC_REWRITE && !paired_equation(program, i))
+            table->paired_equations = false;
         if (rule.contextual && rule.reads)
             table->with_premises[rule.direction == TC_REWRITE ? TC_STEP_EDGE : TC_EQUATION_EDGE] = true;
     }
@@ -746,6 +772,15 @@ void tc_premise_table_free(TcPremiseTable *table) {
 
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request) {
     return table->demand[request].answers;
+}
+
+/* A stopped request may still be incomplete, for instance after a
+ * rank cut or a suspended check of a dependent argument. */
+bool tc_equation_exhausted(const TcPremiseTable *table, size_t request, size_t consumed) {
+    if (!table->paired_equations || request >= table->count) return false;
+    const Demand *d = &table->demand[request];
+    return d->relation == TC_EQUATION_EDGE && d->visited && d->settled &&
+        !d->pending && !d->generating && d->answers == consumed;
 }
 
 /* Revisit a request after growth of a relevant proof frontier. */
@@ -797,15 +832,7 @@ TcDecision tc_premise_inverse(TcPremiseTable *table, const ProgramView *program,
         blocked.tells || blocked.check_count) return TC_DECIDED_DECLINED;
     bool seed = false;
     for (size_t j = 0; j < program->rules; ++j) {
-        TcStoredRule r = program->rule[j];
-        if (!r.contextual || r.direction == TC_REWRITE || r.direction == blocked.direction ||
-            r.takes != 1 || r.makes != 1 || r.tells || r.check_count || r.reads != blocked.reads ||
-            r.sort != blocked.sort || r.target_sort != blocked.target_sort || r.locals != blocked.locals)
-            continue;
-        const TcTerm *a = program->term + blocked.terms, *b = program->term + r.terms;
-        if (a[0] != b[1 + r.reads] || b[0] != a[1 + r.reads] ||
-            memcmp(a + 1, b + 1, r.reads * sizeof(*a)) ||
-            strcmp(program->name + blocked.name, program->name + r.name)) continue;
+        if (!opposite_equation(program, blocked, program->rule[j])) continue;
         if (!table->incoming) {
             table->incoming = calloc(program->rules, sizeof(*table->incoming));
             if (!table->incoming) return TC_DECIDED_NO_MEMORY;

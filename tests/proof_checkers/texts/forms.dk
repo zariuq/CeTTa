@@ -1,0 +1,22 @@
+(; Every production of langdef/dedukti/DkSyntax.module has a part of this text, which means nothing else. ;)
+#REQUIRE m. require n.
+A : Type.
+injective s (x : A) : A.
+private hidden : m.A.
+private injective hidden's (x : A) (y : A) : {|odd (name|}.
+def plus : A -> A -> A.
+def two : A := s (s z).
+def four (x : A) := m.{|b c|} x {|m|}.b {|m|}.{|b|}.
+thm id : x : A -> A := x : A => x.
+thm const (B : Type) : (x : A) -> B -> A := x => y => x.
+def local := (z : A := s z) => plus z z.
+defac o [A]. private defac p [A].
+defacu q [A, z]. private defacu r [A, z].
+[n] plus 0 n --> n
+[m, n : A] plus (s m) n --> s (plus m n).
+{m.named} [f, x] apply (y => f y) {s x} --> f x.
+[] (head a) (b c {d}) --> a.
+#EVAL two. #EVAL[10, WHNF] plus two two.
+#INFER two. #INFER[SNF] two.
+#CHECK two : A. #CHECKNOT two : B. #ASSERT two == two. #ASSERTNOT two == z. assert two : A.
+#PRINT "a \"b\"". #GDT m.plus. #GDT plus. #NAME here.

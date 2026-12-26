@@ -25,6 +25,10 @@ typedef struct TcConclusions TcConclusions;
  * when the unknowns in them get values. */
 typedef bool (*TcKeepsPlaces)(const TcTerms *terms, TcTerm name);
 
+/* Whether a term has no unknowns, names and indices and nothing is left to be computed in it. Two of these are equal
+ * only if they are one term of the table. */
+bool tc_conclusions_value(const TcTerms *terms, TcTerm term);
+
 TcConclusions *tc_conclusions_new(const TcTerms *terms, TcKeepsPlaces keeps);
 void tc_conclusions_free(TcConclusions *conclusions);
 

@@ -52,7 +52,7 @@
 [((Error (+ "x" 2) (BadArgType 1 Number String)))]
 [((Error (+ "x" 2) (BadArgType 1 Number String)))]
 [((Error (+ "x" 2) (BadArgType 1 Number String)))]
-[((Error (== 1 "x") (BadArgType 2 Number String)))]
+[((Error (== 1 "x") (BadArgType 2 $t String)))]
 [((Error (g "x") (BadArgType 1 Number String)))]
 [((Error (< "x" 1) (BadArgType 1 Number String)))]
 [((Error "later" (BadType Number String)))]

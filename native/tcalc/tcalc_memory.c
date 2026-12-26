@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L   /* open_memstream */
 #endif
 #include "tcalc_memory.h"
+#include "../open_memstream_v1.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -88,60 +89,7 @@ void tc_memory_forget(TcOldPlaces *old) {
     while (old->count) free(old->place[--old->count]);
 }
 
-#ifdef __linux__
-/* open_memstream of the GNU C library drops what finds no room, and neither ferror() nor fclose() tells. This stream
- * keeps no text from there on, and says so. */
-typedef struct {
-    char **text;
-    size_t *length, capacity;
-} Text;
-/* The answers of most operations fit in here, so that these need no memory after the operation. */
-enum { FIRST_TEXT = 1 << 13 };
-
-static ssize_t text_write(void *cookie, const char *part, size_t length) {
-    Text *t = cookie;
-    size_t used = *t->length;
-    while (*t->text && length >= t->capacity - used) {
-        char *grown = tc_memory_more(*t->text, &t->capacity, 1);
-        if (!grown) {
-            free(*t->text);
-            *t->length = 0;
-        }
-        *t->text = grown;
-    }
-    if (!*t->text) return 0;
-    memcpy(*t->text + used, part, length);
-    (*t->text)[*t->length = used + length] = 0;
-    return (ssize_t)length;
-}
-
-static int text_end(void *cookie) {
-    Text *t = cookie;
-    bool whole = *t->text != NULL;
-    char *fitted = whole ? realloc(*t->text, *t->length + 1) : NULL;
-    if (fitted) *t->text = fitted;
-    free(t);
-    return whole ? 0 : EOF;
-}
-
-FILE *tc_text_open(char **text, size_t *length) {
-    Text *t = tc_memory(NULL, 1, sizeof *t);
-    *text = t ? tc_memory_bytes(NULL, FIRST_TEXT) : NULL;
-    *length = 0;
-    FILE *file = *text ? fopencookie(t, "w", (cookie_io_functions_t){.write = text_write, .close = text_end}) : NULL;
-    if (file) {
-        *t = (Text){text, length, FIRST_TEXT};
-        **text = 0;
-        return file;
-    }
-    free(*text);
-    free(t);
-    *text = NULL;
-    return NULL;
-}
-#else
-FILE *tc_text_open(char **text, size_t *length) { return open_memstream(text, length); }
-#endif
+FILE *tc_text_open(char **text, size_t *length) { return cetta_open_memstream_v1(text, length, tc_memory_more); }
 
 bool tc_text_close(FILE *text) {
     bool whole = !ferror(text);
